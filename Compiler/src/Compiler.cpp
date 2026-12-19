@@ -8793,7 +8793,7 @@ struct Compiler
     FunctionContents functionContents{nullptr};
 
     // The module's nodes in walk order, from compileOrThrow's walk of the module
-    NodeIndex moduleIndex;
+    NodeIndex moduleIndex{/* stampsNodes= */ true};
     // Where each local is written, for the proofs that a region doesn't write one
     LocalWrites localWrites;
     // The member writes, for whether an inlined body may write a const field

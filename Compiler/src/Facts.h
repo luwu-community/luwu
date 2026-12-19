@@ -256,6 +256,13 @@ constexpr uint32_t kNoNode = ~0u;
 class NodeIndex
 {
 public:
+    // An index that stamps nodes writes each node's number into `AstNode::walkNumber`, so `numberOf` needs no hash map.
+    // Only the compiler's module index stamps: an index of part of the module would overwrite the module's numbers.
+    explicit NodeIndex(bool stampsNodes = false)
+        : stampsNodes(stampsNodes)
+    {
+    }
+
     const std::vector<WalkedNode>& nodes() const
     {
         return walked;
@@ -289,6 +296,7 @@ public:
             return;
         }
 
+        buildLookups();
         const std::vector<uint32_t>& numbersOfKind = byKind[T::ClassIndex()];
         uint32_t exit = walked[number].exit;
         for (auto it = std::lower_bound(numbersOfKind.begin(), numbersOfKind.end(), number); it != numbersOfKind.end() && *it < exit; ++it)
@@ -305,6 +313,14 @@ public:
 
 private:
     std::vector<WalkedNode> walked;
+    bool stampsNodes;
+
+    // Whether `numberOf` reads the nodes' stamps: the index stamps nodes and every number fits in a stamp
+    bool readsStamps() const
+    {
+        return stampsNodes && walked.size() < AstNode::kNoWalkNumber;
+    }
+
     // Builds `numbers` and `byKind` the first time a query needs them, so a walk nobody queries only fills `walked`
     void buildLookups() const;
 
@@ -337,7 +353,10 @@ public:
     }
 
     // The node's parent, nullptr for the root
-    AstNode* parent() const;
+    AstNode* parent() const
+    {
+        return currentParent;
+    }
 
     // The innermost function the node is in, the node itself excluded: nullptr outside every function
     AstExprFunction* function() const
@@ -362,6 +381,7 @@ private:
     friend class FactsWalk;
 
     AstNode* current = nullptr;
+    AstNode* currentParent = nullptr;
     uint32_t currentNumber = kNoNode;
     std::vector<AstExprFunction*> functions;
     size_t typeDepth = 0;
@@ -513,7 +533,7 @@ struct ChildCollector : AstVisitor
     // Leaves out type annotations when set: no fact in the walk looks at them
     const std::vector<bool>* skippedKinds = nullptr;
 
-    bool visit(AstNode* node) override
+    bool collect(AstNode* node)
     {
         if (node == parent)
             return true;
@@ -524,15 +544,19 @@ struct ChildCollector : AstVisitor
         return false;
     }
 
-    bool visit(AstType* node) override
+    bool visit(AstNode* node) override
     {
-        return visit(static_cast<AstNode*>(node));
+        return collect(node);
     }
 
-    bool visit(AstTypePack* node) override
-    {
-        return visit(static_cast<AstNode*>(node));
+    // Each node kind goes straight to `collect`, instead of through AstVisitor's chain of virtual calls to its base classes
+#define LUWU_COLLECT_NODE_KIND(Class) \
+    bool visit(Class* node) override \
+    { \
+        return collect(node); \
     }
+    LUWU_AST_NODE_KINDS(LUWU_COLLECT_NODE_KIND)
+#undef LUWU_COLLECT_NODE_KIND
 };
 
 // One handler a fact registered for a node kind
@@ -710,13 +734,14 @@ public:
         struct Pending
         {
             AstNode* node;
+            AstNode* parentNode;
             uint32_t parent;
             // The node's number once its subtree is done; kNoNode while it still has to be entered
             uint32_t number;
         };
 
         std::vector<Pending> pending;
-        pending.push_back({root, kNoNode, kNoNode});
+        pending.push_back({root, nullptr, kNoNode, kNoNode});
 
         detail::ChildCollector collector;
         if (!table.seesTypes)
@@ -727,6 +752,8 @@ public:
             Pending item = pending.back();
             pending.pop_back();
 
+            context.currentParent = item.parentNode;
+
             if (item.number != kNoNode)
             {
                 leave(item.node, item.number);
@@ -736,14 +763,14 @@ public:
             bool inType = context.typeDepth > 0 || typeKinds[item.node->classIndex];
             uint32_t number = index.add(item.node, item.parent, inType);
             enter(item.node, number);
-            pending.push_back({item.node, item.parent, number});
+            pending.push_back({item.node, item.parentNode, item.parent, number});
 
             collector.parent = item.node;
             collector.children.clear();
             item.node->visit(&collector);
 
             for (size_t i = collector.children.size(); i > 0; --i)
-                pending.push_back({collector.children[i - 1], number, kNoNode});
+                pending.push_back({collector.children[i - 1], item.node, number, kNoNode});
         }
     }
 

@@ -63,21 +63,26 @@ void NodeIndex::buildLookups() const
     if (lookupsBuilt)
         return;
 
-    // Sized once: the map holds every node, and growing it rehashes each one several times
-    size_t buckets = 16;
-    while (buckets * 3 / 4 <= walked.size())
-        buckets *= 2;
-    numbers = DenseHashMap<AstNode*, uint32_t>(nullptr, buckets);
-
     byKind.resize(size_t(gAstRttiIndex) + 1);
     for (uint32_t number = 0; number < walked.size(); ++number)
-    {
-        AstNode* node = walked[number].node;
+        byKind[walked[number].node->classIndex].push_back(number);
 
-        // A node reached twice would be numbered twice, and every range question about it would be wrong
-        LUAU_ASSERT(!numbers.contains(node));
-        numbers[node] = number;
-        byKind[node->classIndex].push_back(number);
+    if (!readsStamps())
+    {
+        // Sized once: the map holds every node, and growing it rehashes each one several times
+        size_t buckets = 16;
+        while (buckets * 3 / 4 <= walked.size())
+            buckets *= 2;
+        numbers = DenseHashMap<AstNode*, uint32_t>(nullptr, buckets);
+
+        for (uint32_t number = 0; number < walked.size(); ++number)
+        {
+            AstNode* node = walked[number].node;
+
+            // A node reached twice would be numbered twice, and every range question about it would be wrong
+            LUAU_ASSERT(!numbers.contains(node));
+            numbers[node] = number;
+        }
     }
 
     lookupsBuilt = true;
@@ -85,6 +90,12 @@ void NodeIndex::buildLookups() const
 
 uint32_t NodeIndex::numberOf(AstNode* node) const
 {
+    if (readsStamps())
+    {
+        uint32_t number = node->walkNumber;
+        return number < walked.size() && walked[number].node == node ? number : kNoNode;
+    }
+
     buildLookups();
     const uint32_t* number = numbers.find(node);
     return number ? *number : kNoNode;
@@ -115,6 +126,14 @@ uint32_t NodeIndex::add(AstNode* node, uint32_t parent, bool inType)
 {
     uint32_t number = uint32_t(walked.size());
     LUAU_ASSERT(!lookupsBuilt);
+
+    if (stampsNodes)
+    {
+        // A node reached twice would be numbered twice, and every range question about it would be wrong
+        LUAU_ASSERT(!(node->walkNumber < walked.size() && walked[node->walkNumber].node == node));
+        node->walkNumber = number < AstNode::kNoWalkNumber ? number : AstNode::kNoWalkNumber;
+    }
+
     walked.push_back({node, kNoNode, parent, inType});
     return number;
 }
@@ -165,16 +184,9 @@ void NodeIndex::clear()
     lookupsBuilt = false;
 }
 
-AstNode* WalkContext::parent() const
-{
-    LUAU_ASSERT(currentNumber < index.nodes().size());
-    uint32_t parentNumber = index.nodes()[currentNumber].parent;
-    return parentNumber == kNoNode ? nullptr : index.nodes()[parentNumber].node;
-}
-
 bool WalkContext::isWriteTarget() const
 {
-    AstNode* parentNode = parent();
+    AstNode* parentNode = currentParent;
     if (!parentNode)
         return false;
 

@@ -170,6 +170,7 @@ public:
     explicit AstNode(int classIndex, const Location& location)
         : classIndex(classIndex)
         , location(location)
+        , walkNumber(kNoWalkNumber)
     {
     }
 
@@ -215,6 +216,12 @@ public:
     // Luwu-only syntax apart from Luau syntax. Upstream Luau has no such field.
     // Children of a Luwu-only node aren't marked unless their own syntax is Luwu-only.
     bool luwuOnly = false;
+
+    // Luwu unified AST walk: the node's number in the compiler's walk of the module, so looking a node up costs no hash
+    // map. The compiler checks it against its list of walked nodes before trusting it. The 24 bits fit in the padding
+    // after `luwuOnly`, so nodes don't grow.
+    uint32_t walkNumber : 24;
+    static constexpr uint32_t kNoWalkNumber = (1u << 24) - 1;
 };
 
 class AstAttr : public AstNode
