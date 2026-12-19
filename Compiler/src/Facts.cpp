@@ -1,0 +1,184 @@
+// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+#include "Facts.h"
+
+#include <algorithm>
+#include <mutex>
+
+namespace Luau
+{
+namespace Compile
+{
+
+namespace
+{
+
+std::vector<const char*> buildNodeKindNames()
+{
+    std::vector<const char*> names(size_t(gAstRttiIndex) + 1, "unknown node");
+#define LUWU_NODE_KIND_NAME(Class) names[Class::ClassIndex()] = #Class;
+    LUWU_AST_NODE_KINDS(LUWU_NODE_KIND_NAME)
+#undef LUWU_NODE_KIND_NAME
+    return names;
+}
+
+// Compiles can run on several threads at once, so the log is shared under a lock. Only nodes no fact classifies reach
+// it, which the tests keep at zero.
+std::mutex fallbackLock;
+std::vector<FactsFallback> fallbacks;
+
+} // namespace
+
+namespace detail
+{
+
+template<typename... T>
+static void markTypeKinds(std::vector<bool>& kinds, NodeKinds<T...>)
+{
+    ((kinds[T::ClassIndex()] = true), ...);
+}
+
+const std::vector<bool>& typeNodeKinds()
+{
+    static const std::vector<bool> kinds = []
+    {
+        std::vector<bool> result(size_t(gAstRttiIndex) + 1, false);
+        markTypeKinds(result, TypeNodeKinds{});
+        return result;
+    }();
+    return kinds;
+}
+
+} // namespace detail
+
+const char* nodeKindName(int classIndex)
+{
+    static const std::vector<const char*> names = buildNodeKindNames();
+    if (classIndex <= 0 || size_t(classIndex) >= names.size())
+        return "unknown node";
+    return names[classIndex];
+}
+
+uint32_t NodeIndex::numberOf(AstNode* node) const
+{
+    const uint32_t* number = numbers.find(node);
+    return number ? *number : kNoNode;
+}
+
+bool NodeIndex::any(int classIndex, uint32_t begin, uint32_t end) const
+{
+    if (classIndex <= 0 || size_t(classIndex) >= byKind.size())
+        return false;
+
+    const std::vector<uint32_t>& numbersOfKind = byKind[classIndex];
+    auto it = std::lower_bound(numbersOfKind.begin(), numbersOfKind.end(), begin);
+    return it != numbersOfKind.end() && *it < end;
+}
+
+bool NodeIndex::contains(AstNode* outer, AstNode* inner) const
+{
+    uint32_t outerNumber = numberOf(outer);
+    uint32_t innerNumber = numberOf(inner);
+    if (outerNumber == kNoNode || innerNumber == kNoNode)
+        return false;
+
+    return outerNumber <= innerNumber && innerNumber < walked[outerNumber].exit;
+}
+
+uint32_t NodeIndex::add(AstNode* node, uint32_t parent)
+{
+    uint32_t number = uint32_t(walked.size());
+    walked.push_back({node, kNoNode, parent});
+
+    // A node reached twice would be numbered twice, and every range question about it would be wrong
+    LUAU_ASSERT(!numbers.contains(node));
+    numbers[node] = number;
+
+    if (byKind.size() <= size_t(node->classIndex))
+        byKind.resize(size_t(gAstRttiIndex) + 1);
+    byKind[node->classIndex].push_back(number);
+
+    return number;
+}
+
+void NodeIndex::close(uint32_t number)
+{
+    LUAU_ASSERT(number < walked.size());
+    walked[number].exit = uint32_t(walked.size());
+}
+
+void NodeIndex::clear()
+{
+    walked.clear();
+    numbers.clear();
+    byKind.clear();
+}
+
+AstNode* WalkContext::parent() const
+{
+    LUAU_ASSERT(currentNumber < index.nodes().size());
+    uint32_t parentNumber = index.nodes()[currentNumber].parent;
+    return parentNumber == kNoNode ? nullptr : index.nodes()[parentNumber].node;
+}
+
+bool WalkContext::isWriteTarget() const
+{
+    AstNode* parentNode = parent();
+    if (!parentNode)
+        return false;
+
+    if (AstStatAssign* assign = parentNode->as<AstStatAssign>())
+        return std::find(assign->vars.begin(), assign->vars.end(), current) != assign->vars.end();
+    if (AstStatCompoundAssign* compound = parentNode->as<AstStatCompoundAssign>())
+        return compound->var == current;
+    if (AstStatFunction* function = parentNode->as<AstStatFunction>())
+        return function->name == current;
+
+    return false;
+}
+
+static std::vector<RegisteredFact>& factRegistry()
+{
+    static std::vector<RegisteredFact> facts;
+    return facts;
+}
+
+const std::vector<RegisteredFact>& registeredFacts()
+{
+    return factRegistry();
+}
+
+bool registerFact(const RegisteredFact& fact)
+{
+    factRegistry().push_back(fact);
+    return true;
+}
+
+std::vector<FactsFallback> getFactsFallbacks()
+{
+    std::lock_guard<std::mutex> lock(fallbackLock);
+    return fallbacks;
+}
+
+void clearFactsFallbacks()
+{
+    std::lock_guard<std::mutex> lock(fallbackLock);
+    fallbacks.clear();
+}
+
+void recordFactsFallback(const char* fact, AstNode* node)
+{
+    std::lock_guard<std::mutex> lock(fallbackLock);
+    for (FactsFallback& fallback : fallbacks)
+    {
+        if (fallback.fact == fact && fallback.classIndex == node->classIndex)
+        {
+            fallback.count++;
+            return;
+        }
+    }
+
+    fallbacks.push_back({fact, node->classIndex, node->location, 1});
+}
+
+} // namespace Compile
+} // namespace Luau

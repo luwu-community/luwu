@@ -22,6 +22,8 @@
 #include "doctest.h"
 #include "ScopedFlags.h"
 #include "ConformanceIrHooks.h"
+#include "Luau/FileUtils.h"
+#include "../Compiler/src/Facts.h"
 
 #include <cstdlib>
 #include <fstream>
@@ -262,6 +264,20 @@ int lua_silence(lua_State* L)
 
 using StateRef = std::unique_ptr<lua_State, void (*)(lua_State*)>;
 
+static std::string conformanceSourceDir()
+{
+#ifdef LUAU_CONFORMANCE_SOURCE_DIR
+    return LUAU_CONFORMANCE_SOURCE_DIR;
+#else
+    std::string path = findConformanceSourceDir();
+    if (!path.empty())
+        return path;
+    if (const char* envDir = std::getenv("LUAU_CONFORMANCE_SOURCE_DIR"))
+        return envDir;
+    return "Client/Luau/tests/conformance";
+#endif
+}
+
 static StateRef runConformance(
     const char* name,
     void (*setup)(lua_State* L) = nullptr,
@@ -272,22 +288,7 @@ static StateRef runConformance(
     Luau::CodeGen::CompilationOptions* codegenOptions = nullptr
 )
 {
-#ifdef LUAU_CONFORMANCE_SOURCE_DIR
-    std::string path = LUAU_CONFORMANCE_SOURCE_DIR;
-    path += "/";
-    path += name;
-#else
-    std::string path = findConformanceSourceDir();
-    if (path.empty())
-    {
-        if (const char* envDir = std::getenv("LUAU_CONFORMANCE_SOURCE_DIR"))
-            path = envDir;
-        else
-            path = "Client/Luau/tests/conformance";
-    }
-    path += "/";
-    path += name;
-#endif
+    std::string path = conformanceSourceDir() + "/" + name;
 
     std::fstream stream(path, std::ios::in | std::ios::binary);
     INFO(path);
@@ -6953,6 +6954,74 @@ TEST_CASE("WeakRefSlotsOutliveCollectedValues")
 
     CHECK_EQ(lua_getweakref(L, first), LUA_TTABLE);
     CHECK_EQ(lua_getweakref(L, second), LUA_TTABLE);
+}
+
+// Luwu unified AST walk: every compiler fact classifies every node kind the conformance suite has, at every optimization
+// level with every flag on. A fact that meets a kind it doesn't classify treats it conservatively, which can hide a missed
+// optimization or, for a new kind, a missed write.
+TEST_CASE("CompilerFactsNeverFallBack")
+{
+    std::vector<std::pair<Luau::FValue<bool>*, bool>> saved;
+    for (Luau::FValue<bool>* flag = Luau::FValue<bool>::list; flag; flag = flag->next)
+    {
+        bool languageFlag = strncmp(flag->name, "Luau", 4) == 0 || strncmp(flag->name, "Luwu", 4) == 0;
+        if (!languageFlag)
+            continue;
+
+        saved.push_back({flag, flag->value});
+        flag->value = true;
+    }
+
+    std::string dir = conformanceSourceDir();
+    std::vector<std::string> files;
+    bool listed = traverseDirectory(
+        dir,
+        [&](const std::string& name)
+        {
+            if (hasFileExtension(name, {".luau", ".lua", ".luwu"}))
+                files.push_back(name);
+        }
+    );
+    REQUIRE(listed);
+    REQUIRE(!files.empty());
+
+    // The first file each fact and node kind fell back in
+    std::vector<std::pair<Luau::Compile::FactsFallback, std::string>> fallbacks;
+
+    for (const std::string& file : files)
+    {
+        std::optional<std::string> source = readFile(file);
+        REQUIRE(source);
+
+        Luau::Compile::clearFactsFallbacks();
+        for (int level = 0; level <= 2; ++level)
+        {
+            luwu_CompileOptions options = defaultOptions();
+            options.optimizationLevel = level;
+
+            size_t bytecodeSize = 0;
+            char* bytecode = luwu_compile(source->data(), source->size(), &options, &bytecodeSize);
+            free(bytecode);
+        }
+
+        for (const Luau::Compile::FactsFallback& fallback : Luau::Compile::getFactsFallbacks())
+            fallbacks.push_back({fallback, file});
+    }
+
+    for (const auto& [flag, value] : saved)
+        flag->value = value;
+
+    for (const auto& [fallback, file] : fallbacks)
+    {
+        // INFO captures by reference, which C++17 doesn't allow for structured bindings
+        const Luau::Compile::FactsFallback& logged = fallback;
+        const std::string& loggedFile = file;
+        INFO(
+            std::string(logged.fact) << " fell back on " << std::string(Luau::Compile::nodeKindName(logged.classIndex)) << " in " << loggedFile
+                                     << ", line " << logged.location.begin.line + 1
+        );
+        CHECK(false);
+    }
 }
 
 TEST_SUITE_END();

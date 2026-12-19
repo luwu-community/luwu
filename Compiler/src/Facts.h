@@ -1,0 +1,577 @@
+// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+#pragma once
+
+#include "Luau/Ast.h"
+#include "Luau/DenseHash.h"
+
+#include <stdint.h>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <vector>
+
+// Luwu unified AST walk: the compiler's whole-module questions (is this local written, which class owns this function)
+// are answered by facts that one walk over the AST fills in, instead of a visitor per question with its own list of
+// children. A fact is a struct with `enter` and `exit` handlers for the node kinds it cares about. The walk calls them
+// in pre-order and post-order, and the fact never walks children itself, so new syntax reaches every fact.
+
+namespace Luau
+{
+namespace Compile
+{
+
+template<typename... Kinds>
+struct NodeKinds
+{
+};
+
+// Calls X(Class) for every AST node class. A branch that adds a node class adds it here, and the `CompilerFacts` tests
+// then fail until every fact says whether it handles or ignores the new kind.
+#define LUWU_AST_NODE_KINDS(X) \
+    X(AstAttr) \
+    X(AstGenericType) \
+    X(AstGenericTypePack) \
+    X(AstExprGroup) \
+    X(AstExprConstantNil) \
+    X(AstExprConstantBool) \
+    X(AstExprConstantNumber) \
+    X(AstExprConstantInteger) \
+    X(AstExprConstantString) \
+    X(AstExprLocal) \
+    X(AstExprGlobal) \
+    X(AstExprVarargs) \
+    X(AstExprCall) \
+    X(AstExprIndexName) \
+    X(AstExprIndexExpr) \
+    X(AstExprFunction) \
+    X(AstExprTable) \
+    X(AstExprUnary) \
+    X(AstExprBinary) \
+    X(AstExprTypeAssertion) \
+    X(AstExprIfElse) \
+    X(AstExprInterpString) \
+    X(AstExprInstantiate) \
+    X(AstExprError) \
+    X(AstStatBlock) \
+    X(AstStatIf) \
+    X(AstStatWhile) \
+    X(AstStatRepeat) \
+    X(AstStatBreak) \
+    X(AstStatContinue) \
+    X(AstStatReturn) \
+    X(AstStatExpr) \
+    X(AstStatLocal) \
+    X(AstStatFor) \
+    X(AstStatForIn) \
+    X(AstStatAssign) \
+    X(AstStatCompoundAssign) \
+    X(AstStatFunction) \
+    X(AstStatLocalFunction) \
+    X(AstStatClass) \
+    X(AstStatTypeAlias) \
+    X(AstStatTypeFunction) \
+    X(AstStatDeclareGlobal) \
+    X(AstStatDeclareFunction) \
+    X(AstStatDeclareExternType) \
+    X(AstStatError) \
+    X(AstTypeReference) \
+    X(AstTypeTable) \
+    X(AstTypeFunction) \
+    X(AstTypeTypeof) \
+    X(AstTypeOptional) \
+    X(AstTypeUnion) \
+    X(AstTypeIntersection) \
+    X(AstTypeSingletonBool) \
+    X(AstTypeSingletonString) \
+    X(AstTypeGroup) \
+    X(AstTypeError) \
+    X(AstTypePackExplicit) \
+    X(AstTypePackVariadic) \
+    X(AstTypePackGeneric)
+
+template<typename List>
+struct DropFirstKind;
+
+template<typename First, typename... Rest>
+struct DropFirstKind<NodeKinds<First, Rest...>>
+{
+    using Type = NodeKinds<Rest...>;
+};
+
+#define LUWU_NODE_KIND_TYPE(Class) , Class
+
+// Every AST node class
+using AllNodeKinds = DropFirstKind<NodeKinds<void LUWU_AST_NODE_KINDS(LUWU_NODE_KIND_TYPE)>>::Type;
+
+#undef LUWU_NODE_KIND_TYPE
+
+// The node kinds of type annotations and type packs. `AstVisitor` doesn't walk into them unless a visitor asks, and code
+// in them (`typeof(f())`) never runs. A fact sees them only if it sets `kSeesTypes`; generic parameters aren't types.
+using TypeNodeKinds = NodeKinds<
+    AstTypeReference,
+    AstTypeTable,
+    AstTypeFunction,
+    AstTypeTypeof,
+    AstTypeOptional,
+    AstTypeUnion,
+    AstTypeIntersection,
+    AstTypeSingletonBool,
+    AstTypeSingletonString,
+    AstTypeGroup,
+    AstTypeError,
+    AstTypePackExplicit,
+    AstTypePackVariadic,
+    AstTypePackGeneric>;
+
+// Joins node kind lists: `Concat<A, B>` lists the kinds of both
+template<typename... Lists>
+struct ConcatKinds;
+
+template<>
+struct ConcatKinds<>
+{
+    using Type = NodeKinds<>;
+};
+
+template<typename... A>
+struct ConcatKinds<NodeKinds<A...>>
+{
+    using Type = NodeKinds<A...>;
+};
+
+template<typename... A, typename... B, typename... Rest>
+struct ConcatKinds<NodeKinds<A...>, NodeKinds<B...>, Rest...>
+{
+    using Type = typename ConcatKinds<NodeKinds<A..., B...>, Rest...>::Type;
+};
+
+template<typename... Lists>
+using Concat = typename ConcatKinds<Lists...>::Type;
+
+// The name of a node's class, for messages about the walk
+const char* nodeKindName(int classIndex);
+
+// One node in walk order. Nodes are numbered in pre-order, so a subtree is the range of numbers [number, exit).
+struct WalkedNode
+{
+    AstNode* node;
+    // The number of the first node after this node's subtree
+    uint32_t exit;
+    // The number of the node's parent, or kNoNode for the root
+    uint32_t parent;
+};
+
+constexpr uint32_t kNoNode = ~0u;
+
+// The walk's numbering, kept after the walk so facts and codegen can ask about ranges
+class NodeIndex
+{
+public:
+    const std::vector<WalkedNode>& nodes() const
+    {
+        return walked;
+    }
+
+    // The node's number, or kNoNode if the walk didn't reach it
+    uint32_t numberOf(AstNode* node) const;
+
+    // Whether any node of class `classIndex` has a number in [begin, end)
+    bool any(int classIndex, uint32_t begin, uint32_t end) const;
+
+    template<typename T>
+    bool any(uint32_t begin, uint32_t end) const
+    {
+        return any(T::ClassIndex(), begin, end);
+    }
+
+    // Whether `inner` is `outer` or inside its subtree
+    bool contains(AstNode* outer, AstNode* inner) const;
+
+    // Used by the walk
+    uint32_t add(AstNode* node, uint32_t parent);
+    void close(uint32_t number);
+    void clear();
+
+private:
+    std::vector<WalkedNode> walked;
+    DenseHashMap<AstNode*, uint32_t> numbers{nullptr};
+    // The numbers of the nodes of each class, ascending: byKind[classIndex]
+    std::vector<std::vector<uint32_t>> byKind;
+};
+
+// What a handler can ask about the node it was called for
+class WalkContext
+{
+public:
+    explicit WalkContext(const NodeIndex& index)
+        : index(index)
+    {
+    }
+
+    AstNode* node() const
+    {
+        return current;
+    }
+
+    uint32_t number() const
+    {
+        return currentNumber;
+    }
+
+    // The node's parent, nullptr for the root
+    AstNode* parent() const;
+
+    // The innermost function the node is in, the node itself excluded: nullptr outside every function
+    AstExprFunction* function() const
+    {
+        return functions.empty() ? nullptr : functions.back();
+    }
+
+    // Whether the node is a type annotation or inside one
+    bool inType() const
+    {
+        return typeDepth > 0;
+    }
+
+    // Whether the parent statement writes the node: a target of `a, b = ...` or `x += v`, or the name of
+    // `function x() end`. Reads in a target (`t` in `t.x = 1`) aren't targets themselves.
+    bool isWriteTarget() const;
+
+    const NodeIndex& index;
+
+private:
+    template<typename... Facts>
+    friend class FactsWalk;
+
+    AstNode* current = nullptr;
+    uint32_t currentNumber = kNoNode;
+    std::vector<AstExprFunction*> functions;
+    size_t typeDepth = 0;
+};
+
+// Counts the nodes no fact said anything about, per fact and node kind, with the first one's location. A count above
+// zero means a fact meets a node kind it doesn't classify and treats it conservatively. The `CompilerFacts` tests require
+// zero over the conformance suite.
+struct FactsFallback
+{
+    const char* fact;
+    int classIndex;
+    Location location;
+    size_t count;
+};
+
+std::vector<FactsFallback> getFactsFallbacks();
+void clearFactsFallbacks();
+void recordFactsFallback(const char* fact, AstNode* node);
+
+namespace detail
+{
+
+enum class Classified : uint8_t
+{
+    Unknown,
+    Ignored,
+    Handled,
+};
+
+template<typename Fact, typename = void>
+struct SeesTypes : std::false_type
+{
+};
+
+template<typename Fact>
+struct SeesTypes<Fact, std::void_t<decltype(Fact::kSeesTypes)>> : std::integral_constant<bool, Fact::kSeesTypes>
+{
+};
+
+// Whether each node class is a type annotation or type pack, by class index
+const std::vector<bool>& typeNodeKinds();
+
+template<typename Fact, typename T, typename = void>
+struct HasEnter : std::false_type
+{
+};
+
+template<typename Fact, typename T>
+struct HasEnter<Fact, T, std::void_t<decltype(std::declval<Fact&>().enter(std::declval<T*>(), std::declval<WalkContext&>()))>> : std::true_type
+{
+};
+
+template<typename Fact, typename T, typename = void>
+struct HasExit : std::false_type
+{
+};
+
+template<typename Fact, typename T>
+struct HasExit<Fact, T, std::void_t<decltype(std::declval<Fact&>().exit(std::declval<T*>(), std::declval<WalkContext&>()))>> : std::true_type
+{
+};
+
+// Each fact's handlers by node class, built once
+template<typename Fact>
+struct FactTable
+{
+    using Handler = void (*)(Fact&, AstNode*, WalkContext&);
+
+    std::vector<Classified> classified;
+    std::vector<Handler> enter;
+    std::vector<Handler> exit;
+
+    static const FactTable& get()
+    {
+        static const FactTable table = build();
+        return table;
+    }
+
+private:
+    template<typename T>
+    static void enterThunk(Fact& fact, AstNode* node, WalkContext& context)
+    {
+        fact.enter(static_cast<T*>(node), context);
+    }
+
+    template<typename T>
+    static void exitThunk(Fact& fact, AstNode* node, WalkContext& context)
+    {
+        fact.exit(static_cast<T*>(node), context);
+    }
+
+    template<typename T>
+    void handle()
+    {
+        static_assert(HasEnter<Fact, T>::value || HasExit<Fact, T>::value, "a fact handles a node kind with neither enter nor exit");
+
+        int index = T::ClassIndex();
+        LUAU_ASSERT(classified[index] == Classified::Unknown);
+        classified[index] = Classified::Handled;
+
+        if constexpr (HasEnter<Fact, T>::value)
+            enter[index] = &enterThunk<T>;
+        if constexpr (HasExit<Fact, T>::value)
+            exit[index] = &exitThunk<T>;
+    }
+
+    template<typename T>
+    void ignore()
+    {
+        int index = T::ClassIndex();
+        LUAU_ASSERT(classified[index] == Classified::Unknown);
+        classified[index] = Classified::Ignored;
+    }
+
+    template<typename... T>
+    void handleAll(NodeKinds<T...>)
+    {
+        (handle<T>(), ...);
+    }
+
+    template<typename... T>
+    void ignoreAll(NodeKinds<T...>)
+    {
+        (ignore<T>(), ...);
+    }
+
+    static FactTable build()
+    {
+        FactTable table;
+        size_t size = size_t(gAstRttiIndex) + 1;
+        table.classified.resize(size, Classified::Unknown);
+        table.enter.resize(size, nullptr);
+        table.exit.resize(size, nullptr);
+        table.handleAll(typename Fact::Handles{});
+        table.ignoreAll(typename Fact::Ignores{});
+        return table;
+    }
+};
+
+// Turns a node into its children: `visit` returns true for the node itself and records each child
+struct ChildCollector : AstVisitor
+{
+    AstNode* parent = nullptr;
+    std::vector<AstNode*> children;
+
+    bool visit(AstNode* node) override
+    {
+        if (node == parent)
+            return true;
+
+        children.push_back(node);
+        return false;
+    }
+
+    bool visit(AstType* node) override
+    {
+        return visit(static_cast<AstNode*>(node));
+    }
+
+    bool visit(AstTypePack* node) override
+    {
+        return visit(static_cast<AstNode*>(node));
+    }
+};
+
+// Calls `fact`'s handler for `context.node()`. A node kind the fact doesn't classify is logged and goes to its `fallback`,
+// on entry and on exit, which treats the node and its subtree conservatively.
+template<typename Fact>
+void dispatch(Fact& fact, WalkContext& context, bool entering)
+{
+    if (!SeesTypes<Fact>::value && context.inType())
+        return;
+
+    const FactTable<Fact>& table = FactTable<Fact>::get();
+    AstNode* node = context.node();
+    int index = node->classIndex;
+
+    switch (table.classified[index])
+    {
+    case Classified::Handled:
+        if (auto handler = entering ? table.enter[index] : table.exit[index])
+            handler(fact, node, context);
+        break;
+    case Classified::Ignored:
+        break;
+    case Classified::Unknown:
+        if (entering)
+            recordFactsFallback(Fact::kName, node);
+        fact.fallback(node, context, entering);
+        break;
+    }
+}
+
+} // namespace detail
+
+// Whether `Fact` says whether it handles or ignores every node kind
+template<typename Fact>
+bool classifiesEveryNodeKind(std::vector<const char*>* missing = nullptr)
+{
+    const detail::FactTable<Fact>& table = detail::FactTable<Fact>::get();
+    bool every = true;
+    for (int index = 1; index <= gAstRttiIndex; ++index)
+    {
+        bool reaches = detail::SeesTypes<Fact>::value || !detail::typeNodeKinds()[index];
+        if (!reaches || table.classified[index] != detail::Classified::Unknown)
+            continue;
+
+        every = false;
+        if (missing)
+            missing->push_back(nodeKindName(index));
+    }
+    return every;
+}
+
+// Every fact, for the tests that check each one classifies every node kind
+struct RegisteredFact
+{
+    const char* name;
+    bool (*classifiesEveryNodeKind)(std::vector<const char*>* missing);
+};
+
+const std::vector<RegisteredFact>& registeredFacts();
+bool registerFact(const RegisteredFact& fact);
+
+// Put this after a fact's definition, at namespace scope
+#define LUWU_REGISTER_FACT(Fact) \
+    static const bool registered##Fact = ::Luau::Compile::registerFact({Fact::kName, &::Luau::Compile::classifiesEveryNodeKind<Fact>})
+
+// Walks a tree once and calls every fact's handlers. Children come from each node's `visit`, so the walk reaches exactly
+// what `AstVisitor` reaches (types included), and it's iterative, so no tree is too deep for it.
+template<typename... Facts>
+class FactsWalk
+{
+public:
+    FactsWalk(NodeIndex& index, Facts&... facts)
+        : index(index)
+        , facts(facts...)
+        , context(index)
+    {
+    }
+
+    void run(AstNode* root)
+    {
+        struct Pending
+        {
+            AstNode* node;
+            uint32_t parent;
+            // The node's number once its subtree is done; kNoNode while it still has to be entered
+            uint32_t number;
+        };
+
+        std::vector<Pending> pending;
+        pending.push_back({root, kNoNode, kNoNode});
+
+        detail::ChildCollector collector;
+
+        while (!pending.empty())
+        {
+            Pending item = pending.back();
+            pending.pop_back();
+
+            if (item.number != kNoNode)
+            {
+                leave(item.node, item.number);
+                continue;
+            }
+
+            uint32_t number = index.add(item.node, item.parent);
+            enter(item.node, number);
+            pending.push_back({item.node, item.parent, number});
+
+            collector.parent = item.node;
+            collector.children.clear();
+            item.node->visit(&collector);
+
+            for (size_t i = collector.children.size(); i > 0; --i)
+                pending.push_back({collector.children[i - 1], number, kNoNode});
+        }
+    }
+
+private:
+    void enter(AstNode* node, uint32_t number)
+    {
+        if (detail::typeNodeKinds()[node->classIndex])
+            context.typeDepth++;
+
+        context.current = node;
+        context.currentNumber = number;
+        std::apply(
+            [this](Facts&... fact)
+            {
+                (detail::dispatch(fact, context, true), ...);
+            },
+            facts
+        );
+
+        if (AstExprFunction* function = node->as<AstExprFunction>())
+            context.functions.push_back(function);
+    }
+
+    void leave(AstNode* node, uint32_t number)
+    {
+        if (node->is<AstExprFunction>())
+        {
+            LUAU_ASSERT(!context.functions.empty() && context.functions.back() == node);
+            context.functions.pop_back();
+        }
+
+        index.close(number);
+        context.current = node;
+        context.currentNumber = number;
+        std::apply(
+            [this](Facts&... fact)
+            {
+                (detail::dispatch(fact, context, false), ...);
+            },
+            facts
+        );
+
+        if (detail::typeNodeKinds()[node->classIndex])
+            context.typeDepth--;
+    }
+
+    NodeIndex& index;
+    std::tuple<Facts&...> facts;
+    WalkContext context;
+};
+
+} // namespace Compile
+} // namespace Luau
