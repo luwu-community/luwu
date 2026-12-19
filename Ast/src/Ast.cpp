@@ -8,6 +8,22 @@ LUAU_FASTFLAG(LuwuDefaultArguments)
 namespace Luau
 {
 
+namespace
+{
+// Luwu unified AST walk: calls `endVisit` when a node's `visit` returns, on every return path and while an exception
+// unwinds the walk
+struct AstEndVisitScope
+{
+    AstVisitor* visitor;
+    AstNode* node;
+
+    ~AstEndVisitScope()
+    {
+        visitor->endVisit(node);
+    }
+};
+} // namespace
+
 static AstAttr* findAttributeInArray(const AstArray<AstAttr*> attributes, AstAttr::Type attributeType)
 {
     for (const auto attribute : attributes)
@@ -69,6 +85,7 @@ AstAttr::AstAttr(const Location& location, Type type, AstArray<AstExpr*> args, A
 
 void AstAttr::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): upstream visits only the attribute
     // itself. Its arguments are visited too, for a visitor that opts in to attributes (see AstVisitor).
     if (visitor->visit(this))
@@ -127,6 +144,7 @@ AstGenericType::AstGenericType(const Location& location, AstName name, AstType* 
 
 void AstGenericType::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         if (defaultValue)
@@ -143,6 +161,7 @@ AstGenericTypePack::AstGenericTypePack(const Location& location, AstName name, A
 
 void AstGenericTypePack::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         if (defaultValue)
@@ -158,6 +177,7 @@ AstExprGroup::AstExprGroup(const Location& location, AstExpr* expr)
 
 void AstExprGroup::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
         expr->visit(visitor);
 }
@@ -169,6 +189,7 @@ AstExprConstantNil::AstExprConstantNil(const Location& location)
 
 void AstExprConstantNil::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     visitor->visit(this);
 }
 
@@ -180,6 +201,7 @@ AstExprConstantBool::AstExprConstantBool(const Location& location, bool value)
 
 void AstExprConstantBool::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     visitor->visit(this);
 }
 
@@ -192,6 +214,7 @@ AstExprConstantNumber::AstExprConstantNumber(const Location& location, double va
 
 void AstExprConstantNumber::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     visitor->visit(this);
 }
 
@@ -204,6 +227,7 @@ AstExprConstantInteger::AstExprConstantInteger(const Location& location, int64_t
 
 void AstExprConstantInteger::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     visitor->visit(this);
 }
 
@@ -216,6 +240,7 @@ AstExprConstantString::AstExprConstantString(const Location& location, const Ast
 
 void AstExprConstantString::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     visitor->visit(this);
 }
 
@@ -233,6 +258,7 @@ AstExprLocal::AstExprLocal(const Location& location, AstLocal* local, bool upval
 
 void AstExprLocal::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     visitor->visit(this);
 }
 
@@ -244,6 +270,7 @@ AstExprGlobal::AstExprGlobal(const Location& location, const AstName& name)
 
 void AstExprGlobal::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     visitor->visit(this);
 }
 
@@ -254,6 +281,7 @@ AstExprVarargs::AstExprVarargs(const Location& location)
 
 void AstExprVarargs::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     visitor->visit(this);
 }
 
@@ -276,6 +304,7 @@ AstExprCall::AstExprCall(
 
 void AstExprCall::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         func->visit(visitor);
@@ -304,6 +333,7 @@ AstExprIndexName::AstExprIndexName(
 
 void AstExprIndexName::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
         expr->visit(visitor);
 }
@@ -317,6 +347,7 @@ AstExprIndexExpr::AstExprIndexExpr(const Location& location, AstExpr* expr, AstE
 
 void AstExprIndexExpr::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         expr->visit(visitor);
@@ -367,6 +398,7 @@ AstExprFunction::AstExprFunction(
 
 void AstExprFunction::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         visitAttributes(attributes, visitor);
@@ -427,6 +459,7 @@ AstExprTable::AstExprTable(const Location& location, const AstArray<Item>& items
 
 void AstExprTable::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         for (const Item& item : items)
@@ -463,6 +496,7 @@ AstExprUnary::AstExprUnary(const Location& location, Op op, AstExpr* expr)
 
 void AstExprUnary::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
         expr->visit(visitor);
 }
@@ -493,6 +527,7 @@ AstExprBinary::AstExprBinary(const Location& location, Op op, AstExpr* left, Ast
 
 void AstExprBinary::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         left->visit(visitor);
@@ -551,6 +586,7 @@ AstExprTypeAssertion::AstExprTypeAssertion(const Location& location, AstExpr* ex
 
 void AstExprTypeAssertion::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         expr->visit(visitor);
@@ -583,6 +619,7 @@ AstExprIfElse::AstExprIfElse(
 
 void AstExprIfElse::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         condition->visit(visitor);
@@ -607,6 +644,7 @@ AstExprInterpString::AstExprInterpString(const Location& location, const AstArra
 
 void AstExprInterpString::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         for (AstExpr* expr : expressions)
@@ -623,6 +661,7 @@ AstExprInstantiate::AstExprInstantiate(const Location& location, AstExpr* expr, 
 
 void AstExprInstantiate::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         expr->visit(visitor);
@@ -633,6 +672,7 @@ void AstExprInstantiate::visit(AstVisitor* visitor)
 
 void AstExprError::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         for (AstExpr* expression : expressions)
@@ -649,6 +689,7 @@ AstStatBlock::AstStatBlock(const Location& location, const AstArray<AstStat*>& b
 
 void AstStatBlock::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         for (AstStat* stat : body)
@@ -677,6 +718,7 @@ AstStatIf::AstStatIf(
 
 void AstStatIf::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         condition->visit(visitor);
@@ -706,6 +748,7 @@ AstStatWhile::AstStatWhile(
 
 void AstStatWhile::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         condition->visit(visitor);
@@ -732,6 +775,7 @@ AstStatRepeat::AstStatRepeat(
 
 void AstStatRepeat::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         body->visit(visitor);
@@ -746,6 +790,7 @@ AstStatBreak::AstStatBreak(const Location& location)
 
 void AstStatBreak::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     visitor->visit(this);
 }
 
@@ -756,6 +801,7 @@ AstStatContinue::AstStatContinue(const Location& location)
 
 void AstStatContinue::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     visitor->visit(this);
 }
 
@@ -768,6 +814,7 @@ AstStatReturn::AstStatReturn(const Location& location, const AstArray<AstExpr*>&
 
 void AstStatReturn::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         for (AstExpr* expr : list)
@@ -783,6 +830,7 @@ AstStatExpr::AstStatExpr(const Location& location, AstExpr* expr)
 
 void AstStatExpr::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
         expr->visit(visitor);
 }
@@ -804,6 +852,7 @@ AstStatLocal::AstStatLocal(
 
 void AstStatLocal::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         visitAttributes(attributes, visitor);
@@ -844,6 +893,7 @@ AstStatFor::AstStatFor(
 
 void AstStatFor::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         if (var->annotation)
@@ -884,6 +934,7 @@ AstStatForIn::AstStatForIn(
 
 void AstStatForIn::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         for (AstLocal* var : vars)
@@ -908,6 +959,7 @@ AstStatAssign::AstStatAssign(const Location& location, const AstArray<AstExpr*>&
 
 void AstStatAssign::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         visitAttributes(attributes, visitor);
@@ -930,6 +982,7 @@ AstStatCompoundAssign::AstStatCompoundAssign(const Location& location, AstExprBi
 
 void AstStatCompoundAssign::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         var->visit(visitor);
@@ -947,6 +1000,7 @@ AstStatFunction::AstStatFunction(const Location& location, AstExpr* name, AstExp
 
 void AstStatFunction::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         name->visit(visitor);
@@ -975,6 +1029,7 @@ AstStatLocalFunction::AstStatLocalFunction(
 
 void AstStatLocalFunction::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
         func->visit(visitor);
 }
@@ -1002,6 +1057,7 @@ AstStatTypeAlias::AstStatTypeAlias(
 
 void AstStatTypeAlias::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         visitAttributes(attributes, visitor);
@@ -1039,6 +1095,7 @@ AstStatTypeFunction::AstStatTypeFunction(
 
 void AstStatTypeFunction::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
         body->visit(visitor);
 }
@@ -1060,6 +1117,7 @@ AstStatDeclareGlobal::AstStatDeclareGlobal(
 
 void AstStatDeclareGlobal::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this) && type)
         type->visit(visitor);
 }
@@ -1122,6 +1180,7 @@ AstStatClass::AstStatClass(
 
 void AstStatClass::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     LUAU_ASSERT(FFlag::LuwuClasses);
     if (visitor->visit(this))
     {
@@ -1230,6 +1289,7 @@ AstStatDeclareFunction::AstStatDeclareFunction(
 
 void AstStatDeclareFunction::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         visitAttributes(attributes, visitor);
@@ -1300,6 +1360,7 @@ AstStatDeclareExternType::AstStatDeclareExternType(
 
 void AstStatDeclareExternType::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         for (const AstDeclaredExternTypeProperty& prop : props)
@@ -1318,6 +1379,7 @@ AstStatDeclareClass::AstStatDeclareClass(const Location& location, AstStatClass*
 // Only the declared class's type annotations: its functions have no bodies, and its name is not a local.
 void AstStatDeclareClass::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (!visitor->visit(this))
         return;
 
@@ -1383,6 +1445,7 @@ AstStatError::AstStatError(
 
 void AstStatError::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         for (AstNode* expression : expressions)
@@ -1416,6 +1479,7 @@ AstTypeReference::AstTypeReference(
 
 void AstTypeReference::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         visitTypeOrPackArray(visitor, parameters);
@@ -1431,6 +1495,7 @@ AstTypeTable::AstTypeTable(const Location& location, const AstArray<AstTableProp
 
 void AstTypeTable::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         for (const AstTableProp& prop : props)
@@ -1489,6 +1554,7 @@ AstTypeFunction::AstTypeFunction(
 
 void AstTypeFunction::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         visitAttributes(attributes, visitor);
@@ -1527,6 +1593,7 @@ AstTypeTypeof::AstTypeTypeof(const Location& location, AstExpr* expr)
 
 void AstTypeTypeof::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
         expr->visit(visitor);
 }
@@ -1538,6 +1605,7 @@ AstTypeOptional::AstTypeOptional(const Location& location)
 
 void AstTypeOptional::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     visitor->visit(this);
 }
 
@@ -1549,6 +1617,7 @@ AstTypeUnion::AstTypeUnion(const Location& location, const AstArray<AstType*>& t
 
 void AstTypeUnion::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         for (AstType* type : types)
@@ -1564,6 +1633,7 @@ AstTypeIntersection::AstTypeIntersection(const Location& location, const AstArra
 
 void AstTypeIntersection::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         for (AstType* type : types)
@@ -1579,6 +1649,7 @@ AstTypeSingletonBool::AstTypeSingletonBool(const Location& location, bool value)
 
 void AstTypeSingletonBool::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     visitor->visit(this);
 }
 
@@ -1590,6 +1661,7 @@ AstTypeSingletonString::AstTypeSingletonString(const Location& location, const A
 
 void AstTypeSingletonString::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     visitor->visit(this);
 }
 
@@ -1601,6 +1673,7 @@ AstTypeGroup::AstTypeGroup(const Location& location, AstType* type)
 
 void AstTypeGroup::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
         type->visit(visitor);
 }
@@ -1615,6 +1688,7 @@ AstTypeError::AstTypeError(const Location& location, const AstArray<AstType*>& t
 
 void AstTypeError::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         for (AstType* type : types)
@@ -1630,6 +1704,7 @@ AstTypePackExplicit::AstTypePackExplicit(const Location& location, AstTypeList t
 
 void AstTypePackExplicit::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         for (AstType* type : typeList.types)
@@ -1648,6 +1723,7 @@ AstTypePackVariadic::AstTypePackVariadic(const Location& location, AstType* vari
 
 void AstTypePackVariadic::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
         variadicType->visit(visitor);
 }
@@ -1660,6 +1736,7 @@ AstTypePackGeneric::AstTypePackGeneric(const Location& location, AstName name)
 
 void AstTypePackGeneric::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     visitor->visit(this);
 }
 
