@@ -88,6 +88,7 @@ target_sources(Luwu.Compiler PRIVATE
     Compiler/src/CostModel.cpp
     Compiler/src/Facts.cpp
     Compiler/src/FunctionFacts.cpp
+    Compiler/src/LocalFacts.cpp
     Compiler/src/TableShape.cpp
     Compiler/src/Types.cpp
     Compiler/src/ValueTracking.cpp
@@ -99,6 +100,7 @@ target_sources(Luwu.Compiler PRIVATE
     Compiler/src/CostModel.h
     Compiler/src/Facts.h
     Compiler/src/FunctionFacts.h
+    Compiler/src/LocalFacts.h
     Compiler/src/TableShape.h
     Compiler/src/Types.h
     Compiler/src/Utils.h

@@ -15,6 +15,7 @@
 #include "CostModel.h"
 #include "Facts.h"
 #include "FunctionFacts.h"
+#include "LocalFacts.h"
 #include "TableShape.h"
 #include "Types.h"
 #include "Utils.h"
@@ -4779,35 +4780,13 @@ struct Compiler
         return true;
     }
 
-    // Luwu Classes (rfcs/classes): does `region` write `local`, as AssignmentVisitor defines a write?
+    // Luwu Classes (rfcs/classes): does `region` write `local`, as LocalWrites defines a write?
     // Used to bound a `class.isinstance` proof to a region no same-frame write can cross (see
     // matchIsinstanceProvenLocal). Writes from a nested function can run whenever that function is called,
     // so they are ruled out separately by Variable::writtenByNestedFunction.
-    struct LocalWriteVisitor : AssignmentVisitor
-    {
-        AstLocal* local;
-        bool found = false;
-
-        explicit LocalWriteVisitor(AstLocal* local)
-            : local(local)
-        {
-        }
-
-        void assign(AstExpr* var) override
-        {
-            if (AstExprLocal* le = var->as<AstExprLocal>())
-                found |= le->local == local;
-            else
-                var->visit(this);
-        }
-    };
-
     bool regionWritesLocal(AstStat* region, AstLocal* local)
     {
-        LocalWriteVisitor visitor(local);
-        region->visit(&visitor);
-
-        return visitor.found;
+        return localWrites.writesIn(moduleIndex, region, local);
     }
 
     // A proof established by an `assert` statement, and the entry it displaced. Statement lists collect
@@ -4843,12 +4822,13 @@ struct Compiler
     // the same question for the tail of a statement list, which is the region an `assert` proves
     bool bodyWritesLocal(const AstArray<AstStat*>& body, size_t start, AstLocal* local)
     {
-        LocalWriteVisitor visitor(local);
+        for (size_t i = start; i < body.size; ++i)
+        {
+            if (localWrites.writesIn(moduleIndex, body.data[i], local))
+                return true;
+        }
 
-        for (size_t i = start; i < body.size && !visitor.found; ++i)
-            body.data[i]->visit(&visitor);
-
-        return visitor.found;
+        return false;
     }
 
     // Luwu Classes (rfcs/classes): the class `expr` tests a local against, when it is exactly
@@ -8863,6 +8843,8 @@ struct Compiler
 
     // The module's nodes in walk order, from compileOrThrow's walk of the module
     NodeIndex moduleIndex;
+    // Where each local is written, for the proofs that a region doesn't write one
+    LocalWrites localWrites;
     // tryResolveMethodCall's cache of classInlinedBodyKeepsPrivateAccess, per method and class whose private
     // members it was checked against
     struct InlineAccessKey
@@ -9057,6 +9039,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     moduleFacts.facts.push_back(makeFenvUsesFact(getfenvUsed, setfenvUsed));
     moduleFacts.facts.push_back(makeTableShapeFact(tableShapes));
     moduleFacts.facts.push_back(compiler.functionContents.moduleFact());
+    moduleFacts.facts.push_back(compiler.localWrites.moduleFact());
 
     FactsWalk<ErasedFacts> moduleWalk{compiler.moduleIndex, moduleFacts};
     moduleWalk.run(root);
