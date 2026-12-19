@@ -189,6 +189,21 @@ end
 
 assert(Stick().item_max_count == 0)
 
+-- a trait argument can hold function expressions, which capture the primary constructor's parameters
+trait Callback(callback: () -> number)
+    function call(self)
+        return self.callback()
+    end
+end
+
+class Doubler(n: number) implements Callback(function() return n * 2 end)
+end
+
+class Table implements Callback(({ f = function() return 3 end }).f)
+end
+
+assert(Doubler(4):call() == 8 and Doubler(5):call() == 10 and Table():call() == 3)
+
 -- non-constant defaults are fresh per object; metamethods, statics and closures in defaults
 trait Show
     items = {}
