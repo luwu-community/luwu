@@ -17813,3 +17813,51 @@ TEST_CASE("CompileBudgetCountsEveryNodeTheFactsWalkReaches")
     CHECK_THROWS_WITH_AS(Luau::compileOrThrow(bcb, parsed, names, options), "Compiling was stopped by the embedder", Luau::CompileError);
     CHECK_EQ(calls, 3);
 }
+
+// Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): folding a constant comprehension spends a unit of
+// the compile budget per item, so a large one can be stopped
+TEST_CASE("CompileBudgetCountsFoldedComprehensionItems")
+{
+    ScopedFastFlag comprehensions{FFlag::LuwuTableComprehensions, true};
+
+    auto workFor = [](int count)
+    {
+        Luau::CompileBudget budget;
+        Luau::CompileOptions options;
+        options.optimizationLevel = 2;
+        options.budget = &budget;
+        Luau::compile("return { for i = 1, " + std::to_string(count) + " give i * 2 }", options);
+        return budget.work;
+    };
+
+    CHECK_GE(workFor(40) - workFor(10), 30);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the probe for a `match` subject jumps over brackets an
+// outer probe already scanned, so nested subjects lex their tokens a bounded number of times
+TEST_CASE("CompileBudgetNestedMatchSubjectsLexOnce")
+{
+    ScopedFastFlag match{FFlag::DebugLuwuMatchExpressions, true};
+
+    auto workFor = [](int depth)
+    {
+        std::string source = "local function f(t) return 1 end\nreturn ";
+        for (int i = 0; i < depth; ++i)
+            source += "match f(";
+        source += "{";
+        for (int i = 0; i < 5000; ++i)
+            source += "1, ";
+        source += "}";
+        for (int i = 0; i < depth; ++i)
+            source += ") case is 1 then 1 else 0";
+
+        Luau::CompileBudget budget;
+        Luau::CompileOptions options;
+        options.budget = &budget;
+        std::string bytecode = Luau::compile(source, options);
+        REQUIRE_NE(bytecode[0], 0);
+        return budget.work;
+    };
+
+    CHECK_LT(workFor(100), 2 * workFor(1));
+}

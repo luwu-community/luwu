@@ -10315,9 +10315,25 @@ TEST_CASE("DoExpressions")
         {FFlag::LuwuIfLocal, true},
         {FFlag::LuwuDefaultArguments, true},
         {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuClasses, true},
     };
 
-    runConformance("do_expr.luwu");
+    // the class proofs that a `do` expression can end (V202) only run when the compiler optimizes
+    luwu_CompileOptions copts = defaultOptions();
+    SUBCASE("O0")
+    {
+        copts.optimizationLevel = 0;
+    }
+    SUBCASE("O1")
+    {
+        copts.optimizationLevel = 1;
+    }
+    SUBCASE("O2")
+    {
+        copts.optimizationLevel = 2;
+    }
+
+    runConformance("do_expr.luwu", nullptr, nullptr, nullptr, &copts);
 }
 
 TEST_CASE("TableComprehensions")

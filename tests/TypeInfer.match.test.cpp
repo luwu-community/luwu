@@ -20,6 +20,7 @@ LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(LuauSubtypingMissingPropertiesAsNil)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(LuwuTraits)
 
@@ -1308,6 +1309,40 @@ TEST_CASE_FIXTURE(Fixture, "positional_type_test_mistakes_get_one_error")
     CHECK(pattern.errors.empty());
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern that binds names is still only a condition
+// inside a guard, a `give` or a call's argument
+TEST_CASE_FIXTURE(Fixture, "patterns_bind_only_as_conditions_inside_guards_and_gives")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    const std::string prelude = "class P(public a: number) end\nlocal x = P(1)\n";
+    const char* message = "Can't bind names here: an 'is' pattern's '(...)' binds only as the condition of an 'if', 'while', 'when' or 'case'";
+
+    for (const char* body : {
+             "for i = 1, 2 do\n    continue if not (x is P(a))\nend\n",
+             "for i = 1, 2 do\n    continue if x is P(a)\nend\n",
+             "local y = do\n    give x is P(a)\n",
+             "assert(x is P(a))\n",
+             "print(x is P(a))\n",
+         })
+    {
+        INFO(body);
+        ParseResult result = tryParse(prelude + body);
+        REQUIRE_EQ(result.errors.size(), 1);
+        CHECK_EQ(result.errors[0].getMessage(), message);
+    }
+
+    // a comprehension's `when` is a condition, so the pattern binds there
+    ParseResult comprehension = tryParse(prelude + "local t = { for i = 1, 2 when x is P(a) give a }\n");
+    CHECK(comprehension.errors.empty());
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a binding in a pattern can be tested in turn, and the
 // test narrows it
 TEST_CASE_FIXTURE(ClassesFixture, "bindings_in_a_pattern_take_type_tests")
@@ -1719,6 +1754,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "try_around_a_type_test_asks_for_parentheses"
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     CheckResult result = check(R"(
@@ -1763,6 +1800,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "try_with_case_arms_types_like_match")
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     CheckResult result = check(R"(
@@ -1804,6 +1843,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_is_patterns_in_result_positions")
         {FFlag::LuwuDeclareStatements, true},
         // `Error.Context { value = path }` leaves its optional fields out
         {FFlag::LuauSubtypingMissingPropertiesAsNil, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     const char* before = R"(local function read(path: string): Result<string, Error.NotFound<string>>
@@ -1830,6 +1871,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "options_and_results_destructure_by_position"
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::LuwuDestructuring, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     CheckResult result = check(R"(

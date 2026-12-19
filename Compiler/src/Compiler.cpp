@@ -9699,32 +9699,20 @@ struct Compiler
     }
 
     // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): whether the comprehension reads `it`, the table it builds
-    static bool comprehensionReadsTable(AstExprTableComprehension* expr)
+    bool comprehensionReadsTable(AstExprTableComprehension* expr)
     {
-        struct Visitor : AstVisitor
-        {
-            AstLocal* table = nullptr;
-            bool found = false;
-
-            bool visit(AstNode*) override
-            {
-                return !found;
-            }
-
-            bool visit(AstExprLocal* node) override
-            {
-                found = found || node->local == table;
-                return false;
-            }
-        };
-
         if (!expr->it)
             return false;
 
-        Visitor visitor;
-        visitor.table = expr->it;
-        expr->loop->visit(&visitor);
-        return visitor.found;
+        bool found = false;
+        moduleIndex.forEachIn<AstExprLocal>(
+            expr->loop,
+            [&](AstExprLocal* local)
+            {
+                found = found || local->local == expr->it;
+            }
+        );
+        return found;
     }
 
     // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): the trip count of a numeric for whose bounds and step are
@@ -9785,6 +9773,8 @@ struct Compiler
 
         for (int iv = 0; iv < tripCount && foldable; ++iv)
         {
+            spendBudget(range->location);
+
             locstants[var].type = Constant::Type_Number;
             // the first item keeps `from` exactly: `-0 + 0 * step` would be +0
             locstants[var].valueNumber = iv == 0 ? from : from + iv * step;

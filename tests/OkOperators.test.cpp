@@ -346,6 +346,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "an_unused_ok_arm_binding_suggests_the_fallba
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::DebugLuwuOkOperators, true},
         {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     LintResult result = lint(R"(
@@ -609,6 +611,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "ok_guards_narrow_and_arms_see_what_isnt_ok")
         {FFlag::DebugLuwuOkOperators, true},
         {FFlag::LuwuDoExpr, true},
         {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     CheckResult result = check(R"(
@@ -650,6 +654,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "an_ok_match_value_includes_the_ok_part")
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::DebugLuwuOkOperators, true},
         {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     CheckResult result = check(R"(

@@ -3899,6 +3899,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "ArmPositionReadOfAnErrorVariant")
         {FFlag::LuwuGenericNominals, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     LintResult result = lint(R"(

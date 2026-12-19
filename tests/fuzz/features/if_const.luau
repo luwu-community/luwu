@@ -130,6 +130,48 @@ local function for_when(gen: Gen, depth: number): Stmt
     end)
 end
 
+--[=[
+    `while const v = <value or nil> when v % m ~= 0 do ... end`: a `when` chain that fails ends the loop. A counter local
+    gives the value at most `limit` times and nil after, so the loop always ends.
+]=]
+local function while_when(gen: Gen, depth: number): Stmt
+    const counter = gen:fresh("n")
+    const name = gen:fresh("w")
+    const limit = gen.rng:int(1, 4)
+    const modulus = gen.rng:int(2, 4)
+    const value = gen:expr(depth + 1)
+
+    const saved = gen:scope()
+    gen.breakable = true
+    gen:bind(name)
+    const body = gen:block(depth + 1, 3)
+    gen:restore(saved)
+
+    const head = `while const {name} = if {counter} < {limit} then {value.code} else nil when {name} % {modulus} ~= 0 do`
+    const code = `local {counter} = 0\n{head}\n    {counter} += 1\n    {core.indent(body.code, 1)}\nend`
+
+    return core.stmt_of(code, function(env)
+        local count = 0
+        while true do
+            if count >= limit then
+                break
+            end
+            const v = value.eval(env)
+            if v % modulus == 0 then
+                break
+            end
+            count += 1
+            env.vars[name] = v
+            const signal = core.catch(env, { Break = true, Continue = true }, function()
+                body.exec(env)
+            end)
+            if signal and signal.kind == "Break" then
+                break
+            end
+        end
+    end)
+end
+
 return {
     name = "if_const",
     luwu = true,
@@ -138,5 +180,6 @@ return {
         if_const,
         if_const,
         for_when,
+        while_when,
     },
 }
