@@ -263,7 +263,7 @@ TEST_CASE_FIXTURE(Fixture, "EndVisitRunsWhenVisitReturnsFalse")
     CHECK(v.indexOf(block->body.data[1], true) < v.events.size());
 }
 
-TEST_CASE_FIXTURE(Fixture, "EndVisitSkippedWhileUnwinding")
+TEST_CASE_FIXTURE(Fixture, "EndVisitRunsWhileUnwinding")
 {
     AstStatBlock* block = parse("local x = { 1 + 2 }");
 
@@ -271,8 +271,13 @@ TEST_CASE_FIXTURE(Fixture, "EndVisitSkippedWhileUnwinding")
     v.throwAt = AstExprBinary::ClassIndex();
     CHECK_THROWS_AS(block->visit(&v), std::runtime_error);
 
+    // Every node the walk entered is left, the one that threw included, so a visitor's stacks stay balanced
+    size_t visits = 0;
+    size_t ends = 0;
     for (const EndVisitTracking::Event& event : v.events)
-        CHECK(!event.end);
+        (event.end ? ends : visits)++;
+    CHECK(visits == ends);
+    CHECK(v.events.back().node == block);
 }
 
 TEST_SUITE_END();

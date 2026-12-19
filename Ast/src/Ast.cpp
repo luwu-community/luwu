@@ -3,8 +3,6 @@
 
 #include "Luau/Common.h"
 
-#include <exception>
-
 LUAU_FASTFLAG(LuwuDefaultArguments)
 
 namespace Luau
@@ -12,18 +10,16 @@ namespace Luau
 
 namespace
 {
-// Luwu unified AST walk: calls `endVisit` when a node's `visit` returns, on every return path. Skipped while an exception
-// unwinds, so a throwing `endVisit` can't terminate the program.
+// Luwu unified AST walk: calls `endVisit` when a node's `visit` returns, on every return path and while an exception
+// unwinds the walk
 struct AstEndVisitScope
 {
     AstVisitor* visitor;
     AstNode* node;
-    int exceptions = std::uncaught_exceptions();
 
     ~AstEndVisitScope()
     {
-        if (std::uncaught_exceptions() == exceptions)
-            visitor->endVisit(node);
+        visitor->endVisit(node);
     }
 };
 } // namespace
