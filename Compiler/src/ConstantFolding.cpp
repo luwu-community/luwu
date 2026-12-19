@@ -1271,6 +1271,11 @@ struct ConstantFolder
                     analyze(index, children.take(alternative.operand));
             }
         }
+        else if (AstExprPop* expr = node->as<AstExprPop>())
+        {
+            // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): a pop mutates its container, so it's never a constant
+            analyze(expr->expr);
+        }
         else
         {
             // An expression kind this pass doesn't know folds to nothing, but the code in it is still folded
