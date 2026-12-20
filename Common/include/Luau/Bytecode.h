@@ -514,6 +514,7 @@ enum LuauOpcode
     //    Proto::ownerclass instead (see LBC_SELFCLASS_OWNER). A register always holds a class (the VM asserts it).
     // C: 1 at an inline site of a `:` call, 0 everywhere else; only affects the error message. Luwu Traits
     //    (rfcs/classes/traits.md): LBC_SELFCLASS_CLASSMETHOD in a class method's prologue, where A holds the class itself.
+    //    Luwu Tags (rfcs/tags.md): with LBC_SELFCLASS_TAG set for a tag class's method.
     // AUX: string constant index of the method's name, for the error message
     LOP_CHECKSELFCLASS,
 
@@ -563,6 +564,9 @@ enum LuauOpcode
     //   LBC_NEWOBJECT_APPLY - finishes a POD instance (no `__init`) the ALLOC form started, once the site has stored
     //       its trait fields and defaults: A holds the instance and B its class. AUX is the argument count (0 or 1),
     //       and the table of field values, if AUX is 1, is in A + 1. Applying it can run `__index`.
+    //   LBC_NEWOBJECT_TAG - Luwu Tags (rfcs/tags.md): finishes a tag class's construction after the INIT form
+    //       and its CALL: A holds the object `__init` filled in and B its class, and A gets the tag holding the
+    //       object's field. AUX is 0. FIELDS and DEFAULT build a tag class's tag directly.
     LOP_NEWOBJECT,
 
     // GETOBJECTMEMBER: read an instance member at a known offset, for a receiver whose class the
@@ -736,6 +740,14 @@ enum LuauOpcode
     // C: position - 1 (0..254)
     LOP_SETPOSITIONAL,
 
+    // NEWTAG: Luwu Tags (rfcs/tags.md): builds a tag of a tag class holding one value, for `Wins(40)` and for what a tag
+    // class's `__wrap` returned. A nil value takes the field's default. The tag is stored in the TValue, so only a
+    // payload that's boxed (luaY_settag) allocates. The compiler emits it only for a tag class it resolved statically.
+    // A: target register
+    // B: register holding the tag class
+    // C: register holding the value
+    LOP_NEWTAG,
+
     // Enum entry for number of opcodes, not a valid opcode by itself!
     LOP__COUNT
 };
@@ -803,6 +815,7 @@ enum LuauResultGetForm
 #define LBC_NEWOBJECT_FIELDS 2
 #define LBC_NEWOBJECT_ALLOC 3
 #define LBC_NEWOBJECT_APPLY 4
+#define LBC_NEWOBJECT_TAG 5
 
 // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): operand C of LOP_PRESIZETABLE (see LOP_PRESIZETABLE)
 #define LBC_PRESIZE_ITER_ARRAY 0
@@ -845,6 +858,9 @@ enum LuauBytecodeTag
     LBC_CONSTANT_CLASS_SHAPE,
     LBC_CONSTANT_VECTORD,
     LBC_CONSTANT_INTEGER_HEAP,
+    // Luwu Tags (rfcs/tags.md): a bodyless tag's declaration: its name, as a string table index. WIP bytecode
+    // only.
+    LBC_CONSTANT_TAG,
 
     /** WARNING: This must always be last. */
     LBC_CONSTANT__COUNT
@@ -1054,6 +1070,8 @@ enum LuauClassExpectTarget
 // positions. After the parameters, a count, then a member index (counting properties, then methods) and its position - 1
 // for each. Which values read a member's position follows its placement.
 #define LBC_CLASSSHAPE_STATICPOSITIONS (1 << 7)
+// Luwu Tags (rfcs/tags.md): the class is a tag class, whose values are tags. The loader registers it.
+#define LBC_CLASSSHAPE_TAG (1 << 8)
 
 // Luwu Classes (rfcs/classes): operand B of LOP_CHECKSELFCLASS. Instead of naming a register
 // holding the class, take the class from the executing closure's `Proto::ownerclass`.
@@ -1073,6 +1091,9 @@ enum LuauClassExpectTarget
 // Luwu Traits (rfcs/classes/traits.md): operand C of LOP_CHECKSELFCLASS in a class method's prologue (`function f(Self)`),
 // which checks that A holds the class itself rather than one of its objects
 #define LBC_SELFCLASS_CLASSMETHOD 2
+// Luwu Tags (rfcs/tags.md): a bit of operand C of LOP_CHECKSELFCLASS: the class is a tag class, so `self` is a
+// tag. The check accepts objects of the class either way; the bit tells native code which to test for.
+#define LBC_SELFCLASS_TAG 4
 
 // Type table tags
 enum LuauBytecodeType

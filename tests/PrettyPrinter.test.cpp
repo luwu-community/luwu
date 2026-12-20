@@ -19,6 +19,7 @@ LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuTableFunctionFields)
 LUAU_FASTFLAG(LuwuTableFunctionFields)
 LUAU_FASTFLAG(DebugLuwuPoperators)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuauCstAttr)
@@ -2397,6 +2398,29 @@ class Point
     end
     private @native function scaled(self)
         return 100
+    end
+end
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
+// Luwu Tags (rfcs/tags.md)
+TEST_CASE("tag_round_trip")
+{
+    ScopedFastFlag fflags[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    std::string code = R"(
+tag Continue
+export tag class Wins(count: number)
+end
+tag Cats, Dogs
+tag class Meters(value: number)
+    function add(self, other: Meters): Meters
+        return Meters(self.value + other.value)
     end
 end
     )";

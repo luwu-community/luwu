@@ -5,6 +5,7 @@
 #include "lfunc.h"
 #include "linteger.h"
 #include "lstate.h"
+#include "ltag.h"
 #include "lstring.h"
 #include "lua.h"
 #include "ludata.h"
@@ -27,7 +28,8 @@ const char* const luaT_typenames[] = {
 #if LUA_VECTOR_DOUBLE == 0
     "vector",
 #endif
-    "symbol",
+    "none",
+    "tag",
 
     "string",
 
@@ -39,6 +41,7 @@ const char* const luaT_typenames[] = {
     "class",
     "object",
     "integer",
+    "tag",
 
 #if LUA_VECTOR_DOUBLE == 1
     "vector",
@@ -97,7 +100,7 @@ void luaT_init(lua_State* L)
     int i;
     for (i = 0; i < LUA_T_COUNT; i++)
     {
-        L->global->ttname[i] = luaS_new(L, i == LUA_TSYMNONE ? "none" : luaT_typenames[i]);
+        L->global->ttname[i] = luaS_new(L, luaT_typenames[i]);
         luaS_fix(L->global->ttname[i]); // never collect these names
 
         L->global->ttypename[i] = luaS_new(L, luaT_typenames[i]);
@@ -159,6 +162,14 @@ const TValue* luaT_gettmbyobj(lua_State* L, const TValue* o, TMS event)
     case LUA_TOBJECT:
         mt = objectvalue(o)->lclass->instancemetatable;
         break;
+    // Luwu Tags (rfcs/tags.md): a tag class's values have its objects' metamethods
+    case LUA_TTAG:
+    case LUA_TGCTAG:
+    {
+        LuauClass* lclass = luaY_classof(L->global, o);
+        mt = lclass ? lclass->instancemetatable : NULL;
+        break;
+    }
     default:
         mt = L->global->mt[ttype(o)];
     }
@@ -204,9 +215,11 @@ const TString* luaT_objtypenamestr(lua_State* L, const TValue* o)
     if (ttisclass(o) && classvalue(o)->istrait)
         return L->global->traittypename;
 
-    // Luwu builtin classes: an object of one is named after what it is ("bundle", "vec"), not "object"
-    if (ttisobject(o) && objectvalue(o)->lclass->typeofname)
-        return objectvalue(o)->lclass->typeofname;
+    // Luwu builtin classes: an object of one is named after what it is ("bundle", "vec"), not "object". Luwu Tags
+    // (rfcs/tags.md): so is a tag of one, `Some(1)` being "some".
+    LuauClass* lclass = luaY_instanceclass(L->global, o);
+    if (lclass && lclass->typeofname)
+        return lclass->typeofname;
 
     // For all types except userdata and table, a global metatable can be set with a global name override
     if (LuaTable* mt = L->global->mt[ttype(o)])
