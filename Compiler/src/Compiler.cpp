@@ -5787,6 +5787,10 @@ struct Compiler
         checkConstant(shape.className, decl->name->location);
         shape.isTrait = decl->isTrait;
         shape.implementsTraits = decl->implements.size > 0;
+        // Luwu Enums (rfcs/nested-declarations.md): the parser put a variant's trait first in its list
+        shape.isEnum = decl->isEnum;
+        shape.isSealed = decl->isSealed();
+        shape.isVariant = decl->variantOf != nullptr;
 
         // non-null when this class's field defaults are all compile-time constants (see below)
         const std::vector<AstExpr*>* podConstDefaults = classPodConstDefaults.find(decl);

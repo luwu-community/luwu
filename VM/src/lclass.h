@@ -140,6 +140,12 @@ LUAI_FUNC bool luaR_isvminternalfunction(lua_State* L, const Closure* cl);
  */
 LUAI_FUNC bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl);
 
+// Luwu Enums (rfcs/nested-declarations.md): what messages call a class value: "class", "trait" or "enum"
+inline const char* luaR_kindname(const LuauClass* cls)
+{
+    return cls->isenum ? "enum" : cls->istrait ? "trait" : "class";
+}
+
 // Luwu Classes (rfcs/classes): the closure of the Luwu code a VM-internal C function acts for, or NULL
 LUAI_FUNC const Closure* luaR_callinglua(lua_State* L);
 

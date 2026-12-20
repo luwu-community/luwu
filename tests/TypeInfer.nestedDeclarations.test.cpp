@@ -585,6 +585,93 @@ print(label)
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+// Luwu Enums (rfcs/nested-declarations.md): an enum is a trait its variants implement, and a variant enum or trait
+// needs it
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "variants_implement_their_enum")
+{
+    CheckResult result = check(R"(
+enum Shape
+    expect name: string
+
+    function describe(self): string
+        return `shape {self.name}`
+    end
+
+    class Circle(radius: number)
+        name = "circle"
+    end
+
+    enum Polygon
+        class Triangle
+            name = "triangle"
+        end
+    end
+
+    associated class Helper end
+end
+
+trait Error
+    associated enum Blame end
+    variant class NotFound(path: string) end
+end
+
+local shapes: { Shape } = { Shape.Circle(1), Shape.Polygon.Triangle() }
+local label: string = shapes[1]:describe()
+local error: Error = Error.NotFound("a.txt")
+print(label, error, Shape.Helper())
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "only_variants_implement_an_enum")
+{
+    CheckResult result = check(R"(
+enum Shape
+    expect name: string
+
+    class Circle
+        name = "circle"
+    end
+
+    class Square end
+end
+
+class Outside implements Shape
+    name = "outside"
+end
+
+trait Reshaped needs Shape end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+
+    // the variant that doesn't provide what the enum expects
+    CHECK_EQ(result.errors[0].location.begin.line, 8);
+
+    const SealedTraitImplemented* outside = get<SealedTraitImplemented>(result.errors[1]);
+    REQUIRE(outside);
+    CHECK_EQ(outside->user, "Outside");
+    CHECK(outside->traitIsEnum);
+    CHECK_EQ(result.errors[1].location.begin.line, 11);
+
+    const SealedTraitImplemented* reshaped = get<SealedTraitImplemented>(result.errors[2]);
+    REQUIRE(reshaped);
+    CHECK(reshaped->userIsTrait);
+    CHECK_EQ(result.errors[2].location.begin.line, 15);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "typing_enums")
+{
+    checkTypewriting(*this, "", "enum Shape\n    class Circle(radius: number)\n        label = \"\"\n    end\nend", kTypewriterAfter);
+    checkTypewriting(
+        *this, "", "trait Error\n    variant class NotFound(path: string)\n        label = \"\"\n    end\n    associated class Context end\nend", kTypewriterAfter
+    );
+    checkTypewriting(
+        *this, "", "enum Shape\n    associated enum Kind\n        class Round\n            label = \"\"\n        end\n    end\nend", kTypewriterAfter
+    );
+}
+
 // Luwu Nested Declarations (rfcs/nested-declarations.md): classes nested past the constraint generator's recursion limit
 // are too complex to check, instead of overflowing the stack
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "deeply_nested_classes_are_too_complex")
