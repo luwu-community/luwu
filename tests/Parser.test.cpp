@@ -11260,7 +11260,7 @@ TEST_CASE_FIXTURE(Fixture, "enum_and_variant_errors")
         "Make 'X' a variant instead: only the variants declared in trait 'V' can implement it"
     );
     matchParseError("enum E variant associated class A end end", "Remove 'associated': this member is already 'variant'");
-    matchParseError("enum E own variant const Short = class A end end", "Write 'variant own const' instead: " + std::string("modifiers go in the order expect, 'class to implement' or 'trait to implement', public or private, variant or associated, scoped, shared, static or own, final, const"));
+    matchParseError("enum E own variant const Short = class A end end", "Write 'variant own const' instead: " + std::string("modifiers go in the order expect, 'class to implement' or 'trait to implement', public or private, variant or associated, scoped, shared, static or own, final, const, position(n)"));
 }
 
 TEST_CASE_FIXTURE(Fixture, "a_variable_named_enum_is_not_an_enum")
