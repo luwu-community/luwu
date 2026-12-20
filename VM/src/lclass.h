@@ -112,12 +112,16 @@ LUAI_FUNC LuauClass* luaR_newclass(
  */
 LUAI_FUNC void luaR_sealclassshape(lua_State* L, LuauClass* classdef);
 
-/**
- * Luwu Destructuring (rfcs/destructuring.md): makes objects of `classdef` destructurable positionally with `count`
- * positions, for a builder to fill in `positionalmembers` before luaR_sealclassshape. Called once, for a class with a
- * primary constructor.
- */
-LUAI_FUNC void luaR_newpositionalmembers(lua_State* L, LuauClass* classdef, int count);
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): gives the member at `offset`
+// position `position` (from 1), for a builder before luaR_buildpositions
+LUAI_FUNC void luaR_setmemberposition(lua_State* L, LuauClass* classdef, uint32_t offset, int position);
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): builds `positionalmembers` and
+// `valuepositionalmembers` from `memberpositions` by each member's placement. A class with a primary constructor can be
+// destructured positionally even without positions. Raises when two members of a class take one position.
+LUAI_FUNC void luaR_buildpositions(lua_State* L, LuauClass* classdef, bool hasprimaryconstructor);
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): raises when two members of a
+// class that one value reads take one position, or a position before the last has none
+LUAI_FUNC void luaR_checkclasspositions(lua_State* L, const LuauClass* classdef);
 
 // The number of bytes `classdef` owns outside its members-to-offset table, for GC accounting.
 LUAI_FUNC size_t luaR_classsize(const LuauClass* classdef);

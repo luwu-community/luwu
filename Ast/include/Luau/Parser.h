@@ -81,6 +81,7 @@ struct WrittenClassModifier
         Placement,
         Final,
         Const,
+        Position,
     };
 
     Rank rank;
@@ -416,6 +417,12 @@ private:
 
     // Luwu Traits (rfcs/classes/traits.md): reports a member's modifiers written out of order or twice
     void reportClassModifierOrder(const std::vector<WrittenClassModifier>& written);
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md)
+    bool numericalFieldNameFollows(const Lexeme& lexeme);
+    bool classPositionFollows();
+    AstClassPositionModifier parseClassPositionModifier();
+    Name parseClassNumericalFieldName(const std::optional<AstClassPositionModifier>& modifier);
+    void reportClassPositions(const AstStatClass& cls);
 
     // Luwu Traits (rfcs/classes/traits.md): `inherit(own & classes)`, from `inherit`, which a `(` follows
     AstClassInheritPattern* parseClassInheritPattern(bool isTrait);
@@ -531,6 +538,8 @@ private:
     // `allowAttributes` is set for parameter lists only; a `local` or `for` binding cannot carry
     // attributes (an attribute on a local goes above the `local` keyword, on the statement).
     Binding parseBinding(bool isConst = false, bool allowDefault = false, bool allowAttributes = false);
+    // the annotation and default after a binding's name
+    Binding parseBindingAfterName(const Name& name, bool isConst, bool allowDefault, const AstArray<AstAttr*>& attributes);
     AstArray<Position> extractAnnotationColonPositions(const TempVector<Binding>& bindings);
 
     // bindinglist ::= (binding | `...') {`,' bindinglist}
