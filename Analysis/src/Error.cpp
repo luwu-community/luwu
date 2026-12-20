@@ -2052,19 +2052,26 @@ struct ErrorConverter
         if (e.notObject)
             return "'" + e.className + "' has no positions; index it with '[" + std::to_string(e.position + 1) + "]' instead";
 
-        if (!e.parameters)
+        if (!e.positions)
             return "'" + e.className + "' can't be destructured positionally without a primary constructor; take its fields by name with '.{...}'";
 
-        std::string result = "'" + e.className + "' has no position " + std::to_string(e.position + 1) + "; its primary constructor takes ";
-        if (e.parameters->empty())
-            return result + "no parameters";
+        // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the positions objects
+        // can read, which a primary constructor or the fields' `position(n)` gave
+        std::vector<std::string> readable;
+        for (size_t i = 0; i < e.positions->size(); ++i)
+            if (!(*e.positions)[i].empty())
+                readable.push_back("." + std::to_string(i + 1) + " ('" + (*e.positions)[i] + "')");
 
-        result += "only ";
-        for (size_t i = 0; i < e.parameters->size(); ++i)
+        std::string result = "'" + e.className + "' has no position " + std::to_string(e.position + 1) + "; ";
+        if (readable.empty())
+            return result + "its objects have no positions";
+
+        result += readable.size() == 1 ? "its objects have position " : "its objects have positions ";
+        for (size_t i = 0; i < readable.size(); ++i)
         {
             if (i > 0)
-                result += i + 1 == e.parameters->size() ? " and " : ", ";
-            result += "'" + (*e.parameters)[i] + "'";
+                result += i + 1 == readable.size() ? " and " : ", ";
+            result += readable[i];
         }
         return result;
     }
@@ -2576,7 +2583,7 @@ bool ConstructorReadByName::operator==(const ConstructorReadByName& rhs) const
 
 bool PositionalDestructuring::operator==(const PositionalDestructuring& rhs) const
 {
-    return className == rhs.className && position == rhs.position && parameters == rhs.parameters && notObject == rhs.notObject &&
+    return className == rhs.className && position == rhs.position && positions == rhs.positions && notObject == rhs.notObject &&
            inPattern == rhs.inPattern && needsNarrowing == rhs.needsNarrowing && valueName == rhs.valueName;
 }
 
