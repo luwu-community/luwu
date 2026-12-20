@@ -210,6 +210,15 @@ assert(tostring(class.member(Npc, "wave")) == "public inherit(objects) function 
 assert(tostring(class.member(Npc, "max")) == "public shared const max = 100")
 assert(tostring(class.member(Npc, "hp")) == "public hp")
 
+-- a field on the class value that can be reassigned gives a member with its current value each time
+class Counter
+    public static count = 0
+end
+
+local before = class.member(Counter, "count")
+Counter.count = 5
+assert(before.value:get() == 0 and class.member(Counter, "count").value:get() == 5)
+
 -- the listing doesn't depend on the caller: the class's code gets the same public list
 class Secretive
     public shown = 1

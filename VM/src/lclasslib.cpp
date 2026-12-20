@@ -491,10 +491,13 @@ static void pushcachedmember(lua_State* L, LuauClass* cls, int key, PushNew push
     lua_remove(L, -2);
 }
 
-// Pushes the class.Member of the member at `offset` of `cls`: through the class it's created once and kept
+// Pushes the class.Member of the member at `offset` of `cls`: through the class it's created once and kept, unless it's a
+// field on the class value that can be reassigned. That one is created each time so its value is the current one.
 static void pushclassmember(lua_State* L, LuauClass* cls, uint32_t offset, const LuauObject* object)
 {
-    if (object)
+    uint16_t flags = cls->memberflags[offset];
+    bool reassignable = offset >= cls->numberofinstancemembers && (flags & LBC_CLASSMEMBER_FIELD) && !(flags & LBC_CLASSMEMBER_CONST);
+    if (object || reassignable)
         return pushnewclassmember(L, cls, offset, object);
 
     pushcachedmember(L, cls, int(offset) + 1, [&]{ pushnewclassmember(L, cls, offset, NULL); });
