@@ -170,6 +170,8 @@ TypeId instantiateGenericNominal(
     // The class value stays the generic class's: `class<List<number>>` is `List`
     instantiation.relation = templateEtv->relation;
     instantiation.initLocation = templateEtv->initLocation;
+    instantiation.nestedDefinitionLocations = templateEtv->nestedDefinitionLocations;
+    instantiation.path = templateEtv->path;
     instantiation.implementedTraits = templateEtv->implementedTraits;
     instantiation.traitInfo = templateEtv->traitInfo;
     instantiation.traitIntersection = templateEtv->traitIntersection;
