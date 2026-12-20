@@ -4739,6 +4739,49 @@ TEST_CASE("ClassesExportHoistingRepro")
     runConformance("classes_export_hoisting.luwu");
 }
 
+// Luwu Classes (rfcs/classes): a C function of the standard libraries has no member access rights of its own
+// (luaR_accessor), so luaopen_ functions mark every C function they make as a builtin
+static void collectNonBuiltins(lua_State* L, const char* prefix, std::vector<std::string>& found)
+{
+    lua_pushnil(L);
+    while (lua_next(L, -2) != 0)
+    {
+        std::string name = std::string(prefix) + (lua_type(L, -2) == LUA_TSTRING ? lua_tostring(L, -2) : "?");
+        if (lua_iscfunction(L, -1) && !static_cast<const Closure*>(lua_topointer(L, -1))->isbuiltin)
+            found.push_back(name);
+
+        lua_pop(L, 1);
+    }
+}
+
+TEST_CASE("StandardLibraryFunctionsAreBuiltins")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    std::vector<std::string> found;
+    lua_pushvalue(L, LUA_GLOBALSINDEX);
+    collectNonBuiltins(L, "", found);
+    lua_pop(L, 1);
+
+    lua_pushnil(L);
+    while (lua_next(L, LUA_GLOBALSINDEX) != 0)
+    {
+        if (lua_istable(L, -1) && lua_type(L, -2) == LUA_TSTRING)
+        {
+            std::string prefix = std::string(lua_tostring(L, -2)) + ".";
+            collectNonBuiltins(L, prefix.c_str(), found);
+        }
+
+        lua_pop(L, 1);
+    }
+
+    CHECK_MESSAGE(found.empty(), "not builtins: " << (found.empty() ? "" : found[0]));
+}
+
 TEST_CASE("Classes")
 {
     ScopedFastFlag sffs[] = {

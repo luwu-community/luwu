@@ -516,6 +516,8 @@ static const luaL_Reg mathlib[] = {
 */
 int luaopen_math(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     uint64_t seed = lua_encodepointer(L, uintptr_t(L));
     seed ^= time(NULL);
     seed ^= clock();

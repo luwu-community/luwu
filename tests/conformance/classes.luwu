@@ -2281,6 +2281,56 @@ expectpass("a C function callback cannot launder a private field read", function
     assert(string.find(gsubErr, "'secret' is a private member of 'PrivateBypass'", 1, true), gsubErr)
 end)
 
+expectpass("a builtin indexing through __index cannot launder a private field", function()
+    local v = PrivateBypass.make("shh")
+    local proxy = setmetatable({}, { __index = v })
+
+    local ok, err = pcall(string.gsub, "secret", ".+", proxy)
+    assert(not ok, "string.gsub read a private field through an __index table")
+    assert(string.find(err, "'secret' is a private member of 'PrivateBypass'", 1, true), err)
+
+    local direct, directErr = pcall(function()
+        return string.gsub("secret", ".+", proxy)
+    end)
+    assert(not direct, "string.gsub read a private field through an __index table")
+    assert(string.find(directErr, "'secret' is a private member of 'PrivateBypass'", 1, true), directErr)
+end)
+
+expectpass("a coroutine whose body is a builtin cannot launder a private field or constructor", function()
+    local v = PrivateBypass.make("shh")
+    local proxy = setmetatable({}, { __index = v })
+
+    local ok, err = pcall(coroutine.wrap(string.gsub), "secret", ".+", proxy)
+    assert(not ok, "a coroutine running string.gsub read a private field")
+    assert(string.find(err, "'secret' is a private member of 'PrivateBypass'", 1, true), err)
+
+    local constructed, value = coroutine.wrap(pcall)(PrivateBypass, "hax")
+    assert(not constructed, "a coroutine running pcall constructed a class with a private constructor")
+    assert(string.find(value, "the constructor of 'PrivateBypass' is private", 1, true), value)
+
+    local resumed, result, ctorErr = coroutine.resume(coroutine.create(pcall), PrivateBypass, "hax")
+    assert(resumed and not result, "a coroutine running pcall constructed a class with a private constructor")
+    assert(string.find(ctorErr, "the constructor of 'PrivateBypass' is private", 1, true), ctorErr)
+end)
+
+class PrivateThroughBuiltins private (secret: string)
+    private const secret
+
+    public function reveal(s: string)
+        local v = PrivateThroughBuiltins(s)
+        local proxy = setmetatable({}, { __index = v })
+        local read = string.gsub("secret", ".+", proxy)
+        local built = coroutine.wrap(pcall)(PrivateThroughBuiltins, "inner")
+        return read, built
+    end
+end
+
+expectpass("a builtin keeps the rights of the class code that called it", function()
+    local read, built = PrivateThroughBuiltins.reveal("shh")
+    assert(read == "shh")
+    assert(built == true)
+end)
+
 expectpass("native code reading a private member through the C API is allowed", function()
     local v = PrivateBypass.make("shh")
 
@@ -2292,6 +2342,11 @@ expectpass("native code reading a private member through the C API is allowed", 
     -- since a builtin performs no access of its own.
     assert(pluginReadMember(v, "secret") == "shh")
     assert(pluginReadMemberOnNewThread(v, "secret") == "shh")
+
+    -- a builtin between Luwu code and the native function doesn't take the native function's rights away
+    local ok, read = pcall(pluginReadMember, v, "secret")
+    assert(ok and read == "shh", read)
+    assert(coroutine.wrap(pluginReadMember)(v, "secret") == "shh")
 
     -- public members read the same way, of course
     assert(pluginReadMember(PrimaryCat("Taz", 14), "name") == "Taz")

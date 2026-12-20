@@ -105,6 +105,17 @@ LUAI_FUNC bool luaR_closureisinit(const LuauClass* classdef, const Closure* cl);
 LUAI_FUNC bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl);
 
 /**
+ * The closure whose rights a member access made now has. That is the running Lua function, or the running C function
+ * when an embedder pushed it with the C API. A builtin (Closure::isbuiltin) acts on behalf of the frame below it, and a coroutine on
+ * behalf of the thread that resumed it. When only builtins are running the result is one of them, which may access
+ * nothing private. NULL means native code is using the C API with no function running.
+ */
+LUAI_FUNC const Closure* luaR_accessor(lua_State* L);
+
+// Whether `cl`, a result of luaR_accessor, is native code: an embedder may read any member (see luaR_checkprivateaccess)
+LUAI_FUNC bool luaR_isnativeaccessor(const Closure* cl);
+
+/**
  * Errors (via luaG_privateaccesserror) if the member at `offset` is private and `cl` is not one
  * of `classdef`'s own methods, or (via luaG_blockedinitaccesserror) if it is `__init`
  * (LBC_CLASSMEMBER_INITBLOCKED), whoever `cl` is. `key` is only used for the error message.

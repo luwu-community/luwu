@@ -2,6 +2,7 @@
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #include "lualib.h"
 
+#include "lstate.h"
 #include "lstring.h"
 #include "lnumutils.h"
 
@@ -1681,6 +1682,8 @@ static void createmetatable(lua_State* L)
 */
 int luaopen_string(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     luaL_register(L, LUA_STRLIBNAME, strlib);
     createmetatable(L);
 

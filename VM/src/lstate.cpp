@@ -103,6 +103,7 @@ static void preinit_state(lua_State* L, global_State* g)
     L->activememcat = 0;
     L->userdata = NULL;
     L->statechangecb = NULL;
+    L->resumer = NULL;
 }
 
 static void close_state(lua_State* L)
@@ -300,6 +301,7 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
 
     g->gcstats = GCStats();
     g->lastprotoid = 1;
+    g->openingbuiltins = 0;
 
 #ifdef LUAI_GCMETRICS
     g->gcmetrics = GCMetrics();
