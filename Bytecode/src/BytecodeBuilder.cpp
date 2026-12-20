@@ -1127,6 +1127,12 @@ void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) con
         shapeFlags |= LBC_CLASSSHAPE_TRAIT;
     if (cs.implementsTraits)
         shapeFlags |= LBC_CLASSSHAPE_IMPLEMENTS;
+    if (cs.isEnum)
+        shapeFlags |= LBC_CLASSSHAPE_ENUM;
+    if (cs.isSealed)
+        shapeFlags |= LBC_CLASSSHAPE_SEALED;
+    if (cs.isVariant)
+        shapeFlags |= LBC_CLASSSHAPE_VARIANT;
     if (!cs.expectTargets.empty())
         shapeFlags |= LBC_CLASSSHAPE_EXPECTTARGETS;
     writeVarInt(ss, shapeFlags);
@@ -2419,7 +2425,7 @@ void BytecodeBuilder::dumpConstant(std::string& result, int k, bool detailed) co
         formatAppend(
             result,
             "%s %.*s (props: %zu, methods: %zu)",
-            cs.isTrait ? "trait" : "class",
+            cs.isEnum ? "enum" : cs.isTrait ? "trait" : "class",
             int(str.length),
             str.data,
             cs.propertyNames.size(),

@@ -4784,6 +4784,18 @@ TEST_CASE("NestedDeclarations")
     runConformance("nested_declarations.luwu");
 }
 
+// Luwu Enums (rfcs/nested-declarations.md): enums, which only their variants implement, and `variant` in traits
+TEST_CASE("Enums")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    runConformance("enums.luwu");
+}
+
 // Luwu Traits (rfcs/classes/traits.md): private access survives inlining, which only -O2 does
 TEST_CASE("TraitsPrivateInlining")
 {
