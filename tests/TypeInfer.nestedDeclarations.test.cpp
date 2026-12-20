@@ -563,6 +563,28 @@ TEST_CASE_FIXTURE(NestedDeclarationsFixture, "typing_nested_declarations")
     );
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a class implementing a nested trait gets the members of the
+// traits it needs
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "nested_traits_need_their_outer_trait")
+{
+    CheckResult result = check(R"(
+trait Shape
+    function describe(self): string
+        return "shape"
+    end
+
+    trait Polygon needs Shape
+        class Triangle implements Shape.Polygon end
+    end
+end
+
+local label: string = Shape.Polygon.Triangle():describe()
+print(label)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 // Luwu Nested Declarations (rfcs/nested-declarations.md): classes nested past the constraint generator's recursion limit
 // are too complex to check, instead of overflowing the stack
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "deeply_nested_classes_are_too_complex")

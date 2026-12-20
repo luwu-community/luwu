@@ -341,4 +341,13 @@ assert(class.parent(Group.Name) == Group and class.parent(Group.In.D) == Group.I
 assert(not pcall(function() return Group.GroupName end))
 assert(class.name(Group.In.D) == "Deep")
 
+-- a class nested in a nested trait can implement it by its path while the outer trait is still being built
+trait Tree
+    trait Branch
+        class Leaf implements Tree.Branch end
+    end
+end
+
+assert(class.implements(Tree.Branch.Leaf(), Tree.Branch))
+
 return "OK"

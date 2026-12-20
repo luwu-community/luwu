@@ -72,6 +72,20 @@ static bool isTraitRecord(const ClassDeclRecord* record)
     return type && type->traitInfo;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): adds `decl` to `traits` when it's a trait. Luwu Nested Declarations
+// (rfcs/nested-declarations.md): so are the traits declared in its body, which the block prototypes with it.
+static void collectTraits(AstStatClass* decl, std::vector<AstStatClass*>& traits)
+{
+    if (decl->isTrait)
+        traits.push_back(decl);
+
+    for (const AstClassNestedDeclaration& nested : decl->nestedDeclarations)
+    {
+        if (nested.classDecl)
+            collectTraits(nested.classDecl, traits);
+    }
+}
+
 // Luwu Traits (rfcs/classes/traits.md): finds a `Self` in the annotations it visits
 struct NamesSelf : AstVisitor
 {
@@ -3057,8 +3071,7 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
         else if (auto classDecl = stat->as<AstStatClass>())
         {
             prototypeClass(scope, classDecl, typeNameLocations, /* declared= */ false);
-            if (classDecl->isTrait)
-                traits.push_back(classDecl);
+            collectTraits(classDecl, traits);
         }
         else if (auto declaredClass = stat->as<AstStatDeclareClass>())
         {
@@ -3067,8 +3080,7 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
                 continue;
 
             prototypeClass(scope, declaredClass->shape, typeNameLocations, /* declared= */ true);
-            if (declaredClass->shape->isTrait)
-                traits.push_back(declaredClass->shape);
+            collectTraits(declaredClass->shape, traits);
         }
     }
 
