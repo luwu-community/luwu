@@ -3584,6 +3584,14 @@ void TypeChecker2::visit(AstStatClass* stat)
                         reportError(GenericError{format("Metamethod '%s' must return a number", name)}, location);
                     break;
                 }
+
+                // Luwu Tags (rfcs/tags.md): what `__wrap` returns becomes the tag's field, so it has to fit the field's type
+                const AstClassProperty* field = stat->tagKind == AstTagKind::Class && method->functionName == "__wrap" ? stat->tagField() : nullptr;
+                if (ret && field && field->ty)
+                {
+                    const AstExprFunction* fn = method->function;
+                    testIsSubtype(follow(*ret), lookupAnnotation(field->ty), fn->returnAnnotation ? fn->returnAnnotation->location : location);
+                }
             }
         }
         else

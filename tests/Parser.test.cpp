@@ -11165,6 +11165,16 @@ TEST_CASE_FIXTURE(Fixture, "tag_declaration_errors")
     CHECK_EQ(onlyError("tag class Ping() end"), "Write 'tag Ping' instead: a tag class without a field can only make one value");
     CHECK_EQ(onlyError("tag class Ping end"), "Write 'tag Ping' instead: a tag class without a field can only make one value");
 
+    // Luwu Tags (rfcs/tags.md): a tag class constructs through `__wrap`, which has no `self`
+    CHECK_EQ(
+        onlyError("tag class Celsius\n    value: number\n    function __init(self, d) self.value = d end\nend"),
+        "Tag classes can't define '__init': define '__wrap', which takes the call's arguments and returns the value the tag holds"
+    );
+    CHECK(onlyError("tag class Celsius\n    value: number\n    function __wrap(self, d) return d end\nend").find("'__wrap' can't take 'self'") == 0);
+    CHECK(onlyError("tag class Celsius(value: number)\n    function __wrap(d) return d end\nend").find("A tag class with '__wrap' declares its field") == 0);
+    CHECK_EQ(onlyError("class Celsius\n    value: number\n    function __wrap(d) return d end\nend"), "Only tag classes can define '__wrap'");
+    CHECK(tryParse("tag class Celsius\n    value: number\n    function __wrap(d) return d end\nend").errors.empty());
+
     // Static members and restated parameters aren't fields
     CHECK(tryParse("tag class Meters(value: number)\n    value: number\n    static unit = \"m\"\nend").errors.empty());
 }

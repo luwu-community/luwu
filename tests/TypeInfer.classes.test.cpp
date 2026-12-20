@@ -10435,6 +10435,42 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_are_class_types")
     CHECK_EQ("Meters", toString(requireType("m")));
 }
 
+// Luwu Tags (rfcs/tags.md): calling a tag class with `__wrap` takes `__wrap`'s arguments, and `__wrap` returns the field
+TEST_CASE_FIXTURE(ClassesFixture, "tag_classes_construct_through_wrap")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+        tag class Celsius
+            value: number
+
+            function __wrap(degrees: number): number
+                return degrees
+            end
+        end
+
+        local c = Celsius(21.47)
+        local v: number = c.value
+        local bad = Celsius("hot")
+
+        tag class Named
+            value: number
+
+            function __wrap(text: string): string
+                return text
+            end
+        end
+        print(c, v, bad, Named)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ("Celsius", toString(requireType("c")));
+    // the argument `__wrap` doesn't take
+    CHECK_EQ(result.errors[0].location.begin.line, 11);
+    // the value `__wrap` returns doesn't fit the field
+    CHECK_EQ(result.errors[1].location.begin.line, 16);
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "tags_nest_in_class_bodies")
 {
     ScopedFastFlag flags[] = {{FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}, {FFlag::LuwuGenericNominals, true}};

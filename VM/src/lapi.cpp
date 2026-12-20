@@ -1861,6 +1861,15 @@ void lua_newobject(lua_State* L, int idx)
         return;
     }
 
+    // Luwu Tags (rfcs/tags.md): a tag class's values are tags, which its compiled constructor builds, through `__wrap`
+    // when it has one. The constructor belongs to the class, so a private constructor lets it through.
+    if (classdef->tagid >= 0 && classdef->constructor)
+    {
+        setclvalue(L, cls, classdef->constructor);
+        lua_call(L, nargs, 1);
+        return;
+    }
+
     // Construction runs here instead of through the class's `__call`. Doing it here skips the private
     // constructor check, because the embedder is trusted. It also reads `__init` by offset rather than
     // as a member, since `__init` is never readable by name. The object replaces the class in its stack

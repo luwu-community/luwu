@@ -237,12 +237,12 @@ for _ = 1, 3 do
     assert(isWins(Wins(1)) and not isWins(Continue) and not isWins(Meters(1)))
 end
 
--- `__init` fills in the field, and the value is the tag holding it
+-- `__wrap` takes the call's arguments and returns the value the tag holds
 tag class Celsius
     value: number
 
-    function __init(self, degrees: number)
-        self.value = math.floor(degrees * 10) / 10
+    function __wrap(degrees: number): number
+        return math.floor(degrees * 10) / 10
     end
 end
 
@@ -251,6 +251,37 @@ assert(Celsius(21.47).value == 21.4)
 assert(type(Celsius(1)) == "tag")
 local ok, built = pcall(Celsius, 5)
 assert(ok and built == Celsius(5))
+
+-- `__wrap` can take several arguments and pack them into the one field
+tag class Rgb
+    rgb: u32
+
+    function __wrap(r: u8, g: u8, b: u8): u32
+        const red = integer.lshift(integer.cast(r, integer.u32), 16int)
+        const green = integer.lshift(integer.cast(g, integer.u32), 8int)
+        return integer.bor(integer.bor(red, green), integer.cast(b, integer.u32))
+    end
+
+    function red(self): u8
+        return integer.cast(integer.rshift(self.rgb, 16int), integer.u8)
+    end
+end
+
+const teal = Rgb(0u8, 128u8, 128u8)
+assert(type(teal) == "tag" and teal.rgb == 32896u32 and teal:red() == 0u8)
+assert(teal == Rgb(0u8, 128u8, 128u8) and teal ~= Rgb(1u8, 128u8, 128u8))
+assert(Rgb(255u8, 0u8, 0u8):red() == 255u8)
+
+-- a call the compiler can't see through runs the class's constructor, which calls `__wrap` the same way
+const constructors = { Rgb }
+assert(constructors[1](0u8, 128u8, 128u8) == teal)
+local wrapped_ok, wrapped = pcall(Rgb, 0u8, 128u8, 128u8)
+assert(wrapped_ok and wrapped == teal)
+local function forward(...)
+    return Rgb(...)
+end
+assert(forward(0u8, 128u8, 128u8) == teal)
+assert(({ [teal] = "teal" })[Rgb(0u8, 128u8, 128u8)] == "teal")
 
 -- Traits that add nothing to each value: functions, statics and what's expected
 trait Describe

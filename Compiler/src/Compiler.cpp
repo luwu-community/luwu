@@ -306,6 +306,20 @@ static uint32_t classScopedValueSlot(AstStatClass* decl, const AstClassProperty*
     return 0;
 }
 
+// Luwu Tags (rfcs/tags.md): the `__wrap` of a tag class, which a call on the class runs to get the value the tag holds;
+// nullptr when it has none
+static AstExprFunction* tagWrapFunction(AstStatClass* decl)
+{
+    if (decl->tagKind != AstTagKind::Class)
+        return nullptr;
+
+    for (const AstClassMember& member : decl->members)
+        if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && method->functionName == "__wrap")
+            return method->function;
+
+    return nullptr;
+}
+
 struct Compiler
 {
     struct RegScope;
@@ -4177,6 +4191,13 @@ struct Compiler
         if (!decl)
             return false;
 
+        // Luwu Tags (rfcs/tags.md): `Color(r, g, b)` on a tag class with `__wrap`
+        if (tagWrapFunction(*decl))
+        {
+            compileNewTagWrap(expr, target);
+            return true;
+        }
+
         const AstClassMethod* init = findClassInit(*decl);
 
         // A primary constructor compiles to a synthesized `__init` that isn't a member of the AST
@@ -4218,6 +4239,78 @@ struct Compiler
 
         compileNewObjectInit(expr, target);
         return true;
+    }
+
+    // Luwu Tags (rfcs/tags.md): `Color(r, g, b)` on a tag class with `__wrap`. `__wrap(r, g, b)` gives one value, and
+    // NEWOBJECT's FIELDS form makes the tag holding it, the way `Wins(40)` makes one from its argument. At -O2 the body
+    // of `__wrap` is inlined here, so a tag costs what the body does. Otherwise the call reads `__wrap` off the class.
+    void compileNewTagWrap(AstExprCall* expr, uint8_t target)
+    {
+        RegScope rs(this);
+
+        size_t argCount = expr->args.size;
+        bool multRetLast = argCount > 0 && isExprMultRet(expr->args.data[argCount - 1]);
+        size_t fixedCount = multRetLast ? argCount - 1 : argCount;
+
+        // base gets the tag, `__wrap` sits above it with its arguments, and its result lands where FIELDS reads the
+        // field
+        uint8_t base = allocReg(expr, unsigned(2 + argCount));
+
+        AstExpr* callee = unwrapGroups(expr->func);
+        AstStatClass* decl = classBindingOf(expr->func);
+        AstExprFunction* wrap = decl ? tagWrapFunction(decl) : nullptr;
+        Function* wrapInfo = wrap ? functions.find(wrap) : nullptr;
+
+        bool inlined = options.optimizationLevel >= 2 && wrapInfo && wrapInfo->canInline && classFunctionInlinesHere(expr, decl, wrap, "__wrap") &&
+                       tryCompileInlinedCall(
+                           expr,
+                           wrap,
+                           uint8_t(base + 1),
+                           1,
+                           /* multRet= */ false,
+                           FInt::LuauCompileInlineThreshold,
+                           FInt::LuauCompileInlineThresholdMaxBoost,
+                           FInt::LuauCompileInlineDepth
+                       );
+
+        if (inlined)
+        {
+            uint8_t inlinedClassReg = compileClassOperand(callee, rs);
+            setDebugLine(expr);
+            bytecode.emitABC(LOP_NEWOBJECT, base, inlinedClassReg, LBC_NEWOBJECT_FIELDS);
+            bytecode.emitAux(1);
+
+            if (base != target)
+                bytecode.emitABC(LOP_MOVE, target, base, 0);
+            return;
+        }
+
+        uint8_t classReg = compileClassOperand(callee, rs);
+
+        BytecodeBuilder::StringRef wrapName = sref(names.getOrAdd("__wrap"));
+        int32_t wrapCid = bytecode.addConstantString(wrapName);
+        if (wrapCid < 0)
+            CompileError::raise(expr->location, "Exceeded constant limit; simplify the code to compile");
+
+        setDebugLine(expr);
+        bytecode.emitABC(LOP_GETTABLEKS, uint8_t(base + 1), classReg, uint8_t(BytecodeBuilder::getStringHash(wrapName)));
+        bytecode.emitAux(wrapCid);
+
+        for (size_t i = 0; i < fixedCount; ++i)
+            compileExprTemp(expr->args.data[i], uint8_t(base + 2 + i));
+
+        bool multCall = multRetLast && compileExprTempMultRet(expr->args.data[argCount - 1], uint8_t(base + 2 + fixedCount));
+
+        setDebugLine(expr);
+        bytecode.emitABC(LOP_CALL, uint8_t(base + 1), multCall ? 0 : uint8_t(argCount + 1), 2);
+
+        // the call may have reused the class operand's register, so it's read again
+        uint8_t tagClassReg = compileClassOperand(callee, rs);
+        bytecode.emitABC(LOP_NEWOBJECT, base, tagClassReg, LBC_NEWOBJECT_FIELDS);
+        bytecode.emitAux(1);
+
+        if (base != target)
+            bytecode.emitABC(LOP_MOVE, target, base, 0);
     }
 
     // Luwu Classes (rfcs/classes): `Class(args)` through NEWOBJECT's INIT form. NEWOBJECT lays out `__init`'s frame above
@@ -4404,6 +4497,7 @@ struct Compiler
     // - A primary constructor stores its fields directly (FIELDS, or ALLOC for a class with traits), or calls the
     //   `__init` synthesized from it when an initializer can't move (a function literal).
     // - An explicit `__init` is called with the constructor's arguments (INIT).
+    // - A tag class's `__wrap` is called with them, and its result becomes the tag (compileNewTagWrap).
     // - A class without `__init` takes the POD constructor's steps (tryCompileNewObjectPod).
     void compileClassConstructor(AstStatClass* decl)
     {
@@ -4418,7 +4512,11 @@ struct Compiler
         bool hasInit = decl->primaryConstructor || findClassInit(decl);
         bool expanded = decl->primaryConstructor && tryCompileNewObjectFieldParameters(construction, decl, object);
 
-        if (!expanded && hasInit)
+        if (tagWrapFunction(decl))
+        {
+            compileNewTagWrap(construction, object);
+        }
+        else if (!expanded && hasInit)
         {
             compileNewObjectInit(construction, object);
         }
@@ -11951,8 +12049,8 @@ struct Compiler
         }
 
         // Luwu Classes (rfcs/classes): the constructor of the class `node`, the function a call on the class runs. Its
-        // parameters are the primary constructor's, an explicit `__init`'s (`...` when `__init` takes `...`), or the POD
-        // constructor's argument table. Its body is empty here: compileClassConstructor compiles `construction`, a call
+        // parameters are the primary constructor's, an explicit `__init`'s (`...` when `__init` takes `...`), a tag class's
+        // `__wrap`'s, or the POD constructor's argument table. Its body is empty here: compileClassConstructor compiles `construction`, a call
         // of the class with those parameters, the way a call site in the class's module would.
         void buildConstructor(AstStatClass* node, AstExprFunction* init)
         {
@@ -11971,8 +12069,15 @@ struct Compiler
                     params.push_back(buildSynthesizedLocal(source.data[i]->name.value, source.data[i]->location, functionDepth));
             };
 
+            // Luwu Tags (rfcs/tags.md): `__wrap` has no `self`, so all of its parameters are the constructor's
+            AstExprFunction* wrap = tagWrapFunction(node);
+
             if (node->primaryConstructor)
                 addParams(node->primaryConstructor->args, 0);
+            else if (wrap && wrap->vararg)
+                vararg = true;
+            else if (wrap)
+                addParams(wrap->args, 0);
             else if (init && init->vararg)
                 vararg = true;
             else if (init)

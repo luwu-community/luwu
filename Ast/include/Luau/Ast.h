@@ -1814,6 +1814,9 @@ public:
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the member of the outer class that holds a nested class:
     // `Node` for `List.Node`, `Argument` for `own const Argument = class InvalidArgument`
     const char* memberName() const;
+    // Luwu Tags (rfcs/tags.md): the field a tag class declares in its body, which its tags hold; nullptr when it
+    // declares none there
+    const AstClassProperty* tagField() const;
 };
 
 // Luwu Traits (rfcs/classes/traits.md): a class's or trait's members by name, from one pass over its body, for the checks
@@ -1849,6 +1852,8 @@ public:
     bool hasConstructor = false;
     // a `__create` that isn't an expectation
     bool definesCreate = false;
+    // Luwu Tags (rfcs/tags.md): a `__wrap`, which only a tag class defines
+    bool definesWrap = false;
     // an expected `__init`
     bool expectsInit = false;
 

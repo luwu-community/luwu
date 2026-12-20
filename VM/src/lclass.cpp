@@ -87,6 +87,7 @@ LuauClass* luaR_newclass(
     classdef->numberofallmembers = numberofinstancemembers + numberofstaticmembers;
     classdef->numberofobjectmembers = classdef->numberofallmembers;
     classdef->hascustominit = false;
+    classdef->haswrap = false;
     classdef->initoffset = 0;
     classdef->hasprimaryinit = false;
     classdef->memberflags = NULL;
@@ -665,7 +666,7 @@ bool luaR_prepareclasscall(lua_State* L, StkId func, StkId argtop)
     if (luaR_hasprivateconstructor(classdef))
         luaR_checkprivateconstructor(L, classdef, luaR_callinglua(L));
 
-    bool podconstructor = !classdef->hascustominit;
+    bool podconstructor = !classdef->hascustominit && !classdef->haswrap;
     if (podconstructor && argtop - func > 2)
         luaR_podargumentcounterror(L, classdef);
 
@@ -942,6 +943,10 @@ void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValu
         // A primary constructor's `__init` only assigns fields from its parameters, so a construction
         // site is allowed to do that itself and skip the call (LOP_NEWOBJECT's FIELDS form).
         classdef->hasprimaryinit = (classdef->memberflags[offsetint] & LBC_CLASSMEMBER_PRIMARYINIT) != 0;
+    }
+    else if (name == luaS_newlstr(L, "__wrap", 6))
+    {
+        classdef->haswrap = true;
     }
     else if (name == luaS_newlstr(L, "__defaults", 10))
     {

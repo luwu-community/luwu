@@ -752,6 +752,8 @@ typedef struct LuauClass
     // class's constructor (`ClassName(...)`) calls `__init(self, ...)`
     // instead of the default POD table-copy constructor.
     bool hascustominit;
+    // Luwu Tags (rfcs/tags.md): a tag class's `__wrap` is set, so a call on the class passes its arguments to `__wrap`
+    bool haswrap;
 
     // The member offset of `__init` (index `staticmembers` with it minus `numberofinstancemembers`).
     // Every class has an `__init` member; its slot holds a closure only when `hascustominit` is set.

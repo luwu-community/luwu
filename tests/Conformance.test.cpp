@@ -9088,6 +9088,7 @@ TEST_CASE("Tags")
         {FFlag::DebugLuwuTags, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuIntegers, true},
     };
 
     runConformance("tags.luwu");

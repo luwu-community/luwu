@@ -14,6 +14,9 @@ enum class ClassMemberNameKind : uint8_t
     Constructor,
     // `__create` and `__implemented`, which a trait defines for itself
     TraitHook,
+    // Luwu Tags (rfcs/tags.md): `__wrap`, which a call on a tag class runs with its arguments. It returns the value the
+    // tag holds, and no `self` exists while it runs.
+    TagFactory,
     // an operator the VM finds on the object's class by name, like `__tostring` or `__add`
     Metamethod,
     // a metamethod of tables that a class or trait can't define, like `__index`

@@ -2283,7 +2283,8 @@ void ConstraintGenerator::prototypeClass(
 
     // A primary constructor counts here too: its `__init` is synthesized from the parameter
     // list, so neither it nor the constructor is the POD table constructor below.
-    bool hasCustomInit = memberIndex.hasConstructor;
+    // Luwu Tags (rfcs/tags.md): a tag class's `__wrap` is its constructor too, known once its signature is (visitClass)
+    bool hasCustomInit = memberIndex.hasConstructor || (classDecl->tagKind == AstTagKind::Class && memberIndex.definesWrap);
 
     // Blocked alongside ctorTy, and filled in with it once the parameters resolve.
     TypeId primaryInitTy = nullptr;
@@ -5060,6 +5061,24 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                         TypePackId ctorRets = method.function->returnAnnotation ? createSig->retTypes : arena->addTypePack({classDeclRecord->ty});
                         TypeId ctor = constructorFromSignature(
                             *arena, builtinTypes, *createSig, /* replacesObject */ false, ctorRets, createSig->generics, createSig->genericPacks
+                        );
+                        emplaceType<BoundType>(asMutable(follow(classDeclRecord->ctorTy)), ctor);
+                    }
+
+                    // Luwu Tags (rfcs/tags.md): calling a tag class calls `__wrap` with the same arguments and returns a tag
+                    // of the class. TypeChecker2 checks that what `__wrap` returns fits the tag's field.
+                    bool isTagWrap = statClass->tagKind == AstTagKind::Class && method.functionName == "__wrap";
+                    const FunctionType* wrapSig = isTagWrap ? get<FunctionType>(follow(sig.signature)) : nullptr;
+                    if (wrapSig && classDeclRecord->ctorTy && is<BlockedType>(follow(classDeclRecord->ctorTy)))
+                    {
+                        TypeId ctor = constructorFromSignature(
+                            *arena,
+                            builtinTypes,
+                            *wrapSig,
+                            /* replacesObject */ false,
+                            arena->addTypePack({classDeclRecord->ty}),
+                            wrapSig->generics,
+                            wrapSig->genericPacks
                         );
                         emplaceType<BoundType>(asMutable(follow(classDeclRecord->ctorTy)), ctor);
                     }

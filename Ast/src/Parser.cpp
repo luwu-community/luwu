@@ -5200,8 +5200,15 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                                                                          : ClassMemberName_InClasses;
                 bool misplaced = special && special->kind != ClassMemberNameKind::Internal && (special->scopes & scopeHere) == 0;
 
-                // Luwu Tags (rfcs/tags.md): a name classes take but tag classes don't (`__eq`)
-                if (misplaced && tagKind == AstTagKind::Class && (special->scopes & ClassMemberName_InClasses))
+                // Luwu Tags (rfcs/tags.md): the names classes take but tag classes don't, `__init` and `__eq`
+                if (misplaced && tagKind == AstTagKind::Class && name.name == "__init")
+                {
+                    report(
+                        name.location,
+                        "Tag classes can't define '__init': define '__wrap', which takes the call's arguments and returns the value the tag holds"
+                    );
+                }
+                else if (misplaced && tagKind == AstTagKind::Class && (special->scopes & ClassMemberName_InClasses))
                 {
                     report(
                         name.location,
@@ -5211,7 +5218,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 }
                 else if (misplaced)
                 {
-                    const char* where = isTrait ? "classes" : "traits";
+                    const char* where = special->scopes == ClassMemberName_InTags ? "tag classes" : isTrait ? "classes" : "traits";
                     const char* hint = name.name == "__create" ? "; did you mean '__init'?" : "";
                     report(name.location, "Only %s can define '%s'%s", where, name.name.value, hint);
                 }
@@ -5264,6 +5271,20 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     // class's constructor. Once its parameter list is closed, it must take `self` as its first parameter.
                     if (!hasSelfParameter(*body) && body->argLocation)
                         report(name.location, "'__init' must take 'self' as its first parameter");
+                }
+                else if (name.name == "__wrap")
+                {
+                    // Luwu Tags (rfcs/tags.md): `Color(r, g, b)` calls `__wrap(r, g, b)` and wraps what it returns. No
+                    // tag exists while it runs, and the parameter list a primary constructor gives would be a second
+                    // signature for the same call.
+                    if (hasSelfParameter(*body))
+                        report(name.location, "'__wrap' can't take 'self': it runs before the tag exists and returns the value the tag holds");
+                    else if (primaryConstructor)
+                        report(
+                            name.location,
+                            "A tag class with '__wrap' declares its field in its body; remove the parameter list on line %d",
+                            primaryConstructor->argLocation.begin.line + 1
+                        );
                 }
                 else if (special && special->kind == ClassMemberNameKind::ForbiddenMetamethod)
                     report(name.location, "%s cannot define '%s' as a metamethod", isTrait ? "Traits" : "Classes", name.name.value);
