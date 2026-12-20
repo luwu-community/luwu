@@ -330,6 +330,13 @@ struct CommentTarget
 // Collects every comment target (see above), keyed the way the builders key the objects for them
 struct TargetCollector : AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md):
+    // the library works on the code as written, not the clauses a pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     const CstNodeMap& cst;
     std::vector<CommentTarget> targets;
 
@@ -2822,6 +2829,13 @@ struct Query
 // told otherwise.
 struct ChildCollector : AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md):
+    // the library works on the code as written, not the clauses a pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     AstNode* self;
     std::vector<AstNode*>* children;
 

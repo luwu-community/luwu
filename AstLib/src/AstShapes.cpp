@@ -1172,6 +1172,13 @@ void clauses(Builder& b, AstExprTableComprehension*, AstStat* loop, unsigned int
 // `break` or `continue` of a loop inside it
 struct ExitCollector : AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md):
+    // the library works on the code as written, not the clauses a pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     std::vector<AstStat*> exits;
     int loops = 0;
 

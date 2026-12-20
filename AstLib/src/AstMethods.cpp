@@ -57,6 +57,13 @@ static void pushnodes(Builder& b, const std::vector<T*>& nodes)
 // Finds the statement declaring a local, and the index of the local in it
 struct DeclarationFinder : AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md):
+    // the library works on the code as written, not the clauses a pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     const AstLocal* local;
     AstStat* found = nullptr;
     size_t index = 0;
@@ -120,6 +127,13 @@ static AstExpr* initializerof(AstStatBlock* root, const AstLocal* local)
 // `module.Type` in type annotations
 struct UseFinder : AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md):
+    // the library works on the code as written, not the clauses a pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     const AstLocal* local;
     const char* name;
     std::vector<AstExpr*> uses;
@@ -166,6 +180,13 @@ static bool names(AstExpr* target, const AstLocal* local, const char* name)
 // function statements
 struct AssignmentFinder : AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md):
+    // the library works on the code as written, not the clauses a pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     const AstLocal* local;
     const char* name;
     std::vector<AstExpr*> targets;
@@ -510,6 +531,13 @@ static bool contains(const AstArray<AstLocal*>& locals, const AstLocal* local)
 // statement is visited before the statements it expands into, so its pattern claims the names first.
 struct OwnerFinder : AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md):
+    // the library works on the code as written, not the clauses a pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     const AstLocal* local;
     AstNode* found = nullptr;
 
@@ -645,6 +673,13 @@ static const int kPathDepth = 64;
 // Records each local's declaration, the statements a destructuring desugars to included
 struct DeclarationIndexer : AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md):
+    // the library works on the code as written, not the clauses a pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     PathIndex* index;
 
     bool visit(AstStatLocal* node) override
