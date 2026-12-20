@@ -492,11 +492,12 @@ print(value, wrongNode, shadow, wrongShadow, unapplied)
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "class_parent_and_children_are_declared")
 {
-    ScopedFastFlag flags[4]{
+    ScopedFastFlag flags[5]{
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
         {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuDeclareStatements, true},
     };
 
     CheckResult result = check(R"(
@@ -509,6 +510,30 @@ local path: class.Path = class.path(List.Node)
 local classes: { class | trait } = path.classes
 local names: { string } = path.names
 print(parent, children, tostring(path), classes, names)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `class.Path` is written with `class type`, so without declare
+// statements the library leaves out `path` and still loads
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_parent_is_declared_without_declare_statements")
+{
+    ScopedFastFlag flags[5]{
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuDeclareStatements, false},
+    };
+
+    CheckResult result = check(R"(
+class List
+    class Node end
+end
+local parent: (class | trait)? = class.parent(List.Node)
+local children: { class | trait } = class.children(List, true)
+print(parent, children)
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);

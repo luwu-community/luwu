@@ -3096,6 +3096,36 @@ end
     CHECK(pattern->inPattern);
 }
 
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a read past the last
+// position lists the positions objects have, whether a primary constructor or `position(n)` gave them
+TEST_CASE_FIXTURE(ClassesFixture, "missing_positions_list_the_positions_objects_have")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNamelessFields, true},
+    };
+    CheckResult result = check(R"(
+class Cat(name: string, age: number) end
+class C
+    public position(1) a = 100
+    public position(2) b = 200
+end
+local cat = Cat("Nanuk", 2)
+local o = C {}
+print(cat.3, o.3)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    const PositionalDestructuring* fromConstructor = get<PositionalDestructuring>(result.errors[0]);
+    REQUIRE(fromConstructor);
+    CHECK(toString(result.errors[0]).find("its objects have positions .1 ('name') and .2 ('age')") != std::string::npos);
+    const PositionalDestructuring* fromFields = get<PositionalDestructuring>(result.errors[1]);
+    REQUIRE(fromFields);
+    CHECK(toString(result.errors[1]).find("its objects have positions .1 ('a') and .2 ('b')") != std::string::npos);
+}
+
 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class's positions are its
 // primary constructor's parameters unless it says otherwise, and a refined object keeps them
 TEST_CASE_FIXTURE(ClassesFixture, "declared_positions_type_reads_and_writes")
@@ -3270,11 +3300,11 @@ const .(n, a, extra) = Cat("Taz", 12)
         REQUIRE(get<PositionalDestructuring>(error));
 
     CHECK_EQ(result.errors[0].location.begin.line, 12);
-    CHECK_FALSE(get<PositionalDestructuring>(result.errors[0])->parameters);
+    CHECK_FALSE(get<PositionalDestructuring>(result.errors[0])->positions);
     CHECK_EQ(result.errors[1].location.begin.line, 13);
     CHECK_EQ(result.errors[2].location.begin.line, 14);
     CHECK_EQ(get<PositionalDestructuring>(result.errors[2])->position, 2);
-    CHECK_EQ(get<PositionalDestructuring>(result.errors[2])->parameters->size(), 2);
+    CHECK_EQ(get<PositionalDestructuring>(result.errors[2])->positions->size(), 2);
 }
 
 // Luwu Destructuring (rfcs/destructuring.md): reading a position of `unknown`, or of a union where some options have
