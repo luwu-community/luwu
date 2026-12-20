@@ -36,6 +36,13 @@ AstAttr* findAttributeContaining(const AstArray<AstAttr*>& attributes, Position 
 
 struct AutocompleteNodeFinder : public AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a position names code as written, not the clauses a
+    // pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     const Position pos;
     std::vector<AstNode*> ancestry;
 
@@ -145,6 +152,13 @@ struct AutocompleteNodeFinder : public AstVisitor
 
 struct FindNode : public AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a position names code as written, not the clauses a
+    // pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     const Position pos;
     const Position documentEnd;
     AstNode* best = nullptr;
@@ -456,6 +470,13 @@ namespace
 {
 struct FindExprOrLocal : public AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a position names code as written, not the clauses a
+    // pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     const Position pos;
     ExprOrLocal result;
 

@@ -15,6 +15,13 @@ namespace Luau
 
 struct AstJsonEncoder : public AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md):
+    // the JSON describes the code as written, not the clauses a pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     static constexpr int CHUNK_SIZE = 1024;
     std::vector<std::string> chunks;
     bool comma = false;
@@ -641,7 +648,8 @@ struct AstJsonEncoder : public AstVisitor
         writeRaw("}");
     }
 
-    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the pattern as written, never `checked`
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md):
+    // the pattern as written, never `checked`
     void write(class AstExprMatchPattern* node)
     {
         writeNode(

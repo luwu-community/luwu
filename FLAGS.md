@@ -1,6 +1,6 @@
 # Fast flags
 
-Luwu has 193 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
+Luwu has 194 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
 Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest are
 Luwu's own.
 
@@ -104,6 +104,7 @@ upstream hasn't taken.
 | `LuwuTraits` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-09-29 | New | `traits` | Enables `trait` declarations with `implements` and `needs`, `expect` and `final` members, and member placement modifiers (needs `LuwuClasses`). |
 | `LuwuTypeFunctionMemoryLimitMb` | FInt = 256 | Analysis | Limit | Dev Chrysalis Dalal | 2026-10-19 |  | `helpful-type-functions` | Most memory, in MiB, that the user type function Lua state may allocate, with 0 meaning no limit (default 256). |
 | `LuwuTypeFunctionTimeLimitMs` | FInt = 2000 | Analysis | Limit | Dev Chrysalis Dalal | 2026-10-19 |  | `helpful-type-functions` | Longest time, in milliseconds, one user type function evaluation may run before it errors, with 0 meaning no limit (default 2000). |
+| `LuwuVisitPatternClauses` | FFlag | Ast | Fix | Dev Chrysalis Dalal | 2026-12-19 | Fixes | `expressive-control-flow` | Makes every AST visitor visit the clauses a pattern makes unless it opts out, so no pass misses a local an `is` or `case` pattern binds. Tools that work on the source opt out. |
 | `OptLuwuReflectUseAtoms` | FFlag | VM | Perf | cheesycod | 2026-08-27 |  | `ast` | Makes the `reflect` library install a `useratom` callback, so AST node field names resolve as atoms instead of by string comparison. |
 
 ## Upstream flags upstream still has (106)

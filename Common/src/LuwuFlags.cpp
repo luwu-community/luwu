@@ -19,6 +19,11 @@ LUAU_FASTFLAGVARIABLE(LuwuTableComprehensions)
 // progress). While it is on, the compiler emits WIP bytecode (version 200), which has LOP_JUMPXTYPE and LOP_JUMPXMATCH.
 LUAU_FASTFLAGVARIABLE(DebugLuwuMatchExpressions)
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): every AstVisitor visits the clauses a pattern makes unless
+// it opts out, so a new visitor sees every local a pattern binds with its declaration. Tools that work on the source opt
+// out.
+LUAU_FASTFLAGVARIABLE(LuwuVisitPatternClauses)
+
 // Luwu: the `@[inline(reason)]` attribute. The compiler weighs a marked function by a third of its size at its call sites,
 // and a call it still can't inline is a compile error at the call. In progress, so a Debug flag.
 LUAU_FASTFLAGVARIABLE(DebugLuwuEncourageInline)
