@@ -90,3 +90,8 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuNestedDeclarations)
 // Luwu: string.format and interpolated strings compile to a fastcall (LBF_STRING_FORMAT). While it is on, the compiler
 // emits WIP bytecode (version 200), which a VM without the builtin can't run.
 LUAU_FASTFLAGVARIABLE(LuwuStringFormatFastcall)
+
+// Luwu Math Extensions (rfcs/math-extensions.md): `math.inf`, `math.epsilon`, `math.exactlimit`, `math.isclose`,
+// `math.ulp` and `vector.ulp`. The compiler folds the three constants. Turning it off
+// leaves `math` and `vector` with upstream's members only.
+LUAU_FASTFLAGVARIABLE(LuwuMathExtensions)
