@@ -4,7 +4,7 @@
 #include "linteger.h"
 
 #include "lstate.h"
-#include "lsymbol.h"
+#include "ltag.h"
 #include "lstring.h"
 #include "ltable.h"
 #include "lgc.h"
@@ -1019,8 +1019,8 @@ static int luauF_rawequal(lua_State* L, StkId res, TValue* arg0, int nresults, S
 // actually a class; otherwise fall back to the library function to raise the usual argument error.
 static int luauF_class_isinstance(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
 {
-    // Luwu Symbols (rfcs/symbols.md): symbols take the library's path (luaY_isinstance)
-    if (nparams >= 2 && nresults <= 1 && ttisclass(args) && !ttissymbol(arg0))
+    // Luwu Tags (rfcs/tags.md): tags take the library's path (luaY_isinstance)
+    if (nparams >= 2 && nresults <= 1 && ttisclass(args) && !ttistag(arg0))
     {
         setbvalue(res, ttisobject(arg0) && objectvalue(arg0)->lclass == classvalue(args));
         return 1;
@@ -1276,8 +1276,8 @@ static int luauF_integercast(lua_State* L, StkId res, TValue* arg0, int nresults
 
 static int luauF_class_of(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
 {
-    // Luwu Symbols (rfcs/symbols.md): symbols take the library's path (luaY_pushdeclaration)
-    if (nparams >= 1 && nresults <= 1 && !ttissymbol(arg0))
+    // Luwu Tags (rfcs/tags.md): tags take the library's path (luaY_pushdeclaration)
+    if (nparams >= 1 && nresults <= 1 && !ttistag(arg0))
     {
         if (ttisobject(arg0))
         {
@@ -1320,10 +1320,10 @@ static int luauF_payloadconstruct(lua_State* L, StkId res, TValue* arg0, int nre
     if (!classdef || nresults > 1 || nparams < 1)
         return -1;
 
-    // Luwu Symbols (rfcs/symbols.md): a symbol class's value is a symbol holding the first argument
-    if (classdef->symbolid >= 0)
+    // Luwu Tags (rfcs/tags.md): a tag class's value is a tag holding the first argument
+    if (classdef->tagid >= 0)
     {
-        luaY_setsymbol(L, res, classdef->symbolid, arg0);
+        luaY_settag(L, res, classdef->tagid, arg0);
         return 1;
     }
 

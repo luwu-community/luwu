@@ -48,7 +48,7 @@ LUAU_DYNAMIC_FASTINTVARIABLE(LuauConstraintGeneratorRecursionLimit, 300)
 LUAU_FASTINT(LuauCheckRecursionLimit)
 LUAU_FASTFLAG(DebugLuauLogSolverToJson)
 LUAU_FASTFLAG(DebugLuauMagicTypes)
-LUAU_FASTFLAG(DebugLuwuSymbols)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTINTVARIABLE(LuauPrimitiveInferenceInTableLimit, 500)
 LUAU_FASTFLAGVARIABLE(LuauDisallowRedefiningBuiltinTypes)
 LUAU_FASTFLAG(LuauTypeFunctionStructuredErrors)
@@ -2124,13 +2124,13 @@ void ConstraintGenerator::prototypeClass(
     auto classFieldUserData = std::make_shared<ClassFieldUserData>();
     classFieldUserData->fieldNames = std::move(instanceFieldNames);
 
-    // Luwu Symbols (rfcs/symbols.md): a symbol class's values, and a bodyless symbol, are symbols
-    bool isSymbol = classDecl->symbolKind != AstSymbolKind::None;
+    // Luwu Tags (rfcs/tags.md): a tag class's values, and a bodyless tag, are tags
+    bool isTag = classDecl->tagKind != AstTagKind::None;
     TypeId classInstanceTy = arena->addType(
         ExternType{
             typeName,
             std::move(props),
-            isSymbol ? builtinTypes->symbolType : builtinTypes->objectType,
+            isTag ? builtinTypes->tagType : builtinTypes->objectType,
             instanceMetatable,
             Tags{},
             std::move(classFieldUserData),
@@ -2440,8 +2440,8 @@ void ConstraintGenerator::prototypeClass(
         LUAU_ASSERT(bt);
         LUAU_ASSERT(bt->getOwner() == nullptr);
 
-        // Luwu Symbols (rfcs/symbols.md): `symbol Continue` names its one value, not a class
-        bool namesValue = classDecl->symbolKind == AstSymbolKind::Bodyless;
+        // Luwu Tags (rfcs/tags.md): `tag Continue` names its one value, not a class
+        bool namesValue = classDecl->tagKind == AstTagKind::Bodyless;
         emplaceType<BoundType>(asMutable(theTy), namesValue ? classInstanceTy : externTy);
     }
 
@@ -5630,7 +5630,7 @@ InferencePack ConstraintGenerator::checkExprCall(
 
         target = follow(target);
 
-        // Luwu Classes (rfcs/classes): setmetatable raises on an object, symbol, class, trait or vector, and
+        // Luwu Classes (rfcs/classes): setmetatable raises on an object, tag, class, trait or vector, and
         // MagicSetMetatable::typeCheck reports it. Leave the target's binding alone, so later uses don't see a metatable
         // wrapped around an object. A target whose type isn't known yet here (a local initialized from a call) still
         // gets one.
@@ -6454,7 +6454,7 @@ static std::optional<TypeId> typeofNameableGlobalType(const Scope* globalScope, 
 
     TypeId ty = follow(typeFun->type);
     const ExternType* etv = get<ExternType>(ty);
-    bool nameable = etv && (etv->parent == builtinTypes->externType || ty == builtinTypes->objectType || ty == builtinTypes->symbolType || ty == builtinTypes->classType ||
+    bool nameable = etv && (etv->parent == builtinTypes->externType || ty == builtinTypes->objectType || ty == builtinTypes->tagType || ty == builtinTypes->classType ||
                             hasTag(ty, kTypeofRootTag));
     if (!nameable)
         return std::nullopt;
@@ -6557,9 +6557,9 @@ std::tuple<TypeId, TypeId, RefinementId> ConstraintGenerator::checkBinary(
             discriminantTy = builtinTypes->classType;
         else if (FFlag::LuwuClasses && typeguard->type == "object")
             discriminantTy = builtinTypes->objectType;
-        // Luwu Symbols (rfcs/symbols.md): `type` and `typeof` answer "symbol" for a symbol
-        else if (FFlag::LuwuClasses && FFlag::DebugLuwuSymbols && typeguard->type == "symbol")
-            discriminantTy = builtinTypes->symbolType;
+        // Luwu Tags (rfcs/tags.md): `type` and `typeof` answer "tag" for a tag
+        else if (FFlag::LuwuClasses && FFlag::DebugLuwuTags && typeguard->type == "tag")
+            discriminantTy = builtinTypes->tagType;
         else if (FFlag::LuwuClasses && FFlag::LuwuTraits && typeguard->type == "trait")
             discriminantTy = builtinTypes->traitType;
         else if (builtinClass)

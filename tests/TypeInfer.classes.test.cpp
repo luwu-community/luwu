@@ -18,7 +18,7 @@ using namespace Luau;
 LUAU_FASTFLAG(LuauHigherOrderGenericInference)
 LUAU_FASTFLAG(LuauSubtypingMissingPropertiesAsNil)
 LUAU_FASTFLAG(LuwuClasses)
-LUAU_FASTFLAG(DebugLuwuSymbols)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuGenericNominals)
@@ -10408,15 +10408,15 @@ TEST_CASE_FIXTURE(ClassesFixture, "reflected_operators_are_typed_without_cascade
     checkTypewriting(*this, before, "local scaled = 3 * V(2)", "\nlocal unrelated = 1\nprint(unrelated)\n");
 }
 
-// Luwu Symbols (rfcs/symbols.md): a symbol is a class type, and a symbol without a field names its one value
-TEST_CASE_FIXTURE(ClassesFixture, "symbols_are_class_types")
+// Luwu Tags (rfcs/tags.md): a tag is a class type, and a tag without a field names its one value
+TEST_CASE_FIXTURE(ClassesFixture, "tags_are_class_types")
 {
-    ScopedFastFlag symbols{FFlag::DebugLuwuSymbols, true};
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
 
     CheckResult result = check(R"(
-        symbol Continue
-        symbol Wins(count: number) end
-        symbol Meters(value: number)
+        tag Continue
+        tag class Wins(count: number) end
+        tag class Meters(value: number)
             function add(self, other: Meters): Meters
                 return Meters(self.value + other.value)
             end
@@ -10435,14 +10435,14 @@ TEST_CASE_FIXTURE(ClassesFixture, "symbols_are_class_types")
     CHECK_EQ("Meters", toString(requireType("m")));
 }
 
-TEST_CASE_FIXTURE(ClassesFixture, "symbols_nest_in_class_bodies")
+TEST_CASE_FIXTURE(ClassesFixture, "tags_nest_in_class_bodies")
 {
-    ScopedFastFlag flags[] = {{FFlag::DebugLuwuSymbols, true}, {FFlag::DebugLuwuNestedDeclarations, true}, {FFlag::LuwuGenericNominals, true}};
+    ScopedFastFlag flags[] = {{FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}, {FFlag::LuwuGenericNominals, true}};
 
     CheckResult result = check(R"(
         class Status
-            symbol Start(date: number) end
-            symbol InProgress
+            tag class Start(date: number) end
+            tag InProgress
         end
 
         local s: Status.Start = Status.Start(1)
@@ -10457,14 +10457,14 @@ TEST_CASE_FIXTURE(ClassesFixture, "symbols_nest_in_class_bodies")
     CHECK_EQ(result.errors[0].location.begin.line, 9);
 }
 
-TEST_CASE_FIXTURE(ClassesFixture, "symbols_are_constant_and_field_less_ones_are_not_callable")
+TEST_CASE_FIXTURE(ClassesFixture, "tags_are_constant_and_field_less_ones_are_not_callable")
 {
-    ScopedFastFlag symbols{FFlag::DebugLuwuSymbols, true};
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
 
     CheckResult result = check(R"(
-        symbol Continue
-        symbol Wins(count: number) end
-        symbol Meters(value: number)
+        tag Continue
+        tag class Wins(count: number) end
+        tag class Meters(value: number)
             function grow(self)
                 self.value += 1
             end
@@ -10485,17 +10485,17 @@ TEST_CASE_FIXTURE(ClassesFixture, "symbols_are_constant_and_field_less_ones_are_
     CHECK_EQ(result.errors[2].location.begin.line, 11);
 }
 
-// Luwu Symbols (rfcs/symbols.md): every symbol has the type `symbol`, and `typeof` tells symbols and objects apart
-TEST_CASE_FIXTURE(ClassesFixture, "symbols_have_the_symbol_type")
+// Luwu Tags (rfcs/tags.md): every tag has the type `tag`, and `typeof` tells tags and objects apart
+TEST_CASE_FIXTURE(ClassesFixture, "tags_have_the_tag_type")
 {
-    ScopedFastFlag symbols{FFlag::DebugLuwuSymbols, true};
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
 
     CheckResult result = check(R"(
-        symbol Continue
-        symbol Wins(count: number) end
+        tag Continue
+        tag class Wins(count: number) end
         class Cat(public name: string) end
 
-        local function describe(value: symbol): string
+        local function describe(value: tag): string
             return tostring(value)
         end
         describe(Continue)
@@ -10503,7 +10503,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "symbols_have_the_symbol_type")
         describe(Cat("Nanuk"))
 
         local function split(value: Wins | Cat | string)
-            if typeof(value) == "symbol" then
+            if typeof(value) == "tag" then
                 local symbolic = value
             elseif typeof(value) == "object" then
                 local cat = value
@@ -10517,24 +10517,24 @@ TEST_CASE_FIXTURE(ClassesFixture, "symbols_have_the_symbol_type")
     CHECK_EQ("Wins", toString(requireTypeAtPosition({14, 34})));
     CHECK_EQ("Cat", toString(requireTypeAtPosition({16, 29})));
 
-    const char* before = "symbol Wins(count: number) end\n";
-    checkTypewriting(*this, before, "local value: symbol = Wins(4)\nprint(value)", "\nlocal unrelated = 1\nprint(unrelated)\n");
+    const char* before = "tag class Wins(count: number) end\n";
+    checkTypewriting(*this, before, "local value: tag = Wins(4)\nprint(value)", "\nlocal unrelated = 1\nprint(unrelated)\n");
 }
 
-// Luwu Symbols (rfcs/symbols.md): symbols and objects are both made by classes, so a symbol class implements traits, and
-// `class.isinstance` and `class.of` narrow symbols as they do objects
-TEST_CASE_FIXTURE(ClassesFixture, "symbols_get_what_classes_give_objects")
+// Luwu Tags (rfcs/tags.md): tags and objects are both made by classes, so a tag class implements traits, and
+// `class.isinstance` and `class.of` narrow tags as they do objects
+TEST_CASE_FIXTURE(ClassesFixture, "tags_get_what_classes_give_objects")
 {
     ScopedFastFlag flags[] = {
         {FFlag::LuwuTraits, true},
-        {FFlag::DebugLuwuSymbols, true},
+        {FFlag::DebugLuwuTags, true},
     };
 
     CheckResult result = check(R"(
         trait Scored
             expect function score(self): number
         end
-        symbol Wins(count: number) implements Scored
+        tag class Wins(count: number) implements Scored
             function score(self): number
                 return self.count
             end
@@ -10559,8 +10559,8 @@ TEST_CASE_FIXTURE(ClassesFixture, "symbols_get_what_classes_give_objects")
     CHECK_EQ("Wins", toString(requireTypeAtPosition({18, 29})));
 }
 
-// Luwu Symbols (rfcs/symbols.md): a container's `type` is an option of what describes its elements at runtime: the class
-// that makes them, a `types` value, or `class | trait | symbol` when the element type isn't known
+// Luwu Tags (rfcs/tags.md): a container's `type` is an option of what describes its elements at runtime: the class
+// that makes them, a `types` value, or `class | trait | tag` when the element type isn't known
 TEST_CASE_FIXTURE(BuiltinsFixture, "collections_type_is_typed_from_the_elements")
 {
     ScopedFastFlag flags[] = {
@@ -10571,7 +10571,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_type_is_typed_from_the_elements"
         {FFlag::DebugLuwuBundles, true},
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
-        {FFlag::DebugLuwuSymbols, true},
+        {FFlag::DebugLuwuTags, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
     };
@@ -10604,16 +10604,16 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_type_is_typed_from_the_elements"
     CHECK_EQ(toString(requireType("optiontype")), numberType);
     CHECK_EQ(toString(requireType("pushedtype")), numberType);
     CHECK_EQ(toString(requireType("made")), "Cat?");
-    CHECK_EQ(toString(requireType("anythingtype")), "Some<class | symbol | trait> | none");
+    CHECK_EQ(toString(requireType("anythingtype")), "Some<class | tag | trait> | none");
 }
 
-// Luwu Symbols (rfcs/symbols.md): `Some` and `Ok` values are symbols, and `Err` values are objects
-TEST_CASE_FIXTURE(BuiltinsFixture, "some_and_ok_are_symbols")
+// Luwu Tags (rfcs/tags.md): `Some` and `Ok` values are tags, and `Err` values are objects
+TEST_CASE_FIXTURE(BuiltinsFixture, "some_and_ok_are_tags")
 {
     ScopedFastFlag flags[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
-        {FFlag::DebugLuwuSymbols, true},
+        {FFlag::DebugLuwuTags, true},
         {FFlag::LuwuGenericNominals, true},
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
@@ -10622,11 +10622,11 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "some_and_ok_are_symbols")
     };
 
     CheckResult result = check(R"(
-        local some: symbol = Some(1)
-        local ok: symbol = Ok("yes")
-        local err: symbol = Err("no")
+        local some: tag = Some(1)
+        local ok: tag = Ok("yes")
+        local err: tag = Err("no")
         local option: Option<number> = Some(3)
-        local throughAlias: symbol? = if option ~= none then option else nil
+        local throughAlias: tag? = if option ~= none then option else nil
     )");
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);

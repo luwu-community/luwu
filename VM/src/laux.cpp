@@ -5,7 +5,7 @@
 
 #include "lobject.h"
 #include "lstate.h"
-#include "lsymbol.h"
+#include "ltag.h"
 #include "lstring.h"
 #include "ltable.h"
 #include "lapi.h"
@@ -299,14 +299,14 @@ int luaL_getmetafield(lua_State* L, int obj, const char* event)
     // nothing new. That includes a private `__tostring`, since C code can read private members.
     // Luwu Traits (rfcs/classes/traits.md): a class or trait value's own metamethods (`function __tostring(Self)`) are in its
     // metatable, which lua_getmetatable doesn't expose either
-    // Luwu Symbols (rfcs/symbols.md): a symbol class's values have its objects' metamethods too
-    if (lua_isobject(L, obj) || lua_isclass(L, obj) || lua_issymbol(L, obj))
+    // Luwu Tags (rfcs/tags.md): a tag class's values have its objects' metamethods too
+    if (lua_isobject(L, obj) || lua_isclass(L, obj) || lua_istag(L, obj))
     {
         const TValue* value = luaA_toobject(L, obj);
-        LuauClass* symbolclass = ttissymbol(value) ? luaY_classof(L->global, value) : NULL;
+        LuauClass* tagclass = ttistag(value) ? luaY_classof(L->global, value) : NULL;
         LuaTable* mt = ttisobject(value) ? objectvalue(value)->lclass->instancemetatable
                        : ttisclass(value) ? classvalue(value)->metatable
-                       : symbolclass      ? symbolclass->instancemetatable
+                       : tagclass      ? tagclass->instancemetatable
                                           : NULL;
         const TValue* field = mt ? luaH_getstr(mt, luaS_new(L, event)) : luaO_nilobject;
         if (ttisnil(field))
@@ -708,28 +708,28 @@ void luaL_pushresultsize(luaL_Strbuf* B, size_t size)
 
 // }======================================================
 
-// Luwu Symbols (rfcs/symbols.md): the constructor call, `Wins(40)`, or the bare name of a symbol without a field,
+// Luwu Tags (rfcs/tags.md): the constructor call, `Wins(40)`, or the bare name of a tag without a field,
 // `Continue`
-static void pushsymbolstring(lua_State* L, int idx)
+static void pushtagstring(lua_State* L, int idx)
 {
-    // A payload can be another symbol, nested as deep as a list: each level is a C call
+    // A payload can be another tag, nested as deep as a list: each level is a C call
     if (++L->nCcalls >= LUAI_MAXCCALLS)
         luaD_checkCstack(L);
 
     // the payload and the text of each level stay on the stack until the outermost one finishes
-    luaL_checkstack(L, 4, "nested symbols");
+    luaL_checkstack(L, 4, "nested tags");
 
     idx = lua_absindex(L, idx);
     luaL_Strbuf b;
     luaL_buffinit(L, &b);
-    luaL_addstring(&b, lua_getsymbolname(L, idx));
+    luaL_addstring(&b, lua_gettagname(L, idx));
 
     // a private field is shown only to its class's code
-    if (luaR_hidessymbolfield(L, luaA_toobject(L, idx)))
+    if (luaR_hidestagfield(L, luaA_toobject(L, idx)))
     {
         luaL_addstring(&b, "(<private>)");
     }
-    else if (lua_getsymbolpayload(L, idx) != LUA_TNONE)
+    else if (lua_gettagpayload(L, idx) != LUA_TNONE)
     {
         luaL_addchar(&b, '(');
         luaR_addshowntop(&b);
@@ -799,9 +799,9 @@ const char* luaL_tolstring(lua_State* L, int idx, size_t* len)
     case LUA_THEAPINTEGER:
         luaZ_pushstring(L, luaA_toobject(L, idx));
         break;
-    case LUA_TSYMBOL:
-    case LUA_TGCSYMBOL:
-        pushsymbolstring(L, idx);
+    case LUA_TTAG:
+    case LUA_TGCTAG:
+        pushtagstring(L, idx);
         break;
     default:
     {

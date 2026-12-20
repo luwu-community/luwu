@@ -1,7 +1,7 @@
 --[=[
-    Symbols (rfcs/symbols.md): values that hold their payload in the TValue, compared by declaration and payload,
-    usable as table keys, and printed as their constructor call. Payloads can be GC objects (boxed), symbol classes
-    have methods and metamethods, and a Vec stores symbols.
+    Tags (rfcs/tags.md): values that hold their payload in the TValue, compared by declaration and payload,
+    usable as table keys, and printed as their constructor call. Payloads can be GC objects (boxed), tag classes
+    have methods and metamethods, and a Vec stores tags.
 ]=]
 
 const core = require("../core")
@@ -10,12 +10,12 @@ type Gen = core.Gen
 type Expr = core.Expr
 
 const PRELUDE = [====[
-symbol FzWins(count: number) end
-symbol FzLosses(count: number) end
-symbol FzDraw
-symbol FzBoxed(inner: unknown) end
+tag class FzWins(count: number) end
+tag class FzLosses(count: number) end
+tag FzDraw
+tag class FzBoxed(inner: unknown) end
 
-symbol FzMeters(value: number)
+tag class FzMeters(value: number)
     function add(self, other: FzMeters): FzMeters
         return FzMeters((self.value + other.value) % 9973)
     end
@@ -48,7 +48,7 @@ local function equality(gen: Gen, depth: number): Expr
     end)
 end
 
---- A symbol as a table key, written and read with symbols built separately from the same payload.
+--- A tag as a table key, written and read with tags built separately from the same payload.
 local function table_key(gen: Gen, depth: number): Expr
     local key: Expr
     local value: Expr
@@ -87,7 +87,7 @@ local function boxed(gen: Gen, depth: number): Expr
     end)
 end
 
---- A symbol class's method and its `__add`
+--- A tag class's method and its `__add`
 local function method(gen: Gen, depth: number): Expr
     const a = gen:expr(depth + 1)
     const b = gen:expr(depth + 1)
@@ -103,7 +103,7 @@ local function method(gen: Gen, depth: number): Expr
     end)
 end
 
---- Symbols pushed into a Vec and read back
+--- Tags pushed into a Vec and read back
 local function stored(gen: Gen, depth: number): Expr
     local a: Expr
     local b: Expr
@@ -128,9 +128,9 @@ local function stored(gen: Gen, depth: number): Expr
 end
 
 return {
-    name = "symbols",
+    name = "tags",
     luwu = true,
-    fflags = { "DebugLuwuSymbols", "DebugLuwuBuiltinClasses" },
+    fflags = { "DebugLuwuTags", "DebugLuwuBuiltinClasses" },
     prelude = PRELUDE,
     expressions = {
         payload,

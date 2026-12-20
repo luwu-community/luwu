@@ -123,7 +123,7 @@ static LuauBytecodeType getType(
         // Luwu Classes (rfcs/classes): a type annotation naming a declared class (`x: Account`)
         // refers to an instance of that class, i.e. an object, not host userdata. The LBC_TYPE_USERDATA
         // guess below would make native codegen guard entry arguments against LUA_TUSERDATA, which every
-        // real object fails. Luwu Symbols (rfcs/symbols.md): a symbol is `any`, since no bytecode type tags it.
+        // real object fails. Luwu Tags (rfcs/tags.md): a tag is `any`, since no bytecode type tags it.
         if (const LuauBytecodeType* nominal = nominalTypes.find(ref->name))
             return *nominal;
 
@@ -302,8 +302,8 @@ struct TypeMapper
     // direct constructor call (`Account(...)`) resolves to an object, not the LBC_TYPE_USERDATA guess
     // used for unrecognized type names. Filled by declareClasses before the walk.
     DenseHashSet<AstName> classNames{AstName()};
-    // The bytecode type an annotation naming a class or symbol gets: `object`, or `any` for a symbol (Luwu Symbols,
-    // rfcs/symbols.md)
+    // The bytecode type an annotation naming a class or tag gets: `object`, or `any` for a tag (Luwu Tags,
+    // rfcs/tags.md)
     DenseHashMap<AstName, LuauBytecodeType> nominalTypes{AstName()};
     // Generic type parameters of the class whose body is being replayed (see enterClass); getType
     // treats them like a function's own generics.
@@ -577,17 +577,17 @@ struct TypeMapper
             if (!decl || !decl->name)
                 continue;
 
-            // Luwu Symbols (rfcs/symbols.md): a bodyless symbol's local holds a symbol, not a class
-            nominalTypes[decl->name->name] = decl->symbolKind == AstSymbolKind::None ? LBC_TYPE_OBJECT : LBC_TYPE_ANY;
-            if (decl->symbolKind == AstSymbolKind::Bodyless)
+            // Luwu Tags (rfcs/tags.md): a bodyless tag's local holds a tag, not a class
+            nominalTypes[decl->name->name] = decl->tagKind == AstTagKind::None ? LBC_TYPE_OBJECT : LBC_TYPE_ANY;
+            if (decl->tagKind == AstTagKind::Bodyless)
                 continue;
 
             // The class value itself (the module-scoped `ClassName` local) is a `class`; typing it lets
             // static-member access (`ClassName.method`) take the class fast path in native codegen.
             localTypes[decl->name] = LBC_TYPE_CLASS;
 
-            // Luwu Symbols (rfcs/symbols.md): a symbol class's values are symbols, not objects
-            if (decl->symbolKind != AstSymbolKind::None)
+            // Luwu Tags (rfcs/tags.md): a tag class's values are tags, not objects
+            if (decl->tagKind != AstTagKind::None)
                 continue;
 
             classNames.insert(decl->name->name);
@@ -647,8 +647,8 @@ struct TypeMapper
         {
             const AstClassMethod* method = Luau::get_if<AstClassMethod>(&member);
 
-            // Luwu Symbols (rfcs/symbols.md): a symbol class's `self` is a symbol
-            bool objectSelf = method && node->symbolKind == AstSymbolKind::None;
+            // Luwu Tags (rfcs/tags.md): a tag class's `self` is a tag
+            bool objectSelf = method && node->tagKind == AstTagKind::None;
             if (objectSelf && method->function->args.size > 0 && method->function->args.data[0]->name == "self")
                 classMethods.insert(method->function);
         }

@@ -11,7 +11,7 @@
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(LuwuClasses)
-LUAU_FASTFLAG(DebugLuwuSymbols)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuauCstAttr)
@@ -2362,21 +2362,21 @@ end
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
-// Luwu Symbols (rfcs/symbols.md)
-TEST_CASE("symbol_round_trip")
+// Luwu Tags (rfcs/tags.md)
+TEST_CASE("tag_round_trip")
 {
     ScopedFastFlag fflags[] = {
         {FFlag::LuwuClasses, true},
-        {FFlag::DebugLuwuSymbols, true},
+        {FFlag::DebugLuwuTags, true},
         {FFlag::LuauExportValueSyntax, true},
     };
 
     std::string code = R"(
-symbol Continue
-export symbol Wins(count: number)
+tag Continue
+export tag class Wins(count: number)
 end
-symbol Cats, Dogs
-symbol Meters(value: number)
+tag Cats, Dogs
+tag class Meters(value: number)
     function add(self, other: Meters): Meters
         return Meters(self.value + other.value)
     end

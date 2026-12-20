@@ -27,7 +27,7 @@
 #include "linteger.h"
 
 #include "lstate.h"
-#include "lsymbol.h"
+#include "ltag.h"
 #include "ldebug.h"
 #include "lgc.h"
 #include "lclass.h"
@@ -170,8 +170,8 @@ static LuaNode* mainposition(const LuaTable* t, const TValue* key)
     case LUA_TINTEGER:
     case LUA_THEAPINTEGER:
         return hashpow2(t, luaZ_hash(key));
-    case LUA_TSYMBOL:
-    case LUA_TGCSYMBOL:
+    case LUA_TTAG:
+    case LUA_TGCTAG:
         return hashpow2(t, luaY_hash(key));
     case LUA_TVECTOR:
         return hashvec(t, vvalue(key));
@@ -229,10 +229,10 @@ static int findindex(lua_State* L, LuaTable* t, StkId key)
         for (;;)
         { // check whether `key' is somewhere in the chain
             // key may be dead already, but it is ok to use it in `next'
-            // Luwu Symbols (rfcs/symbols.md): `Wins(t)` and `Losses(t)` point at the same `t`, and a dead key keeps its
+            // Luwu Tags (rfcs/tags.md): `Wins(t)` and `Losses(t)` point at the same `t`, and a dead key keeps its
             // `extra`, which tells them apart
             bool deadmatch = ttype(gkey(n)) == LUA_TDEADKEY && iscollectable(key) && gcvalue(gkey(n)) == gcvalue(key) &&
-                             (!ttissymbol(key) || gkey(n)->extra[0] == key->extra[0]);
+                             (!ttistag(key) || gkey(n)->extra[0] == key->extra[0]);
             if (luaO_rawequalKey(gkey(n), key) || deadmatch)
             {
                 i = cast_int(n - gnode(t, 0)); // key index in hash table
@@ -868,7 +868,7 @@ TValue* luaH_set(lua_State* L, LuaTable* t, const TValue* key)
 TValue* luaH_newkey(lua_State* L, LuaTable* t, const TValue* key)
 {
     bool isnan = (ttisnumber(key) && luai_numisnan(nvalue(key))) || (ttisvector(key) && luai_vecisnan(vvalue(key)));
-    bool invalid = ttisnil(key) || isnan || (ttissymbol(key) && luaY_hasnan(key));
+    bool invalid = ttisnil(key) || isnan || (ttistag(key) && luaY_hasnan(key));
     if (invalid)
     {
         TValue indexed;

@@ -996,8 +996,8 @@ static BuiltinImplResult translateBuiltinClassIsinstance(IrBuilder& build, int n
 
     IrOp valueTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(arg));
 
-    // Luwu Symbols (rfcs/symbols.md): CLASS_ISINSTANCE reads an object's class, so a symbol is tested by the interpreter
-    build.exitIfSymbolTag(valueTag, pcpos);
+    // Luwu Tags (rfcs/tags.md): CLASS_ISINSTANCE reads an object's class, so a tag is tested by the interpreter
+    build.exitIfTagValue(valueTag, pcpos);
 
     IrOp valuePtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(arg));
     IrOp classPtr = build.inst(IrCmd::LOAD_POINTER, args);

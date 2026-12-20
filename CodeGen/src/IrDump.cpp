@@ -67,10 +67,10 @@ const char* getTagName(uint8_t tag)
         return "tvector";
     case LUA_TSYMNONE:
         return "tsymnone";
-    case LUA_TSYMBOL:
-        return "tsymbol";
-    case LUA_TGCSYMBOL:
-        return "tgcsymbol";
+    case LUA_TTAG:
+        return "ttag";
+    case LUA_TGCTAG:
+        return "tgctag";
     case LUA_TSTRING:
         return "tstring";
     case LUA_TTABLE:
@@ -414,8 +414,8 @@ const char* getCmdName(IrCmd cmd)
         return "CHECK_NODE_VALUE";
     case IrCmd::CHECK_OBJECT_CLASS:
         return "CHECK_OBJECT_CLASS";
-    case IrCmd::CHECK_SYMBOL_CLASS:
-        return "CHECK_SYMBOL_CLASS";
+    case IrCmd::CHECK_TAG_CLASS:
+        return "CHECK_TAG_CLASS";
     case IrCmd::TRY_OBJECT_MEMBER_ADDR:
         return "TRY_OBJECT_MEMBER_ADDR";
     case IrCmd::OBJECT_MEMBER_ADDR:

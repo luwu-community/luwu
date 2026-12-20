@@ -2877,12 +2877,12 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         jumpOrAbortOnUndef(ConditionX64::NotEqual, OP_C(inst), index, next);
         break;
     }
-    case IrCmd::CHECK_SYMBOL_CLASS:
+    case IrCmd::CHECK_TAG_CLASS:
     {
         ScopedRegX64 tmp{regs, SizeX64::dword};
         build.mov(tmp.reg, regOp(OP_A(inst)));
         build.shr(tmp.reg, LUAY_ID_SHIFT);
-        build.cmp(tmp.reg, dword[regOp(OP_B(inst)) + offsetof(LuauClass, symbolid)]);
+        build.cmp(tmp.reg, dword[regOp(OP_B(inst)) + offsetof(LuauClass, tagid)]);
         jumpOrAbortOnUndef(ConditionX64::NotEqual, OP_C(inst), index, next);
         break;
     }
@@ -3115,8 +3115,8 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         ScopedRegX64 flags{regs, SizeX64::qword};
         ScopedRegX64 offset{regs, SizeX64::qword};
 
-        // Luwu Symbols (rfcs/symbols.md): a symbol class's values are symbols, which the fallback builds
-        build.cmp(dword[classReg + offsetof(LuauClass, symbolid)], -1);
+        // Luwu Tags (rfcs/tags.md): a tag class's values are tags, which the fallback builds
+        build.cmp(dword[classReg + offsetof(LuauClass, tagid)], -1);
         build.jcc(ConditionX64::NotEqual, fail);
 
         // Luwu Traits (rfcs/classes/traits.md): ALLOC keeps the constant defaults, but needs the traits implemented
@@ -3342,12 +3342,12 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         // such as SET_UPVALUE. This is the same code as BARRIER_TABLE_FORWARD except for the barrier
         // function it calls.
         Label skip;
-        Label symbol;
+        Label tagPath;
         int ratag = OP_C(inst).kind == IrOpKind::Undef ? -1 : tagOp(OP_C(inst));
 
         ScopedRegX64 tmp{regs, SizeX64::qword};
 
-        checkObjectBarrierConditions(build, tmp.reg, regOp(OP_A(inst)), noreg, OP_B(inst), ratag, skip, symbol);
+        checkObjectBarrierConditions(build, tmp.reg, regOp(OP_A(inst)), noreg, OP_B(inst), ratag, skip, tagPath);
 
         {
             ScopedSpills spillGuard(regs);
@@ -3359,7 +3359,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             callWrap.call(qword[rNativeContext + offsetof(NativeContext, luaC_barrierf)]);
         }
 
-        callBarrierSymbol(regs, build, noreg, OP_B(inst), ratag, skip, symbol);
+        callBarrierTag(regs, build, noreg, OP_B(inst), ratag, skip, tagPath);
         build.setLabel(skip);
         break;
     }
@@ -3369,12 +3369,12 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
     case IrCmd::BARRIER_TABLE_FORWARD:
     {
         Label skip;
-        Label symbol;
+        Label tagPath;
         int ratag = OP_C(inst).kind == IrOpKind::Undef ? -1 : tagOp(OP_C(inst));
 
         ScopedRegX64 tmp{regs, SizeX64::qword};
 
-        checkObjectBarrierConditions(build, tmp.reg, regOp(OP_A(inst)), noreg, OP_B(inst), ratag, skip, symbol);
+        checkObjectBarrierConditions(build, tmp.reg, regOp(OP_A(inst)), noreg, OP_B(inst), ratag, skip, tagPath);
 
         {
             ScopedSpills spillGuard(regs);
@@ -3386,7 +3386,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             callWrap.call(qword[rNativeContext + offsetof(NativeContext, luaC_barriertable)]);
         }
 
-        callBarrierSymbol(regs, build, noreg, OP_B(inst), ratag, skip, symbol);
+        callBarrierTag(regs, build, noreg, OP_B(inst), ratag, skip, tagPath);
         build.setLabel(skip);
         break;
     }

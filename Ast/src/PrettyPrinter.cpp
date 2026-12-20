@@ -1456,8 +1456,8 @@ struct Printer
         {
             visualizeAttributesOf(c->attributes, nullptr);
 
-            // Luwu Symbols (rfcs/symbols.md): a symbol after the first in `symbol A, B` shares its keywords
-            bool listed = c->continuesSymbolList;
+            // Luwu Tags (rfcs/tags.md): a tag after the first in `tag A, B` shares its keywords
+            bool listed = c->continuesTagList;
 
             if (c->exported && !listed)
                 writer.keyword("export");
@@ -1471,7 +1471,10 @@ struct Printer
             else
             {
                 writer.advance(c->keywordLocation.begin);
-                writer.keyword(c->isTrait ? "trait" : c->symbolKind != AstSymbolKind::None ? "symbol" : "class");
+                writer.keyword(c->isTrait ? "trait" : c->tagKind != AstTagKind::None ? "tag" : "class");
+                // Luwu Tags (rfcs/tags.md): `tag class Name`
+                if (c->tagKind == AstTagKind::Class)
+                    writer.keyword("class");
             }
             writer.advance(c->name->location.begin);
             writer.identifier(c->declaredName());
@@ -1663,8 +1666,8 @@ struct Printer
                 return;
             }
 
-            // Luwu Symbols (rfcs/symbols.md): a bodyless symbol has no `end`
-            if (c->symbolKind != AstSymbolKind::Bodyless)
+            // Luwu Tags (rfcs/tags.md): a bodyless tag has no `end`
+            if (c->tagKind != AstTagKind::Bodyless)
             {
                 writer.newline();
                 writer.keyword("end");

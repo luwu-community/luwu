@@ -9,8 +9,8 @@ namespace Luau
 namespace
 {
 
-// Luwu Symbols (rfcs/symbols.md): symbol classes take what classes take, except where an entry says otherwise
-const uint8_t kBoth = ClassMemberName_InClasses | ClassMemberName_InTraits | ClassMemberName_InSymbols;
+// Luwu Tags (rfcs/tags.md): tag classes take what classes take, except where an entry says otherwise
+const uint8_t kBoth = ClassMemberName_InClasses | ClassMemberName_InTraits | ClassMemberName_InTags;
 const uint8_t kNoPlacement = 0;
 const uint8_t kAnyPlacement = (1 << int(ClassMemberNamePlacement::Shared)) | (1 << int(ClassMemberNamePlacement::Static)) |
                               (1 << int(ClassMemberNamePlacement::TraitOnly));
@@ -30,7 +30,7 @@ const ClassMemberName kNames[] = {
     // `__call`: calling a class value constructs it, and calling a trait value runs its `__create`. Operators are public.
     // Outside its class, `tostring` ignores a private `__tostring` and gives the default text.
     {"__tostring", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self): string", ClassMemberNameReturn::String, true, ClassMemberNameAccess::Any},
-    // Luwu Symbols (rfcs/symbols.md): symbols compare by declaration and payload, as table keys do, so they take no `__eq`
+    // Luwu Tags (rfcs/tags.md): tags compare by declaration and payload, as table keys do, so they take no `__eq`
     {"__eq", ClassMemberNameKind::Metamethod, ClassMemberName_InClasses | ClassMemberName_InTraits, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self, other): boolean", ClassMemberNameReturn::Boolean, true, ClassMemberNameAccess::Public},
     {"__lt", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self, other): boolean", ClassMemberNameReturn::Boolean, true, ClassMemberNameAccess::Public},
     {"__le", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self, other): boolean", ClassMemberNameReturn::Boolean, true, ClassMemberNameAccess::Public},
@@ -75,8 +75,8 @@ const ClassMemberName kNames[] = {
 
     // What the compiler writes: a class's computed field defaults and its trait initialization without an `__init`, and a
     // trait's initializer and `needs` list. A trait's are the VM's, which implementing classes don't get.
-    {"__defaults", ClassMemberNameKind::Internal, ClassMemberName_InClasses | ClassMemberName_InSymbols, ClassMemberNamePlacement::Shared, kNoPlacement, false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
-    {"__implements", ClassMemberNameKind::Internal, ClassMemberName_InClasses | ClassMemberName_InSymbols, ClassMemberNamePlacement::Shared, kNoPlacement, false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
+    {"__defaults", ClassMemberNameKind::Internal, ClassMemberName_InClasses | ClassMemberName_InTags, ClassMemberNamePlacement::Shared, kNoPlacement, false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
+    {"__implements", ClassMemberNameKind::Internal, ClassMemberName_InClasses | ClassMemberName_InTags, ClassMemberNamePlacement::Shared, kNoPlacement, false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
     {"__traitinit", ClassMemberNameKind::Internal, ClassMemberName_InTraits, ClassMemberNamePlacement::Shared, kNoPlacement, true, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
     {"__needs", ClassMemberNameKind::Internal, ClassMemberName_InTraits, ClassMemberNamePlacement::Shared, kNoPlacement, true, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
 };

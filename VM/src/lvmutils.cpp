@@ -6,7 +6,7 @@
 #include "lvm.h"
 
 #include "lstate.h"
-#include "lsymbol.h"
+#include "ltag.h"
 #include "lstring.h"
 #include "ltable.h"
 #include "lvector.h"
@@ -154,8 +154,8 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
             setobj2s(L, val, luaR_lookupmemberatoffset(inst, offset));
             return;
         }
-        // Luwu Symbols (rfcs/symbols.md): a symbol's field reads its payload
-        else if (LUAU_UNLIKELY(ttissymbol(t)))
+        // Luwu Tags (rfcs/tags.md): a tag's field reads its payload
+        else if (LUAU_UNLIKELY(ttistag(t)))
         {
             luaY_index(L, t, key, val, accessor);
             return;
@@ -372,8 +372,8 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
 
             // fallthrough to metamethod
         }
-        // Luwu Symbols (rfcs/symbols.md): a symbol can't be changed
-        else if (LUAU_UNLIKELY(ttissymbol(t)))
+        // Luwu Tags (rfcs/tags.md): a tag can't be changed
+        else if (LUAU_UNLIKELY(ttistag(t)))
         {
             luaY_assignerror(L, t, key);
         }
@@ -617,9 +617,9 @@ int luaV_equalval(lua_State* L, const TValue* t1, const TValue* t2)
     case LUA_TINTEGER:
     case LUA_THEAPINTEGER:
         return luaZ_equal(t1, t2);
-    // Luwu Symbols (rfcs/symbols.md): a symbol has no `__eq`, so equal symbols are raw-equal ones
-    case LUA_TSYMBOL:
-    case LUA_TGCSYMBOL:
+    // Luwu Tags (rfcs/tags.md): a tag has no `__eq`, so equal tags are raw-equal ones
+    case LUA_TTAG:
+    case LUA_TGCTAG:
         return luaY_rawequal(t1, t2);
     case LUA_TVECTOR:
         return luai_veceq(vvalue(t1), vvalue(t2));
@@ -1030,8 +1030,8 @@ LUAU_NOINLINE int luaV_tryfuncTM(lua_State* L, StkId func, StkId argtop)
     if (ttisclass(func) && luaR_prepareclasscall(L, func, argtop))
         return 0;
 
-    // Luwu Symbols (rfcs/symbols.md): a symbol class's values have its `__call`, and a bodyless symbol raises
-    const TValue* tm = ttissymbol(func) ? luaY_gettmcall(L, func) : luaT_gettmbyobj(L, func, TM_CALL);
+    // Luwu Tags (rfcs/tags.md): a tag class's values have its `__call`, and a bodyless tag raises
+    const TValue* tm = ttistag(func) ? luaY_gettmcall(L, func) : luaT_gettmbyobj(L, func, TM_CALL);
     if (!ttisfunction(tm))
         luaG_typeerror(L, func, "call");
     for (StkId p = L->top; p > func; p--) // open space for metamethod

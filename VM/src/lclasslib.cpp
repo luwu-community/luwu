@@ -6,7 +6,7 @@
 #include "lua.h"
 #include "lualib.h"
 #include "lstate.h"
-#include "lsymbol.h"
+#include "ltag.h"
 
 #include "Luau/Common.h"
 
@@ -19,8 +19,8 @@ static int class_isinstance(lua_State* L)
     const TValue* inst = luaA_toobject(L, 1);
     const TValue* obj = luaA_toobject(L, 2);
 
-    // Luwu Symbols (rfcs/symbols.md): a bodyless symbol's declaration value is a type too
-    if (obj && ttissymbol(obj) && luaY_istype(L->global, obj))
+    // Luwu Tags (rfcs/tags.md): a bodyless tag's declaration value is a type too
+    if (obj && ttistag(obj) && luaY_istype(L->global, obj))
     {
         lua_pushboolean(L, luaY_isinstance(L->global, inst, obj));
         return 1;
@@ -46,7 +46,7 @@ static int class_implements(lua_State* L)
     if (!trait->istrait)
         luaL_error(L, "class.implements expects a trait, but '%s' is a class; use class.isinstance", getstr(trait->name));
 
-    // Luwu Symbols (rfcs/symbols.md): a symbol class's values implement its traits
+    // Luwu Tags (rfcs/tags.md): a tag class's values implement its traits
     LuauClass* instanceclass = luaY_instanceclass(L->global, value);
     bool implements = instanceclass ? luaR_implements(instanceclass, trait) : ttisclass(value) && luaR_valueimplements(L, classvalue(value), trait);
     lua_pushboolean(L, implements);
@@ -57,8 +57,8 @@ static int class_of(lua_State* L)
 {
     luaL_checkany(L, 1);
 
-    // Luwu Symbols (rfcs/symbols.md): a symbol's class, or its declaration value without a class
-    if (lua_issymbol(L, 1))
+    // Luwu Tags (rfcs/tags.md): a tag's class, or its declaration value without a class
+    if (lua_istag(L, 1))
     {
         luaY_pushdeclaration(L, luaA_toobject(L, 1));
         return 1;

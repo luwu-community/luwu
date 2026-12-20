@@ -7,7 +7,7 @@ LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(LuwuClasses)
-LUAU_FASTFLAG(DebugLuwuSymbols)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(LuwuTableDiscard)
@@ -1114,14 +1114,14 @@ std::string getCollectionsDefinitionSource()
     }
 
     // Luwu try expressions: with the result library, `v.type` is `none` until the first value and then `Some(type)`
-    // (initstorage in lcollectionslib.cpp). Without it, `v.type` is nil until then. Luwu Symbols (rfcs/symbols.md):
+    // (initstorage in lcollectionslib.cpp). Without it, `v.type` is nil until then. Luwu Tags (rfcs/tags.md):
     // `typevalue<T>` is the type that describes T.
-    const char* described = FFlag::LuwuClasses && FFlag::DebugLuwuSymbols ? "typevalue<T>" : "unknown";
+    const char* described = FFlag::LuwuClasses && FFlag::DebugLuwuTags ? "typevalue<T>" : "unknown";
     const std::string typeMember = "public const type: unknown";
     std::string declared = "public const type: unknown";
     if (resultLibraryEnabled())
         declared = std::string("public const type: Option<") + described + ">";
-    else if (FFlag::LuwuClasses && FFlag::DebugLuwuSymbols)
+    else if (FFlag::LuwuClasses && FFlag::DebugLuwuTags)
         declared = std::string("public const type: ") + described + "?";
     for (size_t at = source.find(typeMember); at != std::string::npos; at = source.find(typeMember, at + declared.size()))
         source.replace(at, typeMember.size(), declared);

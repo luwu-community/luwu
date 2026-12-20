@@ -2,7 +2,7 @@
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #include "lclass.h"
 #include "linteger.h"
-#include "lsymbol.h"
+#include "ltag.h"
 #include "lvm.h"
 
 #include "lstate.h"
@@ -1610,9 +1610,9 @@ reentry:
                         // slow path after switch()
                         break;
 
-                    // Luwu Symbols (rfcs/symbols.md): symbols have no `__eq`
-                    case LUA_TSYMBOL:
-                    case LUA_TGCSYMBOL:
+                    // Luwu Tags (rfcs/tags.md): tags have no `__eq`
+                    case LUA_TTAG:
+                    case LUA_TGCTAG:
                         pc += luaY_rawequal(ra, rb) ? LUAU_INSN_D(insn) : 1;
                         VM_ASSERT_PC(pc);
                         VM_NEXT();
@@ -1758,9 +1758,9 @@ reentry:
                         // slow path after switch()
                         break;
 
-                    // Luwu Symbols (rfcs/symbols.md): symbols have no `__eq`
-                    case LUA_TSYMBOL:
-                    case LUA_TGCSYMBOL:
+                    // Luwu Tags (rfcs/tags.md): tags have no `__eq`
+                    case LUA_TTAG:
+                    case LUA_TGCTAG:
                         pc += !luaY_rawequal(ra, rb) ? LUAU_INSN_D(insn) : 1;
                         VM_ASSERT_PC(pc);
                         VM_NEXT();
@@ -4041,8 +4041,8 @@ reentry:
                 {
                     VM_NEXT();
                 }
-                // Luwu Symbols (rfcs/symbols.md): a symbol class's values are symbols
-                else if (!classmethod && ttissymbol(self) && symbolid(self) == classdef->symbolid)
+                // Luwu Tags (rfcs/tags.md): a tag class's values are tags
+                else if (!classmethod && ttistag(self) && tagid(self) == classdef->tagid)
                 {
                     VM_NEXT();
                 }
@@ -4094,10 +4094,10 @@ reentry:
 
                 LuauClass* classdef = classvalue(classReg);
 
-                // Luwu Symbols (rfcs/symbols.md): see LBC_NEWOBJECT_SYMBOL
-                if (form == LBC_NEWOBJECT_SYMBOL)
+                // Luwu Tags (rfcs/tags.md): see LBC_NEWOBJECT_TAG
+                if (form == LBC_NEWOBJECT_TAG)
                 {
-                    VM_PROTECT(luaY_newclasssymbol(L, classdef, ra, form, aux));
+                    VM_PROTECT(luaY_newclasstag(L, classdef, ra, form, aux));
                     VM_NEXT();
                 }
 
@@ -4118,8 +4118,8 @@ reentry:
                 // a class with computed field defaults is only constructed by a site that evaluates them (ALLOC, then APPLY)
                 LUAU_ASSERT(custominit || allocform || !classdef->haspoddefaultsfn);
                 LUAU_ASSERT(!classdef->istrait);
-                // Luwu Symbols (rfcs/symbols.md): a symbol class builds its values without the ALLOC form, traits or not
-                LUAU_ASSERT(custominit || allocform || classdef->numtraits == 0 || classdef->symbolid >= 0);
+                // Luwu Tags (rfcs/tags.md): a tag class builds its values without the ALLOC form, traits or not
+                LUAU_ASSERT(custominit || allocform || classdef->numtraits == 0 || classdef->tagid >= 0);
                 LUAU_ASSERT(!fieldsform || classdef->numberofinstancemembers == aux);
                 LUAU_ASSERT(!allocform || aux == 0);
                 // the POD form takes at most one argument; more compile to a call, which raises
@@ -4154,11 +4154,11 @@ reentry:
 
                 VM_PROTECT_PC(); // the allocation below may fail due to OOM
 
-                // Luwu Symbols (rfcs/symbols.md): a symbol class's value is a symbol holding its field. With `__init`, the
-                // INIT form builds an object for it to fill in, and the SYMBOL form after its call takes the field.
-                if (LUAU_UNLIKELY(classdef->symbolid >= 0 && !custominit))
+                // Luwu Tags (rfcs/tags.md): a tag class's value is a tag holding its field. With `__init`, the
+                // INIT form builds an object for it to fill in, and the TAG form after its call takes the field.
+                if (LUAU_UNLIKELY(classdef->tagid >= 0 && !custominit))
                 {
-                    VM_PROTECT(luaY_newclasssymbol(L, classdef, ra, form, aux));
+                    VM_PROTECT(luaY_newclasstag(L, classdef, ra, form, aux));
                     VM_NEXT();
                 }
 
@@ -4391,8 +4391,8 @@ reentry:
 
                 if (aux & LBC_JUMPXISA_CHECKCLASS)
                 {
-                    // a class the compiler couldn't resolve: raise exactly what the builtin would. Luwu Symbols
-                    // (rfcs/symbols.md): a bodyless symbol tests like a class, matching itself.
+                    // a class the compiler couldn't resolve: raise exactly what the builtin would. Luwu Tags
+                    // (rfcs/tags.md): a bodyless tag tests like a class, matching itself.
                     if (LUAU_UNLIKELY(!ttisclass(classReg) && !luaY_istype(L->global, classReg)))
                     {
                         VM_PROTECT_PC();

@@ -5745,8 +5745,8 @@ void TypeChecker2::checkLuwuNominalTypeComparison(AstExprBinary* expr)
     if (!kind || comparedName == kind)
         return;
 
-    // Luwu builtin classes: `typeof` names an object or symbol of a builtin class after its class ("bundle", "vec",
-    // "some"), not "object" or "symbol"
+    // Luwu builtin classes: `typeof` names an object or tag of a builtin class after its class ("bundle", "vec",
+    // "some"), not "object" or "tag"
     bool builtinClassTypeof =
         query->function == "typeof" && isMadeByClass(*nominalKind) && isBuiltinClassTypeofName(std::string(comparedName));
     if (builtinClassTypeof)
@@ -8810,7 +8810,7 @@ bool TypeChecker2::checkIndexTypeFromType(
             else if (auto et = get<ExternType>(tableTy))
             {
                 // Luwu Classes (rfcs/classes): upstream calls a write to a missing property of an extern type
-                // "read-only", since an embedder's type can't grow new properties. For an object, symbol, class or
+                // "read-only", since an embedder's type can't grow new properties. For an object, tag, class or
                 // trait that hides a misspelled field name, so report the field as not found. A vector's members are
                 // read-only.
                 std::optional<LuwuNominalKind> kind = luwuNominalKindOf(tableTy);

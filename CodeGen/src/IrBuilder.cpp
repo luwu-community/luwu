@@ -12,7 +12,7 @@
 
 #include <string.h>
 
-LUAU_FASTFLAG(DebugLuwuSymbols)
+LUAU_FASTFLAG(DebugLuwuTags)
 
 namespace Luau
 {
@@ -885,23 +885,23 @@ void IrBuilder::loadAndCheckTag(IrOp loc, uint8_t tag, IrOp fallback)
     inst(IrCmd::CHECK_TAG, inst(IrCmd::LOAD_TAG, loc), constTag(tag), fallback);
 }
 
-void IrBuilder::exitIfSymbolTag(IrOp tag, int pcpos)
+void IrBuilder::exitIfTagValue(IrOp tag, int pcpos)
 {
-    if (!FFlag::DebugLuwuSymbols)
+    if (!FFlag::DebugLuwuTags)
         return;
 
-    IrOp symbolExit = fallbackBlock(pcpos);
-    IrOp notSymbol = block(IrBlockKind::Internal);
-    IrOp notGcSymbol = block(IrBlockKind::Internal);
+    IrOp tagExit = fallbackBlock(pcpos);
+    IrOp notTag = block(IrBlockKind::Internal);
+    IrOp notGcTag = block(IrBlockKind::Internal);
 
-    inst(IrCmd::JUMP_EQ_TAG, tag, constTag(LUA_TSYMBOL), symbolExit, notSymbol);
-    beginBlock(notSymbol);
-    inst(IrCmd::JUMP_EQ_TAG, tag, constTag(LUA_TGCSYMBOL), symbolExit, notGcSymbol);
+    inst(IrCmd::JUMP_EQ_TAG, tag, constTag(LUA_TTAG), tagExit, notTag);
+    beginBlock(notTag);
+    inst(IrCmd::JUMP_EQ_TAG, tag, constTag(LUA_TGCTAG), tagExit, notGcTag);
 
-    beginBlock(symbolExit);
+    beginBlock(tagExit);
     inst(IrCmd::JUMP, vmExit(pcpos));
 
-    beginBlock(notGcSymbol);
+    beginBlock(notGcTag);
 }
 
 void IrBuilder::checkSafeEnv(int pcpos)

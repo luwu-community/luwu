@@ -34,7 +34,7 @@ LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAGVARIABLE(LuwuTableRemoveFootgunLint)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
-LUAU_FASTFLAG(DebugLuwuSymbols)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 // Defined by the VM, which introduces `none`; without it there is nothing to mix up with `nil`.
 LUAU_FASTFLAG(LuwuNonePrimitive)
@@ -1593,8 +1593,8 @@ private:
             return Kind_Primitive;
         if (FFlag::LuwuClasses && FFlag::LuwuTraits && name == "trait")
             return Kind_Primitive;
-        // Luwu Symbols (rfcs/symbols.md): `type` and `typeof` answer "symbol" for a symbol
-        if (FFlag::LuwuClasses && FFlag::DebugLuwuSymbols && name == "symbol")
+        // Luwu Tags (rfcs/tags.md): `type` and `typeof` answer "tag" for a tag
+        if (FFlag::LuwuClasses && FFlag::DebugLuwuTags && name == "tag")
             return Kind_Primitive;
 
         // Luwu builtin classes: `typeof` names an object of one after what it is ("bundle", "vec"), as it does userdata
@@ -8152,8 +8152,8 @@ private:
     }
 };
 
-// Luwu Symbols (rfcs/symbols.md): a class member indented under a bodyless symbol declared in the class body, which reads
-// as the symbol's own when only a symbol class (`symbol Name() ... end`) has a body
+// Luwu Tags (rfcs/tags.md): a class member indented under a bodyless tag declared in the class body, which reads
+// as the tag's own when only a tag class (`tag class Name ... end`) has a body
 class LintMisleadingIndentation : AstVisitor
 {
 public:
@@ -8187,20 +8187,20 @@ private:
 
         for (const AstClassNestedDeclaration& nested : node->nestedDeclarations)
         {
-            const AstStatClass* symbol = nested.classDecl;
-            if (!symbol || symbol->symbolKind != AstSymbolKind::Bodyless)
+            const AstStatClass* tag = nested.classDecl;
+            if (!tag || tag->tagKind != AstTagKind::Bodyless)
                 continue;
 
-            auto next = std::upper_bound(starts.begin(), starts.end(), symbol->location.end);
-            bool indentedUnder = next != starts.end() && next->line > symbol->location.end.line &&
-                                 next->column > symbol->keywordLocation.begin.column;
+            auto next = std::upper_bound(starts.begin(), starts.end(), tag->location.end);
+            bool indentedUnder = next != starts.end() && next->line > tag->location.end.line &&
+                                 next->column > tag->keywordLocation.begin.column;
             if (indentedUnder)
                 emitWarning(
                     *context,
                     LintWarning::Code_MisleadingIndentation,
-                    symbol->name->location,
-                    "Did you mean to make '%s' a symbol class?",
-                    symbol->declaredName()
+                    tag->name->location,
+                    "Did you mean to make '%s' a tag class?",
+                    tag->declaredName()
                 );
         }
 

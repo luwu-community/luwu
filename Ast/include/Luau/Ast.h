@@ -1692,13 +1692,13 @@ struct AstClassTraitRef
     Location argsLocation;
 };
 
-// Luwu Symbols (rfcs/symbols.md): which kind of symbol a class declaration declares, if any
-enum class AstSymbolKind
+// Luwu Tags (rfcs/tags.md): which kind of tag a class declaration declares, if any
+enum class AstTagKind
 {
     None,
-    // `symbol Continue`: no body, no `end`, and no class at runtime
+    // `tag Continue`: no body, no `end`, and no class at runtime
     Bodyless,
-    // `symbol Meters(value: number) ... end`: a class whose values are symbols
+    // `tag class Meters(value: number) ... end`: a class whose values are tags
     Class,
 };
 
@@ -1788,11 +1788,11 @@ public:
     std::optional<Location> openLocation = std::nullopt;
     std::optional<Location> extendsLocation = std::nullopt;
     AstExpr* extendsBase = nullptr;
-    // Luwu Symbols (rfcs/symbols.md): a symbol or symbol class, whose `keywordLocation` is its `symbol`
-    AstSymbolKind symbolKind = AstSymbolKind::None;
-    // Luwu Symbols (rfcs/symbols.md): this bodyless symbol follows the previous one after a comma
-    // (`symbol Cats(n), Dogs(n)` is two declarations)
-    bool continuesSymbolList = false;
+    // Luwu Tags (rfcs/tags.md): a tag or tag class, whose `keywordLocation` is its `tag`
+    AstTagKind tagKind = AstTagKind::None;
+    // Luwu Tags (rfcs/tags.md): this bodyless tag follows the previous one after a comma
+    // (`tag Cats, Dogs` is two declarations)
+    bool continuesTagList = false;
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body, in
     // declaration order

@@ -27,10 +27,10 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuTryExpressions)
 // (version 200), whose integer constants carry their mode.
 LUAU_FASTFLAGVARIABLE(DebugLuwuIntegers)
 
-// Luwu Symbols (rfcs/symbols.md): `symbol Name(field: T)` and `symbol class Name`, values that compare by declaration and
+// Luwu Tags (rfcs/tags.md): `tag Name` and `tag class Name(field: T)`, values that compare by declaration and
 // payload and live in the TValue. A Debug flag while it's in progress. The parser gates the syntax, and while it is on
-// the compiler emits WIP bytecode (version 200), whose constants include symbol declarations. Needs LuwuClasses.
-LUAU_FASTFLAGVARIABLE(DebugLuwuSymbols)
+// the compiler emits WIP bytecode (version 200), whose constants include tag declarations. Needs LuwuClasses.
+LUAU_FASTFLAGVARIABLE(DebugLuwuTags)
 
 // Luwu bundles: the `bundle` library, its classes, and the compiler's fastcalls and unfolding for it. A prototype whose
 // API can still change. Needs LuwuClasses.

@@ -114,7 +114,7 @@ static const char* externTypeNoun(TypeId t)
     return kind ? luwuNominalKindName(*kind) : "external type";
 }
 
-// Luwu Classes (rfcs/classes): objects, symbols, classes, traits and vectors have members (fields and functions).
+// Luwu Classes (rfcs/classes): objects, tags, classes, traits and vectors have members (fields and functions).
 // Tables and embedder types have keys.
 static const char* memberNoun(TypeId t)
 {
@@ -269,8 +269,8 @@ static std::optional<std::string> luwuNominalWhereTableExpected(TypeId given, Ty
     case LuwuNominalKind::Object:
         plural = "objects";
         break;
-    case LuwuNominalKind::Symbol:
-        plural = "symbols";
+    case LuwuNominalKind::Tag:
+        plural = "tags";
         break;
     case LuwuNominalKind::Class:
         plural = "classes";

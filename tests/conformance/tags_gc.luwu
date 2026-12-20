@@ -1,14 +1,14 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
--- Luwu Symbols (rfcs/symbols.md): the GC frees a declaration once nothing holds a value, class or constant of it
-print("testing symbols and the GC")
+-- Luwu Tags (rfcs/tags.md): the GC frees a declaration once nothing holds a value, class or constant of it
+print("testing tags and the GC")
 
 const source = [[
-symbol Tick(n: unknown)
+tag class Tick(n: unknown)
     function next(self): Tick
         return Tick(self.n + 1)
     end
 end
-symbol Done
+tag Done
 return Tick, Done
 ]]
 
@@ -61,7 +61,7 @@ const Tick, Done = declare()
 assert(Tick(1) ~= kept[1])
 assert(Done ~= kept[2])
 
--- A weak table keeps symbols, as it keeps strings
+-- A weak table keeps tags, as it keeps strings
 local weak_count = 0
 for key, value in weak do
     weak_count += 1
@@ -69,7 +69,7 @@ for key, value in weak do
 end
 assert(weak_count == 2)
 
--- Symbols moved into a table while marking is under way keep their declarations. The values are a cycle old, so only
+-- Tags moved into a table while marking is under way keep their declarations. The values are a cycle old, so only
 -- the write barrier can keep them once they leave `stage`.
 const sink = {}
 for round = 1, 4 do

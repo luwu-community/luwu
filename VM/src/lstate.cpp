@@ -1,7 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #include "lstate.h"
-#include "lsymbol.h"
+#include "ltag.h"
 
 #include "ltable.h"
 #include "lstring.h"
@@ -279,11 +279,11 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
     }
 
     g->nativeclassids = NULL;
-    g->symbols = NULL;
-    g->symbolmarks = NULL;
-    g->symbolcount = 0;
-    g->symbolcapacity = 0;
-    g->symbolfree = -1;
+    g->tags = NULL;
+    g->tagmarks = NULL;
+    g->tagcount = 0;
+    g->tagcapacity = 0;
+    g->tagfree = -1;
 
     for (i = 0; i < UTAG_INTERNAL_LIMIT; i++)
     {

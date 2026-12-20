@@ -12,7 +12,7 @@
 #include "lobject.h"
 #include "lstate.h"
 #include "lstring.h"
-#include "lsymbol.h"
+#include "ltag.h"
 #include "ltable.h"
 #include "ltm.h"
 #include "lualib.h"
@@ -99,7 +99,7 @@ LuauClass* luaR_newclass(
     classdef->podimplementsoffset = 0;
     classdef->memberdefaults = NULL;
     classdef->istrait = false;
-    classdef->symbolid = -1;
+    classdef->tagid = -1;
     classdef->expecttargets = NULL;
     classdef->fromtraits = NULL;
     classdef->fromtraitsby = NULL;
@@ -550,12 +550,12 @@ bool luaR_hidesprivatetostring(lua_State* L, const TValue* value)
     const LuauClass* classdef = nullptr;
     bool isprivate = false;
 
-    // Luwu Symbols (rfcs/symbols.md): a symbol class's values hide its private `__tostring` like its objects would
-    LuauClass* symbolclass = ttissymbol(value) ? luaY_classof(L->global, value) : NULL;
+    // Luwu Tags (rfcs/tags.md): a tag class's values hide its private `__tostring` like its objects would
+    LuauClass* tagclass = ttistag(value) ? luaY_classof(L->global, value) : NULL;
 
-    if (ttisobject(value) || symbolclass)
+    if (ttisobject(value) || tagclass)
     {
-        classdef = symbolclass ? symbolclass : objectvalue(value)->lclass;
+        classdef = tagclass ? tagclass : objectvalue(value)->lclass;
         isprivate = isprivatemember(classdef, luaS_newliteral(L, "__tostring"));
     }
     else if (ttisclass(value))
@@ -567,10 +567,10 @@ bool luaR_hidesprivatetostring(lua_State* L, const TValue* value)
     return isprivate && callerlacksprivateaccess(L, classdef);
 }
 
-bool luaR_hidessymbolfield(lua_State* L, const TValue* sym)
+bool luaR_hidestagfield(lua_State* L, const TValue* sym)
 {
     const LuauClass* classdef = luaY_classof(L->global, sym);
-    TString* field = luaY_info(L->global, symbolid(sym))->field;
+    TString* field = luaY_info(L->global, tagid(sym))->field;
     return classdef && field && isprivatemember(classdef, field) && callerlacksprivateaccess(L, classdef);
 }
 
@@ -1016,7 +1016,7 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
     luaC_barrier(L, classdef, value);
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the member holds a class or trait declared in this one's body.
-    // Luwu Symbols (rfcs/symbols.md): or a bodyless symbol, which has no class to point back here.
+    // Luwu Tags (rfcs/tags.md): or a bodyless tag, which has no class to point back here.
     if ((classdef->memberflags[offsetint] & LBC_CLASSMEMBER_NESTED) && ttisclass(value))
     {
         LuauClass* nested = classvalue(value);
@@ -3268,9 +3268,9 @@ static void luaR_implementqualified(lua_State* L, LuauClass* classdef, int first
     }
 }
 
-// Luwu Symbols (rfcs/symbols.md): raises for the first per-value field one of the `numtraits` traits at `traits` would add
-// to the symbol class `classdef`
-static l_noret luaR_symboltraitfielderror(lua_State* L, const LuauClass* classdef, StkId traits, int numtraits)
+// Luwu Tags (rfcs/tags.md): raises for the first per-value field one of the `numtraits` traits at `traits` would add
+// to the tag class `classdef`
+static l_noret luaR_tagtraitfielderror(lua_State* L, const LuauClass* classdef, StkId traits, int numtraits)
 {
     for (int i = 0; i < numtraits; i++)
     {
@@ -3285,7 +3285,7 @@ static l_noret luaR_symboltraitfielderror(lua_State* L, const LuauClass* classde
 
             luaG_runerror(
                 L,
-                "Symbol class '%s' can't implement '%s': its field '%s' would be stored in each value, and a symbol holds one field",
+                "Tag class '%s' can't implement '%s': its field '%s' would be stored in each value, and a tag holds one field",
                 getstr(classdef->name),
                 getstr(trait->name),
                 name ? getstr(name) : "?"
@@ -3293,7 +3293,7 @@ static l_noret luaR_symboltraitfielderror(lua_State* L, const LuauClass* classde
         }
     }
 
-    luaG_runerror(L, "Symbol class '%s' can't implement traits that add fields to each value", getstr(classdef->name));
+    luaG_runerror(L, "Tag class '%s' can't implement traits that add fields to each value", getstr(classdef->name));
 }
 
 void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint32_t n)
@@ -3558,9 +3558,9 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
     uint32_t firstscoped = ownninst + newfields;
     uint32_t newninst = firstscoped + newscoped;
 
-    // Luwu Symbols (rfcs/symbols.md): a symbol holds its one field in the TValue, so no trait can add one per value
-    if (classdef->symbolid >= 0 && newninst > ownninst)
-        luaR_symboltraitfielderror(L, classdef, L->base + first, numtraits);
+    // Luwu Tags (rfcs/tags.md): a tag holds its one field in the TValue, so no trait can add one per value
+    if (classdef->tagid >= 0 && newninst > ownninst)
+        luaR_tagtraitfielderror(L, classdef, L->base + first, numtraits);
     uint32_t newnstatic = ownnstatic + newstatics;
     uint32_t newall = newninst + newnstatic;
 
@@ -4139,14 +4139,14 @@ static unsigned int mixkeyhash(unsigned int h, unsigned int value)
 }
 
 // A value's hash. Values that are raw equal hash the same: the sign of a zero is dropped, and a vector hashes to nothing
-// rather than reproduce its comparison. A nested bundle gives the hash it was built with, and a symbol hashes its
+// rather than reproduce its comparison. A nested bundle gives the hash it was built with, and a tag hashes its
 // declaration and payload.
 unsigned int luaR_valuehash(const TValue* value)
 {
     switch (ttype(value))
     {
-    case LUA_TSYMBOL:
-    case LUA_TGCSYMBOL:
+    case LUA_TTAG:
+    case LUA_TGCTAG:
         return luaY_hash(value);
     case LUA_TNUMBER:
     {

@@ -8,7 +8,7 @@
 #include "lgc.h"
 #include "linteger.h"
 #include "lstate.h"
-#include "lsymbol.h"
+#include "ltag.h"
 #include "lstring.h"
 
 #include "Luau/IntegerParsing.h"

@@ -3218,8 +3218,8 @@ void translateInstJumpXIsa(IrBuilder& build, const Instruction* pc, int pcpos)
 
     IrOp valueTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(ra));
 
-    // Luwu Symbols (rfcs/symbols.md): CLASS_ISINSTANCE reads an object's class, so a symbol is tested by the interpreter
-    build.exitIfSymbolTag(valueTag, pcpos);
+    // Luwu Tags (rfcs/tags.md): CLASS_ISINSTANCE reads an object's class, so a tag is tested by the interpreter
+    build.exitIfTagValue(valueTag, pcpos);
 
     IrOp valuePtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(ra));
     IrOp classPtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(classReg));
@@ -3249,18 +3249,18 @@ void translateInstCheckSelfClass(IrBuilder& build, const Instruction* pc, int pc
     // Luwu Traits (rfcs/classes/traits.md): a class method's `Self` is the class itself
     bool classMethod = LUAU_INSN_C(*pc) == LBC_SELFCLASS_CLASSMETHOD;
 
-    // Luwu Symbols (rfcs/symbols.md): a symbol class's method checks its `self` is a symbol of the class. An object of the
+    // Luwu Tags (rfcs/tags.md): a tag class's method checks its `self` is a tag of the class. An object of the
     // class, which only its `__init` sees, leaves for the interpreter.
-    if (LUAU_INSN_C(*pc) & LBC_SELFCLASS_SYMBOL)
+    if (LUAU_INSN_C(*pc) & LBC_SELFCLASS_TAG)
     {
         IrOp selfTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(selfReg));
         IrOp check = build.block(IrBlockKind::Internal);
         IrOp notPlain = build.block(IrBlockKind::Internal);
         IrOp mismatch = build.fallbackBlock(pcpos);
 
-        build.inst(IrCmd::JUMP_EQ_TAG, selfTag, build.constTag(LUA_TSYMBOL), check, notPlain);
+        build.inst(IrCmd::JUMP_EQ_TAG, selfTag, build.constTag(LUA_TTAG), check, notPlain);
         build.beginBlock(notPlain);
-        build.inst(IrCmd::JUMP_EQ_TAG, selfTag, build.constTag(LUA_TGCSYMBOL), check, mismatch);
+        build.inst(IrCmd::JUMP_EQ_TAG, selfTag, build.constTag(LUA_TGCTAG), check, mismatch);
 
         build.beginBlock(mismatch);
         build.inst(IrCmd::JUMP, fail);
@@ -3269,7 +3269,7 @@ void translateInstCheckSelfClass(IrBuilder& build, const Instruction* pc, int pc
         IrOp classPtr = classReg == LBC_SELFCLASS_OWNER ? build.inst(IrCmd::LOAD_OWNER_CLASS)
                                                         : build.inst(IrCmd::LOAD_POINTER, build.vmReg(classReg));
         IrOp extra = build.inst(IrCmd::LOAD_EXTRA, build.vmReg(selfReg));
-        build.inst(IrCmd::CHECK_SYMBOL_CLASS, extra, classPtr, fail);
+        build.inst(IrCmd::CHECK_TAG_CLASS, extra, classPtr, fail);
         return;
     }
 

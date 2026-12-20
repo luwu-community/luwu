@@ -2255,8 +2255,8 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             if (tag == LUA_TINTEGER || tag == LUA_THEAPINTEGER)
                 canSplitTvalueStore = false;
 
-            // Luwu Symbols (rfcs/symbols.md): a symbol's declaration id is in `extra` too
-            if (tag == LUA_TGCSYMBOL)
+            // Luwu Tags (rfcs/tags.md): a tag's declaration id is in `extra` too
+            if (tag == LUA_TGCTAG)
                 canSplitTvalueStore = false;
 
             // Luwu Integers (rfcs/integers.md): copying a register holding a known value and mode (a MOVE of a STORE_INTEGER's
@@ -3523,7 +3523,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         break;
 
     case IrCmd::CHECK_OBJECT_CLASS:
-    case IrCmd::CHECK_SYMBOL_CLASS:
+    case IrCmd::CHECK_TAG_CLASS:
         // TODO(rfcs/classes): no redundant-check elimination yet, unlike CHECK_SLOT_MATCH above
         break;
     case IrCmd::CHECK_STORAGE:

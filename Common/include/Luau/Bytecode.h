@@ -510,7 +510,7 @@ enum LuauOpcode
     //    Proto::ownerclass instead (see LBC_SELFCLASS_OWNER). A register always holds a class (the VM asserts it).
     // C: 1 at an inline site of a `:` call, 0 everywhere else; only affects the error message. Luwu Traits
     //    (rfcs/classes/traits.md): LBC_SELFCLASS_CLASSMETHOD in a class method's prologue, where A holds the class itself.
-    //    Luwu Symbols (rfcs/symbols.md): with LBC_SELFCLASS_SYMBOL set for a symbol class's method.
+    //    Luwu Tags (rfcs/tags.md): with LBC_SELFCLASS_TAG set for a tag class's method.
     // AUX: string constant index of the method's name, for the error message
     LOP_CHECKSELFCLASS,
 
@@ -560,9 +560,9 @@ enum LuauOpcode
     //   LBC_NEWOBJECT_APPLY - finishes a POD instance (no `__init`) the ALLOC form started, once the site has stored
     //       its trait fields and defaults: A holds the instance and B its class. AUX is the argument count (0 or 1),
     //       and the table of field values, if AUX is 1, is in A + 1. Applying it can run `__index`.
-    //   LBC_NEWOBJECT_SYMBOL - Luwu Symbols (rfcs/symbols.md): finishes a symbol class's construction after the INIT form
-    //       and its CALL: A holds the object `__init` filled in and B its class, and A gets the symbol holding the
-    //       object's field. AUX is 0. FIELDS and DEFAULT build a symbol class's symbol directly.
+    //   LBC_NEWOBJECT_TAG - Luwu Tags (rfcs/tags.md): finishes a tag class's construction after the INIT form
+    //       and its CALL: A holds the object `__init` filled in and B its class, and A gets the tag holding the
+    //       object's field. AUX is 0. FIELDS and DEFAULT build a tag class's tag directly.
     LOP_NEWOBJECT,
 
     // GETOBJECTMEMBER: read an instance member at a known offset, for a receiver whose class the
@@ -718,7 +718,7 @@ enum LuauResultGetForm
 #define LBC_NEWOBJECT_FIELDS 2
 #define LBC_NEWOBJECT_ALLOC 3
 #define LBC_NEWOBJECT_APPLY 4
-#define LBC_NEWOBJECT_SYMBOL 5
+#define LBC_NEWOBJECT_TAG 5
 
 // Auxilary 16-bit constant index and 16-bit cachedslot
 // Used in LOP_GETUDATAKS, LOP_SETUDATAKS and LOP_NAMECALLUDATA
@@ -751,9 +751,9 @@ enum LuauBytecodeTag
     LBC_CONSTANT_CLASS_SHAPE,
     LBC_CONSTANT_VECTORD,
     LBC_CONSTANT_INTEGER_HEAP,
-    // Luwu Symbols (rfcs/symbols.md): a bodyless symbol's declaration: its name, as a string table index. WIP bytecode
+    // Luwu Tags (rfcs/tags.md): a bodyless tag's declaration: its name, as a string table index. WIP bytecode
     // only.
-    LBC_CONSTANT_SYMBOL,
+    LBC_CONSTANT_TAG,
 
     /** WARNING: This must always be last. */
     LBC_CONSTANT__COUNT
@@ -944,8 +944,8 @@ enum LuauClassExpectTarget
 #define LBC_CLASSSHAPE_TRAIT (1 << 0)
 #define LBC_CLASSSHAPE_IMPLEMENTS (1 << 1)
 #define LBC_CLASSSHAPE_EXPECTTARGETS (1 << 2)
-// Luwu Symbols (rfcs/symbols.md): the class is a symbol class, whose values are symbols. The loader registers it.
-#define LBC_CLASSSHAPE_SYMBOL (1 << 3)
+// Luwu Tags (rfcs/tags.md): the class is a tag class, whose values are tags. The loader registers it.
+#define LBC_CLASSSHAPE_TAG (1 << 3)
 
 // Luwu Classes (rfcs/classes): operand B of LOP_CHECKSELFCLASS. Instead of naming a register
 // holding the class, take the class from the executing closure's `Proto::ownerclass`.
@@ -965,9 +965,9 @@ enum LuauClassExpectTarget
 // Luwu Traits (rfcs/classes/traits.md): operand C of LOP_CHECKSELFCLASS in a class method's prologue (`function f(Self)`),
 // which checks that A holds the class itself rather than one of its objects
 #define LBC_SELFCLASS_CLASSMETHOD 2
-// Luwu Symbols (rfcs/symbols.md): a bit of operand C of LOP_CHECKSELFCLASS: the class is a symbol class, so `self` is a
-// symbol. The check accepts objects of the class either way; the bit tells native code which to test for.
-#define LBC_SELFCLASS_SYMBOL 4
+// Luwu Tags (rfcs/tags.md): a bit of operand C of LOP_CHECKSELFCLASS: the class is a tag class, so `self` is a
+// tag. The check accepts objects of the class either way; the bit tells native code which to test for.
+#define LBC_SELFCLASS_TAG 4
 
 // Type table tags
 enum LuauBytecodeType

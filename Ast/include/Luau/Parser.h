@@ -297,7 +297,7 @@ private:
 
     // `declared` parses the shape of a `declare class` (see AstStatDeclareClass) and returns the AstStatClass for it.
     // Luwu Traits (rfcs/classes/traits.md): `isTrait` parses `trait Name ... end`, which is a class with trait members.
-    // Luwu Symbols (rfcs/symbols.md): `symbolKind` parses a bodyless `symbol Name` or a symbol class.
+    // Luwu Tags (rfcs/tags.md): `tagKind` parses a bodyless `tag Name` or a tag class.
     AstStat* parseClassStat(
         const Location& start,
         bool exported,
@@ -305,19 +305,19 @@ private:
         const AstArray<AstAttr*>& classAttributes = {nullptr, 0},
         bool declared = false,
         bool isTrait = false,
-        AstSymbolKind symbolKind = AstSymbolKind::None,
+        AstTagKind tagKind = AstTagKind::None,
         AstLocal* outerClassLocal = nullptr,
         const std::optional<Name>& memberName = std::nullopt
     );
 
-    // Luwu Symbols (rfcs/symbols.md): `symbol Name`, `symbol A, B` or `symbol Name(...) ... end`, with the current token
-    // after `symbol`
-    AstStat* parseSymbolStat(const Location& start, bool exported, const Location& symbolLocation, const AstArray<AstAttr*>& attributes);
-    // Luwu Symbols (rfcs/symbols.md): whether the symbol whose name is the current lexeme declares a symbol class
-    bool symbolDeclaresClass();
-    // Luwu Symbols (rfcs/symbols.md): reports the unmatched `end` the chunk stopped at when it follows a bodyless symbol and
-    // functions, which most likely meant to close a symbol class. Returns whether it did.
-    bool reportEndAfterBodylessSymbol(AstStatBlock* chunk);
+    // Luwu Tags (rfcs/tags.md): `tag Name`, `tag A, B` or `tag class Name ... end`, with the current token
+    // after `tag`
+    AstStat* parseTagStat(const Location& start, bool exported, const Location& tagLocation, const AstArray<AstAttr*>& attributes);
+    // Luwu Tags (rfcs/tags.md): whether `tag` declares a tag class, consuming its `class`
+    bool tagClassFollows();
+    // Luwu Tags (rfcs/tags.md): reports the unmatched `end` the chunk stopped at when it follows a bodyless tag and
+    // functions, which most likely meant to close a tag class. Returns whether it did.
+    bool reportEndAfterBodylessTag(AstStatBlock* chunk);
 
     // Luwu Traits (rfcs/classes/traits.md): the entries of an `implements` or `needs` list, after the keyword.
     AstArray<AstClassTraitRef> parseClassTraitRefs(bool allowArgs, AstClassPrimaryConstructor* primaryConstructor);
@@ -795,6 +795,9 @@ private:
     unsigned int recursionCounter;
     // Luwu Nested Declarations (rfcs/nested-declarations.md): how many class bodies the declaration being parsed is in
     unsigned int nestedDeclarationDepth;
+    // Luwu Tags (rfcs/tags.md): the name of a tag class written without its `class` (`tag Wins(count) ... end`),
+    // which parseClassStat reports once it knows whether the class has a field
+    std::optional<Location> tagClassWithoutKeyword;
 
     AstName nameSelf;
     AstName nameSelfClass;

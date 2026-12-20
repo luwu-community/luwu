@@ -88,14 +88,14 @@
         } \
     }
 
-// Luwu Symbols (rfcs/symbols.md): a symbol written to a black object marks its declaration (luaC_barriersymbol). Its tag
+// Luwu Tags (rfcs/tags.md): a tag written to a black object marks its declaration (luaC_barriertag). Its tag
 // is right below the GC types, so one compare lets both through.
 #define luaC_barrier(L, p, v) \
     { \
-        if (ttype(v) >= LUA_TSYMBOL && isblack(obj2gco(p))) \
+        if (ttype(v) >= LUA_TTAG && isblack(obj2gco(p))) \
         { \
-            if (ttissymbol(v)) \
-                luaC_barriersymbol(L, v); \
+            if (ttistag(v)) \
+                luaC_barriertag(L, v); \
             else if (iswhite(gcvalue(v))) \
                 luaC_barrierf(L, obj2gco(p), gcvalue(v)); \
         } \
@@ -103,10 +103,10 @@
 
 #define luaC_barriert(L, t, v) \
     { \
-        if (ttype(v) >= LUA_TSYMBOL && isblack(obj2gco(t))) \
+        if (ttype(v) >= LUA_TTAG && isblack(obj2gco(t))) \
         { \
-            if (ttissymbol(v)) \
-                luaC_barriersymbol(L, v); \
+            if (ttistag(v)) \
+                luaC_barriertag(L, v); \
             else if (iswhite(gcvalue(v))) \
                 luaC_barriertable(L, t, gcvalue(v)); \
         } \
@@ -178,10 +178,10 @@ LUAI_FUNC void luaC_upvalclosed(lua_State* L, UpVal* uv);
 LUAI_FUNC void luaC_barrierf(lua_State* L, GCObject* o, GCObject* v);
 LUAI_FUNC void luaC_barriertable(lua_State* L, LuaTable* t, GCObject* v);
 LUAI_FUNC void luaC_barrierback(lua_State* L, GCObject* o, GCObject** gclist);
-// Luwu Symbols (rfcs/symbols.md): keeps the declaration of the symbol `v` this cycle, and marks its payload
-LUAI_FUNC void luaC_barriersymbol(lua_State* L, const TValue* v);
-// Luwu Symbols (rfcs/symbols.md): keeps declaration `id` this cycle when marking is under way
-LUAI_FUNC void luaC_marksymbol(global_State* g, int id);
+// Luwu Tags (rfcs/tags.md): keeps the declaration of the tag `v` this cycle, and marks its payload
+LUAI_FUNC void luaC_barriertag(lua_State* L, const TValue* v);
+// Luwu Tags (rfcs/tags.md): keeps declaration `id` this cycle when marking is under way
+LUAI_FUNC void luaC_marktag(global_State* g, int id);
 LUAI_FUNC void luaC_validate(lua_State* L);
 LUAI_FUNC void luaC_dump(lua_State* L, void* file, const char* (*categoryName)(lua_State* L, uint8_t memcat));
 LUAI_FUNC void luaC_enumheap(

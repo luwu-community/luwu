@@ -11,7 +11,7 @@
 #include "lobject.h"
 #include "lstate.h"
 #include "lstring.h"
-#include "lsymbol.h"
+#include "ltag.h"
 #include "ltm.h"
 #include "ltable.h"
 #include "lnumutils.h"
@@ -21,7 +21,7 @@
 #include <stdio.h>
 #include <string.h>
 
-LUAU_FASTFLAG(DebugLuwuSymbols)
+LUAU_FASTFLAG(DebugLuwuTags)
 
 // Luwu try expressions: options and results, the builtin classes `Some`, `Ok` and `Err` (luaR_newnativeclass) and the
 // `None` global. A full option is a `Some` object and an empty one is the `none` primitive itself, so an empty option
@@ -73,11 +73,11 @@ void luaR_setpayload(lua_State* L, TValue* out, LuwuBuiltinClass kind, const TVa
     if (!classdef)
         luaG_runerror(L, "open the result library (luaopen_result) before building an Ok, Err or Some");
 
-    // Luwu Symbols (rfcs/symbols.md): a `Some` or `Ok` is a symbol, which allocates nothing. `value` may be `out`.
+    // Luwu Tags (rfcs/tags.md): a `Some` or `Ok` is a tag, which allocates nothing. `value` may be `out`.
     TValue payload = *value;
-    if (classdef->symbolid >= 0)
+    if (classdef->tagid >= 0)
     {
-        luaY_setsymbol(L, out, classdef->symbolid, &payload);
+        luaY_settag(L, out, classdef->tagid, &payload);
         return;
     }
 
@@ -112,26 +112,26 @@ void luaR_wrapresult(lua_State* L, StkId ra, bool caught)
 
 bool luaR_getpayload(lua_State* L, const TValue* value, TValue* out)
 {
-    // Luwu Symbols (rfcs/symbols.md): a `Some` or `Ok` that's a symbol
+    // Luwu Tags (rfcs/tags.md): a `Some` or `Ok` that's a tag
     LuauClass* classdef = luaY_instanceclass(L->global, value);
     bool holdsPayload = classdef && (classdef == builtinclass(L, LUWU_BUILTIN_SOME) || classdef == builtinclass(L, LUWU_BUILTIN_OK) ||
                                      classdef == builtinclass(L, LUWU_BUILTIN_ERR));
     if (!holdsPayload)
         return false;
 
-    if (ttissymbol(value))
+    if (ttistag(value))
         return luaY_getpayload(value, out) != 0;
 
     *out = luaR_members(objectvalue(value))[kPayload];
     return true;
 }
 
-// The payload of `self` for a method of `Kind`: a `Some` or `Ok` may be a symbol (Luwu Symbols, rfcs/symbols.md)
+// The payload of `self` for a method of `Kind`: a `Some` or `Ok` may be a tag (Luwu Tags, rfcs/tags.md)
 template<LuwuBuiltinClass Kind>
 static TValue selfpayload(lua_State* L, const char* method)
 {
     TValue payload;
-    if (L->base < L->top && ttissymbol(L->base) && luaY_classof(L->global, L->base) == builtinclass(L, Kind))
+    if (L->base < L->top && ttistag(L->base) && luaY_classof(L->global, L->base) == builtinclass(L, Kind))
     {
         luaY_getpayload(L->base, &payload);
         return payload;
@@ -548,7 +548,7 @@ static void addmissingmembermessage(luaL_Strbuf* b, lua_State* L, const VariantF
         classdef = classvalue(object);
         onobject = fields.subkind == 1;
     }
-    // Luwu Symbols (rfcs/symbols.md): a symbol class's value misses a member like an object
+    // Luwu Tags (rfcs/tags.md): a tag class's value misses a member like an object
     else if (const LuauClass* instanceclass = luaY_instanceclass(L->global, object))
     {
         classdef = instanceclass;
@@ -592,7 +592,7 @@ static void addreadonlymessage(luaL_Strbuf* b, const VariantFields& fields)
 {
     const TValue* target = fields.at(0);
     const TValue* name = fields.at(1);
-    // Luwu Symbols (rfcs/symbols.md): a symbol class's value names its class like an object
+    // Luwu Tags (rfcs/tags.md): a tag class's value names its class like an object
     const LuauClass* classdef = ttisclass(target) ? classvalue(target) : luaY_instanceclass(b->L->global, target);
     if (!classdef || !ttisstring(name))
     {
@@ -886,15 +886,15 @@ static const char* gotphrase(LuwuBuiltinClass kind)
     }
 }
 
-// Luwu Symbols (rfcs/symbols.md): whether `value` is a symbol whose declaration has the name `expected` gives, as in
-// "'Tmp' symbol". Two declarations can share a name, and an InvalidType between them would read as one.
-static bool isnamesakesymbol(lua_State* L, const TValue* value, const TValue* expected)
+// Luwu Tags (rfcs/tags.md): whether `value` is a tag whose declaration has the name `expected` gives, as in
+// "'Tmp' tag". Two declarations can share a name, and an InvalidType between them would read as one.
+static bool isnamesaketag(lua_State* L, const TValue* value, const TValue* expected)
 {
-    if (!ttissymbol(value) || !ttisstring(expected))
+    if (!ttistag(value) || !ttisstring(expected))
         return false;
 
     char name[128];
-    snprintf(name, sizeof(name), "'%s' symbol", getstr(luaY_info(L->global, symbolid(value))->name));
+    snprintf(name, sizeof(name), "'%s' tag", getstr(luaY_info(L->global, tagid(value))->name));
     return strcmp(name, svalue(expected)) == 0;
 }
 
@@ -915,7 +915,7 @@ static void addgot(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& f
         }
 
         luaR_addvaluetype(b, value);
-        if (isnamesakesymbol(b->L, value, fields.own(0)))
+        if (isnamesaketag(b->L, value, fields.own(0)))
             luaL_addstring(b, " from a different declaration");
         return;
     }
@@ -1182,8 +1182,8 @@ static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varia
             luaL_addstring(b, "table index is NaN");
         else if (ttisvector(second) && luai_vecisnan(vvalue(second)))
             luaL_addstring(b, "table index contains NaN");
-        else if (ttissymbol(second) && luaY_hasnan(second))
-            luaL_addstring(b, "table index is a symbol whose payload is NaN");
+        else if (ttistag(second) && luaY_hasnan(second))
+            luaL_addstring(b, "table index is a tag whose payload is NaN");
         else
             luaL_addstring(b, "invalid table index");
         break;
@@ -1663,10 +1663,10 @@ static void addclass(
     lua_setglobal(L, name);
 }
 
-// Luwu Symbols (rfcs/symbols.md): a call on `Some` or `Ok` that's a symbol class. The value is the first argument, nil
+// Luwu Tags (rfcs/tags.md): a call on `Some` or `Ok` that's a tag class. The value is the first argument, nil
 // without one.
 template<LuwuBuiltinClass Kind>
-static int payloadsymbol(lua_State* L)
+static int buildtag(lua_State* L)
 {
     TValue value;
     setnilvalue(&value);
@@ -1679,12 +1679,12 @@ static int payloadsymbol(lua_State* L)
     return 1;
 }
 
-// Luwu Symbols (rfcs/symbols.md): makes the builtin class `kind` a symbol class whose field is `value`, built by
+// Luwu Tags (rfcs/tags.md): makes the builtin class `kind` a tag class whose field is `value`, built by
 // `construct`
-static void makesymbolclass(lua_State* L, LuwuBuiltinClass kind, lua_CFunction construct)
+static void maketagclass(lua_State* L, LuwuBuiltinClass kind, lua_CFunction construct)
 {
     LuauClass* classdef = builtinclass(L, kind);
-    classdef->symbolid = luaY_register(L, classdef->name, luaS_newliteral(L, "value"), classdef, /* pinned= */ true);
+    classdef->tagid = luaY_register(L, classdef->name, luaS_newliteral(L, "value"), classdef, /* pinned= */ true);
 
     Closure* constructor = luaF_newCclosure(L, 0, L->gt);
     constructor->c.f = construct;
@@ -1698,12 +1698,12 @@ int luaopen_result(lua_State* L)
     addclass(L, LUWU_BUILTIN_SOME, "Some", "some", kSomeMembers, payloadinit);
     addclass(L, LUWU_BUILTIN_OK, "Ok", "ok", kOkMembers, payloadinit);
 
-    // Luwu Symbols (rfcs/symbols.md): `Some` and `Ok` hold one value and nothing else, so they're symbols and allocate
+    // Luwu Tags (rfcs/tags.md): `Some` and `Ok` hold one value and nothing else, so they're tags and allocate
     // nothing. `Err` has its position fields too and stays an object.
-    if (FFlag::DebugLuwuSymbols)
+    if (FFlag::DebugLuwuTags)
     {
-        makesymbolclass(L, LUWU_BUILTIN_SOME, payloadsymbol<LUWU_BUILTIN_SOME>);
-        makesymbolclass(L, LUWU_BUILTIN_OK, payloadsymbol<LUWU_BUILTIN_OK>);
+        maketagclass(L, LUWU_BUILTIN_SOME, buildtag<LUWU_BUILTIN_SOME>);
+        maketagclass(L, LUWU_BUILTIN_OK, buildtag<LUWU_BUILTIN_OK>);
     }
     addclass(L, LUWU_BUILTIN_ERR, "Err", "err", kErrMembers, luaR_fieldsinit);
 

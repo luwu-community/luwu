@@ -5,7 +5,7 @@
 
 #include "lclass.h"
 #include "lstate.h"
-#include "lsymbol.h"
+#include "ltag.h"
 #include "lstring.h"
 #include "lgc.h"
 #include "ldo.h"
@@ -51,8 +51,8 @@ int luaO_rawequalObj(const TValue* t1, const TValue* t2)
         case LUA_TINTEGER:
         case LUA_THEAPINTEGER:
             return luaZ_equal(t1, t2);
-        case LUA_TSYMBOL:
-        case LUA_TGCSYMBOL:
+        case LUA_TTAG:
+        case LUA_TGCTAG:
             return luaY_rawequal(t1, t2);
         case LUA_TVECTOR:
             return luai_veceq(vvalue(t1), vvalue(t2));
@@ -81,8 +81,8 @@ int luaO_rawequalKey(const TKey* t1, const TValue* t2)
         case LUA_TINTEGER:
         case LUA_THEAPINTEGER:
             return luaZ_equalkey(t1, t2);
-        case LUA_TSYMBOL:
-        case LUA_TGCSYMBOL:
+        case LUA_TTAG:
+        case LUA_TGCTAG:
         {
             TValue key;
             key.value = t1->value;
