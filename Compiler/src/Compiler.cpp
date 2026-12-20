@@ -6623,19 +6623,26 @@ struct Compiler
         if (!pattern->subject)
             return compileExprAuto(pattern->value, rs);
 
-        if (int reg = getLocalReg(pattern->subject); reg >= 0)
+        return compilePatternLocal(pattern, pattern->subject, rs);
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the value of a local the pattern's code declared
+    // (its subject, or the hidden local holding a field's key)
+    uint8_t compilePatternLocal(AstExprMatchPattern* pattern, AstLocal* local, RegScope& rs)
+    {
+        if (int reg = getLocalReg(local); reg >= 0)
             return uint8_t(reg);
 
         // a parameter of an inlined function given a constant argument has no register
-        if (const Constant* cv = locstants.find(pattern->subject); cv && cv->type != Constant::Type_Unknown)
+        if (const Constant* cv = locstants.find(local); cv && cv->type != Constant::Type_Unknown)
         {
             uint8_t reg = allocReg(pattern, 1u);
             compileExprConstant(pattern, cv, reg);
             return reg;
         }
 
-        AstExprLocal subject(pattern->location, pattern->subject, /* upvalue= */ true);
-        return compileExprAuto(&subject, rs);
+        AstExprLocal read(pattern->location, local, /* upvalue= */ true);
+        return compileExprAuto(&read, rs);
     }
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a jump added to `jumps` that's taken when `value`
