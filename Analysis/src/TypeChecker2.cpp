@@ -2951,6 +2951,17 @@ void TypeChecker2::checkTraitRefs(AstStatClass* stat, const AstArray<AstClassTra
         bool isTraitValue = valueType && valueType->root == builtinTypes->traitType;
         bool isClassValue = valueType && valueType->root == builtinTypes->classType;
 
+        // Luwu Enums (rfcs/nested-declarations.md): only a sealed trait's variants implement or need it, through the entry
+        // the parser gives them
+        if (std::optional<TypeFun> found = ref.isVariantOf ? std::nullopt : scope->lookupTraitRef(ref))
+        {
+            const ExternType* foundType = get<ExternType>(follow(found->type));
+            if (foundType && foundType->traitInfo && foundType->traitInfo->isSealed)
+                reportError(
+                    SealedTraitImplemented{stat->declaredName(), stat->isTrait, foundType->name, foundType->traitInfo->isEnum}, ref.trait->location
+                );
+        }
+
         if (isTraitValue)
             continue;
         else if (isClassValue)

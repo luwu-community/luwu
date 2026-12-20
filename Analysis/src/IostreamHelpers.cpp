@@ -248,6 +248,8 @@ static void errorToString(std::ostream& stream, const T& err)
         stream << "NoTypeUse { use = " << int(err.use) << ", name = '" << err.name << "' }";
     else if constexpr (std::is_same_v<T, LoopVariableMistake>)
         stream << "LoopVariableMistake { " << err.message << " }";
+    else if constexpr (std::is_same_v<T, SealedTraitImplemented>)
+        stream << "SealedTraitImplemented { user = " << err.user << ", trait = " << err.trait << " }";
     else if constexpr (std::is_same_v<T, UninstantiableClass>)
         stream << "UninstantiableClass { classTy = " << toString(err.classTy) << " }";
     else if constexpr (std::is_same_v<T, CheckedFunctionIncorrectArgs>)
