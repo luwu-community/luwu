@@ -209,9 +209,6 @@ inline const char* luaR_kindname(const LuauClass* cls)
     return cls->isenum ? "enum" : cls->istrait ? "trait" : "class";
 }
 
-// Luwu Classes (rfcs/classes): the closure of the Luwu code a VM-internal C function acts for, or NULL
-LUAI_FUNC const Closure* luaR_callinglua(lua_State* L);
-
 /**
  * Errors (via luaG_privateaccesserror) if the member at `offset` is private and `cl` is not one
  * of `classdef`'s own methods, or (via luaG_blockedinitaccesserror) if it is `__init`
