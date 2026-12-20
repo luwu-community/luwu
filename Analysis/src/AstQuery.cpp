@@ -36,6 +36,13 @@ AstAttr* findAttributeContaining(const AstArray<AstAttr*>& attributes, Position 
 
 struct AutocompleteNodeFinder : public AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a position names code as written, not the clauses a
+    // pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     const Position pos;
     std::vector<AstNode*> ancestry;
 
@@ -145,6 +152,13 @@ struct AutocompleteNodeFinder : public AstVisitor
 
 struct FindNode : public AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a position names code as written, not the clauses a
+    // pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     const Position pos;
     const Position documentEnd;
     AstNode* best = nullptr;
@@ -456,6 +470,13 @@ namespace
 {
 struct FindExprOrLocal : public AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a position names code as written, not the clauses a
+    // pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     const Position pos;
     ExprOrLocal result;
 
@@ -527,6 +548,30 @@ struct FindExprOrLocal : public AstVisitor
     bool visit(AstStatLocalFunction* function) override
     {
         visitLocal(function->name);
+        return true;
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case name` arm declares its name where it's
+    // written. The clause that binds it is one a pattern made, which this visitor skips.
+    void visitArmBindings(const AstArray<AstMatchArm>& arms)
+    {
+        for (const AstMatchArm& arm : arms)
+        {
+            if (arm.binding)
+                visitLocal(arm.binding);
+        }
+    }
+
+    bool visit(AstStatMatch* match) override
+    {
+        visitArmBindings(match->arms);
+        return true;
+    }
+
+    bool visit(AstExprMatch* match) override
+    {
+        visit(static_cast<AstExpr*>(match));
+        visitArmBindings(match->arms);
         return true;
     }
 
