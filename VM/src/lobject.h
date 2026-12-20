@@ -725,6 +725,13 @@ typedef struct LuauClass
     // Luwu Traits (rfcs/classes/traits.md): this class value is a trait. A trait is never constructed, and only its
     // functions can be read through it (the VM sets LBC_CLASSMEMBER_UNREADABLE on the others): implementing classes get copies.
     bool istrait;
+    // Luwu Enums (rfcs/nested-declarations.md): the trait is an enum (LBC_CLASSSHAPE_ENUM). Only messages read it.
+    bool isenum;
+    // Luwu Enums (rfcs/nested-declarations.md): only the trait's variants can implement or need it (LBC_CLASSSHAPE_SEALED)
+    bool issealed;
+    // Luwu Enums (rfcs/nested-declarations.md): the class or trait is a variant of the first entry of its `implements` or
+    // `needs` list (LBC_CLASSSHAPE_VARIANT), which luaR_collecttraits lets it implement or need while that one is sealed
+    bool isvariant;
 
     // Luwu Traits (rfcs/classes/traits.md): who may provide each of a trait's expected members, a LuauClassExpectTarget
     // per member offset (0 when anyone may). NULL when no member says. A trait's layout never changes, so the offsets
@@ -820,6 +827,15 @@ typedef struct LuauClass
     // and `positionalmembers` is NULL while it's 0 or less. Owned by this class object; freed in luaR_freeclass.
     uint32_t* positionalmembers;
     int numberofpositional;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the class or trait this one is declared in, set when the
+    // outer class gets it as a member (LBC_CLASSMEMBER_NESTED), for `class.parent`. NULL for a class declared at the top
+    // level. Nesting gives no private access either way.
+    struct LuauClass* outerclass;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member of `outerclass` that holds this class, for
+    // `class.path`. It differs from the class's name when `as` renames it (`class InvalidArgument as Argument`). NULL
+    // with `outerclass`.
+    TString* membername;
 
 } LuauClass;
 
