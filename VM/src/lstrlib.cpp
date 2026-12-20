@@ -1088,19 +1088,8 @@ static void addformattedinteger(lua_State* L, luaL_Strbuf* b, int arg, const cha
 // Luwu Integers (rfcs/integers.md): `%q` writes an integer as the literal that reads back as it, suffix included
 static void addquotedinteger(lua_State* L, luaL_Strbuf* b, int arg)
 {
-    const TValue* value = luaA_toobject(L, arg);
-    if (luaZ_islimit(value))
-    {
-        bool negative = luaZ_sign(value) < 0;
-        luaL_addstring(b, negative ? "integer.dynamic.min" : "integer.dynamic.max");
-        return;
-    }
-
-    // pushing the digits can move the stack `value` is on, so the suffix is read first
-    const char* suffix = luaZ_modename(integermode(value));
-    luaZ_pushstring(L, value);
+    luaZ_pushliteral(L, luaA_toobject(L, arg));
     luaL_addvalue(b);
-    luaL_addstring(b, suffix);
 }
 
 static int str_format(lua_State* L)
@@ -1353,15 +1342,12 @@ static int str_split(lua_State* L)
         // exception.
         if (memcmp(iter, needle, needleLen) == 0)
         {
-            if (limited && numMatches + 1 == maxPieces)
+            if (limited && spans.count + 1 == maxPieces)
             {
                 stoppedEarly = true;
                 break;
             }
 
-            lua_pushinteger(L, ++numMatches);
-            lua_pushlstring(L, spanStart, iter - spanStart);
-            lua_settable(L, -3);
             addsplitspan(L, spans, spanStart, iter - spanStart);
 
             spanStart = iter + needleLen;
@@ -1371,12 +1357,6 @@ static int str_split(lua_State* L)
     }
 
     if (needleLen > 0 || stoppedEarly)
-    {
-        lua_pushinteger(L, ++numMatches);
-        lua_pushlstring(L, spanStart, end - spanStart);
-        lua_settable(L, -3);
-    }
-    if (needleLen > 0)
         addsplitspan(L, spans, spanStart, end - spanStart);
 
     lua_createstringarray(L, spans.starts, spans.lens, spans.count);
