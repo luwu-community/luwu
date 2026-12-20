@@ -36,7 +36,7 @@ type solver flags, or the features still under heavy work: integers, builtin cla
 buffer comparison, batched buffer reads and writes, and luwon. Each branch puts the flags it defines in their preset, so
 a build of `integration` has every preset flag of every branch.
 
-## Luwu's flags (62)
+## Luwu's flags (63)
 
 Flags upstream Luau never had. A few have `Luau` names because they started as upstream pull requests or fixes that
 upstream hasn't taken.
