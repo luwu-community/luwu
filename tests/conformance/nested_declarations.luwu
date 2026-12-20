@@ -77,8 +77,24 @@ assert(class.parent(List.Node) == List)
 assert(class.parent(List) == nil)
 local children = class.children(List)
 assert(#children == 1 and children[1] == List.Node)
-local all = class.children(List, true)
-assert(#all == 2 and all[1] == List.Node and class.name(all[2]) == "Cache")
+-- private nested classes are hidden from reflection outside the class's code, like private fields
+raises(function()
+    return class.children(List, true)
+end, "only code inside 'List' can list its private classes and traits")
+
+class Vault
+    public class Door
+    end
+
+    private class Key
+    end
+
+    public function nested(): { class | trait }
+        return class.children(Vault, true)
+    end
+end
+local all = Vault.nested()
+assert(#all == 2 and all[1] == Vault.Door and class.name(all[2]) == "Key")
 
 -- siblings and deeper nesting
 class Outer

@@ -375,7 +375,7 @@ static const Closure* luaR_callingluafrom(lua_State* L, CallInfo* from)
     return NULL;
 }
 
-static const Closure* luaR_callinglua(lua_State* L)
+const Closure* luaR_callinglua(lua_State* L)
 {
     return luaR_callingluafrom(L, L->ci);
 }

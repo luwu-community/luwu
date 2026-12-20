@@ -131,12 +131,21 @@ static int class_parent(lua_State* L)
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): class.children(C, include_private) -> the classes and traits
-// declared in C's body, in declaration order. Private ones are left out unless include_private is true.
+// declared in C's body, in declaration order. Private ones are left out unless include_private is true, which only C's
+// code may pass: a private class is as hidden from reflection as a private field.
 static int class_children(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TCLASS);
     const LuauClass* lclass = classvalue(luaA_toobject(L, 1));
     bool includeprivate = luaL_optboolean(L, 2, false);
+
+    if (includeprivate)
+    {
+        const Closure* caller = luaR_callinglua(L);
+        bool readsprivate = !caller || luaR_closureownsprivateaccess(lclass, caller);
+        if (!readsprivate)
+            luaL_error(L, "only code inside '%s' can list its private classes and traits", getstr(lclass->name));
+    }
 
     lua_createtable(L, 0, 0);
 

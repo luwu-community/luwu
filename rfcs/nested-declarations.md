@@ -217,7 +217,8 @@ Two functions are added to the `class` library:
 
 - `class.parent(C)` returns the class or trait `C` is declared in, or `nil` for a class declared at the top level.
 - `class.children(C, include_private: boolean?)` returns the classes and traits declared in `C`'s body, in declaration order.
-  Private ones are left out unless `include_private` is `true`.
+  Private ones are left out unless `include_private` is `true`, which only code inside `C` may pass: anywhere else
+  the call raises, so a private class is as hidden from reflection as a private field.
 
 ### Type system
 
