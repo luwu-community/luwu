@@ -8194,6 +8194,12 @@ end
         std::vector<AstExprLocal*> reads;
         std::vector<AstLocal*> declared;
 
+        // what a tool sees, which is the code as written, not the clauses a pattern makes
+        bool visitsPatternClauses() const override
+        {
+            return false;
+        }
+
         bool visit(AstExprLocal* node) override
         {
             reads.push_back(node);
