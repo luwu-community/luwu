@@ -14,7 +14,7 @@ Related types and classes can be grouped under one name. A table type declares m
 (`type Slot = { ... },`), a dotted declaration adds a member to a type declared elsewhere in the module
 (`type Response.Success = { ... }`), and a class or trait body declares member types, classes and traits (`Player.UserId`,
 `List.Node`). A module that exports such a type exports the members it marks `export`, and another module names them through
-the module (`m.Response.Success`).
+the module (`m.Response.Success`). An `enum` is a trait that only the classes, traits and enums declared in its body implement.
 
 ## Motivation
 
@@ -211,13 +211,87 @@ end
 local node: List<number>.Node = List.Node(5, nil)
 ```
 
+### Enums and variants
+
+An `enum` is a trait that only its variants implement. A variant is a class, trait or enum declared in the enum's body. A
+variant class implements the enum, and a variant trait or enum needs it: every class implementing the variant implements
+the enum too. Everything a trait has works on an enum, including fields, functions, `expect`, `needs`, `own` members and
+`__create`. Like a trait, an enum can't be constructed, and `typeof` gives `"trait"`.
+
+```luwu
+enum Shape
+    expect name: string
+
+    function describe(self)
+        return `{self.name} {class.name(class.of(self))}`
+    end
+
+    class Circle(radius: number)
+        name = "round"
+    end
+
+    enum Polygon
+        class Triangle
+            name = "pointy"
+        end
+    end
+
+    associated class Helper end
+end
+
+print(Shape.Polygon.Triangle():describe()) -- pointy Triangle
+print(Shape.Circle(2) implements Shape) -- true
+print(class.parent(Shape.Circle) == Shape) -- true
+```
+
+Write `associated` before a class, trait or enum in an enum's body to make it a namespace member instead of a variant.
+In a trait's body it's the other way round: a nested declaration is a namespace member unless it's written `variant`.
+Once any declaration in a body is written `variant`, every class, trait and enum declared there has to say `variant` or
+`associated`. A reader then knows which declarations are variants without checking whether the body is an enum's or a
+trait's. Types, fields and functions are never variants and take neither word.
+
+```luwu
+trait Error
+    type Kind = string
+
+    associated enum Blame
+        class Misuse end
+        class Failure end
+    end
+
+    expect blame: Error.Blame
+
+    variant class NotFound(path: string)
+        blame = Error.Blame.Misuse()
+    end
+end
+```
+
+Writing a placement other than `own const` on a variant is an error: a variant is always an `own const` member of the
+trait it's declared in. A variant isn't public by default, and the all-or-none access rule counts it like any other nested
+declaration. Either word followed by a member is a modifier. A field named `variant` or `associated` is therefore written
+with a type or another modifier: `variant: Kind`, `const associated = 1`.
+
+**Nothing outside an enum can implement it.** A class that writes `implements Shape` and a trait that writes `needs Shape`
+are errors in the parser when the enum is in the same declaration, in the type checker, and at runtime when the class
+statement runs. That covers a class nested in an associated class of the enum too: only the enum's direct variants
+implement it. A variant trait of an enum is sealed as well, because a class implementing it would implement the enum. A
+variant trait of a plain trait stays open. You can check membership with `implements` or `class.parent`:
+`x implements Shape` is true for every variant's objects, and `class.parent(Shape.Circle) == Shape`.
+
+The parser puts the enum first in a variant's `implements` list, or in its `needs` list for a variant trait or enum.
+Writing the enum there too is an error. For a nested enum the entry is the enum's path (`Shape.Polygon`), and the compiler
+reads a path naming an enclosing class from that class's binding. The member holding the class only gets its value once
+the enclosing class is built, after its variants.
+
 ### The class library
 
 Two functions are added to the `class` library:
 
 - `class.parent(C)` returns the class or trait `C` is declared in, or `nil` for a class declared at the top level.
 - `class.children(C, include_private: boolean?)` returns the classes and traits declared in `C`'s body, in declaration order.
-  Private ones are left out unless `include_private` is `true`.
+  Private ones are left out unless `include_private` is `true`, which only code inside `C` may pass: anywhere else
+  the call raises, so a private class is as hidden from reflection as a private field.
 
 ### Type system
 
@@ -235,6 +309,10 @@ Nothing yet. An embedder that wants to walk nested classes reads `class.parent` 
 `type`, `class` and `trait` were already contextual keywords. `type Name` in a class body or a table type was a syntax error
 before: a field named `type` is followed by `:` or `=`. Upstream Luau has none of this syntax, and a `.luau` file reports
 it as a Luwu feature.
+
+`enum` is a keyword only where a statement starts with `enum` and a name, which no valid statement did before, so a
+variable named `enum` keeps working. `variant` and `associated` are modifiers only in class and trait bodies and only
+before a member.
 
 ## Drawbacks
 
@@ -259,6 +337,7 @@ it as a Luwu feature.
 - Member types of a trait from another module, and of a generic trait, reaching the classes that implement it.
 - Editor support in luwu-lsp: completion after `Response.`, hover, go to definition and highlighting.
 - An `internal` access specifier for members shared with the classes nested in a class.
+- Exhaustive `match` over an enum's variants, and tags as variants (`tag Misuse` in an enum body) once `tags` is merged.
 
 ## Prior art
 

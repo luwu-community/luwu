@@ -97,6 +97,9 @@ LuauClass* luaR_newclass(
     classdef->podimplementsoffset = 0;
     classdef->memberdefaults = NULL;
     classdef->istrait = false;
+    classdef->isenum = false;
+    classdef->issealed = false;
+    classdef->isvariant = false;
     classdef->expecttargets = NULL;
     classdef->fromtraits = NULL;
     classdef->fromtraitsby = NULL;
@@ -663,6 +666,11 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* c
         luaG_blockedinitaccesserror(L, classdef->name);
     }
 
+    luaR_checkprivatemember(L, key, classdef, cl, offset);
+}
+
+void luaR_checkprivatemember(lua_State* L, const TValue* key, const LuauClass* classdef, const Closure* cl, uint32_t offset)
+{
     if ((classdef->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) == 0)
         return;
 
@@ -719,8 +727,9 @@ const TValue* luaR_objectmiss(lua_State* L, const TValue* object, const TValue* 
         if (ttisnil(offset) || !luaR_isforwardedfield(trait, uint32_t(nvalue(offset))))
             continue;
 
+        // A forwarded field without `own` can't be read through the trait (LBC_CLASSMEMBER_UNREADABLE), but objects read it
         uint32_t off = uint32_t(nvalue(offset));
-        luaR_checkprivateaccess(L, key, trait, cl, off);
+        luaR_checkprivatemember(L, key, trait, cl, off);
         return &trait->staticmembers[off - trait->numberofinstancemembers];
     }
 
@@ -887,8 +896,8 @@ static uint8_t luaR_expecttarget(const LuauClass* trait, uint32_t off)
 }
 
 // Luwu Traits (rfcs/classes/traits.md): whether a trait's field at `off` is one value on the trait that objects of implementing
-// classes read (`inherit(own & objects)`). The classes get no slot for it: an object's read finds it on the trait
-// (luaR_objectmiss).
+// classes read (`inherit(own & objects)`, or a nested class placed `inherit(objects)`). The classes get no slot for it: an
+// object's read finds it on the trait (luaR_objectmiss).
 static bool luaR_isforwardedfield(const LuauClass* trait, uint32_t off)
 {
     uint16_t flags = trait->memberflags[off];
@@ -957,7 +966,7 @@ static const char* luaR_receivername(lua_State* L, const TValue* receiver, char*
     if (ttisclass(receiver))
     {
         const LuauClass* cls = classvalue(receiver);
-        snprintf(buffer, size, "%s '%s'", cls->istrait ? "trait" : "class", getstr(cls->name));
+        snprintf(buffer, size, "%s '%s'", luaR_kindname(cls), getstr(cls->name));
         return buffer;
     }
 
@@ -1792,7 +1801,7 @@ void luaR_checktraitsimplemented(lua_State* L, const LuauClass* classdef)
 
 l_noret luaR_traitconstructionerror(lua_State* L, const LuauClass* trait)
 {
-    luaG_runerror(L, "trait '%s' can't be called: it has no '__create'", getstr(trait->name));
+    luaG_runerror(L, "%s '%s' can't be called: it has no '__create'", luaR_kindname(trait), getstr(trait->name));
 }
 
 // The static member of `classdef` named `name`, or NULL when it has none.
@@ -2200,6 +2209,25 @@ static bool luaR_implementsentryname(lua_State* L, uint32_t i, char* buf, size_t
     return buf[0] != 0;
 }
 
+// Luwu Enums (rfcs/nested-declarations.md): raises unless `entry`, the `index`th entry of `user`'s `implements` or
+// `needs` list, may be implemented or needed by it. Only a sealed trait's variants may, through their first entry.
+static void luaR_checksealed(lua_State* L, const LuauClass* user, const LuauClass* entry, int index)
+{
+    bool allowed = !entry->issealed || (user->isvariant && index == 0);
+    if (allowed)
+        return;
+
+    luaG_runerror(
+        L,
+        "%s '%s' can't %s %s '%s': only the variants declared in its body can",
+        luaR_kindname(user),
+        getstr(user->name),
+        user->istrait ? "need" : "implement",
+        luaR_kindname(entry),
+        getstr(entry->name)
+    );
+}
+
 // Pushes the traits a class implements onto the stack, the listed ones first, then the ones their `needs` lists imply,
 // each once. Returns how many it pushed. Raises for a cycle of `needs`.
 static int luaR_collecttraits(lua_State* L, LuauClass* classdef, ptrdiff_t listedslot, uint32_t n)
@@ -2237,6 +2265,10 @@ static int luaR_collecttraits(lua_State* L, LuauClass* classdef, ptrdiff_t liste
 
         if (!ttisnil(luaH_get(seen, t)))
             luaG_runerror(L, "class '%s' lists trait '%s' more than once", getstr(classdef->name), getstr(classvalue(t)->name));
+
+        // collecting from a trait itself lists the trait (luaR_resolvetraitcopies)
+        if (classvalue(t) != classdef)
+            luaR_checksealed(L, classdef, classvalue(t), int(i));
 
         setbvalue(luaH_set(L, seen, t), 1);
         setobj2s(L, L->top, t);
@@ -2301,6 +2333,8 @@ static int luaR_collecttraits(lua_State* L, LuauClass* classdef, ptrdiff_t liste
                 luaR_describenontrait(L, needed, what, sizeof(what));
                 luaG_runerror(L, "trait '%s' needs %s, which is not a trait", getstr(classvalue(L->base + cur)->name), what);
             }
+
+            luaR_checksealed(L, classvalue(L->base + cur), classvalue(needed), r - resultsbase);
 
             setobj2t(L, luaH_setnum(L, neededlist, r - resultsbase + 1), needed);
 

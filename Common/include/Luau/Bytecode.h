@@ -81,6 +81,7 @@
 //   Luwu Destructuring: GETPOSITIONAL, and LBC_CLASSMEMBER_POSITIONAL with its position in LBC_CONSTANT_CLASS_SHAPE.
 //   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK, the `Vec` and `VecDeque` method builtins.
 //   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
+//   Luwu Enums (rfcs/nested-declarations.md): the ENUM, SEALED and VARIANT shape flags.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -953,17 +954,24 @@ enum LuauClassExpectTarget
 //   reach the class.
 // - EXPECTTARGETS: after the members, the trait lists who may provide its expected members: a count, then a member
 //   index (counting properties, then methods) and a LuauClassExpectTarget for each.
+// - Luwu Enums (rfcs/nested-declarations.md): ENUM: the trait is an enum, which only changes how it's printed.
+// - SEALED: only the trait's variants can implement or need it. Set on an enum and on a variant trait of a sealed one.
+// - VARIANT: the class is a variant of the trait or enum it's declared in. That trait is the first entry of its
+//   `implements` list, or of its `needs` for a variant trait, and the only one it may implement or need while sealed.
 #define LBC_CLASSSHAPE_TRAIT (1 << 0)
 #define LBC_CLASSSHAPE_IMPLEMENTS (1 << 1)
 #define LBC_CLASSSHAPE_EXPECTTARGETS (1 << 2)
+#define LBC_CLASSSHAPE_ENUM (1 << 3)
+#define LBC_CLASSSHAPE_SEALED (1 << 4)
+#define LBC_CLASSSHAPE_VARIANT (1 << 5)
 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the class has a primary
 // constructor. After the expected members' targets, a count of its parameters, then the property index of the field each
 // one fills, in parameter order.
-#define LBC_CLASSSHAPE_PARAMETERS (1 << 3)
+#define LBC_CLASSSHAPE_PARAMETERS (1 << 6)
 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): members in static slots have
 // positions. After the parameters, a count, then a member index (counting properties, then methods) and its position - 1
 // for each. Which values read a member's position follows its placement.
-#define LBC_CLASSSHAPE_STATICPOSITIONS (1 << 4)
+#define LBC_CLASSSHAPE_STATICPOSITIONS (1 << 7)
 
 // Luwu Classes (rfcs/classes): operand B of LOP_CHECKSELFCLASS. Instead of naming a register
 // holding the class, take the class from the executing closure's `Proto::ownerclass`.

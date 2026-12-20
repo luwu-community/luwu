@@ -398,24 +398,33 @@ declare class: {
 
 static const char* kBuiltinDefinitionClassTraitsEnd = "}\n";
 
-// Luwu Nested Declarations (rfcs/nested-declarations.md): the `class` library's `parent` and `children`, which read the
-// classes and traits declared in one another. Empty without the feature.
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `class.Path` is declared with `class type`, which needs declare
+// statements
+static bool classPathEnabled()
+{
+    return FFlag::DebugLuwuNestedDeclarations && FFlag::LuwuDeclareStatements;
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): the `class` library's `parent`, `children` and `path`, which read
+// the classes and traits declared in one another. Empty without the feature.
 static std::string nestedDeclarationEntries()
 {
     if (!FFlag::DebugLuwuNestedDeclarations)
         return "";
 
-    return "    parent: @checked (c: class | trait) -> (class | trait)?,\n"
-           "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n"
-           "    path: @checked (c: class | trait) -> Path,\n"
-           "    Path: class<Path>,\n";
+    std::string entries = "    parent: @checked (c: class | trait) -> (class | trait)?,\n"
+                          "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n";
+    if (classPathEnabled())
+        entries += "    path: @checked (c: class | trait) -> Path,\n"
+                   "    Path: class<Path>,\n";
+    return entries;
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): `class.Path`, which `class.path` gives (lclasslib.cpp). The VM
 // makes them, and its constructor is private. Empty without the feature.
 static std::string nestedDeclarationTypes()
 {
-    if (!FFlag::DebugLuwuNestedDeclarations)
+    if (!classPathEnabled())
         return "";
 
     return R"CLASS_SRC(
@@ -469,8 +478,8 @@ declare class: {
     of: @checked (o: unknown) -> class?,
     name: @checked (o: class | object | trait) -> string,
     member: @checked (o: class | object, name: string) -> Member<unknown>,
-    fields: @checked (o: class | object) -> { Member<unknown> },
-    members: @checked (o: class | object | trait) -> { Member<unknown> },
+    fields: @checked (o: class | object, include_private: boolean?) -> { Member<unknown> },
+    members: @checked (o: class | object | trait, include_private: boolean?) -> { Member<unknown> },
     Member: class<Member>,
 )CLASS_SRC";
 

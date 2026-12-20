@@ -6474,8 +6474,8 @@ TEST_CASE_FIXTURE(Fixture, "member_modifiers_go_in_one_order")
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
 
     const std::string order =
-        "modifiers go in the order expect, 'class to implement' or 'trait to implement', public or private, scoped, shared, static or "
-        "own, final, const, position(n)";
+        "modifiers go in the order expect, 'class to implement' or 'trait to implement', public or private, variant or associated, scoped, shared, "
+        "static or own, final, const, position(n)";
 
     matchParseError("trait T public expect x: number end", "Write 'expect public' instead: " + order);
     matchParseError("trait T shared expect x: number end", "Write 'expect shared' instead: " + order);
@@ -11160,6 +11160,116 @@ TEST_CASE_FIXTURE(Fixture, "nested_declaration_parse_errors")
         "class C\n    private x = 1\n    class D end\nend",
         "This class contains non-public members; put the 'public' or 'private' keyword in front of this class to prevent ambiguity"
     );
+}
+
+// Luwu Enums (rfcs/nested-declarations.md): an enum's nested classes, traits and enums are its variants unless they're
+// written `associated`. A variant gets its enum as the first entry of its `implements` or `needs` list.
+TEST_CASE_FIXTURE(Fixture, "enums_and_variants_parse")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse(R"(
+enum Shape
+    class Circle(radius: number) implements Drawable end
+    associated class Helper end
+    enum Polygon
+        class Triangle end
+    end
+end
+trait Error
+    associated enum Blame end
+    variant trait Io needs Display end
+    variant: number = 0
+end
+)");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 2);
+
+    AstStatClass* shape = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(shape);
+    CHECK(shape->isEnum);
+    CHECK(shape->isTrait);
+    CHECK(shape->isSealed());
+    REQUIRE_EQ(shape->nestedDeclarations.size, 3);
+
+    AstStatClass* circle = shape->nestedDeclarations.data[0].classDecl;
+    CHECK_EQ(circle->variantOf, shape);
+    REQUIRE_EQ(circle->implements.size, 2);
+    CHECK(circle->implements.data[0].isVariantOf);
+    CHECK_EQ(circle->implements.data[0].trait->as<AstExprGlobal>()->name, "Shape");
+    CHECK(!circle->implements.data[1].isVariantOf);
+
+    CHECK(shape->nestedDeclarations.data[1].associatedLocation);
+    CHECK_EQ(shape->nestedDeclarations.data[1].classDecl->variantOf, nullptr);
+    CHECK_EQ(shape->nestedDeclarations.data[1].classDecl->implements.size, 0);
+
+    // a variant of a nested enum names it by its path
+    AstStatClass* polygon = shape->nestedDeclarations.data[2].classDecl;
+    CHECK(polygon->isEnum);
+    REQUIRE_EQ(polygon->needs.size, 1);
+    AstStatClass* triangle = polygon->nestedDeclarations.data[0].classDecl;
+    REQUIRE_EQ(triangle->implements.size, 1);
+    AstExprIndexName* path = triangle->implements.data[0].trait->as<AstExprIndexName>();
+    REQUIRE(path);
+    CHECK_EQ(path->index, "Polygon");
+    CHECK_EQ(path->expr->as<AstExprGlobal>()->name, "Shape");
+
+    // in a trait, only a declaration written `variant` is one, and a field named `variant` has a type
+    AstStatClass* error = block->body.data[1]->as<AstStatClass>();
+    REQUIRE(error);
+    CHECK(!error->isEnum);
+    CHECK(!error->isSealed());
+    REQUIRE_EQ(error->nestedDeclarations.size, 2);
+    CHECK_EQ(error->nestedDeclarations.data[0].classDecl->variantOf, nullptr);
+    AstStatClass* io = error->nestedDeclarations.data[1].classDecl;
+    CHECK_EQ(io->variantOf, error);
+    REQUIRE_EQ(io->needs.size, 2);
+    CHECK(io->needs.data[0].isVariantOf);
+    REQUIRE_EQ(error->members.size, 1);
+}
+
+TEST_CASE_FIXTURE(Fixture, "enum_and_variant_errors")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    matchParseError("class C variant class A end end", "Remove 'variant': only traits and enums have variants");
+    matchParseError("class C associated class A end end", "Remove 'associated': only traits and enums have variants");
+    matchParseError("enum E variant type K = number end", "Remove 'variant': a type is never a variant");
+    matchParseError("enum E variant function f(self) end end", "Remove 'variant': only a class, trait or enum can be a variant");
+    matchParseError(
+        "enum E\n    variant\n    x: number = 1\nend",
+        "Write 'variant: T' to declare a field named 'variant'. As a modifier, 'variant' only goes before a class, trait or enum"
+    );
+    matchParseError("enum E own class A end end", "Remove 'own': a variant is always an 'own const' member");
+    matchParseError("enum E inherit(classes) class A end end", "Remove 'inherit(classes)': a variant is always an 'own const' member");
+    matchParseError(
+        "trait T\n    variant class A end\n    class B end\nend",
+        "Write 'variant' or 'associated' before class 'B': trait 'T' writes 'variant' on a declaration, so every class, trait and enum in "
+        "it says which it is"
+    );
+    matchParseError("enum E class A implements E end end", "Remove 'E' from this list: a variant of enum 'E' implements it already");
+    matchParseError(
+        "enum E associated class A implements E end end", "Make 'A' a variant instead: only the variants declared in enum 'E' can implement it"
+    );
+    matchParseError(
+        "enum E\n    associated class A\n        class B implements E end\n    end\nend",
+        "'B' can't implement enum 'E': only the variants declared in its body can"
+    );
+    matchParseError(
+        "enum E\n    variant trait V\n        class X implements E.V end\n    end\nend",
+        "Make 'X' a variant instead: only the variants declared in trait 'V' can implement it"
+    );
+    matchParseError("enum E variant associated class A end end", "Remove 'associated': this member is already 'variant'");
+    matchParseError("enum E own variant const Short = class A end end", "Write 'variant own const' instead: " + std::string("modifiers go in the order expect, 'class to implement' or 'trait to implement', public or private, variant or associated, scoped, shared, static or own, final, const"));
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_variable_named_enum_is_not_an_enum")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse("local enum = 5\nenum = enum + 1\nlocal t = { enum = 1, variant = 2 }\nprint(t.enum)");
+    REQUIRE(block);
+    CHECK_EQ(block->body.size, 4);
 }
 
 TEST_CASE_FIXTURE(Fixture, "deeply_nested_declarations_hit_the_recursion_limit")
