@@ -25,6 +25,7 @@ const FlagPresetEntry kEntries[] = {
     {"LuauUdataMetatablePinned", FlagPreset::Fixes},
     {"LuwuExportedClassIsNilWorkaround", FlagPreset::Fixes},
     {"LuwuExternTypeUseDefinitionScope", FlagPreset::Fixes},
+    {"LuwuVisitPatternClauses", FlagPreset::Fixes},
 
     // Upstream's other flags: fixes still behind a flag upstream, speedups and features
     {"FixMathNoisePrecision", FlagPreset::Recommended},

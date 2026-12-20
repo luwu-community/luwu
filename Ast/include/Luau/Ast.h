@@ -2937,12 +2937,9 @@ public:
     }
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): does this visitor visit the clauses a pattern makes
-    // (AstIfClause::fromPattern)? Tools that work on the source don't. The type checker's passes and the compiler's
-    // analyses of locals do, so every local they see has its declaration.
-    virtual bool visitsPatternClauses() const
-    {
-        return visitsPatternChecks();
-    }
+    // (AstIfClause::fromPattern)? With LuwuVisitPatternClauses every visitor does unless it overrides this to opt out,
+    // so every local a visitor sees has its declaration. Tools that work on the source opt out.
+    virtual bool visitsPatternClauses() const;
 
     // Luwu unified AST walk: runs after a node's children, for every node whose `visit` was called, including when it
     // returned false. A visitor that needs context ("inside class X") pushes it in `visit` and pops it here instead of

@@ -289,6 +289,13 @@ static Position fragmentStartOf(AstStat* stat)
 
 struct NearestStatementFinder : public AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md):
+    // a position names code as written, not the clauses a pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     explicit NearestStatementFinder(const Position& cursorPosition)
         : cursor(cursorPosition)
     {
@@ -322,6 +329,13 @@ struct NearestStatementFinder : public AstVisitor
 // block as the one from the updated AST
 struct NearestLikelyBlockFinder : public AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md):
+    // a position names code as written, not the clauses a pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     explicit NearestLikelyBlockFinder(NotNull<AstStatBlock> stmtBlockRecentAst)
         : stmtBlockRecentAst(stmtBlockRecentAst)
     {

@@ -7,6 +7,7 @@
 
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(LuwuVisitPatternClauses)
 
 namespace Luau
 {
@@ -99,6 +100,11 @@ void AstAttr::visit(AstVisitor* visitor)
         if (refinedType)
             refinedType->visit(visitor);
     }
+}
+
+bool AstVisitor::visitsPatternClauses() const
+{
+    return FFlag::LuwuVisitPatternClauses || visitsPatternChecks();
 }
 
 // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): upstream never visits a node's

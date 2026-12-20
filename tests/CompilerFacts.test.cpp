@@ -542,9 +542,17 @@ TEST_CASE_FIXTURE(Fixture, "FactsWalkReachesPatternClauses")
         }
     };
 
+    struct SourceVisitor : EveryNodeVisitor
+    {
+        bool visitsPatternClauses() const override
+        {
+            return false;
+        }
+    };
+
     PatternClauseVisitor withClauses;
     block->visit(&withClauses);
-    EveryNodeVisitor withoutClauses;
+    SourceVisitor withoutClauses;
     block->visit(&withoutClauses);
     REQUIRE(withClauses.nodes.size() > withoutClauses.nodes.size());
 

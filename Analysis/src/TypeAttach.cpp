@@ -634,6 +634,13 @@ AstTypePack* TypeRehydrationVisitor::rehydrate(TypePackId tp)
 class TypeAttacher : public AstVisitor
 {
 public:
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md):
+    // annotations are written into the code as written, not into the clauses a pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     TypeAttacher(Module& checker, Luau::Allocator* alloc)
         : module(checker)
         , allocator(alloc)
