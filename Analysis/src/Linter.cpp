@@ -756,6 +756,10 @@ private:
             if (node->body.data[i - 1]->hasSemicolon)
                 continue;
 
+            // Luwu Tags (rfcs/tags.md): `tag Cats, Dogs` is one statement in the source, parsed as one declaration per name
+            if (const AstStatClass* cls = node->body.data[i]->as<AstStatClass>(); cls && cls->continuesTagList)
+                continue;
+
             // Luwu: a half-typed statement (`local t =`) ends on the next statement's line because the parser gave up
             // there. Upstream reports the untouched next line.
             if (containsParseError(node->body.data[i - 1]))

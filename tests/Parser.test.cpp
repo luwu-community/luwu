@@ -11141,6 +11141,14 @@ TEST_CASE_FIXTURE(Fixture, "tag_declarations_parse")
     CHECK(celsius->tagKind == AstTagKind::Class);
     CHECK(!celsius->primaryConstructor);
 
+    // A singleton tag can be declared in a function or block, where its name is a const local. A tag class can't.
+    ParseResult local = tryParse("local function f()\n    tag Ready, Done\n    return Ready, Done\nend");
+    CHECK(local.errors.empty());
+    CHECK(tryParse("local function f()\n    tag Ready\n    Ready = 1\nend").errors.at(0).getMessage().find("Variable 'Ready' is constant") == 0);
+    CHECK(
+        tryParse("local function f()\n    tag class Wins(count: number) end\nend").errors.at(0).getMessage().find("Cannot declare tag 'Wins' inside") == 0
+    );
+
     // `tag` is only a keyword where a declaration starts
     CHECK(tryParse("local tag = 1\ntag = tag + 1\nprint(tag)").errors.empty());
 }
@@ -11185,7 +11193,7 @@ TEST_CASE_FIXTURE(Fixture, "tag_stray_end_recovery")
 
     ParseResult sameLine = tryParse("tag Name end");
     REQUIRE_EQ(sameLine.errors.size(), 1);
-    CHECK_EQ(sameLine.errors[0].getMessage(), "Remove this 'end' or write 'tag class Name'");
+    CHECK_EQ(sameLine.errors[0].getMessage(), "Remove this 'end' for a tag, or write 'tag class Name' for a class that creates tags");
     CHECK_EQ(sameLine.errors[0].getLocation(), Location({0, 9}, {0, 12}));
 
     // The functions were meant to be its methods

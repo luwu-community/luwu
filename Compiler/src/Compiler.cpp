@@ -930,7 +930,9 @@ struct Compiler
         // inliner honors the attribute too.
         const bool isNoinline = FFlag::LuwuNoinlineAttribute && func->hasAttribute(AstAttr::Type::Noinline);
         // A function that calls require can't be inlined: require resolves paths from the chunk of the function that calls it
-        bool isInlinable = !hasMultiRet && !hasRequire && !getfenvUsed && !setfenvUsed && !isNoinline;
+        // Luwu Tags (rfcs/tags.md): a function that declares a tag can't be inlined either: each copy would register a
+        // tag of its own, and every call has to give the same one
+        bool isInlinable = !hasMultiRet && !hasRequire && !declaresLocalTag && !getfenvUsed && !setfenvUsed && !isNoinline;
         uint64_t costModel = 0;
         if (isInlinable && upvals.empty())
         {
@@ -950,7 +952,7 @@ struct Compiler
         // record information for inlining
         if (options.optimizationLevel >= 2 && !func->vararg && !func->self && !getfenvUsed && !setfenvUsed)
         {
-            f.canInline = !isNoinline;
+            f.canInline = !isNoinline && !declaresLocalTag;
             f.stackSize = stackSize;
             f.costModel = costModel == 0 ? modelCost(moduleIndex, func->body, func->args.data, func->args.size, builtins, constants) : costModel;
 
@@ -981,6 +983,8 @@ struct Compiler
         hasLoops = false;
         hasMultiRet = false;
         hasRequire = false;
+        declaresLocalTag = false;
+        localTagConstants.clear();
         currentFunction = nullptr;
         activeFunctionCopies = nullptr;
 
@@ -11123,6 +11127,22 @@ struct Compiler
             // Luwu Declare Statements (rfcs/declare-statements.md): a declaration only tells the type checker what
             // exists at runtime.
         }
+        else if (FFlag::LuwuClasses && node->is<AstStatClass>() && node->as<AstStatClass>()->isLocalTag)
+        {
+            // Luwu Tags (rfcs/tags.md): a tag declared in a function or block is a local holding a constant the loader
+            // registered, so each run of the statement loads the same tag
+            AstStatClass* decl = node->as<AstStatClass>();
+            uint8_t reg = allocReg(decl, 1u);
+            uint32_t allocpc = bytecode.getDebugPC();
+            declaresLocalTag = true;
+
+            int32_t* known = localTagConstants.find(decl);
+            int32_t cid = known ? *known : bytecode.addConstantTag(sref(AstName(decl->declaredName())));
+            checkConstant(cid, decl->name->location);
+            localTagConstants[decl] = cid;
+            emitLoadK(reg, cid);
+            pushLocal(decl->name, reg, allocpc);
+        }
         else if (FFlag::LuwuClasses && node->is<AstStatClass>())
         {
             if (!nestedClassDecls.contains(node->as<AstStatClass>()))
@@ -12649,6 +12669,10 @@ struct Compiler
     bool hasLoops = false;
     bool hasMultiRet = false;
     bool hasRequire = false;
+    // Luwu Tags (rfcs/tags.md): the current function declares a tag in its body, and the constant each declaration
+    // loads, which an unrolled loop compiles more than once
+    bool declaresLocalTag = false;
+    DenseHashMap<AstStatClass*, int32_t> localTagConstants{nullptr};
     AstExprFunction* currentFunction = nullptr;
 
     size_t blockDepth = 0;

@@ -10471,6 +10471,27 @@ TEST_CASE_FIXTURE(ClassesFixture, "tag_classes_construct_through_wrap")
     CHECK_EQ(result.errors[1].location.begin.line, 16);
 }
 
+// Luwu Tags (rfcs/tags.md): a singleton tag declared in a function is a const local whose type is the tag
+TEST_CASE_FIXTURE(ClassesFixture, "tags_declared_in_functions")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+        local function pick(flag: boolean)
+            tag Yes, No
+            local answer: Yes | No = if flag then Yes else No
+            return answer
+        end
+
+        local picked = pick(true)
+        local bad: number = picked
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 8);
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "tags_nest_in_class_bodies")
 {
     ScopedFastFlag flags[] = {{FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}, {FFlag::LuwuGenericNominals, true}};

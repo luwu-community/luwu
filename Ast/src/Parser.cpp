@@ -912,7 +912,7 @@ bool Parser::reportEndAfterBodylessTag(AstStatBlock* chunk)
 
         const char* name = tag->name->name.value;
         if (functions == 0)
-            report(lexer.current().location, "Remove this 'end' or write 'tag class %s'", name);
+            report(lexer.current().location, "Remove this 'end' for a tag, or write 'tag class %s' for a class that creates tags", name);
         else
             report(
                 Location(tag->name->location.begin, tag->name->location.begin),
@@ -3784,12 +3784,17 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         // We only allow classes at the top level: we can make use of the
         // recursion counter to check this, though it's a little clowny.
         // Luwu Declare Statements (rfcs/declare-statements.md): a declared class follows the rules for declarations instead.
-        if (recursionCounter > 1 && !declared)
+        // Luwu Tags (rfcs/tags.md): a bodyless tag can be declared anywhere. It's a constant the loader registers once, so
+        // declaring one in a function creates nothing per call, and its name is a local.
+        bool localTag = bodyless && recursionCounter > 1 && !declared && !outerClassLocal;
+        if (recursionCounter > 1 && !declared && !localTag)
             report(nameLocal->location, "Cannot declare %s '%s' inside another statement or expression", kind, nameLocal->name.value);
 
+        AstLocal* boundName = localTag ? pushLocal(Binding(Name(nameLocal->name, nameLocal->location), nullptr, {0, 0}, /* isConst= */ true)) : nameLocal;
         AstStatClass* cls = allocator.alloc<AstStatClass>(
-            location, nameLocal, copy(declarations), exported, classKeywordLocation, generics, genericPacks, primaryConstructor
+            location, boundName, copy(declarations), exported, classKeywordLocation, generics, genericPacks, primaryConstructor
         );
+        cls->isLocalTag = localTag;
         cls->hasEnd = hasEnd;
         cls->inheritPatterns = copy(inheritPatternsWritten.data(), inheritPatternsWritten.size());
         cls->attributes = classAttributes;
@@ -3825,8 +3830,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         }
 
         // A declared class has no value, so its name is not a class name for assignment and lookup; a clash with a
-        // class's type name is reported by the type checker.
-        if (declared)
+        // class's type name is reported by the type checker. Luwu Tags (rfcs/tags.md): a local tag's name is a local,
+        // which may shadow.
+        if (declared || localTag)
             return cls;
 
         if (AstStatClass** previous = classesWithinModule.find(nameLocal->name))

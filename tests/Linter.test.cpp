@@ -6117,6 +6117,23 @@ end
     CHECK_EQ(result.warnings[0].location.begin.line, 2);
 }
 
+// Luwu Tags (rfcs/tags.md): `tag A, B` is one statement, at the top level and in a function
+TEST_CASE_FIXTURE(Fixture, "SameLineStatementSkipsTagLists")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+
+    LintResult result = lint(R"(
+tag Yes, No
+local function pick(flag)
+    tag Left, Right
+    return if flag then Left else Right
+end
+print(Yes, No, pick(true))
+)");
+
+    REQUIRE(0 == result.warnings.size());
+}
+
 TEST_SUITE_END();
 
 // Luwu Integers (rfcs/integers.md): a bit method call passed last to another bit function gets a hint when the compiler

@@ -237,6 +237,36 @@ for _ = 1, 3 do
     assert(isWins(Wins(1)) and not isWins(Continue) and not isWins(Meters(1)))
 end
 
+-- A singleton tag can be declared in a function or block. The loader registers it once, so every call gives the same
+-- tag, and two declarations of the same name are different tags.
+local function ready()
+    tag Ready
+    return Ready
+end
+
+local function otherReady()
+    tag Ready
+    return Ready
+end
+
+assert(ready() == ready() and ready() ~= otherReady())
+assert(tostring(ready()) == "Ready" and type(ready()) == "tag")
+
+local function pair()
+    tag Left, Right
+    return Left, Right
+end
+local left1, right1 = pair()
+local left2, right2 = pair()
+assert(left1 == left2 and right1 == right2 and left1 ~= right1)
+
+local steps = {}
+for i = 1, 3 do
+    tag Step
+    steps[i] = Step
+end
+assert(steps[1] == steps[2] and steps[2] == steps[3])
+
 -- `__wrap` takes the call's arguments and returns the value the tag holds
 tag class Celsius
     value: number

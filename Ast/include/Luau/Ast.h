@@ -1793,6 +1793,8 @@ public:
     // Luwu Tags (rfcs/tags.md): this bodyless tag follows the previous one after a comma
     // (`tag Cats, Dogs` is two declarations)
     bool continuesTagList = false;
+    // Luwu Tags (rfcs/tags.md): a bodyless tag declared in a function or block, whose name is a local like any other
+    bool isLocalTag = false;
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body, in
     // declaration order
