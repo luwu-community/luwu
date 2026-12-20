@@ -246,30 +246,24 @@ public:
             writeNumber(lua_tonumber(L, idx));
             return true;
         case LUA_TINTEGER:
-        {
-            if (luwon)
-                return fail("Luwon can't hold integers yet");
-            char buffer[24];
-            std::to_chars_result result = std::to_chars(buffer, buffer + sizeof(buffer), lua_tointeger64(L, idx, nullptr));
-            out.append(buffer, result.ptr);
-            return true;
-        }
         case LUA_THEAPINTEGER:
         {
-            if (luwon)
-                return fail("Luwon can't hold integers yet");
-
-            // Luwu Integers (rfcs/integers.md): a heap integer is written as its digits, since a JSON number can be any
-            // length. The limits of `int` print as `inf` and `-inf` and have no digits.
+            // Luwu Integers (rfcs/integers.md): Luwon writes an integer's literal (`7u8`, `-5int`, `integer.dynamic.max`).
+            // JSON writes its digits, since a JSON number can be any length, and can't write the limits of `int`.
             size_t length = 0;
-            const char* digits = luaL_tolstring(L, idx, &length);
-            bool smallest = strcmp(digits, "-inf") == 0;
-            bool limit = smallest || strcmp(digits, "inf") == 0;
-            if (!limit)
-                out.append(digits, length);
+            lua_pushintegerliteral(L, idx);
+            const char* literal = lua_tolstring(L, -1, &length);
+            size_t sign = literal[0] == '-' ? 1 : 0;
+            size_t digits = sign + strspn(literal + sign, "0123456789");
+            bool limit = digits == sign;
+            bool smallest = limit && strcmp(literal, "integer.dynamic.min") == 0;
+            if (luwon)
+                out.append(literal, length);
+            else if (!limit)
+                out.append(literal, digits);
             lua_pop(L, 1);
 
-            if (limit)
+            if (limit && !luwon)
                 return fail(
                     smallest ? "can't write integer.dynamic.min as JSON: an int has no smallest value"
                              : "can't write integer.dynamic.max as JSON: an int has no largest value"
@@ -2481,9 +2475,9 @@ private:
             if (isnan(lua_tonumber(L, idx)))
                 return fail("a table key in Luwon can't be NaN");
         }
-        else if (type != LUA_TBOOLEAN)
+        else if (type != LUA_TBOOLEAN && type != LUA_TINTEGER && type != LUA_THEAPINTEGER)
         {
-            return fail(std::string("a table key in Luwon must be a string, number or boolean, not a ") + lua_typename(L, type));
+            return fail(std::string("a table key in Luwon must be a string, number, integer or boolean, not a ") + lua_typename(L, type));
         }
 
         out.push_back('[');

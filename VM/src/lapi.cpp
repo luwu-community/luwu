@@ -17,6 +17,7 @@
 #include "lbuffer.h"
 #include "lvector.h"
 #include "lclass.h"
+#include "linteger.h"
 #include "ltag.h"
 
 #include "Luau/ClassMemberNames.h"
@@ -739,6 +740,28 @@ void lua_pushinteger64(lua_State* L, int64_t n)
     ensure_stack(L, 1);
     setlvalue(L->top, n);
     api_incr_top(L);
+}
+
+int lua_pushintegerliteral(lua_State* L, int idx)
+{
+    const TValue* o = index2addr(L, idx);
+    if (!ttisinteger(o))
+        return 0;
+
+    luaC_threadbarrier(L);
+    ensure_stack(L, 2);
+    luaZ_pushliteral(L, o);
+    return 1;
+}
+
+void lua_pushparsedinteger(lua_State* L, const char* s, size_t len)
+{
+    luaC_threadbarrier(L);
+    // parsing pushes the cleaned digits and the integer above the text
+    ensure_stack(L, LUA_MINSTACK);
+    lua_pushlstring(L, s, len);
+    luaZ_pushparsedliteral(L, -1);
+    lua_remove(L, -2);
 }
 
 void lua_pushunsigned(lua_State* L, unsigned u)
@@ -1785,6 +1808,47 @@ void lua_concat(lua_State* L, int n)
         api_incr_top(L);
     }
     // else n == 1; nothing to do
+}
+
+void lua_arith(lua_State* L, int op)
+{
+    api_check(L, op >= LUA_OPADD && op <= LUA_OPUNM);
+    bool unary = op == LUA_OPUNM;
+    api_checknelems(L, unary ? 1 : 2);
+    luaC_threadbarrier(L);
+
+    // the result replaces the first operand, as the VM writes it over a register
+    StkId a = L->top - (unary ? 1 : 2);
+    StkId b = L->top - 1;
+    switch (op)
+    {
+    case LUA_OPADD:
+        luaV_doarithimpl<TM_ADD>(L, a, a, b);
+        break;
+    case LUA_OPSUB:
+        luaV_doarithimpl<TM_SUB>(L, a, a, b);
+        break;
+    case LUA_OPMUL:
+        luaV_doarithimpl<TM_MUL>(L, a, a, b);
+        break;
+    case LUA_OPDIV:
+        luaV_doarithimpl<TM_DIV>(L, a, a, b);
+        break;
+    case LUA_OPIDIV:
+        luaV_doarithimpl<TM_IDIV>(L, a, a, b);
+        break;
+    case LUA_OPMOD:
+        luaV_doarithimpl<TM_MOD>(L, a, a, b);
+        break;
+    case LUA_OPPOW:
+        luaV_doarithimpl<TM_POW>(L, a, a, b);
+        break;
+    case LUA_OPUNM:
+        luaV_doarithimpl<TM_UNM>(L, a, a, a);
+        break;
+    }
+    if (!unary)
+        L->top--;
 }
 
 void* lua_newuserdatatagged(lua_State* L, size_t sz, int tag)

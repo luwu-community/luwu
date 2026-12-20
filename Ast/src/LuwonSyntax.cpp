@@ -121,13 +121,13 @@ struct LuwonSyntaxChecker
 
     void checkExpr(AstExpr* expr)
     {
-        if (expr->is<AstExprConstantNil>() || expr->is<AstExprConstantBool>() || expr->is<AstExprConstantNumber>() ||
-            expr->is<AstExprConstantString>() || expr->is<AstExprLocal>() || expr->is<AstExprError>())
+        // Luwu Integers (rfcs/integers.md): integer literals are data, and arithmetic on them is checked like a number's
+        bool constant = expr->is<AstExprConstantNil>() || expr->is<AstExprConstantBool>() || expr->is<AstExprConstantNumber>() ||
+                        expr->is<AstExprConstantInteger>() || expr->is<AstExprConstantString>();
+        if (constant || expr->is<AstExprLocal>() || expr->is<AstExprError>())
             return;
 
-        if (expr->is<AstExprConstantInteger>())
-            report(expr->location, "Write a number here: data files can't hold integers yet");
-        else if (AstExprGlobal* global = expr->as<AstExprGlobal>())
+        if (AstExprGlobal* global = expr->as<AstExprGlobal>())
             checkGlobal(global);
         else if (AstExprGroup* group = expr->as<AstExprGroup>())
             checkExpr(group->expr);

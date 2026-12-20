@@ -6315,6 +6315,27 @@ TEST_CASE("SerializationLuwon")
     );
 }
 
+// Luwu Serialization (rfcs/serialization.md) and Luwu Integers (rfcs/integers.md): integers in Luwon and JSON
+TEST_CASE("SerializationIntegers")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuSerialization, true},
+        {FFlag::LuauIntegerType2, true},
+        {FFlag::DebugLuwuIntegers, true},
+    };
+
+    runConformance(
+        "serialization_integers.luwu",
+        [](lua_State* L)
+        {
+            lua_pop(L, luaopen_serialization(L));
+        }
+    );
+}
+
 // Luwu try expressions: `try e case ...`, which needs match expressions and destructuring's patterns
 TEST_CASE("TryExpressionsWithCaseArms")
 {

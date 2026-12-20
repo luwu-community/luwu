@@ -14,6 +14,7 @@
 #include <vector>
 
 LUAU_FASTFLAG(LuauIntegerType2)
+LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
@@ -120,6 +121,49 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_typewriting")
     checkTypewriting(*this, before, "{ cache = `{root}/.cache`, logs = root .. \"/logs\" }", after);
     checkTypewriting(*this, before, "vector.create(size, size * 2, 0)", after);
     checkTypewriting(*this, before, "buffer.fromstring(root)", after);
+}
+
+// Luwu Integers (rfcs/integers.md): the `integer` library's types need declarations and generic nominals
+struct LuwonIntegersFixture : BuiltinsFixture
+{
+    ScopedFastFlag sffs[6] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuauIntegerType2, true},
+        {FFlag::DebugLuwuIntegers, true},
+    };
+};
+
+TEST_CASE_FIXTURE(LuwonIntegersFixture, "luwon_data_files_hold_integers_and_their_arithmetic")
+{
+    fileResolver.source["game/limits.luwon"] = R"(
+const big = 2int ^ 80int
+return {
+    small = 1u8 + 2u8,
+    big = big,
+    negative = -128i8,
+    top = integer.dynamic.max,
+    [5int] = "five",
+    label = `{big}`,
+}
+)";
+
+    CheckResult result = getFrontend().check("game/limits.luwon");
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(LuwonIntegersFixture, "luwon_integer_typewriting")
+{
+    fileResolver.luwonModules.insert("MainModule");
+
+    const char* before = "const size = 4u16\n\nreturn {\n    value = ";
+    const char* after = ",\n    size = size,\n}\n";
+
+    checkTypewriting(*this, before, "2int ^ 80int", after);
+    checkTypewriting(*this, before, "size * 2u16 + 1u16", after);
+    checkTypewriting(*this, before, "integer.dynamic.max", after);
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_builds_collections_with_the_calls_lossless_encodes_write")

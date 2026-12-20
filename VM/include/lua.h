@@ -205,6 +205,13 @@ LUA_API void lua_pushsymnone(lua_State* L);
 LUA_API void lua_pushnumber(lua_State* L, double n);
 LUA_API void lua_pushinteger(lua_State* L, int n);
 LUA_API void lua_pushinteger64(lua_State* L, int64_t n);
+// Luwu Integers (rfcs/integers.md): integers of every mode as source text, for serializers. lua_pushintegerliteral
+// pushes the literal that reads back as the integer at `idx`, which `string.format("%q")` writes: `300u16`, `-5int`, or
+// `integer.dynamic.max` for a limit. It returns 0 and pushes nothing for any other value.
+LUA_API int lua_pushintegerliteral(lua_State* L, int idx);
+// Pushes the integer the `len` bytes at `s` write: a literal lua_pushintegerliteral writes, or any string
+// `integer.cast(s)` reads. Raises what `integer.cast` raises for any other text.
+LUA_API void lua_pushparsedinteger(lua_State* L, const char* s, size_t len);
 LUA_API void lua_pushunsigned(lua_State* L, unsigned n);
 #if LUA_VECTOR_SIZE == 4
 LUA_API void lua_pushvector(lua_State* L, LUA_VECTOR_TYPE x, LUA_VECTOR_TYPE y, LUA_VECTOR_TYPE z, LUA_VECTOR_TYPE w);
@@ -418,6 +425,21 @@ LUA_API int lua_rawgetiscalar(lua_State* L, int idx, int n, lua_Scalar* value);
 LUA_API int lua_arraylength(lua_State* L, int idx);
 
 LUA_API void lua_concat(lua_State* L, int n);
+
+// Luwu: Lua 5.3's lua_arith, which upstream Luau doesn't have. Replaces the two values on top (one for LUA_OPUNM) with
+// `a op b`, computed as the VM computes it: integers, vectors and metamethods included. Raises what the VM raises.
+enum lua_ArithOp
+{
+    LUA_OPADD,
+    LUA_OPSUB,
+    LUA_OPMUL,
+    LUA_OPDIV,
+    LUA_OPIDIV,
+    LUA_OPMOD,
+    LUA_OPPOW,
+    LUA_OPUNM,
+};
+LUA_API void lua_arith(lua_State* L, int op);
 
 LUA_API void lua_setpointerencodekey(lua_State* L, uint64_t a, uint64_t b, uint64_t c, uint64_t d);
 LUA_API uintptr_t lua_encodepointer(lua_State* L, uintptr_t p);

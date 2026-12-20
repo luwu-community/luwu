@@ -24,14 +24,17 @@
 
 LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(LuwuNonePrimitive)
+LUAU_FASTFLAG(DebugLuwuIntegers)
 
 // Luwu Serialization (rfcs/serialization.md): the Luwon reader. It reads a data file's tokens once, evaluates its consts
 // and expressions, and reports the values and comments it reads to a handler, with no VM. It's the only reader of the
 // notation: `serialization.Luwon` builds Lua values with it, through the builder JSON's reader feeds.
 //
-// The reader keeps strings, numbers, booleans, vectors, nil and none itself. Tables, objects, bundles and buffers are the
-// handler's: it builds them, and a const holding one is a slot the handler stores it in. A handler has these functions,
-// each returning false to stop reading, with `problem()` saying why:
+// The reader keeps strings, numbers, booleans, vectors, integers, nil and none itself. Tables, objects, bundles and
+// buffers are the handler's: it builds them, and a const holding one is a slot the handler stores it in. Luwu Integers
+// (rfcs/integers.md): an integer is kept as the literal that writes it, and the handler reads, computes and prints
+// integers with the VM, since a bigint's arithmetic is the VM's. A handler has these functions, each returning false to
+// stop reading, with `problem()` saying why:
 //
 //     bool comment(std::string_view text, bool ownLine);
 //     bool beginStatement(bool returns);     // a const, a declaration or the return starts
@@ -51,6 +54,10 @@ LUAU_FASTFLAG(LuwuNonePrimitive)
 //     bool itemConst(const std::string& name);  // the item being read is the const's name
 //     bool declaration(std::string_view text, const std::string& declaredClass); // a type or declaration, as written
 //     bool tag(const std::string& name, const std::string& tag);
+//     bool integer(std::string_view written, const char* at, std::string& literal); // `0xffu8` gives "255u8"
+//     bool arithmetic(LuwonArithmetic op, const LuwonScalar& a, const LuwonScalar& b, const char* at,
+//                     LuwonScalar& result, std::string& literal); // `a op b` with an integer; `literal` holds an integer result
+//     bool integerText(const LuwonScalar& value, std::string& text); // the integer as `tostring` gives it
 //     const char* problem();                 const char* problemPosition();   // null for the reader's position
 //
 // readField and readPosition replace the temporary on top with what they read: a scalar in `scalar` with nothing pushed
@@ -72,6 +79,23 @@ inline constexpr size_t kLuwonMaxNesting = 1000;
 // consts grows it exponentially in the file's length.
 inline constexpr size_t kLuwonMaxBuiltBytes = 256 * 1024 * 1024;
 
+// Luwu Integers (rfcs/integers.md): how many decimal digits an integer in a data file can have. A chain of consts that
+// squares an integer doubles its digits each time, and the VM allows ints of up to 2^32 bits.
+inline constexpr size_t kLuwonMaxIntegerDigits = 4096;
+
+// An arithmetic operator the reader has the handler apply to an integer
+enum class LuwonArithmetic
+{
+    Add,
+    Sub,
+    Mul,
+    Div,
+    FloorDiv,
+    Mod,
+    Pow,
+    Negate,
+};
+
 // A value the reader keeps: anything but a table, object, bundle or buffer
 struct LuwonScalar
 {
@@ -83,13 +107,15 @@ struct LuwonScalar
         Number,
         String,
         Vector,
+        // Luwu Integers (rfcs/integers.md): `view` is the literal that writes it, as lua_pushintegerliteral gives it
+        Integer,
     };
 
     Kind kind = Kind::Nil;
     bool boolean = false;
     double number = 0.0;
-    // A string's bytes: in the text when they're written there as they are, in the lexer's names for a name, and in the
-    // reader's strings otherwise. They stay put while the reader reads.
+    // A string's bytes, or an integer's literal: in the text when they're written there as they are, in the lexer's
+    // names for a name, and in the reader's strings otherwise. They stay put while the reader reads.
     std::string_view view;
     // the bytes are a name the lexer interned, so two names are the same exactly when their pointers are
     bool interned = false;
@@ -131,6 +157,8 @@ struct LuwonScalar
             return "string";
         case Kind::Vector:
             return "vector";
+        case Kind::Integer:
+            return "integer";
         }
         LUAU_UNREACHABLE();
     }
@@ -615,7 +643,7 @@ private:
             next();
             Operand key = readExpression();
             if (key.kind)
-                fail(part.at, "A pattern's key must be a string, number or boolean");
+                fail(part.at, "A pattern's key must be a string, number, integer or boolean");
             part.key = key.scalar;
             expect(']', "after a pattern's key");
         }
@@ -1063,8 +1091,13 @@ private:
         if (current().type == '-')
         {
             next();
-            Operand operand = readExpression(8);
-            left = negate(operand, start);
+            // Luwu Integers (rfcs/integers.md): `-128i8` is read whole, since 128i8 is out of range. `-2int ^ 2int` is
+            // still `-(2int ^ 2int)`.
+            bool negatedInteger = current().type == Lexeme::Number && isIntegerLiteral(current()) && lexer.lookahead().type != '^';
+            if (negatedInteger)
+                left = literalOperand(readNumber(/* negated= */ true), start);
+            else
+                left = negate(readExpression(8), start);
         }
         else if (current().type == Lexeme::ReservedNot)
             fail(start, "Data files can't branch: 'not' isn't allowed");
@@ -1287,7 +1320,7 @@ private:
                 Operand key = readExpression();
                 expect(']', "to close the index");
                 if (key.kind)
-                    fail(key.at, format("A table key in a data file must be a string, number or boolean, not a %s", key.kind));
+                    fail(key.at, format("A table key in a data file must be a string, number, integer or boolean, not a %s", key.kind));
                 value = readFieldOf(value, key.scalar, start);
                 break;
             }
@@ -1357,8 +1390,8 @@ private:
     // A string read out of a table is a copy: a class's code or a GC step can free the string before the reader is done
     void keepRead(LuwonScalar& scalar)
     {
-        if (scalar.kind == LuwonScalar::Kind::String)
-            scalar = LuwonScalar::viewing(keep(std::string(scalar.text())));
+        if (scalar.kind == LuwonScalar::Kind::String || scalar.kind == LuwonScalar::Kind::Integer)
+            scalar.view = keep(std::string(scalar.text()));
     }
 
     // `.1.2`, which the lexer reads as one number
@@ -1408,6 +1441,23 @@ private:
 
         if (library == "vector" && function == "create" && calls)
             return readVectorCreate(start);
+        // Luwu Integers (rfcs/integers.md): the limits of `int`, `integer.dynamic.max` and `integer.dynamic.min`
+        bool limitFollows = library == "integer" && function == "dynamic" && current().type == '.' && lexer.lookahead().type == Lexeme::Name;
+        if (limitFollows)
+        {
+            const char* limit = lexer.lookahead().name;
+            bool named = strcmp(limit, "max") == 0 || strcmp(limit, "min") == 0;
+            if (named)
+            {
+                if (!FFlag::DebugLuwuIntegers)
+                    fail(start, "Integers aren't available in this runtime (FFlag DebugLuwuIntegers)");
+                next();
+                next();
+                std::string literal;
+                check(handler.integer(std::string("integer.dynamic.") + limit, start, literal));
+                return readSuffixes(literalOperand(integerScalar(std::move(literal), start), start));
+            }
+        }
         if ((library == "types" || library == "integer") && !calls)
             return readTypeValue(library + "." + function, start);
 
@@ -1663,13 +1713,14 @@ private:
     void readKeyedItem(const Operand& key, const char* start, TableKeys& keys)
     {
         if (key.kind)
-            fail(key.at, format("A table key in a data file must be a string, number or boolean, not a %s", key.kind));
+            fail(key.at, format("A table key in a data file must be a string, number, integer or boolean, not a %s", key.kind));
         bool number = key.scalar.kind == LuwonScalar::Kind::Number;
-        bool valid = number || key.scalar.kind == LuwonScalar::Kind::String || key.scalar.kind == LuwonScalar::Kind::Boolean;
+        bool valid = number || key.scalar.kind == LuwonScalar::Kind::String || key.scalar.kind == LuwonScalar::Kind::Boolean ||
+                     key.scalar.kind == LuwonScalar::Kind::Integer;
         if (number && key.scalar.number != key.scalar.number)
             fail(key.at, "A table key can't be NaN");
         if (!valid)
-            fail(key.at, format("A table key in a data file must be a string, number or boolean, not a %s", key.scalar.kindName()));
+            fail(key.at, format("A table key in a data file must be a string, number, integer or boolean, not a %s", key.scalar.kindName()));
         // the name table can't hold an empty name or a NUL byte, so those keys go to the handler as they are
         std::string_view text = key.scalar.kind == LuwonScalar::Kind::String ? key.scalar.text() : std::string_view();
         bool nameable = !text.empty() && text.find('\0') == std::string_view::npos;
@@ -1706,9 +1757,57 @@ private:
 
     // Scalars
 
-    LuwonScalar readNumber()
+    // Luwu Integers (rfcs/integers.md): whether the number lexeme is an integer literal. Only an integer's suffix (`int`,
+    // `u8`, `i64`, ...) puts an 'i' or a 'u' in a number: hex digits, exponents and base prefixes don't have one.
+    static bool isIntegerLiteral(const Lexeme& lexeme)
+    {
+        size_t length = lexeme.getLength();
+        return memchr(lexeme.data, 'i', length) || memchr(lexeme.data, 'u', length);
+    }
+
+    // An integer literal, with the minus before it when it's `negated`
+    LuwonScalar readInteger(bool negated)
     {
         const Lexeme& lexeme = current();
+        const char* start = here();
+        std::string_view written(lexeme.data, lexeme.getLength());
+        if (written.back() == 'i')
+            fail(start, "Luau's 'i' integer suffix isn't allowed in a data file");
+        if (!FFlag::DebugLuwuIntegers)
+            fail(start, "Integers aren't available in this runtime (FFlag DebugLuwuIntegers)");
+
+        // like the parser, which drops every underscore: `0b1010_u16` is `0b1010u16`
+        std::string text = negated ? "-" : "";
+        for (char c : written)
+        {
+            if (c != '_')
+                text.push_back(c);
+        }
+
+        std::string literal;
+        check(handler.integer(text, start, literal));
+        next();
+        return integerScalar(std::move(literal), start);
+    }
+
+    LuwonScalar integerScalar(std::string literal, const char* where)
+    {
+        if (countDigits(literal) > kLuwonMaxIntegerDigits)
+            fail(where, format("Integers in a data file can't have more than %zu digits", kLuwonMaxIntegerDigits));
+
+        LuwonScalar value;
+        value.kind = LuwonScalar::Kind::Integer;
+        value.view = keep(std::move(literal));
+        return value;
+    }
+
+    LuwonScalar readNumber(bool negated = false)
+    {
+        const Lexeme& lexeme = current();
+        if (isIntegerLiteral(lexeme))
+            return readInteger(negated);
+        LUAU_ASSERT(!negated);
+
         const char* digits = lexeme.data;
         const char* digitsEnd = digits + lexeme.getLength();
         bool plain = digits < digitsEnd && (digits[0] != '0' || digitsEnd - digits < 2 || (digits[1] != 'x' && digits[1] != 'X' && digits[1] != 'b' && digits[1] != 'B'));
@@ -1730,16 +1829,6 @@ private:
         {
             if (*c != '_')
                 written.push_back(*c);
-        }
-
-        // Luwu Integers: upstream's `i` and Luwu's `int`, `u8` and the other suffixes
-        static const char* const kIntegerSuffixes[] = {"int", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "i"};
-        for (const char* suffix : kIntegerSuffixes)
-        {
-            size_t length = strlen(suffix);
-            bool integer = written.size() > length && written.compare(written.size() - length, length, suffix) == 0;
-            if (integer)
-                fail(here(), "Write a number here: data files can't hold integers yet");
         }
 
         double number = 0.0;
@@ -1855,11 +1944,79 @@ private:
             return std::string(value.scalar.text());
         if (value.scalar.kind == LuwonScalar::Kind::Number)
             return formatLuwonNumber(value.scalar.number);
+        if (value.scalar.kind == LuwonScalar::Kind::Integer)
+        {
+            std::string text;
+            check(handler.integerText(value.scalar, text));
+            return text;
+        }
         fail(value.at, format("%s needs strings or numbers, but got a %s", what, value.scalar.kindName()));
+    }
+
+    // Luwu Integers (rfcs/integers.md): `a op b` where `a` or `b` is an integer, which the handler computes with the VM.
+    // `*` and `^` are checked first, so a chain of consts can't make an int too long to print.
+    Operand integerArithmetic(LuwonArithmetic op, const LuwonScalar& a, const LuwonScalar& b, const char* where)
+    {
+        bool grows = op == LuwonArithmetic::Mul || op == LuwonArithmetic::Pow;
+        bool tooLong = grows && a.kind == LuwonScalar::Kind::Integer && b.kind == LuwonScalar::Kind::Integer &&
+                       resultDigits(op, a.text(), b.text()) > kLuwonMaxIntegerDigits;
+        if (tooLong)
+            fail(where, format("Integers in a data file can't have more than %zu digits", kLuwonMaxIntegerDigits));
+
+        LuwonScalar result;
+        std::string literal;
+        check(handler.arithmetic(op, a, b, where, result, literal));
+        if (result.kind == LuwonScalar::Kind::Integer)
+            result = integerScalar(std::move(literal), where);
+        return scalarOperand(std::move(result), where);
+    }
+
+    // About how many digits `a * b` or `a ^ b` has, from the literals. A limit's literal has no digits, and a power of
+    // 0, 1 or -1 doesn't grow.
+    static size_t resultDigits(LuwonArithmetic op, std::string_view a, std::string_view b)
+    {
+        double aLog = log10Of(a);
+        if (op == LuwonArithmetic::Mul)
+            return size_t(aLog + log10Of(b)) + 1;
+
+        bool negativeExponent = b[0] == '-';
+        if (aLog == 0.0 || negativeExponent)
+            return 0;
+        size_t bDigits = countDigits(b);
+        if (bDigits > 9)
+            return SIZE_MAX;
+        double exponent = strtod(std::string(b.substr(0, bDigits)).c_str(), nullptr);
+        return size_t(exponent * aLog) + 1;
+    }
+
+    // The base 10 logarithm of the magnitude an integer's literal writes, from its leading digits. It's 0 for 0, 1 and a
+    // literal without digits.
+    static double log10Of(std::string_view literal)
+    {
+        constexpr size_t kLeadingDigits = 15;
+        size_t start = !literal.empty() && literal[0] == '-' ? 1 : 0;
+        size_t count = countDigits(literal);
+        size_t leading = std::min(count, kLeadingDigits);
+        double head = strtod(std::string(literal.substr(start, leading)).c_str(), nullptr);
+        if (head < 1.0)
+            return 0.0;
+        return log10(head) + double(count - leading);
+    }
+
+    // The digits a literal starts with, after its minus
+    static size_t countDigits(std::string_view literal)
+    {
+        size_t start = !literal.empty() && literal[0] == '-' ? 1 : 0;
+        size_t end = start;
+        while (end < literal.size() && isdigit((unsigned char)literal[end]))
+            end++;
+        return end - start;
     }
 
     Operand negate(const Operand& operand, const char* where)
     {
+        if (!operand.kind && operand.scalar.kind == LuwonScalar::Kind::Integer)
+            return integerArithmetic(LuwonArithmetic::Negate, operand.scalar, operand.scalar, where);
         if (!operand.kind && operand.scalar.kind == LuwonScalar::Kind::Number)
         {
             LuwonScalar value = operand.scalar;
@@ -1901,6 +2058,29 @@ private:
         }
     }
 
+    static LuwonArithmetic arithmeticOf(Binary op)
+    {
+        switch (op)
+        {
+        case Binary::Add:
+            return LuwonArithmetic::Add;
+        case Binary::Sub:
+            return LuwonArithmetic::Sub;
+        case Binary::Mul:
+            return LuwonArithmetic::Mul;
+        case Binary::Div:
+            return LuwonArithmetic::Div;
+        case Binary::FloorDiv:
+            return LuwonArithmetic::FloorDiv;
+        case Binary::Mod:
+            return LuwonArithmetic::Mod;
+        case Binary::Pow:
+            return LuwonArithmetic::Pow;
+        default:
+            LUAU_UNREACHABLE();
+        }
+    }
+
     Operand applyBinary(Binary op, const char* written, const Operand& left, const Operand& right, const char* where, const char* opAt)
     {
         if (op == Binary::Concat)
@@ -1916,6 +2096,9 @@ private:
 
         const LuwonScalar& a = left.scalar;
         const LuwonScalar& b = right.scalar;
+        if (a.kind == LuwonScalar::Kind::Integer || b.kind == LuwonScalar::Kind::Integer)
+            return integerArithmetic(arithmeticOf(op), a, b, where);
+
         bool numbers = a.kind == LuwonScalar::Kind::Number && b.kind == LuwonScalar::Kind::Number;
         if (numbers)
         {
