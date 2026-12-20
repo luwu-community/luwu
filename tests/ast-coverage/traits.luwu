@@ -1,0 +1,27 @@
+-- The AstWalkCoverage corpus for the traits branch: `Self` in a trait method (AstExprSelfClass), `implements`
+-- arguments, qualified trait members and trait fields.
+
+trait Labeled(private label: string)
+    public tag = label
+end
+
+trait Cloner
+    expect value: number
+
+    function clone(self)
+        return Self(self.value)
+    end
+
+    function describe(self)
+        return `{class.name(Self)} {self.value}`
+    end
+end
+
+class Point(public value: number) implements Cloner, Labeled("point")
+    public function Cloner.describe(self)
+        return "a point"
+    end
+end
+
+local point = Point(1)
+print(point:clone().value, point:Cloner.describe(), point.tag)
