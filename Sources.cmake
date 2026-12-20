@@ -289,6 +289,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/include/Luau/ToDot.h
     Analysis/include/Luau/TopoSortStatements.h
     Analysis/include/Luau/ToString.h
+    Analysis/include/Luau/TypeFormat.h
     Analysis/include/Luau/TraitResolver.h
     Analysis/include/Luau/TxnLog.h
     Analysis/include/Luau/Type.h
@@ -385,6 +386,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/src/ToDot.cpp
     Analysis/src/TopoSortStatements.cpp
     Analysis/src/ToString.cpp
+    Analysis/src/TypeFormat.cpp
     Analysis/src/TraitResolver.cpp
     Analysis/src/TxnLog.cpp
     Analysis/src/Type.cpp
