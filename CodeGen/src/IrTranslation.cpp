@@ -3571,7 +3571,7 @@ void translateInstJumpXMatch(IrBuilder& build, const Instruction* pc, int pcpos)
     IrOp valueTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(ra));
 
     // Luwu Tags (rfcs/tags.md): CLASS_ISINSTANCE reads an object's class, so a tag is tested by the interpreter
-    build.exitIfTagTag(valueTag, pcpos);
+    build.exitIfTagValue(valueTag, pcpos);
 
     IrOp valuePtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(ra));
     IrOp classPtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
