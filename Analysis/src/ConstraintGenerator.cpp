@@ -603,7 +603,8 @@ bool hasFreeType(TypeId ty)
 
 struct GlobalNameCollector : public AstVisitor
 {
-    DenseHashSet<AstName> names;
+    // Luwu: the reads of each global name, for binding a type alias at every read
+    DenseHashMap<AstName, std::vector<AstExprGlobal*>> names;
 
     GlobalNameCollector()
         : names(AstName())
@@ -612,7 +613,7 @@ struct GlobalNameCollector : public AstVisitor
 
     bool visit(AstExprGlobal* node) override
     {
-        names.insert(node->name);
+        names[node->name].push_back(node);
         return true;
     }
 };
@@ -2702,7 +2703,8 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
                         AstName astName = module->names->get(name.c_str());
 
                         // Only register globals that we have detected to be used
-                        if (!globalNameCollector.names.find(astName))
+                        const std::vector<AstExprGlobal*>* reads = globalNameCollector.names.find(astName);
+                        if (!reads)
                             return;
 
                         // Function evaluation environment needs a stable reference to the alias
@@ -2712,6 +2714,11 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
 
                         // TODO: create a specific type alias type
                         scope->bindings[astName] = Binding{builtinTypes->anyType, tf.definitionLocation.value_or(Location())};
+
+                        // Luwu: check(AstExprGlobal) reads a global through its def instead of its binding. Without these the alias
+                        // reads as an error type that `types.copy(alias)` passes on.
+                        for (AstExprGlobal* read : *reads)
+                            scope->lvalueTypes[dfg->getDef(read)] = builtinTypes->anyType;
                     }
                 };
 
