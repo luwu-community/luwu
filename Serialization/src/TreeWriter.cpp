@@ -254,6 +254,28 @@ public:
             out.append(buffer, result.ptr);
             return true;
         }
+        case LUA_THEAPINTEGER:
+        {
+            if (luwon)
+                return fail("Luwon can't hold integers yet");
+
+            // Luwu Integers (rfcs/integers.md): a heap integer is written as its digits, since a JSON number can be any
+            // length. The limits of `int` print as `inf` and `-inf` and have no digits.
+            size_t length = 0;
+            const char* digits = luaL_tolstring(L, idx, &length);
+            bool smallest = strcmp(digits, "-inf") == 0;
+            bool limit = smallest || strcmp(digits, "inf") == 0;
+            if (!limit)
+                out.append(digits, length);
+            lua_pop(L, 1);
+
+            if (limit)
+                return fail(
+                    smallest ? "can't write integer.dynamic.min as JSON: an int has no smallest value"
+                             : "can't write integer.dynamic.max as JSON: an int has no largest value"
+                );
+            return true;
+        }
         case LUA_TSTRING:
         {
             size_t length = 0;
@@ -1578,6 +1600,9 @@ private:
     // The names of the values of `types` and the integer modes of `integer`, by address, found the first time a value
     // might be one
     std::unordered_map<const void*, std::string> typeNames;
+    // Luwu Tags (rfcs/tags.md): the names of the values of `types` that are tags, which have no address, by
+    // declaration id
+    std::unordered_map<int, std::string> tagTypeNames;
     bool typeNamesFound = false;
 
     void findTypeNames()
@@ -1595,13 +1620,16 @@ private:
             {
                 int type = lua_type(L, -1);
                 // `integer.suffixes` is a bundle, not a mode
-                bool typeValue = type == LUA_TLIGHTUSERDATA || (type == LUA_TOBJECT && !lua_isbundle(L, -1));
+                bool typeValue = type == LUA_TLIGHTUSERDATA || lua_istag(L, -1) || (type == LUA_TOBJECT && !lua_isbundle(L, -1));
                 // the globals are the script's to replace, so a key is written only when it reads back as a name
                 size_t length = 0;
                 const char* key = lua_type(L, -2) == LUA_TSTRING ? lua_tolstring(L, -2, &length) : nullptr;
                 bool named = typeValue && key && isLuwonName(std::string_view(key, length));
-                if (named)
-                    typeNames.emplace(lua_topointer(L, -1), std::string(library) + "." + std::string(key, length));
+                std::string name = named ? std::string(library) + "." + std::string(key, length) : std::string();
+                if (named && lua_istag(L, -1))
+                    tagTypeNames.emplace(lua_tagid(L, -1), std::move(name));
+                else if (named)
+                    typeNames.emplace(lua_topointer(L, -1), std::move(name));
                 lua_settop(L, table);
             }
             lua_pop(L, 1);
@@ -1629,26 +1657,32 @@ private:
             return written;
         }
 
-        if (type != LUA_TLIGHTUSERDATA && type != LUA_TOBJECT)
-            return std::nullopt;
-        if (!typeNamesFound)
-            findTypeNames();
-        auto found = typeNames.find(lua_topointer(L, idx));
-        if (found == typeNames.end())
+        std::string_view name = typeNameOf(idx);
+        if (name.empty())
             return std::nullopt;
         if (luwon)
         {
-            out += found->second;
+            out += name;
             return true;
         }
-        return writeString(found->second.data(), found->second.size());
+        return writeString(name.data(), name.size());
     }
 
     // The name of the type at `idx` in `types` or `integer`, like "integer.u8", or "" for any other value
     std::string_view typeNameOf(int idx)
     {
+        int type = lua_type(L, idx);
+        bool tag = lua_istag(L, idx);
+        if (type != LUA_TLIGHTUSERDATA && type != LUA_TOBJECT && !tag)
+            return std::string_view();
         if (!typeNamesFound)
             findTypeNames();
+
+        if (tag)
+        {
+            auto found = tagTypeNames.find(lua_tagid(L, idx));
+            return found == tagTypeNames.end() ? std::string_view() : std::string_view(found->second);
+        }
         auto found = typeNames.find(lua_topointer(L, idx));
         return found == typeNames.end() ? std::string_view() : std::string_view(found->second);
     }
