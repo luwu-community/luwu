@@ -945,6 +945,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatTypeAlias* t)
     visitGenerics(t->generics);
     visitGenericPacks(t->genericPacks);
     visitType(t->type);
+    visitErrorHint(t->errorHint);
 
     return ControlFlow::None;
 }
@@ -986,6 +987,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatDeclareFunction* d)
     visitGenericPacks(d->genericPacks);
     visitTypeList(d->params);
     visitTypePack(d->retTypes);
+    visitErrorHint(d->errorHint);
 
     return ControlFlow::None;
 }
@@ -1001,6 +1003,12 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatDeclareExternType* d)
     for (AstDeclaredExternTypeProperty prop : d->props)
         visitType(prop.ty);
 
+    if (d->indexer)
+    {
+        visitType(d->indexer->indexType);
+        visitType(d->indexer->resultType);
+    }
+
     return ControlFlow::None;
 }
 
@@ -1009,9 +1017,11 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatClass* d)
     LUAU_ASSERT(FFlag::LuwuClasses);
     DefId def = defArena->freshCell(d->name, d->name->location);
 
+    // Luwu Tags (rfcs/tags.md): a tag declared in a function or block binds a local, and a class its global name
+    Symbol name = d->isLocalTag ? Symbol{d->name} : Symbol{d->name->name};
     graph.localDefs[d->name] = def;
-    currentScope()->bindings[d->name->name] = def;
-    captures[d->name->name].allVersions.push_back(def);
+    currentScope()->bindings[name] = def;
+    captures[name].allVersions.push_back(def);
 
     visitClassShape(d);
 
@@ -1441,6 +1451,7 @@ DataFlowResult DataFlowGraphBuilder::visitFunction(AstExprFunction* f, NotNull<D
 
     if (f->returnAnnotation)
         visitTypePack(f->returnAnnotation);
+    visitErrorHint(f->errorHint);
 
     // Luwu user-defined refinements: `@[truthy(param, Type)]`'s type is resolved in the signature like the return
     // annotation, and an expression in it (a `typeof(...)`) needs a def like one there
@@ -1956,6 +1967,15 @@ void DataFlowGraphBuilder::visitType(AstTypeFunction* f)
     visitGenericPacks(f->genericPacks);
     visitTypeList(f->argTypes);
     visitTypePack(f->returnTypes);
+    visitErrorHint(f->errorHint);
+}
+
+// Luwu try expressions: the `! E` after a return type is resolved like the return type, and a `typeof(...)` in it needs
+// a def like one there
+void DataFlowGraphBuilder::visitErrorHint(AstType* errorHint)
+{
+    if (errorHint)
+        visitType(errorHint);
 }
 
 void DataFlowGraphBuilder::visitType(AstTypeTypeof* t)

@@ -1309,19 +1309,6 @@ struct ConstantFolder
                 analyze(index, children.take(arm.value));
             }
         }
-        else if (AstExprMatchPattern* expr = node->as<AstExprMatchPattern>())
-        {
-            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the value and the operands are folded, so a
-            // literal operand is a constant to compare with, and the pattern itself is never a constant
-            if (expr->value)
-                analyze(index, children.take(expr->value));
-
-            for (const AstPatternAlternative& alternative : expr->alternatives)
-            {
-                if (alternative.operand)
-                    analyze(index, children.take(alternative.operand));
-            }
-        }
         else if (AstExprPop* expr = node->as<AstExprPop>())
         {
             // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): a pop mutates its container, so it's never a constant

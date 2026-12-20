@@ -2,6 +2,7 @@
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #include "lualib.h"
 
+#include "lstate.h"
 #include "lcommon.h"
 
 #include <string.h>
@@ -221,6 +222,8 @@ static const luaL_Reg syslib[] = {
 
 int luaopen_os(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     luaL_register(L, LUA_OSLIBNAME, syslib);
     return 1;
 }

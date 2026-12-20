@@ -5,7 +5,7 @@
 #include "lfunc.h"
 #include "linteger.h"
 #include "lstate.h"
-#include "lsymbol.h"
+#include "ltag.h"
 #include "lstring.h"
 #include "lua.h"
 #include "ludata.h"
@@ -29,7 +29,7 @@ const char* const luaT_typenames[] = {
     "vector",
 #endif
     "none",
-    "symbol",
+    "tag",
 
     "string",
 
@@ -41,7 +41,7 @@ const char* const luaT_typenames[] = {
     "class",
     "object",
     "integer",
-    "symbol",
+    "tag",
 
 #if LUA_VECTOR_DOUBLE == 1
     "vector",
@@ -162,9 +162,9 @@ const TValue* luaT_gettmbyobj(lua_State* L, const TValue* o, TMS event)
     case LUA_TOBJECT:
         mt = objectvalue(o)->lclass->instancemetatable;
         break;
-    // Luwu Symbols (rfcs/symbols.md): a symbol class's values have its objects' metamethods
-    case LUA_TSYMBOL:
-    case LUA_TGCSYMBOL:
+    // Luwu Tags (rfcs/tags.md): a tag class's values have its objects' metamethods
+    case LUA_TTAG:
+    case LUA_TGCTAG:
     {
         LuauClass* lclass = luaY_classof(L->global, o);
         mt = lclass ? lclass->instancemetatable : NULL;
@@ -215,9 +215,10 @@ const TString* luaT_objtypenamestr(lua_State* L, const TValue* o)
     if (ttisclass(o) && classvalue(o)->istrait)
         return L->global->traittypename;
 
-    // Luwu builtin classes: an object of one is named after what it is ("bundle", "vec"), not "object". Luwu Symbols
-    // (rfcs/symbols.md): so is a symbol of one, `Some(1)` being "some".
-    if (LuauClass* lclass = luaY_instanceclass(L->global, o); lclass && lclass->typeofname)
+    // Luwu builtin classes: an object of one is named after what it is ("bundle", "vec"), not "object". Luwu Tags
+    // (rfcs/tags.md): so is a tag of one, `Some(1)` being "some".
+    LuauClass* lclass = luaY_instanceclass(L->global, o);
+    if (lclass && lclass->typeofname)
         return lclass->typeofname;
 
     // For all types except userdata and table, a global metatable can be set with a global name override

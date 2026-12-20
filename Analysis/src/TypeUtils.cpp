@@ -17,7 +17,7 @@
 
 LUAU_FASTFLAG(DebugLuwuLiteralTypes)
 
-LUAU_FASTFLAG(DebugLuwuSymbols)
+LUAU_FASTFLAG(DebugLuwuTags)
 
 namespace Luau
 {
@@ -1357,7 +1357,7 @@ bool isInsideClassDeclaration(const ExternType* cls, const ModuleName& moduleNam
     return true;
 }
 
-// The roots, `object`, `symbol`, `class`, `trait` and `vector`, have no root of their own
+// The roots, `object`, `tag`, `class`, `trait` and `vector`, have no root of their own
 static std::optional<LuwuNominalKind> luwuNominalKindOfExternType(const ExternType* etv)
 {
     const ExternType* rootEtv = etv->root ? get<ExternType>(follow(*etv->root)) : etv;
@@ -1366,7 +1366,7 @@ static std::optional<LuwuNominalKind> luwuNominalKindOfExternType(const ExternTy
 
     static const std::pair<const char*, LuwuNominalKind> kRoots[] = {
         {"object", LuwuNominalKind::Object},
-        {"symbol", LuwuNominalKind::Symbol},
+        {"tag", LuwuNominalKind::Tag},
         {"class", LuwuNominalKind::Class},
         {"trait", LuwuNominalKind::Trait},
         {"vector", LuwuNominalKind::Vector},
@@ -1417,8 +1417,8 @@ const char* luwuNominalKindName(LuwuNominalKind kind)
     {
     case LuwuNominalKind::Object:
         return "object";
-    case LuwuNominalKind::Symbol:
-        return "symbol";
+    case LuwuNominalKind::Tag:
+        return "tag";
     case LuwuNominalKind::Class:
         return "class";
     case LuwuNominalKind::Trait:
@@ -1431,7 +1431,7 @@ const char* luwuNominalKindName(LuwuNominalKind kind)
 
 bool isMadeByClass(LuwuNominalKind kind)
 {
-    return kind == LuwuNominalKind::Object || kind == LuwuNominalKind::Symbol;
+    return kind == LuwuNominalKind::Object || kind == LuwuNominalKind::Tag;
 }
 
 bool isMadeByClass(TypeId ty)
@@ -1442,15 +1442,15 @@ bool isMadeByClass(TypeId ty)
 
 bool isMadeByClassRoot(NotNull<BuiltinTypes> builtinTypes, TypeId root)
 {
-    return root == builtinTypes->objectType || root == builtinTypes->symbolType;
+    return root == builtinTypes->objectType || root == builtinTypes->tagType;
 }
 
 TypeId anyMadeByClassType(NotNull<BuiltinTypes> builtinTypes, NotNull<TypeArena> arena)
 {
-    if (!FFlag::DebugLuwuSymbols)
+    if (!FFlag::DebugLuwuTags)
         return builtinTypes->objectType;
 
-    return arena->addType(UnionType{{builtinTypes->objectType, builtinTypes->symbolType}});
+    return arena->addType(UnionType{{builtinTypes->objectType, builtinTypes->tagType}});
 }
 
 std::string describeLuwuNominalValue(TypeId ty)
@@ -1465,8 +1465,8 @@ std::string describeLuwuNominalValue(TypeId ty)
         return "a vector";
 
     // toString keeps a generic class's type arguments (`Box<number>`, `Some<number>`)
-    if (*kind == LuwuNominalKind::Symbol)
-        return "symbol '" + toString(ty) + "'";
+    if (*kind == LuwuNominalKind::Tag)
+        return "tag '" + toString(ty) + "'";
 
     if (*kind != LuwuNominalKind::Object)
         return std::string(luwuNominalKindName(*kind)) + " '" + etv->name + "'";
@@ -1556,7 +1556,7 @@ std::optional<TypeId> classValueOfObjectType(NotNull<BuiltinTypes> builtinTypes,
 
     // `object` is the top of the object lattice, so the class that produced such a value could be
     // any class at all -- which is exactly `class`, the top of the class lattice.
-    if (objectType == builtinTypes->objectType || objectType == builtinTypes->symbolType)
+    if (objectType == builtinTypes->objectType || objectType == builtinTypes->tagType)
         return builtinTypes->classType;
 
     const ExternType* obj = get<ExternType>(objectType);

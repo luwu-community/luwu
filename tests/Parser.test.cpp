@@ -38,7 +38,7 @@ LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(DebugLuwuPoperators)
 LUAU_FASTFLAG(LuwuTableFunctionFields)
-LUAU_FASTFLAG(DebugLuwuSymbols)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDestructuring)
@@ -7208,8 +7208,8 @@ TEST_CASE_FIXTURE(Fixture, "member_modifiers_go_in_one_order")
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
 
     const std::string order =
-        "modifiers go in the order expect, 'class to implement' or 'trait to implement', public or private, scoped, shared, static or "
-        "own, final, const, position(n)";
+        "modifiers go in the order expect, 'class to implement' or 'trait to implement', public or private, variant or associated, scoped, shared, "
+        "static or own, final, const, position(n)";
 
     matchParseError("trait T public expect x: number end", "Write 'expect public' instead: " + order);
     matchParseError("trait T shared expect x: number end", "Write 'expect shared' instead: " + order);
@@ -13636,41 +13636,43 @@ TEST_CASE_FIXTURE(Fixture, "push_and_pop_are_errors_in_a_luau_module")
     CHECK_EQ(pop.errors[0].getMessage(), "attempt to use a Luwu-only feature in a Luau module: pop operator '<-'");
 }
 
-// Luwu Symbols (rfcs/symbols.md)
-TEST_CASE_FIXTURE(Fixture, "symbol_declarations_parse")
+// Luwu Tags (rfcs/tags.md)
+TEST_CASE_FIXTURE(Fixture, "tag_declarations_parse")
 {
-    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuSymbols, true}, {FFlag::LuauExportValueSyntax, true}};
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuauExportValueSyntax, true}};
 
     AstStatBlock* block = parse(R"(
-        symbol Continue
-        symbol Wins(count: number) end
-        symbol Cats, Dogs
-        export symbol Shared
-        symbol Meters(value: number)
+        tag Continue
+        tag class Wins(count: number) end
+        tag Cats, Dogs
+        export tag Shared
+        tag class Meters(value: number)
             function __add(a: Meters, b: Meters): Meters
                 return Meters(a.value + b.value)
             end
         end
-        symbol Ping() end
+        tag class Celsius
+            value: number
+        end
     )");
 
     REQUIRE_EQ(block->body.size, 7);
 
     AstStatClass* cont = block->body.data[0]->as<AstStatClass>();
     REQUIRE(cont);
-    CHECK(cont->symbolKind == AstSymbolKind::Bodyless);
+    CHECK(cont->tagKind == AstTagKind::Bodyless);
     CHECK(!cont->primaryConstructor);
 
     AstStatClass* wins = block->body.data[1]->as<AstStatClass>();
     REQUIRE(wins);
-    CHECK(wins->symbolKind == AstSymbolKind::Class);
+    CHECK(wins->tagKind == AstTagKind::Class);
     REQUIRE(wins->primaryConstructor);
     CHECK_EQ(wins->primaryConstructor->args.size, 1);
 
     AstStatClass* dogs = block->body.data[3]->as<AstStatClass>();
     REQUIRE(dogs);
     CHECK_EQ(std::string(dogs->name->name.value), "Dogs");
-    CHECK(dogs->continuesSymbolList);
+    CHECK(dogs->continuesTagList);
 
     AstStatClass* shared = block->body.data[4]->as<AstStatClass>();
     REQUIRE(shared);
@@ -13678,22 +13680,29 @@ TEST_CASE_FIXTURE(Fixture, "symbol_declarations_parse")
 
     AstStatClass* meters = block->body.data[5]->as<AstStatClass>();
     REQUIRE(meters);
-    CHECK(meters->symbolKind == AstSymbolKind::Class);
+    CHECK(meters->tagKind == AstTagKind::Class);
     CHECK_EQ(meters->members.size, 1);
 
-    AstStatClass* ping = block->body.data[6]->as<AstStatClass>();
-    REQUIRE(ping);
-    CHECK(ping->symbolKind == AstSymbolKind::Class);
-    REQUIRE(ping->primaryConstructor);
-    CHECK_EQ(ping->primaryConstructor->args.size, 0);
+    AstStatClass* celsius = block->body.data[6]->as<AstStatClass>();
+    REQUIRE(celsius);
+    CHECK(celsius->tagKind == AstTagKind::Class);
+    CHECK(!celsius->primaryConstructor);
 
-    // `symbol` is only a keyword where a declaration starts
-    CHECK(tryParse("local symbol = 1\nsymbol = symbol + 1\nprint(symbol)").errors.empty());
+    // A singleton tag can be declared in a function or block, where its name is a const local. A tag class can't.
+    ParseResult local = tryParse("local function f()\n    tag Ready, Done\n    return Ready, Done\nend");
+    CHECK(local.errors.empty());
+    CHECK(tryParse("local function f()\n    tag Ready\n    Ready = 1\nend").errors.at(0).getMessage().find("Variable 'Ready' is constant") == 0);
+    CHECK(
+        tryParse("local function f()\n    tag class Wins(count: number) end\nend").errors.at(0).getMessage().find("Cannot declare tag 'Wins' inside") == 0
+    );
+
+    // `tag` is only a keyword where a declaration starts
+    CHECK(tryParse("local tag = 1\ntag = tag + 1\nprint(tag)").errors.empty());
 }
 
-TEST_CASE_FIXTURE(Fixture, "symbol_declaration_errors")
+TEST_CASE_FIXTURE(Fixture, "tag_declaration_errors")
 {
-    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuSymbols, true}};
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
 
     auto onlyError = [&](const char* code) -> std::string
     {
@@ -13702,58 +13711,70 @@ TEST_CASE_FIXTURE(Fixture, "symbol_declaration_errors")
         return result.errors[0].getMessage();
     };
 
-    CHECK(onlyError("symbol Point(x: number, y: number) end").find("A symbol holds at most one field") == 0);
-    CHECK(onlyError("symbol Point(x: number)\n    y: number\nend").find("A symbol holds at most one field") == 0);
-    CHECK(onlyError("symbol Weird(x: number)\n    function __eq(a, b) return true end\nend").find("Symbol classes can't define '__eq'") == 0);
-    CHECK(onlyError("symbol Wins implements Thing").find("Only a symbol class can implement traits") == 0);
-    CHECK(onlyError("symbol Cats, Dogs(n: number)").find("A symbol class can't be part of a comma list") == 0);
-    CHECK_EQ(onlyError("symbol class Meters(value: number) end"), "Remove 'class': 'symbol Name(...) ... end' declares a symbol class");
+    CHECK(onlyError("tag class Point(x: number, y: number) end").find("A tag holds at most one field") == 0);
+    CHECK(onlyError("tag class Point(x: number)\n    y: number\nend").find("A tag holds at most one field") == 0);
+    CHECK(onlyError("tag class Weird(x: number)\n    function __eq(a, b) return true end\nend").find("Tag classes can't define '__eq'") == 0);
+    CHECK(onlyError("tag Wins implements Thing").find("Only a tag class can implement traits") == 0);
+    CHECK(onlyError("tag Cats, Dogs(n: number)").find("A tag class can't be part of a comma list") == 0);
+    CHECK_EQ(onlyError("tag Meters(value: number) end"), "Write 'tag class Meters' here: a tag with a field is made by a tag class");
+    CHECK_EQ(onlyError("tag class Ping() end"), "Write 'tag Ping' instead: a tag class without a field can only make one value");
+    CHECK_EQ(onlyError("tag class Ping end"), "Write 'tag Ping' instead: a tag class without a field can only make one value");
+
+    // Luwu Tags (rfcs/tags.md): a tag class constructs through `__wrap`, which has no `self`
+    CHECK_EQ(
+        onlyError("tag class Celsius\n    value: number\n    function __init(self, d) self.value = d end\nend"),
+        "Tag classes can't define '__init': define '__wrap', which takes the call's arguments and returns the value the tag holds"
+    );
+    CHECK(onlyError("tag class Celsius\n    value: number\n    function __wrap(self, d) return d end\nend").find("'__wrap' can't take 'self'") == 0);
+    CHECK(onlyError("tag class Celsius(value: number)\n    function __wrap(d) return d end\nend").find("A tag class with '__wrap' declares its field") == 0);
+    CHECK_EQ(onlyError("class Celsius\n    value: number\n    function __wrap(d) return d end\nend"), "Only tag classes can define '__wrap'");
+    CHECK(tryParse("tag class Celsius\n    value: number\n    function __wrap(d) return d end\nend").errors.empty());
 
     // Static members and restated parameters aren't fields
-    CHECK(tryParse("symbol Meters(value: number)\n    value: number\n    static unit = \"m\"\nend").errors.empty());
+    CHECK(tryParse("tag class Meters(value: number)\n    value: number\n    static unit = \"m\"\nend").errors.empty());
 }
 
-TEST_CASE_FIXTURE(Fixture, "symbol_stray_end_recovery")
+TEST_CASE_FIXTURE(Fixture, "tag_stray_end_recovery")
 {
-    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuSymbols, true}};
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
 
-    ParseResult sameLine = tryParse("symbol Name end");
+    ParseResult sameLine = tryParse("tag Name end");
     REQUIRE_EQ(sameLine.errors.size(), 1);
-    CHECK_EQ(sameLine.errors[0].getMessage(), "Remove this 'end' or make 'Name' a symbol class");
-    CHECK_EQ(sameLine.errors[0].getLocation(), Location({0, 12}, {0, 15}));
+    CHECK_EQ(sameLine.errors[0].getMessage(), "Remove this 'end' for a tag, or write 'tag class Name' for a class that creates tags");
+    CHECK_EQ(sameLine.errors[0].getLocation(), Location({0, 9}, {0, 12}));
 
     // The functions were meant to be its methods
-    ParseResult functions = tryParse(R"(symbol Name
+    ParseResult functions = tryParse(R"(tag Name
     function foo(self) end
 end)");
     REQUIRE_EQ(functions.errors.size(), 1);
-    CHECK_EQ(functions.errors[0].getMessage(), "Put '()' here to make 'Name' a symbol class with its own body and functions");
-    CHECK_EQ(functions.errors[0].getLocation(), Location({0, 11}, {0, 11}));
+    CHECK_EQ(functions.errors[0].getMessage(), "Write 'tag class Name' here to give the tag class a body and functions");
+    CHECK_EQ(functions.errors[0].getLocation(), Location({0, 4}, {0, 4}));
 
-    // An `end` that isn't after a bodyless symbol keeps the usual error
-    ParseResult other = tryParse("symbol Name\nlocal x = 1\nend");
+    // An `end` that isn't after a bodyless tag keeps the usual error
+    ParseResult other = tryParse("tag Name\nlocal x = 1\nend");
     REQUIRE_EQ(other.errors.size(), 1);
     CHECK(other.errors[0].getMessage().find("Expected <eof>") == 0);
 }
 
-TEST_CASE_FIXTURE(Fixture, "symbol_class_trait_arguments_are_refused")
+TEST_CASE_FIXTURE(Fixture, "tag_class_trait_arguments_are_refused")
 {
-    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuSymbols, true}};
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
 
-    ParseResult result = tryParse("trait Tagged(tag: string)\nend\nsymbol Meters(value: number) implements Tagged(\"m\")\nend");
+    ParseResult result = tryParse("trait Tagged(tag: string)\nend\ntag class Meters(value: number) implements Tagged(\"m\")\nend");
     REQUIRE_EQ(result.errors.size(), 1);
-    CHECK(result.errors[0].getMessage().find("Symbol classes can't pass trait arguments") == 0);
+    CHECK(result.errors[0].getMessage().find("Tag classes can't pass trait arguments") == 0);
 }
 
-TEST_CASE_FIXTURE(Fixture, "symbols_nest_in_class_bodies")
+TEST_CASE_FIXTURE(Fixture, "tags_nest_in_class_bodies")
 {
-    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuSymbols, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
 
     AstStatBlock* block = parse(R"(
         class Status
-            symbol Start(date: number) end
-            symbol InProgress
-            symbol Paused, Cancelled
+            tag class Start(date: number) end
+            tag InProgress
+            tag Paused, Cancelled
         end
     )");
 
@@ -13761,24 +13782,24 @@ TEST_CASE_FIXTURE(Fixture, "symbols_nest_in_class_bodies")
     AstStatClass* status = block->body.data[0]->as<AstStatClass>();
     REQUIRE(status);
     REQUIRE_EQ(status->nestedDeclarations.size, 4);
-    CHECK(status->nestedDeclarations.data[0].classDecl->symbolKind == AstSymbolKind::Class);
-    CHECK(status->nestedDeclarations.data[1].classDecl->symbolKind == AstSymbolKind::Bodyless);
+    CHECK(status->nestedDeclarations.data[0].classDecl->tagKind == AstTagKind::Class);
+    CHECK(status->nestedDeclarations.data[1].classDecl->tagKind == AstTagKind::Bodyless);
     CHECK_EQ(std::string(status->nestedDeclarations.data[3].classDecl->declaredName()), "Cancelled");
-    CHECK(status->nestedDeclarations.data[3].classDecl->continuesSymbolList);
+    CHECK(status->nestedDeclarations.data[3].classDecl->continuesTagList);
 }
 
 TEST_CASE_FIXTURE(Fixture, "an_access_specifier_on_the_next_line_starts_a_member")
 {
-    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuSymbols, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
 
     AstStatBlock* block = parse(R"(
-        symbol P(public x: number)
-            public symbol Q
+        tag class P(public x: number)
+            public tag Q
             public function f(self)
                 return 1
             end
         end
-        symbol Color private (
+        tag class Color private (
             public bits: number
         ) end
         print(P.Q)
@@ -13788,19 +13809,19 @@ TEST_CASE_FIXTURE(Fixture, "an_access_specifier_on_the_next_line_starts_a_member
     AstStatClass* p = block->body.data[0]->as<AstStatClass>();
     REQUIRE(p);
     REQUIRE_EQ(p->nestedDeclarations.size, 1);
-    CHECK(p->nestedDeclarations.data[0].classDecl->symbolKind == AstSymbolKind::Bodyless);
+    CHECK(p->nestedDeclarations.data[0].classDecl->tagKind == AstTagKind::Bodyless);
     AstStatClass* color = block->body.data[1]->as<AstStatClass>();
     REQUIRE(color);
-    CHECK(color->symbolKind == AstSymbolKind::Class);
+    CHECK(color->tagKind == AstTagKind::Class);
 }
 
-TEST_CASE_FIXTURE(Fixture, "symbols_need_their_flag")
+TEST_CASE_FIXTURE(Fixture, "tags_need_their_flag")
 {
-    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuSymbols, false}};
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, false}};
 
-    ParseResult result = tryParse("symbol Wins(count: number) end");
+    ParseResult result = tryParse("tag class Wins(count: number) end");
     REQUIRE_EQ(result.errors.size(), 1);
-    CHECK(result.errors[0].getMessage().find("DebugLuwuSymbols") != std::string::npos);
+    CHECK(result.errors[0].getMessage().find("DebugLuwuTags") != std::string::npos);
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md)
@@ -14037,6 +14058,116 @@ TEST_CASE_FIXTURE(Fixture, "nested_declaration_parse_errors")
     );
 }
 
+// Luwu Enums (rfcs/nested-declarations.md): an enum's nested classes, traits and enums are its variants unless they're
+// written `associated`. A variant gets its enum as the first entry of its `implements` or `needs` list.
+TEST_CASE_FIXTURE(Fixture, "enums_and_variants_parse")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse(R"(
+enum Shape
+    class Circle(radius: number) implements Drawable end
+    associated class Helper end
+    enum Polygon
+        class Triangle end
+    end
+end
+trait Error
+    associated enum Blame end
+    variant trait Io needs Display end
+    variant: number = 0
+end
+)");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 2);
+
+    AstStatClass* shape = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(shape);
+    CHECK(shape->isEnum);
+    CHECK(shape->isTrait);
+    CHECK(shape->isSealed());
+    REQUIRE_EQ(shape->nestedDeclarations.size, 3);
+
+    AstStatClass* circle = shape->nestedDeclarations.data[0].classDecl;
+    CHECK_EQ(circle->variantOf, shape);
+    REQUIRE_EQ(circle->implements.size, 2);
+    CHECK(circle->implements.data[0].isVariantOf);
+    CHECK_EQ(circle->implements.data[0].trait->as<AstExprGlobal>()->name, "Shape");
+    CHECK(!circle->implements.data[1].isVariantOf);
+
+    CHECK(shape->nestedDeclarations.data[1].associatedLocation);
+    CHECK_EQ(shape->nestedDeclarations.data[1].classDecl->variantOf, nullptr);
+    CHECK_EQ(shape->nestedDeclarations.data[1].classDecl->implements.size, 0);
+
+    // a variant of a nested enum names it by its path
+    AstStatClass* polygon = shape->nestedDeclarations.data[2].classDecl;
+    CHECK(polygon->isEnum);
+    REQUIRE_EQ(polygon->needs.size, 1);
+    AstStatClass* triangle = polygon->nestedDeclarations.data[0].classDecl;
+    REQUIRE_EQ(triangle->implements.size, 1);
+    AstExprIndexName* path = triangle->implements.data[0].trait->as<AstExprIndexName>();
+    REQUIRE(path);
+    CHECK_EQ(path->index, "Polygon");
+    CHECK_EQ(path->expr->as<AstExprGlobal>()->name, "Shape");
+
+    // in a trait, only a declaration written `variant` is one, and a field named `variant` has a type
+    AstStatClass* error = block->body.data[1]->as<AstStatClass>();
+    REQUIRE(error);
+    CHECK(!error->isEnum);
+    CHECK(!error->isSealed());
+    REQUIRE_EQ(error->nestedDeclarations.size, 2);
+    CHECK_EQ(error->nestedDeclarations.data[0].classDecl->variantOf, nullptr);
+    AstStatClass* io = error->nestedDeclarations.data[1].classDecl;
+    CHECK_EQ(io->variantOf, error);
+    REQUIRE_EQ(io->needs.size, 2);
+    CHECK(io->needs.data[0].isVariantOf);
+    REQUIRE_EQ(error->members.size, 1);
+}
+
+TEST_CASE_FIXTURE(Fixture, "enum_and_variant_errors")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    matchParseError("class C variant class A end end", "Remove 'variant': only traits and enums have variants");
+    matchParseError("class C associated class A end end", "Remove 'associated': only traits and enums have variants");
+    matchParseError("enum E variant type K = number end", "Remove 'variant': a type is never a variant");
+    matchParseError("enum E variant function f(self) end end", "Remove 'variant': only a class, trait or enum can be a variant");
+    matchParseError(
+        "enum E\n    variant\n    x: number = 1\nend",
+        "Write 'variant: T' to declare a field named 'variant'. As a modifier, 'variant' only goes before a class, trait or enum"
+    );
+    matchParseError("enum E own class A end end", "Remove 'own': a variant is always an 'own const' member");
+    matchParseError("enum E inherit(classes) class A end end", "Remove 'inherit(classes)': a variant is always an 'own const' member");
+    matchParseError(
+        "trait T\n    variant class A end\n    class B end\nend",
+        "Write 'variant' or 'associated' before class 'B': trait 'T' writes 'variant' on a declaration, so every class, trait and enum in "
+        "it says which it is"
+    );
+    matchParseError("enum E class A implements E end end", "Remove 'E' from this list: a variant of enum 'E' implements it already");
+    matchParseError(
+        "enum E associated class A implements E end end", "Make 'A' a variant instead: only the variants declared in enum 'E' can implement it"
+    );
+    matchParseError(
+        "enum E\n    associated class A\n        class B implements E end\n    end\nend",
+        "'B' can't implement enum 'E': only the variants declared in its body can"
+    );
+    matchParseError(
+        "enum E\n    variant trait V\n        class X implements E.V end\n    end\nend",
+        "Make 'X' a variant instead: only the variants declared in trait 'V' can implement it"
+    );
+    matchParseError("enum E variant associated class A end end", "Remove 'associated': this member is already 'variant'");
+    matchParseError("enum E own variant const Short = class A end end", "Write 'variant own const' instead: " + std::string("modifiers go in the order expect, 'class to implement' or 'trait to implement', public or private, variant or associated, scoped, shared, static or own, final, const, position(n)"));
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_variable_named_enum_is_not_an_enum")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse("local enum = 5\nenum = enum + 1\nlocal t = { enum = 1, variant = 2 }\nprint(t.enum)");
+    REQUIRE(block);
+    CHECK_EQ(block->body.size, 4);
+}
+
 TEST_CASE_FIXTURE(Fixture, "deeply_nested_declarations_hit_the_recursion_limit")
 {
     ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
@@ -14052,17 +14183,17 @@ TEST_CASE_FIXTURE(Fixture, "deeply_nested_declarations_hit_the_recursion_limit")
     matchParseError(code, "Exceeded allowed recursion depth; simplify your nested declarations to make the code compile");
 }
 
-TEST_CASE_FIXTURE(Fixture, "deeply_nested_symbol_declarations_hit_the_recursion_limit")
+TEST_CASE_FIXTURE(Fixture, "deeply_nested_tag_declarations_hit_the_recursion_limit")
 {
     ScopedFastFlag flags[4]{
-        {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}, {FFlag::DebugLuwuSymbols, true}
+        {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}, {FFlag::DebugLuwuTags, true}
     };
     ScopedFastInt sfis{FInt::LuauRecursionLimit, 10};
 
-    // each nested symbol class is indented one column more than the one it's in
+    // each nested tag class is indented one column more than the one it's in
     std::string code;
     for (int i = 0; i < 20; i++)
-        code += std::string(i, ' ') + "symbol S" + std::to_string(i) + "(x: number)\n";
+        code += std::string(i, ' ') + "tag S" + std::to_string(i) + "(x: number)\n";
     for (int i = 19; i >= 0; i--)
         code += std::string(i, ' ') + "end\n";
 
@@ -14572,6 +14703,18 @@ TEST_CASE_FIXTURE(Fixture, "exported_destructuring_exports_every_name_it_binds")
 
     // `export .{w} = t` is const, with no keyword after `export`
     CHECK(!destructuredLocal(block, 5)->keywordLocation);
+}
+
+// Luwu Tags (rfcs/tags.md): `x.0` reads a tag's field, which can't be changed
+TEST_CASE_FIXTURE(Fixture, "a_tag_field_cant_be_assigned")
+{
+    ScopedFastFlag flags[2]{{FFlag::LuwuDestructuring, true}, {FFlag::DebugLuwuTags, true}};
+
+    const std::string message = "Can't assign to '.0': a tag's field can't be changed";
+    matchOnlyDestructuringError(*this, "x.0 = 1", message);
+    matchOnlyDestructuringError(*this, "x.0 += 1", message);
+    matchOnlyDestructuringError(*this, "local a\na, x.0 = 1, 2", message);
+    CHECK(tryParse("local v = x.0").errors.empty());
 }
 
 TEST_CASE_FIXTURE(Fixture, "destructuring_mistakes_get_one_error_that_names_the_fix")

@@ -381,14 +381,14 @@ typedef struct global_State
     // Luwu Integers (rfcs/integers.md): the `integer.Mode` object of each mode once the integer library has built them,
     // NULL until then. A GC root, like builtinclasses.
     struct LuauObject* integermodes[IntegerMode_U64 + 1];
-    // Luwu Symbols (rfcs/symbols.md): the symbol declarations, indexed by the id in a symbol's `extra`. A symbol value
+    // Luwu Tags (rfcs/tags.md): the tag declarations, indexed by the id in a tag's `extra`. A tag value
     // doesn't reference its declaration, so the GC marks an id when it reaches a value, class or constant of it
-    // (luaC_marksymbol), and the atomic phase frees the ids it didn't reach.
-    struct LuwuSymbolInfo* symbols;
-    uint32_t* symbolmarks; // one bit per id, set once this cycle's marking reached it
-    int symbolcount;
-    int symbolcapacity;
-    int symbolfree; // the first freed id, or -1
+    // (luaC_marktag), and the atomic phase frees the ids it didn't reach.
+    struct LuwuTagInfo* tags;
+    uint32_t* tagmarks; // one bit per id, set once this cycle's marking reached it
+    int tagcount;
+    int tagcapacity;
+    int tagfree; // the first freed id, or -1
     LuwuErrorRecord errorrecord; // Luwu structured runtime errors: the error in flight, see LuwuErrorRecord
     LuaTable* opaqueplaceholder; // Luwu opaque values: what an error record holds in place of an opaque value
     TString* tmname[TM_N]; // array with tag-method names
@@ -442,6 +442,9 @@ typedef struct global_State
     GCStats gcstats;
     uint32_t lastprotoid;
 
+    // Luwu Classes (rfcs/classes): above 0 while a standard library opens, so the C functions it makes are builtins
+    int openingbuiltins;
+
 #ifdef LUAI_GCMETRICS
     GCMetrics gcmetrics;
 #endif
@@ -490,6 +493,10 @@ struct lua_State
 
     void* userdata;
     lua_ThreadStateChangeCb statechangecb; // when lua_resume finishes, this cb will be called if defined
+
+    // Luwu Classes (rfcs/classes): the thread whose lua_resume is running this coroutine, or NULL when it isn't running
+    // or native code resumed it with no thread. Member access in a coroutine has the rights of its resumer (luaR_accessor).
+    struct lua_State* resumer;
 };
 // clang-format on
 
@@ -531,4 +538,22 @@ union GCObject
 #define obj2gco(v) check_exp(iscollectable(v), cast_to(GCObject*, (v) + 0))
 
 LUAI_FUNC lua_State* luaE_newthread(lua_State* L);
+
+// Luwu Classes (rfcs/classes): the first statement of every standard library's luaopen_ function, so the C functions
+// it makes are builtins (Closure::isbuiltin)
+struct LuaOpeningBuiltins
+{
+    global_State* g;
+
+    explicit LuaOpeningBuiltins(lua_State* L)
+        : g(L->global)
+    {
+        g->openingbuiltins++;
+    }
+
+    ~LuaOpeningBuiltins()
+    {
+        g->openingbuiltins--;
+    }
+};
 LUAI_FUNC void luaE_freethread(lua_State* L, lua_State* L1, struct lua_Page* page);

@@ -6,8 +6,8 @@
 #include "Luau/Helpifier.h"
 #include "Luau/Location.h"
 #include "Luau/NotNull.h"
-#include "Luau/ParseOptions.h"
 #include "Luau/ParseResult.h"
+#include "Luau/ParseOptions.h"
 #include "Luau/Type.h"
 #include "Luau/TypeFunctionError.h"
 #include "Luau/TypeIds.h"
@@ -796,6 +796,20 @@ struct LoopVariableMistake
     bool operator==(const LoopVariableMistake& rhs) const;
 };
 
+// Luwu Enums (rfcs/nested-declarations.md): an `implements` or `needs` entry naming a sealed trait (an enum, or a variant
+// trait of one) from outside its variants. Only the variants declared in its body implement it.
+struct SealedTraitImplemented
+{
+    // the class or trait whose list has the entry, and whether it's a trait
+    Name user;
+    bool userIsTrait = false;
+    // the sealed trait, and whether it's an enum
+    Name trait;
+    bool traitIsEnum = false;
+
+    bool operator==(const SealedTraitImplemented& rhs) const;
+};
+
 // Luwu: a remark on code that an error elsewhere explains. It isn't an error (it changes no error count), so it is kept
 // in `Module::notes`; editors show it less prominently.
 struct DiagnosticNote
@@ -837,8 +851,9 @@ struct PositionalDestructuring
     Name className;
     // The position read, 0 for the first
     size_t position = 0;
-    // The primary constructor's parameters, unset when the class has none
-    std::optional<std::vector<Name>> parameters;
+    // The fields objects of the class read by position, position 1 first, "" for a position they skip. Unset when the
+    // class has no positions.
+    std::optional<std::vector<Name>> positions;
     // Only objects have positions: `className` is the type of something else, a table say
     bool notObject = false;
     // An element of a positional pattern rather than `x.1`
@@ -849,10 +864,10 @@ struct PositionalDestructuring
     bool needsNarrowing = false;
     // The value read from as written (`v.type`), empty when it isn't a read path
     std::string valueName;
-    // Luwu Symbols (rfcs/symbols.md): `x.0` on an object, whose positions start at `.1`
+    // Luwu Tags (rfcs/tags.md): `x.0` on an object, whose positions start at `.1`
     bool zeroOnObject = false;
-    // Luwu Symbols (rfcs/symbols.md): `x.1` or a later position on a symbol, whose one field is `.0`
-    bool positionOnSymbol = false;
+    // Luwu Tags (rfcs/tags.md): `x.1` or a later position on a tag, whose one field is `.0`
+    bool positionOnTag = false;
 
     bool operator==(const PositionalDestructuring& rhs) const;
 };
@@ -1011,11 +1026,11 @@ struct RecursiveRestraintViolation
 // Error during subtyping when the inferred bounds of a generic type are incompatible
 struct GenericBoundsMismatch
 {
-    std::string_view genericName;
+    std::string genericName;
     std::vector<TypeId> lowerBounds;
     std::vector<TypeId> upperBounds;
 
-    GenericBoundsMismatch(std::string_view genericName, TypeIds lowerBoundSet, TypeIds upperBoundSet);
+    GenericBoundsMismatch(std::string genericName, TypeIds lowerBoundSet, TypeIds upperBoundSet);
 
     bool operator==(const GenericBoundsMismatch& rhs) const;
 };
@@ -1157,7 +1172,8 @@ using TypeErrorData = Variant<
     InconsistentReturn,
     PositionalDestructuring,
     LuaIntegerUse,
-    LoopVariableMistake>;
+    LoopVariableMistake,
+    SealedTraitImplemented>;
 
 struct TypeErrorSummary
 {

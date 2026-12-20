@@ -85,9 +85,9 @@ static void pushnewtype(lua_State* L, const char* name, const void* key)
         return;
     lua_pop(L, 1);
 
-    char symbolname[64];
-    snprintf(symbolname, sizeof(symbolname), "types.%s", name);
-    lua_newsymbol(L, symbolname);
+    char tagname[64];
+    snprintf(tagname, sizeof(tagname), "types.%s", name);
+    lua_newtag(L, tagname);
 
     pushregistrytable(L, kTypeValues);
     lua_pushlightuserdata(L, const_cast<void*>(key));
@@ -128,7 +128,7 @@ void luaTY_settype(lua_State* L, TValue* out, const void* key)
 
 const void* luaTY_typekey(lua_State* L, const TValue* value)
 {
-    if (!ttissymbol(value))
+    if (!ttistag(value))
         return NULL;
 
     // `value` may be on the stack, which pushing can move
@@ -174,6 +174,8 @@ static int typesindex(lua_State* L)
 
 int luaopen_types(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     lua_createtable(L, 0, int(sizeof(kPrimitiveTypeNames) / sizeof(kPrimitiveTypeNames[0])));
     for (const auto& type : kPrimitiveTypeNames)
     {

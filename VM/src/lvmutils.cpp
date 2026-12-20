@@ -6,7 +6,7 @@
 #include "lvm.h"
 
 #include "lstate.h"
-#include "lsymbol.h"
+#include "ltag.h"
 #include "lbytecode.h"
 #include "lstring.h"
 #include "ltable.h"
@@ -103,7 +103,7 @@ static void callTM(lua_State* L, const TValue* f, const TValue* p1, const TValue
 
 void luaV_gettable(lua_State* L, const TValue* t, TValue* key, StkId val)
 {
-    luaV_gettablefor(L, t, key, val, isLua(L->ci) ? clvalue(L->ci->func) : nullptr);
+    luaV_gettablefor(L, t, key, val, isLua(L->ci) ? clvalue(L->ci->func) : luaR_accessor(L));
 }
 
 void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, const Closure* accessor)
@@ -155,8 +155,8 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
             setobj2s(L, val, luaR_lookupmemberatoffset(inst, offset));
             return;
         }
-        // Luwu Symbols (rfcs/symbols.md): a symbol's field reads its payload
-        else if (LUAU_UNLIKELY(ttissymbol(t)))
+        // Luwu Tags (rfcs/tags.md): a tag's field reads its payload
+        else if (LUAU_UNLIKELY(ttistag(t)))
         {
             luaY_index(L, t, key, val, accessor);
             return;
@@ -232,10 +232,10 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
         return;
     }
 
-    // Luwu Symbols (rfcs/symbols.md): `.0` and the first position read a symbol's field, privacy included
-    if (ttissymbol(t))
+    // Luwu Tags (rfcs/tags.md): `.0` and the first position read a tag's field, privacy included
+    if (ttistag(t))
     {
-        const LuwuSymbolInfo* info = luaY_info(L->global, symbolid(t));
+        const LuwuTagInfo* info = luaY_info(L->global, tagid(t));
         if ((position == 0 || position == LBC_POSITION_ZERO) && info->field)
         {
             TValue key;
@@ -245,15 +245,15 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
         }
 
         if (!info->field)
-            luaG_runerror(L, "Symbol '%s' has no positions: it has no field", getstr(info->name));
+            luaG_runerror(L, "Tag '%s' has no positions: it has no field", getstr(info->name));
 
-        luaG_runerror(L, "Symbols only have position '.0'; did you mean '.0' instead?");
+        luaG_runerror(L, "Tags only have position '.0'; did you mean '.0' instead?");
     }
 
     if (position == LBC_POSITION_ZERO && ttisobject(t))
-        luaG_runerror(L, "Attempt to access a symbol-only field on an object; did you mean position '.1' instead?");
+        luaG_runerror(L, "Attempt to access a tag-only field on an object; did you mean position '.1' instead?");
     if (position == LBC_POSITION_ZERO)
-        luaG_runerror(L, "Can't read '.0' of a %s; only a symbol has a '.0'", luaT_objtypename(L, t));
+        luaG_runerror(L, "Can't read '.0' of a %s; only a tag has a '.0'", luaT_objtypename(L, t));
 
     if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(t)))
     {
@@ -479,8 +479,8 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
 
             // fallthrough to metamethod
         }
-        // Luwu Symbols (rfcs/symbols.md): a symbol can't be changed
-        else if (LUAU_UNLIKELY(ttissymbol(t)))
+        // Luwu Tags (rfcs/tags.md): a tag can't be changed
+        else if (LUAU_UNLIKELY(ttistag(t)))
         {
             luaY_assignerror(L, t, key);
         }
@@ -502,13 +502,12 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
                 luaG_indexerror(L, t, key);
             if (LUAU_UNLIKELY((inst->lclass->hasprivatemembers || inst->lclass->hasconstmembers)))
             {
-                Closure* cl = nullptr;
-                if (isLua(L->ci))
-                    cl = clvalue(L->ci->func);
+                // Only `__init` running in L->ci writes its object's const fields, so a builtin writing one fails
+                const Closure* running = isLua(L->ci) ? clvalue(L->ci->func) : nullptr;
                 if (inst->lclass->hasprivatemembers)
-                    luaR_checkprivateaccessfast(L, key, inst->lclass, cl, offsetnum);
+                    luaR_checkprivateaccessfast(L, key, inst->lclass, running ? running : luaR_accessor(L), offsetnum);
                 if (inst->lclass->hasconstmembers)
-                    luaR_checkconstassignfast(L, key, inst, cl, offsetnum);
+                    luaR_checkconstassignfast(L, key, inst, running, offsetnum);
             }
             setobj2class(L, &luaR_members(inst)[offsetnum], val);
             luaC_barrier(L, inst, val);
@@ -724,9 +723,9 @@ int luaV_equalval(lua_State* L, const TValue* t1, const TValue* t2)
     case LUA_TINTEGER:
     case LUA_THEAPINTEGER:
         return luaZ_equal(t1, t2);
-    // Luwu Symbols (rfcs/symbols.md): a symbol has no `__eq`, so equal symbols are raw-equal ones
-    case LUA_TSYMBOL:
-    case LUA_TGCSYMBOL:
+    // Luwu Tags (rfcs/tags.md): a tag has no `__eq`, so equal tags are raw-equal ones
+    case LUA_TTAG:
+    case LUA_TGCTAG:
         return luaY_rawequal(t1, t2);
     case LUA_TVECTOR:
         return luai_veceq(vvalue(t1), vvalue(t2));
@@ -1143,8 +1142,8 @@ LUAU_NOINLINE int luaV_tryfuncTM(lua_State* L, StkId func, StkId argtop)
     if (ttisclass(func) && luaR_prepareclasscall(L, func, argtop))
         return 0;
 
-    // Luwu Symbols (rfcs/symbols.md): a symbol class's values have its `__call`, and a bodyless symbol raises
-    const TValue* tm = ttissymbol(func) ? luaY_gettmcall(L, func) : luaT_gettmbyobj(L, func, TM_CALL);
+    // Luwu Tags (rfcs/tags.md): a tag class's values have its `__call`, and a bodyless tag raises
+    const TValue* tm = ttistag(func) ? luaY_gettmcall(L, func) : luaT_gettmbyobj(L, func, TM_CALL);
     if (!ttisfunction(tm))
         luaG_typeerror(L, func, "call");
     for (StkId p = L->top; p > func; p--) // open space for metamethod

@@ -80,10 +80,10 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuIntegers)
 // bytecode (version 200) with OKTEST.
 LUAU_FASTFLAGVARIABLE(DebugLuwuOkOperators)
 
-// Luwu Symbols (rfcs/symbols.md): `symbol Name(field: T)` and `symbol class Name`, values that compare by declaration and
+// Luwu Tags (rfcs/tags.md): `tag Name` and `tag class Name(field: T)`, values that compare by declaration and
 // payload and live in the TValue. A Debug flag while it's in progress. The parser gates the syntax, and while it is on
-// the compiler emits WIP bytecode (version 200), whose constants include symbol declarations. Needs LuwuClasses.
-LUAU_FASTFLAGVARIABLE(DebugLuwuSymbols)
+// the compiler emits WIP bytecode (version 200), whose constants include tag declarations. Needs LuwuClasses.
+LUAU_FASTFLAGVARIABLE(DebugLuwuTags)
 
 // Luwu bundles: the `bundle` library, its classes, and the compiler's fastcalls and unfolding for it. A prototype whose
 // API can still change. Needs LuwuClasses.
@@ -123,8 +123,8 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuEncourageInline)
 LUAU_FASTFLAGVARIABLE(DebugLuwuSerialization)
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): types, classes and traits declared inside class and trait
-// bodies, type entries in table types and dotted type declarations. In progress, so a Debug flag; while it is on, the
-// compiler emits WIP bytecode (version 200) for nested classes.
+// bodies, type entries in table types, dotted type declarations, and enums and `variant`. In progress, so a Debug flag;
+// while it is on, the compiler emits WIP bytecode (version 200) for nested classes and enums.
 LUAU_FASTFLAGVARIABLE(DebugLuwuNestedDeclarations)
 
 // Luwu: string.format and interpolated strings compile to a fastcall (LBF_STRING_FORMAT). While it is on, the compiler

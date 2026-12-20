@@ -4,8 +4,8 @@
 #include "lobject.h"
 
 // Luwu runtime types library: each type `types` names has a key, the address of a byte standing for it, and a value,
-// the pinned bodyless symbol `types.<name>` (Luwu Symbols, rfcs/symbols.md). Anything that reports a value's type to
-// Luwu code (`v.type`) gives these same values, so `v.type == types.string` compares two symbols and
+// the pinned bodyless tag `types.<name>` (Luwu Tags, rfcs/tags.md). Anything that reports a value's type to
+// Luwu code (`v.type`) gives these same values, so `v.type == types.string` compares two tags and
 // `tostring(types.string)` is "types.string".
 
 // The key of the primitive type with `tag`

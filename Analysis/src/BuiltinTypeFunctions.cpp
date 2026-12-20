@@ -26,7 +26,7 @@ LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuauRemovePrimitiveTypeConstraintAndSubtypingUnifier)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuTraits)
-LUAU_FASTFLAG(DebugLuwuSymbols)
+LUAU_FASTFLAG(DebugLuwuTags)
 
 namespace Luau
 {
@@ -2517,7 +2517,7 @@ static TypeFunctionReductionResult<TypeId> getmetatableHelper(TypeId targetTy, c
 
     if (auto clazz = get<ExternType>(targetTy))
     {
-        // Luwu Classes (rfcs/classes): an object's, symbol's, class's or trait's metatable is internal. `getmetatable`
+        // Luwu Classes (rfcs/classes): an object's, tag's, class's or trait's metatable is internal. `getmetatable`
         // returns nil for all of them at runtime without looking at `__metatable`, so the type their `metatable` field
         // records is not what the call gives.
         std::optional<LuwuNominalKind> kind = luwuNominalKindOf(targetTy);
@@ -2675,10 +2675,10 @@ static TypeFunctionReductionResult<TypeId> objectTypeHelper(TypeId targetTy, Not
     if (is<NeverType>(targetTy))
         return {ctx->builtins->neverType, Reduction::MaybeOk, {}, {}};
 
-    // `class` and `trait`, the tops of the value lattices, make values of any class: `object`, or a symbol
+    // `class` and `trait`, the tops of the value lattices, make values of any class: `object`, or a tag
     if (targetTy == ctx->builtins->classType || targetTy == ctx->builtins->traitType)
         return {anyMadeByClassType(ctx->builtins, ctx->arena), Reduction::MaybeOk, {}, {}};
-    if (targetTy == ctx->builtins->objectType || targetTy == ctx->builtins->symbolType)
+    if (targetTy == ctx->builtins->objectType || targetTy == ctx->builtins->tagType)
         return {targetTy, Reduction::MaybeOk, {}, {}};
 
     if (std::optional<TypeId> objectType = objectTypeOfClassValue(ctx->builtins, targetTy))
@@ -2842,14 +2842,14 @@ TypeFunctionReductionResult<TypeId> classTypeFunction(
     return classValueHelper(typeParams.at(0), ctx);
 }
 
-// Luwu Symbols (rfcs/symbols.md): the type of `types.<name>`, or `symbol` when the `types` library isn't declared
+// Luwu Tags (rfcs/tags.md): the type of `types.<name>`, or `tag` when the `types` library isn't declared
 static TypeId typesLibraryMember(NotNull<TypeFunctionContext> ctx, const char* name)
 {
     std::optional<Binding> types = ctx->scope->linearSearchForBinding("types");
     const TableType* library = types ? get<TableType>(follow(types->typeId)) : nullptr;
     auto member = library ? library->props.find(name) : TableType::Props::const_iterator{};
     if (!library || member == library->props.end() || !member->second.readTy)
-        return ctx->builtins->symbolType;
+        return ctx->builtins->tagType;
 
     return *member->second.readTy;
 }
@@ -2888,7 +2888,7 @@ static const char* primitiveTypeValueName(NotNull<BuiltinTypes> builtinTypes, Ty
     }
 }
 
-// Luwu try expressions: "option" or "result" when `ty` is an object or symbol of the builtin `Some`, `Ok` or `Err`
+// Luwu try expressions: "option" or "result" when `ty` is an object or tag of the builtin `Some`, `Ok` or `Err`
 static const char* builtinEnumTypeValueName(TypeId ty)
 {
     const ExternType* etv = get<ExternType>(ty);
@@ -2928,13 +2928,13 @@ static std::optional<TypeId> typeValueOf(NotNull<TypeFunctionContext> ctx, TypeI
     return std::nullopt;
 }
 
-// `class | trait | symbol`: any value a container can hold in `v.type`
+// `class | trait | tag`: any value a container can hold in `v.type`
 static TypeId anyTypeValue(NotNull<TypeFunctionContext> ctx)
 {
     std::vector<TypeId> options{ctx->builtins->classType};
     if (FFlag::LuwuTraits)
         options.push_back(ctx->builtins->traitType);
-    options.push_back(ctx->builtins->symbolType);
+    options.push_back(ctx->builtins->tagType);
     return ctx->arena->addType(UnionType{std::move(options)});
 }
 
@@ -3541,7 +3541,7 @@ void BuiltinTypeFunctions::addToScope(NotNull<TypeArena> arena, NotNull<Scope> s
 
     if (FFlag::DebugLuwuTryExpressions)
         scope->exportedTypeBindings[raisesFunc.name] = mkUnaryTypeFunction(&raisesFunc);
-    if (FFlag::LuwuClasses && FFlag::DebugLuwuSymbols)
+    if (FFlag::LuwuClasses && FFlag::DebugLuwuTags)
         scope->exportedTypeBindings[typevalueFunc.name] = mkUnaryTypeFunction(&typevalueFunc);
 
     // Luwu: `oneof<A, B, ...>` takes any number of types, so its one generic is a pack

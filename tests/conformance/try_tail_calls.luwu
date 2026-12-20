@@ -69,4 +69,27 @@ do
     assert(loop(100000) == "failed 0")
 end
 
+-- the traceback of a caught error reaches the catching frame when tail calls replaced frames between it and the error
+do
+    local function boom()
+        error("x")
+    end
+    local function mid3()
+        boom()
+        return 1
+    end
+    local function mid2()
+        return mid3()
+    end
+    local function mid1()
+        return mid2()
+    end
+    local function outer()
+        local r = try mid1()
+        return r
+    end
+    local traceback = outer().traceback
+    assert(string.find(traceback, "function outer"), traceback)
+end
+
 return "OK"

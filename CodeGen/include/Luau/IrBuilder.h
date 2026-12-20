@@ -32,9 +32,9 @@ struct IrBuilder
     void beginBlock(IrOp block);
 
     void loadAndCheckTag(IrOp loc, uint8_t tag, IrOp fallback);
-    // Luwu Symbols (rfcs/symbols.md): exits to the interpreter at `pcpos` when `tag` is a symbol's, for instructions whose
+    // Luwu Tags (rfcs/tags.md): exits to the interpreter at `pcpos` when `tag` is LUA_TTAG or LUA_TGCTAG, for instructions whose
     // native code only handles objects
-    void exitIfSymbolTag(IrOp tag, int pcpos);
+    void exitIfTagValue(IrOp tag, int pcpos);
     void checkSafeEnv(int pcpos);
 
     // Clones all instructions into the current block

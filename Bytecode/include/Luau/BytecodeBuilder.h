@@ -64,8 +64,12 @@ public:
         // Luwu Traits (rfcs/classes/traits.md): the shape is a trait's (LBC_CLASSSHAPE_TRAIT), or a class's with an
         // `implements` list (LBC_CLASSSHAPE_IMPLEMENTS)
         bool isTrait = false;
-        bool isSymbol = false; // Luwu Symbols (rfcs/symbols.md): LBC_CLASSSHAPE_SYMBOL
+        bool isTag = false; // Luwu Tags (rfcs/tags.md): LBC_CLASSSHAPE_TAG
         bool implementsTraits = false;
+        // Luwu Enums (rfcs/nested-declarations.md): LBC_CLASSSHAPE_ENUM, LBC_CLASSSHAPE_SEALED and LBC_CLASSSHAPE_VARIANT
+        bool isEnum = false;
+        bool isSealed = false;
+        bool isVariant = false;
         // Luwu Traits (rfcs/classes/traits.md): the trait's expected members that name who may provide them
         // (LBC_CLASSSHAPE_EXPECTTARGETS), as a member index (properties, then methods) and a LuauClassExpectTarget
         std::vector<std::pair<uint32_t, uint8_t>> expectTargets;
@@ -93,9 +97,9 @@ public:
     int32_t addConstantNumber(double value);
     int32_t addConstantInteger(int64_t value, uint8_t mode = 0);
     int32_t addConstantIntegerHeap(StringRef value, uint8_t mode = 0);
-    // Luwu Symbols (rfcs/symbols.md): a bodyless symbol's declaration, which the loader registers. Its value is the symbol.
+    // Luwu Tags (rfcs/tags.md): a bodyless tag's declaration, which the loader registers. Its value is the tag.
     // Every call adds a new constant.
-    int32_t addConstantSymbol(StringRef name);
+    int32_t addConstantTag(StringRef name);
     int32_t addConstantVectorf(float x, float y, float z, float w);
     int32_t addConstantVectord(double x, double y, double z, double w);
     int32_t addConstantString(StringRef value);
@@ -241,7 +245,7 @@ protected:
             Type_Closure,
             Type_ClassShape,
             Type_IntegerHeap,
-            Type_Symbol,
+            Type_Tag,
         };
 
         Type type;
@@ -372,7 +376,7 @@ protected:
 
     std::vector<TableShape> tableShapes;
     std::vector<ClassShape> classShapes;
-    uint32_t symbolDeclarations = 0; // Luwu Symbols (rfcs/symbols.md): keeps each declaration's constant separate
+    uint32_t tagDeclarations = 0; // Luwu Tags (rfcs/tags.md): keeps each declaration's constant separate
 
     std::vector<uint32_t> fbSlots;
 

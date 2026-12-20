@@ -195,9 +195,6 @@ LUAI_FUNC bool luaR_isvminternalfunction(lua_State* L, const Closure* cl);
  */
 LUAI_FUNC bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl);
 
-// Luwu Classes (rfcs/classes): the closure of the Luwu code a VM-internal C function acts for, or NULL
-LUAI_FUNC const Closure* luaR_callinglua(lua_State* L);
-
 // Luwu opaque values: the metafield that marks a table or userdata opaque when its value is truthy. The name isn't
 // final, so nothing else spells it.
 #define LUWU_OPAQUE_MARK "__opaque"
@@ -207,6 +204,23 @@ LUAI_FUNC const Closure* luaR_callinglua(lua_State* L);
 // reflection. Only error paths call this: it looks the metafield up by name.
 LUAI_FUNC bool luaR_isopaque(lua_State* L, const TValue* value);
 
+// Luwu Enums (rfcs/nested-declarations.md): what messages call a class value: "class", "trait" or "enum"
+inline const char* luaR_kindname(const LuauClass* cls)
+{
+    return cls->isenum ? "enum" : cls->istrait ? "trait" : "class";
+}
+
+/**
+ * The closure whose rights a member access made now has. That is the running Lua function, or the running C function
+ * when an embedder pushed it with the C API. A builtin (Closure::isbuiltin) acts on behalf of the frame below it, and a coroutine on
+ * behalf of the thread that resumed it. When only builtins are running the result is one of them, which may access
+ * nothing private. NULL means native code is using the C API with no function running.
+ */
+LUAI_FUNC const Closure* luaR_accessor(lua_State* L);
+
+// Whether `cl`, a result of luaR_accessor, is native code: an embedder may read any member (see luaR_checkprivateaccess)
+LUAI_FUNC bool luaR_isnativeaccessor(const Closure* cl);
+
 /**
  * Errors (via luaG_privateaccesserror) if the member at `offset` is private and `cl` is not one
  * of `classdef`'s own methods, or (via luaG_blockedinitaccesserror) if it is `__init`
@@ -214,6 +228,10 @@ LUAI_FUNC bool luaR_isopaque(lua_State* L, const TValue* value);
  * Readers call it through luaR_checkprivateaccessfast.
  */
 LUAI_FUNC void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* classdef, const Closure* cl, uint32_t offset);
+
+// Errors if the member at `offset` is private and `cl` is not one of `classdef`'s methods. Unlike luaR_checkprivateaccess
+// it ignores LBC_CLASSMEMBER_UNREADABLE: an object reading a trait's forwarded field (luaR_objectmiss) isn't reading the trait.
+LUAI_FUNC void luaR_checkprivatemember(lua_State* L, const TValue* key, const LuauClass* classdef, const Closure* cl, uint32_t offset);
 
 // True when constructing `classdef` has to pass luaR_checkprivateconstructor.
 LUAU_FORCEINLINE bool luaR_hasprivateconstructor(const LuauClass* classdef)
@@ -470,8 +488,8 @@ LUAI_FUNC void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TStrin
 // Luwu Classes (rfcs/classes): whether `tostring` leaves out `value`'s `__tostring` because it's private and the Luwu code
 // asking is outside its class. That code then gets the default text.
 LUAI_FUNC bool luaR_hidesprivatetostring(lua_State* L, const TValue* value);
-// Luwu Symbols (rfcs/symbols.md): whether `tostring` hides the private field of the symbol `sym` from the code asking
-LUAI_FUNC bool luaR_hidessymbolfield(lua_State* L, const TValue* sym);
+// Luwu Tags (rfcs/tags.md): whether `tostring` hides the private field of the tag `sym` from the code asking
+LUAI_FUNC bool luaR_hidestagfield(lua_State* L, const TValue* sym);
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): writes the field at `offset` of the class value `classdef`, `Cat.species = v`.
@@ -583,7 +601,7 @@ LUAI_FUNC LuauObject* luaR_checknativeself(lua_State* L, const LuauClass* classd
 LUAI_FUNC int luaR_fieldsinit(lua_State* L);
 
 // Luwu try expressions: writes a new `Some`, `Ok` or `Err` (`kind`) holding `value` to `out`, which may be `value`, for
-// the C API and `try`. Luwu Symbols (rfcs/symbols.md): a `Some` or `Ok` is a symbol once the library made them symbol
+// the C API and `try`. Luwu Tags (rfcs/tags.md): a `Some` or `Ok` is a tag once the library made them tag
 // classes. Raises if the library isn't open.
 LUAI_FUNC void luaR_setpayload(lua_State* L, TValue* out, LuwuBuiltinClass kind, const TValue* value);
 
@@ -663,7 +681,7 @@ LUAI_FUNC void luaR_addshowntop(struct luaL_Strbuf* b);
 // bundle of 2 values", "a Vec of strings"
 LUAI_FUNC void luaR_addvaluetype(struct luaL_Strbuf* b, const TValue* value);
 // Adds "a" or "an" and the type name `name`, which may start with a quote: "an 'Account' object", "a u8 integer", "an 'Ok'
-// symbol"
+// tag"
 LUAI_FUNC void luaR_addarticle(struct luaL_Strbuf* b, const char* name);
 
 // Luwu collections: the storage block of a `Vec` or `VecDeque`, or NULL before its first value. Its `__init` sets the

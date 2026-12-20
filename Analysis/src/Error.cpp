@@ -115,7 +115,7 @@ static const char* externTypeNoun(TypeId t)
     return kind ? luwuNominalKindName(*kind) : "external type";
 }
 
-// Luwu Classes (rfcs/classes): objects, symbols, classes, traits and vectors have members (fields and functions).
+// Luwu Classes (rfcs/classes): objects, tags, classes, traits and vectors have members (fields and functions).
 // Tables and embedder types have keys.
 static const char* memberNoun(TypeId t)
 {
@@ -402,8 +402,8 @@ static std::optional<std::string> luwuNominalWhereTableExpected(TypeId given, Ty
     case LuwuNominalKind::Object:
         plural = "objects";
         break;
-    case LuwuNominalKind::Symbol:
-        plural = "symbols";
+    case LuwuNominalKind::Tag:
+        plural = "tags";
         break;
     case LuwuNominalKind::Class:
         plural = "classes";
@@ -2161,6 +2161,17 @@ struct ErrorConverter
         return e.message;
     }
 
+    std::string operator()(const SealedTraitImplemented& e) const
+    {
+        return format(
+            "'%s' can't %s %s '%s': only the variants declared in its body can",
+            e.user.c_str(),
+            e.userIsTrait ? "need" : "implement",
+            e.traitIsEnum ? "enum" : "trait",
+            e.trait.c_str()
+        );
+    }
+
     std::string operator()(const NoTypeUse& e) const
     {
         Helpifier helpifier{e.showHelp};
@@ -2214,9 +2225,9 @@ struct ErrorConverter
     std::string operator()(const PositionalDestructuring& e) const
     {
         if (e.zeroOnObject)
-            return "Attempt to access a symbol-only field on an object; did you mean position '.1' instead?";
-        if (e.positionOnSymbol)
-            return "Symbols only have position '.0'; did you mean '.0' instead?";
+            return "Attempt to access a tag-only field on an object; did you mean position '.1' instead?";
+        if (e.positionOnTag)
+            return "Tags only have position '.0'; did you mean '.0' instead?";
         if (e.bundleSize)
             return "'" + e.className + "' has no position " + std::to_string(e.position + 1) + "; it holds " + MismatchWording::countValues(*e.bundleSize);
         if (e.notObject && e.needsNarrowing)
@@ -2229,19 +2240,26 @@ struct ErrorConverter
         if (e.notObject)
             return "'" + e.className + "' has no positions; index it with '[" + std::to_string(e.position + 1) + "]' instead";
 
-        if (!e.parameters)
+        if (!e.positions)
             return "'" + e.className + "' can't be destructured positionally without a primary constructor; take its fields by name with '.{...}'";
 
-        std::string result = "'" + e.className + "' has no position " + std::to_string(e.position + 1) + "; its primary constructor takes ";
-        if (e.parameters->empty())
-            return result + "no parameters";
+        // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the positions objects
+        // can read, which a primary constructor or the fields' `position(n)` gave
+        std::vector<std::string> readable;
+        for (size_t i = 0; i < e.positions->size(); ++i)
+            if (!(*e.positions)[i].empty())
+                readable.push_back("." + std::to_string(i + 1) + " ('" + (*e.positions)[i] + "')");
 
-        result += "only ";
-        for (size_t i = 0; i < e.parameters->size(); ++i)
+        std::string result = "'" + e.className + "' has no position " + std::to_string(e.position + 1) + "; ";
+        if (readable.empty())
+            return result + "its objects have no positions";
+
+        result += readable.size() == 1 ? "its objects have position " : "its objects have positions ";
+        for (size_t i = 0; i < readable.size(); ++i)
         {
             if (i > 0)
-                result += i + 1 == e.parameters->size() ? " and " : ", ";
-            result += "'" + (*e.parameters)[i] + "'";
+                result += i + 1 == readable.size() ? " and " : ", ";
+            result += readable[i];
         }
         return result;
     }
@@ -2746,6 +2764,11 @@ bool LoopVariableMistake::operator==(const LoopVariableMistake& rhs) const
     return message == rhs.message && fix == rhs.fix;
 }
 
+bool SealedTraitImplemented::operator==(const SealedTraitImplemented& rhs) const
+{
+    return user == rhs.user && userIsTrait == rhs.userIsTrait && trait == rhs.trait && traitIsEnum == rhs.traitIsEnum;
+}
+
 bool NoTypeUse::operator==(const NoTypeUse& rhs) const
 {
     return use == rhs.use && name == rhs.name && origin == rhs.origin && originMessage == rhs.originMessage && showHelp == rhs.showHelp;
@@ -2768,9 +2791,9 @@ bool ConstructorReadByName::operator==(const ConstructorReadByName& rhs) const
 
 bool PositionalDestructuring::operator==(const PositionalDestructuring& rhs) const
 {
-    return className == rhs.className && position == rhs.position && parameters == rhs.parameters && notObject == rhs.notObject &&
+    return className == rhs.className && position == rhs.position && positions == rhs.positions && notObject == rhs.notObject &&
            inPattern == rhs.inPattern && needsNarrowing == rhs.needsNarrowing && valueName == rhs.valueName && bundleSize == rhs.bundleSize &&
-           zeroOnObject == rhs.zeroOnObject && positionOnSymbol == rhs.positionOnSymbol;
+           zeroOnObject == rhs.zeroOnObject && positionOnTag == rhs.positionOnTag;
 }
 
 bool PrivateConstructorAccess::operator==(const PrivateConstructorAccess& rhs) const
@@ -3122,8 +3145,8 @@ bool TypeInstantiationCountMismatch::operator==(const TypeInstantiationCountMism
            maximumTypes == rhs.maximumTypes && providedTypePacks == rhs.providedTypePacks && maximumTypePacks == rhs.maximumTypePacks;
 }
 
-GenericBoundsMismatch::GenericBoundsMismatch(const std::string_view genericName, TypeIds lowerBoundSet, TypeIds upperBoundSet)
-    : genericName(genericName)
+GenericBoundsMismatch::GenericBoundsMismatch(std::string genericName, TypeIds lowerBoundSet, TypeIds upperBoundSet)
+    : genericName(std::move(genericName))
     , lowerBounds(lowerBoundSet.take())
     , upperBounds(upperBoundSet.take())
 {
@@ -3375,7 +3398,7 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     else if constexpr (std::is_same_v<T, PositionalDestructuring>)
     {
     }
-    else if constexpr (std::is_same_v<T, LoopVariableMistake>)
+    else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, SealedTraitImplemented>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)

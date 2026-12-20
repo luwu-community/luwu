@@ -17,7 +17,7 @@
 #include "lbuffer.h"
 #include "lvector.h"
 #include "lclass.h"
-#include "lsymbol.h"
+#include "ltag.h"
 
 #include "Luau/ClassMemberNames.h"
 #include "Luau/NativeNames.h"
@@ -811,6 +811,16 @@ const char* lua_pushfstringL(lua_State* L, const char* fmt, ...)
     return ret;
 }
 
+// Luwu Classes (rfcs/classes): whether a C function pushed now is a builtin (Closure::isbuiltin). A function a standard
+// library opens is one, and so is a function a builtin makes while it runs (coroutine.wrap's wrapper). Any other comes
+// from the embedder.
+static bool pushingbuiltin(lua_State* L)
+{
+    const TValue* running = L->ci->func;
+    bool inbuiltin = ttisfunction(running) && clvalue(running)->isC && clvalue(running)->isbuiltin;
+    return L->global->openingbuiltins > 0 || inbuiltin;
+}
+
 void lua_pushcclosurek(lua_State* L, lua_CFunction fn, const char* debugname, int nup, lua_Continuation cont)
 {
     api_check(L, fn != nullptr);
@@ -820,6 +830,7 @@ void lua_pushcclosurek(lua_State* L, lua_CFunction fn, const char* debugname, in
     ensure_stack(L, 1);
     api_checknelems(L, nup);
     Closure* cl = luaF_newCclosure(L, nup, getcurrenv(L));
+    cl->isbuiltin = pushingbuiltin(L);
     cl->c.f = fn;
     cl->c.cont = cont;
     cl->c.debugname = debugname;
@@ -840,6 +851,7 @@ void* lua_pushcclosurewithdatak(lua_State* L, lua_CFunction fn, const char* debu
     luaC_threadbarrier(L);
     ensure_stack(L, 1);
     Closure* cl = luaF_newFatCclosure(L, size, getcurrenv(L));
+    cl->isbuiltin = pushingbuiltin(L);
     cl->fatc.f = fn;
     cl->fatc.cont = cont;
     cl->fatc.debugname = debugname;
@@ -1893,7 +1905,7 @@ void* lua_getstringexternaluserdata(lua_State* L, int idx)
 
 // Luwu Classes (rfcs/classes): the class a class-or-object value belongs to, or NULL for any other
 // value.
-// Luwu Symbols (rfcs/symbols.md): a symbol class's value has its class too
+// Luwu Tags (rfcs/tags.md): a tag class's value has its class too
 static LuauClass* classofvalue(lua_State* L, const TValue* o)
 {
     if (ttisclass(o))
@@ -2000,6 +2012,15 @@ void lua_newobject(lua_State* L, int idx)
         return;
     }
 
+    // Luwu Tags (rfcs/tags.md): a tag class's values are tags, which its compiled constructor builds, through `__wrap`
+    // when it has one. The constructor belongs to the class, so a private constructor lets it through.
+    if (classdef->tagid >= 0 && classdef->constructor)
+    {
+        setclvalue(L, cls, classdef->constructor);
+        lua_call(L, nargs, 1);
+        return;
+    }
+
     // Construction runs here instead of through the class's `__call`. Doing it here skips the private
     // constructor check, because the embedder is trusted. It also reads `__init` by offset rather than
     // as a member, since `__init` is never readable by name. The object replaces the class in its stack
@@ -2093,7 +2114,7 @@ int lua_classimplements(lua_State* L, int idx, int traitidx)
     const TValue* o = index2addr(L, idx);
     if (ttisclass(o))
         return luaR_valueimplements(L, classvalue(o), classvalue(trait));
-    // Luwu Symbols (rfcs/symbols.md): a symbol class's values implement its traits
+    // Luwu Tags (rfcs/tags.md): a tag class's values implement its traits
     LuauClass* lclass = luaY_instanceclass(L->global, o);
     return lclass && luaR_implements(lclass, classvalue(trait));
 }
@@ -2333,7 +2354,7 @@ void lua_pushresulterr(lua_State* L, int idx)
     pushpayload(L, LUWU_BUILTIN_ERR, idx);
 }
 
-// Luwu Symbols (rfcs/symbols.md): a `Some` or `Ok` may be a symbol
+// Luwu Tags (rfcs/tags.md): a `Some` or `Ok` may be a tag
 static bool isbuiltinobject(lua_State* L, int idx, LuwuBuiltinClass kind)
 {
     LuauClass* lclass = luaY_instanceclass(L->global, index2addr(L, idx));
@@ -2369,19 +2390,19 @@ int lua_getpayload(lua_State* L, int idx)
 
 }
 
-int lua_newsymbol(lua_State* L, const char* name)
+int lua_newtag(lua_State* L, const char* name)
 {
     ensure_stack(L, 1);
     luaC_checkGC(L);
     luaC_threadbarrier(L);
     TString* tname = luaS_new(L, name);
     int id = luaY_register(L, tname, NULL, NULL, /* pinned= */ true);
-    luaY_setsymbol(L, L->top, id, NULL);
+    luaY_settag(L, L->top, id, NULL);
     api_incr_top(L);
     return id;
 }
 
-int lua_newsymboltype(lua_State* L, const char* name, const char* field)
+int lua_newtagtype(lua_State* L, const char* name, const char* field)
 {
     luaC_checkGC(L);
     TString* tname = luaS_new(L, name);
@@ -2389,14 +2410,14 @@ int lua_newsymboltype(lua_State* L, const char* name, const char* field)
     return luaY_register(L, tname, tfield, NULL, /* pinned= */ true);
 }
 
-void lua_pushsymbol(lua_State* L, int id, int idx)
+void lua_pushtag(lua_State* L, int id, int idx)
 {
-    api_check(L, unsigned(id) < unsigned(L->global->symbolcount) && L->global->symbols[id].name);
+    api_check(L, unsigned(id) < unsigned(L->global->tagcount) && L->global->tags[id].name);
     api_check(L, index2addr(L, idx) != luaO_nilobject);
 
-    const LuwuSymbolInfo* info = luaY_info(L->global, id);
+    const LuwuTagInfo* info = luaY_info(L->global, id);
     if (!info->field)
-        luaG_runerror(L, "Symbol '%s' has no field to hold a value", getstr(info->name));
+        luaG_runerror(L, "Tag '%s' has no field to hold a value", getstr(info->name));
 
     ensure_stack(L, 1);
     luaC_checkGC(L);
@@ -2404,27 +2425,27 @@ void lua_pushsymbol(lua_State* L, int id, int idx)
     // the payload's address is read after the stack has grown, which moves it
     const TValue* payload = index2addr(L, idx);
     TValue sym;
-    luaY_setsymbol(L, &sym, id, payload);
+    luaY_settag(L, &sym, id, payload);
     setobj2s(L, L->top, &sym);
     api_incr_top(L);
 }
 
-int lua_issymbol(lua_State* L, int idx)
+int lua_istag(lua_State* L, int idx)
 {
-    return ttissymbol(index2addr(L, idx));
+    return ttistag(index2addr(L, idx));
 }
 
-int lua_symbolid(lua_State* L, int idx)
+int lua_tagid(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
-    return ttissymbol(o) ? symbolid(o) : -1;
+    return ttistag(o) ? tagid(o) : -1;
 }
 
-int lua_getsymbolpayload(lua_State* L, int idx)
+int lua_gettagpayload(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
     TValue payload;
-    if (!ttissymbol(o) || !luaY_getpayload(o, &payload))
+    if (!ttistag(o) || !luaY_getpayload(o, &payload))
         return LUA_TNONE;
 
     ensure_stack(L, 1);
@@ -2433,10 +2454,10 @@ int lua_getsymbolpayload(lua_State* L, int idx)
     return ttype(&payload);
 }
 
-const char* lua_getsymbolname(lua_State* L, int idx)
+const char* lua_gettagname(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
-    return ttissymbol(o) ? getstr(luaY_info(L->global, symbolid(o))->name) : NULL;
+    return ttistag(o) ? getstr(luaY_info(L->global, tagid(o))->name) : NULL;
 }
 
 
@@ -3178,9 +3199,9 @@ int lua_refpool(lua_State* L, int idx)
             setobj2n(L, &g->ref_array[ref], p);
         }
         
-        // Luwu Symbols (rfcs/symbols.md): a symbol holds its declaration live, and a non-collectable one only gets marked when
+        // Luwu Tags (rfcs/tags.md): a tag holds its declaration live, and a non-collectable one only gets marked when
         // atomic traverses the ref pool again
-        if (iscollectable(p) || ttissymbol(p))
+        if (iscollectable(p) || ttistag(p))
             g->gc_ref_gray = 1;
     }
     

@@ -900,7 +900,7 @@ static void visitPatternFields(const AstDestructurePattern& pattern, AstVisitor*
 {
     for (const AstDestructureField& field : pattern.fields)
     {
-        if (field.keyExpr)
+        if (field.keyExpr && !(field.keyLocal && visitor->visitsPatternClauses()))
             field.keyExpr->visit(visitor);
         visitPatternFields(field.target, visitor);
     }
@@ -929,9 +929,9 @@ void AstExprMatchPattern::visit(AstVisitor* visitor)
     {
         if (alternative.operand)
             alternative.operand->visit(visitor);
-        // The clauses a pattern makes hold its fields' expressions: a visitor that sees the clauses skips the fields instead
-        // of reaching those nodes twice
-        if (alternative.fields && !visitor->visitsPatternClauses())
+        // A binding pattern's clauses hold its fields: a visitor that sees the clauses skips them here. The compiler compiles
+        // the fields of other patterns from here, apart from the keys their clauses read (keyLocal).
+        if (alternative.fields && !(nestedPatternsAreClauses && visitor->visitsPatternClauses()))
             visitPatternFields(*alternative.fields, visitor);
     }
 }
@@ -2000,10 +2000,35 @@ const char* AstStatClass::memberName() const
     return dot ? dot + 1 : name->name.value;
 }
 
+const AstClassProperty* AstStatClass::tagField() const
+{
+    for (const AstClassMember& member : members)
+    {
+        const AstClassProperty* prop = member.get_if<AstClassProperty>();
+        if (prop && prop->placement == AstClassMemberPlacement::Default && !prop->inheritPattern)
+            return prop;
+    }
+
+    return nullptr;
+}
+
+bool AstStatClass::isSealed() const
+{
+    return isEnum || (isTrait && variantOf && variantOf->isSealed());
+}
+
+const char* AstStatClass::kindName() const
+{
+    if (isEnum)
+        return "enum";
+    return isTrait ? "trait" : "class";
+}
+
 Location AstClassNestedDeclaration::location() const
 {
     Location declaration = typeAlias ? typeAlias->location : classDecl->location;
-    Location start = qualifierLocation ? *qualifierLocation : declaration;
+    std::optional<Location> variantWord = variantLocation ? variantLocation : associatedLocation;
+    Location start = qualifierLocation ? *qualifierLocation : variantWord ? *variantWord : declaration;
     return Location(start, declaration);
 }
 
@@ -2374,6 +2399,8 @@ AstClassMemberIndex::AstClassMemberIndex(const AstStatClass& cls)
         }
         else if (method && method->functionName == "__create" && !expected)
             definesCreate = true;
+        else if (method && method->functionName == "__wrap")
+            definesWrap = true;
 
         bool qualified = prop ? prop->qualifiedTrait != nullptr : method->qualifiedTrait != nullptr;
         if (qualified)

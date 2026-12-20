@@ -8,7 +8,7 @@ LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
-LUAU_FASTFLAG(DebugLuwuSymbols)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuauTruthyFalsy)
 
 namespace Luau
@@ -50,8 +50,8 @@ GlobalTypes::GlobalTypes(NotNull<BuiltinTypes> builtinTypes, SolverMode mode)
     }
     if (FFlag::LuwuClasses && FFlag::LuwuTraits)
         globalScope->addBuiltinTypeBinding("trait", TypeFun{{}, builtinTypes->traitType});
-    if (FFlag::LuwuClasses && FFlag::DebugLuwuSymbols)
-        globalScope->addBuiltinTypeBinding("symbol", TypeFun{{}, builtinTypes->symbolType});
+    if (FFlag::LuwuClasses && FFlag::DebugLuwuTags)
+        globalScope->addBuiltinTypeBinding("tag", TypeFun{{}, builtinTypes->tagType});
 
     unfreeze(*builtinTypes->arena);
     TypeId stringMetatableTy = makeStringMetatable(builtinTypes, mode);

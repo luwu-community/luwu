@@ -869,6 +869,10 @@ struct ExternType
         std::map<Name, bool> expectations;
         // Whether the trait takes parameters, which keeps `needs` from implying it.
         bool hasParameters = false;
+        // Luwu Enums (rfcs/nested-declarations.md): the trait is an enum, and whether only its variants can implement or
+        // need it (AstStatClass::isSealed)
+        bool isEnum = false;
+        bool isSealed = false;
         // Whether the trait's members are written with `public`/`private` (all or none of them are), so a message showing
         // one of them as a class would write it says which.
         bool hasAccessSpecifiers = false;
@@ -1520,8 +1524,8 @@ struct BuiltinTypes
 
     // Every nominal-type root, for logic that reasons about the whole extern
     // lattice rather than one type (e.g. the normalizer's top/unknown checks).
-    // These are the parentless extern-type tops: userdata/class/object/vector, trait with traits enabled, and symbol with
-    // symbols enabled.
+    // These are the parentless extern-type tops: userdata/class/object/vector, trait with traits enabled, and tag with
+    // tags enabled.
     struct NominalRoots
     {
         std::array<TypeId, 6> roots;
@@ -1565,9 +1569,9 @@ public:
     const TypeId functionType;
     const TypeId externType;
     const TypeId objectType;
-    // Luwu Symbols (rfcs/symbols.md): the top of symbol values (`Continue`, `Wins(40)`, `Some(1)`), a root of its own.
-    // Symbols and objects are both made by classes and share what that gives them (see LuwuNominalKind).
-    const TypeId symbolType;
+    // Luwu Tags (rfcs/tags.md): the top of tag values (`Continue`, `Wins(40)`, `Some(1)`), a root of its own.
+    // Tags and objects are both made by classes and share what that gives them (see LuwuNominalKind).
+    const TypeId tagType;
     const TypeId classType;
     // Luwu Traits (rfcs/classes/traits.md): the top of trait values (`trait Name` binds one). It is its own root, not a
     // `class`: a trait can't be constructed or passed to `class.isinstance`.

@@ -763,7 +763,8 @@ static void autocompleteProps(
     };
 
     // Luwu Traits (rfcs/classes/traits.md): `__create` and `__implemented` run on the trait itself (`Trait(...)`, and
-    // when a class implements it). A value typed by the trait is an object, which has neither.
+    // when a class implements it). A value typed by the trait is an object, which has neither. Luwu Tags (rfcs/tags.md): a
+    // tag class's `__wrap` runs on the class too, before its tag exists.
     bool onObject = isMadeByClass(rootTy);
 
     auto fillProps = [&](const ExternType::Props& props, const ExternType* owner)
@@ -771,7 +772,7 @@ static void autocompleteProps(
         for (const auto& [name, prop] : props)
         {
             const ClassMemberName* special = onObject ? findClassMemberName(name.c_str()) : nullptr;
-            if (special && special->kind == ClassMemberNameKind::TraitHook)
+            if (special && (special->kind == ClassMemberNameKind::TraitHook || special->kind == ClassMemberNameKind::TagFactory))
                 continue;
 
             // We are walking up the class hierarchy, so if we encounter a property that we have
@@ -3648,9 +3649,9 @@ AutocompleteResult autocomplete_(
             headerLine = classStat->primaryConstructor->argLocation.end.line;
 
         bool onHeaderLine = position.line == headerLine;
-        if (FFlag::LuwuTraits && onHeaderLine && classStat->isTrait && classStat->needs.size == 0)
+        if (FFlag::LuwuTraits && onHeaderLine && classStat->isTrait && !classStat->needsLocation)
             ret["needs"] = {AutocompleteEntryKind::Keyword};
-        else if (FFlag::LuwuTraits && onHeaderLine && !classStat->isTrait && classStat->implements.size == 0)
+        else if (FFlag::LuwuTraits && onHeaderLine && !classStat->isTrait && !classStat->implementsLocation)
             ret["implements"] = {AutocompleteEntryKind::Keyword};
 
         if (FFlag::LuwuTraits && !onHeaderLine && !classStat->isTrait)

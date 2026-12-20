@@ -1603,8 +1603,9 @@ static void analyzeBytecodeTypesPass(
             case LOP_GETQUALIFIED:
             case LOP_INITTRAITS:
             case LOP_GETTABLEBUNDLE:
+            case LOP_NEWTAG:
             {
-                // Luwu: A gets INITTRAITS's count, GETQUALIFIED's function or GETTABLEBUNDLE's value
+                // Luwu: A gets INITTRAITS's count, GETQUALIFIED's function, GETTABLEBUNDLE's value or NEWTAG's tag
                 int ra = LUAU_INSN_A(*pc);
                 regTags[ra] = LBC_TYPE_ANY;
                 bcType.result = regTags[ra];
@@ -1757,6 +1758,7 @@ static void visitBytecodeRegWrites(const IrFunction& function, const std::vector
     case LOP_INITTRAITS:
     case LOP_GETQUALIFIED:
     case LOP_GETTABLEBUNDLE:
+    case LOP_NEWTAG:
         visit(ra, uint8_t(LBC_TYPE_ANY));
         break;
     case LOP_APPENDTABLE:

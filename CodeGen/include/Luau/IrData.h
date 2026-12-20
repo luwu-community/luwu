@@ -756,12 +756,12 @@ enum class IrCmd : uint8_t
     // When undef is specified instead of a block, execution is aborted on check failure
     CHECK_OBJECT_CLASS,
 
-    // Luwu Symbols (rfcs/symbols.md): guard against a symbol not being a value of a specific symbol class
-    // A: int (the symbol's `extra`, which holds its declaration's id)
+    // Luwu Tags (rfcs/tags.md): guard against a tag not being a value of a specific tag class
+    // A: int (the tag's `extra`, which holds its declaration's id)
     // B: pointer (LuauClass, the expected class)
     // C: block/vmexit/undef
     // When undef is specified instead of a block, execution is aborted on check failure
-    CHECK_SYMBOL_CLASS,
+    CHECK_TAG_CLASS,
 
     // Try to get the address of an instance member (field) on a Luwu Classes object using the cached
     // member slot at the given bytecode position, or jump if the slot is stale (out of range for
@@ -862,7 +862,7 @@ enum class IrCmd : uint8_t
     // Luwu Classes (rfcs/classes): guard that NEWOBJECT's FIELDS form can construct this class
     // natively, as a plain member-by-member copy. The compiler guarantees the class's shape (see
     // VM_CASE(LOP_NEWOBJECT)). Two things are left to check at runtime:
-    //  - the class isn't a symbol class (Luwu Symbols, rfcs/symbols.md), whose values aren't objects,
+    //  - the class isn't a tag class (Luwu Tags, rfcs/tags.md), whose values aren't objects,
     //  - the class has no constant defaults to preserve, and
     //  - if its `__init` is private, the construction happens inside the class
     //    (luaR_checkprivateconstructor's rule).
@@ -890,6 +890,30 @@ enum class IrCmd : uint8_t
     // defaults (luaR_newobject), for NEWOBJECT's ALLOC form.
     // A: pointer (LuauClass)
     NEW_OBJECT_DEFAULTS,
+
+    // Luwu Tags (rfcs/tags.md): guard that NEWTAG can build a tag of this class natively: the class is a tag class whose
+    // statement has implemented its traits (LuauClass::traitspending), and a private constructor is the running
+    // closure's class's (CHECK_CLASS_FIELDS_CONSTRUCTIBLE's rule). Jumps if a check fails; the VM then raises the error.
+    // A: pointer (LuauClass)
+    // B: block/vmexit/undef
+    CHECK_CLASS_TAG_CONSTRUCTIBLE,
+
+    // Luwu Tags (rfcs/tags.md): the `extra` word of a tag of a tag class holding one payload (luaY_settag): the class's
+    // declaration id, the payload's integer mode and the payload's tag. Jumps when the payload is nil, which takes the
+    // field's default, or one that's boxed.
+    // A: pointer (LuauClass)
+    // B: tag (the payload's)
+    // C: int (the payload's extra)
+    // D: block/vmexit
+    NEW_TAG_EXTRA,
+
+    // Luwu Tags (rfcs/tags.md): the TValue of a tag holding the unboxed payload A: its value, the `extra` word B
+    // (NEW_TAG_EXTRA) and LUA_TGCTAG when the payload is a GC object, LUA_TTAG otherwise. It's stored whole, so a
+    // later load of the register isn't stalled by narrower stores.
+    // A: TValue (the payload)
+    // B: int (extra)
+    // C: tag (the payload's)
+    TAG_TVALUE,
 
     // Try to get the address of a static member on a Luwu Classes class object using the cached
     // member slot at the given bytecode position, or jump if the slot is stale (out of range for

@@ -9,7 +9,7 @@ LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuwuClasses)
-LUAU_FASTFLAG(DebugLuwuSymbols)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(DebugLuwuBufferBatched)
@@ -513,24 +513,33 @@ declare class: {
 
 static const char* kBuiltinDefinitionClassTraitsEnd = "}\n";
 
-// Luwu Nested Declarations (rfcs/nested-declarations.md): the `class` library's `parent` and `children`, which read the
-// classes and traits declared in one another. Empty without the feature.
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `class.Path` is declared with `class type`, which needs declare
+// statements
+static bool classPathEnabled()
+{
+    return FFlag::DebugLuwuNestedDeclarations && FFlag::LuwuDeclareStatements;
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): the `class` library's `parent`, `children` and `path`, which read
+// the classes and traits declared in one another. Empty without the feature.
 static std::string nestedDeclarationEntries()
 {
     if (!FFlag::DebugLuwuNestedDeclarations)
         return "";
 
-    return "    parent: @checked (c: class | trait) -> (class | trait)?,\n"
-           "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n"
-           "    path: @checked (c: class | trait) -> Path,\n"
-           "    Path: class<Path>,\n";
+    std::string entries = "    parent: @checked (c: class | trait) -> (class | trait)?,\n"
+                          "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n";
+    if (classPathEnabled())
+        entries += "    path: @checked (c: class | trait) -> Path,\n"
+                   "    Path: class<Path>,\n";
+    return entries;
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): `class.Path`, which `class.path` gives (lclasslib.cpp). The VM
 // makes them, and its constructor is private. Empty without the feature.
 static std::string nestedDeclarationTypes()
 {
-    if (!FFlag::DebugLuwuNestedDeclarations)
+    if (!classPathEnabled())
         return "";
 
     return R"CLASS_SRC(
@@ -584,8 +593,8 @@ declare class: {
     of: @checked (o: unknown) -> class?,
     name: @checked (o: class | object | trait) -> string,
     member: @checked (o: class | object, name: string) -> Member<unknown>,
-    fields: @checked (o: class | object) -> { Member<unknown> },
-    members: @checked (o: class | object | trait) -> { Member<unknown> },
+    fields: @checked (o: class | object, include_private: boolean?) -> { Member<unknown> },
+    members: @checked (o: class | object | trait, include_private: boolean?) -> { Member<unknown> },
     Member: class<Member>,
 )CLASS_SRC";
 
@@ -1722,14 +1731,14 @@ std::string getCollectionsDefinitionSource()
     }
 
     // Luwu try expressions: with the result library, `v.type` is `none` until the first value and then `Some(type)`
-    // (initstorage in lcollectionslib.cpp). Without it, `v.type` is nil until then. Luwu Symbols (rfcs/symbols.md):
+    // (initstorage in lcollectionslib.cpp). Without it, `v.type` is nil until then. Luwu Tags (rfcs/tags.md):
     // `typevalue<T>` is the type that describes T.
-    const char* described = FFlag::LuwuClasses && FFlag::DebugLuwuSymbols ? "typevalue<T>" : "unknown";
+    const char* described = FFlag::LuwuClasses && FFlag::DebugLuwuTags ? "typevalue<T>" : "unknown";
     const std::string typeMember = "public const type: unknown";
     std::string declared = "public const type: unknown";
     if (resultLibraryEnabled())
         declared = std::string("public const type: Option<") + described + ">";
-    else if (FFlag::LuwuClasses && FFlag::DebugLuwuSymbols)
+    else if (FFlag::LuwuClasses && FFlag::DebugLuwuTags)
         declared = std::string("public const type: ") + described + "?";
     for (size_t at = source.find(typeMember); at != std::string::npos; at = source.find(typeMember, at + declared.size()))
         source.replace(at, typeMember.size(), declared);

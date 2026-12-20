@@ -1349,6 +1349,10 @@ struct AstDestructureField
     // `[key] as name` reads `value[key]`, and `5 as name` reads position 5 (keyIsPosition)
     AstExpr* keyExpr = nullptr;
     bool keyIsPosition = false;
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): in a pattern whose alternatives bind, the hidden
+    // local a clause reads `keyExpr` into once. A visitor that sees the clauses doesn't visit `keyExpr` here, and the
+    // compiler reads the key from the local.
+    AstLocal* keyLocal = nullptr;
 };
 
 class AstStatLocal : public AstStat
@@ -2062,15 +2066,18 @@ struct AstClassTraitRef
     // class's primary constructor parameters in scope.
     AstArray<AstExpr*> args{nullptr, 0};
     Location argsLocation;
+    // Luwu Enums (rfcs/nested-declarations.md): the unwritten first entry a variant gets for the trait or enum it's declared
+    // in. `location` is the `variant` word, or the declaration's keyword when it has none.
+    bool isVariantOf = false;
 };
 
-// Luwu Symbols (rfcs/symbols.md): which kind of symbol a class declaration declares, if any
-enum class AstSymbolKind
+// Luwu Tags (rfcs/tags.md): which kind of tag a class declaration declares, if any
+enum class AstTagKind
 {
     None,
-    // `symbol Continue`: no body, no `end`, and no class at runtime
+    // `tag Continue`: no body, no `end`, and no class at runtime
     Bodyless,
-    // `symbol Meters(value: number) ... end`: a class whose values are symbols
+    // `tag class Meters(value: number) ... end`: a class whose values are tags
     Class,
 };
 
@@ -2090,6 +2097,11 @@ struct AstClassNestedDeclaration
     // too: `own class Child` is a field the outer value can reassign.
     bool isConst = true;
     std::optional<Location> constLocation = std::nullopt;
+    // Luwu Enums (rfcs/nested-declarations.md): the `variant` or `associated` written before the declaration. A class,
+    // trait or enum declared in an enum is a variant unless it's written `associated`, and one declared in a trait is a
+    // variant only when it's written `variant`.
+    std::optional<Location> variantLocation = std::nullopt;
+    std::optional<Location> associatedLocation = std::nullopt;
     AstStatTypeAlias* typeAlias = nullptr;
     AstStatClass* classDecl = nullptr;
 
@@ -2142,6 +2154,9 @@ public:
     // Luwu Traits (rfcs/classes/traits.md): `trait Name ... end` is parsed as a class with this set. A trait's primary
     // constructor holds its trait parameters (`trait Element(tag: string)`), and `keywordLocation` is its `trait`.
     bool isTrait = false;
+    // Luwu Enums (rfcs/nested-declarations.md): `enum Name ... end` is a trait with this set too. Only the variants
+    // declared in its body implement it, and `keywordLocation` is its `enum`.
+    bool isEnum = false;
     // Luwu Traits (rfcs/classes/traits.md): the object a trait's field defaults initialize, when one of them uses `Self`
     // (the class of this object). The compiler's `__traitinit` takes it as its `self`.
     AstLocal* initSelf = nullptr;
@@ -2160,11 +2175,13 @@ public:
     std::optional<Location> openLocation = std::nullopt;
     std::optional<Location> extendsLocation = std::nullopt;
     AstExpr* extendsBase = nullptr;
-    // Luwu Symbols (rfcs/symbols.md): a symbol or symbol class, whose `keywordLocation` is its `symbol`
-    AstSymbolKind symbolKind = AstSymbolKind::None;
-    // Luwu Symbols (rfcs/symbols.md): this bodyless symbol follows the previous one after a comma
-    // (`symbol Cats(n), Dogs(n)` is two declarations)
-    bool continuesSymbolList = false;
+    // Luwu Tags (rfcs/tags.md): a tag or tag class, whose `keywordLocation` is its `tag`
+    AstTagKind tagKind = AstTagKind::None;
+    // Luwu Tags (rfcs/tags.md): this bodyless tag follows the previous one after a comma
+    // (`tag Cats, Dogs` is two declarations)
+    bool continuesTagList = false;
+    // Luwu Tags (rfcs/tags.md): a bodyless tag declared in a function or block, whose name is a local like any other
+    bool isLocalTag = false;
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body, in
     // declaration order
@@ -2172,6 +2189,17 @@ public:
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the class or trait this one is declared in, or nullptr. A
     // nested class's `name` is its qualified name, `List.Node`, which no expression can spell.
     AstStatClass* outerClass = nullptr;
+
+    // Luwu Enums (rfcs/nested-declarations.md): the trait or enum this class, trait or enum is a variant of: its outer
+    // class when it's written `variant`, or declared in an enum without `associated`. A variant class implements it, and a
+    // variant trait or enum needs it, through the first entry of `implements` or `needs` (AstClassTraitRef::isVariantOf).
+    AstStatClass* variantOf = nullptr;
+
+    // Luwu Enums (rfcs/nested-declarations.md): whether only the variants declared in this trait's body can implement or
+    // need it: an enum, and a variant trait of a sealed trait
+    bool isSealed() const;
+    // Luwu Enums (rfcs/nested-declarations.md): the keyword that declares it: "class", "trait" or "enum"
+    const char* kindName() const;
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): `own const Argument = class InvalidArgument ... end` declares
     // a nested class under another member name. `name`'s path ends in the member name (`Error.Argument`), and the class's
@@ -2186,6 +2214,9 @@ public:
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the member of the outer class that holds a nested class:
     // `Node` for `List.Node`, `Argument` for `own const Argument = class InvalidArgument`
     const char* memberName() const;
+    // Luwu Tags (rfcs/tags.md): the field a tag class declares in its body, which its tags hold; nullptr when it
+    // declares none there
+    const AstClassProperty* tagField() const;
 };
 
 // Luwu Traits (rfcs/classes/traits.md): a class's or trait's members by name, from one pass over its body, for the checks
@@ -2221,6 +2252,8 @@ public:
     bool hasConstructor = false;
     // a `__create` that isn't an expectation
     bool definesCreate = false;
+    // Luwu Tags (rfcs/tags.md): a `__wrap`, which only a tag class defines
+    bool definesWrap = false;
     // an expected `__init`
     bool expectsInit = false;
 

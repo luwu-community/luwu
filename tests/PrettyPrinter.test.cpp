@@ -18,7 +18,7 @@ LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(DebugLuwuPoperators)
 LUAU_FASTFLAG(LuwuTableFunctionFields)
-LUAU_FASTFLAG(DebugLuwuSymbols)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuauCstAttr)
@@ -2187,6 +2187,34 @@ end
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
+// Luwu Enums (rfcs/nested-declarations.md): a variant's entry for its enum isn't written, so it isn't printed
+TEST_CASE("enums_and_variants_print_as_written")
+{
+    ScopedFastFlag flags[4]{
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuauExportValueSyntax, true}
+    };
+
+    std::string code = R"(
+export enum Shape
+    class Circle(radius: number) implements Drawable
+    end
+    associated class Helper end
+    enum Polygon needs Drawable
+        class Triangle end
+    end
+end
+trait Error
+    associated enum Blame end
+    variant own const Io = trait IoError end
+    variant: number = 0
+end
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): `Self` prints as written, whether it's the class or a trait method's `class.of(self)`
 TEST_CASE("self_class_values_print_as_written")
 {
@@ -2375,21 +2403,21 @@ end
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
-// Luwu Symbols (rfcs/symbols.md)
-TEST_CASE("symbol_round_trip")
+// Luwu Tags (rfcs/tags.md)
+TEST_CASE("tag_round_trip")
 {
     ScopedFastFlag fflags[] = {
         {FFlag::LuwuClasses, true},
-        {FFlag::DebugLuwuSymbols, true},
+        {FFlag::DebugLuwuTags, true},
         {FFlag::LuauExportValueSyntax, true},
     };
 
     std::string code = R"(
-symbol Continue
-export symbol Wins(count: number)
+tag Continue
+export tag class Wins(count: number)
 end
-symbol Cats, Dogs
-symbol Meters(value: number)
+tag Cats, Dogs
+tag class Meters(value: number)
     function add(self, other: Meters): Meters
         return Meters(self.value + other.value)
     end

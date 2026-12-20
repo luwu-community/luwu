@@ -1,12 +1,12 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
--- Luwu Symbols (rfcs/symbols.md): `is` patterns on symbols
-print("testing symbol patterns")
+-- Luwu Tags (rfcs/tags.md): `is` patterns on tags
+print("testing tag patterns")
 
-symbol Wins(count: number) end
-symbol Losses(count: number) end
-symbol Continue
+tag class Wins(count: number) end
+tag class Losses(count: number) end
+tag Continue
 
-symbol Meters(value: number)
+tag class Meters(value: number)
     function double(self): Meters
         return Meters(self.value * 2)
     end
@@ -14,7 +14,7 @@ end
 
 const w = Wins(40)
 
--- `is` with a symbol class and with a bodyless symbol, whether the compiler knows the name or not
+-- `is` with a tag class and with a bodyless tag, whether the compiler knows the name or not
 const values: { unknown } = { w, Losses(1), Continue, Meters(2), 40 }
 local function classify(value: unknown): string
     return match value

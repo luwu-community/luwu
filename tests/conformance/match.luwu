@@ -306,6 +306,64 @@ assert(boxes_made == 1)
 const checks = { make_box() is Box(is number), make_box() is Box(_ is string) }
 assert(boxes_made == 3 and checks[1] == false and checks[2] == true)
 
+-- a written key in a pattern that binds nothing is compiled with the code around it: a local it writes is a variable,
+-- and a function in it is a closure
+local function keyed(b: Box): string
+    local reads = 0
+    local key = "inner"
+    const matched = b is Box { [do reads += 1 give key] as _ is string }
+    const nested = b is Box { inner as _ is Box { [(function() reads += 10 return key end)()] as _ is string } }
+    return `{matched} {nested} {reads}`
+end
+assert(keyed(Box("s")) == "true false 1")
+assert(keyed(Box(Box("s"))) == "false true 11")
+
+local field = "inner"
+local function boxed_string(b: Box): boolean
+    return b is Box { [field] as _ is string }
+end
+assert(boxed_string(Box("s")) and not boxed_string(Box(1)))
+
+-- in a pattern whose alternatives bind, a key that only tests its field is compiled with the code around it too
+local function either(b: unknown): string
+    local key = "inner"
+    if b is Box { [key] as _ is string, inner as v } | Point(v, _) then
+        return `{v}`
+    end
+    return "none"
+end
+assert(either(Box("s")) == "s")
+assert(either(Box(1)) == "none")
+assert(either(Point(2, 3)) == "2")
+
+-- in a pattern whose alternatives bind, each key the clauses can't copy runs once, before the test
+class KeyedPair
+    public inner: unknown
+    public other: unknown
+end
+
+local function keyed_once(b: unknown): string
+    local runs = 0
+    local key = "inner"
+    if b is Box { [do runs += 1 give key] as v is number } | KeyedPair { [do runs += 10 give key] as v } then
+        return `{v} {runs}`
+    end
+    return `none {runs}`
+end
+assert(keyed_once(Box(5)) == "5 11")
+assert(keyed_once(KeyedPair { inner = 7, other = 0 }) == "7 11")
+assert(keyed_once(Box("s")) == "none 11")
+
+local function two_names(b: unknown): string
+    local runs = 0
+    if b is KeyedPair { [do runs += 1 give "other"] as .{ x as first, y as second } } | Box { inner as first } then
+        return `{first} {second} {runs}`
+    end
+    return `none {runs}`
+end
+assert(two_names(KeyedPair { inner = 0, other = { x = 1, y = 2 } }) == "1 2 1")
+assert(two_names(Box(3)) == "3 nil 1")
+
 local function aged(p: unknown): string
     return match p
         case is Segment(from is Point(x, y), to is not nil) when x == y then `diagonal from {x}`

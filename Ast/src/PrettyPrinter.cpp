@@ -1945,8 +1945,8 @@ struct Printer
         {
             visualizeAttributesOf(c->attributes, nullptr);
 
-            // Luwu Symbols (rfcs/symbols.md): a symbol after the first in `symbol A, B` shares its keywords
-            bool listed = c->continuesSymbolList;
+            // Luwu Tags (rfcs/tags.md): a tag after the first in `tag A, B` shares its keywords
+            bool listed = c->continuesTagList;
 
             if (c->exported && !listed)
                 writer.keyword("export");
@@ -1960,7 +1960,10 @@ struct Printer
             else
             {
                 writer.advance(c->keywordLocation.begin);
-                writer.keyword(c->isTrait ? "trait" : c->symbolKind != AstSymbolKind::None ? "symbol" : "class");
+                writer.keyword(c->tagKind != AstTagKind::None ? "tag" : c->kindName());
+                // Luwu Tags (rfcs/tags.md): `tag class Name`
+                if (c->tagKind == AstTagKind::Class)
+                    writer.keyword("class");
             }
             writer.advance(c->name->location.begin);
             writer.identifier(c->declaredName());
@@ -2106,6 +2109,12 @@ struct Printer
             auto visualizeNested = [&](const AstClassNestedDeclaration& nested)
             {
                 visualizeClassQualifiers(nested.qualifierLocation, nested.visibility, std::nullopt);
+                // Luwu Enums (rfcs/nested-declarations.md)
+                if (nested.variantLocation || nested.associatedLocation)
+                {
+                    writer.advance(nested.variantLocation ? nested.variantLocation->begin : nested.associatedLocation->begin);
+                    writer.keyword(nested.variantLocation ? "variant" : "associated");
+                }
                 visualizePlacementAndFinal({std::nullopt, nested.placement, nested.placementLocation, nested.inheritPattern, std::nullopt});
                 if (nested.constLocation)
                 {
@@ -2152,8 +2161,8 @@ struct Printer
                 return;
             }
 
-            // Luwu Symbols (rfcs/symbols.md): a bodyless symbol has no `end`
-            if (c->symbolKind != AstSymbolKind::Bodyless)
+            // Luwu Tags (rfcs/tags.md): a bodyless tag has no `end`
+            if (c->tagKind != AstTagKind::Bodyless)
             {
                 writer.newline();
                 writer.keyword("end");
@@ -2327,6 +2336,10 @@ struct Printer
         CommaSeparatorInserter comma(writer);
         for (const AstClassTraitRef& ref : refs)
         {
+            // Luwu Enums (rfcs/nested-declarations.md): a variant's entry for its trait isn't written
+            if (ref.isVariantOf)
+                continue;
+
             comma();
             visualize(*ref.trait);
 

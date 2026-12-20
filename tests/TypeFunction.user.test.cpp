@@ -2542,6 +2542,26 @@ local y: foo<{ a: string }> = "x"
     CHECK(toString(requireType("y"), ToStringOptions{true}) == "string");
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "type_alias_call_that_calls_itself_stops")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    // `b` reduces to `c<T>`, whose body calls `b` again. Each call reduces inside the last, so the check used to overflow
+    // the stack instead of finishing.
+    check(R"(
+type b<T> = c<T>
+
+type function c(a)
+    b(types.newtable())
+end
+
+local x: c<any> = nil :: any
+    )");
+
+    CHECK(requireType("x"));
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "type_alias_implicit_export")
 {
     if (FFlag::DebugLuauForceOldSolver)
@@ -2935,6 +2955,27 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "type_functions_can_mutate_cloned_type_aliase
             return tbl
         end
         local my_tbl: create_table_with_key<> = { key = 123, woof = "woof" }
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// Luwu: type function bodies read type aliases as `any` instead of an error type
+TEST_CASE_FIXTURE(BuiltinsFixture, "type_function_reads_type_alias_as_any")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        type myType = { woof: string }
+
+        type function alias_properties()
+            local alias = myType
+            for _ = 1, 2 do
+                local copied = types.copy(myType)
+                copied:properties()
+            end
+            return alias:properties()
+        end
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);

@@ -492,11 +492,12 @@ print(value, wrongNode, shadow, wrongShadow, unapplied)
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "class_parent_and_children_are_declared")
 {
-    ScopedFastFlag flags[4]{
+    ScopedFastFlag flags[5]{
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
         {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuDeclareStatements, true},
     };
 
     CheckResult result = check(R"(
@@ -509,6 +510,30 @@ local path: class.Path = class.path(List.Node)
 local classes: { class | trait } = path.classes
 local names: { string } = path.names
 print(parent, children, tostring(path), classes, names)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `class.Path` is written with `class type`, so without declare
+// statements the library leaves out `path` and still loads
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_parent_is_declared_without_declare_statements")
+{
+    ScopedFastFlag flags[5]{
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuDeclareStatements, false},
+    };
+
+    CheckResult result = check(R"(
+class List
+    class Node end
+end
+local parent: (class | trait)? = class.parent(List.Node)
+local children: { class | trait } = class.children(List, true)
+print(parent, children)
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
@@ -563,6 +588,115 @@ TEST_CASE_FIXTURE(NestedDeclarationsFixture, "typing_nested_declarations")
     );
     checkTypewriting(
         *this, "", "trait Shape\n    own const Point = class ShapePoint(x: number)\n        label = \"\"\n    end\nend", kTypewriterAfter
+    );
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a class implementing a nested trait gets the members of the
+// traits it needs
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "nested_traits_need_their_outer_trait")
+{
+    CheckResult result = check(R"(
+trait Shape
+    function describe(self): string
+        return "shape"
+    end
+
+    trait Polygon needs Shape
+        class Triangle implements Shape.Polygon end
+    end
+end
+
+local label: string = Shape.Polygon.Triangle():describe()
+print(label)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// Luwu Enums (rfcs/nested-declarations.md): an enum is a trait its variants implement, and a variant enum or trait
+// needs it
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "variants_implement_their_enum")
+{
+    CheckResult result = check(R"(
+enum Shape
+    expect name: string
+
+    function describe(self): string
+        return `shape {self.name}`
+    end
+
+    class Circle(radius: number)
+        name = "circle"
+    end
+
+    enum Polygon
+        class Triangle
+            name = "triangle"
+        end
+    end
+
+    associated class Helper end
+end
+
+trait Error
+    associated enum Blame end
+    variant class NotFound(path: string) end
+end
+
+local shapes: { Shape } = { Shape.Circle(1), Shape.Polygon.Triangle() }
+local label: string = shapes[1]:describe()
+local error: Error = Error.NotFound("a.txt")
+print(label, error, Shape.Helper())
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "only_variants_implement_an_enum")
+{
+    CheckResult result = check(R"(
+enum Shape
+    expect name: string
+
+    class Circle
+        name = "circle"
+    end
+
+    class Square end
+end
+
+class Outside implements Shape
+    name = "outside"
+end
+
+trait Reshaped needs Shape end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+
+    // the variant that doesn't provide what the enum expects
+    CHECK_EQ(result.errors[0].location.begin.line, 8);
+
+    const SealedTraitImplemented* outside = get<SealedTraitImplemented>(result.errors[1]);
+    REQUIRE(outside);
+    CHECK_EQ(outside->user, "Outside");
+    CHECK(outside->traitIsEnum);
+    CHECK_EQ(result.errors[1].location.begin.line, 11);
+
+    const SealedTraitImplemented* reshaped = get<SealedTraitImplemented>(result.errors[2]);
+    REQUIRE(reshaped);
+    CHECK(reshaped->userIsTrait);
+    CHECK_EQ(result.errors[2].location.begin.line, 15);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "typing_enums")
+{
+    checkTypewriting(*this, "", "enum Shape\n    class Circle(radius: number)\n        label = \"\"\n    end\nend", kTypewriterAfter);
+    checkTypewriting(
+        *this, "", "trait Error\n    variant class NotFound(path: string)\n        label = \"\"\n    end\n    associated class Context end\nend", kTypewriterAfter
+    );
+    checkTypewriting(
+        *this, "", "enum Shape\n    associated enum Kind\n        class Round\n            label = \"\"\n        end\n    end\nend", kTypewriterAfter
     );
 }
 

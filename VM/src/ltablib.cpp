@@ -795,6 +795,8 @@ static const luaL_Reg tab_funcs[] = {
 
 int luaopen_table(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     luaL_register(L, LUA_TABLIBNAME, tab_funcs);
 
     if (FFlag::LuwuTableDiscard)

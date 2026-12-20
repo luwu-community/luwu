@@ -77,8 +77,28 @@ assert(class.parent(List.Node) == List)
 assert(class.parent(List) == nil)
 local children = class.children(List)
 assert(#children == 1 and children[1] == List.Node)
-local all = class.children(List, true)
-assert(#all == 2 and all[1] == List.Node and class.name(all[2]) == "Cache")
+-- private nested classes are hidden from reflection outside the class's code, like private fields
+raises(function()
+    return class.children(List, true)
+end, "only code inside 'List' can list its private classes and traits")
+-- a coroutine whose body is the builtin acts for the code that resumed it
+raises(function()
+    return coroutine.wrap(class.children)(List, true)
+end, "only code inside 'List' can list its private classes and traits")
+
+class Vault
+    public class Door
+    end
+
+    private class Key
+    end
+
+    public function nested(): { class | trait }
+        return class.children(Vault, true)
+    end
+end
+local all = Vault.nested()
+assert(#all == 2 and all[1] == Vault.Door and class.name(all[2]) == "Key")
 
 -- siblings and deeper nesting
 class Outer
@@ -226,6 +246,9 @@ trait Health
 
     inherit(traits) class ForTraits
     end
+
+    inherit(objects) class PerObject(public v: number)
+    end
 end
 
 trait Armor needs Health
@@ -241,11 +264,13 @@ raises(function() return Npc.Owned end, "does not have a member named 'Owned'")
 raises(function() return Npc().Points end, "can't reach its static field 'Points'")
 raises(function() return Health.ForClasses end, "is a member of classes implementing trait 'Health'")
 raises(function() return Health.ForTraits end, "is a member of traits that need trait 'Health'")
+assert(Npc().PerObject(4).v == 4 and Npc().PerObject == Npc().PerObject)
+raises(function() return Health.PerObject end, "is a member of objects of classes implementing trait 'Health'")
 raises(function() Health.Owned = Health.Regen end, "is a const field")
 
 -- the class or trait that declares a nested one is its parent, and only that one lists it as a child
 assert(class.parent(Npc.Points) == Health and class.parent(Armor.ForTraits) == Health)
-assert(#class.children(Health) == 5 and #class.children(Npc) == 0 and #class.children(Armor) == 0)
+assert(#class.children(Health) == 6 and #class.children(Npc) == 0 and #class.children(Armor) == 0)
 
 class Box
     static class Lid
@@ -324,5 +349,14 @@ assert(class.name(Group.Name) == "GroupName" and Group.Name(5).value == 5)
 assert(class.parent(Group.Name) == Group and class.parent(Group.In.D) == Group.In)
 assert(not pcall(function() return Group.GroupName end))
 assert(class.name(Group.In.D) == "Deep")
+
+-- a class nested in a nested trait can implement it by its path while the outer trait is still being built
+trait Tree
+    trait Branch
+        class Leaf implements Tree.Branch end
+    end
+end
+
+assert(class.implements(Tree.Branch.Leaf(), Tree.Branch))
 
 return "OK"

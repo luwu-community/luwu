@@ -84,6 +84,7 @@
 //   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK, the `Vec` and `VecDeque` method builtins.
 //   Luwu Integers (rfcs/integers.md): LBF_INTEGER_MODE, LBF_INTEGER_CAST, and LBF_INTEGER_BAND to LBF_INTEGER_BSWAP.
 //   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
+//   Luwu Enums (rfcs/nested-declarations.md): the ENUM, SEALED and VARIANT shape flags.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -513,7 +514,7 @@ enum LuauOpcode
     //    Proto::ownerclass instead (see LBC_SELFCLASS_OWNER). A register always holds a class (the VM asserts it).
     // C: 1 at an inline site of a `:` call, 0 everywhere else; only affects the error message. Luwu Traits
     //    (rfcs/classes/traits.md): LBC_SELFCLASS_CLASSMETHOD in a class method's prologue, where A holds the class itself.
-    //    Luwu Symbols (rfcs/symbols.md): with LBC_SELFCLASS_SYMBOL set for a symbol class's method.
+    //    Luwu Tags (rfcs/tags.md): with LBC_SELFCLASS_TAG set for a tag class's method.
     // AUX: string constant index of the method's name, for the error message
     LOP_CHECKSELFCLASS,
 
@@ -563,9 +564,9 @@ enum LuauOpcode
     //   LBC_NEWOBJECT_APPLY - finishes a POD instance (no `__init`) the ALLOC form started, once the site has stored
     //       its trait fields and defaults: A holds the instance and B its class. AUX is the argument count (0 or 1),
     //       and the table of field values, if AUX is 1, is in A + 1. Applying it can run `__index`.
-    //   LBC_NEWOBJECT_SYMBOL - Luwu Symbols (rfcs/symbols.md): finishes a symbol class's construction after the INIT form
-    //       and its CALL: A holds the object `__init` filled in and B its class, and A gets the symbol holding the
-    //       object's field. AUX is 0. FIELDS and DEFAULT build a symbol class's symbol directly.
+    //   LBC_NEWOBJECT_TAG - Luwu Tags (rfcs/tags.md): finishes a tag class's construction after the INIT form
+    //       and its CALL: A holds the object `__init` filled in and B its class, and A gets the tag holding the
+    //       object's field. AUX is 0. FIELDS and DEFAULT build a tag class's tag directly.
     LOP_NEWOBJECT,
 
     // GETOBJECTMEMBER: read an instance member at a known offset, for a receiver whose class the
@@ -746,6 +747,14 @@ enum LuauOpcode
     // C: position - 1 (0..254)
     LOP_SETPOSITIONAL,
 
+    // NEWTAG: Luwu Tags (rfcs/tags.md): builds a tag of a tag class holding one value, for `Wins(40)` and for what a tag
+    // class's `__wrap` returned. A nil value takes the field's default. The tag is stored in the TValue, so only a
+    // payload that's boxed (luaY_settag) allocates. The compiler emits it only for a tag class it resolved statically.
+    // A: target register
+    // B: register holding the tag class
+    // C: register holding the value
+    LOP_NEWTAG,
+
     // Enum entry for number of opcodes, not a valid opcode by itself!
     LOP__COUNT
 };
@@ -813,7 +822,7 @@ enum LuauResultGetForm
 #define LBC_NEWOBJECT_FIELDS 2
 #define LBC_NEWOBJECT_ALLOC 3
 #define LBC_NEWOBJECT_APPLY 4
-#define LBC_NEWOBJECT_SYMBOL 5
+#define LBC_NEWOBJECT_TAG 5
 
 // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): operand C of LOP_PRESIZETABLE (see LOP_PRESIZETABLE)
 #define LBC_PRESIZE_ITER_ARRAY 0
@@ -856,9 +865,9 @@ enum LuauBytecodeTag
     LBC_CONSTANT_CLASS_SHAPE,
     LBC_CONSTANT_VECTORD,
     LBC_CONSTANT_INTEGER_HEAP,
-    // Luwu Symbols (rfcs/symbols.md): a bodyless symbol's declaration: its name, as a string table index. WIP bytecode
+    // Luwu Tags (rfcs/tags.md): a bodyless tag's declaration: its name, as a string table index. WIP bytecode
     // only.
-    LBC_CONSTANT_SYMBOL,
+    LBC_CONSTANT_TAG,
 
     /** WARNING: This must always be last. */
     LBC_CONSTANT__COUNT
@@ -965,7 +974,7 @@ enum LuwuBytecodeTag
 // Its position, 0 for the first parameter, follows the flags (after the constant default's index, when it has one). A
 // positional pattern `.(a, b)` reads members in that order (LOP_GETPOSITIONAL).
 #define LBC_CLASSMEMBER_POSITIONAL (1 << 14)
-// Luwu Symbols (rfcs/symbols.md): operand C of LOP_GETPOSITIONAL for `x.0`, which reads a symbol's field
+// Luwu Tags (rfcs/tags.md): operand C of LOP_GETPOSITIONAL for `x.0`, which reads a tag's field
 #define LBC_POSITION_ZERO 255
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a const field in a static slot, placed as written, that holds a class or trait
 // declared in the class's body. Giving it its value (LBC_NEWCLASSMEMBER_FIELD) makes the class the nested one's outer
@@ -1052,19 +1061,26 @@ enum LuauClassExpectTarget
 //   reach the class.
 // - EXPECTTARGETS: after the members, the trait lists who may provide its expected members: a count, then a member
 //   index (counting properties, then methods) and a LuauClassExpectTarget for each.
+// - Luwu Enums (rfcs/nested-declarations.md): ENUM: the trait is an enum, which only changes how it's printed.
+// - SEALED: only the trait's variants can implement or need it. Set on an enum and on a variant trait of a sealed one.
+// - VARIANT: the class is a variant of the trait or enum it's declared in. That trait is the first entry of its
+//   `implements` list, or of its `needs` for a variant trait, and the only one it may implement or need while sealed.
 #define LBC_CLASSSHAPE_TRAIT (1 << 0)
 #define LBC_CLASSSHAPE_IMPLEMENTS (1 << 1)
 #define LBC_CLASSSHAPE_EXPECTTARGETS (1 << 2)
+#define LBC_CLASSSHAPE_ENUM (1 << 3)
+#define LBC_CLASSSHAPE_SEALED (1 << 4)
+#define LBC_CLASSSHAPE_VARIANT (1 << 5)
 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the class has a primary
 // constructor. After the expected members' targets, a count of its parameters, then the property index of the field each
 // one fills, in parameter order.
-#define LBC_CLASSSHAPE_PARAMETERS (1 << 3)
+#define LBC_CLASSSHAPE_PARAMETERS (1 << 6)
 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): members in static slots have
 // positions. After the parameters, a count, then a member index (counting properties, then methods) and its position - 1
 // for each. Which values read a member's position follows its placement.
-#define LBC_CLASSSHAPE_STATICPOSITIONS (1 << 4)
-// Luwu Symbols (rfcs/symbols.md): the class is a symbol class, whose values are symbols. The loader registers it.
-#define LBC_CLASSSHAPE_SYMBOL (1 << 5)
+#define LBC_CLASSSHAPE_STATICPOSITIONS (1 << 7)
+// Luwu Tags (rfcs/tags.md): the class is a tag class, whose values are tags. The loader registers it.
+#define LBC_CLASSSHAPE_TAG (1 << 8)
 
 // Luwu Classes (rfcs/classes): operand B of LOP_CHECKSELFCLASS. Instead of naming a register
 // holding the class, take the class from the executing closure's `Proto::ownerclass`.
@@ -1084,9 +1100,9 @@ enum LuauClassExpectTarget
 // Luwu Traits (rfcs/classes/traits.md): operand C of LOP_CHECKSELFCLASS in a class method's prologue (`function f(Self)`),
 // which checks that A holds the class itself rather than one of its objects
 #define LBC_SELFCLASS_CLASSMETHOD 2
-// Luwu Symbols (rfcs/symbols.md): a bit of operand C of LOP_CHECKSELFCLASS: the class is a symbol class, so `self` is a
-// symbol. The check accepts objects of the class either way; the bit tells native code which to test for.
-#define LBC_SELFCLASS_SYMBOL 4
+// Luwu Tags (rfcs/tags.md): a bit of operand C of LOP_CHECKSELFCLASS: the class is a tag class, so `self` is a
+// tag. The check accepts objects of the class either way; the bit tells native code which to test for.
+#define LBC_SELFCLASS_TAG 4
 
 // Type table tags
 enum LuauBytecodeType

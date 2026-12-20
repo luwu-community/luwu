@@ -766,10 +766,10 @@ bb_0:
 }
 
 
-// Luwu Symbols (rfcs/symbols.md): a barrier on a value that may be a symbol calls barrierSymbol on a path of its own, and
+// Luwu Tags (rfcs/tags.md): a barrier on a value that may be a tag calls barrierTag on a path of its own, and
 // the spill there writes lazy restore locations on that path alone. The location has to stay lazy, so the CHECK_GC after
 // the barrier writes it again.
-TEST_CASE_FIXTURE(IrAssemblyFixture, "LazyHintNotMaterializedOnSymbolBarrierPathA64")
+TEST_CASE_FIXTURE(IrAssemblyFixture, "LazyHintNotMaterializedOnTagBarrierPathA64")
 {
     ScopedFastFlag luauCodegenDseRestoreHints{FFlag::LuauCodegenDseRestoreHints, true};
 
@@ -792,7 +792,7 @@ TEST_CASE_FIXTURE(IrAssemblyFixture, "LazyHintNotMaterializedOnSymbolBarrierPath
     build.inst(IrCmd::STORE_DOUBLE, build.vmReg(4), roundtrip);
     build.inst(IrCmd::STORE_TAG, build.vmReg(4), build.constTag(tnumber));
 
-    // an undefined tag may be a symbol's
+    // an undefined tag may be a tag's
     IrOp object = build.inst(IrCmd::LOAD_POINTER, build.vmReg(0));
     build.inst(IrCmd::BARRIER_OBJ, object, build.vmReg(5), build.undef());
 

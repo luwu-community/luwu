@@ -77,6 +77,8 @@ struct WrittenClassModifier
         Expect,
         Target,
         Access,
+        // Luwu Enums (rfcs/nested-declarations.md): `variant` or `associated`
+        Variant,
         Scoped,
         Placement,
         Final,
@@ -378,7 +380,7 @@ private:
 
     // `declared` parses the shape of a `declare class` (see AstStatDeclareClass) and returns the AstStatClass for it.
     // Luwu Traits (rfcs/classes/traits.md): `isTrait` parses `trait Name ... end`, which is a class with trait members.
-    // Luwu Symbols (rfcs/symbols.md): `symbolKind` parses a bodyless `symbol Name` or a symbol class.
+    // Luwu Tags (rfcs/tags.md): `tagKind` parses a bodyless `tag Name` or a tag class.
     AstStat* parseClassStat(
         const Location& start,
         bool exported,
@@ -386,19 +388,20 @@ private:
         const AstArray<AstAttr*>& classAttributes = {nullptr, 0},
         bool declared = false,
         bool isTrait = false,
-        AstSymbolKind symbolKind = AstSymbolKind::None,
+        AstTagKind tagKind = AstTagKind::None,
         AstLocal* outerClassLocal = nullptr,
-        const std::optional<Name>& memberName = std::nullopt
+        const std::optional<Name>& memberName = std::nullopt,
+        bool isEnum = false
     );
 
-    // Luwu Symbols (rfcs/symbols.md): `symbol Name`, `symbol A, B` or `symbol Name(...) ... end`, with the current token
-    // after `symbol`
-    AstStat* parseSymbolStat(const Location& start, bool exported, const Location& symbolLocation, const AstArray<AstAttr*>& attributes);
-    // Luwu Symbols (rfcs/symbols.md): whether the symbol whose name is the current lexeme declares a symbol class
-    bool symbolDeclaresClass();
-    // Luwu Symbols (rfcs/symbols.md): reports the unmatched `end` the chunk stopped at when it follows a bodyless symbol and
-    // functions, which most likely meant to close a symbol class. Returns whether it did.
-    bool reportEndAfterBodylessSymbol(AstStatBlock* chunk);
+    // Luwu Tags (rfcs/tags.md): `tag Name`, `tag A, B` or `tag class Name ... end`, with the current token
+    // after `tag`
+    AstStat* parseTagStat(const Location& start, bool exported, const Location& tagLocation, const AstArray<AstAttr*>& attributes);
+    // Luwu Tags (rfcs/tags.md): whether `tag` declares a tag class, consuming its `class`
+    bool tagClassFollows();
+    // Luwu Tags (rfcs/tags.md): reports the unmatched `end` the chunk stopped at when it follows a bodyless tag and
+    // functions, which most likely meant to close a tag class. Returns whether it did.
+    bool reportEndAfterBodylessTag(AstStatBlock* chunk);
 
     // Luwu Traits (rfcs/classes/traits.md): the entries of an `implements` or `needs` list, after the keyword.
     AstArray<AstClassTraitRef> parseClassTraitRefs(bool allowArgs, AstClassPrimaryConstructor* primaryConstructor);
@@ -411,6 +414,12 @@ private:
     // class or trait body
     bool nestedClassDeclarationFollows();
     bool nestedClassKeywordFollowsEquals();
+    // Luwu Enums (rfcs/nested-declarations.md): makes the variants declared in `cls`'s body implement or need it
+    // (AstStatClass::variantOf), once `cls` is built
+    void markVariants(AstStatClass* cls);
+    // Luwu Enums (rfcs/nested-declarations.md): reports an `implements` or `needs` entry in `root`'s declaration that names
+    // a sealed trait declared there. Given a top-level class or trait.
+    void reportSealedTraitRefs(AstStatClass* root);
 
     // Luwu Traits (rfcs/classes/traits.md): reports a member's modifiers written out of order or twice
     void reportClassModifierOrder(const std::vector<WrittenClassModifier>& written);
@@ -778,12 +787,14 @@ private:
     AstExpr* fieldsCondition(AstLocal* local, const DestructureTarget& target, const Location& location);
     bool fieldsHaveTests(const DestructureTarget& target);
     bool targetBinds(const DestructureTarget& target, AstName name);
+    bool fieldBinds(const DestructureTarget& field, AstName name);
     bool patternBinds(const Pattern& pattern, AstName name);
     AstExpr* makeUnreachable(const Location& location);
     AstExpr* patternValue(AstLocal* local, const Pattern& pattern, AstName name, const Location& location);
     AstExpr* targetValue(AstLocal* local, const DestructureTarget& target, AstName name, const Location& location);
     AstExprMatchPattern* appendAlternativesTest(const Pattern& pattern, AstLocal* local, std::vector<AstStat*>& out, const Location& location);
     void collectBoundNames(const DestructureTarget& target, std::vector<Name>& names);
+    void appendPatternKeys(const DestructureTarget& target, const std::vector<Name>& names, std::vector<AstStat*>& out);
     bool literalPatternFollows();
     std::optional<AstExpr*> parseNothingValue();
     struct PatternBindings;
@@ -1155,6 +1166,9 @@ private:
     unsigned int recursionCounter;
     // Luwu Nested Declarations (rfcs/nested-declarations.md): how many class bodies the declaration being parsed is in
     unsigned int nestedDeclarationDepth;
+    // Luwu Tags (rfcs/tags.md): the name of a tag class written without its `class` (`tag Wins(count) ... end`),
+    // which parseClassStat reports once it knows whether the class has a field
+    std::optional<Location> tagClassWithoutKeyword;
 
     // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): where the expression directly inside the innermost `(` being parsed
     // starts, so a `do` expression can tell it is parenthesized.
@@ -1295,6 +1309,9 @@ private:
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the operands of patterns whose node a pattern's
     // plain-code meaning already uses (useOperand)
     DenseHashSet<AstExpr*> usedPatternOperands{nullptr};
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the hidden local holding each computed key that
+    // appendPatternKeys read once
+    DenseHashMap<AstExpr*, AstLocal*> patternKeyLocals{nullptr};
 
     // Luwu Traits (rfcs/classes/traits.md): the class or trait whose body is being parsed, which `Self` refers to
     struct SelfClassContext

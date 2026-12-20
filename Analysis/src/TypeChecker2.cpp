@@ -3325,6 +3325,17 @@ void TypeChecker2::checkTraitRefs(AstStatClass* stat, const AstArray<AstClassTra
         bool isTraitValue = valueType && valueType->root == builtinTypes->traitType;
         bool isClassValue = valueType && valueType->root == builtinTypes->classType;
 
+        // Luwu Enums (rfcs/nested-declarations.md): only a sealed trait's variants implement or need it, through the entry
+        // the parser gives them
+        if (std::optional<TypeFun> found = ref.isVariantOf ? std::nullopt : scope->lookupTraitRef(ref))
+        {
+            const ExternType* foundType = get<ExternType>(follow(found->type));
+            if (foundType && foundType->traitInfo && foundType->traitInfo->isSealed)
+                reportError(
+                    SealedTraitImplemented{stat->declaredName(), stat->isTrait, foundType->name, foundType->traitInfo->isEnum}, ref.trait->location
+                );
+        }
+
         if (isTraitValue)
             continue;
         else if (isClassValue)
@@ -4035,6 +4046,14 @@ void TypeChecker2::visit(AstStatClass* stat)
                     if (!returnsA(builtinTypes->numberType))
                         reportError(GenericError{format("Metamethod '%s' must return a number", name)}, location);
                     break;
+                }
+
+                // Luwu Tags (rfcs/tags.md): what `__wrap` returns becomes the tag's field, so it has to fit the field's type
+                const AstClassProperty* field = stat->tagKind == AstTagKind::Class && method->functionName == "__wrap" ? stat->tagField() : nullptr;
+                if (ret && field && field->ty)
+                {
+                    const AstExprFunction* fn = method->function;
+                    testIsSubtype(follow(*ret), lookupAnnotation(field->ty), fn->returnAnnotation ? fn->returnAnnotation->location : location);
                 }
             }
         }
@@ -5470,7 +5489,7 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
     if (!number || number->value < 0)
         return false;
 
-    // Luwu Symbols (rfcs/symbols.md): `.0` reads a symbol's field, its first position
+    // Luwu Tags (rfcs/tags.md): `.0` reads a tag's field, its first position
     size_t position = number->value >= 1 ? size_t(number->value) - 1 : 0;
 
     std::vector<TypeId> options;
@@ -5532,15 +5551,15 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
         }
         LUAU_ASSERT(cls);
 
-        // Luwu Symbols (rfcs/symbols.md): a symbol's field is `.0`, and an object's positions start at `.1`. A pattern's
+        // Luwu Tags (rfcs/tags.md): a tag's field is `.0`, and an object's positions start at `.1`. A pattern's
         // first element reads either.
         bool readsZero = number->value == 0;
-        bool onSymbol = luwuNominalKindOf(option) == LuwuNominalKind::Symbol;
-        if (!inPattern && readsZero != onSymbol && data->positionalFields)
+        bool onTag = luwuNominalKindOf(option) == LuwuNominalKind::Tag;
+        if (!inPattern && readsZero != onTag && data->positionalFields)
         {
             PositionalDestructuring error{cls->name, position, data->positionalFields};
             error.zeroOnObject = readsZero;
-            error.positionOnSymbol = onSymbol;
+            error.positionOnTag = onTag;
             reportError(std::move(error), indexExpr->location);
             continue;
         }
@@ -7044,6 +7063,9 @@ static bool isOkToCompare(
     if (NormalizationResult::False != typesHaveIntersection)
         return true;
 
+    if (!normLeft || !normRight)
+        return true;
+
     // We allow anything to be compared to nil or none.
     if (normLeft->isNil() || normRight->isNil() || normLeft->isNone() || normRight->isNone())
         return true;
@@ -7143,8 +7165,8 @@ void TypeChecker2::checkLuwuNominalTypeComparison(AstExprBinary* expr)
     if (!kind || comparedName == kind)
         return;
 
-    // Luwu builtin classes: `typeof` names an object or symbol of a builtin class after its class ("bundle", "vec",
-    // "some"), not "object" or "symbol"
+    // Luwu builtin classes: `typeof` names an object or tag of a builtin class after its class ("bundle", "vec",
+    // "some"), not "object" or "tag"
     bool builtinClassTypeof =
         query->function == "typeof" && isMadeByClass(*nominalKind) && isBuiltinClassTypeofName(std::string(comparedName));
     if (builtinClassTypeof)
@@ -10353,7 +10375,7 @@ bool TypeChecker2::checkIndexTypeFromType(
             else if (auto et = get<ExternType>(tableTy))
             {
                 // Luwu Classes (rfcs/classes): upstream calls a write to a missing property of an extern type
-                // "read-only", since an embedder's type can't grow new properties. For an object, symbol, class or
+                // "read-only", since an embedder's type can't grow new properties. For an object, tag, class or
                 // trait that hides a misspelled field name, so report the field as not found. A vector's members are
                 // read-only.
                 std::optional<LuwuNominalKind> kind = luwuNominalKindOf(tableTy);

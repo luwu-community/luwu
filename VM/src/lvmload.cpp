@@ -9,7 +9,7 @@
 #include "lfunc.h"
 #include "lobject.h"
 #include "lstring.h"
-#include "lsymbol.h"
+#include "ltag.h"
 #include "lvector.h"
 
 #include "lgc.h"
@@ -844,6 +844,10 @@ static int loadsafe(
                 // Luwu Traits (rfcs/classes/traits.md): read by luaR_sealclassshape below
                 lco->istrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
                 lco->traitspending = (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS) != 0;
+                // Luwu Enums (rfcs/nested-declarations.md): read by luaR_collecttraits
+                lco->isenum = (shapeFlags & LBC_CLASSSHAPE_ENUM) != 0;
+                lco->issealed = (shapeFlags & LBC_CLASSSHAPE_SEALED) != 0;
+                lco->isvariant = (shapeFlags & LBC_CLASSSHAPE_VARIANT) != 0;
 
 
                 // A reserved `__init` goes before the members only the class value can read (luaR_isclassonly),
@@ -972,11 +976,11 @@ static int loadsafe(
 
                 luaR_buildpositions(L, lco, hasPrimaryInit && !lco->istrait);
 
-                // Luwu Symbols (rfcs/symbols.md): its field is the first property, when it has one
-                if (shapeFlags & LBC_CLASSSHAPE_SYMBOL)
+                // Luwu Tags (rfcs/tags.md): its field is the first property, when it has one
+                if (shapeFlags & LBC_CLASSSHAPE_TAG)
                 {
                     TString* field = numProperties > 0 ? lco->offsettomember[0] : NULL;
-                    lco->symbolid = luaY_register(L, lco->name, field, lco, /* pinned= */ false);
+                    lco->tagid = luaY_register(L, lco->name, field, lco, /* pinned= */ false);
                 }
 
                 luaR_sealclassshape(L, lco);
@@ -1012,15 +1016,15 @@ static int loadsafe(
                 break;
             }
 
-            case LBC_CONSTANT_SYMBOL:
+            case LBC_CONSTANT_TAG:
             {
-                // Luwu Symbols (rfcs/symbols.md): loading a chunk declares its bodyless symbols, each load anew. The
-                // constant is the symbol without a payload.
+                // Luwu Tags (rfcs/tags.md): loading a chunk declares its bodyless tags, each load anew. The
+                // constant is the tag without a payload.
                 uint32_t nameid = readVarInt(data, size, offset);
                 LUAU_ASSERT(nameid >= 1 && nameid <= strings.count);
 
                 int id = luaY_register(L, strings.data[nameid - 1], NULL, NULL, /* pinned= */ false);
-                luaY_setsymbol(L, &p->k[j], id, NULL);
+                luaY_settag(L, &p->k[j], id, NULL);
                 break;
             }
 

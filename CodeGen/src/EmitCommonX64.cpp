@@ -251,13 +251,13 @@ void checkObjectBarrierConditions(
     IrOp raOp,
     int ratag,
     Label& skip,
-    Label& symbol
+    Label& tagPath
 )
 {
-    // Luwu Symbols (rfcs/symbols.md): a symbol's tag is right below the GC types, and it goes to `symbol` once the
+    // Luwu Tags (rfcs/tags.md): LUA_TTAG is right below the GC types, and it goes to `tagPath` once the
     // object is black
     OperandX64 tag = noreg;
-    if (ratag == -1 || !needsBarrier(ratag) || maybeSymbol(ratag))
+    if (ratag == -1 || !needsBarrier(ratag) || maybeTag(ratag))
     {
         if (raOp.kind == IrOpKind::Inst)
         {
@@ -273,8 +273,8 @@ void checkObjectBarrierConditions(
     // Barrier should've been optimized away if we know that it's not collectable, checking for correctness
     if (ratag == -1 || !needsBarrier(ratag))
     {
-        // iscollectable(ra), or a symbol
-        build.cmp(tag, LUA_TSYMBOL);
+        // iscollectable(ra), or a tag
+        build.cmp(tag, LUA_TTAG);
         build.jcc(ConditionX64::Less, skip);
     }
 
@@ -282,18 +282,18 @@ void checkObjectBarrierConditions(
     build.test(byte[object + offsetof(GCheader, marked)], bitmask(BLACKBIT));
     build.jcc(ConditionX64::Zero, skip);
 
-    if (ratag == LUA_TSYMBOL || ratag == LUA_TGCSYMBOL)
+    if (ratag == LUA_TTAG || ratag == LUA_TGCTAG)
     {
-        build.jmp(symbol);
+        build.jmp(tagPath);
         return;
     }
 
     if (ratag == -1)
     {
-        build.cmp(tag, LUA_TSYMBOL);
-        build.jcc(ConditionX64::Equal, symbol);
-        build.cmp(tag, LUA_TGCSYMBOL);
-        build.jcc(ConditionX64::Equal, symbol);
+        build.cmp(tag, LUA_TTAG);
+        build.jcc(ConditionX64::Equal, tagPath);
+        build.cmp(tag, LUA_TGCTAG);
+        build.jcc(ConditionX64::Equal, tagPath);
     }
 
     // iswhite(gcvalue(ra))
@@ -313,10 +313,10 @@ void checkObjectBarrierConditions(
 void callBarrierObject(IrRegAllocX64& regs, AssemblyBuilderX64& build, RegisterX64 object, IrOp objectOp, RegisterX64 ra, IrOp raOp, int ratag)
 {
     Label skip;
-    Label symbol;
+    Label tagPath;
 
     ScopedRegX64 tmp{regs, SizeX64::qword};
-    checkObjectBarrierConditions(build, tmp.reg, object, ra, raOp, ratag, skip, symbol);
+    checkObjectBarrierConditions(build, tmp.reg, object, ra, raOp, ratag, skip, tagPath);
 
     {
         ScopedSpills spillGuard(regs);
@@ -328,17 +328,17 @@ void callBarrierObject(IrRegAllocX64& regs, AssemblyBuilderX64& build, RegisterX
         callWrap.call(qword[rNativeContext + offsetof(NativeContext, luaC_barrierf)]);
     }
 
-    callBarrierSymbol(regs, build, ra, raOp, ratag, skip, symbol);
+    callBarrierTag(regs, build, ra, raOp, ratag, skip, tagPath);
     build.setLabel(skip);
 }
 
-void callBarrierSymbol(IrRegAllocX64& regs, AssemblyBuilderX64& build, RegisterX64 ra, IrOp raOp, int ratag, Label& skip, Label& symbol)
+void callBarrierTag(IrRegAllocX64& regs, AssemblyBuilderX64& build, RegisterX64 ra, IrOp raOp, int ratag, Label& skip, Label& tagPath)
 {
-    if (!maybeSymbol(ratag))
+    if (!maybeTag(ratag))
         return;
 
     build.jmp(skip);
-    build.setLabel(symbol);
+    build.setLabel(tagPath);
 
     ScopedSpills spillGuard(regs);
 
@@ -370,7 +370,7 @@ void callBarrierSymbol(IrRegAllocX64& regs, AssemblyBuilderX64& build, RegisterX
         callWrap.addArgument(SizeX64::dword, luauConstantTag(vmConstOp(raOp)));
     }
 
-    callWrap.call(qword[rNativeContext + offsetof(NativeContext, barrierSymbol)]);
+    callWrap.call(qword[rNativeContext + offsetof(NativeContext, barrierTag)]);
 }
 
 void callBarrierTableFast(IrRegAllocX64& regs, AssemblyBuilderX64& build, RegisterX64 table, IrOp tableOp)

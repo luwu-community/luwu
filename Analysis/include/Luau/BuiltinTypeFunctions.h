@@ -53,7 +53,7 @@ struct BuiltinTypeFunctions
     // Luwu Integers (rfcs/integers.md): `integer<T>` when `T` isn't known yet where it's written
     TypeFunction integerFunc;
     TypeFunction classFunc;
-    // Luwu Symbols (rfcs/symbols.md): `typevalue<T>` is the type of the value that describes T at runtime, what a
+    // Luwu Tags (rfcs/tags.md): `typevalue<T>` is the type of the value that describes T at runtime, what a
     // container of T holds in `v.type`
     TypeFunction typevalueFunc;
 
