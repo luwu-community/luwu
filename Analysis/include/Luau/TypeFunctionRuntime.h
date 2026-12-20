@@ -326,6 +326,9 @@ struct TypeFunctionRuntime
     // Type builder, valid for the duration of a single evaluation
     TypeFunctionRuntimeBuilderState* runtimeBuilder = nullptr;
 
+    // How many calls of type aliases from type functions are being reduced inside each other
+    int aliasCallDepth = 0;
+
 private:
     void prepareState();
 };
