@@ -293,6 +293,39 @@ static uint32_t classScopedValueSlot(AstStatClass* decl, const AstClassProperty*
     return 0;
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `Outer.Inner` as a dotted name, or nullopt for any other
+// expression
+static std::optional<std::string> dottedGlobalName(AstExpr* expr)
+{
+    if (AstExprGlobal* global = expr->as<AstExprGlobal>())
+        return std::string(global->name.value);
+
+    AstExprIndexName* index = expr->as<AstExprIndexName>();
+    std::optional<std::string> prefix = index && index->op == '.' ? dottedGlobalName(index->expr) : std::nullopt;
+    if (!prefix)
+        return std::nullopt;
+
+    return *prefix + "." + index->index.value;
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): the class `decl` is nested in that an `implements` or `needs`
+// entry names by its path (`implements Outer.Inner`), or nullptr. The entry reads that class's binding (classLocals): the
+// member only gets the class once the class is built, which is after the classes nested in it are.
+static const AstStatClass* enclosingClassNamed(AstExpr* expr, const AstStatClass* decl)
+{
+    if (!expr->is<AstExprIndexName>())
+        return nullptr;
+
+    std::optional<std::string> path = dottedGlobalName(expr);
+    for (const AstStatClass* outer = decl->outerClass; path && outer; outer = outer->outerClass)
+    {
+        if (*path == outer->name->name.value)
+            return outer;
+    }
+
+    return nullptr;
+}
+
 struct Compiler
 {
     struct RegScope;
@@ -5992,6 +6025,10 @@ struct Compiler
         checkConstant(shape.className, decl->name->location);
         shape.isTrait = decl->isTrait;
         shape.implementsTraits = decl->implements.size > 0;
+        // Luwu Enums (rfcs/nested-declarations.md): the parser put a variant's trait first in its list
+        shape.isEnum = decl->isEnum;
+        shape.isSealed = decl->isSealed();
+        shape.isVariant = decl->variantOf != nullptr;
 
         // non-null when this class's field defaults are all compile-time constants (see below)
         const std::vector<AstExpr*>* podConstDefaults = classPodConstDefaults.find(decl);
@@ -6531,7 +6568,16 @@ struct Compiler
             uint8_t traitRegs = allocReg(decl, unsigned(count * 2));
 
             for (size_t i = 0; i < count; ++i)
-                compileExprTemp(decl->implements.data[i].trait, uint8_t(traitRegs + i));
+            {
+                AstExpr* trait = decl->implements.data[i].trait;
+                if (const AstStatClass* outer = enclosingClassNamed(trait, decl))
+                {
+                    AstExprGlobal binding(trait->location, outer->name->name);
+                    compileExprGlobal(&binding, uint8_t(traitRegs + i));
+                }
+                else
+                    compileExprTemp(trait, uint8_t(traitRegs + i));
+            }
 
             for (size_t i = 0; i < count; ++i)
                 bytecode.emitAD(LOP_LOADN, uint8_t(traitRegs + count + i), int16_t(decl->implements.data[i].args.size));
@@ -11622,7 +11668,11 @@ struct Compiler
             {
                 std::vector<AstExpr*> needed;
                 for (const AstClassTraitRef& ref : node->needs)
-                    needed.push_back(allocator.alloc<AstExprGroup>(ref.location, ref.trait));
+                {
+                    const AstStatClass* outer = enclosingClassNamed(ref.trait, node);
+                    AstExpr* trait = outer ? allocator.alloc<AstExprGlobal>(ref.trait->location, outer->name->name) : ref.trait;
+                    needed.push_back(allocator.alloc<AstExprGroup>(ref.location, trait));
+                }
 
                 AstExprFunction* fn = buildReturningFunction(node, node->location, needed, "__needs");
 

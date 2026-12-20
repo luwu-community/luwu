@@ -224,6 +224,7 @@ private:
     void visitType(AstTypeReference* r);
     void visitType(AstTypeTable* t);
     void visitType(AstTypeFunction* f);
+    void visitErrorHint(AstType* errorHint);
     void visitType(AstTypeTypeof* t);
     void visitType(AstTypeUnion* u);
     void visitType(AstTypeIntersection* i);
