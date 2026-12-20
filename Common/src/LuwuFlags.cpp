@@ -36,6 +36,6 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuBundles)
 LUAU_FASTFLAGVARIABLE(DebugLuwuEncourageInline)
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): types, classes and traits declared inside class and trait
-// bodies, type entries in table types and dotted type declarations. In progress, so a Debug flag; while it is on, the
-// compiler emits WIP bytecode (version 200) for nested classes.
+// bodies, type entries in table types, dotted type declarations, and enums and `variant`. In progress, so a Debug flag;
+// while it is on, the compiler emits WIP bytecode (version 200) for nested classes and enums.
 LUAU_FASTFLAGVARIABLE(DebugLuwuNestedDeclarations)

@@ -2008,6 +2008,17 @@ struct ErrorConverter
         return e.message;
     }
 
+    std::string operator()(const SealedTraitImplemented& e) const
+    {
+        return format(
+            "'%s' can't %s %s '%s': only the variants declared in its body can",
+            e.user.c_str(),
+            e.userIsTrait ? "need" : "implement",
+            e.traitIsEnum ? "enum" : "trait",
+            e.trait.c_str()
+        );
+    }
+
     std::string operator()(const NoTypeUse& e) const
     {
         Helpifier helpifier{e.showHelp};
@@ -2544,6 +2555,11 @@ bool LoopVariableMistake::Fix::operator==(const Fix& rhs) const
 bool LoopVariableMistake::operator==(const LoopVariableMistake& rhs) const
 {
     return message == rhs.message && fix == rhs.fix;
+}
+
+bool SealedTraitImplemented::operator==(const SealedTraitImplemented& rhs) const
+{
+    return user == rhs.user && userIsTrait == rhs.userIsTrait && trait == rhs.trait && traitIsEnum == rhs.traitIsEnum;
 }
 
 bool NoTypeUse::operator==(const NoTypeUse& rhs) const
@@ -3147,7 +3163,7 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
                        std::is_same_v<T, LuaIntegerUse>)
     {
     }
-    else if constexpr (std::is_same_v<T, LoopVariableMistake>)
+    else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, SealedTraitImplemented>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)
