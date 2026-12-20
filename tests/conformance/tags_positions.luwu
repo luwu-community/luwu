@@ -12,7 +12,7 @@ tag class Meters(value: number)
     end
 end
 
-tag Secret private (
+tag class Secret private (
     private code: number
 )
     public static function make(code: number): Secret

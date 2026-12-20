@@ -71,24 +71,26 @@ end
 
 -- the traceback of a caught error reaches the catching frame when tail calls replaced frames between it and the error
 do
-    local function boom()
+    -- table fields, so -O2 doesn't inline the frames the traceback has to show
+    local t = {}
+    function t.boom()
         error("x")
     end
-    local function mid3()
-        boom()
+    function t.mid3()
+        t.boom()
         return 1
     end
-    local function mid2()
-        return mid3()
+    function t.mid2()
+        return t.mid3()
     end
-    local function mid1()
-        return mid2()
+    function t.mid1()
+        return t.mid2()
     end
-    local function outer()
-        local r = try mid1()
+    function t.outer()
+        local r = try t.mid1()
         return r
     end
-    local traceback = outer().traceback
+    local traceback = t.outer().traceback
     assert(string.find(traceback, "function outer"), traceback)
 end
 
