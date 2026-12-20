@@ -36,3 +36,4 @@ __pycache__
 /.luaurc
 # scratch/working notes: anything *ignore.* stays out of version control
 *ignore.*
+/fuzz_failures/
