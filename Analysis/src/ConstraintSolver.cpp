@@ -3494,6 +3494,22 @@ bool ConstraintSolver::tryDispatch(const PushTypeConstraint& c, NotNull<const Co
     return true;
 }
 
+// Whether following the tables of `ty`'s metatables, a metatable whose table is another metatable, leads back to one of
+// them. `x = setmetatable(setmetatable(x, {}), {})` with `x` unknown makes such a cycle.
+static bool metatableTablesCycle(TypeId ty)
+{
+    DenseHashSet<TypeId> seen{nullptr};
+    while (const MetatableType* metatable = get<MetatableType>(ty))
+    {
+        if (seen.contains(ty))
+            return true;
+
+        seen.insert(ty);
+        ty = follow(metatable->table);
+    }
+    return false;
+}
+
 bool ConstraintSolver::tryDispatchIterableTable(TypeId iteratorTy, const IterableConstraint& c, NotNull<const Constraint> constraint, bool force)
 {
     iteratorTy = follow(iteratorTy);
@@ -3684,8 +3700,9 @@ bool ConstraintSolver::tryDispatchIterableTable(TypeId iteratorTy, const Iterabl
     {
         // If the metatable does not contain a `__iter` metamethod, then we iterate over the table part of the metatable.
         // Upstream 0.749 (LuauIterableMetatableSelfReference): a degenerate metatable whose table is the type itself
-        // (`x = setmetatable(x, {})` with `x` unknown) would recurse until the stack overflows.
-        if (follow(iteratorMetatable->table) == iteratorTy)
+        // (`x = setmetatable(x, {})` with `x` unknown) would recurse until the stack overflows, and so would a longer
+        // cycle through metatables whose tables are metatables.
+        if (metatableTablesCycle(iteratorTy))
         {
             unpack(builtinTypes->errorType);
             return true;
