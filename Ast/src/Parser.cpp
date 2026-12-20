@@ -108,6 +108,8 @@ const LuwuFeature kClassesFeature{"classes", /* plural= */ true, "LuwuClasses"};
 // Luwu Nested Declarations (rfcs/nested-declarations.md): types, classes and traits declared in class and trait bodies,
 // type entries in table types and dotted type declarations
 const LuwuFeature kNestedDeclarationsFeature{"nested declarations", /* plural= */ true, "DebugLuwuNestedDeclarations"};
+// Luwu Enums (rfcs/nested-declarations.md): `enum Name`, a trait that only the variants declared in its body implement
+const LuwuFeature kEnumsFeature{"enums", /* plural= */ true, "DebugLuwuNestedDeclarations"};
 const LuwuFeature kDefaultArgumentsFeature{"default arguments", /* plural= */ true, "LuwuDefaultArguments"};
 // Luwu Export Values (rfcs/export-values.md): exporting values (`export x = v`, `export function`). Upstream only has
 // them behind LuauExportValueSyntax, which its library and Roblox leave off, so they're Luwu's. `export type` is ordinary
@@ -275,7 +277,8 @@ const char* classExpectTargetText(AstClassExpectTarget target)
 const char* const kConstFunctionError = "Functions in a %s are always const; remove 'const' here";
 
 const char* const kClassModifierOrder =
-    "expect, 'class to implement' or 'trait to implement', public or private, scoped, shared, static or own, final, const";
+    "expect, 'class to implement' or 'trait to implement', public or private, variant or associated, scoped, shared, static or own, final, "
+    "const";
 
 // Only ask this from a position that is unambiguously a field or a function, so the caller's message
 // can say which one it is.
@@ -1275,6 +1278,12 @@ AstStat* Parser::parseStat()
         return parseClassType(start, expr->location, /* exported= */ false, /* isTrait= */ true);
     if (ident == "trait" && traitsEnabled() && lexer.current().type == Lexeme::Name)
         return parseClassStat(start, /* exported= */ false, start, {nullptr, 0}, /* declared= */ false, /* isTrait= */ true);
+    // Luwu Enums (rfcs/nested-declarations.md): `enum Name`. No statement starts with a name followed by another, so a
+    // variable named `enum` keeps working.
+    if (ident == "enum" && traitsEnabled() && lexer.current().type == Lexeme::Name)
+        return parseClassStat(
+            start, /* exported= */ false, start, commentAttributes, /* declared= */ false, /* isTrait= */ true, nullptr, std::nullopt, /* isEnum= */ true
+        );
 
     if (ident == "export")
     {
@@ -1326,9 +1335,9 @@ AstStat* Parser::parseStat()
         {
             Lexeme current = lexer.current();
 
-            // Luwu Traits (rfcs/classes/traits.md): `export trait Name`
-            bool exportsTrait = current.type == Lexeme::Name && AstName(current.name) == "trait" && traitsEnabled() &&
-                                lexer.lookahead().type == Lexeme::Name;
+            // Luwu Traits (rfcs/classes/traits.md): `export trait Name`. Luwu Enums (rfcs/nested-declarations.md): `export enum Name`
+            bool exportsTrait = current.type == Lexeme::Name && (AstName(current.name) == "trait" || AstName(current.name) == "enum") &&
+                                traitsEnabled() && lexer.lookahead().type == Lexeme::Name;
 
             if (current.type == Lexeme::ReservedLocal || current.type == Lexeme::ReservedFunction ||
                 (current.type == Lexeme::Name && AstName(current.name) == "const") ||
@@ -2702,6 +2711,14 @@ AstStat* Parser::parseAttributeStat()
             {
                 validateAttributeContexts(attributes, AstAttr::Context::Class);
                 return parseClassStat(attributeStart, /* exported= */ false, expr->location, attributes, /* declared= */ false, /* isTrait= */ true);
+            }
+
+            if (ident == "enum" && traitsEnabled() && lexer.current().type == Lexeme::Name)
+            {
+                validateAttributeContexts(attributes, AstAttr::Context::Class);
+                return parseClassStat(
+                    attributeStart, /* exported= */ false, expr->location, attributes, /* declared= */ false, /* isTrait= */ true, nullptr, std::nullopt, true
+                );
             }
 
             // The expression is already consumed, so name what was attributed rather than quoting a
@@ -4100,7 +4117,7 @@ bool Parser::nestedClassDeclarationFollows()
         return false;
 
     AstName word(current.name);
-    return word == "type" || word == "class" || (word == "trait" && traitsEnabled());
+    return word == "type" || word == "class" || ((word == "trait" || word == "enum") && traitsEnabled());
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): `= class Name` or `= trait Name` in a class body, at the `=`
@@ -4111,7 +4128,140 @@ bool Parser::nestedClassKeywordFollowsEquals()
         return false;
 
     AstName word(next.name);
-    return word == "class" || (word == "trait" && traitsEnabled());
+    return word == "class" || ((word == "trait" || word == "enum") && traitsEnabled());
+}
+
+void Parser::markVariants(AstStatClass* cls)
+{
+    if (!cls->isTrait)
+        return;
+
+    bool variantWritten = false;
+    for (const AstClassNestedDeclaration& nested : cls->nestedDeclarations)
+        variantWritten = variantWritten || nested.variantLocation;
+
+    // the entry names the outer trait by its path: `Outer.Inner`
+    std::string path = cls->name->name.value;
+
+    for (const AstClassNestedDeclaration& nested : cls->nestedDeclarations)
+    {
+        AstStatClass* variant = nested.classDecl;
+        if (!variant)
+            continue;
+
+        bool saysWhich = nested.variantLocation || nested.associatedLocation;
+        if (variantWritten && !saysWhich)
+            report(
+                variant->keywordLocation,
+                "Write 'variant' or 'associated' before %s '%s': %s '%s' writes 'variant' on a declaration, so every class, trait and enum "
+                "in it says which it is",
+                variant->kindName(),
+                variant->declaredName(),
+                cls->kindName(),
+                cls->declaredName()
+            );
+
+        bool isVariant = nested.variantLocation || (cls->isEnum && !nested.associatedLocation);
+        if (!isVariant)
+            continue;
+
+        Location location = nested.variantLocation ? *nested.variantLocation : variant->keywordLocation;
+        AstArray<AstClassTraitRef>& refs = variant->isTrait ? variant->needs : variant->implements;
+
+        for (const AstClassTraitRef& ref : refs)
+        {
+            if (classRefName(ref.trait) == path)
+                report(
+                    ref.trait->location,
+                    "Remove '%s' from this list: a variant of %s '%s' %s it already",
+                    path.c_str(),
+                    cls->kindName(),
+                    cls->declaredName(),
+                    variant->isTrait ? "needs" : "implements"
+                );
+        }
+
+        AstExpr* trait = nullptr;
+        size_t partStart = 0;
+        while (partStart <= path.size())
+        {
+            size_t dot = path.find('.', partStart);
+            size_t partEnd = dot == std::string::npos ? path.size() : dot;
+            AstName part = names.getOrAdd(path.substr(partStart, partEnd - partStart).c_str());
+
+            if (!trait)
+                trait = allocator.alloc<AstExprGlobal>(location, part);
+            else
+                trait = allocator.alloc<AstExprIndexName>(location, trait, part, location, location.begin, '.');
+
+            partStart = partEnd + 1;
+        }
+
+        AstClassTraitRef ref;
+        ref.trait = trait;
+        ref.location = location;
+        ref.isVariantOf = true;
+
+        AstClassTraitRef* entries = static_cast<AstClassTraitRef*>(allocator.allocate(sizeof(AstClassTraitRef) * (refs.size + 1)));
+        new (entries) AstClassTraitRef(ref);
+        std::uninitialized_copy(refs.begin(), refs.end(), entries + 1);
+        refs = AstArray<AstClassTraitRef>{entries, refs.size + 1};
+        variant->variantOf = cls;
+    }
+}
+
+void Parser::reportSealedTraitRefs(AstStatClass* root)
+{
+    std::vector<AstStatClass*> declarations{root};
+    for (size_t i = 0; i < declarations.size(); ++i)
+    {
+        for (const AstClassNestedDeclaration& nested : declarations[i]->nestedDeclarations)
+        {
+            if (nested.classDecl)
+                declarations.push_back(nested.classDecl);
+        }
+    }
+
+    for (AstStatClass* decl : declarations)
+    {
+        const AstArray<AstClassTraitRef>& refs = decl->isTrait ? decl->needs : decl->implements;
+        const char* verb = decl->isTrait ? "need" : "implement";
+
+        for (const AstClassTraitRef& ref : refs)
+        {
+            std::optional<std::string> named = ref.isVariantOf ? std::nullopt : classRefName(ref.trait);
+            auto sealed = std::find_if(
+                declarations.begin(),
+                declarations.end(),
+                [&](AstStatClass* candidate)
+                {
+                    return named == candidate->name->name.value && candidate->isSealed();
+                }
+            );
+            if (sealed == declarations.end())
+                continue;
+
+            const char* kind = (*sealed)->kindName();
+            if (decl->outerClass == *sealed)
+                report(
+                    ref.trait->location,
+                    "Make '%s' a variant instead: only the variants declared in %s '%s' can %s it",
+                    decl->declaredName(),
+                    kind,
+                    (*sealed)->declaredName(),
+                    verb
+                );
+            else
+                report(
+                    ref.trait->location,
+                    "'%s' can't %s %s '%s': only the variants declared in its body can",
+                    decl->declaredName(),
+                    verb,
+                    kind,
+                    (*sealed)->declaredName()
+                );
+        }
+    }
 }
 
 bool Parser::classBodyLooksLikeStatement(const Location& classStart)
@@ -4168,7 +4318,7 @@ bool Parser::classBodyLooksLikeStatement(const Location& classStart)
     if (implementTargetFollows)
         return false;
 
-    return ident == "class" || ident == "export" || ident == "type" || (ident == "trait" && traitsEnabled());
+    return ident == "class" || ident == "export" || ident == "type" || ((ident == "trait" || ident == "enum") && traitsEnabled());
 }
 
 AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
@@ -4421,17 +4571,21 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     bool declared,
     bool isTrait,
     AstLocal* outerClassLocal,
-    const std::optional<Name>& memberName
+    const std::optional<Name>& memberName,
+    bool isEnum
 )
 {
     LUAU_ASSERT(FFlag::LuwuClasses);
     LUAU_ASSERT(!isTrait || FFlag::LuwuTraits);
+    LUAU_ASSERT(!isEnum || isTrait);
     size_t errorsBeforeClass = parseErrors.size();
     // what the declaration is called in messages
-    const char* kind = isTrait ? "trait" : "class";
+    const char* kind = isEnum ? "enum" : isTrait ? "trait" : "class";
 
     if (!isTrait)
         checkLuwuFeature(classKeywordLocation, kClassesFeature, /* enabled= */ true);
+    else if (isEnum)
+        checkLuwuFeature(classKeywordLocation, kEnumsFeature, FFlag::DebugLuwuNestedDeclarations);
 
     std::optional<Name> name = parseNameOpt("type name");
 
@@ -5026,6 +5180,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         std::optional<Location> scopedLocation;
         std::optional<Location> finalLocation;
         std::optional<Location> constLocation;
+        // Luwu Enums (rfcs/nested-declarations.md): AstClassNestedDeclaration::variantLocation and associatedLocation
+        std::optional<Location> variantLocation;
+        std::optional<Location> associatedLocation;
 
         // how messages name the member's placement modifier
         auto placementText = [&]() -> std::string
@@ -5272,6 +5429,16 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 if (!finalLocation)
                     finalLocation = location;
             }
+            // Luwu Enums (rfcs/nested-declarations.md): `variant` and `associated` before a declaration. Either word
+            // followed by a member is a modifier. A field with either name is written with a type or another modifier
+            // (`variant: Kind`).
+            else if (FFlag::DebugLuwuNestedDeclarations && (word == "variant" || word == "associated"))
+            {
+                written.push_back({WrittenClassModifier::Variant, word.value, location});
+                std::optional<Location>& slot = word == "variant" ? variantLocation : associatedLocation;
+                if (!variantLocation && !associatedLocation)
+                    slot = location;
+            }
             else if (word == "const" && lexer.lookahead().type == Lexeme::Name)
             {
                 written.push_back({WrittenClassModifier::Const, "const", location});
@@ -5313,7 +5480,19 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (constLocation && declaresType)
                 report(*constLocation, "Remove 'const': types are always immutable");
 
+            // Luwu Enums (rfcs/nested-declarations.md): a class, trait or enum declared in an enum is a variant unless it's
+            // written `associated`, and one declared in a trait only when it's written `variant`
+            std::optional<Location> variantWord = variantLocation ? variantLocation : associatedLocation;
+            const char* variantText = variantLocation ? "variant" : "associated";
+            bool takesVariantWord = isTrait && !declaresType;
+            if (variantWord && declaresType)
+                report(*variantWord, "Remove '%s': a type is never a variant", variantText);
+            else if (variantWord && !isTrait)
+                report(*variantWord, "Remove '%s': only traits and enums have variants", variantText);
+
             AstClassNestedDeclaration nested;
+            nested.variantLocation = takesVariantWord ? variantLocation : std::nullopt;
+            nested.associatedLocation = takesVariantWord ? associatedLocation : std::nullopt;
             nested.qualifierLocation = qualifierLocation;
             nested.visibility = visibility;
             nested.placement = placement;
@@ -5332,6 +5511,17 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 );
             nested.isConst = declaresType || !placementWritten || constLocation.has_value();
             nested.constLocation = declaresType ? std::nullopt : constLocation;
+
+            // Luwu Enums (rfcs/nested-declarations.md): a variant is always an `own const` member. Writing `own const`
+            // restates it, and any other placement is an error.
+            bool isVariant = takesVariantWord && (variantLocation || (isEnum && !associatedLocation));
+            bool writesOwnConst = placement == AstClassMemberPlacement::TraitOnly && !inheritPattern && constLocation;
+            if (isVariant && placementWritten && !writesOwnConst)
+                report(
+                    inheritPattern ? inheritPattern->location : *placementLocation,
+                    "Remove '%s': a variant is always an 'own const' member",
+                    placementText().c_str()
+                );
 
             Location nameLocation;
             AstName declaredName;
@@ -5370,7 +5560,15 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     );
 
                 AstStat* stat = parseClassStat(
-                    declarationStart, /* exported= */ false, keywordLocation, {nullptr, 0}, declared, word == "trait", nameLocal, renamedMember
+                    declarationStart,
+                    /* exported= */ false,
+                    keywordLocation,
+                    {nullptr, 0},
+                    declared,
+                    word == "trait" || word == "enum",
+                    nameLocal,
+                    renamedMember,
+                    word == "enum"
                 );
                 nestedDeclarationDepth--;
                 nested.classDecl = stat->as<AstStatClass>();
@@ -5417,6 +5615,23 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             parseNestedDeclaration(std::nullopt, std::nullopt);
             continue;
         }
+
+        // Luwu Enums (rfcs/nested-declarations.md): `variant` and `associated` only go before a declaration
+        auto reportMisplacedVariantWord = [&](bool beforeField)
+        {
+            std::optional<Location> variantWord = variantLocation ? variantLocation : associatedLocation;
+            const char* text = variantLocation ? "variant" : "associated";
+            if (variantWord && beforeField)
+                report(
+                    *variantWord,
+                    "Write '%s: T' to declare a field named '%s'. As a modifier, '%s' only goes before a class, trait or enum",
+                    text,
+                    text,
+                    text
+                );
+            else if (variantWord)
+                report(*variantWord, "Remove '%s': only a class, trait or enum can be a variant", text);
+        };
 
         if (expectLocation && !isTrait)
             report(*expectLocation, "Only traits can 'expect' members");
@@ -5487,6 +5702,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 continue;
         }
 
+        if (lexer.current().type == Lexeme::ReservedFunction)
+            reportMisplacedVariantWord(/* beforeField= */ false);
+
         // Luwu Classes (rfcs/classes): anything but `function` starts a property, qualified or not
         // (upstream requires a qualifier here); whether the class needed qualifiers is checked after
         // the class body.
@@ -5519,6 +5737,17 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             }
             if (scopedInClass && !qualifiedTrait)
                 reportScopedInClass(*propName, /* isFunction= */ false);
+
+            // Luwu Enums (rfcs/nested-declarations.md): a declaration still being typed after `variant` (`variant cla`, a
+            // name without a type or value) gets one error and no field
+            std::optional<Location> variantWord = variantLocation ? variantLocation : associatedLocation;
+            bool declarationBeingTyped = variantWord && !qualifiedTrait && lexer.current().type != ':' && lexer.current().type != '=';
+            if (declarationBeingTyped)
+            {
+                report(*variantWord, "Expected a class, trait or enum declaration after '%s'", variantLocation ? "variant" : "associated");
+                continue;
+            }
+            reportMisplacedVariantWord(/* beforeField= */ true);
 
             std::string qualifiedName;
             if (qualifiedTrait)
@@ -6249,11 +6478,15 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     cls->writtenName = name->name;
     if (memberName && outerClassLocal)
         cls->memberNameLocation = memberName->location;
+    cls->isEnum = isEnum;
     for (const AstClassNestedDeclaration& nested : cls->nestedDeclarations)
     {
         if (nested.classDecl)
             nested.classDecl->outerClass = cls;
     }
+    markVariants(cls);
+    if (!outerClassLocal && !declared)
+        reportSealedTraitRefs(cls);
 
     // A declared class has no value, so its name is not a class name for assignment and lookup; a clash with a
     // class's type name is reported by the type checker.
@@ -7551,11 +7784,14 @@ AstStat* Parser::parseExportValue(
         }
         return stat;
     }
-    else if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "trait" && traitsEnabled())
+    else if (lexer.current().type == Lexeme::Name && (AstName(lexer.current().name) == "trait" || AstName(lexer.current().name) == "enum") && traitsEnabled())
     {
         Location traitKeywordLocation = lexer.current().location;
+        bool isEnum = AstName(lexer.current().name) == "enum";
         nextLexeme();
-        auto stat = parseClassStat(start, /*exported*/ true, traitKeywordLocation, {nullptr, 0}, /* declared= */ false, /* isTrait= */ true);
+        auto stat = parseClassStat(
+            start, /*exported*/ true, traitKeywordLocation, {nullptr, 0}, /* declared= */ false, /* isTrait= */ true, nullptr, std::nullopt, isEnum
+        );
         if (auto traitStat = stat->as<AstStatClass>())
         {
             if (!checkDuplicateExport(traitStat->name->name, traitStat->name->location))

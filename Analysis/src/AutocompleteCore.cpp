@@ -3294,9 +3294,9 @@ AutocompleteResult autocomplete_(
             headerLine = classStat->primaryConstructor->argLocation.end.line;
 
         bool onHeaderLine = position.line == headerLine;
-        if (FFlag::LuwuTraits && onHeaderLine && classStat->isTrait && classStat->needs.size == 0)
+        if (FFlag::LuwuTraits && onHeaderLine && classStat->isTrait && !classStat->needsLocation)
             ret["needs"] = {AutocompleteEntryKind::Keyword};
-        else if (FFlag::LuwuTraits && onHeaderLine && !classStat->isTrait && classStat->implements.size == 0)
+        else if (FFlag::LuwuTraits && onHeaderLine && !classStat->isTrait && !classStat->implementsLocation)
             ret["implements"] = {AutocompleteEntryKind::Keyword};
 
         if (FFlag::LuwuTraits && !onHeaderLine && !classStat->isTrait)

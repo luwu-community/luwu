@@ -770,6 +770,10 @@ struct ExternType
         std::map<Name, bool> expectations;
         // Whether the trait takes parameters, which keeps `needs` from implying it.
         bool hasParameters = false;
+        // Luwu Enums (rfcs/nested-declarations.md): the trait is an enum, and whether only its variants can implement or
+        // need it (AstStatClass::isSealed)
+        bool isEnum = false;
+        bool isSealed = false;
         // Whether the trait's members are written with `public`/`private` (all or none of them are), so a message showing
         // one of them as a class would write it says which.
         bool hasAccessSpecifiers = false;

@@ -70,6 +70,8 @@ struct WrittenClassModifier
         Expect,
         Target,
         Access,
+        // Luwu Enums (rfcs/nested-declarations.md): `variant` or `associated`
+        Variant,
         Scoped,
         Placement,
         Final,
@@ -363,7 +365,8 @@ private:
         bool declared = false,
         bool isTrait = false,
         AstLocal* outerClassLocal = nullptr,
-        const std::optional<Name>& memberName = std::nullopt
+        const std::optional<Name>& memberName = std::nullopt,
+        bool isEnum = false
     );
 
     // Luwu Traits (rfcs/classes/traits.md): the entries of an `implements` or `needs` list, after the keyword.
@@ -377,6 +380,12 @@ private:
     // class or trait body
     bool nestedClassDeclarationFollows();
     bool nestedClassKeywordFollowsEquals();
+    // Luwu Enums (rfcs/nested-declarations.md): makes the variants declared in `cls`'s body implement or need it
+    // (AstStatClass::variantOf), once `cls` is built
+    void markVariants(AstStatClass* cls);
+    // Luwu Enums (rfcs/nested-declarations.md): reports an `implements` or `needs` entry in `root`'s declaration that names
+    // a sealed trait declared there. Given a top-level class or trait.
+    void reportSealedTraitRefs(AstStatClass* root);
 
     // Luwu Traits (rfcs/classes/traits.md): reports a member's modifiers written out of order or twice
     void reportClassModifierOrder(const std::vector<WrittenClassModifier>& written);
