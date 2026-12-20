@@ -764,6 +764,8 @@ class type Err<E>(
     public function ok(self): none
     public function expect(self, message: string?): never
     public function err(self): E
+    -- Luwu ok operators: an `Err` isn't ok
+    private const __ok: false
     public function __eq(self, other: Err<E>): boolean
     public function __tostring(self): string
 end
@@ -798,66 +800,82 @@ declare trait Error
 
     class Runtime(public const kind: string, public const message: string)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class NotIndexable(public const name: string?, public const kind: string?, public const indexed: unknown, public const index: unknown)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class InvalidKey(public const indexed: unknown, public const key: unknown)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class NotCallable(public const name: string?, public const kind: string?, public const called: unknown)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class InvalidOperation(public const operator: string, public const left: unknown, public const right: unknown)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class MissingMember(public const object: unknown, public const name: string)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class ReadOnly(public const target: unknown, public const name: string?)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class DivisionByZero<T = unknown>(public const context = Error.Context<T>?)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class NotYieldable
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class StackOverflow
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class InvalidArgument<T = unknown>(public const context = Error.Context<T>?, public const expected = string?, public const reason = string?)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class InvalidType<T = unknown>(public const context = Error.Context<T>?, public const expected = string?)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class AssertionFailed(public const message: string?)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class Overflow<T, Info = nil>(public const context = Error.Context<T>?, public const info = Info)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class Underflow<T, Info = nil>(public const context = Error.Context<T>?, public const info = Info)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class CannotBeParsed<T = unknown>(public const context = Error.Context<T>?, public const message = string?)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class UnexpectedFloat<T = number>(public const context = Error.Context<T>?, public const expected = string?)
@@ -878,42 +896,52 @@ declare trait Error
 
     class Positive<T = number>(public const context = Error.Context<T>?, public const expected = string?)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class Unreachable(public const message: string, public const invariants: unknown)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class Unimplemented<T = unknown>(public const context = Error.Context<T>?, public const message = string?)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class Unsupported<T = unknown>(public const context = Error.Context<T>?, public const message = string?)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class NotFound<T = unknown>(public const context = Error.Context<T>?, public const message = string?)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class AlreadyExists<T = unknown>(public const context = Error.Context<T>?, public const message = string?)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class PermissionDenied<T = unknown>(public const context = Error.Context<T>?, public const message = string?)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class OutOfRange<T>(public const context = Error.Context<T>?, public const min = T?, public const max = T?)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class InvalidState<T = unknown>(public const context = Error.Context<T>?, public const message = string?)
         public function __tostring(self): string
+        private const __ok: false
     end
 
     class TimedOut<T = unknown>(public const context = Error.Context<T>?, public const message = string?)
         public function __tostring(self): string
+        private const __ok: false
     end
 end
 )BUILTIN_SRC";
