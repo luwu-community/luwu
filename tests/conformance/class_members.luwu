@@ -21,6 +21,10 @@ class Point(
     end
 
     public function ownfields(self)
+        return class.fields(self, true)
+    end
+
+    public function publicfields(self)
         return class.fields(self)
     end
 
@@ -75,10 +79,14 @@ local q = Point(1, 2)
 q.y = nil
 assert(class.member(q, "y").value ~= none and class.member(q, "y").value:get() == nil)
 
--- the class's code sees its private fields
+-- the class's code lists its private fields only when it asks for them, and nothing else may ask
 local own = p:ownfields()
 assert(#own == 4 and own[3].name == "secret" and own[3].visibility == "private")
+assert(#p:publicfields() == 3)
 assert(p:reveal() == "s")
+expectfail("private fields outside", "only code inside 'Point' can list its private fields", class.fields, p, true)
+expectfail("private fields through the class", "only code inside 'Point' can list its private fields", class.fields, Point, true)
+expectfail("private members outside", "only code inside 'Point' can list its private members", class.members, p, true)
 
 expectfail("private member", "'secret' is private to class 'Point'", class.member, p, "secret")
 expectfail("missing member", "class 'Point' has no member 'nope'", class.member, p, "nope")
@@ -210,9 +218,21 @@ class Secretive
     public function list(self)
         return class.members(self)
     end
+
+    public function listall(self)
+        return class.members(self, true)
+    end
+
+    public function listallthroughclass(self)
+        return class.members(Secretive, true)
+    end
 end
 
-assert(#Secretive():list() == 2 and Secretive():list()[2].name == "list")
+assert(#Secretive():list() == 4 and Secretive():list()[2].name == "list")
+local all = Secretive():listall()
+assert(#all == 5 and all[2].name == "hidden" and all[2].visibility == "private")
+assert(Secretive():listallthroughclass() == Secretive():listallthroughclass())
+assert(Secretive():listallthroughclass() ~= class.members(Secretive))
 
 -- through the class the list is made once; through an object members carry its values
 assert(class.members(Npc) == class.members(Npc) and table.isfrozen(class.members(Npc("b"))))

@@ -461,7 +461,8 @@ static void pushnewbundleposition(lua_State* L, LuauClass* cls, int position, co
 }
 
 // Pushes `cls`'s cache of its members read through the class (LuauClass::reflection), creating it the first time: the
-// class.Member of each member by offset, and the lists `class.fields` gives with and without private fields
+// class.Member of each member by offset, and the lists `class.fields` and `class.members` give with and without private
+// members
 static void pushreflection(lua_State* L, LuauClass* cls)
 {
     if (!cls->reflection)
@@ -627,14 +628,25 @@ static void pushfieldlist(lua_State* L, LuauClass* cls, const LuauObject* object
     lua_setreadonly(L, list, true);
 }
 
-// class.fields(x): the fields of the class or object `x` as ClassMembers (pushfieldlist). Private ones are listed only for
-// the class's own code. Through the class, the list and its members are the same every call.
+// Whether a listing of `cls` includes its private members: the optional boolean at `arg`. Only the class's code may pass
+// true, and anywhere else it raises, so a listing never depends on who calls it.
+static bool checkincludeprivate(lua_State* L, const LuauClass* cls, int arg, const char* what)
+{
+    bool includeprivate = luaL_optboolean(L, arg, false);
+    if (includeprivate && !callerreadsprivate(L, cls))
+        luaL_error(L, "only code inside '%s' can list its private %s", getstr(cls->name), what);
+
+    return includeprivate;
+}
+
+// class.fields(x, include_private): the fields of the class or object `x` as ClassMembers (pushfieldlist). Private ones
+// only with include_private (checkincludeprivate). Through the class, the list and its members are the same every call.
 static int class_memberfields(lua_State* L)
 {
     const LuauObject* object = NULL;
     LuauClass* cls = checkclassorobject(L, &object);
     checkreflectable(L, cls, "list the fields");
-    bool withprivate = callerreadsprivate(L, cls);
+    bool withprivate = checkincludeprivate(L, cls, 2, "fields");
 
     if (object)
     {
@@ -654,12 +666,15 @@ static int class_memberfields(lua_State* L)
     return 1;
 }
 
-// Whether class.members lists the member at static `offset` of `cls`: a named, public member that isn't an expectation.
-// Through an object only the members objects read are listed.
-static bool listsstaticmember(const LuauClass* cls, uint32_t offset, bool throughobject)
+// Whether class.members lists the member at static `offset` of `cls`: a named member that isn't an expectation, and
+// public unless `withprivate`. Through an object only the members objects read are listed.
+static bool listsstaticmember(const LuauClass* cls, uint32_t offset, bool throughobject, bool withprivate)
 {
     uint16_t flags = cls->memberflags[offset];
-    if (!cls->offsettomember[offset] || (flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_EXPECTED)))
+    if (!cls->offsettomember[offset] || (flags & LBC_CLASSMEMBER_EXPECTED))
+        return false;
+
+    if ((flags & LBC_CLASSMEMBER_PRIVATE) && !withprivate)
         return false;
 
     if (throughobject)
@@ -668,18 +683,19 @@ static bool listsstaticmember(const LuauClass* cls, uint32_t offset, bool throug
     return true;
 }
 
-// Pushes a new frozen list of the public members of `cls` as ClassMembers: its fields as pushfieldlist orders them, then
-// its functions and the fields on the class value (nested classes and traits among them) by offset
-static void pushmemberlist(lua_State* L, LuauClass* cls, const LuauObject* object)
+// Pushes a new frozen list of the members of `cls` as ClassMembers: its fields as pushfieldlist orders them, then its
+// functions and the fields on the class value (nested classes and traits among them) by offset. Private ones only with
+// `withprivate`.
+static void pushmemberlist(lua_State* L, LuauClass* cls, const LuauObject* object, bool withprivate)
 {
-    pushfieldlist(L, cls, object, false);
+    pushfieldlist(L, cls, object, withprivate);
     int list = lua_gettop(L);
     int count = lua_objlen(L, list);
     lua_setreadonly(L, list, false);
 
     for (uint32_t offset = cls->numberofinstancemembers; offset < cls->numberofallmembers; offset++)
     {
-        if (!listsstaticmember(cls, offset, object != NULL))
+        if (!listsstaticmember(cls, offset, object != NULL, withprivate))
             continue;
 
         pushclassmember(L, cls, offset, object);
@@ -689,27 +705,30 @@ static void pushmemberlist(lua_State* L, LuauClass* cls, const LuauObject* objec
     lua_setreadonly(L, list, true);
 }
 
-// class.members(x): every public member of the class, trait or object `x` as ClassMembers (pushmemberlist). The list is
-// the same wherever it's called from. Through the class, the list and its members are the same every call.
+// class.members(x, include_private): the members of the class, trait or object `x` as ClassMembers (pushmemberlist).
+// Private ones only with include_private (checkincludeprivate). Through the class, the list and its members are the same
+// every call.
 static int class_members(lua_State* L)
 {
     const LuauObject* object = NULL;
     LuauClass* cls = checkclassorobject(L, &object);
     checkreflectable(L, cls, "list the members");
+    bool withprivate = checkincludeprivate(L, cls, 2, "members");
 
     if (object)
     {
-        pushmemberlist(L, cls, object);
+        pushmemberlist(L, cls, object, withprivate);
         return 1;
     }
 
+    const char* key = withprivate ? "allmembers" : "members";
     pushreflection(L, cls);
-    if (lua_rawgetfield(L, -1, "members") == LUA_TNIL)
+    if (lua_rawgetfield(L, -1, key) == LUA_TNIL)
     {
         lua_pop(L, 1);
-        pushmemberlist(L, cls, NULL);
+        pushmemberlist(L, cls, NULL, withprivate);
         lua_pushvalue(L, -1);
-        lua_rawsetfield(L, -3, "members");
+        lua_rawsetfield(L, -3, key);
     }
     return 1;
 }
