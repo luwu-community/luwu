@@ -3276,6 +3276,17 @@ void TypeChecker2::checkTraitRefs(AstStatClass* stat, const AstArray<AstClassTra
         bool isTraitValue = valueType && valueType->root == builtinTypes->traitType;
         bool isClassValue = valueType && valueType->root == builtinTypes->classType;
 
+        // Luwu Enums (rfcs/nested-declarations.md): only a sealed trait's variants implement or need it, through the entry
+        // the parser gives them
+        if (std::optional<TypeFun> found = ref.isVariantOf ? std::nullopt : scope->lookupTraitRef(ref))
+        {
+            const ExternType* foundType = get<ExternType>(follow(found->type));
+            if (foundType && foundType->traitInfo && foundType->traitInfo->isSealed)
+                reportError(
+                    SealedTraitImplemented{stat->declaredName(), stat->isTrait, foundType->name, foundType->traitInfo->isEnum}, ref.trait->location
+                );
+        }
+
         if (isTraitValue)
             continue;
         else if (isClassValue)
@@ -3545,6 +3556,15 @@ void TypeChecker2::visit(AstStatClass* stat)
     LUAU_ASSERT(FFlag::LuwuClasses);
 
     visitGenerics(stat->generics, stat->genericPacks);
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member types, classes and traits declared in the body
+    for (const AstClassNestedDeclaration& nested : stat->nestedDeclarations)
+    {
+        if (nested.typeAlias)
+            visit(nested.typeAlias);
+        else if (nested.classDecl)
+            visit(nested.classDecl);
+    }
 
     AstClassMemberIndex members{*stat};
 
@@ -4207,7 +4227,7 @@ static std::optional<std::string> bindingName(AstExpr* expr)
 static bool namesItsOwnDeclaration(const std::string& name, TypeId ty)
 {
     const ExternType* etv = get<ExternType>(follow(ty));
-    return etv && nominalValueKind(*etv) && etv->name == name;
+    return etv && nominalValueKind(*etv) && nominalPath(*etv) == name;
 }
 
 // Luwu (helpful subtyping errors): how to refer to the function being called in a diagnostic: a name as
@@ -5199,7 +5219,14 @@ void TypeChecker2::checkPrivatePropertyAccess(TypeId tableTy, const std::string&
             // a class's functions are its only read-only members; its fields are always read-write,
             // even `const` ones (see ConstraintGenerator)
             if (found->isPrivate && !isInsideClassDeclaration(cls, module->name, location))
-                reportError(PrivatePropertyAccess{tableTy, prop, found->isReadOnly(), cls->name}, location);
+            {
+                PrivatePropertyAccess error{tableTy, prop, found->isReadOnly(), cls->name};
+                // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class or trait is a read-only member too
+                const char* kind = found->readTy ? luwuNominalKind(*found->readTy) : nullptr;
+                if (kind && (strcmp(kind, "class") == 0 || strcmp(kind, "trait") == 0))
+                    error.nestedKind = kind;
+                reportError(std::move(error), location);
+            }
             return;
         }
 
@@ -6654,7 +6681,7 @@ static std::optional<std::string> luwuNominalCheckHint(TypeId queriedTy)
 
     const char* declarationKind = luwuNominalKind(*declaration);
     bool isTrait = declarationKind && std::string_view(declarationKind) == "trait";
-    return luwuNominalCheckSuggestion(etv->name, isTrait);
+    return luwuNominalCheckSuggestion(*etv, isTrait);
 }
 
 static std::string luwuNominalTypeComparisonMessage(
@@ -7356,7 +7383,11 @@ void TypeChecker2::visit(AstTypeReference* ty)
         return;
     }
 
-    for (const AstTypeOrPack& param : ty->parameters)
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `Response<T>.Success` passes `T` to `Success` too
+    std::vector<AstTypeOrPack> qualifiedParameters;
+    AstArray<AstTypeOrPack> parameters = ty->allParameters(qualifiedParameters);
+
+    for (const AstTypeOrPack& param : parameters)
     {
         if (param.type)
             visit(param.type);
@@ -7364,7 +7395,7 @@ void TypeChecker2::visit(AstTypeReference* ty)
             visit(param.typePack);
     }
 
-    std::optional<TypeFun> alias = (ty->prefix) ? scope->lookupImportedType(ty->prefix->value, ty->name.value) : scope->lookupType(ty->name.value);
+    std::optional<TypeFun> alias = (ty->prefix) ? scope->lookupImportedType(ty->prefixKey(), ty->name.value) : scope->lookupType(ty->name.value);
 
     if (alias.has_value())
     {
@@ -7375,7 +7406,7 @@ void TypeChecker2::visit(AstTypeReference* ty)
         size_t extraTypes = 0;
         size_t packsProvided = 0;
 
-        for (const AstTypeOrPack& p : ty->parameters)
+        for (const AstTypeOrPack& p : parameters)
         {
             if (p.type)
             {
@@ -7443,14 +7474,16 @@ void TypeChecker2::visit(AstTypeReference* ty)
         }
 
         // If the type parameter list is explicitly provided, allow an empty type pack to satisfy the expected pack count.
-        if (extraTypes == 0 && packsProvided + 1 == packsRequired && ty->hasParameterList)
+        if (extraTypes == 0 && packsProvided + 1 == packsRequired && ty->hasAnyParameterList())
             packsProvided += 1;
 
         if (typesProvided != typesRequired || packsProvided != packsRequired)
         {
+            // Luwu Nested Declarations (rfcs/nested-declarations.md): a member type is named with its outer types
+            std::string name = ty->qualifiers.size > 0 ? ty->prefixKey() + "." + ty->name.value : ty->name.value;
             reportError(
                 IncorrectGenericParameterCount{
-                    /* name */ ty->name.value,
+                    /* name */ std::move(name),
                     /* typeFun */ *alias,
                     /* actualParameters */ typesProvided,
                     /* actualPackParameters */ packsProvided,
@@ -7484,6 +7517,10 @@ void TypeChecker2::visit(AstTypeTable* table)
 
     for (const AstTableProp& prop : table->props)
         visit(prop.type);
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `type Slot = T` entries
+    for (AstStatTypeAlias* declaration : table->declarations)
+        visit(declaration);
 
     if (table->indexer)
     {
