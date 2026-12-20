@@ -248,7 +248,7 @@ Write `associated` before a class, trait or enum in an enum's body to make it a 
 In a trait's body it's the other way round: a nested declaration is a namespace member unless it's written `variant`.
 Once any declaration in a body is written `variant`, every class, trait and enum declared there has to say `variant` or
 `associated`. A reader then knows which declarations are variants without checking whether the body is an enum's or a
-trait's. Types and fields are never variants and take neither word.
+trait's. Types, fields and functions are never variants and take neither word.
 
 ```luwu
 trait Error
