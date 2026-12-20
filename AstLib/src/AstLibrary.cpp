@@ -972,6 +972,30 @@ static bool builtfrom(const DocumentState* state, LibraryState* library, const L
     return found != state->origins.end() && found->second.id >= 0 && classof(library, found->second.id) == object->lclass;
 }
 
+// The parse that built `node`: its Document's parse, or one that `Document:update` replaced after the node was taken out
+// of the tree. NULL for a node Luwu code made.
+static DocumentState* parseof(LibraryState* library, LuauObject* node)
+{
+    DocumentState* current = documentstate(library, node, kDocumentSlot);
+    const void* origin = originof(node, kOriginSlot);
+    if (builtfrom(current, library, node, origin))
+        return current;
+    if (!current || !origin)
+        return NULL;
+
+    // a replaced parse holds the parses replaced before it
+    std::vector<DocumentState*> older(current->retired.begin(), current->retired.end());
+    while (!older.empty())
+    {
+        DocumentState* state = older.back();
+        older.pop_back();
+        if (builtfrom(state, library, node, origin))
+            return state;
+        older.insert(older.end(), state->retired.begin(), state->retired.end());
+    }
+    return NULL;
+}
+
 const void* trustedorigin(lua_State* L, ClassId id, const char* method)
 {
     LuauObject* self = checknodeself(L, id, method);
@@ -1555,10 +1579,17 @@ struct Printer
     const char* method;
     // whether each node prints exactly as written; a node is marked clean while it's checked, so a cycle ends
     std::unordered_map<LuauObject*, bool> clean;
-    // For each parse, the source ranges of the objects built from it whose own fields or entries changed. A list
-    // nothing filled holds objects other methods may have built and changed (`binding:uses()`), and these say whether
-    // it has to be filled and compared.
-    std::unordered_map<const DocumentState*, std::vector<std::pair<size_t, size_t>>> changed;
+    // The objects built from a parse whose own fields or entries changed
+    struct Changes
+    {
+        // where each one is in the parse's source
+        std::vector<std::pair<size_t, size_t>> ranges;
+        // Set when another document's update took a changed one. That object has no place in this parse's source.
+        bool elsewhere = false;
+    };
+    // The changes for each parse. A list nothing filled holds objects other methods may have built and changed
+    // (`binding:uses()`), and these say whether it has to be filled and compared.
+    std::unordered_map<const DocumentState*, Changes> changed;
     // how many text and isclean calls are running, so a node that holds itself or a long chain of nodes raises
     // instead of overflowing the C stack
     int depth = 0;
@@ -1609,15 +1640,14 @@ struct Printer
         return originals ? luaH_getnum(originals, slot) : luaO_nilobject;
     }
 
-    // Where `node` is in its document's source, when that document built it
+    // Where `node` is in the source of the parse that built it, when one did
     bool placeof(LuauObject* node, DocumentState** state, size_t* begin, size_t* end)
     {
-        *state = documentstate(library, node, kDocumentSlot);
-        const void* origin = originof(node, kOriginSlot);
-        if (!builtfrom(*state, library, node, origin))
+        *state = parseof(library, node);
+        if (!*state)
             return false;
 
-        const Location& location = (*state)->origins.find(origin)->second.location;
+        const Location& location = originrecord(node, **state).location;
         *begin = byteoffset(**state, location.begin);
         *end = std::max(*begin, byteoffset(**state, location.end));
         return true;
@@ -1716,16 +1746,17 @@ struct Printer
         return false;
     }
 
-    // The ranges of `state`'s changed objects, from its Document's `originals`
-    const std::vector<std::pair<size_t, size_t>>& changedranges(const DocumentState* state, const TValue* document)
+    // The changes to the objects `document` built from `state`, from the Document's `originals`
+    const Changes& changesof(const DocumentState* state, LuauObject* document)
     {
         auto known = changed.find(state);
         if (known != changed.end())
             return known->second;
 
-        std::vector<std::pair<size_t, size_t>> ranges;
+        LUAU_ASSERT(document->lclass == classof(library, extraclass(kExtraDocument)));
+        Changes changes;
         luaL_checkstack(L, 3, "the syntax tree is nested too deeply");
-        pushtvalue(L, member(objectvalue(document), kDocOriginalsSlot));
+        pushtvalue(L, member(document, kDocOriginalsSlot));
         lua_pushnil(L);
         while (lua_next(L, -2))
         {
@@ -1733,16 +1764,30 @@ struct Printer
             LuauObject* object = ttisobject(key) ? objectvalue(key) : NULL;
             bool islist = isnodelist(library, key);
             bool moved = object && (islist ? entrieschanged(object) : fieldschanged(object, hvalue(luaA_toobject(L, -1))));
-            LuauObject* placed = moved && islist ? objectvalue(member(object, kListOwnerSlot)) : object;
-            DocumentState* where = NULL;
-            size_t begin = 0;
-            size_t end = 0;
-            if (moved && placed && placeof(placed, &where, &begin, &end))
-                ranges.push_back({begin, end});
+            if (moved)
+                addchange(changes, state, document, islist ? member(object, kListOwnerSlot) : key);
             lua_pop(L, 1);
         }
         lua_pop(L, 1);
-        return changed[state] = std::move(ranges);
+        return changed[state] = std::move(changes);
+    }
+
+    // Records where `changedvalue`, a node built from `document` whose fields or entries changed, is in `state`'s source
+    void addchange(Changes& changes, const DocumentState* state, LuauObject* document, const TValue* changedvalue)
+    {
+        LuauObject* placed = ttisobject(changedvalue) ? objectvalue(changedvalue) : NULL;
+        if (!placed || documentobject(library, placed, kDocumentSlot) != document)
+        {
+            changes.elsewhere = true;
+            return;
+        }
+
+        // a node removed from the tree before an update is in the parse that update replaced
+        DocumentState* where = NULL;
+        size_t begin = 0;
+        size_t end = 0;
+        if (placeof(placed, &where, &begin, &end) && where == state)
+            changes.ranges.push_back({begin, end});
     }
 
     bool listclean(LuauObject* list)
@@ -1755,11 +1800,13 @@ struct Printer
             DocumentState* state = NULL;
             size_t begin = 0;
             size_t end = 0;
-            if (!ttisobject(owner) || !placeof(objectvalue(owner), &state, &begin, &end))
+            LuauObject* document = documentobject(library, list, kListDocumentSlot);
+            if (!document || !ttisobject(owner) || !placeof(objectvalue(owner), &state, &begin, &end))
                 return true;
 
-            bool touched = false;
-            for (const auto& range : changedranges(state, member(list, kListDocumentSlot)))
+            const Changes& changes = changesof(state, document);
+            bool touched = changes.elsewhere;
+            for (const auto& range : changes.ranges)
                 touched = touched || (range.first >= begin && range.second <= end);
             if (!touched)
                 return true;
@@ -1797,6 +1844,19 @@ struct Printer
         if (!placeof(node, &state, &begin, &end))
             fail(path, kNewNodeMessage);
         return spliced(node, *state, begin, end, path);
+    }
+
+    // A Document's code as it is now: all of `state`'s source with the changes to `root`, the Document's root, made
+    std::string documenttext(LuauObject* root, DocumentState& state)
+    {
+        // Another document's update takes every node in that document's tree. That includes this root when Luwu code
+        // put it there.
+        DocumentState* where = NULL;
+        size_t begin = 0;
+        size_t end = 0;
+        if (!placeof(root, &where, &begin, &end) || where != &state)
+            fail("root", "this document's root belongs to another document after that document's update");
+        return spliced(root, state, 0, state.source.size(), "root");
     }
 
     // `node`'s text, the bytes [begin, end) of `state`'s source with its changes made
@@ -1862,7 +1922,9 @@ struct Printer
     // What `state` recorded when it built `node`, which placeof has checked it did
     const DocumentState::Origin& originrecord(LuauObject* node, const DocumentState& state)
     {
-        return state.origins.find(originof(node, kOriginSlot))->second;
+        auto found = state.origins.find(originof(node, kOriginSlot));
+        LUAU_ASSERT(found != state.origins.end());
+        return found->second;
     }
 
     // How field `slot` of a node built from `origin` is written, or NULL when printing can't write it
@@ -2083,7 +2145,8 @@ struct Printer
     // The C++ node or struct `node` was built from, where printing finds its fields' tokens
     const void* subject(LuauObject* node)
     {
-        DocumentState* state = documentstate(library, node, kDocumentSlot);
+        DocumentState* state = parseof(library, node);
+        LUAU_ASSERT(state);
         return originrecord(node, *state).subject;
     }
 
@@ -2894,35 +2957,61 @@ static void addhiddenchildren(AstNode* node, std::vector<AstNode*>& children)
     }
 }
 
-// Records in `query.barren` each node in `node`'s subtree with none of the `wanted` C++ node classes (by RTTI index)
-// under it. Gives whether `node`'s subtree has one. `scratch` holds the children of the nodes being visited: each call
-// appends its node's children and takes them off again, so the walk allocates nothing per node.
-static bool markbarren(AstNode* node, const std::vector<bool>& wanted, Query& query, std::vector<AstNode*>& scratch)
+// Finds the C++ nodes whose objects a query can skip: nothing under them can match
+struct BarrenMarker
 {
-    size_t first = scratch.size();
-    ChildCollector collector;
-    collector.self = node;
-    collector.children = &scratch;
-    node->visit(&collector);
-    addhiddenchildren(node, scratch);
-    size_t last = scratch.size();
+    const DocumentState& state;
+    // the C++ node classes (by RTTI index) that can give a match
+    const std::vector<bool>& wanted;
+    // Where each object built from the parse whose fields or entries changed starts in the source, in order. A subtree
+    // holding one may hold any node now.
+    const std::vector<size_t>& changed;
+    std::unordered_set<const void*>& barren;
+    // the children of the nodes being visited: each call appends its node's children and takes them off again, so the
+    // walk allocates nothing per node
+    std::vector<AstNode*> scratch;
 
-    bool holds = size_t(node->classIndex) < wanted.size() && wanted[size_t(node->classIndex)];
-    for (size_t i = first; i < last; ++i)
+    // Records in `barren` each node in `node`'s subtree that can't hold a match. Gives whether `node`'s subtree can.
+    bool mark(AstNode* node)
     {
-        bool childholds = markbarren(scratch[i], wanted, query, scratch);
-        holds = holds || childholds;
+        size_t first = scratch.size();
+        ChildCollector collector;
+        collector.self = node;
+        collector.children = &scratch;
+        node->visit(&collector);
+        addhiddenchildren(node, scratch);
+        size_t last = scratch.size();
+
+        bool holds = size_t(node->classIndex) < wanted.size() && wanted[size_t(node->classIndex)];
+        for (size_t i = first; i < last; ++i)
+        {
+            bool childholds = mark(scratch[i]);
+            holds = holds || childholds;
+        }
+        scratch.resize(first);
+        holds = holds || changedwithin(node);
+        if (!holds)
+            barren.insert(node);
+        return holds;
     }
-    scratch.resize(first);
-    if (!holds)
-        query.barren.insert(node);
-    return holds;
-}
+
+    // Whether a changed object starts inside `node`. Counting an object that started there and moved away only costs time.
+    bool changedwithin(AstNode* node) const
+    {
+        size_t begin = byteoffset(state, node->location.begin);
+        size_t end = std::max(begin, byteoffset(state, node->location.end));
+        auto next = std::lower_bound(changed.begin(), changed.end(), begin);
+        return next != changed.end() && *next <= end;
+    }
+};
 
 // Lets `query` skip subtrees that can't hold a match, when every class its kinds cover comes from C++ nodes only
-// (kQueryableClasses): the C++ nodes that can give each class are listed by listProducers
-static void preparepruning(LibraryState* library, DocumentState* state, Query& query)
+// (kQueryableClasses): the C++ nodes that can give each class are listed by listProducers. The subtrees are found in
+// `document`'s parse, so a subtree whose objects Luwu code changed is never skipped.
+static void preparepruning(LuauObject* document, Query& query, const char* method)
 {
+    LibraryState* library = query.library;
+    DocumentState* state = document ? *static_cast<DocumentState**>(luaR_objectdata(document)) : NULL;
     if (!state || !state->result.root)
         return;
 
@@ -2943,8 +3032,19 @@ static void preparepruning(LibraryState* library, DocumentState* state, Query& q
         }
     }
 
-    std::vector<AstNode*> scratch;
-    markbarren(state->result.root, wanted, query, scratch);
+    // A changed object that moved to another document can't be placed in this one's source
+    Printer printer{query.L, library, method, {}};
+    const Printer::Changes& changes = printer.changesof(state, document);
+    if (changes.elsewhere)
+        return;
+
+    std::vector<size_t> changed;
+    for (const auto& range : changes.ranges)
+        changed.push_back(range.first);
+    std::sort(changed.begin(), changed.end());
+
+    BarrenMarker marker{*state, wanted, changed, query.barren, {}};
+    marker.mark(state->result.root);
     query.prune = true;
 }
 
@@ -3274,7 +3374,7 @@ static int node_query(lua_State* L)
     Query query{L, library};
     startquery(L, query, "Node:query");
     if (!query.comments)
-        preparepruning(library, documentstate(library, node, kDocumentSlot), query);
+        preparepruning(documentobject(library, node, kDocumentSlot), query, "Node:query");
     query.seen.insert(node);
     query.children(node, 0);
     return pushquery(L);
@@ -3468,7 +3568,7 @@ static int document_source(lua_State* L)
     }
 
     Printer printer{L, library, "Document:source", {}};
-    std::string text = printer.spliced(objectvalue(root), *state, 0, state->source.size(), "root");
+    std::string text = printer.documenttext(objectvalue(root), *state);
     lua_pushlstring(L, text.data(), text.size());
     return 1;
 }
@@ -3520,7 +3620,7 @@ struct Rebinder
     // the Document being updated, and the parse it's moving to
     TValue document;
     DocumentState* state;
-    // its new identity and originals tables
+    // its new identity table and the originals table the walk updates
     LuaTable* nodes;
     LuaTable* originals;
     // The walk runs twice. The first checks that every object has a match in the new parse and changes nothing, so a
@@ -3689,7 +3789,7 @@ static int document_update(lua_State* L)
         return 0;
 
     Printer printer{L, library, "Document:update", {}};
-    std::string text = printer.spliced(objectvalue(root), *old, 0, old->source.size(), "root");
+    std::string text = printer.documenttext(objectvalue(root), *old);
 
     // the new parse, built into a scratch Document whose objects are only read
     lua_pushlstring(L, text.data(), text.size());
@@ -3704,17 +3804,14 @@ static int document_update(lua_State* L)
     setmember(L, scratch, kDocRootSlot, L->top - 1);
     lua_pop(L, 1);
 
-    luaL_checkstack(L, 4, "the syntax tree is nested too deeply");
+    luaL_checkstack(L, 1, "the syntax tree is nested too deeply");
     lua_newtable(L);
     int nodesindex = lua_gettop(L);
-    lua_newtable(L);
-    lua_createtable(L, 0, 1);
-    lua_pushliteral(L, "k");
-    lua_setfield(L, -2, "__mode");
-    lua_setmetatable(L, -2);
-    int originalsindex = lua_gettop(L);
 
-    Rebinder rebinder{L, library, {}, state, hvalue(luaA_toobject(L, nodesindex)), hvalue(luaA_toobject(L, originalsindex))};
+    // The objects in the tree get new originals. Objects taken out of it keep the originals from the parse that built
+    // them. Printing reads those when Luwu code puts the objects back.
+    LuaTable* originals = hvalue(member(document, kDocOriginalsSlot));
+    Rebinder rebinder{L, library, {}, state, hvalue(luaA_toobject(L, nodesindex)), originals};
     setobjectvalue(L, &rebinder.document, document);
     if (!isnode(library, member(scratch, kDocRootSlot)))
         rebinder.fail("root");
@@ -3727,7 +3824,6 @@ static int document_update(lua_State* L)
     state->retired.push_back(old);
     *static_cast<DocumentState**>(luaR_objectdata(document)) = state;
     setmember(L, document, kDocNodesSlot, luaA_toobject(L, nodesindex));
-    setmember(L, document, kDocOriginalsSlot, luaA_toobject(L, originalsindex));
     lua_pushlstring(L, state->source.data(), state->source.size());
     setmember(L, document, kDocOriginalTextSlot, L->top - 1);
     lua_pop(L, 1);
@@ -3753,7 +3849,7 @@ static int document_query(lua_State* L)
     setobj(L, &root, member(document, kDocRootSlot));
     if (!comments)
     {
-        preparepruning(library, *static_cast<DocumentState**>(luaR_objectdata(document)), query);
+        preparepruning(document, query, "Document:query");
         query.visit(&root, 0);
         return pushquery(L);
     }

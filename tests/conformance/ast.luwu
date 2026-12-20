@@ -721,6 +721,63 @@ do
     assert(not pcall(call.location, call))
     assert(doc:source() == "local a = 1\nlocal b = 2\nlocal c = 3\n")
 end
+-- a statement removed before an update can be put back: it prints from the parse it was removed from, with its changes
+do
+    const doc = ast.parse("if a then\n    f(1, 2)\nend\nlocal z = 1\n"):expect("parses")
+    const removed = doc.root.body:at(1)
+    doc.root.body:remove(1)
+    doc:update()
+    doc.root.body:pushback(ast.parse("local y = 2"):expect("parses").root.body:at(1))
+    doc:update()
+    assert(removed:source() == "if a then\n    f(1, 2)\nend")
+
+    removed.body.body:at(1).args:at(2).value = 3
+    doc.root.body:insert(1, removed)
+    assert(doc:source() == "if a then\n    f(1, 3)\nend\nlocal z = 1\nlocal y = 2\n")
+    doc:update()
+    assert(removed:location().line == 1)
+    assert(doc.original == "if a then\n    f(1, 3)\nend\nlocal z = 1\nlocal y = 2\n")
+end
+-- a document whose root another document's update took refuses to print or update
+do
+    const host = ast.parse("while x do\n    local b = 2\nend\n"):expect("parses")
+    const guest = ast.parse(" local a = 1\n"):expect("parses")
+    host.root.body:at(1).body = guest.root
+    host:update()
+    guest.root.body:at(1).bindings:at(1).name = "renamed"
+    assert(host:source() == "while x do local renamed = 1\nend\n")
+    const printed, message = pcall(guest.source, guest)
+    assert(not printed and string.find(tostring(message), "root belongs to another document", 1, true))
+    assert(not pcall(guest.update, guest))
+end
+-- a query reaches nodes Luwu code put in a subtree that had no match in the parse
+do
+    const doc = ast.parse("local x = 1\nlocal t = { a = { b = 1 } }\nprint(2)\n"):expect("parses")
+    const declaration = doc.root.body:at(1)
+    declaration.values = ast.NodeList(ast.expr("g(3)"):expect("parses"))
+    assert(#doc:query(ast.Call):all() == 2)
+    assert(#doc.root:query(ast.Call):all() == 2)
+    assert(#declaration:query(ast.Call):all() == 1)
+
+    const inner = doc.root.body:at(2).values:at(1).items:at(1).value
+    inner.items:at(1).value = ast.expr("h()"):expect("parses")
+    assert(#doc:query(ast.Call):all() == 3)
+    assert(#doc.root.body:at(2):query(ast.Call):all() == 1)
+    doc:update()
+    assert(#doc:query(ast.Call):all() == 3)
+end
+-- a query reaches nodes put under a statement that another document's update took
+do
+    const first = ast.parse("local c = 1\n"):expect("parses")
+    const second = ast.parse("local d = 2\n"):expect("parses")
+    const shared = first.root.body:at(1)
+    second.root.body:pushback(shared)
+    second:update()
+    shared.values = ast.NodeList(ast.expr("g(3)"):expect("parses"))
+    assert(#first:query(ast.Call):all() == 1)
+    assert(#first.root:query(ast.Call):all() == 1)
+    assert(#second:query(ast.Call):all() == 1)
+end
 -- an update that fails leaves the tree as it was, so the document still prints
 do
     const doc = ast.parse("local y = x * 1\n"):expect("parses")
