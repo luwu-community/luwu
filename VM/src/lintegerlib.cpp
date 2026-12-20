@@ -1209,6 +1209,8 @@ static void openmethods(lua_State* L)
 
 LUALIB_API int luaopen_integer(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     luaL_register(L, LUA_INTEGERLIBNAME, integerlib);
     openmodes(L);
     opensuffixes(L);
