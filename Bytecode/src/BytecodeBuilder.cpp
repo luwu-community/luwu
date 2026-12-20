@@ -2176,6 +2176,12 @@ void BytecodeBuilder::validateInstructions() const
             VCONST(insns[i + 1], String);
             break;
 
+        case LOP_NEWTAG:
+            VREG(LUAU_INSN_A(insn));
+            VREG(LUAU_INSN_B(insn));
+            VREG(LUAU_INSN_C(insn));
+            break;
+
         case LOP_GETTABLEBUNDLE:
         case LOP_SETTABLEBUNDLE:
             VREG(LUAU_INSN_A(insn));
@@ -3113,6 +3119,10 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
         dumpConstant(result, *code, false);
         result.append("]\n");
         code++;
+        break;
+
+    case LOP_NEWTAG:
+        formatAppend(result, "NEWTAG R%d R%d R%d\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), LUAU_INSN_C(insn));
         break;
 
     default:

@@ -446,6 +446,12 @@ const char* getCmdName(IrCmd cmd)
         return "CHECK_CLASS_ALLOCATABLE";
     case IrCmd::NEW_OBJECT_DEFAULTS:
         return "NEW_OBJECT_DEFAULTS";
+    case IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE:
+        return "CHECK_CLASS_TAG_CONSTRUCTIBLE";
+    case IrCmd::NEW_TAG_EXTRA:
+        return "NEW_TAG_EXTRA";
+    case IrCmd::TAG_TVALUE:
+        return "TAG_TVALUE";
     case IrCmd::NEW_OBJECT:
         return "NEW_OBJECT";
     case IrCmd::TRY_OBJECT_NAMECALL_ADDR:

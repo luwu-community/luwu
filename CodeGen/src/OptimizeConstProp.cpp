@@ -3218,6 +3218,9 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         break;
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
+    case IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE:
+    case IrCmd::NEW_TAG_EXTRA:
+    case IrCmd::TAG_TVALUE:
         break;
     case IrCmd::TRY_NUM_TO_INDEX:
         for (uint32_t prevIdx : state.tryNumToIndexCache)

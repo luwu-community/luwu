@@ -3432,6 +3432,7 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
     }
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
+    case IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE:
     {
         // See the X64 lowering.
         Label fresh;
@@ -3440,17 +3441,18 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         RegisterA64 tempw = regs.allocTemp(KindA64::w);
         RegisterA64 tempx = regs.allocTemp(KindA64::x);
 
-        // Luwu Tags (rfcs/tags.md): a tag class's values are tags, which the fallback builds
+        // Luwu Tags (rfcs/tags.md): see the X64 lowering
+        bool tagClass = inst.cmd == IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE;
         build.ldr(tempw, mem(classReg, offsetof(LuauClass, tagid)));
         build.cmn(tempw, 1);
-        build.b(ConditionA64::NotEqual, fail);
+        build.b(tagClass ? ConditionA64::Equal : ConditionA64::NotEqual, fail);
 
-        if (inst.cmd == IrCmd::CHECK_CLASS_ALLOCATABLE)
+        if (inst.cmd == IrCmd::CHECK_CLASS_ALLOCATABLE || tagClass)
         {
             build.ldrb(tempw, mem(classReg, offsetof(LuauClass, traitspending)));
             build.cbnz(tempw, fail);
         }
-        else
+        else if (!tagClass)
         {
             build.ldr(tempx, mem(classReg, offsetof(LuauClass, memberdefaults)));
             build.cbnz(tempx, fail);
@@ -3476,6 +3478,97 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         build.setLabel(constructible);
         finalizeTargetLabel(OP_B(inst), index, fresh);
+        break;
+    }
+    case IrCmd::NEW_TAG_EXTRA:
+    {
+        // See the X64 lowering.
+        Label fresh;
+        Label& fail = getTargetLabel(OP_D(inst), index, fresh);
+
+        RegisterA64 tt = regs.allocTemp(KindA64::w);
+        RegisterA64 id = regs.allocTemp(KindA64::w);
+        inst.regA64 = regs.allocReg(KindA64::w, index);
+        RegisterA64 extra = inst.regA64;
+
+        if (OP_B(inst).kind == IrOpKind::Constant && !tagPayloadRefused(tagOp(OP_B(inst))) && !tagPayloadHasMode(tagOp(OP_B(inst))))
+        {
+            build.ldr(extra, mem(regOp(OP_A(inst)), offsetof(LuauClass, tagid)));
+            build.lsl(extra, extra, uint8_t(LUAY_ID_SHIFT));
+            // a logical immediate can't encode every tag
+            build.mov(tt, tagOp(OP_B(inst)));
+            build.orr(extra, extra, tt);
+            finalizeTargetLabel(OP_D(inst), index, fresh);
+            break;
+        }
+
+        if (OP_B(inst).kind == IrOpKind::Constant)
+            build.mov(tt, tagOp(OP_B(inst)));
+        else
+            build.mov(tt, regOp(OP_B(inst)));
+
+        for (uint8_t refusedTag : kTagPayloadsRefused)
+        {
+            build.cmp(tt, uint16_t(refusedTag));
+            build.b(ConditionA64::Equal, fail);
+        }
+
+        if (OP_C(inst).kind == IrOpKind::Constant)
+            build.mov(extra, intOp(OP_C(inst)));
+        else
+            build.mov(extra, regOp(OP_C(inst)));
+        build.and_(extra, extra, uint32_t((1 << LUAY_MODE_BITS) - 1));
+
+        Label integer;
+        build.cmp(tt, uint16_t(LUA_TINTEGER));
+        build.b(ConditionA64::Equal, integer);
+        build.cmp(tt, uint16_t(LUA_THEAPINTEGER));
+        build.b(ConditionA64::Equal, integer);
+        build.mov(extra, wzr);
+        build.setLabel(integer);
+
+        build.lsl(extra, extra, uint8_t(LUAY_TAG_BITS));
+        build.orr(extra, extra, tt);
+        build.ldr(id, mem(regOp(OP_A(inst)), offsetof(LuauClass, tagid)));
+        build.lsl(id, id, uint8_t(LUAY_ID_SHIFT));
+        build.orr(extra, extra, id);
+
+        finalizeTargetLabel(OP_D(inst), index, fresh);
+        break;
+    }
+    case IrCmd::TAG_TVALUE:
+    {
+        // See the X64 lowering.
+        inst.regA64 = regs.allocReuse(KindA64::q, index, {OP_A(inst)});
+        RegisterA64 payload = regOp(OP_A(inst));
+        RegisterA64 tempw = regs.allocTemp(KindA64::w);
+
+        if (inst.regA64 != payload)
+            build.mov(inst.regA64, payload);
+
+        if (OP_B(inst).kind == IrOpKind::Constant)
+        {
+            build.mov(tempw, intOp(OP_B(inst)));
+            build.ins_4s(inst.regA64, tempw, 2);
+        }
+        else
+        {
+            build.ins_4s(inst.regA64, regOp(OP_B(inst)), 2);
+        }
+
+        if (OP_C(inst).kind == IrOpKind::Constant)
+        {
+            build.mov(tempw, tagOp(OP_C(inst)) >= LUA_TSTRING ? LUA_TGCTAG : LUA_TTAG);
+        }
+        else
+        {
+            RegisterA64 gc = regs.allocTemp(KindA64::w);
+            build.mov(tempw, LUA_TTAG);
+            build.mov(gc, LUA_TGCTAG);
+            build.cmp(regOp(OP_C(inst)), uint16_t(LUA_TSTRING));
+            build.csel(tempw, gc, tempw, ConditionA64::UnsignedGreaterEqual);
+        }
+        build.ins_4s(inst.regA64, tempw, 3);
         break;
     }
     case IrCmd::NEW_OBJECT:

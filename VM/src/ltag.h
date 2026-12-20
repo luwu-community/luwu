@@ -19,6 +19,7 @@ struct LuwuTagInfo
     struct LuauClass* lclass; // NULL for a bodyless `tag`
     bool pinned;              // declared by the embedder or a builtin library, so the GC never frees it
     int nextfree;             // once freed, the next freed id, or -1
+    bool publicfield;         // it has a field that code anywhere may read, so a read needn't ask who's reading
 };
 
 // The tag class of `sym`, NULL for a bodyless tag
@@ -41,6 +42,64 @@ inline struct LuauClass* luaY_instanceclass(global_State* g, const TValue* o)
 LUAI_FUNC int luaY_register(lua_State* L, TString* name, TString* field, struct LuauClass* lclass, bool pinned);
 LUAI_FUNC const LuwuTagInfo* luaY_info(global_State* g, int id);
 
+// Whether a payload of type `tag` can't share the tag's TValue, so luaY_settag boxes it
+inline bool luaY_needsbox(int tag)
+{
+    switch (tag)
+    {
+#if LUA_VECTOR_DOUBLE == 0
+    case LUA_TVECTOR:
+#endif
+    case LUA_TLIGHTUSERDATA:
+    case LUA_TTAG:
+    case LUA_TGCTAG:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Writes the tag of declaration `id` holding `payload`, which isn't boxed (luaY_needsbox), to `out`. `out` may be
+// `payload` itself, so every part of `payload` is read before anything is written.
+inline void luaY_settagdirect(TValue* out, int id, const TValue* payload)
+{
+    int tt = ttype(payload);
+    LUAU_ASSERT(!luaY_needsbox(tt));
+    unsigned mode = ttisinteger(payload) ? unsigned(payload->extra[0]) : 0;
+    int outtt = iscollectable(payload) ? LUA_TGCTAG : LUA_TTAG;
+    Value value = payload->value;
+
+    out->value = value;
+    out->extra[0] = int((unsigned(id) << LUAY_ID_SHIFT) | (mode << LUAY_TAG_BITS) | unsigned(tt));
+    out->tt = outtt;
+}
+
+// Writes the payload of `sym`, which isn't absent or boxed, to `out`. `out` may be `sym` itself, so every part of
+// `sym` is read before anything is written.
+inline void luaY_unboxedpayload(const TValue* sym, TValue* out)
+{
+    int tt = tagpayloadtt(sym);
+    LUAU_ASSERT(tt < LUAY_PAYLOAD_BOXED);
+    int mode = (unsigned(sym->extra[0]) >> LUAY_TAG_BITS) & ((1 << LUAY_MODE_BITS) - 1);
+    Value value = sym->value;
+
+    out->value = value;
+    out->extra[0] = mode;
+    out->tt = tt;
+}
+
+// The fast path of `sym.key`: writes the field to `out` when `key` names a public field and the payload isn't boxed.
+// Returns false for every other read, which luaY_index does.
+inline bool luaY_readpublicfield(global_State* g, const TValue* sym, const TString* key, TValue* out)
+{
+    const LuwuTagInfo* info = &g->tags[tagid(sym)];
+    if (key != info->field || !info->publicfield || tagpayloadtt(sym) >= LUAY_PAYLOAD_BOXED)
+        return false;
+
+    luaY_unboxedpayload(sym, out);
+    return true;
+}
+
 // Writes the tag with declaration `id` and `payload` to `out`. A NULL payload builds the payload-less value: a
 // bodyless `tag Continue`, or the constructor `Wins` itself.
 LUAI_FUNC void luaY_settag(lua_State* L, TValue* out, int id, const TValue* payload);
@@ -50,6 +109,10 @@ LUAI_FUNC int luaY_getpayload(const TValue* sym, TValue* out);
 
 // What a call on the tag `func` runs: its tag class's `__call`. Raises for a bodyless tag.
 LUAI_FUNC const TValue* luaY_gettmcall(lua_State* L, const TValue* func);
+
+// NEWTAG's slow path: writes the tag of `classdef` holding `value` to `out`, which may be `value` itself. A nil value
+// takes the field's default, and a payload that's boxed allocates.
+LUAI_FUNC void luaY_newtag(lua_State* L, struct LuauClass* classdef, TValue* out, const TValue* value);
 
 // NEWOBJECT for a tag class: writes the tag its FIELDS or DEFAULT `form` builds from the `aux` values above
 // `ra` to `ra`, or the TAG form builds from the object `__init` filled in. A missing or nil field takes the field's

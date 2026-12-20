@@ -143,7 +143,8 @@ LUAU_FASTFLAGVARIABLE(LuauPromoteProto)
         VM_DISPATCH_OP(LOP_JUMPXISA), VM_DISPATCH_OP(LOP_NEWOBJECT), \
         VM_DISPATCH_OP(LOP_GETOBJECTMEMBER), VM_DISPATCH_OP(LOP_SETOBJECTMEMBER), VM_DISPATCH_OP(LOP_INITTRAITS), \
         VM_DISPATCH_OP(LOP_WRAPRESULT), VM_DISPATCH_OP(LOP_RESULTGET), VM_DISPATCH_OP(LOP_GETQUALIFIED), \
-        VM_DISPATCH_OP(LOP_GETTABLEBUNDLE), VM_DISPATCH_OP(LOP_SETTABLEBUNDLE), VM_DISPATCH_OP(LOP_SETQUALIFIED),
+        VM_DISPATCH_OP(LOP_GETTABLEBUNDLE), VM_DISPATCH_OP(LOP_SETTABLEBUNDLE), VM_DISPATCH_OP(LOP_SETQUALIFIED), \
+        VM_DISPATCH_OP(LOP_NEWTAG),
 
 #if defined(__GNUC__) || defined(__clang__)
 #define VM_USE_CGOTO 1
@@ -572,6 +573,10 @@ reentry:
                 }
                 else
                 {
+                    // Luwu Tags (rfcs/tags.md): fast-path: a tag's public field, read straight out of its TValue
+                    if (ttistag(rb) && luaY_readpublicfield(L->global, rb, tsvalue(kv), ra))
+                        VM_NEXT();
+
                     // fast-path: registered direct field handler
                     if (FFlag::LuauDirectFieldGet && ttisuserdata(rb))
                     {
@@ -4378,6 +4383,43 @@ reentry:
                 LUAU_ASSERT(ttisstring(name));
 
                 VM_PROTECT(luaR_setqualified(L, rb, rc, tsvalue(name), ra));
+                VM_NEXT();
+            }
+
+            VM_CASE(LOP_NEWTAG)
+            {
+                Instruction insn = *pc++;
+                StkId ra = VM_REG(LUAU_INSN_A(insn));
+                StkId classReg = VM_REG(LUAU_INSN_B(insn));
+                StkId rc = VM_REG(LUAU_INSN_C(insn));
+
+                // as with NEWOBJECT, the compiler emits this for a tag class it resolved statically
+                LUAU_ASSERT(ttisclass(classReg) && classvalue(classReg)->tagid >= 0);
+                LuauClass* classdef = classvalue(classReg);
+
+                // Luwu Traits (rfcs/classes/traits.md): see VM_CASE(LOP_NEWOBJECT)
+                if (LUAU_UNLIKELY(classdef->traitspending))
+                {
+                    VM_PROTECT_PC();
+                    luaR_checktraitsimplemented(L, classdef);
+                }
+
+                // a private constructor: see VM_CASE(LOP_NEWOBJECT)
+                if (LUAU_UNLIKELY(luaR_hasprivateconstructor(classdef)))
+                {
+                    VM_PROTECT_PC();
+                    luaR_checkprivateconstructor(L, classdef, cl);
+                }
+
+                if (LUAU_LIKELY(!ttisnil(rc) && !luaY_needsbox(ttype(rc))))
+                {
+                    luaY_settagdirect(ra, classdef->tagid, rc);
+                    VM_NEXT();
+                }
+
+                // a nil value takes the field's default, and a boxed payload allocates
+                VM_PROTECT(luaY_newtag(L, classdef, ra, rc));
+                VM_PROTECT(luaC_checkGC(L));
                 VM_NEXT();
             }
 

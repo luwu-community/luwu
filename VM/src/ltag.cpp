@@ -16,21 +16,6 @@
 #include <string.h>
 
 // A payload that needs `extra` itself can't share the tag's TValue
-static bool needsbox(int tag)
-{
-    switch (tag)
-    {
-#if LUA_VECTOR_DOUBLE == 0
-    case LUA_TVECTOR:
-#endif
-    case LUA_TLIGHTUSERDATA:
-    case LUA_TTAG:
-    case LUA_TGCTAG:
-        return true;
-    default:
-        return false;
-    }
-}
 
 // One mark bit per id
 static int markwords(int capacity)
@@ -71,7 +56,9 @@ int luaY_register(lua_State* L, TString* name, TString* field, LuauClass* lclass
 {
     int id = newid(L);
     global_State* g = L->global;
-    g->tags[id] = {name, field, lclass, pinned, -1};
+    // a tag class's field is its first member
+    bool privatefield = field && lclass && lclass->memberflags && (lclass->memberflags[0] & LBC_CLASSMEMBER_PRIVATE);
+    g->tags[id] = {name, field, lclass, pinned, -1, field && !privatefield};
 
     // marking may have passed the code declaring it already, so this cycle keeps it
     luaC_marktag(g, id);
@@ -97,9 +84,7 @@ void luaY_settag(lua_State* L, TValue* out, int id, const TValue* payload)
         return;
     }
 
-    int tag = ttype(payload);
-
-    if (needsbox(tag))
+    if (luaY_needsbox(ttype(payload)))
     {
         LuaTable* box = luaH_new(L, 1, 0);
         setobj(L, &box->array[0], payload);
@@ -109,10 +94,16 @@ void luaY_settag(lua_State* L, TValue* out, int id, const TValue* payload)
         return;
     }
 
-    int mode = ttisinteger(payload) ? payload->extra[0] : 0;
-    out->value = payload->value;
-    out->extra[0] = header | (mode << LUAY_TAG_BITS) | tag;
-    out->tt = iscollectable(payload) ? LUA_TGCTAG : LUA_TTAG;
+    luaY_settagdirect(out, id, payload);
+}
+
+void luaY_newtag(lua_State* L, LuauClass* classdef, TValue* out, const TValue* value)
+{
+    TValue field = *value;
+    if (ttisnil(&field) && classdef->memberdefaults)
+        setobj(L, &field, &classdef->memberdefaults[0]);
+
+    luaY_settag(L, out, classdef->tagid, &field);
 }
 
 int luaY_getpayload(const TValue* sym, TValue* out)
@@ -129,9 +120,7 @@ int luaY_getpayload(const TValue* sym, TValue* out)
         return 1;
     }
 
-    out->value = sym->value;
-    out->extra[0] = (unsigned(sym->extra[0]) >> LUAY_TAG_BITS) & ((1 << LUAY_MODE_BITS) - 1);
-    out->tt = tag;
+    luaY_unboxedpayload(sym, out);
     return 1;
 }
 
@@ -187,6 +176,9 @@ void luaY_newclasstag(lua_State* L, LuauClass* classdef, StkId ra, int form, uin
 
 void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, const Closure* accessor)
 {
+    if (ttisstring(key) && luaY_readpublicfield(L->global, sym, tsvalue(key), val))
+        return;
+
     const LuwuTagInfo* info = luaY_info(L->global, tagid(sym));
     const char* name = getstr(info->name);
 

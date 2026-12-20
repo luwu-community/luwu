@@ -2213,6 +2213,28 @@ void translateInstNewObject(IrBuilder& build, const Instruction* pc, int pcpos)
     build.inst(IrCmd::JUMP, next);
 }
 
+// Luwu Tags (rfcs/tags.md): LOP_NEWTAG. The tag is the payload's value with the class's id and the payload's tag in
+// `extra` (luaY_settag), built in a vector register and stored whole. Nothing is allocated. A class whose construction
+// is refused here, a nil payload (the field's default) and a payload that's boxed exit to the VM, which handles them.
+void translateInstNewTag(IrBuilder& build, const Instruction* pc, int pcpos)
+{
+    int ra = LUAU_INSN_A(*pc);
+    int rb = LUAU_INSN_B(*pc);
+    int rc = LUAU_INSN_C(*pc);
+    IrOp exit = build.vmExit(pcpos);
+
+    IrOp classPtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
+    build.inst(IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE, classPtr, exit);
+
+    IrOp payloadTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(rc));
+    IrOp payloadExtra = build.inst(IrCmd::LOAD_EXTRA, build.vmReg(rc));
+    IrOp extra = build.inst(IrCmd::NEW_TAG_EXTRA, classPtr, payloadTag, payloadExtra, exit);
+
+    IrOp payload = build.inst(IrCmd::LOAD_TVALUE, build.vmReg(rc));
+    IrOp tagValue = build.inst(IrCmd::TAG_TVALUE, payload, extra, payloadTag);
+    build.inst(IrCmd::STORE_TVALUE, build.vmReg(ra), tagValue);
+}
+
 // The write counterpart. It writes a `const` member only to initialize an object the code just allocated (see
 // LOP_SETOBJECTMEMBER), so there is no authorization here either.
 void translateInstSetObjectMember(IrBuilder& build, const Instruction* pc, int pcpos)

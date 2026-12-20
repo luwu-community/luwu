@@ -3590,8 +3590,7 @@ struct Compiler
         }
         else
         {
-            bytecode.emitABC(LOP_NEWOBJECT, base, classReg, LBC_NEWOBJECT_FIELDS);
-            bytecode.emitAux(uint32_t(properties.size()));
+            emitNewObjectFields(decl, base, classReg, uint32_t(properties.size()));
         }
 
         if (base != target)
@@ -4057,8 +4056,7 @@ struct Compiler
         }
         else
         {
-            bytecode.emitABC(LOP_NEWOBJECT, base, classReg, LBC_NEWOBJECT_FIELDS);
-            bytecode.emitAux(uint32_t(fieldCount));
+            emitNewObjectFields(decl, base, classReg, uint32_t(fieldCount));
         }
 
         if (base != target)
@@ -4198,7 +4196,7 @@ struct Compiler
         // Luwu Tags (rfcs/tags.md): `Color(r, g, b)` on a tag class with `__wrap`
         if (tagWrapFunction(*decl))
         {
-            compileNewTagWrap(expr, target);
+            compileNewTagWrap(expr, *decl, target);
             return true;
         }
 
@@ -4216,7 +4214,7 @@ struct Compiler
 
         // A primary constructor's `__init` does nothing but assign fields from its parameters, so the
         // construction site can do that itself and skip the call.
-        if (primaryConstructor && tryCompileNewObjectFieldParameters(expr, *decl, target))
+        if (primaryConstructor && (tryCompileNewTagDirect(expr, *decl, target) || tryCompileNewObjectFieldParameters(expr, *decl, target)))
             return true;
 
         // a multret argument would need the call-style argument setup the generic path already does
@@ -4245,10 +4243,50 @@ struct Compiler
         return true;
     }
 
+    // Luwu Classes (rfcs/classes): NEWOBJECT's FIELDS form, with the `count` field values in the registers above `base`.
+    // Luwu Tags (rfcs/tags.md): a tag class's one value is built by NEWTAG instead, from the register above `base`.
+    void emitNewObjectFields(AstStatClass* decl, uint8_t base, uint8_t classReg, uint32_t count)
+    {
+        if (decl->tagKind == AstTagKind::Class)
+        {
+            LUAU_ASSERT(count == 1);
+            bytecode.emitABC(LOP_NEWTAG, base, classReg, uint8_t(base + 1));
+            return;
+        }
+
+        bytecode.emitABC(LOP_NEWOBJECT, base, classReg, LBC_NEWOBJECT_FIELDS);
+        bytecode.emitAux(count);
+    }
+
+    // Luwu Tags (rfcs/tags.md): `Wins(x)` on a tag class whose primary constructor's one parameter is its field, with
+    // nothing in the body to initialize. NEWTAG reads the argument where it is, so a local isn't copied first.
+    bool tryCompileNewTagDirect(AstExprCall* expr, AstStatClass* decl, uint8_t target)
+    {
+        AstClassPrimaryConstructor* primaryConstructor = decl->primaryConstructor;
+        bool oneParameter = decl->tagKind == AstTagKind::Class && primaryConstructor && primaryConstructor->args.size == 1;
+        if (!oneParameter || expr->args.size != 1 || isExprMultRet(expr->args.data[0]))
+            return false;
+
+        for (const AstClassMember& member : decl->members)
+            if (member.get_if<AstClassProperty>())
+                return false;
+
+        if (lexicalClassOf(currentFunction) != decl && classConstructorIsPrivate(decl))
+            return false;
+
+        RegScope rs(this);
+        uint8_t payload = compileExprAuto(expr->args.data[0], rs);
+        uint8_t classReg = compileClassOperand(unwrapGroups(expr->func), rs);
+
+        setDebugLine(expr);
+        bytecode.emitABC(LOP_NEWTAG, target, classReg, payload);
+        return true;
+    }
+
     // Luwu Tags (rfcs/tags.md): `Color(r, g, b)` on a tag class with `__wrap`. `__wrap(r, g, b)` gives one value, and
     // NEWOBJECT's FIELDS form makes the tag holding it, the way `Wins(40)` makes one from its argument. At -O2 the body
     // of `__wrap` is inlined here, so a tag costs what the body does. Otherwise the call reads `__wrap` off the class.
-    void compileNewTagWrap(AstExprCall* expr, uint8_t target)
+    void compileNewTagWrap(AstExprCall* expr, AstStatClass* decl, uint8_t target)
     {
         RegScope rs(this);
 
@@ -4261,9 +4299,8 @@ struct Compiler
         uint8_t base = allocReg(expr, unsigned(2 + argCount));
 
         AstExpr* callee = unwrapGroups(expr->func);
-        AstStatClass* decl = classBindingOf(expr->func);
-        AstExprFunction* wrap = decl ? tagWrapFunction(decl) : nullptr;
-        Function* wrapInfo = wrap ? functions.find(wrap) : nullptr;
+        AstExprFunction* wrap = tagWrapFunction(decl);
+        Function* wrapInfo = functions.find(wrap);
 
         bool inlined = options.optimizationLevel >= 2 && wrapInfo && wrapInfo->canInline && classFunctionInlinesHere(expr, decl, wrap, "__wrap") &&
                        tryCompileInlinedCall(
@@ -4281,8 +4318,7 @@ struct Compiler
         {
             uint8_t inlinedClassReg = compileClassOperand(callee, rs);
             setDebugLine(expr);
-            bytecode.emitABC(LOP_NEWOBJECT, base, inlinedClassReg, LBC_NEWOBJECT_FIELDS);
-            bytecode.emitAux(1);
+            emitNewObjectFields(decl, base, inlinedClassReg, 1);
 
             if (base != target)
                 bytecode.emitABC(LOP_MOVE, target, base, 0);
@@ -4310,8 +4346,7 @@ struct Compiler
 
         // the call may have reused the class operand's register, so it's read again
         uint8_t tagClassReg = compileClassOperand(callee, rs);
-        bytecode.emitABC(LOP_NEWOBJECT, base, tagClassReg, LBC_NEWOBJECT_FIELDS);
-        bytecode.emitAux(1);
+        emitNewObjectFields(decl, base, tagClassReg, 1);
 
         if (base != target)
             bytecode.emitABC(LOP_MOVE, target, base, 0);
@@ -4518,7 +4553,7 @@ struct Compiler
 
         if (tagWrapFunction(decl))
         {
-            compileNewTagWrap(construction, object);
+            compileNewTagWrap(construction, decl, object);
         }
         else if (!expanded && hasInit)
         {

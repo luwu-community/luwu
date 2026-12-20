@@ -651,6 +651,14 @@ enum LuauOpcode
     // AUX: the field's name as a constant string
     LOP_SETQUALIFIED,
 
+    // NEWTAG: Luwu Tags (rfcs/tags.md): builds a tag of a tag class holding one value, for `Wins(40)` and for what a tag
+    // class's `__wrap` returned. A nil value takes the field's default. The tag is stored in the TValue, so only a
+    // payload that's boxed (luaY_settag) allocates. The compiler emits it only for a tag class it resolved statically.
+    // A: target register
+    // B: register holding the tag class
+    // C: register holding the value
+    LOP_NEWTAG,
+
     // Enum entry for number of opcodes, not a valid opcode by itself!
     LOP__COUNT
 };
