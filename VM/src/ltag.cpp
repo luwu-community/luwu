@@ -58,7 +58,7 @@ int luaY_register(lua_State* L, TString* name, TString* field, LuauClass* lclass
     global_State* g = L->global;
     // a tag class's field is its first member
     bool privatefield = field && lclass && lclass->memberflags && (lclass->memberflags[0] & LBC_CLASSMEMBER_PRIVATE);
-    g->tags[id] = {name, field, lclass, pinned, -1, field && !privatefield};
+    g->tags[id] = {name, field, lclass, pinned, -1, privatefield ? NULL : field};
 
     // marking may have passed the code declaring it already, so this cycle keeps it
     luaC_marktag(g, id);

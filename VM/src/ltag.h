@@ -19,7 +19,7 @@ struct LuwuTagInfo
     struct LuauClass* lclass; // NULL for a bodyless `tag`
     bool pinned;              // declared by the embedder or a builtin library, so the GC never frees it
     int nextfree;             // once freed, the next freed id, or -1
-    bool publicfield;         // it has a field that code anywhere may read, so a read needn't ask who's reading
+    TString* readablefield;   // `field` when code anywhere may read it, so a read needn't ask who's reading; else NULL
 };
 
 // The tag class of `sym`, NULL for a bodyless tag
@@ -90,10 +90,9 @@ inline void luaY_unboxedpayload(const TValue* sym, TValue* out)
 
 // The fast path of `sym.key`: writes the field to `out` when `key` names a public field and the payload isn't boxed.
 // Returns false for every other read, which luaY_index does.
-inline bool luaY_readpublicfield(global_State* g, const TValue* sym, const TString* key, TValue* out)
+LUAU_FORCEINLINE bool luaY_readpublicfield(global_State* g, const TValue* sym, const TString* key, TValue* out)
 {
-    const LuwuTagInfo* info = &g->tags[tagid(sym)];
-    if (key != info->field || !info->publicfield || tagpayloadtt(sym) >= LUAY_PAYLOAD_BOXED)
+    if (tagpayloadtt(sym) >= LUAY_PAYLOAD_BOXED || key != g->tags[tagid(sym)].readablefield)
         return false;
 
     luaY_unboxedpayload(sym, out);
