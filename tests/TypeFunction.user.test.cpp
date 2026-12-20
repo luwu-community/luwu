@@ -2906,6 +2906,27 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "type_functions_can_mutate_cloned_type_aliase
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+// Luwu: type function bodies read type aliases as `any` instead of an error type
+TEST_CASE_FIXTURE(BuiltinsFixture, "type_function_reads_type_alias_as_any")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        type myType = { woof: string }
+
+        type function alias_properties()
+            local alias = myType
+            for _ = 1, 2 do
+                local copied = types.copy(myType)
+                copied:properties()
+            end
+            return alias:properties()
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "oss2164_table_subtyping_bug")
 {
     ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
