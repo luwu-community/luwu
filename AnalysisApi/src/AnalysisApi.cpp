@@ -459,6 +459,20 @@ struct AnalysisFlags
     }
 };
 
+// Whether a fast flag preset names `name`. Only those flags can be set for an analysis: the others are for testing Luau and
+// Luwu, and some of them crash the checker or free memory it still uses.
+static bool isPresetFlag(const char* name)
+{
+    size_t count = 0;
+    const Luau::FlagPresetEntry* entries = Luau::flagPresetEntries(&count);
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (strcmp(entries[i].name, name) == 0)
+            return true;
+    }
+    return false;
+}
+
 // Sets an analysis's fast flags while an API call runs, and restores the process's after it
 struct FlagOverrides
 {
@@ -701,6 +715,8 @@ struct luwu_Analysis
             const luwu_FlagSetting& setting = options->fflags[i];
             if (!findFlag(setting.name))
                 throw std::runtime_error(Luau::format("Unknown fast flag '%s'", setting.name));
+            if (!isPresetFlag(setting.name))
+                throw std::runtime_error(Luau::format("Fast flag '%s' isn't in a fast flag preset, so an analysis can't set it", setting.name));
             flags.settings[setting.name] = setting.value != 0;
         }
         if (flags == analyzedFlags)

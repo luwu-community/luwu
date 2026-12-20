@@ -927,6 +927,16 @@ TEST_CASE_FIXTURE(TypesLibraryFixture, "types_analyze_checks_with_the_fflags_it_
     )") == "");
 }
 
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_analyze_refuses_fflags_outside_the_presets")
+{
+    std::string error = run(R"(
+        types.register({ { kind = "Module", path = "/v/main", src = "local x: number = 1\nreturn x\n" } })
+        types.analyze("/v/main", { fflags = { DebugLuauFreezeArena = true } })
+    )");
+
+    CHECK(error.find("Fast flag 'DebugLuauFreezeArena' isn't in a fast flag preset") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(TypesLibraryFixture, "types_analyze_checks_with_the_fflag_preset_it_is_given")
 {
     ScopedFastFlag classes{FFlag::LuwuClasses, false};
