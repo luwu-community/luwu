@@ -1,0 +1,61 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Tags (rfcs/tags.md): `.0` and positions on tags
+print("testing tag positions")
+
+tag class Wins(count: number) end
+tag class Losses(count: number) end
+tag Continue
+
+tag class Meters(value: number)
+    function double(self): Meters
+        return Meters(self.value * 2)
+    end
+end
+
+tag class Secret private (
+    private code: number
+)
+    public static function make(code: number): Secret
+        return Secret(code)
+    end
+
+    public function peek(self): number
+        return self.0
+    end
+end
+
+-- `.0` reads the field, as does the first position
+const w = Wins(40)
+assert(w.0 == 40)
+assert(w.1 == 40)
+assert(Meters(3):double().0 == 6)
+
+-- a private field's `.0` is only readable inside its class
+const secret = Secret.make(7)
+assert(secret:peek() == 7)
+assert(not pcall(function()
+    return secret.0
+end))
+
+-- a bodyless tag has no positions, and a tag class's value has one
+assert(not pcall(function()
+    return Continue.0
+end))
+const _, past_field = pcall(function()
+    return w.2
+end)
+assert(string.find(tostring(past_field), "Tags only have position '.0'", 1, true))
+
+-- `.0` on anything else raises
+assert(not pcall(function()
+    local t: any = { 1 }
+    return t.0
+end))
+class Pair(public first: number, public second: number) end
+const _, object_zero = pcall(function()
+    local p: any = Pair(1, 2)
+    return p.0
+end)
+assert(string.find(tostring(object_zero), "tag-only field on an object", 1, true))
+
+return "OK"
