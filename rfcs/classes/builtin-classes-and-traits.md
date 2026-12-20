@@ -16,7 +16,7 @@ FFlags:
 Optional FFlags:
 
 - DebugLuwuTryExpressions (`Ok`, `Err`, `Some` and the builtin error classes)
-- DebugLuwuSymbols (`Some` and `Ok` without an allocation)
+- DebugLuwuTags (`Some` and `Ok` without an allocation)
 
 ## Summary
 
@@ -61,7 +61,7 @@ Luau has two ways to add a value type to the language: a primitive, or a userdat
 
 A new primitive is expensive to add and expensive to keep. It takes a TValue tag, and every switch over tags has to learn about it: the GC,
 equality, hashing, `tostring`, `type()`, the serializers, the debugger, native code's tag checks, the C API, and the type checker's primitive types.
-Tags are also scarce, and integers and symbols already took several of the free ones. Then the primitive needs methods from somewhere, which in
+Type tags are also scarce, and integers and tags already took several of the free ones. Then the primitive needs methods from somewhere, which in
 practice means a metatable on the type (like `string`'s) and an `__index` lookup for every method call.
 
 A userdata avoids the tag but is opaque to everything else. Every method call goes through `__namecall` or `__index` into C, a field read is an
@@ -146,12 +146,12 @@ A primitive gets none of this until each feature adds a case for it. `is` needs 
 makes up members for it, and destructuring needs a rule for which parts it has. Every later feature that works on objects has to remember the
 primitive too, while a builtin class picks the feature up the day it lands for user classes.
 
-When a value really needs to fit in a TValue, symbols cover it. A symbol class with at most one const field stores that field in the TValue and
+When a value really needs to fit in a TValue, tags cover it. A tag class with its one const field stores that field in the TValue and
 never allocates, so `Some(x)` and `Ok(x)` keep their class, methods and `is` patterns while costing what a primitive costs: 100,000 `Ok` values
-allocate 0 KB as symbols against 3.9 MB as objects.
+allocate 0 KB as tags against 3.9 MB as objects.
 
 We propose this rule for new value kinds: **a new kind of value is a builtin class unless it needs to be a primitive.** It needs to be a primitive
-only when no allocation is acceptable *and* it doesn't fit in a symbol (numbers, vectors and integers), or when Luau compatibility requires `type()`
+only when no allocation is acceptable *and* it doesn't fit in a tag (numbers, vectors and integers), or when Luau compatibility requires `type()`
 to report it (strings and buffers).
 
 ### Using builtin classes inside the language
@@ -245,7 +245,7 @@ and the tag check and reload in the code that uses the value go away. This is pl
   builds one. Hits on 512² keys went from 86 ns to 57 ns.
 - **Results stay in registers.** A `try` result that never escapes its function is kept in registers, and `r:ok()` or `r is Ok(v)` reads them
   directly.
-- **Symbols** store `Some(x)` and `Ok(x)` in the TValue. *See Builtin classes in place of primitives.*
+- **Tags** store `Some(x)` and `Ok(x)` in the TValue. *See Builtin classes in place of primitives.*
 - **Allocation sinking** (designed, not built) generalizes the last two: an `Ok`, `Err`, `Some` or bundle that a function builds is allocated only
   on the paths where it escapes.
 
