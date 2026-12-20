@@ -202,7 +202,7 @@ TypeId TypeStateMap::getDiscriminantOf(const Refine& refine)
         // roots themselves (an individual class's typeof is "object", not its name).
         // Anything else stays `never` and produces an empty refinement.
         if (auto etv = get<ExternType>(ty); etv &&
-            (etv->parent == builtinTypes->externType || ty == builtinTypes->objectType || ty == builtinTypes->classType ||
+            (etv->parent == builtinTypes->externType || ty == builtinTypes->objectType || ty == builtinTypes->symbolType || ty == builtinTypes->classType ||
              ty == builtinTypes->traitType || hasTag(ty, kTypeofRootTag)))
             discriminantTy = ty;
     }
