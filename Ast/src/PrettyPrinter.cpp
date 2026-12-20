@@ -1471,7 +1471,7 @@ struct Printer
             else
             {
                 writer.advance(c->keywordLocation.begin);
-                writer.keyword(c->isTrait ? "trait" : c->tagKind != AstTagKind::None ? "tag" : "class");
+                writer.keyword(c->tagKind != AstTagKind::None ? "tag" : c->kindName());
                 // Luwu Tags (rfcs/tags.md): `tag class Name`
                 if (c->tagKind == AstTagKind::Class)
                     writer.keyword("class");
@@ -1620,6 +1620,12 @@ struct Printer
             auto visualizeNested = [&](const AstClassNestedDeclaration& nested)
             {
                 visualizeClassQualifiers(nested.qualifierLocation, nested.visibility, std::nullopt);
+                // Luwu Enums (rfcs/nested-declarations.md)
+                if (nested.variantLocation || nested.associatedLocation)
+                {
+                    writer.advance(nested.variantLocation ? nested.variantLocation->begin : nested.associatedLocation->begin);
+                    writer.keyword(nested.variantLocation ? "variant" : "associated");
+                }
                 visualizePlacementAndFinal({std::nullopt, nested.placement, nested.placementLocation, nested.inheritPattern, std::nullopt});
                 if (nested.constLocation)
                 {
@@ -1841,6 +1847,10 @@ struct Printer
         CommaSeparatorInserter comma(writer);
         for (const AstClassTraitRef& ref : refs)
         {
+            // Luwu Enums (rfcs/nested-declarations.md): a variant's entry for its trait isn't written
+            if (ref.isVariantOf)
+                continue;
+
             comma();
             visualize(*ref.trait);
 

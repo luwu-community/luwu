@@ -7,7 +7,7 @@ FFlags:
 - LuwuClasses
 - LuwuTraits
 - DebugLuwuBuiltinClasses
-- DebugLuwuSymbols
+- DebugLuwuTags
 - DebugLuwuNamelessFields
 
 ## Summary
@@ -372,14 +372,14 @@ class Ugly 1 2 3 4 5 6: string 7 8 9 10: number end
 Class and trait definitions may define a new field-only modifier `position(n)`:
 
 - `position(n)` is passed parameters in parentheses like `inherit(inherit pattern)`
-  - On classes, `n` must be a positive, whole number greater than 0 (the position 0 is reserved for symbols), or `none`.
-  - On symbols, the position of the sole field is always `0` and therefore `position(n)` may not be defined.
+  - On classes, `n` must be a positive, whole number greater than 0 (the position 0 is reserved for tags), or `none`.
+  - On tags, the position of the sole field is always `0` and therefore `position(n)` may not be defined.
   - Classes may not skip positions.
 - The `position(n)` modifier goes right in front of the name, therefore after modifiers like `const`.
 - A `position(n)` modifier *may* override a position from a primary constructor.
 - Numerical fields and the `position(n)` modifier are mutually exclusive (see below)
 - Only field members may have positions; function members may not have positions.
-- Nested classes/traits/symbols are fields and therefore their members may have positions.
+- Nested classes/traits/tags are fields and therefore their members may have positions.
 
 ```luwu
 class Cat
@@ -397,7 +397,7 @@ if cat is Cat(name, age) then
 end
 ```
 
-Class/trait/symbol definitions may define two members with the same position when the members' storage modifiers do not overlap.
+Class/trait/tag definitions may define two members with the same position when the members' storage modifiers do not overlap.
 
 *See [Interaction with traits and inheritance](#interaction-with-traits-and-inheritance).*
 
@@ -522,7 +522,7 @@ const edgy = Edge(Node("A"), Node("B"))
 
 ### Positional access syntax
 
-Users may use positional/numerical field access syntax (like `obj.1`, `obj.5`, etc.) on symbols and objects with positional members,
+Users may use positional/numerical field access syntax (like `obj.1`, `obj.5`, etc.) on tags and objects with positional members,
 including bundles.
 
 ```luwu
@@ -734,13 +734,13 @@ typedef struct lua_ClassMember
     int position; // the member's position, read only when `flags` has LUA_CLASSMEMBER_POSITIONAL
 } lua_ClassMember;
 
-// the member has the position in `position`: 1 and up on classes and traits, 0 for a symbol's field
+// the member has the position in `position`: 1 and up on classes and traits, 0 for a tag's field
 #define LUA_CLASSMEMBER_POSITIONAL (1 << 13)
 ```
 
 ```c
 // The number of positions of the class or object at `idx`: 0 for a class without positions, -1 for any other value.
-// A symbol has 1, its field at position 0.
+// A tag has 1, its field at position 0.
 LUA_API int lua_getpositionalcount(lua_State* L, int idx);
 // Pushes the name of the field at position `position` of the class or object at `idx` ("1" for a positional-only field)
 // and returns 1, or pushes nothing and returns 0 when it has no such position

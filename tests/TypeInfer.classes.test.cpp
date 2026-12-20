@@ -9175,6 +9175,32 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "error_calls_are_checked_against_the_annotate
     CHECK_EQ(toString(requireType("wrapped")), "(number) -> number ! string");
 }
 
+// Luwu try expressions: a `typeof(...)` in an error hint is resolved like one in the return type
+TEST_CASE_FIXTURE(BuiltinsFixture, "error_hints_may_name_the_type_of_a_value")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+    };
+
+    CheckResult result = check(R"(
+        local reason = "NaN"
+        local function count(n: number): number ! typeof(reason)
+            return n
+        end
+        local unknown = function(): number ! typeof(missing)
+            return 1
+        end
+        type Hinted = () -> number ! typeof(reason)
+        type Alias = number ! typeof(reason)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<UnknownSymbol>(result.errors[0]));
+    CHECK_EQ(toString(requireType("count")), "(number) -> number ! string");
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "try_types_its_error_from_the_callees_hint")
 {
     ScopedFastFlag sffs[] = {

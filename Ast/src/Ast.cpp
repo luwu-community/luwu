@@ -1360,10 +1360,23 @@ const AstClassProperty* AstStatClass::tagField() const
     return nullptr;
 }
 
+bool AstStatClass::isSealed() const
+{
+    return isEnum || (isTrait && variantOf && variantOf->isSealed());
+}
+
+const char* AstStatClass::kindName() const
+{
+    if (isEnum)
+        return "enum";
+    return isTrait ? "trait" : "class";
+}
+
 Location AstClassNestedDeclaration::location() const
 {
     Location declaration = typeAlias ? typeAlias->location : classDecl->location;
-    Location start = qualifierLocation ? *qualifierLocation : declaration;
+    std::optional<Location> variantWord = variantLocation ? variantLocation : associatedLocation;
+    Location start = qualifierLocation ? *qualifierLocation : variantWord ? *variantWord : declaration;
     return Location(start, declaration);
 }
 

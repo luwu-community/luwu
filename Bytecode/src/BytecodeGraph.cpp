@@ -184,6 +184,9 @@ std::optional<CompTimeBcFunction> fromFunctionBytecode(std::string bytecode, std
             uint32_t shapeFlags = readVarInt(data, offset);
             shape.isTrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
             shape.implementsTraits = (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS) != 0;
+            shape.isEnum = (shapeFlags & LBC_CLASSSHAPE_ENUM) != 0;
+            shape.isSealed = (shapeFlags & LBC_CLASSSHAPE_SEALED) != 0;
+            shape.isVariant = (shapeFlags & LBC_CLASSSHAPE_VARIANT) != 0;
 
             for (uint32_t j = 0; j < propertyCount; ++j)
             {
