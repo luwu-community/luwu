@@ -34,6 +34,13 @@
 
 namespace Luau
 {
+
+// A type name with its article for a message: "a function", "an integer". "userdata" takes "a".
+static std::string withArticle(const char* typeName)
+{
+    bool vowelSound = typeName[0] && strchr("aeio", typeName[0]);
+    return std::string(vowelSound ? "an " : "a ") + typeName;
+}
 namespace Serialization
 {
 
@@ -1327,7 +1334,7 @@ private:
                     std::string("can't write an object of class '") + lua_getclassname(L, idx) + "' as JSON; implement " + format +
                     " or give the class a __tostring"
                 );
-            return fail(std::string("can't write a ") + lua_typename(L, type) + " as " + syntaxName());
+            return fail(std::string("can't write ") + withArticle(lua_typename(L, type)) + " as " + syntaxName());
         }
 
         lua_pop(L, 1);
