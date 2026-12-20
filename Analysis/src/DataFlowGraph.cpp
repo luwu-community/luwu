@@ -822,6 +822,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatTypeAlias* t)
     visitGenerics(t->generics);
     visitGenericPacks(t->genericPacks);
     visitType(t->type);
+    visitErrorHint(t->errorHint);
 
     return ControlFlow::None;
 }
@@ -863,6 +864,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatDeclareFunction* d)
     visitGenericPacks(d->genericPacks);
     visitTypeList(d->params);
     visitTypePack(d->retTypes);
+    visitErrorHint(d->errorHint);
 
     return ControlFlow::None;
 }
@@ -1268,6 +1270,7 @@ DataFlowResult DataFlowGraphBuilder::visitFunction(AstExprFunction* f, NotNull<D
 
     if (f->returnAnnotation)
         visitTypePack(f->returnAnnotation);
+    visitErrorHint(f->errorHint);
 
     // Luwu user-defined refinements: `@[truthy(param, Type)]`'s type is resolved in the signature like the return
     // annotation, and an expression in it (a `typeof(...)`) needs a def like one there
@@ -1585,6 +1588,15 @@ void DataFlowGraphBuilder::visitType(AstTypeFunction* f)
     visitGenericPacks(f->genericPacks);
     visitTypeList(f->argTypes);
     visitTypePack(f->returnTypes);
+    visitErrorHint(f->errorHint);
+}
+
+// Luwu try expressions: the `! E` after a return type is resolved like the return type, and a `typeof(...)` in it needs
+// a def like one there
+void DataFlowGraphBuilder::visitErrorHint(AstType* errorHint)
+{
+    if (errorHint)
+        visitType(errorHint);
 }
 
 void DataFlowGraphBuilder::visitType(AstTypeTypeof* t)

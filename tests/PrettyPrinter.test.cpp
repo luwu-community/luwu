@@ -2173,6 +2173,34 @@ end
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
+// Luwu Enums (rfcs/nested-declarations.md): a variant's entry for its enum isn't written, so it isn't printed
+TEST_CASE("enums_and_variants_print_as_written")
+{
+    ScopedFastFlag flags[4]{
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuauExportValueSyntax, true}
+    };
+
+    std::string code = R"(
+export enum Shape
+    class Circle(radius: number) implements Drawable
+    end
+    associated class Helper end
+    enum Polygon needs Drawable
+        class Triangle end
+    end
+end
+trait Error
+    associated enum Blame end
+    variant own const Io = trait IoError end
+    variant: number = 0
+end
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): `Self` prints as written, whether it's the class or a trait method's `class.of(self)`
 TEST_CASE("self_class_values_print_as_written")
 {

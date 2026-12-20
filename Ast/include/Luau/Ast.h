@@ -1762,6 +1762,9 @@ struct AstClassTraitRef
     // class's primary constructor parameters in scope.
     AstArray<AstExpr*> args{nullptr, 0};
     Location argsLocation;
+    // Luwu Enums (rfcs/nested-declarations.md): the unwritten first entry a variant gets for the trait or enum it's declared
+    // in. `location` is the `variant` word, or the declaration's keyword when it has none.
+    bool isVariantOf = false;
 };
 
 class AstStatClass;
@@ -1780,6 +1783,11 @@ struct AstClassNestedDeclaration
     // too: `own class Child` is a field the outer value can reassign.
     bool isConst = true;
     std::optional<Location> constLocation = std::nullopt;
+    // Luwu Enums (rfcs/nested-declarations.md): the `variant` or `associated` written before the declaration. A class,
+    // trait or enum declared in an enum is a variant unless it's written `associated`, and one declared in a trait is a
+    // variant only when it's written `variant`.
+    std::optional<Location> variantLocation = std::nullopt;
+    std::optional<Location> associatedLocation = std::nullopt;
     AstStatTypeAlias* typeAlias = nullptr;
     AstStatClass* classDecl = nullptr;
 
@@ -1832,6 +1840,9 @@ public:
     // Luwu Traits (rfcs/classes/traits.md): `trait Name ... end` is parsed as a class with this set. A trait's primary
     // constructor holds its trait parameters (`trait Element(tag: string)`), and `keywordLocation` is its `trait`.
     bool isTrait = false;
+    // Luwu Enums (rfcs/nested-declarations.md): `enum Name ... end` is a trait with this set too. Only the variants
+    // declared in its body implement it, and `keywordLocation` is its `enum`.
+    bool isEnum = false;
     // Luwu Traits (rfcs/classes/traits.md): the object a trait's field defaults initialize, when one of them uses `Self`
     // (the class of this object). The compiler's `__traitinit` takes it as its `self`.
     AstLocal* initSelf = nullptr;
@@ -1857,6 +1868,17 @@ public:
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the class or trait this one is declared in, or nullptr. A
     // nested class's `name` is its qualified name, `List.Node`, which no expression can spell.
     AstStatClass* outerClass = nullptr;
+
+    // Luwu Enums (rfcs/nested-declarations.md): the trait or enum this class, trait or enum is a variant of: its outer
+    // class when it's written `variant`, or declared in an enum without `associated`. A variant class implements it, and a
+    // variant trait or enum needs it, through the first entry of `implements` or `needs` (AstClassTraitRef::isVariantOf).
+    AstStatClass* variantOf = nullptr;
+
+    // Luwu Enums (rfcs/nested-declarations.md): whether only the variants declared in this trait's body can implement or
+    // need it: an enum, and a variant trait of a sealed trait
+    bool isSealed() const;
+    // Luwu Enums (rfcs/nested-declarations.md): the keyword that declares it: "class", "trait" or "enum"
+    const char* kindName() const;
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): `own const Argument = class InvalidArgument ... end` declares
     // a nested class under another member name. `name`'s path ends in the member name (`Error.Argument`), and the class's
