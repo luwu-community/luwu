@@ -242,6 +242,9 @@ trait Health
 
     inherit(traits) class ForTraits
     end
+
+    inherit(objects) class PerObject(public v: number)
+    end
 end
 
 trait Armor needs Health
@@ -257,11 +260,13 @@ raises(function() return Npc.Owned end, "does not have a member named 'Owned'")
 raises(function() return Npc().Points end, "can't reach its static field 'Points'")
 raises(function() return Health.ForClasses end, "is a member of classes implementing trait 'Health'")
 raises(function() return Health.ForTraits end, "is a member of traits that need trait 'Health'")
+assert(Npc().PerObject(4).v == 4 and Npc().PerObject == Npc().PerObject)
+raises(function() return Health.PerObject end, "is a member of objects of classes implementing trait 'Health'")
 raises(function() Health.Owned = Health.Regen end, "is a const field")
 
 -- the class or trait that declares a nested one is its parent, and only that one lists it as a child
 assert(class.parent(Npc.Points) == Health and class.parent(Armor.ForTraits) == Health)
-assert(#class.children(Health) == 5 and #class.children(Npc) == 0 and #class.children(Armor) == 0)
+assert(#class.children(Health) == 6 and #class.children(Npc) == 0 and #class.children(Armor) == 0)
 
 class Box
     static class Lid

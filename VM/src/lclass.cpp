@@ -434,6 +434,11 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* c
         luaG_blockedinitaccesserror(L, classdef->name);
     }
 
+    luaR_checkprivatemember(L, key, classdef, cl, offset);
+}
+
+void luaR_checkprivatemember(lua_State* L, const TValue* key, const LuauClass* classdef, const Closure* cl, uint32_t offset)
+{
     if ((classdef->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) == 0)
         return;
 
@@ -469,8 +474,9 @@ const TValue* luaR_objectmiss(lua_State* L, const TValue* object, const TValue* 
         if (ttisnil(offset) || !luaR_isforwardedfield(trait, uint32_t(nvalue(offset))))
             continue;
 
+        // A forwarded field without `own` can't be read through the trait (LBC_CLASSMEMBER_UNREADABLE), but objects read it
         uint32_t off = uint32_t(nvalue(offset));
-        luaR_checkprivateaccess(L, key, trait, cl, off);
+        luaR_checkprivatemember(L, key, trait, cl, off);
         return &trait->staticmembers[off - trait->numberofinstancemembers];
     }
 
@@ -635,8 +641,8 @@ static uint8_t luaR_expecttarget(const LuauClass* trait, uint32_t off)
 }
 
 // Luwu Traits (rfcs/classes/traits.md): whether a trait's field at `off` is one value on the trait that objects of implementing
-// classes read (`inherit(own & objects)`). The classes get no slot for it: an object's read finds it on the trait
-// (luaR_objectmiss).
+// classes read (`inherit(own & objects)`, or a nested class placed `inherit(objects)`). The classes get no slot for it: an
+// object's read finds it on the trait (luaR_objectmiss).
 static bool luaR_isforwardedfield(const LuauClass* trait, uint32_t off)
 {
     uint16_t flags = trait->memberflags[off];
