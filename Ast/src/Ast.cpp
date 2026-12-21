@@ -1812,6 +1812,18 @@ const char* AstStatClass::memberName() const
     return dot ? dot + 1 : name->name.value;
 }
 
+const AstClassProperty* AstStatClass::tagField() const
+{
+    for (const AstClassMember& member : members)
+    {
+        const AstClassProperty* prop = member.get_if<AstClassProperty>();
+        if (prop && prop->placement == AstClassMemberPlacement::Default && !prop->inheritPattern)
+            return prop;
+    }
+
+    return nullptr;
+}
+
 bool AstStatClass::isSealed() const
 {
     return isEnum || (isTrait && variantOf && variantOf->isSealed());
@@ -2199,6 +2211,8 @@ AstClassMemberIndex::AstClassMemberIndex(const AstStatClass& cls)
         }
         else if (method && method->functionName == "__create" && !expected)
             definesCreate = true;
+        else if (method && method->functionName == "__wrap")
+            definesWrap = true;
 
         bool qualified = prop ? prop->qualifiedTrait != nullptr : method->qualifiedTrait != nullptr;
         if (qualified)
