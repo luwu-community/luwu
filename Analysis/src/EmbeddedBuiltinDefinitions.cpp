@@ -438,21 +438,49 @@ declare class: {
 
 static const char* kBuiltinDefinitionClassTraitsEnd = "}\n";
 
-// Luwu Nested Declarations (rfcs/nested-declarations.md): the `class` library's `parent` and `children`, which read the
-// classes and traits declared in one another. Empty without the feature.
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `class.Path` is declared with `class type`, which needs declare
+// statements
+static bool classPathEnabled()
+{
+    return FFlag::DebugLuwuNestedDeclarations && FFlag::LuwuDeclareStatements;
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): the `class` library's `parent`, `children` and `path`, which read
+// the classes and traits declared in one another. Empty without the feature.
 static std::string nestedDeclarationEntries()
 {
     if (!FFlag::DebugLuwuNestedDeclarations)
         return "";
 
-    return "    parent: @checked (c: class | trait) -> (class | trait)?,\n"
-           "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n";
+    std::string entries = "    parent: @checked (c: class | trait) -> (class | trait)?,\n"
+                          "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n";
+    if (classPathEnabled())
+        entries += "    path: @checked (c: class | trait) -> Path,\n"
+                   "    Path: class<Path>,\n";
+    return entries;
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `class.Path`, which `class.path` gives (lclasslib.cpp). The VM
+// makes them, and its constructor is private. Empty without the feature.
+static std::string nestedDeclarationTypes()
+{
+    if (!classPathEnabled())
+        return "";
+
+    return R"CLASS_SRC(
+class type Path(
+    public const classes: { class | trait },
+    public const names: { string }
+)
+    public function __tostring(self): string
+end
+)CLASS_SRC";
 }
 
 // The `class` library's entries with traits, without its closing brace
 static std::string classTraitsEntries()
 {
-    return kBuiltinDefinitionClassTraitsSrc + nestedDeclarationEntries();
+    return nestedDeclarationTypes() + kBuiltinDefinitionClassTraitsSrc + nestedDeclarationEntries();
 }
 
 // Luwu opaque values: the trait the VM builds in luaopen_class, which the `class` module exports
@@ -460,6 +488,39 @@ static const char* kBuiltinDefinitionOpaqueSrc = R"CLASS_SRC(
 trait type Opaque
     private final __opaque: true
 end
+)CLASS_SRC";
+
+// Luwu class reflection (rfcs/classes): `class.Member`, which `class.member` gives and `class.members` and `class.fields`
+// list (lclasslib.cpp).
+// The VM makes them, and its constructor is private. It's an export of the `class` module, and a global type only where the
+// library can't be a module (classLibraryIsModule).
+static const char* kBuiltinDefinitionClassMemberSrc = R"CLASS_SRC(
+class type Member<T>(
+    public const name: string,
+    public const value: Option<T>,
+    public const isconst: boolean,
+    public const isfinal: boolean,
+    public const visibility: "public" | "private",
+    public const position: number?,
+    public const kind: "field" | "function"
+)
+    public function get(self, object: unknown): T
+    public function __tostring(self): string
+end
+)CLASS_SRC";
+
+// Luwu class reflection (rfcs/classes): the class library with `class.member`. Its closing brace is
+// kBuiltinDefinitionClassTraitsEnd, like the library without reflection.
+static const char* kBuiltinDefinitionClassReflectionSrc = R"CLASS_SRC(
+declare class: {
+    isinstance: @checked (o: unknown, c: class) -> boolean,
+    implements: @checked (o: unknown, t: trait) -> boolean,
+    of: @checked (o: unknown) -> class?,
+    name: @checked (o: class | object | trait) -> string,
+    member: @checked (o: class | object, name: string) -> Member<unknown>,
+    fields: @checked (o: class | object, include_private: boolean?) -> { Member<unknown> },
+    members: @checked (o: class | object | trait, include_private: boolean?) -> { Member<unknown> },
+    Member: class<Member>,
 )CLASS_SRC";
 
 // Luwu collections: the `collections` library's classes. The VM builds them in C++ (lcollectionslib.cpp); these are
@@ -836,7 +897,8 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
         result += kBuiltinDefinitionIntegerSrc;
     }
 
-    if (FFlag::LuwuClasses && FFlag::LuauAllowGlobalDeclarationToBeCalledClass)
+    bool classes = FFlag::LuwuClasses && FFlag::LuauAllowGlobalDeclarationToBeCalledClass;
+    if (classes && !classReflectionEnabled())
     {
         if (!classLibraryModule)
         {
@@ -850,7 +912,17 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     if (resultLibraryEnabled())
         result += kBuiltinDefinitionResultSrc;
 
+    // Luwu class reflection (rfcs/classes): `Member` holds an `Option`, so it and the class library come after it
+    if (classes && classReflectionEnabled() && !classLibraryModule)
+        result += std::string(kBuiltinDefinitionClassMemberSrc) + nestedDeclarationTypes() + kBuiltinDefinitionClassReflectionSrc +
+                  nestedDeclarationEntries() + kBuiltinDefinitionClassTraitsEnd;
+
     return result;
+}
+
+bool classReflectionEnabled()
+{
+    return FFlag::LuwuTraits && FFlag::DebugLuwuBundles && resultLibraryEnabled();
 }
 
 std::string getErrorDefinitionSource()
@@ -1029,7 +1101,13 @@ bool classLibraryIsModule(SolverMode solver)
 
 std::string getClassDefinitionSource()
 {
-    return std::string(kBuiltinDefinitionOpaqueSrc) + classTraitsEntries() + "    Opaque: trait<Opaque>,\n" + kBuiltinDefinitionClassTraitsEnd;
+    std::string source = kBuiltinDefinitionOpaqueSrc;
+    if (classReflectionEnabled())
+        source += std::string(kBuiltinDefinitionClassMemberSrc) + nestedDeclarationTypes() + kBuiltinDefinitionClassReflectionSrc + nestedDeclarationEntries();
+    else
+        source += classTraitsEntries();
+
+    return source + "    Opaque: trait<Opaque>,\n" + kBuiltinDefinitionClassTraitsEnd;
 }
 
 std::string getCollectionsDefinitionSource()
