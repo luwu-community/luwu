@@ -524,8 +524,9 @@ void BytecodeBuilder::emitAux(uint32_t aux)
     lines.push_back(debugLine);
 }
 
-// Removes the instruction before `pc` from the locals' live ranges. The compiler records a local when its scope closes, so
-// `endpc` never decreases along the list and only the last locals can reach `pc`.
+// Luwu: removes the instruction before `pc` from the locals' live ranges. Upstream checks every local each time, which takes
+// quadratic time in a function with many inlined calls. The compiler records a local when its scope closes, so `endpc` never
+// decreases along the list and only the last locals can reach `pc`.
 template<typename T>
 static void shortenLocalRanges(std::vector<T>& locals, size_t pc)
 {
