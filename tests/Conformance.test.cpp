@@ -6231,6 +6231,96 @@ TEST_CASE("AstLibrary")
     );
 }
 
+// Luwu ast library: the host's interrupt and memory limit stop its parses, walks and printing
+TEST_CASE("AstLibraryInterrupts")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuAstLibrary, true},
+    };
+
+    static int callsleft;
+    static int calls;
+    static int callback;
+
+    // stop_after(calls, f): whether an interrupt that raises on its `calls`th call stopped `f`
+    auto stopafter = [](lua_State* L) -> int
+    {
+        callsleft = luaL_checkinteger(L, 1);
+        luaL_checktype(L, 2, LUA_TFUNCTION);
+        lua_callbacks(L)->interrupt = [](lua_State* L, int gc)
+        {
+            if (gc < 0 && --callsleft == 0)
+                luaL_error(L, "stopped");
+        };
+        lua_settop(L, 2);
+        int status = lua_pcall(L, 0, 0, 0);
+        lua_callbacks(L)->interrupt = nullptr;
+        lua_pushboolean(L, status == LUA_ERRRUN && strstr(lua_tostring(L, -1), "stopped") != nullptr);
+        return 1;
+    };
+
+    // during(callback, f): runs `f` with an interrupt that calls `callback`, and gives how many times it did
+    auto during = [](lua_State* L) -> int
+    {
+        luaL_checktype(L, 1, LUA_TFUNCTION);
+        luaL_checktype(L, 2, LUA_TFUNCTION);
+        lua_settop(L, 2);
+        callback = lua_ref(L, 1);
+        calls = 0;
+        lua_callbacks(L)->interrupt = [](lua_State* L, int gc)
+        {
+            // only the library's work: the VM calls the interrupt from Luwu functions
+            lua_Debug ar = {};
+            bool fromlibrary = gc < 0 && lua_getinfo(L, 0, "s", &ar) && strcmp(ar.what, "C") == 0;
+            if (!fromlibrary)
+                return;
+
+            auto interrupt = lua_callbacks(L)->interrupt;
+            lua_callbacks(L)->interrupt = nullptr;
+            ++calls;
+            luaL_checkstack(L, 1, "interrupt");
+            lua_getref(L, callback);
+            int status = lua_pcall(L, 0, 0, 0);
+            if (status != LUA_OK)
+                lua_pop(L, 1);
+            lua_callbacks(L)->interrupt = interrupt;
+        };
+        lua_call(L, 0, 0);
+        lua_callbacks(L)->interrupt = nullptr;
+        lua_unref(L, callback);
+        lua_pushinteger(L, calls);
+        return 1;
+    };
+
+    auto collect = [](lua_State* L) -> int
+    {
+        lua_gc(L, LUA_GCCOLLECT, 0);
+        return 0;
+    };
+
+    static lua_CFunction functions[] = {stopafter, during, collect};
+    runConformance(
+        "ast_interrupt.luwu",
+        [](lua_State* L)
+        {
+            lua_pop(L, luaopen_ast(L));
+            lua_pushcfunction(L, functions[0], "stop_after");
+            lua_setglobal(L, "stop_after");
+            lua_pushcfunction(L, functions[1], "during");
+            lua_setglobal(L, "during");
+            lua_pushcfunction(L, functions[2], "collect");
+            lua_setglobal(L, "collect");
+        },
+        nullptr,
+        lua_newstate(limitedRealloc, nullptr)
+    );
+}
+
 // Luwu ast library: every kind of node, the syntax of feature flags included
 TEST_CASE("AstLibrarySyntax")
 {

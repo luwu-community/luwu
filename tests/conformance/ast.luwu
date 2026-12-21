@@ -281,13 +281,13 @@ for _ = 1, 5000 do
 end
 assert(not pcall(chain.query, chain, ast.Node))
 
--- parent() and inspect refuse a node or a table that holds itself
+-- parent() ends in a tree that holds itself, and inspect refuses a table that does
 do
     const cyclic = ast.parse("local x = 1 + 2"):expect("parses")
     const sum = cyclic.root.body:at(1).values:at(1)
     const right = sum.right
     sum.right = sum
-    assert(not pcall(right.parent, right))
+    assert(right:parent() == nil)
 
     const looped_table = {}
     looped_table[1] = looped_table

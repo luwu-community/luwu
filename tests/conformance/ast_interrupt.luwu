@@ -1,0 +1,135 @@
+-- The host's interrupt and memory limit stop the `ast` library's work (AstLibraryInterrupts in Conformance.test.cpp).
+-- `stop_after(calls, f)` runs `f` with an interrupt that raises "stopped" on its `calls`th call, and gives whether that
+-- error came out. `during(callback, f)` calls `callback` from every interrupt and gives how many times it did.
+
+const function numbered(count: number, line: (number) -> string): string
+    const lines = {}
+    for i = 1, count do
+        lines[i] = line(i)
+    end
+    return table.concat(lines, "\n")
+end
+
+const source = numbered(4000, function(i)
+    return `local v{i} = f({i}, g{i}.h)`
+end)
+
+-- each parse stops, and the library works afterwards
+do
+    assert(stop_after(3, function()
+        ast.parse(source)
+    end))
+    assert(stop_after(3, function()
+        ast.expr("{" .. string.rep("1,", 8000) .. "}")
+    end))
+
+    const doc = ast.parse(source):expect("parses")
+    assert(stop_after(3, function()
+        doc:update()
+    end))
+    doc:update()
+    assert(doc:source() == source)
+end
+
+-- so does each walk
+do
+    const doc = ast.parse(source):expect("parses")
+    assert(stop_after(3, function()
+        doc:query(ast.Call)
+    end))
+    assert(stop_after(3, function()
+        doc.root:query(ast.Node)
+    end))
+    assert(stop_after(3, function()
+        doc.root:inspect()
+    end))
+    assert(#doc:query(ast.Call):all() == 4000)
+end
+
+-- a walk down to a node's parent enters a node it reaches twice once
+const function shared(levels: number)
+    const doc = ast.parse(numbered(levels + 1, function(i)
+        return `local x{i} = ({i} + 1)`
+    end)):expect("parses")
+    const sums = doc:query(ast.Binary):all()
+    const replaced = sums[1].left
+    for i = 1, #sums - 1 do
+        sums[i].left = sums[i + 1]
+        sums[i].right = sums[i + 1]
+    end
+    return sums, replaced
+end
+
+do
+    const _, replaced = shared(60)
+    assert(replaced:parent() == nil)
+end
+
+-- a node in two places prints in both
+do
+    const sums = shared(3)
+    assert(sums[1]:source() == "4 + 1 + 4 + 1 + 4 + 1 + 4 + 1 + 4 + 1 + 4 + 1 + 4 + 1 + 4 + 1")
+end
+
+-- text that doubles with every level raises at the memory limit
+do
+    const sums = shared(60)
+    for _, print_node in { sums[1].source, sums[1].inspect } do
+        const ok, message = pcall(print_node, sums[1])
+        assert(not ok and string.find(tostring(message), "not enough memory", 1, true), tostring(message))
+    end
+    assert(stop_after(3, function()
+        sums[1]:inspect()
+    end))
+end
+
+-- an interrupt that changes the tree and collects it leaves every walk with live objects
+do
+    for _, walk in {
+        function(doc)
+            const path = doc.root.body:at(1).values:at(1).callee:path()
+            return doc:query(ast.Call:to(path)):all()
+        end,
+        function(doc)
+            return doc.root:inspect()
+        end,
+        function(doc)
+            const statement = doc.root.body:at(3999)
+            const removed = statement.values:at(1)
+            statement.values = ast.NodeList()
+            return removed:parent()
+        end,
+    } do
+        const doc = ast.parse(source):expect("parses")
+        const calls = during(function()
+            while #doc.root.body > 1 do
+                doc.root.body:popback()
+            end
+            doc.root = nil
+            doc:update()
+            collect()
+        end, function()
+            pcall(walk, doc)
+        end)
+        assert(calls > 0)
+        collect()
+    end
+
+    -- and an update refuses a document its interrupt updated
+    const doc = ast.parse(source):expect("parses")
+    local ok, message
+    local updating = false
+    during(function()
+        if not updating then
+            updating = true
+            doc:update()
+        end
+    end, function()
+        ok, message = pcall(doc.update, doc)
+    end)
+    assert(not ok and string.find(tostring(message), "interrupt changed the document", 1, true), tostring(message))
+    doc:update()
+    assert(doc:source() == source)
+end
+
+return "OK"

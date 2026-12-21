@@ -18,6 +18,7 @@
 #include "lapi.h"
 #include "ldo.h"
 #include "lgc.h"
+#include "lmem.h"
 #include "lstate.h"
 #include "lstring.h"
 #include "ltable.h"
@@ -172,6 +173,47 @@ struct LibraryState
     // the generated classes the methods name, or -1 when the schema has none by that name
     ClassId identifier = -1;
     ClassId nodetrait = -1;
+    // how many steps walks have taken (see spend)
+    unsigned work = 0;
+};
+
+// How many steps a walk takes between calls to the host's interrupt
+static const unsigned kInterruptInterval = 1024;
+
+// Counts a step of a walk and lets the host's interrupt stop it with an error. The interrupt can run Luwu code that
+// changes the tree and collects garbage, so a walk calls this only while everything it still reads is on the stack.
+static void spend(lua_State* L, LibraryState* library)
+{
+    if (++library->work % kInterruptInterval != 0)
+        return;
+
+    void (*interrupt)(lua_State*, int) = L->global->cb.interrupt;
+    if (!interrupt)
+        return;
+
+    // this interrupt is not yieldable
+    L->nCcalls++;
+    interrupt(L, -1);
+    L->nCcalls--;
+}
+
+// Text a walk builds in C++ memory, which the host's memory limit doesn't see
+struct TextLimit
+{
+    size_t nextcheck = 1024 * 1024;
+
+    // Raises when a string of `size` bytes can't be allocated. Checks again each time the size doubles.
+    void check(lua_State* L, const char* method, size_t size)
+    {
+        if (size < nextcheck)
+            return;
+        if (size > MAXSSIZE)
+            luaL_error(L, "%s: the text is too long for a string", method);
+
+        void* block = luaM_new_(L, size, L->activememcat);
+        luaM_free_(L, block, size, L->activememcat);
+        nextcheck = std::min(size * 2, size_t(MAXSSIZE) + 1);
+    }
 };
 
 static ClassId extraclass(ExtraClass extra)
@@ -1158,28 +1200,26 @@ static bool contains(const Location& outer, const Location& inner)
     return !(inner.begin < outer.begin) && !(outer.end < inner.end);
 }
 
-// Walks down from `from` to `target`, building the objects on the way, and gives whether it reached it. With `where`,
-// it only enters children whose location holds it. Building a child records what holds it (Builder::set,
-// Builder::append), so once this reaches the target, the target's holder is set.
-static bool descend(
-    lua_State* L,
-    LibraryState* library,
-    LuauObject* from,
-    LuauObject* target,
-    const Location* where,
-    const WalkLimit& limit,
-    int depth
-);
+// Walks down to `target`, building the objects on the way. With `where`, it only enters children whose location holds it.
+// Building a child records what holds it (Builder::set, Builder::append), so once this reaches the target, the target's
+// holder is set.
+struct Descent
+{
+    lua_State* L;
+    LibraryState* library;
+    LuauObject* target;
+    const Location* where;
+    // the nodes and lists already entered, which Luwu code can put in several places
+    std::unordered_set<LuauObject*> seen;
+    WalkLimit limit;
 
-static bool descendfields(
-    lua_State* L,
-    LibraryState* library,
-    LuauObject* from,
-    LuauObject* target,
-    const Location* where,
-    const WalkLimit& limit,
-    int depth
-)
+    // Whether the walk down from `from` reaches the target
+    bool descend(LuauObject* from, int depth);
+    bool fields(LuauObject* from, int depth);
+    bool list(LuauObject* list, int depth);
+};
+
+bool Descent::fields(LuauObject* from, int depth)
 {
     for (uint32_t slot = kFirstFieldSlot; slot < from->lclass->numberofinstancemembers; ++slot)
     {
@@ -1190,7 +1230,7 @@ static bool descendfields(
         setobj(L, &field, member(from, int(slot)));
         if (isnodelist(library, &field))
         {
-            if (descend(L, library, objectvalue(&field), target, where, limit, depth))
+            if (descend(objectvalue(&field), depth))
                 return true;
             continue;
         }
@@ -1202,21 +1242,13 @@ static bool descendfields(
             return true;
         const Location* location = locationof(library, child, kDocumentSlot, kOriginSlot);
         bool enters = !where || !location || contains(*location, *where);
-        if (enters && descend(L, library, child, target, where, limit, depth + 1))
+        if (enters && descend(child, depth + 1))
             return true;
     }
     return false;
 }
 
-static bool descendlist(
-    lua_State* L,
-    LibraryState* library,
-    LuauObject* list,
-    LuauObject* target,
-    const Location* where,
-    const WalkLimit& limit,
-    int depth
-)
+bool Descent::list(LuauObject* list, int depth)
 {
     readylist(L, list);
     for (uint32_t i = 0;; ++i)
@@ -1232,32 +1264,25 @@ static bool descendlist(
             return true;
         const Location* location = locationof(library, objectvalue(&entry), kDocumentSlot, kOriginSlot);
         bool enters = !where || !location || contains(*location, *where);
-        if (enters && descend(L, library, objectvalue(&entry), target, where, limit, depth + 1))
+        if (enters && descend(objectvalue(&entry), depth + 1))
             return true;
     }
     return false;
 }
 
-// descendfields or descendlist for `from`, which stays on the stack while they read it
-static bool descend(
-    lua_State* L,
-    LibraryState* library,
-    LuauObject* from,
-    LuauObject* target,
-    const Location* where,
-    const WalkLimit& limit,
-    int depth
-)
+// `from` stays on the stack while `fields` or `list` reads it
+bool Descent::descend(LuauObject* from, int depth)
 {
     if (limit.exceeded(depth))
         luaL_error(L, "the syntax tree is nested too deeply or holds itself");
+    if (!seen.insert(from).second)
+        return false;
 
     TValue value;
     setobjectvalue(L, &value, from);
     anchor(L, &value);
-    bool list = isnodelist(library, &value);
-    bool reached = list ? descendlist(L, library, from, target, where, limit, depth)
-                        : descendfields(L, library, from, target, where, limit, depth);
+    spend(L, library);
+    bool reached = isnodelist(library, &value) ? list(from, depth) : fields(from, depth);
     lua_pop(L, 1);
     return reached;
 }
@@ -1278,13 +1303,18 @@ static LuauObject* parentof(lua_State* L, LibraryState* library, LuauObject* nod
     if (!ttisobject(root) || objectvalue(root) == node)
         return NULL;
 
+    // the walks' interrupts can run Luwu code that drops these from the tree
+    LuauObject* top = objectvalue(root);
+    anchorobject(L, node);
+    anchorobject(L, top);
     luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
+
     const Location* where = locationof(library, node, kDocumentSlot, kOriginSlot);
     Location target = where ? *where : Location();
-    if (where && descend(L, library, objectvalue(root), node, &target, WalkLimit(), 0))
-        return confirmedparent(L, library, node);
-
-    descend(L, library, objectvalue(root), node, NULL, WalkLimit(), 0);
+    bool reached = where && Descent{L, library, node, &target}.descend(top, 0);
+    if (!reached)
+        Descent{L, library, node, NULL}.descend(top, 0);
+    lua_pop(L, 2);
     return confirmedparent(L, library, node);
 }
 
@@ -1310,7 +1340,8 @@ static int node_ancestors(lua_State* L)
     LuauObject* node = checknode(L, library, "ancestors");
     int depth = lua_isnoneornil(L, 2) ? INT_MAX : luaL_checkinteger(L, 2);
     luaL_argcheck(L, depth >= 1, 2, "expected a depth of at least 1");
-    lua_settop(L, 0);
+    // the node stays on the stack, since nothing else has to hold it
+    lua_settop(L, 1);
     lua_newtable(L);
     int count = 0;
     for (LuauObject* parent = parentof(L, library, node); parent && count < depth; parent = parentof(L, library, parent))
@@ -1318,7 +1349,8 @@ static int node_ancestors(lua_State* L)
         TValue value;
         setobjectvalue(L, &value, parent);
         pushtvalue(L, &value);
-        lua_rawseti(L, 1, ++count);
+        lua_rawseti(L, 2, ++count);
+        spend(L, library);
     }
     return pushquery(L);
 }
@@ -1402,6 +1434,7 @@ struct Inspector
     std::string out;
     std::unordered_set<LuauObject*> printedbindings;
     WalkLimit limit;
+    TextLimit textlimit;
 
     void indent(int depth)
     {
@@ -1456,6 +1489,7 @@ struct Inspector
     {
         if (limit.exceeded(depth))
             luaL_error(L, "Node:inspect: the tree is nested too deeply or holds itself");
+        textlimit.check(L, "Node:inspect", out.size());
         if (ttisnil(value))
             out += "nil";
         else if (ttisboolean(value))
@@ -1481,6 +1515,7 @@ struct Inspector
     void list(LuauObject* list, int depth)
     {
         anchorobject(L, list);
+        spend(L, library);
         readylist(L, list);
         out += "{\n";
         // showing an entry can fill other lists, which can change this one
@@ -1505,6 +1540,7 @@ struct Inspector
         TValue held;
         sethvalue(L, &held, table);
         anchor(L, &held);
+        spend(L, library);
         out += "{ ";
         for (int i = 1;; ++i)
         {
@@ -1535,6 +1571,7 @@ struct Inspector
             printedbindings.insert(node);
 
         anchorobject(L, node);
+        spend(L, library);
         out += getstr(node->lclass->name);
         std::string fields;
         bool any = false;
@@ -1669,6 +1706,13 @@ struct Printer
     // instead of overflowing the C stack
     int depth = 0;
     WalkLimit limit;
+    // The text of each node printed more than once. Luwu code can put a node in several places, and printing it again
+    // for each would double the work with every level that shares one.
+    std::unordered_map<LuauObject*, std::string> texts;
+    std::unordered_set<LuauObject*> printed;
+    // how many bytes of text the running calls hold
+    size_t held = 0;
+    TextLimit textlimit;
     static constexpr const char* kTooDeepMessage = "the syntax tree is nested too deeply or holds itself";
 
     struct DepthGuard
@@ -1906,20 +1950,41 @@ struct Printer
         return name ? getstr(name) : "?";
     }
 
-    // The text `value`, a node, prints as
+    void hold(size_t size)
+    {
+        held += size;
+        textlimit.check(L, method, held);
+    }
+
+    // The text `value`, a node, prints as. Printing never runs the host's interrupt: it reads fields and entries across
+    // these calls, and an interrupt could change them. Its work is bounded by the nodes and the size of the text.
     std::string text(const TValue* value, const std::string& path)
     {
         if (!isnode(library, value))
             fail(path, std::string("expected a node, got ") + luaT_objtypename(L, value));
 
-        DepthGuard guard(*this);
         LuauObject* node = objectvalue(value);
+        auto known = texts.find(node);
+        if (known != texts.end())
+        {
+            hold(known->second.size());
+            return known->second;
+        }
+
+        DepthGuard guard(*this);
         DocumentState* state = NULL;
         size_t begin = 0;
         size_t end = 0;
         if (!placeof(node, &state, &begin, &end))
             fail(path, kNewNodeMessage);
-        return spliced(node, *state, begin, end, path);
+
+        const size_t outer = held;
+        std::string result = spliced(node, *state, begin, end, path);
+        held = outer;
+        hold(result.size());
+        if (!printed.insert(node).second)
+            texts[node] = result;
+        return result;
     }
 
     // A Document's code as it is now: all of `state`'s source with the changes to `root`, the Document's root, made
@@ -2330,6 +2395,7 @@ struct Printer
             std::string indented;
             for (char c : entry)
                 indented += c == '\n' ? separator : std::string(1, c);
+            hold(indented.size() - entry.size());
             return indented;
         };
 
@@ -2713,7 +2779,7 @@ struct Query
     // or when it's a Table with a property whose key is statically one of these (`ast.Table:with(name)`)
     std::vector<std::string> properties;
     // the indexes paths read, one per parse
-    std::unordered_map<const DocumentState*, PathIndex> indexes;
+    std::unordered_map<DocumentState*, PathIndex> indexes;
     bool comments = false;
     int result = 0;
     int count = 0;
@@ -2723,6 +2789,13 @@ struct Query
     bool prune = false;
     std::unordered_set<const void*> barren;
     WalkLimit limit;
+
+    // the indexes point into their parses, which pathof retains
+    ~Query()
+    {
+        for (const auto& index : indexes)
+            index.first->release();
+    }
 
     bool mayhold(LuauObject* node)
     {
@@ -2794,13 +2867,16 @@ struct Query
         if (!builtfrom(state, library, node, origin))
             return false;
 
-        PathIndex& index = indexes[state];
+        auto [found, added] = indexes.try_emplace(state);
+        if (added)
+            state->retain();
+        PathIndex& index = found->second;
         index.root = state->result.root;
         if (node->lclass == classof(library, kClass_Binding))
             return localpath(index, static_cast<const AstLocal*>(origin), path);
 
-        AstNode* found = trustednode(state, origin);
-        AstExpr* expr = found ? found->asExpr() : nullptr;
+        AstNode* built = trustednode(state, origin);
+        AstExpr* expr = built ? built->asExpr() : nullptr;
         AstExprCall* call = expr ? expr->as<AstExprCall>() : nullptr;
         if (callee)
             expr = call ? call->func : nullptr;
@@ -2908,6 +2984,7 @@ struct Query
         {
             LuauObject* list = objectvalue(value);
             anchorobject(L, list);
+            spend(L, library);
             readylist(L, list);
             LuauStorage* storage = luaR_storage(list);
             for (uint32_t i = 0; storage && i < storage->count; ++i)
@@ -2927,6 +3004,7 @@ struct Query
         if (!seen.insert(node).second)
             return;
         anchorobject(L, node);
+        spend(L, library);
         const PathValue* outer = reading;
         indescendant = false;
         if (comments)
@@ -3035,6 +3113,8 @@ static void addhiddenchildren(AstNode* node, std::vector<AstNode*>& children)
 // Finds the C++ nodes whose objects a query can skip: nothing under them can match
 struct BarrenMarker
 {
+    lua_State* L;
+    LibraryState* library;
     const DocumentState& state;
     // the C++ node classes (by RTTI index) that can give a match
     const std::vector<bool>& wanted;
@@ -3049,6 +3129,7 @@ struct BarrenMarker
     // Records in `barren` each node in `node`'s subtree that can't hold a match. Gives whether `node`'s subtree can.
     bool mark(AstNode* node)
     {
+        spend(L, library);
         size_t first = scratch.size();
         ChildCollector collector;
         collector.self = node;
@@ -3118,7 +3199,7 @@ static void preparepruning(LuauObject* document, Query& query, const char* metho
         changed.push_back(range.first);
     std::sort(changed.begin(), changed.end());
 
-    BarrenMarker marker{*state, wanted, changed, query.barren, {}};
+    BarrenMarker marker{query.L, library, *state, wanted, changed, query.barren, {}};
     marker.mark(state->result.root);
     query.prune = true;
 }
@@ -3685,9 +3766,58 @@ static int document_requires(lua_State* L)
 // defined with ast.parse below
 static LuauObject* pushdocument(lua_State* L, LibraryState* library, DocumentState* state);
 static void pusherrors(lua_State* L, LibraryState* library, int documentindex);
-static ParseOptions parseoptions();
 static DocumentState* newstate(lua_State* L, int sourceidx);
 
+// The options the library parses with, which let the host's interrupt stop the parse. An error can't unwind through the
+// parser, so the interrupt runs in a protected call: its error stops the parse and stays on the stack for `finish`.
+struct StoppableParse
+{
+    lua_State* L;
+    CompileBudget budget;
+
+    explicit StoppableParse(lua_State* L)
+        : L(L)
+    {
+        budget.callback = interrupted;
+        budget.context = L;
+        budget.nextCheck = budget.interval;
+    }
+
+    ParseOptions options()
+    {
+        ParseOptions options;
+        options.captureComments = true;
+        options.storeCstData = true;
+        options.noErrorLimit = true;
+        options.language = Language::Luwu;
+        if (L->global->cb.interrupt)
+            options.budget = &budget;
+        return options;
+    }
+
+    // Raises the error that stopped the parse, if one did
+    void finish()
+    {
+        if (budget.stopped)
+            lua_error(L);
+    }
+
+private:
+    static int callinterrupt(lua_State* L)
+    {
+        if (void (*interrupt)(lua_State*, int) = L->global->cb.interrupt)
+            interrupt(L, -1);
+        return 0;
+    }
+
+    static int interrupted(void* context, unsigned long long)
+    {
+        return lua_cpcall(static_cast<lua_State*>(context), callinterrupt, NULL) != LUA_OK;
+    }
+};
+
+// Moves the objects of a tree onto a new parse. It never runs the host's interrupt, which could change the tree between
+// the walk that checks and the one that writes. Both walk the two trees together, so the new parse bounds their work.
 struct Rebinder
 {
     lua_State* L;
@@ -3873,7 +4003,12 @@ static int document_update(lua_State* L)
     lua_pop(L, 1);
     LuauObject* scratch = pushdocument(L, library, state);
     int scratchindex = lua_gettop(L);
-    state->result = Parser::parse(state->source.data(), state->source.size(), state->names, state->allocator, parseoptions());
+    StoppableParse parse(L);
+    state->result = Parser::parse(state->source.data(), state->source.size(), state->names, state->allocator, parse.options());
+    parse.finish();
+    bool replaced = *static_cast<DocumentState**>(luaR_objectdata(document)) != old || !isnode(library, root);
+    if (replaced)
+        luaL_error(L, "Document:update: the host's interrupt changed the document while it was updating");
     attachcomments(*state);
     Builder b(L, scratchindex);
     pushValue(b, state->result.root);
@@ -4462,16 +4597,6 @@ static void pusherrors(lua_State* L, LibraryState* library, int documentindex)
     }
 }
 
-static ParseOptions parseoptions()
-{
-    ParseOptions options;
-    options.captureComments = true;
-    options.storeCstData = true;
-    options.noErrorLimit = true;
-    options.language = Language::Luwu;
-    return options;
-}
-
 static DocumentState* newstate(lua_State* L, int sourceidx)
 {
     size_t length = 0;
@@ -4490,7 +4615,9 @@ static int ast_parse(lua_State* L)
     LuauObject* document = pushdocument(L, library, state);
     int documentindex = lua_gettop(L);
 
-    state->result = Parser::parse(state->source.data(), state->source.size(), state->names, state->allocator, parseoptions());
+    StoppableParse parse(L);
+    state->result = Parser::parse(state->source.data(), state->source.size(), state->names, state->allocator, parse.options());
+    parse.finish();
     attachcomments(*state);
 
     Builder b(L, documentindex);
@@ -4516,7 +4643,10 @@ static int ast_expr(lua_State* L)
     pushdocument(L, library, state);
     int documentindex = lua_gettop(L);
 
-    ParseNodeResult<AstExpr> parsed = Parser::parseExpr(state->source.data(), state->source.size(), state->names, state->allocator, parseoptions());
+    StoppableParse parse(L);
+    ParseNodeResult<AstExpr> parsed =
+        Parser::parseExpr(state->source.data(), state->source.size(), state->names, state->allocator, parse.options());
+    parse.finish();
     state->result.root = NULL;
     state->result.errors = std::move(parsed.errors);
     state->result.commentLocations = std::move(parsed.commentLocations);
