@@ -66,13 +66,39 @@ bool LocalWrites::writesIn(const NodeIndex& index, AstNode* node, AstLocal* loca
         return subtreeWrites.contains(local);
     }
 
+    return writesBetween(number, index.nodes()[number].exit, local);
+}
+
+bool LocalWrites::writesBetween(uint32_t begin, uint32_t end, AstLocal* local) const
+{
     const std::vector<uint32_t>* positions = writes.find(local);
     if (!positions)
         return false;
 
-    uint32_t exit = index.nodes()[number].exit;
-    auto it = std::lower_bound(positions->begin(), positions->end(), number);
-    return it != positions->end() && *it < exit;
+    auto it = std::lower_bound(positions->begin(), positions->end(), begin);
+    return it != positions->end() && *it < end;
+}
+
+bool LocalWrites::writesInTail(const NodeIndex& index, const AstArray<AstStat*>& body, size_t start, AstLocal* local) const
+{
+    if (start >= body.size)
+        return false;
+
+    // When the walk reached the block that holds `body`, it numbered every statement in it. The statements from `start`
+    // on are then one range of numbers.
+    uint32_t first = index.numberOf(body.data[start]);
+    uint32_t parent = first == kNoNode ? kNoNode : index.nodes()[first].parent;
+    AstStatBlock* block = parent == kNoNode ? nullptr : index.nodes()[parent].node->as<AstStatBlock>();
+    if (block && block->body.data == body.data && block->body.size == body.size)
+        return writesBetween(first, index.nodes()[parent].exit, local);
+
+    for (size_t i = start; i < body.size; ++i)
+    {
+        if (writesIn(index, body.data[i], local))
+            return true;
+    }
+
+    return false;
 }
 
 // Records the walk number of every member write target
