@@ -1728,7 +1728,7 @@ int luaopen_result(lua_State* L)
         LuauClass* classdef = luaR_newnativeclass(L, variant.name, variant.members, variant.count, luaR_fieldsinit);
         classdef->typeofname = luaS_new(L, variant.typeofname);
         L->global->builtinclasses[variant.kind] = classdef;
-        luaR_addclassfield(L, error, luaS_new(L, variant.name), L->top - 1, /* scoped= */ false);
+        luaR_addclassfield(L, error, luaS_new(L, variant.name), L->top - 1, LUAR_NEWMEMBER_CLASSVALUE);
         L->top--;
     }
 
@@ -1736,7 +1736,7 @@ int luaopen_result(lua_State* L)
     LuauClass* context = luaR_newnativeclass(L, "Context", kErrorContextMembers, contextcount, NULL);
     context->typeofname = luaS_newliteral(L, "Error.Context");
     L->global->builtinclasses[LUWU_BUILTIN_ERRORCONTEXT] = context;
-    luaR_addclassfield(L, error, luaS_newliteral(L, "Context"), L->top - 1, /* scoped= */ false);
+    luaR_addclassfield(L, error, luaS_newliteral(L, "Context"), L->top - 1, LUAR_NEWMEMBER_CLASSVALUE);
     L->top--;
     lua_setglobal(L, "Error");
 

@@ -177,8 +177,9 @@ int invokeFastMethod(lua_State* L, LuauObject* object, uint32_t pcpos, int ra, i
     LUAU_ASSERT(LUAU_INSN_OP(*pc) == LOP_NAMECALL);
     uint8_t slot = LUAU_INSN_C(*pc);
     uint32_t nameconstant = pc[1];
-    bool cached = slot < classdef->numberofallmembers && classdef->offsettomember[slot] == tsvalue(&proto->k[nameconstant]);
-    if (!cached || !classdef->fastmethods[slot])
+    // the interpreter's NAMECALL takes only a slot objects read, and a private member makes the call that checks access
+    bool cached = slot < classdef->numberofobjectmembers && classdef->offsettomember[slot] == tsvalue(&proto->k[nameconstant]);
+    if (!cached || !classdef->fastmethods[slot] || (classdef->memberflags[slot] & LBC_CLASSMEMBER_PRIVATE))
         return -1;
 
     StkId res = L->base + ra;
@@ -1369,11 +1370,11 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
     }
 
     // Luwu Traits (rfcs/classes/traits.md): the value of a field on the class value
-    if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_FIELD || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDFIELD)
+    if (LBC_NEWCLASSMEMBER_ISFIELD(LUAU_INSN_B(insn)))
     {
         TValue* name = VM_KV(aux);
         LUAU_ASSERT(ttisstring(name));
-        luaR_addclassfield(L, classvalue(ra), tsvalue(name), rc, LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDFIELD);
+        luaR_addclassfield(L, classvalue(ra), tsvalue(name), rc, luaR_newmemberlookup(LUAU_INSN_B(insn)));
         return pc;
     }
 

@@ -6,6 +6,7 @@
 #include "Luau/DenseHash.h"
 
 #include <algorithm>
+#include <deque>
 
 LUAU_FASTFLAG(LuwuDoExpr)
 
@@ -37,7 +38,8 @@ struct FunctionOrder
     std::vector<AstExprFunction*>& functions;
     bool& hasNativeFunction;
 
-    std::vector<ClassFrame> classes;
+    // `targets` points into these frames. A deque doesn't move them when a class declared inside a method adds a frame.
+    std::deque<ClassFrame> classes;
     // Where a finished function goes: `functions`, or the method buffer of the class the function is a method of
     std::vector<std::vector<AstExprFunction*>*> targets;
     // How many type functions the walk is inside

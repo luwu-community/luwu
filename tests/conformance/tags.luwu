@@ -411,4 +411,53 @@ do
     assert(Tally + 5 == Tally(5))
 end
 
+-- A nil argument takes the primary constructor parameter's default, called directly or through a function -O2 inlines
+tag class Dflt(public n: number = 42) end
+
+do
+    local function make_dflt(x: number?)
+        return Dflt(x)
+    end
+
+    assert(Dflt(nil).n == 42)
+    assert(Dflt(nil) == Dflt(42))
+    assert(make_dflt(nil).n == 42)
+    assert(make_dflt(7).n == 7)
+end
+
+-- A class or trait method can declare a tag, like any function
+class TagInMethod
+    function finished(self)
+        tag Finished
+        return Finished
+    end
+
+    function other(self)
+        return 1
+    end
+end
+
+trait TagInTraitMethod
+    function pending(self)
+        do
+            tag Pending
+        end
+        tag Waiting
+        return Waiting
+    end
+end
+
+class UsesTagInTraitMethod implements TagInTraitMethod end
+
+do
+    const value = TagInMethod()
+    assert(value:finished() == value:finished())
+    assert(tostring(value:finished()) == "Finished")
+    assert(value:other() == 1)
+
+    const user = UsesTagInTraitMethod()
+    assert(user:pending() == user:pending())
+    assert(tostring(user:pending()) == "Waiting")
+end
+
 return "OK"

@@ -880,6 +880,25 @@ TEST_CASE_FIXTURE(Fixture, "declare_statements_referring_to_themselves")
     CHECK_EQ(toString(requireType("y")), "*error-type*");
 }
 
+TEST_CASE_FIXTURE(Fixture, "declare_statements_declaring_a_generic_class_twice")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuauSolverV2, true}, {FFlag::LuwuDeclareStatements, true}};
+
+    // The second declaration is reported as shadowing the first and must not bind the first one's placeholder again
+    CheckResult result = check(R"(
+        declare class Ext<T>
+            a: number
+        end
+        declare class Ext<T>
+            value: Ext<{ T }>
+        end
+        local e: Ext<number> = nil :: any
+        local v = e.value
+    )");
+
+    LUAU_REQUIRE_ERRORS(result);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "declare_extern_types_are_scoped_like_type_aliases")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuauSolverV2, true}, {FFlag::LuwuDeclareStatements, true}};

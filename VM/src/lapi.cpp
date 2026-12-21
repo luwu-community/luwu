@@ -2928,7 +2928,7 @@ void lua_setmemberdefault(lua_State* L, int idx, const char* name)
     if (isobjectfield)
         luaR_setnativedefault(L, classdef, name, L->top - 1);
     else if (isvaluefield)
-        luaR_addclassfield(L, classdef, fieldname, L->top - 1, /* scoped= */ false);
+        luaR_addclassfield(L, classdef, fieldname, L->top - 1, LUAR_NEWMEMBER_CLASSVALUE);
     else
         luaG_runerror(L, "'%s' has no field '%s' to give a value", getstr(classdef->name), name);
 

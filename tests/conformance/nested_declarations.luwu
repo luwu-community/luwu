@@ -335,6 +335,20 @@ end
 class Branch implements Library end
 assert(Branch:Book() == "trait function")
 
+-- the same goes for a field only the class value reads, declared before or after the nested class
+class Rack
+    inherit(objects) class Book(title) end
+    own Book = 7
+end
+
+class Cart
+    own Book = 8
+    inherit(objects) class Book(title) end
+end
+
+assert(Rack.Book == 7 and Rack().Book("Dune").title == "Dune")
+assert(Cart.Book == 8 and Cart().Book("Emma").title == "Emma")
+
 -- `own const Name = class GroupName` only names the member that holds a nested class: the class's name is the one written
 -- after `class`
 trait Group

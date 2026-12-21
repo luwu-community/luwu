@@ -1979,6 +1979,12 @@ struct Compiler
         LUAU_ASSERT(!variables.contains(self) || !variables[self].written);
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): whether only objects read a member placed with `bits`
+    static bool isObjectsOnlyPlacement(uint8_t bits)
+    {
+        return (bits & AstClassInherit_Objects) != 0 && (bits & (AstClassInherit_Own | AstClassInherit_Classes)) == 0;
+    }
+
     // Luwu Classes (rfcs/classes): the offset of an instance member within a class, which is its
     // index in declaration order. **Must agree with the order compileClassDeclaration emits members
     // in**: the class body's properties first, then a primary constructor's parameters that the body
@@ -1989,8 +1995,7 @@ struct Compiler
     // Luwu Traits (rfcs/classes/traits.md): whether only objects read a class's or trait's function (LBC_NEWCLASSMEMBER_OBJECTS)
     static bool isObjectsOnlyFunction(const AstClassMethod& method)
     {
-        uint8_t bits = classPlacementBits(method);
-        return (bits & AstClassInherit_Objects) != 0 && (bits & (AstClassInherit_Own | AstClassInherit_Classes)) == 0;
+        return isObjectsOnlyPlacement(classPlacementBits(method));
     }
 
     int classInstanceMemberOffset(AstStatClass* decl, const AstName& name, bool forWrite)
@@ -4318,6 +4323,11 @@ struct Compiler
         AstClassPrimaryConstructor* primaryConstructor = decl->primaryConstructor;
         bool oneParameter = decl->tagKind == AstTagKind::Class && primaryConstructor && primaryConstructor->args.size == 1;
         if (!oneParameter || expr->args.size != 1 || isExprMultRet(expr->args.data[0]))
+            return false;
+
+        // a nil argument takes the parameter's default, which tryCompileNewObjectFieldParameters applies
+        bool hasDefault = primaryConstructor->argsDefaults.size > 0 && primaryConstructor->argsDefaults.data[0];
+        if (hasDefault)
             return false;
 
         for (const AstClassMember& member : decl->members)
@@ -7166,7 +7176,10 @@ struct Compiler
 
                 int reg = getLocalReg(nested->name);
                 LUAU_ASSERT(reg >= 0);
-                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_FIELD, uint8_t(reg));
+                // a field only the class value reads may share the name of a nested class only objects read
+                bool objectsOnly = isObjectsOnlyPlacement(classPlacementBits(*(*nestedClasses)[nextNested].declaration));
+                uint8_t form = objectsOnly ? LBC_NEWCLASSMEMBER_OBJECTSFIELD : LBC_NEWCLASSMEMBER_FIELD;
+                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, uint8_t(reg));
                 bytecode.emitAux(nestedClassNames[nextNested]);
             }
 
