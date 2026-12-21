@@ -825,6 +825,15 @@ struct TypeMapVisitor : AstVisitor
         return false;
     }
 
+    bool visit(AstExprCompareChain* node) override
+    {
+        for (AstExpr* operand : node->operands)
+            operand->visit(this);
+
+        recordResolvedType(node, &builtinTypes.booleanType);
+        return false;
+    }
+
     bool visit(AstExprGroup* node) override
     {
         node->expr->visit(this);

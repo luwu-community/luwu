@@ -373,6 +373,17 @@ private:
     // where `binop' is any binary operator with a priority higher than `limit'
     AstExpr* parseExpr(unsigned int limit = 0);
 
+    // Luwu Comparison Chaining: the relational comparisons that start at the current lexeme, `firstOp`, with `first`
+    // on their left. One comparison is an AstExprBinary; two or more are an AstExprCompareChain.
+    // `equalityOpLocation` is set when `first` is an unparenthesized `==` or `~=` comparison, which can't start a chain.
+    AstExpr* parseComparisonChain(
+        const Position& start,
+        AstExpr* first,
+        AstExprBinary::Op firstOp,
+        const std::optional<Location>& equalityOpLocation,
+        unsigned int operandLimit
+    );
+
     // NAME
     AstExpr* parseNameExpr(const char* context = nullptr);
 
@@ -672,6 +683,7 @@ private:
     std::vector<std::optional<AstArgumentName>> scratchOptArgName;
     std::vector<Position> scratchPosition;
     std::vector<Position> scratchPosition2;
+    std::vector<AstExprBinary::Op> scratchBinaryOp;
     std::vector<CstAttrList*> scratchCstAttrList;
     std::string scratchData;
 

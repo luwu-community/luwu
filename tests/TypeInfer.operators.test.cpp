@@ -20,6 +20,7 @@ using namespace Luau;
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuauSolverAgnosticStringification)
 LUAU_FASTFLAG(LuauTruthyFalsy)
+LUAU_FASTFLAG(LuwuComparisonChaining)
 
 TEST_SUITE_BEGIN("TypeInferOperators");
 
@@ -297,6 +298,39 @@ TEST_CASE_FIXTURE(Fixture, "compare_strings")
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(Fixture, "compare_chains")
+{
+    ScopedFastFlag sff{FFlag::LuwuComparisonChaining, true};
+
+    CheckResult result = check(R"(
+        local function f(x: number, s: string)
+            local a: boolean = 0 <= x < 10
+            local b: boolean = 10 >= x > 0 >= -1
+            local c: boolean = "a" < s <= "z"
+            return a, b, c
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(Fixture, "compare_chains_check_every_comparison")
+{
+    ScopedFastFlag sff{FFlag::LuwuComparisonChaining, true};
+
+    // The middle comparison is checked once, against both of its neighbours
+    CheckResult result = check(R"(
+        local function f(x: number, s: string)
+            local a = 0 <= x < s
+            local b = s < x <= 0
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(Location{{2, 27}, {2, 32}}, result.errors[0].location);
+    CHECK_EQ(Location{{3, 22}, {3, 27}}, result.errors[1].location);
 }
 
 TEST_CASE_FIXTURE(Fixture, "cannot_indirectly_compare_types_that_do_not_have_a_metatable")

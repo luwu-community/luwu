@@ -25,6 +25,7 @@ LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(LuwuDefaultArguments)
+LUAU_FASTFLAG(LuwuComparisonChaining)
 LUAU_FASTFLAG(LuwuExternTypeGenericMethods)
 LUAU_FASTFLAG(LuwuGenericNominals)
 
@@ -2315,6 +2316,156 @@ TEST_CASE_FIXTURE(Fixture, "default_arguments_are_not_allowed_in_declarations")
         )",
         "Expected ')' (to close '(' at column 29), got '='"
     );
+}
+
+TEST_CASE_FIXTURE(Fixture, "comparison_chains")
+{
+    ScopedFastFlag sff{FFlag::LuwuComparisonChaining, true};
+
+    AstStatBlock* stat = parse(R"(
+        local a = 1 < x <= 3
+        local b = 4 >= x > y >= 1
+        local c = 1 < x
+        local d = (1 < x) < 3
+        local e = 1 < x < 3 and y
+        local f = 1 + 1 < x .. "" < 3 * 2
+    )");
+    REQUIRE(stat != nullptr);
+    REQUIRE_EQ(6, stat->body.size);
+
+    auto value = [&](size_t i)
+    {
+        AstStatLocal* local = stat->body.data[i]->as<AstStatLocal>();
+        REQUIRE(local != nullptr);
+        REQUIRE_EQ(1, local->values.size);
+        return local->values.data[0];
+    };
+
+    AstExprCompareChain* a = value(0)->as<AstExprCompareChain>();
+    REQUIRE(a != nullptr);
+    REQUIRE_EQ(3, a->operands.size);
+    REQUIRE_EQ(2, a->ops.size);
+    CHECK_EQ(AstExprBinary::CompareLt, a->ops.data[0]);
+    CHECK_EQ(AstExprBinary::CompareLe, a->ops.data[1]);
+    CHECK(a->operands.data[1]->is<AstExprGlobal>());
+    CHECK_EQ(Location{{1, 18}, {1, 28}}, a->location);
+    CHECK_EQ(Location{{1, 18}, {1, 23}}, a->comparisonLocation(0));
+    CHECK_EQ(Location{{1, 22}, {1, 28}}, a->comparisonLocation(1));
+    CHECK(a->luwuOnly);
+
+    AstExprCompareChain* b = value(1)->as<AstExprCompareChain>();
+    REQUIRE(b != nullptr);
+    REQUIRE_EQ(4, b->operands.size);
+    CHECK_EQ(AstExprBinary::CompareGe, b->ops.data[0]);
+    CHECK_EQ(AstExprBinary::CompareGt, b->ops.data[1]);
+    CHECK_EQ(AstExprBinary::CompareGe, b->ops.data[2]);
+
+    // A single comparison is still an AstExprBinary
+    AstExprBinary* c = value(2)->as<AstExprBinary>();
+    REQUIRE(c != nullptr);
+    CHECK_EQ(AstExprBinary::CompareLt, c->op);
+    CHECK(!c->luwuOnly);
+
+    // Parentheses keep their grouping
+    AstExprBinary* d = value(3)->as<AstExprBinary>();
+    REQUIRE(d != nullptr);
+    CHECK(d->left->is<AstExprGroup>());
+
+    // Lower priority operators take the whole chain as an operand
+    AstExprBinary* e = value(4)->as<AstExprBinary>();
+    REQUIRE(e != nullptr);
+    CHECK_EQ(AstExprBinary::And, e->op);
+    CHECK(e->left->is<AstExprCompareChain>());
+
+    // Higher priority operators stay inside an operand
+    AstExprCompareChain* f = value(5)->as<AstExprCompareChain>();
+    REQUIRE(f != nullptr);
+    REQUIRE_EQ(3, f->operands.size);
+    for (AstExpr* operand : f->operands)
+        CHECK(operand->is<AstExprBinary>());
+}
+
+TEST_CASE_FIXTURE(Fixture, "comparison_chains_compare_in_one_direction")
+{
+    ScopedFastFlag sff{FFlag::LuwuComparisonChaining, true};
+
+    matchParseError(
+        "local x = a < b > c", "Comparison chains must compare in one direction; '>' cannot be chained with '<'", Location{{0, 16}, {0, 17}}
+    );
+    matchParseError(
+        "local x = a >= b <= c", "Comparison chains must compare in one direction; '<=' cannot be chained with '>='", Location{{0, 17}, {0, 19}}
+    );
+    matchParseError(
+        "local x = a <= b <= c > d", "Comparison chains must compare in one direction; '>' cannot be chained with '<='", Location{{0, 22}, {0, 23}}
+    );
+
+    // The operands still get parsed, so the rest of the module does too
+    ParseResult result = tryParse("local x = a < b > c\nlocal y = 1 < 2 < 3");
+    REQUIRE_EQ(1, result.errors.size());
+    AstStatLocal* x = result.root->body.data[0]->as<AstStatLocal>();
+    REQUIRE(x != nullptr);
+    AstExprError* error = x->values.data[0]->as<AstExprError>();
+    REQUIRE(error != nullptr);
+    CHECK_EQ(3, error->expressions.size);
+    CHECK(result.root->body.data[1]->as<AstStatLocal>()->values.data[0]->is<AstExprCompareChain>());
+}
+
+TEST_CASE_FIXTURE(Fixture, "comparison_chains_cannot_be_next_to_equality_without_parentheses")
+{
+    ScopedFastFlag sff{FFlag::LuwuComparisonChaining, true};
+
+    matchParseError(
+        "local x = a == b < c < d", "Comparison chains cannot be combined with '==' without parentheses", Location{{0, 12}, {0, 14}}
+    );
+    matchParseError(
+        "local x = a ~= b < c < d", "Comparison chains cannot be combined with '~=' without parentheses", Location{{0, 12}, {0, 14}}
+    );
+    matchParseError(
+        "local x = a < b < c == d", "Comparison chains cannot be combined with '==' without parentheses", Location{{0, 20}, {0, 22}}
+    );
+    matchParseError(
+        "local x = a > b > c ~= d", "Comparison chains cannot be combined with '~=' without parentheses", Location{{0, 20}, {0, 22}}
+    );
+
+    // One relational operator isn't a chain, so it keeps upstream's grouping next to equality
+    parse(R"(
+        local x = a == b < c
+        local y = a < b == c
+        local z = a == b == c
+        local w = (a == b) < c < d
+        local v = a < b < c and d == e
+    )");
+}
+
+TEST_CASE_FIXTURE(Fixture, "comparison_chains_are_luwu_only_and_behind_a_flag")
+{
+    // Luau modules keep upstream's grouping, with no error: `a < b < c` is valid Luau
+    {
+        ScopedFastFlag sff{FFlag::LuwuComparisonChaining, true};
+
+        ParseOptions luau;
+        luau.language = Language::Luau;
+
+        ParseResult result = tryParse("local x = a < b < c\nlocal y = a < b > c", luau);
+        CHECK(result.errors.empty());
+
+        AstExprBinary* outer = result.root->body.data[0]->as<AstStatLocal>()->values.data[0]->as<AstExprBinary>();
+        REQUIRE(outer != nullptr);
+        CHECK_EQ(AstExprBinary::CompareLt, outer->op);
+        CHECK(outer->left->is<AstExprBinary>());
+    }
+
+    // So do Luwu modules with the flag off
+    {
+        ScopedFastFlag sff{FFlag::LuwuComparisonChaining, false};
+
+        ParseResult result = tryParse("local x = a < b < c\nlocal y = a < b > c");
+        CHECK(result.errors.empty());
+
+        AstExprBinary* outer = result.root->body.data[0]->as<AstStatLocal>()->values.data[0]->as<AstExprBinary>();
+        REQUIRE(outer != nullptr);
+        CHECK(outer->left->is<AstExprBinary>());
+    }
 }
 
 TEST_CASE_FIXTURE(Fixture, "parse_global_declaration_called_class")

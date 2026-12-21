@@ -451,6 +451,11 @@ void CFGBuilder::lowerExpr(AstExpr* expr)
         lowerExpr(binop->left);
         lowerExpr(binop->right);
     }
+    else if (auto chain = expr->as<AstExprCompareChain>())
+    {
+        for (AstExpr* operand : chain->operands)
+            lowerExpr(operand);
+    }
     else if (auto call = expr->as<AstExprCall>())
     {
         lowerExpr(call);

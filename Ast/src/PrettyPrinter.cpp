@@ -804,6 +804,27 @@ struct Printer
 
             visualize(*a->right);
         }
+        else if (const auto& a = expr.as<AstExprCompareChain>())
+        {
+            const auto* cstNode = lookupCstNode<CstExprCompareChain>(a);
+
+            visualize(*a->operands.data[0]);
+
+            for (size_t i = 0; i < a->ops.size; ++i)
+            {
+                AstExprBinary::Op op = a->ops.data[i];
+                AstExpr* operand = a->operands.data[i + 1];
+
+                if (cstNode)
+                    advance(cstNode->opPositions.data[i]);
+                else
+                    writer.maybeSpace(operand->location.begin, op == AstExprBinary::CompareLt || op == AstExprBinary::CompareGt ? 2 : 3);
+
+                writer.symbol(toString(op));
+
+                visualize(*operand);
+            }
+        }
         else if (const auto& a = expr.as<AstExprTypeAssertion>())
         {
             visualize(*a->expr);

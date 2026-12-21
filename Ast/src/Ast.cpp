@@ -512,6 +512,32 @@ std::string toString(AstExprBinary::Op op)
     }
 }
 
+AstExprCompareChain::AstExprCompareChain(const Location& location, const AstArray<AstExpr*>& operands, const AstArray<AstExprBinary::Op>& ops)
+    : AstExpr(ClassIndex(), location)
+    , operands(operands)
+    , ops(ops)
+{
+    LUAU_ASSERT(ops.size >= 2 && operands.size == ops.size + 1);
+
+    // Luwu Comparison Chaining (rfcs/comparison-chaining.md): upstream Luau parses `a < b < c` as `(a < b) < c`.
+    luwuOnly = true;
+}
+
+void AstExprCompareChain::visit(AstVisitor* visitor)
+{
+    if (visitor->visit(this))
+    {
+        for (AstExpr* operand : operands)
+            operand->visit(visitor);
+    }
+}
+
+Location AstExprCompareChain::comparisonLocation(size_t i) const
+{
+    LUAU_ASSERT(i < ops.size);
+    return Location(operands.data[i]->location, operands.data[i + 1]->location);
+}
+
 AstExprTypeAssertion::AstExprTypeAssertion(const Location& location, AstExpr* expr, AstType* annotation)
     : AstExpr(ClassIndex(), location)
     , expr(expr)

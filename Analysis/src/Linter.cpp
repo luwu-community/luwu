@@ -144,6 +144,21 @@ static bool similar(AstExpr* lhs, AstExpr* rhs)
     CASE(AstExprFunction) return false; // rarely meaningful in context of this pass, avoids having to process statement nodes
     CASE(AstExprUnary) return le->op == re->op && similar(le->expr, re->expr);
     CASE(AstExprBinary) return le->op == re->op && similar(le->left, re->left) && similar(le->right, re->right);
+    CASE(AstExprCompareChain)
+    {
+        if (le->ops.size != re->ops.size)
+            return false;
+
+        for (size_t i = 0; i < le->ops.size; ++i)
+            if (le->ops.data[i] != re->ops.data[i])
+                return false;
+
+        for (size_t i = 0; i < le->operands.size; ++i)
+            if (!similar(le->operands.data[i], re->operands.data[i]))
+                return false;
+
+        return true;
+    }
     CASE(AstExprTypeAssertion) return le->expr == re->expr; // the type doesn't affect execution semantics, avoids having to process type nodes
     CASE(AstExprError) return false;
     CASE(AstExprCall)
@@ -3618,6 +3633,26 @@ private:
                     lop.c_str(),
                     rop.c_str()
                 );
+        }
+
+        return true;
+    }
+
+    // Luwu Comparison Chaining: `not X < Y < Z` compares `not X`, as `not X < Y` does
+    bool visit(AstExprCompareChain* node) override
+    {
+        if (isNot(node->operands.data[0]) && !isNot(node->operands.data[1]))
+        {
+            std::string op = toString(node->ops.data[0]);
+
+            emitWarning(
+                *context,
+                LintWarning::Code_ComparisonPrecedence,
+                node->comparisonLocation(0),
+                "not X %s Y is equivalent to (not X) %s Y; add parentheses to silence",
+                op.c_str(),
+                op.c_str()
+            );
         }
 
         return true;

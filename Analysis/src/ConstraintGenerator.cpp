@@ -3835,6 +3835,8 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExpr* expr, std::
         result = check(scope, unary);
     else if (auto binary = expr->as<AstExprBinary>())
         result = check(scope, binary, expectedType);
+    else if (auto chain = expr->as<AstExprCompareChain>())
+        result = check(scope, chain);
     else if (auto ifElse = expr->as<AstExprIfElse>())
         result = check(scope, ifElse, expectedType);
     else if (auto typeAssert = expr->as<AstExprTypeAssertion>())
@@ -4265,6 +4267,23 @@ Inference ConstraintGenerator::checkAstExprBinary(
     default: // msvc can't prove that this is exhaustive.
         LUAU_UNREACHABLE();
     }
+}
+
+Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprCompareChain* chain)
+{
+    // Like a single relational comparison: the operands aren't expected to be booleans, and nothing is refined.
+    InConditionalContext inContext(&typeContext, TypeContext::Default);
+
+    TypeId leftType = check(scope, chain->operands.data[0]).ty;
+
+    for (size_t i = 0; i < chain->ops.size; ++i)
+    {
+        TypeId rightType = check(scope, chain->operands.data[i + 1]).ty;
+        addConstraint(scope, chain->comparisonLocation(i), EqualityConstraint{leftType, rightType});
+        leftType = rightType;
+    }
+
+    return Inference{builtinTypes->booleanType};
 }
 
 Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIfElse* ifElse, std::optional<TypeId> expectedType)

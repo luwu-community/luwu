@@ -2106,6 +2106,9 @@ struct Compiler
             if (AstExprBinary* binary = expr->as<AstExprBinary>(); binary && isComparison(binary->op))
                 return true;
 
+            if (expr->is<AstExprCompareChain>())
+                return true;
+
             if (isDeclaredNonObject(expr))
                 return true;
 
@@ -5043,6 +5046,95 @@ struct Compiler
         }
     }
 
+    // Luwu Comparison Chaining: emits a jump for `rl op rr`, a relational comparison of two registers, taken when the
+    // comparison is true (or when it's false, with `not_`)
+    size_t emitRelationalJump(AstExprBinary::Op op, uint8_t rl, uint8_t rr, bool not_)
+    {
+        LuauOpcode opc = getJumpOpCompare(op, not_);
+
+        size_t jumpLabel = bytecode.emitLabel();
+
+        // `a > b` is `b < a`, and `a >= b` is `b <= a`
+        if (op == AstExprBinary::CompareGt || op == AstExprBinary::CompareGe)
+        {
+            bytecode.emitAD(opc, rr, 0);
+            bytecode.emitAux(rl);
+        }
+        else
+        {
+            bytecode.emitAD(opc, rl, 0);
+            bytecode.emitAux(rr);
+        }
+
+        return jumpLabel;
+    }
+
+    // Luwu Comparison Chaining: whether evaluating `node` can't run any code, so it can't change a local
+    bool isEvaluationSideEffectFree(AstExpr* node)
+    {
+        if (isConstant(node))
+            return true;
+
+        if (AstExprGroup* group = node->as<AstExprGroup>())
+            return isEvaluationSideEffectFree(group->expr);
+
+        return node->is<AstExprLocal>();
+    }
+
+    // Luwu Comparison Chaining: evaluates the operands of `chain` once each, left to right, and compares each pair as soon
+    // as both of its operands are evaluated. Every comparison but the last jumps via `failJumps` when it's false. The
+    // returned jump is the last comparison's: taken when it's true, or when it's false with `lastNot`.
+    size_t compileCompareChainJumps(AstExprCompareChain* chain, std::vector<size_t>& failJumps, bool lastNot)
+    {
+        RegScope rs(this);
+
+        uint8_t rl = compileExprAuto(chain->operands.data[0], rs);
+
+        for (size_t i = 0;; ++i)
+        {
+            AstExprBinary::Op op = chain->ops.data[i];
+            AstExpr* operand = chain->operands.data[i + 1];
+            bool last = i + 1 == chain->ops.size;
+
+            uint8_t rr;
+
+            // A local in the middle of the chain is compared with the operand after it as well, and must keep the value
+            // it was compared with first. Evaluating the next operand could assign the local through an upvalue.
+            if (!last && getExprLocalReg(operand) >= 0 && !isEvaluationSideEffectFree(chain->operands.data[i + 2]))
+            {
+                rr = allocReg(operand, 1u);
+                compileExprTemp(operand, rr);
+            }
+            else
+            {
+                rr = compileExprAuto(operand, rs);
+            }
+
+            if (last)
+                return emitRelationalJump(op, rl, rr, lastNot);
+
+            failJumps.push_back(emitRelationalJump(op, rl, rr, /* not_= */ true));
+
+            rl = rr;
+        }
+    }
+
+    void compileExprCompareChain(AstExprCompareChain* chain, uint8_t target)
+    {
+        std::vector<size_t> falseJumps;
+        size_t lastJump = compileCompareChainJumps(chain, falseJumps, /* lastNot= */ true);
+        falseJumps.push_back(lastJump);
+
+        // every comparison is true; this skips over the next LOADB instruction because of "1" in the C slot
+        bytecode.emitABC(LOP_LOADB, target, 1, 1);
+
+        size_t falseLabel = bytecode.emitLabel();
+
+        bytecode.emitABC(LOP_LOADB, target, 0, 0);
+
+        patchJumps(chain, falseJumps, falseLabel);
+    }
+
     int32_t getConstantNumber(AstExpr* node)
     {
         const Constant* c = constants.find(node);
@@ -5228,6 +5320,31 @@ struct Compiler
             }
         }
 
+        if (AstExprCompareChain* expr = node->as<AstExprCompareChain>())
+        {
+            // as with a single comparison, target only needs a value on the jump path: true when onlyTruth, false otherwise
+            if (target)
+                bytecode.emitABC(LOP_LOADB, *target, onlyTruth ? 1 : 0, 0);
+
+            if (onlyTruth)
+            {
+                // jump when every comparison is true; fall through as soon as one is false
+                std::vector<size_t> failJumps;
+                skipJump.push_back(compileCompareChainJumps(expr, failJumps, /* lastNot= */ false));
+
+                size_t failLabel = bytecode.emitLabel();
+                patchJumps(expr, failJumps, failLabel);
+            }
+            else
+            {
+                // jump as soon as one comparison is false; fall through when every one is true
+                size_t lastJump = compileCompareChainJumps(expr, skipJump, /* lastNot= */ true);
+                skipJump.push_back(lastJump);
+            }
+
+            return;
+        }
+
         if (AstExprUnary* expr = node->as<AstExprUnary>())
         {
             // if we *do* need to compute the target, we'd have to inject "not" ops on every return path
@@ -5297,6 +5414,9 @@ struct Compiler
                 return false;
             }
         }
+
+        if (node->is<AstExprCompareChain>())
+            return true;
 
         if (AstExprGroup* expr = node->as<AstExprGroup>())
             return isConditionFast(expr->expr);
@@ -6301,6 +6421,10 @@ struct Compiler
         else if (AstExprBinary* expr = node->as<AstExprBinary>())
         {
             compileExprBinary(expr, target, targetTemp);
+        }
+        else if (AstExprCompareChain* expr = node->as<AstExprCompareChain>())
+        {
+            compileExprCompareChain(expr, target);
         }
         else if (AstExprTypeAssertion* expr = node->as<AstExprTypeAssertion>())
         {

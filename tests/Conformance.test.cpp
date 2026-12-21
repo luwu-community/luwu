@@ -85,6 +85,7 @@ LUAU_FASTFLAG(LuwuTableDiscard)
 LUAU_FASTFLAG(LuauUdataMetatablePinned)
 LUAU_FASTFLAG(LuauGcTraceUdata)
 LUAU_FASTFLAG(LuwuDefaultArguments)
+LUAU_FASTFLAG(LuwuComparisonChaining)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(LuauDirectFieldGet)
@@ -6492,6 +6493,13 @@ TEST_CASE("DefaultArguments")
     ScopedFastFlag sff{FFlag::LuwuDefaultArguments, true};
 
     runConformance("defaultarg.luwu");
+}
+
+TEST_CASE("ComparisonChaining")
+{
+    ScopedFastFlag sff{FFlag::LuwuComparisonChaining, true};
+
+    runConformance("comparisonchain.luwu");
 }
 
 TEST_CASE("None")

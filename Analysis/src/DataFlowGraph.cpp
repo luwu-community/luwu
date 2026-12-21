@@ -991,6 +991,8 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExpr* e)
             return visitExpr(u);
         else if (auto b = e->as<AstExprBinary>())
             return visitExpr(b);
+        else if (auto c = e->as<AstExprCompareChain>())
+            return visitExpr(c);
         else if (auto t = e->as<AstExprTypeAssertion>())
             return visitExpr(t);
         else if (auto i = e->as<AstExprIfElse>())
@@ -1222,6 +1224,14 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprBinary* b)
     auto subscripted = (b->op == AstExprBinary::And || b->op == AstExprBinary::Or) &&
                        (containsSubscriptedDefinition(left.def) || containsSubscriptedDefinition(right.def));
     return {defArena->freshCell(Symbol{}, b->location, subscripted), nullptr};
+}
+
+DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprCompareChain* c)
+{
+    for (AstExpr* operand : c->operands)
+        visitExpr(operand);
+
+    return {defArena->freshCell(Symbol{}, c->location), nullptr};
 }
 
 DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprTypeAssertion* t)
