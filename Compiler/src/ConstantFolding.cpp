@@ -617,9 +617,10 @@ struct TableEscapeFacts
         AstStatFunction,
         AstExprFunction,
         AstStatForIn,
-        AstStatReturn>;
+        AstStatReturn,
+        AstStatClass>;
     using Ignores = Concat<
-        NodeKinds<AstStatClass, AstStatTypeFunction, AstExprGlobal>,
+        NodeKinds<AstStatTypeFunction, AstExprGlobal>,
         Without<
             OrdinaryNodeKinds,
             AstExprBinary,
@@ -783,6 +784,33 @@ struct TableEscapeFacts
         // LHS index expressions mutate the table
         markEscapedTableIndex(node->var);
         markEscapedBinaryOp(node->var, node->value, node->op);
+    }
+
+    // Luwu Classes (rfcs/classes/classes.md): objects store their field defaults, and constructor defaults and trait
+    // arguments go to code that can store them, so each one aliases a table local it names
+    void enter(AstStatClass* node, WalkContext& context)
+    {
+        if (node->primaryConstructor)
+        {
+            for (AstExpr* argDefault : node->primaryConstructor->argsDefaults)
+            {
+                if (argDefault)
+                    markEscaped(argDefault);
+            }
+        }
+
+        for (const AstClassTraitRef& ref : node->implements)
+        {
+            for (AstExpr* arg : ref.args)
+                markEscaped(arg);
+        }
+
+        for (const AstClassMember& member : node->members)
+        {
+            const AstClassProperty* prop = Luau::get_if<AstClassProperty>(&member);
+            if (prop && prop->defaultValue)
+                markEscaped(prop->defaultValue);
+        }
     }
 
     void enter(AstStatFunction* node, WalkContext& context)
@@ -967,6 +995,12 @@ struct ConstantFolder
                 for (size_t i = 0; i < expr->args.size; ++i)
                     analyze(index, children.take(expr->args.data[i]));
             }
+        }
+        else if (AstExprIndexName* expr = node->as<AstExprIndexName>(); expr && expr->qualifiedTrait)
+        {
+            // Luwu Traits (rfcs/classes/traits.md): `Class:Trait.name` is the class's version of a trait's function
+            analyze(index, children.take(expr->expr));
+            analyze(index, children.take(expr->qualifiedTrait));
         }
         else if (AstExprIndexName* expr = node->as<AstExprIndexName>())
         {
@@ -1155,6 +1189,10 @@ struct ConstantFolder
         else if (AstExprInstantiate* expr = node->as<AstExprInstantiate>())
         {
             result = analyze(index, children.take(expr->expr));
+        }
+        else if (AstExprSelfClass* expr = node->as<AstExprSelfClass>())
+        {
+            analyze(index, children.take(expr->classOf));
         }
         else
         {
