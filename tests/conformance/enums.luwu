@@ -1,0 +1,112 @@
+-- Luwu Enums (rfcs/nested-declarations.md): an enum is a trait that only the variants declared in its body implement. A
+-- trait's variants are the declarations written `variant`, and an enum's are every class, trait and enum not written
+-- `associated`.
+
+local function raises(f: () -> (), expected: string)
+    local ok, err = pcall(f)
+    assert(not ok, `expected an error containing '{expected}'`)
+    assert(string.find(tostring(err), expected, 1, true), `'{err}' doesn't contain '{expected}'`)
+end
+
+enum Shape
+    expect name: string
+
+    function describe(self)
+        return `{self.name} {class.name(class.of(self))}`
+    end
+
+    function __create(kind: string)
+        return if kind == "circle" then Shape.Circle(1) else Shape.Square(1)
+    end
+
+    class Circle(radius: number)
+        name = "round"
+    end
+
+    class Square(side: number)
+        name = "square"
+    end
+
+    -- a variant enum needs the enum, so its variants implement both
+    enum Polygon
+        class Triangle
+            name = "pointy"
+        end
+    end
+
+    associated class Helper end
+end
+
+assert(class.implements(Shape.Circle(2), Shape) and Shape.Circle(2):describe() == "round Circle")
+assert(class.implements(Shape.Polygon.Triangle(), Shape) and class.implements(Shape.Polygon.Triangle(), Shape.Polygon))
+assert(Shape.Polygon.Triangle():describe() == "pointy Triangle")
+assert(not class.implements(Shape.Helper(), Shape))
+assert(class.parent(Shape.Circle) == Shape and class.parent(Shape.Polygon.Triangle) == Shape.Polygon)
+assert(Shape("circle"):describe() == "round Circle" and Shape("square"):describe() == "square Square")
+assert(typeof(Shape) == "trait")
+
+enum Empty end
+raises(function() return Empty() end, "enum 'Empty' can't be called: it has no '__create'")
+
+-- in a trait, `variant` opts in, and once one declaration says it every other one says `associated`
+trait Error
+    type Kind = string
+
+    associated enum Blame
+        class Misuse end
+        class Failure end
+    end
+
+    expect blame: Error.Blame
+
+    variant class NotFound(path: string)
+        blame = Error.Blame.Misuse()
+    end
+
+    variant trait Io
+        variant class Closed
+            blame = Error.Blame.Failure()
+        end
+    end
+end
+
+assert(class.implements(Error.NotFound("a"), Error) and class.implements(Error.NotFound("a").blame, Error.Blame))
+assert(class.implements(Error.Io.Closed(), Error) and class.implements(Error.Io.Closed(), Error.Io))
+assert(not class.implements(Error.Blame.Misuse(), Error))
+
+-- a variant declared under another member name is still a variant
+enum Token
+    own const Word = class WordToken(text: string) end
+    associated own const Reader = class TokenReader end
+end
+
+assert(class.name(Token.Word) == "WordToken" and class.implements(Token.Word("hi"), Token))
+assert(not class.implements(Token.Reader(), Token))
+
+-- an enum and a variant trait of one are sealed: nothing else can implement or need them. The names are passed in, so
+-- only the runtime knows what they are.
+local function chunk(src: string, ...: unknown)
+    local f, err = loadstring(src)
+    assert(f, err)
+    return f(...)
+end
+
+enum Animal
+    trait Pet
+        variant class Dog end
+    end
+end
+
+assert(class.implements(Animal.Pet.Dog(), Animal) and class.implements(Animal.Pet.Dog(), Animal.Pet))
+
+raises(function()
+    chunk([[local sealed = ... class Outside implements sealed name = "outside" end]], Shape)
+end, "class 'Outside' can't implement enum 'Shape': only the variants declared in its body can")
+raises(function()
+    chunk([[local sealed = ... trait Reshaped needs sealed end class Outside implements Reshaped name = "x" end]], Shape.Polygon)
+end, "trait 'Reshaped' can't need enum 'Polygon': only the variants declared in its body can")
+raises(function()
+    chunk([[local sealed = ... class Stray implements sealed end]], Animal.Pet)
+end, "class 'Stray' can't implement trait 'Pet': only the variants declared in its body can")
+
+return "OK"

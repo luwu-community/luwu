@@ -18,6 +18,8 @@ LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuTableFunctionFields)
 LUAU_FASTFLAG(LuwuTableFunctionFields)
 LUAU_FASTFLAG(DebugLuwuPoperators)
+LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuauCstAttr)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDefaultArguments)
@@ -2164,6 +2166,53 @@ end
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class under another member name
+TEST_CASE("nested_class_under_another_member_name")
+{
+    ScopedFastFlag flags[4]{
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuGenericNominals, true}
+    };
+
+    std::string code = R"(
+trait Error
+    public own const Argument = class InvalidArgument<T>(value: T)
+    end
+end
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
+// Luwu Enums (rfcs/nested-declarations.md): a variant's entry for its enum isn't written, so it isn't printed
+TEST_CASE("enums_and_variants_print_as_written")
+{
+    ScopedFastFlag flags[4]{
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuauExportValueSyntax, true}
+    };
+
+    std::string code = R"(
+export enum Shape
+    class Circle(radius: number) implements Drawable
+    end
+    associated class Helper end
+    enum Polygon needs Drawable
+        class Triangle end
+    end
+end
+trait Error
+    associated enum Blame end
+    variant own const Io = trait IoError end
+    variant: number = 0
+end
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): `Self` prints as written, whether it's the class or a trait method's `class.of(self)`
 TEST_CASE("self_class_values_print_as_written")
 {
@@ -2255,6 +2304,38 @@ cat:Animal.legs = 3
 cat:Animal.legs += 1
 Cat:[traits.animal].total = 2
 local json = cat:[traits[1]]:encode()
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
+TEST_CASE("nested_declarations_print_as_written")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    std::string code = R"(
+export type Response<T> =
+    | Response<T>.Success
+    | Response.Failure< T >
+
+export type Response.Success = {
+    export type Animal = { name: string },
+    type Tag = | "a" | "b";
+    ok: true,
+    content: { Animal },
+}
+type Response . Failure = { type Reason = string, err: Reason }
+local a: m.Response<number>.Success.Animal
+class List
+    public  type Value = number
+    private static type Cached = { Self.Value }
+    public class Node(public value: Self.Value)
+        public  type Id = string
+    end
+    private  trait Visitor
+        function visit(self) end
+    end
+    public head: List.Node? = nil
+end
     )";
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
