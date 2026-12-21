@@ -140,7 +140,7 @@ int node_assignments(lua_State* L);
 int table_property(lua_State* L);
 // The last property of `table` whose key is statically `name` (Table:property): a name, a string in brackets, or a
 // `const` key. Pushes nothing.
-const AstExprTable::Item* lastproperty(lua_State* L, AstStatBlock* root, AstExprTable* table, const char* name);
+const AstExprTable::Item* lastproperty(lua_State* L, DocumentState& state, AstExprTable* table, const char* name);
 int expr_constant(lua_State* L);
 int expr_module(lua_State* L);
 int binding_declaration(lua_State* L);

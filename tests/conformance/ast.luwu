@@ -826,4 +826,26 @@ do
         assert(string.find(tostring(partial.errors[1]), "SyntaxError at 1:10: ", 1, true) == 1)
     end
 end
+
+-- attaching comments, printing a list with many new entries and looking up constants take linear time: each of these
+-- took seconds on inputs this size when it rescanned its input for every element
+do
+    const started = os.clock()
+
+    const commented = ast.parse(string.rep("--\n", 100000) .. "local x = 1\n"):expect("parses")
+    assert(#commented.root.body:at(1).comments.above == 100000)
+
+    const doc = ast.parse("local keep = 1\n"):expect("parses")
+    const extra = ast.parse("x = 1"):expect("parses").root.body:at(1)
+    for _ = 1, 50000 do
+        doc.root.body:pushfront(extra)
+    end
+    assert(#doc:source() == 50000 * 6 + 15)
+
+    const keyed = ast.parse("const k = 'a'\nlocal t = {" .. string.rep("[k] = 1, ", 20000) .. "}\n"):expect("parses")
+    assert(#keyed:query(ast.Table:with("a")):all() == 1)
+
+    assert(os.clock() - started < 5)
+end
+
 return "OK"

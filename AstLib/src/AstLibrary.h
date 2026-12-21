@@ -103,6 +103,14 @@ struct DocumentState
     std::unordered_map<const void*, Origin> origins;
     // The origins that are syntax tree nodes, the only ones methods may turn back into an AstNode
     std::unordered_set<const void*> nodes;
+    // The statement declaring each local and the local's index in it, filled by the first lookup (initializerof)
+    struct Declaration
+    {
+        AstStat* statement;
+        size_t index;
+    };
+    std::unordered_map<const AstLocal*, Declaration> declarations;
+    bool declarationsindexed = false;
 
     // the parses `Document:update` replaced: removed nodes and lists still read their C++ nodes, so they live as long
     // as this one

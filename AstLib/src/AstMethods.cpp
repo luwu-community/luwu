@@ -54,8 +54,8 @@ static void pushnodes(Builder& b, const std::vector<T*>& nodes)
 ** Declarations, uses and assignments
 */
 
-// Finds the statement declaring a local, and the index of the local in it
-struct DeclarationFinder : AstVisitor
+// Records the statement declaring each local, and the index of the local in it
+struct InitializerIndexer : AstVisitor
 {
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md):
     // the library works on the code as written, not the clauses a pattern makes
@@ -64,27 +64,19 @@ struct DeclarationFinder : AstVisitor
         return false;
     }
 
-    const AstLocal* local;
-    AstStat* found = nullptr;
-    size_t index = 0;
+    std::unordered_map<const AstLocal*, DocumentState::Declaration>* declarations = nullptr;
 
     bool visit(AstStatLocal* node) override
     {
-        for (size_t i = 0; i < node->vars.size && !found; ++i)
-        {
-            if (node->vars.data[i] != local)
-                continue;
-            found = node;
-            index = i;
-        }
-        return !found;
+        for (size_t i = 0; i < node->vars.size; ++i)
+            declarations->emplace(node->vars.data[i], DocumentState::Declaration{node, i});
+        return true;
     }
 
     bool visit(AstStatLocalFunction* node) override
     {
-        if (node->name == local)
-            found = node;
-        return !found;
+        declarations->emplace(node->name, DocumentState::Declaration{node, 0});
+        return true;
     }
 };
 
@@ -103,24 +95,31 @@ static AstExpr* valueat(AstStatLocal* declaration, size_t index)
 
 // The expression a local was declared with, or NULL when there's none, it comes from a call or `...` that gives
 // several values, or a destructuring pattern declared it
-static AstExpr* initializerof(AstStatBlock* root, const AstLocal* local)
+static AstExpr* initializerof(DocumentState& state, const AstLocal* local)
 {
-    if (!root || !local)
+    if (!state.result.root || !local)
         return nullptr;
 
-    DeclarationFinder finder;
-    finder.local = local;
-    root->visit(&finder);
-    if (!finder.found)
+    // the first lookup indexes every declaration in the parse, so a query over many locals walks the tree once
+    if (!state.declarationsindexed)
+    {
+        InitializerIndexer indexer;
+        indexer.declarations = &state.declarations;
+        state.result.root->visit(&indexer);
+        state.declarationsindexed = true;
+    }
+
+    auto found = state.declarations.find(local);
+    if (found == state.declarations.end())
         return nullptr;
 
-    if (AstStatLocalFunction* function = finder.found->as<AstStatLocalFunction>())
+    if (AstStatLocalFunction* function = found->second.statement->as<AstStatLocalFunction>())
         return function->func;
 
-    AstStatLocal* declaration = finder.found->as<AstStatLocal>();
+    AstStatLocal* declaration = found->second.statement->as<AstStatLocal>();
     if (declaration->destructure || declaration->destructuredFrom)
         return nullptr;
-    return valueat(declaration, finder.index);
+    return valueat(declaration, found->second.index);
 }
 
 // Collects the reads of a local, or of the global `name` when `local` is NULL: expressions, and the `module` of
@@ -248,7 +247,7 @@ int binding_initializer(lua_State* L)
     }
 
     Builder b(L, -1);
-    pushValue(b, static_cast<AstNode*>(initializerof(rootof(b), static_cast<const AstLocal*>(origin))));
+    pushValue(b, static_cast<AstNode*>(initializerof(*b.state, static_cast<const AstLocal*>(origin))));
     return 1;
 }
 
@@ -312,7 +311,7 @@ int node_assignments(lua_State* L)
 
 
 // Pushes the value `expr` gives when it's known without running anything, and returns whether it's known
-static bool pushconstant(lua_State* L, AstStatBlock* root, const AstExpr* expr, int depth)
+static bool pushconstant(lua_State* L, DocumentState& state, const AstExpr* expr, int depth)
 {
     if (!expr || depth > kConstantDepth)
         return false;
@@ -338,10 +337,10 @@ static bool pushconstant(lua_State* L, AstStatBlock* root, const AstExpr* expr, 
         return true;
     }
     if (const AstExprGroup* group = expr->as<AstExprGroup>())
-        return pushconstant(L, root, group->expr, depth + 1);
+        return pushconstant(L, state, group->expr, depth + 1);
 
     const AstExprUnary* negation = expr->as<AstExprUnary>();
-    if (negation && negation->op == AstExprUnary::Op::Minus && pushconstant(L, root, negation->expr, depth + 1))
+    if (negation && negation->op == AstExprUnary::Op::Minus && pushconstant(L, state, negation->expr, depth + 1))
     {
         if (lua_isnumber(L, -1))
         {
@@ -356,17 +355,17 @@ static bool pushconstant(lua_State* L, AstStatBlock* root, const AstExpr* expr, 
     // a `const` local gives what it was declared with
     const AstExprLocal* read = expr->as<AstExprLocal>();
     if (read && read->local->isConst)
-        return pushconstant(L, root, initializerof(root, read->local), depth + 1);
+        return pushconstant(L, state, initializerof(state, read->local), depth + 1);
     return false;
 }
 
-const AstExprTable::Item* lastproperty(lua_State* L, AstStatBlock* root, AstExprTable* table, const char* name)
+const AstExprTable::Item* lastproperty(lua_State* L, DocumentState& state, AstExprTable* table, const char* name)
 {
     const AstExprTable::Item* found = nullptr;
     size_t wanted = strlen(name);
     for (const AstExprTable::Item& item : table->items)
     {
-        if (item.kind == AstExprTable::Item::Kind::List || !pushconstant(L, root, item.key, 0))
+        if (item.kind == AstExprTable::Item::Kind::List || !pushconstant(L, state, item.key, 0))
             continue;
 
         size_t length = 0;
@@ -391,7 +390,7 @@ int table_property(lua_State* L)
     Builder b(L, -1);
     AstNode* node = trustednode(b.state, origin);
     AstExprTable* table = node ? node->as<AstExprTable>() : nullptr;
-    const AstExprTable::Item* found = table ? lastproperty(L, rootof(b), table, name) : nullptr;
+    const AstExprTable::Item* found = table ? lastproperty(L, *b.state, table, name) : nullptr;
     if (found)
         pushValue(b, found);
     else
@@ -414,12 +413,12 @@ int expr_constant(lua_State* L)
     if (isidentifier(b, self))
     {
         const AstLocal* local = trustedlocal(L, &luaR_members(self)[kSlot_Identifier_binding]);
-        known = local && local->isConst && pushconstant(L, rootof(b), initializerof(rootof(b), local), 1);
+        known = local && local->isConst && pushconstant(L, *b.state, initializerof(*b.state, local), 1);
     }
     else
     {
         AstNode* node = trustednode(b.state, origin);
-        known = node && pushconstant(L, rootof(b), node->asExpr(), 0);
+        known = node && pushconstant(L, *b.state, node->asExpr(), 0);
     }
     if (!known)
         lua_pushnil(L);
@@ -436,17 +435,17 @@ static const AstExprConstantString* requiredpath(const AstExpr* expr)
 }
 
 // The path of the `require` `local` was declared with, following `const` locals, or NULL
-static const AstExprConstantString* modulepath(AstStatBlock* root, const AstLocal* local, int depth)
+static const AstExprConstantString* modulepath(DocumentState& state, const AstLocal* local, int depth)
 {
     if (!local || depth > kConstantDepth)
         return nullptr;
 
-    const AstExpr* initializer = initializerof(root, local);
+    const AstExpr* initializer = initializerof(state, local);
     if (const AstExprConstantString* path = requiredpath(initializer))
         return path;
 
     const AstExprLocal* alias = initializer ? initializer->as<AstExprLocal>() : nullptr;
-    return alias && alias->local->isConst ? modulepath(root, alias->local, depth + 1) : nullptr;
+    return alias && alias->local->isConst ? modulepath(state, alias->local, depth + 1) : nullptr;
 }
 
 int expr_module(lua_State* L)
@@ -462,7 +461,7 @@ int expr_module(lua_State* L)
     LuauObject* self = objectvalue(L->base);
     const AstExprConstantString* path = nullptr;
     if (isidentifier(b, self))
-        path = modulepath(rootof(b), trustedlocal(L, &luaR_members(self)[kSlot_Identifier_binding]), 0);
+        path = modulepath(*b.state, trustedlocal(L, &luaR_members(self)[kSlot_Identifier_binding]), 0);
     if (path)
         lua_pushlstring(L, path->value.data, path->value.size);
     else

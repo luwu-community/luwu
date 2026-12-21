@@ -431,20 +431,58 @@ static bool startsline(const DocumentState& state, const Position& position)
     return isblank(state, state.lineoffsets[position.line], byteoffset(state, position));
 }
 
-// Whether only whitespace and the comments after `index` sit between comment `index` and `target`
-static bool directlyabove(const DocumentState& state, size_t index, const CommentTarget& target)
+// What attachcomments knows about the gaps between comments, computed once so attaching every comment takes linear time
+struct CommentGaps
+{
+    // the byte offset of the first character after each comment that isn't whitespace, or the source's size
+    std::vector<size_t> nextnonblank;
+    // for each comment, the last comment it reaches through whitespace and comments alone
+    std::vector<size_t> runend;
+};
+
+static CommentGaps commentgaps(const DocumentState& state)
 {
     const std::vector<Comment>& comments = state.result.commentLocations;
-    size_t from = byteoffset(state, comments[index].location.end);
-    size_t to = byteoffset(state, target.location.begin);
-    for (size_t next = index + 1; next < comments.size() && comments[next].location.begin < target.location.begin; ++next)
+    CommentGaps gaps;
+    gaps.nextnonblank.resize(comments.size());
+    gaps.runend.resize(comments.size());
+
+    for (size_t i = 0; i < comments.size(); ++i)
     {
-        size_t commentbegin = byteoffset(state, comments[next].location.begin);
-        if (!isblank(state, from, commentbegin))
-            return false;
-        from = byteoffset(state, comments[next].location.end);
+        size_t offset = byteoffset(state, comments[i].location.end);
+        while (offset < state.source.size() && isspace(static_cast<unsigned char>(state.source[offset])))
+            ++offset;
+        gaps.nextnonblank[i] = offset;
     }
-    return isblank(state, from, to);
+
+    for (size_t i = comments.size(); i-- > 0;)
+    {
+        bool blanktonext = i + 1 < comments.size() && gaps.nextnonblank[i] >= byteoffset(state, comments[i + 1].location.begin);
+        gaps.runend[i] = blanktonext ? gaps.runend[i + 1] : i;
+    }
+
+    return gaps;
+}
+
+// Whether only whitespace and the comments after `index` sit between comment `index` and `target`
+static bool directlyabove(const DocumentState& state, const CommentGaps& gaps, size_t index, const CommentTarget& target)
+{
+    const std::vector<Comment>& comments = state.result.commentLocations;
+    auto after = std::lower_bound(
+        comments.begin() + index + 1,
+        comments.end(),
+        target.location.begin,
+        [](const Comment& comment, const Position& position)
+        {
+            return comment.location.begin < position;
+        }
+    );
+    size_t last = size_t(after - comments.begin()) - 1;
+    if (gaps.runend[index] < last)
+        return false;
+
+    size_t to = std::min(byteoffset(state, target.location.begin), state.source.size());
+    return gaps.nextnonblank[last] >= to;
 }
 
 static void attachcomments(DocumentState& state)
@@ -478,6 +516,7 @@ static void attachcomments(DocumentState& state)
         }
     );
 
+    CommentGaps gaps = commentgaps(state);
     for (size_t index = 0; index < comments.size(); ++index)
     {
         const Location& location = comments[index].location;
@@ -491,7 +530,7 @@ static void attachcomments(DocumentState& state)
                 return target.location.begin < position;
             }
         );
-        bool above = next != bybegin.end() && startsline(state, location.begin) && directlyabove(state, index, *next);
+        bool above = next != bybegin.end() && startsline(state, location.begin) && directlyabove(state, gaps, index, *next);
         if (above)
         {
             state.comments[next->key].above.push_back(index);
@@ -2287,6 +2326,14 @@ struct Printer
             i = last + 1;
         }
 
+        // the original index of the closest kept entry before and after each current one, or -1
+        std::vector<long> keptbefore(n, -1);
+        std::vector<long> keptafter(n, -1);
+        for (size_t j = 1; j < n; ++j)
+            keptbefore[j] = keptat[j - 1] >= 0 ? keptat[j - 1] : keptbefore[j - 1];
+        for (size_t j = n; j-- > 1;)
+            keptafter[j - 1] = keptat[j] >= 0 ? keptat[j] : keptafter[j];
+
         // kept entries that changed, and new entries next to the closest kept one
         for (size_t j = 0; j < n; ++j)
         {
@@ -2298,15 +2345,7 @@ struct Printer
                 continue;
             }
 
-            long before = -1;
-            for (size_t k = j; k-- > 0;)
-            {
-                if (keptat[k] >= 0)
-                {
-                    before = keptat[k];
-                    break;
-                }
-            }
+            long before = keptbefore[j];
             // a statement goes on a line of its own, after the kept one's trailing comment or before its line
             if (before >= 0)
             {
@@ -2315,9 +2354,7 @@ struct Printer
                 continue;
             }
 
-            long after = -1;
-            for (size_t k = j + 1; k < n && after < 0; ++k)
-                after = keptat[k];
+            long after = keptafter[j];
             if (statements)
             {
                 size_t at = linestart(state, begins[size_t(after)]);
@@ -2705,7 +2742,7 @@ struct Query
         AstExprTable* constructor = node ? node->as<AstExprTable>() : nullptr;
         for (const std::string& name : properties)
         {
-            if (constructor && lastproperty(L, state->result.root, constructor, name.c_str()))
+            if (constructor && lastproperty(L, *state, constructor, name.c_str()))
                 return true;
         }
         return false;
