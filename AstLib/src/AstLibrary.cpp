@@ -1274,7 +1274,7 @@ bool Descent::list(LuauObject* list, int depth)
 bool Descent::descend(LuauObject* from, int depth)
 {
     if (limit.exceeded(depth))
-        luaL_error(L, "the syntax tree is nested too deeply or holds itself");
+        luaL_error(L, "the syntax tree is nested too deeply");
     if (!seen.insert(from).second)
         return false;
 
@@ -1344,8 +1344,12 @@ static int node_ancestors(lua_State* L)
     lua_settop(L, 1);
     lua_newtable(L);
     int count = 0;
+    // Luwu code can put a node inside itself, which would never reach a root
+    std::unordered_set<LuauObject*> seen;
     for (LuauObject* parent = parentof(L, library, node); parent && count < depth; parent = parentof(L, library, parent))
     {
+        if (!seen.insert(parent).second)
+            break;
         TValue value;
         setobjectvalue(L, &value, parent);
         pushtvalue(L, &value);
@@ -1433,6 +1437,8 @@ struct Inspector
     LibraryState* library;
     std::string out;
     std::unordered_set<LuauObject*> printedbindings;
+    // the nodes, lists and tables being shown: one that holds itself shows as `{...}` the second time
+    std::unordered_set<const void*> open;
     WalkLimit limit;
     TextLimit textlimit;
 
@@ -1488,7 +1494,7 @@ struct Inspector
     void value(const TValue* value, int depth, bool reference)
     {
         if (limit.exceeded(depth))
-            luaL_error(L, "Node:inspect: the tree is nested too deeply or holds itself");
+            luaL_error(L, "Node:inspect: the tree is nested too deeply");
         textlimit.check(L, "Node:inspect", out.size());
         if (ttisnil(value))
             out += "nil";
@@ -1514,6 +1520,11 @@ struct Inspector
 
     void list(LuauObject* list, int depth)
     {
+        if (!open.insert(list).second)
+        {
+            out += "{...}";
+            return;
+        }
         anchorobject(L, list);
         spend(L, library);
         readylist(L, list);
@@ -1532,11 +1543,17 @@ struct Inspector
         }
         indent(depth);
         out += "}";
+        open.erase(list);
         lua_pop(L, 1);
     }
 
     void table(LuaTable* table, int depth)
     {
+        if (!open.insert(table).second)
+        {
+            out += "{...}";
+            return;
+        }
         TValue held;
         sethvalue(L, &held, table);
         anchor(L, &held);
@@ -1553,6 +1570,7 @@ struct Inspector
             value(&item, depth + 1, false);
         }
         out += " }";
+        open.erase(table);
         lua_pop(L, 1);
     }
 
@@ -1569,6 +1587,12 @@ struct Inspector
         }
         if (isbinding(node))
             printedbindings.insert(node);
+        if (!open.insert(node).second)
+        {
+            out += getstr(node->lclass->name);
+            out += " {...}";
+            return;
+        }
 
         anchorobject(L, node);
         spend(L, library);
@@ -1599,6 +1623,7 @@ struct Inspector
             indent(depth);
         }
         out += "}";
+        open.erase(node);
         lua_pop(L, 1);
     }
 };
@@ -1607,7 +1632,7 @@ static int node_inspect(lua_State* L)
 {
     LibraryState* library = librarystate(L);
     LuauObject* node = checknode(L, library, "inspect");
-    Inspector inspector{L, library, {}, {}};
+    Inspector inspector{L, library, {}, {}, {}};
     inspector.node(node, 0, false);
     lua_pushlstring(L, inspector.out.data(), inspector.out.size());
     return 1;
@@ -1702,18 +1727,19 @@ struct Printer
     // The changes for each parse. A list nothing filled holds objects other methods may have built and changed
     // (`binding:uses()`), and these say whether it has to be filled and compared.
     std::unordered_map<const DocumentState*, Changes> changed;
-    // how many text and isclean calls are running, so a node that holds itself or a long chain of nodes raises
-    // instead of overflowing the C stack
+    // how many text and isclean calls are running, so a long chain of nodes raises instead of overflowing the C stack
     int depth = 0;
     WalkLimit limit;
     // The text of each node printed more than once. Luwu code can put a node in several places, and printing it again
     // for each would double the work with every level that shares one.
     std::unordered_map<LuauObject*, std::string> texts;
     std::unordered_set<LuauObject*> printed;
+    // the nodes being printed, to find one that's inside itself
+    std::unordered_set<LuauObject*> open;
     // how many bytes of text the running calls hold
     size_t held = 0;
     TextLimit textlimit;
-    static constexpr const char* kTooDeepMessage = "the syntax tree is nested too deeply or holds itself";
+    static constexpr const char* kTooDeepMessage = "the syntax tree is nested too deeply";
 
     struct DepthGuard
     {
@@ -1977,9 +2003,17 @@ struct Printer
         size_t end = 0;
         if (!placeof(node, &state, &begin, &end))
             fail(path, kNewNodeMessage);
+        if (!open.insert(node).second)
+        {
+            const Position& start = originrecord(node, *state).location.begin;
+            luaL_error(
+                L, "%s: the %s at %d:%d is inside itself", method, getstr(node->lclass->name), int(start.line + 1), int(start.column + 1)
+            );
+        }
 
         const size_t outer = held;
         std::string result = spliced(node, *state, begin, end, path);
+        open.erase(node);
         held = outer;
         hold(result.size());
         if (!printed.insert(node).second)

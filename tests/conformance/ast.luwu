@@ -267,11 +267,11 @@ assert(not pcall(function()
     return FakeNode():source()
 end))
 
--- inspect and query refuse a cycle or a chain too deep to walk
+-- inspect marks where a node holds itself, and query refuses a chain too deep to walk
 const looped = ast.parse("local x = f(1)"):expect("parses")
 const looping = looped.root.body:at(1)
 looping.values = ast.NodeList(looping)
-assert(not pcall(looping.inspect, looping))
+assert(string.find(looping:inspect(), "Local {...}", 1, true))
 
 local chain = ast.Local()
 for _ = 1, 5000 do
@@ -281,28 +281,51 @@ for _ = 1, 5000 do
 end
 assert(not pcall(chain.query, chain, ast.Node))
 
--- parent() ends in a tree that holds itself, and inspect refuses a table that does
+-- parent(), ancestors(), query and inspect end in a tree or table that holds itself
 do
     const cyclic = ast.parse("local x = 1 + 2"):expect("parses")
     const sum = cyclic.root.body:at(1).values:at(1)
     const right = sum.right
     sum.right = sum
     assert(right:parent() == nil)
+    assert(#sum:ancestors():all() == 2 and #cyclic:query(ast.Binary):all() == 1)
+    assert(string.find(sum:inspect(), "right = Binary {...}", 1, true))
+    assert(tostring(sum) == "Binary at 1:11: 1 + 2")
 
     const looped_table = {}
     looped_table[1] = looped_table
     sum.op = looped_table
-    assert(not pcall(sum.inspect, sum))
+    assert(string.find(sum:inspect(), "op = { {...} }", 1, true))
 end
 
--- printing refuses a node that holds itself and a chain of nodes nested past the depth limit
+-- printing names a node that's inside itself, however far down, and refuses a chain of nodes nested past the depth limit
 do
     const doc = ast.parse("local x = (1)\n"):expect("parses")
     const group = doc:query(ast.Group):next()
     group.expr = group
     const ok, message = pcall(doc.source, doc)
-    assert(not ok and string.find(tostring(message), "nested too deeply or holds itself", 1, true))
+    assert(not ok and string.find(tostring(message), "the Group at 1:11 is inside itself", 1, true))
     assert(not pcall(doc.update, doc))
+
+    const pair = ast.parse("local x = (1)\nlocal y = f((2))\n"):expect("parses")
+    const outer, inner = pair.root.body:at(1).values:at(1), pair.root.body:at(2).values:at(1)
+    outer.expr = inner
+    inner.args:pushback(outer)
+    for _, print_tree in {
+        function()
+            return pair:source()
+        end,
+        function()
+            return inner:source()
+        end,
+        function()
+            return pair:update()
+        end,
+    } do
+        const printed, why = pcall(print_tree)
+        assert(not printed and string.find(tostring(why), "is inside itself", 1, true), tostring(why))
+    end
+    assert(string.find(outer:inspect(), "Group {...}", 1, true))
 
     const long = ast.parse(string.rep("local x = (1)\n", 5000)):expect("parses")
     const groups = long:query(ast.Group):all()
