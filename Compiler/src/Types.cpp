@@ -254,8 +254,8 @@ static bool isMatchingGlobalMember(
     return false;
 }
 
-// Infers the types of locals and expressions from annotations. The replay goes through the module's numbering: most
-// expressions get their type when the replay leaves them, from their children's types.
+// Luwu unified AST walk: infers the types of locals and expressions from annotations. The replay goes through the
+// module's numbering: most expressions get their type when the replay leaves them, from their children's types.
 struct TypeMapper
 {
     DenseHashMap<AstExprFunction*, std::string>& functionTypes;
