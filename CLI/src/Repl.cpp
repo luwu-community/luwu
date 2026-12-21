@@ -693,6 +693,7 @@ static void displayHelp(const char* argv0)
     printf("  --codegen-perf: execute code using native code generation and profile using perf (only on Linux)\n");
     printf("  --program-args,-a: declare start of arguments to be passed to the Luau program\n");
     printf("  --fflags=<flags>: comma-separated list of fast flags to enable/disable (--fflags=true,false,LuauFlag1=true,LuauFlag2=false).\n");
+    printf("    A preset's name (fixes, recommended, new, workinprogress) turns on its flags.\n");
     printf("  --fflag-preset=<name>: turn on a fast flag preset the way embedders do (fixes, recommended, new, workinprogress).\n");
     printf("    --fflags after it can change single flags.\n");
     printf("  --jit-inliner: enable JIT bytecode inliner\n");
