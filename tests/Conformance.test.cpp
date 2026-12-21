@@ -94,6 +94,7 @@ LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuTableFunctionFields)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
+LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
@@ -4929,6 +4930,22 @@ TEST_CASE("UserdataDirectAccess")
 }
 
 // Luwu Traits (rfcs/classes/traits.md)
+// Luwu class reflection (rfcs/classes): class.member, class.members, class.fields and class.Member
+TEST_CASE("ClassMembers")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    runConformance("class_members.luwu");
+}
+
 TEST_CASE("Traits")
 {
     ScopedFastFlag sffs[] = {
@@ -5154,6 +5171,8 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
@@ -5201,6 +5220,16 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
             continue;
         }
 
+        // Luwu class reflection (rfcs/classes): `class.Member` and `class.Path` are the `class` module's exports
+        if (kind == LUWU_BUILTIN_CLASSMEMBER || kind == LUWU_BUILTIN_CLASSPATH)
+        {
+            const char* exported = kind == LUWU_BUILTIN_CLASSMEMBER ? "Member" : "Path";
+            std::optional<Luau::TypeFun> declaredType = frontend.globals.globalScope->lookupImportedType("class", exported);
+            REQUIRE(declaredType);
+            CHECK_EQ(declaredObjectMembers(declaredType->type), vmClassMembers(classdef));
+            continue;
+        }
+
         bool isGlobal = kind == LUWU_BUILTIN_SOME || kind == LUWU_BUILTIN_OK || kind == LUWU_BUILTIN_ERR;
         // `Error.Context` is in `Error` without being a variant
         bool inError = kind == LUWU_BUILTIN_ERRORCONTEXT || (kind >= LUWU_BUILTIN_ERR_FIRST && kind <= LUWU_BUILTIN_ERR_LAST);
@@ -5239,6 +5268,7 @@ TEST_CASE("TryExpressions")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         // an `Error.Context`'s argument can be a `.(name, position)` bundle
         {FFlag::DebugLuwuBundles, true},
     };
@@ -5266,6 +5296,7 @@ TEST_CASE("OptionAndResult")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     runConformance("option_result.luwu");
@@ -5769,6 +5800,7 @@ TEST_CASE("OptionAndResultCApi")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     StateRef globalState(luaL_newstate(), lua_close);
