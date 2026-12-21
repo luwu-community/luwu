@@ -293,6 +293,39 @@ static uint32_t classScopedValueSlot(AstStatClass* decl, const AstClassProperty*
     return 0;
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `Outer.Inner` as a dotted name, or nullopt for any other
+// expression
+static std::optional<std::string> dottedGlobalName(AstExpr* expr)
+{
+    if (AstExprGlobal* global = expr->as<AstExprGlobal>())
+        return std::string(global->name.value);
+
+    AstExprIndexName* index = expr->as<AstExprIndexName>();
+    std::optional<std::string> prefix = index && index->op == '.' ? dottedGlobalName(index->expr) : std::nullopt;
+    if (!prefix)
+        return std::nullopt;
+
+    return *prefix + "." + index->index.value;
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): the class `decl` is nested in that an `implements` or `needs`
+// entry names by its path (`implements Outer.Inner`), or nullptr. The entry reads that class's binding (classLocals): the
+// member only gets the class once the class is built, which is after the classes nested in it are.
+static const AstStatClass* enclosingClassNamed(AstExpr* expr, const AstStatClass* decl)
+{
+    if (!expr->is<AstExprIndexName>())
+        return nullptr;
+
+    std::optional<std::string> path = dottedGlobalName(expr);
+    for (const AstStatClass* outer = decl->outerClass; path && outer; outer = outer->outerClass)
+    {
+        if (*path == outer->name->name.value)
+            return outer;
+    }
+
+    return nullptr;
+}
+
 struct Compiler
 {
     struct RegScope;
@@ -308,6 +341,14 @@ struct Compiler
     {
         AstExpr* classExpr;
         AstName methodName;
+    };
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a class or trait declared in a class's body, and the
+    // statement it's compiled as (hoistNestedClasses)
+    struct NestedClassMember
+    {
+        const AstClassNestedDeclaration* declaration;
+        AstStatClass* decl;
     };
 
     // Luwu Traits (rfcs/classes/traits.md): a class's copy of one of its traits' functions, compiled as the class's own
@@ -1859,6 +1900,12 @@ struct Compiler
         LUAU_ASSERT(!variables.contains(self) || !variables[self].written);
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): whether only objects read a member placed with `bits`
+    static bool isObjectsOnlyPlacement(uint8_t bits)
+    {
+        return (bits & AstClassInherit_Objects) != 0 && (bits & (AstClassInherit_Own | AstClassInherit_Classes)) == 0;
+    }
+
     // Luwu Classes (rfcs/classes): the offset of an instance member within a class, which is its
     // index in declaration order. **Must agree with the order compileClassDeclaration emits members
     // in**: the class body's properties first, then a primary constructor's parameters that the body
@@ -1869,8 +1916,7 @@ struct Compiler
     // Luwu Traits (rfcs/classes/traits.md): whether only objects read a class's or trait's function (LBC_NEWCLASSMEMBER_OBJECTS)
     static bool isObjectsOnlyFunction(const AstClassMethod& method)
     {
-        uint8_t bits = classPlacementBits(method);
-        return (bits & AstClassInherit_Objects) != 0 && (bits & (AstClassInherit_Own | AstClassInherit_Classes)) == 0;
+        return isObjectsOnlyPlacement(classPlacementBits(method));
     }
 
     int classInstanceMemberOffset(AstStatClass* decl, const AstName& name, bool forWrite)
@@ -6033,10 +6079,16 @@ struct Compiler
         bytecode.emitAux(0xDEADBEEF);
 
         BytecodeBuilder::ClassShape shape;
-        shape.className = bytecode.addConstantString(sref(decl->name->name));
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's name is the one written after `class`,
+        // `Node` for `List.Node`. `class.parent` finds the class it's in.
+        shape.className = bytecode.addConstantString(sref(names.getOrAdd(decl->declaredName())));
         checkConstant(shape.className, decl->name->location);
         shape.isTrait = decl->isTrait;
         shape.implementsTraits = decl->implements.size > 0;
+        // Luwu Enums (rfcs/nested-declarations.md): the parser put a variant's trait first in its list
+        shape.isEnum = decl->isEnum;
+        shape.isSealed = decl->isSealed();
+        shape.isVariant = decl->variantOf != nullptr;
 
         // non-null when this class's field defaults are all compile-time constants (see below)
         const std::vector<AstExpr*>* podConstDefaults = classPodConstDefaults.find(decl);
@@ -6256,6 +6308,27 @@ struct Compiler
                 },
                 member
             );
+        }
+
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class or trait is a field placed as written, `own
+        // const` by default. It gets its value with the class value's other fields.
+        const std::vector<NestedClassMember>* nestedClasses = nestedClassMembers.find(decl);
+        std::vector<int32_t> nestedClassNames;
+
+        for (size_t i = 0; nestedClasses && i < nestedClasses->size(); ++i)
+        {
+            const NestedClassMember& nested = (*nestedClasses)[i];
+            int32_t nameCid = bytecode.addConstantString(sref(AstName(nested.decl->memberName())));
+            checkConstant(nameCid, nested.decl->name->location);
+            nestedClassNames.push_back(nameCid);
+
+            uint16_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_HASDEFAULT | LBC_CLASSMEMBER_NESTED;
+            if (nested.declaration->isConst)
+                flags |= LBC_CLASSMEMBER_CONST;
+            flags |= placementFlags(decl, classPlacementBits(*nested.declaration));
+            if (nested.declaration->visibility == AstClassMemberVisibility::Private)
+                flags |= LBC_CLASSMEMBER_PRIVATE;
+            addStaticSlot(nameCid, flags, 0);
         }
 
         // Luwu Classes (rfcs/classes): every primary constructor parameter the class body does not
@@ -6508,7 +6581,16 @@ struct Compiler
             uint8_t traitRegs = allocReg(decl, unsigned(count * 2));
 
             for (size_t i = 0; i < count; ++i)
-                compileExprTemp(decl->implements.data[i].trait, uint8_t(traitRegs + i));
+            {
+                AstExpr* trait = decl->implements.data[i].trait;
+                if (const AstStatClass* outer = enclosingClassNamed(trait, decl))
+                {
+                    AstExprGlobal binding(trait->location, outer->name->name);
+                    compileExprGlobal(&binding, uint8_t(traitRegs + i));
+                }
+                else
+                    compileExprTemp(trait, uint8_t(traitRegs + i));
+            }
 
             for (size_t i = 0; i < count; ++i)
                 bytecode.emitAD(LOP_LOADN, uint8_t(traitRegs + count + i), int16_t(decl->implements.data[i].args.size));
@@ -6526,8 +6608,34 @@ struct Compiler
             }
         );
 
-        for (const StaticFieldValue& field : staticFieldValues)
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): nested classes and the values of the fields on the class
+        // value are set in declaration order, once this class's local holds it. A nested class can implement or capture
+        // the outer class and sees the values declared above it, and a value can use the nested classes above it.
+        size_t nextNested = 0;
+        for (size_t nextField = 0; nextField <= staticFieldValues.size(); ++nextField)
         {
+            for (; nestedClasses && nextNested < nestedClasses->size(); ++nextNested)
+            {
+                AstStatClass* nested = (*nestedClasses)[nextNested].decl;
+                if (nextField < staticFieldValues.size() && staticFieldValues[nextField].prop->nameLocation.begin < nested->location.begin)
+                    break;
+
+                compileClassDeclaration(nested);
+                compileTraitCopyResolution(nested);
+
+                int reg = getLocalReg(nested->name);
+                LUAU_ASSERT(reg >= 0);
+                // a field only the class value reads may share the name of a nested class only objects read
+                bool objectsOnly = isObjectsOnlyPlacement(classPlacementBits(*(*nestedClasses)[nextNested].declaration));
+                uint8_t form = objectsOnly ? LBC_NEWCLASSMEMBER_OBJECTSFIELD : LBC_NEWCLASSMEMBER_FIELD;
+                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, uint8_t(reg));
+                bytecode.emitAux(nestedClassNames[nextNested]);
+            }
+
+            if (nextField == staticFieldValues.size())
+                break;
+
+            const StaticFieldValue& field = staticFieldValues[nextField];
             if (field.trait)
             {
                 RegScope rsValue(this);
@@ -11556,8 +11664,11 @@ struct Compiler
         }
         else if (FFlag::LuwuClasses && node->is<AstStatClass>())
         {
-            compileClassDeclaration(node->as<AstStatClass>());
-            compileTraitCopyResolution(node->as<AstStatClass>());
+            if (!nestedClassDecls.contains(node->as<AstStatClass>()))
+            {
+                compileClassDeclaration(node->as<AstStatClass>());
+                compileTraitCopyResolution(node->as<AstStatClass>());
+            }
         }
         else
         {
@@ -12393,7 +12504,11 @@ struct Compiler
             {
                 std::vector<AstExpr*> needed;
                 for (const AstClassTraitRef& ref : node->needs)
-                    needed.push_back(allocator.alloc<AstExprGroup>(ref.location, ref.trait));
+                {
+                    const AstStatClass* outer = enclosingClassNamed(ref.trait, node);
+                    AstExpr* trait = outer ? allocator.alloc<AstExprGlobal>(ref.trait->location, outer->name->name) : ref.trait;
+                    needed.push_back(allocator.alloc<AstExprGroup>(ref.location, trait));
+                }
 
                 AstExprFunction* fn = buildReturningFunction(node, node->location, needed, "__needs");
 
@@ -12907,6 +13022,12 @@ struct Compiler
     DenseHashMap<AstStatClass*, std::vector<AstStatClass*>> traitCopyResolution{nullptr};
     // Luwu Traits (rfcs/classes/traits.md): each class's copies of its same-file traits' functions
     DenseHashMap<AstStatClass*, std::vector<TraitFunctionCopy>> classTraitCopies{nullptr};
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the classes and traits declared in each class's body, in
+    // declaration order (hoistNestedClasses)
+    DenseHashMap<AstStatClass*, std::vector<NestedClassMember>> nestedClassMembers{nullptr};
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): every nested class or trait. The outer class compiles
+    // them, so the statement walk skips them.
+    DenseHashSet<AstStatClass*> nestedClassDecls{nullptr};
 
     // Luwu Traits (rfcs/classes/traits.md): a copy shares the trait function's body, so every function nested in it is copied too: otherwise the class's copy
     // would create closures from the trait's own protos, and luaR_stampownerclass would stamp those with the class. Each
@@ -13101,6 +13222,79 @@ static void setCompileOptionsForNativeCompilation(CompileOptions& options)
     options.typeInfoLevel = 1;
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): adds `decl` to `body` as the statement it's compiled as, after
+// the classes and traits declared in its body. A class with nested classes is compiled as a copy without them, and
+// `nestedMembers` lists them for it, so the AST walks of compilation see each class once, at the top level.
+static AstStatClass* hoistNestedClasses(
+    AstStatClass* decl,
+    Allocator& allocator,
+    std::vector<AstStat*>& body,
+    DenseHashMap<AstStatClass*, std::vector<Compiler::NestedClassMember>>& nestedMembers
+)
+{
+    std::vector<Compiler::NestedClassMember> members;
+    std::vector<AstClassNestedDeclaration> memberTypes;
+
+    for (const AstClassNestedDeclaration& nested : decl->nestedDeclarations)
+    {
+        if (nested.classDecl)
+            members.push_back({&nested, hoistNestedClasses(nested.classDecl, allocator, body, nestedMembers)});
+        else
+            memberTypes.push_back(nested);
+    }
+
+    if (members.empty())
+    {
+        body.push_back(decl);
+        return decl;
+    }
+
+    AstStatClass* compiled = allocator.alloc<AstStatClass>(*decl);
+    AstClassNestedDeclaration* types = static_cast<AstClassNestedDeclaration*>(allocator.allocate(sizeof(AstClassNestedDeclaration) * memberTypes.size()));
+    std::uninitialized_copy(memberTypes.begin(), memberTypes.end(), types);
+    compiled->nestedDeclarations = AstArray<AstClassNestedDeclaration>{types, memberTypes.size()};
+
+    body.push_back(compiled);
+    nestedMembers[compiled] = std::move(members);
+    return compiled;
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `root` with every nested class hoisted (hoistNestedClasses), or
+// `root` itself when it has none
+static AstStatBlock* hoistNestedClasses(
+    AstStatBlock* root,
+    Allocator& allocator,
+    DenseHashMap<AstStatClass*, std::vector<Compiler::NestedClassMember>>& nestedMembers
+)
+{
+    bool anyNested = false;
+    for (AstStat* stat : root->body)
+    {
+        AstStatClass* decl = stat->as<AstStatClass>();
+        if (decl && decl->nestedDeclarations.size > 0)
+            anyNested = true;
+    }
+
+    if (!anyNested)
+        return root;
+
+    std::vector<AstStat*> body;
+    for (AstStat* stat : root->body)
+    {
+        if (AstStatClass* decl = stat->as<AstStatClass>())
+            hoistNestedClasses(decl, allocator, body, nestedMembers);
+        else
+            body.push_back(stat);
+    }
+
+    AstStat** statements = static_cast<AstStat**>(allocator.allocate(sizeof(AstStat*) * body.size()));
+    std::copy(body.begin(), body.end(), statements);
+
+    AstStatBlock* hoisted = allocator.alloc<AstStatBlock>(*root);
+    hoisted->body = AstArray<AstStat*>{statements, body.size()};
+    return hoisted;
+}
+
 void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, AstNameTable& names, const CompileOptions& inputOptions)
 {
     LUAU_TIMETRACE_SCOPE("compileOrThrow", "Compiler");
@@ -13129,7 +13323,13 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
             trustTypeAnnotations = true;
     }
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): backs the hoisted statements, which compilation uses until
+    // the end
+    Allocator nestedClassAllocator;
+    DenseHashMap<AstStatClass*, std::vector<Compiler::NestedClassMember>> nestedClassMembers{nullptr};
     AstStatBlock* root = parseResult.root;
+    if (FFlag::LuwuClasses)
+        root = hoistNestedClasses(root, nestedClassAllocator, nestedClassMembers);
 
     // gathers all functions with the invariant that all function references are to functions earlier in the list
     // for example, function foo() return function() end end will result in two vector entries, [0] = anonymous and [1] = foo
@@ -13138,6 +13338,10 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
 
     Compiler compiler(bytecode, options, names);
     compiler.trustTypeAnnotations = trustTypeAnnotations;
+    compiler.nestedClassMembers = std::move(nestedClassMembers);
+    for (const auto& [outer, members] : compiler.nestedClassMembers)
+        for (const Compiler::NestedClassMember& member : members)
+            compiler.nestedClassDecls.insert(member.decl);
     compiler.nativeModule = (mainFlags & LPF_NATIVE_MODULE) != 0;
     compiler.moduleIndex.budget = options.budget;
 

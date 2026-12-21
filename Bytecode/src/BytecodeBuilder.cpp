@@ -1132,6 +1132,12 @@ void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) con
         shapeFlags |= LBC_CLASSSHAPE_TRAIT;
     if (cs.implementsTraits)
         shapeFlags |= LBC_CLASSSHAPE_IMPLEMENTS;
+    if (cs.isEnum)
+        shapeFlags |= LBC_CLASSSHAPE_ENUM;
+    if (cs.isSealed)
+        shapeFlags |= LBC_CLASSSHAPE_SEALED;
+    if (cs.isVariant)
+        shapeFlags |= LBC_CLASSSHAPE_VARIANT;
     if (!cs.expectTargets.empty())
         shapeFlags |= LBC_CLASSSHAPE_EXPECTTARGETS;
     writeVarInt(ss, shapeFlags);
@@ -2035,7 +2041,8 @@ void BytecodeBuilder::validateInstructions() const
                 LUAU_ASSERT(
                     LUAU_INSN_B(insn) == 0 || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_FIELD || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPED ||
                     LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_OBJECTS ||
-                    LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDFIELD || LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(LUAU_INSN_B(insn))
+                    LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDFIELD || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_OBJECTSFIELD ||
+                    LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(LUAU_INSN_B(insn))
                 );
                 VREG(LUAU_INSN_C(insn));
                 VCONST(insns[i + 1], String);
@@ -2489,7 +2496,7 @@ void BytecodeBuilder::dumpConstant(std::string& result, int k, bool detailed) co
         formatAppend(
             result,
             "%s %.*s (props: %zu, methods: %zu)",
-            cs.isTrait ? "trait" : "class",
+            cs.isEnum ? "enum" : cs.isTrait ? "trait" : "class",
             int(str.length),
             str.data,
             cs.propertyNames.size(),
@@ -2969,6 +2976,8 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
                 form = "OBJECTS";
             else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDFIELD)
                 form = "SCOPEDFIELD";
+            else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_OBJECTSFIELD)
+                form = "OBJECTSFIELD";
             else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD)
                 form = "VALUEMETAMETHOD";
             else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)
