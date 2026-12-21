@@ -407,7 +407,8 @@ static int getBuiltinFunctionId(const Builtin& builtin, const CompileOptions& op
     return -1;
 }
 
-// Finds the calls to builtin functions the compiler can call directly
+// Luwu unified AST walk: finds the calls to builtin functions the compiler can call directly, from the module's numbering
+// instead of a visitor
 struct BuiltinCalls
 {
     DenseHashMap<AstExprCall*, int>& result;
