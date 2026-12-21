@@ -26,7 +26,8 @@ static AstExprTable* getTableHint(AstExpr* expr)
     return nullptr;
 }
 
-// Predicts the size of tables that start empty from the fields and array items code assigns to them afterwards
+// Luwu unified AST walk: a fact of the module walk, where upstream has a visitor. Predicts the size of tables that
+// start empty from the fields and array items code assigns to them afterwards
 struct TableShapeFacts
 {
     static constexpr const char* kName = "TableShapeFacts";
