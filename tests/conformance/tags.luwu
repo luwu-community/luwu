@@ -411,4 +411,18 @@ do
     assert(Tally + 5 == Tally(5))
 end
 
+-- A nil argument takes the primary constructor parameter's default, called directly or through a function -O2 inlines
+tag class Dflt(public n: number = 42) end
+
+do
+    local function make_dflt(x: number?)
+        return Dflt(x)
+    end
+
+    assert(Dflt(nil).n == 42)
+    assert(Dflt(nil) == Dflt(42))
+    assert(make_dflt(nil).n == 42)
+    assert(make_dflt(7).n == 7)
+end
+
 return "OK"

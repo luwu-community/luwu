@@ -4300,6 +4300,11 @@ struct Compiler
         if (!oneParameter || expr->args.size != 1 || isExprMultRet(expr->args.data[0]))
             return false;
 
+        // a nil argument takes the parameter's default, which tryCompileNewObjectFieldParameters applies
+        bool hasDefault = primaryConstructor->argsDefaults.size > 0 && primaryConstructor->argsDefaults.data[0];
+        if (hasDefault)
+            return false;
+
         for (const AstClassMember& member : decl->members)
             if (member.get_if<AstClassProperty>())
                 return false;
