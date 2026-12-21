@@ -62,7 +62,7 @@ enum TableConstantKind
     NotConstant
 };
 
-// The locals whose table may be mutated or aliased, from the module walk
+// Luwu unified AST walk: the locals whose table may be mutated or aliased, from the module walk
 struct TableEscapes
 {
     DenseHashSet<AstLocal*> escaped{nullptr};
