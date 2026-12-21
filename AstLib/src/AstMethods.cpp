@@ -806,12 +806,8 @@ static bool exprpathat(PathIndex& index, const AstExpr* expr, PathValue& path, i
 
 // A local that's never reassigned refers to what it was declared with. Otherwise, or when its value isn't a path, the
 // local is the path's root. A destructuring's hidden local holds a value code can't name, so it has no path of its own.
-static bool localpathat(PathIndex& index, const AstLocal* local, PathValue& path, int depth)
+static bool resolvelocal(PathIndex& index, const AstLocal* local, PathValue& path, int depth)
 {
-    if (!local || depth > kPathDepth)
-        return false;
-
-    buildindex(index);
     auto alias = index.aliases.find(local);
     if (alias != index.aliases.end() && !index.reassigned.count(local) && localpathat(index, alias->second, path, depth + 1))
         return true;
@@ -834,6 +830,26 @@ static bool localpathat(PathIndex& index, const AstLocal* local, PathValue& path
     path.kind = PathValue::Local;
     path.local = local;
     return true;
+}
+
+static bool localpathat(PathIndex& index, const AstLocal* local, PathValue& path, int depth)
+{
+    if (!local || depth > kPathDepth)
+        return false;
+
+    buildindex(index);
+    const std::pair<const AstLocal*, int> key{local, depth};
+    auto resolved = index.localpaths.find(key);
+    if (resolved == index.localpaths.end())
+    {
+        PathIndex::LocalPath result;
+        result.known = resolvelocal(index, local, result.path, depth);
+        resolved = index.localpaths.emplace(key, std::move(result)).first;
+    }
+
+    if (resolved->second.known)
+        path = resolved->second.path;
+    return resolved->second.known;
 }
 
 bool exprpath(PathIndex& index, const AstExpr* expr, PathValue& path)

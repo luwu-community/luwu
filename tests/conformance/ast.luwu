@@ -333,6 +333,19 @@ do
     end
 end
 
+-- a path through locals that each choose between reads of the one before resolves every local once
+do
+    const lines = { 'local a0 = require("x")' }
+    for i = 1, 21 do
+        const read = `if c then give a{i - 1} end `
+        table.insert(lines, `local a{i} = do {string.rep(read, 3)}give a{i - 1}`)
+    end
+    table.insert(lines, "print(a21)")
+
+    const doc = ast.parse(table.concat(lines, "\n")):expect("parses")
+    const use = doc.root.body:at(#lines).args:at(1)
+    assert(tostring(use:path()) == 'require("x")')
+end
 
 -- a query reads comments only from the object the parser attached
 class NotComments

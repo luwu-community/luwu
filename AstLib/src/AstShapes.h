@@ -5,9 +5,11 @@
 
 #include "Luau/Cst.h"
 
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 // Luwu ast library: the helpers the schema names with `@` (Ast/schema), which build nodes whose shape differs from the
@@ -183,6 +185,16 @@ struct PathIndex
     std::unordered_map<const AstLocal*, const AstLocal*> aliases;
     // the locals declared outside a statement the index records, with the expression they hold: a `match`'s subject
     std::unordered_map<const AstLocal*, AstExpr*> values;
+
+    struct LocalPath
+    {
+        bool known = false;
+        PathValue path;
+    };
+    // Each local's path by the depth it was asked for at, since a path that reaches the depth limit depends on it.
+    // Every branch of an `if` or `do` expression can read the same local, so resolving it once per read would multiply
+    // the work with each local in a chain.
+    std::map<std::pair<const AstLocal*, int>, LocalPath> localpaths;
 };
 
 // The path `expr` or `local` refers to. False when the code doesn't say without running: an index by a key that isn't a
