@@ -568,7 +568,7 @@ static LuauClass* checkclassorobject(lua_State* L, const LuauObject** object)
 // of trait defaults the class runs
 static bool callerreadsprivate(lua_State* L, const LuauClass* cls)
 {
-    const Closure* caller = luaR_callinglua(L);
+    const Closure* caller = luaR_accessor(L);
     return caller && luaR_closureownsprivateaccess(cls, caller);
 }
 
@@ -879,8 +879,8 @@ static int class_children(lua_State* L)
 
     if (includeprivate)
     {
-        const Closure* caller = luaR_callinglua(L);
-        bool readsprivate = !caller || luaR_closureownsprivateaccess(lclass, caller);
+        const Closure* caller = luaR_accessor(L);
+        bool readsprivate = luaR_isnativeaccessor(caller) || luaR_closureownsprivateaccess(lclass, caller);
         if (!readsprivate)
             luaL_error(L, "only code inside '%s' can list its private classes and traits", getstr(lclass->name));
     }
