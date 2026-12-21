@@ -7562,6 +7562,10 @@ void ConstraintGenerator::bindDeclaration(AstName name, TypeId declaredTy)
     if (!placeholder)
         return;
 
+    // a second declaration of the same name finds the placeholder already bound
+    if (follow(*placeholder) != *placeholder)
+        return;
+
     auto blocked = get<BlockedType>(*placeholder);
     if (!blocked || blocked->getOwner())
         return;
