@@ -620,13 +620,15 @@ struct TableEscapeFacts
         AstStatReturn,
         AstStatClass,
         AstStatGive,
-        AstStatComprehensionItem>;
+        AstStatComprehensionItem,
+        AstExprTry>;
     using Ignores = Concat<
         NodeKinds<AstStatTypeFunction, AstExprGlobal>,
         Without<
             OrdinaryNodeKinds,
             AstStatGive,
             AstStatComprehensionItem,
+            AstExprTry,
             AstExprBinary,
             AstExprIndexExpr,
             AstExprCall,
@@ -685,6 +687,11 @@ struct TableEscapeFacts
                 for (const AstMatchArm& arm : match->arms)
                     markEscaped(arm.value);
                 return;
+            }
+            // Luwu Try Expressions: `try t` stores t in the Ok it gives, which aliases it
+            else if (AstExprTry* tryExpr = expr->as<AstExprTry>())
+            {
+                expr = tryExpr->expr;
             }
             else if (AstExprBinary* bin = expr->as<AstExprBinary>())
             {
@@ -773,6 +780,12 @@ struct TableEscapeFacts
         // Table indexed in a self call escapes through 'self'
         if (node->self)
             markEscapedTableIndex(node->func);
+    }
+
+    // Luwu Try Expressions: code can take `t` back out of the Ok that `try t` gives (`(try t).value`) and change it
+    void enter(AstExprTry* node, WalkContext& context)
+    {
+        markEscaped(node->expr);
     }
 
     void enter(AstExprTable* node, WalkContext& context)
@@ -1275,6 +1288,11 @@ struct ConstantFolder
         {
             // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): a pop mutates its container, so it's never a constant
             analyze(expr->expr);
+        }
+        else if (AstExprTry* expr = node->as<AstExprTry>())
+        {
+            // Luwu try expressions: a new result object every time, never a constant
+            analyze(index, children.take(expr->expr));
         }
         else
         {
