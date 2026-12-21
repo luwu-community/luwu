@@ -37,6 +37,7 @@ struct ValueFacts
         AstExprIfElse,
         AstExprInterpString,
         AstExprInstantiate,
+        AstExprSelfClass,
         AstExprError,
         AstStatBlock,
         AstStatIf,
