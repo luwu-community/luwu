@@ -481,6 +481,10 @@ struct CostModel
         {
             return model(index, children.take(expr->expr));
         }
+        else if (AstExprSelfClass* expr = node->as<AstExprSelfClass>())
+        {
+            return model(index, children.take(expr->classOf));
+        }
         else
         {
             // An expression kind this model doesn't know costs one for each node in it
