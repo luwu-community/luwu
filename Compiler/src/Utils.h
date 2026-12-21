@@ -11,6 +11,7 @@ namespace Luau
 namespace Compile
 {
 
+// Luwu unified AST walk: a NodeMap finds a node's constant by the node's number, where upstream hashes its address
 inline bool isConstantTrue(const NodeMap<AstExpr, Constant>& constants, AstExpr* node)
 {
     const Constant* cv = constants.find(node);
