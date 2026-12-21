@@ -6647,6 +6647,39 @@ TEST_CASE_FIXTURE(ClassesFixture, "generic_class_objects_only_and_class_only_fun
     CHECK_EQ("string", toString(requireType("b")));
 }
 
+// Luwu Classes (rfcs/classes): checking a class whose name a type alias already has must not crash on its body's annotations
+TEST_CASE_FIXTURE(ClassesFixture, "class_named_like_a_type_alias")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        type C = number
+        class C<T>(public a: T)
+            x: { T } = {}
+            function f(self, p: (number) -> string): T
+                local q: string = "a"
+                return self.a
+            end
+        end
+        type K = string
+        trait K
+            y: number
+        end
+    )");
+
+    size_t duplicates = 0;
+    for (const TypeError& error : result.errors)
+    {
+        if (get<DuplicateTypeDefinition>(error))
+            ++duplicates;
+    }
+
+    CHECK_EQ(2, duplicates);
+}
+
 // Luwu Classes (rfcs/classes): a private `__tostring` can't be read by name outside its class, like any private member
 TEST_CASE_FIXTURE(ClassesFixture, "private_metamethods_are_private_members")
 {

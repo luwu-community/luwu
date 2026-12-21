@@ -1321,6 +1321,32 @@ void ConstraintGenerator::checkDeclaredTypeName(const AstClassProperty& property
         reportError(location, GenericError{format("'__type' ends in '%s', but the class is '%s'; end it in '%s'", name.c_str(), className.c_str(), className.c_str())});
 }
 
+// Luwu Classes (rfcs/classes): gives every annotation in a class that gets no types the error type. Constraint generation
+// skips such a class's body, but TypeChecker2 still looks up each annotation in it.
+struct UncheckedClassAnnotations : AstVisitor
+{
+    Module& module;
+    NotNull<BuiltinTypes> builtinTypes;
+
+    UncheckedClassAnnotations(Module& module, NotNull<BuiltinTypes> builtinTypes)
+        : module(module)
+        , builtinTypes(builtinTypes)
+    {
+    }
+
+    bool visit(AstType* ty) override
+    {
+        module.astResolvedTypes[ty] = builtinTypes->errorType;
+        return true;
+    }
+
+    bool visit(AstTypePack* tp) override
+    {
+        module.astResolvedTypePacks[tp] = builtinTypes->errorTypePack;
+        return true;
+    }
+};
+
 // Luwu Classes (rfcs/classes): the types of a class, created before any statement of its block is checked so that code
 // above the class can refer to it. `declared` is a `declare class` (rfcs/declare-statements.md), which gets the same
 // types and no value.
@@ -1343,6 +1369,9 @@ void ConstraintGenerator::prototypeClass(
             scope->bindings[classDecl->name->name] = Binding{builtinTypes->errorType, classDecl->location};
             scope->lvalueTypes[dfg->getDef(classDecl->name)] = builtinTypes->errorType;
         }
+
+        UncheckedClassAnnotations unchecked{*module, builtinTypes};
+        classDecl->visit(&unchecked);
         return;
     }
     typeNameLocations[declName] = classDecl->location;
