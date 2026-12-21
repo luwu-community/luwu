@@ -10,7 +10,8 @@ namespace Luau
 namespace Compile
 {
 
-// Records each local's initial value and whether it's written, and which globals are written
+// Luwu unified AST walk: a fact of the module walk, where upstream has a visitor. Records each local's initial value and
+// whether it's written, and which globals are written
 struct ValueFacts
 {
     static constexpr const char* kName = "ValueFacts";
