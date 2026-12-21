@@ -611,7 +611,8 @@ static void foldInterpString(Constant& result, AstExprInterpString* expr, NodeMa
     result.valueString = name.value;
 }
 
-// Finds the locals whose table may be mutated or 'escape'
+// Luwu unified AST walk: finds the locals whose table may be mutated or 'escape'. Upstream walks the tree separately
+// for this.
 struct TableEscapeFacts
 {
     static constexpr const char* kName = "TableEscapeFacts";
@@ -874,8 +875,9 @@ std::unique_ptr<ErasedFact> makeTableEscapeFact(TableEscapes& escapes)
     return std::make_unique<ErasedFactOf<TableEscapeFacts>>(escapes);
 }
 
-// Folds constants from the module's numbering. The replay goes through the statements, and analyze() folds each
-// expression from its children's numbers. A function's body is replayed when analyze() reaches the function.
+// Luwu unified AST walk: folds constants from the module's numbering instead of walking the tree like upstream. The
+// replay goes through the statements, and analyze() folds each expression from its children's numbers. A function's
+// body is replayed when analyze() reaches the function.
 struct ConstantFolder
 {
     const std::vector<bool>& expressionKinds = expressionNodeKinds();
@@ -1243,6 +1245,7 @@ struct ConstantFolder
         return result;
     }
 
+    // Luwu unified AST walk: `number` is the node's number in `index`, which saves looking the node up
     void recordConstant(const NodeIndex& index, uint32_t number, AstExpr* node, const Constant& value)
     {
         // Upstream 0.749 (LuauCompileConstantRecordFix): table constants are recorded in a separate map, but this map can

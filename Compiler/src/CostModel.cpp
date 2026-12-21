@@ -97,10 +97,10 @@ struct Cost
     }
 };
 
-// Models the cost of a function body from the module's numbering. The replay goes through the statements: each adds to
-// the cost of the statement list it's in, and a loop multiplies its body's list. Statements after one that always
-// terminates and a branch a constant condition rules out are skipped. An expression's cost is modeled from the costs of
-// its children, which the numbering lists, so nothing walks the tree.
+// Luwu unified AST walk: models the cost of a function body from the module's numbering. The replay goes through the
+// statements: each adds to the cost of the statement list it's in, and a loop multiplies its body's list. Statements
+// after one that always terminates and a branch a constant condition rules out are skipped. An expression's cost is
+// modeled from the costs of its children, which the numbering lists, so nothing walks the tree.
 struct CostModel
 {
     const DenseHashMap<AstExprCall*, int>& builtins;
