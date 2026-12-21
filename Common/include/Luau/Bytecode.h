@@ -915,6 +915,12 @@ enum LuauClassExpectTarget
 // slot through the name objects read.
 #define LBC_NEWCLASSMEMBER_OBJECTS 17
 #define LBC_NEWCLASSMEMBER_OBJECTSTRAITCOPY 18
+// Luwu Nested Declarations (rfcs/nested-declarations.md): LBC_NEWCLASSMEMBER_FIELD for a nested class only objects read
+// (`inherit(objects) class Inner end`). A field only the class value reads may share its name, so the VM finds the slot
+// through the name objects read.
+#define LBC_NEWCLASSMEMBER_OBJECTSFIELD 19
+#define LBC_NEWCLASSMEMBER_ISFIELD(b) \
+    ((b) == LBC_NEWCLASSMEMBER_FIELD || (b) == LBC_NEWCLASSMEMBER_SCOPEDFIELD || (b) == LBC_NEWCLASSMEMBER_OBJECTSFIELD)
 #define LBC_NEWCLASSMEMBER_ISTRAITCOPY(b) \
     ((b) == LBC_NEWCLASSMEMBER_TRAITCOPY || (b) == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY || (b) == LBC_NEWCLASSMEMBER_OBJECTSTRAITCOPY)
 #define LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(b) ((b) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD || (b) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)
