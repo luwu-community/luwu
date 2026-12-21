@@ -1544,7 +1544,7 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
         if (OP_A(inst).kind == IrOpKind::Inst && OP_B(inst).kind == IrOpKind::Constant)
         {
             inst.regA64 = regs.allocReuse(KindA64::w, index, {OP_A(inst)});
-            build.ror(inst.regA64, lowering.regOp(OP_A(inst)), uint8_t(32 - unsigned(lowering.intOp(OP_B(inst))) & 31));
+            build.ror(inst.regA64, lowering.regOp(OP_A(inst)), uint8_t((32 - unsigned(lowering.intOp(OP_B(inst)))) & 31));
         }
         else
         {

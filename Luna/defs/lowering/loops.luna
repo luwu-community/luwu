@@ -57,7 +57,33 @@
       (gen:seq
         (gen:method cpp:regs :assertAllFree)
         (gen:method cpp:regs :assertNoSpills)
-        (gen:call :emitInstReturn cpp:build (gen:field cpp:lowering :helpers) (gen:call :vmRegOp ra) (int-val count) (gen:field (gen:field cpp:lowering :function) :variadic)))]))
+        (gen:call :emitInstReturn cpp:build (gen:field cpp:lowering :helpers) (gen:call :vmRegOp ra) (int-val count) (gen:field (gen:field cpp:lowering :function) :variadic)))]
+    [:wasm
+      ;; the results go to the function's own slot (ci->func), and the module's return helper pops the frame
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (gen:if (gen:field (gen:field cpp:lowering :function) :variadic)
+          (gen:block
+            (gen:build :local_get (wasm:local :rState))
+            (wasm:load :i32_load :lua_State.ci)
+            (wasm:load :i32_load :CallInfo.func))
+          (gen:block
+            (gen:build :local_get (wasm:local :rBase))
+            (gen:build :i32_const (gen:sizeof "TValue"))
+            (gen:build :i32_sub)))
+        (wasm:push-tvalue-address ra)
+        (gen:if (gen:== (int-val count) (gen:name :LUA_MULTRET))
+          (gen:block
+            (gen:build :local_get (wasm:local :rState))
+            (wasm:load :i32_load :lua_State.top)
+            (wasm:push-tvalue-address ra)
+            (gen:build :i32_sub)
+            (gen:build :i32_const (gen:name :kTValueSizeLog2))
+            (gen:build :i32_shr_u))
+          (gen:block
+            (gen:build :i32_const (int-val count))))
+        (gen:build :call (gen:field (gen:field cpp:lowering :helpers) :wasmReturn))
+        (gen:build :return_))]))
 
 (define (lower-forgloop ra nvars loop exit)
   (case (current-target)
@@ -82,7 +108,26 @@
       (gen:seq
         (gen:method cpp:regs :assertAllFree)
         (gen:call :emitInstForGLoop cpp:regs cpp:build (gen:call :vmRegOp ra) (int-val nvars) (label-of loop))
-        (gen:method cpp:lowering :jumpOrFallthrough (block-of exit) cpp:next))]))
+        (gen:method cpp:lowering :jumpOrFallthrough (block-of exit) cpp:next))]
+    [:wasm
+      ;; nil the extra variables, then forgLoopTableIter(L, h, index, ra) goes on to the next pair, or ends the loop
+      (gen:seq
+        (gen:if (gen:> (int-val nvars) 2)
+          (gen:block
+            (gen:for (i 2 (int-val nvars))
+              (gen:block
+                (gen:build :local_get (wasm:local :rBase))
+                (gen:build :i32_const (gen:name :LUA_TNIL))
+                (gen:build :i32_store (gen:cast "uint32_t" (gen:+ (gen:* (gen:+ (gen:+ (gen:call :vmRegOp ra) 3) i) (gen:sizeof "TValue")) (gen:offsetof :TValue.tt))))))))
+        (gen:build :local_get (wasm:local :rState))
+        (gen:build :local_get (wasm:local :rBase))
+        (gen:build :i32_load (gen:cast "uint32_t" (gen:+ (gen:* (gen:+ (gen:call :vmRegOp ra) 1) (gen:sizeof "TValue")) (gen:offsetof :TValue.value.gc))))
+        (gen:build :local_get (wasm:local :rBase))
+        (gen:build :i32_load (gen:cast "uint32_t" (gen:+ (gen:* (gen:+ (gen:call :vmRegOp ra) 2) (gen:sizeof "TValue")) (gen:offsetof :TValue.value.p))))
+        (wasm:push-tvalue-address ra)
+        (wasm:call-native :NativeContext.forgLoopTableIter (:i32 :i32 :i32 :i32) (:i32))
+        (wasm:branch-if loop)
+        (wasm:jump-or-fallthrough exit))]))
 
 (define (lower-forgloop-fallback ra nvars loop exit)
   (case (current-target)
@@ -110,7 +155,27 @@
           (gen:build :test (x64:reg :eax) (x64:reg :eax))
           (gen:build :jcc (gen:enum :ConditionX64 :Less) (gen:field (gen:field cpp:lowering :helpers) :exitNoContinueVm))
           (gen:build :jcc (gen:enum :ConditionX64 :Greater) (label-of loop))
-          (gen:method cpp:lowering :jumpOrFallthrough (block-of exit) cpp:next)))]))
+          (gen:method cpp:lowering :jumpOrFallthrough (block-of exit) cpp:next)))]
+    [:wasm
+      ;; forgLoopNonTableFallback(L, ra, nvars): < 0 when the iterator yielded, so the VM stops; > 0 to go around again
+      (gen:let ([res (wasm:temp :i32)])
+        (gen:build :local_get (wasm:local :rState))
+        (gen:build :i32_const (gen:call :vmRegOp ra))
+        (gen:build :i32_const (int-val nvars))
+        (wasm:call-native :NativeContext.forgLoopNonTableFallback (:i32 :i32 :i32) (:i32))
+        (gen:build :local_set res)
+        (wasm:update-base)
+        (gen:build :local_get res)
+        (gen:build :i32_const 0)
+        (gen:build :i32_lt_s)
+        (gen:build :if_)
+        (wasm:exit :kWasmExitNoContinueVm)
+        (gen:build :end)
+        (gen:build :local_get res)
+        (gen:build :i32_const 0)
+        (gen:build :i32_gt_s)
+        (wasm:branch-if loop)
+        (wasm:jump-or-fallthrough exit))]))
 
 (define (lower-forgprep-xnext-fallback pc ra target)
   (case (current-target)
@@ -130,4 +195,11 @@
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) (gen:call :luauRegAddress (gen:call :vmRegOp ra)))
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :dword) (gen:+ (uint-val pc) 1))
           (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.forgPrepXnextFallback))))
-          (gen:method cpp:lowering :jumpOrFallthrough (block-of target) cpp:next)))]))
+          (gen:method cpp:lowering :jumpOrFallthrough (block-of target) cpp:next)))]
+    [:wasm
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:push-tvalue-address ra)
+        (gen:build :i32_const (gen:cast "int32_t" (gen:+ (uint-val pc) 1)))
+        (wasm:call-native :NativeContext.forgPrepXnextFallback (:i32 :i32 :i32) ())
+        (wasm:jump-or-fallthrough target))]))

@@ -5,6 +5,7 @@
 
 #include <cctype>
 #include <cmath>
+#include <cstring>
 
 namespace Luwu::Dsl
 {
@@ -12,9 +13,10 @@ namespace Luwu::Dsl
 using Args = std::vector<Value>;
 
 void defineBuiltin(Env& env, const std::string& name, int minArgs, int maxArgs, std::function<Value(const Args&, const SExpr&)> fn,
-    const std::string& syntax, const std::string& desc)
+    const std::string& syntax, const std::string& desc, MachineOp machineOp)
 {
     auto b = gcAlloc<Builtin>();
+    b->machineOp = machineOp;
     b->name = name;
     b->syntax = syntax;
     b->desc = desc;
@@ -174,6 +176,43 @@ void installBuiltins(Env& env, int64_t& gensymCounter)
         return Value::integer(a[0].intValue < 0 ? int64_t(0 - uint64_t(a[0].intValue)) : a[0].intValue);
     });
 
+    // Floating point, as C++ computes it: rounding to an integral double, conversions and bit patterns.
+    auto rounding = [&](const char* name, double (*fn)(double)) {
+        add(env, name, 1, 1, [name, fn](const Args& a, const SExpr& c) {
+            needNumber(a, 0, name, c);
+            return Value::real(fn(asDouble(a[0])));
+        });
+    };
+    rounding("floor", [](double x) { return std::floor(x); });
+    rounding("ceil", [](double x) { return std::ceil(x); });
+    rounding("round", [](double x) { return std::round(x); });
+    rounding("truncate", [](double x) { return std::trunc(x); });
+    rounding("sqrt", [](double x) { return std::sqrt(x); });
+    // The nearest float, as a double
+    rounding("double->float", [](double x) { return double(float(x)); });
+    add(env, "int->double", 1, 1, [](const Args& a, const SExpr& c) {
+        return Value::real(double(need(a, 0, ValueKind::Int, "an int", "int->double", c).intValue));
+    });
+    // Truncates towards zero; a double out of the int64 range (or NaN) is an error
+    add(env, "double->int", 1, 1, [](const Args& a, const SExpr& c) {
+        double x = need(a, 0, ValueKind::Double, "a double", "double->int", c).doubleValue;
+        if (!(x >= -9223372036854775808.0 && x < 9223372036854775808.0))
+            throw CompileError(c, "double->int: " + toString(a[0]) + " is out of the int64 range");
+        return Value::integer(int64_t(x));
+    });
+    add(env, "double->bits", 1, 1, [](const Args& a, const SExpr& c) {
+        double x = need(a, 0, ValueKind::Double, "a double", "double->bits", c).doubleValue;
+        int64_t bits;
+        memcpy(&bits, &x, sizeof(bits));
+        return Value::integer(bits);
+    });
+    add(env, "bits->double", 1, 1, [](const Args& a, const SExpr& c) {
+        int64_t bits = need(a, 0, ValueKind::Int, "an int", "bits->double", c).intValue;
+        double x;
+        memcpy(&x, &bits, sizeof(x));
+        return Value::real(x);
+    });
+
     // Bitwise operations on 64-bit two's-complement integers.
     add(env, "bit-and", 1, -1, [](const Args& a, const SExpr& c) {
         uint64_t acc = ~uint64_t(0);
@@ -279,7 +318,8 @@ void installBuiltins(Env& env, int64_t& gensymCounter)
         return out;
     });
     // apply is implemented directly by the evaluator; this registration provides its name and arity.
-    add(env, "apply", 2, -1, [](const Args&, const SExpr& c) -> Value { throw CompileError(c, "apply reached its placeholder"); });
+    defineBuiltin(env, "apply", 2, -1, [](const Args&, const SExpr& c) -> Value { throw CompileError(c, "apply reached its placeholder"); },
+        "", "", MachineOp::Apply);
 
     // String, symbol, and keyword conversion and manipulation functions.
     add(env, "str", 0, -1, [](const Args& a, const SExpr&) {
@@ -395,12 +435,24 @@ void installBuiltins(Env& env, int64_t& gensymCounter)
         return Value::symbol("#:" + prefix + std::to_string(++gensymCounter));
     });
 
-    // Terminates evaluation by raising a compile error with the formatted message.
-    add(env, "error", 1, -1, [](const Args& a, const SExpr& c) -> Value {
-        std::string msg;
-        for (size_t i = 0; i < a.size(); ++i)
-            msg += (i == 0 ? "" : " ") + display(a[i]);
-        throw CompileError(c, msg);
+    // The primitives of the prelude's errors (raise, error, syntax-error): an error's text is its message and
+    // irritants as display writes them, separated by spaces
+    add(env, "%error-text", 2, 2, [](const Args& a, const SExpr& c) -> Value {
+        std::vector<Value> irritants;
+        if (!listToVector(a[1], irritants)) throw CompileError(c, "%error-text takes a message and a list of irritants");
+        std::string text = display(a[0]);
+        for (const Value& irritant : irritants)
+            text += " " + display(irritant);
+        return Value::string(text);
+    });
+    auto location = [](const Value& where) { return where.isSyntax() ? where.syntax->loc : SourceLocation{}; };
+    add(env, "%location->string", 1, 1, [location](const Args& a, const SExpr&) { return Value::string(location(a[0]).toString()); });
+    // What nothing handled ends evaluation as a compile error
+    add(env, "%uncaught-error", 2, 2, [location](const Args& a, const SExpr& c) -> Value {
+        if (a[0].kind != ValueKind::String) throw CompileError(c, "%uncaught-error takes a string and a location");
+        CompileError error(location(a[1]), a[0].stringValue());
+        error.markRaised();
+        throw error;
     });
 }
 

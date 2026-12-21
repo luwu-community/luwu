@@ -1,0 +1,525 @@
+;; ============================================================================
+;; IR command facts: what memory a command reads and writes, and what else it says about itself
+;; ============================================================================
+
+;; ---- Facts: what memory a command reads and writes ---------------------------------
+;;
+;; The per-pass views (VM register effects, value location tracking, dead-store elimination) are derived from these.
+
+;; A register count
+(define-datatype fact-count
+  [none]
+  [literal (n int?)] ; -1 is up to the stack top
+  [int-operand (op int?)]
+  [uint-operand (op int?)]
+  [low-byte (op int?)]) ; of a :const-int operand
+
+(define %no-count (fact-count:none))
+
+;; Heap regions a (heap ...) location can name. Constant propagation keeps knowledge per region.
+(define %heap-regions '("table-array" "table-hash" "table-size" "table-meta" "table-readonly" "buffer-data" "userdata" "upvalue" "object"
+                        "env"))
+(define (%heap-region? x) (member? x %heap-regions))
+
+(define (%value-kind? x) (member? x '("double" "int" "int64" "pointer")))
+
+;; The VM's value type tags (LUA_T<NAME>), as (establishes (tag-of a) :<tag>) names them
+(define %vm-tags '("nil" "boolean" "lightuserdata" "number" "integer" "vector" "string" "table" "function" "userdata" "thread" "buffer"
+                   "class" "object"))
+
+;; How a (buffer ...) location stores its value, with its size in bytes: a signed or unsigned integer, or a float. A store
+;; is read back by the load of the same format.
+(define %buffer-formats '(("i8" 1) ("u8" 1) ("i16" 2) ("u16" 2) ("i32" 4) ("f32" 4) ("f64" 8) ("i64" 8)))
+(define (%buffer-format? x) (and (assoc x %buffer-formats) #t))
+(define (%buffer-format-size format) (second (assoc format %buffer-formats)))
+
+;; The part of a TValue a (tvalue ...) location covers
+(define-datatype tvalue-field
+  [whole]
+  [tag]
+  [value (kind %value-kind?)]
+  [extra]
+  [tvalue]
+  [split]  ; written from a tag and a value operand
+  [vector] ; written from three float operands
+  [component (offset-op int?)])
+
+;; The field as written in Luna (:tag, :value, ...), or #f for the whole TValue
+(define (%field-name field)
+  (cases tvalue-field field
+    [(whole) #f] [(tag) "tag"] [(value _) "value"] [(extra) "extra"] [(tvalue) "tvalue"] [(split) "split"] [(vector) "vector"]
+    [(component _) "component"]))
+
+;; A memory location. Operands are indices into the command's operands.
+(define-datatype location
+  [tvalue (op int?) (offset-op (either false? int?)) (field tvalue-field?)] ; a VM register, a constant or memory through a pointer
+  [vm-slot (op int?) (offset int?)]
+  [vm-slots (op int?) (offset int?) (count fact-count?)]
+  [varargs (op int?) (offset int?)]
+  [buffer (op int?) (offset-op int?) (format %buffer-format?)]
+  [heap (region %heap-region?)])
+
+;; The domain of a location: :vm for VM registers (and TValues that may be one), :memory for the heap. Every pass that
+;; looks at facts picks the domain it handles.
+(define (%location-domain l)
+  (cases location l
+    [(tvalue _ _ _) :vm] [(vm-slot _ _) :vm] [(vm-slots _ _ _) :vm] [(varargs _ _) :vm]
+    [(buffer _ _ _) :memory] [(heap _) :memory]))
+
+(define (%location-kind l)
+  (cases location l
+    [(tvalue _ _ _) "tvalue"] [(vm-slot _ _) "vm-slot"] [(vm-slots _ _ _) "vm-slots"] [(varargs _ _) "varargs"]
+    [(buffer _ _ _) "buffer"] [(heap _) "heap"]))
+
+;; A memory read, write, capture or kill. A write names the operands holding the value written.
+;; used-at-exit, clobbers and sets-tag only inform dead-store elimination: MARK_USED's registers are needed at VM exits
+;; again, a call's callee frames can overwrite the stack past its results, and a register is left with a known VM tag.
+(define-datatype fact
+  [reads (location location?)]
+  [writes (location location?) (values (list-of int?))]
+  [may-write (location location?)]
+  [captures (location location?)]
+  [kills (location location?)]
+  [used-at-exit (location location?)]
+  [clobbers (location location?)]
+  [sets-tag (location location?) (tag string?)])
+
+(define (%make-fact kind l)
+  (case kind
+    [("reads") (fact:reads l)] [("writes") (fact:writes l nil)] [("may-write") (fact:may-write l)]
+    [("captures") (fact:captures l)] [("kills") (fact:kills l)] [("used-at-exit") (fact:used-at-exit l)]
+    [("clobbers") (fact:clobbers l)]
+    [else (error "Unknown fact kind" kind)]))
+
+(define (fact-location f)
+  (cases fact f [(reads l) l] [(writes l _) l] [(may-write l) l] [(captures l) l] [(kills l) l] [(used-at-exit l) l] [(clobbers l) l]
+    [(sets-tag l _) l]))
+
+;; Facts that only dead-store elimination reads
+(define (%dead-store-only-fact? f) (or (fact:used-at-exit? f) (fact:clobbers? f) (fact:sets-tag? f)))
+
+(define (fact-values f) (if (fact:writes? f) (record-ref f 'values) nil))
+
+;; The TValue field a fact covers: whole TValues for other locations
+(define (fact-field f)
+  (let ([l (fact-location f)]) (if (location:tvalue? l) (record-ref l 'field) (tvalue-field:whole))))
+
+;; Record describing one conditional branch variant of a command's facts.
+;; conditions are the forms that select the variant, the earlier cond branches it skips as (not <form>); tests are the C++
+;; of the forms it names itself, which IrCmdEffects prints
+(define-record fact-variant (conditions descriptions tests facts))
+
+;; Record describing the overall facts declared for an IR command.
+;; establishes-tag-of: the operand whose tag is known afterwards (-1 for none); establishes-tag: the tag operand saying what
+;; it is, or the name of a VM tag
+;; pure: the result depends on nothing but the operands, so const prop may reuse an identical earlier instruction
+;; knows: (establishes (<knowledge> [operand])) as (list name operand-index), with -1 for knowledge kept as one flag
+;; condition: (checks|branches|selects <condition> <operand>...) as (list kind condition operand-index...), the condition
+;; with operand indices in place of names
+;; reuses: (reuses|records <knowledge> <key>...) as (list kind name keys covers): keys are operand indices or 'result, and
+;; covers the flag operand indices of (covers <operand>)
+;; computes: the expression of (computes <expr>), what the result is when it's known
+;; simplifies: (simplifies [:folding] <rule>...) as (list folding? rules); operand-simplifies: each (simplifies-operand <operand>
+;; <rule>...) as (list operand-index rules)
+;; reads-low-bits: each (reads-low-bits <operand> N) as (list operand-index N); keeps-low-bits: each (keeps-low-bits <operand>
+;; <expr>) as (list operand-index expr)
+(define-record facts (describes-vm variants allocates-buffer-data establishes-tag-of establishes-tag no-vm-effects
+                      rematerialize-op rematerialize-via allocates-object pure knows condition reuses computes
+                      simplifies operand-simplifies reads-low-bits keeps-low-bits))
+
+(define (%vm-fact? f) (equal? (%location-domain (fact-location f)) :vm))
+
+(define (%operand-index cmd name)
+  (unless (symbol? name) (syntax-error name "Expected an operand name"))
+  (let loop ([ops (ircmd-operands cmd)] [i 0])
+    (cond [(null? ops) (syntax-error name (str "'" name "' isn't an operand of " (ircmd-name cmd)))]
+          [(equal? (operand-name (first ops)) name) i]
+          [else (loop (rest ops) (+ i 1))])))
+
+(define (%operand-at cmd i) (nth (ircmd-operands cmd) i))
+(define (%only-kinds? op allowed) (all? (lambda (k) (member? k allowed)) (operand-kinds op)))
+(define (%allows-rn? op) (%allows-kind? op "Rn"))
+(define (%operand-cpp i) (str "OP_" (substring "ABCDEFG" i (+ i 1)) "(inst)"))
+
+;; Parses a VM register reference as an (operand-index offset) pair.
+(define (%register-ref cmd x)
+  (if (and (pair? x) (equal? (first x) '+))
+      (begin (unless (and (= (length x) 3) (int? (nth x 2)) (>= (nth x 2) 0) (<= (nth x 2) 255))
+               (syntax-error x "Register offsets look like (+ <operand> N) with N in 0..255"))
+             (list (%operand-index cmd (second x)) (nth x 2)))
+      (list (%operand-index cmd x) 0)))
+
+;; Parses a register count expression into a fact-count.
+(define (%count cmd x)
+  (cond [(int? x) (fact-count:literal x)]
+        [(equal? x :to-top) (fact-count:literal -1)]
+        [(and (pair? x) (equal? (first x) 'low-byte) (= (length x) 2))
+         (let ([i (%operand-index cmd (second x))])
+           (unless (%only-kinds? (%operand-at cmd i) '("const-int")) (syntax-error x "(low-byte ...) needs a :const-int operand"))
+           (fact-count:low-byte i))]
+        [(symbol? x)
+         (let* ([i (%operand-index cmd x)] [op (%operand-at cmd i)])
+           (cond [(%only-kinds? op '("const-int")) (fact-count:int-operand i)]
+                 [(%only-kinds? op '("const-uint")) (fact-count:uint-operand i)]
+                 [else (syntax-error x (str "Count operand '" (operand-name op) "' has to be :const-int or :const-uint"))]))]
+        [else (syntax-error x "Expected a count: a number, :to-top, a constant operand or (low-byte <operand>)")]))
+
+;; Formats an expression as written in Luna for generated comments.
+(define (%show x) (if (pair? x) (str "(" (string-join (map %show x) " ") ")") (str x)))
+
+;; Translates a facts condition into a C++ boolean expression.
+(define (%condition cmd x)
+  (unless (and (pair? x) (symbol? (first x)))
+    (syntax-error x "Conditions look like (= op value), (> op value), (kind? op :Undef), (and ...), (or ...) or (not ...)"))
+  (let ([head (first x)])
+    (cond [(member? head '(and or))
+           (when (< (length x) 3) (syntax-error x (str "(" head " <condition> <condition>...)")))
+           (str "(" (string-join (map (lambda (c) (%condition cmd c)) (rest x)) (if (equal? head 'and) " && " " || ")) ")")]
+          [(equal? head 'not)
+           (unless (= (length x) 2) (syntax-error x "(not <condition>)"))
+           (str "!(" (%condition cmd (second x)) ")")]
+          [(equal? head 'kind?)
+           (unless (and (= (length x) 3) (keyword? (nth x 2))
+                        (member? (%keyword-name (nth x 2)) '("None" "Undef" "Constant" "Condition" "Inst" "Block" "VmReg" "VmConst" "VmUpvalue" "VmExit")))
+             (syntax-error x "(kind? <operand> :<IrOpKind>), e.g. (kind? a :Undef)"))
+           (str (%operand-cpp (%operand-index cmd (second x))) ".kind == IrOpKind::" (%keyword-name (nth x 2)))]
+          [else
+           (let ([op-text (assoc head '((= "==") (!= "!=") (< "<") (<= "<=") (> ">") (>= ">=")))])
+             (unless op-text (syntax-error x (str "Unknown condition '" head "'")))
+             (unless (= (length x) 3) (syntax-error x (str "(" head " <operand> <value>)")))
+             ;; values are only known for constant operands
+             (let* ([i (%operand-index cmd (second x))] [op (%operand-at cmd i)]
+                    [read (cond [(%only-kinds? op '("const-int")) (str "function.intOp(" (%operand-cpp i) ")")]
+                                [(%only-kinds? op '("const-uint")) (str "function.uintOp(" (%operand-cpp i) ")")]
+                                [else (syntax-error x (str "Conditions compare constant operands; '" (operand-name op) "' has to be :const-int or :const-uint"))])]
+                    [value (nth x 2)]
+                    [value-text (cond [(int? value) (number->string value)]
+                                      [(and (keyword? value) (%command-name? (string->symbol (%keyword-name value)))) (%keyword-name value)]
+                                      [else (syntax-error x "Compared values are numbers or C++ constants like :LBC_NEWOBJECT_INIT")])])
+               (str read " " (second op-text) " " value-text)))])))
+
+;; Compiles a facts condition, already checked by %condition, into C++ code.
+(define (%condition-code cmd x)
+  (let ([head (first x)])
+    (case head
+      [and (apply gen:&& (map (lambda (c) (%condition-code cmd c)) (rest x)))]
+      [or (apply gen:|| (map (lambda (c) (%condition-code cmd c)) (rest x)))]
+      [not (gen:! (%condition-code cmd (second x)))]
+      [kind? (gen:== (gen:field (%cp-operand (%operand-index cmd (second x))) :kind) (gen:enum :IrOpKind (nth x 2)))]
+      [else
+       (let* ([i (%operand-index cmd (second x))]
+              [read (gen:method cp:function (if (%only-kinds? (%operand-at cmd i) '("const-int")) :intOp :uintOp) (%cp-operand i))]
+              [value (if (int? (nth x 2)) (nth x 2) (gen:name (nth x 2)))]
+              [compare (second (assoc head (list (list '= gen:==) (list '!= gen:!=) (list '< gen:<) (list '<= gen:<=) (list '> gen:>) (list '>= gen:>=))))])
+         (compare read value))])))
+
+;; Parses a TValue field specification from items following a (tvalue ...) location: (field items-left).
+(define (%fact-field cmd location items)
+  (let ([field (first items)])
+    (cond [(and (pair? field) (equal? (first field) 'component))
+           (unless (= (length field) 2) (syntax-error field "(component <offset operand>)"))
+           (list (tvalue-field:component (%operand-index cmd (second field))) (rest items))]
+          [(not (and (keyword? field) (member? (%keyword-name field) '("tag" "value" "extra" "tvalue" "split" "vector"))))
+           (syntax-error location (str "Unknown field " field " (expected :tag, :value <kind>, :extra, :tvalue, :split, :vector or (component offset))"))]
+          [(equal? field :value)
+           (unless (and (pair? (rest items)) (keyword? (second items)) (member? (%keyword-name (second items)) '("double" "int" "int64" "pointer")))
+             (syntax-error location ":value needs a kind: :double, :int, :int64 or :pointer"))
+           (list (tvalue-field:value (%keyword-name (second items))) (rest (rest items)))]
+          [else (list (case (%keyword-name field)
+                        [("tag") (tvalue-field:tag)] [("extra") (tvalue-field:extra)] [("tvalue") (tvalue-field:tvalue)]
+                        [("split") (tvalue-field:split)] [("vector") (tvalue-field:vector)])
+                      (rest items))])))
+
+;; Parses a location specification into a location.
+(define (%fact-location cmd x register-when-it-applies)
+  (unless (and (pair? x) (symbol? (first x)))
+    (syntax-error x "Expected a location: (tvalue a [field]), (vm-slot r), (vm-slots r count), (varargs r), (buffer ptr offset :format) or (heap :region...)"))
+  (let* ([kind (symbol->string (first x))] [n (length x)]
+         [parsed
+          (cond [(and (equal? kind "tvalue") (>= n 2))
+                 (let* ([op (%operand-index cmd (second x))]
+                        [items (rest (rest x))]
+                        [offset-op (if (and (pair? items) (symbol? (first items))) (%operand-index cmd (first items)) -1)]
+                        [items (if (>= offset-op 0) (rest items) items)]
+                        [field (if (null? items) (list (tvalue-field:whole) nil) (%fact-field cmd x items))])
+                   (unless (null? (second field)) (syntax-error x "(tvalue <operand> [<offset operand>] [<field>]) takes one field"))
+                   (location:tvalue op (and (>= offset-op 0) offset-op) (first field)))]
+                [(and (member? kind '("vm-slot" "varargs")) (= n 2))
+                 (let ([r (%register-ref cmd (second x))])
+                   (if (equal? kind "vm-slot") (location:vm-slot (first r) (second r)) (location:varargs (first r) (second r))))]
+                [(and (equal? kind "vm-slots") (= n 3))
+                 (let ([r (%register-ref cmd (second x))])
+                   (location:vm-slots (first r) (second r) (%count cmd (nth x 2))))]
+                [(and (equal? kind "heap") (= n 2) (keyword? (second x)) (member? (%keyword-name (second x)) %heap-regions))
+                 (location:heap (%keyword-name (second x)))]
+                [(equal? kind "heap")
+                 (syntax-error x (str "(heap :<region>...) names regions: :" (string-join %heap-regions " :")))]
+                [(and (equal? kind "buffer") (= n 4) (keyword? (nth x 3)) (%buffer-format? (%keyword-name (nth x 3))))
+                 (location:buffer (%operand-index cmd (second x)) (%operand-index cmd (nth x 2)) (%keyword-name (nth x 3)))]
+                [(equal? kind "buffer")
+                 (syntax-error x (str "(buffer <pointer> <offset> :<format>) takes a format: :" (string-join (map first %buffer-formats) " :")))]
+                [(and (not (equal? kind "tvalue")) (>= n 2)
+                      (or (keyword? (last x)) (and (pair? (last x)) (equal? (first (last x)) 'component))))
+                 (syntax-error x "Fields only apply to (tvalue ...) locations")]
+                [else (syntax-error x (str "Unknown or malformed location '" kind "'"))])]
+         [op (cases location parsed
+               [(tvalue op _ _) (%operand-at cmd op)] [(vm-slot op _) (%operand-at cmd op)] [(vm-slots op _ _) (%operand-at cmd op)]
+               [(varargs op _) (%operand-at cmd op)] [(buffer op _ _) (%operand-at cmd op)] [(heap _) #f])])
+    ;; TValue locations: a VM register, a constant or memory through a pointer
+    (when (and (equal? kind "tvalue") (not (%allows-rn? op))
+               (not (any? (lambda (k) (member? k '("Kn" "pointer" "inst-pointer"))) (operand-kinds op))))
+      (syntax-error x (str "Operand '" (operand-name op) "' can't refer to a TValue (expected :Rn, :Kn or a pointer)")))
+    ;; VM register locations read the operand as a register
+    (when (and (member? kind '("vm-slot" "vm-slots" "varargs"))
+               (not (if register-when-it-applies (%allows-rn? op) (%only-kinds? op '("Rn")))))
+      (syntax-error x (str "(" kind " ...) needs a :Rn operand; use (tvalue " (operand-name op) ") for one that can be something else")))
+    parsed))
+
+;; The facts of a command that declares none: #f for each of the 18 fields (make-facts checks the count) but these
+(define %no-facts
+  (record-update (apply make-facts (map (lambda (_) #f) (range 0 18)))
+                 [variants (list (make-fact-variant nil nil nil nil))] [establishes-tag-of -1] [establishes-tag -1]
+                 [rematerialize-op -1] [operand-simplifies nil] [reads-low-bits nil] [keeps-low-bits nil]))
+
+;; What can go in (facts ...), one entry per kind of item, as (names syntaxes top-level-only? parse); parse takes the
+;; command, the item and the facts so far, and returns the facts with the item added. Items inside when/cond add facts to
+;; the variants they select, so whatever describes the whole command is top-level only.
+(define %fact-items nil)
+
+(define-macro (define-fact-item names syntaxes where args . body)
+  `(set! %fact-items (append %fact-items (list (list ',names ',syntaxes ,(equal? where :top-level) (lambda ,args ,@body))))))
+
+(define (%fact-item-named kind) (find (lambda (e) (member? kind (first e))) %fact-items))
+
+;; "a, b or c"
+(define (%or-list items)
+  (if (null? (rest items)) (first items) (str (string-join (take items (- (length items) 1)) ", ") " or " (last items))))
+
+;; Adds one facts item to f: inside when/cond unless top-level.
+(define (%fact-item cmd x f top-level)
+  (unless (and (pair? x) (symbol? (first x)))
+    (syntax-error x (str "facts items look like " (%or-list (apply append (map second %fact-items))))))
+  (let ([entry (%fact-item-named (first x))])
+    (unless entry
+      (syntax-error x (str "Unknown facts item '" (first x) "' (expected "
+                           (%or-list (map symbol->string (apply append (map first %fact-items)))) ")")))
+    (when (and (nth entry 2) (not top-level)) (syntax-error x (str "(" (first x) " ...) can't be inside when/cond")))
+    ((nth entry 3) cmd x f)))
+
+(define-fact-item (reads writes may-write captures kills used-at-exit clobbers)
+  ("(reads <location>...)" "(writes <location> <value>...)" "(may-write <location>...)" "(captures <location>)" "(kills <location>)"
+   "(used-at-exit <location>)" "(clobbers <location>)")
+  :anywhere (cmd x f)
+  (let ([added (%fact-locations cmd x)])
+    (record-with f 'variants (map (lambda (v) (record-with v 'facts (append (fact-variant-facts v) added))) (facts-variants f)))))
+
+;; The command leaves a known tag in a VM register, e.g. a builtin's number results; (establishes (tag-of r) :<tag>) says the
+;; same for a whole command, and this can go inside when/cond
+(define-fact-item (sets-tag) ("(sets-tag (vm-slot r) :<tag>)") :anywhere (cmd x f)
+  (unless (and (= (length x) 3) (pair? (second x)) (keyword? (nth x 2)))
+    (syntax-error x "(sets-tag (vm-slot r) :<tag>), e.g. (sets-tag (vm-slot ra) :number)"))
+  (unless (member? (%keyword-name (nth x 2)) %vm-tags)
+    (syntax-error x (str "(sets-tag (vm-slot r) :<tag>) takes a VM tag: :" (string-join %vm-tags " :"))))
+  (let ([l (%fact-location cmd (second x) #f)])
+    (unless (location:vm-slot? l) (syntax-error x "sets-tag takes (vm-slot r)"))
+    (let ([added (list (fact:sets-tag l (%keyword-name (nth x 2))))])
+      (record-with f 'variants (map (lambda (v) (record-with v 'facts (append (fact-variant-facts v) added))) (facts-variants f))))))
+
+(define-fact-item (when cond) ("(when <condition> <fact>...)" "(cond [<condition> <fact>...]...)") :anywhere (cmd x f)
+  (%fact-branches cmd x f))
+
+(define-fact-item (allocates) ("(allocates :buffer-data|:object)") :top-level (cmd x f)
+  (unless (and (= (length x) 2) (member? (second x) '(:buffer-data :object))) (syntax-error x "(allocates :buffer-data) or (allocates :object)"))
+  (let ([field (if (equal? (second x) :object) 'allocates-object 'allocates-buffer-data)])
+    (when (record-ref f field) (syntax-error x (str "(allocates " (second x) ") appears once")))
+    (record-with f field #t)))
+
+(define-fact-item (establishes) ("(establishes (tag-of a) b)" "(establishes (<knowledge> [a]))") :top-level (cmd x f)
+  (if (and (= (length x) 2) (pair? (second x)) (symbol? (first (second x))) (not (equal? (first (second x)) 'tag-of)))
+      (let* ([k (%cp-knowledge-named (first (second x)))] [args (rest (second x))])
+        (unless k
+          (syntax-error x (str "(establishes (" (first (second x)) " ...)) names no define-cp-knowledge; knowledge: "
+                               (string-join (map (lambda (k) (symbol->string (cp-knowledge-name k))) %cp-knowledge) " "))))
+        (unless (= (length args) (if (cp-knowledge-per-inst k) 1 0))
+          (syntax-error x (str (cp-knowledge-name k) (if (cp-knowledge-per-inst k) " is kept per SSA value, so it names an operand"
+                                                         " is one flag, so it names no operand"))))
+        (when (facts-knows f) (syntax-error x "(establishes (<knowledge> ...)) appears once"))
+        (record-with f 'knows (list (cp-knowledge-name k) (if (null? args) -1 (%operand-index cmd (first args))))))
+      (begin
+        (unless (and (= (length x) 3) (pair? (second x)) (equal? (first (second x)) 'tag-of) (= (length (second x)) 2)
+                     (< (facts-establishes-tag-of f) 0))
+          (syntax-error x "(establishes (tag-of <operand>) <tag operand>|:<tag>), once"))
+        (when (and (keyword? (nth x 2)) (not (member? (%keyword-name (nth x 2)) %vm-tags)))
+          (syntax-error x (str "(establishes (tag-of <operand>) :<tag>) takes a VM tag: :" (string-join %vm-tags " :"))))
+        (record-update f [establishes-tag-of (%operand-index cmd (second (second x)))]
+                       [establishes-tag (if (keyword? (nth x 2)) (%keyword-name (nth x 2)) (%operand-index cmd (nth x 2)))]))))
+
+;; The result can be recomputed from the operand's restore location; the location records CMD, the conversion the
+;; register allocators apply to restore it.
+(define-fact-item (rematerialize-from) ("(rematerialize-from a :via CMD)") :top-level (cmd x f)
+  (unless (and (= (length x) 4) (equal? (nth x 2) :via) (symbol? (nth x 3)) (%command-name? (nth x 3)) (< (facts-rematerialize-op f) 0))
+    (syntax-error x "(rematerialize-from <operand> :via <IrCmd>), once"))
+  (unless (ircmd-result cmd) (syntax-error x (str (ircmd-name cmd) " has no result to rematerialize")))
+  (record-update f [rematerialize-op (%operand-index cmd (second x))] [rematerialize-via (nth x 3)]))
+
+(define-fact-item (checks branches selects)
+  ("(checks <condition> <fallback>)" "(branches <condition> <if-true> <if-false>)" "(selects <condition> <if-true> <if-false>)")
+  :top-level (cmd x f)
+  (when (facts-condition f) (syntax-error x "A command has one (checks ...), (branches ...) or (selects ...)"))
+  (record-with f 'condition (%parse-condition-fact cmd x)))
+
+(define-fact-item (reuses records) ("(reuses <knowledge> <key>...)" "(records <knowledge> <key>...)") :top-level (cmd x f)
+  (when (facts-reuses f) (syntax-error x "A command has one (reuses ...) or (records ...)"))
+  (record-with f 'reuses (%parse-reuses cmd x)))
+
+(define-fact-item (computes) ("(computes <expr>)") :top-level (cmd x f)
+  (unless (and (= (length x) 2) (not (facts-computes f))) (syntax-error x "(computes <expr>), once"))
+  (unless (ircmd-result cmd) (syntax-error x (str (ircmd-name cmd) " has no result to compute")))
+  ;; compiling it checks its types, and that it's a value the result can hold
+  (%cx-constant cmd (second (%cx-compile cmd 'fold (second x))) (second x))
+  (record-with f 'computes (second x)))
+
+;; The rules are compiled when the rule is generated, as they can name commands defined later.
+(define-fact-item (simplifies) ("(simplifies <rule>...)") :top-level (cmd x f)
+  (let* ([folding (and (> (length x) 1) (equal? (second x) :folding))] [rules (drop x (if folding 2 1))])
+    (when (or (facts-simplifies f) (null? rules)) (syntax-error x "(simplifies [:folding] [<test>... <result>]...), once"))
+    (record-with f 'simplifies (list folding rules))))
+
+(define-fact-item (simplifies-operand) ("(simplifies-operand <operand> <rule>...)") :top-level (cmd x f)
+  (unless (and (> (length x) 2) (symbol? (second x))) (syntax-error x "(simplifies-operand <operand> [<test>... <operand>]...)"))
+  (let ([i (%operand-index cmd (second x))])
+    (when (assoc i (facts-operand-simplifies f)) (syntax-error x (str "(simplifies-operand " (second x) " ...) appears once")))
+    (record-with f 'operand-simplifies (append (facts-operand-simplifies f) (list (list i (drop x 2)))))))
+
+(define-fact-item (reads-low-bits) ("(reads-low-bits <operand> N)") :top-level (cmd x f)
+  (unless (and (= (length x) 3) (symbol? (second x)) (int? (nth x 2)) (> (nth x 2) 0) (<= (nth x 2) 32))
+    (syntax-error x "(reads-low-bits <operand> N), N in 1..32"))
+  (record-with f 'reads-low-bits (append (facts-reads-low-bits f) (list (list (%operand-index cmd (second x)) (nth x 2))))))
+
+(define-fact-item (keeps-low-bits) ("(keeps-low-bits <operand> <expr>)") :top-level (cmd x f)
+  (unless (and (= (length x) 3) (symbol? (second x))) (syntax-error x "(keeps-low-bits <operand> <expr>)"))
+  (unless (ircmd-result cmd) (syntax-error x (str (ircmd-name cmd) " has no result to keep bits in")))
+  (record-with f 'keeps-low-bits (append (facts-keeps-low-bits f) (list (list (%operand-index cmd (second x)) (nth x 2))))))
+
+(define-fact-item (no-vm-effects) ("(no-vm-effects)") :top-level (cmd x f)
+  (when (or (not (= (length x) 1)) (facts-no-vm-effects f)) (syntax-error x "(no-vm-effects) takes nothing and appears once"))
+  (record-with f 'no-vm-effects #t))
+
+(define-fact-item (pure) ("(pure)") :top-level (cmd x f)
+  (when (or (not (= (length x) 1)) (facts-pure f)) (syntax-error x "(pure) takes nothing and appears once"))
+  (record-with f 'pure #t))
+
+;; The facts of a (reads|writes|may-write|captures|kills <location>...) item: each location starts a fact; for writes, the
+;; value operands written follow their location.
+(define (%fact-locations cmd x)
+  (let ([kind (symbol->string (first x))]
+        [elements (apply append (map (lambda (e) (if (and (pair? e) (equal? (first e) 'heap) (> (length e) 2))
+                                                     (map (lambda (r) (list 'heap r)) (rest e))
+                                                     (list e)))
+                                     (rest x)))])
+    (when (or (< (length x) 2) (not (pair? (second x)))) (syntax-error x (str "(" kind " <location>...)")))
+    (foldl (lambda (facts element)
+             (if (not (pair? element))
+                 (begin (unless (equal? kind "writes") (syntax-error x (str kind " takes locations only")))
+                        (let ([previous (last facts)])
+                          (append (take facts (- (length facts) 1))
+                                  (list (fact:writes (fact-location previous) (append (fact-values previous) (list (%operand-index cmd element))))))))
+                 (let* ([l (%fact-location cmd element (equal? kind "captures"))]
+                        [f (%make-fact kind l)])
+                   (when (and (member? kind '("may-write" "captures" "kills" "used-at-exit" "clobbers")) (%field-name (fact-field f)))
+                     (syntax-error element (str kind " covers whole locations; it takes no field")))
+                   (when (and (equal? kind "captures") (not (location:vm-slot? l)))
+                     (syntax-error element "captures takes (vm-slot r)"))
+                   (when (and (member? kind '("kills" "used-at-exit" "clobbers")) (not (or (location:vm-slot? l) (location:vm-slots? l))))
+                     (syntax-error element (str kind " takes (vm-slot r) or (vm-slots r count)")))
+                   (when (and (location:heap? l) (not (member? kind '("reads" "writes"))))
+                     (syntax-error element (str kind " doesn't take heap regions; use reads or writes")))
+                   (append facts (list f)))))
+           nil elements)))
+
+;; (when <condition> <fact>...) and (cond [<condition> <fact>...]... [else <fact>...]): each branch multiplies the variants
+;; of f it applies to; the conditions of earlier branches are negated for later ones, and a missing else adds an empty one.
+(define (%fact-branches cmd x f)
+  (let* ([parsed (if (equal? (first x) 'when)
+                     (begin (when (< (length x) 3) (syntax-error x "(when <condition> <fact>...)"))
+                            (list (list (second x) (rest (rest x)))))
+                     (let loop ([clauses (rest x)] [out nil])
+                       (if (null? clauses)
+                           (begin (when (null? out) (syntax-error x "(cond [<condition> <fact>...]...)")) (reverse out))
+                           (let ([c (first clauses)])
+                             (unless (and (pair? c) (>= (length c) 2)) (syntax-error c "cond clauses look like [<condition> <fact>...] or [else <fact>...]"))
+                             (when (and (equal? (first c) 'else) (not (null? (rest clauses)))) (syntax-error c "[else ...] has to be the last cond clause"))
+                             (loop (rest clauses) (cons (list (if (equal? (first c) 'else) #f (first c)) (rest c)) out))))))]
+         [all (if (first (last parsed)) (append parsed (list (list #f nil))) parsed)])
+    (let loop ([bs all] [previous nil] [previous-text nil] [out nil])
+      (if (null? bs)
+          (record-with f 'variants out)
+          (let* ([test (first (first bs))]
+                 [taken (map (lambda (v)
+                               (let ([v (make-fact-variant (append (fact-variant-conditions v) previous)
+                                                           (append (fact-variant-descriptions v) previous-text)
+                                                           (fact-variant-tests v) (fact-variant-facts v))])
+                                 (if test
+                                     (make-fact-variant (append (fact-variant-conditions v) (list test))
+                                                        (append (fact-variant-descriptions v) (list (%show test)))
+                                                        (append (fact-variant-tests v) (list (%condition cmd test)))
+                                                        (fact-variant-facts v))
+                                     v)))
+                             (facts-variants f))]
+                 ;; the items of a branch add facts to its variants only
+                 [taken (facts-variants (foldl (lambda (f item) (%fact-item cmd item f #f)) (record-with f 'variants taken) (second (first bs))))])
+            (loop (rest bs)
+                  (if test (append previous (list (list 'not test))) previous)
+                  (if test (append previous-text (list (str "(not " (%show test) ")"))) previous-text)
+                  (append out taken)))))))
+
+;; Parses the (facts ...) clause of cmd, or #f if it's omitted, into a facts record.
+(define (parse-facts cmd clause)
+  (if (not clause)
+      %no-facts
+      (begin
+        (when (null? (rest clause)) (syntax-error clause "(facts <item>...) needs at least one item"))
+        (let* ([f (foldl (lambda (f x) (%fact-item cmd x f #t)) %no-facts (rest clause))]
+               [variants (facts-variants f)])
+          ;; what's written has to be named for the fields whose value other passes track
+          (for-each (lambda (v)
+                      (for-each (lambda (fact)
+                                  (let ([needed (cases tvalue-field (fact-field fact) [(split) 2] [(vector) 3] [(whole) 0] [(component _) 0] [else 1])])
+                                    (when (and (fact:writes? fact) (location:tvalue? (fact-location fact)) (not (= (length (fact-values fact)) needed)))
+                                      (syntax-error clause (str "Writing field :" (%field-name (fact-field fact)) " names " needed " value operand(s) after the location")))))
+                                (fact-variant-facts v)))
+                    variants)
+          ;; a select reads nothing but its operands
+          (when (and (facts-pure f)
+                     (or (facts-allocates-buffer-data f) (facts-allocates-object f) (>= (facts-establishes-tag-of f) 0) (facts-knows f)
+                         (and (facts-condition f) (not (equal? (first (facts-condition f)) "selects"))) (facts-reuses f) (facts-no-vm-effects f)
+                         (any? (lambda (v) (not (null? (fact-variant-facts v)))) variants)))
+            (syntax-error clause "(pure) can't go with facts about what the command reads, writes, allocates or establishes"))
+          (when (and (facts-computes f) (facts-condition f))
+            (syntax-error clause "A command's result is what it (computes ...) or what it (selects ...), not both"))
+          ;; the facts describe the command's VM registers when some variant names a VM location, or says there are none
+          (record-with f 'describes-vm (or (facts-no-vm-effects f) (any? (lambda (v) (any? %vm-fact? (fact-variant-facts v))) variants)))))))
+
+;; (reuses <knowledge> <key>... [(covers <operand>)]): an earlier instruction recorded in the knowledge with the same key
+;; makes this one redundant, and this one is recorded otherwise. (records <knowledge> <key>...) only records. A key is
+;; operands, or result for the instruction itself; (covers f) says an earlier one serves only if its flag operand f is set
+;; when this one's is.
+(define (%parse-reuses cmd x)
+  (let* ([kind (symbol->string (first x))]
+         [k (and (> (length x) 1) (symbol? (second x)) (%cp-knowledge-named (second x)))]
+         [items (if (> (length x) 2) (drop x 2) nil)]
+         [covers (filter (lambda (i) (and (pair? i) (equal? (first i) 'covers))) items)]
+         [keys (filter (lambda (i) (not (and (pair? i) (equal? (first i) 'covers)))) items)])
+    (unless k (syntax-error x (str "(" kind " <knowledge> <key>...) names a define-cp-knowledge")))
+    (unless (or (cp-knowledge-limit k) (cp-knowledge-single k))
+      (syntax-error x (str (cp-knowledge-name k) " isn't a cache of earlier instructions: it has no (limit ...) and isn't :single")))
+    (when (and (cp-knowledge-single k) (not (and (null? items) (equal? kind "reuses"))))
+      (syntax-error x (str (cp-knowledge-name k) " is one instruction, so (reuses " (cp-knowledge-name k) ") takes no key")))
+    (when (and (equal? kind "records") (not (null? covers))) (syntax-error x "(covers ...) is for (reuses ...)"))
+    (for-each (lambda (c) (unless (and (= (length c) 2) (symbol? (second c))) (syntax-error c "(covers <flag operand>)"))) covers)
+    (list kind (cp-knowledge-name k)
+          (map (lambda (i) (cond [(equal? i 'result) (unless (ircmd-result cmd) (syntax-error x "result is a key only for a command with a result")) 'result]
+                                 [(symbol? i) (%operand-index cmd i)]
+                                 [else (syntax-error x "Keys are operand names or result")]))
+               keys)
+          (map (lambda (c) (%operand-index cmd (second c))) covers))))

@@ -1,5 +1,6 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Core/Evaluator.h"
+#include "Core/Bytecode.h"
 
 #include "Core/Record.h"
 #include "Core/Doc.h"
@@ -222,28 +223,24 @@ Evaluator::Evaluator()
             return Value::list(out);
         }, "(generate-temporaries l)", "Generates a list of fresh unique syntax identifiers.");
 
-        // Raises a syntax error pointing to the source location of the provided AST datum or macro invocation.
-        defineBuiltin(*global, "syntax-error", 2, -1, [this](const std::vector<Value>& a, const SExpr& call) -> Value {
-            std::string msg;
-            for (size_t i = 1; i < a.size(); ++i)
-                msg += (i == 1 ? "" : " ") + (a[i].kind == ValueKind::String ? a[i].stringValue() : toString(a[i]));
+        // Where syntax-error points for datum: its source, or for a macro being expanded the argument datum came
+        // from (an index is the position of an element of the call), else the call; site outside any expansion
+        defineBuiltin(*global, "%syntax-location", 2, 2, [this](const std::vector<Value>& a, const SExpr&) -> Value {
             if (a[0].isSyntax())
-                throw CompileError(a[0].syntax->loc, msg);
+                return locationValue(a[0].syntax->loc);
             if (expansions.empty())
-                throw CompileError(call, msg);
+                return a[1];
             const Expansion& x = expansions.back();
-            // When datum is an integer index, point to the corresponding element of the macro call.
             if (a[0].kind == ValueKind::Int && a[0].intValue >= 0 && size_t(a[0].intValue) < x.call->elements.size())
-                throw CompileError(x.call->elements[size_t(a[0].intValue)], msg);
+                return locationValue(x.call->elements[size_t(a[0].intValue)].loc);
             if (a[0].kind == ValueKind::Pair)
             {
                 auto it = x.origins->find(a[0].pair);
                 if (it != x.origins->end())
-                    throw CompileError(*it->second, msg);
+                    return locationValue(it->second->loc);
             }
-            throw CompileError(*x.call, msg);
-        }, "(syntax-error datum \"message\"...)",
-           "In a macro: raises an error at the source of datum or at the macro invocation.");
+            return locationValue(x.call->loc);
+        });
         defineBuiltin(*global, "macro-argument-location", 1, 1, [this](const std::vector<Value>& a, const SExpr& call) -> Value {
             if (expansions.empty() || a[0].kind != ValueKind::Int || a[0].intValue < 0 || size_t(a[0].intValue) >= expansions.back().call->elements.size())
                 throw CompileError(call, "macro-argument-location takes the position of an element of the macro call being expanded");
@@ -254,19 +251,34 @@ Evaluator::Evaluator()
                 throw CompileError(call, "macro-at-top-level? is only known while a macro expands");
             return Value::boolean(expansions.back().topLevel);
         }, "(macro-at-top-level?)", "In a macro: returns true if the call being expanded is a top-level form.");
-        // Evaluates thunk, appending the specified context description to any raised error.
-        defineBuiltin(*global, "with-error-context", 2, 2, [this](const std::vector<Value>& a, const SExpr& call) -> Value {
-            if (a[0].kind != ValueKind::String)
-                throw CompileError(call, "with-error-context takes a string and a procedure");
-            try
-            {
-                return apply(a[1], {}, call);
-            }
-            catch (const CompileError& e)
-            {
-                throw CompileError(e.loc(), e.rawMessage() + " (" + a[0].stringValue() + ")");
-            }
-        }, "(with-error-context \"context\" thunk)", "Evaluates thunk, appending context description to any raised error.");
+        // Continuations and dynamic-wind. call/cc and %continue change the machine's control state, so the machine
+        // carries them out; these placeholders only give them names and --describe entries.
+        for (const char* name : {"call/cc", "call-with-current-continuation"})
+            defineBuiltin(*global, name, 1, 1, [](const std::vector<Value>&, const SExpr& call) -> Value {
+                throw CompileError(call, "call/cc reached its placeholder");
+            }, std::string("(") + name + " procedure)",
+               "Calls procedure with the current continuation k: calling (k value) any time later, any number of times, "
+               "returns value from this call/cc again, running dynamic-wind thunks for the extents it leaves and enters. "
+               "A continuation captured inside a macro, a syntax-case clause or a builtin calling back into Luna only "
+               "works until that returns.", MachineOp::CallCC);
+        defineBuiltin(*global, "%call-site", 0, 0, [](const std::vector<Value>&, const SExpr& call) -> Value {
+            throw CompileError(call, "%call-site reached its placeholder");
+        }, "", "", MachineOp::CallSite);
+        defineBuiltin(*global, "%continue", 2, 2, [](const std::vector<Value>&, const SExpr& call) -> Value {
+            throw CompileError(call, "%continue reached its placeholder");
+        }, "", "", MachineOp::Continue);
+        defineBuiltin(*global, "continuation?", 1, 1, [](const std::vector<Value>& a, const SExpr&) {
+            return Value::boolean(a[0].kind == ValueKind::Continuation);
+        }, "(continuation? value)", "Tests for a continuation captured by call/cc.");
+        defineBuiltin(*global, "%continuation-winders", 1, 1, [](const std::vector<Value>& a, const SExpr& call) {
+            if (a[0].kind != ValueKind::Continuation) throw CompileError(call, "%continuation-winders takes a continuation");
+            return a[0].continuation->winders;
+        });
+        defineBuiltin(*global, "%winders", 0, 0, [this](const std::vector<Value>&, const SExpr&) { return winders; });
+        defineBuiltin(*global, "%set-winders!", 1, 1, [this](const std::vector<Value>& a, const SExpr&) {
+            winders = a[0];
+            return Value::nil();
+        });
         out = &std::cout;
         // Writes values to the configured output stream.
         defineBuiltin(*global, "display", 0, -1, [this](const std::vector<Value>& a, const SExpr&) {
@@ -329,7 +341,10 @@ Value Evaluator::eval(const SExpr& expr)
 Value Evaluator::eval(const SExpr& expr, const EnvPtr& env)
 {
     const SExpr& expanded = keep(expand(expr, env == global));
-    return run(&expanded, env, nullptr, nullptr, nullptr);
+    // Only a form evaluated directly at the top level ends in "return to the top level", so continuations captured
+    // in one can resume in another
+    bool topLevel = env == global && !activeBytecode && expansions.empty();
+    return run(&expanded, env, nullptr, nullptr, nullptr, nullptr, topLevel);
 }
 
 Value Evaluator::apply(const Value& fn, std::vector<Value> args, const SExpr& call)
@@ -367,6 +382,7 @@ void Evaluator::collectGarbage()
             }
         }
 
+        if (const GcCell* c = ev->winders.cell()) worklist.push_back(c);
         ev->markBytecode(worklist);
     }
 

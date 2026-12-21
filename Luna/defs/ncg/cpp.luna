@@ -2,29 +2,98 @@
 ;; C++ code generation module
 ;; ============================================================================
 
-(define-record cpp (kind text declared-type kids ctor-args cases ref? id ctype known-value lines comments facts))
-(define-record cpp-case (labels body))
+;; C++ code: a node, with what's known about it. ctype is its C++ type ("" when unknown), known-value its value when
+;; it's a compile-time integer, comments its (leading trailing) comment lines, facts an alist of (key value) that
+;; helpers attach (gen:fact).
+(define-record cpp (node ctype known-value comments facts))
+(define-record cpp-case (labels body)) ; labels: nil for default
+
+;; Checked on every node built, so a plain loop rather than andmap
+(define (%list-of-cpp? x)
+  (cond [(null? x) #t] [(and (pair? x) (cpp? (first x))) (%list-of-cpp? (rest x))] [else #f]))
+(define (%maybe-cpp? x) (or (false? x) (cpp? x)))
+(define (%cases? x) (and (list? x) (andmap cpp-case? x)))
+(define (%lines? x) (and (list? x) (andmap string? x)))
+
+;; The kinds of C++ code: expressions, then statements
+(define-datatype cpp-node
+  [name (text string?)] ; a name, or other text that needs no parentheses (enum members, offsetof, sizeof)
+  [literal (text string?)]
+  [local (name string?) (id int?)] ; a gen:let or gen:for variable, named when printed
+  [call (fn string?) (args %list-of-cpp?)]
+  [method (name string?) (object cpp?) (args %list-of-cpp?)]
+  [target-insn (name string?) (object cpp?) (args %list-of-cpp?)] ; an assembler instruction: build.insn(args)
+  [field (object cpp?) (name string?)]
+  [index (array cpp?) (index cpp?)]
+  [cast (type string?) (value cpp?)]
+  [unary (op string?) (operand cpp?)]
+  [binary (op string?) (lhs cpp?) (rhs cpp?)]
+  [ternary (test cpp?) (then cpp?) (else cpp?)]
+  [init-list (items %list-of-cpp?)]
+  [with-value (statements cpp?) (value cpp?)] ; statements to run before the value is used
+  [comment (lines %lines?)]
+  [seq (statements %list-of-cpp?)]
+  [block (statements %list-of-cpp?)] ; a braced scope
+  [if (test cpp?) (then %maybe-cpp?) (else %maybe-cpp?)] ; #f for an empty branch
+  [switch (value cpp?) (cases %cases?)]
+  [decl (name string?) (type string?) (ref? bool?) (id int?) (init %maybe-cpp?) (ctor-args %list-of-cpp?)]
+  [assign (target cpp?) (value cpp?)]
+  [for (name string?) (id int?) (from cpp?) (to cpp?) (body cpp?)]
+  [for-each (name string?) (id int?) (type string?) (container cpp?) (body cpp?)] ; for (type& name : container)
+  [exit (text string?) (value %maybe-cpp?)] ; break, continue, or return with an optional value
+  [assert (test cpp?)])
 
 (define (cpp-code? x) (cpp? x))
 
-(define (%make-node kind text declared-type kids ctor-args cases ref? id ctype known-value lines comments)
-  (make-cpp kind text declared-type kids ctor-args cases ref? id ctype known-value lines comments nil))
+(define (%cpp node ctype known-value) (make-cpp node ctype known-value nil nil))
+
+;; The kind, text and children of a node, as gen:parts gives them
+(define (%node-parts node)
+  (cases cpp-node node
+    [(name text) (list 'name text nil)]
+    [(literal text) (list 'literal text nil)]
+    [(local name _) (list 'local name nil)]
+    [(call fn args) (list 'call fn args)]
+    [(method name object args) (list 'method name (cons object args))]
+    [(target-insn name object args) (list 'target-insn name (cons object args))]
+    [(field object name) (list 'field name (list object))]
+    [(index array i) (list 'index "" (list array i))]
+    [(cast _ value) (list 'cast "" (list value))]
+    [(unary op operand) (list 'unary op (list operand))]
+    [(binary op lhs rhs) (list 'binary op (list lhs rhs))]
+    [(ternary test then else) (list 'ternary "" (list test then else))]
+    [(init-list items) (list 'init-list "" items)]
+    [(with-value statements value) (list 'with-value "" (list statements value))]
+    [(comment _) (list 'comment "" nil)]
+    [(seq statements) (list 'seq "" statements)]
+    [(block statements) (list 'block "" statements)]
+    [(if test then else) (list 'if "" (if else (list test then else) (list test then)))]
+    [(switch value _) (list 'switch "" (list value))]
+    [(decl name _ _ _ init _) (list 'decl name (if init (list init) nil))]
+    [(assign target value) (list 'assign "" (list target value))]
+    [(for name _ from to body) (list 'for name (list from to body))]
+    [(for-each name _ _ container body) (list 'for-each name (list container body))]
+    [(exit text value) (list 'exit text (if value (list value) nil))]
+    [(assert test) (list 'assert "" (list test))]))
 
 (define (%bool-value x)
   (cond [(bool? x) (list x)]
-        [(and (cpp? x) (equal? (cpp-kind x) 'literal) (equal? (cpp-ctype x) "bool"))
-         (list (equal? (cpp-text x) "true"))]
+        [(and (cpp? x) (cpp-node:literal? (cpp-node x)) (equal? (cpp-ctype x) "bool"))
+         (list (equal? (record-ref (cpp-node x) 'text) "true"))]
         [else #f]))
 
-(define (%cpp-statement? k)
-  (case k
-    [(comment seq block if switch decl assign for assert) #t]
+(define (%cpp-statement? code)
+  (cases cpp-node (cpp-node code)
+    [(comment _) #t] [(seq _) #t] [(block _) #t] [(if _ _ _) #t] [(switch _ _) #t] [(decl _ _ _ _ _ _) #t] [(assign _ _) #t]
+    [(for _ _ _ _ _) #t] [(for-each _ _ _ _ _) #t] [(exit _ _) #t] [(assert _) #t]
     [else #f]))
 
-(define (%cpp-effectful? k)
-  (case k
-    [(call method with-value target-insn) #t]
+(define (%cpp-effectful? code)
+  (cases cpp-node (cpp-node code)
+    [(call _ _) #t] [(method _ _ _) #t] [(with-value _ _) #t] [(target-insn _ _ _) #t]
     [else #f]))
+
+(define (%with-value? code) (cpp-node:with-value? (cpp-node code)))
 
 (define (%cpp-has-comments? code)
   (let ([c (cpp-comments code)])
@@ -139,51 +208,48 @@
 (define (gen:parts code)
   (if (not (cpp? code))
       #f
-      (list (cpp-kind code)
-            (cpp-text code)
-            (cpp-kids code)
-            (%cpp-has-comments? code))))
+      (append (%node-parts (cpp-node code)) (list (%cpp-has-comments? code)))))
 
 ~ Returns the text of code if it is a plain C++ name node, or #f otherwise.
 (define (gen:name-of code)
-  (if (and (cpp? code) (equal? (cpp-kind code) 'name))
-      (cpp-text code)
+  (if (and (cpp? code) (cpp-node:name? (cpp-node code)))
+      (record-ref (cpp-node code) 'text)
       #f))
 
 ~ Deconstructs a C++ field access node into a (list obj name) pair, or returns #f if code is not a field node.
 (define (gen:field-parts code)
-  (if (and (cpp? code) (equal? (cpp-kind code) 'field))
-      (list (first (cpp-kids code)) (cpp-text code))
+  (if (and (cpp? code) (cpp-node:field? (cpp-node code)))
+      (list (record-ref (cpp-node code) 'object) (record-ref (cpp-node code) 'name))
       #f))
 
 ~ Deconstructs a C++ with-value node into a (list statements value) pair, or returns #f otherwise.
 (define (gen:value-parts code)
-  (if (and (cpp? code) (equal? (cpp-kind code) 'with-value))
-      (list (first (cpp-kids code)) (second (cpp-kids code)))
+  (if (and (cpp? code) (%with-value? code))
+      (list (record-ref (cpp-node code) 'statements) (record-ref (cpp-node code) 'value))
       #f))
 
 (define (%to-expr v fn)
   (cond
     [(cpp? v)
-     (when (%cpp-statement? (cpp-kind v))
+     (when (%cpp-statement? v)
        (error (str fn " expects an expression, got a statement")))
      v]
     [(int? v)
      (if (and (>= v -2147483648) (<= v 2147483647))
-         (%make-node 'literal (%int-literal v "") "int" nil nil nil #f 0 "int" v nil nil)
-         (%make-node 'literal (str "int64_t(" (%int-literal v "ll") ")") "int64_t" nil nil nil #f 0 "int64_t" v nil nil))]
+         (%cpp (cpp-node:literal (%int-literal v "")) "int" v)
+         (%cpp (cpp-node:literal (str "int64_t(" (%int-literal v "ll") ")")) "int64_t" v))]
     [(double? v)
-     (%make-node 'literal (%double-literal v) "double" nil nil nil #f 0 "double" #f nil nil)]
+     (%cpp (cpp-node:literal (%double-literal v)) "double" #f)]
     [(bool? v)
-     (%make-node 'literal (if v "true" "false") "bool" nil nil nil #f 0 "bool" #f nil nil)]
+     (%cpp (cpp-node:literal (if v "true" "false")) "bool" #f)]
     [(keyword? v)
      (let* ([s (keyword->string v)]
             [dot (string-search s ".")])
        (if dot
            (let ([struct-name (substring s 0 dot)]
                  [member-name (substring s (+ dot 1))])
-             (%make-node 'name (str "offsetof(" struct-name ", " member-name ")") "" nil nil nil #f 0 "size_t" #f nil nil))
-           (%make-node 'name (%cpp-name-arg v fn) "" nil nil nil #f 0 "" #f nil nil)))]
+             (%cpp (cpp-node:name (str "offsetof(" struct-name ", " member-name ")")) "size_t" #f))
+           (%cpp (cpp-node:name (%cpp-name-arg v fn)) "" #f)))]
     [else
      (let ([hint (cond [(string? v) " (use gen:string for a string literal)"]
                        [(symbol? v) " (use a keyword for a C++ name)"]
@@ -194,9 +260,9 @@
   (cond [(null? v) nil]
         [(not (cpp? v))
          (error (str fn " expects a statement, got " (%to-string v) " (" (%describe-kind v) ")"))]
-        [(equal? (cpp-kind v) 'with-value)
+        [(%with-value? v)
          (error (str fn ": its branches are statements, but this one has a value (gen:value); use gen:? to choose a value"))]
-        [(and (not (%cpp-statement? (cpp-kind v))) (not (%cpp-effectful? (cpp-kind v))))
+        [(and (not (%cpp-statement? v)) (not (%cpp-effectful? v)))
          (error (str fn ": a branch is an expression that does nothing as a statement"))]
         [else v]))
 
@@ -210,18 +276,18 @@
 
 ~ Constructs a C++ name node from a symbol, keyword, or string.
 (define (gen:name name)
-  (%make-node 'name (%cpp-name-arg name "gen:name") "" nil nil nil #f 0 "" #f nil nil))
+  (%cpp (cpp-node:name (%cpp-name-arg name "gen:name")) "" #f))
 
 ~ Constructs a scoped C++ enum member reference node (Type::Member).
 (define (gen:enum type member)
-  (%make-node 'name (str (%cpp-name-arg type "gen:enum") "::" (%cpp-name-arg member "gen:enum")) "" nil nil nil #f 0 "" #f nil nil))
+  (%cpp (cpp-node:name (str (%cpp-name-arg type "gen:enum") "::" (%cpp-name-arg member "gen:enum"))) "" #f))
 
 ~ Constructs an offsetof expression node for a struct and member field.
 (define (gen:offsetof . args)
   (cond [(= (length args) 2)
          (let ([struct-name (%cpp-name-arg (first args) "gen:offsetof")]
                [member-name (%cpp-name-arg (second args) "gen:offsetof")])
-           (%make-node 'name (str "offsetof(" struct-name ", " member-name ")") "" nil nil nil #f 0 "size_t" #f nil nil))]
+           (%cpp (cpp-node:name (str "offsetof(" struct-name ", " member-name ")")) "size_t" #f))]
         [(= (length args) 1)
          (let ([a0 (first args)])
            (if (and (keyword? a0) (number? (string-search (keyword->string a0) ".")))
@@ -235,7 +301,7 @@
   (let* ([t (%type-arg type "gen:sizeof")]
          [text (str "sizeof(" t ")")])
     (cond [(null? rest-size)
-           (%make-node 'name text "" nil nil nil #f 0 "size_t" #f nil nil)]
+           (%cpp (cpp-node:name text) "size_t" #f)]
           [(= (length rest-size) 1)
            (let ([size (first rest-size)])
              (unless (and (int? size) (> size 0))
@@ -245,58 +311,60 @@
                  (error (str text " was said to be " (second known) " before, now " (%to-string size))))
                (unless known
                  (set! %assumed-sizes (cons (list text size) %assumed-sizes))))
-             (%make-node 'name text "" nil nil nil #f 0 "size_t" size nil nil))]
+             (%cpp (cpp-node:name text) "size_t" size))]
           [else (error "gen:sizeof takes a type and an optional size")])))
 
 ~ Constructs a signed 32-bit integer literal node.
 (define (gen:int v)
   (unless (and (int? v) (>= v -2147483648) (<= v 2147483647))
     (error (str "gen:int expects an int in the 32-bit range, got " (%to-string v))))
-  (%make-node 'literal (%int-literal v "") "int" nil nil nil #f 0 "int" v nil nil))
+  (%cpp (cpp-node:literal (%int-literal v "")) "int" v))
 
 ~ Constructs an unsigned 32-bit integer literal node with a 'u' suffix.
 (define (gen:uint v)
   (unless (and (int? v) (>= v 0) (<= v 4294967295))
     (error (str "gen:uint expects an int in the unsigned 32-bit range, got " (%to-string v))))
-  (%make-node 'literal (str v "u") "unsigned" nil nil nil #f 0 "unsigned" v nil nil))
+  (%cpp (cpp-node:literal (str v "u")) "unsigned" v))
 
 ~ Constructs a signed 64-bit integer literal node, formatted as int64_t(...).
 (define (gen:i64 v)
   (unless (int? v)
     (error (str "gen:i64 expects an int, got " (%to-string v))))
   (let ([suffix (if (or (> v 2147483647) (< v -2147483648)) "ll" "")])
-    (%make-node 'literal (str "int64_t(" (%int-literal v suffix) ")") "int64_t" nil nil nil #f 0 "int64_t" v nil nil)))
+    (%cpp (cpp-node:literal (str "int64_t(" (%int-literal v suffix) ")")) "int64_t" v)))
 
 ~ Constructs a double-precision floating-point literal node.
 (define (gen:double v)
   (unless (number? v)
     (error (str "gen:double expects a number, got " (%to-string v))))
-  (%make-node 'literal (%double-literal v) "double" nil nil nil #f 0 "double" #f nil nil))
+  (%cpp (cpp-node:literal (%double-literal v)) "double" #f))
 
 ~ Constructs a boolean literal node ('true' or 'false').
 (define (gen:bool v)
-  (%make-node 'literal (if v "true" "false") "bool" nil nil nil #f 0 "bool" #f nil nil))
+  (%cpp (cpp-node:literal (if v "true" "false")) "bool" #f))
 
 ~ Constructs an escaped C++ string literal node with type const char*.
 (define (gen:string s)
   (unless (string? s)
     (error (str "gen:string expects a string, got " (%to-string s))))
-  (%make-node 'literal (string-escape s) "const char*" nil nil nil #f 0 "const char*" #f nil nil))
+  (%cpp (cpp-node:literal (string-escape s)) "const char*" #f))
 
 ;; ---- Calls, Members & Operators --------------------------------------------
 
 ~ Constructs a function call expression node invoking fn with args.
 (define (gen:call fn . args)
-  (%make-node 'call (%cpp-name-arg fn "gen:call") ""
-              (map (lambda (a) (%to-expr a "gen:call")) args)
-              nil nil #f 0 "" #f nil nil))
+  (%cpp (cpp-node:call (%cpp-name-arg fn "gen:call") (map (lambda (a) (%to-expr a "gen:call")) args)) "" #f))
 
 ~ Constructs a method call expression node invoking obj.name with args.
 (define (gen:method obj name . args)
-  (%make-node 'method (%cpp-name-arg name "gen:method") ""
-              (cons (%to-expr obj "gen:method")
-                    (map (lambda (a) (%to-expr a "gen:method")) args))
-              nil nil #f 0 "" #f nil nil))
+  (%cpp (cpp-node:method (%cpp-name-arg name "gen:method") (%to-expr obj "gen:method") (map (lambda (a) (%to-expr a "gen:method")) args))
+        "" #f))
+
+;; An assembler instruction from its gen:method call build.insn(args...), printed the same way
+(define (%target-insn code)
+  (cases cpp-node (cpp-node code)
+    [(method name object args) (record-with code 'node (cpp-node:target-insn name object args))]
+    [else (error "%target-insn takes a gen:method call")]))
 
 ~ Annotates expression node e with explicit C++ type name type for type checking and overload resolution.
 (define (gen:typed type e)
@@ -311,29 +379,21 @@
 
 ~ Constructs a field access expression node (obj.name).
 (define (gen:field obj name)
-  (%make-node 'field (%cpp-name-arg name "gen:field") ""
-              (list (%to-expr obj "gen:field"))
-              nil nil #f 0 "" #f nil nil))
+  (%cpp (cpp-node:field (%to-expr obj "gen:field") (%cpp-name-arg name "gen:field")) "" #f))
 
 ~ Constructs an array subscript expression node (a[i]).
 (define (gen:index a i)
-  (%make-node 'index "" ""
-              (list (%to-expr a "gen:index") (%to-expr i "gen:index"))
-              nil nil #f 0 "" #f nil nil))
+  (%cpp (cpp-node:index (%to-expr a "gen:index") (%to-expr i "gen:index")) "" #f))
 
 ~ Constructs a functional cast expression node converting e to type.
 (define (gen:cast type e)
   (let* ([t (%type-arg type "gen:cast")]
          [expr (%to-expr e "gen:cast")])
-    (%make-node 'cast "" t
-                (list expr)
-                nil nil #f 0 t (known-number expr) nil nil)))
+    (%cpp (cpp-node:cast t expr) t (known-number expr))))
 
 ~ Constructs a braced initializer list node ({args...}).
 (define (gen:init-list . args)
-  (%make-node 'init-list "" ""
-              (map (lambda (a) (%to-expr a "gen:init-list")) args)
-              nil nil #f 0 "" #f nil nil))
+  (%cpp (cpp-node:init-list (map (lambda (a) (%to-expr a "gen:init-list")) args)) "" #f))
 
 ~ Constructs a ternary conditional expression node (c ? a : b).
 (define (gen:? c a b)
@@ -343,7 +403,7 @@
          [ae (%to-expr a "gen:?")]
          [be (%to-expr b "gen:?")]
          [ctype (if (equal? (cpp-ctype ae) (cpp-ctype be)) (cpp-ctype ae) "")])
-    (%make-node 'ternary "" "" (list ce ae be) nil nil #f 0 ctype #f nil nil))))
+    (%cpp (cpp-node:ternary ce ae be) ctype #f))))
 
 (define (%binary op args)
   (let* ([fn (str "gen:" op)]
@@ -377,7 +437,7 @@
                                                   [(and (equal? op "<<") (>= k1 0) (< k1 64)) (shl k0 k1)]
                                                   [(and (equal? op ">>") (>= k1 0) (< k1 64)) (shr k0 k1)]
                                                   [else #f]))])
-                           (%make-node 'binary op "" (list acc rhs) nil nil #f 0 ctype known nil nil))])
+                           (%cpp (cpp-node:binary op acc rhs) ctype known))])
                   (rest rest-args)))))))
 
 ~ Constructs an addition expression node. When given a single operand, returns the operand itself.
@@ -423,23 +483,27 @@
       (let* ([e (%to-expr a "gen:-")]
              [k (known-number e)]
              [known (and (int? k) (- k))])
-        (%make-node 'unary "-" "" (list e) nil nil #f 0 "" known nil nil))))
+        (%cpp (cpp-node:unary "-" e) "" known))))
 
 ~ Constructs an address-of expression node (&x) typed as const void*.
 (define (gen:address-of x)
-  (%make-node 'unary "&" "" (list (%to-expr x "gen:address-of")) nil nil #f 0 "const void*" #f nil nil))
+  (%cpp (cpp-node:unary "&" (%to-expr x "gen:address-of")) "const void*" #f))
+
+~ Constructs a dereference expression node (*x).
+(define (gen:deref x)
+  (%cpp (cpp-node:unary "*" (%to-expr x "gen:deref")) "" #f))
 
 ~ Constructs a logical NOT unary expression node (!a).
 (define (gen:! a)
   (if (%bool-value a) (%to-expr (not (first (%bool-value a))) "gen:!")
-      (%make-node 'unary "!" "" (list (%to-expr a "gen:!")) nil nil #f 0 "" #f nil nil)))
+      (%cpp (cpp-node:unary "!" (%to-expr a "gen:!")) "" #f)))
 
 ~ Constructs a bitwise NOT unary expression node (~a).
 (define (gen:compl a)
   (let* ([e (%to-expr a "gen:compl")]
          [k (known-number e)]
          [known (and (int? k) (bit-not k))])
-    (%make-node 'unary "~" "" (list e) nil nil #f 0 "" known nil nil)))
+    (%cpp (cpp-node:unary "~" e) "" known)))
 
 ;; ---- Statements & Sequences ------------------------------------------------
 
@@ -455,24 +519,24 @@
             [else
              (let ([has-c? (%cpp-has-comments? a)])
                (cond
-                 [(and (equal? (cpp-kind a) 'with-value) (not has-c?))
+                 [(and (%with-value? a) (not has-c?))
                   (when (or (pair? (rest rem)) (equal? kind 'block))
                     (error (str fn ": argument " idx " is a gen:value whose value would be lost"
                                 (if (equal? kind 'block) " (a gen:block has no value)" " (only the last one gives the sequence's value)"))))
-                  (let* ([inner-seq (first (cpp-kids a))]
-                         [inner-kids (cpp-kids inner-seq)]
-                         [val (second (cpp-kids a))])
+                  (let* ([inner-seq (record-ref (cpp-node a) 'statements)]
+                         [inner-kids (record-ref (cpp-node inner-seq) 'statements)]
+                         [val (record-ref (cpp-node a) 'value)])
                     (loop (rest rem) (+ idx 1) (append seq-kids inner-kids) val))]
-                 [(and (not (%cpp-statement? (cpp-kind a))) (not (%cpp-effectful? (cpp-kind a))))
+                 [(and (not (%cpp-statement? a)) (not (%cpp-effectful? a)))
                   (error (str fn ": argument " idx " is an expression that does nothing as a statement"))]
-                 [(and (equal? (cpp-kind a) 'seq) (not has-c?))
-                  (loop (rest rem) (+ idx 1) (append seq-kids (cpp-kids a)) value)]
+                 [(and (cpp-node:seq? (cpp-node a)) (not has-c?))
+                  (loop (rest rem) (+ idx 1) (append seq-kids (record-ref (cpp-node a) 'statements)) value)]
                  [else
                   (loop (rest rem) (+ idx 1) (append seq-kids (list a)) value)]))]))
-        (if (not value)
-            (%make-node kind "" "" seq-kids nil nil #f 0 "" #f nil nil)
-            (let ([seq-node (%make-node kind "" "" seq-kids nil nil #f 0 "" #f nil nil)])
-              (record-with (%make-node 'with-value "" "" (list seq-node value) nil nil #f 0 (cpp-ctype value) #f nil nil)
+        (let ([seq-node (%cpp (if (equal? kind 'block) (cpp-node:block seq-kids) (cpp-node:seq seq-kids)) "" #f)])
+          (if (not value)
+              seq-node
+              (record-with (%cpp (cpp-node:with-value seq-node value) (cpp-ctype value) #f)
                            'facts (cpp-facts value)))))))
 
 ~ Constructs a sequence of statements executed in order. When the last element is a gen:value, the sequence produces that value.
@@ -492,7 +556,7 @@
         [ee (if (and (pair? maybe-else) (not (null? (first maybe-else))))
                 (%statement-arg (first maybe-else) "gen:if")
                 nil)])
-    (%make-node 'if "" "" (if ee (list ce te ee) (list ce te)) nil nil #f 0 "" #f nil nil))))
+    (%cpp (cpp-node:if ce (if (null? te) #f te) (if (null? ee) #f ee)) "" #f))))
 
 ~ Yields value expr after executing stmts. When used as an operand, the prepended statements are emitted prior to the enclosing statement.
 (define (gen:value first-arg . rest-args)
@@ -501,22 +565,22 @@
          [stmts (take args (- n 1))]
          [expr (last args)]
          [seq (%sequence stmts "gen:value" 'seq)])
-    (when (equal? (cpp-kind seq) 'with-value)
+    (when (%with-value? seq)
       (error "gen:value's statements can't have a value themselves"))
     (let ([val (%to-expr expr "gen:value")])
-      (record-with (%make-node 'with-value "" "" (list seq val) nil nil #f 0 (cpp-ctype val) #f nil nil)
+      (record-with (%cpp (cpp-node:with-value seq val) (cpp-ctype val) #f)
                    'facts (cpp-facts val)))))
 
 ~ Emits a CODEGEN_ASSERT statement node for condition c.
 (define (gen:assert c)
-  (%make-node 'assert "" "" (list (%to-expr c "gen:assert")) nil nil #f 0 "" #f nil nil))
+  (%cpp (cpp-node:assert (%to-expr c "gen:assert")) "" #f))
 
 ~ Emits an assignment statement node from value to target.
 (define (gen:set! target value)
   (let ([t (%to-expr target "gen:set!")])
-    (unless (member? (cpp-kind t) '(local field index name))
+    (unless (cases cpp-node (cpp-node t) [(local _ _) #t] [(field _ _) #t] [(index _ _) #t] [(name _) #t] [else #f])
       (error "gen:set! assigns to a local, a field, an element or a name"))
-    (%make-node 'assign "" "" (list t (%to-expr value "gen:set!")) nil nil #f 0 "" #f nil nil)))
+    (%cpp (cpp-node:assign t (%to-expr value "gen:set!")) "" #f)))
 
 ~ Attaches comments to C++ code or emits a standalone comment statement.
 ~ When provided with :trailing, attaches a trailing line comment to code.
@@ -532,7 +596,7 @@
                   [(null? cur)
                    (if trailing
                        (error "A :trailing comment is about code: (gen:comment :trailing \"text\" code)")
-                       (%make-node 'comment "" "" nil nil nil #f 0 "" #f lines nil))]
+                       (%cpp (cpp-node:comment lines) "" #f))]
                   [(not (null? (rest cur)))
                    (error "gen:comment takes comment lines (strings), then optionally the C++ code they're about")]
                   [(not (cpp? (first cur)))
@@ -551,21 +615,27 @@
 
 (define (%gen-decl name type is-ref? init ctor-args)
   (let* ([t-str (if (and (string? type) (not (equal? type ""))) type "")]
-         [kids (if (null? init) nil (list (%to-expr init "gen:let")))]
+         [init-code (if (null? init) #f (%to-expr init "gen:let"))]
          [ctors (map (lambda (c) (%to-expr c "gen:let")) ctor-args)]
          [ctype (if (not (equal? t-str ""))
                     t-str
-                    (if (pair? kids) (cpp-ctype (first kids)) ""))])
-    (record-with (%make-node 'decl name t-str kids ctors nil is-ref? (%next-id) ctype #f nil nil)
-                 'facts (if (pair? kids) (cpp-facts (first kids)) nil))))
+                    (if init-code (cpp-ctype init-code) ""))])
+    (record-with (%cpp (cpp-node:decl name t-str is-ref? (%next-id) init-code ctors) ctype #f)
+                 'facts (if init-code (cpp-facts init-code) nil))))
 
-(define (%gen-loop-var name)
-  (%make-node 'for name "" nil nil nil #f (%next-id) "" #f nil nil))
+;; A gen:for induction variable, before its loop is built
+(define-record cpp-loop-var (name id type))
 
-(define (%gen-local node)
-  (let ([ctype (if (equal? (cpp-kind node) 'for) "int" (cpp-ctype node))])
-    (record-with (%make-node 'local (cpp-text node) "" nil nil nil #f (cpp-id node) ctype #f nil nil)
-                 'facts (cpp-facts node))))
+(define (%gen-loop-var name . type)
+  (make-cpp-loop-var name (%next-id) (if (null? type) "int" (first type))))
+
+;; The local for a gen:let declaration or a gen:for variable
+(define (%gen-local declared)
+  (if (cpp-loop-var? declared)
+      (%cpp (cpp-node:local (cpp-loop-var-name declared) (cpp-loop-var-id declared)) (cpp-loop-var-type declared) #f)
+      (cases cpp-node (cpp-node declared)
+        [(decl name _ _ id _ _) (record-with (%cpp (cpp-node:local name id) (cpp-ctype declared) #f) 'facts (cpp-facts declared))]
+        [else (error "%gen-local takes a declaration")])))
 
 (define (%gen-let-body decls . body)
   (let ([items (append decls body)])
@@ -573,12 +643,26 @@
 
 (define (%gen-for var from to . body)
   (let ([body-node (%sequence body "gen:for" 'seq)])
-    (when (equal? (cpp-kind body-node) 'with-value)
+    (when (%with-value? body-node)
       (error "A gen:for body has no value"))
-    (record-with var 'kids
-      (list (%to-expr from "gen:for")
-            (%to-expr to "gen:for")
-            body-node))))
+    (%cpp (cpp-node:for (cpp-loop-var-name var) (cpp-loop-var-id var) (%to-expr from "gen:for") (%to-expr to "gen:for") body-node) "" #f)))
+
+(define (%gen-for-each var container . body)
+  (let ([body-node (%sequence body "gen:for-each" 'seq)])
+    (when (%with-value? body-node)
+      (error "A gen:for-each body has no value"))
+    (%cpp (cpp-node:for-each (cpp-loop-var-name var) (cpp-loop-var-id var) (cpp-loop-var-type var) (%to-expr container "gen:for-each") body-node)
+          "" #f)))
+
+~ Emits break; leaving the innermost gen:for or gen:for-each.
+(define (gen:break) (%cpp (cpp-node:exit "break" #f) "" #f))
+
+~ Emits continue; going on with the next iteration of the innermost gen:for or gen:for-each.
+(define (gen:continue) (%cpp (cpp-node:exit "continue" #f) "" #f))
+
+~ Emits return; or return value; leaving the generated function, e.g. a const-prop rule done early.
+(define (gen:return . value)
+  (%cpp (cpp-node:exit "return" (if (null? value) #f (%to-expr (first value) "gen:return"))) "" #f))
 
 (define (%gen-switch e cases)
   (let* ([target-expr (%to-expr e "gen:switch")]
@@ -593,7 +677,7 @@
                         [parsed-body (%statement-arg body "gen:switch")])
                    (make-cpp-case parsed-labels parsed-body)))
                cases)])
-    (%make-node 'switch "" "" (list target-expr) nil parsed-cases #f 0 "" #f nil nil)))
+    (%cpp (cpp-node:switch target-expr parsed-cases) "" #f)))
 
 (define (%comment-split c)
   (let loop ([c c] [wrappers nil])
@@ -685,6 +769,22 @@
             [,i-sym (%gen-local ,loop-var)])
        (%gen-for ,loop-var ,from-var ,to-var ,@body))))
 
+~ Emits a C++ range-for over container, (gen:for-each (x (:type T) container) body...), binding x to a T&
+~ for each element (auto& without a type).
+(define-macro (gen:for-each spec . body)
+  (unless (and (pair? spec) (member? (length spec) '(2 3)) (symbol? (first spec))
+               (or (= (length spec) 2) (and (pair? (second spec)) (equal? (first (second spec)) :type) (= (length (second spec)) 2))))
+    (error "gen:for-each is (gen:for-each (x [(:type T)] container) body...)"))
+  (let ([x-sym (first spec)]
+        [type (if (= (length spec) 3) (second (second spec)) "auto")]
+        [container-expr (last spec)]
+        [container-var (gensym "container")]
+        [loop-var (gensym "loop")])
+    `(let* ([,container-var ,container-expr]
+            [,loop-var (%gen-loop-var ,(symbol->string x-sym) ,(if (symbol? type) (symbol->string type) type))]
+            [,x-sym (%gen-local ,loop-var)])
+       (%gen-for-each ,loop-var ,container-var ,@body))))
+
 ~ Expands a multi-way conditional into nested C++ if/else-if/else statements.
 (define-macro (gen:cond . clauses)
   (if (null? clauses)
@@ -722,42 +822,43 @@
     "else" "enum" "explicit" "extern" "false" "float" "for" "goto" "if" "inline" "int" "long"
     "namespace" "new" "not" "nullptr" "operator" "or" "private" "protected" "public" "return"
     "short" "signed" "sizeof" "static" "struct" "switch" "template" "this" "throw" "true"
-    "try" "typedef" "typename" "union" "unsigned" "using" "virtual" "void" "volatile" "while" "xor"))
+    "try" "typedef" "typename" "union" "unsigned" "using" "virtual" "void" "volatile" "while" "xor"
+    ;; keywords in GNU modes and later standards
+    "typeof" "typeid" "decltype" "asm" "noexcept" "concept" "requires" "char8_t" "co_await" "co_return" "co_yield"))
 
 (define (%precedence e)
-  (case (cpp-kind e)
-    [(literal)
-     (let ([t (cpp-text e)])
-       (if (and (not (equal? t "")) (equal? (substring t 0 1) "-")) 15 16))]
-    [(unary) 15]
-    [(ternary) 2]
-    [(binary)
-     (let ([op (cpp-text e)])
-       (cond [(equal? op "||") 3]
-             [(equal? op "&&") 4]
-             [(equal? op "|") 5]
-             [(equal? op "^") 6]
-             [(equal? op "&") 7]
-             [(or (equal? op "==") (equal? op "!=")) 8]
-             [(or (equal? op "<") (equal? op "<=") (equal? op ">") (equal? op ">=")) 9]
-             [(or (equal? op "<<") (equal? op ">>")) 11]
-             [(or (equal? op "+") (equal? op "-")) 12]
-             [else 13]))]
+  (cases cpp-node (cpp-node e)
+    [(literal text) (if (and (not (equal? text "")) (equal? (substring text 0 1) "-")) 15 16)]
+    [(unary _ _) 15]
+    [(ternary _ _ _) 2]
+    [(binary op _ _)
+     (cond [(equal? op "||") 3]
+           [(equal? op "&&") 4]
+           [(equal? op "|") 5]
+           [(equal? op "^") 6]
+           [(equal? op "&") 7]
+           [(or (equal? op "==") (equal? op "!=")) 8]
+           [(or (equal? op "<") (equal? op "<=") (equal? op ">") (equal? op ">=")) 9]
+           [(or (equal? op "<<") (equal? op ">>")) 11]
+           [(or (equal? op "+") (equal? op "-")) 12]
+           [else 13])]
     [else 16]))
 
 (define (%warns-without-parens parent-op child)
-  (if (not (equal? (cpp-kind child) 'binary))
-      #f
-      (let* ([op (cpp-text child)]
-             [bitwise-parent (or (equal? parent-op "&") (equal? parent-op "|") (equal? parent-op "^"))]
-             [comparison (or (equal? op "==") (equal? op "!=") (equal? op "<")
-                             (equal? op "<=") (equal? op ">") (equal? op ">="))])
-        (or (and (equal? parent-op "||") (equal? op "&&"))
-            (and (equal? parent-op "|") (or (equal? op "&") (equal? op "^")))
-            (and (equal? parent-op "^") (equal? op "&"))
-            (and (or (equal? parent-op "<<") (equal? parent-op ">>"))
-                 (or (equal? op "+") (equal? op "-")))
-            (and bitwise-parent comparison)))))
+  (cases cpp-node (cpp-node child)
+    [(binary op _ _)
+     (let ([bitwise-parent (or (equal? parent-op "&") (equal? parent-op "|") (equal? parent-op "^"))]
+           [comparison (or (equal? op "==") (equal? op "!=") (equal? op "<")
+                           (equal? op "<=") (equal? op ">") (equal? op ">="))])
+       (or (and (equal? parent-op "||") (equal? op "&&"))
+           (and (equal? parent-op "|") (or (equal? op "&") (equal? op "^")))
+           (and (equal? parent-op "^") (equal? op "&"))
+           (and (or (equal? parent-op "<<") (equal? parent-op ">>"))
+                (or (equal? op "+") (equal? op "-")))
+           ;; GCC's -Wparentheses: "suggest parentheses around '-' in operand of '&'" (and for + under & | ^)
+           (and bitwise-parent (or (equal? op "+") (equal? op "-")))
+           (and bitwise-parent comparison)))]
+    [else #f]))
 
 (define (%sanitize-name luna)
   (let* ([base (if (and (>= (string-length luna) 2) (equal? (substring luna 0 2) "#:"))
@@ -790,22 +891,21 @@
 (define (%collect-names n acc)
   (if (or (null? n) (not (cpp? n)))
       acc
-      (let* ([kind (cpp-kind n)]
-             [acc (if (or (equal? kind 'name) (equal? kind 'call))
-                      (let loop ([ids (%extract-identifiers (cpp-text n))] [cur acc])
-                        (if (null? ids)
-                            cur
-                            (loop (rest ids) (if (member? (first ids) cur) cur (cons (first ids) cur)))))
-                      acc)]
-             [acc (foldl (lambda (cur k) (%collect-names k cur)) acc (cpp-kids n))]
-             [acc (foldl (lambda (cur k) (%collect-names k cur)) acc (cpp-ctor-args n))]
-             [acc (foldl (lambda (cur c)
-                           (let* ([cur (foldl (lambda (cur l) (%collect-names l cur)) cur (cpp-case-labels c))]
-                                  [cur (%collect-names (cpp-case-body c) cur)])
-                             cur))
-                         acc
-                         (cpp-cases n))])
-        acc)))
+      (let* ([node (cpp-node n)]
+             [add-identifiers (lambda (text acc)
+                                (let loop ([ids (%extract-identifiers text)] [cur acc])
+                                  (if (null? ids)
+                                      cur
+                                      (loop (rest ids) (if (member? (first ids) cur) cur (cons (first ids) cur))))))]
+             [acc (cases cpp-node node [(name text) (add-identifiers text acc)] [(call fn _) (add-identifiers fn acc)] [else acc])]
+             [acc (foldl (lambda (cur k) (%collect-names k cur)) acc (nth (%node-parts node) 2))])
+        (cases cpp-node node
+          [(decl _ _ _ _ _ ctor-args) (foldl (lambda (cur k) (%collect-names k cur)) acc ctor-args)]
+          [(switch _ cases)
+           (foldl (lambda (cur c)
+                    (%collect-names (cpp-case-body c) (foldl (lambda (cur l) (%collect-names l cur)) cur (cpp-case-labels c))))
+                  acc cases)]
+          [else acc]))))
 
 (define (%in-scope? name scopes)
   (any? (lambda (s) (member? name (first s))) scopes))
@@ -822,6 +922,21 @@
           [else
            (loop (rest cur) (+ i 1) (cons (first cur) acc))])))
 
+;; An expression node with its children replaced, in %node-parts order
+(define (%with-children node kids)
+  (cases cpp-node node
+    [(call fn _) (cpp-node:call fn kids)]
+    [(method name _ _) (cpp-node:method name (first kids) (rest kids))]
+    [(target-insn name _ _) (cpp-node:target-insn name (first kids) (rest kids))]
+    [(field _ name) (cpp-node:field (first kids) name)]
+    [(index _ _) (cpp-node:index (first kids) (second kids))]
+    [(cast type _) (cpp-node:cast type (first kids))]
+    [(unary op _) (cpp-node:unary op (first kids))]
+    [(binary op _ _) (cpp-node:binary op (first kids) (second kids))]
+    [(ternary _ _ _) (cpp-node:ternary (first kids) (second kids) (nth kids 2))]
+    [(init-list _) (cpp-node:init-list kids)]
+    [else node]))
+
 (define (%lift e pre lead trail conditional)
   (let* ([comments (cpp-comments e)]
          [new-lead (if (and (pair? comments) (pair? (first comments)))
@@ -830,93 +945,67 @@
          [new-trail (if (and (pair? comments) (pair? (rest comments)) (pair? (second comments)))
                         (append trail (second comments))
                         trail)]
-         [kind (cpp-kind e)])
+         [node (cpp-node e)])
     (cond
-      [(equal? kind 'with-value)
+      [(cpp-node:with-value? node)
        (if conditional
            (error "This value needs statements to run first, but it's in the conditional part of an &&, || or ?: (they would run unconditionally); bind it with gen:let before the expression")
-           (let* ([stmt (first (cpp-kids e))]
-                  [val (second (cpp-kids e))]
+           (let* ([stmt (record-ref node 'statements)]
+                  [val (record-ref node 'value)]
                   [new-pre (append pre (list stmt))])
              (%lift val new-pre new-lead new-trail #f)))]
-      [(%cpp-statement? kind)
+      [(%cpp-statement? e)
        (error "A statement can't be used as a value")]
       [else
-       (let loop ([kids (cpp-kids e)] [idx 0] [lifted-kids nil] [cur-pre pre] [cur-lead new-lead] [cur-trail new-trail])
-         (if (null? kids)
-             (let* ([copy (record-with e 'comments nil)]
-                    [copy (record-with copy 'kids (reverse lifted-kids))])
-               (list copy cur-pre cur-lead cur-trail))
-             (let* ([kid (first kids)]
-                    [cond? (or conditional
-                               (and (equal? kind 'binary)
-                                    (or (equal? (cpp-text e) "&&") (equal? (cpp-text e) "||"))
-                                    (= idx 1))
-                               (and (equal? kind 'ternary)
-                                    (> idx 0)))]
-                    [res (%lift kid cur-pre cur-lead cur-trail cond?)]
-                    [lifted-k (first res)]
-                    [next-pre (second res)]
-                    [next-lead (nth res 2)]
-                    [next-trail (nth res 3)])
-               (loop (rest kids) (+ idx 1) (cons lifted-k lifted-kids) next-pre next-lead next-trail))))])))
+       ;; the right side of && and || and the branches of ?: only run conditionally
+       (let ([conditional-from (cases cpp-node node
+                                 [(binary op _ _) (if (or (equal? op "&&") (equal? op "||")) 1 #f)]
+                                 [(ternary _ _ _) 1]
+                                 [else #f])])
+         (let loop ([kids (nth (%node-parts node) 2)] [idx 0] [lifted-kids nil] [cur-pre pre] [cur-lead new-lead] [cur-trail new-trail])
+           (if (null? kids)
+               (list (record-with (record-with e 'comments nil) 'node (%with-children node (reverse lifted-kids))) cur-pre cur-lead cur-trail)
+               (let* ([res (%lift (first kids) cur-pre cur-lead cur-trail (or conditional (and conditional-from (>= idx conditional-from))))])
+                 (loop (rest kids) (+ idx 1) (cons (first res) lifted-kids) (second res) (nth res 2) (nth res 3))))))])))
 
 (define (%expression e min-prec parent-op names-map)
-  (let* ([kind (cpp-kind e)]
-         [s (case kind
-              [(name literal) (cpp-text e)]
-              [(local)
-               (let ([it (assoc (cpp-id e) names-map)])
+  (let* ([node (cpp-node e)]
+         [sub (lambda (k prec op) (%expression k prec op names-map))]
+         [arguments (lambda (args) (string-join (map (lambda (k) (sub k 0 "")) args) ", "))]
+         ;; obj. or, for a dereferenced pointer, p->
+         [member-of (lambda (object)
+                      (cases cpp-node (cpp-node object)
+                        [(unary op operand) (if (equal? op "*") (str (sub operand 16 "") "->") (str (sub object 16 "") "."))]
+                        [else (str (sub object 16 "") ".")]))]
+         [s (cases cpp-node node
+              [(name text) text]
+              [(literal text) text]
+              [(local name id)
+               (let ([it (assoc id names-map)])
                  (if (not it)
-                     (error (str "The local '" (cpp-text e) "' is used outside the gen:let (or gen:for) that declares it"))
+                     (error (str "The local '" name "' is used outside the gen:let (or gen:for) that declares it"))
                      (second it)))]
-              [(target-insn)
-               (%expression (record-with e 'kind 'method) min-prec parent-op names-map)]
-              [(call)
-               (let ([args (string-join (map (lambda (k) (%expression k 0 "" names-map)) (cpp-kids e)) ", ")])
-                 (str (cpp-text e) "(" args ")"))]
-              [(method)
-               (let ([obj (%expression (first (cpp-kids e)) 16 "" names-map)]
-                     [args (string-join (map (lambda (k) (%expression k 0 "" names-map)) (rest (cpp-kids e))) ", ")])
-                 (str obj "." (cpp-text e) "(" args ")"))]
-              [(field)
-               (let ([obj (%expression (first (cpp-kids e)) 16 "" names-map)])
-                 (str obj "." (cpp-text e)))]
-              [(index)
-               (let ([arr (%expression (first (cpp-kids e)) 16 "" names-map)]
-                     [idx (%expression (second (cpp-kids e)) 0 "" names-map)])
-                 (str arr "[" idx "]"))]
-              [(cast)
-               (let ([arg (%expression (first (cpp-kids e)) 0 "" names-map)])
-                 (str (cpp-declared-type e) "(" arg ")"))]
-              [(unary)
-               (let* ([k (first (cpp-kids e))]
-                      [is-unary (equal? (cpp-kind k) 'unary)]
-                      [is-neg-lit (and (equal? (cpp-kind k) 'literal)
-                                       (not (equal? (cpp-text k) ""))
-                                       (equal? (substring (cpp-text k) 0 1) "-"))]
-                      [nested (or is-unary is-neg-lit)]
-                      [operand (%expression k 15 "" names-map)])
-                 (str (cpp-text e) (if nested (str "(" operand ")") operand)))]
-              [(binary)
-               (let* ([p (%precedence e)]
-                      [op (cpp-text e)]
-                      [lhs (%expression (first (cpp-kids e)) p op names-map)]
-                      [rhs (%expression (second (cpp-kids e)) (+ p 1) op names-map)])
-                 (str lhs " " op " " rhs))]
-              [(ternary)
-               (let ([c (%expression (first (cpp-kids e)) 3 "" names-map)]
-                     [a (%expression (second (cpp-kids e)) 3 "" names-map)]
-                     [b (%expression (nth (cpp-kids e) 2) 2 "" names-map)])
-                 (str c " ? " a " : " b))]
-              [(init-list)
-               (let ([args (string-join (map (lambda (k) (%expression k 0 "" names-map)) (cpp-kids e)) ", ")])
-                 (str "{" args "}"))]
-              [(with-value)
-               (%expression (second (cpp-kids e)) min-prec parent-op names-map)]
-              [else
-               (error "A statement can't be used as a value")])])
-    (if (equal? kind 'with-value)
+              [(call fn args) (str fn "(" (arguments args) ")")]
+              [(method name object args) (str (member-of object) name "(" (arguments args) ")")]
+              [(target-insn name object args) (str (sub object 16 "") "." name "(" (arguments args) ")")]
+              [(field object name) (str (member-of object) name)]
+              [(index array i) (str (sub array 16 "") "[" (sub i 0 "") "]")]
+              [(cast type value) (str type "(" (sub value 0 "") ")")]
+              [(unary op operand)
+               (let* ([nested (cases cpp-node (cpp-node operand)
+                                [(unary _ _) #t]
+                                [(literal text) (and (not (equal? text "")) (equal? (substring text 0 1) "-"))]
+                                [else #f])]
+                      [text (sub operand 15 "")])
+                 (str op (if nested (str "(" text ")") text)))]
+              [(binary op lhs rhs)
+               (let ([p (%precedence e)])
+                 (str (sub lhs p op) " " op " " (sub rhs (+ p 1) op)))]
+              [(ternary test then else) (str (sub test 3 "") " ? " (sub then 3 "") " : " (sub else 2 ""))]
+              [(init-list items) (str "{" (arguments items) "}")]
+              [(with-value _ value) (sub value min-prec parent-op)]
+              [else (error "A statement can't be used as a value")])])
+    (if (cpp-node:with-value? node)
         s
         (if (or (< (%precedence e) min-prec) (%warns-without-parens parent-op e))
             (str "(" s ")")
@@ -958,9 +1047,9 @@
       (set! level (+ level 1))
       (open-scope)
       (when (and body (not (null? body)))
-        (if (and (equal? (cpp-kind body) 'block)
+        (if (and (cpp-node:block? (cpp-node body))
                  (not (%cpp-has-comments? body)))
-            (for-each statement (cpp-kids body))
+            (for-each statement (record-ref (cpp-node body) 'statements))
             (statement body)))
       (close-scope)
       (set! level (- level 1))
@@ -987,7 +1076,8 @@
                   (make-fn (reverse lifted))
                   (append-trailing first-idx trail)))))))
     (define (if-statement n prefix trailing)
-      (let* ([res (%lift (first (cpp-kids n)) nil nil trailing #f)]
+      (let* ([node (cpp-node n)]
+             [res (%lift (record-ref node 'test) nil nil trailing #f)]
              [cond-node (first res)]
              [pre (second res)]
              [lead (nth res 2)]
@@ -999,13 +1089,13 @@
         (let ([first-idx (length lines)])
           (emit (str prefix "if (" (expr cond-node 0 "") ")"))
           (append-trailing first-idx trail))
-        (braced (second (cpp-kids n)))
-        (when (and (> (length (cpp-kids n)) 2) (not (null? (nth (cpp-kids n) 2))))
-          (let* ([e (nth (cpp-kids n) 2)]
+        (braced (record-ref node 'then))
+        (when (record-ref node 'else)
+          (let* ([e (record-ref node 'else)]
                  [e-comments (cpp-comments e)]
                  [e-lead (if (and (pair? e-comments) (pair? (first e-comments))) (first e-comments) nil)]
                  [e-trail (if (and (pair? e-comments) (pair? (rest e-comments)) (pair? (second e-comments))) (second e-comments) nil)])
-            (if (and (equal? (cpp-kind e) 'if) (null? e-lead))
+            (if (and (cpp-node:if? (cpp-node e)) (null? e-lead))
                 (if-statement e "else " e-trail)
                 (begin
                   (for-each (lambda (c) (emit (if (equal? c "") "//" (str "// " c)))) e-lead)
@@ -1013,37 +1103,37 @@
                   (braced e)))))))
     (define (statement np)
       (let* ([n np]
-             [kind (cpp-kind n)]
              [comments (cpp-comments n)]
              [lead (if (and (pair? comments) (pair? (first comments))) (first comments) nil)]
-             [trail (if (and (pair? comments) (pair? (rest comments)) (pair? (second comments))) (second comments) nil)])
-        (case kind
-          [(comment)
-           (for-each (lambda (c) (emit (if (equal? c "") "//" (str "// " c)))) lead)
+             [trail (if (and (pair? comments) (pair? (rest comments)) (pair? (second comments))) (second comments) nil)]
+             [leading (lambda () (for-each (lambda (c) (emit (if (equal? c "") "//" (str "// " c)))) lead))])
+        (cases cpp-node (cpp-node n)
+          [(comment comment-lines)
+           (leading)
            (let ([first-idx (length lines)])
-             (for-each (lambda (l) (emit (if (equal? l "") "//" (str "// " l)))) (cpp-lines n))
+             (for-each (lambda (l) (emit (if (equal? l "") "//" (str "// " l)))) comment-lines)
              (append-trailing first-idx trail))]
-          [(seq)
-           (for-each (lambda (c) (emit (if (equal? c "") "//" (str "// " c)))) lead)
+          [(seq statements)
+           (leading)
            (let ([first-idx (length lines)])
-             (for-each statement (cpp-kids n))
+             (for-each statement statements)
              (append-trailing first-idx trail))]
-          [(block)
-           (for-each (lambda (c) (emit (if (equal? c "") "//" (str "// " c)))) lead)
+          [(block statements)
+           (leading)
            (let ([first-idx (length lines)])
              (emit "{")
              (append-trailing first-idx trail)
              (set! level (+ level 1))
              (open-scope)
-             (for-each statement (cpp-kids n))
+             (for-each statement statements)
              (close-scope)
              (set! level (- level 1))
              (emit "}"))]
-          [(if)
-           (for-each (lambda (c) (emit (if (equal? c "") "//" (str "// " c)))) lead)
+          [(if _ _ _)
+           (leading)
            (if-statement n "" trail)]
-          [(switch)
-           (with-expressions n (list (first (cpp-kids n)))
+          [(switch value cases)
+           (with-expressions n (list value)
              (lambda (e)
                (emit (str "switch (" (expr (first e) 0 "") ")"))
                (emit "{")
@@ -1060,51 +1150,61 @@
                            (close-scope)
                            (set! level (- level 1))
                            (emit "}"))
-                         (cpp-cases n))
+                         cases)
                (emit "}")))]
-          [(decl)
-           (let ([exprs (append (cpp-kids n) (cpp-ctor-args n))])
-             (with-expressions n exprs
+          [(decl name declared-type ref? id init ctor-args)
+           (let ([inits (if init (list init) nil)])
+             (with-expressions n (append inits ctor-args)
                (lambda (e)
-                 (let* ([dt (cpp-declared-type n)]
-                        [type (str (if (equal? dt "") "auto" dt) (if (cpp-ref? n) "&" ""))]
-                        [var-name (declare (cpp-id n) (cpp-text n))])
-                   (cond [(pair? (cpp-ctor-args n))
-                          (let* ([ctor-e (drop e (length (cpp-kids n)))]
+                 (let* ([type (str (if (equal? declared-type "") "auto" declared-type) (if ref? "&" ""))]
+                        [var-name (declare id name)])
+                   (cond [(pair? ctor-args)
+                          (let* ([ctor-e (drop e (length inits))]
                                  [a (string-join (map (lambda (x) (expr x 0 "")) ctor-e) ", ")])
                             (emit (str type " " var-name "{" a "};")))]
-                         [(pair? (cpp-kids n))
+                         [init
                           (emit (str type " " var-name " = " (expr (first e) 0 "") ";"))]
                          [else
                           (emit (str type " " var-name ";"))])))))]
-          [(assign)
-           (with-expressions n (cpp-kids n)
+          [(assign target value)
+           (with-expressions n (list target value)
              (lambda (e)
                (emit (str (expr (first e) 0 "") " = " (expr (second e) 0 "") ";"))))]
-          [(for)
-           (with-expressions n (list (first (cpp-kids n)) (second (cpp-kids n)))
+          [(for name id from to body)
+           (with-expressions n (list from to)
              (lambda (e)
                (open-scope)
-               (let ([i (declare (cpp-id n) (cpp-text n))])
+               (let ([i (declare id name)])
                  (emit (str "for (int " i " = " (expr (first e) 0 "") "; " i " < " (expr (second e) 0 "") "; ++" i ")"))
-                 (braced (nth (cpp-kids n) 2))
+                 (braced body)
                  (close-scope))))]
-          [(assert)
-           (with-expressions n (cpp-kids n)
+          [(for-each name id type container body)
+           (with-expressions n (list container)
+             (lambda (e)
+               (open-scope)
+               (let ([x (declare id name)])
+                 (emit (str "for (" type "& " x " : " (expr (first e) 0 "") ")"))
+                 (braced body)
+                 (close-scope))))]
+          [(exit text value)
+           (if value
+               (with-expressions n (list value) (lambda (e) (emit (str text " " (expr (first e) 0 "") ";"))))
+               (emit (str text ";")))]
+          [(assert test)
+           (with-expressions n (list test)
              (lambda (e)
                (emit (str "CODEGEN_ASSERT(" (expr (first e) 0 "") ");"))))]
-          [(with-value)
-           (statement (first (cpp-kids n)))
-           (let ([val (second (cpp-kids n))])
-             (when (%cpp-effectful? (cpp-kind val))
-               (statement val)))]
+          [(with-value statements value)
+           (statement statements)
+           (when (%cpp-effectful? value)
+             (statement value))]
           [else
            (let ([no-comments (record-with np 'comments nil)])
              (with-expressions no-comments (list np)
                (lambda (e)
                  (emit (str (expr (first e) 0 "") ";")))))])))
 
-    (if (or (%cpp-statement? (cpp-kind term)) (equal? (cpp-kind term) 'with-value))
+    (if (or (%cpp-statement? term) (%with-value? term))
         (statement term)
         (let* ([res (%lift term nil nil nil #f)]
                [e (first res)]

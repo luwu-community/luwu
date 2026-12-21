@@ -15,7 +15,9 @@
      (gen:build :mov (gen:method cpp:lowering :tvalueMemOp a (gen:offsetof :TValue.tt) (gen:enum :SizeX64 :dword))
                     (gen:? (constant? tag)
                            (gen:call :OperandX64 (gen:cast :int (tag-val tag)))
-                           (gen:method cpp:lowering :memRegTagOp tag)))]))
+                           (gen:method cpp:lowering :memRegTagOp tag)))]
+    [:wasm
+      (wasm:store-tvalue :i32_store a :TValue.tt (wasm:push-tag tag))]))
 
 (define (lower-store-extra a extra)
   (case (current-target)
@@ -26,7 +28,9 @@
          (gen:build :str (gen:method cpp:lowering :tempInt extra) addr)))]
     [:x64
      (gen:build :mov (gen:method cpp:lowering :tvalueMemOp a (gen:offsetof :TValue.extra) (gen:enum :SizeX64 :dword))
-                    (gen:method cpp:lowering :memRegUintOp extra))]))
+                    (gen:method cpp:lowering :memRegUintOp extra))]
+    [:wasm
+      (wasm:store-tvalue :i32_store a :TValue.extra (wasm:push-int extra))]))
 
 (define (lower-store-pointer a val)
   (case (current-target)
@@ -50,7 +54,9 @@
               (gen:block
                 (gen:build :mov value-lhs (reg-op val)))
               (gen:block
-                (gen:assert (gen:! (gen:string "Unsupported instruction form"))))))))]))
+                (gen:assert (gen:! (gen:string "Unsupported instruction form"))))))))]
+    [:wasm
+      (wasm:store-tvalue :i32_store a :TValue.value (wasm:push val))]))
 
 (define (lower-store-double a val)
   (case (current-target)
@@ -75,7 +81,9 @@
               (gen:block
                 (gen:build :vmovsd value-lhs (reg-op val)))
               (gen:block
-                (gen:assert (gen:! (gen:string "Unsupported instruction form"))))))))]))
+                (gen:assert (gen:! (gen:string "Unsupported instruction form"))))))))]
+    [:wasm
+      (wasm:store-tvalue :f64_store a :TValue.value.n (wasm:push-double val))]))
 
 (define (lower-store-int a val)
   (case (current-target)
@@ -97,7 +105,9 @@
             (gen:block
               (gen:build :mov (gen:call :luauRegValueInt (gen:call :vmRegOp a)) (reg-op val)))
             (gen:block
-              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]))
+              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]
+    [:wasm
+      (wasm:store-tvalue :i32_store a :TValue.value (wasm:push-int val))]))
 
 (define (lower-store-int64 a val)
   (case (current-target)
@@ -125,7 +135,9 @@
             (gen:block
               (gen:build :mov (gen:call :luauRegValueInt64 (gen:call :vmRegOp a)) (reg-op val)))
             (gen:block
-              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]))
+              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]
+    [:wasm
+      (wasm:store-tvalue :i64_store a :TValue.value (wasm:push val))]))
 
 (define (lower-store-vector a x y z tag)
   (case (current-target)
@@ -151,7 +163,21 @@
         (gen:method cpp:lowering :storeFloat (gen:call :luauRegValueVector (gen:call :vmRegOp a) 2) z)
         (gen:if (gen:call :HAS_OP_E cpp:inst)
           (gen:block
-            (gen:build :mov (gen:call :luauRegTag (gen:call :vmRegOp a)) (tag-val tag)))))]))
+            (gen:build :mov (gen:call :luauRegTag (gen:call :vmRegOp a)) (tag-val tag)))))]
+    [:wasm
+      (gen:seq
+        (gen:method cpp:lowering :pushTValueBase a)
+        (wasm:push-float x)
+        (gen:build :f32_store (gen:method cpp:lowering :tvalueOffset a (gen:offsetof :TValue.value)))
+        (gen:method cpp:lowering :pushTValueBase a)
+        (wasm:push-float y)
+        (gen:build :f32_store (gen:method cpp:lowering :tvalueOffset a (gen:+ (gen:offsetof :TValue.value) 4)))
+        (gen:method cpp:lowering :pushTValueBase a)
+        (wasm:push-float z)
+        (gen:build :f32_store (gen:method cpp:lowering :tvalueOffset a (gen:+ (gen:offsetof :TValue.value) 8)))
+        (gen:if (gen:call :HAS_OP_E cpp:inst)
+          (gen:block
+            (wasm:store-tvalue :i32_store a :TValue.tt (gen:build :i32_const (tag-val tag))))))]))
 
 (define (lower-store-tvalue a val offset)
   (case (current-target)
@@ -170,7 +196,12 @@
               (gen:block
                 (gen:build :vmovups (gen:index (gen:name :xmmword) (gen:+ (reg-op a) addr-offset)) (reg-op val)))
               (gen:block
-                (gen:assert (gen:! (gen:string "Unsupported instruction form"))))))))]))
+                (gen:assert (gen:! (gen:string "Unsupported instruction form"))))))))]
+    [:wasm
+      (gen:seq
+        (gen:method cpp:lowering :pushTValueBase a)
+        (wasm:push val)
+        (gen:build :v128_store (gen:method cpp:lowering :tvalueOffset a (gen:? (gen:call :HAS_OP_C cpp:inst) (int-val offset) 0))))]))
 
 (define (lower-store-split-tvalue a tag val offset)
   (case (current-target)
@@ -249,4 +280,27 @@
                     (gen:let ([value-lhs (gen:? (gen:== (gen:field a :kind) (gen:enum :IrOpKind :Inst)) (gen:call :OperandX64 (gen:index (gen:name :qword) (gen:+ (gen:+ (reg-op a) (gen:offsetof :TValue.value)) addr-offset))) (gen:call :OperandX64 (gen:call :luauRegValue (gen:call :vmRegOp a))))])
                       (gen:build :mov value-lhs (reg-op val))))
                   (gen:block
-                    (gen:assert (gen:! (gen:string "Unsupported instruction form"))))))))))]))
+                    (gen:assert (gen:! (gen:string "Unsupported instruction form"))))))))))]
+    [:wasm
+      (gen:let ([addr-offset (:type "int") (gen:? (gen:call :HAS_OP_D cpp:inst) (int-val offset) 0)])
+        ;; the value first, by the kind the tag says it has
+        (gen:method cpp:lowering :pushTValueBase a)
+        (gen:if (gen:== (tag-val tag) (gen:name :LUA_TBOOLEAN))
+          (gen:block
+            (wasm:push-int val)
+            (gen:build :i32_store (gen:method cpp:lowering :tvalueOffset a (gen:+ (gen:offsetof :TValue.value) addr-offset))))
+          (gen:if (gen:== (tag-val tag) (gen:name :LUA_TNUMBER))
+            (gen:block
+              (wasm:push-double val)
+              (gen:build :f64_store (gen:method cpp:lowering :tvalueOffset a (gen:+ (gen:offsetof :TValue.value) addr-offset))))
+            (gen:if (gen:== (tag-val tag) (gen:name :LUA_TINTEGER))
+              (gen:block
+                (wasm:push val)
+                (gen:build :i64_store (gen:method cpp:lowering :tvalueOffset a (gen:+ (gen:offsetof :TValue.value) addr-offset))))
+              (gen:block
+                (gen:assert (gen:call :isGCO (tag-val tag)))
+                (wasm:push val)
+                (gen:build :i32_store (gen:method cpp:lowering :tvalueOffset a (gen:+ (gen:offsetof :TValue.value) addr-offset)))))))
+        (gen:method cpp:lowering :pushTValueBase a)
+        (gen:build :i32_const (tag-val tag))
+        (gen:build :i32_store (gen:method cpp:lowering :tvalueOffset a (gen:+ (gen:offsetof :TValue.tt) addr-offset))))]))

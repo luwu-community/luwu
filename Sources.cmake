@@ -114,6 +114,7 @@ target_sources(Luwu.Config PRIVATE
 target_sources(Luwu.CodeGen PRIVATE
     CodeGen/include/Luau/AddressA64.h
     CodeGen/include/Luau/AssemblyBuilderA64.h
+    CodeGen/include/Luau/AssemblyBuilderWasm.h
     CodeGen/include/Luau/AssemblyBuilderX64.h
     CodeGen/include/Luau/CodeAllocationData.h
     CodeGen/include/Luau/CodeAllocator.h
@@ -153,6 +154,7 @@ target_sources(Luwu.CodeGen PRIVATE
     CodeGen/include/luacodegen.h
 
     CodeGen/src/AssemblyBuilderA64.cpp
+    CodeGen/src/AssemblyBuilderWasm.cpp
     CodeGen/src/AssemblyBuilderX64.cpp
     CodeGen/src/CodeAllocator.cpp
     CodeGen/src/CodeBlockUnwind.cpp
@@ -161,6 +163,7 @@ target_sources(Luwu.CodeGen PRIVATE
     CodeGen/src/CodeGenContext.cpp
     CodeGen/src/CodeGenUtils.cpp
     CodeGen/src/CodeGenA64.cpp
+    CodeGen/src/CodeGenWasm.cpp
     CodeGen/src/CodeGenX64.cpp
     CodeGen/src/EmitBuiltinsX64.cpp
     CodeGen/src/EmitCommonX64.cpp
@@ -170,6 +173,7 @@ target_sources(Luwu.CodeGen PRIVATE
     CodeGen/src/IrCallWrapperX64.cpp
     CodeGen/src/IrDump.cpp
     CodeGen/src/IrLoweringA64.cpp
+    CodeGen/src/IrLoweringWasm.cpp
     CodeGen/src/IrLoweringX64.cpp
     CodeGen/src/IrRegAllocA64.cpp
     CodeGen/src/IrRegAllocX64.cpp
@@ -196,6 +200,7 @@ target_sources(Luwu.CodeGen PRIVATE
     CodeGen/src/CodeGenLower.h
     CodeGen/src/CodeGenUtils.h
     CodeGen/src/CodeGenA64.h
+    CodeGen/src/CodeGenWasm.h
     CodeGen/src/CodeGenX64.h
     CodeGen/src/EmitBuiltinsX64.h
     CodeGen/src/EmitCommon.h
@@ -203,6 +208,7 @@ target_sources(Luwu.CodeGen PRIVATE
     CodeGen/src/EmitCommonX64.h
     CodeGen/src/EmitInstructionX64.h
     CodeGen/src/IrLoweringA64.h
+    CodeGen/src/IrLoweringWasm.h
     CodeGen/src/IrLoweringX64.h
     CodeGen/src/IrRegAllocA64.h
     CodeGen/src/IrTranslateBuiltins.h
@@ -212,7 +218,9 @@ target_sources(Luwu.CodeGen PRIVATE
     CodeGen/src/NativeState.h
 
     CodeGen/src/generated/LoweringRulesA64.h
+    CodeGen/src/generated/LoweringRulesWasm.h
     CodeGen/src/generated/LoweringRulesX64.h
+    CodeGen/src/generated/ConstPropRules.h
 )
 
 # Luwu.Analysis Sources

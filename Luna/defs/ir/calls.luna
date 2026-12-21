@@ -4,6 +4,7 @@
   (operands [up :UPn])
   (result :tvalue)
   (class :value)
+  (const-prop (gen:method cp:state :substituteOrRecordVmUpvalueLoad cpp:inst))
   (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: Upvalue read: SET_UPVALUE to the same upvalue slot
   (facts (no-vm-effects))
   (lowering (lower-get-upvalue up)))

@@ -212,12 +212,142 @@ const char* lunaPrelude()
 (define (assoc key alist)
   (cond [(null? alist) #f] [(equal? (first (first alist)) key) (first alist)] [else (assoc key (rest alist))]))
 
-~ Evaluates body with temporary dynamic parameter bindings; bindings are restored on return or error.
+;; ---- Control ---------------------------------------------------------------------
+
+~ Calls (before), (thunk) and (after) in order and returns thunk's value. after also runs when control
+~ leaves thunk early, through an error or a continuation captured outside it, and before runs again
+~ when a continuation captured inside thunk is called from outside it.
+(define (dynamic-wind before thunk after)
+  (before)
+  (%set-winders! (cons (cons before after) (%winders)))
+  (let ([result (thunk)])
+    (%set-winders! (rest (%winders)))
+    (after)
+    result))
+
+;; Moves the dynamic-wind state to target: runs the after thunks of the entries being left (innermost first), then
+;; the before thunks of the entries being entered (outermost first). Each thunk runs with the winders outside its
+;; own entry. The lists share their common tail.
+(define (%wind-to target)
+  (let* ([current (%winders)] [lc (length current)] [lt (length target)]
+         [common (let loop ([a (drop current (max 0 (- lc lt)))] [b (drop target (max 0 (- lt lc)))])
+                   (if (eq? a b) a (loop (rest a) (rest b))))])
+    (let leave ()
+      (unless (eq? (%winders) common)
+        (let ([entry (first (%winders))])
+          (%set-winders! (rest (%winders)))
+          ((rest entry))
+          (leave))))
+    (for-each (lambda (entered)
+                ((first (first entered)))
+                (%set-winders! entered))
+              (let collect ([w target] [acc nil]) (if (eq? w common) acc (collect (rest w) (cons w acc)))))))
+
+;; Called by the machine to resume a continuation captured under different dynamic-wind entries
+(define (%unwind-to k value)
+  (%wind-to (%continuation-winders k))
+  (%continue k value))
+
+~ Evaluates body with temporary dynamic parameter bindings; bindings are restored on return or error,
+~ and swapped back in when a continuation re-enters body.
 (define-macro (parameterize bindings . body)
   (unless (and (list? bindings) (all? (lambda (b) (and (list? b) (= (length b) 2))) bindings))
     (error "parameterize bindings are [parameter-expression value-expression]"))
-  `(%call-with-parameters (list ,@(map (lambda (b) `(list ,(first b) ,(second b))) bindings))
-                         (lambda () ,@body)))
+  `(%parameterize (list ,@(map (lambda (b) `(list ,(first b) ,(second b))) bindings))
+                  (lambda () ,@body)))
+
+(define (%parameterize bindings thunk)
+  (let loop ([bs bindings] [seen nil])
+    (unless (null? bs)
+      (unless (parameter? (first (first bs))) (error "parameterize bindings require a parameter and a value"))
+      (when (member? (first (first bs)) seen) (error "parameterize binds one parameter twice"))
+      (loop (rest bs) (cons (first (first bs)) seen))))
+  ;; Each cell holds a parameter and the value to swap in: the new one inside body, the saved one outside it
+  (let* ([cells (map (lambda (b) (vector (first b) (second b))) bindings)]
+         [swap (lambda ()
+                 (for-each (lambda (cell)
+                             (let ([old ((vector-ref cell 0))])
+                               ((vector-ref cell 0) (vector-ref cell 1))
+                               (vector-set! cell 1 old)))
+                           cells))])
+    (dynamic-wind swap thunk swap)))
+
+;; ---- Errors ----------------------------------------------------------------------
+
+~ What error and syntax-error raise, as builtins' errors are raised too: a message, the irritants after it,
+~ and where it happened. (error-object-text e) and (error-object-location e) give them as strings.
+(define-record error-object (message irritants where))
+
+~ The message and irritants of error object e as display writes them, separated by spaces: what an
+~ uncaught error says.
+(define (error-object-text e) (%error-text (error-object-message e) (error-object-irritants e)))
+
+~ Where error object e happened, as file:line:col ("" when that's unknown).
+(define (error-object-location e) (%location->string (error-object-where e)))
+
+;; The handlers for what's raised in the current dynamic extent, innermost first
+(define %exception-handlers (make-parameter nil))
+
+~ Calls thunk with handler for what's raised in its dynamic extent. The handler is called with what was raised,
+~ in the dynamic environment of the raise except that the handlers outside this one are installed.
+(define (with-exception-handler handler thunk)
+  (parameterize ([%exception-handlers (cons handler (%exception-handlers))]) (thunk)))
+
+(define (%raise obj site continuable?)
+  (let ([handlers (%exception-handlers)])
+    (if (null? handlers)
+        (if (error-object? obj)
+            (%uncaught-error (error-object-text obj) (error-object-where obj))
+            (%uncaught-error (str "Nothing handled the raise of " (%error-text obj nil)) site))
+        (parameterize ([%exception-handlers (rest handlers)])
+          (let ([value ((first handlers) obj)])
+            (if continuable?
+                value
+                (raise (make-error-object "A handler returned from the raise of" (list (if (error-object? obj) (error-object-text obj) obj))
+                                          site))))))))
+
+~ Raises obj to the innermost handler, which can't return. With no handler it's a compile error, which for an
+~ error object is its text at its location.
+(define (raise obj) (%raise obj (%call-site) #f))
+
+~ Raises obj to the innermost handler and returns what it returns.
+(define (raise-continuable obj) (%raise obj (%call-site) #t))
+
+~ Raises an error object for message and the irritants after it, located where error is called.
+(define (error message . irritants) (raise (make-error-object message irritants (%call-site))))
+
+~ In a macro: raises an error object located at the source of datum, or at the element of the macro call
+~ when datum is its position, or else at the macro call.
+(define (syntax-error datum message . more) (raise (make-error-object message more (%syntax-location datum (%call-site)))))
+
+;; Raises an error from a builtin or the machine, for which the machine calls this while a handler is installed
+(define (%raise-native-error message where) (raise (make-error-object message nil where)))
+
+~ Calls thunk, appending " (context)" to the text of an error raised in it.
+(define (with-error-context context thunk)
+  (unless (string? context) (error "with-error-context takes a string and a procedure"))
+  (with-exception-handler
+    (lambda (e)
+      (raise (if (error-object? e) (make-error-object (str (error-object-text e) " (" context ")") nil (error-object-where e)) e)))
+    thunk))
+
+~ (guard (var clause...) body...) evaluates body; when something is raised in it, leaves body's dynamic
+~ extent, binds var to it and evaluates the first cond clause that holds. With none holding, it's raised
+~ again from there.
+~ E.g. (guard (e [(error-object? e) (error-object-text e)]) (risky)).
+(define-macro (guard spec . body)
+  (unless (and (list? spec) (pair? spec) (symbol? (first spec))) (syntax-error 1 "guard is (guard (var clause...) body...)"))
+  (when (null? body) (syntax-error 0 "guard has a body: (guard (var clause...) body...)"))
+  (let* ([k (gensym "guard")] [raised (gensym "raised")] [value (gensym "value")] [clauses (rest spec)]
+         [has-else (and (pair? clauses) (pair? (last clauses)) (equal? (first (last clauses)) 'else))])
+    `((call/cc
+        (lambda (,k)
+          (with-exception-handler
+            (lambda (,raised)
+              (,k (lambda ()
+                    (let ([,(first spec) ,raised])
+                      (cond ,@clauses ,@(if has-else nil `([else (raise ,raised)])))))))
+            (lambda () (let ([,value (begin ,@body)]) (lambda () ,value)))))))))
 
 ;; Pattern compilation uses continuations at expansion time. Each projection is
 ;; evaluated once; clause failure is a thunk, avoiding exponential expansions.
@@ -354,6 +484,144 @@ const char* lunaPrelude()
   (unless (all? (lambda (f) (and (list? f) (= (length f) 2) (symbol? (first f)))) fields)
     (error "record-update fields are [field expression]"))
   `(%record-update ,record (list ,@(map (lambda (f) `(list ',(first f) ,(second f))) fields))))
+
+;; ---- Datatypes -------------------------------------------------------------------
+
+;; Checks up front that andmap's or ormap's lists have the same length, even when f stops it early.
+(define (%same-lengths who lists)
+  (let ([n (length (first lists))])
+    (unless (all? (lambda (l) (= (length l) n)) lists) (error (str who " takes lists of the same length")))
+    lists))
+
+~ Applies f to the elements of one or more lists in order (elementwise across several), stopping
+~ at the first #f result. Returns #f then, else the last result (#t for empty lists).
+~ E.g. (andmap int? xs) or (andmap < xs ys).
+(define (andmap f xs . more)
+  (let loop ([lists (%same-lengths "andmap" (cons xs more))] [result #t])
+    (if (null? (first lists))
+        result
+        (let ([r (apply f (map first lists))])
+          (if r (loop (map rest lists) r) #f)))))
+
+~ Applies f to the elements of one or more lists in order (elementwise across several) and returns
+~ the first result that isn't #f, or #f when there's none. E.g. (ormap string? xs).
+(define (ormap f xs . more)
+  (let loop ([lists (%same-lengths "ormap" (cons xs more))])
+    (if (null? (first lists))
+        #f
+        (let ([r (apply f (map first lists))])
+          (if r r (loop (map rest lists)))))))
+
+~ A predicate that accepts any value, for datatype fields that take anything.
+(define (anything? x) #t)
+
+~ Tests whether x is #f.
+(define (false? x) (equal? x #f))
+
+~ Makes a predicate accepting a value when any of predicates does, e.g. (either int? false?).
+(define (either . predicates)
+  (lambda (x) (ormap (lambda (p) (p x)) predicates)))
+
+~ Makes a predicate accepting a list whose elements all satisfy predicate.
+(define (list-of predicate)
+  (lambda (x) (and (list? x) (andmap predicate x))))
+
+;; The datatypes defined so far, as (name (variant field...)...): what cases checks its clauses against
+(define %datatypes nil)
+
+(define (%datatype-variant-name type variant) (string->symbol (str type ":" variant)))
+
+;; The global holding the set of a datatype's variant record types, for O(1) membership tests
+(define (%datatype-tags-name type) (string->symbol (str "%datatype-tags:" type)))
+
+~ Defines a sum type: (define-datatype name [variant (field predicate)...]...).
+~ Each variant is a record type with its own fields. Creates a constructor (name:variant field...)
+~ that checks every field with its predicate, a predicate for each variant (name:variant? x) and
+~ for the type (name? x). (cases name ...) dispatches on the variants and checks that it covers
+~ all of them.
+(define-macro (define-datatype name . variants)
+  (unless (symbol? name) (syntax-error 1 "define-datatype takes a name: (define-datatype name [variant (field predicate)...]...)"))
+  (when (null? variants) (syntax-error 0 (str "define-datatype " name " needs at least one variant")))
+  (when (assoc name %datatypes) (syntax-error 1 (str "Duplicate define-datatype " name)))
+  (let ([parsed
+         (foldl (lambda (seen v)
+                  (unless (and (list? v) (pair? v) (symbol? (first v)))
+                    (syntax-error v "A datatype variant is [variant (field predicate)...]"))
+                  (when (assoc (first v) seen) (syntax-error v (str "Duplicate variant " (first v) " in define-datatype " name)))
+                  (let ([fields (foldl (lambda (fields f)
+                                         (unless (and (list? f) (= (length f) 2) (symbol? (first f)))
+                                           (syntax-error f "A datatype field is (field predicate)"))
+                                         (when (assoc (first f) fields)
+                                           (syntax-error f (str "Duplicate field " (first f) " in variant " (first v))))
+                                         (append fields (list f)))
+                                       nil (rest v))])
+                    (append seen (list (cons (first v) fields)))))
+                nil variants)])
+    `(begin
+       (set! %datatypes (cons '(,name ,@(map (lambda (v) (cons (first v) (map first (rest v)))) parsed)) %datatypes))
+       ,@(apply append
+           (map (lambda (v)
+                  (let* ([tag (%datatype-variant-name name (first v))] [fields (map first (rest v))])
+                    (list `(define (,tag ,@fields)
+                             ;; checked here rather than in a helper, so a failure points at this define-datatype
+                             ,@(map (lambda (f)
+                                      `(unless (,(second f) ,(first f))
+                                         (error ,(str tag ": " (first f) " has to satisfy " (second f) ", got") ,(first f))))
+                                    (rest v))
+                             (%make-record ',tag ',fields ,@fields))
+                          `(define (,(string->symbol (str tag "?")) x) (record? x ',tag)))))
+                parsed))
+       (define ,(%datatype-tags-name name) (list->set ',(map (lambda (v) (%datatype-variant-name name (first v))) parsed)))
+       (define (,(string->symbol (str name "?")) x)
+         (and (record? x) (set-has? ,(%datatype-tags-name name) (record-type x)))))))
+
+~ Dispatches on the variant of a datatype value:
+~ (cases name expression [(variant field...) body...]... [else body...]).
+~ Binds each named field (_ skips one). Every variant needs a clause unless there is an else,
+~ and an else has to be reachable. A value that isn't the datatype is an error, else or not.
+(define-macro (cases type expression . clauses)
+  (let ([known (assoc type %datatypes)])
+    (unless known (syntax-error 1 (str "cases: " type " isn't a define-datatype")))
+    (let* ([variants (rest known)]
+           [else-clause (and (pair? clauses) (pair? (last clauses)) (equal? (first (last clauses)) 'else) (last clauses))]
+           [variant-clauses (if else-clause (take clauses (- (length clauses) 1)) clauses)]
+           [value (gensym "cases")])
+      (foldl (lambda (seen c)
+               (unless (and (list? c) (>= (length c) 2) (pair? (first c)) (symbol? (first (first c))))
+                 (syntax-error c (if (and (pair? c) (equal? (first c) 'else))
+                                     "cases: [else ...] has to be the last clause"
+                                     "A cases clause is [(variant field...) body...] or [else body...]")))
+               (let* ([pattern (first c)] [variant (assoc (first pattern) variants)])
+                 (unless variant (syntax-error c (str "cases: " (first pattern) " isn't a variant of " type)))
+                 (when (member? (first pattern) seen) (syntax-error c (str "cases: duplicate clause for " (first pattern))))
+                 (unless (= (length (rest pattern)) (length (rest variant)))
+                   (syntax-error c (str "cases: " type ":" (first pattern) " has " (length (rest variant)) " field(s) ("
+                                        (string-join (map symbol->string (rest variant)) " ") ")")))
+                 (cons (first pattern) seen)))
+             nil variant-clauses)
+      (let ([missing (filter (lambda (v) (not (any? (lambda (c) (equal? (first (first c)) (first v))) variant-clauses))) variants)])
+        (when (and (not else-clause) (pair? missing))
+          (syntax-error 0 (str "cases over " type " misses " (string-join (map (lambda (v) (symbol->string (first v))) missing) ", ")
+                               " (handle them or add [else ...])")))
+        (when (and else-clause (null? missing))
+          (syntax-error else-clause (str "cases: every variant of " type " has a clause, so [else ...] is unreachable"))))
+      `(let ([,value ,expression])
+         (cond
+           ,@(map (lambda (c)
+                    (let* ([pattern (first c)] [variant (assoc (first pattern) variants)])
+                      `[(record? ,value ',(%datatype-variant-name type (first pattern)))
+                        (let ,(filter (lambda (b) b)
+                                      (map (lambda (pair)
+                                             (and (not (equal? (first pair) '_)) `[,(first pair) (record-ref ,value ',(second pair))]))
+                                           (zip (rest pattern) (rest variant))))
+                          ,@(rest c))]))
+                  variant-clauses)
+           ;; else is for this type's other variants: anything else is an error, with or without one
+           [else ,(if else-clause
+                      `(if (and (record? ,value) (set-has? ,(%datatype-tags-name type) (record-type ,value)))
+                           (begin ,@(rest else-clause))
+                           (error ,(str "cases: not a " type ":") ,value))
+                      `(error ,(str "cases: not a " type ":") ,value))])))))
 
 ~ Solves dataflow with a deterministic worklist. transfer(node,facts) computes a new fact; dependents(node) gives affected nodes. initial(node) seeds facts.
 (define (worklist-fixpoint nodes dependents transfer initial . limit)

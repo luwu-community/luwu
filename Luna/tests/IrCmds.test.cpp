@@ -74,7 +74,7 @@ TEST_CASE_FIXTURE(IrCmdFixture, "dead_store_facts_and_conditional_sinking")
             "(define-ircmd USED (operands [a :Rn] [n :const-int]) (class :pseudo) (facts (reads (vm-slots a n)) (used-at-exit (vm-slots a n))))\n"
             // A call that clobbers the stack past its results and leaves a known tag in its first one
             "(define-ircmd CALLX (operands [a :Rn] [n :const-int]) (class :effect)\n"
-            "  (facts (reads (vm-slot a)) (writes (vm-slots a n)) (clobbers (vm-slots a :to-top)) (sets-tag (vm-slot a) :LUA_TNUMBER))\n"
+            "  (facts (reads (vm-slot a)) (writes (vm-slots a n)) (clobbers (vm-slots a :to-top)) (sets-tag (vm-slot a) :number))\n"
             "  (lowering (gen:seq)))\n"
             // Unsafe to sink unless its first operand is undef
             "(define-ircmd UPADDR (operands [cl :pointer|:undef]) (result :pointer) (class :value) (flags :deprecated/is-unsafe-to-sink-unless-undef)\n"
@@ -97,7 +97,7 @@ TEST_CASE_FIXTURE(IrCmdFixture, "dead_store_facts_and_conditional_sinking")
           "    IrCmdEffects{}.vm(IrVmEffectKind::Use, 0).vm(IrVmEffectKind::DefRange, 0, 0, {IrEffectCountKind::IntOperand, 1})"
           ".before({IrLocationEffectKind::InvalidateRange, 0, 0, 0, {IrEffectCountKind::IntOperand, 1}})"
           ".clobbersIs({IrVmEffectKind::DefRange, 0, 0, {IrEffectCountKind::Literal, -1}}).setsTag(0, 0, LUA_TNUMBER),");
-    // (sets-tag ...) names lua_Type tags
+    // (sets-tag ...) names VM tags, as lua_Type constants
     CHECK(effects.find("#include \"lua.h\"") != std::string::npos);
     CHECK(effects.find("inline constexpr int kMaxIrTagEffects = 1;") != std::string::npos);
 
@@ -228,15 +228,18 @@ TEST_CASE_FIXTURE(IrCmdFixture, "facts_generate_the_effects_table")
             "(define-ircmd STORES (operands [a :Rn|:pointer] [tag :tag] [val :int] [offset :const-int]) (class :effect)\n"
             "  (facts (writes (tvalue a offset :split) tag val)) (lowering (gen:seq)))\n"
             // Buffers and allocations
-            "(define-ircmd BUFW (operands [a :pointer] [b :int] [v :int]) (class :effect) (facts (writes (buffer a b 4) v)) (heap-effects :may-gc) (lowering (gen:seq)))\n"
+            "(define-ircmd BUFW (operands [a :pointer] [b :int] [v :int]) (class :effect) (facts (writes (buffer a b :i32) v)) (heap-effects :may-gc) (lowering (gen:seq)))\n"
             "(define-ircmd ALLOC (operands [a :int]) (result :pointer) (class :value) (facts (allocates :buffer-data)) (lowering 0))\n"
+            // Heap facts are for constant propagation: alone or next to VM facts, they leave the effects as they were
+            "(define-ircmd HEAPR (operands [a :pointer]) (result :pointer) (class :value)\n"
+            "  (facts (reads (heap :table-array :table-size)) (allocates :object)) (lowering 0))\n"
             "(define-ircmd CHK (operands [a :tag] [b :const-tag] [fail :block]) (class :guard) (facts (establishes (tag-of a) b)) (lowering (gen:seq)))\n"
             // Kills, and results recomputed from an operand
             "(define-ircmd DEAD (operands [a :Rn] [n :const-int]) (class :pseudo) (facts (no-vm-effects) (kills (vm-slots a n))))\n"
             "(define-ircmd TONUM (operands [a :int]) (result :double) (class :value) (lowering 0.0))\n"
             "(define-ircmd TOINT (operands [a :double]) (result :int) (class :value) (facts (rematerialize-from a :via TONUM)) (lowering 0))\n"
             // Class defaults and overrides
-            "(define-ircmd UPV (operands [a :Rn]) (class :effect) (facts (no-vm-effects)) (lowering (gen:seq)))\n"
+            "(define-ircmd UPV (operands [a :Rn]) (class :effect) (facts (no-vm-effects) (writes (heap :upvalue))) (lowering (gen:seq)))\n"
             "(define-ircmd JMP (operands [a :block]) (class :terminator) (lowering (gen:seq)))\n"
             "(define-ircmd LOOP (operands [a :block]) (class :terminator) (dead-store :visit) (lowering (gen:seq)))");
     requireOk();
@@ -268,6 +271,7 @@ TEST_CASE_FIXTURE(IrCmdFixture, "facts_generate_the_effects_table")
           ".after({IrLocationEffectKind::RestoreFromStore, 0, 0, 2, {}}).deadStoreEngineIs(IrDeadStoreEngine::StoreSplitTvalue).storeHint(0, 2, IrValueKind::Unknown),");
     CHECK(entry("BUFW") == "    IrCmdEffects{}.writesAllocation(0).mayGcIs(),");
     CHECK(entry("ALLOC") == "    IrCmdEffects{}.deadStoreIs(IrDeadStoreKind::Allocation),");
+    CHECK(entry("HEAPR") == "    IrCmdEffects{},");
     CHECK(entry("CHK") == "    IrCmdEffects{}.deadStoreEngineIs(IrDeadStoreEngine::CheckTag),");
     CHECK(entry("DEAD") == "    IrCmdEffects{}.vmNone().killsIs({IrVmEffectKind::DefRange, 0, 0, {IrEffectCountKind::IntOperand, 1}}),");
     CHECK(entry("TOINT") == "    IrCmdEffects{}.after({IrLocationEffectKind::Rematerialize, 0, 0, 0, {}, IrCmd::TONUM}),");
@@ -364,8 +368,22 @@ TEST_CASE_FIXTURE(IrCmdFixture, "fact_and_effect_errors")
         {"several invalidations", cmd("[a :Rn] [b :Rn]", "(facts (writes (vm-slot a) (vm-slot b)))"),
             "C writes several locations; add one (may-write (vm-slots ...)) covering them"},
         {"no-vm-effects with reads", cmd("[a :Rn]", "(facts (no-vm-effects) (reads (vm-slot a)))"), "C has (no-vm-effects) but reads or writes VM registers"},
-        {"establishes", cmd("[a :tag]", "(facts (establishes a a))"), "(establishes (tag-of <operand>) <tag operand>)"},
-        {"allocates twice", cmd("[a :int]", "(facts (allocates :buffer-data) (allocates :buffer-data))"), "(allocates :buffer-data), once"},
+        {"establishes", cmd("[a :tag]", "(facts (establishes a a))"), "(establishes (tag-of <operand>) <tag operand>|:<tag>), once"},
+        {"allocates twice", cmd("[a :int]", "(facts (allocates :buffer-data) (allocates :buffer-data))"), "(allocates :buffer-data) appears once"},
+        {"allocates something else", cmd("[a :int]", "(facts (allocates :closure))"), "(allocates :buffer-data) or (allocates :object)"},
+        {"pure twice", cmd("[a :int]", "(facts (pure) (pure))", ":value"), "(pure) takes nothing and appears once"},
+        {"pure with reads", cmd("[a :int]", "(facts (pure) (reads (heap :table-array)))", ":value"),
+            "(pure) can't go with facts about what the command reads, writes, allocates or establishes"},
+        {"pure with an allocation", cmd("[a :int]", "(facts (pure) (allocates :object))", ":value"), "(pure) can't go with facts"},
+        {"pure in a branch", cmd("[a :const-int]", "(facts (when (= a 1) (pure)))", ":value"), "(pure ...) can't be inside when/cond"},
+        {"pure effect", cmd("[a :int]", "(facts (pure))"), "C: (pure) is for :value commands without heap-effects"},
+        {"pure with heap-effects", "(define-ircmd C (operands [a :int]) (result :int) (class :value) (facts (pure)) (heap-effects :may-gc) (lowering 0))\n",
+            "C: (pure) is for :value commands without heap-effects"},
+        // Heap facts
+        {"unknown heap region", cmd("[a :int]", "(facts (reads (heap :stack)))"), "(heap :<region>...) names regions: :table-array"},
+        {"heap facts don't describe registers", cmd("[a :Rn]", "(facts (reads (heap :table-array)))"),
+            "C can have VM register operands, so it needs (reads ...)/(writes ...) facts"},
+        {"heap is read or written", cmd("[a :int]", "(facts (may-write (heap :upvalue)))"), "may-write doesn't take heap regions; use reads or writes"},
         // Conditions
         {"condition on a non-constant", cmd("[a :Rn] [n :int]", "(facts (when (= n 1) (reads (vm-slot a))))"),
             "Conditions compare constant operands; 'n' has to be :const-int or :const-uint"},
@@ -380,7 +398,7 @@ TEST_CASE_FIXTURE(IrCmdFixture, "fact_and_effect_errors")
         {"captures one register", cmd("[a :Rn]", "(facts (reads (vm-slot a)) (captures (vm-slots a 2)))"), "captures takes (vm-slot r)"},
         {"kills registers", cmd("[a :Rn]", "(facts (reads (vm-slot a)) (kills (tvalue a)))"), "kills takes (vm-slot r) or (vm-slots r count)"},
         {"clobbers registers", cmd("[a :Rn]", "(facts (reads (vm-slot a)) (clobbers (tvalue a)))"), "clobbers takes (vm-slot r) or (vm-slots r count)"},
-        {"sets-tag names a lua_Type tag", cmd("[a :Rn]", "(facts (writes (vm-slot a)) (sets-tag (vm-slot a) :number))"), "(sets-tag (vm-slot r) :LUA_T<tag>)"},
+        {"sets-tag names a VM tag", cmd("[a :Rn]", "(facts (writes (vm-slot a)) (sets-tag (vm-slot a) :LUA_TNUMBER))"), "(sets-tag (vm-slot r) :<tag>) takes a VM tag"},
         {"rematerialize needs a result", cmd("[a :double]", "(facts (rematerialize-from a :via C))"), "C has no result to rematerialize"},
         {"rematerialize names a command", "(define-ircmd C (operands [a :double]) (result :int) (class :value) (facts (rematerialize-from a :via NOPE)) (lowering 0))\n",
             "C: (rematerialize-from ... :via NOPE) names no define-ircmd"},

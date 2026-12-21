@@ -161,7 +161,60 @@
                       (gen:method cpp:lowering :jumpOrAbortOnUndefNoFinalize (gen:enum :ConditionX64 :Below) fail cpp:index cpp:next fresh-label)))
                   (gen:block
                     (gen:assert (gen:! (gen:string "Unsupported instruction form"))))))
-              (gen:method cpp:lowering :finalizeTargetLabel fail cpp:index fresh-label)))))]))
+              (gen:method cpp:lowering :finalizeTargetLabel fail cpp:index fresh-label)))))]
+    [:wasm
+      (gen:let ([min-offset (:type "int") (int-val min)]
+                [max-offset (:type "int") (int-val max)])
+        (gen:assert (gen:< min-offset max-offset))
+        ;; the guard value must be an exact integer: the one the offset holds, or its own truncation
+        (gen:if (gen:! (gen:== (gen:field exact :kind) (gen:enum :IrOpKind :Undef)))
+          (gen:block
+            (gen:if (offset-converts-guard-value? offset exact)
+              (gen:block (wasm:push-int offset))
+              (gen:block
+                (wasm:push-double exact)
+                (gen:build :i32_trunc_sat_f64_s)))
+            (gen:build :f64_convert_i32_s)
+            (wasm:push-double exact)
+            (gen:build :f64_ne)
+            (wasm:branch-if fail)))
+        (gen:if (gen:== (gen:field offset :kind) (gen:enum :IrOpKind :Inst))
+          ;; the access ends at offset + max, summed as unsigned 64-bit numbers so a negative offset is past any length; with
+          ;; min < 0 its start, offset + min, must not wrap below 0 either
+          (gen:block
+            (gen:if (gen:>= min-offset 0)
+              (gen:block
+                (wasm:push-int offset)
+                (gen:build :i64_extend_i32_u)
+                (gen:build :i64_const (gen:cast "int64_t" max-offset)))
+              (gen:block
+                (wasm:push-int offset)
+                (gen:build :i32_const min-offset)
+                (gen:build :i32_add)
+                (gen:build :i64_extend_i32_u)
+                (gen:build :i64_const (gen:cast "int64_t" (gen:- max-offset min-offset)))))
+            (gen:build :i64_add)
+            (wasm:push buffer)
+            (wasm:load :i32_load :Buffer.len)
+            (gen:build :i64_extend_i32_u)
+            (gen:build :i64_gt_u)
+            (wasm:branch-if fail))
+          (gen:if (gen:== (gen:field offset :kind) (gen:enum :IrOpKind :Constant))
+            (gen:block
+              (gen:let ([const-offset (:type "int") (int-val offset)])
+                ;; a merged check's access can start before the offset, and that start must not fall before the buffer
+                (gen:if (gen:|| (gen:< const-offset 0) (gen:< (gen:+ const-offset min-offset) 0)
+                                (gen:>= (gen:+ (gen:cast "unsigned" const-offset) (gen:cast "unsigned" max-offset)) (gen:cast "unsigned" (gen:name :INT_MAX))))
+                  (gen:block (wasm:jump fail))
+                  (gen:block
+                    (wasm:push buffer)
+                    (wasm:load :i32_load :Buffer.len)
+                    (gen:build :i32_const (gen:+ const-offset max-offset))
+                    (gen:build :i32_lt_u)
+                    (wasm:branch-if fail)))))
+            (gen:block
+              (gen:assert (gen:! (gen:string "Unsupported instruction form")))
+              (wasm:unsupported)))))]))
 
 (define (lower-buffer-readi8 a b tag)
   (case (current-target)
@@ -173,7 +226,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :dword) cpp:index (gen:init-list a b)))
-        (gen:build :movsx (result-reg) (gen:index (gen:name :byte) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag)))))]))
+        (gen:build :movsx (result-reg) (gen:index (gen:name :byte) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag)))))]
+    [:wasm
+      (gen:seq (wasm:push-buffer-address a b) (gen:build :i32_load8_s (wasm:buffer-offset tag)) (wasm:set-result))]))
 
 (define (lower-buffer-readu8 a b tag)
   (case (current-target)
@@ -185,7 +240,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :dword) cpp:index (gen:init-list a b)))
-        (gen:build :movzx (result-reg) (gen:index (gen:name :byte) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag)))))]))
+        (gen:build :movzx (result-reg) (gen:index (gen:name :byte) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag)))))]
+    [:wasm
+      (gen:seq (wasm:push-buffer-address a b) (gen:build :i32_load8_u (wasm:buffer-offset tag)) (wasm:set-result))]))
 
 (define (lower-buffer-writei8 a b val tag)
   (case (current-target)
@@ -197,7 +254,9 @@
     [:x64
       (gen:seq
         (gen:let ([value (gen:? (gen:== (gen:field val :kind) (gen:enum :IrOpKind :Inst)) (gen:call :OperandX64 (gen:call :byteReg (reg-op val))) (gen:call :OperandX64 (gen:cast "int8_t" (int-val val))))])
-          (gen:build :mov (gen:index (gen:name :byte) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag))) value)))]))
+          (gen:build :mov (gen:index (gen:name :byte) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag))) value)))]
+    [:wasm
+      (gen:seq (wasm:push-buffer-address a b) (wasm:push-int val) (gen:build :i32_store8 (wasm:buffer-offset tag)))]))
 
 (define (lower-buffer-readi16 a b tag)
   (case (current-target)
@@ -209,7 +268,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :dword) cpp:index (gen:init-list a b)))
-        (gen:build :movsx (result-reg) (gen:index (gen:name :word) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag)))))]))
+        (gen:build :movsx (result-reg) (gen:index (gen:name :word) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag)))))]
+    [:wasm
+      (gen:seq (wasm:push-buffer-address a b) (gen:build :i32_load16_s (wasm:buffer-offset tag)) (wasm:set-result))]))
 
 (define (lower-buffer-readu16 a b tag)
   (case (current-target)
@@ -221,7 +282,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :dword) cpp:index (gen:init-list a b)))
-        (gen:build :movzx (result-reg) (gen:index (gen:name :word) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag)))))]))
+        (gen:build :movzx (result-reg) (gen:index (gen:name :word) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag)))))]
+    [:wasm
+      (gen:seq (wasm:push-buffer-address a b) (gen:build :i32_load16_u (wasm:buffer-offset tag)) (wasm:set-result))]))
 
 (define (lower-buffer-writei16 a b val tag)
   (case (current-target)
@@ -233,7 +296,9 @@
     [:x64
       (gen:seq
         (gen:let ([value (gen:? (gen:== (gen:field val :kind) (gen:enum :IrOpKind :Inst)) (gen:call :OperandX64 (gen:call :wordReg (reg-op val))) (gen:call :OperandX64 (gen:cast "int16_t" (int-val val))))])
-          (gen:build :mov (gen:index (gen:name :word) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag))) value)))]))
+          (gen:build :mov (gen:index (gen:name :word) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag))) value)))]
+    [:wasm
+      (gen:seq (wasm:push-buffer-address a b) (wasm:push-int val) (gen:build :i32_store16 (wasm:buffer-offset tag)))]))
 
 (define (lower-buffer-readi32 a b tag)
   (case (current-target)
@@ -245,7 +310,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :dword) cpp:index (gen:init-list a b)))
-        (gen:build :mov (result-reg) (gen:index (gen:name :dword) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag)))))]))
+        (gen:build :mov (result-reg) (gen:index (gen:name :dword) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag)))))]
+    [:wasm
+      (gen:seq (wasm:push-buffer-address a b) (gen:build :i32_load (wasm:buffer-offset tag)) (wasm:set-result))]))
 
 (define (lower-buffer-writei32 a b val tag)
   (case (current-target)
@@ -257,7 +324,9 @@
     [:x64
       (gen:seq
         (gen:let ([value (gen:? (gen:== (gen:field val :kind) (gen:enum :IrOpKind :Inst)) (gen:call :OperandX64 (reg-op val)) (gen:call :OperandX64 (int-val val)))])
-          (gen:build :mov (gen:index (gen:name :dword) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag))) value)))]))
+          (gen:build :mov (gen:index (gen:name :dword) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag))) value)))]
+    [:wasm
+      (gen:seq (wasm:push-buffer-address a b) (wasm:push-int val) (gen:build :i32_store (wasm:buffer-offset tag)))]))
 
 (define (lower-buffer-readf32 a b tag)
   (case (current-target)
@@ -269,7 +338,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :SizeX64 :xmmword) cpp:index))
-        (gen:build :vmovss (result-reg) (gen:index (gen:name :dword) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag)))))]))
+        (gen:build :vmovss (result-reg) (gen:index (gen:name :dword) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag)))))]
+    [:wasm
+      (gen:seq (wasm:push-buffer-address a b) (gen:build :f32_load (wasm:buffer-offset tag)) (wasm:set-result))]))
 
 (define (lower-buffer-writef32 a b val tag)
   (case (current-target)
@@ -280,7 +351,9 @@
             (gen:build :str temp addr))))]
     [:x64
       (gen:seq
-        (gen:method cpp:lowering :storeFloat (gen:index (gen:name :dword) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag))) val))]))
+        (gen:method cpp:lowering :storeFloat (gen:index (gen:name :dword) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag))) val))]
+    [:wasm
+      (gen:seq (wasm:push-buffer-address a b) (wasm:push-float val) (gen:build :f32_store (wasm:buffer-offset tag)))]))
 
 (define (lower-buffer-readf64 a b tag)
   (case (current-target)
@@ -292,7 +365,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :SizeX64 :xmmword) cpp:index))
-        (gen:build :vmovsd (result-reg) (gen:index (gen:name :qword) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag)))))]))
+        (gen:build :vmovsd (result-reg) (gen:index (gen:name :qword) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag)))))]
+    [:wasm
+      (gen:seq (wasm:push-buffer-address a b) (gen:build :f64_load (wasm:buffer-offset tag)) (wasm:set-result))]))
 
 (define (lower-buffer-writef64 a b val tag)
   (case (current-target)
@@ -312,7 +387,9 @@
             (gen:block
               (gen:build :vmovsd (gen:index (gen:name :qword) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag))) (reg-op val)))
             (gen:block
-              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]))
+              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]
+    [:wasm
+      (gen:seq (wasm:push-buffer-address a b) (wasm:push-double val) (gen:build :f64_store (wasm:buffer-offset tag)))]))
 
 (define (lower-buffer-readi64 a b tag)
   (case (current-target)
@@ -324,7 +401,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :SizeX64 :qword) cpp:index))
-        (gen:build :mov (result-reg) (gen:index (gen:name :qword) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag)))))]))
+        (gen:build :mov (result-reg) (gen:index (gen:name :qword) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag)))))]
+    [:wasm
+      (gen:seq (wasm:push-buffer-address a b) (gen:build :i64_load (wasm:buffer-offset tag)) (wasm:set-result))]))
 
 (define (lower-buffer-writei64 a b val tag)
   (case (current-target)
@@ -344,4 +423,6 @@
             (gen:block
               (gen:build :mov (gen:index (gen:name :qword) (gen:method cpp:lowering :bufferAddrOp a b (tag-val tag))) (reg-op val)))
             (gen:block
-              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]))
+              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]
+    [:wasm
+      (gen:seq (wasm:push-buffer-address a b) (wasm:push-int64 val) (gen:build :i64_store (wasm:buffer-offset tag)))]))

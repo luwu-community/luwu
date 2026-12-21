@@ -6,6 +6,7 @@
 #include "Luau/IrData.h"
 #include "Luau/generated/IrCmdInfo.h"
 
+#include <math.h>
 #include <optional>
 
 namespace Luau
@@ -123,6 +124,21 @@ void applySubstitutions(IrFunction& function, IrInst& inst);
 
 // Compare numbers using IR condition value
 bool compare(double a, double b, IrCondition cond);
+// Whether 1 / v is exact: v is a power of two, in a range where its reciprocal stays one
+inline bool hasExactReciprocal(double v)
+{
+    int exp = 0;
+    return frexp(v, &exp) == 0.5 && exp >= -1000 && exp <= 1000;
+}
+
+inline bool hasExactReciprocal(float v)
+{
+    int exp = 0;
+    return frexpf(v, &exp) == 0.5f && exp >= -1000 && exp <= 1000;
+}
+
+bool compare(int a, int b, IrCondition cond);
+bool compare(int64_t a, int64_t b, IrCondition cond);
 
 // Perform constant folding on instruction at index
 // For most instructions, successful folding results in a IrCmd::SUBSTITUTE

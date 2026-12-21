@@ -23,6 +23,7 @@ struct Rope;
 struct Vector;
 struct Table;
 struct Parameter;
+struct Continuation;
 struct Syntax;
 struct BytecodeFunction;
 struct Upvalue;
@@ -73,6 +74,7 @@ enum class ValueKind
     Table,
     Set,
     Parameter,
+    Continuation, // a captured continuation (call/cc)
     Unassigned, // a letrec name before its value is computed
     Syntax,     // a syntax object (syntax-case)
 };
@@ -94,6 +96,7 @@ struct Value
         Vector* vector;
         Table* table;
         Parameter* parameter;
+        const Continuation* continuation;
         const Syntax* syntax;
         const GcCell* gcCell;
     };
@@ -122,7 +125,7 @@ struct Value
         return (kind == ValueKind::Pair || kind == ValueKind::Closure || kind == ValueKind::Macro ||
                 kind == ValueKind::Builtin || kind == ValueKind::Record || kind == ValueKind::String ||
                 kind == ValueKind::Vector || kind == ValueKind::Table || kind == ValueKind::Set ||
-                kind == ValueKind::Parameter || kind == ValueKind::Syntax)
+                kind == ValueKind::Parameter || kind == ValueKind::Continuation || kind == ValueKind::Syntax)
             ? gcCell
             : nullptr;
     }
@@ -130,7 +133,10 @@ struct Value
     bool isNil() const { return kind == ValueKind::Nil; }
     bool isPair() const { return kind == ValueKind::Pair; }
     bool isNumber() const { return kind == ValueKind::Int || kind == ValueKind::Double; }
-    bool isProcedure() const { return kind == ValueKind::Closure || kind == ValueKind::Builtin || kind == ValueKind::Parameter; }
+    bool isProcedure() const
+    {
+        return kind == ValueKind::Closure || kind == ValueKind::Builtin || kind == ValueKind::Parameter || kind == ValueKind::Continuation;
+    }
     bool isMacro() const { return kind == ValueKind::Macro; }
     bool isSyntax() const { return kind == ValueKind::Syntax; }
     // Only #f is false; nil (the empty list) is true, as in Scheme
@@ -301,9 +307,21 @@ struct Closure : GcCell
     void markChildren(std::vector<const GcCell*>& worklist) const override;
 };
 
-// A primitive. Builtins don't call back into the evaluator; `apply`, which does, is handled by the machine.
+// Builtins that the machine carries out itself, because they change its control state
+enum class MachineOp : uint8_t
+{
+    None,
+    Apply,
+    CallCC,
+    Continue, // resumes a continuation without running dynamic-wind thunks
+    CallSite, // where the running procedure was called from (%call-site)
+};
+
+// A primitive. Builtins don't call back into the evaluator; `apply` and the other machine ops, which do, are handled
+// by the machine.
 struct Builtin : GcCell
 {
+    MachineOp machineOp = MachineOp::None;
     std::string name;
     std::string syntax, desc; // its --describe entry, when it has one
     int minArgs = 0;

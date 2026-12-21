@@ -30,7 +30,21 @@
                 (gen:build :lea (x64:scoped-reg tmp) (gen:index (gen:name :addr) (gen:+ (gen:+ (x64:reg :rBase) (x64:scoped-reg tmp)) (gen:* (gen:call :vmRegOp ra) (gen:sizeof "TValue")))))
                 (gen:build :mov (gen:index (gen:name :qword) (gen:+ (x64:reg :rState) (gen:offsetof :lua_State.top))) (x64:scoped-reg tmp)))
               (gen:block
-                (gen:assert (gen:! (gen:string "Unsupported instruction form"))))))))]))
+                (gen:assert (gen:! (gen:string "Unsupported instruction form"))))))))]
+    [:wasm
+      ;; L->top = &ra[count]
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:push-tvalue-address ra)
+        (gen:if (gen:== (gen:field count :kind) (gen:enum :IrOpKind :Constant))
+          (gen:block
+            (gen:build :i32_const (gen:* (int-val count) (gen:sizeof "TValue"))))
+          (gen:block
+            (wasm:push count)
+            (gen:build :i32_const (gen:name :kTValueSizeLog2))
+            (gen:build :i32_shl)))
+        (gen:build :i32_add)
+        (gen:build :i32_store (gen:offsetof :lua_State.top)))]))
 
 (define (lower-interrupt pc)
   (case (current-target)
@@ -54,7 +68,23 @@
             (gen:build :jcc (gen:enum :ConditionX64 :NotEqual) self)
             (gen:block
               (gen:let ([resume (gen:build :setLabel)])
-                (gen:method (gen:field cpp:lowering :interruptHandlers) :push_back (gen:init-list self pcpos resume)))))))]))
+                (gen:method (gen:field cpp:lowering :interruptHandlers) :push_back (gen:init-list self pcpos resume)))))))]
+    [:wasm
+      ;; with an interrupt callback set, the module's interrupt helper calls it; a yield leaves the function
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:load :i32_load :lua_State.global)
+        (wasm:load :i32_load :global_State.cb.interrupt)
+        (gen:build :if_)
+        (gen:build :local_get (wasm:local :rState))
+        (gen:build :local_get (wasm:local :rCode))
+        (gen:build :i32_const (uint-val pc))
+        (gen:build :call (gen:field (gen:field cpp:lowering :helpers) :wasmInterrupt))
+        (gen:build :if_)
+        (wasm:exit :kWasmExitNoContinueVm)
+        (gen:build :end)
+        (wasm:update-base)
+        (gen:build :end))]))
 
 (define (lower-check-gc)
   (case (current-target)
@@ -77,7 +107,24 @@
             (gen:build :setLabel skip))))]
     [:x64
       (gen:seq
-        (gen:call :callStepGc cpp:regs cpp:build))]))
+        (gen:call :callStepGc cpp:regs cpp:build))]
+    [:wasm
+      ;; a GC step runs once the heap grows past the threshold
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:load :i32_load :lua_State.global)
+        (wasm:load :i32_load :global_State.totalbytes)
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:load :i32_load :lua_State.global)
+        (wasm:load :i32_load :global_State.GCthreshold)
+        (gen:build :i32_ge_u)
+        (gen:build :if_)
+        (gen:build :local_get (wasm:local :rState))
+        (gen:build :i32_const 1)
+        (wasm:call-native :NativeContext.luaC_step (:i32 :i32) (:i32))
+        (gen:build :drop)
+        (wasm:update-base)
+        (gen:build :end))]))
 
 (define (lower-close-upvals ra)
   (case (current-target)
@@ -119,7 +166,24 @@
               (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) (x64:reg :rState))
               (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) tmp2)
               (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.luaF_close))))))
-          (gen:build :setLabel skip)))]))
+          (gen:build :setLabel skip)))]
+    [:wasm
+      ;; closes the open upvalues at ra and above, if the newest one is
+      (gen:let ([up (wasm:temp :i32)])
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:load :i32_load :lua_State.openupval)
+        (gen:build :local_tee up)
+        (gen:build :if_)
+        (wasm:push-tvalue-address ra)
+        (gen:build :local_get up)
+        (wasm:load :i32_load :UpVal.v)
+        (gen:build :i32_le_u)
+        (gen:build :if_)
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:push-tvalue-address ra)
+        (wasm:call-native :NativeContext.luaF_close (:i32 :i32) ())
+        (gen:build :end)
+        (gen:build :end))]))
 
 (define (lower-capture ra kind)
   (case (current-target)
@@ -128,7 +192,9 @@
         (gen:seq))]
     [:x64
       (gen:seq
-        (gen:seq))]))
+        (gen:seq))]
+    [:wasm
+      (gen:seq)]))
 
 (define (lower-setlist pc ra rb count index-op known-size)
   (case (current-target)
@@ -140,7 +206,9 @@
       (gen:seq
         (gen:method cpp:regs :assertAllFree)
         (gen:let ([size (:type "int") (gen:? (gen:== (gen:field known-size :kind) (gen:enum :IrOpKind :Undef)) (gen:- 1) (gen:cast "int" (uint-val known-size)))])
-          (gen:call :emitInstSetList cpp:regs cpp:build (gen:call :vmRegOp ra) (gen:call :vmRegOp rb) (int-val count) (uint-val index-op) size)))]))
+          (gen:call :emitInstSetList cpp:regs cpp:build (gen:call :vmRegOp ra) (gen:call :vmRegOp rb) (int-val count) (uint-val index-op) size)))]
+    [:wasm
+      (wasm:fallback :NativeContext.executeSETLIST pc)]))
 
 (define (lower-coverage pc)
   (case (current-target)
@@ -171,7 +239,25 @@
           (gen:build :sal (x64:scoped-reg tmp2) 8)
           (gen:build :movzx (x64:scoped-reg tmp3) (gen:index (gen:name :byte) (x64:scoped-reg tmp1)))
           (gen:build :or_ (x64:scoped-reg tmp3) (x64:scoped-reg tmp2))
-          (gen:build :mov (gen:index (gen:name :dword) (x64:scoped-reg tmp1)) (x64:scoped-reg tmp3))))]))
+          (gen:build :mov (gen:index (gen:name :dword) (x64:scoped-reg tmp1)) (x64:scoped-reg tmp3))))]
+    [:wasm
+      ;; the instruction's hit count (in its upper 24 bits) goes up until it would overflow
+      (gen:let ([hits (wasm:temp :i32)]
+                [next (wasm:temp :i32)])
+        (gen:build :local_get (wasm:local :rCode))
+        (gen:build :local_get (wasm:local :rCode))
+        (gen:build :i32_load (gen:* (uint-val pc) (gen:sizeof "Instruction")))
+        (gen:build :local_tee hits)
+        (gen:build :i32_const 256)
+        (gen:build :i32_add)
+        (gen:build :local_set next)
+        (gen:build :local_get hits)
+        (gen:build :local_get next)
+        (gen:build :local_get next)
+        (gen:build :i32_const 0)
+        (gen:build :i32_lt_s)
+        (gen:build :select)
+        (gen:build :i32_store (gen:* (uint-val pc) (gen:sizeof "Instruction"))))]))
 
 (define (lower-findupval ra)
   (case (current-target)
@@ -189,4 +275,10 @@
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) (x64:reg :rState))
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) (gen:call :luauRegAddress (gen:call :vmRegOp ra)))
           (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.luaF_findupval))))
-          (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :rax) cpp:index))))]))
+          (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :rax) cpp:index))))]
+    [:wasm
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:push-tvalue-address ra)
+        (wasm:call-native :NativeContext.luaF_findupval (:i32 :i32) (:i32))
+        (wasm:set-result))]))

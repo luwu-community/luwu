@@ -8,7 +8,50 @@
         (gen:set! (gen:field cpp:lowering :error) (gen:| (gen:field cpp:lowering :error) (gen:! (gen:call :emitBuiltin cpp:build (gen:field cpp:lowering :function) cpp:regs (uint-val bfid) (gen:call :vmRegOp ra) (gen:call :vmRegOp arg) (int-val nresults))))))]
     [:x64
       (gen:seq
-        (gen:call :emitBuiltin cpp:regs cpp:build (uint-val bfid) (gen:call :vmRegOp ra) (gen:call :vmRegOp arg) (int-val nresults)))]))
+        (gen:call :emitBuiltin cpp:regs cpp:build (uint-val bfid) (gen:call :vmRegOp ra) (gen:call :vmRegOp arg) (int-val nresults)))]
+    [:wasm
+      ;; math.frexp and math.modf, with their out parameter in the free slot at L->top
+      (gen:let ([n (wasm:temp :f64)])
+        (gen:if (gen:|| (gen:== (uint-val bfid) (gen:name :LBF_MATH_FREXP)) (gen:== (uint-val bfid) (gen:name :LBF_MATH_MODF)))
+          (gen:block
+            (gen:assert (gen:|| (gen:== (int-val nresults) 1) (gen:== (int-val nresults) 2)))
+            (gen:build :local_get (wasm:local :rBase))
+            (gen:build :f64_load (gen:cast "uint32_t" (gen:+ (gen:* (gen:call :vmRegOp arg) (gen:sizeof "TValue")) (gen:offsetof :TValue.value.n))))
+            (gen:build :local_get (wasm:local :rState))
+            (wasm:load :i32_load :lua_State.top)
+            (gen:if (gen:== (uint-val bfid) (gen:name :LBF_MATH_FREXP))
+              (gen:block (wasm:call-native :NativeContext.libm_frexp (:f64 :i32) (:f64)))
+              (gen:block (wasm:call-native :NativeContext.libm_modf (:f64 :i32) (:f64))))
+            (gen:build :local_set n)
+            ;; frexp: the fraction, then the exponent; modf: the integer part, then the fraction
+            (gen:build :local_get (wasm:local :rBase))
+            (gen:if (gen:== (uint-val bfid) (gen:name :LBF_MATH_FREXP))
+              (gen:block (gen:build :local_get n))
+              (gen:block
+                (gen:build :local_get (wasm:local :rState))
+                (wasm:load :i32_load :lua_State.top)
+                (gen:build :f64_load 0)))
+            (gen:build :f64_store (gen:cast "uint32_t" (gen:+ (gen:* (gen:call :vmRegOp ra) (gen:sizeof "TValue")) (gen:offsetof :TValue.value.n))))
+            (gen:build :local_get (wasm:local :rBase))
+            (gen:build :i32_const (gen:name :LUA_TNUMBER))
+            (gen:build :i32_store (gen:cast "uint32_t" (gen:+ (gen:* (gen:call :vmRegOp ra) (gen:sizeof "TValue")) (gen:offsetof :TValue.tt))))
+            (gen:if (gen:== (int-val nresults) 2)
+              (gen:block
+                (gen:build :local_get (wasm:local :rBase))
+                (gen:if (gen:== (uint-val bfid) (gen:name :LBF_MATH_FREXP))
+                  (gen:block
+                    (gen:build :local_get (wasm:local :rState))
+                    (wasm:load :i32_load :lua_State.top)
+                    (gen:build :i32_load 0)
+                    (gen:build :f64_convert_i32_s))
+                  (gen:block (gen:build :local_get n)))
+                (gen:build :f64_store (gen:cast "uint32_t" (gen:+ (gen:* (gen:+ (gen:call :vmRegOp ra) 1) (gen:sizeof "TValue")) (gen:offsetof :TValue.value.n))))
+                (gen:build :local_get (wasm:local :rBase))
+                (gen:build :i32_const (gen:name :LUA_TNUMBER))
+                (gen:build :i32_store (gen:cast "uint32_t" (gen:+ (gen:* (gen:+ (gen:call :vmRegOp ra) 1) (gen:sizeof "TValue")) (gen:offsetof :TValue.tt)))))))
+          (gen:block
+            (gen:assert (gen:! (gen:string "Missing wasm lowering")))
+            (wasm:unsupported))))]))
 
 (define (lower-invoke-fastcall bfid ra arg args arg3 nparams nresults)
   (case (current-target)
@@ -91,7 +134,50 @@
               (gen:method func :alloc (gen:enum :SizeX64 :qword))
               (gen:build :mov (x64:scoped-reg func) (gen:index (gen:name :qword) (gen:+ (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.luauF_table)) (gen:* (uint-val bfid) (gen:sizeof "luau_FastFunction")))))
               (gen:method call-wrap :call (gen:method func :release))
-              (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :eax) cpp:index))))))]))
+              (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :eax) cpp:index))))))]
+    [:wasm
+      ;; luauF_table[bfid](L, ra, arg, nresults, args, nparams), with a third argument copied to L->top along with args
+      (gen:seq
+        (gen:if (gen:! (gen:== (gen:field arg3 :kind) (gen:enum :IrOpKind :Undef)))
+          (gen:block
+            (gen:assert (gen:== (int-val nparams) 3))
+            (gen:build :local_get (wasm:local :rState))
+            (wasm:load :i32_load :lua_State.top)
+            (wasm:load-tvalue :v128_load args :TValue.value)
+            (gen:build :v128_store 0)
+            (gen:build :local_get (wasm:local :rState))
+            (wasm:load :i32_load :lua_State.top)
+            (wasm:load-tvalue :v128_load arg3 :TValue.value)
+            (gen:build :v128_store (gen:sizeof "TValue"))))
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:push-tvalue-address ra)
+        (wasm:push-tvalue-address arg)
+        (gen:build :i32_const (int-val nresults))
+        (gen:if (gen:! (gen:== (gen:field arg3 :kind) (gen:enum :IrOpKind :Undef)))
+          (gen:block
+            (gen:build :local_get (wasm:local :rState))
+            (wasm:load :i32_load :lua_State.top))
+          (gen:if (gen:|| (gen:== (gen:field args :kind) (gen:enum :IrOpKind :VmReg)) (gen:== (gen:field args :kind) (gen:enum :IrOpKind :VmConst)))
+            (gen:block (wasm:push-tvalue-address args))
+            (gen:block
+              (gen:assert (gen:== (gen:field args :kind) (gen:enum :IrOpKind :Undef)))
+              (gen:build :i32_const 0))))
+        (gen:if (gen:== (int-val nparams) (gen:name :LUA_MULTRET))
+          ;; the arguments after arg, up to L->top
+          (gen:block
+            (gen:build :local_get (wasm:local :rState))
+            (wasm:load :i32_load :lua_State.top)
+            (gen:build :local_get (wasm:local :rBase))
+            (gen:build :i32_sub)
+            (gen:build :i32_const (gen:cast "int32_t" (gen:* (gen:+ (gen:call :vmRegOp ra) 1) (gen:sizeof "TValue"))))
+            (gen:build :i32_sub)
+            (gen:build :i32_const (gen:name :kTValueSizeLog2))
+            (gen:build :i32_shr_u))
+          (gen:block (gen:build :i32_const (int-val nparams))))
+        (wasm:call-native-at (gen:+ (gen:offsetof :NativeContext.luauF_table) (gen:* (uint-val bfid) (gen:sizeof "luau_FastFunction")))
+                             (:i32 :i32 :i32 :i32 :i32 :i32) (:i32))
+        (wasm:set-result)
+        (wasm:update-base))]))
 
 (define (lower-invoke-libm func a b)
   (case (current-target)
@@ -150,4 +236,20 @@
                   (gen:block
                     (gen:method call-wrap :addArgument (gen:enum :SizeX64 :xmmword) (gen:method cpp:lowering :memRegDoubleOp b) b))))))
           (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:call :getNativeContextOffset (uint-val func)))))
-          (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :xmm0) cpp:index))))]))
+          (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :xmm0) cpp:index))))]
+    [:wasm
+      (gen:if (gen:call :HAS_OP_C cpp:inst)
+        (gen:block
+          (wasm:push-double a)
+          (gen:if (gen:? (gen:== (gen:field b :kind) (gen:enum :IrOpKind :Constant)) (gen:== (gen:field (gen:method (gen:field cpp:lowering :function) :constOp b) :kind) (gen:enum :IrConstKind :Int)) (gen:== (gen:call :getCmdValueKind (gen:field (gen:method (gen:field cpp:lowering :function) :instOp b) :cmd)) (gen:enum :IrValueKind :Int)))
+            (gen:block
+              (wasm:push-int b)
+              (wasm:call-native-at (gen:call :getNativeContextOffset (uint-val func)) (:f64 :i32) (:f64)))
+            (gen:block
+              (wasm:push-double b)
+              (wasm:call-native-at (gen:call :getNativeContextOffset (uint-val func)) (:f64 :f64) (:f64))))
+          (wasm:set-result))
+        (gen:block
+          (wasm:push-double a)
+          (wasm:call-native-at (gen:call :getNativeContextOffset (uint-val func)) (:f64) (:f64))
+          (wasm:set-result)))]))

@@ -17,7 +17,7 @@
   (operands [ra :Rn] [rb :Rn])
   (class :effect)
   (heap-effects :invalidates-safe-env :may-gc :reenters-vm)
-  (facts (reads (vm-slot rb)) (writes (vm-slot ra)) (sets-tag (vm-slot ra) :LUA_TNUMBER))
+  (facts (reads (vm-slot rb)) (writes (vm-slot ra)) (establishes (tag-of ra) :number))
   (lowering (lower-do-len ra rb)))
 
 ~ Lookup a value in TValue of any type using a key of any type
@@ -60,6 +60,7 @@
   (operands [tag :tag])
   (result :pointer)
   (class :value)
+  (facts (pure))
   (lowering (lower-get-type tag)))
 
 ~ Returns the string name of a type either from a __type metatable field or just based on the tag, alternative for typeof(x)
@@ -70,4 +71,6 @@
   (class :value)
   (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: Reads VM register: STORE_TAG/STORE_TVALUE/etc. to the same VM register
   (facts (reads (vm-slot ra)))
+  ;; CMP_SPLIT_TVALUE and JUMP_EQ_POINTER check that the register is still the one read (Luwu: from upstream 0.751)
+  (const-prop (cp:record-register-read))
   (lowering (lower-get-typeof ra)))

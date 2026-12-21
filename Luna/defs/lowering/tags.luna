@@ -68,7 +68,9 @@
           (gen:build :jmp exit)
           (gen:build :setLabel save-one)
           (gen:build :mov (result-reg) 1)
-          (gen:build :setLabel exit)))]))
+          (gen:build :setLabel exit)))]
+    [:wasm
+      (gen:seq (wasm:push-falsy tag val) (wasm:set-result))]))
 
 (define (lower-cmp-tag a b cond)
   (case (current-target)
@@ -115,7 +117,14 @@
             (gen:build :test (reg-op a) (reg-op a)))
           (gen:block
             (gen:build :cmp (gen:method cpp:lowering :memRegTagOp a) (tag-val b))))
-        (gen:build :setcc (gen:call :getConditionInt (gen:call :conditionOp cond)) (gen:call :byteReg (result-reg))))]))
+        (gen:build :setcc (gen:call :getConditionInt (gen:call :conditionOp cond)) (gen:call :byteReg (result-reg))))]
+    [:wasm
+      (gen:seq
+        (gen:assert (gen:|| (gen:== (gen:call :conditionOp cond) (gen:enum :IrCondition :Equal)) (gen:== (gen:call :conditionOp cond) (gen:enum :IrCondition :NotEqual))))
+        (wasm:push-tag-of a)
+        (wasm:push-tag-of b)
+        (wasm:compare-int cond)
+        (wasm:set-result))]))
 
 (define (lower-jump-if-truthy a if-true if-false)
   (case (current-target)
@@ -135,7 +144,12 @@
     [:x64
       (gen:seq
         (gen:call :jumpIfTruthy cpp:build (gen:call :vmRegOp a) (label-of if-true) (label-of if-false))
-        (gen:method cpp:lowering :jumpOrFallthrough (block-of if-false) cpp:next))]))
+        (gen:method cpp:lowering :jumpOrFallthrough (block-of if-false) cpp:next))]
+    [:wasm
+      (gen:seq
+        (wasm:push-falsy-register a)
+        (wasm:branch-if if-false)
+        (wasm:jump-or-fallthrough if-true))]))
 
 (define (lower-jump-if-falsy a if-false if-true)
   (case (current-target)
@@ -155,4 +169,9 @@
     [:x64
       (gen:seq
         (gen:call :jumpIfFalsy cpp:build (gen:call :vmRegOp a) (label-of if-false) (label-of if-true))
-        (gen:method cpp:lowering :jumpOrFallthrough (block-of if-true) cpp:next))]))
+        (gen:method cpp:lowering :jumpOrFallthrough (block-of if-true) cpp:next))]
+    [:wasm
+      (gen:seq
+        (wasm:push-falsy-register a)
+        (wasm:branch-if if-false)
+        (wasm:jump-or-fallthrough if-true))]))

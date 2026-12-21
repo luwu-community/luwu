@@ -6,6 +6,7 @@
   (operands [cond-val :tvalue] [lhs :tvalue] [rhs :tvalue])
   (result :tvalue)
   (class :value)
+  (facts (selects (truthy cond-val) lhs rhs) (simplifies :folding [(same? lhs rhs) lhs]))
   (lowering (lower-select-if-truthy cond-val lhs rhs)))
 
 ~ Perform a TValue comparison, supported conditions are LessEqual, Less and Equal
@@ -33,6 +34,11 @@
   (operands [tag-a :tag] [tag-b :tag] [val-a :any] [val-b :any] [cond :cond])
   (result :int)
   (class :value)
+  (const-prop
+    (gen:let ([tag-a-value (:type "uint8_t") (gen:? (cp:kind? tag-a :Constant) (gen:method cp:function :tagOp tag-a) (cp:tag tag-a))]
+              [tag-b-value (:type "uint8_t") (gen:? (cp:kind? tag-b :Constant) (gen:method cp:function :tagOp tag-b) (cp:tag tag-b))])
+      (gen:if (gen:&& (gen:== tag-a-value (gen:name :LUA_TSTRING)) (gen:== tag-b-value (gen:name :LUA_TSTRING)))
+              (cp:typename-compare val-a val-b (lambda (x t) (cp:replace :CMP_TAG x t cond))))))
   (lowering (lower-cmp-split-tvalue tag-a tag-b val-a val-b cond)))
 
 ~ Jump if tags are equal
@@ -43,7 +49,7 @@
 (define-ircmd JUMP_EQ_TAG
   (operands [a :tag|:Rn] [b :tag] [if-eq :block] [if-ne :block])
   (class :terminator)
-  (facts (reads (tvalue a :tag)))
+  (facts (reads (tvalue a :tag)) (branches (tag= a b) if-eq if-ne))
   (lowering (lower-jump-eq-tag a b if-eq if-ne)))
 
 ~ Perform a conditional jump based on the result of double comparison
@@ -57,6 +63,7 @@
   (target-specific [:x64 [a :Rn]])
   (class :terminator)
   (location-tracking :none)
+  (facts (branches (compare a b cond) if-true if-false))
   (lowering (lower-jump-cmp-num a b cond if-true if-false)))
 
 ~ Perform a conditional jump based on the result of float comparison
@@ -67,6 +74,7 @@
 (define-ircmd JUMP_CMP_FLOAT
   (operands [a :float] [b :float] [cond :cond] [if-true :block] [if-false :block])
   (class :terminator)
+  (facts (branches (compare a b cond) if-true if-false))
   (lowering (lower-jump-cmp-float a b cond if-true if-false)))
 
 ~ Perform jump based on a numerical loop condition (step > 0 ? idx <= limit : limit <= idx)
@@ -78,6 +86,22 @@
 (define-ircmd JUMP_FORN_LOOP_COND
   (operands [idx :double] [limit :double] [step :double] [loop :block] [exit :block])
   (class :terminator)
+  (const-prop
+    (gen:let ([step-value (:type "std::optional<double>") (gen:method cp:function :asDoubleOp (cp:known-value step))])
+      (gen:if step-value
+        (gen:let ([idx-value (:type "std::optional<double>") (gen:method cp:function :asDoubleOp (cp:known-value idx))]
+                  [limit-value (:type "std::optional<double>") (gen:method cp:function :asDoubleOp (cp:known-value limit))]
+                  [up (:type "bool") (gen:> (gen:deref step-value) 0)])
+          ;; a known index and limit pick the branch; otherwise the loop condition is a comparison, which way round the step says
+          (gen:if (gen:&& idx-value limit-value)
+                  (gen:if (gen:? up
+                                 (gen:call :compare (gen:deref idx-value) (gen:deref limit-value) (gen:enum :IrCondition :NotLessEqual))
+                                 (gen:call :compare (gen:deref limit-value) (gen:deref idx-value) (gen:enum :IrCondition :NotLessEqual)))
+                          (cp:replace :JUMP exit)
+                          (cp:replace :JUMP loop))
+                  (gen:if up
+                          (cp:replace :JUMP_CMP_NUM idx limit (gen:method cp:build :cond (gen:enum :IrCondition :NotLessEqual)) exit loop)
+                          (cp:replace :JUMP_CMP_NUM limit idx (gen:method cp:build :cond (gen:enum :IrCondition :NotLessEqual)) exit loop)))))))
   (lowering (lower-jump-forn-loop-cond idx limit step loop exit)))
 
 ~ Guard against a falsy tag+value
@@ -91,6 +115,7 @@
   (class :guard)
   (location-tracking :none)
   (dead-store :live-ins-no-exit-sync)
+  (facts (checks (truthy tag val) fail))
   (lowering (lower-check-truthy tag val fail)))
 
 ~ Guard against executing in unsafe environment, exits to VM on check failure
@@ -99,6 +124,7 @@
 (define-ircmd CHECK_SAFE_ENV
   (operands [fail :block|:vmexit|:undef])
   (class :guard)
+  (facts (establishes (safe-env)))
   (lowering (lower-check-safe-env fail)))
 
 ~ Guard against index overflowing the table array size
@@ -109,6 +135,30 @@
 (define-ircmd CHECK_ARRAY_SIZE
   (operands [table :pointer] [size :int] [fail :block|:vmexit|:undef])
   (class :guard)
+  (const-prop
+    (gen:let ([array-index (:type "std::optional<int>") (gen:method cp:function :asIntOp (cp:known-value size))])
+      ;; negative indices jump to the fallback, so the check isn't needed
+      (gen:if (gen:&& array-index (gen:< (gen:deref array-index) 0)) (gen:seq (cp:replace :JUMP fail) (cp:done)))
+      ;; the size of a table made in this function is known
+      (gen:if (gen:&& array-index (cp:kind? table :Inst))
+        (gen:let ([known-size (:type "const int*") (gen:method (gen:field cp:state :instArraySize) :find (gen:field table :index))])
+          (gen:if (gen:&& known-size (gen:>= (gen:deref known-size) 0))
+                  (gen:seq (gen:if (gen:< (gen:cast "unsigned" (gen:deref array-index)) (gen:cast "unsigned" (gen:deref known-size)))
+                                   (cp:remove-guard fail)
+                                   (cp:replace :JUMP fail))
+                           (cp:done)))))
+      (gen:for-each (prev-idx (:type "uint32_t") (gen:field cp:state :checkArraySizeCache))
+        (gen:let ([prev (:ref) (cp:instruction prev-idx)])
+          ;; a check of the same table and index, or of a larger constant index, covers this one
+          (gen:if (gen:&& (gen:== (gen:call :OP_A prev) table)
+                          (gen:|| (gen:== (gen:call :OP_B prev) size)
+                                  (gen:&& (cp:kind? size :Constant) (cp:kind? (gen:call :OP_B prev) :Constant)
+                                          (gen:< (gen:cast "unsigned" (gen:method cp:function :intOp size))
+                                                 (gen:cast "unsigned" (gen:method cp:function :intOp (gen:call :OP_B prev)))))))
+                  (gen:seq (cp:remove-guard fail) (cp:done)))))
+      ;; (from the hand-written pass) TODO: it should be possible to update the previous check with a higher bound if both are
+      ;; against a constant
+      (cp:record-in :checkArraySizeCache)))
   (lowering (lower-check-array-size table size fail)))
 
 ~ Guard against the result of number comparison being false
@@ -119,4 +169,5 @@
 (define-ircmd CHECK_CMP_NUM
   (operands [a :double] [b :double] [cond :cond] [fail :block|:vmexit|:undef])
   (class :guard)
+  (facts (checks (compare a b cond) fail))
   (lowering (lower-check-cmp-num a b cond fail)))

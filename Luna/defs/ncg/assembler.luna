@@ -80,7 +80,7 @@
 
 (define (gen:build insn . args)
   (let* ([name (string->symbol (keyword->string insn))]
-         [call (record-with (apply gen:method cpp:build insn args) 'kind 'target-insn)]
+         [call (%target-insn (apply gen:method cpp:build insn args))]
          [types (map cpp-type (rest (nth (gen:parts call) 2)))]
          [declared (and (current-target) (%instruction-of (current-target) name))])
     (%check-instruction name types)

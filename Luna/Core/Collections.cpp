@@ -70,27 +70,6 @@ void installCollections(Evaluator& ev)
         Value v; v.kind = ValueKind::Parameter; v.parameter = gcAlloc<Parameter>(); v.parameter->value = a[0]; return v;
     }, "(make-parameter initial)", "Creates a parameter: (p) reads it and (p value) updates its current binding.");
     def("parameter?", 1, 1, [](const Args& a, const SExpr&) { return Value::boolean(a[0].kind == ValueKind::Parameter); }, "(parameter? value)", "Tests for a parameter.");
-    def("%call-with-parameters", 2, 2, [&ev](const Args& a, const SExpr& c) {
-        Args bindings = listArg(a[0], c);
-        Evaluator::Roots saved(ev);
-        std::set<Parameter*> seen;
-        Args parameters, values;
-        for (const Value& b : bindings)
-        {
-            Args pair = listArg(b, c);
-            if (pair.size() != 2 || pair[0].kind != ValueKind::Parameter) throw CompileError(c, "parameterize bindings require a parameter and a value");
-            if (!seen.insert(pair[0].parameter).second) throw CompileError(c, "parameterize binds one parameter twice");
-            parameters.push_back(pair[0]); values.push_back(pair[1]); saved.values.push_back(pair[0].parameter->value);
-        }
-        // Parameters themselves remain rooted in the outer builtin's arguments.
-        struct Restore
-        {
-            Args& parameters; Args& saved;
-            ~Restore() { for (size_t i = 0; i < parameters.size(); ++i) parameters[i].parameter->value = saved[i]; }
-        } restore{parameters, saved.values};
-        for (size_t i = 0; i < parameters.size(); ++i) parameters[i].parameter->value = values[i];
-        return ev.apply(a[1], {}, c);
-    }, "(%call-with-parameters bindings thunk)", "Internal exception-safe dynamic binding used by parameterize.");
 
     for (bool set : {false, true})
     {

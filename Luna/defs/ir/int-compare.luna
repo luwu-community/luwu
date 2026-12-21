@@ -6,6 +6,7 @@
   (operands [a :int64] [b :int64] [c :int64] [d :int64] [cond :cond])
   (result :int64)
   (class :value)
+  (facts (pure))
   (location-tracking :none)
   (lowering (lower-select-int64 a b c d cond)))
 
@@ -16,6 +17,7 @@
   (operands [a :int] [b :int] [cond :cond])
   (result :int)
   (class :value)
+  (facts (pure) (computes (compare a b cond)))
   (lowering (lower-cmp-int a b cond)))
 
 ~ Perform a comparison of two int64 numbers. Result is an integer register containing 0 or 1
@@ -25,6 +27,7 @@
   (operands [a :int64] [b :int64] [cond :cond])
   (result :int)
   (class :value)
+  (facts (pure) (computes (compare a b cond)))
   (lowering (lower-cmp-int64 a b cond)))
 
 ~ Unconditional jump
@@ -43,6 +46,7 @@
 (define-ircmd JUMP_CMP_INT
   (operands [a :int] [b :int] [cond :cond] [target-d :block] [target-e :block])
   (class :terminator)
+  (facts (branches (compare a b cond) target-d target-e))
   (lowering (lower-jump-cmp-int a b cond target-d target-e)))
 
 ~ Guard against the result of integer comparison being false
@@ -53,6 +57,7 @@
 (define-ircmd CHECK_CMP_INT
   (operands [a :int] [b :int] [cond :cond] [fail :block|:vmexit|:undef])
   (class :guard)
+  (facts (checks (compare a b cond) fail))
   (lowering (lower-check-cmp-int a b cond fail)))
 
 ~ Guard against the result of int64 comparison being false
@@ -63,4 +68,5 @@
 (define-ircmd CHECK_CMP_INT64
   (operands [a :int64] [b :int64] [cond :cond] [fail :block|:vmexit|:undef])
   (class :guard)
+  (facts (checks (compare a b cond) fail))
   (lowering (lower-check-cmp-int64 a b cond fail)))

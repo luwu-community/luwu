@@ -15,6 +15,13 @@
 (define-ircmd FORGLOOP
   (operands [ra :Rn] [nvars :const-int] [loop :block] [exit :block])
   (class :terminator)
+  (const-prop
+    ;; ra and ra+1 aren't modified
+    (gen:method cp:state :invalidateRegistersFrom (gen:+ (gen:call :vmRegOp ra) 2))
+    ;; (from the hand-written pass) TODO: this can be relaxed when x64 emitInstForGLoop becomes aware of register allocator
+    (gen:method cp:state :invalidateValuePropagation)
+    (gen:method cp:state :invalidateHeapTableData)
+    (gen:method cp:state :invalidateHeapBufferData))
   (facts
     (reads (vm-slot (+ ra 1)) (vm-slot (+ ra 2)))
     (writes (vm-slot (+ ra 2)) (vm-slots (+ ra 3) nvars))

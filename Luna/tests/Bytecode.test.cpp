@@ -182,4 +182,125 @@ TEST_CASE_FIXTURE(LunaTest::LunaFixture, "bytecode_cli_dump_keeps_evaluation_out
     }
 }
 
+TEST_CASE("call_cc_escapes_and_resumes_continuations_any_number_of_times")
+{
+    Evaluator evaluator;
+    installGc(evaluator);
+    CHECK(outcome(evaluator, "(call/cc (lambda (k) (+ 1 (k 42))))") == "42");
+    CHECK(outcome(evaluator, "(+ 1 (call/cc (lambda (k) 10)))") == "11");
+    CHECK(outcome(evaluator, "(define (tail-cc) (call/cc (lambda (k) (k :tail)))) (list (tail-cc) (call/cc procedure?))") == "(:tail #t)");
+    CHECK(outcome(evaluator, "(+ 1 (apply call/cc (list (lambda (k) 2))))") == "3");
+    CHECK(outcome(evaluator, "(define (f) (call/cc (lambda (k) k))) (let ([k (f)]) (if (continuation? k) (k 5) k))") == "5");
+    // Early exit from a fold
+    CHECK(outcome(evaluator,
+        "(call/cc (lambda (return) (for-each (lambda (x) (when (> x 3) (return x))) (list 1 2 5 7)) #f))") == "5");
+    // Resuming re-runs the rest of the computation from the call/cc, with GC between resumptions: sealed segments
+    // and the frames copied back from them stay alive
+    CHECK(outcome(evaluator,
+        "(define saved #f) (define count 0)"
+        "(define (test-reentry)"
+        "  (let ([v (call/cc (lambda (k) (set! saved k) 0))])"
+        "    (set! count (+ count 1)) (test-gc)"
+        "    (if (< v 3) (saved (+ v 1)) (list v count (vector \"live\")))))"
+        "(test-reentry)") == "(3 4 #(\"live\"))");
+    // A generator: two continuations resumed alternately
+    CHECK(outcome(evaluator,
+        "(define (make-gen xs)"
+        "  (define return #f)"
+        "  (define resume (lambda (ignored)"
+        "    (for-each (lambda (x) (call/cc (lambda (next) (set! resume next) (test-gc) (return x)))) xs)"
+        "    (return :done)))"
+        "  (lambda () (call/cc (lambda (r) (set! return r) (resume nil)))))"
+        "(define g (make-gen (list :a :b :c)))"
+        "(list (g) (g) (g) (g))") == "(:a :b :c :done)");
+    // A continuation from an earlier top-level form finishes that form, then evaluation goes on with the next one
+    CHECK(outcome(evaluator, "(define top #f) (define hits 0) (begin (call/cc (lambda (k) (set! top k))) (set! hits (+ hits 1)))") == "()");
+    CHECK(outcome(evaluator, "(when (< hits 3) (top nil)) hits") == "2");
+
+    CHECK(outcome(evaluator, "(call/cc (lambda (k) (k 1 2)))").find("A continuation takes one value, got 2") != std::string::npos);
+    CHECK(outcome(evaluator, "(call/cc 1 2)").find("call/cc takes one procedure, got 2 argument(s)") != std::string::npos);
+}
+
+TEST_CASE("call_cc_keeps_deep_and_looping_stacks_bounded")
+{
+    Evaluator evaluator;
+    // Recursion deeper than any native stack, with a capture at the bottom
+    CHECK(outcome(evaluator, "(call/cc (lambda (k) (let loop ([i 0]) (if (= i 100000) (k i) (+ 1 (loop (+ i 1)))))))") == "100000");
+    // Capturing on every iteration of a tail loop seals and copies back one frame each time: no growth
+    CHECK(outcome(evaluator, "(let loop ([i 0]) (if (= i 20000) i (loop (call/cc (lambda (k) (+ i 1))))))") == "20000");
+    CHECK(evaluator.maxStackDepth() < 100100);
+    Evaluator fresh;
+    CHECK(outcome(fresh, "(let loop ([i 0]) (if (= i 20000) i (loop (call/cc (lambda (k) (k (+ i 1)))))))") == "20000");
+    CHECK(fresh.maxStackDepth() < 16);
+}
+
+TEST_CASE("call_cc_crosses_native_calls_only_while_they_are_active")
+{
+    Evaluator evaluator;
+    // Escaping out of a builtin's callback and out of a macro transformer
+    CHECK(outcome(evaluator, "(define t (make-table)) (table-set! t :a 1)"
+                             "(call/cc (lambda (k) (table-update! t :a (lambda (v) (k :escaped)))))") == ":escaped");
+    CHECK(outcome(evaluator, "(define-macro (m) (call/cc (lambda (k) (k 7)))) (m)") == "7");
+    // The callback has returned, so its continuation is gone
+    CHECK(outcome(evaluator, "(define k2 #f) (table-update! t :a (lambda (v) (call/cc (lambda (k) (set! k2 k) v)))) (k2 5)")
+              .find("This continuation can't be resumed: it was captured inside native code that has returned") != std::string::npos);
+}
+
+TEST_CASE("dynamic_wind_runs_its_thunks_for_every_way_in_and_out")
+{
+    Evaluator evaluator;
+    installGc(evaluator);
+    evaluate(evaluator, "(define trace nil) (define (note x) (set! trace (cons x trace)))"
+                        "(define (traced thunk) (set! trace nil) (thunk) (reverse trace))"
+                        "(define t (make-table)) (table-set! t :a 1)");
+    CHECK(outcome(evaluator, "(dynamic-wind (lambda () 1) (lambda () :value) (lambda () 2))") == ":value");
+    CHECK(outcome(evaluator, "(traced (lambda () (dynamic-wind (lambda () (note :in)) (lambda () (note :body)) (lambda () (note :out)))))") ==
+          "(:in :body :out)");
+    // Escaping runs after; nested entries unwind innermost first
+    CHECK(outcome(evaluator,
+        "(traced (lambda () (call/cc (lambda (k)"
+        "  (dynamic-wind (lambda () (note :a-in))"
+        "    (lambda () (dynamic-wind (lambda () (note :b-in)) (lambda () (k 1) (note :never)) (lambda () (note :b-out))))"
+        "    (lambda () (note :a-out)))))))") == "(:a-in :b-in :b-out :a-out)");
+    // Re-entering runs before again; the thunks run with the winders outside their own entry
+    CHECK(outcome(evaluator,
+        "(define again #f) (define n 0)"
+        "(traced (lambda ()"
+        "  (dynamic-wind (lambda () (note (list :in (length (%winders)))))"
+        "    (lambda () (call/cc (lambda (k) (set! again k))) (note :body))"
+        "    (lambda () (note (list :out (length (%winders))))))"
+        "  (when (< n 2) (set! n (+ n 1)) (test-gc) (again nil))))") ==
+          "((:in 0) :body (:out 0) (:in 0) :body (:out 0) (:in 0) :body (:out 0))");
+    CHECK(outcome(evaluator, "(%winders)") == "()");
+    // Escaping out of a builtin's callback through an entry inside it
+    CHECK(outcome(evaluator,
+        "(traced (lambda () (call/cc (lambda (out) (table-update! t :a (lambda (v)"
+        "  (dynamic-wind (lambda () (note :in)) (lambda () (out :left)) (lambda () (note :out)))))))))") == "(:in :out)");
+    // An error runs the after thunks, including ones entered inside a builtin's callback
+    CHECK(outcome(evaluator, "(set! trace nil) (dynamic-wind (lambda () (note :in)) (lambda () (error \"boom\")) (lambda () (note :out)))")
+              .find("boom") != std::string::npos);
+    CHECK(outcome(evaluator, "(reverse trace)") == "(:in :out)");
+    CHECK(outcome(evaluator,
+        "(set! trace nil)"
+        "(dynamic-wind (lambda () (note :outer-in))"
+        "  (lambda () (table-update! t :a (lambda (v) (dynamic-wind (lambda () (note :inner-in)) (lambda () (error \"deep\")) (lambda () (note :inner-out))))))"
+        "  (lambda () (note :outer-out)))").find("deep") != std::string::npos);
+    CHECK(outcome(evaluator, "(list (reverse trace) (%winders))") == "((:outer-in :inner-in :inner-out :outer-out) ())");
+}
+
+TEST_CASE("parameterize_follows_continuations_in_and_out")
+{
+    Evaluator evaluator;
+    CHECK(outcome(evaluator,
+        "(define p (make-parameter :outer)) (define pk #f) (define seen nil) (define times 0)"
+        "(define (run)"
+        "  (parameterize ([p :inner]) (call/cc (lambda (k) (set! pk k))) (set! seen (cons (p) seen)))"
+        "  (set! seen (cons (p) seen))"
+        "  (set! times (+ times 1))"
+        "  (when (< times 2) (pk nil))"
+        "  (reverse seen))"
+        "(run)") == "(:inner :outer :inner :outer)");
+    CHECK(outcome(evaluator, "(list (call/cc (lambda (k) (parameterize ([p :escaped]) (k (p))))) (p))") == "(:escaped :outer)");
+}
+
 TEST_SUITE_END();

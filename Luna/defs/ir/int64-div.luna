@@ -4,6 +4,7 @@
   (operands [a :int64] [b :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (/ a b)))
   (lowering (lower-div-int64 a b)))
 
 ~ Signed floored division
@@ -12,6 +13,7 @@
   (operands [a :int64] [b :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (idiv a b)))
   (lowering (lower-idiv-int64 a b)))
 
 ~ Unsigned division
@@ -20,6 +22,7 @@
   (operands [a :int64] [b :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (/ (u64 a) (u64 b))))
   (lowering (lower-udiv-int64 a b)))
 
 ~ Signed truncating remainder
@@ -28,6 +31,7 @@
   (operands [a :int64] [b :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (% a b)))
   (lowering (lower-rem-int64 a b)))
 
 ~ Unsigned remainder
@@ -36,6 +40,7 @@
   (operands [a :int64] [b :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (% (u64 a) (u64 b))))
   (lowering (lower-urem-int64 a b)))
 
 ~ Signed floored modulus
@@ -44,6 +49,7 @@
   (operands [a :int64] [b :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (mod a b)))
   (lowering (lower-mod-int64 a b)))
 
 ~ Guard against int64 RFC behavior
@@ -54,5 +60,7 @@
 (define-ircmd CHECK_DIV_INT64
   (operands [a :int64] [b :int64] [fail :block|:vmexit|:undef])
   (class :guard)
+  (facts (checks (and (!= b 0) (not (and (== a INT64_MIN) (== b -1)))) fail))
+  (const-prop (cp:value-number))
   (dead-store :live-ins-no-exit-sync)
   (lowering (lower-check-div-int64 a b fail)))

@@ -7,6 +7,7 @@
   (class :effect)
   (facts (writes (vm-slots ra :to-top)))
   (dead-store :none)
+  (const-prop (gen:seq)) ; changes the stack top, not the values
   (lowering (lower-adjust-stack-to-reg ra count)))
 
 ~ Check interrupt handler
@@ -22,6 +23,7 @@
 (define-ircmd CHECK_GC
   (class :effect)
   (heap-effects :may-gc)
+  (facts (establishes (gc-checked)) (writes (heap :table-array :table-hash))) ; GC assist clears weak tables' entries
   (lowering (lower-check-gc)))
 
 ~ Close open upvalues for registers at specified index or higher
@@ -58,6 +60,17 @@
             [index-op :const-uint]
             [known-size :undef|:const-uint])
   (class :effect)
+  (const-prop
+    ;; the size of the array the table in ra was made with, when it's known
+    (gen:let ([load-idx (:type "uint32_t*") (gen:method cp:state :getPreviousVersionedLoadIndex (gen:enum :IrCmd :LOAD_POINTER) ra)])
+      (gen:if load-idx
+        (gen:let ([known (:type "const int*") (gen:method (gen:field cp:state :instArraySize) :find (gen:deref load-idx))])
+          (gen:if (gen:&& known (gen:>= (gen:deref known) 0))
+                  (cp:replace-operand known-size (gen:method cp:build :constUint (gen:deref known)))))))
+    ;; (from the hand-written pass) TODO: this can be relaxed when x64 emitInstSetList becomes aware of register allocator
+    (gen:method cp:state :invalidateValuePropagation)
+    (gen:method cp:state :invalidateHeapTableData)
+    (gen:method cp:state :invalidateHeapBufferData))
   (facts (reads (vm-slot ra) (vm-slots rb count)))
   (heap-effects :reenters-vm)
   (lowering (lower-setlist pc ra rb count index-op known-size)))

@@ -49,7 +49,28 @@
       (gen:seq
         (gen:let ([opb (gen:? (gen:== (gen:field rb :kind) (gen:enum :IrOpKind :VmReg)) (gen:call :OperandX64 (gen:call :luauRegAddress (gen:call :vmRegOp rb))) (gen:call :OperandX64 (gen:call :luauConstantAddress (gen:call :vmConstOp rb))))]
                   [opc (gen:? (gen:== (gen:field rc :kind) (gen:enum :IrOpKind :VmReg)) (gen:call :OperandX64 (gen:call :luauRegAddress (gen:call :vmRegOp rc))) (gen:call :OperandX64 (gen:call :luauConstantAddress (gen:call :vmConstOp rc))))])
-          (gen:call :callArithHelper cpp:regs cpp:build (gen:call :vmRegOp ra) opb opc (gen:cast "TMS" (int-val tm)))))]))
+          (gen:call :callArithHelper cpp:regs cpp:build (gen:call :vmRegOp ra) opb opc (gen:cast "TMS" (int-val tm)))))]
+    [:wasm
+      (gen:if (gen:|| (gen:== (int-val tm) (gen:name :TM_ADD)) (gen:== (int-val tm) (gen:name :TM_SUB))
+                      (gen:== (int-val tm) (gen:name :TM_MUL)) (gen:== (int-val tm) (gen:name :TM_DIV))
+                      (gen:== (int-val tm) (gen:name :TM_IDIV)) (gen:== (int-val tm) (gen:name :TM_MOD))
+                      (gen:== (int-val tm) (gen:name :TM_POW)) (gen:== (int-val tm) (gen:name :TM_UNM)))
+        (gen:block
+          (gen:build :local_get (wasm:local :rState))
+          (wasm:push-tvalue-address ra)
+          (wasm:push-tvalue-address rb)
+          (wasm:push-tvalue-address rc)
+          (wasm:call-native-at
+            (wasm:helper-offset (int-val tm)
+              '((:TM_ADD :NativeContext.luaV_doarithadd) (:TM_SUB :NativeContext.luaV_doarithsub)
+                (:TM_MUL :NativeContext.luaV_doarithmul) (:TM_DIV :NativeContext.luaV_doarithdiv)
+                (:TM_IDIV :NativeContext.luaV_doarithidiv) (:TM_MOD :NativeContext.luaV_doarithmod)
+                (:TM_POW :NativeContext.luaV_doarithpow) (:TM_UNM :NativeContext.luaV_doarithunm)))
+            (:i32 :i32 :i32 :i32) ())
+          (wasm:update-base))
+        (gen:block
+          (gen:assert (gen:! (gen:string "Unsupported instruction form")))
+          (wasm:unsupported)))]))
 
 (define (lower-do-len ra rb)
   (case (current-target)
@@ -64,7 +85,14 @@
         (gen:call :emitUpdateBase cpp:build))]
     [:x64
       (gen:seq
-        (gen:call :callLengthHelper cpp:regs cpp:build (gen:call :vmRegOp ra) (gen:call :vmRegOp rb)))]))
+        (gen:call :callLengthHelper cpp:regs cpp:build (gen:call :vmRegOp ra) (gen:call :vmRegOp rb)))]
+    [:wasm
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:push-tvalue-address ra)
+        (wasm:push-tvalue-address rb)
+        (wasm:call-native :NativeContext.luaV_dolen (:i32 :i32 :i32) ())
+        (wasm:update-base))]))
 
 (define (lower-get-table ra rb key)
   (case (current-target)
@@ -97,7 +125,18 @@
             (gen:block
               (gen:call :callGetTable cpp:regs cpp:build (gen:call :vmRegOp rb) (number-tvalue-operand (uint-val key)) (gen:call :vmRegOp ra)))
             (gen:block
-              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]))
+              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]
+    [:wasm
+      ;; a constant key is a number TValue in the proto's exec data
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:push-tvalue-address rb)
+        (gen:if (gen:== (gen:field key :kind) (gen:enum :IrOpKind :VmReg))
+          (gen:block (wasm:push-tvalue-address key))
+          (gen:block (gen:method cpp:lowering :pushNumberConstantAddress (gen:cast "double" (uint-val key)))))
+        (wasm:push-tvalue-address ra)
+        (wasm:call-native :NativeContext.luaV_gettable (:i32 :i32 :i32 :i32) ())
+        (wasm:update-base))]))
 
 (define (lower-set-table ra rb key)
   (case (current-target)
@@ -130,7 +169,18 @@
             (gen:block
               (gen:call :callSetTable cpp:regs cpp:build (gen:call :vmRegOp rb) (number-tvalue-operand (uint-val key)) (gen:call :vmRegOp ra)))
             (gen:block
-              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]))
+              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]
+    [:wasm
+      ;; a constant key is a number TValue in the proto's exec data
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:push-tvalue-address rb)
+        (gen:if (gen:== (gen:field key :kind) (gen:enum :IrOpKind :VmReg))
+          (gen:block (wasm:push-tvalue-address key))
+          (gen:block (gen:method cpp:lowering :pushNumberConstantAddress (gen:cast "double" (uint-val key)))))
+        (wasm:push-tvalue-address ra)
+        (wasm:call-native :NativeContext.luaV_settable (:i32 :i32 :i32 :i32) ())
+        (wasm:update-base))]))
 
 (define (lower-concat ra count)
   (case (current-target)
@@ -150,7 +200,14 @@
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :dword) (gen:cast "int32_t" (uint-val count)))
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :dword) (gen:cast "int32_t" (gen:- (gen:+ (gen:call :vmRegOp ra) (uint-val count)) 1)))
           (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.luaV_concat))))
-          (gen:call :emitUpdateBase cpp:build)))]))
+          (gen:call :emitUpdateBase cpp:build)))]
+    [:wasm
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (gen:build :i32_const (gen:cast "int32_t" (uint-val count)))
+        (gen:build :i32_const (gen:cast "int32_t" (gen:- (gen:+ (gen:call :vmRegOp ra) (uint-val count)) 1)))
+        (wasm:call-native :NativeContext.luaV_concat (:i32 :i32 :i32) ())
+        (wasm:update-base))]))
 
 (define (lower-get-type tag)
   (case (current-target)
@@ -178,7 +235,17 @@
             (gen:block
               (gen:build :mov (result-reg) (gen:index (gen:name :qword) (gen:+ (gen:+ (result-reg) (gen:* (tag-val tag) (gen:sizeof "TString*"))) (gen:offsetof :global_State.ttypename)))))
             (gen:block
-              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]))
+              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]
+    [:wasm
+      ;; L->global->ttypename[tag]
+      (gen:seq
+        (wasm:push-global-state)
+        (wasm:push-tag tag)
+        (gen:build :i32_const (gen:cast "int32_t" (gen:sizeof "TString*")))
+        (gen:build :i32_mul)
+        (gen:build :i32_add)
+        (wasm:load :i32_load :global_State.ttypename)
+        (wasm:set-result))]))
 
 (define (lower-get-typeof ra)
   (case (current-target)
@@ -196,4 +263,10 @@
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) (x64:reg :rState))
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) (gen:call :luauRegAddress (gen:call :vmRegOp ra)))
           (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.luaT_objtypenamestr))))
-          (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :rax) cpp:index))))]))
+          (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :rax) cpp:index))))]
+    [:wasm
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:push-tvalue-address ra)
+        (wasm:call-native :NativeContext.luaT_objtypenamestr (:i32 :i32) (:i32))
+        (wasm:set-result))]))

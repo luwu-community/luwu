@@ -7,6 +7,12 @@
   (operands [tag :tag] [obj :pointer] [cls :pointer])
   (result :int)
   (class :value)
+  (const-prop
+    ;; a value whose tag is known not to be an object is never an instance, so the branch on it folds
+    (gen:if (gen:&& (cp:kind? tag :Constant) (gen:!= (gen:method cp:function :tagOp tag) (gen:name :LUA_TOBJECT)))
+            (cp:substitute (gen:method cp:build :constInt 0))
+            ;; otherwise a function of tag, value and class: two identical checks in a block are one
+            (cp:value-number)))
   (lowering (lower-class-isinstance tag obj cls)))
 
 ~ Try to get the address of an instance member (field) on a Luwu Classes object using the cached
@@ -26,6 +32,7 @@
   (result :pointer)
   (class :guard)
   (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: emit:branch-both operand targets a fallback block: can't appear in an exit sync sequence
+  (facts (reuses object-member-checks obj k (covers write)))
   (lowering (lower-try-object-member-addr obj pc k mismatch-op write)))
 
 ~ Luwu Classes (rfcs/classes): guard that NEWOBJECT's FIELDS form can construct this class
@@ -84,6 +91,7 @@
   (result :pointer)
   (class :value)
   (location-tracking :none)
+  (facts (allocates :object))
   (lowering (lower-newclosure nupvalues env proto-index)))
 
 ~ Perform a conditional jump based on the result of Proto ID comparison

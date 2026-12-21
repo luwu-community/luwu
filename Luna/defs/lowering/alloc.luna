@@ -17,7 +17,12 @@
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) (reg-op table) table)
           (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.luaH_getn))))
           (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :eax) cpp:index))
-          (gen:build :mov (result-reg) (result-reg))))]))
+          (gen:build :mov (result-reg) (result-reg))))]
+    [:wasm
+      (gen:seq
+        (wasm:push table)
+        (wasm:call-native :NativeContext.luaH_getn (:i32) (:i32))
+        (wasm:set-result))]))
 
 (define (lower-new-table narray nhash)
   (case (current-target)
@@ -37,7 +42,14 @@
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :dword) (gen:cast "int32_t" (uint-val narray)))
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :dword) (gen:cast "int32_t" (uint-val nhash)))
           (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.luaH_new))))
-          (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :rax) cpp:index))))]))
+          (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :rax) cpp:index))))]
+    [:wasm
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (gen:build :i32_const (uint-val narray))
+        (gen:build :i32_const (uint-val nhash))
+        (wasm:call-native :NativeContext.luaH_new (:i32 :i32 :i32) (:i32))
+        (wasm:set-result))]))
 
 (define (lower-dup-table table)
   (case (current-target)
@@ -56,7 +68,13 @@
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) (x64:reg :rState))
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) (reg-op table) table)
           (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.luaH_clone))))
-          (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :rax) cpp:index))))]))
+          (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :rax) cpp:index))))]
+    [:wasm
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:push table)
+        (wasm:call-native :NativeContext.luaH_clone (:i32 :i32) (:i32))
+        (wasm:set-result))]))
 
 (define (lower-table-setnum table key)
   (case (current-target)
@@ -85,7 +103,14 @@
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) (reg-op table) table)
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :dword) (reg-op key) key)
           (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.luaH_setnum))))
-          (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :rax) cpp:index))))]))
+          (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :rax) cpp:index))))]
+    [:wasm
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:push table)
+        (wasm:push-int key)
+        (wasm:call-native :NativeContext.luaH_setnum (:i32 :i32 :i32) (:i32))
+        (wasm:set-result))]))
 
 (define (lower-new-userdata size utag)
   (case (current-target)
@@ -105,7 +130,14 @@
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) (int-val size))
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :dword) (int-val utag))
           (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.newUserdata))))
-          (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :rax) cpp:index))))]))
+          (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :rax) cpp:index))))]
+    [:wasm
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (gen:build :i32_const (int-val size))
+        (gen:build :i32_const (int-val utag))
+        (wasm:call-native :NativeContext.newUserdata (:i32 :i32 :i32) (:i32))
+        (wasm:set-result))]))
 
 (define (lower-new-vector x y z)
   (case (current-target)
@@ -129,7 +161,15 @@
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :xmmword) (gen:method cpp:lowering :memRegDoubleOp y) y)
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :xmmword) (gen:method cpp:lowering :memRegDoubleOp z) z)
           (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.newVector))))
-          (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :rax) cpp:index))))]))
+          (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :rax) cpp:index))))]
+    [:wasm
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:push-double x)
+        (wasm:push-double y)
+        (wasm:push-double z)
+        (wasm:call-native :NativeContext.newVector (:i32 :f64 :f64 :f64) (:i32))
+        (wasm:set-result))]))
 
 (define (lower-new-object cls)
   (case (current-target)
@@ -148,4 +188,10 @@
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) (x64:reg :rState))
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) (reg-op cls) cls)
           (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.luaR_newobjectuninit))))
-          (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :rax) cpp:index))))]))
+          (gen:set! (result-reg) (gen:method cpp:regs :takeReg (x64:reg :rax) cpp:index))))]
+    [:wasm
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:push cls)
+        (wasm:call-native :NativeContext.luaR_newobjectuninit (:i32 :i32) (:i32))
+        (wasm:set-result))]))

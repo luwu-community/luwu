@@ -22,7 +22,17 @@
             (gen:block
               (gen:build :mov (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegInt64Op c))
               (gen:build :cmp (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegInt64Op d))))
-          (gen:build :cmov (gen:call :getConditionInt (gen:call :conditionOp cond)) (result-reg) (gen:method cpp:lowering :memRegInt64Op b))))]))
+          (gen:build :cmov (gen:call :getConditionInt (gen:call :conditionOp cond)) (result-reg) (gen:method cpp:lowering :memRegInt64Op b))))]
+    [:wasm
+      ;; c cond d ? b : a
+      (gen:seq
+        (wasm:push-int64 b)
+        (wasm:push-int64 a)
+        (wasm:push-int64 c)
+        (wasm:push-int64 d)
+        (wasm:compare-int64 cond)
+        (gen:build :select)
+        (wasm:set-result))]))
 
 (define (lower-cmp-int a b cond)
   (case (current-target)
@@ -56,7 +66,9 @@
             (gen:build :setcc (gen:call :getInverseCondition (gen:call :getConditionInt (gen:call :conditionOp cond))) (gen:call :byteReg (result-reg))))
           (gen:block
             (gen:build :cmp (reg-op a) (int-val b))
-            (gen:build :setcc (gen:call :getConditionInt (gen:call :conditionOp cond)) (gen:call :byteReg (result-reg))))))]))
+            (gen:build :setcc (gen:call :getConditionInt (gen:call :conditionOp cond)) (gen:call :byteReg (result-reg))))))]
+    [:wasm
+      (gen:seq (wasm:push-int a) (wasm:push-int b) (wasm:compare-int cond) (wasm:set-result))]))
 
 (define (lower-cmp-int64 a b cond)
   (case (current-target)
@@ -92,7 +104,13 @@
             (gen:build :setcc (gen:call :getInverseCondition (gen:call :getConditionInt (gen:call :conditionOp cond))) (gen:call :byteReg (result-reg))))
           (gen:block
             (gen:build :cmp (reg-op a) (gen:method cpp:lowering :memRegInt64Op b))
-            (gen:build :setcc (gen:call :getConditionInt (gen:call :conditionOp cond)) (gen:call :byteReg (result-reg))))))]))
+            (gen:build :setcc (gen:call :getConditionInt (gen:call :conditionOp cond)) (gen:call :byteReg (result-reg))))))]
+    [:wasm
+      (gen:seq
+        (wasm:push-int64 a)
+        (wasm:push-int64 b)
+        (wasm:compare-int64 cond)
+        (wasm:set-result))]))
 
 (define (lower-jump target)
   (case (current-target)
@@ -107,7 +125,11 @@
               (gen:method cpp:lowering :jumpOrFallthrough (block-of target) cpp:next)))))]
     [:x64
       (gen:seq
-        (gen:method cpp:lowering :jumpOrAbortOnUndef target cpp:index cpp:next))]))
+        (gen:method cpp:lowering :jumpOrAbortOnUndef target cpp:index cpp:next))]
+    [:wasm
+      (gen:if (gen:|| (gen:== (gen:field target :kind) (gen:enum :IrOpKind :Undef)) (gen:== (gen:field target :kind) (gen:enum :IrOpKind :VmExit)))
+        (gen:block (wasm:jump target))
+        (gen:block (wasm:jump-or-fallthrough target)))]))
 
 (define (lower-jump-cmp-int a b cond target-d target-e)
   (case (current-target)
@@ -146,7 +168,14 @@
           (gen:block
             (gen:build :cmp (reg-op a) (int-val b))
             (gen:build :jcc (gen:call :getConditionInt (gen:call :conditionOp cond)) (label-of target-d))
-            (gen:method cpp:lowering :jumpOrFallthrough (block-of target-e) cpp:next))))]))
+            (gen:method cpp:lowering :jumpOrFallthrough (block-of target-e) cpp:next))))]
+    [:wasm
+      (gen:seq
+        (wasm:push-int a)
+        (wasm:push-int b)
+        (wasm:compare-int cond)
+        (wasm:branch-if target-d)
+        (wasm:jump-or-fallthrough target-e))]))
 
 (define (lower-check-cmp-int a b cond fail)
   (case (current-target)
@@ -189,7 +218,13 @@
                 (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:call :getConditionInt (gen:call :getNegatedCondition (gen:call :conditionOp cond))) fail cpp:index cpp:next)))
             (gen:block
               (gen:build :cmp (reg-op a) (gen:method cpp:lowering :memRegIntOp b))
-              (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:call :getConditionInt (gen:call :getNegatedCondition (gen:call :conditionOp cond))) fail cpp:index cpp:next)))))]))
+              (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:call :getConditionInt (gen:call :getNegatedCondition (gen:call :conditionOp cond))) fail cpp:index cpp:next)))))]
+    [:wasm
+      (gen:seq
+        (wasm:push-int a)
+        (wasm:push-int b)
+        (wasm:compare-int cond)
+        (wasm:branch-if-not fail))]))
 
 (define (lower-check-cmp-int64 a b cond fail)
   (case (current-target)
@@ -232,4 +267,10 @@
                 (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:call :getConditionInt (gen:call :getNegatedCondition (gen:call :conditionOp cond))) fail cpp:index cpp:next)))
             (gen:block
               (gen:build :cmp (reg-op a) (gen:method cpp:lowering :memRegInt64Op b))
-              (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:call :getConditionInt (gen:call :getNegatedCondition (gen:call :conditionOp cond))) fail cpp:index cpp:next)))))]))
+              (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:call :getConditionInt (gen:call :getNegatedCondition (gen:call :conditionOp cond))) fail cpp:index cpp:next)))))]
+    [:wasm
+      (gen:seq
+        (wasm:push-int64 a)
+        (wasm:push-int64 b)
+        (wasm:compare-int64 cond)
+        (wasm:branch-if-not fail))]))

@@ -5,6 +5,7 @@
   (operands [a :int64] [b :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (if (and (>= b -63) (<= b 63)) (if (< b 0) (>> (u64 a) (- b)) (<< (u64 a) b)) 0)))
   (lowering (lower-bitlshift-int64 a b)))
 
 ~ Performs bitwise shift on an int64
@@ -14,6 +15,7 @@
   (operands [a :int64] [b :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (if (and (>= b -63) (<= b 63)) (if (< b 0) (<< (u64 a) (- b)) (>> (u64 a) b)) 0)))
   (lowering (lower-bitrshift-int64 a b)))
 
 ~ Performs bitwise shift on an int64
@@ -23,6 +25,8 @@
   (operands [a :int64] [b :int64])
   (result :int64)
   (class :value)
+  (facts (pure)
+         (computes (if (and (>= b -63) (<= b 63)) (if (< b 0) (i64 (<< (u64 a) (- b))) (>> a b)) (if (< b -63) 0 (if (< a 0) -1 0)))))
   (lowering (lower-bitarshift-int64 a b)))
 
 ~ Performs bitwise rotate on an int64
@@ -32,6 +36,7 @@
   (operands [a :int64] [b :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (let ([s (u32 (% (u64 b) 64))]) (if (!= s 0) (| (<< (u64 a) s) (>> (u64 a) (- 64 s))) (u64 a)))))
   (lowering (lower-bitlrotate-int64 a b)))
 
 ~ Performs bitwise rotate on an int64
@@ -41,6 +46,7 @@
   (operands [a :int64] [b :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (let ([s (u32 (% (u64 b) 64))]) (if (!= s 0) (| (>> (u64 a) s) (<< (u64 a) (- 64 s))) (u64 a)))))
   (lowering (lower-bitrrotate-int64 a b)))
 
 ~ Returns the number of consecutive zero bits in A
@@ -50,6 +56,7 @@
   (operands [a :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (countlz (u64 a))))
   (lowering (lower-bitcountlz-int64 a)))
 
 ~ Returns the number of consecutive zero bits in A
@@ -59,6 +66,7 @@
   (operands [a :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (countrz (u64 a))))
   (lowering (lower-bitcountrz-int64 a)))
 
 ~ Performs bitwise shift/rotate on an unsigned integer
@@ -68,6 +76,7 @@
   (operands [a :int] [b :int])
   (result :int)
   (class :value)
+  (facts (pure) (computes (<< (u32 a) (& b 31))) (simplifies :folding [(== b 0) (as-uint a)]))
   (lowering (lower-bitlshift-uint a b)))
 
 ~ Performs bitwise shift/rotate on an unsigned integer
@@ -77,6 +86,7 @@
   (operands [a :int] [b :int])
   (result :int)
   (class :value)
+  (facts (pure) (computes (>> (u32 a) (& b 31))) (simplifies :folding [(== b 0) (as-uint a)]))
   (lowering (lower-bitrshift-uint a b)))
 
 ~ Performs bitwise shift/rotate on an unsigned integer
@@ -86,6 +96,7 @@
   (operands [a :int] [b :int])
   (result :int)
   (class :value)
+  (facts (pure) (computes (>> a (& b 31))) (simplifies :folding [(== b 0) (as-uint a)]))
   (lowering (lower-bitarshift-uint a b)))
 
 ~ Performs bitwise shift/rotate on an unsigned integer
@@ -95,6 +106,7 @@
   (operands [a :int] [b :int])
   (result :int)
   (class :value)
+  (facts (pure) (computes (lrotate (u32 a) b)) (simplifies :folding [(== b 0) (as-uint a)]))
   (lowering (lower-bitlrotate-uint a b)))
 
 ~ Performs bitwise shift/rotate on an unsigned integer
@@ -104,6 +116,7 @@
   (operands [a :int] [b :int])
   (result :int)
   (class :value)
+  (facts (pure) (computes (rrotate (u32 a) b)) (simplifies :folding [(== b 0) (as-uint a)]))
   (lowering (lower-bitrrotate-uint a b)))
 
 ~ Returns the number of consecutive zero bits in A starting from the left-most (most significant) bit.
@@ -112,6 +125,7 @@
   (operands [a :int])
   (result :int)
   (class :value)
+  (facts (pure) (computes (countlz (u32 a))))
   (lowering (lower-bitcountlz-uint a)))
 
 ~ Returns the number of consecutive zero bits in A starting from the left-most (most significant) bit.
@@ -120,4 +134,5 @@
   (operands [a :int])
   (result :int)
   (class :value)
+  (facts (pure) (computes (countrz (u32 a))))
   (lowering (lower-bitcountrz-uint a)))

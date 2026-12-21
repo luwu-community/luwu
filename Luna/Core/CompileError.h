@@ -25,6 +25,12 @@ public:
     const SourceLocation& loc() const { return loc_; }
     const std::string& rawMessage() const { return rawMessage_; }
 
+    // Whether Luna has raised this error already: an error from a builtin or the machine is raised to the Luna
+    // handlers (raise, with-exception-handler) by the run it happens in, once; the error escaping every handler is
+    // marked from the start, and so is one leaving a run, which has had its chance
+    bool raised() const { return raised_; }
+    void markRaised() { raised_ = true; }
+
 private:
     static std::string formatError(const SourceLocation& loc, const std::string& message)
     {
@@ -37,6 +43,7 @@ private:
 
     SourceLocation loc_;
     std::string rawMessage_;
+    bool raised_ = false;
 };
 
 } // namespace Luwu::Dsl

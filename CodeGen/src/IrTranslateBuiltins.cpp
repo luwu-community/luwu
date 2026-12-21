@@ -1567,6 +1567,11 @@ static BuiltinImplResult translateBuiltinInt64Create(
 
     IrOp argValue = builtinLoadDouble(build, build.vmReg(arg));
 
+    // range check, as int64_create: -2^63 <= x < 2^63 (and not NaN). Out of range the conversion is target-specific, and
+    // the roundtrip check alone passes for 2^63 on A64, which saturates it to INT64_MAX
+    build.inst(IrCmd::CHECK_CMP_NUM, argValue, build.constDouble(-9223372036854775808.0), build.cond(IrCondition::GreaterEqual), build.vmExit(pcpos));
+    build.inst(IrCmd::CHECK_CMP_NUM, argValue, build.constDouble(9223372036854775808.0), build.cond(IrCondition::Less), build.vmExit(pcpos));
+
     IrOp integerValue = build.inst(IrCmd::NUM_TO_INT64, argValue);
     // roundtrip check: ((double)l) == x
     IrOp backToDouble = build.inst(IrCmd::INT64_TO_NUM, integerValue);

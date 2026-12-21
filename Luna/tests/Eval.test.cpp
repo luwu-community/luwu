@@ -19,7 +19,8 @@ namespace
 struct EvalFixture
 {
     Evaluator evaluator;
-    EvalFixture() { installNcg(evaluator); }
+    // Stack depth checks measure the test's own programs, not loading the definitions
+    EvalFixture() { installNcg(evaluator); evaluator.resetMaxStackDepth(); }
     std::vector<std::vector<SExpr>> programs; // closures point into the forms, so they stay alive
 
     std::string eval(const std::string& source)
@@ -253,6 +254,47 @@ TEST_CASE_FIXTURE(EvalFixture, "errors_point_at_the_form")
     CHECK(error("[]").find("[] isn't an expression") != std::string::npos);
 }
 
+TEST_CASE_FIXTURE(EvalFixture, "errors_are_raised_to_luna_handlers")
+{
+    // An error object has the message, the irritants and where error was called
+    CHECK(eval("(guard (e [(error-object? e) (list (error-object-message e) (error-object-irritants e) (error-object-text e) "
+               "(error-object-location e))]) (error \"bad\" :thing 3))") == "(\"bad\" (:thing 3) \"bad :thing 3\" \"test.luna:1:139\")");
+    // as are the errors of builtins and of the machine
+    CHECK(eval("(guard (e [#t (error-object-text e)]) (+ 1 :k))") == "\"+ expects a number as argument 2, got :k (a keyword)\"");
+    CHECK(eval("(guard (e [#t (error-object-location e)])\n  (+ 1 nope))") == "\"test.luna:2:8\"");
+    CHECK(eval("(define (f a) a) (guard (e [#t :arity]) (f 1 2))") == ":arity");
+    // A guard without a clause that holds raises it again, from where it was
+    CHECK(eval("(guard (outer [#t (list :outer (error-object-text outer))]) (guard (e [(string? e) :inner]) (error \"up\")))") ==
+          "(:outer \"up\")");
+    CHECK(error("(guard (e [#f 1]) (error \"kept\"))") == "test.luna:1:19: error: kept");
+    CHECK(eval("(guard (e [(= e 1) :one] [else (list :else e)]) (raise 2))") == "(:else 2)");
+
+    // A handler runs where the raise is: before the dynamic-wind after thunks, which run as the guard leaves
+    eval("(define trace nil) (define (note x) (set! trace (cons x trace))) (define p (make-parameter :outside))");
+    CHECK(eval("(guard (e [#t (note (list :guard (p))) (reverse trace)])"
+               "  (dynamic-wind (lambda () (note :in))"
+               "    (lambda () (parameterize ([p :inside]) (with-exception-handler (lambda (e) (note (list :handler (p))) (raise e))"
+               "      (lambda () (error \"x\")))))"
+               "    (lambda () (note :out))))") == "(:in (:handler :inside) :out (:guard :outside))");
+    // raise-continuable returns what the handler does; a handler returning from raise is an error
+    CHECK(eval("(with-exception-handler (lambda (e) (* e 10)) (lambda () (+ 1 (raise-continuable 4))))") == "41");
+    CHECK(error("(with-exception-handler (lambda (e) 0) (lambda () (raise :oops)))").find("A handler returned from the raise of :oops") !=
+          std::string::npos);
+    CHECK(error("(raise 42)") == "test.luna:1:1: error: Nothing handled the raise of 42");
+
+    // Errors leave a builtin calling back into Luna for a guard outside it
+    CHECK(eval("(define t (make-table)) (table-set! t :a 1) (guard (e [#t (error-object-text e)]) (table-update! t :a (lambda (v) (error \"deep\" v))))") ==
+          "\"deep 1\"");
+    // with-error-context appends to errors raised in it, innermost first, the builtins' too
+    CHECK(error("(with-error-context \"outer\" (lambda () (with-error-context \"inner\" (lambda () (error \"msg\")))))") ==
+          "test.luna:1:79: error: msg (inner) (outer)");
+    CHECK(error("(with-error-context \"ctx\" (lambda () (first nil)))").find("first expects a non-empty list") != std::string::npos);
+    CHECK(error("(with-error-context \"ctx\" (lambda () (first nil)))").find(" (ctx)") != std::string::npos);
+    CHECK(eval("(guard (e [#t (error-object-text e)]) (with-error-context \"ctx\" (lambda () (error \"msg\"))))") == "\"msg (ctx)\"");
+
+    CHECK(error("(guard e 1)").find("guard is (guard (var clause...) body...)") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(EvalFixture, "macros_expand_to_code_evaluated_in_their_place")
 {
     CHECK(eval("(define-macro (swap-call f a b) `(,f ,b ,a)) (swap-call - 1 10)") == "9");
@@ -326,6 +368,69 @@ TEST_CASE_FIXTURE(EvalFixture, "records")
     CHECK(eval("(point-x (record-with p 'x 9))") == "9");
     CHECK(eval("(point-x p)") == "3");
     CHECK(error("(make-point 1)").find("make-point") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(EvalFixture, "andmap_and_ormap")
+{
+    // andmap stops at the first #f, else returns the last result; ormap returns the first result that isn't #f
+    CHECK(eval("(andmap int? (list 1 2))") == "#t");
+    CHECK(eval("(andmap int? (list 1 \"a\"))") == "#f");
+    CHECK(eval("(andmap (lambda (x) (* x 2)) (list 1 4))") == "8");
+    CHECK(eval("(andmap int? nil)") == "#t");
+    CHECK(eval("(ormap string? (list 1 \"a\"))") == "#t");
+    CHECK(eval("(ormap int? nil)") == "#f");
+    // Several lists go elementwise, and have to be as long as each other even when f stops early
+    CHECK(eval("(andmap < (list 1 2) (list 2 3))") == "#t");
+    CHECK(eval("(ormap (lambda (x y) (and (= x y) x)) (list 1 2) (list 3 2))") == "2");
+    CHECK(error("(andmap < (list 1 2) (list 1))").find("andmap takes lists of the same length") != std::string::npos);
+    CHECK(error("(ormap = (list 1) nil)").find("ormap takes lists of the same length") != std::string::npos);
+    // The predicate combinators
+    CHECK(eval("(list ((either false? int?) #f) ((either false? int?) 1) ((either false? int?) \"a\"))") == "(#t #t #f)");
+    CHECK(eval("(list ((list-of int?) (list 1 2)) ((list-of int?) (list 1 \"a\")) ((list-of int?) 3) (anything? nil))") == "(#t #f #f #t)");
+}
+
+TEST_CASE_FIXTURE(EvalFixture, "datatypes")
+{
+    eval("(define-datatype shape\n"
+         "  [circle (radius number?)]\n"
+         "  [rect (w number?) (h number?)]\n"
+         "  [label (text string?) (at (either false? (list-of int?)))])\n"
+         "(define (area s) (cases shape s [(circle r) (* 3 (* r r))] [(rect w h) (* w h)] [else 0]))");
+    CHECK(eval("(list (area (shape:circle 2)) (area (shape:rect 2 5)) (area (shape:label \"x\" #f)))") == "(12 10 0)");
+    // A predicate for the type and for each variant
+    CHECK(eval("(list (shape? (shape:rect 1 1)) (shape? 3) (shape:rect? (shape:rect 1 1)) (shape:rect? (shape:circle 1)))") == "(#t #f #t #f)");
+    // _ skips a field
+    CHECK(eval("(cases shape (shape:label \"hi\" (list 1 2)) [(label t _) t] [(circle _) 1] [(rect _ _) 2])") == "\"hi\"");
+
+    // Fields are checked when a variant is constructed, and the error points at the define-datatype
+    std::string bad = error("(shape:circle \"x\")");
+    CHECK(bad.find("test.luna:1:1: error: shape:circle: radius has to satisfy number?, got x") != std::string::npos);
+    CHECK(error("(shape:label \"a\" (list 1 \"b\"))").find("shape:label: at has to satisfy (either false? (list-of int?)), got (1 \"b\")") !=
+          std::string::npos);
+
+    // cases has to cover every variant, or have a reachable else
+    CHECK(error("(cases shape (shape:circle 1) [(circle r) r])").find("cases over shape misses rect, label (handle them or add [else ...])") !=
+          std::string::npos);
+    CHECK(error("(cases shape (shape:circle 1) [(circle r) r] [(rect a b) a] [(label a b) a] [else 0])")
+              .find("every variant of shape has a clause, so [else ...] is unreachable") != std::string::npos);
+    CHECK(error("(cases shape (shape:circle 1) [(square r) r] [else 0])").find("cases: square isn't a variant of shape") != std::string::npos);
+    CHECK(error("(cases shape (shape:circle 1) [(rect a) a] [else 0])").find("cases: shape:rect has 2 field(s) (w h)") != std::string::npos);
+    CHECK(error("(cases shape (shape:circle 1) [(circle a) a] [(circle b) b] [else 0])").find("cases: duplicate clause for circle") !=
+          std::string::npos);
+    CHECK(error("(cases shape (shape:circle 1) [else 0] [(circle a) a])").find("cases: [else ...] has to be the last clause") != std::string::npos);
+    CHECK(error("(cases blob 1 [else 0])").find("cases: blob isn't a define-datatype") != std::string::npos);
+    CHECK(error("(cases shape 5 [(circle r) r] [(rect a b) a] [(label a b) a])").find("cases: not a shape: 5") != std::string::npos);
+    // else is for the other variants, not for values of some other type
+    CHECK(error("(cases shape 5 [(circle r) r] [else 0])").find("cases: not a shape: 5") != std::string::npos);
+    // Variants are records with their own tags, so a list shaped like one isn't one
+    CHECK(eval("(shape? '(circle 3))") == "#f");
+
+    // Definitions
+    CHECK(error("(define-datatype shape [x (a int?)])").find("Duplicate define-datatype shape") != std::string::npos);
+    CHECK(error("(define-datatype t2 [a (x int?)] [a (y int?)])").find("Duplicate variant a in define-datatype t2") != std::string::npos);
+    CHECK(error("(define-datatype t3 [a (x int?) (x int?)])").find("Duplicate field x in variant a") != std::string::npos);
+    CHECK(error("(define-datatype t4 [a x])").find("A datatype field is (field predicate)") != std::string::npos);
+    CHECK(error("(define-datatype t5)").find("define-datatype t5 needs at least one variant") != std::string::npos);
 }
 
 TEST_CASE_FIXTURE(EvalFixture, "docs_go_into_a_record_with_a_docs_field")

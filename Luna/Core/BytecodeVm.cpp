@@ -9,25 +9,57 @@
 namespace Luwu::Dsl
 {
 
+// One activation of the machine. Native code that calls back into Luna (macro transformers, syntax-case clauses,
+// builtins like table-update!) starts a nested run; continuations can't be captured across one.
 struct Evaluator::BytecodeRun
 {
-    struct Frame
-    {
-        const BytecodeFunction* code;
-        EnvPtr env;
-        Value procedure;
-        size_t base = 0;
-        size_t pc = 0;
-        size_t returnRegister = 0;
-    };
+    using Frame = StackFrame;
 
+    // The current stack segment, and the continuation below it (null at the bottom of the run)
     std::vector<Frame> frames;
     std::vector<Value> registers;
+    const Continuation* link = nullptr;
+    uint64_t id = 0;
+    bool topLevel = false;
+    Value entryWinders; // unwound to when an error leaves the run
     Value result;
     Value callee;
     std::vector<Value> arguments;
     BytecodeRun* previous = nullptr;
 };
+
+// Resumes a continuation of an outer run: thrown through the native code between the runs, and caught by the
+// run it belongs to.
+struct ContinuationJump
+{
+    uint64_t run;
+    const Continuation* continuation;
+    Value value;
+};
+
+static void markFrames(const std::vector<StackFrame>& frames, const std::vector<Value>& registers, std::vector<const GcCell*>& worklist)
+{
+    for (const Value& value : registers)
+        if (const GcCell* cell = value.cell()) worklist.push_back(cell);
+    for (const StackFrame& frame : frames)
+    {
+        worklist.push_back(frame.code);
+        if (frame.env) worklist.push_back(frame.env);
+        if (const GcCell* cell = frame.procedure.cell()) worklist.push_back(cell);
+    }
+}
+
+void StackSegment::markChildren(std::vector<const GcCell*>& worklist) const
+{
+    markFrames(frames, registers, worklist);
+}
+
+void Continuation::markChildren(std::vector<const GcCell*>& worklist) const
+{
+    if (segment) worklist.push_back(segment);
+    if (below) worklist.push_back(below);
+    if (const GcCell* cell = winders.cell()) worklist.push_back(cell);
+}
 
 void Evaluator::markBytecode(std::vector<const GcCell*>& worklist) const
 {
@@ -36,15 +68,40 @@ void Evaluator::markBytecode(std::vector<const GcCell*>& worklist) const
     {
         mark(run->result);
         mark(run->callee);
+        mark(run->entryWinders);
+        if (run->link) worklist.push_back(run->link);
         for (const Value& argument : run->arguments) mark(argument);
-        for (const Value& value : run->registers) mark(value);
-        for (const BytecodeRun::Frame& frame : run->frames)
-        {
-            worklist.push_back(frame.code);
-            if (frame.env) worklist.push_back(frame.env);
-            mark(frame.procedure);
-        }
+        markFrames(run->frames, run->registers, worklist);
     }
+}
+
+// Runs the after thunks of the dynamic-wind entries above `to`, innermost first, when an error leaves the run that
+// entered them. Each runs with the winders outside its own entry.
+void Evaluator::unwindWinders(const Value& to, const SExpr& call)
+{
+    bool below = false;
+    for (const Value* w = &winders; ; w = &w->pair->cdr)
+    {
+        if (valuesIdentical(*w, to)) { below = true; break; }
+        if (!w->isPair()) break;
+    }
+    if (!below)
+    {
+        winders = to;
+        return;
+    }
+    while (!valuesIdentical(winders, to))
+    {
+        Value entry = winders.pair->car;
+        winders = winders.pair->cdr;
+        Roots root(*this, {entry});
+        apply(entry.pair->cdr, {}, call);
+    }
+}
+
+Value locationValue(const SourceLocation& loc)
+{
+    return datumToSyntax(Value::nil(), Value::nil(), loc);
 }
 
 static Value checkedValue(const Value* value, const SExpr& expression)
@@ -86,9 +143,12 @@ Value Evaluator::executeBytecode(const BytecodeFunction* code, EnvPtr env)
 }
 
 Value Evaluator::run(const SExpr* expression, EnvPtr env, const Value* function, std::vector<Value>* args,
-    const SExpr* call, const BytecodeFunction* prepared)
+    const SExpr* call, const BytecodeFunction* prepared, bool topLevel)
 {
     BytecodeRun run;
+    run.id = ++runCount;
+    run.topLevel = topLevel;
+    run.entryWinders = winders;
     run.previous = activeBytecode;
     activeBytecode = &run;
     struct Restore
@@ -100,7 +160,8 @@ Value Evaluator::run(const SExpr* expression, EnvPtr env, const Value* function,
 
     bool applying = function != nullptr;
     bool tail = true;
-    size_t destination = 0;
+    const SExpr* lastSource = call; // the instruction last run, which an error from the machine happened in
+    size_t destination = 0; // the register of the calling frame that receives a non-tail call's result
     if (applying)
     {
         run.callee = *function;
@@ -114,27 +175,81 @@ Value Evaluator::run(const SExpr* expression, EnvPtr env, const Value* function,
         if (!prepared && bytecodeDump) dumpBytecode(*bytecodeDump, *code);
     }
 
-    auto finish = [&]() {
-        if (run.frames.empty()) return true;
-        size_t resultRegister = run.frames.back().returnRegister;
-        run.registers.resize(run.frames.back().base);
-        run.frames.pop_back();
-        if (run.frames.empty()) return true;
-        run.registers.resize(run.frames.back().base + run.frames.back().code->registerCount);
-        run.registers[resultRegister] = std::move(run.result);
+    auto newContinuation = [&](const StackSegment* segment, size_t frameCount, const Continuation* below, size_t resultOffset) {
+        Continuation* k = gcAlloc<Continuation>();
+        k->segment = segment;
+        k->frameCount = frameCount;
+        k->below = below;
+        k->resultOffset = resultOffset;
+        k->run = run.id;
+        k->topLevel = run.topLevel;
+        k->winders = winders;
+        return k;
+    };
+    // Seals the current segment into a continuation that puts its value in `resultOffset` of the top frame
+    auto seal = [&](size_t resultOffset) {
+        StackSegment* segment = gcAlloc<StackSegment>();
+        segment->frames = std::move(run.frames);
+        segment->registers = std::move(run.registers);
+        run.frames.clear();
+        run.registers.clear();
+        return newContinuation(segment, segment->frames.size(), run.link, resultOffset);
+    };
+    // The current segment is empty: the continuation below gets run.result. Copies its top frame back (the segment
+    // stays intact for other resumptions); true when it's the bottom of the run, which returns run.result.
+    auto underflow = [&]() {
+        const Continuation* k = run.link;
+        if (!k || k->frameCount == 0) return true;
+        const StackSegment& segment = *k->segment;
+        StackFrame frame = segment.frames[k->frameCount - 1];
+        size_t end = k->frameCount < segment.frames.size() ? segment.frames[k->frameCount].base : segment.registers.size();
+        run.registers.assign(segment.registers.begin() + frame.base, segment.registers.begin() + end);
+        run.registers.resize(frame.code->registerCount);
+        run.registers[k->resultOffset] = std::move(run.result);
         run.result = Value::nil();
+        run.link = k->frameCount > 1 ? newContinuation(k->segment, k->frameCount - 1, k->below, frame.returnOffset) : k->below;
+        frame.base = 0;
+        run.frames.push_back(std::move(frame));
         return false;
+    };
+    // Returns run.result from the top frame; true when that leaves the run
+    auto finish = [&]() {
+        if (!run.frames.empty())
+        {
+            size_t resultOffset = run.frames.back().returnOffset;
+            run.registers.resize(run.frames.back().base);
+            run.frames.pop_back();
+            if (!run.frames.empty())
+            {
+                StackFrame& caller = run.frames.back();
+                run.registers.resize(caller.base + caller.code->registerCount);
+                run.registers[caller.base + resultOffset] = std::move(run.result);
+                run.result = Value::nil();
+                return false;
+            }
+        }
+        return underflow();
+    };
+    // Replaces the stack with continuation k and gives it value; true when that leaves the run
+    auto resume = [&](const Continuation* k, Value value) {
+        run.frames.clear();
+        run.registers.clear();
+        run.link = k;
+        run.result = std::move(value);
+        return underflow();
     };
 
     for (;;)
     {
+        try
+        {
         if (gcCount() > gcThreshold()) collectGarbage();
         maxDepth = std::max(maxDepth, run.frames.size());
         if (applying)
         {
             applying = false;
             const SExpr& source = *call;
-            while (run.callee.kind == ValueKind::Builtin && run.callee.builtin->name == "apply")
+            while (run.callee.kind == ValueKind::Builtin && run.callee.builtin->machineOp == MachineOp::Apply)
             {
                 if (run.arguments.size() < 2) throw CompileError(source, "apply needs a procedure and a list: (apply f a ... list)");
                 Value next = run.arguments[0];
@@ -143,6 +258,80 @@ Value Evaluator::run(const SExpr* expression, EnvPtr env, const Value* function,
                     throw CompileError(source, "apply's last argument must be a list, got " + describeKind(run.arguments.back()));
                 run.callee = std::move(next);
                 run.arguments = std::move(spread);
+            }
+            if (run.callee.kind == ValueKind::Builtin && run.callee.builtin->machineOp == MachineOp::CallCC)
+            {
+                if (run.arguments.size() != 1)
+                    throw CompileError(source, "call/cc takes one procedure, got " + std::to_string(run.arguments.size()) + " argument(s)");
+                // The continuation of this call: its own frame, or for a tail call the frame it replaces' caller
+                const Continuation* k;
+                if (!tail && !run.frames.empty())
+                    k = seal(destination);
+                else
+                {
+                    size_t resultOffset = 0;
+                    if (!run.frames.empty())
+                    {
+                        resultOffset = run.frames.back().returnOffset;
+                        run.registers.resize(run.frames.back().base);
+                        run.frames.pop_back();
+                    }
+                    if (!run.frames.empty())
+                        k = seal(resultOffset);
+                    else if (run.link)
+                        k = newContinuation(run.link->segment, run.link->frameCount, run.link->below, run.link->resultOffset);
+                    else
+                        k = newContinuation(nullptr, 0, nullptr, 0);
+                }
+                run.link = k;
+                Value receiver = std::move(run.arguments[0]);
+                Value continuation;
+                continuation.kind = ValueKind::Continuation;
+                continuation.continuation = k;
+                run.callee = std::move(receiver);
+                run.arguments = {std::move(continuation)};
+                tail = true;
+                applying = true;
+                continue;
+            }
+            if (run.callee.kind == ValueKind::Continuation ||
+                (run.callee.kind == ValueKind::Builtin && run.callee.builtin->machineOp == MachineOp::Continue))
+            {
+                bool raw = run.callee.kind == ValueKind::Builtin;
+                if (raw && (run.arguments.size() != 2 || run.arguments[0].kind != ValueKind::Continuation))
+                    throw CompileError(source, "%continue takes a continuation and a value");
+                Value continuation = raw ? run.arguments[0] : run.callee;
+                if (run.arguments.size() != (raw ? 2u : 1u))
+                    throw CompileError(source, "A continuation takes one value, got " + std::to_string(run.arguments.size()));
+                Value value = run.arguments.back();
+                const Continuation* k = continuation.continuation;
+                // Leaving and entering dynamic-wind extents runs Luna thunks, so %unwind-to does that and then resumes
+                if (!raw && !valuesIdentical(winders, k->winders))
+                {
+                    const Value* unwind = global->lookup("%unwind-to");
+                    if (!unwind) throw CompileError(source, "%unwind-to isn't defined");
+                    run.callee = *unwind;
+                    run.arguments = {std::move(continuation), std::move(value)};
+                    applying = true;
+                    continue;
+                }
+                BytecodeRun* target = nullptr;
+                for (BytecodeRun* r = &run; r && !target; r = r->previous)
+                    if (r->id == k->run) target = r;
+                if (!target && k->topLevel)
+                {
+                    BytecodeRun* outermost = &run;
+                    while (outermost->previous) outermost = outermost->previous;
+                    if (outermost->topLevel) target = outermost;
+                }
+                if (!target)
+                    throw CompileError(source, "This continuation can't be resumed: it was captured inside native code that has "
+                        "returned since (a macro, a syntax-case clause, or a builtin that calls back into Luna)");
+                run.callee = Value::nil();
+                run.arguments.clear();
+                if (target != &run) throw ContinuationJump{target->id, k, std::move(value)};
+                if (resume(k, std::move(value))) return run.result;
+                continue;
             }
             if (run.callee.kind == ValueKind::Closure)
             {
@@ -170,23 +359,23 @@ Value Evaluator::run(const SExpr* expression, EnvPtr env, const Value* function,
                     scope->slots[rest] = Value::list(std::vector<Value>(run.arguments.begin() + closure.params.size(), run.arguments.end()));
                     scope->bound[rest] = true;
                 }
-                size_t resultRegister = destination;
-                if (tail && !run.frames.empty()) resultRegister = run.frames.back().returnRegister;
                 if (tail && !run.frames.empty())
                 {
-                    BytecodeRun::Frame& frame = run.frames.back();
+                    StackFrame& frame = run.frames.back();
                     frame.code = code;
                     frame.env = scope;
                     frame.procedure = run.callee;
                     frame.pc = 0;
+                    frame.callSite = &source;
                     run.registers.resize(frame.base);
                     run.registers.resize(frame.base + code->registerCount);
                 }
                 else
                 {
+                    // At the bottom of a segment the result goes to the continuation below, not returnOffset
                     size_t base = run.registers.size();
                     run.registers.resize(base + code->registerCount);
-                    run.frames.push_back({code, scope, run.callee, base, 0, resultRegister});
+                    run.frames.push_back({code, scope, run.callee, base, 0, destination, &source});
                 }
                 run.callee = Value::nil();
                 run.arguments.clear();
@@ -209,7 +398,14 @@ Value Evaluator::run(const SExpr* expression, EnvPtr env, const Value* function,
                         std::to_string(builtin.minArgs) + " to " + std::to_string(builtin.maxArgs);
                     throw CompileError(source, builtin.name + " takes " + expected + " argument(s), got " + std::to_string(count));
                 }
-                run.result = builtin.fn(run.arguments, source);
+                if (builtin.machineOp == MachineOp::CallSite)
+                {
+                    // The procedure calling %call-site is the top frame: builtins don't make frames
+                    const SExpr* site = run.frames.empty() ? nullptr : run.frames.back().callSite;
+                    run.result = site ? locationValue(site->loc) : Value::boolean(false);
+                }
+                else
+                    run.result = builtin.fn(run.arguments, source);
             }
             else if (run.callee.kind == ValueKind::Macro)
                 throw CompileError(source, closureName(*run.callee.closure) + " is a macro, so it can't be called as a procedure (it's expanded where it's written)");
@@ -220,8 +416,9 @@ Value Evaluator::run(const SExpr* expression, EnvPtr env, const Value* function,
             if (tail || run.frames.empty()) { if (finish()) return run.result; }
             else
             {
-                run.registers.resize(run.frames.back().base + run.frames.back().code->registerCount);
-                run.registers[destination] = std::move(run.result);
+                StackFrame& frame = run.frames.back();
+                run.registers.resize(frame.base + frame.code->registerCount);
+                run.registers[frame.base + destination] = std::move(run.result);
                 run.result = Value::nil();
             }
             continue;
@@ -230,6 +427,7 @@ Value Evaluator::run(const SExpr* expression, EnvPtr env, const Value* function,
         BytecodeRun::Frame& frame = run.frames.back();
         const BytecodeInstruction instruction = frame.code->instructions[frame.pc++];
         const SExpr& source = *instruction.source;
+        lastSource = &source;
         Value* registers = run.registers.data() + frame.base;
         switch (instruction.op)
         {
@@ -296,7 +494,7 @@ Value Evaluator::run(const SExpr* expression, EnvPtr env, const Value* function,
                 registers[instruction.b + 1 + i] = Value::nil();
             }
             call = &source;
-            destination = frame.base + instruction.a;
+            destination = instruction.a;
             tail = instruction.op == BytecodeOp::TailCall;
             // The compiler reserves each call window above every live outer
             // temporary. Reuse its space for the callee instead of retaining a
@@ -346,6 +544,42 @@ Value Evaluator::run(const SExpr* expression, EnvPtr env, const Value* function,
         }
         case BytecodeOp::Invalid:
             throw CompileError(source, std::string(source.kind == SExprKind::List ? "()" : "[]") + " isn't an expression; nil is the empty list");
+        }
+        }
+        catch (ContinuationJump& jump)
+        {
+            if (jump.run != run.id) throw;
+            applying = false;
+            run.callee = Value::nil();
+            run.arguments.clear();
+            if (resume(jump.continuation, std::move(jump.value))) return run.result;
+        }
+        catch (CompileError& error)
+        {
+            // An error from a builtin or the machine is raised to the Luna handlers, in the dynamic environment it
+            // happened in, when there are any (otherwise raise would make it the same error again)
+            const Value* handlers = global->lookup("%exception-handlers");
+            const Value* raiseNative = global->lookup("%raise-native-error");
+            if (!call) call = lastSource;
+            if (!error.raised() && call && handlers && raiseNative && handlers->kind == ValueKind::Parameter &&
+                !handlers->parameter->value.isNil())
+            {
+                // raise doesn't return, so it replaces the frame it happened in
+                run.callee = *raiseNative;
+                run.arguments = {Value::string(error.rawMessage()), locationValue(error.loc())};
+                tail = true;
+                applying = true;
+                continue;
+            }
+            // An error leaves this run: run the after thunks of the dynamic-wind entries it entered
+            error.markRaised();
+            if (call && !valuesIdentical(winders, run.entryWinders)) unwindWinders(run.entryWinders, *call);
+            throw;
+        }
+        catch (...)
+        {
+            if (call && !valuesIdentical(winders, run.entryWinders)) unwindWinders(run.entryWinders, *call);
+            throw;
         }
     }
 }

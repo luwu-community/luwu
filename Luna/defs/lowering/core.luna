@@ -9,7 +9,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :qword) cpp:index (gen:init-list buf)))
-        (gen:build :mov (result-reg) (gen:index (gen:name :qword) (gen:+ (reg-op buf) (gen:offsetof :Buffer.data)))))]))
+        (gen:build :mov (result-reg) (gen:index (gen:name :qword) (gen:+ (reg-op buf) (gen:offsetof :Buffer.data)))))]
+    [:wasm
+      (gen:seq (wasm:push buf) (wasm:load :i32_load :Buffer.data) (wasm:set-result))]))
 
 (define (lower-load-env)
   (case (current-target)
@@ -21,7 +23,12 @@
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :SizeX64 :qword) cpp:index))
         (gen:build :mov (result-reg) (gen:name :sClosure))
-        (gen:build :mov (result-reg) (gen:index (gen:name :qword) (gen:+ (result-reg) (gen:offsetof :Closure.env)))))]))
+        (gen:build :mov (result-reg) (gen:index (gen:name :qword) (gen:+ (result-reg) (gen:offsetof :Closure.env)))))]
+    [:wasm
+      (gen:seq
+        (gen:build :local_get (wasm:local :rClosure))
+        (wasm:load :i32_load :Closure.env)
+        (wasm:set-result))]))
 
 (define (lower-get-closure-upval-addr cl upval)
   (case (current-target)
@@ -43,7 +50,15 @@
             (gen:if (gen:|| (gen:!= (gen:field cl :kind) (gen:enum :IrOpKind :Inst)) (gen:!= (result-reg) (reg-op cl)))
               (gen:block
                 (gen:build :mov (result-reg) (reg-op cl))))))
-        (gen:build :add (result-reg) (gen:cast "int32_t" (gen:+ (gen:offsetof :Closure.l.uprefs) (gen:* (gen:call :vmUpvalueOp upval) (gen:sizeof "TValue"))))))]))
+        (gen:build :add (result-reg) (gen:cast "int32_t" (gen:+ (gen:offsetof :Closure.l.uprefs) (gen:* (gen:call :vmUpvalueOp upval) (gen:sizeof "TValue"))))))]
+    [:wasm
+      (gen:seq
+        (gen:if (gen:== (gen:field cl :kind) (gen:enum :IrOpKind :Undef))
+          (gen:block (gen:build :local_get (wasm:local :rClosure)))
+          (gen:block (wasm:push cl)))
+        (gen:build :i32_const (gen:cast "int32_t" (gen:+ (gen:offsetof :Closure.l.uprefs) (gen:* (gen:call :vmUpvalueOp upval) (gen:sizeof "TValue")))))
+        (gen:build :i32_add)
+        (wasm:set-result))]))
 
 (define (lower-load-owner-class)
   (case (current-target)
@@ -57,7 +72,13 @@
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :SizeX64 :qword) cpp:index))
         (gen:build :mov (result-reg) (gen:name :sClosure))
         (gen:build :mov (result-reg) (gen:index (gen:name :qword) (gen:+ (result-reg) (gen:offsetof :Closure.l.p))))
-        (gen:build :mov (result-reg) (gen:index (gen:name :qword) (gen:+ (result-reg) (gen:offsetof :Proto.ownerclass)))))]))
+        (gen:build :mov (result-reg) (gen:index (gen:name :qword) (gen:+ (result-reg) (gen:offsetof :Proto.ownerclass)))))]
+    [:wasm
+      (gen:seq
+        (gen:build :local_get (wasm:local :rClosure))
+        (wasm:load :i32_load :Closure.l.p)
+        (wasm:load :i32_load :Proto.ownerclass)
+        (wasm:set-result))]))
 
 (define (lower-add-int a b)
   (case (current-target)
@@ -99,7 +120,9 @@
                     (gen:block
                       (gen:build :lea (result-reg) (gen:index (gen:name :addr) (gen:+ (reg-op a) (int-val b)))))))))
             (gen:block
-              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]))
+              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]
+    [:wasm
+      (gen:seq (wasm:push-int a) (wasm:push-int b) (gen:build :i32_add) (wasm:set-result))]))
 
 (define (lower-sub-int a b)
   (case (current-target)
@@ -135,7 +158,9 @@
               (gen:build :mov (result-reg) (int-val a))
               (gen:build :sub (result-reg) (reg-op b)))
             (gen:block
-              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]))
+              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]
+    [:wasm
+      (gen:seq (wasm:push-int a) (wasm:push-int b) (gen:build :i32_sub) (wasm:set-result))]))
 
 (define (lower-add-int64 a b)
   (case (current-target)
@@ -193,7 +218,9 @@
                         (gen:build :mov64 (result-reg) (int64-val b))
                         (gen:build :add (result-reg) (reg-op a))))))))
             (gen:block
-              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]))
+              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]
+    [:wasm
+      (gen:seq (wasm:push-int64 a) (wasm:push-int64 b) (gen:build :i64_add) (wasm:set-result))]))
 
 (define (lower-sub-int64 a b)
   (case (current-target)
@@ -239,7 +266,9 @@
               (gen:build :mov64 (result-reg) (int64-val a))
               (gen:build :sub (result-reg) (reg-op b)))
             (gen:block
-              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]))
+              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]
+    [:wasm
+      (gen:seq (wasm:push-int64 a) (wasm:push-int64 b) (gen:build :i64_sub) (wasm:set-result))]))
 
 (define (lower-mul-int64 a b)
   (case (current-target)
@@ -253,7 +282,9 @@
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :qword) cpp:index (gen:init-list a)))
         (gen:build :mov (result-reg) (gen:method cpp:lowering :memRegInt64Op a))
-        (gen:build :imul (result-reg) (gen:method cpp:lowering :memRegInt64Op b)))]))
+        (gen:build :imul (result-reg) (gen:method cpp:lowering :memRegInt64Op b)))]
+    [:wasm
+      (gen:seq (wasm:push-int64 a) (wasm:push-int64 b) (gen:build :i64_mul) (wasm:set-result))]))
 
 (define (lower-sexti8-int val)
   (case (current-target)
@@ -264,7 +295,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :dword) cpp:index (gen:init-list val)))
-        (gen:build :movsx (result-reg) (gen:call :byteReg (reg-op val))))]))
+        (gen:build :movsx (result-reg) (gen:call :byteReg (reg-op val))))]
+    [:wasm
+      (gen:seq (wasm:push-int val) (gen:build :i32_extend8_s) (wasm:set-result))]))
 
 (define (lower-sexti16-int val)
   (case (current-target)
@@ -275,7 +308,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :dword) cpp:index (gen:init-list val)))
-        (gen:build :movsx (result-reg) (gen:call :wordReg (reg-op val))))]))
+        (gen:build :movsx (result-reg) (gen:call :wordReg (reg-op val))))]
+    [:wasm
+      (gen:seq (wasm:push-int val) (gen:build :i32_extend16_s) (wasm:set-result))]))
 
 (define (lower-add-num a b)
   (case (current-target)
@@ -294,7 +329,9 @@
               (gen:build :vmovsd (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegDoubleOp a))
               (gen:build :vaddsd (result-reg) (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegDoubleOp b))))
           (gen:block
-            (gen:build :vaddsd (result-reg) (reg-op a) (gen:method cpp:lowering :memRegDoubleOp b)))))]))
+            (gen:build :vaddsd (result-reg) (reg-op a) (gen:method cpp:lowering :memRegDoubleOp b)))))]
+    [:wasm
+      (gen:seq (wasm:push-double a) (wasm:push-double b) (gen:build :f64_add) (wasm:set-result))]))
 
 (define (lower-sub-num a b)
   (case (current-target)
@@ -313,7 +350,9 @@
               (gen:build :vmovsd (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegDoubleOp a))
               (gen:build :vsubsd (result-reg) (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegDoubleOp b))))
           (gen:block
-            (gen:build :vsubsd (result-reg) (reg-op a) (gen:method cpp:lowering :memRegDoubleOp b)))))]))
+            (gen:build :vsubsd (result-reg) (reg-op a) (gen:method cpp:lowering :memRegDoubleOp b)))))]
+    [:wasm
+      (gen:seq (wasm:push-double a) (wasm:push-double b) (gen:build :f64_sub) (wasm:set-result))]))
 
 (define (lower-mul-num a b)
   (case (current-target)
@@ -332,7 +371,9 @@
               (gen:build :vmovsd (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegDoubleOp a))
               (gen:build :vmulsd (result-reg) (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegDoubleOp b))))
           (gen:block
-            (gen:build :vmulsd (result-reg) (reg-op a) (gen:method cpp:lowering :memRegDoubleOp b)))))]))
+            (gen:build :vmulsd (result-reg) (reg-op a) (gen:method cpp:lowering :memRegDoubleOp b)))))]
+    [:wasm
+      (gen:seq (wasm:push-double a) (wasm:push-double b) (gen:build :f64_mul) (wasm:set-result))]))
 
 (define (lower-div-num a b)
   (case (current-target)
@@ -351,7 +392,9 @@
               (gen:build :vmovsd (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegDoubleOp a))
               (gen:build :vdivsd (result-reg) (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegDoubleOp b))))
           (gen:block
-            (gen:build :vdivsd (result-reg) (reg-op a) (gen:method cpp:lowering :memRegDoubleOp b)))))]))
+            (gen:build :vdivsd (result-reg) (reg-op a) (gen:method cpp:lowering :memRegDoubleOp b)))))]
+    [:wasm
+      (gen:seq (wasm:push-double a) (wasm:push-double b) (gen:build :f64_div) (wasm:set-result))]))
 
 (define (lower-idiv-num a b)
   (case (current-target)
@@ -372,7 +415,9 @@
               (gen:build :vdivsd (result-reg) (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegDoubleOp b))))
           (gen:block
             (gen:build :vdivsd (result-reg) (reg-op a) (gen:method cpp:lowering :memRegDoubleOp b))))
-        (gen:build :vroundsd (result-reg) (result-reg) (result-reg) (gen:enum :RoundingModeX64 :RoundToNegativeInfinity)))]))
+        (gen:build :vroundsd (result-reg) (result-reg) (result-reg) (gen:enum :RoundingModeX64 :RoundToNegativeInfinity)))]
+    [:wasm
+      (gen:seq (wasm:push-double a) (wasm:push-double b) (gen:build :f64_div) (gen:build :f64_floor) (wasm:set-result))]))
 
 (define (lower-min-num a b)
   (case (current-target)
@@ -392,7 +437,17 @@
               (gen:build :vmovsd (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegDoubleOp a))
               (gen:build :vminsd (result-reg) (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegDoubleOp b))))
           (gen:block
-            (gen:build :vminsd (result-reg) (reg-op a) (gen:method cpp:lowering :memRegDoubleOp b)))))]))
+            (gen:build :vminsd (result-reg) (reg-op a) (gen:method cpp:lowering :memRegDoubleOp b)))))]
+    [:wasm
+      ;; a < b ? a : b, so a NaN gives b
+      (gen:seq
+        (wasm:push-double a)
+        (wasm:push-double b)
+        (wasm:push-double a)
+        (wasm:push-double b)
+        (gen:build :f64_lt)
+        (gen:build :select)
+        (wasm:set-result))]))
 
 (define (lower-max-num a b)
   (case (current-target)
@@ -412,7 +467,17 @@
               (gen:build :vmovsd (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegDoubleOp a))
               (gen:build :vmaxsd (result-reg) (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegDoubleOp b))))
           (gen:block
-            (gen:build :vmaxsd (result-reg) (reg-op a) (gen:method cpp:lowering :memRegDoubleOp b)))))]))
+            (gen:build :vmaxsd (result-reg) (reg-op a) (gen:method cpp:lowering :memRegDoubleOp b)))))]
+    [:wasm
+      ;; a > b ? a : b, so a NaN gives b
+      (gen:seq
+        (wasm:push-double a)
+        (wasm:push-double b)
+        (wasm:push-double a)
+        (wasm:push-double b)
+        (gen:build :f64_gt)
+        (gen:build :select)
+        (wasm:set-result))]))
 
 (define (lower-floor-num a)
   (case (current-target)
@@ -424,7 +489,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :xmmword) cpp:index (gen:init-list a)))
-        (gen:build :vroundsd (result-reg) (result-reg) (gen:method cpp:lowering :memRegDoubleOp a) (gen:enum :RoundingModeX64 :RoundToNegativeInfinity)))]))
+        (gen:build :vroundsd (result-reg) (result-reg) (gen:method cpp:lowering :memRegDoubleOp a) (gen:enum :RoundingModeX64 :RoundToNegativeInfinity)))]
+    [:wasm
+      (gen:seq (wasm:push-double a) (gen:build :f64_floor) (wasm:set-result))]))
 
 (define (lower-ceil-num a)
   (case (current-target)
@@ -436,7 +503,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :xmmword) cpp:index (gen:init-list a)))
-        (gen:build :vroundsd (result-reg) (result-reg) (gen:method cpp:lowering :memRegDoubleOp a) (gen:enum :RoundingModeX64 :RoundToPositiveInfinity)))]))
+        (gen:build :vroundsd (result-reg) (result-reg) (gen:method cpp:lowering :memRegDoubleOp a) (gen:enum :RoundingModeX64 :RoundToPositiveInfinity)))]
+    [:wasm
+      (gen:seq (wasm:push-double a) (gen:build :f64_ceil) (wasm:set-result))]))
 
 (define (lower-sqrt-num a)
   (case (current-target)
@@ -448,7 +517,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :xmmword) cpp:index (gen:init-list a)))
-        (gen:build :vsqrtsd (result-reg) (result-reg) (gen:method cpp:lowering :memRegDoubleOp a)))]))
+        (gen:build :vsqrtsd (result-reg) (result-reg) (gen:method cpp:lowering :memRegDoubleOp a)))]
+    [:wasm
+      (gen:seq (wasm:push-double a) (gen:build :f64_sqrt) (wasm:set-result))]))
 
 (define (lower-add-float a b)
   (case (current-target)
@@ -467,7 +538,9 @@
               (gen:build :vmovss (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegFloatOp a))
               (gen:build :vaddss (result-reg) (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegFloatOp b))))
           (gen:block
-            (gen:build :vaddss (result-reg) (reg-op a) (gen:method cpp:lowering :memRegFloatOp b)))))]))
+            (gen:build :vaddss (result-reg) (reg-op a) (gen:method cpp:lowering :memRegFloatOp b)))))]
+    [:wasm
+      (gen:seq (wasm:push-float a) (wasm:push-float b) (gen:build :f32_add) (wasm:set-result))]))
 
 (define (lower-sub-float a b)
   (case (current-target)
@@ -486,7 +559,9 @@
               (gen:build :vmovss (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegFloatOp a))
               (gen:build :vsubss (result-reg) (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegFloatOp b))))
           (gen:block
-            (gen:build :vsubss (result-reg) (reg-op a) (gen:method cpp:lowering :memRegFloatOp b)))))]))
+            (gen:build :vsubss (result-reg) (reg-op a) (gen:method cpp:lowering :memRegFloatOp b)))))]
+    [:wasm
+      (gen:seq (wasm:push-float a) (wasm:push-float b) (gen:build :f32_sub) (wasm:set-result))]))
 
 (define (lower-mul-float a b)
   (case (current-target)
@@ -505,7 +580,9 @@
               (gen:build :vmovss (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegFloatOp a))
               (gen:build :vmulss (result-reg) (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegFloatOp b))))
           (gen:block
-            (gen:build :vmulss (result-reg) (reg-op a) (gen:method cpp:lowering :memRegFloatOp b)))))]))
+            (gen:build :vmulss (result-reg) (reg-op a) (gen:method cpp:lowering :memRegFloatOp b)))))]
+    [:wasm
+      (gen:seq (wasm:push-float a) (wasm:push-float b) (gen:build :f32_mul) (wasm:set-result))]))
 
 (define (lower-div-float a b)
   (case (current-target)
@@ -524,7 +601,9 @@
               (gen:build :vmovss (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegFloatOp a))
               (gen:build :vdivss (result-reg) (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegFloatOp b))))
           (gen:block
-            (gen:build :vdivss (result-reg) (reg-op a) (gen:method cpp:lowering :memRegFloatOp b)))))]))
+            (gen:build :vdivss (result-reg) (reg-op a) (gen:method cpp:lowering :memRegFloatOp b)))))]
+    [:wasm
+      (gen:seq (wasm:push-float a) (wasm:push-float b) (gen:build :f32_div) (wasm:set-result))]))
 
 (define (lower-min-float a b)
   (case (current-target)
@@ -544,7 +623,17 @@
               (gen:build :vmovss (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegFloatOp a))
               (gen:build :vminss (result-reg) (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegFloatOp b))))
           (gen:block
-            (gen:build :vminss (result-reg) (reg-op a) (gen:method cpp:lowering :memRegFloatOp b)))))]))
+            (gen:build :vminss (result-reg) (reg-op a) (gen:method cpp:lowering :memRegFloatOp b)))))]
+    [:wasm
+      ;; a < b ? a : b, so b when either is NaN, as on A64 (wasm's f32.min would give NaN)
+      (gen:seq
+        (wasm:push-float a)
+        (wasm:push-float b)
+        (wasm:push-float a)
+        (wasm:push-float b)
+        (gen:build :f32_lt)
+        (gen:build :select)
+        (wasm:set-result))]))
 
 (define (lower-max-float a b)
   (case (current-target)
@@ -564,7 +653,17 @@
               (gen:build :vmovss (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegFloatOp a))
               (gen:build :vmaxss (result-reg) (x64:scoped-reg tmp) (gen:method cpp:lowering :memRegFloatOp b))))
           (gen:block
-            (gen:build :vmaxss (result-reg) (reg-op a) (gen:method cpp:lowering :memRegFloatOp b)))))]))
+            (gen:build :vmaxss (result-reg) (reg-op a) (gen:method cpp:lowering :memRegFloatOp b)))))]
+    [:wasm
+      ;; a > b ? a : b
+      (gen:seq
+        (wasm:push-float a)
+        (wasm:push-float b)
+        (wasm:push-float a)
+        (wasm:push-float b)
+        (gen:build :f32_gt)
+        (gen:build :select)
+        (wasm:set-result))]))
 
 (define (lower-floor-float a)
   (case (current-target)
@@ -576,7 +675,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :xmmword) cpp:index (gen:init-list a)))
-        (gen:build :vroundss (result-reg) (result-reg) (gen:method cpp:lowering :memRegFloatOp a) (gen:enum :RoundingModeX64 :RoundToNegativeInfinity)))]))
+        (gen:build :vroundss (result-reg) (result-reg) (gen:method cpp:lowering :memRegFloatOp a) (gen:enum :RoundingModeX64 :RoundToNegativeInfinity)))]
+    [:wasm
+      (gen:seq (wasm:push-float a) (gen:build :f32_floor) (wasm:set-result))]))
 
 (define (lower-ceil-float a)
   (case (current-target)
@@ -588,7 +689,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :xmmword) cpp:index (gen:init-list a)))
-        (gen:build :vroundss (result-reg) (result-reg) (gen:method cpp:lowering :memRegFloatOp a) (gen:enum :RoundingModeX64 :RoundToPositiveInfinity)))]))
+        (gen:build :vroundss (result-reg) (result-reg) (gen:method cpp:lowering :memRegFloatOp a) (gen:enum :RoundingModeX64 :RoundToPositiveInfinity)))]
+    [:wasm
+      (gen:seq (wasm:push-float a) (gen:build :f32_ceil) (wasm:set-result))]))
 
 (define (lower-sqrt-float a)
   (case (current-target)
@@ -600,7 +703,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :xmmword) cpp:index (gen:init-list a)))
-        (gen:build :vsqrtss (result-reg) (result-reg) (gen:method cpp:lowering :memRegFloatOp a)))]))
+        (gen:build :vsqrtss (result-reg) (result-reg) (gen:method cpp:lowering :memRegFloatOp a)))]
+    [:wasm
+      (gen:seq (wasm:push-float a) (gen:build :f32_sqrt) (wasm:set-result))]))
 
 (define (lower-jump-eq-pointer a b then-block else-block)
   (case (current-target)
@@ -613,7 +718,14 @@
       (gen:seq
         (gen:build :cmp (reg-op a) (reg-op b))
         (gen:build :jcc (gen:enum :ConditionX64 :Equal) (label-of then-block))
-        (gen:method cpp:lowering :jumpOrFallthrough (block-of else-block) cpp:next))]))
+        (gen:method cpp:lowering :jumpOrFallthrough (block-of else-block) cpp:next))]
+    [:wasm
+      (gen:seq
+        (wasm:push a)
+        (wasm:push b)
+        (gen:build :i32_eq)
+        (wasm:branch-if then-block)
+        (wasm:jump-or-fallthrough else-block))]))
 
 (define (lower-string-len str)
   (case (current-target)
@@ -624,7 +736,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :SizeX64 :dword) cpp:index))
-        (gen:build :mov (result-reg) (gen:index (gen:name :dword) (gen:+ (reg-op str) (gen:offsetof :TString.len)))))]))
+        (gen:build :mov (result-reg) (gen:index (gen:name :dword) (gen:+ (reg-op str) (gen:offsetof :TString.len)))))]
+    [:wasm
+      (gen:seq (wasm:push str) (wasm:load :i32_load :TString.len) (wasm:set-result))]))
 
 (define (lower-buffer-isfrozen buf)
   (case (current-target)
@@ -640,7 +754,14 @@
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :SizeX64 :dword) cpp:index))
         (gen:build :xor_ (result-reg) (result-reg))
         (gen:build :cmp (gen:index (gen:name :byte) (gen:+ (reg-op buf) (gen:offsetof :Buffer.mode))) (gen:name :LUA_BHOST_IMMUTABLE))
-        (gen:build :setcc (gen:enum :ConditionX64 :Equal) (gen:call :byteReg (result-reg))))]))
+        (gen:build :setcc (gen:enum :ConditionX64 :Equal) (gen:call :byteReg (result-reg))))]
+    [:wasm
+      (gen:seq
+        (wasm:push buf)
+        (wasm:load :i32_load8_u :Buffer.mode)
+        (gen:build :i32_const (gen:name :LUA_BHOST_IMMUTABLE))
+        (gen:build :i32_eq)
+        (wasm:set-result))]))
 
 (define (lower-int-to-num a)
   (case (current-target)
@@ -652,7 +773,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :SizeX64 :xmmword) cpp:index))
-        (gen:build :vcvtsi2sd (result-reg) (result-reg) (reg-op a)))]))
+        (gen:build :vcvtsi2sd (result-reg) (result-reg) (reg-op a)))]
+    [:wasm
+      (gen:seq (wasm:push-int a) (gen:build :f64_convert_i32_s) (wasm:set-result))]))
 
 (define (lower-int64-to-num a)
   (case (current-target)
@@ -664,7 +787,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :SizeX64 :xmmword) cpp:index))
-        (gen:build :vcvtsi2sd (result-reg) (result-reg) (reg-op a)))]))
+        (gen:build :vcvtsi2sd (result-reg) (result-reg) (reg-op a)))]
+    [:wasm
+      (gen:seq (wasm:push-int64 a) (gen:build :f64_convert_i64_s) (wasm:set-result))]))
 
 (define (lower-uint-to-num a)
   (case (current-target)
@@ -683,7 +808,9 @@
               (gen:build :vcvtsi2sd (result-reg) (result-reg) (gen:call :qwordReg (x64:scoped-reg tmp)))))
           (gen:block
             (gen:assert (gen:! (gen:== (gen:field (gen:method (gen:field cpp:lowering :function) :instOp a) :cmd) (gen:enum :IrCmd :SUBSTITUTE))))
-            (gen:build :vcvtsi2sd (result-reg) (result-reg) (gen:call :qwordReg (reg-op a))))))]))
+            (gen:build :vcvtsi2sd (result-reg) (result-reg) (gen:call :qwordReg (reg-op a))))))]
+    [:wasm
+      (gen:seq (wasm:push-int a) (gen:build :f64_convert_i32_u) (wasm:set-result))]))
 
 (define (lower-uint-to-float a)
   (case (current-target)
@@ -702,7 +829,9 @@
               (gen:build :vcvtsi2ss (result-reg) (result-reg) (gen:call :qwordReg (x64:scoped-reg tmp)))))
           (gen:block
             (gen:assert (gen:! (gen:== (gen:field (gen:method (gen:field cpp:lowering :function) :instOp a) :cmd) (gen:enum :IrCmd :SUBSTITUTE))))
-            (gen:build :vcvtsi2ss (result-reg) (result-reg) (gen:call :qwordReg (reg-op a))))))]))
+            (gen:build :vcvtsi2ss (result-reg) (result-reg) (gen:call :qwordReg (reg-op a))))))]
+    [:wasm
+      (gen:seq (wasm:push-int a) (gen:build :f32_convert_i32_u) (wasm:set-result))]))
 
 (define (lower-num-to-int a)
   (case (current-target)
@@ -725,7 +854,19 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :SizeX64 :dword) cpp:index))
-        (gen:build :vcvttsd2si (result-reg) (gen:method cpp:lowering :memRegDoubleOp a)))]))
+        (gen:build :vcvttsd2si (result-reg) (gen:method cpp:lowering :memRegDoubleOp a)))]
+    [:wasm
+      ;; NaN and values from 2^31 up convert to INT_MIN, as x64's cvttsd2si and the VM's luai_num2int give them; values
+      ;; below the range saturate to INT_MIN anyway
+      (gen:seq
+        (wasm:push-double a)
+        (gen:build :i32_trunc_sat_f64_s)
+        (gen:build :i32_const (gen:name :INT_MIN))
+        (wasm:push-double a)
+        (gen:build :f64_const 2147483648.0)
+        (gen:build :f64_lt)
+        (gen:build :select)
+        (wasm:set-result))]))
 
 (define (lower-num-to-int64 a)
   (case (current-target)
@@ -737,7 +878,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :SizeX64 :qword) cpp:index))
-        (gen:build :vcvttsd2si (result-reg) (gen:method cpp:lowering :memRegDoubleOp a)))]))
+        (gen:build :vcvttsd2si (result-reg) (gen:method cpp:lowering :memRegDoubleOp a)))]
+    [:wasm
+      (gen:seq (wasm:push-double a) (gen:build :i64_trunc_sat_f64_s) (wasm:set-result))]))
 
 (define (lower-num-to-uint a)
   (case (current-target)
@@ -758,7 +901,20 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :SizeX64 :dword) cpp:index))
-        (gen:build :vcvttsd2si (gen:call :qwordReg (result-reg)) (gen:method cpp:lowering :memRegDoubleOp a)))]))
+        (gen:build :vcvttsd2si (gen:call :qwordReg (result-reg)) (gen:method cpp:lowering :memRegDoubleOp a)))]
+    [:wasm
+      ;; the low 32 bits of the double converted to int64; values from 2^63 up (and NaN) convert to 0, as x64's cvttsd2si and
+      ;; the VM's luai_num2unsigned give them, and values below -2^63 saturate to INT64_MIN, whose low 32 bits are 0
+      (gen:seq
+        (wasm:push-double a)
+        (gen:build :i64_trunc_sat_f64_s)
+        (gen:build :i32_wrap_i64)
+        (gen:build :i32_const 0)
+        (wasm:push-double a)
+        (gen:build :f64_const 9223372036854775808.0)
+        (gen:build :f64_lt)
+        (gen:build :select)
+        (wasm:set-result))]))
 
 (define (lower-float-to-num a)
   (case (current-target)
@@ -769,7 +925,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :xmmword) cpp:index (gen:init-list a)))
-        (gen:build :vcvtss2sd (result-reg) (result-reg) (gen:method cpp:lowering :memRegDoubleOp a)))]))
+        (gen:build :vcvtss2sd (result-reg) (result-reg) (gen:method cpp:lowering :memRegDoubleOp a)))]
+    [:wasm
+      (gen:seq (wasm:push-float a) (gen:build :f64_promote_f32) (wasm:set-result))]))
 
 (define (lower-num-to-float a)
   (case (current-target)
@@ -780,7 +938,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :xmmword) cpp:index (gen:init-list a)))
-        (gen:build :vcvtsd2ss (result-reg) (result-reg) (gen:method cpp:lowering :memRegDoubleOp a)))]))
+        (gen:build :vcvtsd2ss (result-reg) (result-reg) (gen:method cpp:lowering :memRegDoubleOp a)))]
+    [:wasm
+      (gen:seq (wasm:push-double a) (gen:build :f32_demote_f64) (wasm:set-result))]))
 
 (define (lower-truncate-uint val)
   (case (current-target)
@@ -791,7 +951,10 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :dword) cpp:index (gen:init-list val)))
-        (gen:build :mov (result-reg) (reg-op val)))]))
+        (gen:build :mov (result-reg) (reg-op val)))]
+    [:wasm
+      ;; an int local holds 32 bits already
+      (gen:seq (wasm:push-int val) (wasm:set-result))]))
 
 (define (lower-adjust-stack-to-top)
   (case (current-target)
@@ -806,7 +969,15 @@
         (gen:let ([tmp (gen:call "ScopedRegX64" cpp:regs (gen:enum :SizeX64 :qword))])
           (gen:build :mov (x64:scoped-reg tmp) (gen:index (gen:name :qword) (gen:+ (x64:reg :rState) (gen:offsetof :lua_State.ci))))
           (gen:build :mov (x64:scoped-reg tmp) (gen:index (gen:name :qword) (gen:+ (x64:scoped-reg tmp) (gen:offsetof :CallInfo.top))))
-          (gen:build :mov (gen:index (gen:name :qword) (gen:+ (x64:reg :rState) (gen:offsetof :lua_State.top))) (x64:scoped-reg tmp))))]))
+          (gen:build :mov (gen:index (gen:name :qword) (gen:+ (x64:reg :rState) (gen:offsetof :lua_State.top))) (x64:scoped-reg tmp))))]
+    [:wasm
+      ;; L->top = L->ci->top
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:load :i32_load :lua_State.ci)
+        (wasm:load :i32_load :CallInfo.top)
+        (gen:build :i32_store (gen:offsetof :lua_State.top)))]))
 
 (define (lower-check-fastcall-res res fallback)
   (case (current-target)
@@ -817,7 +988,13 @@
     [:x64
       (gen:seq
         (gen:build :test (reg-op res) (reg-op res))
-        (gen:build :jcc (gen:enum :ConditionX64 :Less) (label-of fallback)))]))
+        (gen:build :jcc (gen:enum :ConditionX64 :Less) (label-of fallback)))]
+    [:wasm
+      (gen:seq
+        (wasm:push res)
+        (gen:build :i32_const 0)
+        (gen:build :i32_lt_s)
+        (wasm:branch-if fallback))]))
 
 (define (lower-check-tag a b fallback)
   (case (current-target)
@@ -835,7 +1012,13 @@
     [:x64
       (gen:seq
         (gen:build :cmp (gen:method cpp:lowering :memRegTagOp a) (tag-val b))
-        (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :NotEqual) fallback cpp:index cpp:next))]))
+        (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :NotEqual) fallback cpp:index cpp:next))]
+    [:wasm
+      (gen:seq
+        (wasm:push-tag a)
+        (gen:build :i32_const (tag-val b))
+        (gen:build :i32_ne)
+        (wasm:branch-if fallback))]))
 
 (define (lower-check-readonly table fallback)
   (case (current-target)
@@ -849,7 +1032,12 @@
     [:x64
       (gen:seq
         (gen:build :cmp (gen:index (gen:name :byte) (gen:+ (reg-op table) (gen:offsetof :LuaTable.readonly))) 0)
-        (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :NotEqual) fallback cpp:index cpp:next))]))
+        (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :NotEqual) fallback cpp:index cpp:next))]
+    [:wasm
+      (gen:seq
+        (wasm:push table)
+        (wasm:load :i32_load8_u :LuaTable.readonly)
+        (wasm:branch-if fallback))]))
 
 (define (lower-check-no-metatable table fallback)
   (case (current-target)
@@ -863,7 +1051,12 @@
     [:x64
       (gen:seq
         (gen:build :cmp (gen:index (gen:name :qword) (gen:+ (reg-op table) (gen:offsetof :LuaTable.metatable))) 0)
-        (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :NotEqual) fallback cpp:index cpp:next))]))
+        (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :NotEqual) fallback cpp:index cpp:next))]
+    [:wasm
+      (gen:seq
+        (wasm:push table)
+        (wasm:load :i32_load :LuaTable.metatable)
+        (wasm:branch-if fallback))]))
 
 (define (lower-check-node-no-next node fallback)
   (case (current-target)
@@ -880,7 +1073,14 @@
         (gen:let ([tmp (gen:call "ScopedRegX64" cpp:regs (gen:enum :SizeX64 :dword))])
           (gen:build :mov (x64:scoped-reg tmp) (gen:index (gen:name :dword) (gen:+ (gen:+ (reg-op node) (gen:offsetof :LuaNode.key)) (gen:name :kOffsetOfTKeyTagNext))))
           (gen:build :shr (x64:scoped-reg tmp) (gen:name :kTKeyTagBits))
-          (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :NotZero) fallback cpp:index cpp:next)))]))
+          (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :NotZero) fallback cpp:index cpp:next)))]
+    [:wasm
+      (gen:seq
+        (wasm:push node)
+        (gen:build :i32_load (gen:+ (gen:offsetof :LuaNode.key) (gen:name :kOffsetOfTKeyTagNext)))
+        (gen:build :i32_const (gen:name :kTKeyTagBits))
+        (gen:build :i32_shr_u)
+        (wasm:branch-if fallback))]))
 
 (define (lower-check-node-value node fallback)
   (case (current-target)
@@ -894,7 +1094,13 @@
     [:x64
       (gen:seq
         (gen:build :cmp (gen:index (gen:name :dword) (gen:+ (reg-op node) (gen:offsetof :LuaNode.val.tt))) 0)
-        (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :Equal) fallback cpp:index cpp:next))]))
+        (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :Equal) fallback cpp:index cpp:next))]
+    [:wasm
+      (gen:seq
+        (wasm:push node)
+        (gen:build :i32_load (gen:offsetof :LuaNode.val.tt))
+        (gen:build :i32_eqz)
+        (wasm:branch-if fallback))]))
 
 (define (lower-check-object-class obj expected-class fallback)
   (case (current-target)
@@ -911,7 +1117,14 @@
         (gen:let ([tmp (gen:call "ScopedRegX64" cpp:regs (gen:enum :SizeX64 :qword))])
           (gen:build :mov (x64:scoped-reg tmp) (gen:index (gen:name :qword) (gen:+ (reg-op obj) (gen:offsetof :LuauObject.lclass))))
           (gen:build :cmp (x64:scoped-reg tmp) (reg-op expected-class))
-          (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :NotEqual) fallback cpp:index cpp:next)))]))
+          (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :NotEqual) fallback cpp:index cpp:next)))]
+    [:wasm
+      (gen:seq
+        (wasm:push obj)
+        (wasm:load :i32_load :LuauObject.lclass)
+        (wasm:push expected-class)
+        (gen:build :i32_ne)
+        (wasm:branch-if fallback))]))
 
 (define (lower-object-member-addr obj offset)
   (case (current-target)
@@ -922,7 +1135,13 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :SizeX64 :qword) cpp:index))
-        (gen:build :lea (result-reg) (gen:index (gen:name :addr) (gen:+ (reg-op obj) (gen:cast "int32_t" (gen:+ (gen:name :LUAR_OBJECT_MEMBERS_OFFSET) (gen:* (uint-val offset) (gen:sizeof "TValue"))))))))]))
+        (gen:build :lea (result-reg) (gen:index (gen:name :addr) (gen:+ (reg-op obj) (gen:cast "int32_t" (gen:+ (gen:name :LUAR_OBJECT_MEMBERS_OFFSET) (gen:* (uint-val offset) (gen:sizeof "TValue"))))))))]
+    [:wasm
+      (gen:seq
+        (wasm:push obj)
+        (gen:build :i32_const (gen:cast "int32_t" (gen:+ (gen:name :LUAR_OBJECT_MEMBERS_OFFSET) (gen:* (uint-val offset) (gen:sizeof "TValue")))))
+        (gen:build :i32_add)
+        (wasm:set-result))]))
 
 (define (lower-check-buffer-mutable buf fallback)
   (case (current-target)
@@ -937,7 +1156,14 @@
     [:x64
       (gen:seq
         (gen:build :cmp (gen:index (gen:name :byte) (gen:+ (reg-op buf) (gen:offsetof :Buffer.mode))) (gen:name :LUA_BHOST_IMMUTABLE))
-        (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :Equal) fallback cpp:index cpp:next))]))
+        (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :Equal) fallback cpp:index cpp:next))]
+    [:wasm
+      (gen:seq
+        (wasm:push buf)
+        (wasm:load :i32_load8_u :Buffer.mode)
+        (gen:build :i32_const (gen:name :LUA_BHOST_IMMUTABLE))
+        (gen:build :i32_eq)
+        (wasm:branch-if fallback))]))
 
 (define (lower-check-userdata-tag udata tag fallback)
   (case (current-target)
@@ -952,7 +1178,14 @@
     [:x64
       (gen:seq
         (gen:build :cmp (gen:index (gen:name :byte) (gen:+ (reg-op udata) (gen:offsetof :Udata.tag))) (int-val tag))
-        (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :NotEqual) fallback cpp:index cpp:next))]))
+        (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :NotEqual) fallback cpp:index cpp:next))]
+    [:wasm
+      (gen:seq
+        (wasm:push udata)
+        (wasm:load :i32_load8_u :Udata.tag)
+        (gen:build :i32_const (int-val tag))
+        (gen:build :i32_ne)
+        (wasm:branch-if fallback))]))
 
 (define (lower-set-savedpc pc-offset)
   (case (current-target)
@@ -970,7 +1203,16 @@
           (gen:build :mov (x64:scoped-reg pc-addr) (gen:name :sCode))
           (gen:build :add (x64:scoped-reg pc-addr) (gen:* (uint-val pc-offset) (gen:sizeof "Instruction")))
           (gen:build :mov (x64:scoped-reg ci) (gen:index (gen:name :qword) (gen:+ (x64:reg :rState) (gen:offsetof :lua_State.ci))))
-          (gen:build :mov (gen:index (gen:name :qword) (gen:+ (x64:scoped-reg ci) (gen:offsetof :CallInfo.savedpc))) (x64:scoped-reg pc-addr))))]))
+          (gen:build :mov (gen:index (gen:name :qword) (gen:+ (x64:scoped-reg ci) (gen:offsetof :CallInfo.savedpc))) (x64:scoped-reg pc-addr))))]
+    [:wasm
+      ;; L->ci->savedpc = code + pc
+      (gen:seq
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:load :i32_load :lua_State.ci)
+        (gen:build :local_get (wasm:local :rCode))
+        (gen:build :i32_const (gen:* (uint-val pc-offset) (gen:sizeof "Instruction")))
+        (gen:build :i32_add)
+        (gen:build :i32_store (gen:offsetof :CallInfo.savedpc)))]))
 
 (define (lower-bitand-int64 a b)
   (case (current-target)
@@ -986,7 +1228,9 @@
         (gen:if (gen:|| (gen:!= (gen:field a :kind) (gen:enum :IrOpKind :Inst)) (gen:!= (result-reg) (reg-op a)))
           (gen:block
             (gen:build :mov (result-reg) (gen:method cpp:lowering :memRegInt64Op a))))
-        (gen:build :and_ (result-reg) (gen:method cpp:lowering :memRegInt64Op b)))]))
+        (gen:build :and_ (result-reg) (gen:method cpp:lowering :memRegInt64Op b)))]
+    [:wasm
+      (gen:seq (wasm:push-int64 a) (wasm:push-int64 b) (gen:build :i64_and) (wasm:set-result))]))
 
 (define (lower-bitxor-int64 a b)
   (case (current-target)
@@ -1002,7 +1246,9 @@
         (gen:if (gen:|| (gen:!= (gen:field a :kind) (gen:enum :IrOpKind :Inst)) (gen:!= (result-reg) (reg-op a)))
           (gen:block
             (gen:build :mov (result-reg) (gen:method cpp:lowering :memRegInt64Op a))))
-        (gen:build :xor_ (result-reg) (gen:method cpp:lowering :memRegInt64Op b)))]))
+        (gen:build :xor_ (result-reg) (gen:method cpp:lowering :memRegInt64Op b)))]
+    [:wasm
+      (gen:seq (wasm:push-int64 a) (wasm:push-int64 b) (gen:build :i64_xor) (wasm:set-result))]))
 
 (define (lower-bitor-int64 a b)
   (case (current-target)
@@ -1018,7 +1264,9 @@
         (gen:if (gen:|| (gen:!= (gen:field a :kind) (gen:enum :IrOpKind :Inst)) (gen:!= (result-reg) (reg-op a)))
           (gen:block
             (gen:build :mov (result-reg) (gen:method cpp:lowering :memRegInt64Op a))))
-        (gen:build :or_ (result-reg) (gen:method cpp:lowering :memRegInt64Op b)))]))
+        (gen:build :or_ (result-reg) (gen:method cpp:lowering :memRegInt64Op b)))]
+    [:wasm
+      (gen:seq (wasm:push-int64 a) (wasm:push-int64 b) (gen:build :i64_or) (wasm:set-result))]))
 
 (define (lower-bitnot-int64 val)
   (case (current-target)
@@ -1032,7 +1280,9 @@
         (gen:if (gen:|| (gen:!= (gen:field val :kind) (gen:enum :IrOpKind :Inst)) (gen:!= (result-reg) (reg-op val)))
           (gen:block
             (gen:build :mov (result-reg) (gen:method cpp:lowering :memRegInt64Op val))))
-        (gen:build :not_ (result-reg)))]))
+        (gen:build :not_ (result-reg)))]
+    [:wasm
+      (gen:seq (wasm:push-int64 val) (gen:build :i64_const (gen:- 1)) (gen:build :i64_xor) (wasm:set-result))]))
 
 (define (lower-byteswap-int64 val)
   (case (current-target)
@@ -1046,7 +1296,29 @@
         (gen:if (gen:|| (gen:!= (gen:field val :kind) (gen:enum :IrOpKind :Inst)) (gen:!= (result-reg) (reg-op val)))
           (gen:block
             (gen:build :mov (result-reg) (gen:method cpp:lowering :memRegInt64Op val))))
-        (gen:build :bswap (result-reg)))]))
+        (gen:build :bswap (result-reg)))]
+    [:wasm
+      ;; the two halves, each byte swapped, trade places
+      (gen:let ([v (wasm:temp :i64)]
+                [half (wasm:temp :i32)])
+        (wasm:push-int64 val)
+        (gen:build :local_set v)
+        (gen:build :local_get v)
+        (gen:build :i32_wrap_i64)
+        (gen:build :local_set half)
+        (wasm:push-bswap32 half)
+        (gen:build :i64_extend_i32_u)
+        (gen:build :i64_const 32)
+        (gen:build :i64_shl)
+        (gen:build :local_get v)
+        (gen:build :i64_const 32)
+        (gen:build :i64_shr_u)
+        (gen:build :i32_wrap_i64)
+        (gen:build :local_set half)
+        (wasm:push-bswap32 half)
+        (gen:build :i64_extend_i32_u)
+        (gen:build :i64_or)
+        (wasm:set-result))]))
 
 (define (lower-bitand-uint a b)
   (case (current-target)
@@ -1066,7 +1338,9 @@
         (gen:if (gen:|| (gen:!= (gen:field a :kind) (gen:enum :IrOpKind :Inst)) (gen:!= (result-reg) (reg-op a)))
           (gen:block
             (gen:build :mov (result-reg) (gen:method cpp:lowering :memRegUintOp a))))
-        (gen:build :and_ (result-reg) (gen:method cpp:lowering :memRegUintOp b)))]))
+        (gen:build :and_ (result-reg) (gen:method cpp:lowering :memRegUintOp b)))]
+    [:wasm
+      (gen:seq (wasm:push-int a) (wasm:push-int b) (gen:build :i32_and) (wasm:set-result))]))
 
 (define (lower-bitxor-uint a b)
   (case (current-target)
@@ -1086,7 +1360,9 @@
         (gen:if (gen:|| (gen:!= (gen:field a :kind) (gen:enum :IrOpKind :Inst)) (gen:!= (result-reg) (reg-op a)))
           (gen:block
             (gen:build :mov (result-reg) (gen:method cpp:lowering :memRegUintOp a))))
-        (gen:build :xor_ (result-reg) (gen:method cpp:lowering :memRegUintOp b)))]))
+        (gen:build :xor_ (result-reg) (gen:method cpp:lowering :memRegUintOp b)))]
+    [:wasm
+      (gen:seq (wasm:push-int a) (wasm:push-int b) (gen:build :i32_xor) (wasm:set-result))]))
 
 (define (lower-bitor-uint a b)
   (case (current-target)
@@ -1106,7 +1382,9 @@
         (gen:if (gen:|| (gen:!= (gen:field a :kind) (gen:enum :IrOpKind :Inst)) (gen:!= (result-reg) (reg-op a)))
           (gen:block
             (gen:build :mov (result-reg) (gen:method cpp:lowering :memRegUintOp a))))
-        (gen:build :or_ (result-reg) (gen:method cpp:lowering :memRegUintOp b)))]))
+        (gen:build :or_ (result-reg) (gen:method cpp:lowering :memRegUintOp b)))]
+    [:wasm
+      (gen:seq (wasm:push-int a) (wasm:push-int b) (gen:build :i32_or) (wasm:set-result))]))
 
 (define (lower-bitnot-uint val)
   (case (current-target)
@@ -1126,7 +1404,9 @@
         (gen:if (gen:|| (gen:!= (gen:field val :kind) (gen:enum :IrOpKind :Inst)) (gen:!= (result-reg) (reg-op val)))
           (gen:block
             (gen:build :mov (result-reg) (gen:method cpp:lowering :memRegUintOp val))))
-        (gen:build :not_ (result-reg)))]))
+        (gen:build :not_ (result-reg)))]
+    [:wasm
+      (gen:seq (wasm:push-int val) (gen:build :i32_const (gen:- 1)) (gen:build :i32_xor) (wasm:set-result))]))
 
 (define (lower-byteswap-uint val)
   (case (current-target)
@@ -1146,4 +1426,28 @@
         (gen:if (gen:|| (gen:!= (gen:field val :kind) (gen:enum :IrOpKind :Inst)) (gen:!= (result-reg) (reg-op val)))
           (gen:block
             (gen:build :mov (result-reg) (gen:method cpp:lowering :memRegUintOp val))))
-        (gen:build :bswap (result-reg)))]))
+        (gen:build :bswap (result-reg)))]
+    [:wasm
+      ;; wasm has no byte swap: the four bytes, each moved to its mirrored place
+      (gen:let ([x (wasm:temp :i32)])
+        (wasm:push-int val)
+        (gen:build :local_tee x)
+        (gen:build :i32_const 24)
+        (gen:build :i32_shl)
+        (gen:build :local_get x)
+        (gen:build :i32_const 65280)
+        (gen:build :i32_and)
+        (gen:build :i32_const 8)
+        (gen:build :i32_shl)
+        (gen:build :i32_or)
+        (gen:build :local_get x)
+        (gen:build :i32_const 8)
+        (gen:build :i32_shr_u)
+        (gen:build :i32_const 65280)
+        (gen:build :i32_and)
+        (gen:build :i32_or)
+        (gen:build :local_get x)
+        (gen:build :i32_const 24)
+        (gen:build :i32_shr_u)
+        (gen:build :i32_or)
+        (wasm:set-result))]))

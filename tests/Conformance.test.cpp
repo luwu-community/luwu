@@ -8,6 +8,7 @@
 #include "luacode.h"
 #include "luacodegen.h"
 #include "luajitinliner.h"
+#include "Luau/BytecodeUtils.h"
 
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/DenseHash.h"
@@ -72,9 +73,13 @@ void luaC_validate(lua_State* L);
 LUAU_FASTFLAG(LuauCodegenDseRestoreHints)
 LUAU_FASTFLAG(DebugLuauAbortingChecks)
 LUAU_FASTFLAG(LuauBytecodeFold)
+LUAU_FASTFLAG(LuauPromoteProto)
+LUAU_FASTFLAG(LuauCIProto)
 LUAU_FASTINT(CodegenHeuristicsInstructionLimit)
 LUAU_FASTFLAG(LuauIntegerLibrary)
 LUAU_FASTFLAG(LuauIntegerType2)
+LUAU_FASTFLAG(LuauCodegenInteger3)
+LUAU_FASTFLAG(LuauIntegerFastcalls)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuauCodegenBufferInteger)
 LUAU_FASTFLAG(LuwuClasses)
@@ -431,8 +436,9 @@ static StateRef runConformance(
         }
     }
 
-    // Extra test for lowering on both platforms with assembly generation
-    if (result == 0 && luau_codegen_supported())
+    // Extra test for lowering on both platforms with assembly generation; a 32-bit host (wasm32) has other struct layouts, so
+    // it can't generate code for them
+    if (result == 0 && luau_codegen_supported() && sizeof(void*) == 8)
     {
         Luau::CodeGen::AssemblyOptions assemblyOptions;
         assemblyOptions.compilationOptions = nativeOpts;
@@ -1270,6 +1276,34 @@ TEST_CASE("Buffers")
 TEST_CASE("Math")
 {
     runConformance("math.luau");
+}
+
+TEST_CASE("Integers")
+{
+    ScopedFastFlag integerFlags[4] = {
+        {FFlag::LuauIntegerType2, true}, {FFlag::LuauIntegerLibrary, true}, {FFlag::LuauIntegerFastcalls, true}, {FFlag::LuauCodegenInteger3, true}
+    };
+    ScopedFastFlag ncgBufferInteger{FFlag::LuauCodegenBufferInteger, true};
+
+    runConformance(
+        "integers.luau",
+        [](lua_State* L)
+        {
+            setupNativeHelpers(L);
+        }
+    );
+
+    if (codegen && luau_codegen_supported())
+    {
+        runConformance(
+            "integers_regspill.luau",
+
+            [](lua_State* L)
+            {
+                setupNativeHelpers(L);
+            }
+        );
+    }
 }
 
 TEST_CASE("Tables")
@@ -4655,6 +4689,8 @@ TEST_CASE("NativeUserdata")
         "native_userdata.luau",
         [](lua_State* L)
         {
+            setupNativeHelpers(L);
+
             Luau::CodeGen::setUserdataRemapper(
                 L,
                 kUserdataRunTypes,
@@ -4863,6 +4899,113 @@ TEST_CASE("JitInlinerClassMethods")
     jitInliner = true;
     runClassesFixesConformance("jit_inliner_classes.luwu");
     jitInliner = wasJitInliner;
+}
+
+// The JIT inliner guards a call it inlines with CMPPROTO, which code generation lowers to JUMP_CMP_PROTOID. A function compiled
+// after the inliner rewrote it runs that guard natively: for the inlined callee, and for any other (a Lua or a C function).
+TEST_CASE("NativeCodegenInlinerProtoGuard")
+{
+    if (!codegen || !luau_codegen_supported())
+        return;
+
+    ScopedFastFlag luauBytecodeFold{FFlag::LuauBytecodeFold, true};
+    ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
+    ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true}; // a call moves the closure to the inlined proto
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    luau_codegen_create(L);
+    luau_enable_jit_inliner(L);
+    luaL_openlibs(L);
+    setupNativeHelpers(L);
+
+    // A safe environment, so native code doesn't leave for the VM where it reads globals
+    luaL_sandbox(L);
+    luaL_sandboxthread(L);
+
+    auto run = [&](const char* source)
+    {
+        luwu_CompileOptions opts = defaultOptions();
+        size_t bytecodeSize = 0;
+        char* bytecode = luwu_compile(source, strlen(source), &opts, &bytecodeSize);
+        int result = luau_load(L, "=NativeCodegenInlinerProtoGuard", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(result == 0);
+
+        if (lua_pcall(L, 0, 0, 0) != 0)
+            FAIL(std::string(lua_tostring(L, -1)));
+    };
+
+    // Hot calls of compute through `target` get it inlined into caller, behind a guard on target's proto
+    run(R"(
+local function compute(a, b)
+    local c = a + b
+    local d = c * 4.0
+    local e = d - 0.5
+    local f = e / 2.0
+    local g = f * 4.0
+    local h = g + 1.0
+    local i = h - 0.5
+    local j = i + 8.5
+    local k = j * 2.0
+    return k
+end
+
+computeTarget = compute
+target = compute
+checkNative = false
+
+function caller()
+    local r = target(2.0, 0.5)
+    if checkNative then assert(is_native()) end
+    return r
+end
+
+for _ = 1, 40 do
+    assert(caller() == 56.0)
+end
+
+-- the call after the inlining runs the inlined proto
+assert(caller() == 56.0)
+)");
+
+    lua_getglobal(L, "caller");
+    REQUIRE(lua_isLfunction(L, -1));
+
+    auto callerProto = [&]()
+    {
+        return static_cast<const Closure*>(lua_topointer(L, -1))->l.p;
+    };
+
+    // The inliner rewrote caller with the guard
+    bool hasGuard = false;
+    for (int pc = 0; pc < callerProto()->sizecode;)
+    {
+        LuauOpcode op = LuauOpcode(LUAU_INSN_OP(callerProto()->code[pc]));
+        hasGuard |= op == LOP_CMPPROTO;
+        pc += Luau::getOpLength(op);
+    }
+    REQUIRE(hasGuard);
+
+    Luau::CodeGen::CompilationResult result = Luau::CodeGen::compile(L, -1, defaultCodegenOptions());
+    CHECK(result.result == Luau::CodeGen::CodeGenCompilationResult::Success);
+    CHECK(!result.hasErrors());
+    REQUIRE(callerProto()->execdata != nullptr);
+    lua_pop(L, 1);
+
+    // The guard passes for compute, and fails for another Lua function and for a C function, which are then called
+    run(R"(
+checkNative = true
+target = computeTarget
+assert(caller() == 56.0)
+target = function(a, b) return a * b end
+assert(caller() == 1.0)
+target = math.max
+assert(caller() == 2.0)
+target = computeTarget
+assert(caller() == 56.0)
+)");
 }
 
 TEST_CASE("ClassesFixesVm")

@@ -1,5 +1,7 @@
 ;; ============================================================================
-;; IR commands: define-ircmd's records, their checks, and the headers generated from them
+;; IR commands: define-ircmd's records, their checks, and the headers generated from them. The facts (facts.luna), the
+;; expressions they're written in (computed.luna) and what those mean (semantics.luna), the effects derived from them
+;; (effects.luna) and constant propagation (constprop.luna) are included where they're needed.
 ;; ============================================================================
 
 ;; ---- Text ----------------------------------------------------------------------
@@ -90,7 +92,7 @@
 
 ;; Record describing an IR command declaration, its operands, effects, and lowering.
 (define-record ircmd (name docs operands target-specific flag-specific result class flags heap-effects lowering facts
-                      locations-none dead-store effects lower location))
+                      locations-none dead-store effects lower location const-prop propagate))
 (define-record operand (name kinds))
 (define-record extras (key operands))
 
@@ -162,21 +164,28 @@
            nil
            (rest clause))))
 
-(define %fact-clauses '(reads writes may-write allocates establishes no-vm-effects captures kills used-at-exit clobbers sets-tag rematerialize-from))
 (define %clause-names
-  "operands, target-specific, flag-specific, result, class, flags, heap-effects, facts, location-tracking, dead-store or lowering")
+  "operands, target-specific, flag-specific, result, class, flags, heap-effects, facts, location-tracking, dead-store, lowering or const-prop")
 
 ;; Parses a (define-ircmd NAME clause...) form into an ircmd record.
 (define (parse-ircmd form docs)
   (unless (and (> (length form) 1) (symbol? (second form)) (%command-name? (second form)))
     (syntax-error form "define-ircmd needs an UPPER_SNAKE command name: (define-ircmd NAME <clause>...)"))
-  (let ([name (second form)] [clauses (rest (rest form))])
-    (for-each (lambda (c) (unless (and (pair? c) (equal? (first c) 'lowering)) (%check-clause-docs c))) clauses)
-    (let loop ([clauses clauses] [seen nil]
+  (let* ([name (second form)]
+         [all-clauses (rest (rest form))]
+         ;; (const-prop <form>...) is code like (lowering ...), kept apart from the clauses the loop below parses
+         [const-prop (filter (lambda (c) (and (pair? c) (equal? (first c) 'const-prop))) all-clauses)]
+         [clauses (filter (lambda (c) (not (and (pair? c) (equal? (first c) 'const-prop)))) all-clauses)])
+    (for-each (lambda (c) (unless (and (pair? c) (member? (first c) '(lowering const-prop))) (%check-clause-docs c))) clauses)
+    (when (> (length const-prop) 1) (syntax-error (second const-prop) (str "Duplicate const-prop clause in define-ircmd " name)))
+    (when (and (pair? const-prop) (null? (rest (first const-prop))))
+      (syntax-error (first const-prop) "const-prop expects the forms that propagate the command: (const-prop <body>...)"))
+    (record-with
+     (let loop ([clauses clauses] [seen nil]
                [operands nil] [target nil] [flag nil] [result #f] [class #f] [flags nil] [heap nil] [lowering #f] [facts #f]
                [locations-none #f] [dead-store #f])
       (if (null? clauses)
-          (%finish-ircmd form facts (make-ircmd name docs operands target flag result class flags heap lowering #f locations-none dead-store nil #f #f))
+          (%finish-ircmd form facts (make-ircmd name docs operands target flag result class flags heap lowering #f locations-none dead-store nil #f #f #f #f))
           (let* ([c (first clauses)] [kind (and (pair? c) (first c))] [more (rest clauses)] [seen (cons kind seen)])
             (unless (and (pair? c) (symbol? kind))
               (syntax-error c "define-ircmd clause must be a list like (result :int)"))
@@ -221,15 +230,20 @@
                (unless (member? (second c) '(:visit :none :live-ins-no-exit-sync))
                  (syntax-error c (str "dead-store takes :visit, :none or :live-ins-no-exit-sync; the class gives :live-ins/:live-outs, "
                                       "and the facts give stores, (allocates ...), (establishes ...) and (kills ...)")))
-               (loop more seen operands target flag result class flags heap lowering facts locations-none (%keyword-name (second c)))]
+               (loop more seen operands target flag result class flags heap lowering facts locations-none (%dead-store-named (%keyword-name (second c))))]
               [facts (loop more seen operands target flag result class flags heap lowering c locations-none dead-store)]
               [lowering
                (when (null? (rest c)) (syntax-error c "lowering expects the forms that lower the command: (lowering <body>...)"))
                (loop more seen operands target flag result class flags heap (rest c) facts locations-none dead-store)]
               [else
-               (if (member? kind %fact-clauses)
+               (if (%fact-item-named kind)
                    (syntax-error c (str "(" kind " ...) goes inside the (facts ...) block"))
-                   (syntax-error c (str "Unknown define-ircmd clause '" kind "' (expected " %clause-names ")")))]))))))
+                   (syntax-error c (str "Unknown define-ircmd clause '" kind "' (expected " %clause-names ")")))]))))
+     'const-prop (cond [(null? const-prop) #f]
+                       ;; every command's const prop is in Luna: (const-prop :hand-written) was a marker while it moved here
+                       [(any? keyword? (rest (first const-prop)))
+                        (syntax-error (first const-prop) "const-prop takes code, (const-prop <form>...); every command's rule is in Luna")]
+                       [else (rest (first const-prop))]))))
 
 ;; Performs post-parsing validation on all clauses of a command, parses its facts,
 ;; and derives its effects.
@@ -250,10 +264,13 @@
     ;; an override that every variant would have anyway is noise
     (when (ircmd-dead-store cmd)
       (let ([plain (record-with cmd 'dead-store #f)])
-        (when (all? (lambda (v) (equal? (effects-dead-store (derive-effects plain v form)) (ircmd-dead-store cmd))) (facts-variants (ircmd-facts cmd)))
+        (when (all? (lambda (v) (equal? (%dead-store-name (effects-dead-store (derive-effects plain v form))) (%dead-store-name (ircmd-dead-store cmd))))
+                    (facts-variants (ircmd-facts cmd)))
           (syntax-error form (str name ": the dead-store clause says what the class and facts already give; remove it")))))
     (when (and (equal? (ircmd-class cmd) "value") (not (ircmd-result cmd)))
       (syntax-error form (str name " is a :value command but has no (result ...)")))
+    (when (and (facts-pure (ircmd-facts cmd)) (or (not (equal? (ircmd-class cmd) "value")) (not (null? (ircmd-heap-effects cmd)))))
+      (syntax-error form (str name ": (pure) is for :value commands without heap-effects")))
     (when (and (equal? (ircmd-class cmd) "effect") (ircmd-result cmd))
       (syntax-error form (str name " is an :effect command but has a result; use :value")))
     (when (and (equal? (ircmd-class cmd) "pseudo") (ircmd-lowering cmd))
@@ -469,653 +486,12 @@
       ""
       %close-namespaces)))
 
-;; ---- Facts: what memory a command reads and writes ---------------------------------
-;;
-;; The per-pass views (VM register effects, value location tracking, dead-store elimination) are derived from these.
+(include "facts.luna")
 
-;; Record describing a register count: none, literal value, constant operand value, or low byte.
-(define %no-count (list "none" 0))
+(include "computed.luna")
+(include "semantics.luna")
 
-;; Record describing a memory location: tvalue, vm-slot, vm-slots, varargs, or buffer.
-(define-record fact-location (kind op offset offset-op count size))
-
-;; Record describing a memory read, write, capture, or kill fact.
-(define-record fact (kind location field value-kind component-op values))
-
-;; Record describing one conditional branch variant of a command's facts.
-(define-record fact-variant (conditions descriptions tests facts))
-
-;; Record describing the overall facts declared for an IR command.
-(define-record facts (declared variants allocates-buffer-data establishes-tag-of establishes-tag no-vm-effects
-                      rematerialize-op rematerialize-via))
-
-(define (%operand-index cmd name)
-  (unless (symbol? name) (syntax-error name "Expected an operand name"))
-  (let loop ([ops (ircmd-operands cmd)] [i 0])
-    (cond [(null? ops) (syntax-error name (str "'" name "' isn't an operand of " (ircmd-name cmd)))]
-          [(equal? (operand-name (first ops)) name) i]
-          [else (loop (rest ops) (+ i 1))])))
-
-(define (%operand-at cmd i) (nth (ircmd-operands cmd) i))
-(define (%only-kinds? op allowed) (all? (lambda (k) (member? k allowed)) (operand-kinds op)))
-(define (%allows-rn? op) (%allows-kind? op "Rn"))
-(define (%operand-cpp i) (str "OP_" (substring "ABCDEFG" i (+ i 1)) "(inst)"))
-
-;; Parses a VM register reference as an (operand-index offset) pair.
-(define (%register-ref cmd x)
-  (if (and (pair? x) (equal? (first x) '+))
-      (begin (unless (and (= (length x) 3) (int? (nth x 2)) (>= (nth x 2) 0) (<= (nth x 2) 255))
-               (syntax-error x "Register offsets look like (+ <operand> N) with N in 0..255"))
-             (list (%operand-index cmd (second x)) (nth x 2)))
-      (list (%operand-index cmd x) 0)))
-
-;; Parses a register count expression into a fact count pair.
-(define (%count cmd x)
-  (cond [(int? x) (list "literal" x)]
-        [(equal? x :to-top) (list "literal" -1)]
-        [(and (pair? x) (equal? (first x) 'low-byte) (= (length x) 2))
-         (let ([i (%operand-index cmd (second x))])
-           (unless (%only-kinds? (%operand-at cmd i) '("const-int")) (syntax-error x "(low-byte ...) needs a :const-int operand"))
-           (list "low-byte" i))]
-        [(symbol? x)
-         (let* ([i (%operand-index cmd x)] [op (%operand-at cmd i)])
-           (cond [(%only-kinds? op '("const-int")) (list "int" i)]
-                 [(%only-kinds? op '("const-uint")) (list "uint" i)]
-                 [else (syntax-error x (str "Count operand '" (operand-name op) "' has to be :const-int or :const-uint"))]))]
-        [else (syntax-error x "Expected a count: a number, :to-top, a constant operand or (low-byte <operand>)")]))
-
-;; Formats an expression as written in Luna for generated comments.
-(define (%show x) (if (pair? x) (str "(" (string-join (map %show x) " ") ")") (str x)))
-
-;; Translates a facts condition into a C++ boolean expression.
-(define (%condition cmd x)
-  (unless (and (pair? x) (symbol? (first x)))
-    (syntax-error x "Conditions look like (= op value), (> op value), (kind? op :Undef), (and ...), (or ...) or (not ...)"))
-  (let ([head (first x)])
-    (cond [(member? head '(and or))
-           (when (< (length x) 3) (syntax-error x (str "(" head " <condition> <condition>...)")))
-           (str "(" (string-join (map (lambda (c) (%condition cmd c)) (rest x)) (if (equal? head 'and) " && " " || ")) ")")]
-          [(equal? head 'not)
-           (unless (= (length x) 2) (syntax-error x "(not <condition>)"))
-           (str "!(" (%condition cmd (second x)) ")")]
-          [(equal? head 'kind?)
-           (unless (and (= (length x) 3) (keyword? (nth x 2))
-                        (member? (%keyword-name (nth x 2)) '("None" "Undef" "Constant" "Condition" "Inst" "Block" "VmReg" "VmConst" "VmUpvalue" "VmExit")))
-             (syntax-error x "(kind? <operand> :<IrOpKind>), e.g. (kind? a :Undef)"))
-           (str (%operand-cpp (%operand-index cmd (second x))) ".kind == IrOpKind::" (%keyword-name (nth x 2)))]
-          [else
-           (let ([op-text (assoc head '((= "==") (!= "!=") (< "<") (<= "<=") (> ">") (>= ">=")))])
-             (unless op-text (syntax-error x (str "Unknown condition '" head "'")))
-             (unless (= (length x) 3) (syntax-error x (str "(" head " <operand> <value>)")))
-             ;; values are only known for constant operands
-             (let* ([i (%operand-index cmd (second x))] [op (%operand-at cmd i)]
-                    [read (cond [(%only-kinds? op '("const-int")) (str "function.intOp(" (%operand-cpp i) ")")]
-                                [(%only-kinds? op '("const-uint")) (str "function.uintOp(" (%operand-cpp i) ")")]
-                                [else (syntax-error x (str "Conditions compare constant operands; '" (operand-name op) "' has to be :const-int or :const-uint"))])]
-                    [value (nth x 2)]
-                    [value-text (cond [(int? value) (number->string value)]
-                                      [(and (keyword? value) (%command-name? (string->symbol (%keyword-name value)))) (%keyword-name value)]
-                                      [else (syntax-error x "Compared values are numbers or C++ constants like :LBC_NEWOBJECT_INIT")])])
-               (str read " " (second op-text) " " value-text)))])))
-
-;; Parses a TValue field specification from items following a (tvalue ...) location.
-(define (%fact-field cmd location items)
-  (let ([field (first items)])
-    (cond [(and (pair? field) (equal? (first field) 'component))
-           (unless (= (length field) 2) (syntax-error field "(component <offset operand>)"))
-           (list "component" #f (%operand-index cmd (second field)) (rest items))]
-          [(not (and (keyword? field) (member? (%keyword-name field) '("tag" "value" "extra" "tvalue" "split" "vector"))))
-           (syntax-error location (str "Unknown field " field " (expected :tag, :value <kind>, :extra, :tvalue, :split, :vector or (component offset))"))]
-          [(equal? field :value)
-           (unless (and (pair? (rest items)) (keyword? (second items)) (member? (%keyword-name (second items)) '("double" "int" "int64" "pointer")))
-             (syntax-error location ":value needs a kind: :double, :int, :int64 or :pointer"))
-           (list "value" (%keyword-name (second items)) -1 (rest (rest items)))]
-          [else (list (%keyword-name field) #f -1 (rest items))])))
-
-;; Parses a location specification into (location field value-kind component-op).
-(define (%fact-location cmd x register-when-it-applies)
-  (unless (and (pair? x) (symbol? (first x)))
-    (syntax-error x "Expected a location: (tvalue a [field]), (vm-slot r), (vm-slots r count), (varargs r) or (buffer ptr offset size)"))
-  (let* ([kind (symbol->string (first x))] [n (length x)]
-         [parsed
-          (cond [(and (equal? kind "tvalue") (>= n 2))
-                 (let* ([op (%operand-index cmd (second x))]
-                        [items (rest (rest x))]
-                        [offset-op (if (and (pair? items) (symbol? (first items))) (%operand-index cmd (first items)) -1)]
-                        [items (if (>= offset-op 0) (rest items) items)]
-                        [field (if (null? items) (list #f #f -1 nil) (%fact-field cmd x items))])
-                   (unless (null? (nth field 3)) (syntax-error x "(tvalue <operand> [<offset operand>] [<field>]) takes one field"))
-                   (list (make-fact-location kind op 0 offset-op %no-count 0) (first field) (second field) (nth field 2)))]
-                [(and (member? kind '("vm-slot" "varargs")) (= n 2))
-                 (let ([r (%register-ref cmd (second x))])
-                   (list (make-fact-location kind (first r) (second r) -1 %no-count 0) #f #f -1))]
-                [(and (equal? kind "vm-slots") (= n 3))
-                 (let ([r (%register-ref cmd (second x))])
-                   (list (make-fact-location kind (first r) (second r) -1 (%count cmd (nth x 2)) 0) #f #f -1))]
-                [(and (equal? kind "buffer") (= n 4) (int? (nth x 3)))
-                 (list (make-fact-location kind (%operand-index cmd (second x)) 0 (%operand-index cmd (nth x 2)) %no-count (nth x 3)) #f #f -1)]
-                [(and (not (equal? kind "tvalue")) (>= n 2)
-                      (or (keyword? (last x)) (and (pair? (last x)) (equal? (first (last x)) 'component))))
-                 (syntax-error x "Fields only apply to (tvalue ...) locations")]
-                [else (syntax-error x (str "Unknown or malformed location '" kind "'"))])]
-         [location (first parsed)]
-         [op (%operand-at cmd (fact-location-op location))])
-    ;; TValue locations: a VM register, a constant or memory through a pointer
-    (when (and (equal? kind "tvalue") (not (%allows-rn? op))
-               (not (any? (lambda (k) (member? k '("Kn" "pointer" "inst-pointer"))) (operand-kinds op))))
-      (syntax-error x (str "Operand '" (operand-name op) "' can't refer to a TValue (expected :Rn, :Kn or a pointer)")))
-    ;; VM register locations read the operand as a register
-    (when (and (member? kind '("vm-slot" "vm-slots" "varargs"))
-               (not (if register-when-it-applies (%allows-rn? op) (%only-kinds? op '("Rn")))))
-      (syntax-error x (str "(" kind " ...) needs a :Rn operand; use (tvalue " (operand-name op) ") for one that can be something else")))
-    parsed))
-
-;; Parses the (facts ...) clause of cmd into a facts record, or returns #f if omitted.
-(define (parse-facts cmd clause)
-  (let ([declared #f] [variants (list (make-fact-variant nil nil nil nil))] [allocates #f] [tag-of -1] [tag -1] [no-vm #f]
-        [remat-op -1] [remat-via #f])
-    (letrec
-      ([add-to-all (lambda (vs facts) (map (lambda (v) (record-with v 'facts (append (fact-variant-facts v) facts))) vs))]
-       ;; one item, added to every variant
-       [item (lambda (x vs top-level)
-               (unless (and (pair? x) (symbol? (first x)))
-                 (syntax-error x (str "facts items look like (reads <location>...), (writes <location> <value>...), (may-write <location>...), "
-                                      "(captures <location>), (kills <location>), (used-at-exit <location>), (clobbers <location>), "
-                                      "(sets-tag (vm-slot r) :LUA_T<tag>), (when ...), (cond ...), (allocates :buffer-data), "
-                                      "(establishes (tag-of a) b), (rematerialize-from a :via CMD) or (no-vm-effects)")))
-               (let ([kind (first x)])
-                 (when (and (member? kind '(no-vm-effects allocates establishes rematerialize-from)) (not top-level))
-                   (syntax-error x (str "(" kind " ...) can't be inside when/cond")))
-                 (case kind
-                   [(when cond) (branches x vs)]
-                   [no-vm-effects
-                    (when (or (not (= (length x) 1)) no-vm) (syntax-error x "(no-vm-effects) takes nothing and appears once"))
-                    (set! no-vm #t)
-                    vs]
-                   [allocates
-                    (when (or (not (= (length x) 2)) (not (equal? (second x) :buffer-data)) allocates) (syntax-error x "(allocates :buffer-data), once"))
-                    (set! allocates #t)
-                    vs]
-                   [establishes
-                    (unless (and (= (length x) 3) (pair? (second x)) (equal? (first (second x)) 'tag-of) (= (length (second x)) 2) (< tag-of 0))
-                      (syntax-error x "(establishes (tag-of <operand>) <tag operand>), once"))
-                    (set! tag-of (%operand-index cmd (second (second x))))
-                    (set! tag (%operand-index cmd (nth x 2)))
-                    vs]
-                   [rematerialize-from
-                    ;; the result can be recomputed from the operand's restore location; the location records CMD, the
-                    ;; conversion the register allocators apply to restore it
-                    (unless (and (= (length x) 4) (equal? (nth x 2) :via) (symbol? (nth x 3)) (%command-name? (nth x 3)) (< remat-op 0))
-                      (syntax-error x "(rematerialize-from <operand> :via <IrCmd>), once"))
-                    (unless (ircmd-result cmd) (syntax-error x (str (ircmd-name cmd) " has no result to rematerialize")))
-                    (set! remat-op (%operand-index cmd (second x)))
-                    (set! remat-via (nth x 3))
-                    vs]
-                   [(reads writes may-write captures kills used-at-exit clobbers) (add-to-all vs (locations x))]
-                   [sets-tag
-                    ;; the command leaves a known tag in a VM register, e.g. DO_LEN's number
-                    (let ([tag (and (= (length x) 3) (keyword? (nth x 2)) (%keyword-name (nth x 2)))])
-                      (unless (and tag (> (string-length tag) 5) (equal? (substring tag 0 5) "LUA_T") (pair? (second x)))
-                        (syntax-error x "(sets-tag (vm-slot r) :LUA_T<tag>), e.g. (sets-tag (vm-slot ra) :LUA_TNUMBER)"))
-                      (let ([parsed (%fact-location cmd (second x) #f)])
-                        (unless (and (equal? (fact-location-kind (first parsed)) "vm-slot") (not (second parsed)))
-                          (syntax-error x "sets-tag takes (vm-slot r)"))
-                        (add-to-all vs (list (make-fact "sets-tag" (first parsed) #f #f -1 (list tag))))))]
-                   [else
-                    (syntax-error x (str "Unknown facts item '" kind "' (expected reads, writes, may-write, captures, kills, used-at-exit, clobbers, "
-                                         "sets-tag, when, cond, allocates, establishes, rematerialize-from or no-vm-effects)"))])))]
-       ;; each location starts a fact; for writes, the value operands written follow their location
-       [locations (lambda (x)
-                    (let ([kind (symbol->string (first x))])
-                      (when (or (< (length x) 2) (not (pair? (second x)))) (syntax-error x (str "(" kind " <location>...)")))
-                      (foldl (lambda (facts element)
-                               (if (not (pair? element))
-                                   (begin (unless (equal? kind "writes") (syntax-error x (str kind " takes locations only")))
-                                          (let ([previous (last facts)])
-                                            (append (take facts (- (length facts) 1))
-                                                    (list (record-with previous 'values (append (fact-values previous) (list (%operand-index cmd element))))))))
-                                   (let* ([parsed (%fact-location cmd element (equal? kind "captures"))]
-                                          [f (make-fact kind (first parsed) (second parsed) (nth parsed 2) (nth parsed 3) nil)])
-                                     (when (and (member? kind '("may-write" "captures" "kills" "used-at-exit" "clobbers")) (second parsed))
-                                       (syntax-error element (str kind " covers whole locations; it takes no field")))
-                                     (when (and (equal? kind "captures") (not (equal? (fact-location-kind (first parsed)) "vm-slot")))
-                                       (syntax-error element "captures takes (vm-slot r)"))
-                                     (when (and (member? kind '("kills" "used-at-exit" "clobbers"))
-                                                (not (member? (fact-location-kind (first parsed)) '("vm-slot" "vm-slots"))))
-                                       (syntax-error element (str kind " takes (vm-slot r) or (vm-slots r count)")))
-                                     (append facts (list f)))))
-                             nil (rest x))))]
-       ;; (when <condition> <fact>...) and (cond [<condition> <fact>...]... [else <fact>...]): each branch multiplies the
-       ;; variants it applies to; the conditions of earlier branches are negated for later ones, and a missing else adds an
-       ;; empty one
-       [branches (lambda (x vs)
-                   (let* ([parsed (if (equal? (first x) 'when)
-                                      (begin (when (< (length x) 3) (syntax-error x "(when <condition> <fact>...)"))
-                                             (list (list (second x) (rest (rest x)))))
-                                      (let loop ([clauses (rest x)] [out nil])
-                                        (if (null? clauses)
-                                            (begin (when (null? out) (syntax-error x "(cond [<condition> <fact>...]...)")) (reverse out))
-                                            (let ([c (first clauses)])
-                                              (unless (and (pair? c) (>= (length c) 2)) (syntax-error c "cond clauses look like [<condition> <fact>...] or [else <fact>...]"))
-                                              (when (and (equal? (first c) 'else) (not (null? (rest clauses)))) (syntax-error c "[else ...] has to be the last cond clause"))
-                                              (loop (rest clauses) (cons (list (if (equal? (first c) 'else) #f (first c)) (rest c)) out))))))]
-                          [all (if (first (last parsed)) (append parsed (list (list #f nil))) parsed)])
-                     (let loop ([bs all] [previous nil] [previous-text nil] [out nil])
-                       (if (null? bs)
-                           out
-                           (let* ([test (first (first bs))]
-                                  [taken (map (lambda (v)
-                                                (let ([v (make-fact-variant (append (fact-variant-conditions v) previous)
-                                                                            (append (fact-variant-descriptions v) previous-text)
-                                                                            (fact-variant-tests v) (fact-variant-facts v))])
-                                                  (if test
-                                                      (make-fact-variant (append (fact-variant-conditions v) (list (%condition cmd test)))
-                                                                         (append (fact-variant-descriptions v) (list (%show test)))
-                                                                         (append (fact-variant-tests v) (list (%condition cmd test)))
-                                                                         (fact-variant-facts v))
-                                                      v)))
-                                              vs)]
-                                  [taken (foldl (lambda (vs f) (item f vs #f)) taken (second (first bs)))])
-                             (loop (rest bs)
-                                   (if test (append previous (list (str "!(" (%condition cmd test) ")"))) previous)
-                                   (if test (append previous-text (list (str "(not " (%show test) ")"))) previous-text)
-                                   (append out taken)))))))])
-      (when clause
-        (when (null? (rest clause)) (syntax-error clause "(facts <item>...) needs at least one item"))
-        (set! declared #t)
-        (for-each (lambda (x) (set! variants (item x variants #t))) (rest clause))
-        ;; what's written has to be named for the fields whose value other passes track
-        (for-each (lambda (v)
-                    (for-each (lambda (f)
-                                (let ([needed (case (fact-field f) [("split") 2] [("vector") 3] [(#f "component") 0] [else 1])])
-                                  (when (and (equal? (fact-kind f) "writes") (equal? (fact-location-kind (fact-location f)) "tvalue")
-                                             (not (= (length (fact-values f)) needed)))
-                                    (syntax-error clause (str "Writing field :" (fact-field f) " names " needed " value operand(s) after the location")))))
-                              (fact-variant-facts v)))
-                  variants))
-      (make-facts declared variants allocates tag-of tag no-vm remat-op remat-via))))
-
-;; ---- Effects: what the passes see, per facts variant ------------------------------
-
-;; Effects record representing what compiler passes see for one variant of a command.
-;;
-;; VM register effect tuple: (kind op offset count), where kind is "use", "maybe-use",
-;; "use-range", "use-varargs", "capture", "def", "maybe-def", or "def-range".
-;;
-;; Value location effect tuple: (kind op offset value-op count conversion), where kind
-;; is "invalidate", "invalidate-keep-values", "invalidate-range", "restore-from-load",
-;; "restore-from-store", or "rematerialize".
-;;
-;; dead-store specifies the dead-store strategy: "visit", "none", "live-ins",
-;; "live-ins-no-exit-sync", "live-outs", "allocation", "engine", "kills", or "used-at-exit" (kills holds the registers of
-;; the last two). clobbers is the VM register range a call may overwrite past its results (for dead-store elimination only),
-;; and set-tags the (op offset tag) registers left with a known tag.
-(define-record effects (descriptions tests has-vm vm has-locations locations-before locations-after dead-store dead-store-target
-                        dead-store-engine kills allocation-write-op store-hint-dest store-hint-value store-hint-kind clobbers set-tags))
-
-;; Returns the value operand written by a store to a TValue field, for location tracking and store hints.
-(define (%stored-value f)
-  (cond [(equal? (fact-field f) "split") (second (fact-values f))]
-        [(null? (fact-values f)) -1]
-        [else (first (fact-values f))]))
-
-;; Returns the VM register effect that a fact provides to the use/def visitor, or #f.
-(define (%vm-effect f)
-  (let* ([l (fact-location f)] [kind (fact-kind f)] [read (equal? kind "reads")])
-    (if (or (member? kind '("may-write" "kills" "used-at-exit" "clobbers" "sets-tag")) (equal? (fact-location-kind l) "buffer"))
-        #f
-        (let ([make (lambda (k count) (list k (fact-location-op l) (fact-location-offset l) count))])
-          (cond [(equal? kind "captures") (make "capture" %no-count)]
-                ;; the visitor checks the operand kind for TValues; (vm-slot ...) operands are always registers
-                [(equal? (fact-location-kind l) "tvalue") (make (if read "maybe-use" "maybe-def") %no-count)]
-                [(equal? (fact-location-kind l) "vm-slot") (make (if read "use" "def") %no-count)]
-                [(equal? (fact-location-kind l) "vm-slots") (make (if read "use-range" "def-range") (fact-location-count l))]
-                [else
-                 (unless read (error "(varargs ...) can only be read"))
-                 (make "use-varargs" %no-count)])))))
-
-(define (%class-dead-store cmd)
-  (case (ircmd-class cmd) [("guard") "live-ins"] [("terminator") "live-outs"] [else "visit"]))
-
-;; Derives the effects (use/def visitor, value location tracking, and dead-store elimination)
-;; for one variant of a command's facts, applying any explicit overrides.
-(define (derive-effects cmd variant form)
-  (let* ([facts (ircmd-facts cmd)]
-         [memory (fact-variant-facts variant)]
-         [name (ircmd-name cmd)]
-         ;; VM register uses, captures and defs: definite reads and writes of VM registers; uses first, then captures,
-         ;; then defs
-         [vm (let ([all (filter (lambda (e) e) (map %vm-effect memory))]
-                   [rank (lambda (e) (cond [(equal? (first e) "capture") 1] [(member? (first e) '("use" "maybe-use" "use-range" "use-varargs")) 0] [else 2]))])
-               (append (filter (lambda (e) (= (rank e) 0)) all) (filter (lambda (e) (= (rank e) 1)) all) (filter (lambda (e) (= (rank e) 2)) all)))]
-         ;; a command declares VM register effects for every variant once any variant has some
-         [any-vm (any? (lambda (v) (any? %vm-effect (fact-variant-facts v))) (facts-variants facts))]
-         [_ (when (and (facts-no-vm-effects facts) any-vm) (syntax-error form (str name " has (no-vm-effects) but reads or writes VM registers")))]
-         ;; value location invalidation before lowering: what may be written, else what is written
-         [any-may-write (any? (lambda (f) (equal? (fact-kind f) "may-write")) memory)]
-         [before (map (lambda (f)
-                        (let* ([l (fact-location f)] [k (fact-location-kind l)])
-                          (cond [(equal? k "tvalue") (list (if (equal? (fact-field f) "tag") "invalidate-keep-values" "invalidate") (fact-location-op l) (fact-location-offset l) 0 %no-count #f)]
-                                [(and (equal? k "vm-slot") (= (fact-location-offset l) 0)) (list "invalidate" (fact-location-op l) 0 0 %no-count #f)]
-                                [(equal? k "vm-slots") (list "invalidate-range" (fact-location-op l) (fact-location-offset l) 0 (fact-location-count l) #f)]
-                                [else (syntax-error form "Can't invalidate value locations for this write; add a (may-write (vm-slots ...)) covering it")])))
-                      (filter (lambda (f) (and (equal? (fact-kind f) (if any-may-write "may-write" "writes")) (not (equal? (fact-location-kind (fact-location f)) "buffer"))))
-                              memory))]
-         [_ (when (> (length before) 1)
-              (syntax-error form (str name " writes several locations; add one (may-write (vm-slots ...)) covering them for value location tracking")))]
-         ;; restore locations after lowering: results that are a copy of a TValue field, values stored into one, and
-         ;; results that can be recomputed from an operand
-         [after (append
-                  (apply append
-                         (map (lambda (f)
-                                (let* ([l (fact-location f)] [field (fact-field f)]
-                                       [field-kind (if (equal? field "value") (fact-value-kind f) field)]
-                                       [kind (assoc field-kind %result-kinds)])
-                                  (cond [(not (equal? (fact-location-kind l) "tvalue")) nil]
-                                        [(and (equal? (fact-kind f) "reads") (member? field '("tag" "value" "tvalue")) kind (equal? (ircmd-result cmd) (second kind)))
-                                         (list (list "restore-from-load" (fact-location-op l) 0 0 %no-count #f))]
-                                        [(and (equal? (fact-kind f) "writes") (member? field '("value" "tvalue" "split")))
-                                         (list (list "restore-from-store" (fact-location-op l) 0 (%stored-value f) %no-count #f))]
-                                        [else nil])))
-                              memory))
-                  (if (>= (facts-rematerialize-op facts) 0)
-                      (list (list "rematerialize" (facts-rematerialize-op facts) 0 0 %no-count (facts-rematerialize-via facts)))
-                      nil))]
-         [_ (when (> (length after) 1) (syntax-error form (str name " has several restore locations; value location tracking takes one")))]
-         ;; pseudo-instructions are never lowered, so value location tracking never sees them. With facts, a command that
-         ;; only reads VM registers needs nothing more.
-         [base-rn (any? %allows-rn? (ircmd-operands cmd))]
-         [has-locations (or (ircmd-locations-none cmd) (not (null? before)) (not (null? after))
-                            (and (not (equal? (ircmd-class cmd) "pseudo")) (or (facts-no-vm-effects facts) (and (facts-declared facts) base-rn))))]
-         ;; dead-store elimination: the engine for the written field, or what the class implies
-         [class-default (%class-dead-store cmd)]
-         [dead-store class-default] [engine #f] [kills #f] [allocation-write -1] [hint-dest -1] [hint-value -1] [hint-kind #f]
-         [clobbers #f] [set-tags nil])
-    (for-each
-      (lambda (f)
-        (let* ([l (fact-location f)] [field (fact-field f)])
-          (cond [(equal? (fact-kind f) "kills")
-                 (set! dead-store "kills")
-                 ;; a def or def-range: the contents become unknown
-                 (set! kills (%vm-effect (make-fact "writes" l #f #f -1 nil)))]
-                [(equal? (fact-kind f) "used-at-exit")
-                 ;; MARK_USED: the registers' values are needed at exits again (Luwu: from upstream's LuauCodegenMarkUsed, 0.745)
-                 (set! dead-store "used-at-exit")
-                 (set! kills (%vm-effect (make-fact "writes" l #f #f -1 nil)))]
-                [(equal? (fact-kind f) "clobbers")
-                 ;; a call's callee frames can overwrite the stack past its results: a def of the range, after the visit
-                 (when clobbers (syntax-error form (str name " has several (clobbers ...) facts")))
-                 (set! clobbers (%vm-effect (make-fact "writes" l #f #f -1 nil)))]
-                [(equal? (fact-kind f) "sets-tag")
-                 (set! set-tags (append set-tags (list (list (fact-location-op l) (fact-location-offset l) (first (fact-values f))))))]
-                [(not (equal? (fact-kind f) "writes")) nil]
-                [(equal? (fact-location-kind l) "buffer") (set! allocation-write (fact-location-op l))]
-                [(not (equal? (fact-location-kind l) "tvalue")) nil]
-                [else
-                 (let ([e (cond [(equal? field "value") (if (equal? (fact-value-kind f) "pointer") "store-pointer" "store-value")]
-                                [else (let ([known (assoc field '(("tag" "store-tag") ("extra" "store-extra") ("tvalue" "store-tvalue")
-                                                                  ("split" "store-split-tvalue") ("vector" "store-vector")))])
-                                        (and known (second known)))])])
-                   (when e (set! dead-store "engine") (set! engine e)))
-                 (when (member? field '("value" "tvalue" "split"))
-                   (set! hint-dest (fact-location-op l))
-                   (set! hint-value (%stored-value f))
-                   (set! hint-kind (cond [(equal? field "value") (second (assoc (fact-value-kind f) '(("double" "Double") ("int" "Int") ("int64" "Int64") ("pointer" "Pointer"))))]
-                                         [(equal? field "tvalue") "Tvalue"]
-                                         [else "Unknown"])))])))
-      memory)
-    (when (facts-allocates-buffer-data facts) (set! dead-store "allocation"))
-    (when (>= (facts-establishes-tag-of facts) 0) (set! dead-store "engine") (set! engine "check-tag"))
-    ;; a load of a register's tag is its tag source until the register changes, for guards on it (Luwu: from upstream's
-    ;; LuauCodegenDseTrackTagInvalidation, 0.744)
-    (when (and (equal? dead-store "visit") (equal? (ircmd-result cmd) (second (assoc "tag" %result-kinds)))
-               (any? (lambda (f) (and (equal? (fact-kind f) "reads") (equal? (fact-location-kind (fact-location f)) "tvalue")
-                                      (equal? (fact-field f) "tag")))
-                     memory))
-      (set! dead-store "engine")
-      (set! engine "load-tag"))
-    ;; an override replaces the class default, but can't contradict a store, allocation or kill the facts describe
-    (when (ircmd-dead-store cmd)
-      (when (and (not (equal? dead-store class-default)) (not (equal? dead-store (ircmd-dead-store cmd))))
-        (syntax-error form (str name ": dead-store derived from the facts is " (if (equal? dead-store "engine") (str "(" engine ")") (str ":" dead-store))
-                                ", but the dead-store clause says :" (ircmd-dead-store cmd))))
-      (set! dead-store (ircmd-dead-store cmd)))
-    (make-effects (fact-variant-descriptions variant) (fact-variant-tests variant) (or any-vm (facts-no-vm-effects facts)) vm has-locations
-                  before after dead-store -1 engine kills allocation-write hint-dest hint-value hint-kind clobbers set-tags)))
-
-;; Validates that a command declares all required effects for its kind, raising an error
-;; during compilation rather than failing at runtime. Returns the effects with the
-;; guard's dead-store target resolved.
-(define (check-effects cmd e form)
-  (let* ([name (ircmd-name cmd)]
-         [base-rn (any? %allows-rn? (ircmd-operands cmd))]
-         [any-rn (or base-rn (any? (lambda (g) (any? %allows-rn? (extras-operands g))) (ircmd-target-specific cmd)))]
-         [dead-store (effects-dead-store e)])
-    (when (and base-rn (not (effects-has-vm e)))
-      (syntax-error form (str name " can have VM register operands, so it needs (reads ...)/(writes ...) facts (or (no-vm-effects))")))
-    (when (and any-rn (not (effects-has-locations e)) (not (equal? (ircmd-class cmd) "pseudo")))
-      (syntax-error form (str name " can have VM register operands on some targets, so it needs facts or (location-tracking :none)")))
-    (let ([target -1])
-      (when (member? dead-store '("live-ins" "live-ins-no-exit-sync"))
-        (unless (equal? (ircmd-class cmd) "guard") (syntax-error form (str name ": dead-store :" dead-store " is for guards")))
-        (let loop ([ops (ircmd-operands cmd)] [i 0])
-          (unless (null? ops)
-            (when (or (%allows-kind? (first ops) "block") (%allows-kind? (first ops) "vmexit"))
-              (when (>= target 0) (syntax-error form (str name " has several target operands; dead-store :live-ins needs exactly one")))
-              (set! target i))
-            (loop (rest ops) (+ i 1))))
-        (when (< target 0) (syntax-error form (str name " has no :block/:vmexit operand for dead-store :live-ins"))))
-      (when (and (equal? (ircmd-class cmd) "guard") (not (member? dead-store '("live-ins" "live-ins-no-exit-sync" "engine"))))
-        (syntax-error form (str name " is a guard, so dead-store elimination has to check its target's live-ins")))
-      (when (and (member? "may-gc" (ircmd-heap-effects cmd)) (not (equal? dead-store "visit")))
-        (syntax-error form (str name ": dead-store elimination only flushes GC object registers for :may-gc commands it visits (dead-store :visit)")))
-      (when (and (equal? dead-store "live-outs") (not (equal? (ircmd-class cmd) "terminator")))
-        (syntax-error form (str name ": dead-store :live-outs is for terminators")))
-      (record-with e 'dead-store-target target))))
-
-;; ---- IrCmdEffects.h --------------------------------------------------------------
-
-(define (%pascal-case name)
-  (apply str (map (lambda (part) (if (equal? part "") "" (str (string-upcase (substring part 0 1)) (substring part 1))))
-                  (apply append (map (lambda (p) (string-split p "_")) (string-split name "-"))))))
-
-(define (%count-init count)
-  (if (equal? (first count) "none")
-      "{}"
-      (str "{IrEffectCountKind::" (second (assoc (first count) '(("literal" "Literal") ("int" "IntOperand") ("uint" "UintOperand") ("low-byte" "LowByteOfIntOperand"))))
-           ", " (second count) "}")))
-
-(define %vm-kinds '(("use" "Use") ("maybe-use" "MaybeUse") ("use-range" "UseRange") ("use-varargs" "UseVarargs") ("capture" "Capture") ("def" "Def")
-                    ("maybe-def" "MaybeDef") ("def-range" "DefRange")))
-(define %location-kinds '(("invalidate" "Invalidate") ("invalidate-keep-values" "InvalidateKeepValues") ("invalidate-range" "InvalidateRange")
-                          ("restore-from-load" "RestoreFromLoad") ("restore-from-store" "RestoreFromStore") ("rematerialize" "Rematerialize")))
-(define %dead-store-kinds '(("visit" "Visit") ("none" "None") ("live-ins" "LiveIns") ("live-ins-no-exit-sync" "LiveInsNoExitSync") ("live-outs" "LiveOuts")
-                            ("allocation" "Allocation")))
-
-(define (%vm-args v)
-  (let ([op (second v)] [offset (nth v 2)] [count (nth v 3)])
-    (str "IrVmEffectKind::" (second (assoc (first v) %vm-kinds)) ", " op
-         (if (or (not (= offset 0)) (not (equal? (first count) "none"))) (str ", " offset) "")
-         (if (equal? (first count) "none") "" (str ", " (%count-init count))))))
-
-(define (%location-init l)
-  (str "{IrLocationEffectKind::" (second (assoc (first l) %location-kinds)) ", " (second l) ", " (nth l 2) ", " (nth l 3) ", " (%count-init (nth l 4))
-       (if (nth l 5) (str ", IrCmd::" (nth l 5)) "") "}"))
-
-;; Emits a single IrCmdEffects builder expression for one variant of a command.
-(define (%effects-entry cmd e)
-  (str "IrCmdEffects{}"
-       (apply str (map (lambda (v) (str ".vm(" (%vm-args v) ")")) (effects-vm e)))
-       (if (and (effects-has-vm e) (null? (effects-vm e))) ".vmNone()" "")
-       (apply str (map (lambda (l) (str ".before(" (%location-init l) ")")) (effects-locations-before e)))
-       (apply str (map (lambda (l) (str ".after(" (%location-init l) ")")) (effects-locations-after e)))
-       (if (and (effects-has-locations e) (null? (effects-locations-before e)) (null? (effects-locations-after e))) ".locationsNone()" "")
-       (let ([d (effects-dead-store e)])
-         (cond [(equal? d "engine") (str ".deadStoreEngineIs(IrDeadStoreEngine::" (%pascal-case (effects-dead-store-engine e)) ")")]
-               [(equal? d "kills") (str ".killsIs({" (%vm-args (effects-kills e)) "})")]
-               [(equal? d "used-at-exit") (str ".usedAtExitIs({" (%vm-args (effects-kills e)) "})")]
-               [(not (equal? d "visit"))
-                (str ".deadStoreIs(IrDeadStoreKind::" (second (assoc d %dead-store-kinds))
-                     (if (>= (effects-dead-store-target e) 0) (str ", " (effects-dead-store-target e)) "") ")")]
-               [else ""]))
-       (if (>= (effects-allocation-write-op e) 0) (str ".writesAllocation(" (effects-allocation-write-op e) ")") "")
-       (if (>= (effects-store-hint-dest e) 0)
-           (str ".storeHint(" (effects-store-hint-dest e) ", " (effects-store-hint-value e) ", IrValueKind::" (effects-store-hint-kind e) ")")
-           "")
-       (if (effects-clobbers e) (str ".clobbersIs({" (%vm-args (effects-clobbers e)) "})") "")
-       (apply str (map (lambda (t) (str ".setsTag(" (first t) ", " (second t) ", " (nth t 2) ")")) (effects-set-tags e)))
-       (if (member? "may-gc" (ircmd-heap-effects cmd)) ".mayGcIs()" "")
-       (if (member? "reenters-vm" (ircmd-heap-effects cmd)) ".reentersVmIs()" "")))
-
-(define (%effects-enum name comment values)
-  (list (str "// " comment) (str "enum class " name " : uint8_t") "{" (indented (map (lambda (v) (str v ",")) values)) "};" ""))
-
-(define (%builder signature . body)
-  (braced (str "constexpr IrCmdEffects " signature " const") "IrCmdEffects e = *this;" body "return e;"))
-
-~ Generates CodeGen/include/Luau/generated/IrCmdEffects.h, defining per-command VM register,
-~ value location, and dead-store effects along with variant selection.
-(define (ircmd-effects-header cmds)
-  (let* ([all-effects (apply append (map ircmd-effects cmds))]
-         [max-vm (apply max (cons 1 (map (lambda (e) (length (effects-vm e))) all-effects)))]
-         [max-tags (apply max (cons 1 (map (lambda (e) (length (effects-set-tags e))) all-effects)))]
-         [any-tags (any? (lambda (e) (not (null? (effects-set-tags e)))) all-effects)]
-         [engines (%union (list (filter (lambda (x) x) (map effects-dead-store-engine all-effects))))]
-         [conditional (filter (lambda (cmd) (> (length (ircmd-effects cmd)) 1)) cmds)]
-         [describe (lambda (e) (string-join (effects-descriptions e) ", "))]
-         ;; the first variant of each conditional command, in kIrCmdEffectVariants
-         [firsts (let loop ([cs conditional] [n 0] [out nil])
-                   (if (null? cs) (reverse out) (loop (rest cs) (+ n (length (ircmd-effects (first cs)))) (cons n out))))])
-    (lines->text
-      %header-banner
-      "// Per-command effects, derived from the facts, class, overrides and heap-effects in Luna/defs/ir:"
-      "// read by visitVmRegDefsUses, IrValueLocationTracking and dead-store elimination through getInstEffects"
-      "#pragma once"
-      ""
-      "#include \"Luau/Bytecode.h\""
-      "#include \"Luau/IrData.h\""
-      ""
-      (if any-tags (list "#include \"lua.h\" // (sets-tag ...) facts name lua_Type tags" "") nil)
-      "#include <stdint.h>"
-      ""
-      %open-namespaces
-      ""
-      (%effects-enum "IrVmEffectKind" "A VM register use, capture or def" '("Use" "MaybeUse" "UseRange" "UseVarargs" "Capture" "Def" "MaybeDef" "DefRange"))
-      (%effects-enum "IrEffectCountKind" "A register count: a literal (-1 is up to the stack top) or a constant operand"
-                     '("None" "Literal" "IntOperand" "UintOperand" "LowByteOfIntOperand"))
-      (%effects-enum "IrLocationEffectKind" "A value location effect"
-                     '("None" "Invalidate" "InvalidateKeepValues" "InvalidateRange" "RestoreFromLoad" "RestoreFromStore" "Rematerialize"))
-      (%effects-enum "IrDeadStoreKind" "How dead-store elimination treats a command" '("Visit" "None" "LiveIns" "LiveInsNoExitSync" "LiveOuts" "Allocation" "Engine" "Kills" "UsedAtExit"))
-      (%effects-enum "IrDeadStoreEngine" "Hand-written dead-store bookkeeping (OptimizeDeadStore.cpp): one per written TValue field, tag loads, and CHECK_TAG's known tag"
-                     (cons "None" (map %pascal-case engines)))
-      (braced "struct IrEffectCount" "IrEffectCountKind kind = IrEffectCountKind::None;" "int16_t value = 0; // the literal, or the operand index")
-      ";"
-      ""
-      (braced "struct IrVmEffect" "IrVmEffectKind kind = IrVmEffectKind::Use;" "uint8_t op = 0;" "uint8_t offset = 0; // added to the operand's register"
-              "IrEffectCount count; // UseRange/DefRange")
-      ";"
-      ""
-      (braced "struct IrLocationEffect" "IrLocationEffectKind kind = IrLocationEffectKind::None;" "uint8_t op = 0;" "uint8_t offset = 0;"
-              "uint8_t valueOp = 0; // RestoreFromStore" "IrEffectCount count; // InvalidateRange"
-              "IrCmd conversion = IrCmd::NOP; // Rematerialize: what the restore location records")
-      ";"
-      ""
-      (braced "struct IrTagEffect" "uint8_t op = 0;" "uint8_t offset = 0; // added to the operand's register" "uint8_t tag = 0;")
-      ";"
-      ""
-      (str "inline constexpr int kMaxIrVmEffects = " max-vm ";")
-      (str "inline constexpr int kMaxIrTagEffects = " max-tags ";")
-      ""
-      (braced "struct IrCmdEffects"
-              "// VM register uses, captures and defs; without them the command has no VM register operands"
-              "bool declaresVmRegs = false;"
-              "uint8_t vmEffectCount = 0;"
-              "IrVmEffect vmEffects[kMaxIrVmEffects] = {}; // uses first, then captures, then defs"
-              ""
-              "// Value locations; without them the command has no VM register operands"
-              "bool declaresLocations = false;"
-              "IrLocationEffect locationBefore;"
-              "IrLocationEffect locationAfter;"
-              ""
-              "// Dead-store elimination"
-              "IrDeadStoreKind deadStore = IrDeadStoreKind::Visit;"
-              "uint8_t deadStoreTarget = 0; // LiveIns/LiveInsNoExitSync: the target operand"
-              "IrDeadStoreEngine deadStoreEngine = IrDeadStoreEngine::None;"
-              "IrVmEffect kills;                // Kills: the registers whose contents are dead; UsedAtExit: the ones needed at exits again"
-              "bool hasClobbers = false;"
-              "IrVmEffect clobbers;             // (clobbers ...): registers a call may overwrite past its results, defined after the visit"
-              "uint8_t setTagCount = 0;"
-              "IrTagEffect setTags[kMaxIrTagEffects] = {}; // (sets-tag ...): registers left with a known tag"
-              "int8_t allocationWriteOp = -1; // writes into fresh allocations: the pointer operand"
-              "int8_t storeHintDest = -1;     // stores of a value"
-              "int8_t storeHintValue = -1;"
-              "IrValueKind storeHintKind = IrValueKind::Unknown; // Unknown: the value's own kind"
-              ""
-              "// heap-effects"
-              "bool mayGc = false;"
-              "bool reentersVm = false;"
-              ""
-              "// Builders for the tables below: each sets one thing and returns the result"
-              (%builder "vm(IrVmEffectKind kind, uint8_t op, uint8_t offset = 0, IrEffectCount count = {})"
-                        "e.declaresVmRegs = true;" "e.vmEffects[e.vmEffectCount++] = {kind, op, offset, count};")
-              (%builder "vmNone()" "e.declaresVmRegs = true;")
-              (%builder "locationsNone()" "e.declaresLocations = true;")
-              (%builder "before(IrLocationEffect effect)" "e.declaresLocations = true;" "e.locationBefore = effect;")
-              (%builder "after(IrLocationEffect effect)" "e.declaresLocations = true;" "e.locationAfter = effect;")
-              (%builder "deadStoreIs(IrDeadStoreKind kind, uint8_t target = 0)" "e.deadStore = kind;" "e.deadStoreTarget = target;")
-              (%builder "deadStoreEngineIs(IrDeadStoreEngine engine)" "e.deadStore = IrDeadStoreKind::Engine;" "e.deadStoreEngine = engine;")
-              (%builder "killsIs(IrVmEffect range)" "e.deadStore = IrDeadStoreKind::Kills;" "e.kills = range;")
-              (%builder "usedAtExitIs(IrVmEffect range)" "e.deadStore = IrDeadStoreKind::UsedAtExit;" "e.kills = range;")
-              (%builder "clobbersIs(IrVmEffect range)" "e.hasClobbers = true;" "e.clobbers = range;")
-              (%builder "setsTag(uint8_t op, uint8_t offset, uint8_t tag)" "e.setTags[e.setTagCount++] = {op, offset, tag};")
-              (%builder "writesAllocation(int8_t op)" "e.allocationWriteOp = op;")
-              (%builder "storeHint(int8_t dest, int8_t value, IrValueKind kind)" "e.storeHintDest = dest;" "e.storeHintValue = value;" "e.storeHintKind = kind;")
-              (%builder "mayGcIs()" "e.mayGc = true;")
-              (%builder "reentersVmIs()" "e.reentersVm = true;"))
-      ";"
-      ""
-      ;; commands whose facts depend on their operands have one entry per variant, chosen by getInstEffects
-      "inline constexpr IrCmdEffects kIrCmdEffects[] = {"
-      (indented (map (lambda (cmd)
-                       (let ([many (> (length (ircmd-effects cmd)) 1)])
-                         (list (str "// " (%name-of cmd) (if many ": depends on its operands, see kIrCmdEffectVariants" ""))
-                               (str (if many "IrCmdEffects{}" (%effects-entry cmd (first (ircmd-effects cmd)))) ","))))
-                     cmds))
-      "};"
-      (str "static_assert(sizeof(kIrCmdEffects) / sizeof(kIrCmdEffects[0]) == " (length cmds) ", \"one entry per IrCmd\");")
-      ""
-      (if (null? conditional)
-          nil
-          (list "inline constexpr IrCmdEffects kIrCmdEffectVariants[] = {"
-                (indented (map (lambda (cmd) (map (lambda (e) (list (str "// " (%name-of cmd) ": " (describe e)) (str (%effects-entry cmd e) ","))) (ircmd-effects cmd)))
-                               conditional))
-                "};"
-                ""))
-      "// The effects of an instruction: for most commands a table entry, for some it depends on their constant operands"
-      (braced "inline const IrCmdEffects& getInstEffects(IrFunction& function, IrInst& inst)"
-              (if (null? conditional)
-                  "return kIrCmdEffects[unsigned(inst.cmd)];"
-                  (list "switch (inst.cmd)"
-                        "{"
-                        (map (lambda (pair)
-                               (let ([cmd (first pair)] [first-index (second pair)])
-                               (list (str "case IrCmd::" (%name-of cmd) ":")
-                                     (indented
-                                       (let loop ([es (ircmd-effects cmd)] [i first-index] [out nil])
-                                         (if (null? es)
-                                             (reverse out)
-                                             (let ([e (first es)] [index (str "kIrCmdEffectVariants[" i "]")])
-                                               (loop (rest es) (+ i 1)
-                                                     (cons (if (null? (rest es))
-                                                               (str "return " index "; // " (describe e))
-                                                               (list (str "if (" (string-join (effects-tests e) " && ") ")") (indented (str "return " index ";"))))
-                                                           out)))))))))
-                             (zip conditional firsts))
-                        "default:"
-                        (indented "return kIrCmdEffects[unsigned(inst.cmd)];")
-                        "}")))
-      ""
-      %close-namespaces)))
+(include "effects.luna")
 
 ;; ---- define-ircmd ----------------------------------------------------------------
 
@@ -1135,6 +511,17 @@
                      (zip (ircmd-operands cmd) (range 0 (length (ircmd-operands cmd)))))
             (gen:seq ,@(ircmd-lowering cmd))))))
 
+~ Binds each named operand to its IrOp and emits the command's const-prop rule.
+(define (%const-prop-procedure cmd)
+  (and (pair? (ircmd-const-prop cmd))
+       `(lambda ()
+          (let ,(map (lambda (pair)
+                       (let ([operand (first pair)] [i (second pair)])
+                         (list (operand-name operand)
+                               `(ir-operand ,(string->keyword (str "OP_" (substring "ABCDEFG" i (+ i 1))))))))
+                     (zip (ircmd-operands cmd) (range 0 (length (ircmd-operands cmd)))))
+            (gen:seq ,@(ircmd-const-prop cmd))))))
+
 ~ Declares an IR command (an IrCmd enumerator, in declaration order with NOP first).
 ~
 ~ Syntax:
@@ -1149,7 +536,8 @@
 ~     (facts <fact>...)
 ~     (location-tracking :none)
 ~     (dead-store <override>)
-~     (lowering <form>...))
+~     (lowering <form>...)
+~     (const-prop <form>...))
 ~
 ~ Operands specify allowed kinds joined with '|', such as :int, :int64, :double, :float, :tag,
 ~ :pointer, :tvalue, :inst-<kind>, :const-int, :const-uint, :const-int64, :const-double,
@@ -1158,15 +546,56 @@
 ~ or fast flag (:DebugLuauAbortingChecks).
 ~
 ~ Facts declare memory reads and writes, VM register uses and defs, value location tracking,
-~ and dead-store elimination. Besides reads, writes and may-write, (kills <location>) and
-~ (used-at-exit <location>) say a range's values stop or start being needed at VM exits
-~ (MARK_DEAD, MARK_USED), (clobbers (vm-slots r :to-top)) says a call's callee frames can
-~ overwrite the stack past its results, and (sets-tag (vm-slot r) :LUA_TNUMBER) says a
-~ register is left with a known tag; these three only inform dead-store elimination.
+~ and dead-store elimination. A (buffer ptr offset :format) location is memory read or written as
+~ :i8, :u8, :i16, :u16, :i32, :f32, :f64 or :i64. (heap :region...) locations and (allocates :object) describe the
+~ heap for constant propagation only; the register passes never see them. (pure) says a :value
+~ depends on nothing but its operands, so constant propagation reuses an identical earlier one;
+~ without it, a value is assumed to depend on memory its facts might not name.
+~ (kills <location>) and (used-at-exit <location>) say a range's values stop or start being
+~ needed at VM exits (MARK_DEAD, MARK_USED); (clobbers (vm-slots r :to-top)) says a call's
+~ callee frames can overwrite the stack past its results; and (sets-tag (vm-slot r) :<tag>)
+~ says a register is left with a known tag, as (establishes (tag-of r) :<tag>) does for a
+~ whole command. These only inform dead-store elimination.
 ~
 ~ Result kinds include :tag, :int, :int64, :pointer, :float, :double, :tvalue, and :unknown.
 ~ Class can be :value, :effect, :guard, :terminator, or :pseudo.
 ~ Lowering calls an ordinary Scheme procedure that explicitly emits target assembly.
+~ Constant propagation is derived from the facts: writes forget what they change, (pure) values
+~ are reused, a (buffer ptr offset :format) store is forwarded to the load of that format, and
+~ (establishes (tag-of a) :<tag>) saves the tag a has afterwards. Reading (heap :env) can run
+~ user code outside a safe environment. (establishes (<knowledge> [a])) names what a guard makes
+~ known (define-cp-knowledge, in defs/constprop/state.luna): it's removed once that's known.
+~ (checks <condition> <fallback>), (branches <condition> <if-true> <if-false>) and (selects
+~ <condition> <if-true> <if-false>) fold a guard, jump or select whose condition is known, from
+~ constants or what registers hold; a check that can't be folded teaches its condition.
+~ (computes <expr>) says what a result is, and foldConstants folds the command when the
+~ expression is known from constant operands. Conditions and computed values are expressions:
+~ operands (typed by kind: :int is i32, :int64 i64, :double f64, :float f32, :tag a tag), numbers,
+~ :<tag>, INT_MIN, INT_MAX, INT64_MIN, INT64_MAX; (+ - * a b) wrapping for integers, (- a),
+~ (/ a b) and (% a b) truncating and only where defined, (idiv a b) and (mod a b) floored,
+~ (min a b) and (max a b) giving b for a NaN, (floor ceil round sqrt abs sign a); (& | ^ a b),
+~ (compl a), (<< >> a n) as in C++, (countlz countrz byteswap a), (lrotate rrotate a n);
+~ conversions (i8 i16 i32 u32 i64 u64 f32 f64 a), a double becoming an integer only in range
+~ (u32 as Luau converts it); (== != < <= > >= a b), (and c...), (or c...), (not c), (if c a b),
+~ (let ([name a]...) b); (compare a b cond), (tag= a b) and (truthy a [value]), the tag of a
+~ :Rn or :tvalue operand for the last two. Only what the expression reads on the way to its
+~ value has to be known: (if c a b) needs a or b, not both.
+~ (simplifies [<test>... <result>]...) rewrites the command by the first rule whose tests hold,
+~ in const prop (from what it knows of the operands), or in foldConstants after the constant
+~ fold with :folding first. A test is a condition or (from x (<IrCmd> <arg>...)): operand x is
+~ the result of such an instruction, whose operands an arg names, skips (_) or has to equal (a
+~ value, read from a constant). Conditions also have (same? x y), (constant? x), (inst? x),
+~ (dirty? x) for a result with garbage above its 32 bits, (signbit a) and (exact-reciprocal? a).
+~ A result is an operand or name, a number, (<IrCmd> <operand or value>...) replacing the
+~ command, (set <operand> x) replacing an operand before the command's rule, or (if c a b);
+~ define-computed defines forms in terms of these, as (as-uint x) in defs/constprop/common.luna.
+~ (simplifies-operand <operand> [<test>... <result>]...) rewrites an operand before anything else.
+~ (reads-low-bits <operand> N) says only N low bits of an operand matter, so it skips instructions
+~ whose (keeps-low-bits <operand> <expr>) keeps at least that many bits of an operand of theirs.
+~ (reuses <knowledge> <key>...) replaces the command with an earlier one recorded in that cache
+~ with the same key operands, or records it; (records <knowledge> <key>...) only records, and a
+~ key may name the result. (const-prop <form>...) replaces that with explicit code (see defs/constprop)
+~ and is an error when it says what the facts already give.
 (define-macro (define-ircmd . args)
   (let* ([form (cons 'define-ircmd args)]
          ;; parsed now for its errors, which point at the clause or operand they're about; again when it's evaluated
@@ -1182,7 +611,9 @@
       (syntax-error 1 "NOP must be the first define-ircmd, so a zero-initialized instruction is a no-op"))
     (when (>= (length %ircmds) %max-commands) (syntax-error 1 "More than 256 IR commands; IrCmd is a uint8_t"))
     `(begin
-       (define ,record (record-with (record-with (parse-ircmd ',form nil) 'lower ,(%lowering-procedure cmd)) 'location ,(macro-argument-location 1)))
+       (define ,record (record-with (record-with (record-with (parse-ircmd ',form nil) 'lower ,(%lowering-procedure cmd))
+                                              'propagate ,(%const-prop-procedure cmd))
+                                 'location ,(macro-argument-location 1)))
        (set! %ircmds (append %ircmds (list ,record))))))
 
 ;; ---- LoweringRules{A64,X64}.h ------------------------------------------------------
@@ -1198,29 +629,40 @@
   (and (>= i 0) (< i (string-length text)) (string-search %word-chars (substring text i (+ i 1)))))
 
 ;; Returns a sorted, deduplicated list of fast flag names (FFlag::Name) referenced in text.
-(define (%fast-flags text)
-  (let loop ([from 0] [found nil])
-    (let ([at (string-search text "FFlag::" from)])
-      (if (not at)
-          (sort (%union (list found)) string<?)
-          (let* ([start (+ at 7)]
-                 [end (let scan ([i start]) (if (%word-char-at? text i) (scan (+ i 1)) i))])
-            (loop end (if (> end start) (cons (substring text start end) found) found)))))))
+(define (%fast-flags text . prefix)
+  (let ([prefix (if (null? prefix) "FFlag::" (first prefix))])
+    (let loop ([from 0] [found nil])
+      (let ([at (string-search text prefix from)])
+        (if (not at)
+            (sort (%union (list found)) string<?)
+            (let* ([start (+ at (string-length prefix))]
+                   [end (let scan ([i start]) (if (%word-char-at? text i) (scan (+ i 1)) i))])
+              (loop end (if (> end start) (cons (substring text start end) found) found))))))))
+
+(define (%lowering-text cmd target)
+  (let* ([name (%name-of cmd)]
+         [code (with-error-context (str "lowering " name " for " (keyword->string target))
+                 (lambda () (%with-target target (ircmd-lower cmd))))])
+    (with-error-context (str "printing " name " for " (keyword->string target))
+      (lambda () (cpp->string code 2)))))
 
 (define (%lowering-case cmd target)
   (let* ([name (%name-of cmd)]
-         [code (with-error-context (str "lowering " name " for " (keyword->string target))
-                 (lambda () (%with-target target (ircmd-lower cmd))))]
-         [text (with-error-context (str "printing " name " for " (keyword->string target))
-                 (lambda () (cpp->string code 2)))])
+         [text (%lowering-text cmd target)]
+         ;; a lowering picks its target with (case (current-target) ...), so a command without a :wasm branch lowers to
+         ;; nothing there while it does something on :a64; a wasm branch with nothing to do says so with a comment
+         [text (if (and (equal? target :wasm) (equal? text "") (not (equal? (%lowering-text cmd :a64) "")))
+                   "        lowering.unsupported();"
+                   text)])
     (str "    case IrCmd::" name ":\n    {\n" text "\n        break;\n    }\n")))
 
 ~ Generates LoweringRules{A64,X64}.h for the target architecture, containing lowering
 ~ cases for all lowered commands in one lowerInstGenerated dispatch function.
 (define (ircmd-lowering-header target cmds)
   (let* ([a64 (equal? target :a64)]
-         [cls (if a64 "IrLoweringA64" "IrLoweringX64")]
-         [ns (if a64 "A64" "X64")]
+         [wasm (equal? target :wasm)]
+         [cls (case target [:a64 "IrLoweringA64"] [:x64 "IrLoweringX64"] [:wasm "IrLoweringWasm"])]
+         [ns (case target [:a64 "A64"] [:x64 "X64"] [:wasm "Wasm"])]
          [lowered (filter %lowered? cmds)]
          [body (apply str (map (lambda (cmd) (%lowering-case cmd target)) lowered))]
          [full-text body]
@@ -1230,7 +672,10 @@
          [missing (filter (lambda (cmd) (and (not (equal? (ircmd-class cmd) "pseudo")) (not (%lowered? cmd)))) cmds)])
     (str "// Auto-generated by luwu-dsl-compiler from Luna/defs/luwu.luna. DO NOT EDIT!\n#pragma once\n\n"
          "#include \"" cls ".h\"\n"
-         (if a64 "#include \"EmitCommonA64.h\"\n" "#include \"EmitCommonX64.h\"\n#include \"EmitInstructionX64.h\"\n")
+         (case target
+           [:a64 "#include \"EmitCommonA64.h\"\n"]
+           [:x64 "#include \"EmitCommonX64.h\"\n#include \"EmitInstructionX64.h\"\n"]
+           [:wasm "#include \"EmitCommon.h\"\n#include \"NativeState.h\"\n#include \"lfunc.h\"\n#include \"ltm.h\"\n"])
          "#include \"lstate.h\"\n#include \"lgc.h\"\n\n"
          (if a64 "#include <array>\n\n" "")
          ;; the fast flags the code reads
@@ -1241,13 +686,17 @@
          (apply str (map (lambda (s) (str "static_assert(" (first s) " == " (second s) ", \"the Luna definitions assume " (first s) " is " (second s) "\");\n")) sizes))
          (if (null? sizes) "" "\n")
          "// Lowers `inst` with the code its define-ircmd's lowering makes; pseudo-instructions are never lowered\n"
-         "inline void lowerInstGenerated(" cls "& lowering, IrInst& inst, uint32_t index, const IrBlock& next)\n{\n    auto& build = lowering.build;\n    auto& regs = lowering.regs;\n    switch (inst.cmd)\n    {\n"
+         "inline void lowerInstGenerated(" cls "& lowering, IrInst& inst, uint32_t index, const IrBlock& next)\n{\n    auto& build = lowering.build;\n"
+         (if wasm "    (void)build;\n" "    auto& regs = lowering.regs;\n")
+         "    switch (inst.cmd)\n    {\n"
          body
          (apply str (map (lambda (cmd) (str "    case IrCmd::" (%name-of cmd) ":\n")) missing))
          (if (null? missing) "" "        CODEGEN_ASSERT(!\"This instruction isn't lowered by the direct lowering macros yet\");\n        break;\n")
          (apply str (map (lambda (cmd) (str "    case IrCmd::" (%name-of cmd) ":\n")) pseudo))
          (if (null? pseudo) "" "        CODEGEN_ASSERT(!\"Pseudo instructions should not be lowered\");\n        break;\n")
          "    }\n}\n\n} // namespace " ns "\n} // namespace CodeGen\n} // namespace Luau\n")))
+
+(include "constprop.luna")
 
 ;; ---- What the driver calls --------------------------------------------------------
 
@@ -1260,7 +709,10 @@
                   (list :public "IrCmdEffects.h" (ircmd-effects-header cmds)))
             (if lowering?
                 (list (list :lowering "LoweringRulesA64.h" (ircmd-lowering-header :a64 cmds))
-                      (list :lowering "LoweringRulesX64.h" (ircmd-lowering-header :x64 cmds)))
+                      (list :lowering "LoweringRulesX64.h" (ircmd-lowering-header :x64 cmds))
+                      (list :lowering "LoweringRulesWasm.h" (ircmd-lowering-header :wasm cmds))
+                      (list :lowering "ConstPropRules.h" (ircmd-const-prop-header cmds))
+                      (list :lowering "ConstFoldRules.h" (ircmd-const-fold-header cmds)))
                 nil))))
 
 ~ Returns the total number of IR commands declared in the program.

@@ -15,6 +15,39 @@
             [exact :double|:undef]
             [fail :block|:vmexit|:undef])
   (class :guard)
+  (const-prop
+    (gen:let ([buffer-offset (:type "std::optional<int>") (gen:method cp:function :asIntOp (cp:known-value offset))]
+              [min-offset (:type "int") (gen:method cp:function :intOp min)]
+              [max-offset (:type "int") (gen:method cp:function :intOp max)])
+      (gen:assert (gen:< min-offset max-offset))
+      (gen:let ([access-size (:type "int") (gen:- max-offset min-offset)])
+        (gen:assert (gen:> access-size 0))
+        ;; negative offsets and offsets overflowing a signed integer jump to the fallback, so the check isn't needed; the access's
+        ;; start must not fall before the buffer either (Luwu: from upstream's LuauCodegenConstPropMinOffset, 0.741)
+        (gen:if (gen:&& buffer-offset
+                        (gen:|| (gen:< (gen:deref buffer-offset) 0) (gen:< (gen:+ (gen:deref buffer-offset) min-offset) 0)
+                                (gen:>= (gen:+ (gen:cast "unsigned" (gen:deref buffer-offset)) (gen:cast "unsigned" access-size)) (gen:cast "unsigned" (gen:name :INT_MAX)))))
+                (gen:seq (cp:replace :JUMP fail) (cp:done)))
+        (gen:for-each (prev-idx (:type "uint32_t") (gen:field cp:state :checkBufferLenCache))
+          (gen:let ([prev (:ref) (cp:instruction prev-idx)])
+            ;; exactly the same access removes the instruction, unless it checks another guard value
+            (gen:if (gen:&& (gen:== (gen:call :OP_A prev) buffer) (gen:== (gen:call :OP_B prev) offset) (gen:== (gen:call :OP_C prev) min) (gen:== (gen:call :OP_D prev) max))
+                    (gen:seq (gen:if (gen:&& (gen:! (cp:kind? exact :Undef)) (gen:!= exact (gen:call :OP_E prev))) (gen:continue))
+                             (cp:remove-guard fail)
+                             (cp:done)))
+            ;; constant offset accesses at different locations might be merged
+            (gen:if (gen:&& (gen:== (gen:call :OP_A prev) buffer) (cp:kind? offset :Constant) (cp:kind? (gen:call :OP_B prev) :Constant))
+                    (gen:let ([curr-bound (:type "int") (gen:method cp:function :intOp offset)]
+                              [prev-bound (:type "int") (gen:method cp:function :intOp (gen:call :OP_B prev))])
+                      ;; negative and overflowing constant offsets were replaced with jumps to the fallback already
+                      (gen:assert (gen:>= curr-bound 0))
+                      (gen:assert (gen:>= prev-bound 0))
+                      ;; the check is rebased to the same base offset
+                      (gen:if (gen:method cp:state :tryMergeAndKillBufferLengthCheck cp:build cp:block cpp:inst prev (gen:- curr-bound prev-bound) (gen:call :OP_E prev))
+                              (cp:done))
+                      (gen:continue)))
+            (gen:if (gen:method cp:state :tryMergeBufferRangeCheck cp:build cp:block cpp:inst prev) (cp:done))))
+        (cp:record-in :checkBufferLenCache))))
   (lowering (lower-check-buffer-len buffer offset min max exact fail)))
 
 ~ Read i8 (sign-extended to int) from buffer storage at specified offset
@@ -26,7 +59,7 @@
   (result :int)
   (class :value)
   (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: Buffer reads: BUFFER_WRITE* to the same buffer at the same offset
-  (facts (reads (buffer a b 1)))
+  (facts (reads (buffer a b :i8)))
   (lowering (lower-buffer-readi8 a b tag)))
 
 ~ Read u8 (zero-extended to int) from buffer storage at specified offset
@@ -38,7 +71,7 @@
   (result :int)
   (class :value)
   (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: Buffer reads: BUFFER_WRITE* to the same buffer at the same offset
-  (facts (reads (buffer a b 1)))
+  (facts (reads (buffer a b :u8)))
   (lowering (lower-buffer-readu8 a b tag)))
 
 ~ Write i8/u8 value (int argument is truncated) to buffer storage at specified offset
@@ -49,7 +82,7 @@
 (define-ircmd BUFFER_WRITEI8
   (operands [a :pointer] [b :int] [val :int] [tag :tag])
   (class :effect)
-  (facts (writes (buffer a b 1) val))
+  (facts (writes (buffer a b :i8) val) (reads-low-bits val 8))
   (lowering (lower-buffer-writei8 a b val tag)))
 
 ~ Read i16 (sign-extended to int) from buffer storage at specified offset
@@ -61,7 +94,7 @@
   (result :int)
   (class :value)
   (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: Buffer reads: BUFFER_WRITE* to the same buffer at the same offset
-  (facts (reads (buffer a b 2)))
+  (facts (reads (buffer a b :i16)))
   (lowering (lower-buffer-readi16 a b tag)))
 
 ~ Read u16 (zero-extended to int) from buffer storage at specified offset
@@ -73,7 +106,7 @@
   (result :int)
   (class :value)
   (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: Buffer reads: BUFFER_WRITE* to the same buffer at the same offset
-  (facts (reads (buffer a b 2)))
+  (facts (reads (buffer a b :u16)))
   (lowering (lower-buffer-readu16 a b tag)))
 
 ~ Write i16/u16 value (int argument is truncated) to buffer storage at specified offset
@@ -84,7 +117,7 @@
 (define-ircmd BUFFER_WRITEI16
   (operands [a :pointer] [b :int] [val :int] [tag :tag])
   (class :effect)
-  (facts (writes (buffer a b 2) val))
+  (facts (writes (buffer a b :i16) val) (reads-low-bits val 16))
   (lowering (lower-buffer-writei16 a b val tag)))
 
 ~ Read i32 value from buffer storage at specified offset
@@ -96,7 +129,7 @@
   (result :int)
   (class :value)
   (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: Buffer reads: BUFFER_WRITE* to the same buffer at the same offset
-  (facts (reads (buffer a b 4)))
+  (facts (reads (buffer a b :i32)))
   (lowering (lower-buffer-readi32 a b tag)))
 
 ~ Write i32/u32 value to buffer storage at specified offset
@@ -107,7 +140,7 @@
 (define-ircmd BUFFER_WRITEI32
   (operands [a :pointer] [b :int] [val :int] [tag :tag])
   (class :effect)
-  (facts (writes (buffer a b 4) val))
+  (facts (writes (buffer a b :i32) val) (reads-low-bits val 32))
   (lowering (lower-buffer-writei32 a b val tag)))
 
 ~ Read float value (use FLOAT_TO_NUM to convert to double) from buffer storage at specified offset
@@ -119,7 +152,7 @@
   (result :float)
   (class :value)
   (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: Buffer reads: BUFFER_WRITE* to the same buffer at the same offset
-  (facts (reads (buffer a b 4)))
+  (facts (reads (buffer a b :f32)))
   (lowering (lower-buffer-readf32 a b tag)))
 
 ~ Write float value (use NUM_TO_FLOAT to convert from double) to buffer storage at specified offset
@@ -130,7 +163,7 @@
 (define-ircmd BUFFER_WRITEF32
   (operands [a :pointer] [b :int] [val :float] [tag :tag])
   (class :effect)
-  (facts (writes (buffer a b 4) val))
+  (facts (writes (buffer a b :f32) val))
   (lowering (lower-buffer-writef32 a b val tag)))
 
 ~ Read double value from buffer storage at specified offset
@@ -142,7 +175,7 @@
   (result :double)
   (class :value)
   (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: Buffer reads: BUFFER_WRITE* to the same buffer at the same offset
-  (facts (reads (buffer a b 8)))
+  (facts (reads (buffer a b :f64)))
   (lowering (lower-buffer-readf64 a b tag)))
 
 ~ Write double value to buffer storage at specified offset
@@ -153,7 +186,7 @@
 (define-ircmd BUFFER_WRITEF64
   (operands [a :pointer] [b :int] [val :double] [tag :tag])
   (class :effect)
-  (facts (writes (buffer a b 8) val))
+  (facts (writes (buffer a b :f64) val))
   (lowering (lower-buffer-writef64 a b val tag)))
 
 ~ Read int64 value from buffer storage at specified offset
@@ -165,7 +198,7 @@
   (result :int64)
   (class :value)
   (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: Buffer reads: BUFFER_WRITE* to the same buffer at the same offset
-  (facts (reads (buffer a b 8)))
+  (facts (reads (buffer a b :i64)))
   (lowering (lower-buffer-readi64 a b tag)))
 
 ~ Write i64/u64 value to buffer storage at specified offset
@@ -176,5 +209,5 @@
 (define-ircmd BUFFER_WRITEI64
   (operands [a :pointer] [b :int] [val :int64] [tag :tag])
   (class :effect)
-  (facts (writes (buffer a b 8) val))
+  (facts (writes (buffer a b :i64) val))
   (lowering (lower-buffer-writei64 a b val tag)))

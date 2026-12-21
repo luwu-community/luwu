@@ -15,4 +15,7 @@
 #define CODEGEN_TARGET_X64
 #elif defined(__aarch64__) || defined(_M_ARM64)
 #define CODEGEN_TARGET_A64
+#elif defined(__EMSCRIPTEN__) && defined(__wasm32__)
+// Native code is WebAssembly, instantiated through the host's JavaScript (CodeGenWasm.cpp)
+#define CODEGEN_TARGET_WASM
 #endif

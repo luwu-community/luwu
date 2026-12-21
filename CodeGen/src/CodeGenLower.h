@@ -3,6 +3,7 @@
 
 #include "Luau/AssemblyBuilderA64.h"
 #include "Luau/AssemblyBuilderX64.h"
+#include "Luau/AssemblyBuilderWasm.h"
 #include "Luau/CodeGen.h"
 #include "Luau/IrBuilder.h"
 #include "Luau/IrDump.h"
@@ -17,6 +18,7 @@
 #include "EmitCommon.h"
 #include "IrLoweringA64.h"
 #include "IrLoweringX64.h"
+#include "IrLoweringWasm.h"
 #include "IrValidation.h"
 
 #include "lobject.h"
@@ -362,6 +364,39 @@ inline bool lowerIr(
     A64::IrLoweringA64 lowering(logger, build, helpers, ir.function, stats);
 
     return lowerImpl(logger, build, lowering, ir.function, sortedBlocks, proto ? proto->bytecodeid : 0, options);
+}
+
+inline bool lowerIr(
+    LogBuilder* logger,
+    Wasm::AssemblyBuilderWasm& build,
+    IrBuilder& ir,
+    const std::vector<uint32_t>& sortedBlocks,
+    ModuleHelpers& helpers,
+    Proto* proto,
+    AssemblyOptions options,
+    LoweringStats* stats
+)
+{
+    Wasm::IrLoweringWasm lowering(logger, build, helpers, ir.function, stats);
+
+    std::string name = proto ? Luau::format("proto_%d", proto->bytecodeid) : std::string("function");
+
+    if (!lowering.lowerFunction(sortedBlocks, options, proto ? proto->bytecodeid : 0, name.c_str()))
+    {
+        if (stats)
+            stats->loweringErrors++;
+
+        return false;
+    }
+
+    // The runtime enters the function at a bytecode instruction through its segment (~0u: the VM runs the rest)
+    for (size_t i = 0; i < ir.function.bcMapping.size(); ++i)
+        ir.function.bcMapping[i].asmLocation = lowering.entrySegments[i];
+
+    ir.function.entryLocation = lowering.entryFunction;
+    helpers.wasmNumberConstants = lowering.numberConstants;
+
+    return true;
 }
 
 template<typename AssemblyBuilder>

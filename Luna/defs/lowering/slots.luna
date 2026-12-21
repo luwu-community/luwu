@@ -36,7 +36,26 @@
           (gen:build :jcc (gen:enum :ConditionX64 :NotEqual) mismatch)
           (gen:build :cmp (gen:index (gen:name :dword) (gen:+ (gen:+ (reg-op node) (gen:offsetof :LuaNode.val)) (gen:offsetof :TValue.tt))) (gen:name :LUA_TNIL))
           (gen:build :jcc (gen:enum :ConditionX64 :Equal) mismatch)
-          (gen:method cpp:lowering :jumpOrFallthrough (block-of match) cpp:next)))]))
+          (gen:method cpp:lowering :jumpOrFallthrough (block-of match) cpp:next)))]
+    [:wasm
+      (gen:seq
+        (wasm:push node)
+        (gen:build :i32_load (gen:+ (gen:offsetof :LuaNode.key) (gen:name :kOffsetOfTKeyTagNext)))
+        (gen:build :i32_const (gen:- (gen:<< 1 (gen:name :kTKeyTagBits)) 1))
+        (gen:build :i32_and)
+        (gen:build :i32_const (gen:name :LUA_TSTRING))
+        (gen:build :i32_ne)
+        (wasm:branch-if mismatch-op)
+        (wasm:push node)
+        (gen:build :i32_load (gen:offsetof :LuaNode.key.value))
+        (wasm:load-tvalue :i32_load key :TValue.value.gc)
+        (gen:build :i32_ne)
+        (wasm:branch-if mismatch-op)
+        (wasm:push node)
+        (gen:build :i32_load (gen:offsetof :LuaNode.val.tt))
+        (gen:build :i32_eqz)
+        (wasm:branch-if mismatch-op)
+        (wasm:jump-or-fallthrough match))]))
 
 (define (lower-try-call-fastgettm table tm fail)
   (case (current-target)
@@ -80,7 +99,28 @@
                 (gen:method call-wrap :setResultRegister (result-reg) cpp:index)
                 (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.luaT_gettm))))))
             (gen:build :test (result-reg) (result-reg))
-            (gen:build :jcc (gen:enum :ConditionX64 :Zero) (label-of fail)))))]))
+            (gen:build :jcc (gen:enum :ConditionX64 :Zero) (label-of fail)))))]
+    [:wasm
+      ;; the metatable's tag method tm, when it has one: tmcache marks the ones it doesn't have
+      (gen:let ([mt (wasm:temp :i32)])
+        (wasm:push table)
+        (wasm:load :i32_load :LuaTable.metatable)
+        (gen:build :local_tee mt)
+        (gen:build :i32_eqz)
+        (wasm:branch-if fail)
+        (gen:build :local_get mt)
+        (wasm:load :i32_load8_u :LuaTable.tmcache)
+        (gen:build :i32_const (gen:<< 1 (int-val tm)))
+        (gen:build :i32_and)
+        (wasm:branch-if fail)
+        (gen:build :local_get mt)
+        (gen:build :i32_const (int-val tm))
+        (wasm:push-global-state)
+        (gen:build :i32_load (gen:+ (gen:offsetof :global_State.tmname) (gen:* (int-val tm) (gen:sizeof "TString*"))))
+        (wasm:call-native :NativeContext.luaT_gettm (:i32 :i32 :i32) (:i32))
+        (gen:build :local_tee (wasm:result))
+        (gen:build :i32_eqz)
+        (wasm:branch-if fail))]))
 
 (define (lower-get-cached-import ra k import-id pc)
   (case (current-target)
@@ -131,7 +171,24 @@
           (gen:let ([tmp1 (gen:call "ScopedRegX64" cpp:regs (gen:enum :SizeX64 :xmmword))])
             (gen:build :vmovups (x64:scoped-reg tmp1) (gen:call :luauConstant (gen:call :vmConstOp k)))
             (gen:build :vmovups (gen:call :luauReg (gen:call :vmRegOp ra)) (x64:scoped-reg tmp1))
-            (gen:build :setLabel exit))))]))
+            (gen:build :setLabel exit))))]
+    [:wasm
+      ;; the constant holds the import once it's resolved; until then getImport resolves it into ra
+      (gen:seq
+        (wasm:load-tvalue :i32_load k :TValue.tt)
+        (gen:build :i32_eqz)
+        (gen:build :if_)
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:push-tvalue-address ra)
+        (gen:build :i32_const (import-val import-id))
+        (gen:build :i32_const (uint-val pc))
+        (wasm:call-native :NativeContext.getImport (:i32 :i32 :i32 :i32) ())
+        (wasm:update-base)
+        (gen:build :else_)
+        (gen:method cpp:lowering :pushTValueBase ra)
+        (wasm:load-tvalue :v128_load k :TValue.value)
+        (gen:build :v128_store (gen:method cpp:lowering :tvalueOffset ra 0))
+        (gen:build :end))]))
 
 (define (lower-check-slot-match node key fail)
   (case (current-target)
@@ -177,4 +234,23 @@
                 (gen:build :jmp skip)
                 (gen:build :setLabel abort)
                 (gen:build :ud2)
-                (gen:build :setLabel skip))))))]))
+                (gen:build :setLabel skip))))))]
+    [:wasm
+      ;; the slot's key is the constant string key, and its value isn't nil
+      (gen:seq
+        (wasm:push node)
+        (gen:build :i32_load (gen:+ (gen:offsetof :LuaNode.key) (gen:name :kOffsetOfTKeyTagNext)))
+        (gen:build :i32_const (gen:- (gen:<< 1 (gen:name :kTKeyTagBits)) 1))
+        (gen:build :i32_and)
+        (gen:build :i32_const (gen:name :LUA_TSTRING))
+        (gen:build :i32_ne)
+        (wasm:branch-if fail)
+        (wasm:push node)
+        (gen:build :i32_load (gen:offsetof :LuaNode.key.value))
+        (wasm:load-tvalue :i32_load key :TValue.value.gc)
+        (gen:build :i32_ne)
+        (wasm:branch-if fail)
+        (wasm:push node)
+        (gen:build :i32_load (gen:offsetof :LuaNode.val.tt))
+        (gen:build :i32_eqz)
+        (wasm:branch-if fail))]))

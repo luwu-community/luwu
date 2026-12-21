@@ -19,7 +19,7 @@ namespace Luwu::Dsl
 // Evaluates Luna's generation-time language, a Scheme. Each top-level form is first expanded to the core forms
 // (quote, if, lambda, define, set!, begin, application and eval-time forms): macros, quasiquote and the derived forms
 // (let, let*, letrec, named let, cond, and, or) become core forms. The machine executes register bytecode,
-// keeps calls on a heap stack, and replaces tail-call frames.
+// keeps calls on a segmented heap stack (see StackSegment), and replaces tail-call frames.
 class Evaluator
 {
 public:
@@ -67,6 +67,7 @@ public:
 
     // Deepest VM call stack seen, for tests that check tail calls run in constant space
     size_t maxStackDepth() const { return maxDepth; }
+    void resetMaxStackDepth() { maxDepth = 0; }
 
     // Native procedures which call back into Luna must root their saved values.
     class Roots
@@ -117,7 +118,8 @@ private:
     BytecodeRun* activeBytecode = nullptr;
 
     Value run(const SExpr* expr, EnvPtr env, const Value* fn, std::vector<Value>* args, const SExpr* call,
-        const struct BytecodeFunction* prepared = nullptr);
+        const struct BytecodeFunction* prepared = nullptr, bool topLevel = false);
+    void unwindWinders(const Value& to, const SExpr& call);
     Value executeBytecode(const struct BytecodeFunction* code, EnvPtr env);
     void markBytecode(std::vector<const GcCell*>& worklist) const;
     SExpr expandIn(const SExpr& e, ExpandScope& scope, bool topLevel);
@@ -125,6 +127,9 @@ private:
 
     EnvPtr global;
     size_t maxDepth = 0;
+    uint64_t runCount = 0;
+    // The active dynamic-wind entries, innermost first: a list of (before . after)
+    Value winders;
     std::deque<SExpr> kept;
     int64_t gensymCounter = 0;
     std::vector<const std::vector<Value>*> nativeRoots;
@@ -134,7 +139,9 @@ void installBuiltins(Env& env, int64_t& gensymCounter);
 void installCollections(Evaluator& evaluator);
 // A builtin procedure; with syntax and desc it has a --describe entry
 void defineBuiltin(Env& env, const std::string& name, int minArgs, int maxArgs, std::function<Value(const std::vector<Value>&, const SExpr&)> fn,
-    const std::string& syntax = "", const std::string& desc = "");
+    const std::string& syntax = "", const std::string& desc = "", MachineOp machineOp = MachineOp::None);
 const char* lunaPrelude();
+// A source location as a Luna value (an empty syntax object there), as %call-site and errors' locations are
+Value locationValue(const SourceLocation& loc);
 
 } // namespace Luwu::Dsl

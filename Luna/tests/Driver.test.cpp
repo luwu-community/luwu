@@ -127,17 +127,18 @@ TEST_CASE_FIXTURE(LunaFixture, "depfile_lists_every_file_once_with_phony_rules")
 
     run({"root.luna", "out", "-MF", "out/gen.d", "-MT", "out/gen.stamp"});
     requireOk();
-    // The Luna module the compiler loads itself comes first (editing it changes the headers too)
-    std::string cppModule = LUNA_DEFS_DIR "/ncg/cpp.luna";
-    std::string module = LUNA_DEFS_DIR "/ncg/ircmds.luna";
-    CHECK(read("out/gen.d") == "out/gen.stamp: \\\n"
-                               "  " + cppModule + " \\\n"
-                               "  " + module + " \\\n"
+    // The Luna modules the compiler loads itself come first (editing them changes the headers too), with what they include
+    std::string targets, phonies;
+    for (const char* name : {"cpp", "ircmds", "facts", "computed", "semantics", "effects", "constprop"})
+    {
+        std::string module = LUNA_DEFS_DIR "/ncg/" + std::string(name) + ".luna";
+        targets += "  " + module + " \\\n";
+        phonies += "\n" + module + ":\n";
+    }
+    CHECK(read("out/gen.d") == "out/gen.stamp: \\\n" + targets +
                                "  root.luna \\\n"
                                "  a.luna \\\n"
-                               "  b.luna\n"
-                               "\n" + cppModule + ":\n"
-                               "\n" + module + ":\n"
+                               "  b.luna\n" + phonies +
                                "\n"
                                "root.luna:\n"
                                "\n"

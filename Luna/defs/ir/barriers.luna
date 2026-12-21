@@ -5,7 +5,11 @@
 (define-ircmd SET_UPVALUE
   (operands [up :UPn] [val :tvalue] [tag :tag|:undef])
   (class :effect)
-  (facts (no-vm-effects))
+  (const-prop
+    (gen:method cp:state :forwardVmUpvalueStoreToLoad cpp:inst)
+    (gen:let ([known (:type "uint8_t") (cp:tag val)])
+      (gen:if (gen:!= known cp:unknown-tag) (cp:replace-operand tag (gen:method cp:build :constTag known)))))
+  (facts (no-vm-effects) (writes (heap :upvalue)))
   (lowering (lower-set-upvalue up val tag)))
 
 ~ Handle GC write barrier (forward)
@@ -15,6 +19,12 @@
 (define-ircmd BARRIER_OBJ
   (operands [obj :pointer] [ra :Rn] [tag :tag|:undef])
   (class :effect)
+  (const-prop
+    (gen:if (cp:kind? ra :VmReg)
+      (gen:let ([known (:type "uint8_t") (cp:tag ra)])
+        (gen:if (gen:!= known cp:unknown-tag)
+                ;; a barrier isn't needed when the value written isn't collectable
+                (gen:if (gen:! (gen:call :isGCO known)) (cp:kill) (cp:replace-operand tag (gen:method cp:build :constTag known)))))))
   (facts (reads (tvalue ra)))
   (lowering (lower-barrier-obj obj ra tag)))
 
@@ -32,5 +42,11 @@
 (define-ircmd BARRIER_TABLE_FORWARD
   (operands [table :pointer] [ra :Rn|:Kn] [tag :tag|:undef])
   (class :effect)
+  (const-prop
+    (gen:if (cp:kind? ra :VmReg)
+      (gen:let ([known (:type "uint8_t") (cp:tag ra)])
+        (gen:if (gen:!= known cp:unknown-tag)
+                ;; a barrier isn't needed when the value written isn't collectable
+                (gen:if (gen:! (gen:call :isGCO known)) (cp:kill) (cp:replace-operand tag (gen:method cp:build :constTag known)))))))
   (facts (reads (tvalue ra)))
   (lowering (lower-barrier-table-forward table ra tag)))

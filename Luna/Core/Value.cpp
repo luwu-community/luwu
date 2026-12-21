@@ -355,6 +355,7 @@ std::string toString(const Value& v)
     case ValueKind::Table: return "#<table " + std::to_string(v.table->count) + ">";
     case ValueKind::Set: return "#<set " + std::to_string(v.table->count) + ">";
     case ValueKind::Parameter: return "#<parameter>";
+    case ValueKind::Continuation: return "#<continuation>";
     case ValueKind::Closure:
         return v.closure->name.empty() ? "#<procedure>" : "#<procedure " + v.closure->name + ">";
     case ValueKind::Builtin:
@@ -400,6 +401,7 @@ std::string describeKind(const Value& v)
     case ValueKind::Table: return "a table";
     case ValueKind::Set: return "a set";
     case ValueKind::Parameter: return "a parameter";
+    case ValueKind::Continuation: return "a continuation";
     case ValueKind::Record:
         return v.record->kindName();
     case ValueKind::Syntax:
@@ -637,6 +639,7 @@ SExpr sexprFromDatum(const Value& v, const DatumOrigins& origins, const SourceLo
     case ValueKind::Table:
     case ValueKind::Set:
     case ValueKind::Parameter:
+    case ValueKind::Continuation:
     case ValueKind::Record:
     case ValueKind::Unassigned:
     case ValueKind::Syntax:

@@ -90,6 +90,8 @@
   (class :effect)
   (facts (writes (vm-slot ra)))
   (heap-effects :may-gc :reenters-vm)
+  ;; GC assist inside DUPCLOSURE might modify table data (hash part)
+  (const-prop (cp:invalidate ra) (cp:invalidate-heap-table-data))
   (lowering (lower-fallback-dupclosure pc ra k)))
 
 ~ Prepare loop variables for a generic for loop, jump to the loop back edge unconditionally

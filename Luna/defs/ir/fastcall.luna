@@ -7,15 +7,18 @@
 (define-ircmd FASTCALL
   (operands [bfid :const-uint] [ra :Rn] [arg :Rn] [nresults :const-int])
   (class :effect)
+  ;; (from the hand-written pass) TODO: FASTCALL is more restrictive than INVOKE_FASTCALL; we should either determine the exact
+  ;; semantics, or rework it
+  (const-prop (cp:builtin-effects bfid ra) (cp:set-tags))
   (facts
     (reads (vm-slot arg))
     (writes (vm-slots ra nresults))
-    ; results with a known tag (keep in sync with OptimizeConstProp)
+    ; results with a known tag, for dead-store elimination and const prop (cp:set-tags)
     (cond [(and (or (= bfid :LBF_MATH_MODF) (= bfid :LBF_MATH_FREXP)) (>= nresults 2))
-           (sets-tag (vm-slot ra) :LUA_TNUMBER)
-           (sets-tag (vm-slot (+ ra 1)) :LUA_TNUMBER)]
+           (sets-tag (vm-slot ra) :number)
+           (sets-tag (vm-slot (+ ra 1)) :number)]
           [(and (or (= bfid :LBF_MATH_MODF) (= bfid :LBF_MATH_FREXP)) (>= nresults 1))
-           (sets-tag (vm-slot ra) :LUA_TNUMBER)]))
+           (sets-tag (vm-slot ra) :number)]))
   (lowering (lower-fastcall bfid ra arg nresults)))
 
 ~ Call the fastcall builtin function
@@ -36,6 +39,7 @@
             [nresults :const-int])
   (result :int)
   (class :value)
+  (const-prop (cp:builtin-effects bfid ra))
   (flags :deprecated/has-side-effects :dirty-high-bits)
   (facts
     (cond [(= nparams -1) (reads (varargs arg))]
@@ -58,4 +62,5 @@
   (operands [func :const-uint] [a :double] [b :double|:int])
   (result :double)
   (class :value)
+  (facts (pure))
   (lowering (lower-invoke-libm func a b)))

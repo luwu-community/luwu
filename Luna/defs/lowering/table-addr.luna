@@ -41,7 +41,16 @@
                 (gen:block
                   (gen:build :lea (result-reg) (gen:index (gen:name :addr) (gen:+ (result-reg) (gen:* (int-val idx) (gen:sizeof "TValue"))))))))
             (gen:block
-              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]))
+              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]
+    [:wasm
+      (gen:seq
+        (wasm:push table)
+        (wasm:load :i32_load :LuaTable.array)
+        (wasm:push-int idx)
+        (gen:build :i32_const (gen:name :kTValueSizeLog2))
+        (gen:build :i32_shl)
+        (gen:build :i32_add)
+        (wasm:set-result))]))
 
 (define (lower-get-slot-node-addr table pc c)
   (case (current-target)
@@ -67,7 +76,22 @@
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :SizeX64 :qword) cpp:index))
         (gen:let ([tmp (gen:call "ScopedRegX64" cpp:regs (gen:enum :SizeX64 :qword))])
-          (gen:call :getTableNodeAtCachedSlot cpp:build (x64:scoped-reg tmp) (result-reg) (reg-op table) (uint-val pc))))]))
+          (gen:call :getTableNodeAtCachedSlot cpp:build (x64:scoped-reg tmp) (result-reg) (reg-op table) (uint-val pc))))]
+    [:wasm
+      ;; node + (C of the instruction at pc & nodemask8) nodes: the slot the instruction cached
+      (gen:seq
+        (wasm:push table)
+        (wasm:load :i32_load :LuaTable.node)
+        (gen:build :local_get (wasm:local :rCode))
+        (gen:assert (gen:== (gen:name :kOffsetOfInstructionC) 3))
+        (gen:build :i32_load8_u (gen:+ (gen:* (uint-val pc) (gen:sizeof "Instruction")) (gen:name :kOffsetOfInstructionC)))
+        (wasm:push table)
+        (wasm:load :i32_load8_u :LuaTable.nodemask8)
+        (gen:build :i32_and)
+        (gen:build :i32_const (gen:name :kLuaNodeSizeLog2))
+        (gen:build :i32_shl)
+        (gen:build :i32_add)
+        (wasm:set-result))]))
 
 (define (lower-get-hash-node-addr table hash)
   (case (current-target)
@@ -97,7 +121,24 @@
             (gen:build :dec (gen:call :dwordReg (x64:scoped-reg tmp)))
             (gen:build :and_ (gen:call :dwordReg (x64:scoped-reg tmp)) (uint-val hash))
             (gen:build :shl (x64:scoped-reg tmp) (gen:name :kLuaNodeSizeLog2))
-            (gen:build :add (result-reg) (x64:scoped-reg tmp)))))]))
+            (gen:build :add (result-reg) (x64:scoped-reg tmp)))))]
+    [:wasm
+      ;; node + (hash & ((1 << lsizenode) - 1)) nodes
+      (gen:seq
+        (wasm:push table)
+        (wasm:load :i32_load :LuaTable.node)
+        (gen:build :i32_const (gen:cast "int32_t" (uint-val hash)))
+        (gen:build :i32_const 1)
+        (wasm:push table)
+        (wasm:load :i32_load8_u :LuaTable.lsizenode)
+        (gen:build :i32_shl)
+        (gen:build :i32_const 1)
+        (gen:build :i32_sub)
+        (gen:build :i32_and)
+        (gen:build :i32_const (gen:name :kLuaNodeSizeLog2))
+        (gen:build :i32_shl)
+        (gen:build :i32_add)
+        (wasm:set-result))]))
 
 (define (lower-try-num-to-index num fail)
   (case (current-target)
@@ -119,4 +160,14 @@
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :SizeX64 :dword) cpp:index))
         (gen:let ([tmp (gen:call "ScopedRegX64" cpp:regs (gen:enum :SizeX64 :xmmword))])
-          (gen:call :convertNumberToIndexOrJump cpp:build (x64:scoped-reg tmp) (reg-op num) (result-reg) (label-of fail))))]))
+          (gen:call :convertNumberToIndexOrJump cpp:build (x64:scoped-reg tmp) (reg-op num) (result-reg) (label-of fail))))]
+    [:wasm
+      ;; the int num converts to, failing unless it's exact (NaN converts to 0, which differs)
+      (gen:seq
+        (wasm:push-double num)
+        (gen:build :i32_trunc_sat_f64_s)
+        (gen:build :local_tee (wasm:result))
+        (gen:build :f64_convert_i32_s)
+        (wasm:push-double num)
+        (gen:build :f64_ne)
+        (wasm:branch-if fail))]))

@@ -20,7 +20,9 @@
               (gen:block
                 (gen:build :mov (result-reg) (gen:index (gen:name :dword) (gen:+ (reg-op a) (gen:offsetof :TValue.tt)))))
               (gen:block
-                (gen:assert (gen:! (gen:string "Unsupported instruction form"))))))))]))
+                (gen:assert (gen:! (gen:string "Unsupported instruction form"))))))))]
+    [:wasm
+      (gen:seq (wasm:load-tvalue :i32_load a :TValue.tt) (wasm:set-result))]))
 
 (define (lower-load-pointer a)
   (case (current-target)
@@ -42,7 +44,9 @@
               (gen:block
                 (gen:build :mov (result-reg) (gen:index (gen:name :qword) (gen:+ (reg-op a) (gen:offsetof :TValue.value)))))
               (gen:block
-                (gen:assert (gen:! (gen:string "Unsupported instruction form"))))))))]))
+                (gen:assert (gen:! (gen:string "Unsupported instruction form"))))))))]
+    [:wasm
+      (gen:seq (wasm:load-tvalue :i32_load a :TValue.value.gc) (wasm:set-result))]))
 
 (define (lower-load-double a)
   (case (current-target)
@@ -61,7 +65,9 @@
             (gen:block
               (gen:build :vmovsd (result-reg) (gen:call :luauConstantValue (gen:call :vmConstOp a))))
             (gen:block
-              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]))
+              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]
+    [:wasm
+      (gen:seq (wasm:load-tvalue :f64_load a :TValue.value.n) (wasm:set-result))]))
 
 (define (lower-load-int a)
   (case (current-target)
@@ -73,7 +79,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :SizeX64 :dword) cpp:index))
-        (gen:build :mov (result-reg) (gen:call :luauRegValueInt (gen:call :vmRegOp a))))]))
+        (gen:build :mov (result-reg) (gen:call :luauRegValueInt (gen:call :vmRegOp a))))]
+    [:wasm
+      (gen:seq (wasm:load-tvalue :i32_load a :TValue.value) (wasm:set-result))]))
 
 (define (lower-load-int64 a)
   (case (current-target)
@@ -92,7 +100,9 @@
             (gen:block
               (gen:build :mov (result-reg) (gen:call :luauConstantValue (gen:call :vmConstOp a))))
             (gen:block
-              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]))
+              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]
+    [:wasm
+      (gen:seq (wasm:load-tvalue :i64_load a :TValue.value) (wasm:set-result))]))
 
 (define (lower-load-float a offset)
   (case (current-target)
@@ -111,7 +121,12 @@
             (gen:block
               (gen:build :vmovss (result-reg) (gen:index (gen:name :dword) (gen:+ (gen:+ (gen:+ (x64:reg :rConstants) (gen:* (gen:call :vmConstOp a) (gen:sizeof "TValue"))) (gen:offsetof :TValue.value)) (int-val offset)))))
             (gen:block
-              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]))
+              (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))]
+    [:wasm
+      (gen:seq
+        (gen:method cpp:lowering :pushTValueBase a)
+        (gen:build :f32_load (gen:method cpp:lowering :tvalueOffset a (int-val offset)))
+        (wasm:set-result))]))
 
 (define (lower-load-tvalue a offset c)
   (case (current-target)
@@ -135,4 +150,9 @@
                 (gen:block
                   (gen:build :vmovups (result-reg) (gen:index (gen:name :xmmword) (gen:+ (reg-op a) addr-offset))))
                 (gen:block
-                  (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))))]))
+                  (gen:assert (gen:! (gen:string "Unsupported instruction form")))))))))]
+    [:wasm
+      (gen:seq
+        (gen:method cpp:lowering :pushTValueBase a)
+        (gen:build :v128_load (gen:method cpp:lowering :tvalueOffset a (gen:? (gen:call :HAS_OP_B cpp:inst) (int-val offset) 0)))
+        (wasm:set-result))]))

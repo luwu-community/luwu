@@ -15,7 +15,7 @@ TEST_TARGET = ../build/debug/luna-tests
 ROOT = defs/luwu.luna
 OUTPUT_DIR = ../CodeGen/src/generated
 PUBLIC_OUTPUT_DIR = ../CodeGen/include/Luau/generated
-OUTPUTS = $(PUBLIC_OUTPUT_DIR)/IrCmdInfo.h $(PUBLIC_OUTPUT_DIR)/IrCmd.h $(PUBLIC_OUTPUT_DIR)/IrCmdEffects.h $(OUTPUT_DIR)/LoweringRulesA64.h $(OUTPUT_DIR)/LoweringRulesX64.h
+OUTPUTS = $(PUBLIC_OUTPUT_DIR)/IrCmdInfo.h $(PUBLIC_OUTPUT_DIR)/IrCmd.h $(PUBLIC_OUTPUT_DIR)/IrCmdEffects.h $(OUTPUT_DIR)/LoweringRulesA64.h $(OUTPUT_DIR)/LoweringRulesX64.h $(OUTPUT_DIR)/LoweringRulesWasm.h $(OUTPUT_DIR)/ConstPropRules.h $(OUTPUT_DIR)/ConstFoldRules.h
 
 # Luna writes a depfile listing every file the root includes, so editing any of them reruns generation; the stamp
 # records the last successful run, since outputs that didn't change keep their old timestamps

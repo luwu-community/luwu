@@ -9,6 +9,7 @@
   (target-specific [:x64 [b :Rn|:Kn]])
   (result :double)
   (class :value)
+  (facts (pure) (computes (mod a b)))
   (location-tracking :none)
   (lowering (lower-mod-num a b)))
 
@@ -18,6 +19,7 @@
   (operands [a :double] [b :double] [c :double])
   (result :double)
   (class :value)
+  (facts (pure))
   (lowering (lower-muladd-num a b c)))
 
 ~ Negate a double number
@@ -26,6 +28,7 @@
   (operands [a :double])
   (result :double)
   (class :value)
+  (facts (pure) (computes (- a)))
   (lowering (lower-unm-num a)))
 
 ~ Round number to nearest integer number, rounding half-way cases away from zero (math.round)
@@ -36,6 +39,7 @@
   (target-specific [:x64 [a :Rn]])
   (result :double)
   (class :value)
+  (facts (pure) (computes (round a)))
   (location-tracking :none)
   (lowering (lower-round-num a)))
 
@@ -47,6 +51,7 @@
   (target-specific [:x64 [a :Rn]])
   (result :double)
   (class :value)
+  (facts (pure) (computes (abs a)))
   (location-tracking :none)
   (lowering (lower-abs-num a)))
 
@@ -56,6 +61,7 @@
   (operands [a :double])
   (result :double)
   (class :value)
+  (facts (pure) (computes (sign a)))
   (lowering (lower-sign-num a)))
 
 ~ Negate a float number
@@ -64,6 +70,7 @@
   (operands [a :float])
   (result :float)
   (class :value)
+  (facts (pure) (computes (- a)))
   (lowering (lower-unm-float a)))
 
 ~ Get absolute value of the argument
@@ -72,6 +79,7 @@
   (operands [a :float])
   (result :float)
   (class :value)
+  (facts (pure) (computes (abs a)))
   (lowering (lower-abs-float a)))
 
 ~ Get the sign of the argument
@@ -80,6 +88,7 @@
   (operands [a :float])
   (result :float)
   (class :value)
+  (facts (pure) (computes (sign a)))
   (lowering (lower-sign-float a)))
 
 ~ Select B if C == D, otherwise select A
@@ -89,4 +98,5 @@
   (operands [a :double] [b :double] [c :double] [d :double])
   (result :double)
   (class :value)
+  (facts (pure) (selects (== c d) b a) (simplifies :folding [(same? a b) a]))
   (lowering (lower-select-num a b c d)))

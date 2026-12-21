@@ -4,6 +4,23 @@
 (define-ircmd STORE_TAG
   (operands [a :Rn|:inst-pointer] [tag :tag])
   (class :effect)
+  (const-prop
+    (gen:if (cp:kind? a :VmReg)
+            (gen:if (cp:kind? tag :Constant)
+                    (gen:let ([value (:type "uint8_t") (gen:method cp:function :tagOp tag)]
+                              ;; STORE_TAG usually follows a store of the value, but it also bumps the version of the whole register: to
+                              ;; propagate STORE_* into LOAD_*, the active LOAD_* value is recorded again for the new version. The register
+                              ;; can't be captured, which avoids complications in lowering (IrValueLocationTracking doesn't model it)
+                              [active (:type "std::pair<IrCmd, uint32_t>") (gen:method cp:state :getPreviousVersionedLoadForTag value a)])
+                      (gen:if (gen:== (cp:tag a) value)
+                              (cp:kill-store)
+                              (gen:seq (gen:method cp:state :saveTag a value)
+                                       ;; storing nil implicitly kills the known value: dead store elimination treats a nil write as a full
+                                       ;; TValue store when it establishes tag and value pairs
+                                       (gen:if (gen:== value (gen:name :LUA_TNIL)) (gen:method cp:state :invalidateValue a))))
+                      (gen:if (gen:!= (gen:field active :second) cp:invalid-inst)
+                              (cp:record-load (gen:field active :first) a (gen:field active :second))))
+                    (gen:method cp:state :invalidateTag a))))
   (facts (writes (tvalue a :tag) tag))
   (lowering (lower-store-tag a tag)))
 
@@ -22,6 +39,12 @@
 (define-ircmd STORE_POINTER
   (operands [a :Rn|:inst-pointer] [val :pointer|:const-int])
   (class :effect)
+  (const-prop
+    (gen:if (cp:kind? a :VmReg)
+            (gen:if (cp:current-load? :LOAD_POINTER a val)
+                    (cp:kill-store)
+                    (gen:seq (gen:method cp:state :invalidateValue a)
+                             (gen:if (cp:kind? val :Inst) (gen:method cp:state :forwardVmRegStoreToLoad cpp:inst (gen:enum :IrCmd :LOAD_POINTER)))))))
   (facts (writes (tvalue a :value :pointer) val))
   (lowering (lower-store-pointer a val)))
 
@@ -31,6 +54,7 @@
 (define-ircmd STORE_DOUBLE
   (operands [a :Rn|:inst-pointer] [val :double])
   (class :effect)
+  (const-prop (cp:vm-value-store a val :LOAD_DOUBLE))
   (facts (writes (tvalue a :value :double) val))
   (lowering (lower-store-double a val)))
 
@@ -40,6 +64,12 @@
 (define-ircmd STORE_INT
   (operands [a :Rn] [val :int])
   (class :effect)
+  (const-prop
+    ;; an integer store doesn't read the high register bits a TRUNCATE_UINT clears
+    (gen:let ([src (:type "IrInst*") (cp:inst-of val)])
+      (gen:if (gen:&& src (gen:== (gen:field (gen:deref src) :cmd) (gen:enum :IrCmd :TRUNCATE_UINT)))
+              (cp:replace-operand val (gen:call :OP_A (gen:deref src)))))
+    (cp:vm-value-store a val :LOAD_INT))
   (facts (writes (tvalue a :value :int) val))
   (lowering (lower-store-int a val)))
 
@@ -49,6 +79,8 @@
 (define-ircmd STORE_INT64
   (operands [a :Rn] [val :int64])
   (class :effect)
+  ;; unlike STORE_INT, a 64-bit store uses all bits, so a TRUNCATE_UINT stays
+  (const-prop (cp:vm-value-store a val :LOAD_INT64))
   (facts (writes (tvalue a :value :int64) val))
   (lowering (lower-store-int64 a val)))
 
@@ -62,6 +94,14 @@
 (define-ircmd STORE_VECTOR
   (operands [a :Rn] [x :float] [y :float] [z :float] [tag :tag])
   (class :effect)
+  (const-prop
+    (gen:method cp:state :invalidateValue a)
+    ;; values from loads from captured registers aren't propagated, which avoids captured register invalidation tracking in lowering
+    (gen:if (gen:! (gen:method (gen:field (gen:field (gen:field cp:function :cfg) :captured) :regs) :test (gen:call :vmRegOp a)))
+            ;; unlike other stores, a LOAD_FLOAT without a specific offset maps to the store itself: LOAD_FLOAT looks it up and checks
+            ;; that reusing an argument is valid (STORE_VECTOR converts double to float, so only a float source can be reused), and
+            ;; the register versioning rules stay the same
+            (cp:record-load :LOAD_FLOAT a)))
   (facts (writes (tvalue a :vector) x y z))
   (lowering (lower-store-vector a x y z tag)))
 
@@ -72,6 +112,58 @@
 (define-ircmd STORE_TVALUE
   (operands [a :Rn|:pointer] [val :tvalue] [offset :const-int])
   (class :effect)
+  (const-prop
+    (gen:if (gen:|| (cp:kind? a :VmReg) (cp:kind? a :Inst))
+      (gen:seq
+        (gen:if (cp:kind? a :VmReg)
+                (gen:seq (gen:if (cp:current-load? :LOAD_TVALUE a val) (gen:seq (cp:kill-store) (cp:done)))
+                         (gen:method cp:state :invalidate a)))
+        (gen:let ([tag (:type "uint8_t") (cp:tag val)])
+          ;; the tag of some instructions that result in a TValue is known
+          (gen:if (gen:== tag cp:unknown-tag)
+                  (gen:set! tag (gen:method (gen:call :tryGetOperandTag cp:function val) :value_or cp:unknown-tag)))
+          (gen:let ([value (:type "IrOp") (cp:value val)])
+            (gen:if (cp:kind? a :VmReg)
+                    (gen:seq (gen:if (gen:!= tag cp:unknown-tag) (gen:method cp:state :saveTag a tag))
+                             (gen:if (gen:! (cp:kind? value :None)) (gen:method cp:state :saveValue a value))))
+            (gen:let ([active (:type "std::pair<IrCmd, uint32_t>") (gen:init-list (gen:enum :IrCmd :NOP) cp:invalid-inst)])
+              ;; with the tag known, the value can come from the register a LOAD_TVALUE read: its register link points to the right
+              ;; register to propagate from, which can be an alias
+              (gen:if (gen:&& (gen:!= tag cp:unknown-tag) (cp:kind? value :None))
+                (gen:let ([arg (:type "IrInst*") (cp:inst-of val)])
+                  (gen:if (gen:&& arg (gen:== (gen:field (gen:deref arg) :cmd) (gen:enum :IrCmd :LOAD_TVALUE)) (cp:kind? (gen:call :OP_A (gen:deref arg)) :VmReg))
+                    (gen:let ([link (:type "auto*") (gen:method cp:state :tryGetRegLink val)])
+                      (gen:if link
+                        (gen:seq (gen:set! active (gen:method cp:state :getPreviousVersionedLoadForTag tag (gen:method cp:build :vmReg (gen:field (gen:deref link) :reg))))
+                                 (gen:if (gen:!= (gen:field active :second) cp:invalid-inst) (gen:set! value (cp:inst-op (gen:field active :second))))))))))
+              (gen:let ([target (:type "IrInst*") (cp:inst-of a)])
+                (gen:if target (gen:method cp:state :invalidateTableStoreLocation (gen:deref target) (gen:call :OPT_OP_C cpp:inst) tag)))
+              ;; with the tag and value known, the TValue store becomes a tag and value pair store
+              (gen:let ([split (:type "bool")
+                               (gen:|| (gen:&& (gen:== tag (gen:name :LUA_TBOOLEAN))
+                                               (gen:|| (cp:kind? value :Inst)
+                                                       (gen:&& (cp:kind? value :Constant) (gen:== (gen:field (gen:method cp:function :constOp value) :kind) (gen:enum :IrConstKind :Int)))))
+                                       (gen:&& (gen:== tag (gen:name :LUA_TNUMBER))
+                                               (gen:|| (cp:kind? value :Inst)
+                                                       (gen:&& (cp:kind? value :Constant) (gen:== (gen:field (gen:method cp:function :constOp value) :kind) (gen:enum :IrConstKind :Double)))))
+                                       (gen:&& (gen:== tag (gen:name :LUA_TINTEGER))
+                                               (gen:|| (cp:kind? value :Inst)
+                                                       (gen:&& (cp:kind? value :Constant) (gen:== (gen:field (gen:method cp:function :constOp value) :kind) (gen:enum :IrConstKind :Int64)))))
+                                       (gen:&& (gen:!= tag cp:unknown-tag) (gen:call :isGCO tag) (cp:kind? value :Inst)))])
+                (gen:if split
+                        (gen:seq
+                          (gen:if (gen:call :HAS_OP_C cpp:inst)
+                                  (cp:replace :STORE_SPLIT_TVALUE a (gen:method cp:build :constTag tag) value offset)
+                                  (cp:replace :STORE_SPLIT_TVALUE a (gen:method cp:build :constTag tag) value))
+                          ;; the value can be propagated to future loads of the same register
+                          (gen:if (gen:&& (cp:kind? a :VmReg) (gen:!= (gen:field active :second) cp:invalid-inst))
+                                  (cp:record-load (gen:field active :first) a (gen:field active :second)))
+                          (gen:let ([target (:type "IrInst*") (cp:inst-of a)])
+                            (gen:if target (gen:method cp:state :forwardTableStoreToLoad (gen:deref target) (gen:call :OPT_OP_D cpp:inst) cpp:index))))
+                        (gen:if (cp:kind? a :VmReg)
+                                (gen:method cp:state :forwardVmRegStoreToLoad cpp:inst (gen:enum :IrCmd :LOAD_TVALUE))
+                                (gen:let ([target (:type "IrInst*") (cp:inst-of a)])
+                                  (gen:if target (gen:method cp:state :forwardTableStoreToLoad (gen:deref target) (gen:call :OPT_OP_C cpp:inst) cpp:index))))))))))))
   (facts (writes (tvalue a offset :tvalue) val))
   (lowering (lower-store-tvalue a val offset)))
 
@@ -83,5 +175,14 @@
 (define-ircmd STORE_SPLIT_TVALUE
   (operands [a :Rn|:pointer] [tag :tag] [val :int|:int64|:double|:pointer] [offset :const-int])
   (class :effect)
+  (const-prop
+    (gen:if (cp:kind? a :VmReg)
+            (gen:seq (gen:method cp:state :invalidate a)
+                     (gen:method cp:state :saveTag a (gen:method cp:function :tagOp tag))
+                     (gen:if (cp:kind? val :Constant) (gen:method cp:state :saveValue a val)))
+            (gen:let ([target (:type "IrInst*") (cp:inst-of a)])
+              (gen:if target
+                      (gen:seq (gen:method cp:state :invalidateTableStoreLocation (gen:deref target) (gen:call :OPT_OP_D cpp:inst) (gen:method cp:function :tagOp tag))
+                               (gen:method cp:state :forwardTableStoreToLoad (gen:deref target) (gen:call :OPT_OP_D cpp:inst) cpp:index))))))
   (facts (writes (tvalue a offset :split) tag val))
   (lowering (lower-store-split-tvalue a tag val offset)))

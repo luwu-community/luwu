@@ -1233,7 +1233,7 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
             state.defReg(uint8_t(start));
     }
 
-    // (sets-tag ...): registers left with a known tag, e.g. DO_LEN's number (keep in sync with OptimizeConstProp)
+    // (sets-tag ...): registers left with a known tag, e.g. DO_LEN's number; const prop learns them from the same facts
     for (int i = 0; i < effects.setTagCount; ++i)
     {
         const IrTagEffect& tag = effects.setTags[i];

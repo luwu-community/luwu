@@ -18,7 +18,13 @@
           (gen:build :cqo)
           (gen:build :idiv (gen:method cpp:lowering :memRegInt64Op b))
           (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :qword) cpp:index (gen:init-list a b)))
-          (gen:build :mov (result-reg) (x64:reg :rax))))]))
+          (gen:build :mov (result-reg) (x64:reg :rax))))]
+    [:wasm
+      (gen:let ([ta (wasm:temp :i64)]
+                [tb (wasm:temp :i64)])
+        (wasm:int64-operands ta tb a b)
+        (wasm:push-div-int64 ta tb #t)
+        (wasm:set-result))]))
 
 (define (lower-idiv-int64 a b)
   (case (current-target)
@@ -57,7 +63,37 @@
                 (gen:build :xor_ (x64:reg :rdx) (x64:scoped-reg temp-b))
                 (gen:build :jcc (gen:enum :ConditionX64 :GreaterEqual) done)
                 (gen:build :sub (result-reg) 1)
-                (gen:build :setLabel done))))))]))
+                (gen:build :setLabel done))))))]
+    [:wasm
+      ;; floored: the truncated quotient, less one when the remainder is nonzero and its sign differs from b's
+      (gen:let ([ta (wasm:temp :i64)]
+                [tb (wasm:temp :i64)]
+                [q (wasm:temp :i64)]
+                [r (wasm:temp :i64)])
+        (wasm:int64-operands ta tb a b)
+        (wasm:push-div-int64 ta tb #t)
+        (gen:build :local_set q)
+        (gen:build :local_get ta)
+        (gen:build :local_get q)
+        (gen:build :local_get tb)
+        (gen:build :i64_mul)
+        (gen:build :i64_sub)
+        (gen:build :local_set r)
+        (gen:build :local_get q)
+        (gen:build :i64_const 1)
+        (gen:build :i64_sub)
+        (gen:build :local_get q)
+        (gen:build :local_get r)
+        (gen:build :i64_eqz)
+        (gen:build :i32_eqz)
+        (gen:build :local_get r)
+        (gen:build :local_get tb)
+        (gen:build :i64_xor)
+        (gen:build :i64_const 0)
+        (gen:build :i64_lt_s)
+        (gen:build :i32_and)
+        (gen:build :select)
+        (wasm:set-result))]))
 
 (define (lower-udiv-int64 a b)
   (case (current-target)
@@ -77,7 +113,13 @@
           (gen:build :xor_ (x64:reg :rdx) (x64:reg :rdx))
           (gen:build :div (gen:method cpp:lowering :memRegInt64Op b))
           (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :qword) cpp:index (gen:init-list a b)))
-          (gen:build :mov (result-reg) (x64:reg :rax))))]))
+          (gen:build :mov (result-reg) (x64:reg :rax))))]
+    [:wasm
+      (gen:let ([ta (wasm:temp :i64)]
+                [tb (wasm:temp :i64)])
+        (wasm:int64-operands ta tb a b)
+        (wasm:push-div-int64 ta tb #f)
+        (wasm:set-result))]))
 
 (define (lower-rem-int64 a b)
   (case (current-target)
@@ -113,7 +155,13 @@
               (gen:build :idiv (x64:scoped-reg temp-b))
               (gen:build :setLabel done)
               (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :qword) cpp:index (gen:init-list a b)))
-              (gen:build :mov (result-reg) (x64:reg :rdx))))))]))
+              (gen:build :mov (result-reg) (x64:reg :rdx))))))]
+    [:wasm
+      (gen:let ([ta (wasm:temp :i64)]
+                [tb (wasm:temp :i64)])
+        (wasm:int64-operands ta tb a b)
+        (wasm:push-rem-int64 ta tb #t)
+        (wasm:set-result))]))
 
 (define (lower-urem-int64 a b)
   (case (current-target)
@@ -134,7 +182,13 @@
           (gen:build :xor_ (x64:reg :rdx) (x64:reg :rdx))
           (gen:build :div (gen:method cpp:lowering :memRegInt64Op b))
           (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :qword) cpp:index (gen:init-list a b)))
-          (gen:build :mov (result-reg) (x64:reg :rdx))))]))
+          (gen:build :mov (result-reg) (x64:reg :rdx))))]
+    [:wasm
+      (gen:let ([ta (wasm:temp :i64)]
+                [tb (wasm:temp :i64)])
+        (wasm:int64-operands ta tb a b)
+        (wasm:push-rem-int64 ta tb #f)
+        (wasm:set-result))]))
 
 (define (lower-mod-int64 a b)
   (case (current-target)
@@ -184,7 +238,29 @@
                 (gen:build :xor_ (x64:reg :rdx) (x64:scoped-reg temp-b))
                 (gen:build :jcc (gen:enum :ConditionX64 :GreaterEqual) done)
                 (gen:build :add (result-reg) (x64:scoped-reg temp-b))
-                (gen:build :setLabel done))))))]))
+                (gen:build :setLabel done))))))]
+    [:wasm
+      ;; floored: the truncated remainder, plus b when it's nonzero and its sign differs from b's
+      (gen:let ([ta (wasm:temp :i64)]
+                [tb (wasm:temp :i64)]
+                [r (wasm:temp :i64)])
+        (wasm:int64-operands ta tb a b)
+        (wasm:push-rem-int64 ta tb #t)
+        (gen:build :local_tee r)
+        (gen:build :local_get tb)
+        (gen:build :i64_add)
+        (gen:build :local_get r)
+        (gen:build :local_get r)
+        (gen:build :i64_eqz)
+        (gen:build :i32_eqz)
+        (gen:build :local_get r)
+        (gen:build :local_get tb)
+        (gen:build :i64_xor)
+        (gen:build :i64_const 0)
+        (gen:build :i64_lt_s)
+        (gen:build :i32_and)
+        (gen:build :select)
+        (wasm:set-result))]))
 
 (define (lower-check-div-int64 a b fail)
   (case (current-target)
@@ -220,4 +296,20 @@
             (gen:build :mov64 (x64:scoped-reg tmp-min) (gen:name :INT64_MIN))
             (gen:build :cmp (x64:scoped-reg tmp-a) (x64:scoped-reg tmp-min))
             (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :Equal) fail cpp:index cpp:next)
-            (gen:build :setLabel skip))))]))
+            (gen:build :setLabel skip))))]
+    [:wasm
+      ;; fails on b == 0, and on INT64_MIN / -1, which overflows
+      (gen:let ([ta (wasm:temp :i64)]
+                [tb (wasm:temp :i64)])
+        (wasm:int64-operands ta tb a b)
+        (gen:build :local_get tb)
+        (gen:build :i64_eqz)
+        (gen:build :local_get ta)
+        (gen:build :i64_const (gen:name :INT64_MIN))
+        (gen:build :i64_eq)
+        (gen:build :local_get tb)
+        (gen:build :i64_const (gen:- 1))
+        (gen:build :i64_eq)
+        (gen:build :i32_and)
+        (gen:build :i32_or)
+        (wasm:branch-if fail))]))

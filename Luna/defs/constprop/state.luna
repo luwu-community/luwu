@@ -1,0 +1,51 @@
+;; What ConstPropState knows and when it forgets it. The members stay in OptimizeConstProp.cpp; the invalidations
+;; below are generated into ConstPropRules.h from this, and commands' rules pick among them.
+
+;; Values earlier instructions computed, reused in place of later ones: a reuse extends the earlier value's live range.
+;; Caches of earlier instructions have a (limit ...) on their size.
+(define-cp-knowledge computed-values valueMap (forgotten-by :values))
+(define-cp-knowledge upvalue-values upvalueMap (forgotten-by :values :upvalue))
+(define-cp-knowledge num-to-index-results tryNumToIndexCache (forgotten-by :values) (limit :LuauCodeGenReuseSlotLimit))
+(define-cp-knowledge buffer-contents bufferLoadStoreInfo (forgotten-by :values :buffer-data))
+(define-cp-knowledge hash-values hashValueCache (forgotten-by :values :table-hash))
+(define-cp-knowledge array-values arrayValueCache (forgotten-by :values :table-array))
+(define-cp-knowledge object-values objectValueCache (forgotten-by :values :object))
+(define-cp-knowledge instruction-values instValue (forgotten-by :values))
+(define-cp-knowledge env-load loadEnvIdx :single (forgotten-by :values) (reset-to :kInvalidInstIdx))
+
+;; Lookups and checks into tables and objects; a new key can move hash nodes, a resize moves either part
+(define-cp-knowledge slot-nodes getSlotNodeCache (forgotten-by :table-hash :table-size) (limit :LuauCodeGenReuseSlotLimit))
+(define-cp-knowledge slot-matches checkSlotMatchCache (forgotten-by :table-hash :table-size) (limit :LuauCodeGenReuseSlotLimit))
+(define-cp-knowledge array-addresses getArrAddrCache (forgotten-by :table-size) (limit :LuauCodeGenReuseSlotLimit))
+(define-cp-knowledge array-size-checks checkArraySizeCache (forgotten-by :table-size) (limit :LuauCodeGenReuseSlotLimit))
+(define-cp-knowledge object-member-checks tryObjectMemberCache (forgotten-by :object) (limit :LuauCodeGenReuseSlotLimit))
+(define-cp-knowledge object-members objectMemberCache (forgotten-by :object) (limit :LuauCodeGenReuseSlotLimit))
+
+;; A buffer's length is fixed when it's created
+(define-cp-knowledge buffer-length-checks checkBufferLenCache (limit :LuauCodeGenReuseSlotLimit))
+;; Userdata tag checks
+(define-cp-knowledge userdata-tags useradataTagCache (forgotten-by :userdata) (limit :LuauCodeGenReuseUdataTagLimit))
+
+;; What guards established about tables and buffers
+(define-cp-knowledge not-readonly instNotReadonly :per-inst (forgotten-by :table-readonly))
+(define-cp-knowledge no-metatable instNoMetatable :per-inst (forgotten-by :table-meta))
+(define-cp-knowledge array-size instArraySize (forgotten-by :table-size))
+(define-cp-knowledge buffer-mutable instBufferMutable :per-inst) ; a buffer's mode is fixed when it's created
+
+(define-cp-knowledge safe-env inSafeEnv (forgotten-by :user-code) (reset-to #f))
+(define-cp-knowledge gc-checked checkedGc (reset-to #f)) ; one GC check per block is enough
+
+;; Registers' tags and values are kept by RegisterInfo version, so nothing forgets these
+(define-cp-knowledge register-links instLink)
+(define-cp-knowledge instruction-tags instTag)
+
+(define-cp-invalidation invalidateValuePropagation :values)
+;; also the array lookups, which callers use for writes that might resize the array
+(define-cp-invalidation invalidateHeapTableData :table-array :table-hash :object (also array-addresses array-size-checks))
+(define-cp-invalidation invalidateTableArraySize :table-array :table-hash :table-size :object)
+;; also the length checks: SETLIST and FORGLOOP rely on it, as merging two checks extends an offset's live range
+(define-cp-invalidation invalidateHeapBufferData :buffer-data (also buffer-length-checks))
+(define-cp-invalidation invalidateUserdataData :userdata)
+(define-cp-invalidation invalidateHeap :table-array :table-hash :table-size :table-meta :table-readonly :object :buffer-data)
+(define-cp-invalidation invalidateUserCall :table-array :table-hash :table-size :table-meta :table-readonly :object :buffer-data :upvalue
+                        :values :user-code (then :invalidateCapturedRegisters))

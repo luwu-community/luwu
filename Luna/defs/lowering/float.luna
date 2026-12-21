@@ -35,7 +35,19 @@
                   (gen:build :vdivsd (x64:scoped-reg tmp2) lhs (x64:scoped-reg tmp1))
                   (gen:build :vroundsd (x64:scoped-reg tmp2) (x64:scoped-reg tmp2) (x64:scoped-reg tmp2) (gen:enum :RoundingModeX64 :RoundToNegativeInfinity))
                   (gen:build :vmulsd (x64:scoped-reg tmp1) (x64:scoped-reg tmp2) (x64:scoped-reg tmp1))
-                  (gen:build :vsubsd (result-reg) lhs (x64:scoped-reg tmp1))))))))]))
+                  (gen:build :vsubsd (result-reg) lhs (x64:scoped-reg tmp1))))))))]
+    [:wasm
+      ;; a - floor(a / b) * b, as luai_nummod
+      (gen:seq
+        (wasm:push-double a)
+        (wasm:push-double a)
+        (wasm:push-double b)
+        (gen:build :f64_div)
+        (gen:build :f64_floor)
+        (wasm:push-double b)
+        (gen:build :f64_mul)
+        (gen:build :f64_sub)
+        (wasm:set-result))]))
 
 (define (lower-muladd-num a b c)
   (case (current-target)
@@ -91,7 +103,16 @@
                 (gen:block
                   (gen:assert (gen:== (gen:field b :kind) (gen:enum :IrOpKind :Inst)))
                   (gen:build :vmulsd (result-reg) (reg-op b) (gen:method cpp:lowering :memRegDoubleOp a)))))
-            (gen:build :vaddsd (result-reg) (result-reg) (gen:method cpp:lowering :memRegDoubleOp c)))))]))
+            (gen:build :vaddsd (result-reg) (result-reg) (gen:method cpp:lowering :memRegDoubleOp c)))))]
+    [:wasm
+      ;; a * b + c, rounded twice: wasm has no fused multiply-add
+      (gen:seq
+        (wasm:push-double a)
+        (wasm:push-double b)
+        (gen:build :f64_mul)
+        (wasm:push-double c)
+        (gen:build :f64_add)
+        (wasm:set-result))]))
 
 (define (lower-unm-num a)
   (case (current-target)
@@ -103,7 +124,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :xmmword) cpp:index (gen:init-list a)))
-        (gen:build :vxorpd (result-reg) (reg-op a) (gen:build :f64 (gen:- 0.0))))]))
+        (gen:build :vxorpd (result-reg) (reg-op a) (gen:build :f64 (gen:- 0.0))))]
+    [:wasm
+      (gen:seq (wasm:push-double a) (gen:build :f64_neg) (wasm:set-result))]))
 
 (define (lower-round-num a)
   (case (current-target)
@@ -127,7 +150,26 @@
           (gen:build :vmovsd (x64:scoped-reg tmp2) (gen:build :i64 4602678819172646911))
           (gen:build :vorpd (x64:scoped-reg tmp1) (x64:scoped-reg tmp1) (x64:scoped-reg tmp2))
           (gen:build :vaddsd (result-reg) (result-reg) (x64:scoped-reg tmp1))
-          (gen:build :vroundsd (result-reg) (result-reg) (result-reg) (gen:enum :RoundingModeX64 :RoundToZero))))]))
+          (gen:build :vroundsd (result-reg) (result-reg) (result-reg) (gen:enum :RoundingModeX64 :RoundToZero))))]
+    [:wasm
+      ;; rounds half-way cases away from zero: trunc(a), moved one away from zero when the fraction is at least 0.5
+      (gen:let ([t (wasm:temp :f64)])
+        (wasm:push-double a)
+        (gen:build :f64_trunc)
+        (gen:build :local_tee t)
+        (gen:build :local_get t)
+        (gen:build :f64_const 1.0)
+        (wasm:push-double a)
+        (gen:build :f64_copysign)
+        (gen:build :f64_add)
+        (wasm:push-double a)
+        (gen:build :local_get t)
+        (gen:build :f64_sub)
+        (gen:build :f64_abs)
+        (gen:build :f64_const 0.5)
+        (gen:build :f64_lt)
+        (gen:build :select)
+        (wasm:set-result))]))
 
 (define (lower-abs-num a)
   (case (current-target)
@@ -145,7 +187,9 @@
           (gen:if (gen:|| (gen:!= (gen:field a :kind) (gen:enum :IrOpKind :Inst)) (gen:!= (result-reg) (reg-op a)))
             (gen:block
               (gen:build :vmovsd (result-reg) (result-reg) (reg-op a)))))
-        (gen:build :vandpd (result-reg) (result-reg) (gen:build :i64 9223372036854775807)))]))
+        (gen:build :vandpd (result-reg) (result-reg) (gen:build :i64 9223372036854775807)))]
+    [:wasm
+      (gen:seq (wasm:push-double a) (gen:build :f64_abs) (wasm:set-result))]))
 
 (define (lower-sign-num a)
   (case (current-target)
@@ -172,7 +216,22 @@
           (gen:build :vmovsd (x64:scoped-reg tmp2) (gen:build :f64 (gen:- 1)))
           (gen:build :vandpd (x64:scoped-reg tmp1) (x64:scoped-reg tmp1) (x64:scoped-reg tmp2))
           (gen:build :vcmpltsd (result-reg) (x64:scoped-reg tmp0) (reg-op a))
-          (gen:build :vblendvpd (result-reg) (x64:scoped-reg tmp1) (gen:build :f64x2 1 1) (result-reg))))]))
+          (gen:build :vblendvpd (result-reg) (x64:scoped-reg tmp1) (gen:build :f64x2 1 1) (result-reg))))]
+    [:wasm
+      ;; 1 when positive, -1 when negative, else 0 (including NaN)
+      (gen:seq
+        (gen:build :f64_const 1.0)
+        (gen:build :f64_const (gen:- 1.0))
+        (gen:build :f64_const 0.0)
+        (wasm:push-double a)
+        (gen:build :f64_const 0.0)
+        (gen:build :f64_lt)
+        (gen:build :select)
+        (wasm:push-double a)
+        (gen:build :f64_const 0.0)
+        (gen:build :f64_gt)
+        (gen:build :select)
+        (wasm:set-result))]))
 
 (define (lower-unm-float a)
   (case (current-target)
@@ -184,7 +243,9 @@
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :xmmword) cpp:index (gen:init-list a)))
-        (gen:build :vxorps (result-reg) (reg-op a) (gen:build :f32 (gen:- 0.0))))]))
+        (gen:build :vxorps (result-reg) (reg-op a) (gen:build :f32 (gen:- 0.0))))]
+    [:wasm
+      (gen:seq (wasm:push-float a) (gen:build :f32_neg) (wasm:set-result))]))
 
 (define (lower-abs-float a)
   (case (current-target)
@@ -202,7 +263,9 @@
           (gen:if (gen:|| (gen:!= (gen:field a :kind) (gen:enum :IrOpKind :Inst)) (gen:!= (result-reg) (reg-op a)))
             (gen:block
               (gen:build :vmovss (result-reg) (result-reg) (reg-op a)))))
-        (gen:build :vandps (result-reg) (result-reg) (gen:build :i32 2147483647)))]))
+        (gen:build :vandps (result-reg) (result-reg) (gen:build :i32 2147483647)))]
+    [:wasm
+      (gen:seq (wasm:push-float a) (gen:build :f32_abs) (wasm:set-result))]))
 
 (define (lower-sign-float a)
   (case (current-target)
@@ -229,7 +292,22 @@
           (gen:build :vmovss (x64:scoped-reg tmp2) (gen:build :f32 (gen:- (gen:cast :float 1.0))))
           (gen:build :vandps (x64:scoped-reg tmp1) (x64:scoped-reg tmp1) (x64:scoped-reg tmp2))
           (gen:build :vcmpltss (result-reg) (x64:scoped-reg tmp0) (reg-op a))
-          (gen:build :vblendvps (result-reg) (x64:scoped-reg tmp1) (gen:build :f32x4 1 1 1 1) (result-reg))))]))
+          (gen:build :vblendvps (result-reg) (x64:scoped-reg tmp1) (gen:build :f32x4 1 1 1 1) (result-reg))))]
+    [:wasm
+      ;; 1 when positive, -1 when negative, else 0 (including NaN)
+      (gen:seq
+        (gen:build :f32_const (gen:cast "float" 1.0))
+        (gen:build :f32_const (gen:cast "float" (gen:- 1.0)))
+        (gen:build :f32_const (gen:cast "float" 0.0))
+        (wasm:push-float a)
+        (gen:build :f32_const (gen:cast "float" 0.0))
+        (gen:build :f32_lt)
+        (gen:build :select)
+        (wasm:push-float a)
+        (gen:build :f32_const (gen:cast "float" 0.0))
+        (gen:build :f32_gt)
+        (gen:build :select)
+        (wasm:set-result))]))
 
 (define (lower-select-num a b c d)
   (case (current-target)
@@ -257,4 +335,14 @@
               (gen:build :vblendvpd (result-reg) (reg-op a) (gen:method cpp:lowering :memRegDoubleOp b) (x64:scoped-reg tmp)))
             (gen:block
               (gen:build :vmovsd (result-reg) (gen:method cpp:lowering :memRegDoubleOp a))
-              (gen:build :vblendvpd (result-reg) (result-reg) (gen:method cpp:lowering :memRegDoubleOp b) (x64:scoped-reg tmp))))))]))
+              (gen:build :vblendvpd (result-reg) (result-reg) (gen:method cpp:lowering :memRegDoubleOp b) (x64:scoped-reg tmp))))))]
+    [:wasm
+      ;; c == d ? b : a
+      (gen:seq
+        (wasm:push-double b)
+        (wasm:push-double a)
+        (wasm:push-double c)
+        (wasm:push-double d)
+        (gen:build :f64_eq)
+        (gen:build :select)
+        (wasm:set-result))]))

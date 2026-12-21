@@ -4,12 +4,15 @@
   (operands [buf :inst-pointer])
   (result :pointer)
   (class :value)
+  ;; a buffer's data never moves
+  (const-prop (cp:value-number))
   (lowering (lower-load-buffer-data buf)))
 
 ~ Load current environment table
 (define-ircmd LOAD_ENV
   (result :pointer)
   (class :value)
+  (facts (reuses env-load))
   (lowering (lower-load-env)))
 
 ~ Get pointer (TValue) to Closure upvalue.
@@ -21,6 +24,7 @@
   (result :pointer)
   (class :value)
   (flags :deprecated/is-unsafe-to-sink-unless-undef) ; unsafe to sink: Source closure that is not the current execution function can get collected by a GC assist
+  (facts (pure))
   (lowering (lower-get-closure-upval-addr cl upval)))
 
 ~ Luwu Classes (rfcs/classes): load the class the currently executing closure's proto belongs
@@ -32,6 +36,7 @@
 (define-ircmd LOAD_OWNER_CLASS
   (result :pointer)
   (class :value)
+  (facts (pure))
   (lowering (lower-load-owner-class)))
 
 ~ Add/Sub two integers together
@@ -40,6 +45,7 @@
   (operands [a :int] [b :int])
   (result :int)
   (class :value)
+  (facts (pure) (computes (+ a b)))
   (lowering (lower-add-int a b)))
 
 ~ Add/Sub two integers together
@@ -48,6 +54,7 @@
   (operands [a :int] [b :int])
   (result :int)
   (class :value)
+  (facts (pure) (computes (- a b)))
   (lowering (lower-sub-int a b)))
 
 ~ Add two int64s
@@ -56,6 +63,7 @@
   (operands [a :int64] [b :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (+ a b)))
   (lowering (lower-add-int64 a b)))
 
 ~ Subtract two int64s
@@ -64,6 +72,7 @@
   (operands [a :int64] [b :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (- a b)))
   (lowering (lower-sub-int64 a b)))
 
 ~ Multiply two int64s
@@ -72,6 +81,7 @@
   (operands [a :int64] [b :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (* a b)))
   (lowering (lower-mul-int64 a b)))
 
 ~ Sign extend an 8-bit value
@@ -80,6 +90,7 @@
   (operands [val :inst-int])
   (result :int)
   (class :value)
+  (facts (pure) (computes (i8 val)) (keeps-low-bits val 8))
   (lowering (lower-sexti8-int val)))
 
 ~ Sign extend a 16-bit value
@@ -88,6 +99,7 @@
   (operands [val :inst-int])
   (result :int)
   (class :value)
+  (facts (pure) (computes (i16 val)) (keeps-low-bits val 16))
   (lowering (lower-sexti16-int val)))
 
 ~ Add/Sub/Mul/Div/Idiv/Mod two double numbers
@@ -98,6 +110,9 @@
   (target-specific [:x64 [b :Rn|:Kn]])
   (result :double)
   (class :value)
+  (facts (pure) (computes (+ a b))
+         ;; a + -0.0 is a, but a + 0.0 isn't for a = -0.0
+         (simplifies [(== b 0) (signbit b) a]))
   (location-tracking :none)
   (lowering (lower-add-num a b)))
 
@@ -109,6 +124,8 @@
   (target-specific [:x64 [b :Rn|:Kn]])
   (result :double)
   (class :value)
+  (facts (pure) (computes (- a b))
+         (simplifies [(== b 0) (not (signbit b)) a]))
   (location-tracking :none)
   (lowering (lower-sub-num a b)))
 
@@ -120,6 +137,8 @@
   (target-specific [:x64 [b :Rn|:Kn]])
   (result :double)
   (class :value)
+  (facts (pure) (computes (* a b))
+         (simplifies [(== b 1) a] [(== b 2) (ADD_NUM a a)] [(== b -1) (UNM_NUM a)]))
   (location-tracking :none)
   (lowering (lower-mul-num a b)))
 
@@ -131,6 +150,8 @@
   (target-specific [:x64 [b :Rn|:Kn]])
   (result :double)
   (class :value)
+  (facts (pure) (computes (/ a b))
+         (simplifies [(== b 1) a] [(== b -1) (UNM_NUM a)] [(exact-reciprocal? b) (MUL_NUM a (/ 1 b))]))
   (location-tracking :none)
   (lowering (lower-div-num a b)))
 
@@ -142,6 +163,7 @@
   (target-specific [:x64 [b :Rn|:Kn]])
   (result :double)
   (class :value)
+  (facts (pure) (computes (idiv a b)))
   (location-tracking :none)
   (lowering (lower-idiv-num a b)))
 
@@ -154,6 +176,7 @@
   (target-specific [:x64 [b :Rn|:Kn]])
   (result :double)
   (class :value)
+  (facts (pure) (computes (min a b)))
   (location-tracking :none)
   (lowering (lower-min-num a b)))
 
@@ -166,6 +189,7 @@
   (target-specific [:x64 [b :Rn|:Kn]])
   (result :double)
   (class :value)
+  (facts (pure) (computes (max a b)))
   (location-tracking :none)
   (lowering (lower-max-num a b)))
 
@@ -177,6 +201,7 @@
   (target-specific [:x64 [a :Rn]])
   (result :double)
   (class :value)
+  (facts (pure) (computes (floor a)))
   (location-tracking :none)
   (lowering (lower-floor-num a)))
 
@@ -188,6 +213,7 @@
   (target-specific [:x64 [a :Rn]])
   (result :double)
   (class :value)
+  (facts (pure) (computes (ceil a)))
   (location-tracking :none)
   (lowering (lower-ceil-num a)))
 
@@ -199,6 +225,7 @@
   (target-specific [:x64 [a :Rn]])
   (result :double)
   (class :value)
+  (facts (pure) (computes (sqrt a)))
   (location-tracking :none)
   (lowering (lower-sqrt-num a)))
 
@@ -208,6 +235,8 @@
   (operands [a :float] [b :float])
   (result :float)
   (class :value)
+  (facts (pure) (computes (+ a b))
+         (simplifies [(== b 0) (signbit b) a]))
   (lowering (lower-add-float a b)))
 
 ~ Add/Sub/Mul/Div/Idiv/Mod two float numbers
@@ -216,6 +245,8 @@
   (operands [a :float] [b :float])
   (result :float)
   (class :value)
+  (facts (pure) (computes (- a b))
+         (simplifies [(== b 0) (not (signbit b)) a]))
   (lowering (lower-sub-float a b)))
 
 ~ Add/Sub/Mul/Div/Idiv/Mod two float numbers
@@ -224,6 +255,8 @@
   (operands [a :float] [b :float])
   (result :float)
   (class :value)
+  (facts (pure) (computes (* a b))
+         (simplifies [(== b 1) a] [(== b 2) (ADD_FLOAT a a)] [(== b -1) (UNM_FLOAT a)]))
   (lowering (lower-mul-float a b)))
 
 ~ Add/Sub/Mul/Div/Idiv/Mod two float numbers
@@ -232,6 +265,8 @@
   (operands [a :float] [b :float])
   (result :float)
   (class :value)
+  (facts (pure) (computes (/ a b))
+         (simplifies [(== b 1) a] [(== b -1) (UNM_FLOAT a)] [(exact-reciprocal? b) (MUL_FLOAT a (/ 1 b))]))
   (lowering (lower-div-float a b)))
 
 ~ Get the minimum/maximum of two numbers
@@ -241,6 +276,7 @@
   (operands [a :float] [b :float])
   (result :float)
   (class :value)
+  (facts (pure) (computes (min a b)))
   (lowering (lower-min-float a b)))
 
 ~ Get the minimum/maximum of two numbers
@@ -250,6 +286,7 @@
   (operands [a :float] [b :float])
   (result :float)
   (class :value)
+  (facts (pure) (computes (max a b)))
   (lowering (lower-max-float a b)))
 
 ~ Round number to negative infinity
@@ -258,6 +295,7 @@
   (operands [a :float])
   (result :float)
   (class :value)
+  (facts (pure) (computes (floor a)))
   (lowering (lower-floor-float a)))
 
 ~ Round number to positive infinity
@@ -266,6 +304,7 @@
   (operands [a :float])
   (result :float)
   (class :value)
+  (facts (pure) (computes (ceil a)))
   (lowering (lower-ceil-float a)))
 
 ~ Get square root of the argument
@@ -274,6 +313,7 @@
   (operands [a :float])
   (result :float)
   (class :value)
+  (facts (pure) (computes (sqrt a)))
   (lowering (lower-sqrt-float a)))
 
 ~ Jump if pointers are equal
@@ -283,6 +323,7 @@
 (define-ircmd JUMP_EQ_POINTER
   (operands [a :inst-pointer] [b :inst-pointer] [then-block :block] [else-block :block])
   (class :terminator)
+  (const-prop (cp:typename-compare a b (lambda (x t) (cp:replace :JUMP_EQ_TAG x t then-block else-block))))
   (lowering (lower-jump-eq-pointer a b then-block else-block)))
 
 ~ Get string length
@@ -292,6 +333,7 @@
   (result :int)
   (class :value)
   (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: Source string can get collected by a GC assist
+  (facts (pure))
   (lowering (lower-string-len str)))
 
 ~ Check if buffer is frozen
@@ -300,6 +342,7 @@
   (operands [buf :inst-pointer])
   (result :int)
   (class :value)
+  (facts (pure)) ; a buffer's mode is fixed when it's created
   (lowering (lower-buffer-isfrozen buf)))
 
 ~ Convert integer into a double number
@@ -308,6 +351,7 @@
   (operands [a :int])
   (result :double)
   (class :value)
+  (facts (pure) (computes (f64 a)))
   (lowering (lower-int-to-num a)))
 
 ~ Convert int64 into a double number
@@ -316,6 +360,7 @@
   (operands [a :int64])
   (result :double)
   (class :value)
+  (facts (pure) (computes (f64 a)))
   (lowering (lower-int64-to-num a)))
 
 ~ Convert unsigned integer into a double number
@@ -324,6 +369,9 @@
   (operands [a :int])
   (result :double)
   (class :value)
+  (facts (pure) (computes (f64 (u32 a)))
+         ;; the conversion truncates what NUM_TO_UINT leaves
+         (simplifies-operand a [(from a (TRUNCATE_UINT t)) (from t (NUM_TO_UINT _)) t]))
   (lowering (lower-uint-to-num a)))
 
 ~ Convert unsigned integer into a float number
@@ -332,6 +380,8 @@
   (operands [a :int])
   (result :float)
   (class :value)
+  (facts (pure) (computes (f32 (u32 a)))
+         (simplifies-operand a [(from a (TRUNCATE_UINT t)) (from t (NUM_TO_UINT _)) t]))
   (lowering (lower-uint-to-float a)))
 
 ~ Converts a double number to an integer. 'A' may be any representable integer in a double.
@@ -340,7 +390,13 @@
   (operands [a :double])
   (result :int)
   (class :value)
-  (facts (rematerialize-from a :via INT_TO_NUM))
+  (facts (rematerialize-from a :via INT_TO_NUM) (pure) (computes (i32 a))
+         ;; x + 0.0 differs from x only in the sign of a zero; an int and a uint are kept the same way in a register (constants
+         ;; fold instead)
+         (simplifies [(from a (INT_TO_NUM x)) x]
+                     [(from a (ADD_NUM x 0)) (set a x)]
+                     [(from a (ADD_NUM 0 x)) (set a x)]
+                     [(from a (UINT_TO_NUM x)) (not (constant? x)) (as-uint x)]))
   (lowering (lower-num-to-int a)))
 
 ~ Converts a double number to a 64 bit integer. 'A' may be any representable integer in a double.
@@ -349,6 +405,9 @@
   (operands [a :double])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (i64 a))
+         ;; not (INT64_TO_NUM x) to x: a double rounds an int64 beyond 2^53
+         (simplifies [(from a (ADD_NUM x 0)) (set a x)] [(from a (ADD_NUM 0 x)) (set a x)]))
   (lowering (lower-num-to-int64 a)))
 
 ~ Converts a double number to an unsigned integer. For out-of-range values of 'A', the result is arch-specific.
@@ -358,7 +417,16 @@
   (result :int)
   (class :value)
   (flags :dirty-high-bits)
-  (facts (rematerialize-from a :via UINT_TO_NUM))
+  (facts (rematerialize-from a :via UINT_TO_NUM) (pure) (computes (u32 a))
+         ;; uints add and subtract as ints, wrapping around as the conversion would
+         (simplifies [(from a (UINT_TO_NUM x)) (as-uint x)]
+                     [(from a (INT_TO_NUM x)) (not (constant? x)) x]
+                     [(from a (ADD_NUM p q)) (from p (UINT_TO_NUM x)) (from q (UINT_TO_NUM y)) (ADD_INT x y)]
+                     [(from a (ADD_NUM p q)) (safe-integer? p) (from q (UINT_TO_NUM y)) (ADD_INT (u32 p) y)]
+                     [(from a (ADD_NUM p q)) (from p (UINT_TO_NUM x)) (safe-integer? q) (ADD_INT x (u32 q))]
+                     [(from a (SUB_NUM p q)) (from p (UINT_TO_NUM x)) (from q (UINT_TO_NUM y)) (SUB_INT x y)]
+                     [(from a (SUB_NUM p q)) (safe-integer? p) (from q (UINT_TO_NUM y)) (SUB_INT (u32 p) y)]
+                     [(from a (SUB_NUM p q)) (from p (UINT_TO_NUM x)) (safe-integer? q) (SUB_INT x (u32 q))]))
   (lowering (lower-num-to-uint a)))
 
 ~ Converts a float number to a double
@@ -367,6 +435,7 @@
   (operands [a :float])
   (result :double)
   (class :value)
+  (facts (pure) (computes (f64 a)))
   (lowering (lower-float-to-num a)))
 
 ~ Converts a double number to a float
@@ -375,6 +444,8 @@
   (operands [a :double])
   (result :float)
   (class :value)
+  (facts (pure) (computes (f32 a))
+         (simplifies [(from a (FLOAT_TO_NUM x)) x] [(from a (UINT_TO_NUM x)) (UINT_TO_FLOAT x)]))
   (lowering (lower-num-to-float a)))
 
 ~ Clear high register bits of an unsigned integer register. Used to sanitize value of 'producesDirtyHighRegisterBits' instructions.
@@ -383,6 +454,8 @@
   (operands [val :inst-int])
   (result :int)
   (class :value)
+  (facts (pure) (computes val) (keeps-low-bits val 32)
+         (simplifies [(inst? val) (not (dirty? val)) val]))
   (lowering (lower-truncate-uint val)))
 
 ~ Restore stack top (L->top) to point to the function stack top (L->ci->top)
@@ -411,7 +484,7 @@
   (target-specific [:x64 [a :Rn|:Kn]])
   (flag-specific [:DebugLuauAbortingChecks [a :Rn]])
   (class :guard)
-  (facts (establishes (tag-of a) b))
+  (facts (establishes (tag-of a) b) (checks (tag= a b) fallback))
   (location-tracking :none)
   (lowering (lower-check-tag a b fallback)))
 
@@ -422,6 +495,7 @@
 (define-ircmd CHECK_READONLY
   (operands [table :inst-pointer] [fallback :block|:vmexit|:undef])
   (class :guard)
+  (facts (establishes (not-readonly table)))
   (lowering (lower-check-readonly table fallback)))
 
 ~ Guard against table having a metatable
@@ -431,6 +505,7 @@
 (define-ircmd CHECK_NO_METATABLE
   (operands [table :inst-pointer] [fallback :block|:vmexit|:undef])
   (class :guard)
+  (facts (establishes (no-metatable table)))
   (lowering (lower-check-no-metatable table fallback)))
 
 ~ Guard against table node with a linked next node to ensure that our lookup hits the main position of the key
@@ -473,6 +548,7 @@
   (operands [obj :inst-pointer] [offset :const-uint])
   (result :pointer)
   (class :value)
+  (facts (reuses object-members obj offset))
   (lowering (lower-object-member-addr obj offset)))
 
 ~ Guard against writing to a buffer whose contents can't be modified (Buffer::mode is LUA_BHOST_IMMUTABLE)
@@ -482,6 +558,7 @@
 (define-ircmd CHECK_BUFFER_MUTABLE
   (operands [buf :inst-pointer] [fallback :block|:vmexit|:undef])
   (class :guard)
+  (facts (establishes (buffer-mutable buf)))
   (lowering (lower-check-buffer-mutable buf fallback)))
 
 ~ Guard against userdata tag mismatch
@@ -492,6 +569,7 @@
 (define-ircmd CHECK_USERDATA_TAG
   (operands [udata :inst-pointer] [tag :const-int] [fallback :block|:vmexit|:undef])
   (class :guard)
+  (facts (reuses userdata-tags udata tag))
   (lowering (lower-check-userdata-tag udata tag fallback)))
 
 ~ Update savedpc value
@@ -507,6 +585,7 @@
   (operands [a :int64] [b :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (& a b)) (simplifies :folding [(== a 0) 0] [(== a -1) b] [(== b 0) 0] [(== b -1) a]))
   (lowering (lower-bitand-int64 a b)))
 
 ~ Performs bitwise and/xor/or on two int64
@@ -515,6 +594,7 @@
   (operands [a :int64] [b :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (^ a b)) (simplifies :folding [(== a 0) b] [(== b 0) a]))
   (lowering (lower-bitxor-int64 a b)))
 
 ~ Performs bitwise and/xor/or on two int64
@@ -523,6 +603,7 @@
   (operands [a :int64] [b :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (| a b)) (simplifies :folding [(== a 0) b] [(== a -1) -1] [(== b 0) a] [(== b -1) -1]))
   (lowering (lower-bitor-int64 a b)))
 
 ~ Performs bitwise not on an int64
@@ -531,6 +612,7 @@
   (operands [val :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (compl val)))
   (lowering (lower-bitnot-int64 val)))
 
 ~ Swap byte order in A
@@ -539,6 +621,7 @@
   (operands [val :int64])
   (result :int64)
   (class :value)
+  (facts (pure) (computes (byteswap (u64 val))))
   (lowering (lower-byteswap-int64 val)))
 
 ~ Performs bitwise and/xor/or on two unsigned integers
@@ -547,6 +630,10 @@
   (operands [a :int] [b :int])
   (result :int)
   (class :value)
+  (facts (pure) (computes (& (u32 a) (u32 b)))
+         ;; as many low bits of a as b has ones at the bottom
+         (keeps-low-bits a (countrz (compl (u32 b)))) (keeps-low-bits b (countrz (compl (u32 a))))
+         (simplifies :folding [(== a 0) 0] [(== a -1) (as-uint b)] [(== b 0) 0] [(== b -1) (as-uint a)]))
   (lowering (lower-bitand-uint a b)))
 
 ~ Performs bitwise and/xor/or on two unsigned integers
@@ -555,6 +642,8 @@
   (operands [a :int] [b :int])
   (result :int)
   (class :value)
+  (facts (pure) (computes (^ (u32 a) (u32 b)))
+         (simplifies :folding [(== a 0) (as-uint b)] [(== a -1) (BITNOT_UINT b)] [(== b 0) (as-uint a)] [(== b -1) (BITNOT_UINT a)]))
   (lowering (lower-bitxor-uint a b)))
 
 ~ Performs bitwise and/xor/or on two unsigned integers
@@ -563,6 +652,8 @@
   (operands [a :int] [b :int])
   (result :int)
   (class :value)
+  (facts (pure) (computes (| (u32 a) (u32 b)))
+         (simplifies :folding [(== a 0) (as-uint b)] [(== a -1) -1] [(== b 0) (as-uint a)] [(== b -1) -1]))
   (lowering (lower-bitor-uint a b)))
 
 ~ Performs bitwise not on an unsigned integer
@@ -571,6 +662,7 @@
   (operands [val :int])
   (result :int)
   (class :value)
+  (facts (pure) (computes (compl (u32 val))))
   (lowering (lower-bitnot-uint val)))
 
 ~ Swap byte order in A
@@ -579,4 +671,5 @@
   (operands [val :int])
   (result :int)
   (class :value)
+  (facts (pure))
   (lowering (lower-byteswap-uint val)))

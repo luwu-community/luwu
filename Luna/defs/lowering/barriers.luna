@@ -37,7 +37,18 @@
           (gen:if (gen:|| (gen:== (gen:field tag :kind) (gen:enum :IrOpKind :Undef)) (gen:call :isGCO (tag-val tag)))
             (gen:block
               (gen:let ([ratag (:type "int") (gen:? (gen:== (gen:field tag :kind) (gen:enum :IrOpKind :Undef)) (gen:- 1) (tag-val tag))])
-                (gen:call :callBarrierObject cpp:regs cpp:build (gen:method tmp2 :release) (gen:call "IrOp") (reg-op val) val ratag))))))]))
+                (gen:call :callBarrierObject cpp:regs cpp:build (gen:method tmp2 :release) (gen:call "IrOp") (reg-op val) val ratag))))))]
+    [:wasm
+      (gen:let ([upval (wasm:temp :i32)])
+        (gen:build :local_get (wasm:local :rClosure))
+        (gen:build :i32_load (gen:+ (gen:+ (gen:offsetof :Closure.l.uprefs) (gen:* (gen:sizeof "TValue") (gen:call :vmUpvalueOp up))) (gen:offsetof :TValue.value.gc)))
+        (gen:build :local_tee upval)
+        (gen:build :i32_load (gen:offsetof :UpVal.v))
+        (wasm:push val)
+        (gen:build :v128_store 0)
+        (gen:if (gen:|| (gen:== (gen:field tag :kind) (gen:enum :IrOpKind :Undef)) (gen:call :isGCO (tag-val tag)))
+          (gen:block
+            (wasm:barrier upval val (gen:? (gen:== (gen:field tag :kind) (gen:enum :IrOpKind :Undef)) (gen:- 1) (gen:cast "int" (tag-val tag))) :NativeContext.luaC_barrierf))))]))
 
 (define (lower-barrier-obj obj ra tag)
   (case (current-target)
@@ -70,7 +81,11 @@
               (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) (reg-op obj) obj)
               (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) tmp)
               (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.luaC_barrierf))))))
-          (gen:build :setLabel skip)))]))
+          (gen:build :setLabel skip)))]
+    [:wasm
+      (wasm:barrier (gen:method cpp:lowering :localOf obj) ra
+                    (gen:? (gen:== (gen:field tag :kind) (gen:enum :IrOpKind :Undef)) (gen:- 1) (gen:cast "int" (tag-val tag)))
+                    :NativeContext.luaC_barrierf)]))
 
 (define (lower-barrier-table-back table)
   (case (current-target)
@@ -91,7 +106,22 @@
             (gen:build :setLabel skip))))]
     [:x64
       (gen:seq
-        (gen:call :callBarrierTableFast cpp:regs cpp:build (reg-op table) table))]))
+        (gen:call :callBarrierTableFast cpp:regs cpp:build (reg-op table) table))]
+    [:wasm
+      ;; a black table goes back on the gray list
+      (gen:seq
+        (wasm:push table)
+        (wasm:load :i32_load8_u :GCheader.marked)
+        (gen:build :i32_const (gen:call :bitmask (gen:name :BLACKBIT)))
+        (gen:build :i32_and)
+        (gen:build :if_)
+        (gen:build :local_get (wasm:local :rState))
+        (wasm:push table)
+        (wasm:push table)
+        (gen:build :i32_const (gen:cast "int32_t" (gen:offsetof :LuaTable.gclist)))
+        (gen:build :i32_add)
+        (wasm:call-native :NativeContext.luaC_barrierback (:i32 :i32 :i32) ())
+        (gen:build :end))]))
 
 (define (lower-barrier-table-forward table ra tag)
   (case (current-target)
@@ -125,4 +155,8 @@
               (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) (reg-op table) table)
               (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) tmp)
               (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.luaC_barriertable))))))
-          (gen:build :setLabel skip)))]))
+          (gen:build :setLabel skip)))]
+    [:wasm
+      (wasm:barrier (gen:method cpp:lowering :localOf table) ra
+                    (gen:? (gen:== (gen:field tag :kind) (gen:enum :IrOpKind :Undef)) (gen:- 1) (gen:cast "int" (tag-val tag)))
+                    :NativeContext.luaC_barriertable)]))

@@ -339,10 +339,12 @@ endif()
 
 if(LUAU_BUILD_WEB)
     target_compile_options(Luwu.Web PRIVATE ${LUAU_OPTIONS})
-    target_link_libraries(Luwu.Web PRIVATE Luwu.Compiler Luwu.VM Luwu.Analysis)
+    target_link_libraries(Luwu.Web PRIVATE Luwu.Compiler Luwu.VM Luwu.CodeGen Luwu.Analysis)
 
     # declare exported functions to emscripten
-    target_link_options(Luwu.Web PRIVATE -sEXPORTED_FUNCTIONS=["_executeScript","_checkScript"] -sEXPORTED_RUNTIME_METHODS=["ccall","cwrap"])
+    target_link_options(Luwu.Web PRIVATE -sEXPORTED_FUNCTIONS=["_executeScript","_checkScript","_setNativeCodegen","_isNativeCodegenSupported"] -sEXPORTED_RUNTIME_METHODS=["ccall","cwrap"])
+    target_link_options(Luwu.Web PRIVATE -sALLOW_TABLE_GROWTH=1) # needed for wasm ncg
+    target_link_options(Luwu.Web PRIVATE -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=4194304) # default stack size etc is too low which can lead to panics in wasm ncg
 
     # add -fexceptions for emscripten to allow exceptions to be caught in C++
     target_link_options(Luwu.Web PRIVATE -fexceptions)

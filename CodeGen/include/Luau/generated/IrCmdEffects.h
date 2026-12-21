@@ -6,7 +6,7 @@
 #include "Luau/Bytecode.h"
 #include "Luau/IrData.h"
 
-#include "lua.h" // (sets-tag ...) facts name lua_Type tags
+#include "lua.h" // (sets-tag ...) and (establishes (tag-of r) :<tag>) name lua_Type tags
 
 #include <stdint.h>
 
@@ -137,7 +137,7 @@ struct IrCmdEffects
     bool hasClobbers = false;
     IrVmEffect clobbers;             // (clobbers ...): registers a call may overwrite past its results, defined after the visit
     uint8_t setTagCount = 0;
-    IrTagEffect setTags[kMaxIrTagEffects] = {}; // (sets-tag ...): registers left with a known tag
+    IrTagEffect setTags[kMaxIrTagEffects] = {}; // registers left with a known tag
     int8_t allocationWriteOp = -1; // writes into fresh allocations: the pointer operand
     int8_t storeHintDest = -1;     // stores of a value
     int8_t storeHintValue = -1;

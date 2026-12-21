@@ -68,7 +68,32 @@
                 (gen:build :jmp done)
                 (gen:build :setLabel out-of-range)
                 (gen:build :xor_ (result-reg) (result-reg))
-                (gen:build :setLabel done))))))]))
+                (gen:build :setLabel done))))))]
+    [:wasm
+      ;; a negative amount shifts the other way, and |amount| >= 64 gives 0
+      (gen:let ([ta (wasm:temp :i64)]
+                [tb (wasm:temp :i64)])
+        (wasm:int64-operands ta tb a b)
+        (gen:build :local_get ta)
+        (gen:build :i64_const 0)
+        (gen:build :local_get tb)
+        (gen:build :i64_sub)
+        (gen:build :i64_shr_u)
+        (gen:build :local_get ta)
+        (gen:build :local_get tb)
+        (gen:build :i64_shl)
+        (gen:build :local_get tb)
+        (gen:build :i64_const 0)
+        (gen:build :i64_lt_s)
+        (gen:build :select)
+        (gen:build :i64_const 0)
+        (gen:build :local_get tb)
+        (gen:build :i64_const 63)
+        (gen:build :i64_add)
+        (gen:build :i64_const 126)
+        (gen:build :i64_le_u)
+        (gen:build :select)
+        (wasm:set-result))]))
 
 (define (lower-bitrshift-int64 a b)
   (case (current-target)
@@ -138,7 +163,31 @@
                 (gen:build :jmp done)
                 (gen:build :setLabel out-of-range)
                 (gen:build :xor_ (result-reg) (result-reg))
-                (gen:build :setLabel done))))))]))
+                (gen:build :setLabel done))))))]
+    [:wasm
+      (gen:let ([ta (wasm:temp :i64)]
+                [tb (wasm:temp :i64)])
+        (wasm:int64-operands ta tb a b)
+        (gen:build :local_get ta)
+        (gen:build :i64_const 0)
+        (gen:build :local_get tb)
+        (gen:build :i64_sub)
+        (gen:build :i64_shl)
+        (gen:build :local_get ta)
+        (gen:build :local_get tb)
+        (gen:build :i64_shr_u)
+        (gen:build :local_get tb)
+        (gen:build :i64_const 0)
+        (gen:build :i64_lt_s)
+        (gen:build :select)
+        (gen:build :i64_const 0)
+        (gen:build :local_get tb)
+        (gen:build :i64_const 63)
+        (gen:build :i64_add)
+        (gen:build :i64_const 126)
+        (gen:build :i64_le_u)
+        (gen:build :select)
+        (wasm:set-result))]))
 
 (define (lower-bitarshift-int64 a b)
   (case (current-target)
@@ -219,7 +268,37 @@
                 (gen:build :jmp done)
                 (gen:build :setLabel out-of-range-negative)
                 (gen:build :xor_ (result-reg) (result-reg))
-                (gen:build :setLabel done))))))]))
+                (gen:build :setLabel done))))))]
+    [:wasm
+      ;; amount > 63 fills with the sign, amount < -63 gives 0, and a negative amount shifts left
+      (gen:let ([ta (wasm:temp :i64)]
+                [tb (wasm:temp :i64)])
+        (wasm:int64-operands ta tb a b)
+        (gen:build :local_get ta)
+        (gen:build :i64_const 0)
+        (gen:build :local_get tb)
+        (gen:build :i64_sub)
+        (gen:build :i64_shl)
+        (gen:build :local_get ta)
+        (gen:build :local_get tb)
+        (gen:build :i64_shr_s)
+        (gen:build :local_get tb)
+        (gen:build :i64_const 0)
+        (gen:build :i64_lt_s)
+        (gen:build :select)
+        (gen:build :i64_const 0)
+        (gen:build :local_get tb)
+        (gen:build :i64_const (gen:- 63))
+        (gen:build :i64_ge_s)
+        (gen:build :select)
+        (gen:build :local_get ta)
+        (gen:build :i64_const 63)
+        (gen:build :i64_shr_s)
+        (gen:build :local_get tb)
+        (gen:build :i64_const 63)
+        (gen:build :i64_le_s)
+        (gen:build :select)
+        (wasm:set-result))]))
 
 (define (lower-bitlrotate-int64 a b)
   (case (current-target)
@@ -245,7 +324,9 @@
               (gen:build :rol (result-reg) (gen:cast "int8_t" (gen:cast "unsigned" (int64-val b)))))
             (gen:block
               (gen:build :mov (x64:scoped-reg shift-tmp) (gen:method cpp:lowering :memRegInt64Op b))
-              (gen:build :rol (result-reg) (gen:call :byteReg (x64:scoped-reg shift-tmp)))))))]))
+              (gen:build :rol (result-reg) (gen:call :byteReg (x64:scoped-reg shift-tmp)))))))]
+    [:wasm
+      (gen:seq (wasm:push-int64 a) (wasm:push-int64 b) (gen:build :i64_rotl) (wasm:set-result))]))
 
 (define (lower-bitrrotate-int64 a b)
   (case (current-target)
@@ -270,7 +351,9 @@
               (gen:build :ror (result-reg) (gen:cast "int8_t" (gen:cast "unsigned" (int64-val b)))))
             (gen:block
               (gen:build :mov (x64:scoped-reg shift-tmp) (gen:method cpp:lowering :memRegInt64Op b))
-              (gen:build :ror (result-reg) (gen:call :byteReg (x64:scoped-reg shift-tmp)))))))]))
+              (gen:build :ror (result-reg) (gen:call :byteReg (x64:scoped-reg shift-tmp)))))))]
+    [:wasm
+      (gen:seq (wasm:push-int64 a) (wasm:push-int64 b) (gen:build :i64_rotr) (wasm:set-result))]))
 
 (define (lower-bitcountlz-int64 a)
   (case (current-target)
@@ -291,7 +374,9 @@
           (gen:build :jmp exit)
           (gen:build :setLabel zero)
           (gen:build :mov (result-reg) 64)
-          (gen:build :setLabel exit)))]))
+          (gen:build :setLabel exit)))]
+    [:wasm
+      (gen:seq (wasm:push-int64 a) (gen:build :i64_clz) (wasm:set-result))]))
 
 (define (lower-bitcountrz-int64 a)
   (case (current-target)
@@ -312,7 +397,9 @@
           (gen:build :jmp exit)
           (gen:build :setLabel zero)
           (gen:build :mov (result-reg) 64)
-          (gen:build :setLabel exit)))]))
+          (gen:build :setLabel exit)))]
+    [:wasm
+      (gen:seq (wasm:push-int64 a) (gen:build :i64_ctz) (wasm:set-result))]))
 
 (define (lower-bitlshift-uint a b)
   (case (current-target)
@@ -341,7 +428,10 @@
               (gen:build :shl (result-reg) (gen:cast "int8_t" (gen:cast "unsigned" (int-val b)))))
             (gen:block
               (gen:build :mov (x64:scoped-reg shift-tmp) (gen:method cpp:lowering :memRegUintOp b))
-              (gen:build :shl (result-reg) (gen:call :byteReg (x64:scoped-reg shift-tmp)))))))]))
+              (gen:build :shl (result-reg) (gen:call :byteReg (x64:scoped-reg shift-tmp)))))))]
+    [:wasm
+      ;; wasm shifts take the amount mod 32, as the other targets do
+      (gen:seq (wasm:push-int a) (wasm:push-int b) (gen:build :i32_shl) (wasm:set-result))]))
 
 (define (lower-bitrshift-uint a b)
   (case (current-target)
@@ -370,7 +460,9 @@
               (gen:build :shr (result-reg) (gen:cast "int8_t" (gen:cast "unsigned" (int-val b)))))
             (gen:block
               (gen:build :mov (x64:scoped-reg shift-tmp) (gen:method cpp:lowering :memRegUintOp b))
-              (gen:build :shr (result-reg) (gen:call :byteReg (x64:scoped-reg shift-tmp)))))))]))
+              (gen:build :shr (result-reg) (gen:call :byteReg (x64:scoped-reg shift-tmp)))))))]
+    [:wasm
+      (gen:seq (wasm:push-int a) (wasm:push-int b) (gen:build :i32_shr_u) (wasm:set-result))]))
 
 (define (lower-bitarshift-uint a b)
   (case (current-target)
@@ -399,7 +491,9 @@
               (gen:build :sar (result-reg) (gen:cast "int8_t" (gen:cast "unsigned" (int-val b)))))
             (gen:block
               (gen:build :mov (x64:scoped-reg shift-tmp) (gen:method cpp:lowering :memRegUintOp b))
-              (gen:build :sar (result-reg) (gen:call :byteReg (x64:scoped-reg shift-tmp)))))))]))
+              (gen:build :sar (result-reg) (gen:call :byteReg (x64:scoped-reg shift-tmp)))))))]
+    [:wasm
+      (gen:seq (wasm:push-int a) (wasm:push-int b) (gen:build :i32_shr_s) (wasm:set-result))]))
 
 (define (lower-bitlrotate-uint a b)
   (case (current-target)
@@ -430,7 +524,9 @@
               (gen:build :rol (result-reg) (gen:cast "int8_t" (gen:cast "unsigned" (int-val b)))))
             (gen:block
               (gen:build :mov (x64:scoped-reg shift-tmp) (gen:method cpp:lowering :memRegUintOp b))
-              (gen:build :rol (result-reg) (gen:call :byteReg (x64:scoped-reg shift-tmp)))))))]))
+              (gen:build :rol (result-reg) (gen:call :byteReg (x64:scoped-reg shift-tmp)))))))]
+    [:wasm
+      (gen:seq (wasm:push-int a) (wasm:push-int b) (gen:build :i32_rotl) (wasm:set-result))]))
 
 (define (lower-bitrrotate-uint a b)
   (case (current-target)
@@ -459,7 +555,9 @@
               (gen:build :ror (result-reg) (gen:cast "int8_t" (gen:cast "unsigned" (int-val b)))))
             (gen:block
               (gen:build :mov (x64:scoped-reg shift-tmp) (gen:method cpp:lowering :memRegUintOp b))
-              (gen:build :ror (result-reg) (gen:call :byteReg (x64:scoped-reg shift-tmp)))))))]))
+              (gen:build :ror (result-reg) (gen:call :byteReg (x64:scoped-reg shift-tmp)))))))]
+    [:wasm
+      (gen:seq (wasm:push-int a) (wasm:push-int b) (gen:build :i32_rotr) (wasm:set-result))]))
 
 (define (lower-bitcountlz-uint a)
   (case (current-target)
@@ -480,7 +578,9 @@
           (gen:build :jmp exit)
           (gen:build :setLabel zero)
           (gen:build :mov (result-reg) 32)
-          (gen:build :setLabel exit)))]))
+          (gen:build :setLabel exit)))]
+    [:wasm
+      (gen:seq (wasm:push-int a) (gen:build :i32_clz) (wasm:set-result))]))
 
 (define (lower-bitcountrz-uint a)
   (case (current-target)
@@ -501,4 +601,6 @@
           (gen:build :jmp exit)
           (gen:build :setLabel zero)
           (gen:build :mov (result-reg) 32)
-          (gen:build :setLabel exit)))]))
+          (gen:build :setLabel exit)))]
+    [:wasm
+      (gen:seq (wasm:push-int a) (gen:build :i32_ctz) (wasm:set-result))]))
