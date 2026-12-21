@@ -9,6 +9,7 @@
 #include "lfunc.h"
 #include "lobject.h"
 #include "lstring.h"
+#include "ltag.h"
 #include "lvector.h"
 
 #include "lgc.h"
@@ -975,6 +976,13 @@ static int loadsafe(
 
                 luaR_buildpositions(L, lco, hasPrimaryInit && !lco->istrait);
 
+                // Luwu Tags (rfcs/tags.md): its field is the first property, when it has one
+                if (shapeFlags & LBC_CLASSSHAPE_TAG)
+                {
+                    TString* field = numProperties > 0 ? lco->offsettomember[0] : NULL;
+                    lco->tagid = luaY_register(L, lco->name, field, lco, /* pinned= */ false);
+                }
+
                 luaR_sealclassshape(L, lco);
                 setclassvalue(L, &p->k[j], lco);
                 break;
@@ -1005,6 +1013,18 @@ static int loadsafe(
 
                 if (!luaZ_fromdecimal(L, &p->k[j], getstr(strings.data[sid - 1])))
                     LUAU_ASSERT(!"A bigint constant must be written in decimal");
+                break;
+            }
+
+            case LBC_CONSTANT_TAG:
+            {
+                // Luwu Tags (rfcs/tags.md): loading a chunk declares its bodyless tags, each load anew. The
+                // constant is the tag without a payload.
+                uint32_t nameid = readVarInt(data, size, offset);
+                LUAU_ASSERT(nameid >= 1 && nameid <= strings.count);
+
+                int id = luaY_register(L, strings.data[nameid - 1], NULL, NULL, /* pinned= */ false);
+                luaY_settag(L, &p->k[j], id, NULL);
                 break;
             }
 
