@@ -1454,6 +1454,32 @@ void ConstraintGenerator::checkDeclaredTypeName(const AstClassProperty& property
         reportError(location, GenericError{format("'__type' ends in '%s', but the class is '%s'; end it in '%s'", name.c_str(), className.c_str(), className.c_str())});
 }
 
+// Luwu Classes (rfcs/classes): gives every annotation in a class that gets no types the error type. Constraint generation
+// skips such a class's body, but TypeChecker2 still looks up each annotation in it.
+struct UncheckedClassAnnotations : AstVisitor
+{
+    Module& module;
+    NotNull<BuiltinTypes> builtinTypes;
+
+    UncheckedClassAnnotations(Module& module, NotNull<BuiltinTypes> builtinTypes)
+        : module(module)
+        , builtinTypes(builtinTypes)
+    {
+    }
+
+    bool visit(AstType* ty) override
+    {
+        module.astResolvedTypes[ty] = builtinTypes->errorType;
+        return true;
+    }
+
+    bool visit(AstTypePack* tp) override
+    {
+        module.astResolvedTypePacks[tp] = builtinTypes->errorTypePack;
+        return true;
+    }
+};
+
 // Luwu Classes (rfcs/classes): the types of a class, created before any statement of its block is checked so that code
 // above the class can refer to it. `declared` is a `declare class` (rfcs/declare-statements.md), which gets the same
 // types and no value.
@@ -1476,6 +1502,9 @@ void ConstraintGenerator::prototypeClass(
             scope->bindings[classDecl->name->name] = Binding{builtinTypes->errorType, classDecl->location};
             scope->lvalueTypes[dfg->getDef(classDecl->name)] = builtinTypes->errorType;
         }
+
+        UncheckedClassAnnotations unchecked{*module, builtinTypes};
+        classDecl->visit(&unchecked);
         return;
     }
     typeNameLocations[declName] = classDecl->location;
@@ -1513,7 +1542,7 @@ void ConstraintGenerator::prototypeClass(
     DenseHashMap<AstName, TypeId> memberTypes{AstName{""}};
     DenseHashMap<AstName, TypeId> staticMemberTypes{AstName{""}};
     DenseHashMap<AstName, TypeId> scopedMemberTypes{AstName{""}};
-    DenseHashMap<AstName, TypeId> classValueMethodTypes{AstName{""}};
+    DenseHashMap<const AstExprFunction*, TypeId> classValueMethodTypes{nullptr};
     DenseHashMap<AstName, TypeId> valueMetamethodTypes{AstName{""}};
     // Luwu Traits (rfcs/classes/traits.md): a trait's members only implementing classes' values read (TraitInfo::classesOnlyProps)
     ExternType::Props classesOnlyProps;
@@ -1710,7 +1739,7 @@ void ConstraintGenerator::prototypeClass(
                         Property classValueProp = prop;
                         TypeId classValueTy = arena->addType(BlockedType{});
                         classValueProp.readTy = classValueTy;
-                        classValueMethodTypes[method.functionName] = classValueTy;
+                        classValueMethodTypes[method.function] = classValueTy;
                         staticProps[method.functionName.value] = classValueProp;
                     }
                     else if (readableThroughClass)
@@ -4638,7 +4667,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     propagateDeprecatedAttributeToConstraint(generalizationV, method.function);
                     GeneralizationConstraint gc = *get_if<GeneralizationConstraint>(&generalizationV);
 
-                    TypeId* classValueMethodTy = classDeclRecord->classValueMethodTypes.find(method.functionName);
+                    TypeId* classValueMethodTy = classDeclRecord->classValueMethodTypes.find(method.function);
                     if (classValueMethodTy)
                     {
                         gc.classValueMethodType = *classValueMethodTy;
@@ -7994,6 +8023,10 @@ void ConstraintGenerator::bindDeclaration(AstName name, TypeId declaredTy)
 {
     TypeId* placeholder = hoistedDeclarations.find(name);
     if (!placeholder)
+        return;
+
+    // a second declaration of the same name finds the placeholder already bound
+    if (follow(*placeholder) != *placeholder)
         return;
 
     auto blocked = get<BlockedType>(*placeholder);
