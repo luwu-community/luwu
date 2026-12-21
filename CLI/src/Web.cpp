@@ -3,6 +3,8 @@
 #include "lualib.h"
 #include "luacode.h"
 
+#include "Luau/CodeGen.h"
+
 #include "Luau/Common.h"
 #include "Luau/Frontend.h"
 #include "Luau/BuiltinDefinitions.h"
@@ -61,8 +63,29 @@ struct DemoConfigResolver : Luau::ConfigResolver
     Luau::Config defaultConfig;
 };
 
+// Native code generation: off unless the page opts in with setNativeCodegen(1), and then only where the engine supports it
+static bool nativeCodegen = false;
+
+static bool useNativeCodegen()
+{
+    return nativeCodegen && Luau::CodeGen::isSupported();
+}
+
+extern "C" void setNativeCodegen(int enabled)
+{
+    nativeCodegen = enabled != 0;
+}
+
+extern "C" int isNativeCodegenSupported()
+{
+    return Luau::CodeGen::isSupported() ? 1 : 0;
+}
+
 static void setupState(lua_State* L)
 {
+    if (useNativeCodegen())
+        Luau::CodeGen::create(L);
+
     luaL_openlibs(L);
 
     luaL_sandbox(L);
@@ -74,6 +97,10 @@ static std::string runCode(lua_State* L, const std::string& source)
     char* bytecode = luwu_compile(source.data(), source.length(), nullptr, &bytecodeSize);
     int result = luau_load(L, "=stdin", bytecode, bytecodeSize, 0);
     free(bytecode);
+
+    // Functions the code generator can't compile stay interpreted
+    if (result == 0 && useNativeCodegen())
+        Luau::CodeGen::compile(L, -1, Luau::CodeGen::CompilationOptions{});
 
     if (result != 0)
     {

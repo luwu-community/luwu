@@ -3,6 +3,7 @@
 
 #include "Luau/AssemblyBuilderA64.h"
 #include "Luau/AssemblyBuilderX64.h"
+#include "Luau/AssemblyBuilderWasm.h"
 #include "Luau/CodeGen.h"
 #include "Luau/IrBuilder.h"
 #include "Luau/IrDump.h"
@@ -17,11 +18,14 @@
 #include "EmitCommon.h"
 #include "IrLoweringA64.h"
 #include "IrLoweringX64.h"
+#include "IrLoweringWasm.h"
+#include "IrValidation.h"
 
 #include "lobject.h"
 #include "lstate.h"
 
 #include <algorithm>
+#include <type_traits>
 #include <vector>
 
 LUAU_FASTFLAG(DebugCodegenOptSize)
@@ -339,6 +343,7 @@ inline bool lowerIr(
 )
 {
     optimizeMemoryOperandsX64(ir.function);
+    verifyIr(ir.function, IrValidationTarget::X64, "optimizeMemoryOperandsX64");
 
     X64::IrLoweringX64 lowering(logger, build, helpers, ir.function, stats);
 
@@ -361,6 +366,45 @@ inline bool lowerIr(
     return lowerImpl(logger, build, lowering, ir.function, sortedBlocks, proto ? proto->bytecodeid : 0, options);
 }
 
+inline bool lowerIr(
+    LogBuilder* logger,
+    Wasm::AssemblyBuilderWasm& build,
+    IrBuilder& ir,
+    const std::vector<uint32_t>& sortedBlocks,
+    ModuleHelpers& helpers,
+    Proto* proto,
+    AssemblyOptions options,
+    LoweringStats* stats
+)
+{
+    Wasm::IrLoweringWasm lowering(logger, build, helpers, ir.function, stats);
+
+    std::string name = proto ? Luau::format("proto_%d", proto->bytecodeid) : std::string("function");
+
+    if (!lowering.lowerFunction(sortedBlocks, options, proto ? proto->bytecodeid : 0, name.c_str()))
+    {
+        if (stats)
+            stats->loweringErrors++;
+
+        return false;
+    }
+
+    // The runtime enters the function at a bytecode instruction through its segment (~0u: the VM runs the rest)
+    for (size_t i = 0; i < ir.function.bcMapping.size(); ++i)
+        ir.function.bcMapping[i].asmLocation = lowering.entrySegments[i];
+
+    ir.function.entryLocation = lowering.entryFunction;
+    helpers.wasmNumberConstants = lowering.numberConstants;
+
+    return true;
+}
+
+template<typename AssemblyBuilder>
+constexpr IrValidationTarget validationTarget()
+{
+    return std::is_same_v<AssemblyBuilder, X64::AssemblyBuilderX64> ? IrValidationTarget::X64 : IrValidationTarget::A64;
+}
+
 template<typename AssemblyBuilder>
 inline bool lowerFunction(
     IrBuilder& ir,
@@ -378,6 +422,8 @@ inline bool lowerFunction(
 
     if (options.compilationOptions.nopPadding && proto != nullptr)
         ir.function.jitRngState = jitRngSeed(uintptr_t(proto));
+
+    verifyIr(ir.function, validationTarget<AssemblyBuilder>(), "IR building");
 
     killUnusedBlocks(ir.function);
 
@@ -414,6 +460,7 @@ inline bool lowerFunction(
     computeCfgInfo(ir.function);
 
     constPropInBlockChains(ir);
+    verifyIr(ir.function, validationTarget<AssemblyBuilder>(), "constPropInBlockChains");
 
     if (!FFlag::DebugCodegenOptSize)
     {
@@ -427,6 +474,7 @@ inline bool lowerFunction(
         }
 
         createLinearBlocks(ir);
+        verifyIr(ir.function, validationTarget<AssemblyBuilder>(), "createLinearBlocks");
 
         if (stats)
         {
@@ -437,6 +485,7 @@ inline bool lowerFunction(
     }
 
     markDeadStoresInBlockChains(ir);
+    verifyIr(ir.function, validationTarget<AssemblyBuilder>(), "markDeadStoresInBlockChains");
 
     // Recompute the CFG predecessors/successors to match block uses after optimizations
     computeCfgBlockEdges(ir.function);

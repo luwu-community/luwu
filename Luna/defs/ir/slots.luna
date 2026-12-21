@@ -1,0 +1,55 @@
+~ Perform a conditional jump based on cached table node slot matching the actual table node slot for a key
+~ A: pointer (LuaNode)
+~ B: Kn
+~ C: block (if matches)
+~ D: block (if it doesn't)
+(define-ircmd JUMP_SLOT_MATCH
+  (operands [node :pointer] [key :Kn] [match :block] [mismatch-op :block])
+  (class :terminator)
+  (lowering (lower-jump-slot-match node key match mismatch-op)))
+
+~ Try to get pointer to tag method TValue inside the table's metatable or jump if there is no such value or metatable
+~ A: table
+~ B: int (TMS enum)
+~ C: block
+(define-ircmd TRY_CALL_FASTGETTM
+  (operands [table :pointer] [tm :int] [fail :block])
+  (result :pointer)
+  (class :guard)
+  (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: emit:branch-both operand targets a fallback block: can't appear in an exit sync sequence
+  (lowering (lower-try-call-fastgettm table tm fail)))
+
+~ Store an import from constant or the import path
+~ A: Rn (where to store the result)
+~ B: Kn
+~ C: import (import path)
+~ D: unsigned int (pcpos)
+(define-ircmd GET_CACHED_IMPORT
+  (operands [ra :Rn] [k :Kn] [import-id :import] [pc :const-uint])
+  (class :effect)
+  (facts (writes (vm-slot ra)) (reads (heap :env))) ; walking the environment for the import
+  (heap-effects :may-gc :reenters-vm)
+  (lowering (lower-get-cached-import ra k import-id pc)))
+
+~ Guard against cached table node slot not matching the actual table node slot for a key
+~ A: pointer (LuaNode)
+~ B: Kn
+~ C: block/undef
+~ When undef is specified instead of a block, execution is aborted on check failure
+(define-ircmd CHECK_SLOT_MATCH
+  (operands [node :pointer] [key :Kn] [fail :block|:undef])
+  (class :guard)
+  (const-prop
+    (gen:for-each (el (gen:field cp:state :checkSlotMatchCache))
+      (gen:let ([prev (:ref) (cp:instruction (gen:field el :pointer))])
+        ;; the same node and key were checked; what's left is a check that the value isn't nil, unless that's known too
+        (gen:if (gen:&& (gen:== (gen:call :OP_A prev) node) (gen:== (gen:call :OP_B prev) key))
+          (gen:seq
+            (gen:let ([info (:type "uint8_t*") (gen:method (gen:field cp:state :instTag) :find (gen:field node :index))])
+              (gen:if (gen:&& info (gen:!= (gen:deref info) (gen:name :LUA_TNIL))) (gen:set! (gen:field el :knownToNotBeNil) (gen:bool #t))))
+            (gen:if (gen:field el :knownToNotBeNil) (cp:kill) (cp:replace :CHECK_NODE_VALUE node fail))
+            (gen:set! (gen:field el :knownToNotBeNil) (gen:bool #t))
+            (cp:done)))))
+    (gen:if (gen:< (gen:cast "int" (gen:method (gen:field cp:state :checkSlotMatchCache) :size)) (gen:name :FInt::LuauCodeGenReuseSlotLimit))
+            (gen:method (gen:field cp:state :checkSlotMatchCache) :push_back (gen:init-list cpp:index (gen:bool #t)))))
+  (lowering (lower-check-slot-match node key fail)))

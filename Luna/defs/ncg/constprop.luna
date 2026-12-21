@@ -1,0 +1,678 @@
+;; ============================================================================
+;; Constant propagation and folding derived from the facts: ConstPropRules.h and ConstFoldRules.h
+;; ============================================================================
+
+;; ---- ConstPropRules.h --------------------------------------------------------------
+
+;; ---- What constant propagation knows ----------------------------------------------
+;;
+;; ConstPropState's members stay in OptimizeConstProp.cpp. defs/constprop/state.luna says what each one knows and which
+;; events make it forgotten; the invalidations' bodies are generated from that, and so is the choice of invalidation for
+;; a command's writes.
+
+;; What makes constant propagation forget: a write to a heap region, the end of value propagation (a value reused past it
+;; would need a restore location) and user code
+(define %cp-events (append %heap-regions '("values" "user-code")))
+
+;; name: what (establishes (<name> ...)) and (reuses <name> ...) call it; member: the ConstPropState member; per-inst: kept
+;; per SSA value, as a set of instruction indices, rather than as one flag; forgotten-by: event names; reset-to: #f to
+;; clear() the member, else (list <value>) to assign; limit: for a cache of earlier instructions, the FInt bounding its
+;; size; single: it's one earlier instruction's index
+(define-record cp-knowledge (name member per-inst forgotten-by reset-to limit single))
+(define %cp-knowledge nil)
+
+;; A ConstPropState invalidation: it forgets what its events make forgotten and the knowledge it names in also, then
+;; calls the state methods in then
+(define-record cp-invalidation (name events also then))
+(define %cp-invalidations nil)
+
+(define (%cp-knowledge-named name) (find (lambda (k) (equal? (cp-knowledge-name k) name)) %cp-knowledge))
+
+(define (%cp-event-keywords form xs)
+  (map (lambda (x)
+         (unless (and (keyword? x) (member? (%keyword-name x) %cp-events))
+           (syntax-error form (str "Expected an event: :" (string-join %cp-events " :"))))
+         (%keyword-name x))
+       xs))
+
+~ Declares what a ConstPropState member knows, for constant propagation rules and the generated
+~ invalidations.
+~
+~ Syntax:
+~   (define-cp-knowledge NAME member [:per-inst|:single] [(forgotten-by :<event>...)] [(reset-to <value>)]
+~                        [(limit :<FInt>)])
+~
+~ Events are heap regions (:table-array, :buffer-data, ...), :values (value propagation ends) and
+~ :user-code. :per-inst knowledge is a set of SSA instruction indices, so (establishes (NAME a))
+~ names an operand; other knowledge is one flag. The member is cleared with clear(), or assigned
+~ the (reset-to ...) value: #f, or a C++ name like :kInvalidInstIdx. A cache of earlier
+~ instructions that (reuses NAME ...) looks up has a (limit ...) on its size; :single knowledge
+~ is one earlier instruction.
+(define-macro (define-cp-knowledge name member . options)
+  (let* ([form (append (list 'define-cp-knowledge name member) options)]
+         [per-inst (member? :per-inst options)]
+         [single (member? :single options)]
+         [lists (filter pair? options)]
+         [clause (lambda (head) (find (lambda (o) (equal? (first o) head)) lists))]
+         [forgotten (clause 'forgotten-by)]
+         [reset (clause 'reset-to)]
+         [limit (clause 'limit)])
+    (unless (and (symbol? name) (symbol? member)) (syntax-error form "(define-cp-knowledge NAME member ...)"))
+    (for-each (lambda (o)
+                (unless (or (member? o '(:per-inst :single)) (and (pair? o) (member? (first o) '(forgotten-by reset-to limit))))
+                  (syntax-error o "define-cp-knowledge takes :per-inst, :single, (forgotten-by :<event>...), (reset-to <value>) and (limit :<FInt>)")))
+              options)
+    (when (%cp-knowledge-named name) (syntax-error form (str "Duplicate define-cp-knowledge " name)))
+    (when (and reset (not (and (= (length reset) 2) (or (equal? (second reset) #f) (keyword? (second reset))))))
+      (syntax-error reset "(reset-to #f) or (reset-to :<C++ name>)"))
+    (when (and limit (not (and (= (length limit) 2) (keyword? (second limit))))) (syntax-error limit "(limit :<FInt>)"))
+    (when (and limit (or per-inst single)) (syntax-error form "A cache with a (limit ...) isn't :per-inst or :single"))
+    `(set! %cp-knowledge (append %cp-knowledge (list (make-cp-knowledge ',name ',member ,per-inst
+                                                                        ',(if forgotten (%cp-event-keywords forgotten (rest forgotten)) nil)
+                                                                        ',(and reset (list (second reset)))
+                                                                        ',(and limit (%keyword-name (second limit))) ,single))))))
+
+~ Declares a ConstPropState invalidation, whose body is generated: it forgets the knowledge its
+~ events make forgotten, and the knowledge (also ...) names, then calls the (then ...) methods.
+~
+~ Syntax:
+~   (define-cp-invalidation NAME :<event>... [(also <knowledge>...)] [(then :<method>...)])
+(define-macro (define-cp-invalidation name . options)
+  (let* ([form (cons 'define-cp-invalidation (cons name options))]
+         [events (filter keyword? options)]
+         [lists (filter pair? options)]
+         [clause (lambda (head) (let ([c (find (lambda (o) (equal? (first o) head)) lists)]) (if c (rest c) nil)))])
+    (unless (symbol? name) (syntax-error form "(define-cp-invalidation NAME :<event>... ...)"))
+    (for-each (lambda (o) (unless (or (keyword? o) (and (pair? o) (member? (first o) '(also then))))
+                            (syntax-error o "define-cp-invalidation takes events, (also <knowledge>...) and (then :<method>...)")))
+              options)
+    (for-each (lambda (k) (unless (%cp-knowledge-named k) (syntax-error form (str "(also " k ") names no define-cp-knowledge")))) (clause 'also))
+    `(set! %cp-invalidations (append %cp-invalidations (list (make-cp-invalidation ',name ',(%cp-event-keywords form events) ',(clause 'also)
+                                                                                    ',(map %keyword-name (clause 'then))))))))
+
+;; The knowledge an invalidation forgets, in declaration order
+(define (%cp-forgotten inv)
+  (filter (lambda (k) (or (any? (lambda (e) (member? e (cp-invalidation-events inv))) (cp-knowledge-forgotten-by k))
+                          (member? (cp-knowledge-name k) (cp-invalidation-also inv))))
+          %cp-knowledge))
+
+(define (%cp-forget-statement k)
+  (let ([member (gen:field cp:state (cp-knowledge-member k))] [reset (cp-knowledge-reset-to k)])
+    (cond [(not reset) (gen:method member :clear)]
+          [(first reset) (gen:set! member (gen:name (first reset)))]
+          [else (gen:set! member (gen:bool #f))])))
+
+(define (%cp-invalidation-function name statements)
+  (str "template<typename ConstPropState>\nvoid constProp" (string-upcase (substring name 0 1)) (substring name 1 (string-length name))
+       "(ConstPropState& state)\n{\n" (cpp->string (apply gen:seq statements) 1) "\n}\n\n"))
+
+;; The generated invalidation bodies, and constPropForgetAll for ConstPropState::clear()
+(define (%cp-invalidation-functions)
+  (str (apply str (map (lambda (inv)
+                         (%cp-invalidation-function (symbol->string (cp-invalidation-name inv))
+                                                    (append (map %cp-forget-statement (%cp-forgotten inv))
+                                                            (map (lambda (m) (gen:method cp:state (string->keyword m))) (cp-invalidation-then inv)))))
+                       %cp-invalidations))
+       (%cp-invalidation-function "forgetAll" (map %cp-forget-statement %cp-knowledge))))
+
+;; ---- Const prop derived from the facts ------------------------------------------
+;;
+;; A command without a (const-prop ...) clause gets the rule its facts imply: what it writes is forgotten, a pure value
+;; is value-numbered, buffer loads and stores are forwarded, user code (heap-effects :invalidates-safe-env, or reading
+;; (heap :env) outside a safe environment) forgets the heap, Luau code on the native stack (:reenters-vm) forgets
+;; propagated values, an established tag is saved, and a guard whose knowledge is already established is removed.
+
+;; The invalidation for an event: of those listing it, the one forgetting the least. A heap region write isn't user code,
+;; so it never picks an invalidation that's for user code.
+(define (%cp-invalidation-for event)
+  (let ([candidates (filter (lambda (inv) (and (member? event (cp-invalidation-events inv))
+                                               (or (equal? event "user-code") (not (member? "user-code" (cp-invalidation-events inv))))))
+                            %cp-invalidations)])
+    (and (not (null? candidates))
+         (foldl (lambda (best inv) (if (< (length (%cp-forgotten inv)) (length (%cp-forgotten best))) inv best)) (first candidates) (rest candidates)))))
+
+;; Whether invalidation a forgets everything b does
+(define (%cp-covers? a b)
+  (and (all? (lambda (k) (member? k (%cp-forgotten a))) (%cp-forgotten b))
+       (all? (lambda (m) (member? m (cp-invalidation-then a))) (cp-invalidation-then b))))
+
+(define (%cp-operand i) (ir-operand (string->keyword (str "OP_" (substring "ABCDEFG" i (+ i 1))))))
+
+(define (%cp-count c)
+  (cases fact-count c
+    [(none) (error "A register range needs a count")]
+    [(literal n) n]
+    [(int-operand op) (gen:method cp:function :intOp (%cp-operand op))]
+    [(uint-operand op) (gen:method cp:function :uintOp (%cp-operand op))]
+    [(low-byte op) (gen:& (gen:method cp:function :intOp (%cp-operand op)) 255)]))
+
+;; The VM register op (an operand index) names, offset registers on
+(define (%cp-vm-register op offset)
+  (if (= offset 0)
+      (%cp-operand op)
+      (gen:call :IrOp (gen:field (%cp-operand op) :kind) (gen:+ (gen:call :vmRegOp (%cp-operand op)) offset))))
+
+;; Updating the tags (sets-tag ...) facts say a command leaves in registers; their writes already invalidated them, so the
+;; versions stay
+(define (%cp-set-tag-statements memory)
+  (map (lambda (f)
+         (let ([r (%vm-register (fact-location f))])
+           (gen:method cp:state :updateTag (%cp-vm-register (first r) (second r))
+                       (gen:name (string->keyword (str "LUA_T" (string-upcase (record-ref f 'tag))))))))
+       (filter fact:sets-tag? memory)))
+
+;; Forgetting what a write to a VM location changed, or #f when const prop doesn't track it. Known counts forget
+;; register by register: invalidate raises maxReg, while a range skips registers above it whose loads were recorded.
+(define (%cp-forget-vm cmd l)
+  (let* ([base (lambda (op offset) (let ([r (gen:call :vmRegOp (%cp-operand op))]) (if (= offset 0) r (gen:+ r offset))))]
+         [one (lambda (op offset)
+                (gen:method cp:state :invalidate
+                            (if (= offset 0) (%cp-operand op) (gen:call :IrOp (gen:field (%cp-operand op) :kind) (base op offset)))))])
+    (cases location l
+      [(tvalue op _ field)
+       (cond [(tvalue-field:extra? field) #f] ; const prop tracks tags and values only
+             [(%only-kinds? (%operand-at cmd op) '("Rn")) (gen:method cp:state :invalidate (%cp-operand op))]
+             [else (gen:if (gen:== (gen:field (%cp-operand op) :kind) (gen:enum :IrOpKind :VmReg))
+                           (gen:method cp:state :invalidate (%cp-operand op)))])]
+      [(vm-slot op offset) (one op offset)]
+      [(vm-slots op offset count)
+       (cond [(not (fact-count:literal? count)) (gen:method cp:state :invalidateRegisterRange (base op offset) (%cp-count count))]
+             [(= (record-ref count 'n) -1) (gen:method cp:state :invalidateRegistersFrom (base op offset))]
+             [else (apply gen:seq (map (lambda (i) (one op (+ offset i))) (range 0 (record-ref count 'n))))])]
+      [(varargs _ _) (error "(varargs ...) can only be read")]
+      [else (error "Not a VM location:" l)])))
+
+;; The ConstPropState invalidations events need, without ones another of them covers; who names what has them, for errors
+(define (%cp-events-invalidations who events)
+  (let* ([invs (map (lambda (e)
+                      (or (%cp-invalidation-for e)
+                          (error (str who " writes (heap :" e "), which const prop can't derive an invalidation for; "
+                                      "add a (const-prop ...) rule"))))
+                    events)]
+         [unique (reverse (foldl (lambda (acc inv) (if (member? inv acc) acc (cons inv acc))) nil invs))])
+    (map (lambda (inv) (symbol->string (cp-invalidation-name inv)))
+         (filter (lambda (inv) (not (any? (lambda (other) (and (not (equal? other inv)) (%cp-covers? other inv))) unique))) unique))))
+
+;; The ConstPropState invalidations a command's heap writes, user code and Luau code on the native stack need, without
+;; ones another of them covers
+(define (%cp-heap-invalidations cmd memory)
+  (let* ([regions (map (lambda (f) (record-ref (fact-location f) 'region))
+                       (filter (lambda (f) (and (fact:writes? f) (location:heap? (fact-location f)))) memory))]
+         [effects (ircmd-heap-effects cmd)]
+         ;; values kept across Luau code run on the native stack have no restore location
+         [events (append regions (if (member? "invalidates-safe-env" effects) '("user-code") nil) (if (member? "reenters-vm" effects) '("values") nil))])
+    (%cp-events-invalidations (ircmd-name cmd) events)))
+
+;; A :value command whose only fact is reading a (buffer ...) location: its result is what that location holds
+(define (%buffer-load? cmd)
+  (let ([variants (facts-variants (ircmd-facts cmd))])
+    (and (equal? (ircmd-class cmd) "value") (= (length variants) 1)
+         (let ([memory (fact-variant-facts (first variants))])
+           (and (= (length memory) 1) (fact:reads? (first memory)) (location:buffer? (fact-location (first memory))))))))
+
+(define (%buffer-load-format cmd) (record-ref (fact-location (first (fact-variant-facts (first (facts-variants (ircmd-facts cmd)))))) 'format))
+
+;; The load that reads back what a store of this format wrote
+(define (%buffer-load-of cmd format)
+  (let ([loads (filter (lambda (c) (and (%buffer-load? c) (equal? (%buffer-load-format c) format))) %ircmds)])
+    (unless (= (length loads) 1)
+      (error (str (ircmd-name cmd) " writes a (buffer ... :" format ") location, which needs exactly one load of that format to "
+                  "forward the store to; there " (if (null? loads) "is none" (str "are " (string-join (map (lambda (c) (str (ircmd-name c))) loads) ", "))))))
+    (first loads)))
+
+;; Buffer loads and stores, which ConstPropState forwards by offset: the buffer pointer and offset come first, then the
+;; :tag operand saying what the pointer points into
+(define (%cp-buffer-access cmd f)
+  (let* ([l (fact-location f)] [tag (if (fact:reads? f) 2 3)])
+    (unless (and (= (record-ref l 'op) 0) (= (record-ref l 'offset-op) 1) (> (length (ircmd-operands cmd)) tag)
+                 (%only-kinds? (%operand-at cmd tag) '("tag")))
+      (error (str (ircmd-name cmd) ": buffer const prop takes the pointer, the offset and " (if (fact:reads? f) "" "the value, then ")
+                  "the :tag operand, in that order")))
+    (if (fact:reads? f)
+        (gen:method cp:state :substituteOrRecordBufferLoad cp:block cpp:index cpp:inst (%buffer-format-size (record-ref l 'format)))
+        (gen:method cp:state :forwardBufferStoreToLoad cpp:inst (gen:enum :IrCmd (ircmd-name (%buffer-load-of cmd (record-ref l 'format))))
+                    (%buffer-format-size (record-ref l 'format))))))
+
+;; Reading the environment outside a safe environment can run __index metamethods
+(define (%cp-reads-env? memory)
+  (any? (lambda (f) (and (fact:reads? f) (location:heap? (fact-location f)) (equal? (record-ref (fact-location f) 'region) "env"))) memory))
+
+;; What the command establishes once it's done: the tag of an operand it writes
+(define (%cp-establishes cmd)
+  (let* ([facts (ircmd-facts cmd)] [of (facts-establishes-tag-of facts)] [tag (facts-establishes-tag facts)])
+    (cond [(< of 0) nil]
+          [(string? tag) (list (gen:method cp:state :saveTag (%cp-operand of) (gen:name (string->keyword (str "LUA_T" (string-upcase tag))))))]
+          [else (error (str (ircmd-name cmd) " establishes a tag from an operand, which const prop can't derive yet; add a (const-prop ...) rule"))])))
+
+;; The statements one facts variant implies: VM writes (what may be written, else what is written), buffer loads and
+;; stores, then heap
+(define (%cp-variant-statements cmd memory)
+  (let* ([any-may-write (any? fact:may-write? memory)]
+         [vm (filter (lambda (f) (and (if any-may-write (fact:may-write? f) (fact:writes? f)) (%vm-fact? f))) memory)]
+         [buffer (filter (lambda (f) (and (location:buffer? (fact-location f))
+                                          (or (fact:writes? f) (and (fact:reads? f) (%buffer-load? cmd)))))
+                         memory)])
+    (let* ([names (%cp-heap-invalidations cmd memory)]
+           [heap (map (lambda (n) (gen:method cp:state (string->keyword n))) names)])
+      (append (filter (lambda (x) x) (map (lambda (f) (%cp-forget-vm cmd (fact-location f))) vm))
+              (map (lambda (f) (%cp-buffer-access cmd f)) buffer)
+              (if (and (%cp-reads-env? memory) (not (member? "invalidateUserCall" names)))
+                  (list (gen:if (gen:! (gen:field cp:state :inSafeEnv)) (gen:method cp:state :invalidateUserCall) (apply gen:seq heap)))
+                  heap)
+              (%cp-set-tag-statements memory)))))
+
+;; Merges condition lists that differ only in X against (not X), so a branch tests just what tells it apart
+(define (%cp-merge-two a b)
+  (and (= (length a) (length b))
+       (let loop ([a a] [b b] [out nil] [merged #f])
+         (cond [(null? a) (and merged (reverse out))]
+               [(equal? (first a) (first b)) (loop (rest a) (rest b) (cons (first a) out) merged)]
+               [(and (not merged) (or (equal? (first b) (list 'not (first a))) (equal? (first a) (list 'not (first b)))))
+                (loop (rest a) (rest b) out #t)]
+               [else #f]))))
+
+(define (%cp-merge-conditions lists)
+  (let search ([xs lists])
+    (if (null? xs)
+        lists
+        (let inner ([ys (rest xs)])
+          (if (null? ys)
+              (search (rest xs))
+              (let ([merged (%cp-merge-two (first xs) (first ys))])
+                (if merged
+                    (%cp-merge-conditions (cons merged (filter (lambda (l) (not (or (equal? l (first xs)) (equal? l (first ys))))) lists)))
+                    (inner (rest ys)))))))))
+
+(define (%cp-condition cmd lists)
+  (let ([conj (lambda (cs) (if (= (length cs) 1) (%condition-code cmd (first cs)) (apply gen:&& (map (lambda (c) (%condition-code cmd c)) cs))))])
+    (if (= (length lists) 1) (conj (first lists)) (apply gen:|| (map conj lists)))))
+
+
+~ The const-prop rule a command's facts imply, as C++ code: what (const-prop ...) replaces.
+(define (derived-const-prop cmd)
+  (%cp-simplified cmd (%cp-base-rule cmd)))
+
+;; The rule with what simplifies the command first: operands are narrowed to the bits it reads and replaced by what
+;; (simplifies-operand ...) says, then the first (simplifies ...) rule that holds applies, or else base does
+(define (%cp-simplified cmd base)
+  (let* ([facts (ircmd-facts cmd)]
+         [narrowed (map (lambda (r)
+                          (let* ([op (%cp-operand (first r))] [d (%gen-decl (str "low" (substring "ABCDEFG" (first r) (+ (first r) 1))) "IrOp" #f
+                                                                             (gen:call :constPropLowBitsSource cp:function op (gen:int (second r))) nil)])
+                            (gen:block d (gen:if (gen:!= (%gen-local d) op) (gen:call :replace cp:function op (%gen-local d))))))
+                        (facts-reads-low-bits facts))]
+         [operands (map (lambda (o)
+                          (set! %cx-decls nil)
+                          (let ([chain (%cx-chain (%cx-rule-clauses cmd 'prop (second o) (first o) #f) #f)])
+                            (apply gen:block (append (map second %cx-decls) (list chain)))))
+                        (facts-operand-simplifies facts))]
+         [simplifies (facts-simplifies facts)]
+         [main (if (and simplifies (not (first simplifies)))
+                   (begin (set! %cx-decls nil)
+                          (let* ([base (if (equal? (cpp->string base) "") #f base)] [clauses (%cx-rule-clauses cmd 'prop (second simplifies) #f base)])
+                            (apply %gen-let-body (map second %cx-decls) (list (%cx-chain clauses base)))))
+                   base)])
+    (if (and (null? narrowed) (null? operands)) main (apply gen:seq (append narrowed operands (list main))))))
+
+(define (%cp-base-rule cmd)
+  (cond [(equal? (ircmd-class cmd) "pseudo") (%cp-pseudo cmd)]
+        [(facts-pure (ircmd-facts cmd)) (gen:seq (cp:value-number))]
+        [(facts-knows (ircmd-facts cmd)) (%cp-knowing cmd)]
+        [(facts-condition (ircmd-facts cmd)) (%cp-conditional cmd)]
+        [(facts-reuses (ircmd-facts cmd)) (%cp-reusing cmd)]
+        [(null? (%cp-establishes cmd)) (%cp-forget cmd)]
+        [else (apply gen:seq (cons (%cp-forget cmd) (%cp-establishes cmd)))]))
+
+;; A pseudo-instruction does nothing, but (kills ...) and (used-at-exit ...) mark the registers dead or used again, which
+;; makes a store repeating a dead register's value a MARK_USED instead of nothing (Luwu: from upstream's LuauCodegenMarkUsed,
+;; 0.745)
+(define (%cp-pseudo cmd)
+  (apply gen:seq
+         (filter-map (lambda (f)
+                       (and (or (fact:kills? f) (fact:used-at-exit? f))
+                            (let* ([l (fact-location f)] [r (%vm-register l)]
+                                   [start (let ([reg (gen:call :vmRegOp (%cp-operand (first r)))]) (if (= (second r) 0) reg (gen:+ reg (second r))))]
+                                   [count (if (location:vm-slots? l) (%cp-count (record-ref l 'count)) 1)])
+                              (gen:method cp:state :markRegistersDead start count (gen:bool (fact:kills? f))))))
+                     (apply append (map fact-variant-facts (facts-variants (ircmd-facts cmd)))))))
+
+;; A command establishing knowledge is redundant once that's known, and is removed; otherwise it records the knowledge
+;; and does what its facts say
+(define (%cp-knowing cmd)
+  (let* ([knows (facts-knows (ircmd-facts cmd))] [k (%cp-knowledge-named (first knows))] [op (second knows)]
+         [member (gen:field cp:state (cp-knowledge-member k))]
+         [key (and (>= op 0) (gen:field (%cp-operand op) :index))]
+         [fail (find (lambda (i) (any? (lambda (kind) (member? kind '("block" "vmexit"))) (operand-kinds (%operand-at cmd i))))
+                     (range 0 (length (ircmd-operands cmd))))]
+         [then (filter (lambda (c) (not (equal? (cpp->string c) ""))) (cons (%cp-forget cmd) (%cp-establishes cmd)))]
+         [body (gen:if (if key (gen:method member :contains key) member)
+                       (if fail (cp:remove-guard (%cp-operand fail)) (cp:remove-guard))
+                       (apply gen:seq (cons (if key (gen:method member :insert key) (gen:set! member (gen:bool #t))) then)))])
+    ;; knowledge per SSA value needs the operand to be one, which a substitution might have changed
+    (cond [(not key) body]
+          [(null? then) (gen:if (gen:== (gen:field (%cp-operand op) :kind) (gen:enum :IrOpKind :Inst)) body)]
+          [else (error (str (ircmd-name cmd) " establishes " (cp-knowledge-name k) " of an operand and its facts say more, "
+                            "which const prop can't derive yet; add a (const-prop ...) rule"))])))
+
+;; A condition compiled for const prop: (list decls known value learn). decls declare the locals the rest read, known
+;; tests that the condition's value is known, value is that value, and learn is what a passing check teaches when it's
+;; not known.
+(define (%cp-condition-parts cmd condition)
+  (let* ([compiled (%cx-compile cmd 'prop condition)] [e (second compiled)]
+         [operand (lambda (y) (and (symbol? y) (%operand-index cmd y)))]
+         [learn-from (lambda (a b) (list (gen:method cp:state :learnTag (%cp-operand a) (gen:method cp:function :tagOp (%cp-operand b)))))]
+         ;; a passing (tag= a b) makes the tag known when the other side is a constant
+         [learn (if (and (equal? (first condition) 'tag=) (operand (second condition)) (operand (nth condition 2)))
+                    (let ([a (operand (second condition))] [b (operand (nth condition 2))])
+                      (cond [(%cx-const-only? cmd b) (learn-from a b)]
+                            [(%cx-const-only? cmd a) (learn-from b a)]
+                            [else nil]))
+                    nil)])
+    (list (first compiled) (%cx-test-or (cx-known e)) (cx-value e) learn)))
+
+;; What a command with a condition fact becomes once the condition's value is known
+(define (%cp-condition-fold kind value targets remove-guard)
+  (case kind
+    [("checks") (gen:if value remove-guard (cp:jump (first targets)))]
+    [("branches") (gen:if value (cp:jump (first targets)) (cp:jump (second targets)))]
+    [("selects") (gen:if value (cp:substitute (first targets)) (cp:substitute (second targets)))]))
+
+;; A command with a condition fact: a known condition folds it, and a check that can't be folded teaches its condition
+(define (%cp-conditional cmd)
+  (let* ([fact (facts-condition (ircmd-facts cmd))] [kind (first fact)] [targets (map %cp-operand (drop fact 2))]
+         [parts (%cp-condition-parts cmd (second fact))]
+         [known (second parts)] [value (nth parts 2)] [learn (nth parts 3)]
+         [fold (%cp-condition-fold kind value targets (cp:remove-guard (first targets)))]
+         [rest (filter (lambda (c) (not (equal? (cpp->string c) ""))) (list (%cp-forget cmd)))])
+    (apply %gen-let-body (first parts)
+           (cons (if (null? learn) (gen:if known fold) (gen:if known fold (apply gen:seq learn))) rest))))
+
+;; The case of constPropLowBitsOperand for a command with (keeps-low-bits ...): op becomes the first operand whose low bits
+;; its result keeps, as many as the reader needs
+(define (%cp-low-bits-case cmd)
+  (set! %cx-decls nil)
+  (%cx-reading-from (gen:name :src)
+    (lambda ()
+      (let ([clauses (map (lambda (k)
+                            (let ([e (%cx-as (%cx cmd 'fold nil (second k)) 'i32 (list 'keeps-low-bits (second k)))])
+                              (list (%cx-test-or (%cx-and-known (cx-known e) (list (gen:>= (cx-value e) (gen:name :bits)))))
+                                    (gen:set! (gen:name :op) (%cx-op-code (first k))))))
+                          (facts-keeps-low-bits (ircmd-facts cmd)))])
+        (cpp->string (apply %gen-let-body (map second %cx-decls) (list (%cx-chain clauses #f))) 2)))))
+
+;; constPropLowBitsSource, which (reads-low-bits ...) narrows an operand with
+(define (%cp-low-bits-functions)
+  (let ([keepers (filter (lambda (c) (not (null? (facts-keeps-low-bits (ircmd-facts c))))) %ircmds)])
+    (str "// The operand of src whose low `bits` bits its result has, by the commands' (keeps-low-bits ...); op itself when there's none\n"
+         "inline IrOp constPropLowBitsOperand(IrFunction& function, IrInst& src, IrOp op, int bits)\n{\n    switch (src.cmd)\n    {\n"
+         (apply str (map %fold-case (%group-by-text (map (lambda (c) (cons (%name-of c) (with-error-context (str "printing the low bits " (%name-of c) " keeps")
+                                                                                                             (lambda () (%cp-low-bits-case c)))))
+                                                         keepers))))
+         "    default:\n        break;\n    }\n    return op;\n}\n\n"
+         "// The earliest value whose low `bits` bits are those of op, for a command that reads only those (reads-low-bits ...)\n"
+         "inline IrOp constPropLowBitsSource(IrFunction& function, IrOp op, int bits)\n{\n"
+         "    while (IrInst* src = function.asInstOp(op))\n    {\n"
+         "        IrOp next = constPropLowBitsOperand(function, *src, op, bits);\n\n"
+         "        if (next == op)\n            break;\n\n"
+         "        op = next;\n    }\n\n    return op;\n}\n\n")))
+
+;; The commands with (reuses <name> ...), or also (records <name> ...) when recorders? is true
+(define (%cp-reuse-commands name recorders?)
+  (filter (lambda (c) (let ([r (facts-reuses (ircmd-facts c))])
+                        (and r (equal? (second r) name) (or recorders? (equal? (first r) "reuses")))))
+          %ircmds))
+
+(define (%cp-camel name)
+  (apply str (map (lambda (part) (str (string-upcase (substring part 0 1)) (substring part 1))) (string-split (symbol->string name) "-"))))
+
+(define (%cp-matcher-name k) (str "constPropReuses" (%cp-camel (cp-knowledge-name k))))
+
+;; Whether prev, recorded by recorder, has the same key as inst, from lookup, and covers it
+(define (%cp-reuse-match lookup recorder several-recorders?)
+  (let* ([r (facts-reuses (ircmd-facts recorder))] [l (facts-reuses (ircmd-facts lookup))]
+         [prev (gen:name :prev)]
+         [letter (lambda (i) (substring "ABCDEFG" i (+ i 1)))]
+         [prev-op (lambda (i) (gen:call (string->keyword (str "OP_" (letter i))) prev))]
+         [flag (lambda (x op i) (gen:&& (gen:call (string->keyword (str "HAS_OP_" (letter i))) x) (gen:!= (gen:method cp:function :uintOp op) (gen:int 0))))])
+    (unless (= (length (nth r 2)) (length (nth l 2)))
+      (error (str (ircmd-name lookup) " and " (ircmd-name recorder) " key " (second l) " with different numbers of operands")))
+    (unless (or (null? (nth l 3)) (equal? lookup recorder))
+      (error (str (ircmd-name lookup) " (covers ...) an operand " (ircmd-name recorder) " doesn't have")))
+    (apply gen:&& (append (if several-recorders? (list (gen:== (gen:field prev :cmd) (gen:enum :IrCmd (ircmd-name recorder)))) nil)
+                          (map (lambda (pair)
+                                 (gen:== (if (equal? (first pair) 'result) (gen:call :IrOp (gen:enum :IrOpKind :Inst) (gen:name :prevIdx)) (prev-op (first pair)))
+                                         (%cp-operand (second pair))))
+                               (zip (nth r 2) (nth l 2)))
+                          ;; an earlier one serves only if its flag is set when this one's is
+                          (map (lambda (i) (gen:|| (gen:! (flag cpp:inst (%cp-operand i) i)) (flag prev (prev-op i) i))) (nth l 3))))))
+
+;; The matcher of a cache that commands reuse: whether inst can reuse prev, an earlier instruction recorded in it
+(define (%cp-matcher k)
+  (let* ([lookups (%cp-reuse-commands (cp-knowledge-name k) #f)] [recorders (%cp-reuse-commands (cp-knowledge-name k) #t)]
+         [one (lambda (lookup) (apply gen:|| (map (lambda (r) (%cp-reuse-match lookup r (> (length recorders) 1))) recorders)))]
+         [expr (if (= (length lookups) 1)
+                   (one (first lookups))
+                   (apply gen:|| (map (lambda (l) (gen:&& (gen:== (gen:field cpp:inst :cmd) (gen:enum :IrCmd (ircmd-name l))) (one l))) lookups)))])
+    (str "// Whether inst can reuse prev, an earlier instruction in ConstPropState::" (cp-knowledge-member k) "\n"
+         "inline bool " (%cp-matcher-name k) "(IrFunction& function, IrInst& inst, IrInst& prev, uint32_t prevIdx)\n{\n"
+         "    return " (cpp->string expr) ";\n}\n\n")))
+
+(define (%cp-matchers)
+  (apply str (map %cp-matcher (filter (lambda (k) (and (cp-knowledge-limit k) (not (null? (%cp-reuse-commands (cp-knowledge-name k) #f)))))
+                                      %cp-knowledge))))
+
+;; A command reusing an earlier instruction: its result replaces this one's, or a guard is removed
+(define (%cp-reusing cmd)
+  (let* ([r (facts-reuses (ircmd-facts cmd))] [k (%cp-knowledge-named (second r))] [member (gen:field cp:state (cp-knowledge-member k))]
+         [limit (and (cp-knowledge-limit k) (gen:name (str "FInt::" (cp-knowledge-limit k))))]
+         [fallback (find (lambda (i) (any? (lambda (kind) (member? kind '("block" "vmexit"))) (operand-kinds (%operand-at cmd i))))
+                         (range 0 (length (ircmd-operands cmd))))]
+         [reuse (lambda (earlier)
+                  (cond [(ircmd-result cmd) (cp:substitute (gen:call :IrOp (gen:enum :IrOpKind :Inst) earlier))]
+                        [fallback (cp:remove-guard (%cp-operand fallback))]
+                        [else (cp:remove-guard)]))]
+         [rest (filter (lambda (c) (not (equal? (cpp->string c) ""))) (list (%cp-forget cmd)))])
+    (when (and (equal? (first r) "reuses") (member? 'result (nth r 2)))
+      (error (str (ircmd-name cmd) ": result is a key for (records ...); a lookup has no earlier result to compare")))
+    (cond [(cp-knowledge-single k)
+           (apply gen:seq (cons (gen:if (gen:!= member (gen:name :kInvalidInstIdx)) (reuse member) (gen:set! member cpp:index)) rest))]
+          [(equal? (first r) "records")
+           (apply gen:seq (cons (gen:method cp:state :record member cpp:index limit) rest))]
+          [else
+           (let* ([d (%gen-decl "earlier" "uint32_t" #f
+                                (gen:method cp:state :findOrRecord member cpp:inst cpp:index limit (gen:name (%cp-matcher-name k))) nil)]
+                  [earlier (%gen-local d)])
+             (apply %gen-let-body (list d) (cons (gen:if (gen:!= earlier (gen:name :kInvalidInstIdx)) (reuse earlier)) rest)))])))
+
+;; Forgetting what the command changes, per facts variant
+(define (%cp-forget cmd)
+  (%cp-per-variant cmd (lambda (memory) (%cp-variant-statements cmd memory))))
+
+;; The statements (statements memory) gives for each facts variant of cmd, with the conditions telling variants apart
+(define (%cp-per-variant cmd statements)
+  (let* ([variants (facts-variants (ircmd-facts cmd))]
+         [bodies (map (lambda (v) (apply gen:seq (statements (fact-variant-facts v)))) variants)]
+         [texts (map (lambda (b) (cpp->string b)) bodies)])
+    (if (all? (lambda (t) (equal? t (first texts))) texts)
+        (first bodies)
+        ;; variants with the same statements share a branch; the last one needs no test, nor an else when it does nothing, and a
+        ;; branch doesn't test again that an earlier one didn't apply
+        (let* ([groups (%group-by-text (map (lambda (pair) (cons (first pair) (second pair))) (zip (zip variants bodies) texts)))])
+          (let chain ([gs groups] [earlier nil])
+            (let* ([g (first gs)] [body (second (first (second g)))]
+                   [lists (map (lambda (l) (filter (lambda (c) (not (and (pair? c) (equal? (first c) 'not) (member? (second c) earlier)))) l))
+                               (%cp-merge-conditions (map (lambda (vb) (fact-variant-conditions (first vb))) (second g))))])
+              (cond [(null? (rest gs)) body]
+                    [(and (null? (rest (rest gs))) (equal? (first (second (first (rest gs)))) ""))
+                     (gen:if (%cp-condition cmd lists) body)]
+                    [else (gen:if (%cp-condition cmd lists) body
+                                  (chain (rest gs) (append earlier (apply append (map (lambda (l) (filter (lambda (c) (not (and (pair? c) (equal? (first c) 'not)))) l)) lists)))))])))))))
+
+;; The command whose const-prop rule is being generated, for rules that read its facts (cp:set-tags)
+(define %cp-current-cmd #f)
+
+~ Updates the tags the command's (sets-tag ...) facts say it leaves in registers, for an explicit
+~ const-prop rule; a derived rule does this itself.
+(define (cp:set-tags)
+  (unless %cp-current-cmd (error "cp:set-tags is for const-prop rules"))
+  (%cp-per-variant %cp-current-cmd %cp-set-tag-statements))
+
+;; The code of a command's const-prop case: its rule, else the derived one
+(define (%const-prop-code cmd)
+  (set! %cp-current-cmd cmd)
+  (let ([clause (ircmd-const-prop cmd)] [name (%name-of cmd)])
+    (cond [clause
+           (let* ([code (with-error-context (str "const-prop rule of " name) (ircmd-propagate cmd))]
+                  ;; a command whose facts const prop can't derive a rule from needs its explicit one
+                  [derived (guard (e [(error-object? e) #f]) (derived-const-prop cmd))])
+             (when (and derived (equal? (cpp->string code 2) (cpp->string derived 2)))
+               (error (str name " (" (ircmd-location cmd) "): the const-prop clause says what the facts already give; remove it")))
+             (set! %cp-current-cmd cmd)
+             code)]
+          [else (with-error-context (str "deriving the const-prop rule of " name) (lambda () (derived-const-prop cmd)))])))
+
+(define (%const-prop-text cmd)
+  (let ([name (%name-of cmd)] [code (%const-prop-code cmd)])
+    (with-error-context (str "printing the const-prop rule of " name) (lambda () (cpp->string code 2)))))
+
+;; Groups (name . text) pairs by text, in order of first appearance, so commands with the same rule share one case.
+(define (%group-by-text pairs)
+  (reverse (foldl (lambda (groups pair)
+                    (let ([existing (filter (lambda (g) (equal? (first g) (rest pair))) groups)])
+                      (if (null? existing)
+                          (cons (list (rest pair) (list (first pair))) groups)
+                          (map (lambda (g) (if (equal? (first g) (rest pair)) (list (first g) (append (second g) (list (first pair)))) g)) groups))))
+                  nil pairs)))
+
+(define (%const-prop-case group)
+  (str (apply str (map (lambda (name) (str "    case IrCmd::" name ":\n")) (second group)))
+       (if (equal? (first group) "")
+           "        return true;\n"
+           (str "    {\n" (first group) "\n        return true;\n    }\n"))))
+
+~ Generates ConstPropRules.h: constPropInstGenerated, with a case for each command, its const-prop
+~ rule or the one its facts imply. OptimizeConstProp.cpp's pass driver calls it for each instruction.
+(define (ircmd-const-prop-header cmds)
+  (let* ([rules cmds]
+         [body (apply str (map %const-prop-case (%group-by-text (map (lambda (cmd) (cons (%name-of cmd) (%const-prop-text cmd))) rules))))]
+         [flags (%fast-flags body)]
+         [ints (%fast-flags body "FInt::")])
+    (str %header-banner "\n"
+         "// Constant propagation for every command, from its define-ircmd's (const-prop ...) rule or facts (included by OptimizeConstProp.cpp)\n"
+         "#pragma once\n\n"
+         "#include \"Luau/IrBuilder.h\"\n#include \"Luau/IrUtils.h\"\n\n#include \"BitUtils.h\"\n\n"
+         "#include \"lua.h\"\n#include \"lnumutils.h\"\n\n#include <limits.h>\n#include <math.h>\n#include <optional>\n\n"
+         (apply str (map (lambda (f) (str "LUAU_FASTFLAG(" f ")\n")) flags))
+         (apply str (map (lambda (f) (str "LUAU_FASTINT(" f ")\n")) ints))
+         (if (and (null? flags) (null? ints)) "" "\n")
+         "namespace Luau\n{\nnamespace CodeGen\n{\n\n"
+         "// What ConstPropState's invalidations forget (defs/constprop/state.luna); its members of the same names call them\n"
+         (%cp-invalidation-functions)
+         (%cp-builtin-effects-function)
+         "// Which earlier instructions a command reuses, for the caches (reuses ...) looks up\n"
+         (%cp-matchers)
+         (%cp-low-bits-functions)
+         "// Propagates constants through `inst` with its command's const-prop rule; false only for a command Luna doesn't know. A\n"
+         "// template so this header can come before ConstPropState is defined.\n"
+         "template<typename ConstPropState>\n"
+         "bool constPropInstGenerated(ConstPropState& state, IrBuilder& build, IrFunction& function, IrBlock& block, IrInst& inst, uint32_t index)\n{\n"
+         "    switch (inst.cmd)\n    {\n"
+         body
+         "    default:\n        return false;\n    }\n}\n\n"
+         "} // namespace CodeGen\n} // namespace Luau\n")))
+
+;; ---- What builtins write ---------------------------------------------------------------
+
+;; (regions builtin...) groups, in declaration order
+(define %builtin-writes nil)
+
+~ Declares what builtins called by FASTCALL and INVOKE_FASTCALL write besides their results, as heap
+~ regions, for constant propagation to forget (cp:builtin-effects). Every LuauBuiltinFunction is
+~ listed once, so the generated switch needs no default: a new builtin doesn't compile until it's
+~ listed here.
+~
+~ Syntax:
+~   (define-builtin-writes [(:<region>...) LBF_<NAME>...]...)
+(define-macro (define-builtin-writes . groups)
+  (let ([form (cons 'define-builtin-writes groups)])
+    (for-each (lambda (g)
+                (unless (and (pair? g) (list? (first g)) (all? keyword? (first g)) (not (null? (rest g))) (all? symbol? (rest g)))
+                  (syntax-error g "Each group is [(:<region>...) LBF_<NAME>...]"))
+                (for-each (lambda (r) (unless (%heap-region? (%keyword-name r)) (syntax-error g (str "Unknown heap region " r)))) (first g)))
+              groups)
+    (let ([names (apply append (map rest groups))])
+      (for-each (lambda (n) (when (> (length (filter (lambda (m) (equal? m n)) names)) 1) (syntax-error form (str n " is listed twice")))) names))
+    `(set! %builtin-writes (append %builtin-writes ',(map (lambda (g) (list (map %keyword-name (first g)) (map symbol->string (rest g)))) groups)))))
+
+;; constPropBuiltinEffects: the invalidations each builtin's writes need
+(define (%cp-builtin-effects-function)
+  (if (null? %builtin-writes)
+      ""
+      (str "// What a builtin writes besides its results (defs/constprop/builtins.luna); the switch lists every builtin, so a new one\n"
+           "// has to be classified there\n"
+           "template<typename ConstPropState>\nvoid constPropBuiltinEffects(ConstPropState& state, LuauBuiltinFunction bfid)\n{\n"
+           "    switch (bfid)\n    {\n"
+           (apply str (map (lambda (g)
+                             (str (apply str (map (lambda (b) (str "    case " b ":\n")) (second g)))
+                                  (apply str (map (lambda (inv) (str "        state." inv "();\n"))
+                                                  (%cp-events-invalidations (str "A builtin in (define-builtin-writes " (first (second g)) " ...)") (first g))))
+                                  "        break;\n"))
+                           %builtin-writes))
+           "    }\n}\n\n")))
+
+~ What a FASTCALL or INVOKE_FASTCALL of builtin bfid does to what const prop knows: the memory
+~ define-builtin-writes says it writes, and every register from its first result ra up.
+(define (cp:builtin-effects bfid ra)
+  (gen:seq (gen:call :constPropBuiltinEffects cp:state (gen:call :LuauBuiltinFunction (gen:method cp:function :uintOp bfid)))
+           ;; (from the hand-written pass) TODO: some fastcalls only modify the value, not the tag; and fastcalls are different from
+           ;; calls, so it might be possible to not invalidate all registers starting from the first result
+           (gen:method cp:state :invalidateRegistersFrom (gen:call :vmRegOp ra))))
+
+;; ---- ConstFoldRules.h --------------------------------------------------------------
+
+;; Runs body once the tests in known hold
+
+;; What foldConstants does for cmd, knowing only its constant operands: its (computes ...) value, or what its condition
+;; fact folds it to. #f when it has neither, or never knows enough.
+(define (%fold-code cmd)
+  (let* ([facts (ircmd-facts cmd)] [computes (facts-computes facts)] [condition (facts-condition facts)] [simplifies (facts-simplifies facts)]
+         [compiled (begin (set! %cx-decls nil)
+                          (cond [computes (%cx cmd 'fold nil computes)] [condition (%cx cmd 'fold nil (second condition))] [else #f]))]
+         [fold (and compiled (cx-known compiled)
+                    (list (%cx-test-or (cx-known compiled))
+                          (if computes
+                              (cp:substitute (%cx-constant cmd compiled computes))
+                              ;; foldConstants removes a check that passes, even in a build with aborting checks
+                              (%cp-condition-fold (first condition) (cx-value compiled) (map %cp-operand (drop condition 2))
+                                                  (gen:call :kill cp:function cpp:inst)))))]
+         ;; what doesn't fold may simplify
+         [clauses (append (if fold (list fold) nil) (if (and simplifies (first simplifies)) (%cx-rule-clauses cmd 'fold (second simplifies) #f #f) nil))])
+    (and (not (null? clauses))
+         (apply %gen-let-body (map second %cx-decls) (list (%cx-chain clauses #f))))))
+
+(define (%fold-case group)
+  (str (apply str (map (lambda (name) (str "    case IrCmd::" name ":\n")) (second group)))
+       "    {\n" (first group) "\n        break;\n    }\n"))
+
+~ Generates ConstFoldRules.h: constFoldGenerated, which folds an instruction whose (computes ...),
+~ (checks ...), (branches ...) or (selects ...) fact is known from its constant operands.
+~ foldConstants (IrUtils.cpp) calls it first.
+(define (ircmd-const-fold-header cmds)
+  (let* ([pairs (filter-map (lambda (cmd)
+                              (let ([code (%fold-code cmd)])
+                                (and code (cons (%name-of cmd) (with-error-context (str "printing the constant fold of " (%name-of cmd))
+                                                                                   (lambda () (cpp->string code 2)))))))
+                            cmds)])
+    (str %header-banner "\n"
+         "// Constant folding from the (computes ...) and condition facts of each define-ircmd (included by IrUtils.cpp)\n"
+         "#pragma once\n\n"
+         "#include \"Luau/IrBuilder.h\"\n#include \"Luau/IrUtils.h\"\n\n#include \"BitUtils.h\"\n\n"
+         "#include \"lua.h\"\n#include \"lnumutils.h\"\n\n#include <limits.h>\n#include <math.h>\n#include <optional>\n\n"
+         "namespace Luau\n{\nnamespace CodeGen\n{\n\n"
+         "// Folds `inst` when what it computes or checks is known from its constant operands; folding changes its command\n"
+         "inline void constFoldGenerated(IrBuilder& build, IrFunction& function, IrBlock& block, uint32_t index)\n{\n"
+         "    IrInst& inst = function.instructions[index];\n\n"
+         "    switch (inst.cmd)\n    {\n"
+         (apply str (map %fold-case (%group-by-text pairs)))
+         "    default:\n        break;\n    }\n}\n\n"
+         "} // namespace CodeGen\n} // namespace Luau\n")))

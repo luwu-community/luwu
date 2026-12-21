@@ -21,6 +21,10 @@
 #include "CodeGenA64.h"
 #include "CodeGenX64.h"
 
+#if defined(CODEGEN_TARGET_WASM)
+#include "CodeGenWasm.h"
+#endif
+
 #include "lapi.h"
 #include "lmem.h"
 
@@ -108,7 +112,11 @@ void onDisable(lua_State* L, Proto* proto)
     proto->codeentry = proto->code;
 
     // prevent native code from entering proto with breakpoints
+#if defined(CODEGEN_TARGET_WASM)
+    Wasm::releaseFunction(proto); // its table slot is free again
+#else
     proto->exectarget = 0;
+#endif
 
     // walk all thread call stacks and clear the LUA_CALLINFO_NATIVE flag from any
     // entries pointing to the current proto that has native code enabled.
@@ -195,6 +203,11 @@ bool isSupported()
 
     if (sizeof(LuaNode) != 32)
         return false;
+
+#if defined(CODEGEN_TARGET_WASM)
+    // Errors unwind through WebAssembly frames like through any other, so no unwind data is needed; every TValue is a v128
+    return Wasm::hasSimd();
+#endif
 
     // Windows CRT uses stack unwinding in longjmp so we have to use unwind data; on other platforms, it's only necessary for C++ EH.
 #if defined(_WIN32)

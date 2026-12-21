@@ -8,7 +8,9 @@ function ecall(fn, ...)
 end
 
 local function realmad(a: vec2, b: vec2, c: vec2): vec2
-	return -c + a * b;
+	local r = -c + a * b
+	assert(is_native_if_supported())
+	return r
 end
 
 local function dm(s: vec2, t: vec2, u: vec2)
@@ -18,6 +20,7 @@ local function dm(s: vec2, t: vec2, u: vec2)
 	local t = u:Min(s)
 	assert(t.X == 5)
 	assert(t.Y == 4)
+	assert(is_native_if_supported())
 end
 
 local s: vec2 = vec2(5, 4)
@@ -35,6 +38,7 @@ local function mu(v: vec2)
 	assert(v.Magnitude == 2)
 	assert(v.Unit.X == 0)
 	assert(v.Unit.Y == 1)
+	assert(is_native_if_supported())
 end
 
 mu(vec2(0, 2))
@@ -47,7 +51,9 @@ assert(v1.uv.X == 0.25)
 assert(v1.uv.Y == 0.5)
 
 local function vertextest1(v: vertex)
-	return v.uv.X * v1.pos:Dot(v1.normal)
+	local r = v.uv.X * v1.pos:Dot(v1.normal)
+	assert(is_native_if_supported())
+	return r
 end
 
 assert(vertextest1(v1) == 0.5)

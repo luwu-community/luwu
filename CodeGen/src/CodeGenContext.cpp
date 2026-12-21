@@ -4,6 +4,7 @@
 #include "CodeGenA64.h"
 #include "CodeGenLower.h"
 #include "CodeGenX64.h"
+#include "CodeGenWasm.h"
 
 #include "Luau/CodeGenCommon.h"
 #include "Luau/CodeBlockUnwind.h"
@@ -175,6 +176,12 @@ BaseCodeGenContext::~BaseCodeGenContext()
 
 [[nodiscard]] bool BaseCodeGenContext::initHeaderFunctions()
 {
+#if defined(CODEGEN_TARGET_WASM)
+    // Generated WebAssembly functions are called through the function table: there's no gate. Without the engine features the
+    // generated code needs (SIMD), there's no code generation, and create doesn't install it.
+    return isSupported();
+#endif
+
 #if defined(CODEGEN_TARGET_X64)
     if (!X64::initHeaderFunctions(*this))
         return false;
@@ -375,7 +382,11 @@ static void onCloseState(lua_State* L)
 
 static void onDestroyFunction(lua_State* L, Proto* proto)
 {
+#if defined(CODEGEN_TARGET_WASM)
+    Wasm::destroyFunction(proto);
+#else
     getCodeGenContext(L)->onDestroyFunction(proto->execdata);
+#endif
     proto->execdata = nullptr;
     proto->exectarget = 0;
     proto->codeentry = proto->code;
@@ -387,6 +398,10 @@ static int onEnter(lua_State* L, Proto* proto)
 
     CODEGEN_ASSERT(proto->execdata);
     CODEGEN_ASSERT(L->ci->savedpc >= proto->code && L->ci->savedpc < proto->code + proto->sizecode);
+
+#if defined(CODEGEN_TARGET_WASM)
+    return Wasm::enter(L, proto, &codeGenContext->context);
+#endif
 
     uintptr_t target = proto->exectarget + static_cast<uint32_t*>(proto->execdata)[L->ci->savedpc - proto->code];
 
@@ -593,6 +608,18 @@ template<typename AssemblyBuilder>
             return CompilationResult{existingModuleBindResult->compilationResult};
         }
     }
+
+#if defined(CODEGEN_TARGET_WASM)
+    // One WebAssembly module for the functions, which compileModule instantiates and binds
+    {
+        CompilationResult wasmResult = Wasm::compileModule(protos, options, stats, &kCodeEntryInsn);
+
+        if (stats != nullptr)
+            stats->functionsTotal = uint32_t(protos.size());
+
+        return wasmResult;
+    }
+#endif
 
 #if defined(CODEGEN_TARGET_A64)
     static unsigned int cpuFeatures = getCpuFeaturesA64();
