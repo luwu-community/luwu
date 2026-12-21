@@ -4803,13 +4803,7 @@ struct Compiler
     // the same question for the tail of a statement list, which is the region an `assert` proves
     bool bodyWritesLocal(const AstArray<AstStat*>& body, size_t start, AstLocal* local)
     {
-        for (size_t i = start; i < body.size; ++i)
-        {
-            if (localWrites.writesIn(moduleIndex, body.data[i], local))
-                return true;
-        }
-
-        return false;
+        return localWrites.writesInTail(moduleIndex, body, start, local);
     }
 
     // Luwu Classes (rfcs/classes): the class `expr` tests a local against, when it is exactly
