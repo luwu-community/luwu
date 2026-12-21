@@ -1380,7 +1380,7 @@ void ConstraintGenerator::prototypeClass(
     DenseHashMap<AstName, TypeId> memberTypes{AstName{""}};
     DenseHashMap<AstName, TypeId> staticMemberTypes{AstName{""}};
     DenseHashMap<AstName, TypeId> scopedMemberTypes{AstName{""}};
-    DenseHashMap<AstName, TypeId> classValueMethodTypes{AstName{""}};
+    DenseHashMap<const AstExprFunction*, TypeId> classValueMethodTypes{nullptr};
     DenseHashMap<AstName, TypeId> valueMetamethodTypes{AstName{""}};
     // Luwu Traits (rfcs/classes/traits.md): a trait's members only implementing classes' values read (TraitInfo::classesOnlyProps)
     ExternType::Props classesOnlyProps;
@@ -1577,7 +1577,7 @@ void ConstraintGenerator::prototypeClass(
                         Property classValueProp = prop;
                         TypeId classValueTy = arena->addType(BlockedType{});
                         classValueProp.readTy = classValueTy;
-                        classValueMethodTypes[method.functionName] = classValueTy;
+                        classValueMethodTypes[method.function] = classValueTy;
                         staticProps[method.functionName.value] = classValueProp;
                     }
                     else if (readableThroughClass)
@@ -4311,7 +4311,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     propagateDeprecatedAttributeToConstraint(generalizationV, method.function);
                     GeneralizationConstraint gc = *get_if<GeneralizationConstraint>(&generalizationV);
 
-                    TypeId* classValueMethodTy = classDeclRecord->classValueMethodTypes.find(method.functionName);
+                    TypeId* classValueMethodTy = classDeclRecord->classValueMethodTypes.find(method.function);
                     if (classValueMethodTy)
                     {
                         gc.classValueMethodType = *classValueMethodTy;
