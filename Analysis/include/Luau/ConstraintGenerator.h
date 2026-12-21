@@ -93,8 +93,9 @@ struct ClassDeclRecord
 
     // Luwu Classes (rfcs/classes): for a generic class, the type of each instance method as read
     // through the class value, blocked until the method is generalized (see GeneralizationConstraint).
-    // A non-generic class shares the instance member's type instead.
-    DenseHashMap<AstName, TypeId> classValueMethodTypes{AstName{""}};
+    // A non-generic class shares the instance member's type instead. Keyed by the method's function: a method only objects
+    // read may share its name.
+    DenseHashMap<const AstExprFunction*, TypeId> classValueMethodTypes{nullptr};
 
     // Luwu Traits (rfcs/classes/traits.md): the types of the `static` members, which `memberTypes` doesn't have: a static
     // member may share its name with an object field
