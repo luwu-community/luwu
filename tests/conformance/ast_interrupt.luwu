@@ -14,7 +14,7 @@ const source = numbered(4000, function(i)
     return `local v{i} = f({i}, g{i}.h)`
 end)
 
--- each parse stops, and the library works afterwards
+-- the interrupt stops every kind of parse, and the library still works afterwards
 do
     assert(stop_after(3, function()
         ast.parse(source)
@@ -31,7 +31,7 @@ do
     assert(doc:source() == source)
 end
 
--- so does each walk
+-- the interrupt stops every kind of walk
 do
     const doc = ast.parse(source):expect("parses")
     assert(stop_after(3, function()
@@ -46,7 +46,7 @@ do
     assert(#doc:query(ast.Call):all() == 4000)
 end
 
--- a walk down to a node's parent enters a node it reaches twice once
+-- parent() walks a node that is in several places once
 const function shared(levels: number)
     const doc = ast.parse(numbered(levels + 1, function(i)
         return `local x{i} = ({i} + 1)`
@@ -65,13 +65,13 @@ do
     assert(replaced:parent() == nil)
 end
 
--- a node in two places prints in both
+-- a node in two places is printed in both
 do
     const sums = shared(3)
     assert(sums[1]:source() == "4 + 1 + 4 + 1 + 4 + 1 + 4 + 1 + 4 + 1 + 4 + 1 + 4 + 1 + 4 + 1")
 end
 
--- text that doubles with every level raises at the memory limit
+-- printing raises an error at the memory limit when the text doubles with every level
 do
     const sums = shared(60)
     for _, print_node in { sums[1].source, sums[1].inspect } do
@@ -83,7 +83,7 @@ do
     end))
 end
 
--- an interrupt that changes the tree and collects it leaves every walk with live objects
+-- a walk doesn't read freed objects when the interrupt empties the tree and collects garbage
 do
     for _, walk in {
         function(doc)
@@ -115,7 +115,7 @@ do
         collect()
     end
 
-    -- and an update refuses a document its interrupt updated
+    -- update() raises an error when its interrupt updates the same document
     const doc = ast.parse(source):expect("parses")
     local ok, message
     local updating = false

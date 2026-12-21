@@ -133,8 +133,8 @@ static const size_t kLabelSourceLength = 40;
 // without a limit or form a cycle, which would overflow the C stack.
 static const int kWalkDepth = 4000;
 
-// How much of the C stack one walk can use. A level's cost depends on the walk and the build, so kWalkDepth levels can
-// be more than a thread has: secondary threads often get 2 MB, and 512 KB on macOS.
+// How much of the C stack one walk can use. kWalkDepth alone isn't enough: 4000 levels can use more than the 2 MB of
+// stack that a secondary thread often gets.
 static const uintptr_t kWalkStackSize = 512 * 1024;
 
 static uintptr_t stackposition()
@@ -146,7 +146,7 @@ static uintptr_t stackposition()
 #endif
 }
 
-// The limits on one walk over objects, which starts where this is constructed
+// Limits how deep one walk over objects can go. Construct it where the walk starts.
 struct WalkLimit
 {
     uintptr_t start = stackposition();
@@ -1201,15 +1201,15 @@ static bool contains(const Location& outer, const Location& inner)
 }
 
 // Walks down to `target`, building the objects on the way. With `where`, it only enters children whose location holds it.
-// Building a child records what holds it (Builder::set, Builder::append), so once this reaches the target, the target's
-// holder is set.
+// Building a child records its parent (Builder::set, Builder::append), so the target's parent is known once this
+// reaches the target.
 struct Descent
 {
     lua_State* L;
     LibraryState* library;
     LuauObject* target;
     const Location* where;
-    // the nodes and lists already entered, which Luwu code can put in several places
+    // The nodes and lists already entered. Luwu code can put one in several places, and it's only walked once.
     std::unordered_set<LuauObject*> seen;
     WalkLimit limit;
 
@@ -1303,7 +1303,7 @@ static LuauObject* parentof(lua_State* L, LibraryState* library, LuauObject* nod
     if (!ttisobject(root) || objectvalue(root) == node)
         return NULL;
 
-    // the walks' interrupts can run Luwu code that drops these from the tree
+    // keep both alive: an interrupt can run Luwu code that removes them from the tree
     LuauObject* top = objectvalue(root);
     anchorobject(L, node);
     anchorobject(L, top);
@@ -1340,11 +1340,11 @@ static int node_ancestors(lua_State* L)
     LuauObject* node = checknode(L, library, "ancestors");
     int depth = lua_isnoneornil(L, 2) ? INT_MAX : luaL_checkinteger(L, 2);
     luaL_argcheck(L, depth >= 1, 2, "expected a depth of at least 1");
-    // the node stays on the stack, since nothing else has to hold it
+    // keep the node on the stack so the garbage collector can't free it
     lua_settop(L, 1);
     lua_newtable(L);
     int count = 0;
-    // Luwu code can put a node inside itself, which would never reach a root
+    // Luwu code can put a node inside itself, so stop at the first node seen twice
     std::unordered_set<LuauObject*> seen;
     for (LuauObject* parent = parentof(L, library, node); parent && count < depth; parent = parentof(L, library, parent))
     {
@@ -1437,7 +1437,7 @@ struct Inspector
     LibraryState* library;
     std::string out;
     std::unordered_set<LuauObject*> printedbindings;
-    // the nodes, lists and tables being shown: one that holds itself shows as `{...}` the second time
+    // The nodes, lists and tables being shown. One found inside itself shows as `{...}`.
     std::unordered_set<const void*> open;
     WalkLimit limit;
     TextLimit textlimit;
@@ -1730,13 +1730,12 @@ struct Printer
     // how many text and isclean calls are running, so a long chain of nodes raises instead of overflowing the C stack
     int depth = 0;
     WalkLimit limit;
-    // The text of each node printed more than once. Luwu code can put a node in several places, and printing it again
-    // for each would double the work with every level that shares one.
+    // The text of nodes that appear in several places, so each is only printed once
     std::unordered_map<LuauObject*, std::string> texts;
     std::unordered_set<LuauObject*> printed;
     // the nodes being printed, to find one that's inside itself
     std::unordered_set<LuauObject*> open;
-    // how many bytes of text the running calls hold
+    // how many bytes of text the unfinished calls to `text` have built
     size_t held = 0;
     TextLimit textlimit;
     static constexpr const char* kTooDeepMessage = "the syntax tree is nested too deeply";
@@ -2824,7 +2823,7 @@ struct Query
     std::unordered_set<const void*> barren;
     WalkLimit limit;
 
-    // the indexes point into their parses, which pathof retains
+    // pathof retained each parse because its index points into it
     ~Query()
     {
         for (const auto& index : indexes)

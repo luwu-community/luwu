@@ -191,9 +191,9 @@ struct PathIndex
         bool known = false;
         PathValue path;
     };
-    // Each local's path by the depth it was asked for at, since a path that reaches the depth limit depends on it.
-    // Every branch of an `if` or `do` expression can read the same local, so resolving it once per read would multiply
-    // the work with each local in a chain.
+    // The paths of locals already resolved, by local and depth. Without this cache, a chain of locals like
+    // `local b = if x then a else a` takes twice as long to resolve with every local added.
+    // The depth is part of the key because the depth limit can cut a path short.
     std::map<std::pair<const AstLocal*, int>, LocalPath> localpaths;
 };
 

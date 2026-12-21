@@ -281,7 +281,7 @@ for _ = 1, 5000 do
 end
 assert(not pcall(chain.query, chain, ast.Node))
 
--- parent(), ancestors(), query and inspect end in a tree or table that holds itself
+-- parent(), ancestors(), query and inspect don't loop forever when a node or table holds itself
 do
     const cyclic = ast.parse("local x = 1 + 2"):expect("parses")
     const sum = cyclic.root.body:at(1).values:at(1)
@@ -335,7 +335,7 @@ do
     assert(not pcall(long.source, long))
 end
 
--- every walk raises before a chain of nodes uses more C stack than a small thread has, under the depth limit too
+-- every walk raises an error on deeply nested nodes instead of overflowing the C stack
 do
     const doc = ast.parse(string.rep("f(1)\n", 3000)):expect("parses")
     const calls = doc:query(ast.Call):all()
@@ -356,7 +356,7 @@ do
     end
 end
 
--- a path through locals that each choose between reads of the one before resolves every local once
+-- resolving the path of a long chain of locals like `local b = if x then a else a` is fast
 do
     const lines = { 'local a0 = require("x")' }
     for i = 1, 21 do
