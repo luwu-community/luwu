@@ -2539,6 +2539,26 @@ local y: foo<{ a: string }> = "x"
     CHECK(toString(requireType("y"), ToStringOptions{true}) == "string");
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "type_alias_call_that_calls_itself_stops")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    // `b` reduces to `c<T>`, whose body calls `b` again. Each call reduces inside the last, so the check used to overflow
+    // the stack instead of finishing.
+    check(R"(
+type b<T> = c<T>
+
+type function c(a)
+    b(types.newtable())
+end
+
+local x: c<any> = nil :: any
+    )");
+
+    CHECK(requireType("x"));
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "type_alias_implicit_export")
 {
     if (FFlag::DebugLuauForceOldSolver)

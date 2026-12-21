@@ -4,6 +4,7 @@
 
 #include "lapi.h"
 #include "linteger.h"
+#include "lstate.h"
 #include "lstring.h"
 #include "lnumutils.h"
 #include "lunicode.h"
@@ -2384,6 +2385,8 @@ static void createmetatable(lua_State* L)
 */
 int luaopen_string(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     luaL_register(L, LUA_STRLIBNAME, strlib);
     if (FFlag::LuwuStringExtensions)
         luaL_register(L, NULL, strlibextensions);
