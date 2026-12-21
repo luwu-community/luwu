@@ -1,0 +1,54 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+--!optimize 2
+print("testing patterns nested in a try result's fields")
+
+-- At O2 a result only read through its flag stays in registers. A pattern nested in `Ok(...)` or `Err(...)` tests the
+-- field itself and has to read the result's object. A result passed to a function is always an object, and the loops
+-- compare each answer with what `described` gives for the same result.
+
+local function id(v: unknown): unknown
+    return v
+end
+
+local function fail(v: unknown): never
+    error(v, 0)
+end
+
+local function described(r: unknown): string
+    return match r
+        case is Ok(_ is string) then "ok string"
+        case is Ok(_ is number) then "ok number"
+        case is Err(_ is string) then "err string"
+        else "other"
+end
+
+for _, value in { "inner", 5, bundle.pack("inner"), true } do
+    const r = try id(value)
+    assert((r is Ok(_ is string)) == (type(value) == "string"))
+    assert((r is Ok(_ is number)) == (type(value) == "number"))
+    assert((r is not Ok(_ is string)) == (type(value) ~= "string"))
+
+    const kept = match r
+        case is Ok(_ is string) then "ok string"
+        case is Ok(_ is number) then "ok number"
+        case is Err(_ is string) then "err string"
+        else "other"
+    assert(kept == described(try id(value)), kept)
+
+    local tested = "other"
+    if r is Ok(_ is string) then
+        tested = "ok string"
+    elseif r is Ok(_ is number) then
+        tested = "ok number"
+    end
+    assert(tested == (if kept == "err string" then "other" else kept), tested)
+end
+
+for _, value in { "message", 7 } do
+    const r = try fail(value)
+    assert((r is Err(_ is string)) == (type(value) == "string"))
+    assert((r is Err(_ is number)) == (type(value) == "number"))
+    assert(not (r is Ok(_ is string)))
+end
+
+return "OK"
