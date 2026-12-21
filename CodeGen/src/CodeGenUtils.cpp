@@ -1232,11 +1232,11 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
     }
 
     // Luwu Traits (rfcs/classes/traits.md): the value of a field on the class value
-    if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_FIELD || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDFIELD)
+    if (LBC_NEWCLASSMEMBER_ISFIELD(LUAU_INSN_B(insn)))
     {
         TValue* name = VM_KV(aux);
         LUAU_ASSERT(ttisstring(name));
-        luaR_addclassfield(L, classvalue(ra), tsvalue(name), rc, LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDFIELD);
+        luaR_addclassfield(L, classvalue(ra), tsvalue(name), rc, luaR_newmemberlookup(LUAU_INSN_B(insn)));
         return pc;
     }
 
