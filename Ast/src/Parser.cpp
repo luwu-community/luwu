@@ -11784,9 +11784,13 @@ bool Parser::spacedOkStepFollows()
 // Luwu ok operators: `x?` as the ok test. `x?= v` is the ok assignment, like `x ?= v`.
 bool Parser::okTestFollows()
 {
-    const Lexeme& next = lexer.lookahead();
+    // Checked first because every expression asks, and few are followed by a `?`
+    if (!okQuestionTouchesValue())
+        return false;
+
+    Lexeme next = lexer.lookahead();
     bool assignment = next.type == '=' && next.location.begin == lexer.current().location.end;
-    return okQuestionTouchesValue() && !assignment;
+    return !assignment;
 }
 
 // Luwu ok operators: whether `l` starts a value, so `x?y` was meant as the fallback `x ? y`

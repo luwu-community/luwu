@@ -379,11 +379,13 @@ void Lexer::setUnicodeNames(bool allow)
 void Lexer::setSkipComments(bool skip)
 {
     skipComments = skip;
+    peeked.reset();
 }
 
 void Lexer::setReadNames(bool read)
 {
     readNames = read;
+    peeked.reset();
 }
 
 void Lexer::setBudget(CompileBudget* newBudget)
@@ -398,6 +400,19 @@ const Lexeme& Lexer::next()
 
 const Lexeme& Lexer::next(bool skipComments, bool updatePrevLocation)
 {
+    // Luwu: a caller that wants comments can't use a token lookahead() skipped comments to reach, and a caller that skips
+    // comments can't use a comment
+    if (peeked && !(skipComments ? isSkippableComment(peeked->lexeme) : peeked->skippedComments))
+    {
+        if (updatePrevLocation)
+            prevLocation = lexeme.location;
+
+        moveToPeeked();
+        return lexeme;
+    }
+
+    peeked.reset();
+
     // in skipComments mode we reject valid comments
     do
     {
@@ -413,13 +428,31 @@ const Lexeme& Lexer::next(bool skipComments, bool updatePrevLocation)
 
         if (budget && budget->spend())
             ParseError::raise(lexeme.location, "Parsing was stopped by the embedder");
-    } while (skipComments && (lexeme.type == Lexeme::Comment || lexeme.type == Lexeme::BlockComment));
+    } while (skipComments && isSkippableComment(lexeme));
 
     return lexeme;
 }
 
+// Luwu: puts the lexer where it would be after reading the token lookahead() read
+void Lexer::moveToPeeked()
+{
+    lexeme = peeked->lexeme;
+    offset = peeked->offset;
+    line = peeked->line;
+    lineOffset = peeked->lineOffset;
+
+    if (peeked->braceChange < 0)
+        braceStack.pop_back();
+    else if (peeked->braceChange > 0)
+        braceStack.push_back(peeked->openedBrace);
+
+    peeked.reset();
+}
+
 void Lexer::nextline()
 {
+    peeked.reset();
+
     while (peekch() != 0 && peekch() != '\r' && !isNewline(peekch()))
         consume();
 
@@ -428,6 +461,9 @@ void Lexer::nextline()
 
 Lexeme Lexer::lookahead()
 {
+    if (peeked)
+        return peeked->lexeme;
+
     unsigned int currentOffset = offset;
     unsigned int currentLine = line;
     unsigned int currentLineOffset = lineOffset;
@@ -436,7 +472,15 @@ Lexeme Lexer::lookahead()
     size_t currentBraceStackSize = braceStack.size();
     BraceType currentBraceType = braceStack.empty() ? BraceType::Normal : braceStack.back();
 
-    Lexeme result = next();
+    bool skippedComments = false;
+    next(/* skipComments= */ false, /* updatePrevLocation= */ false);
+    while (skipComments && isSkippableComment(lexeme))
+    {
+        skippedComments = true;
+        next(/* skipComments= */ false, /* updatePrevLocation= */ false);
+    }
+
+    Peeked read = {lexeme, offset, line, lineOffset, skippedComments, 0, BraceType::Normal};
 
     offset = currentOffset;
     line = currentLine;
@@ -445,11 +489,19 @@ Lexeme Lexer::lookahead()
     prevLocation = currentPrevLocation;
 
     if (braceStack.size() < currentBraceStackSize)
+    {
+        read.braceChange = -1;
         braceStack.push_back(currentBraceType);
+    }
     else if (braceStack.size() > currentBraceStackSize)
+    {
+        read.braceChange = 1;
+        read.openedBrace = braceStack.back();
         braceStack.pop_back();
+    }
 
-    return result;
+    peeked = read;
+    return read.lexeme;
 }
 
 Lexeme Lexer::lookaheadSecond()
@@ -482,6 +534,37 @@ Lexeme Lexer::lookaheadBy(unsigned int count)
 
     for (unsigned int i = 1; i < count; ++i)
         next();
+    Lexeme result = next();
+
+    offset = currentOffset;
+    line = currentLine;
+    lineOffset = currentLineOffset;
+    lexeme = currentLexeme;
+    prevLocation = currentPrevLocation;
+
+    braceStack.resize(untouchedBraces);
+    for (size_t i = untouchedBraces; i < currentBraceStackSize; ++i)
+        braceStack.push_back(lastBraces[i - untouchedBraces]);
+
+    return result;
+}
+
+Lexeme Lexer::lookaheadSecond()
+{
+    unsigned int currentOffset = offset;
+    unsigned int currentLine = line;
+    unsigned int currentLineOffset = lineOffset;
+    Lexeme currentLexeme = lexeme;
+    Location currentPrevLocation = prevLocation;
+
+    // two lexemes can only close the last two braces, or open new ones, so only those are kept
+    size_t currentBraceStackSize = braceStack.size();
+    size_t untouchedBraces = currentBraceStackSize >= 2 ? currentBraceStackSize - 2 : 0;
+    BraceType lastBraces[2] = {BraceType::Normal, BraceType::Normal};
+    for (size_t i = untouchedBraces; i < currentBraceStackSize; ++i)
+        lastBraces[i - untouchedBraces] = braceStack[i];
+
+    next();
     Lexeme result = next();
 
     offset = currentOffset;
