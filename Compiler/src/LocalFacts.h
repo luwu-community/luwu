@@ -28,7 +28,13 @@ public:
     // the compiler synthesized, is walked on its own.
     bool writesIn(const NodeIndex& index, AstNode* node, AstLocal* local) const;
 
+    // Whether `body`, the statements of a block, writes `local` in the statement at `start` or after it
+    bool writesInTail(const NodeIndex& index, const AstArray<AstStat*>& body, size_t start, AstLocal* local) const;
+
 private:
+    // Whether `local` is written by a node numbered in [begin, end)
+    bool writesBetween(uint32_t begin, uint32_t end, AstLocal* local) const;
+
     DenseHashMap<AstLocal*, std::vector<uint32_t>> writes{nullptr};
 };
 
