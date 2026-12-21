@@ -1007,16 +1007,16 @@ void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TString* name, c
     invalidateTMcache(classdef->metatable);
 }
 
-void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const TValue* value, bool scoped)
+void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const TValue* value, LuauNewMemberLookup lookup)
 {
-    const TValue* offset = scoped ? luaR_qualifiedoffset(classdef, name) : luaR_classvalueoffset(classdef, name);
-    LUAU_ASSERT(!ttisnil(offset));
-
-    // Luwu Traits (rfcs/classes/traits.md): the class value can read a function of the same name (staticshadows), and then
-    // the field is the member only objects read: a nested class placed `inherit(objects)`
-    const bool readsfield = (classdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FIELD) != 0;
-    if (!scoped && !readsfield)
+    const TValue* offset = nullptr;
+    if (lookup == LUAR_NEWMEMBER_SCOPED)
+        offset = luaR_qualifiedoffset(classdef, name);
+    else if (lookup == LUAR_NEWMEMBER_OBJECTS)
         offset = luaH_getstr(classdef->memberstooffset, name);
+    else
+        offset = luaR_classvalueoffset(classdef, name);
+    LUAU_ASSERT(!ttisnil(offset));
 
     uint32_t offsetint = uint32_t(nvalue(offset));
     LUAU_ASSERT(offsetint >= classdef->numberofinstancemembers && (classdef->memberflags[offsetint] & LBC_CLASSMEMBER_FIELD));
