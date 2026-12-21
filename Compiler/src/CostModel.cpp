@@ -434,7 +434,7 @@ struct CostModel
     {
         AstExpr* node = static_cast<AstExpr*>(index.nodeAt(number));
 
-        if (const Constant* c = constants.find(node); c && c->type != Constant::Type_Unknown)
+        if (const Constant* c = constants.findNumbered(index, number, node); c && c->type != Constant::Type_Unknown)
             return Cost(0, Cost::kLiteral);
 
         if (node->is<AstExprConstantNil>() || node->is<AstExprConstantBool>() || node->is<AstExprConstantNumber>() ||

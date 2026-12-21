@@ -321,6 +321,7 @@ public:
     // Only the compiler's module index stamps: an index of part of the module would overwrite the module's numbers.
     explicit NodeIndex(bool stampsNodes = false)
         : stampsNodes(stampsNodes)
+        , readsStamps(stampsNodes)
     {
     }
 
@@ -330,7 +331,14 @@ public:
     }
 
     // The node's number, or kNoNode if the walk didn't reach it
-    uint32_t numberOf(AstNode* node) const;
+    LUAU_FORCEINLINE uint32_t numberOf(AstNode* node) const
+    {
+        if (LUAU_UNLIKELY(!readsStamps))
+            return hashedNumberOf(node);
+
+        uint32_t number = node->walkNumber;
+        return number < walkedCount && walked[number].node == node ? number : kNoNode;
+    }
 
     // Whether any node of class `classIndex` has a number in [begin, end)
     bool any(int classIndex, uint32_t begin, uint32_t end) const;
@@ -357,10 +365,9 @@ public:
             return;
         }
 
-        buildLookups();
-        const std::vector<uint32_t>& numbersOfKind = byKind[T::ClassIndex()];
+        KindNumbers numbersOfKind = numbersOf(T::ClassIndex());
         uint32_t exit = walked[number].exit;
-        for (auto it = std::lower_bound(numbersOfKind.begin(), numbersOfKind.end(), number); it != numbersOfKind.end() && *it < exit; ++it)
+        for (const uint32_t* it = std::lower_bound(numbersOfKind.begin, numbersOfKind.end, number); it != numbersOfKind.end && *it < exit; ++it)
         {
             if (walked[*it].inType)
                 continue;
@@ -421,27 +428,21 @@ public:
             return;
         }
 
-        struct Open
-        {
-            AstNode* node;
-            uint32_t number;
-            uint32_t exit;
-        };
-
-        // The entered nodes whose exit hasn't run yet. The last one is the parent of the next node entered.
-        std::vector<Open> open;
+        // The innermost node that was entered and not left yet, which is the parent of the next node entered. The nodes
+        // around it are its ancestors up to `root`.
+        uint32_t open = kNoNode;
         uint32_t end = walked[number].exit;
 
         auto leave = [&]()
         {
-            uint32_t leaving = open.back().number;
-            open.pop_back();
-            visitor.exit(*this, leaving, open.empty() ? nullptr : open.back().node);
+            uint32_t leaving = open;
+            open = leaving == number ? kNoNode : walked[leaving].parent;
+            visitor.exit(*this, leaving, open == kNoNode ? nullptr : walked[open].node);
         };
 
         for (uint32_t i = number; i < end;)
         {
-            while (!open.empty() && open.back().exit <= i)
+            while (open != kNoNode && walked[open].exit <= i)
                 leave();
 
             const WalkedNode& current = walked[i];
@@ -453,11 +454,11 @@ public:
 
             spendCompileBudget(budget, current.node->location);
 
-            AstNode* parent = open.empty() ? nullptr : open.back().node;
+            AstNode* parent = open == kNoNode ? nullptr : walked[open].node;
             switch (visitor.enter(*this, i, parent))
             {
             case ReplayStep::Descend:
-                open.push_back({current.node, i, current.exit});
+                open = i;
                 i++;
                 break;
             case ReplayStep::Leaf:
@@ -470,7 +471,7 @@ public:
             }
         }
 
-        while (!open.empty())
+        while (open != kNoNode)
             leave();
     }
 
@@ -505,7 +506,20 @@ public:
 
 private:
     std::vector<WalkedNode> walked;
+    // `walked`'s size, which `numberOf` reads often
+    uint32_t walkedCount = 0;
     bool stampsNodes;
+    // Whether `numberOf` reads the nodes' stamps: the index stamps nodes and every number fits in a stamp
+    bool readsStamps;
+
+    // The numbers of the nodes of one class, ascending
+    struct KindNumbers
+    {
+        const uint32_t* begin;
+        const uint32_t* end;
+    };
+
+    KindNumbers numbersOf(int classIndex) const;
 
     uint32_t skipTypes(uint32_t child, uint32_t end) const
     {
@@ -514,13 +528,10 @@ private:
         return child;
     }
 
-    // Whether `numberOf` reads the nodes' stamps: the index stamps nodes and every number fits in a stamp
-    bool readsStamps() const
-    {
-        return stampsNodes && walked.size() < AstNode::kNoWalkNumber;
-    }
+    // `numberOf` for an index that can't read stamps
+    uint32_t hashedNumberOf(AstNode* node) const;
 
-    // Builds `numbers` and `byKind` the first time a query needs them, so a walk nobody queries only fills `walked`
+    // Builds `numbers` and the kind lists the first time a query needs them, so a walk nobody queries only fills `walked`
     void buildLookups() const;
 
     // forEachIn for a node outside the index: walks it into an index of its own
@@ -528,8 +539,10 @@ private:
 
     mutable bool lookupsBuilt = false;
     mutable DenseHashMap<AstNode*, uint32_t> numbers{nullptr};
-    // The numbers of the nodes of each class, ascending: byKind[classIndex]
-    mutable std::vector<std::vector<uint32_t>> byKind;
+    // Every number, grouped by the node's class and ascending in each group. A class's group starts at
+    // kindStarts[classIndex] and ends where the next class's starts.
+    mutable std::vector<uint32_t> byKind;
+    mutable std::vector<uint32_t> kindStarts;
 };
 
 // Goes through a node's children in walk order. An analysis that names a child by its field asks for it with `take`,
@@ -599,6 +612,29 @@ public:
         return &values[slots[number]];
     }
 
+    // Finds `key`, which has the number `number` in `from`. An analysis that knows a node's number saves looking it up.
+    const Value* findNumbered(const NodeIndex& from, uint32_t number, Key* key) const
+    {
+        if (LUAU_UNLIKELY(&from != index))
+            return find(key);
+
+        if (number >= slots.size() || slots[number] == kNoSlot)
+            return nullptr;
+
+        return &values[slots[number]];
+    }
+
+    Value* findNumbered(const NodeIndex& from, uint32_t number, Key* key)
+    {
+        return const_cast<Value*>(static_cast<const NodeMap*>(this)->findNumbered(from, number, key));
+    }
+
+    // operator[] for a key that has the number `number` in `from`
+    Value& atNumbered(const NodeIndex& from, uint32_t number, Key* key)
+    {
+        return LUAU_LIKELY(&from == index) ? atNumber(number) : (*this)[key];
+    }
+
     bool contains(Key* key) const
     {
         return find(key) != nullptr;
@@ -607,9 +643,19 @@ public:
     Value& operator[](Key* key)
     {
         uint32_t number = index->numberOf(key);
-        if (number == kNoNode)
-            return others[key];
+        return number == kNoNode ? others[key] : atNumber(number);
+    }
 
+    bool empty() const
+    {
+        return values.empty() && others.empty();
+    }
+
+private:
+    static constexpr uint32_t kNoSlot = ~0u;
+
+    Value& atNumber(uint32_t number)
+    {
         if (slots.size() != index->nodes().size())
         {
             LUAU_ASSERT(slots.empty());
@@ -625,14 +671,6 @@ public:
 
         return values[slot];
     }
-
-    bool empty() const
-    {
-        return values.empty() && others.empty();
-    }
-
-private:
-    static constexpr uint32_t kNoSlot = ~0u;
 
     const NodeIndex* index;
     // Where each numbered node's value is in `values`, by number
@@ -945,11 +983,12 @@ bool registerFact(const RegisteredFact& fact);
 class DispatchTable
 {
 public:
-    DispatchTable()
-        : enter(size_t(gAstRttiIndex) + 1)
-        , exit(size_t(gAstRttiIndex) + 1)
+    // The handlers of one node kind, in the order their facts were added
+    struct Handlers
     {
-    }
+        const detail::Handler* begin;
+        const detail::Handler* end;
+    };
 
     template<typename Fact>
     void add(Fact& fact)
@@ -964,25 +1003,64 @@ public:
             {
             case detail::Classified::Handled:
                 if (table.enter[index])
-                    enter[index].push_back({&fact, table.enter[index], factSeesTypes});
+                    added.push_back({enterEvent(index), {&fact, table.enter[index], factSeesTypes}});
                 if (table.exit[index])
-                    exit[index].push_back({&fact, table.exit[index], factSeesTypes});
+                    added.push_back({exitEvent(index), {&fact, table.exit[index], factSeesTypes}});
                 break;
             case detail::Classified::Ignored:
                 break;
             case detail::Classified::Unknown:
-                enter[index].push_back({&fact, &detail::fallbackEnter<Fact>, factSeesTypes});
-                exit[index].push_back({&fact, &detail::fallbackExit<Fact>, factSeesTypes});
+                added.push_back({enterEvent(index), {&fact, &detail::fallbackEnter<Fact>, factSeesTypes}});
+                added.push_back({exitEvent(index), {&fact, &detail::fallbackExit<Fact>, factSeesTypes}});
                 break;
             }
         }
     }
 
-    // By class index
-    std::vector<std::vector<detail::Handler>> enter;
-    std::vector<std::vector<detail::Handler>> exit;
+    // Groups the added handlers by node kind. Call it after the last `add` and before the walk. Every module builds this
+    // table, so the groups share one array instead of allocating a list per node kind.
+    void finish();
+
+    Handlers enterHandlers(int classIndex) const
+    {
+        return handlersOf(enterEvent(classIndex));
+    }
+
+    Handlers exitHandlers(int classIndex) const
+    {
+        return handlersOf(exitEvent(classIndex));
+    }
+
     // Whether any fact looks at type annotations; when none does, the walk doesn't enter them
     bool seesTypes = false;
+
+private:
+    struct Added
+    {
+        size_t event;
+        detail::Handler handler;
+    };
+
+    // Entering and leaving a node kind are separate events, numbered next to each other
+    static size_t enterEvent(int classIndex)
+    {
+        return size_t(classIndex) * 2;
+    }
+
+    static size_t exitEvent(int classIndex)
+    {
+        return size_t(classIndex) * 2 + 1;
+    }
+
+    Handlers handlersOf(size_t event) const
+    {
+        return {handlers.data() + starts[event], handlers.data() + starts[event + 1]};
+    }
+
+    std::vector<Added> added;
+    std::vector<detail::Handler> handlers;
+    // An event's handlers start at starts[event] and end where the next event's start
+    std::vector<uint32_t> starts;
 };
 
 // A fact whose type the code running the walk doesn't know, so facts defined in several files can share one walk. It adds
@@ -1048,6 +1126,7 @@ public:
         , typeKinds(detail::typeNodeKinds())
     {
         (detail::addToTable(table, facts), ...);
+        table.finish();
     }
 
     void run(AstNode* root)
@@ -1098,12 +1177,12 @@ public:
     }
 
 private:
-    void call(const std::vector<detail::Handler>& handlers, AstNode* node)
+    void call(DispatchTable::Handlers handlers, AstNode* node)
     {
-        for (const detail::Handler& handler : handlers)
+        for (const detail::Handler* handler = handlers.begin; handler != handlers.end; ++handler)
         {
-            if (handler.seesTypes || !context.inType())
-                handler.call(handler.fact, node, context);
+            if (handler->seesTypes || !context.inType())
+                handler->call(handler->fact, node, context);
         }
     }
 
@@ -1114,7 +1193,7 @@ private:
 
         context.current = node;
         context.currentNumber = number;
-        call(table.enter[node->classIndex], node);
+        call(table.enterHandlers(node->classIndex), node);
 
         if (AstExprFunction* function = node->as<AstExprFunction>())
             context.functions.push_back(function);
@@ -1131,7 +1210,7 @@ private:
         index.close(number);
         context.current = node;
         context.currentNumber = number;
-        call(table.exit[node->classIndex], node);
+        call(table.exitHandlers(node->classIndex), node);
 
         if (typeKinds[node->classIndex])
             context.typeDepth--;

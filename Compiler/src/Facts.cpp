@@ -78,16 +78,62 @@ const char* nodeKindName(int classIndex)
     return names[classIndex];
 }
 
+// Groups `count` items by `groupOf(i)`, which is less than `groupCount`, and calls `place(i, position)` with each item's
+// position in the grouped order. Items of one group stay in order. Returns where each group starts, with the end of the
+// last group after them.
+template<typename GroupOf, typename Place>
+static std::vector<uint32_t> groupItems(size_t count, size_t groupCount, GroupOf&& groupOf, Place&& place)
+{
+    std::vector<uint32_t> starts(groupCount + 1, 0);
+    for (size_t i = 0; i < count; ++i)
+        starts[groupOf(i) + 1]++;
+    for (size_t group = 0; group < groupCount; ++group)
+        starts[group + 1] += starts[group];
+
+    std::vector<uint32_t> next = starts;
+    for (size_t i = 0; i < count; ++i)
+        place(i, next[groupOf(i)]++);
+
+    return starts;
+}
+
+void DispatchTable::finish()
+{
+    handlers.resize(added.size());
+    starts = groupItems(
+        added.size(),
+        (size_t(gAstRttiIndex) + 1) * 2,
+        [&](size_t i)
+        {
+            return added[i].event;
+        },
+        [&](size_t i, uint32_t position)
+        {
+            handlers[position] = added[i].handler;
+        }
+    );
+}
+
 void NodeIndex::buildLookups() const
 {
     if (lookupsBuilt)
         return;
 
-    byKind.resize(size_t(gAstRttiIndex) + 1);
-    for (uint32_t number = 0; number < walked.size(); ++number)
-        byKind[walked[number].node->classIndex].push_back(number);
+    byKind.resize(walked.size());
+    kindStarts = groupItems(
+        walked.size(),
+        size_t(gAstRttiIndex) + 1,
+        [&](size_t number)
+        {
+            return size_t(walked[number].node->classIndex);
+        },
+        [&](size_t number, uint32_t position)
+        {
+            byKind[position] = uint32_t(number);
+        }
+    );
 
-    if (!readsStamps())
+    if (!readsStamps)
     {
         // Sized once: the map holds every node, and growing it rehashes each one several times
         size_t buckets = 16;
@@ -108,14 +154,8 @@ void NodeIndex::buildLookups() const
     lookupsBuilt = true;
 }
 
-uint32_t NodeIndex::numberOf(AstNode* node) const
+uint32_t NodeIndex::hashedNumberOf(AstNode* node) const
 {
-    if (readsStamps())
-    {
-        uint32_t number = node->walkNumber;
-        return number < walked.size() && walked[number].node == node ? number : kNoNode;
-    }
-
     buildLookups();
     const uint32_t* number = numbers.find(node);
     return number ? *number : kNoNode;
@@ -123,13 +163,18 @@ uint32_t NodeIndex::numberOf(AstNode* node) const
 
 bool NodeIndex::any(int classIndex, uint32_t begin, uint32_t end) const
 {
-    buildLookups();
-    if (classIndex <= 0 || size_t(classIndex) >= byKind.size())
-        return false;
+    KindNumbers numbersOfKind = numbersOf(classIndex);
+    const uint32_t* it = std::lower_bound(numbersOfKind.begin, numbersOfKind.end, begin);
+    return it != numbersOfKind.end && *it < end;
+}
 
-    const std::vector<uint32_t>& numbersOfKind = byKind[classIndex];
-    auto it = std::lower_bound(numbersOfKind.begin(), numbersOfKind.end(), begin);
-    return it != numbersOfKind.end() && *it < end;
+NodeIndex::KindNumbers NodeIndex::numbersOf(int classIndex) const
+{
+    buildLookups();
+    if (classIndex <= 0 || classIndex > gAstRttiIndex)
+        return {nullptr, nullptr};
+
+    return {byKind.data() + kindStarts[classIndex], byKind.data() + kindStarts[classIndex + 1]};
 }
 
 bool NodeIndex::contains(AstNode* outer, AstNode* inner) const
@@ -155,6 +200,8 @@ uint32_t NodeIndex::add(AstNode* node, uint32_t parent, bool inType)
     }
 
     walked.push_back({node, kNoNode, parent, inType});
+    walkedCount = number + 1;
+    readsStamps = stampsNodes && walkedCount < AstNode::kNoWalkNumber;
     return number;
 }
 
@@ -205,8 +252,11 @@ void NodeIndex::close(uint32_t number)
 void NodeIndex::clear()
 {
     walked.clear();
+    walkedCount = 0;
+    readsStamps = stampsNodes;
     numbers.clear();
     byKind.clear();
+    kindStarts.clear();
     lookupsBuilt = false;
 }
 

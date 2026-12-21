@@ -1353,13 +1353,33 @@ struct ConstantFolder
             }
         }
 
-        recordConstant(constants, node, result);
+        recordConstant(index, number, node, result);
 
         return result;
     }
 
-    template<typename Map, typename T>
-    void recordConstant(Map& map, T key, const Constant& value)
+    void recordConstant(const NodeIndex& index, uint32_t number, AstExpr* node, const Constant& value)
+    {
+        // Upstream 0.749 (LuauCompileConstantRecordFix): table constants are recorded in a separate map, but this map can
+        // still hold an older constant for the expression, which the table value replaces
+        if (value.type != Constant::Type_Unknown && value.type != Constant::Type_Table)
+        {
+            if (exprChangeLog)
+                logChange(node, constants.findNumbered(index, number, node));
+            constants.atNumbered(index, number, node) = value;
+        }
+        else if (wasEmpty)
+        {
+            // No need to clear out entries if we started with empty maps
+        }
+        else if (Constant* old = constants.findNumbered(index, number, node))
+        {
+            logChange(node, old);
+            old->type = Constant::Type_Unknown;
+        }
+    }
+
+    void recordConstant(DenseHashMap<AstLocal*, Constant>& map, AstLocal* key, const Constant& value)
     {
         // Upstream 0.749 (LuauCompileConstantRecordFix): table constants are recorded in a separate map, but this map can
         // still hold an older constant for the key, which the table value replaces
@@ -1379,13 +1399,11 @@ struct ConstantFolder
         }
     }
 
-    void logChange(NodeMap<AstExpr, Constant>& map, AstExpr* key, const Constant* existing = nullptr)
+    // Logs the constant the expression has before it changes; `old` is null when it has none
+    void logChange(AstExpr* node, const Constant* old)
     {
-        if (!exprChangeLog)
-            return;
-
-        const Constant* old = existing ? existing : map.find(key);
-        exprChangeLog->push_back({key, old ? *old : Constant{}, old == nullptr});
+        if (exprChangeLog)
+            exprChangeLog->push_back({node, old ? *old : Constant{}, old == nullptr});
     }
 
     void logChange(DenseHashMap<AstLocal*, Constant>& map, AstLocal* key, const Constant* existing = nullptr)
