@@ -11,6 +11,10 @@
 
 #include "lualib.h"
 
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
+
 #include "lapi.h"
 #include "ldo.h"
 #include "lgc.h"
@@ -127,6 +131,32 @@ static const size_t kLabelSourceLength = 40;
 // How deep `inspect` and `query` follow fields and lists. A parse stays far below it, but nodes Luwu code made can nest
 // without a limit or form a cycle, which would overflow the C stack.
 static const int kWalkDepth = 4000;
+
+// How much of the C stack one walk can use. A level's cost depends on the walk and the build, so kWalkDepth levels can
+// be more than a thread has: secondary threads often get 2 MB, and 512 KB on macOS.
+static const uintptr_t kWalkStackSize = 512 * 1024;
+
+static uintptr_t stackposition()
+{
+#ifdef _MSC_VER
+    return uintptr_t(_AddressOfReturnAddress());
+#else
+    return uintptr_t(__builtin_frame_address(0));
+#endif
+}
+
+// The limits on one walk over objects, which starts where this is constructed
+struct WalkLimit
+{
+    uintptr_t start = stackposition();
+
+    bool exceeded(int depth) const
+    {
+        const uintptr_t position = stackposition();
+        const uintptr_t used = position < start ? start - position : position - start;
+        return depth > kWalkDepth || used > kWalkStackSize;
+    }
+};
 
 // What every Builder and method reaches: the library's classes, by ClassId
 struct LibraryState
@@ -1137,6 +1167,7 @@ static bool descend(
     LuauObject* from,
     LuauObject* target,
     const Location* where,
+    const WalkLimit& limit,
     int depth
 );
 
@@ -1146,6 +1177,7 @@ static bool descendfields(
     LuauObject* from,
     LuauObject* target,
     const Location* where,
+    const WalkLimit& limit,
     int depth
 )
 {
@@ -1158,7 +1190,7 @@ static bool descendfields(
         setobj(L, &field, member(from, int(slot)));
         if (isnodelist(library, &field))
         {
-            if (descend(L, library, objectvalue(&field), target, where, depth))
+            if (descend(L, library, objectvalue(&field), target, where, limit, depth))
                 return true;
             continue;
         }
@@ -1170,7 +1202,7 @@ static bool descendfields(
             return true;
         const Location* location = locationof(library, child, kDocumentSlot, kOriginSlot);
         bool enters = !where || !location || contains(*location, *where);
-        if (enters && descend(L, library, child, target, where, depth + 1))
+        if (enters && descend(L, library, child, target, where, limit, depth + 1))
             return true;
     }
     return false;
@@ -1182,6 +1214,7 @@ static bool descendlist(
     LuauObject* list,
     LuauObject* target,
     const Location* where,
+    const WalkLimit& limit,
     int depth
 )
 {
@@ -1199,7 +1232,7 @@ static bool descendlist(
             return true;
         const Location* location = locationof(library, objectvalue(&entry), kDocumentSlot, kOriginSlot);
         bool enters = !where || !location || contains(*location, *where);
-        if (enters && descend(L, library, objectvalue(&entry), target, where, depth + 1))
+        if (enters && descend(L, library, objectvalue(&entry), target, where, limit, depth + 1))
             return true;
     }
     return false;
@@ -1212,17 +1245,19 @@ static bool descend(
     LuauObject* from,
     LuauObject* target,
     const Location* where,
+    const WalkLimit& limit,
     int depth
 )
 {
-    if (depth > kWalkDepth)
+    if (limit.exceeded(depth))
         luaL_error(L, "the syntax tree is nested too deeply or holds itself");
 
     TValue value;
     setobjectvalue(L, &value, from);
     anchor(L, &value);
     bool list = isnodelist(library, &value);
-    bool reached = list ? descendlist(L, library, from, target, where, depth) : descendfields(L, library, from, target, where, depth);
+    bool reached = list ? descendlist(L, library, from, target, where, limit, depth)
+                        : descendfields(L, library, from, target, where, limit, depth);
     lua_pop(L, 1);
     return reached;
 }
@@ -1246,10 +1281,10 @@ static LuauObject* parentof(lua_State* L, LibraryState* library, LuauObject* nod
     luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
     const Location* where = locationof(library, node, kDocumentSlot, kOriginSlot);
     Location target = where ? *where : Location();
-    if (where && descend(L, library, objectvalue(root), node, &target, 0))
+    if (where && descend(L, library, objectvalue(root), node, &target, WalkLimit(), 0))
         return confirmedparent(L, library, node);
 
-    descend(L, library, objectvalue(root), node, NULL, 0);
+    descend(L, library, objectvalue(root), node, NULL, WalkLimit(), 0);
     return confirmedparent(L, library, node);
 }
 
@@ -1366,6 +1401,7 @@ struct Inspector
     LibraryState* library;
     std::string out;
     std::unordered_set<LuauObject*> printedbindings;
+    WalkLimit limit;
 
     void indent(int depth)
     {
@@ -1418,7 +1454,7 @@ struct Inspector
 
     void value(const TValue* value, int depth, bool reference)
     {
-        if (depth > kWalkDepth)
+        if (limit.exceeded(depth))
             luaL_error(L, "Node:inspect: the tree is nested too deeply or holds itself");
         if (ttisnil(value))
             out += "nil";
@@ -1632,6 +1668,7 @@ struct Printer
     // how many text and isclean calls are running, so a node that holds itself or a long chain of nodes raises
     // instead of overflowing the C stack
     int depth = 0;
+    WalkLimit limit;
     static constexpr const char* kTooDeepMessage = "the syntax tree is nested too deeply or holds itself";
 
     struct DepthGuard
@@ -1643,7 +1680,7 @@ struct Printer
         explicit DepthGuard(Printer& printer)
             : printer(printer)
         {
-            if (++printer.depth > kWalkDepth)
+            if (printer.limit.exceeded(++printer.depth))
                 luaL_error(printer.L, "%s: %s", printer.method, kTooDeepMessage);
         }
 
@@ -2685,6 +2722,7 @@ struct Query
     // object whose origin isn't a C++ node (a struct, or a helper's key inside one) is never in it.
     bool prune = false;
     std::unordered_set<const void*> barren;
+    WalkLimit limit;
 
     bool mayhold(LuauObject* node)
     {
@@ -2864,7 +2902,7 @@ struct Query
 
     void visit(const TValue* value, int depth)
     {
-        if (depth > kWalkDepth)
+        if (limit.exceeded(depth))
             luaL_error(L, "query: the tree is nested too deeply");
         if (isnodelist(library, value))
         {
@@ -3663,6 +3701,7 @@ struct Rebinder
     // The walk runs twice. The first checks that every object has a match in the new parse and changes nothing, so a
     // failed update leaves the tree as it was. The second, with `write`, moves the objects.
     bool write = false;
+    WalkLimit limit;
 
     l_noret fail(const std::string& path)
     {
@@ -3741,7 +3780,7 @@ struct Rebinder
 
     void node(LuauObject* old, LuauObject* fresh, const std::string& path, int depth)
     {
-        if (depth > kWalkDepth)
+        if (limit.exceeded(depth))
             luaL_error(L, "Document:update: the tree is nested too deeply");
         if (old->lclass != fresh->lclass)
             fail(path);

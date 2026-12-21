@@ -312,6 +312,28 @@ do
     assert(not pcall(long.source, long))
 end
 
+-- every walk raises before a chain of nodes uses more C stack than a small thread has, under the depth limit too
+do
+    const doc = ast.parse(string.rep("f(1)\n", 3000)):expect("parses")
+    const calls = doc:query(ast.Call):all()
+    for i = 1, #calls - 1 do
+        calls[i].args = ast.NodeList(calls[i + 1])
+    end
+
+    const first = calls[1]
+    for name, walk in {
+        source = first.source,
+        inspect = first.inspect,
+        query = function(node)
+            return node:query(ast.Call)
+        end,
+    } do
+        const ok, message = pcall(walk, first)
+        assert(not ok and string.find(tostring(message), "nested too deeply", 1, true), name)
+    end
+end
+
+
 -- a query reads comments only from the object the parser attached
 class NotComments
 end
