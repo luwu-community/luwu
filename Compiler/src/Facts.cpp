@@ -269,6 +269,9 @@ bool isWriteTarget(AstNode* parent, AstNode* node)
         return std::find(assign->vars.begin(), assign->vars.end(), node) != assign->vars.end();
     if (AstStatCompoundAssign* compound = parent->as<AstStatCompoundAssign>())
         return compound->var == node;
+    // Luwu ok operators: `x ?= v` writes `x` when `x` isn't ok
+    if (AstStatOkAssign* okAssign = parent->as<AstStatOkAssign>())
+        return okAssign->var == node;
     if (AstStatFunction* function = parent->as<AstStatFunction>())
         return function->name == node;
 
