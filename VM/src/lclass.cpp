@@ -597,32 +597,16 @@ bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl)
     return !cl->isC && cl->l.p->ownerclass == classdef;
 }
 
-// Finds the Luwu code on whose behalf a VM-internal C function is acting: the nearest Lua frame,
-// looking through any C frames above it. NULL means there is none, i.e. native code drove this
-// through the C API.
-//
-// This exists for `luaR_createobject`, which is the class's `__call` metamethod and therefore performs
-// construction *on behalf of whoever called the class*. Its immediate caller is not that: for
-// `pcall(SomeClass, ...)` it is `pcall`, and a builtin's C frame is not authority for anything. Note
-// this is not the rule for an access a C function performs itself -- see luaR_checkprivateaccess.
-static const Closure* luaR_callingluafrom(lua_State* L, CallInfo* from)
-{
-    // a frame below the sandbox boundary isn't authority for a sandboxed call
-    for (CallInfo* ci = from; ci > L->base_ci + L->sandboxboundary; ci--)
-        if (isLua(ci))
-            return clvalue(ci->func);
-
-    return NULL;
-}
-
-const Closure* luaR_accessor(lua_State* L)
+// The closure whose rights a member access made now has, searching L's frames from `from` (see luaR_accessor)
+static const Closure* luaR_accessorfrom(lua_State* L, CallInfo* from)
 {
     const Closure* builtin = NULL;
 
     // A coroutine acts on behalf of the thread that resumed it, so the search goes on in the resumer's frames
     for (lua_State* thread = L; thread; thread = thread->resumer)
     {
-        for (CallInfo* ci = thread->ci; ci > thread->base_ci; ci--)
+        // a frame below the sandbox boundary isn't authority for a sandboxed call
+        for (CallInfo* ci = thread == L ? from : thread->ci; ci > thread->base_ci + thread->sandboxboundary; ci--)
         {
             const Closure* cl = clvalue(ci->func);
             if (!cl->isC || !cl->isbuiltin)
@@ -630,19 +614,23 @@ const Closure* luaR_accessor(lua_State* L)
 
             builtin = cl;
         }
+
+        // and neither is the thread that resumed it
+        if (thread->sandboxboundary > 0)
+            break;
     }
 
     return builtin;
 }
 
+const Closure* luaR_accessor(lua_State* L)
+{
+    return luaR_accessorfrom(L, L->ci);
+}
+
 bool luaR_isnativeaccessor(const Closure* cl)
 {
     return !cl || (cl->isC && !cl->isbuiltin);
-}
-
-const Closure* luaR_callinglua(lua_State* L)
-{
-    return luaR_callingluafrom(L, L->ci);
 }
 
 void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* classdef, const Closure* cl, uint32_t offset)
@@ -797,8 +785,8 @@ static bool isprivatemember(const LuauClass* classdef, TString* name)
 // is trusted.
 static bool callerlacksprivateaccess(lua_State* L, const LuauClass* classdef)
 {
-    const Closure* cl = luaR_callinglua(L);
-    return cl && !luaR_closureownsprivateaccess(classdef, cl);
+    const Closure* cl = luaR_accessor(L);
+    return !luaR_isnativeaccessor(cl) && !luaR_closureownsprivateaccess(classdef, cl);
 }
 
 bool luaR_hidesprivatetostring(lua_State* L, const TValue* value)
@@ -919,7 +907,7 @@ bool luaR_prepareclasscall(lua_State* L, StkId func, StkId argtop)
     // The constructor belongs to the class, so the private-constructor check uses the code that called the class:
     // the nearest Lua frame, which is the caller itself unless a builtin like pcall made the call
     if (luaR_hasprivateconstructor(classdef))
-        luaR_checkprivateconstructor(L, classdef, luaR_callinglua(L));
+        luaR_checkprivateconstructor(L, classdef, luaR_accessor(L));
 
     bool podconstructor = !classdef->hascustominit && !classdef->haswrap;
     if (podconstructor && argtop - func > 2)
@@ -984,7 +972,7 @@ static void luaR_checkscopedaccess(lua_State* L, const LuauClass* trait, const L
     if (!(trait->memberflags[traitoffset] & LBC_CLASSMEMBER_PRIVATE))
         return;
 
-    const Closure* caller = luaR_callinglua(L);
+    const Closure* caller = luaR_accessor(L);
     bool owner = caller && !caller->isC && (caller->l.p->ownerclass == trait || caller->l.p->ownerclass == cls);
     if (!owner)
         luaG_runerror(L, "'%s.%s' is private to '%s' and the classes implementing it", getstr(trait->name), getstr(name), getstr(trait->name));
@@ -1101,7 +1089,7 @@ static int luaR_traitmethod(lua_State* L)
     // The call reads the class's member on behalf of the Luwu code calling through the trait: a class may define the
     // method as private, and calling through the trait doesn't launder that. The trait's own code is the exception, as
     // for private constructors (luaR_checkprivateconstructor): the method is the trait's, whoever defines it.
-    const Closure* caller = luaR_callinglua(L);
+    const Closure* caller = luaR_accessor(L);
     bool traitsowncode = caller && !caller->isC && caller->l.p->ownerclass == trait;
     if (!traitsowncode)
     {
@@ -1596,7 +1584,7 @@ static int luaR_podconstructionstep(lua_State* L)
     if (bvalue(L->base + kPodHasArgument - 1))
     {
         L->nCcalls++;
-        luaR_applypodargument(L, classdef, object, L->base + kPodArgument - 1, luaR_callinglua(L));
+        luaR_applypodargument(L, classdef, object, L->base + kPodArgument - 1, luaR_accessor(L));
         L->nCcalls--;
     }
 
@@ -1620,7 +1608,7 @@ void luaR_applyobjectargument(lua_State* L, LuauClass* classdef, LuauObject* obj
     // constructor, that's the code that called the class: the nearest Lua frame below the constructor's.
     const Closure* accessor = isLua(L->ci) ? clvalue(L->ci->func) : NULL;
     if (accessor && accessor == classdef->constructor)
-        accessor = luaR_callingluafrom(L, L->ci - 1);
+        accessor = luaR_accessorfrom(L, L->ci - 1);
 
     luaR_applyobjectfieldsas(L, classdef, object, arg, accessor);
 }
@@ -1808,8 +1796,6 @@ void luaR_freeclass(lua_State* L, LuauClass* classdef, lua_Page* page)
         luaM_freearray(L, classdef->memberdefaults, classdef->numberofinstancemembers, TValue, classdef->memcat);
     if (classdef->fastmethods)
         luaM_freearray(L, classdef->fastmethods, classdef->numberofallmembers, luaR_FastMethod, classdef->memcat);
-    if (classdef->expecttargets)
-        luaM_freearray(L, classdef->expecttargets, classdef->numberofallmembers, uint8_t, classdef->memcat);
     if (classdef->positionalmembers)
         luaM_freearray(L, classdef->positionalmembers, classdef->numberofpositional, uint32_t, classdef->memcat);
     if (classdef->parametermembers)
@@ -4929,6 +4915,19 @@ static LuauClass* luaR_newnative(
     classdef->memberflags[initslot] = 0;
     setnvalue(luaH_setstr(L, classdef->memberstooffset, initname), double(initslot));
 
+    // Luwu Destructuring (rfcs/destructuring.md): fields flagged LBC_CLASSMEMBER_POSITIONAL are read by `.(a, b)`, in
+    // the order of their offsets
+    int position = 0;
+    for (uint32_t idx = 0; idx < numfields; idx++)
+    {
+        if (members[idx].flags & LBC_CLASSMEMBER_POSITIONAL)
+            luaR_setmemberposition(L, classdef, idx, ++position);
+    }
+
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a native class has no
+    // primary constructor, so only the flagged fields have positions
+    luaR_buildpositions(L, classdef, /* hasprimaryconstructor= */ false);
+
     // Luwu Traits (rfcs/classes/traits.md): read by luaR_sealclassshape, which blocks reads through a trait
     classdef->istrait = istrait;
     luaR_sealclassshape(L, classdef);
@@ -5198,7 +5197,7 @@ void luaR_getqualified(lua_State* L, StkId ra, const TValue* receiver, const TVa
 
     TValue key;
     setsvalue(L, &key, name);
-    luaR_checkprivateaccess(L, &key, cls, luaR_callinglua(L), memberoffset);
+    luaR_checkprivateaccess(L, &key, cls, luaR_accessor(L), memberoffset);
     setobj2s(L, ra, &cls->staticmembers[memberoffset - cls->numberofinstancemembers]);
 }
 
@@ -5248,7 +5247,7 @@ void luaR_setqualified(lua_State* L, const TValue* receiver, const TValue* trait
         {
             // the message names the field as written, `Trait.name`
             luaO_pushfstring(L, "%s.%s", getstr(trait->name), getstr(name));
-            luaR_checkconstassign(L, L->top - 1, object, luaR_callinglua(L), slot);
+            luaR_checkconstassign(L, L->top - 1, object, luaR_accessor(L), slot);
             L->top--;
         }
 
