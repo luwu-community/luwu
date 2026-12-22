@@ -373,6 +373,12 @@ trait type ClassLike needs Rule<ClassLike>, Declaration
     public attributes: NodeList<Attribute>?
 end
 
+--- What traits and enums share: the declarations a class can implement. Any class can name a trait in its `implements` list. Only the variants declared in an enum's body implement the enum. `doc:query(ast.Implementable)` finds both.
+trait type Implementable needs Rule<Implementable>, ClassLike
+    --- the traits after `needs`; nil when it needs none
+    public needed: NodeList<TraitRef>?
+end
+
 --- What every class and trait member has. `qualifier` is the trait of a member written `function Json.encode(self)`.
 trait type MemberNode needs Rule<MemberNode>, Node
     public name: string
@@ -1161,13 +1167,11 @@ class type Class implements Rule<Class>, ClassLike
 end
 
 --- `trait Name ... end`
-class type Trait implements Rule<Trait>, ClassLike
-    public needed: NodeList<TraitRef>?
+class type Trait implements Rule<Trait>, Implementable
 end
 
 --- `enum Name ... end`: a trait only the variants declared in its body implement. Its NestedDeclaration members say which are variants.
-class type Enum implements Rule<Enum>, ClassLike
-    public needed: NodeList<TraitRef>?
+class type Enum implements Rule<Enum>, Implementable
 end
 
 --- `tag class Name(value: T) ... end`: a class whose values are tags
@@ -1313,6 +1317,7 @@ declare ast: {
     Literal: trait<Literal>,
     Exit: trait<Exit>,
     ClassLike: trait<ClassLike>,
+    Implementable: trait<Implementable>,
     MemberNode: trait<MemberNode>,
     Expectation: trait<Expectation>,
     Signature: trait<Signature>,

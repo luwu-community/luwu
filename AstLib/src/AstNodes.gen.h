@@ -139,6 +139,7 @@ enum : ClassId
     kTrait_Literal,
     kTrait_Exit,
     kTrait_ClassLike,
+    kTrait_Implementable,
     kTrait_MemberNode,
     kTrait_Expectation,
     kTrait_Signature,

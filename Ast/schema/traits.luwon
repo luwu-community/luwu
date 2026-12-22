@@ -24,6 +24,14 @@ return {
             },
         },
         {
+            name = "Implementable",
+            needs = { "ClassLike" },
+            doc = "What traits and enums share: the declarations a class can implement. Any class can name a trait in its `implements` list. Only the variants declared in an enum's body implement the enum. `doc:query(ast.Implementable)` finds both.",
+            fields = {
+                { name = "needed", type = "NodeList<TraitRef>?", doc = "the traits after `needs`; nil when it needs none" },
+            },
+        },
+        {
             name = "MemberNode",
             needs = { "Node" },
             doc = "What every class and trait member has. `qualifier` is the trait of a member written `function Json.encode(self)`.",
@@ -115,7 +123,7 @@ return {
         },
         {
             name = "Trait",
-            implements = { "ClassLike" },
+            implements = { "Implementable" },
             doc = "`trait Name ... end`",
             fields = {
                 { name = "binding", type = "Binding" },
@@ -155,7 +163,7 @@ return {
         },
         {
             name = "Enum",
-            implements = { "ClassLike" },
+            implements = { "Implementable" },
             doc = "`enum Name ... end`: a trait only the variants declared in its body implement. Its NestedDeclaration members say which are variants.",
             fields = {
                 { name = "binding", type = "Binding" },

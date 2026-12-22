@@ -954,6 +954,34 @@ end]]
     assert(#all_of(doc, ast.TagClass) == 1)
 end
 
+-- `ast.Implementable` is the declarations a class can implement: traits and enums, variant traits included
+do
+    const doc = doc_of([[
+trait T needs A, B
+    variant trait Inner end
+    function f(self) end
+end
+export enum E needs A
+    class V end
+end
+tag Bare
+tag class Held(value: number) end
+class C implements T end]])
+    const found = all_of(doc, ast.Implementable)
+    assert(#found == 3)
+    for index, name in { "T", "Inner", "E" } do
+        const node = found[index]
+        assert(node.binding.name == name and node implements ast.ClassLike)
+        assert(node is ast.Trait or node is ast.Enum)
+    end
+    assert(#found[1].needed == 2 and found[2].needed == nil and #found[3].needed == 1)
+
+    for index, implementable in { true, true, false, false, false } do
+        assert((doc.root.body:at(index) implements ast.Implementable) == implementable)
+    end
+    assert(#all_of(doc, ast.Trait) == 2 and #all_of(doc, ast.Enum) == 1)
+end
+
 -- tags: a `tag A, B` list is one Tag, and a tag class is a class of its own kind
 do
     const source = [[

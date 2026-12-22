@@ -562,7 +562,7 @@ static const luaR_NativeMember kTraitFields[] = {
     {"attributes", NULL, 0},
     {"needed", NULL, 0},
 };
-static const ClassId kTraitTraits[] = {kTrait_ClassLike};
+static const ClassId kTraitTraits[] = {kTrait_Implementable};
 static const luaR_NativeMember kEnumFields[] = {
     {"binding", NULL, 0},
     {"isexported", NULL, 0},
@@ -573,7 +573,7 @@ static const luaR_NativeMember kEnumFields[] = {
     {"attributes", NULL, 0},
     {"needed", NULL, 0},
 };
-static const ClassId kEnumTraits[] = {kTrait_ClassLike};
+static const ClassId kEnumTraits[] = {kTrait_Implementable};
 static const luaR_NativeMember kTagClassFields[] = {
     {"binding", NULL, 0},
     {"isexported", NULL, 0},
@@ -905,6 +905,7 @@ static const ClassId kInvocationNeeds[] = {kTrait_Stat, kTrait_Expr};
 static const ClassId kLiteralNeeds[] = {kTrait_Expr};
 static const ClassId kExitNeeds[] = {kTrait_Stat, kTrait_Expr};
 static const ClassId kClassLikeNeeds[] = {kTrait_Declaration};
+static const ClassId kImplementableNeeds[] = {kTrait_ClassLike};
 static const ClassId kMemberNodeNeeds[] = {kTrait_Node};
 static const ClassId kExpectationNeeds[] = {kTrait_MemberNode};
 static const ClassId kSignatureNeeds[] = {kTrait_Expectation};
@@ -926,11 +927,12 @@ const NodeTraitInfo kNodeTraits[] = {
     {"Literal", kLiteralNeeds, 1, NULL, 0},
     {"Exit", kExitNeeds, 2, NULL, 0},
     {"ClassLike", kClassLikeNeeds, 1, NULL, 0},
+    {"Implementable", kImplementableNeeds, 1, NULL, 0},
     {"MemberNode", kMemberNodeNeeds, 1, NULL, 0},
     {"Expectation", kExpectationNeeds, 1, NULL, 0},
     {"Signature", kSignatureNeeds, 1, NULL, 0},
 };
-const int kNodeTraitCount = 19;
+const int kNodeTraitCount = 20;
 
 void pushValue(Builder& b, AstExprBinary::Op value)
 {
