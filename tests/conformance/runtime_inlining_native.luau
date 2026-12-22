@@ -1,6 +1,5 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 -- Runtime inlining between functions that have native code. The test compiles every function natively.
---!strict
 
 --- Calls `f` through a table because the compiler would inline a direct call.
 local function warm_up(f, count: number, ...)
@@ -45,7 +44,7 @@ do
     assert(sum(add, 10, 2) == 20)
     assert(sum(add, 3, 0.5) == 1.5)
 
-    local ok, message = pcall(sum :: any, add, 1, {})
+    local ok, message = pcall(sum, add, 1, {})
     assert(not ok and string.find(message, "attempt to perform arithmetic (add) on number and table", 1, true))
 end
 
@@ -118,7 +117,7 @@ do
     warm_up(dot, 100, setmetatable({}, Pair), vector.create(1, 2, 3))
     assert(has_native_inlined_version(dot))
     assert(dot(vector.create(1, 2, 3), vector.create(4, 5, 6)) == 32)
-    assert((dot :: any)(setmetatable({}, Pair), 1) == "pair")
+    assert(dot(setmetatable({}, Pair), 1) == "pair")
 end
 
 return "OK"

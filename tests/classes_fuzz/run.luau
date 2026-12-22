@@ -56,9 +56,17 @@ type DateTime = typeof(time.datetime.now())
 
 type ProblemKind = "CRASH" | "TIMEOUT" | "EXIT" | "INVALID" | "INCOMPLETE" | "VACUOUS" | "DIVERGE"
 
+type Mode = "" | "--runtime-inlining" | "--codegen" | "--codegen --runtime-inlining" | "--codegen-cold"
+
+--- A way to run every program. `suffix` ends the tag that names it in reports.
+type RunMode = {
+    mode: Mode,
+    suffix: string,
+}
+
 type Config = {
     opt: number,
-    mode: "" | "--runtime-inlining" | "--codegen" | "--codegen --runtime-inlining" | "--codegen-cold",
+    mode: Mode,
     trustAnnotations: boolean,
     tag: string,
 }
@@ -107,23 +115,50 @@ const keepAll = parsed.flags["--keep"] == true
 const withCodegen = parsed.flags["--no-codegen"] ~= true
 
 const configs: { Config } = {}
-for opt = 0, 2 do
-    table.insert(configs, { opt = opt, mode = "", trustAnnotations = false, tag = `O{opt}` })
-    table.insert(configs, { opt = opt, mode = "--runtime-inlining", trustAnnotations = false, tag = `O{opt}ri` })
-    if withCodegen then
-        table.insert(configs, { opt = opt, mode = "--codegen", trustAnnotations = false, tag = `O{opt}cg` })
-        table.insert(configs, { opt = opt, mode = "--codegen --runtime-inlining", trustAnnotations = false, tag = `O{opt}cgri` })
-        table.insert(configs, { opt = opt, mode = "--codegen-cold", trustAnnotations = false, tag = `O{opt}cgcold` })
+
+--- The interpreter comes first because its `-O0` run is the reference for all the others.
+const run_modes: { RunMode } = {
+    {
+        mode = "",
+        suffix = "",
+    },
+    {
+        mode = "--runtime-inlining",
+        suffix = "ri",
+    },
+}
+if withCodegen then
+    table.insert(run_modes, {
+        mode = "--codegen",
+        suffix = "cg",
+    })
+    table.insert(run_modes, {
+        mode = "--codegen --runtime-inlining",
+        suffix = "cgri",
+    })
+    table.insert(run_modes, {
+        mode = "--codegen-cold",
+        suffix = "cgcold",
+    })
+end
+
+--- Adds a config for each run mode at `-O<opt>`. Their tags start with `prefix`.
+local function add_configs(opt: number, trustAnnotations: boolean, prefix: string)
+    for _, run_mode in run_modes do
+        table.insert(configs, {
+            opt = opt,
+            mode = run_mode.mode,
+            trustAnnotations = trustAnnotations,
+            tag = prefix .. run_mode.suffix,
+        })
     end
 end
--- annotation-driven inlining only exists at O2
-table.insert(configs, { opt = 2, mode = "", trustAnnotations = true, tag = "O2trust" })
-table.insert(configs, { opt = 2, mode = "--runtime-inlining", trustAnnotations = true, tag = "O2trustri" })
-if withCodegen then
-    table.insert(configs, { opt = 2, mode = "--codegen", trustAnnotations = true, tag = "O2trustcg" })
-    table.insert(configs, { opt = 2, mode = "--codegen --runtime-inlining", trustAnnotations = true, tag = "O2trustcgri" })
-    table.insert(configs, { opt = 2, mode = "--codegen-cold", trustAnnotations = true, tag = "O2trustcgcold" })
+
+for opt = 0, 2 do
+    add_configs(opt, false, `O{opt}`)
 end
+-- annotation-driven inlining only exists at O2
+add_configs(2, true, "O2trust")
 
 local function contains(haystack: string, needle: string): boolean
     return string.find(haystack, needle, 1, true) ~= nil

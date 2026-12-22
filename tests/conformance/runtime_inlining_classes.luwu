@@ -4,19 +4,21 @@ print("testing runtime inlining with class methods")
 -- Each call site runs more often than the inliner's hit threshold. The VM checks `self`, private access and const writes
 -- against the class that owns the running function, and an inlined method runs as part of its caller.
 
-class Box(public key: string)
-    public function visit(self, f)
+--- Has a public field and methods that other classes and functions call.
+class Box(key: string)
+    function visit(self, f)
         local r = f(self)
         return r
     end
 
-    public function size(self)
+    function size(self)
         return #self.key
     end
 end
 
-class Other(public key: string)
-    public function size(self)
+--- Has the same field name as `Box`, but isn't a `Box`.
+class Other(key: string)
+    function size(self)
         return 100
     end
 end
@@ -88,7 +90,7 @@ do
     end
 end
 
--- a method called with an object of another class still raises after it is inlined, from inside another class's method
+--- a method called with an object of another class still raises after it is inlined, from inside another class's method
 class Caller()
     public function measure(self, b)
         local r = Box.size(b)
@@ -107,7 +109,7 @@ do
     assert(not ok and string.find(tostring(err), "Box", 1, true), tostring(err))
 end
 
--- a method that calls another method of its class
+--- a method that calls another method of its class
 class Total(private amount: number)
     public function add(self, n)
         self.amount += n
@@ -143,7 +145,7 @@ do
     end
 end
 
--- a method may still use its class's private constructor
+--- a method may still use its class's private constructor
 class Token
     public id: number
 
@@ -173,11 +175,11 @@ do
     end
 end
 
--- a function `__init` calls can't write a const field, however often it is called
+--- a function `__init` calls can't write a const field, however often it is called
 class Fixed
-    public const value: number
+    const value: number
 
-    public function __init(self, value, f)
+    function __init(self, value, f)
         self.value = value
         local _ = f(self)
     end
@@ -199,7 +201,7 @@ do
     end
 end
 
--- constructing a class from an object copies its private fields only when the class itself does it
+--- constructing a class from an object copies its private fields only when the class itself does it
 class Pair
     private left: number = 1
     public right: number = 2
@@ -219,17 +221,20 @@ do
         local r = pair:copy()
         return r
     end
-    local pair = Pair({ left = 5, right = 6 })
+    local pair = Pair({
+        left = 5,
+        right = 6,
+    })
     for _ = 1, 500 do
         pair = duplicate(pair)
         assert(pair:sum() == 11)
     end
 end
 
--- an inlined function that constructs an object of a class it captured
-class Ticket(public const id: number)
-    public function sum_of_ids(self, count: number): number
-        const make = function(id: number)
+--- an inlined function that constructs an object of a class it captured
+class Ticket(const id: number)
+    function sum_of_ids(self, count: number): number
+        const function make(id: number)
             const ticket = Ticket(id)
             return ticket
         end

@@ -568,8 +568,8 @@ local function generate(seed: number): (string, string)
                     op(kind, { `local o{annotation} = {make}`, `local result = o:{m.name}({callArgs(m)})`, "return result" }, divergent)
                 end
             elseif kind == "hot_caller" then
-                -- Runtime inlining puts the method's body into `caller` after a few calls, and later calls run that copy.
-                -- An object of another class must then still reach its own method, or raise.
+                -- After a few calls, runtime inlining builds a version of `caller` that contains the method's body.
+                -- A call with an object of another class must still run that class's method or raise.
                 local m = rng.pick(instanceMethods(c, true))
                 local call = if rng.chance(0.7) then `o:{m.name}({callArgs(m)})` else `{r}.{m.name}(o)`
                 op(kind, {
