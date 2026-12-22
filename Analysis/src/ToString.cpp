@@ -3204,6 +3204,8 @@ std::string toString(const Constraint& constraint, ToStringOptions& opts)
         else if constexpr (std::is_same_v<T, TypeInstantiationConstraint>)
             return "explicitly_specified_constraints " + tos(c.functionType) + " (typeArguments = " + dump(c.typeArguments) +
                    "), (typePackArguments = " + dump(c.typePackArguments) + ")";
+        else if constexpr (std::is_same_v<T, DefaultValueConstraint>)
+            return tos(c.resultType) + " ~ default_value " + tos(c.defaultType);
         else if constexpr (std::is_same_v<T, PushTypeConstraint>)
             return "push_type " + tos(c.expectedType) + " => " + tos(c.targetType);
         else if constexpr (std::is_same_v<T, InstantiateNominalPropConstraint>)
