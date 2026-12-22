@@ -41,6 +41,8 @@ inline constexpr int kStackBudget = 6000;
 inline constexpr int kRoomChunk = 64;
 inline constexpr int kRoomSlack = 8;
 
+inline constexpr const char* kNoRoomForInteger = "The stack has no room for an integer";
+
 // Replaces the `count` arguments above `base` with `Tagged(tag, { args... })`, for the Tagged class at `tagged`
 inline void pushTagged(lua_State* L, int tagged, int base, int count, const std::string& tag)
 {
@@ -81,6 +83,10 @@ inline void pushScalar(lua_State* L, const LuwonScalar& value)
 #else
         lua_pushvector(L, value.vector[0], value.vector[1], value.vector[2]);
 #endif
+        return;
+    case LuwonScalar::Kind::Integer:
+        // the reader's literals come from lua_pushintegerliteral, so they always read back
+        lua_pushparsedinteger(L, value.text().data(), value.text().size());
         return;
     }
 }
@@ -614,6 +620,56 @@ public:
         return true;
     }
 
+    // Luwu Integers (rfcs/integers.md): reads an integer literal as the VM does, and gives the literal that writes it
+    bool integer(std::string_view written, const char* at, std::string& literal)
+    {
+        if (!lua_checkstack(L, LUA_MINSTACK))
+            return failAt(at, kNoRoomForInteger);
+
+        auto parse = [](lua_State* L, void* ud)
+        {
+            std::string_view* text = static_cast<std::string_view*>(ud);
+            lua_pushparsedinteger(L, text->data(), text->size());
+        };
+        if (lua_rawpcall(L, 0, parse, &written) != LUA_OK)
+            return failWithError(at);
+        return takeIntegerResult(at, nullptr, literal);
+    }
+
+    // Luwu Integers (rfcs/integers.md): `a op b` where `a` or `b` is an integer, computed as the VM computes it
+    bool arithmetic(LuwonArithmetic op, const LuwonScalar& a, const LuwonScalar& b, const char* at, LuwonScalar& result, std::string& literal)
+    {
+        if (!lua_checkstack(L, LUA_MINSTACK))
+            return failAt(at, kNoRoomForInteger);
+
+        int luaOp = arithOpOf(op);
+        bool unary = op == LuwonArithmetic::Negate;
+        pushScalar(L, a);
+        if (!unary)
+            pushScalar(L, b);
+        auto compute = [](lua_State* L, void* ud)
+        {
+            lua_arith(L, *static_cast<int*>(ud));
+        };
+        if (lua_rawpcall(L, unary ? 1 : 2, compute, &luaOp) != LUA_OK)
+            return failWithError(at);
+        return takeIntegerResult(at, &result, literal);
+    }
+
+    // Luwu Integers (rfcs/integers.md): an integer as `tostring` gives it, for `..` and interpolation
+    bool integerText(const LuwonScalar& value, std::string& text)
+    {
+        if (!lua_checkstack(L, LUA_MINSTACK))
+            return fail(kNoRoomForInteger);
+
+        pushScalar(L, value);
+        size_t length = 0;
+        const char* written = luaL_tolstring(L, -1, &length);
+        text.assign(written, length);
+        lua_pop(L, 2);
+        return true;
+    }
+
 private:
     enum class Kind
     {
@@ -633,8 +689,10 @@ private:
             String,
             Number,
             Boolean,
+            Integer,
         };
         Kind kind = Kind::Index;
+        // a string key, or an integer key's literal
         std::string string;
         double number = 0.0;
         bool boolean = false;
@@ -733,6 +791,8 @@ private:
     NameString nameStrings[kNameStrings];
     int keyStrings = 0;
     int keyStringCount = 0;
+    // the literal of the last integer takeRead read, which the reader copies
+    std::string readLiteral;
     // the metatable the last table with const names but no comments got, and those names
     int sharedRefs = LUA_NOREF;
     std::vector<std::pair<ItemKey, std::string>> lastRefs;
@@ -749,6 +809,71 @@ private:
         stoppedText = std::move(message);
         stopped = stoppedText.c_str();
         return false;
+    }
+
+    static int arithOpOf(LuwonArithmetic op)
+    {
+        switch (op)
+        {
+        case LuwonArithmetic::Add:
+            return LUA_OPADD;
+        case LuwonArithmetic::Sub:
+            return LUA_OPSUB;
+        case LuwonArithmetic::Mul:
+            return LUA_OPMUL;
+        case LuwonArithmetic::Div:
+            return LUA_OPDIV;
+        case LuwonArithmetic::FloorDiv:
+            return LUA_OPIDIV;
+        case LuwonArithmetic::Mod:
+            return LUA_OPMOD;
+        case LuwonArithmetic::Pow:
+            return LUA_OPPOW;
+        case LuwonArithmetic::Negate:
+            return LUA_OPUNM;
+        }
+        LUAU_UNREACHABLE();
+    }
+
+    // Stops with the error on top, which a lua_rawpcall pushed, as the problem at `at`. A library error starts with the
+    // line of the script that decodes, which `at` replaces.
+    bool failWithError(const char* at)
+    {
+        std::string message = luaL_tolstring(L, -1, nullptr);
+        luaL_where(L, 1);
+        std::string_view where = lua_tostring(L, -1);
+        bool located = !where.empty() && std::string_view(message).substr(0, where.size()) == where;
+        if (located)
+            message.erase(0, where.size());
+        lua_pop(L, 3);
+        return failAt(at, std::move(message));
+    }
+
+    // Pops the value an integer operation gave. An integer gives its literal; with `result`, a number is a scalar too.
+    bool takeIntegerResult(const char* at, LuwonScalar* result, std::string& literal)
+    {
+        if (lua_pushintegerliteral(L, -1))
+        {
+            size_t length = 0;
+            const char* written = lua_tolstring(L, -1, &length);
+            literal.assign(written, length);
+            lua_pop(L, 2);
+            if (result)
+                result->kind = LuwonScalar::Kind::Integer;
+            return true;
+        }
+
+        bool number = result && lua_type(L, -1) == LUA_TNUMBER;
+        if (!number)
+        {
+            std::string kind = kindOf(-1);
+            lua_pop(L, 1);
+            return failAt(at, "Integer arithmetic gave a " + kind + ", which a data file can't hold");
+        }
+        result->kind = LuwonScalar::Kind::Number;
+        result->number = lua_tonumber(L, -1);
+        lua_pop(L, 1);
+        return true;
     }
 
     const char* kindOf(int idx)
@@ -817,6 +942,17 @@ private:
             scalar.kind = LuwonScalar::Kind::String;
             // only valid until the next GC step: the reader copies it
             scalar.view = std::string_view(text, length);
+            break;
+        }
+        case LUA_TINTEGER:
+        case LUA_THEAPINTEGER:
+        {
+            // valid until the next read: the reader copies it
+            lua_pushintegerliteral(L, -1);
+            readLiteral = lua_tostring(L, -1);
+            lua_pop(L, 1);
+            scalar.kind = LuwonScalar::Kind::Integer;
+            scalar.view = readLiteral;
             break;
         }
         case LUA_TVECTOR:
@@ -1091,6 +1227,13 @@ private:
             key.kind = ItemKey::Kind::Number;
             key.number = lua_tonumber(L, frame.lastKeySlot);
             break;
+        case LUA_TINTEGER:
+        case LUA_THEAPINTEGER:
+            key.kind = ItemKey::Kind::Integer;
+            lua_pushintegerliteral(L, frame.lastKeySlot);
+            key.string = lua_tostring(L, -1);
+            lua_pop(L, 1);
+            break;
         default:
             key.kind = ItemKey::Kind::Boolean;
             key.boolean = lua_toboolean(L, frame.lastKeySlot);
@@ -1119,6 +1262,9 @@ private:
             return;
         case ItemKey::Kind::Boolean:
             lua_pushboolean(L, key.boolean);
+            return;
+        case ItemKey::Kind::Integer:
+            lua_pushparsedinteger(L, key.string.data(), key.string.size());
             return;
         }
     }
