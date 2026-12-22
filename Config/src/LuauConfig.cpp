@@ -7,6 +7,7 @@
 #include "lua.h"
 #include "lualib.h"
 
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -42,15 +43,49 @@ struct ThreadPopper
     lua_State* L = nullptr;
 };
 
-static std::optional<ConfigTable> serializeTable(lua_State* L, std::string* error)
+// Luwu: the deepest a configuration's tables may nest. A table that holds itself nests forever.
+constexpr int kMaxConfigTableDepth = 100;
+
+// The stack slots serializeTable uses for one table: the table, a key, and a value
+constexpr int kStackSlotsPerConfigTable = 3;
+
+// Luwu: how much of a configuration's table is left to copy. The copy repeats every table and string that the script uses
+// in several places. A small script can return a table whose copy is huge.
+struct ConfigCopyBudget
+{
+    size_t bytes;
+
+    bool spend(size_t size)
+    {
+        if (size > bytes)
+            return false;
+        bytes -= size;
+        return true;
+    }
+};
+
+// The length of the string at `index`, or 0 for any other value
+static size_t stringSize(lua_State* L, int index)
+{
+    return lua_type(L, index) == LUA_TSTRING ? size_t(lua_objlen(L, index)) : 0;
+}
+
+static std::optional<ConfigTable> serializeTable(lua_State* L, std::string* error, ConfigCopyBudget& budget, int depth = 1)
 {
     ThreadPopper popper(L); // Remove table from stack after processing
     ConfigTable table;
+
+    if (depth > kMaxConfigTableDepth)
+        RETURN_WITH_ERROR("configuration tables can't nest more than " + std::to_string(kMaxConfigTableDepth) + " levels deep");
 
     lua_pushnil(L);
     while (lua_next(L, -2) != 0)
     {
         ThreadPopper popper(L); // Remove value from stack after processing
+
+        size_t entrySize = sizeof(ConfigTableKey) + sizeof(ConfigValue) + stringSize(L, -2) + stringSize(L, -1);
+        if (!budget.spend(entrySize))
+            RETURN_WITH_ERROR("configuration table is too large");
 
         // Process key
         ConfigTableKey key;
@@ -65,6 +100,10 @@ static std::optional<ConfigTable> serializeTable(lua_State* L, std::string* erro
         default:
             RETURN_WITH_ERROR("configuration table keys must be strings or numbers");
         }
+
+        // Luwu: ConfigTable marks its unused slots with the empty string, so it can't store that key
+        if (key == ConfigTableKey{})
+            continue;
 
         // Process value
         switch (lua_type(L, -1))
@@ -81,7 +120,7 @@ static std::optional<ConfigTable> serializeTable(lua_State* L, std::string* erro
         case LUA_TTABLE:
         {
             lua_pushvalue(L, -1); // Copy table for recursive call
-            if (std::optional<ConfigTable> nested = serializeTable(L, error))
+            if (std::optional<ConfigTable> nested = serializeTable(L, error, budget, depth + 1))
                 table[key] = std::move(*nested);
             else
                 return std::nullopt; // Error already set in recursive call
@@ -105,13 +144,69 @@ static std::optional<std::string> load(lua_State* L, const std::string& source)
     return std::nullopt;
 }
 
+// Luwu: the memory a configuration's Lua state uses, and the most it may use
+struct ConfigMemory
+{
+    size_t limit;
+    size_t used = 0;
+};
+
+// A lua_Alloc that fails past the limit of the ConfigMemory in `ud`. The configuration then fails with "not enough memory".
+static void* configAlloc(void* ud, void* ptr, size_t osize, size_t nsize)
+{
+    ConfigMemory* memory = static_cast<ConfigMemory*>(ud);
+    if (nsize == 0)
+    {
+        free(ptr);
+        memory->used -= osize;
+        return nullptr;
+    }
+
+    if (nsize > osize && nsize - osize > memory->limit - memory->used)
+        return nullptr;
+
+    void* result = realloc(ptr, nsize);
+    if (result)
+        memory->used = memory->used - osize + nsize;
+    return result;
+}
+
+static int openSandboxedLibraries(lua_State* L)
+{
+    luaL_openlibs(L);
+    luaL_sandbox(L);
+    return 0;
+}
+
+// Luwu: gives each coroutine the thread data of the thread that made it. A host's interrupt reads its data from the running
+// thread. Upstream leaves a coroutine's thread data null, which the interrupts of luau-analyze and Require dereference.
+static void inheritThreadData(lua_State* parent, lua_State* L)
+{
+    if (parent)
+        lua_setthreaddata(L, lua_getthreaddata(parent));
+}
+
+// The message of the error on top of the stack
+static std::string describeError(lua_State* L)
+{
+    // Luwu: upstream calls lua_tostring on every error. It returns a null pointer for a table.
+    if (lua_type(L, -1) != LUA_TSTRING)
+        return "configuration raised an error that isn't a string";
+    return lua_tostring(L, -1);
+}
+
 std::optional<ConfigTable> extractConfig(const std::string& source, const InterruptCallbacks& callbacks, std::string* error)
 {
     // Initialize Luau VM
-    std::unique_ptr<lua_State, void (*)(lua_State*)> state{luaL_newstate(), lua_close};
+    ConfigMemory memory{callbacks.memoryLimit};
+    std::unique_ptr<lua_State, void (*)(lua_State*)> state{lua_newstate(configAlloc, &memory), lua_close};
     lua_State* L = state.get();
-    luaL_openlibs(L);
-    luaL_sandbox(L);
+    // Luwu: reserves the stack slots for copying the returned table before the configuration can use up the memory
+    bool initialized = L && lua_checkstack(L, (kMaxConfigTableDepth + 1) * kStackSlotsPerConfigTable) &&
+                       lua_cpcall(L, openSandboxedLibraries, nullptr) == LUA_OK;
+    if (!initialized)
+        RETURN_WITH_ERROR("not enough memory to run the configuration");
+    lua_callbacks(L)->userthread = inheritThreadData;
 
     if (std::optional<std::string> loadError = load(L, source))
         RETURN_WITH_ERROR(*loadError);
@@ -128,7 +223,7 @@ std::optional<ConfigTable> extractConfig(const std::string& source, const Interr
     case LUA_YIELD:
         RETURN_WITH_ERROR("configuration execution cannot yield");
     default:
-        RETURN_WITH_ERROR(lua_tostring(L, -1));
+        RETURN_WITH_ERROR(describeError(L));
     }
 
     // Extract returned table
@@ -138,7 +233,8 @@ std::optional<ConfigTable> extractConfig(const std::string& source, const Interr
     if (lua_type(L, -1) != LUA_TTABLE)
         RETURN_WITH_ERROR("configuration did not return a table");
 
-    return serializeTable(L, error);
+    ConfigCopyBudget budget{callbacks.memoryLimit};
+    return serializeTable(L, error, budget);
 }
 
 static std::optional<std::string> createLuauConfigFromLuauTable(
@@ -233,9 +329,11 @@ static std::optional<std::string> createLuauConfigFromLuauTable(
                 if (!key)
                     return "configuration array \"globals\" must only have numeric keys";
 
-                const size_t index = static_cast<size_t>(*key);
-                if (index < 1 || globalsTable->size() < index)
+                // Luwu: compares before the cast because casting a number outside size_t's range is undefined behavior
+                bool inRange = *key >= 1 && *key <= double(globalsTable->size());
+                if (!inRange)
                     return "configuration array \"globals\" contains invalid numeric key";
+                const size_t index = static_cast<size_t>(*key);
 
                 const std::string* global = v.get_if<std::string>();
                 if (!global)
