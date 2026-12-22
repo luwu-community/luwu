@@ -2530,6 +2530,11 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
 
         for (const Name& name : traitFields->fieldNames)
         {
+            // Luwu Tags (rfcs/tags.md): a field each value would store, which a tag without a class can't
+            const Property* traitField = stat->tagKind == AstTagKind::Bodyless ? findNominalMember(traitType, name) : nullptr;
+            if (traitField && !traitField->isSharedField && !traitType->traitInfo->expectations.count(name))
+                addMissingTraitMember(missing, stat, traitType, name, /* isField= */ true);
+
             bool classHasField = classFields && classFields->fieldNames.count(name);
             if (traitType->traitInfo->expectations.count(name) || !classHasField)
                 continue;
@@ -2615,7 +2620,7 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
     }
 
     for (const MissingTraitMembers& group : missing)
-        reportMissingTraitMembers(classType, group);
+        reportMissingTraitMembers(stat, classType, group);
 
     for (const AstClassTraitRef& ref : stat->implements)
     {
@@ -3225,8 +3230,22 @@ void TypeChecker2::addMissingTraitMember(
 
 // "'Flag' is missing 3 members to implement 'ArgInProgress':" and a bullet per member, like a table literal's missing
 // fields
-void TypeChecker2::reportMissingTraitMembers(const ExternType* classType, const MissingTraitMembers& group)
+void TypeChecker2::reportMissingTraitMembers(const AstStatClass* stat, const ExternType* classType, const MissingTraitMembers& group)
 {
+    // Luwu Tags (rfcs/tags.md): there's nowhere to write the field
+    if (stat->tagKind == AstTagKind::Bodyless && group.fields > 0)
+    {
+        reportError(
+            GenericError{format(
+                "'%s' cannot implement '%s' because it cannot have fields; consider making it a class instead",
+                classType->name.c_str(),
+                group.traitName.c_str()
+            )},
+            group.location
+        );
+        return;
+    }
+
     size_t count = group.members.size();
     const char* kind = group.functions == 0 ? "field" : group.fields == 0 ? "function" : "member";
 

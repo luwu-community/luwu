@@ -237,6 +237,33 @@ assert(not Job.Todo:is_hidden() and not Outside:is_hidden())
 raises(function() return Job.Hidden end, "private")
 raises(function() return Job.Ready end, "private")
 
+-- code in a body names the tags nested in it without their path
+trait Ticket
+    associated enum Marks
+        trait Ready end
+        trait Closed end
+    end
+    variant tag Fresh, Stale implements Marks.Ready
+    variant enum Waiting needs Marks.Closed
+        associated tag Boss, Peer
+        variant tag class On(who: Boss | Peer) end
+    end
+    function boss(self): Ticket
+        return Waiting.On(Waiting.Boss)
+    end
+    function fresh(self): boolean
+        return self == Fresh
+    end
+end
+assert(class.implements(Ticket.Fresh, Ticket.Marks.Ready) and class.implements(Ticket.Stale, Ticket.Marks.Ready))
+assert(Ticket.Fresh:fresh() and not Ticket.Stale:fresh())
+assert(Ticket.Fresh:boss() == Ticket.Waiting.On(Ticket.Waiting.Boss) and class.implements(Ticket.Stale:boss(), Ticket.Marks.Closed))
+
+-- class.children lists tags with the classes and traits
+const children = class.children(Ticket)
+assert(#children == 4)
+assert(children[1] == Ticket.Marks and children[2] == Ticket.Fresh and children[3] == Ticket.Stale and children[4] == Ticket.Waiting)
+
 -- what a tag can't implement
 const function fails_to_load(source: string, expected: string)
     const chunk, message = loadstring(source)
@@ -252,7 +279,13 @@ enum Counted
     count = 0
     tag One
 end
-]], "Tag 'One' can't implement 'Counted': its field 'count' would be stored in each value, and a tag without a class has no field")
+]], "'One' cannot implement 'Counted' because it cannot have fields; consider making it a class instead")
+fails_to_load([[
+trait Correspondence
+    expect id: string
+end
+tag InstantMessage implements Correspondence
+]], "'InstantMessage' cannot implement 'Correspondence' because it cannot have fields; consider making it a class instead")
 fails_to_load([[
 trait Labeled
     expect function label(self): string

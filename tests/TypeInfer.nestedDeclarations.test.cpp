@@ -527,10 +527,66 @@ enum Status
 end
 local parent: (class | trait)? = class.parent(Status.Working)
 local name: string = class.name(Status.Working)
-print(parent, name)
+local children: { class | trait | tag } = class.children(Status)
+print(parent, name, children)
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// Luwu Tags (rfcs/tags.md)
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "tags_are_named_by_scope")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+trait Status
+    associated enum Markers
+        trait Blocked end
+        trait Complete end
+    end
+    variant enum WaitingOn needs Markers.Blocked
+        associated tag Manager, Director
+        type Whom = Manager | Director
+        variant tag class Approval(who: Whom) end
+    end
+    variant tag Finished, WasAlreadyDone implements Markers.Complete
+
+    function next(self): WaitingOn
+        return WaitingOn.Approval(WaitingOn.Director)
+    end
+end
+const complete: Status.Markers.Complete = Status.Finished
+const alsoComplete: Status.Markers.Complete = Status.WasAlreadyDone
+const blocked: Status.Markers.Blocked = Status.Finished:next()
+    )"));
+}
+
+// Luwu Tags (rfcs/tags.md): one error per trait whose fields a tag without a class would need, given or expected
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_tag_cannot_implement_a_trait_with_fields")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+trait Correspondence
+    expect id: string
+    expect sender: string
+end
+trait Counted
+    count = 0
+end
+trait Named
+    shared label = "name"
+end
+tag InstantMessage implements Correspondence
+tag One implements Counted
+tag Two implements Named
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 11);
+    CHECK_EQ(result.errors[1].location.begin.line, 12);
+    CHECK(toString(result.errors[0]).find("it cannot have fields") != std::string::npos);
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a declared trait in a definition file holds nested classes, which
