@@ -1893,7 +1893,7 @@ public:
     AstStatClass* variantOf = nullptr;
 
     // Luwu Enums (rfcs/nested-declarations.md): whether only the variants declared in this trait's body can implement or
-    // need it: an enum, and a variant trait of a sealed trait
+    // need it, which is so for an enum. Any class can implement a trait that is one of the variants.
     bool isSealed() const;
     // Luwu Enums (rfcs/nested-declarations.md): the keyword that declares it: "class", "trait" or "enum"
     const char* kindName() const;
