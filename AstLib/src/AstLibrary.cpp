@@ -2478,8 +2478,9 @@ struct Printer
             ends.push_back(entryend);
         }
 
-        bool statements = luaR_implements(objectvalue(&original[0])->lclass, classof(library, kTrait_Stat));
-        std::string separator = statements ? "\n" + indentof(state, begins[0]) : listseparator(state, begins, ends);
+        bool onlines = goesonlines(objectvalue(then), objectvalue(&original[0]));
+        const std::string indent = indentof(state, begins[0]);
+        std::string separator = onlines ? "\n" + indent : listseparator(state, begins, ends);
 
         size_t m = original.size();
         size_t n = current.size();
@@ -2494,12 +2495,12 @@ struct Printer
         auto entrytext = [&](size_t j)
         {
             std::string entry = text(&current[j], path + "[" + std::to_string(j + 1) + "]");
-            if (!statements)
+            // a kept entry's lines are already indented for this list
+            if (!onlines || keptat[j] >= 0)
                 return entry;
-            std::string indented;
-            for (char c : entry)
-                indented += c == '\n' ? separator : std::string(1, c);
-            hold(indented.size() - entry.size());
+
+            std::string indented = reindented(entry, writtenindent(objectvalue(&current[j])), indent);
+            hold(indented.size());
             return indented;
         };
 
@@ -2524,7 +2525,8 @@ struct Printer
             size_t last = i;
             while (last + 1 < m && !kept[last + 1])
                 ++last;
-            if (statements)
+            bool wholelines = onlines && startsline(state, begins[i]) && endsline(state, ends[last]);
+            if (wholelines)
                 edits.push_back({linestart(state, begins[i]), lineafter(state, ends[last]), ""});
             else if (last + 1 < m)
                 edits.push_back({begins[i], begins[last + 1], ""});
@@ -2553,16 +2555,17 @@ struct Printer
             }
 
             long before = keptbefore[j];
-            // a statement goes on a line of its own, after the kept one's trailing comment or before its line
+            // a statement or member goes on a separate line, after the kept one's trailing comment or before its line
             if (before >= 0)
             {
-                size_t at = statements ? lineend(state, ends[size_t(before)]) : ends[size_t(before)];
+                size_t end = ends[size_t(before)];
+                size_t at = onlines && endsline(state, end) ? lineend(state, end) : end;
                 edits.push_back({at, at, separator + entrytext(j)});
                 continue;
             }
 
             long after = keptafter[j];
-            if (statements)
+            if (onlines && startsline(state, begins[size_t(after)]))
             {
                 size_t at = linestart(state, begins[size_t(after)]);
                 edits.push_back({at, at, indentof(state, begins[size_t(after)]) + entrytext(j) + "\n"});
@@ -2572,6 +2575,63 @@ struct Printer
                 edits.push_back({begins[size_t(after)], begins[size_t(after)], entrytext(j) + separator});
             }
         }
+    }
+
+    // Whether the entries of `list` go on separate lines. A block's statements and a class's members do. The calls in
+    // `f(g(), h())` are statement nodes in another kind of list and don't. `entry` is an entry the list started with.
+    bool goesonlines(LuauObject* list, LuauObject* entry)
+    {
+        const TValue* owner = member(list, kListOwnerSlot);
+        bool inblock = ttisobject(owner) && objectvalue(owner)->lclass == classof(library, kClass_Block);
+        return inblock || luaR_implements(entry->lclass, classof(library, kTrait_MemberNode));
+    }
+
+    // Whether only whitespace comes before `offset` on its line
+    static bool startsline(const DocumentState& state, size_t offset)
+    {
+        return linestart(state, offset) + indentof(state, offset).size() == offset;
+    }
+
+    // Whether only a `;` and a comment to the end of the line come after `offset` on its line
+    static bool endsline(const DocumentState& state, size_t offset)
+    {
+        std::string_view rest = std::string_view(state.source).substr(offset, lineend(state, offset) - offset);
+        size_t next = rest.find_first_not_of(" \t\r;");
+        if (next == std::string_view::npos)
+            return true;
+
+        // `--[[ ]]` and `--[=[ ]=]` can end before the line does
+        rest.remove_prefix(next);
+        bool block = rest.substr(0, 4) == "--[[" || rest.substr(0, 4) == "--[=";
+        return rest.substr(0, 2) == "--" && !block;
+    }
+
+    // The indentation of the line `node` was written on
+    std::string writtenindent(LuauObject* node)
+    {
+        DocumentState* state = NULL;
+        size_t begin = 0;
+        size_t end = 0;
+        return placeof(node, &state, &begin, &end) ? indentof(*state, begin) : std::string();
+    }
+
+    // `text` with the indentation `from` replaced by `to` on every line after the first
+    static std::string reindented(const std::string& text, const std::string& from, const std::string& to)
+    {
+        std::string out;
+        for (size_t i = 0; i < text.size(); ++i)
+        {
+            out += text[i];
+            if (text[i] != '\n')
+                continue;
+
+            if (text.compare(i + 1, from.size(), from) == 0)
+                i += from.size();
+            bool blank = i + 1 < text.size() && text[i + 1] == '\n';
+            if (!blank)
+                out += to;
+        }
+        return out;
     }
 
     static std::string indentof(const DocumentState& state, size_t offset)
