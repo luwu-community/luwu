@@ -1,0 +1,8 @@
+-- The AstWalkCoverage corpus for try-expressions: `try` expressions.
+
+local function parse(text: string): number
+    return tonumber(text) or error("not a number")
+end
+
+local result = try parse("12")
+print(result.value, (try parse("x")).error)
