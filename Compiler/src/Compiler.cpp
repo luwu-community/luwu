@@ -10,6 +10,7 @@
 #include "Luau/Parser.h"
 #include "Luau/InsertionOrderedMap.h"
 #include "Luau/StringUtils.h"
+#include "Luau/TagIdentity.h"
 #include "Luau/TimeTrace.h"
 
 #include "Builtins.h"
@@ -66,6 +67,7 @@ LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuIntegers)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAGVARIABLE(LuauCompileStringInterpTargetTop)
 LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
@@ -181,48 +183,6 @@ static BytecodeBuilder::StringRef sref(AstArray<const char> data)
     return {data.data, data.size};
 }
 
-// Luwu Classes (rfcs/classes): a field default that is a compile-time constant can be stored on
-// the class itself and copied into every new instance, so the class needs no `__defaults` closure at
-// all. Anything else -- a table literal, a call, a concatenation of locals -- has to be re-evaluated
-// on each construction (a `= {}` default must hand out a *fresh* table), and keeps the closure.
-// Deliberately syntactic: this runs in ClassMemberSynthesis, before constant folding, and only
-// needs to be a subset of what folding will later recognize (see getConstantIndex).
-// Luwu Integers (rfcs/integers.md): whether an integer literal, negated or not, is a constant that fits inline. A
-// bigint literal is built at load time, and negating an unsigned one raises.
-static bool isInlineIntegerConstant(AstExprConstantInteger* literal, bool negated)
-{
-    bool negatedUnsigned = negated && isUnsignedIntegerMode(IntegerMode(literal->mode));
-    return literal->parseResult != ConstantNumberParseResult::HeapInteger && !negatedUnsigned;
-}
-
-static bool isConstantClassDefault(AstExpr* expr)
-{
-    while (AstExprGroup* group = expr->as<AstExprGroup>())
-        expr = group->expr;
-
-    if (expr->is<AstExprConstantNil>() || expr->is<AstExprConstantBool>() || expr->is<AstExprConstantNumber>() ||
-        expr->is<AstExprConstantString>())
-        return true;
-
-    if (AstExprConstantInteger* literal = expr->as<AstExprConstantInteger>())
-        return isInlineIntegerConstant(literal, /* negated= */ false);
-
-    // `-1` parses as a unary op over a literal. Numeric literals only: `-"5"` is a runtime string
-    // coercion, and `-true` is a runtime error -- neither is a constant we can bake into the class.
-    if (AstExprUnary* unary = expr->as<AstExprUnary>(); unary && unary->op == AstExprUnary::Op::Minus)
-    {
-        AstExpr* operand = unary->expr;
-
-        while (AstExprGroup* group = operand->as<AstExprGroup>())
-            operand = group->expr;
-
-        AstExprConstantInteger* literal = operand->as<AstExprConstantInteger>();
-        return operand->is<AstExprConstantNumber>() || (literal && isInlineIntegerConstant(literal, /* negated= */ true));
-    }
-
-    return false;
-}
-
 // Luwu Traits (rfcs/classes/traits.md): a field a trait provides with a constant default. The default goes in the trait's
 // shape, and implementing classes copy it into their own, so `__traitinit` doesn't compute it. A default wins over a
 // trait parameter restating the field (see ClassMemberSynthesis::visitTrait).
@@ -311,6 +271,20 @@ static uint32_t classScopedValueSlot(AstStatClass* decl, const AstClassProperty*
     return 0;
 }
 
+// Luwu Tags (rfcs/tags.md): the `__wrap` of a tag class, which a call on the class runs to get the value the tag holds;
+// nullptr when it has none
+static AstExprFunction* tagWrapFunction(AstStatClass* decl)
+{
+    if (decl->tagKind != AstTagKind::Class)
+        return nullptr;
+
+    for (const AstClassMember& member : decl->members)
+        if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && method->functionName == "__wrap")
+            return method->function;
+
+    return nullptr;
+}
+
 // Luwu Nested Declarations (rfcs/nested-declarations.md): the class `decl` is nested in that an `implements` or `needs`
 // entry names by its path (`implements Outer.Inner`), or nullptr. The entry reads that class's binding (classLocals): the
 // member only gets the class once the class is built, which is after the classes nested in it are.
@@ -344,6 +318,8 @@ struct Compiler
     {
         AstExpr* classExpr;
         AstName methodName;
+        // Luwu Tags (rfcs/tags.md): the method's class is a tag class (LBC_SELFCLASS_TAG)
+        bool tag = false;
     };
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): a class or trait declared in a class's body, and the
@@ -408,6 +384,73 @@ struct Compiler
     {
         if (constant < 0)
             CompileError::raise(location, "Exceeded constant limit; simplify the code to compile");
+    }
+
+    // Luwu Tags (rfcs/tags.md): the current function's constant for a tag statement without a class. At the top level it's the
+    // tag. In a function or block, each run of the statement declares a new tag like it (DECLARETAG).
+    int32_t addTagConstant(AstStatClass* decl)
+    {
+        uint32_t& declaration = tagDeclarationIds[decl];
+        if (declaration == 0)
+            declaration = uint32_t(tagDeclarationIds.size());
+
+        BytecodeBuilder::StringRef field = {nullptr, 0};
+        if (decl->tagKind == AstTagKind::OneValue)
+            field = sref(decl->primaryConstructor->args.data[0]->name);
+
+        int32_t cid = bytecode.addConstantTag(sref(AstName(decl->declaredName())), field, declaration);
+        checkConstant(cid, decl->name->location);
+        return cid;
+    }
+
+    // Luwu Tags (rfcs/tags.md): the rest of a tag statement, once `reg` holds the tag, or everything with `declaresNew`. A
+    // default that some call can't compile in place is stored with the tag, as a function. The function is a closure over the
+    // locals in scope here.
+    void emitDeclareTag(AstStatClass* decl, uint8_t reg, bool declaresNew)
+    {
+        AstExprFunction** fielddefault = tagDefaultFn.find(decl);
+        if (!declaresNew && !fielddefault)
+            return;
+
+        RegScope rs(this);
+        uint8_t flags = 0;
+        uint8_t defaultReg = 0;
+        uint32_t cid = 0;
+
+        if (declaresNew)
+        {
+            flags |= LBC_DECLARETAG_NEW;
+            cid = uint32_t(addTagConstant(decl));
+        }
+
+        if (fielddefault)
+        {
+            flags |= LBC_DECLARETAG_DEFAULT;
+            defaultReg = allocReg(decl, 1u);
+
+            // a default that reads the tag captures this register before the tag is made
+            const std::vector<AstLocal*>& upvals = functions[*fielddefault].upvals;
+            if (declaresNew && std::find(upvals.begin(), upvals.end(), decl->name) != upvals.end())
+                bytecode.emitABC(LOP_LOADNIL, reg, 0, 0);
+
+            compileExprFunction(*fielddefault, defaultReg);
+        }
+
+        bytecode.emitABC(LOP_DECLARETAG, reg, flags, defaultReg);
+        bytecode.emitAux(cid);
+    }
+
+    // Luwu Classes (rfcs/classes): the shape flags of the field a primary constructor's parameter declares. The parameter
+    // gives its field a value (LBC_CLASSMEMBER_HASDEFAULT), through the synthesized `__init` rather than a default in the
+    // class shape.
+    static uint16_t parameterFieldFlags(const AstClassPrimaryConstructorParamQualifiers& qualifiers)
+    {
+        uint16_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_HASDEFAULT;
+        if (qualifiers.visibility == AstClassMemberVisibility::Private)
+            flags |= LBC_CLASSMEMBER_PRIVATE;
+        if (qualifiers.isConst)
+            flags |= LBC_CLASSMEMBER_CONST;
+        return flags;
     }
 
     int getLocalReg(AstLocal* local)
@@ -753,7 +796,7 @@ struct Compiler
                 // capture forced on a method that would otherwise have none (which would cost it
                 // DUPCLOSURE sharing). See LBC_SELFCLASS_OWNER. Inline sites cannot use this form --
                 // they run under the caller's proto -- and still pass a register.
-                emitSelfClassCheck(selfCheck->methodName, args, LBC_SELFCLASS_OWNER, /* selfCall= */ false, func->location);
+                emitSelfClassCheck(selfCheck->methodName, args, LBC_SELFCLASS_OWNER, /* selfCall= */ false, func->location, false, selfCheck->tag);
             }
             else if (const AstClassMethod* classMethod = classMethodOf(func))
             {
@@ -1002,7 +1045,8 @@ struct Compiler
             return node->is<AstExprVarargs>();
 
         // Luwu try expressions: compiled to one value (compileTryResultMethod, compileTryResultVariantTest)
-        if (isTryResultCall(expr))
+        // Luwu Tags (rfcs/tags.md): so is a call that makes a tag (compileTagCall)
+        if (isTryResultCall(expr) || valueTags.direct.contains(expr))
             return false;
 
         // conservative version, optimized for compilation throughput
@@ -1089,7 +1133,8 @@ struct Compiler
             multRetUse = use;
 
             // Luwu try expressions: compiled to one value (compileTryResultMethod, compileTryResultVariantTest)
-            if (isTryResultCall(expr))
+            // Luwu Tags (rfcs/tags.md): so is a call that makes a tag (compileTagCall)
+            if (isTryResultCall(expr) || valueTags.direct.contains(expr))
             {
                 compileExprTemp(node, target);
                 return false;
@@ -1950,6 +1995,10 @@ struct Compiler
 
     int classInstanceMemberOffset(AstStatClass* decl, const AstName& name, bool forWrite)
     {
+        // Luwu Tags (rfcs/tags.md): a tag holds its field in the TValue, not at an offset
+        if (decl->tagKind != AstTagKind::None)
+            return -1;
+
         int offset = 0;
 
         for (const AstClassMember& member : decl->members)
@@ -2692,7 +2741,8 @@ struct Compiler
         uint8_t classReg,
         bool selfCall,
         const Location& location,
-        bool classMethod = false
+        bool classMethod = false,
+        bool tagSelf = false
     )
     {
         int32_t methodNameCid = bytecode.addConstantString(sref(methodName));
@@ -2701,6 +2751,8 @@ struct Compiler
             CompileError::raise(location, "Exceeded constant limit; simplify the code to compile");
 
         uint8_t form = classMethod ? LBC_SELFCLASS_CLASSMETHOD : selfCall ? 1 : 0;
+        if (tagSelf)
+            form |= LBC_SELFCLASS_TAG;
         bytecode.emitABC(LOP_CHECKSELFCLASS, selfReg, classReg, form);
         bytecode.emitAux(methodNameCid);
     }
@@ -2985,7 +3037,7 @@ struct Compiler
                 // check being emitted belongs to this call, and that's the line its error must blame
                 setDebugLine(expr);
 
-                emitSelfClassCheck(selfCheck->methodName, selfReg, classReg, expr->self, expr->location);
+                emitSelfClassCheck(selfCheck->methodName, selfReg, classReg, expr->self, expr->location, false, selfCheck->tag);
 
                 if (boundReg >= 0)
                     selfProvenClass = classMethodOwner.find(func);
@@ -3584,7 +3636,7 @@ struct Compiler
 
         uint8_t classReg = compileClassOperand(callee, rs);
 
-        if (decl->implements.size > 0)
+        if (decl->implements.size > 0 && decl->tagKind == AstTagKind::None)
         {
             // Luwu Traits (rfcs/classes/traits.md): the trait fields come between allocation and the class's own, which
             // are then stored one by one. A nil value is skipped, which keeps the field's current value, as it does
@@ -3613,8 +3665,7 @@ struct Compiler
         }
         else
         {
-            bytecode.emitABC(LOP_NEWOBJECT, base, classReg, LBC_NEWOBJECT_FIELDS);
-            bytecode.emitAux(uint32_t(properties.size()));
+            emitNewObjectFields(decl, base, classReg, uint32_t(properties.size()));
         }
 
         if (base != target)
@@ -3994,7 +4045,7 @@ struct Compiler
 
         // Luwu Traits (rfcs/classes/traits.md): a class's trait fields are initialized before its own initializers run,
         // so the object has to exist first. The class's own fields are stored into it afterwards.
-        bool allocForm = decl->implements.size > 0;
+        bool allocForm = decl->implements.size > 0 && decl->tagKind == AstTagKind::None;
 
         if (allocForm)
         {
@@ -4080,8 +4131,7 @@ struct Compiler
         }
         else
         {
-            bytecode.emitABC(LOP_NEWOBJECT, base, classReg, LBC_NEWOBJECT_FIELDS);
-            bytecode.emitAux(uint32_t(fieldCount));
+            emitNewObjectFields(decl, base, classReg, uint32_t(fieldCount));
         }
 
         if (base != target)
@@ -4218,6 +4268,13 @@ struct Compiler
         if (!decl)
             return false;
 
+        // Luwu Tags (rfcs/tags.md): `Color(r, g, b)` on a tag class with `__wrap`
+        if (tagWrapFunction(*decl))
+        {
+            compileNewTagWrap(expr, *decl, target);
+            return true;
+        }
+
         const AstClassMethod* init = findClassInit(*decl);
 
         // A primary constructor compiles to a synthesized `__init` that isn't a member of the AST
@@ -4232,7 +4289,7 @@ struct Compiler
 
         // A primary constructor's `__init` does nothing but assign fields from its parameters, so the
         // construction site can do that itself and skip the call.
-        if (primaryConstructor && tryCompileNewObjectFieldParameters(expr, *decl, target))
+        if (primaryConstructor && (tryCompileNewTagDirect(expr, *decl, target) || tryCompileNewObjectFieldParameters(expr, *decl, target)))
             return true;
 
         // a multret argument would need the call-style argument setup the generic path already does
@@ -4259,6 +4316,169 @@ struct Compiler
 
         compileNewObjectInit(expr, target);
         return true;
+    }
+
+    // Luwu Classes (rfcs/classes): NEWOBJECT's FIELDS form, with the `count` field values in the registers above `base`.
+    // Luwu Tags (rfcs/tags.md): a tag class's one value is built by NEWTAG instead, from the register above `base`.
+    void emitNewObjectFields(AstStatClass* decl, uint8_t base, uint8_t classReg, uint32_t count)
+    {
+        if (decl->tagKind == AstTagKind::Class)
+        {
+            LUAU_ASSERT(count == 1);
+            bytecode.emitABC(LOP_NEWTAG, base, classReg, uint8_t(base + 1));
+            return;
+        }
+
+        bytecode.emitABC(LOP_NEWOBJECT, base, classReg, LBC_NEWOBJECT_FIELDS);
+        bytecode.emitAux(count);
+    }
+
+    // Luwu Tags (rfcs/tags.md): `Wins(x)` on a tag class whose primary constructor's one parameter is its field, with
+    // nothing in the body to initialize. NEWTAG reads the argument where it is, so a local isn't copied first.
+    bool tryCompileNewTagDirect(AstExprCall* expr, AstStatClass* decl, uint8_t target)
+    {
+        AstClassPrimaryConstructor* primaryConstructor = decl->primaryConstructor;
+        bool oneParameter = decl->tagKind == AstTagKind::Class && primaryConstructor && primaryConstructor->args.size == 1;
+        if (!oneParameter || expr->args.size != 1 || isExprMultRet(expr->args.data[0]))
+            return false;
+
+        // a nil argument takes the parameter's default, which tryCompileNewObjectFieldParameters applies
+        bool hasDefault = primaryConstructor->argsDefaults.size > 0 && primaryConstructor->argsDefaults.data[0];
+        if (hasDefault)
+            return false;
+
+        for (const AstClassMember& member : decl->members)
+            if (member.get_if<AstClassProperty>())
+                return false;
+
+        if (lexicalClassOf(currentFunction) != decl && classConstructorIsPrivate(decl))
+            return false;
+
+        RegScope rs(this);
+        uint8_t payload = compileExprAuto(expr->args.data[0], rs);
+        uint8_t classReg = compileClassOperand(unwrapGroups(expr->func), rs);
+
+        setDebugLine(expr);
+        bytecode.emitABC(LOP_NEWTAG, target, classReg, payload);
+        return true;
+    }
+
+    // Luwu Tags (rfcs/tags.md): `Some(x)` on a `tag Some(value: T)` that the callee certainly names (ValueTags::direct). The
+    // field's default is compiled here for a nil or missing argument. It reads the locals in scope at the declaration, whatever
+    // this call's scope has. Extra arguments are evaluated, then dropped, as in any call.
+    void compileTagCall(AstExprCall* expr, uint8_t target, uint8_t targetCount)
+    {
+        AstExpr* callee = unwrapGroups(expr->func);
+        AstExprLocal* local = callee->as<AstExprLocal>();
+        AstStatClass* decl = local ? valueTags.byLocal[local->local] : valueTags.byName[callee->as<AstExprGlobal>()->name];
+        AstExpr* fielddefault = ValueTags::defaultOf(decl);
+
+        RegScope rs(this);
+        const Constant* argument = expr->args.size > 0 ? constants.find(expr->args.data[0]) : nullptr;
+        bool nil = expr->args.size == 0 || (argument && argument->type == Constant::Type_Nil);
+        bool neverNil = argument && argument->type != Constant::Type_Unknown && argument->type != Constant::Type_Nil;
+        uint8_t payload = 0;
+
+        if (expr->args.size == 1 && (!fielddefault || neverNil))
+        {
+            // reads a local where it is
+            payload = compileExprAuto(expr->args.data[0], rs);
+        }
+        else
+        {
+            payload = allocReg(expr, 1u);
+            if (expr->args.size > 0 && !(nil && fielddefault))
+                compileExprTemp(expr->args.data[0], payload);
+            else if (!fielddefault)
+                bytecode.emitABC(LOP_LOADNIL, payload, 0, 0);
+
+            for (size_t i = 1; i < expr->args.size; ++i)
+                compileExprSide(expr->args.data[i]);
+
+            if (fielddefault && nil)
+                compileExprTemp(fielddefault, payload);
+            else if (fielddefault && !neverNil)
+                compileDefaultIfNil(fielddefault, payload);
+        }
+
+        if (targetCount == 0)
+            return;
+
+        uint8_t constructor = compileExprAuto(callee, rs);
+
+        setDebugLine(expr);
+        bytecode.emitABC(LOP_MAKETAG, target, constructor, payload);
+        for (unsigned i = 1; i < targetCount; ++i)
+            bytecode.emitABC(LOP_LOADNIL, uint8_t(target + i), 0, 0);
+    }
+
+    // Luwu Tags (rfcs/tags.md): `Color(r, g, b)` on a tag class with `__wrap`. `__wrap(r, g, b)` gives one value, and
+    // NEWOBJECT's FIELDS form makes the tag holding it, the way `Wins(40)` makes one from its argument. At -O2 the body
+    // of `__wrap` is inlined here, so a tag costs what the body does. Otherwise the call reads `__wrap` off the class.
+    void compileNewTagWrap(AstExprCall* expr, AstStatClass* decl, uint8_t target)
+    {
+        RegScope rs(this);
+
+        size_t argCount = expr->args.size;
+        bool multRetLast = argCount > 0 && isExprMultRet(expr->args.data[argCount - 1]);
+        size_t fixedCount = multRetLast ? argCount - 1 : argCount;
+
+        // base gets the tag, `__wrap` sits above it with its arguments, and its result lands where FIELDS reads the
+        // field
+        uint8_t base = allocReg(expr, unsigned(2 + argCount));
+
+        AstExpr* callee = unwrapGroups(expr->func);
+        AstExprFunction* wrap = tagWrapFunction(decl);
+        Function* wrapInfo = functions.find(wrap);
+
+        bool inlined = options.optimizationLevel >= 2 && wrapInfo && wrapInfo->canInline && classFunctionInlinesHere(expr, decl, wrap, "__wrap") &&
+                       tryCompileInlinedCall(
+                           expr,
+                           wrap,
+                           uint8_t(base + 1),
+                           1,
+                           /* multRet= */ false,
+                           FInt::LuauCompileInlineThreshold,
+                           FInt::LuauCompileInlineThresholdMaxBoost,
+                           FInt::LuauCompileInlineDepth
+                       );
+
+        if (inlined)
+        {
+            uint8_t inlinedClassReg = compileClassOperand(callee, rs);
+            setDebugLine(expr);
+            emitNewObjectFields(decl, base, inlinedClassReg, 1);
+
+            if (base != target)
+                bytecode.emitABC(LOP_MOVE, target, base, 0);
+            return;
+        }
+
+        uint8_t classReg = compileClassOperand(callee, rs);
+
+        BytecodeBuilder::StringRef wrapName = sref(names.getOrAdd("__wrap"));
+        int32_t wrapCid = bytecode.addConstantString(wrapName);
+        if (wrapCid < 0)
+            CompileError::raise(expr->location, "Exceeded constant limit; simplify the code to compile");
+
+        setDebugLine(expr);
+        bytecode.emitABC(LOP_GETTABLEKS, uint8_t(base + 1), classReg, uint8_t(BytecodeBuilder::getStringHash(wrapName)));
+        bytecode.emitAux(wrapCid);
+
+        for (size_t i = 0; i < fixedCount; ++i)
+            compileExprTemp(expr->args.data[i], uint8_t(base + 2 + i));
+
+        bool multCall = multRetLast && compileExprTempMultRet(expr->args.data[argCount - 1], uint8_t(base + 2 + fixedCount));
+
+        setDebugLine(expr);
+        bytecode.emitABC(LOP_CALL, uint8_t(base + 1), multCall ? 0 : uint8_t(argCount + 1), 2);
+
+        // the call may have reused the class operand's register, so it's read again
+        uint8_t tagClassReg = compileClassOperand(callee, rs);
+        emitNewObjectFields(decl, base, tagClassReg, 1);
+
+        if (base != target)
+            bytecode.emitABC(LOP_MOVE, target, base, 0);
     }
 
     // Luwu Classes (rfcs/classes): `Class(args)` through NEWOBJECT's INIT form. NEWOBJECT lays out `__init`'s frame above
@@ -4291,6 +4511,16 @@ struct Compiler
         setDebugLine(expr);
         bytecode.emitABC(LOP_CALL, uint8_t(base + 1), multCall ? 0 : uint8_t(argCount + 2), 1);
 
+        // Luwu Tags (rfcs/tags.md): `__init` filled in an object, whose field becomes the tag. The call may have
+        // reused the class operand's register, so it's read again.
+        AstStatClass* decl = classBindingOf(expr->func);
+        if (decl && decl->tagKind == AstTagKind::Class)
+        {
+            uint8_t tagClassReg = compileClassOperand(unwrapGroups(expr->func), rs);
+            bytecode.emitABC(LOP_NEWOBJECT, base, tagClassReg, LBC_NEWOBJECT_TAG);
+            bytecode.emitAux(0);
+        }
+
         if (base != target)
             bytecode.emitABC(LOP_MOVE, target, base, 0);
     }
@@ -4322,7 +4552,7 @@ struct Compiler
 
         AstExpr* callee = unwrapGroups(expr->func);
         bool computedDefaults = classPodDefaultsFn.contains(decl);
-        bool hasTraits = decl->implements.size > 0;
+        bool hasTraits = decl->implements.size > 0 && decl->tagKind == AstTagKind::None;
 
         // the class's own fields with their slots, in declaration order: its named fields come first in its layout, and its
         // per-object scoped values (Luwu Traits, rfcs/classes/traits.md) have the slots after them
@@ -4435,6 +4665,7 @@ struct Compiler
     // - A primary constructor stores its fields directly (FIELDS, or ALLOC for a class with traits), or calls the
     //   `__init` synthesized from it when an initializer can't move (a function literal).
     // - An explicit `__init` is called with the constructor's arguments (INIT).
+    // - A tag class's `__wrap` is called with them, and its result becomes the tag (compileNewTagWrap).
     // - A class without `__init` takes the POD constructor's steps (tryCompileNewObjectPod).
     void compileClassConstructor(AstStatClass* decl)
     {
@@ -4449,7 +4680,11 @@ struct Compiler
         bool hasInit = decl->primaryConstructor || findClassInit(decl);
         bool expanded = decl->primaryConstructor && tryCompileNewObjectFieldParameters(construction, decl, object);
 
-        if (!expanded && hasInit)
+        if (tagWrapFunction(decl))
+        {
+            compileNewTagWrap(construction, decl, object);
+        }
+        else if (!expanded && hasInit)
         {
             compileNewObjectInit(construction, object);
         }
@@ -4932,6 +5167,13 @@ struct Compiler
             compileTryResultVariantTest(*testsOk, getLocalReg(resultLocal->local), target);
             for (unsigned i = 1; i < targetCount; ++i)
                 bytecode.emitABC(LOP_LOADNIL, uint8_t(target + i), 0, 0);
+            return;
+        }
+
+        if (valueTags.direct.contains(expr))
+        {
+            LUAU_ASSERT(!multRet);
+            compileTagCall(expr, target, targetCount);
             return;
         }
 
@@ -6030,6 +6272,53 @@ struct Compiler
         patchJump(cls, backLabel, loopLabel);
     }
 
+    // Luwu Tags (rfcs/tags.md): makes the function computing the default of each tag that stores one. Each goes in
+    // `functionsToCompile` ahead of the function that has the tag statement because inner functions are compiled first.
+    template<typename Synthesis>
+    void buildTagDefaults(Synthesis& synthesis, std::vector<AstExprFunction*>& functionsToCompile)
+    {
+        for (const ValueTags::Declaration& declaration : valueTags.declarations)
+        {
+            AstStatClass* decl = declaration.decl;
+            if (!valueTags.storesDefault.contains(decl))
+                continue;
+
+            AstExpr* value = ValueTags::defaultOf(decl);
+            AstExprFunction* fn = synthesis.buildReturningFunction(decl, value->location, {value}, decl->declaredName());
+            tagDefaultFn[decl] = fn;
+            tagDefaultsIn[declaration.enclosing].push_back(fn);
+
+            // the default has the access to private members that the code around the statement has
+            AstStatClass** owner = declaration.enclosing ? classLexicalOwner.find(declaration.enclosing) : nullptr;
+            if (owner)
+                classLexicalOwner[fn] = *owner;
+        }
+
+        if (!tagDefaultsIn.empty())
+            addTagDefaultsOf(functionsToCompile);
+
+        auto topLevel = tagDefaultsIn.find(nullptr);
+        if (topLevel != tagDefaultsIn.end())
+            functionsToCompile.insert(functionsToCompile.end(), topLevel->second.begin(), topLevel->second.end());
+    }
+
+    // Adds the default functions of the tags declared in each of `functions`, ahead of it
+    void addTagDefaultsOf(std::vector<AstExprFunction*>& functions)
+    {
+        if (tagDefaultsIn.empty())
+            return;
+
+        std::vector<AstExprFunction*> result;
+        result.reserve(functions.size());
+        for (AstExprFunction* function : functions)
+        {
+            if (auto defaults = tagDefaultsIn.find(function); defaults != tagDefaultsIn.end())
+                result.insert(result.end(), defaults->second.begin(), defaults->second.end());
+            result.push_back(function);
+        }
+        functions = std::move(result);
+    }
+
     // Luwu Traits (rfcs/classes/traits.md): `cls`'s copy of the trait function `function`, whose name is at `nameLocation`.
     // - The copy is a second AstExprFunction over the same body. Every analysis of the body applies to it unchanged,
     //   and its line info points into the trait, where the code is written, so errors and breakpoints do too.
@@ -6048,6 +6337,7 @@ struct Compiler
     {
         std::vector<AstExprFunction*> originals;
         gatherFunctionsIn(function, originals);
+        addTagDefaultsOf(originals);
 
         functionCopySets.push_back(std::make_unique<FunctionCopies>(nullptr));
         FunctionCopies& copies = *functionCopySets.back();
@@ -6071,7 +6361,7 @@ struct Compiler
             AstName methodName = check->methodName;
             AstExpr* classExpr = allocator.alloc<AstExprLocal>(nameLocation, cls->name, /* upvalue= */ true);
 
-            classMethodSelfChecks[copy] = SelfClassCheck{classExpr, methodName};
+            classMethodSelfChecks[copy] = SelfClassCheck{classExpr, methodName, cls->tagKind != AstTagKind::None};
             classMethodOwner[copy] = cls;
         }
 
@@ -6327,12 +6617,30 @@ struct Compiler
 
         RegScope _(this);
 
+        // Luwu Tags (rfcs/tags.md): a tag without a body has no class to build. It's a constant the loader registers.
+        // unless it implements traits
+        bool bodyless = decl->tagKind == AstTagKind::Bodyless || decl->tagKind == AstTagKind::OneValue;
+        if (bodyless && decl->implements.size == 0)
+        {
+            emitLoadK(dest, addTagConstant(decl));
+            emitDeclareTag(decl, dest, /* declaresNew= */ false);
+            classLocalFinalized[*classLocal] = true;
+            return;
+        }
+
+        // Luwu Tags (rfcs/tags.md): a tag without a body that implements traits gets a hidden class holding their functions.
+        // It's built in a temporary so that no code sees it: the tag's local goes from nil to the tag.
+        uint8_t tagReg = dest;
+        if (bodyless)
+            dest = allocReg(decl, 1u);
+
         bytecode.emitAD(LOP_LOADKX, dest, 0);
 
         // The class's real write has now been emitted (in program order); any closure compiled
         // from here on (this class's own methods, or a later class's) can safely capture this
         // local immutably. See classLocalFinalized's declaration.
-        classLocalFinalized[*classLocal] = true;
+        // Luwu Tags (rfcs/tags.md): the local of a tag with a hidden class is written once its traits are implemented.
+        classLocalFinalized[*classLocal] = !bodyless;
 
         // We want to load the class constant up front, but in order to load
         // the class constant we need to build it first. To avoid a second
@@ -6348,6 +6656,8 @@ struct Compiler
         shape.className = bytecode.addConstantString(sref(names.getOrAdd(decl->declaredName())));
         checkConstant(shape.className, decl->name->location);
         shape.isTrait = decl->isTrait;
+        shape.isTag = decl->tagKind != AstTagKind::None;
+        shape.isHiddenTag = bodyless;
         shape.implementsTraits = decl->implements.size > 0;
         // Luwu Enums (rfcs/nested-declarations.md): the parser put a variant's trait first in its list
         shape.isEnum = decl->isEnum;
@@ -6641,15 +6951,7 @@ struct Compiler
                 checkConstant(propNameCid, arg->location);
                 shape.propertyNames.emplace_back(propNameCid);
 
-                // the parameter gives its field a value (LBC_CLASSMEMBER_HASDEFAULT), through the synthesized
-                // `__init` rather than a default in the class shape
-                uint16_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_HASDEFAULT;
-                if (qualifiers.visibility == AstClassMemberVisibility::Private)
-                    flags |= LBC_CLASSMEMBER_PRIVATE;
-                if (qualifiers.isConst)
-                    flags |= LBC_CLASSMEMBER_CONST;
-
-                shape.propertyFlags.emplace_back(flags);
+                shape.propertyFlags.emplace_back(parameterFieldFlags(qualifiers));
                 shape.propertyDefaults.emplace_back(-1);
             }
         }
@@ -6908,6 +7210,15 @@ struct Compiler
 
             bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_IMPLEMENTS, traitRegs);
             bytecode.emitAux(uint32_t(count));
+
+            // Luwu Tags (rfcs/tags.md): the hidden class's one value is the tag
+            if (bodyless)
+            {
+                bytecode.emitABC(LOP_NEWOBJECT, tagReg, dest, LBC_NEWOBJECT_DEFAULT);
+                bytecode.emitAux(0);
+                emitDeclareTag(decl, tagReg, /* declaresNew= */ false);
+                classLocalFinalized[*classLocal] = true;
+            }
         }
 
         std::stable_sort(
@@ -7012,8 +7323,9 @@ struct Compiler
             LUAU_ASSERT(exportReg >= 0);
             uint8_t tableReg = uint8_t(exportReg);
 
-            emitLoadK(dest, classConst);
-            bytecode.emitABC(LOP_SETTABLEKS, dest, tableReg, uint8_t(BytecodeBuilder::getStringHash(sref(decl->name->name))));
+            if (!bodyless)
+                emitLoadK(dest, classConst);
+            bytecode.emitABC(LOP_SETTABLEKS, tagReg, tableReg, uint8_t(BytecodeBuilder::getStringHash(sref(decl->name->name))));
             bytecode.emitAux(shape.className);
         }
     }
@@ -13099,6 +13411,19 @@ struct Compiler
             // Luwu Declare Statements (rfcs/declare-statements.md): a declaration only tells the type checker what
             // exists at runtime.
         }
+        else if (FFlag::LuwuClasses && node->is<AstStatClass>() && node->as<AstStatClass>()->isLocalTag)
+        {
+            // Luwu Tags (rfcs/tags.md): in a function or block, the tag is a local, and each run of the statement declares
+            // a new one, as each run of a function statement makes a new function
+            AstStatClass* decl = node->as<AstStatClass>();
+            uint8_t reg = allocReg(decl, 1u);
+            uint32_t allocpc = bytecode.getDebugPC();
+            // the default's function can read the tag. It captures the local by reference like a class's functions do.
+            classLocalFinalized[decl->name] = false;
+            pushLocal(decl->name, reg, allocpc);
+            emitDeclareTag(decl, reg, /* declaresNew= */ true);
+            classLocalFinalized[decl->name] = true;
+        }
         else if (FFlag::LuwuClasses && node->is<AstStatClass>())
         {
             if (!nestedClassDecls.contains(node->as<AstStatClass>()))
@@ -13738,7 +14063,7 @@ struct Compiler
 
             AstExpr* classExpr = allocator.alloc<AstExprLocal>(loc, node->name, /* upvalue= */ true);
 
-            return SelfClassCheck{classExpr, method.functionName};
+            return SelfClassCheck{classExpr, method.functionName, node->tagKind == AstTagKind::Class};
         }
 
         // Finds the primary constructor parameter a class member restates, if any. `class Card(hash:
@@ -14070,8 +14395,8 @@ struct Compiler
         }
 
         // Luwu Classes (rfcs/classes): the constructor of the class `node`, the function a call on the class runs. Its
-        // parameters are the primary constructor's, an explicit `__init`'s (`...` when `__init` takes `...`), or the POD
-        // constructor's argument table. Its body is empty here: compileClassConstructor compiles `construction`, a call
+        // parameters are the primary constructor's, an explicit `__init`'s (`...` when `__init` takes `...`), a tag class's
+        // `__wrap`'s, or the POD constructor's argument table. Its body is empty here: compileClassConstructor compiles `construction`, a call
         // of the class with those parameters, the way a call site in the class's module would.
         void buildConstructor(AstStatClass* node, AstExprFunction* init)
         {
@@ -14090,8 +14415,15 @@ struct Compiler
                     params.push_back(buildSynthesizedLocal(source.data[i]->name.value, source.data[i]->location, functionDepth));
             };
 
+            // Luwu Tags (rfcs/tags.md): `__wrap` has no `self`, so all of its parameters are the constructor's
+            AstExprFunction* wrap = tagWrapFunction(node);
+
             if (node->primaryConstructor)
                 addParams(node->primaryConstructor->args, 0);
+            else if (wrap && wrap->vararg)
+                vararg = true;
+            else if (wrap)
+                addParams(wrap->args, 0);
             else if (init && init->vararg)
                 vararg = true;
             else if (init)
@@ -14121,6 +14453,11 @@ struct Compiler
 
         void add(AstStatClass* node)
         {
+            // Luwu Tags (rfcs/tags.md): a tag without a body isn't a class, and its hidden class needs none of the functions
+            // below. Its default becomes a function when calls can't all compile it in place.
+            if (node->tagKind == AstTagKind::Bodyless || node->tagKind == AstTagKind::OneValue)
+                return;
+
             // Luwu Traits (rfcs/classes/traits.md): a trait is never constructed and its members are copied into classes at
             // runtime, so none of the class paths below apply, and it is not a class for construction or isinstance.
             if (node->isTrait)
@@ -14581,6 +14918,14 @@ struct Compiler
     const FunctionCopies* activeFunctionCopies = nullptr;
     // Each copy's original, for the analyses keyed by function that only see the parsed tree (buildTypeMap)
     DenseHashMap<AstExprFunction*, AstExprFunction*> copiedFunctionOriginal{nullptr};
+    // Luwu Tags (rfcs/tags.md): a number for each tag statement without a class compiled so far (addTagConstant)
+    DenseHashMap<AstStatClass*, uint32_t> tagDeclarationIds{nullptr};
+    // Luwu Tags (rfcs/tags.md): the module's `tag Name(value: T)` declarations and which calls make a tag in place
+    ValueTags valueTags;
+    // Luwu Tags (rfcs/tags.md): the function computing the default of each tag in ValueTags::storesDefault
+    DenseHashMap<AstStatClass*, AstExprFunction*> tagDefaultFn{nullptr};
+    // The same functions by the function that has the tag statement, or by nullptr outside functions
+    std::unordered_map<AstExprFunction*, std::vector<AstExprFunction*>> tagDefaultsIn;
 
     // What each function's body has, for gatherConstUpvals and the return analysis; compileOrThrow points it at the module
     FunctionContents functionContents{nullptr};
@@ -14954,6 +15299,8 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     moduleFacts.facts.push_back(compiler.functionContents.moduleFact());
     moduleFacts.facts.push_back(compiler.localWrites.moduleFact());
     moduleFacts.facts.push_back(compiler.memberWrites.moduleFact());
+    if (FFlag::DebugLuwuTags)
+        moduleFacts.facts.push_back(makeValueTagsFact(compiler.valueTags));
 
     TableEscapes tableEscapes;
     if (options.optimizationLevel >= 1)
@@ -15017,10 +15364,12 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
             compiler.scopedValueTargets,
             functions
         );
+        bool declaresLocalTag = false;
         compiler.moduleIndex.forEachIn<AstStatClass>(
             root,
             [&](AstStatClass* node)
             {
+                declaresLocalTag = declaresLocalTag || node->isLocalTag;
                 classMemberSynthesis.add(node);
             }
         );
@@ -15063,6 +15412,19 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
         // a class named by an annotation matters only when annotations are acted on
         if (compiler.trustsTypeAnnotations())
             compiler.typeNamesShadowingClasses = std::move(shadowingTypeNames);
+
+        // Luwu Tags (rfcs/tags.md): a tag is new each time its statement runs. A recursive function can compare tags that are
+        // never equal.
+        if (declaresLocalTag)
+        {
+            for (const TagIdentityProblem& problem : findTagIdentityProblems(root))
+                if (problem.isCertain())
+                    CompileError::raise(problem.location, "%s", toString(problem).c_str());
+        }
+
+        // Luwu Tags (rfcs/tags.md): this runs before the traits' functions are copied because each copy needs these functions too
+        compiler.valueTags.resolve();
+        compiler.buildTagDefaults(classMemberSynthesis, functions);
 
         // Luwu Traits (rfcs/classes/traits.md): needs classLocals, from the module walk
         compiler.buildTraitFunctionCopies(root, classSynthesisAllocator, functions);
@@ -15187,6 +15549,13 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
         if (const std::string* type = compiler.functionTypes.find(original))
         {
             std::string copied = *type;
+
+            // Luwu Tags (rfcs/tags.md): the trait's `self` is typed as an object, which native code checks on entry, and a
+            // tag's copy of the function takes a tag. The first parameter's type follows the function type and the count.
+            const Compiler::SelfClassCheck* selfCheck = compiler.classMethodSelfChecks.find(copy);
+            if (selfCheck && selfCheck->tag)
+                copied[2] = char(LBC_TYPE_ANY);
+
             compiler.functionTypes[copy] = std::move(copied);
         }
     }
