@@ -2627,8 +2627,8 @@ void ConstraintGenerator::prototypeClass(
     bool hasPositions = !positions.objects.empty() || (classDecl->primaryConstructor && !classDecl->isTrait);
     if (hasPositions)
         classFieldUserData->positionalFields = positionNames(positions.objects);
-    // Luwu Tags (rfcs/tags.md): a tag class's one field is its position, whether it's a parameter or declared in the body
-    if (classDecl->tagKind == AstTagKind::Class && classFieldUserData->fieldNames.size() == 1)
+    // Luwu Tags (rfcs/tags.md): a tag's one field is its position, whether it's a parameter or declared in a tag class's body
+    if (classDecl->tagKind != AstTagKind::None && classFieldUserData->fieldNames.size() == 1)
         classFieldUserData->positionalFields = std::vector<Name>{*classFieldUserData->fieldNames.begin()};
     classFieldUserData->classValuePositionalFields = positionNames(positions.classValues);
 
@@ -2886,13 +2886,17 @@ void ConstraintGenerator::prototypeClass(
         arena->addType(TableType{std::move(classValueMetatableProps), std::nullopt, TypeLevel{}, scope.get(), TableState::Sealed});
 
     // Luwu Traits (rfcs/classes/traits.md): a trait's value is a `trait`, not a `class`
-    TypeId valueRoot = classDecl->isTrait ? builtinTypes->traitType : builtinTypes->classType;
+    // Luwu Tags (rfcs/tags.md): and `tag Some(value: T)`'s value is a `tag`
+    TypeId valueRoot = classDecl->isTrait                           ? builtinTypes->traitType
+                       : classDecl->tagKind == AstTagKind::OneValue ? builtinTypes->tagType
+                                                                    : builtinTypes->classType;
     TypeId externTy = arena->addType(
         ExternType{typeName, staticProps, valueRoot, metatableTy, Tags{}, std::move(valueUserData), module->name, classDecl->location}
     );
     getMutable<ExternType>(externTy)->path = path;
     getMutable<ExternType>(classInstanceTy)->path = path;
     getMutable<ExternType>(classInstanceTy)->isVariant = classDecl->variantOf && !classDecl->isTrait;
+    getMutable<ExternType>(classInstanceTy)->isNewEachRun = classDecl->isLocalTag;
 
     // Setup a bidirectional relationship between classes and objects
     getMutable<ExternType>(externTy)->relation.emplace(Obj{classInstanceTy});
@@ -2983,7 +2987,7 @@ void ConstraintGenerator::prototypeClass(
         LUAU_ASSERT(bt);
         LUAU_ASSERT(bt->getOwner() == nullptr);
 
-        // Luwu Tags (rfcs/tags.md): `tag Continue` names its one value, not a class
+        // Luwu Tags (rfcs/tags.md): `tag Continue` names its one value
         bool namesValue = classDecl->tagKind == AstTagKind::Bodyless;
         emplaceType<BoundType>(asMutable(theTy), namesValue ? classInstanceTy : externTy);
     }
@@ -6968,7 +6972,8 @@ InferencePack ConstraintGenerator::checkExprCall(
     // Luwu user-defined refinements: and, with DebugLuwuUserDefinedRefinements on, one for when the call is falsy.
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern's test gets one too. `x is LIMIT` failing
     // says nothing about `x`'s type.
-    bool refinesWhenFalsy = FFlag::DebugLuwuUserDefinedRefinements || call->fromPattern;
+    // Luwu Tags (rfcs/tags.md): a check for a tag that's new each run says nothing when it fails.
+    bool refinesWhenFalsy = FFlag::DebugLuwuUserDefinedRefinements || FFlag::DebugLuwuTags || call->fromPattern;
     auto addArgument = [&](AstExpr* arg)
     {
         exprArgs.push_back(arg);

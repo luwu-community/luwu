@@ -1093,7 +1093,7 @@ bool Parser::reportEndAfterBodylessTag(AstStatBlock* chunk)
         }
 
         AstStatClass* tag = stat->as<AstStatClass>();
-        bool hasNoBody = tag && (tag->tagKind == AstTagKind::Bodyless || tag->isTagShorthand);
+        bool hasNoBody = tag && (tag->tagKind == AstTagKind::Bodyless || tag->tagKind == AstTagKind::OneValue);
         if (!hasNoBody)
             return false;
 
@@ -5851,7 +5851,7 @@ void Parser::reportFieldInTagList(const std::vector<AstStatClass*>& tags)
 
     for (const AstStatClass* tag : tags)
     {
-        if (tag->tagKind != AstTagKind::Class)
+        if (tag->tagKind == AstTagKind::Bodyless)
             continue;
 
         report(
@@ -5900,7 +5900,7 @@ void Parser::shareTagListTraits(const std::vector<AstStatClass*>& tags)
 }
 
 // Consumes the `class` of `tag class Name`. Parentheses, generics, or a constructor's access specifier after the name make
-// it the shorthand for a tag class without a body. The access specifier has to be on the name's line. On the next line
+// it a tag that holds a value. The access specifier has to be on the name's line. On the next line
 // `public` starts another member of the enclosing class.
 AstTagKind Parser::parseTagKind()
 {
@@ -5924,8 +5924,7 @@ AstTagKind Parser::parseTagKind()
         return AstTagKind::Bodyless;
     }
 
-    tagShorthandFollows = true;
-    return AstTagKind::Class;
+    return AstTagKind::OneValue;
 }
 
 bool Parser::enclosingBodyContinuesAfter(const Location& end, const Lexeme& next) const
@@ -5954,15 +5953,15 @@ static bool startsTagClassMember(const Lexeme& first, const Lexeme& next)
     return modifier && (next.type == Lexeme::Name || next.type == Lexeme::ReservedFunction);
 }
 
-// Code after the shorthand always parses as the enclosing body's. This only finds code laid out like a tag class that has
+// Code after `tag Name(value: T)` always parses as the enclosing body's. This only finds code laid out like a tag class that has
 // one `end` too many for that.
-Parser::TagShorthandTail Parser::tagShorthandTail(const Location& start)
+Parser::OneValueTagTail Parser::oneValueTagTail(const Location& start)
 {
     unsigned int tagColumn = start.begin.column;
     bool indentedInEnclosing =
         !enclosingBodyStart || (enclosingBodyStart->line < start.begin.line && enclosingBodyStart->column < tagColumn);
     if (!indentedInEnclosing)
-        return TagShorthandTail::Enclosing;
+        return OneValueTagTail::Enclosing;
 
     const Lexeme& first = lexer.current();
     unsigned int headerLine = lexer.previousLocation().end.line;
@@ -5971,13 +5970,13 @@ Parser::TagShorthandTail Parser::tagShorthandTail(const Location& start)
     if (first.type == Lexeme::ReservedEnd)
     {
         bool closesTag = !enclosingBodyStart || first.location.begin.line == headerLine || first.location.begin.column == tagColumn;
-        return closesTag && enclosingBodyContinuesAfter(first.location, second) ? TagShorthandTail::ExtraEnd : TagShorthandTail::Enclosing;
+        return closesTag && enclosingBodyContinuesAfter(first.location, second) ? OneValueTagTail::ExtraEnd : OneValueTagTail::Enclosing;
     }
 
     unsigned int memberColumn = first.location.begin.column;
     bool memberFollows = first.location.begin.line > headerLine && memberColumn > tagColumn && startsTagClassMember(first, second);
     if (!memberFollows)
-        return TagShorthandTail::Enclosing;
+        return OneValueTagTail::Enclosing;
 
     // Skips the lines indented past the tag. After a closed member, an `end` in the tag's column has nothing else to close.
     Lexer probe = lexer;
@@ -6006,46 +6005,9 @@ Parser::TagShorthandTail Parser::tagShorthandTail(const Location& start)
 
     bool endInTagColumn = token.type == Lexeme::ReservedEnd && token.location.begin.column == tagColumn;
     if (!endInTagColumn || memberOpen || !enclosingBodyContinuesAfter(token.location, probe.next()))
-        return TagShorthandTail::Enclosing;
+        return OneValueTagTail::Enclosing;
 
-    return TagShorthandTail::Body;
-}
-
-void Parser::checkLocalTagDefault(const AstClassPrimaryConstructor& primaryConstructor, AstName tagName)
-{
-    AstExpr* defaultValue = primaryConstructor.argsDefaults.size > 0 ? primaryConstructor.argsDefaults.data[0] : nullptr;
-    if (!defaultValue || isConstantClassDefault(defaultValue))
-        return;
-
-    struct FindLocal : AstVisitor
-    {
-        AstExprLocal* found = nullptr;
-
-        bool visit(AstExprLocal* node) override
-        {
-            found = found ? found : node;
-            return true;
-        }
-    } reads;
-    defaultValue->visit(&reads);
-
-    const char* field = primaryConstructor.args.data[0]->name.value;
-    if (reads.found)
-        report(
-            reads.found->location,
-            "Pass '%s' as an argument to '%s' and remove the default of '%s': the default of a tag in a function or block can't read a local",
-            reads.found->local->name.value,
-            tagName.value,
-            field
-        );
-    else
-        report(
-            defaultValue->location,
-            "Write a constant as the default of '%s', or move tag '%s' to the top level of the file: a tag in a function or block can't "
-            "compute a default",
-            field,
-            tagName.value
-        );
+    return OneValueTagTail::Body;
 }
 
 LUAU_NOINLINE AstStat* Parser::parseClassStat(
@@ -6065,9 +6027,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     LUAU_ASSERT(!isTrait || FFlag::LuwuTraits);
     LUAU_ASSERT(!isEnum || isTrait);
     size_t errorsBeforeClass = parseErrors.size();
-    // Luwu Tags (rfcs/tags.md): `tag Name(value: T)`, until a body found after it makes it a tag class
-    bool tagShorthand = tagShorthandFollows;
-    tagShorthandFollows = false;
     // an error already covers the declaration being in a function or block
     bool misplacementReported = false;
     // what the declaration is called in messages
@@ -6228,6 +6187,12 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
     AstClassPrimaryConstructor* primaryConstructor = nullptr;
 
+    // Luwu Tags (rfcs/tags.md): in a function or block, a tag's name is a local. It's in scope in the tag's default, as a
+    // local function's name is in its body.
+    AstLocal* tagLocal = nullptr;
+    if (tagKind == AstTagKind::OneValue && recursionCounter > 1 && !declared && !outerClassLocal)
+        tagLocal = pushLocal(Binding(Name(localName, name->location), nullptr, {0, 0}, /* isConst= */ true));
+
     if (lexer.current().type == '(')
     {
         if (selfClass)
@@ -6319,7 +6284,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         if (!implements.data[i].hasArgs)
             continue;
 
-        if (bodyless)
+        if (tagKind == AstTagKind::OneValue)
+            report(implements.data[i].location, "Tags can't pass trait arguments: a tag holds one field and has no room to store the arguments");
+        else if (bodyless)
             report(implements.data[i].location, "Tags can't pass trait arguments: they'd be stored in each value, and a tag without a class has no field");
         else
             report(implements.data[i].location, "Tag classes can't pass trait arguments: they'd be stored in each value, and a tag holds one field");
@@ -6388,13 +6355,16 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         // We only allow classes at the top level: we can make use of the
         // recursion counter to check this, though it's a little clowny.
         // Luwu Declare Statements (rfcs/declare-statements.md): a declared class follows the rules for declarations instead.
-        // Luwu Tags (rfcs/tags.md): a tag without a body can be declared anywhere. The loader registers it
-        // once as a constant. Declaring one in a function creates nothing per call. Its name is a local.
-        bool localTag = (bodyless || tagShorthand) && recursionCounter > 1 && !declared && !outerClassLocal;
+        // Luwu Tags (rfcs/tags.md): a tag without a class can be declared anywhere. In a function or block its name is a
+        // local, and each run of the statement declares a new tag.
+        bool localTag = (bodyless || tagKind == AstTagKind::OneValue) && recursionCounter > 1 && !declared && !outerClassLocal;
         if (recursionCounter > 1 && !declared && !localTag && !misplacementReported)
             report(nameLocal->location, "Cannot declare %s '%s' inside another statement or expression", kind, nameLocal->name.value);
 
-        AstLocal* boundName = localTag ? pushLocal(Binding(Name(nameLocal->name, nameLocal->location), nullptr, {0, 0}, /* isConst= */ true)) : nameLocal;
+        if (localTag && !tagLocal)
+            tagLocal = pushLocal(Binding(Name(nameLocal->name, nameLocal->location), nullptr, {0, 0}, /* isConst= */ true));
+
+        AstLocal* boundName = localTag ? tagLocal : nameLocal;
         AstStatClass* cls = allocator.alloc<AstStatClass>(
             location, boundName, copy(declarations), exported, classKeywordLocation, generics, genericPacks, primaryConstructor
         );
@@ -6411,7 +6381,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         cls->extendsLocation = extendsLocation;
         cls->extendsBase = extendsBase;
         cls->tagKind = tagKind;
-        cls->isTagShorthand = tagShorthand;
         cls->nestedDeclarations = copy(nestedDeclarations);
         resolveBodyNames(cls->nestedDeclarations, localName, bodyNamesBegin);
         bodyLocals.pop_back();
@@ -6471,9 +6440,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
     // Luwu Tags (rfcs/tags.md)
     bool inFunctionOrBlock = recursionCounter > 1 && !outerClassLocal && !declared;
-    if (tagShorthand)
+    if (tagKind == AstTagKind::OneValue)
     {
-        TagShorthandTail tail = tagShorthandTail(start);
+        OneValueTagTail tail = oneValueTagTail(start);
         bool headerReported = parseErrors.size() > errorsBeforeClass;
 
         if (headerReported)
@@ -6493,7 +6462,15 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         {
             report(name->location, "Write 'tag %s' without parentheses: a tag that holds no field is a single value", name->name.value);
         }
-        else if (tail == TagShorthandTail::Body && inFunctionOrBlock)
+        else if (primaryConstructor->argsQualifiers.data[0].visibility == AstClassMemberVisibility::Private)
+        {
+            report(
+                name->location,
+                "Write 'tag class %s' here to give the tag a body: only code in the body can read a private field",
+                name->name.value
+            );
+        }
+        else if (tail == OneValueTagTail::Body && inFunctionOrBlock)
         {
             report(
                 name->location,
@@ -6503,7 +6480,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 name->name.value
             );
         }
-        else if (tail == TagShorthandTail::Body)
+        else if (tail == OneValueTagTail::Body)
         {
             report(
                 Location(name->location.begin, name->location.begin),
@@ -6512,28 +6489,26 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 name->name.value
             );
         }
-        else if (tail == TagShorthandTail::ExtraEnd)
+        else if (tail == OneValueTagTail::ExtraEnd)
         {
             report(lexer.current().location, "Remove this 'end': 'tag %s(...)' has no body and ends at its ')'", name->name.value);
         }
 
-        if (tail == TagShorthandTail::Body)
+        if (tail == OneValueTagTail::Body)
         {
-            tagShorthand = false;
+            // the body is parsed as a tag class's
+            tagKind = AstTagKind::Class;
             misplacementReported = true;
         }
-        else if (tail == TagShorthandTail::ExtraEnd)
+        else if (tail == OneValueTagTail::ExtraEnd)
         {
             nextLexeme(); // `end`
         }
 
-        bool checksDefault = inFunctionOrBlock && !headerReported && primaryConstructor && primaryConstructor->args.size == 1;
-        if (checksDefault)
-            checkLocalTagDefault(*primaryConstructor, name->name);
     }
 
     // Luwu Tags (rfcs/tags.md): a tag without a body ends at its name, its parameter list or its traits, and has no `end`
-    if (bodyless || tagShorthand)
+    if (bodyless || tagKind == AstTagKind::OneValue)
     {
         // implementing a trait creates the functions the tag gets from it, which happens once, at the top level
         if (implementsKeywordLocation && inFunctionOrBlock)

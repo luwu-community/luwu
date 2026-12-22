@@ -3232,6 +3232,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
     case IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE:
     case IrCmd::NEW_TAG_EXTRA:
+    case IrCmd::MAKE_TAG_EXTRA:
     case IrCmd::TAG_TVALUE:
         break;
     case IrCmd::TRY_NUM_TO_INDEX:
@@ -3763,6 +3764,11 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         break;
     case IrCmd::FALLBACK_WRAPRESULT:
         // writes the result, and its allocation can run the collector
+        state.invalidate(OP_B(inst));
+        state.invalidateHeapTableData();
+        break;
+    case IrCmd::FALLBACK_DECLARETAG:
+        // writes the tag, and can run the collector
         state.invalidate(OP_B(inst));
         state.invalidateHeapTableData();
         break;

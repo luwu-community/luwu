@@ -512,6 +512,8 @@ enum class LuwuNominalKind
     Object,
     // Luwu Tags (rfcs/tags.md): `Continue`, `Wins(40)`, `Some(1)`
     Tag,
+    // Luwu Tags (rfcs/tags.md): the `Some` that `tag Some(value: T)` declares, called to make tags
+    TagConstructor,
     Class,
     Trait,
     Vector,

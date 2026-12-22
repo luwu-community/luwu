@@ -28,6 +28,7 @@ LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuTags)
 
 using namespace Luau;
 
@@ -1955,5 +1956,79 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "many_match_arms_dont_overflow_the_stack")
     LUAU_REQUIRE_NO_ERRORS(job.result);
 }
 #endif
+
+// Luwu Tags (rfcs/tags.md): `is` narrows to the tags a declaration makes. A failed one rules them out, unless the tag is
+// declared in a function: the value can be another call's tag.
+TEST_CASE_FIXTURE(BuiltinsFixture, "patterns_narrow_tags")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    CheckResult result = check(R"(
+        tag Top(v: number)
+        tag Other
+        local function outside(value: Top | Other)
+            if value is Top then
+                local yes = value
+            else
+                local no = value
+            end
+            if value is Other then
+                return
+            end
+            local rest = value
+        end
+        local function inside()
+            tag In(v: number)
+            tag Rest
+            return function(value: In | Rest)
+                if value is In then
+                    local yes = value
+                else
+                    local no = value
+                end
+                if value is Rest then
+                    return
+                end
+                local rest = value
+            end
+        end
+        local five = Top(5)
+        local function values(value: Top | Other, kind: tag)
+            if value is five then
+                local yes = value
+            else
+                local no = value
+            end
+            if value is not kind then
+                local no = value
+            end
+            return match value
+                case is Top(inner) then inner
+                else "other"
+        end
+        local given = values(five, Top)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Top", toString(requireTypeAtPosition({5, 28})));
+    CHECK_EQ("Other", toString(requireTypeAtPosition({7, 27})));
+    CHECK_EQ("Top", toString(requireTypeAtPosition({12, 25})));
+    CHECK_EQ("In", toString(requireTypeAtPosition({19, 32})));
+    CHECK_EQ("In | Rest", toString(requireTypeAtPosition({21, 31})));
+    CHECK_EQ("In | Rest", toString(requireTypeAtPosition({26, 29})));
+    CHECK_EQ("Top", toString(requireTypeAtPosition({32, 28})));
+    CHECK_EQ("Other | Top", toString(requireTypeAtPosition({34, 27})));
+    CHECK_EQ("Other | Top", toString(requireTypeAtPosition({37, 27})));
+    CHECK_EQ("number | string", toString(requireType("given")));
+}
 
 TEST_SUITE_END();

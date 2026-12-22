@@ -296,6 +296,7 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
     g->tagcount = 0;
     g->tagcapacity = 0;
     g->tagfree = -1;
+    setnilvalue(&g->tagconstruct);
 
     for (i = 0; i < UTAG_INTERNAL_LIMIT; i++)
     {

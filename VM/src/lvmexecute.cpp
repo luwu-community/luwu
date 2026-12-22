@@ -146,7 +146,7 @@ LUAU_FASTFLAGVARIABLE(LuauPromoteProto)
         VM_DISPATCH_OP(LOP_JUMPXTYPE), VM_DISPATCH_OP(LOP_JUMPXMATCH), VM_DISPATCH_OP(LOP_GETTABLEBUNDLE), VM_DISPATCH_OP(LOP_SETTABLEBUNDLE), \
         VM_DISPATCH_OP(LOP_SETQUALIFIED), VM_DISPATCH_OP(LOP_GETPOSITIONAL), VM_DISPATCH_OP(LOP_PUSH), VM_DISPATCH_OP(LOP_POP), \
         VM_DISPATCH_OP(LOP_OKTEST), VM_DISPATCH_OP(LOP_TAILCALL), VM_DISPATCH_OP(LOP_SETPOSITIONAL), \
-        VM_DISPATCH_OP(LOP_NEWTAG),
+        VM_DISPATCH_OP(LOP_NEWTAG), VM_DISPATCH_OP(LOP_DECLARETAG), VM_DISPATCH_OP(LOP_MAKETAG),
 
 #if defined(__GNUC__) || defined(__clang__)
 #define VM_USE_CGOTO 1
@@ -4087,6 +4087,11 @@ reentry:
                 {
                     VM_NEXT();
                 }
+                // Luwu Tags (rfcs/tags.md): a constructor stands for its tag's hidden class
+                else if (classmethod && ttistagconstructor(self) && tagid(self) == classdef->tagid)
+                {
+                    VM_NEXT();
+                }
                 // Luwu Tags (rfcs/tags.md): a tag class's values are tags
                 else if (!classmethod && ttistag(self) && tagid(self) == classdef->tagid)
                 {
@@ -4624,6 +4629,41 @@ reentry:
                 VM_NEXT();
             }
 
+            VM_CASE(LOP_DECLARETAG)
+            {
+                Instruction insn = *pc++;
+                uint32_t aux = *pc++;
+                StkId ra = VM_REG(LUAU_INSN_A(insn));
+                uint8_t flags = LUAU_INSN_B(insn);
+
+                VM_PROTECT(luaY_declare(
+                    L,
+                    ra,
+                    flags & LBC_DECLARETAG_NEW ? VM_KV(aux) : NULL,
+                    flags & LBC_DECLARETAG_DEFAULT ? VM_REG(LUAU_INSN_C(insn)) : NULL
+                ));
+                VM_NEXT();
+            }
+
+            VM_CASE(LOP_MAKETAG)
+            {
+                Instruction insn = *pc++;
+                StkId ra = VM_REG(LUAU_INSN_A(insn));
+                StkId rb = VM_REG(LUAU_INSN_B(insn));
+                StkId rc = VM_REG(LUAU_INSN_C(insn));
+                LUAU_ASSERT(ttistagconstructor(rb));
+
+                if (LUAU_LIKELY(!luaY_needsbox(ttype(rc))))
+                {
+                    luaY_settagdirect(ra, tagid(rb), rc);
+                    VM_NEXT();
+                }
+
+                VM_PROTECT(luaY_settag(L, ra, tagid(rb), rc));
+                VM_PROTECT(luaC_checkGC(L));
+                VM_NEXT();
+            }
+
             VM_CASE(LOP_JUMPXISA)
             {
                 // Luwu Classes (rfcs/classes): fused class.isinstance(value, class) test-and-branch.
@@ -4635,7 +4675,7 @@ reentry:
                 if (aux & LBC_JUMPXISA_CHECKCLASS)
                 {
                     // a class the compiler couldn't resolve: raise exactly what the builtin would. Luwu Tags
-                    // (rfcs/tags.md): a bodyless tag tests like a class, matching itself.
+                    // (rfcs/tags.md): a tag without a class tests like one.
                     if (LUAU_UNLIKELY(!ttisclass(classReg) && !luaY_istype(L->global, classReg)))
                     {
                         VM_PROTECT_PC();
@@ -4683,6 +4723,11 @@ reentry:
                 {
                     // Luwu Tags (rfcs/tags.md): a tag class's values are tags
                     matches = ttisobject(ra) ? objectvalue(ra)->lclass == classvalue(rb) : luaY_isinstance(L->global, ra, rb);
+                }
+                else if (ttistagconstructor(rb))
+                {
+                    // Luwu Tags (rfcs/tags.md): `Some` of `tag Some(value: T)` matches the tags it makes
+                    matches = luaY_isinstance(L->global, ra, rb);
                 }
                 else if (ttisinteger(ra) && ttisobject(rb))
                 {

@@ -8686,6 +8686,31 @@ end
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md)
+// Luwu Tags (rfcs/tags.md): a comparison that can't match is an error. A tag that only leaves its call may be fine.
+TEST_CASE_FIXTURE(BuiltinsFixture, "RecursiveTagFlagsATagLeavingARecursiveCall")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+
+    const std::string recursive = R"(
+local function walk(n: number): unknown
+    tag Done
+    if n == 0 then
+        return Done
+    end
+    return walk(n - 1)
+end
+print(walk(3))
+)";
+    LintResult result = lint(recursive);
+    std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_RecursiveTag);
+    REQUIRE_EQ(found.size(), 1);
+    CHECK_EQ(found[0].location.begin.line, 2);
+    CHECK(warningsWithCode(lint("--!nolint RecursiveTag\n" + recursive), LintWarning::Code_RecursiveTag).empty());
+
+    LintResult outside = lint("tag Done\nlocal function walk(n: number): unknown\n    if n == 0 then\n        return Done\n    end\n    return walk(n - 1)\nend\nprint(walk(3))\n");
+    CHECK(warningsWithCode(outside, LintWarning::Code_RecursiveTag).empty());
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "NestedShadowFlagsHiddenNames")
 {
     ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};

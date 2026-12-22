@@ -1390,8 +1390,12 @@ static std::optional<LuwuNominalKind> luwuNominalKindOfExternType(const ExternTy
     };
     for (const auto& [name, kind] : kRoots)
     {
-        if (rootEtv->name == name)
-            return kind;
+        if (rootEtv->name != name)
+            continue;
+
+        // Luwu Tags (rfcs/tags.md): a declaration's value links to the type of what it makes with `Obj`
+        bool makesTags = kind == LuwuNominalKind::Tag && etv->relation && etv->relation->get_if<Obj>();
+        return makesTags ? LuwuNominalKind::TagConstructor : kind;
     }
     return std::nullopt;
 }
@@ -1435,6 +1439,7 @@ const char* luwuNominalKindName(LuwuNominalKind kind)
     case LuwuNominalKind::Object:
         return "object";
     case LuwuNominalKind::Tag:
+    case LuwuNominalKind::TagConstructor:
         return "tag";
     case LuwuNominalKind::Class:
         return "class";
@@ -1621,8 +1626,10 @@ std::optional<TypeId> classValueCallType(NotNull<BuiltinTypes> builtinTypes, Typ
 
 std::optional<TypeId> classValueCallType(NotNull<BuiltinTypes> builtinTypes, const ExternType* etv)
 {
+    // Luwu Tags (rfcs/tags.md): or the constructor of a tag
     bool isClassOrTraitValue = etv && (etv->root == builtinTypes->classType || etv->root == builtinTypes->traitType);
-    if (!isClassOrTraitValue || !etv->metatable)
+    bool isDeclarationValue = isClassOrTraitValue || (etv && nominalValueKind(*etv));
+    if (!isDeclarationValue || !etv->metatable)
         return std::nullopt;
 
     const TableType* metatable = get<TableType>(follow(*etv->metatable));

@@ -81,16 +81,19 @@ typedef struct lua_TValue
 #define ttisobject(o) (ttype(o) == LUA_TOBJECT)
 
 // Luwu Tags (rfcs/tags.md): a tag's `extra[0]`, from the lowest bit:
-// - bits 0-4: the payload's type tag, or LUAY_PAYLOAD_ABSENT or LUAY_PAYLOAD_BOXED
+// - bits 0-4: the payload's type tag, or one of the LUAY_PAYLOAD_* codes
 // - bits 5-8: the payload's integer mode, when the payload is an integer
 // - bits 9-31: the declaration's id, an index into global_State::tags
 //
 // A payload that needs `extra` itself (a float vector, a light userdata, another tag) is boxed: the tag is a
 // LUA_TGCTAG pointing at a one-slot table that holds the payload. Whether a payload is boxed depends only on its
 // tag, so a tag value has one representation and equality never has to compare a boxed form with an unboxed one.
+//
+// `Some` of `tag Some(value: T)` is a tag too: the declaration's constructor. Calling it makes a tag that holds a value.
 
-#define LUAY_PAYLOAD_ABSENT 31
-#define LUAY_PAYLOAD_BOXED 30
+#define LUAY_PAYLOAD_ABSENT 31      // `Continue` of `tag Continue`
+#define LUAY_PAYLOAD_CONSTRUCTOR 30 // `Some` of `tag Some(value: T)`
+#define LUAY_PAYLOAD_BOXED 29
 
 #define LUAY_TAG_BITS 5
 #define LUAY_MODE_BITS 4
@@ -104,7 +107,8 @@ static_assert(IntegerMode_U64 < (1 << LUAY_MODE_BITS), "integer modes must fit i
 
 #define tagid(o) check_exp(ttistag(o), int(unsigned((o)->extra[0]) >> LUAY_ID_SHIFT))
 #define tagpayloadtt(o) check_exp(ttistag(o), int(unsigned((o)->extra[0]) & ((1 << LUAY_TAG_BITS) - 1)))
-#define taghaspayload(o) (tagpayloadtt(o) != LUAY_PAYLOAD_ABSENT)
+#define taghaspayload(o) (tagpayloadtt(o) < LUAY_PAYLOAD_CONSTRUCTOR)
+#define ttistagconstructor(o) (ttype(o) == LUA_TTAG && tagpayloadtt(o) == LUAY_PAYLOAD_CONSTRUCTOR)
 
 // Macros to access values
 #define ttype(o) ((o)->tt)

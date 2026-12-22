@@ -755,6 +755,21 @@ enum LuauOpcode
     // C: register holding the value
     LOP_NEWTAG,
 
+    // DECLARETAG: Luwu Tags (rfcs/tags.md): runs a tag statement whose tag isn't just a constant. Raises when too many
+    // declarations are alive.
+    // A: register that holds the tag
+    // B: a combination of LBC_DECLARETAG_* flags
+    // C: with LBC_DECLARETAG_DEFAULT, register holding the function that computes the field's default
+    // AUX: with LBC_DECLARETAG_NEW, constant index of the tag whose name and field the new one gets
+    LOP_DECLARETAG,
+
+    // MAKETAG: Luwu Tags (rfcs/tags.md): builds a tag from the constructor of a `tag Some(value: T)`. A nil value stays nil:
+    // the compiler emits it for a constructor it resolved statically, after the code that computes the field's default.
+    // A: target register
+    // B: register holding the constructor
+    // C: register holding the value
+    LOP_MAKETAG,
+
     // Enum entry for number of opcodes, not a valid opcode by itself!
     LOP__COUNT
 };
@@ -865,10 +880,8 @@ enum LuauBytecodeTag
     LBC_CONSTANT_CLASS_SHAPE,
     LBC_CONSTANT_VECTORD,
     LBC_CONSTANT_INTEGER_HEAP,
-    // Luwu Tags (rfcs/tags.md): a bodyless tag: its name, as a string table index, then 0 to declare the tag. A
-    // declaration compiled into several functions is declared once: its other constants give the declaring function's
-    // id + 1 and that constant's index instead of 0. The declaring constant may also be the LBC_CONSTANT_CLASS_SHAPE of a
-    // tag class declared in a function or block. WIP bytecode only.
+    // Luwu Tags (rfcs/tags.md): a tag without a class: its name, then the name of the field it holds or 0, both as string
+    // table indices. Loading the constant declares the tag, and its value is the tag or its constructor. WIP bytecode only.
     LBC_CONSTANT_TAG,
 
     /** WARNING: This must always be last. */
@@ -1089,6 +1102,15 @@ enum LuauClassExpectTarget
 #define LBC_CLASSSHAPE_STATICPOSITIONS (1 << 7)
 // Luwu Tags (rfcs/tags.md): the class is a tag class, whose values are tags. The loader registers it.
 #define LBC_CLASSSHAPE_TAG (1 << 8)
+// Luwu Tags (rfcs/tags.md): with LBC_CLASSSHAPE_TAG, the class only holds the functions of the traits a tag without a body
+// implements. Code is given the tag, and never the class.
+#define LBC_CLASSSHAPE_HIDDENTAG (1 << 9)
+
+// Luwu Tags (rfcs/tags.md): operand B of LOP_DECLARETAG
+// - NEW: declares a new tag for a statement in a function or block. Without it the register already holds the tag.
+// - DEFAULT: gives the tag its field's default
+#define LBC_DECLARETAG_NEW (1 << 0)
+#define LBC_DECLARETAG_DEFAULT (1 << 1)
 
 // Luwu Classes (rfcs/classes): operand B of LOP_CHECKSELFCLASS. Instead of naming a register
 // holding the class, take the class from the executing closure's `Proto::ownerclass`.

@@ -865,6 +865,10 @@ struct ExternType
     // `implementedTraits`
     bool isVariant = false;
 
+    // Luwu Tags (rfcs/tags.md): the tag is declared in a function or block and is new each time the declaration runs. A
+    // value of this type may hold another run's tag. A check that fails doesn't rule the type out.
+    bool isNewEachRun = false;
+
     // Luwu Traits (rfcs/classes/traits.md): set on the object type of a trait. A trait is modeled as a class whose object
     // type implementing classes are subtypes of.
     struct TraitInfo

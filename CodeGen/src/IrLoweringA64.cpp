@@ -3607,6 +3607,7 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         break;
     }
     case IrCmd::NEW_TAG_EXTRA:
+    case IrCmd::MAKE_TAG_EXTRA:
     {
         // See the X64 lowering.
         Label fresh;
@@ -3617,10 +3618,27 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         inst.regA64 = regs.allocReg(KindA64::w, index);
         RegisterA64 extra = inst.regA64;
 
-        if (OP_B(inst).kind == IrOpKind::Constant && !tagPayloadRefused(tagOp(OP_B(inst))) && !tagPayloadHasMode(tagOp(OP_B(inst))))
+        bool fromConstructor = inst.cmd == IrCmd::MAKE_TAG_EXTRA;
+        auto loadId = [&](RegisterA64 dest)
         {
-            build.ldr(extra, mem(regOp(OP_A(inst)), offsetof(LuauClass, tagid)));
-            build.lsl(extra, extra, uint8_t(LUAY_ID_SHIFT));
+            if (!fromConstructor)
+            {
+                build.ldr(dest, mem(regOp(OP_A(inst)), offsetof(LuauClass, tagid)));
+                build.lsl(dest, dest, uint8_t(LUAY_ID_SHIFT));
+                return;
+            }
+
+            if (OP_A(inst).kind == IrOpKind::Constant)
+                build.mov(dest, intOp(OP_A(inst)));
+            else
+                build.mov(dest, regOp(OP_A(inst)));
+            build.and_(dest, dest, ~0u << LUAY_ID_SHIFT);
+        };
+
+        if (OP_B(inst).kind == IrOpKind::Constant && !tagPayloadRefused(tagOp(OP_B(inst)), fromConstructor) &&
+            !tagPayloadHasMode(tagOp(OP_B(inst))))
+        {
+            loadId(extra);
             // a logical immediate can't encode every tag
             build.mov(tt, tagOp(OP_B(inst)));
             build.orr(extra, extra, tt);
@@ -3635,6 +3653,9 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         for (uint8_t refusedTag : kTagPayloadsRefused)
         {
+            if (!tagPayloadRefused(refusedTag, fromConstructor))
+                continue;
+
             build.cmp(tt, uint16_t(refusedTag));
             build.b(ConditionA64::Equal, fail);
         }
@@ -3655,8 +3676,7 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         build.lsl(extra, extra, uint8_t(LUAY_TAG_BITS));
         build.orr(extra, extra, tt);
-        build.ldr(id, mem(regOp(OP_A(inst)), offsetof(LuauClass, tagid)));
-        build.lsl(id, id, uint8_t(LUAY_ID_SHIFT));
+        loadId(id);
         build.orr(extra, extra, id);
 
         finalizeTargetLabel(OP_D(inst), index, fresh);
@@ -4437,6 +4457,12 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         regs.spill(index);
         emitFallback(build, offsetof(NativeContext, executeWRAPRESULT), uintOp(OP_A(inst)));
+        break;
+    case IrCmd::FALLBACK_DECLARETAG:
+        CODEGEN_ASSERT(OP_B(inst).kind == IrOpKind::VmReg);
+
+        regs.spill(index);
+        emitFallback(build, offsetof(NativeContext, executeDECLARETAG), uintOp(OP_A(inst)));
         break;
     case IrCmd::FALLBACK_FORGPREP:
         regs.spill(index);

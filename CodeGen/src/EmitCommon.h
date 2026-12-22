@@ -32,8 +32,12 @@ constexpr uint8_t kTagPayloadsRefused[] = {
     LUA_TGCTAG,
 };
 
-inline bool tagPayloadRefused(uint8_t tag)
+// `storesNil` is for MAKE_TAG_EXTRA: it stores a nil payload
+inline bool tagPayloadRefused(uint8_t tag, bool storesNil)
 {
+    if (tag == LUA_TNIL && storesNil)
+        return false;
+
     for (uint8_t refused : kTagPayloadsRefused)
         if (tag == refused)
             return true;

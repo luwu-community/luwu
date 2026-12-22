@@ -18,6 +18,7 @@
 
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuIntegers)
+LUAU_FASTFLAG(DebugLuwuTags)
 
 namespace Luau
 {
@@ -2446,6 +2447,24 @@ void translateInstNewTag(IrBuilder& build, const Instruction* pc, int pcpos)
     build.inst(IrCmd::STORE_TVALUE, build.vmReg(ra), tagValue);
 }
 
+// Luwu Tags (rfcs/tags.md): LOP_MAKETAG. It's translateInstNewTag with the id from the constructor. Only a payload
+// that's boxed exits to the VM.
+void translateInstMakeTag(IrBuilder& build, const Instruction* pc, int pcpos)
+{
+    int ra = LUAU_INSN_A(*pc);
+    int rb = LUAU_INSN_B(*pc);
+    int rc = LUAU_INSN_C(*pc);
+
+    IrOp constructorExtra = build.inst(IrCmd::LOAD_EXTRA, build.vmReg(rb));
+    IrOp payloadTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(rc));
+    IrOp payloadExtra = build.inst(IrCmd::LOAD_EXTRA, build.vmReg(rc));
+    IrOp extra = build.inst(IrCmd::MAKE_TAG_EXTRA, constructorExtra, payloadTag, payloadExtra, build.vmExit(pcpos));
+
+    IrOp payload = build.inst(IrCmd::LOAD_TVALUE, build.vmReg(rc));
+    IrOp tagValue = build.inst(IrCmd::TAG_TVALUE, payload, extra, payloadTag);
+    build.inst(IrCmd::STORE_TVALUE, build.vmReg(ra), tagValue);
+}
+
 // The write counterpart. It writes a `const` member only to initialize an object the code just allocated (see
 // LOP_SETOBJECTMEMBER), so there is no authorization here either.
 void translateInstSetObjectMember(IrBuilder& build, const Instruction* pc, int pcpos)
@@ -3551,6 +3570,49 @@ void translateInstJumpXType(IrBuilder& build, const Instruction* pc, int pcpos)
         build.beginBlock(next);
 }
 
+// Luwu Tags (rfcs/tags.md): `Some` of `tag Some(value: T)` in `x is Some` matches the tags with its id in `extra`.
+// The active block after this one handles every other operand.
+static void translateConstructorMatch(IrBuilder& build, int ra, int rb, IrOp matched, IrOp unmatched)
+{
+    IrOp tagOperand = build.block(IrBlockKind::Internal);
+    IrOp constructor = build.block(IrBlockKind::Internal);
+    IrOp notPlainTag = build.block(IrBlockKind::Internal);
+    IrOp tagValue = build.block(IrBlockKind::Internal);
+    IrOp sameId = build.block(IrBlockKind::Internal);
+    IrOp otherOperand = build.block(IrBlockKind::Internal);
+
+    IrOp operandTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(rb));
+    build.inst(IrCmd::JUMP_EQ_TAG, operandTag, build.constTag(LUA_TTAG), tagOperand, otherOperand);
+
+    build.beginBlock(tagOperand);
+    IrOp operandExtra = build.inst(IrCmd::LOAD_EXTRA, build.vmReg(rb));
+    IrOp payloadCode = build.inst(IrCmd::BITAND_UINT, operandExtra, build.constInt((1 << LUAY_TAG_BITS) - 1));
+    build.inst(
+        IrCmd::JUMP_CMP_INT, payloadCode, build.constInt(LUAY_PAYLOAD_CONSTRUCTOR), build.cond(IrCondition::Equal), constructor, otherOperand
+    );
+
+    build.beginBlock(constructor);
+    IrOp valueTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(ra));
+    build.inst(IrCmd::JUMP_EQ_TAG, valueTag, build.constTag(LUA_TTAG), tagValue, notPlainTag);
+
+    build.beginBlock(notPlainTag);
+    IrOp valueTagAgain = build.inst(IrCmd::LOAD_TAG, build.vmReg(ra));
+    build.inst(IrCmd::JUMP_EQ_TAG, valueTagAgain, build.constTag(LUA_TGCTAG), tagValue, unmatched);
+
+    build.beginBlock(tagValue);
+    IrOp difference = build.inst(IrCmd::BITXOR_UINT, build.inst(IrCmd::LOAD_EXTRA, build.vmReg(ra)), build.inst(IrCmd::LOAD_EXTRA, build.vmReg(rb)));
+    IrOp idDifference = build.inst(IrCmd::BITRSHIFT_UINT, difference, build.constInt(LUAY_ID_SHIFT));
+    build.inst(IrCmd::JUMP_CMP_INT, idDifference, build.constInt(0), build.cond(IrCondition::Equal), sameId, unmatched);
+
+    // the constructor isn't one of the tags it makes
+    build.beginBlock(sameId);
+    IrOp valueExtra = build.inst(IrCmd::LOAD_EXTRA, build.vmReg(ra));
+    IrOp valueCode = build.inst(IrCmd::BITAND_UINT, valueExtra, build.constInt((1 << LUAY_TAG_BITS) - 1));
+    build.inst(IrCmd::JUMP_CMP_INT, valueCode, build.constInt(LUAY_PAYLOAD_CONSTRUCTOR), build.cond(IrCondition::Equal), unmatched, matched);
+
+    build.beginBlock(otherOperand);
+}
+
 void translateInstJumpXMatch(IrBuilder& build, const Instruction* pc, int pcpos)
 {
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x is Foo` where the compiler can't tell whether
@@ -3583,8 +3645,11 @@ void translateInstJumpXMatch(IrBuilder& build, const Instruction* pc, int pcpos)
     IrOp isInstance = build.inst(IrCmd::CLASS_ISINSTANCE, valueTag, valuePtr, classPtr);
     build.inst(IrCmd::JUMP_CMP_INT, isInstance, build.constInt(1), build.cond(IrCondition::Equal), matched, unmatched);
 
-    // values of different types are never equal, except an integer and its mode (below)
     build.beginBlock(compare);
+    if (FFlag::DebugLuwuTags)
+        translateConstructorMatch(build, ra, rb, matched, unmatched);
+
+    // values of different types are never equal, except an integer and its mode (below)
     IrOp sameType = build.block(IrBlockKind::Internal);
     IrOp differentTypes = build.block(IrBlockKind::Internal);
     IrOp tagA = build.inst(IrCmd::LOAD_TAG, build.vmReg(ra));

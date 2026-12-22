@@ -307,7 +307,7 @@ static std::optional<std::string> classTraitValueMismatch(TypeId given, TypeId w
     if (!givenIsValue)
         return std::nullopt;
 
-    bool otherRoot = (givenRoot->name == "class" || givenRoot->name == "trait") && givenRoot->name != wantedEtv->name;
+    bool otherRoot = (givenRoot->name == "class" || givenRoot->name == "trait" || givenRoot->name == "tag") && givenRoot->name != wantedEtv->name;
     if (!otherRoot)
         return std::nullopt;
 
@@ -337,6 +337,8 @@ static std::string valueOrObjectInWords(TypeId t, const char* kind, bool endsMes
         words = std::string("the ") + kind + " " + name;
     else if (std::string(kind) == "trait")
         words = "an object that implements " + name;
+    else if (std::string(kind) == "tag")
+        words = "a tag made by " + name;
     else
         words = "an object of class " + name;
 
@@ -403,6 +405,7 @@ static std::optional<std::string> luwuNominalWhereTableExpected(TypeId given, Ty
         plural = "objects";
         break;
     case LuwuNominalKind::Tag:
+    case LuwuNominalKind::TagConstructor:
         plural = "tags";
         break;
     case LuwuNominalKind::Class:
@@ -1297,13 +1300,19 @@ struct ErrorConverter
             if (e.fieldOfItsObjects)
             {
                 std::string name = Luau::toString(t);
-                Helpifier{e.showHelp}.appendTo(
-                    message,
-                    "object field",
-                    {std::string(e.functionOfItsObjects ? "Function '" : "Field '") + e.key + "' is a member of objects of class '" + name +
-                     "'; did you mean to access it on an object of '" +
-                     name + "' instead of the class?"}
-                );
+                // Luwu Tags (rfcs/tags.md): `Some.value` reads the field of the tags `Some` makes
+                bool makesTags = luwuNominalKindOf(t) == LuwuNominalKind::TagConstructor;
+                if (makesTags)
+                    Helpifier{e.showHelp}.appendTo(
+                        message, "tag field", {"'" + e.key + "' is a member of the tags '" + name + "(...)' makes, not of '" + name + "' itself"}
+                    );
+                else
+                    Helpifier{e.showHelp}.appendTo(
+                        message,
+                        "object field",
+                        {std::string(e.functionOfItsObjects ? "Function '" : "Field '") + e.key + "' is a member of objects of class '" + name +
+                         "'; did you mean to access it on an object of '" + name + "' instead of the class?"}
+                    );
             }
             return message;
         }
@@ -2172,6 +2181,11 @@ struct ErrorConverter
         );
     }
 
+    std::string operator()(const UnsharedTagComparison& e) const
+    {
+        return toString(e.problem);
+    }
+
     std::string operator()(const NoTypeUse& e) const
     {
         Helpifier helpifier{e.showHelp};
@@ -2775,6 +2789,11 @@ bool LoopVariableMistake::operator==(const LoopVariableMistake& rhs) const
 bool SealedTraitImplemented::operator==(const SealedTraitImplemented& rhs) const
 {
     return user == rhs.user && userIsTrait == rhs.userIsTrait && trait == rhs.trait && traitIsEnum == rhs.traitIsEnum;
+}
+
+bool UnsharedTagComparison::operator==(const UnsharedTagComparison& rhs) const
+{
+    return problem == rhs.problem;
 }
 
 bool NoTypeUse::operator==(const NoTypeUse& rhs) const
@@ -3406,7 +3425,8 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     else if constexpr (std::is_same_v<T, PositionalDestructuring>)
     {
     }
-    else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, SealedTraitImplemented>)
+    else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, SealedTraitImplemented> ||
+                       std::is_same_v<T, UnsharedTagComparison>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)

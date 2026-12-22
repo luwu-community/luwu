@@ -1081,6 +1081,9 @@ const char* nominalValueKind(const ExternType& etv)
         return "class";
     if (rootEtv && rootEtv->name == "trait")
         return "trait";
+    // Luwu Tags (rfcs/tags.md): `Some` of `tag Some(value: T)`
+    if (rootEtv && rootEtv->name == "tag")
+        return "tag";
     return nullptr;
 }
 

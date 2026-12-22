@@ -15,6 +15,7 @@
 #include "Luau/ParseResult.h"
 #include "Luau/PrettyPrinter.h"
 #include "Luau/Scope.h"
+#include "Luau/TagIdentity.h"
 #include "Luau/TypeInfer.h"
 #include "Luau/TypePack.h"
 #include "Luau/TypeUtils.h"
@@ -11074,7 +11075,7 @@ private:
         for (const AstClassNestedDeclaration& nested : node->nestedDeclarations)
         {
             const AstStatClass* tag = nested.classDecl;
-            bool hasNoBody = tag && (tag->tagKind == AstTagKind::Bodyless || tag->isTagShorthand);
+            bool hasNoBody = tag && (tag->tagKind == AstTagKind::Bodyless || tag->tagKind == AstTagKind::OneValue);
             if (!hasNoBody)
                 continue;
 
@@ -14213,6 +14214,14 @@ std::vector<LintWarning> lint(
         context.warningEnabled(LintWarning::Code_ImportUnused) || context.warningEnabled(LintWarning::Code_LocalUnused))
     {
         LintLocalHygiene::process(context);
+    }
+
+    // Luwu Tags (rfcs/tags.md): the code may be right. A comparison that can't match is an error instead.
+    if (FFlag::DebugLuwuTags && context.warningEnabled(LintWarning::Code_RecursiveTag))
+    {
+        for (const TagIdentityProblem& problem : findTagIdentityProblems(context.root->as<AstStatBlock>()))
+            if (!problem.isCertain())
+                emitWarning(context, LintWarning::Code_RecursiveTag, problem.location, "%s", toString(problem).c_str());
     }
 
     if (context.warningEnabled(LintWarning::Code_NestedShadow))

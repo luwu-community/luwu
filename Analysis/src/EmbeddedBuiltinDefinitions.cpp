@@ -504,7 +504,6 @@ static const char* kBuiltinDefinitionClassSrcClose = R"CLASS_SRC(
 // can add `Opaque`.
 static const char* kBuiltinDefinitionClassTraitsSrc = R"CLASS_SRC(
 declare class: {
-    isinstance: @checked (o: unknown, c: class) -> boolean,
     implements: @checked (o: unknown, t: trait) -> boolean,
     of: @checked (o: unknown) -> class?,
     fields: @checked (o: class | object | trait) -> ({ [string]: unknown }, boolean),
@@ -553,13 +552,22 @@ end
 )CLASS_SRC";
 }
 
-// The `class` library's entries with traits, without its closing brace
-static std::string classTraitsEntries()
+// The `class` library's entries that take tags when the feature is on
+static std::string classTagEntries()
 {
     // Luwu Tags (rfcs/tags.md): a tag is named by its declaration
     const char* name = FFlag::DebugLuwuTags ? "    name: @checked (o: class | object | trait | tag) -> string,\n"
                                             : "    name: @checked (o: class | object | trait) -> string,\n";
-    return nestedDeclarationTypes() + kBuiltinDefinitionClassTraitsSrc + name + nestedDeclarationEntries();
+    // Luwu Tags (rfcs/tags.md): `class.isinstance` checks for tags with and without a field
+    const char* isinstance = FFlag::DebugLuwuTags ? "    isinstance: @checked (o: unknown, c: class | tag) -> boolean,\n"
+                                                  : "    isinstance: @checked (o: unknown, c: class) -> boolean,\n";
+    return std::string(isinstance) + name;
+}
+
+// The `class` library's entries with traits, without its closing brace
+static std::string classTraitsEntries()
+{
+    return nestedDeclarationTypes() + kBuiltinDefinitionClassTraitsSrc + classTagEntries() + nestedDeclarationEntries();
 }
 
 // Luwu opaque values: the trait the VM builds in luaopen_class, which the `class` module exports
@@ -592,10 +600,8 @@ end
 // kBuiltinDefinitionClassTraitsEnd, like the library without reflection.
 static const char* kBuiltinDefinitionClassReflectionSrc = R"CLASS_SRC(
 declare class: {
-    isinstance: @checked (o: unknown, c: class) -> boolean,
     implements: @checked (o: unknown, t: trait) -> boolean,
     of: @checked (o: unknown) -> class?,
-    name: @checked (o: class | object | trait) -> string,
     member: @checked (o: class | object, name: string) -> Member<unknown>,
     fields: @checked (o: class | object, include_private: boolean?) -> { Member<unknown> },
     members: @checked (o: class | object | trait, include_private: boolean?) -> { Member<unknown> },
@@ -1154,7 +1160,7 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     if (classes && classReflectionEnabled() && !classLibraryModule)
     {
         result += std::string(kBuiltinDefinitionClassMemberSrc) + nestedDeclarationTypes() + kBuiltinDefinitionClassReflectionSrc +
-                  nestedDeclarationEntries();
+                  classTagEntries() + nestedDeclarationEntries();
         if (luauClassCompat())
             result += kBuiltinDefinitionClassSrcClassof;
         result += kBuiltinDefinitionClassTraitsEnd;
@@ -1608,7 +1614,8 @@ std::string getClassDefinitionSource()
 {
     std::string source = kBuiltinDefinitionOpaqueSrc;
     if (classReflectionEnabled())
-        source += std::string(kBuiltinDefinitionClassMemberSrc) + nestedDeclarationTypes() + kBuiltinDefinitionClassReflectionSrc + nestedDeclarationEntries();
+        source += std::string(kBuiltinDefinitionClassMemberSrc) + nestedDeclarationTypes() + kBuiltinDefinitionClassReflectionSrc + classTagEntries() +
+                  nestedDeclarationEntries();
     else
         source += classTraitsEntries();
 

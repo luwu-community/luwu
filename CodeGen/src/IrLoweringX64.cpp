@@ -3309,6 +3309,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         break;
     }
     case IrCmd::NEW_TAG_EXTRA:
+    case IrCmd::MAKE_TAG_EXTRA:
     {
         // luaY_settag's `extra` word for an unboxed payload: the id, then an integer payload's mode, then its tag
         Label fresh;
@@ -3319,11 +3320,29 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         inst.regX64 = regs.allocReg(SizeX64::dword, index);
         RegisterX64 extra = inst.regX64;
 
-        // a payload of known type that's stored as it is: everything but the class's id is known here
-        if (OP_B(inst).kind == IrOpKind::Constant && !tagPayloadRefused(tagOp(OP_B(inst))) && !tagPayloadHasMode(tagOp(OP_B(inst))))
+        // the declaration's id comes from the class or from the constructor's `extra`
+        bool fromConstructor = inst.cmd == IrCmd::MAKE_TAG_EXTRA;
+        auto loadId = [&](RegisterX64 dest)
         {
-            build.mov(extra, dword[regOp(OP_A(inst)) + offsetof(LuauClass, tagid)]);
-            build.shl(extra, LUAY_ID_SHIFT);
+            if (!fromConstructor)
+            {
+                build.mov(dest, dword[regOp(OP_A(inst)) + offsetof(LuauClass, tagid)]);
+                build.shl(dest, LUAY_ID_SHIFT);
+                return;
+            }
+
+            if (OP_A(inst).kind == IrOpKind::Constant)
+                build.mov(dest, intOp(OP_A(inst)));
+            else
+                build.mov(dest, regOp(OP_A(inst)));
+            build.and_(dest, int32_t(~0u << LUAY_ID_SHIFT));
+        };
+
+        // a payload of known type that's stored as it is: everything but the declaration's id is known here
+        if (OP_B(inst).kind == IrOpKind::Constant && !tagPayloadRefused(tagOp(OP_B(inst)), fromConstructor) &&
+            !tagPayloadHasMode(tagOp(OP_B(inst))))
+        {
+            loadId(extra);
             build.or_(extra, tagOp(OP_B(inst)));
             finalizeTargetLabel(OP_D(inst), index, fresh);
             break;
@@ -3336,6 +3355,9 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         for (uint8_t refusedTag : kTagPayloadsRefused)
         {
+            if (!tagPayloadRefused(refusedTag, fromConstructor))
+                continue;
+
             build.cmp(tt.reg, refusedTag);
             build.jcc(ConditionX64::Equal, fail);
         }
@@ -3357,8 +3379,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         build.shl(extra, LUAY_TAG_BITS);
         build.or_(extra, tt.reg);
-        build.mov(id.reg, dword[regOp(OP_A(inst)) + offsetof(LuauClass, tagid)]);
-        build.shl(id.reg, LUAY_ID_SHIFT);
+        loadId(id.reg);
         build.or_(extra, id.reg);
 
         finalizeTargetLabel(OP_D(inst), index, fresh);
@@ -3910,6 +3931,9 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         break;
     case IrCmd::FALLBACK_WRAPRESULT:
         emitFallback(regs, build, offsetof(NativeContext, executeWRAPRESULT), uintOp(OP_A(inst)));
+        break;
+    case IrCmd::FALLBACK_DECLARETAG:
+        emitFallback(regs, build, offsetof(NativeContext, executeDECLARETAG), uintOp(OP_A(inst)));
         break;
     case IrCmd::FALLBACK_FORGPREP:
         emitFallback(regs, build, offsetof(NativeContext, executeFORGPREP), uintOp(OP_A(inst)));
