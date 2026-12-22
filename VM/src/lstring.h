@@ -29,6 +29,10 @@ LUAI_FUNC unsigned int luaS_hash(const char* str, size_t len);
 LUAI_FUNC void luaS_resize(lua_State* L, int newsize);
 
 LUAI_FUNC TString* luaS_newlstr(lua_State* L, const char* str, size_t l);
+// Luwu: the most strings one luaS_newlstrbatch call takes
+#define LUAS_BATCH 32
+
+LUAI_FUNC void luaS_newlstrbatch(lua_State* L, const char* const* data, const size_t* lens, int n, TString** out);
 LUAI_FUNC TString* luaS_newexternallstr(lua_State* L, const char* str, size_t l, void* userdata, lua_StringFree free_cb);
 LUAI_FUNC void luaS_free(lua_State* L, TString* ts, struct lua_Page* page);
 
