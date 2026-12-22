@@ -518,6 +518,37 @@ return Cat
     CHECK_EQ(result.warnings[0].text, "Variable 'Cat' shadows class 'Cat' declared at line 2");
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "LocalShadowLuwuBuiltinClasses")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    const char* source = R"(
+local Some = 1
+local Ok = 2
+local Err = 3
+local Error = 4
+local function None() end
+return Some, Ok, Err, Error, None
+)";
+
+    fileResolver.source["game/a"] = source;
+    std::vector<LintWarning> found = warningsWithCode(lintModule("game/a"), LintWarning::Code_LocalShadow);
+    REQUIRE(5 == found.size());
+    CHECK_EQ(found[0].text, "Variable 'Some' shadows the builtin 'Some'");
+
+    fileResolver.source["game/b"] = source;
+    configResolver.configFiles["game/b"].language = Language::Luau;
+    CHECK(warningsWithCode(lintModule("game/b"), LintWarning::Code_LocalShadow).empty());
+}
+
 TEST_CASE_FIXTURE(Fixture, "LocalUnused")
 {
     LintResult result = lint(R"(

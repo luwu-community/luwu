@@ -981,7 +981,7 @@ private:
             if (l.first->name == kParseNameError)
                 continue;
 
-            bool shadowsClass = l.second.defined && reportClassShadow(l.first);
+            bool shadowsClass = l.second.defined && (reportClassShadow(l.first) || reportLuwuClassShadow(l.first));
 
             if (l.second.used)
             {
@@ -1012,6 +1012,21 @@ private:
             (*cls)->name->name.value,
             (*cls)->name->location.begin.line + 1
         );
+        return true;
+    }
+
+    // Luwu try expressions: the builtin classes and `None` read like a program's own classes, so a local hiding one is
+    // reported like a local hiding a class. A `.luau` file doesn't have them.
+    bool reportLuwuClassShadow(AstLocal* local)
+    {
+        const AstName name = local->name;
+        bool isLuwuClass = name == "Some" || name == "Ok" || name == "Err" || name == "Error" || name == "None";
+        bool inLuwu = !context->module || context->module->language == Language::Luwu;
+        const Global* global = globals.find(name);
+        if (!isLuwuClass || !inLuwu || !global || !global->builtin)
+            return false;
+
+        emitWarning(*context, LintWarning::Code_LocalShadow, local->location, "Variable '%s' shadows the builtin '%s'", name.value, name.value);
         return true;
     }
 
