@@ -337,7 +337,7 @@ static std::string valueOrObjectInWords(TypeId t, const char* kind, bool endsMes
         words = std::string("the ") + kind + " " + name;
     else if (std::string(kind) == "trait")
         words = "an object that implements " + name;
-    else if (std::string(kind) == "tag")
+    else if (luwuNominalKindOf(t) == LuwuNominalKind::Tag)
         words = "a tag made by " + name;
     else
         words = "an object of class " + name;
@@ -514,10 +514,13 @@ static std::optional<std::string> classComparisonHelp(const CannotCompareUnrelat
     bool isTrait = luwuNominalKindOf(declarationValue) == LuwuNominalKind::Trait;
     const std::string& name = declarationEtv->name;
     std::string display = nominalDisplayName(declarationValue).value_or(name);
+    const std::optional<LuwuNominalKind> madeByDeclaration = luwuNominalKindOfMade(declarationValue);
 
     std::string checkFunction = isTrait ? "class.implements" : "class.isinstance";
     std::string check = checkFunction + "(" + objectName.value_or("value") + ", " + declarationSpelling.value_or(name) + ")";
     std::string subject = objectName ? "'" + *objectName + "'" : "the value";
+    const bool comparesTag = luwuNominalKindOf(objectSide) == LuwuNominalKind::Tag;
+    const std::string noun = comparesTag ? "tag" : "object";
     std::string narrowLine = "To narrow " + subject + " into a '" + name + "', use '" + check + "'";
 
     std::vector<std::string> lines;
@@ -529,7 +532,7 @@ static std::optional<std::string> classComparisonHelp(const CannotCompareUnrelat
         if (std::optional<TypeId> declaration = declaringValueOf(objectSide))
         {
             std::string objectClass = nominalDisplayName(*declaration).value_or(objectEtv->name);
-            lines.push_back("the type annotation '" + toString(objectSide) + "' refers to an object of '" + objectClass + "'");
+            lines.push_back("the type annotation '" + toString(objectSide) + "' refers to " + (comparesTag ? "a tag" : "an object") + " of '" + objectClass + "'");
         }
         if (isTrait)
         {
@@ -538,20 +541,20 @@ static std::optional<std::string> classComparisonHelp(const CannotCompareUnrelat
         }
         else
         {
-            lines.push_back("'" + display + "' is a class itself (what you call to make '" + name + "' objects)");
+            lines.push_back("'" + display + "' is a class itself (what you call to make '" + name + "' " + (madeByDeclaration == LuwuNominalKind::Tag ? "tags" : "objects") + ")");
             lines.push_back("A '" + toString(objectSide) + "' cannot be a '" + name + "'");
         }
         break;
     }
     case ObjectAgainstDeclaration::AnyObject:
-        lines.push_back(isTrait ? "An object cannot be a trait" : "An object cannot be a class");
+        lines.push_back((comparesTag ? "A tag" : "An object") + std::string(isTrait ? " cannot be a trait" : " cannot be a class"));
         lines.push_back(narrowLine);
         break;
     case ObjectAgainstDeclaration::CouldBe:
     case ObjectAgainstDeclaration::Is:
     {
         bool is = *relation == ObjectAgainstDeclaration::Is;
-        std::string object = objectName ? "the object '" + *objectName + "'" : "the object";
+        std::string object = "the " + noun + (objectName ? " '" + *objectName + "'" : "");
 
         std::string claim = is ? " is a '" : " could be a '";
         std::string itself = "the class itself";
@@ -567,7 +570,7 @@ static std::optional<std::string> classComparisonHelp(const CannotCompareUnrelat
     }
     }
 
-    std::string help = std::string("Help (") + (isTrait ? "comparing trait with object" : "comparing class with object of class") + "):";
+    std::string help = std::string("Help (") + (isTrait ? "comparing trait with " + noun : "comparing class with " + noun + " of class") + "):";
     for (const std::string& line : lines)
         help += "\n  - " + line;
 
@@ -1301,17 +1304,19 @@ struct ErrorConverter
             {
                 std::string name = Luau::toString(t);
                 // Luwu Tags (rfcs/tags.md): `Some.value` reads the field of the tags `Some` makes
-                bool makesTags = luwuNominalKindOf(t) == LuwuNominalKind::TagConstructor;
-                if (makesTags)
+                bool isConstructor = luwuNominalKindOf(t) == LuwuNominalKind::TagConstructor;
+                const bool makesTags = luwuNominalKindOfMade(t) == LuwuNominalKind::Tag;
+                if (isConstructor)
                     Helpifier{e.showHelp}.appendTo(
                         message, "tag field", {"'" + e.key + "' is a member of the tags '" + name + "(...)' makes, not of '" + name + "' itself"}
                     );
                 else
                     Helpifier{e.showHelp}.appendTo(
                         message,
-                        "object field",
-                        {std::string(e.functionOfItsObjects ? "Function '" : "Field '") + e.key + "' is a member of objects of class '" + name +
-                         "'; did you mean to access it on an object of '" + name + "' instead of the class?"}
+                        makesTags ? "tag field" : "object field",
+                        {std::string(e.functionOfItsObjects ? "Function '" : "Field '") + e.key + "' is a member of " +
+                         (makesTags ? "tags" : "objects") + " of class '" + name + "'; did you mean to access it on " +
+                         (makesTags ? "a tag" : "an object") + " of '" + name + "' instead of the class?"}
                     );
             }
             return message;

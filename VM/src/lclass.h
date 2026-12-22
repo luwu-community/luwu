@@ -210,6 +210,13 @@ inline const char* luaR_kindname(const LuauClass* cls)
     return cls->isenum ? "enum" : cls->istrait ? "trait" : "class";
 }
 
+// Luwu Tags (rfcs/tags.md): what calling `classdef` makes, for error messages: "tag" for a tag class and "object" for any
+// other class
+inline const char* luaR_madenoun(const LuauClass* classdef)
+{
+    return classdef->tagid >= 0 ? "tag" : "object";
+}
+
 /**
  * The closure whose rights a member access made now has. That is the running Lua function, or the running C function
  * when an embedder pushed it with the C API. A builtin (Closure::isbuiltin) acts on behalf of the frame below it, and a coroutine on

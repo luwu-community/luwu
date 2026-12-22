@@ -1475,6 +1475,13 @@ TypeId anyMadeByClassType(NotNull<BuiltinTypes> builtinTypes, NotNull<TypeArena>
     return arena->addType(UnionType{{builtinTypes->objectType, builtinTypes->tagType}});
 }
 
+std::optional<LuwuNominalKind> luwuNominalKindOfMade(TypeId declaration)
+{
+    const ExternType* etv = get<ExternType>(follow(declaration));
+    const Obj* made = etv && etv->relation ? etv->relation->get_if<Obj>() : nullptr;
+    return made ? luwuNominalKindOf(made->ty) : std::nullopt;
+}
+
 std::string describeLuwuNominalValue(TypeId ty)
 {
     ty = follow(ty);
@@ -1513,7 +1520,9 @@ std::string luwuNominalCheckSuggestion(const ExternType& declaration, bool isTra
     if (isTrait)
         return "to check whether a value implements '" + declaration.name + "', use 'class.implements(value, " + path + ")'";
 
-    return "to check whether a value is an object of class '" + declaration.name + "', use 'class.isinstance(value, " + path + ")'";
+    bool isTag = luwuNominalKindOfExternType(&declaration) == LuwuNominalKind::Tag;
+    const std::string made = isTag ? "a tag made by" : "an object of class";
+    return "to check whether a value is " + made + " '" + declaration.name + "', use 'class.isinstance(value, " + path + ")'";
 }
 
 void applyDeprecatedAttribute(Property& prop, const AstArray<AstAttr*>& attributes)

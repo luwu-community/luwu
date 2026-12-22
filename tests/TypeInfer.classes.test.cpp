@@ -11810,6 +11810,41 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_failed_check_for_an_unknown_tag_rules_out_
     CHECK_EQ("Top", toString(requireTypeAtPosition({11, 28})));
 }
 
+// Luwu Tags (rfcs/tags.md): what a tag class makes is a tag, and no error or help calls it an object
+TEST_CASE_FIXTURE(BuiltinsFixture, "errors_call_what_a_tag_class_makes_a_tag")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true}, {FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuTraits, true}};
+
+    CheckResult result = check(R"(
+        tag class Wins(count: number)
+            shared label = "l"
+        end
+        local wins = Wins(3)
+        local field = Wins.count
+        local swapped: Wins = Wins
+        local function take(c: class<Wins>) end
+        take(wins)
+        local same = wins == Wins
+        wins.label = "z"
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(5, result);
+    for (const TypeError& error : result.errors)
+    {
+        std::string message = toString(error, TypeErrorToStringOptions{getFrontend().fileResolver});
+        CHECK_MESSAGE(message.find("tag") != std::string::npos, message);
+        CHECK_MESSAGE(message.find("object") == std::string::npos, message);
+    }
+
+    CheckResult comparison = check(R"(
+        tag class Wins(count: number) end
+        local wins = Wins(3)
+        local never = type(wins) == "object"
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, comparison);
+    CHECK(toString(comparison.errors[0]).find("a tag made by 'Wins'") != std::string::npos);
+}
+
 // Luwu Tags (rfcs/tags.md): a default is typed where the tag is declared. It can read the parameters and the tag itself.
 TEST_CASE_FIXTURE(ClassesFixture, "tag_defaults_see_the_function_around_them")
 {

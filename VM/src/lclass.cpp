@@ -682,7 +682,7 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* c
             luaG_runerror(L, "cannot read '%s' of trait '%s'", name, getstr(classdef->name));
         }
 
-        luaG_blockedinitaccesserror(L, classdef->name);
+        luaG_blockedinitaccesserror(L, classdef);
     }
 
     luaR_checkprivatemember(L, key, classdef, cl, offset);
@@ -770,9 +770,10 @@ void luaR_checkclassvalueaccess(lua_State* L, const TValue* key, const LuauClass
     if (LUAU_UNLIKELY(objectsonly))
         luaG_runerror(
             L,
-            "%s '%s' is a member of objects of '%s' but not the '%s' class itself",
+            "%s '%s' is a member of %ss of '%s' but not the '%s' class itself",
             (flags & LBC_CLASSMEMBER_FIELD) ? "Field" : "Function",
             ttisstring(key) ? svalue(key) : "?",
+            luaR_madenoun(classdef),
             getstr(classdef->name),
             getstr(classdef->name)
         );

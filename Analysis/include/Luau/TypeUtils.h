@@ -555,6 +555,12 @@ TypeId anyMadeByClassType(NotNull<BuiltinTypes> builtinTypes, NotNull<TypeArena>
 bool isLuwuNominalValue(TypeId ty);
 
 /**
+ * Luwu Classes (rfcs/classes): the kind of value that calling a class or tag of type `declaration` makes. An error about
+ * `Wins` from `tag class Wins(...)` calls its values tags. nullopt for a type that declares nothing.
+ */
+std::optional<LuwuNominalKind> luwuNominalKindOfMade(TypeId declaration);
+
+/**
  * Luwu Classes (rfcs/classes): `ty` described for an error message: "an object of class 'Cat'", "an object implementing
  * 'Named'" (a value typed by a trait), "tag 'Wins'", "class 'Cat'", "trait 'Named'", "a vector", or the quoted type
  * for anything else.

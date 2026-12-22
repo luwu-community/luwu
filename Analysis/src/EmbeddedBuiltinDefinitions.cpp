@@ -746,6 +746,7 @@ declare collections: {
 // public members, which the Conformance test `BuiltinClassDeclarationsMatchTheVm` checks against the VM's classes.
 // Capitalized names read as classes, and leave the common names `option`, `result`, `ok` and `err` to locals.
 static const char* kBuiltinDefinitionResultSrc = R"BUILTIN_SRC(
+-- `Some(value)` makes a tag, not an object (rfcs/tags.md)
 class type Some<T>(public const value: T)
     public function get(self): T
     public function expect(self, message: string?): T
@@ -753,6 +754,7 @@ class type Some<T>(public const value: T)
     public function __tostring(self): string
 end
 
+-- `Ok(value)` makes a tag, not an object (rfcs/tags.md)
 class type Ok<T>(public const value: T)
     public function ok(self): T
     public function expect(self, message: string?): T
@@ -761,7 +763,7 @@ class type Ok<T>(public const value: T)
     public function __tostring(self): string
 end
 
--- `module`, `line` and `traceback` say where the error was raised. A `try` expression fills them in.
+-- `Err(error)` makes an object. `module`, `line` and `traceback` say where the error was raised. A `try` expression fills them in.
 class type Err<E>(
     public const error: E,
     public const module: string?,

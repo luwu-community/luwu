@@ -24,10 +24,10 @@
 LUAU_FASTFLAG(DebugLuwuTags)
 
 // Luwu try expressions: options and results, the builtin classes `Some`, `Ok` and `Err` (luaR_newnativeclass) and the
-// `None` global. A full option is a `Some` object and an empty one is the `none` primitive itself, so an empty option
-// allocates nothing; `None` is the same value. `none` gets `get` and `expect` through its type's metatable, whose
+// `None` global. A full option is a tag `Some` makes (an object without DebugLuwuTags). An empty one is the `none`
+// primitive itself, so an empty option allocates nothing; `None` is the same value. `none` gets `get` and `expect` through its type's metatable, whose
 // `__index` only runs when code indexes `none`, which is otherwise an error: nothing else `none` does gets slower. A
-// result is an `Ok` or an `Err` object. Each holds its value in its first field. An `Err` also has where its error was
+// result is a tag `Ok` makes or an `Err` object. Each holds its value in its first field. An `Err` also has where its error was
 // raised, which a `try` expression fills in.
 
 static LuauClass* builtinclass(lua_State* L, LuwuBuiltinClass kind)
@@ -566,13 +566,14 @@ static void addmissingmembermessage(luaL_Strbuf* b, lua_State* L, const VariantF
         snprintf(
             text,
             sizeof(text),
-            "objects of class '%s' can't reach its static %s '%s'; use it through the class, or declare it 'shared'",
+            "%ss of class '%s' can't reach its static %s '%s'; use it through the class, or declare it 'shared'",
+            luaR_madenoun(classdef),
             getstr(classdef->name),
             statickind,
             name
         );
     else if (onobject)
-        snprintf(text, sizeof(text), "objects of class '%s' do not have a field or function named '%s'", getstr(classdef->name), name);
+        snprintf(text, sizeof(text), "%ss of class '%s' do not have a field or function named '%s'", luaR_madenoun(classdef), getstr(classdef->name), name);
     // Luwu Traits (rfcs/classes/traits.md): a trait has no objects of its own to point at
     else if (classdef->istrait)
         snprintf(text, sizeof(text), "trait '%s' does not have a member named '%s'", getstr(classdef->name), name);
@@ -580,9 +581,10 @@ static void addmissingmembermessage(luaL_Strbuf* b, lua_State* L, const VariantF
         snprintf(
             text,
             sizeof(text),
-            "class '%s' does not have a member named '%s'; did you mean to access a field of an object of this class instead?",
+            "class '%s' does not have a member named '%s'; did you mean to access a field of %s of this class instead?",
             getstr(classdef->name),
-            name
+            name,
+            classdef->tagid >= 0 ? "a tag" : "an object"
         );
 
     luaL_addstring(b, text);

@@ -353,7 +353,7 @@ l_noret luaY_assignerror(lua_State* L, const TValue* sym, const TValue* key)
 {
     const LuwuTagInfo* info = luaY_info(L->global, tagid(sym));
 
-    if (ttisstring(key) && tsvalue(key) == info->field && !ttistagconstructor(sym))
+    if (ttisstring(key) && tsvalue(key) == info->field && !luaY_namedbytag(info))
         luaG_constassignerror(L, sym, key);
 
     const LuauClass* lclass = info->lclass;
