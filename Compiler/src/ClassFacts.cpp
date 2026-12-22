@@ -37,6 +37,7 @@ using ClassFactIgnores = NodeKinds<
     AstExprMatchPattern,
     AstExprMatch,
     AstExprTableComprehension,
+    AstExprTry,
     AstExprError,
     AstStatBlock,
     AstStatIf,
