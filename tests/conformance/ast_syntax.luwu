@@ -9,6 +9,30 @@ const function first(source: string): ast.Stat
     return parse(source).body:at(1)
 end
 
+--- How many nodes `query` finds
+const function count<T>(query: ast.Query<T>): number
+    const found = query:all()
+    return #found
+end
+
+--- The value of a call's first argument
+const function first_constant(call: ast.Call): unknown
+    const argument = call.args:at(1)
+    return argument:constant()
+end
+
+--- The declaration of the binding at `index` in `bindings`
+const function declaration_of(bindings: ast.NodeList<ast.Binding>, index: number): ast.Node?
+    const binding = bindings:at(index)
+    return binding:declaration()
+end
+
+--- The value of the expression written in `source`
+const function parsed_constant(source: string): unknown
+    const parsed = ast.expr(source):expect("parses")
+    return parsed:constant()
+end
+
 -- functions: params, the receiver, varargs, returns and generics
 do
     const declaration = first("local function f<T, U...>(a: number, b: string?, ...: T): (number, ...U) return a end")
@@ -322,7 +346,7 @@ print(9)
     const thread = doc:requires("@std/thread")
     const found = {
         for call in doc:query(ast.Call:to(thread:join("spawn")))
-            give call.args:at(1):constant()
+            give first_constant(call)
     }
     assert(#found == 6 and found[1] == 1 and found[6] == 6)
 
@@ -332,9 +356,11 @@ print(9)
     }
     assert(#holders == 2 and holders[1] == "thread" and holders[2] == "t")
 
-    const calls = doc:query(ast.Call):all()
+    const calls = doc
+        :query(ast.Call)
+        :all()
     const printed = calls[#calls].callee:path()
-    assert(tostring(printed) == "print" and #doc:query(ast.Call:to(printed)):all() == 1)
+    assert(tostring(printed) == "print" and count(doc:query(ast.Call:to(printed))) == 1)
     assert(not pcall(function() return ast.Call:to("thread.spawn") end))
     assert(not pcall(function() return ast.Table:to(thread) end))
 end
@@ -371,11 +397,11 @@ thread.spawn(8)
     const thread = doc:requires("@std/thread")
     const spawned = {
         for call in doc:query(ast.Call:to(thread:join("spawn")))
-            give call.args:at(1):constant()
+            give first_constant(call)
     }
     assert(#spawned == 5)
     assert(spawned[1] == 1 and spawned[2] == 2 and spawned[3] == 6 and spawned[4] == 7 and spawned[5] == 8)
-    assert(#doc:query(ast.Call:to(thread:join("pool", "run"))):all() == 1)
+    assert(count(doc:query(ast.Call:to(thread:join("pool", "run")))) == 1)
 
     -- a Path is a rule itself: it finds every expression and binding that refers to it
     assert(class.implements(thread, ast.Rule))
@@ -410,7 +436,8 @@ thread.spawn(8)
     assert(table.find(children, "thread.spawn") and table.find(children, "(thread :: any).spawn"))
     assert(table.find(children, "casted") and table.find(children, "pool"))
     assert(not table.find(children, "thread") and not table.find(children, "run"))
-    assert(#doc:query(thread:join("pool"):children()):all() == 2)
+    const pool = thread:join("pool")
+    assert(count(doc:query(pool:children())) == 2)
     assert(tostring(thread:children()) == `require("@std/thread"):children()`)
 
     -- `descendants()` finds every read under the module as the whole read: `thread.spawn`, not the `thread` inside it
@@ -449,8 +476,8 @@ const others = { 1, other = 2 }
     const repeated = doc.root.body:at(7).values:at(1)
     assert(repeated:property("path").value:constant() == 2)
 
-    assert(#doc:query(ast.Table:with("path")):all() == 5)
-    assert(#doc:query(ast.Table:with("other"), ast.Table:with("path")):all() == 6)
+    assert(count(doc:query(ast.Table:with("path"))) == 5)
+    assert(count(doc:query(ast.Table:with("other"), ast.Table:with("path"))) == 6)
     assert(not pcall(function() return ast.Call:with("path") end))
 end
 
@@ -476,7 +503,7 @@ count += 1
     const threadlib = doc.root.body:at(1).bindings:at(1)
     assert(threadlib:path() == thread)
     assert(threadlib:initializer() is ast.Call)
-    assert(#threadlib:uses():all() == 1)
+    assert(count(threadlib:uses()) == 1)
 
     -- `other` is reassigned, so its path starts at the binding
     const other = doc.root.body:at(2).bindings:at(1)
@@ -504,15 +531,18 @@ count += 1
     const countdecl = doc.root.body:at(7)
     assert(countdecl is ast.Local)
     const countbinding = countdecl.bindings:at(1)
-    assert(#countbinding:assignments():all() == 1 and countbinding:initializer():constant() == -1)
+    const initial = countbinding:initializer()
+    assert(count(countbinding:assignments()) == 1 and initial and initial:constant() == -1)
 
     const otherdecl = doc.root.body:at(2)
-    assert(otherdecl is ast.Local and #otherdecl.bindings:at(1):assignments():all() == 1)
+    assert(otherdecl is ast.Local)
+    const other = otherdecl.bindings:at(1)
+    assert(count(other:assignments()) == 1)
 
     const strings = doc.root.body:query(ast.String)
     assert(#strings:all() == 6)
-    assert(ast.expr("nil"):expect("parses"):constant() == nil)
-    assert(ast.expr("true"):expect("parses"):constant() == true)
+    assert(parsed_constant("nil") == nil)
+    assert(parsed_constant("true") == true)
 end
 
 -- modules: `module()`, `module.Type` and what a destructuring declaration declares
@@ -529,7 +559,7 @@ local text: fs.Text = files.readfile("a")
     assert(fsdecl is ast.Local)
     const fsbinding = fsdecl.bindings:at(1)
     -- `files = fs`, and `fs` in `fs.Text`
-    assert(#fsbinding:uses():all() == 2)
+    assert(count(fsbinding:uses()) == 2)
 
     const textdecl = body:at(4)
     assert(textdecl is ast.Local)
@@ -548,7 +578,7 @@ local text: fs.Text = files.readfile("a")
     const destructuredbindings = destructured.bindings
     assert(#destructuredbindings == 2)
     assert(destructuredbindings:at(1).name == "readfile" and destructuredbindings:at(2).name == "writefile")
-    assert(destructuredbindings:at(2):declaration() == destructured)
+    assert(declaration_of(destructuredbindings, 2) == destructured)
     assert(fsbinding:declaration() == fsdecl)
 end
 
@@ -581,7 +611,7 @@ class Point(x: number) end
 
     const branch = loops:at(3)
     const link = branch.conditions:at(1)
-    assert(link.test is ast.Local and link.test.bindings:at(1):declaration() == link.test)
+    assert(link.test is ast.Local and declaration_of(link.test.bindings, 1) == link.test)
 
     const point = doc.root.body:at(2)
     assert(point is ast.Class and point.binding:declaration() == point)
@@ -599,10 +629,10 @@ const m = match v
     else 0
 ]]):expect("parses")
 
-    const found: { [string]: ast.Binding } = {}
-    for binding in doc:query(ast.Binding) do
-        found[binding.name] = binding
-    end
+    const found: { [string]: ast.Binding? } = {
+        for binding in doc:query(ast.Binding)
+        give [binding.name] = binding
+    }
 
     for _, name in { "a", "c", "inner", "n", "first", "others" } do
         const binding = found[name]
@@ -612,12 +642,13 @@ const m = match v
         assert(declaration.binding == binding or declaration.restbinding == binding, name)
     end
 
-    assert(#found.a:uses():all() == 1 and #found.c:uses():all() == 1 and #found.inner:uses():all() == 1)
-    assert(#found.n:uses():all() == 1 and #found.first:uses():all() == 1)
+    assert(count(found.a:uses()) == 1 and count(found.c:uses()) == 1 and count(found.inner:uses()) == 1)
+    assert(count(found.n:uses()) == 1 and count(found.first:uses()) == 1)
 
     -- the arm holding `case n` is the binding's pattern's parent
-    const arm = found.n:declaration():parent()
-    assert(arm is ast.MatchExprArm and arm.pattern == found.n:declaration())
+    const pattern = found.n:declaration()
+    const arm = pattern:parent()
+    assert(arm is ast.MatchExprArm and arm.pattern == pattern)
 end
 
 -- comments on type properties and union members, where typedef files document fields and stringletons
@@ -689,7 +720,8 @@ end
     const declaration = doc.root.body:at(1)
     assert(declaration is ast.Local)
     const x = declaration.bindings:at(1)
-    const uses = x:uses():all()
+    const x_uses = x:uses()
+    const uses = x_uses:all()
     assert(#uses == 2)
 
     -- the `if`'s condition, then the `+`
@@ -716,13 +748,14 @@ const .(a, b) = t
 local v = t:method<<string, number>>()
 ]]
     const full = {}
-    for node in ast.parse(source):expect("parses"):query(ast.Node) do
+    const parsed = ast.parse(source):expect("parses")
+    for node in parsed:query(ast.Node) do
         const name: string = class.name(class.of(node))
         full[name] = (full[name] or 0) + 1
     end
-    assert(#ast.parse(source):expect("parses"):query(ast.Number):all() == full.Number)
-    assert(#ast.parse(source):expect("parses"):query(ast.Identifier):all() == full.Identifier)
-    assert(#ast.parse(source):expect("parses"):query(ast.TypeReference):all() == full.TypeReference)
+    assert(count(parsed:query(ast.Number)) == full.Number)
+    assert(count(parsed:query(ast.Identifier)) == full.Identifier)
+    assert(count(parsed:query(ast.TypeReference)) == full.TypeReference)
     assert(full.TypeReference == 2)
 end
 
@@ -763,10 +796,12 @@ end
 do
     const source = "trait Status\n    class Done end\n    function finish(self)\n        const made: Done = Done()\n        return made\n    end\nend"
     const doc = ast.parse(source):expect("parses")
-    const call = doc:query(ast.Call):all()[1]
+    const call_query = doc:query(ast.Call)
+    const call = call_query:all()[1]
     assert(call is ast.Call and call.callee is ast.Identifier)
     assert(call.callee.name == "Done")
-    const reference = doc:query(ast.TypeReference):all()[1]
+    const reference_query = doc:query(ast.TypeReference)
+    const reference = reference_query:all()[1]
     assert(reference is ast.TypeReference and reference.name == "Done")
 
     call.callee.name = "Finished"
@@ -1043,7 +1078,7 @@ local function f() tag In(value: string) return In end]])
     assert(value and value.binding.name == "value" and value.default is ast.Binary)
     assert(value.binding.annotation is ast.TypeReference and value.binding.annotation.name == "number")
     assert(value:source() == "value: number = 1 + 2" and value:parent() == some)
-    assert(value.binding:declaration() == some and some.bindings:at(1):declaration() == some)
+    assert(value.binding:declaration() == some and declaration_of(some.bindings, 1) == some)
 
     const box = held.root.body:at(2)
     assert(box is ast.Tag and #box.generics == 1 and #box.implemented == 1)
