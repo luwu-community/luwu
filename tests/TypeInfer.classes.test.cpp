@@ -3969,6 +3969,30 @@ TEST_CASE_FIXTURE(ClassesFixture, "class_of_a_generic_class_without_type_argumen
 
 // Luwu Traits (rfcs/classes/traits.md)
 
+// Luwu Traits (rfcs/classes/traits.md): a trait's value can be compared with a value of a class implementing it
+TEST_CASE_FIXTURE(ClassesFixture, "a_trait_value_compares_with_an_implementing_class")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    CheckResult result = check(R"(
+        trait Status
+        end
+        class Done implements Status
+        end
+        class Other
+        end
+
+        local status: Status = Done()
+        local done = Done()
+        local a = status == done
+        local b = done ~= status
+        local c = done == Other()
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 12);
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "trait_members_are_the_implementing_class_members")
 {
     ScopedFastFlag traits{FFlag::LuwuTraits, true};
@@ -11666,6 +11690,40 @@ TEST_CASE_FIXTURE(ClassesFixture, "tag_and_object_positions_are_reported_the_oth
     CHECK_EQ(result.errors[1].location.begin.line, 9);
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "a_tag_field_declared_in_the_body_is_its_position")
+{
+    ScopedFastFlag flags[] = {{FFlag::DebugLuwuTags, true}, {FFlag::LuwuDestructuring, true}};
+
+    CheckResult result = check(R"(
+        tag class Words
+            public inner: string
+            public function __wrap(a: string, b: string)
+                return a .. b
+            end
+        end
+
+        tag class Secret
+            private code: number
+            public function __wrap(code: number)
+                return code
+            end
+        end
+
+        local words = Words("a", "b")
+        local inner: string = words.0
+        const .(text) = words
+        local wrong: number = words.0
+        local hidden = Secret(1).0
+        print(inner, text, wrong, hidden)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 18);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[1].location.begin.line, 19);
+    CHECK(get<PrivatePropertyAccess>(result.errors[1]));
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "tags_are_constant_and_field_less_ones_are_not_callable")
 {
     ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
@@ -11766,6 +11824,76 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_get_what_classes_give_objects")
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ("number", toString(requireType("points")));
     CHECK_EQ("Wins", toString(requireTypeAtPosition({18, 29})));
+}
+
+// Luwu Tags (rfcs/tags.md): a bodyless tag is a value of the traits it implements, as an enum's variant or with `implements`
+TEST_CASE_FIXTURE(ClassesFixture, "bodyless_tags_implement_traits")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    CheckResult result = check(R"(
+        trait Named
+            function label(self): string
+                return class.name(self)
+            end
+        end
+        enum Status
+            tag Working
+            tag Done
+            function finished(self): boolean
+                return self == Status.Done
+            end
+        end
+        tag Idle implements Named
+
+        local status: Status = Status.Working
+        local finished = Status.Working:finished()
+        local named: Named = Idle
+        local label = Idle:label()
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("boolean", toString(requireType("finished")));
+    CHECK_EQ("string", toString(requireType("label")));
+    // a value typed as a trait can be equal to any object or tag implementing it, and never to another one
+    CheckResult compared = check(R"(
+        trait Shape end
+        class Square() implements Shape end
+        class Unrelated() end
+        local function same(shape: Shape, square: Square): boolean
+            return shape == square
+        end
+        local function different(square: Square, unrelated: Unrelated): boolean
+            return square == unrelated
+        end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, compared);
+    CHECK_EQ(compared.errors[0].location.begin.line, 8);
+
+    // a tag has no body to define what a trait expects, or to hold a trait's field
+    CheckResult expects = check(R"(
+        trait Scored
+            expect function score(self): number
+        end
+        tag Idle implements Scored
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, expects);
+
+    CheckResult unrelated = check(R"(
+        enum Status
+            tag Working
+            associated tag Note
+        end
+        local status: Status = Status.Note
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, unrelated);
+
+    const char* before = "trait Named\n    function label(self): string return \"\" end\nend\n";
+    checkTypewriting(*this, before, "tag Idle implements Named\nprint(Idle:label())", "\nlocal unrelated = 1\nprint(unrelated)\n");
 }
 
 // Luwu Tags (rfcs/tags.md): a container's `type` is an option of what describes its elements at runtime: the class

@@ -2408,12 +2408,17 @@ TEST_CASE("tag_round_trip")
 {
     ScopedFastFlag fflags[] = {
         {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuTags, true},
         {FFlag::LuauExportValueSyntax, true},
     };
 
     std::string code = R"(
 tag Continue
+trait Named
+end
+export tag Idle implements Named
+tag Busy implements  Named
 export tag class Wins(count: number)
 end
 tag Cats, Dogs

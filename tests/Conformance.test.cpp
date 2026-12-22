@@ -8307,6 +8307,46 @@ static int runNativeClassSource(lua_State* L, const char* source, int nresults)
     return lua_pcall(L, 0, nresults, 0);
 }
 
+// Luwu Tags (rfcs/tags.md): lua_implementtraits on a tag from lua_newtag, as `tag Idle implements Named` declares
+TEST_CASE("ApiTagImplementsTraits")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = R"(
+        trait Named
+            function label(self)
+                return "tag " .. class.name(self)
+            end
+        end
+        return Named
+    )";
+    REQUIRE(runNativeClassSource(L, source, 1) == LUA_OK);
+    lua_setglobal(L, "Named");
+
+    lua_newtag(L, "Idle");
+    lua_getglobal(L, "Named");
+    lua_implementtraits(L, -2, 1);
+    CHECK(lua_istag(L, -1));
+    lua_getglobal(L, "Named");
+    CHECK(lua_classimplements(L, -2, -1));
+    lua_pop(L, 1);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    lua_setglobal(L, "Idle");
+
+    REQUIRE(runNativeClassSource(L, "return Idle:label(), class.of(Idle) == Idle, class.implements(Idle, Named)", 3) == LUA_OK);
+    CHECK(strcmp(lua_tostring(L, -3), "tag Idle") == 0);
+    CHECK(lua_toboolean(L, -2));
+    CHECK(lua_toboolean(L, -1));
+}
+
 TEST_CASE("ClassesNativeData")
 {
     ScopedFastFlag sffs[] = {
@@ -10678,6 +10718,19 @@ TEST_CASE("DoExpressionsCursed")
     };
 
     runConformance("do_expr_cursed.luwu");
+}
+
+// Luwu Tags (rfcs/tags.md): bodyless tags that implement traits, as variants or with `implements`
+TEST_CASE("TagVariants")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    runConformance("tag_variants.luwu");
 }
 
 // Luwu Tags (rfcs/tags.md)

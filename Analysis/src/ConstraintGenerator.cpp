@@ -2496,6 +2496,9 @@ void ConstraintGenerator::prototypeClass(
     bool hasPositions = !positions.objects.empty() || (classDecl->primaryConstructor && !classDecl->isTrait);
     if (hasPositions)
         classFieldUserData->positionalFields = positionNames(positions.objects);
+    // Luwu Tags (rfcs/tags.md): a tag class's one field is its position, whether it's a parameter or declared in the body
+    if (classDecl->tagKind == AstTagKind::Class && classFieldUserData->fieldNames.size() == 1)
+        classFieldUserData->positionalFields = std::vector<Name>{*classFieldUserData->fieldNames.begin()};
     classFieldUserData->classValuePositionalFields = positionNames(positions.classValues);
 
     // the positions the class or trait value reads, like its objects'

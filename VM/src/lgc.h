@@ -182,6 +182,8 @@ LUAI_FUNC void luaC_barrierback(lua_State* L, GCObject* o, GCObject** gclist);
 LUAI_FUNC void luaC_barriertag(lua_State* L, const TValue* v);
 // Luwu Tags (rfcs/tags.md): keeps declaration `id` this cycle when marking is under way
 LUAI_FUNC void luaC_marktag(global_State* g, int id);
+// Keeps `v`, which declaration `id` was just given, when this cycle has already marked the declaration
+LUAI_FUNC void luaC_tagbarrier(global_State* g, int id, GCObject* v);
 LUAI_FUNC void luaC_validate(lua_State* L);
 LUAI_FUNC void luaC_dump(lua_State* L, void* file, const char* (*categoryName)(lua_State* L, uint8_t memcat));
 LUAI_FUNC void luaC_enumheap(

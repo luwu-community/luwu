@@ -16,13 +16,18 @@ struct LuwuTagInfo
 {
     TString* name;
     TString* field;           // `count` for `tag Wins(count: number)`, NULL for `tag Continue`
-    struct LuauClass* lclass; // NULL for a bodyless `tag`
+    // The class of a `tag class`. A bodyless tag that implements traits has one too, holding the traits' functions. That
+    // one is hidden: code is always given the tag instead (luaY_declaration). NULL for any other bodyless tag.
+    struct LuauClass* lclass;
     bool pinned;              // declared by the embedder or a builtin library, so the GC never frees it
     int nextfree;             // once freed, the next freed id, or -1
     TString* readablefield;   // `field` when code anywhere may read it, so a read needn't ask who's reading; else NULL
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the class or trait a bodyless tag is declared in. NULL at
+    // the top level, and for a tag class, whose LuauClass::outerclass says it.
+    struct LuauClass* outerclass;
 };
 
-// The tag class of `sym`, NULL for a bodyless tag
+// The tag class of `sym`, or a bodyless tag's hidden class. NULL for a bodyless tag that implements nothing.
 inline struct LuauClass* luaY_classof(global_State* g, const TValue* sym)
 {
     return g->tags[tagid(sym)].lclass;
@@ -41,6 +46,10 @@ inline struct LuauClass* luaY_instanceclass(global_State* g, const TValue* o)
 // declaration is never freed; any other lasts while the GC reaches a value of it, its class or a constant holding it.
 LUAI_FUNC int luaY_register(lua_State* L, TString* name, TString* field, struct LuauClass* lclass, bool pinned);
 LUAI_FUNC const LuwuTagInfo* luaY_info(global_State* g, int id);
+// Gives the bodyless tag `id` the class holding the functions of the traits it implements (LuwuTagInfo::lclass)
+LUAI_FUNC void luaY_sethiddenclass(lua_State* L, int id, struct LuauClass* lclass);
+// Says that the bodyless tag `id` is declared in the body of `outerclass`
+LUAI_FUNC void luaY_setouterclass(lua_State* L, int id, struct LuauClass* outerclass);
 
 // Whether a payload of type `tag` can't share the tag's TValue, so luaY_settag boxes it
 inline bool luaY_needsbox(int tag)
