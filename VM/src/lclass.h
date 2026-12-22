@@ -147,6 +147,16 @@ LUAI_FUNC bool luaR_isvminternalfunction(lua_State* L, const Closure* cl);
  */
 LUAI_FUNC bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl);
 
+// Luwu Enums (rfcs/nested-declarations.md): what messages call a class value: "class", "trait" or "enum"
+inline const char* luaR_kindname(const LuauClass* cls)
+{
+    return cls->isenum ? "enum" : cls->istrait ? "trait" : "class";
+}
+
+// Luwu Classes (rfcs/classes): the closure of the Luwu code a VM-internal C function acts for, or NULL
+LUAI_FUNC const Closure* luaR_callinglua(lua_State* L);
+
+
 /**
  * Errors (via luaG_privateaccesserror) if the member at `offset` is private and `cl` is not one
  * of `classdef`'s own methods, or (via luaG_blockedinitaccesserror) if it is `__init`
@@ -154,6 +164,10 @@ LUAI_FUNC bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Cl
  * Readers call it through luaR_checkprivateaccessfast.
  */
 LUAI_FUNC void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* classdef, const Closure* cl, uint32_t offset);
+
+// Errors if the member at `offset` is private and `cl` is not one of `classdef`'s methods. Unlike luaR_checkprivateaccess
+// it ignores LBC_CLASSMEMBER_UNREADABLE: an object reading a trait's forwarded field (luaR_objectmiss) isn't reading the trait.
+LUAI_FUNC void luaR_checkprivatemember(lua_State* L, const TValue* key, const LuauClass* classdef, const Closure* cl, uint32_t offset);
 
 // True when constructing `classdef` has to pass luaR_checkprivateconstructor.
 LUAU_FORCEINLINE bool luaR_hasprivateconstructor(const LuauClass* classdef)
@@ -373,19 +387,19 @@ enum LuauNewMemberLookup
 {
     // the one the class value reads (luaR_classvalueoffset)
     LUAR_NEWMEMBER_CLASSVALUE,
-    // the one only objects read (LBC_NEWCLASSMEMBER_OBJECTS)
+    // the one only objects read (LBC_NEWCLASSMEMBER_OBJECTS, LBC_NEWCLASSMEMBER_OBJECTSFIELD)
     LUAR_NEWMEMBER_OBJECTS,
-    // a trait's scoped one (LBC_NEWCLASSMEMBER_SCOPED)
+    // a trait's scoped one (LBC_NEWCLASSMEMBER_SCOPED, LBC_NEWCLASSMEMBER_SCOPEDFIELD)
     LUAR_NEWMEMBER_SCOPED,
 };
 
-// Luwu Traits (rfcs/classes/traits.md): the LuauNewMemberLookup of operand B of LOP_NEWCLASSMEMBER, for a function or a
-// compiled trait copy
+// Luwu Traits (rfcs/classes/traits.md): the LuauNewMemberLookup of operand B of LOP_NEWCLASSMEMBER, for a function, a
+// compiled trait copy or a field on the class value
 inline LuauNewMemberLookup luaR_newmemberlookup(int form)
 {
-    if (form == LBC_NEWCLASSMEMBER_SCOPED || form == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY)
+    if (form == LBC_NEWCLASSMEMBER_SCOPED || form == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY || form == LBC_NEWCLASSMEMBER_SCOPEDFIELD)
         return LUAR_NEWMEMBER_SCOPED;
-    if (form == LBC_NEWCLASSMEMBER_OBJECTS || form == LBC_NEWCLASSMEMBER_OBJECTSTRAITCOPY)
+    if (form == LBC_NEWCLASSMEMBER_OBJECTS || form == LBC_NEWCLASSMEMBER_OBJECTSTRAITCOPY || form == LBC_NEWCLASSMEMBER_OBJECTSFIELD)
         return LUAR_NEWMEMBER_OBJECTS;
     return LUAR_NEWMEMBER_CLASSVALUE;
 }
@@ -397,9 +411,8 @@ inline LuauNewMemberLookup luaR_newmemberlookup(int form)
 LUAI_FUNC void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValue* method, LuauNewMemberLookup lookup);
 
 // Luwu Traits (rfcs/classes/traits.md): gives the field `name` on the class value (LBC_CLASSMEMBER_FIELD) its value, as
-// the class statement runs (LBC_NEWCLASSMEMBER_FIELD). `scoped` says it's a trait's scoped field
-// (LBC_NEWCLASSMEMBER_SCOPEDFIELD).
-LUAI_FUNC void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const TValue* value, bool scoped);
+// the class statement runs (LBC_NEWCLASSMEMBER_ISFIELD). `lookup` says which member of that name it is.
+LUAI_FUNC void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const TValue* value, LuauNewMemberLookup lookup);
 
 // Luwu Traits (rfcs/classes/traits.md): adds the metamethod `name` of the class or trait value itself to its metatable, as
 // the class statement runs (LBC_NEWCLASSMEMBER_VALUEMETAMETHOD): `tostring(Cat)` calls a class's `function __tostring(Self)`
