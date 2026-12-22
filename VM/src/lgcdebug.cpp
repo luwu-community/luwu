@@ -151,6 +151,14 @@ static void validateclass(global_State* g, LuauClass* lco)
     validateobjref(g, obj, obj2gco(lco->name));
     if (lco->memberstooffset)
         validateobjref(g, obj, obj2gco(lco->memberstooffset));
+    if (lco->staticshadows)
+        validateobjref(g, obj, obj2gco(lco->staticshadows));
+    if (lco->scopedtooffset)
+        validateobjref(g, obj, obj2gco(lco->scopedtooffset));
+    if (lco->fromtraits)
+        validateobjref(g, obj, obj2gco(lco->fromtraits));
+    if (lco->fromtraitsby)
+        validateobjref(g, obj, obj2gco(lco->fromtraitsby));
     if (lco->offsettomember)
         for (uint32_t i = 0; i < lco->numberofallmembers; i++)
             if (lco->offsettomember[i])
@@ -172,7 +180,7 @@ static void validateobject(global_State* g, LuauObject* inst)
     GCObject* obj = obj2gco(inst);
     validateobjref(g, obj, obj2gco(inst->lclass));
     for (uint32_t i = 0; i < inst->numberofmembers; i++)
-        validateref(g, obj, &inst->members[i]);
+        validateref(g, obj, &luaR_members(inst)[i]);
 }
 
 static void validateobj(global_State* g, GCObject* o)
@@ -655,6 +663,10 @@ static void dumpclass(FILE* f, LuauClass* lco)
     dumpoptref(f, (GCObject*)lco->instancemetatable);
     fprintf(f, R"(,"memberstooffset":)");
     dumpoptref(f, (GCObject*)lco->memberstooffset);
+    fprintf(f, R"(,"staticshadows":)");
+    dumpoptref(f, (GCObject*)lco->staticshadows);
+    fprintf(f, R"(,"scopedtooffset":)");
+    dumpoptref(f, (GCObject*)lco->scopedtooffset);
     fprintf(f, "}");
 }
 
@@ -664,7 +676,7 @@ static void dumpobject(FILE* f, LuauObject* inst)
     fprintf(f, R"(,"class":)");
     dumpref(f, obj2gco(inst->lclass));
     fprintf(f, R"(,"members":[)");
-    dumprefs(f, inst->members, inst->numberofmembers);
+    dumprefs(f, luaR_members(inst), inst->numberofmembers);
     fprintf(f, "]}");
 }
 
@@ -1040,6 +1052,10 @@ static void enumclass(EnumContext* ctx, LuauClass* lco)
     enumedge(ctx, obj, obj2gco(lco->name), "classname");
     if (lco->memberstooffset)
         enumedge(ctx, obj, obj2gco(lco->memberstooffset), "classoffsets");
+    if (lco->staticshadows)
+        enumedge(ctx, obj, obj2gco(lco->staticshadows), "classstaticshadows");
+    if (lco->scopedtooffset)
+        enumedge(ctx, obj, obj2gco(lco->scopedtooffset), "classscopedtooffset");
     uint32_t numberofstaticmembers = lco->numberofallmembers - lco->numberofinstancemembers;
     for (uint32_t i = 0; lco->staticmembers && i < numberofstaticmembers; i++)
     {
@@ -1074,12 +1090,14 @@ static void enumobject(EnumContext* ctx, LuauObject* inst)
     {
         // It's a bit strange that if we have a non-collectable static member,
         // we'll just not note it as an edge.
-        if (!iscollectable(&inst->members[i]))
+        if (!iscollectable(&luaR_members(inst)[i]))
             continue;
 
         char membername[32];
-        snprintf(membername, sizeof(membername), "%s", getstr(inst->lclass->offsettomember[i]));
-        enumedge(ctx, obj, gcvalue(&inst->members[i]), membername);
+        // a trait's per-object scoped field has no name
+        TString* name = inst->lclass->offsettomember[i];
+        snprintf(membername, sizeof(membername), "%s", name ? getstr(name) : "scoped field");
+        enumedge(ctx, obj, gcvalue(&luaR_members(inst)[i]), membername);
     }
 }
 

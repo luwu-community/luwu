@@ -121,6 +121,10 @@ struct FunctionCallConstraint
     // annotation or a `return` in a function with a declared return type). Used to resolve
     // generics that argument matching alone leaves unconstrained.
     std::optional<TypeId> expectedType;
+
+    // Luwu user-defined refinements: parallel to `discriminantTypes`, each argument's refinement when the call is falsy
+    // (Proposition::negativeDiscriminantTy). Empty with the flag off.
+    std::vector<std::optional<TypeId>> negativeDiscriminantTypes;
 };
 
 // function_check fn argsPack
@@ -359,6 +363,18 @@ struct InstantiateNominalPropConstraint
     std::vector<TypeId> typeArguments;
     std::vector<TypePackId> typePackParams;
     std::vector<TypePackId> typePackArguments;
+
+    // Luwu Traits (rfcs/classes/traits.md): set by a qualified read (`obj:Trait:name()`) of a function generic over `Self`
+    // when its receiver isn't solved yet, like a class another module exports. The class of the receiver joins
+    // `typeArguments` for `Self` once it is known. `templateType` is the trait.
+    struct SelfReceiver
+    {
+        TypeId receiver;
+        std::string function;
+        // whether `function` is one of the trait's scoped functions
+        bool scoped = false;
+    };
+    std::optional<SelfReceiver> selfReceiver = std::nullopt;
 };
 
 struct PushTypeConstraint
