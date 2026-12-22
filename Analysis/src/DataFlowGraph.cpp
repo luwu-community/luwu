@@ -1003,6 +1003,12 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatDeclareExternType* d)
     for (AstDeclaredExternTypeProperty prop : d->props)
         visitType(prop.ty);
 
+    if (d->indexer)
+    {
+        visitType(d->indexer->indexType);
+        visitType(d->indexer->resultType);
+    }
+
     return ControlFlow::None;
 }
 
