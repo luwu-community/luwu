@@ -5954,7 +5954,7 @@ struct Compiler
             AstName methodName = check->methodName;
             AstExpr* classExpr = allocator.alloc<AstExprLocal>(nameLocation, cls->name, /* upvalue= */ true);
 
-            classMethodSelfChecks[copy] = SelfClassCheck{classExpr, methodName};
+            classMethodSelfChecks[copy] = SelfClassCheck{classExpr, methodName, cls->tagKind != AstTagKind::None};
             classMethodOwner[copy] = cls;
         }
 
@@ -13205,6 +13205,13 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
         if (const std::string* type = compiler.functionTypes.find(original))
         {
             std::string copied = *type;
+
+            // Luwu Tags (rfcs/tags.md): the trait's `self` is typed as an object, which native code checks on entry, and a
+            // tag's copy of the function takes a tag. The first parameter's type follows the function type and the count.
+            const Compiler::SelfClassCheck* selfCheck = compiler.classMethodSelfChecks.find(copy);
+            if (selfCheck && selfCheck->tag)
+                copied[2] = char(LBC_TYPE_ANY);
+
             compiler.functionTypes[copy] = std::move(copied);
         }
     }
