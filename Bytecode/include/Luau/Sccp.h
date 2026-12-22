@@ -921,22 +921,15 @@ struct Sccp
                 }
                 else if (isConstNumber(lhsLat) && rhsLat.kind == Constness::NotAConstant)
                 {
-                    if (inst->op != LOP_ADD && inst->op != LOP_MUL && inst->op != LOP_SUB && inst->op != LOP_DIV)
+                    // Luwu: ADDK and MULK take their constant on the right. Swapping the operands would swap the arguments of `__add` and `__mul`.
+                    // Upstream swaps the operands.
+                    if (inst->op != LOP_SUB && inst->op != LOP_DIV)
                         continue;
 
                     nonConstantOp = rhs;
                     constantK = lhsLat;
-
-                    if (inst->op == LOP_SUB)
-                    {
-                        kOpcode = LOP_SUBRK;
-                        rk = true;
-                    }
-                    else if (inst->op == LOP_DIV)
-                    {
-                        kOpcode = LOP_DIVRK;
-                        rk = true;
-                    }
+                    kOpcode = inst->op == LOP_SUB ? LOP_SUBRK : LOP_DIVRK;
+                    rk = true;
                 }
                 else
                 {

@@ -248,7 +248,7 @@ TEST_CASE("sccp_loadk_mul_to_mulk")
 
     BcOp constant = func.addInst(LOP_LOADK, entry, {addVmConstNumber(func, 42.0)}, Reg(0));
     BcOp upvalue = func.addInst(LOP_GETUPVAL, entry, {func.addVmUpvalue(0)}, Reg(1));
-    BcOp result = func.addInst(LOP_MUL, entry, {constant, upvalue}, Reg(2));
+    BcOp result = func.addInst(LOP_MUL, entry, {upvalue, constant}, Reg(2));
     func.addInst(LOP_RETURN, entry, {func.addImmInt(1), result});
     func.addEdge(entry, exit, BcBlockEdgeKind::Fallthrough);
 
@@ -265,6 +265,40 @@ bb_0 (entry):
 ; successors: bb_1 [fallthrough]
   %1 = GETUPVAL U0                                           ; uses: %2
   %2 = MULK %1, K0 (42)                                      ; uses: %3
+  %3 = RETURN 1, %2
+
+bb_1 (exit):
+; predecessors: bb_0 [fallthrough]
+)"
+    );
+}
+
+TEST_CASE("sccp_loadk_mul_keeps_constant_on_the_left")
+{
+    BcFunction<BcVmConst> func;
+    BcOp entry = func.entryBlock = func.addBlock();
+    BcOp exit = func.exitBlock = func.addBlock();
+
+    BcOp constant = func.addInst(LOP_LOADK, entry, {addVmConstNumber(func, 42.0)}, Reg(0));
+    BcOp upvalue = func.addInst(LOP_GETUPVAL, entry, {func.addVmUpvalue(0)}, Reg(1));
+    BcOp result = func.addInst(LOP_MUL, entry, {constant, upvalue}, Reg(2));
+    func.addInst(LOP_RETURN, entry, {func.addImmInt(1), result});
+    func.addEdge(entry, exit, BcBlockEdgeKind::Fallthrough);
+
+    BcVmConstImpl impl(func);
+    Sccp<BcVmConst> sccp(func, &impl);
+    sccp.propagate();
+    sccp.rewrite();
+
+    CHECK_EQ(
+        "\n" + toString(func, true),
+        R"(
+; function() maxstacksize: 0 upvalues: 0 flags: 0
+bb_0 (entry):
+; successors: bb_1 [fallthrough]
+  %0 = LOADK K0 (42)                                         ; uses: %2
+  %1 = GETUPVAL U0                                           ; uses: %2
+  %2 = MUL %0, %1                                            ; uses: %3
   %3 = RETURN 1, %2
 
 bb_1 (exit):

@@ -345,6 +345,8 @@ do
         function(a, x) return x - a end,
         function(a, x) return x * a end,
         function(a, x) return x ^ a end,
+        function(a, x) return a + x end,
+        function(a, x) return a * x end,
     }
     -- one caller per function: every call site sees one target and one constant
     const callers = {
@@ -352,6 +354,8 @@ do
         function(i, x) const r = functions[i](-0, x) return r end,
         function(i, x) const r = functions[i](-0, x) return r end,
         function(i, x) const r = functions[i](-0, x) return r end,
+        function(i, x) const r = functions[i](5.5, x) return r end,
+        function(i, x) const r = functions[i](5.5, x) return r end,
     }
     for i, caller in callers do
         for _ = 1, 100 do
@@ -368,6 +372,8 @@ do
         assert(callers[i](i, object) == "table number")
         assert(not pcall(callers[i], i, nil))
     end
+    assert(callers[5](5, object) == "number table")
+    assert(callers[6](6, object) == "number table")
 end
 
 return 'OK'
