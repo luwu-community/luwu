@@ -29,6 +29,8 @@ LuwonConstructor luwonConstructorOf(const AstExprCall* call)
 {
     if (call->self)
         return LuwonConstructor::None;
+    if (call->fromDotPositional)
+        return LuwonConstructor::Bundle;
 
     const AstExprGlobal* global = call->func->as<AstExprGlobal>();
     if (global && global->name != kParseNameError)
@@ -119,13 +121,13 @@ struct LuwonSyntaxChecker
 
     void checkExpr(AstExpr* expr)
     {
-        if (expr->is<AstExprConstantNil>() || expr->is<AstExprConstantBool>() || expr->is<AstExprConstantNumber>() ||
-            expr->is<AstExprConstantString>() || expr->is<AstExprLocal>() || expr->is<AstExprError>())
+        // Luwu Integers (rfcs/integers.md): integer literals are data, and arithmetic on them is checked like a number's
+        bool constant = expr->is<AstExprConstantNil>() || expr->is<AstExprConstantBool>() || expr->is<AstExprConstantNumber>() ||
+                        expr->is<AstExprConstantInteger>() || expr->is<AstExprConstantString>();
+        if (constant || expr->is<AstExprLocal>() || expr->is<AstExprError>())
             return;
 
-        if (expr->is<AstExprConstantInteger>())
-            report(expr->location, "Luau's 'i' integer suffix isn't allowed in a data file");
-        else if (AstExprGlobal* global = expr->as<AstExprGlobal>())
+        if (AstExprGlobal* global = expr->as<AstExprGlobal>())
             checkGlobal(global);
         else if (AstExprGroup* group = expr->as<AstExprGroup>())
             checkExpr(group->expr);
