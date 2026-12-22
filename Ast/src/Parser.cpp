@@ -8634,6 +8634,16 @@ AstExpr* Parser::nameExpr(const Name& name)
     return expr;
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): recordBodyName needs the index of a local declared in a body.
+// A constructor parameter enters the scope several times, and its latest index counts.
+void Parser::pushLocalInScope(AstLocal* local)
+{
+    if (!bodyLocals.empty())
+        bodyLocalIndices[local] = localStack.size();
+
+    localStack.push_back(local);
+}
+
 // Luwu Nested Declarations (rfcs/nested-declarations.md): `local` is the local the name means without nested declarations
 void Parser::recordBodyName(AstNode* node, AstName name, AstLocal* local)
 {
@@ -8642,13 +8652,9 @@ void Parser::recordBodyName(AstNode* node, AstName name, AstLocal* local)
         return;
 
     size_t minDepth = 1;
-    if (local)
-    {
-        auto position = std::find(localStack.rbegin(), localStack.rend(), local);
-        size_t index = position == localStack.rend() ? 0 : size_t(localStack.rend() - position) - 1;
-        while (minDepth <= bodyLocals.size() && bodyLocals[minDepth - 1] <= index)
-            minDepth++;
-    }
+    // a local missing from bodyLocalIndices is declared outside every body
+    if (const size_t* index = local ? bodyLocalIndices.find(local) : nullptr)
+        minDepth += size_t(std::upper_bound(bodyLocals.begin(), bodyLocals.end(), *index) - bodyLocals.begin());
 
     size_t maxDepth = bodyLocals.size() - (inTraitList ? 1 : 0);
     if (minDepth <= maxDepth)
@@ -10336,7 +10342,7 @@ AstLocal* Parser::pushLocal(const Binding& binding)
     );
     local->attributes = binding.attributes;
 
-    localStack.push_back(local);
+    pushLocalInScope(local);
 
     return local;
 }
@@ -10353,7 +10359,7 @@ void Parser::pushClassPrimaryConstructorParams(AstClassPrimaryConstructor* prima
         arg->shadow = local;
         local = arg;
 
-        localStack.push_back(arg);
+        pushLocalInScope(arg);
     }
 }
 
