@@ -585,12 +585,26 @@ LUA_API int lua_classof(lua_State* L, int idx);
 // Luwu Classes (rfcs/classes): `class.is` for embedders. Returns 1 if the value at `idx` is an object of exactly the class
 // at `classidx`, 0 otherwise. Raises if the value at `classidx` isn't a class.
 LUA_API int lua_classis(lua_State* L, int idx, int classidx);
-// Luwu Destructuring (rfcs/destructuring.md): the number of positions of the class or object at `idx`, its primary
-// constructor's parameters, which `.(a, b)` destructures; -1 for a class without a primary constructor or any other value
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the number of positions of
+// the object, class or trait at `idx`, which `.(a, b)` destructures: an object's are its class's object positions, and a
+// class or trait value's are its own (`static position(1) x`). 0 for a class or object without positions, -1 for any other
+// value. This function and the four after it raise for builtin classes, like lua_getfieldcount.
 LUA_API int lua_getpositionalcount(lua_State* L, int idx);
-// Luwu Destructuring (rfcs/destructuring.md): the member slot, counted from 1, of position `position` (from 1) of the class
-// or object at `idx`; 0 when it has no such position
-LUA_API int lua_getpositionalslot(lua_State* L, int idx, int position);
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): pushes the name of the field
+// at position `position` (from 1) of the object, class or trait at `idx` ("1" for a numerical field) and returns 1, or pushes
+// nothing and returns 0 when it has no such position
+LUA_API int lua_getpositionalname(lua_State* L, int idx, int position);
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): pushes the value at position
+// `position` (from 1) of the object, class or trait at `idx`, like `obj.1`, and returns its type, or pushes nothing and
+// returns LUA_TNONE when it has no such position. Like every C read, it ignores `private`.
+LUA_API int lua_getposition(lua_State* L, int idx, int position);
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the number of parameters of
+// the primary constructor of the class or object at `idx`; -1 without a primary constructor or for any other value
+LUA_API int lua_getconstructorcount(lua_State* L, int idx);
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): pushes the name of the field
+// that parameter `param` (from 1) of the primary constructor fills and returns 1, or pushes nothing and returns 0 when
+// there's no such parameter
+LUA_API int lua_getconstructorname(lua_State* L, int idx, int param);
 // Luwu opaque values: marks the class at `idx`, or the class of the object at `idx`, opaque. Its objects then never
 // appear in error records, `class.fields` raises on it, and reading a private member from outside raises the error a
 // missing member gives. A mark can't be removed. Raises if the value isn't a class or object.
@@ -657,6 +671,10 @@ typedef struct lua_ClassMember
 {
     const char* name;
     int flags; // LUA_CLASSMEMBER_*
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the field's position, 1 to
+    // 254, read only when `flags` has LUA_CLASSMEMBER_POSITIONAL. Which values read it follows the field's placement, as
+    // in a class body.
+    int position;
 } lua_ClassMember;
 
 // What a member is. A member with none of these is a field.
@@ -691,6 +709,8 @@ typedef struct lua_ClassMember
 #define LUA_CLASSMEMBER_OBJECTS (1 << 11)
 // traits only: each trait that needs this one, which gets the member as OWN
 #define LUA_CLASSMEMBER_TRAITS (1 << 12)
+// a field with a position (`position(n) name`), in lua_ClassMember::position
+#define LUA_CLASSMEMBER_POSITIONAL (1 << 13)
 // the placements the language spells with a keyword
 #define LUA_CLASSMEMBER_STATIC (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES)
 #define LUA_CLASSMEMBER_SHARED (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES | LUA_CLASSMEMBER_OBJECTS)
