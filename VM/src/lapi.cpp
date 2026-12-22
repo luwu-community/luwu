@@ -17,6 +17,7 @@
 #include "lbuffer.h"
 #include "lvector.h"
 #include "lclass.h"
+#include "ltag.h"
 
 #include "Luau/ClassMemberNames.h"
 #include "Luau/NativeNames.h"
@@ -1885,19 +1886,18 @@ void* lua_getstringexternaluserdata(lua_State* L, int idx)
 
 // Luwu Classes (rfcs/classes): the class a class-or-object value belongs to, or NULL for any other
 // value.
-static LuauClass* classofvalue(const TValue* o)
+// Luwu Tags (rfcs/tags.md): a tag class's value has its class too
+static LuauClass* classofvalue(lua_State* L, const TValue* o)
 {
     if (ttisclass(o))
         return classvalue(o);
-    if (ttisobject(o))
-        return objectvalue(o)->lclass;
-    return NULL;
+    return luaY_instanceclass(L->global, o);
 }
 
 static const TValue* findclassmember(lua_State* L, int idx, const char* membername, LuauClass** classdef)
 {
     const TValue* o = index2addr(L, idx);
-    *classdef = classofvalue(o);
+    *classdef = classofvalue(L, o);
     if (!*classdef)
         luaG_runerror(L, "expected a class or object, got %s", luaT_objtypename(L, o));
 
@@ -1911,7 +1911,7 @@ static const TValue* findclassmember(lua_State* L, int idx, const char* memberna
 void lua_setclassopaque(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
-    LuauClass* classdef = classofvalue(o);
+    LuauClass* classdef = classofvalue(L, o);
     if (!classdef)
         luaG_runerror(L, "expected a class or object, got %s", luaT_objtypename(L, o));
 
@@ -1989,6 +1989,15 @@ void lua_newobject(lua_State* L, int idx)
     if (classdef->istrait)
     {
         setobj2s(L, cls, luaR_traitcreate(L, classdef));
+        lua_call(L, nargs, 1);
+        return;
+    }
+
+    // Luwu Tags (rfcs/tags.md): a tag class's values are tags, which its compiled constructor builds, through `__wrap`
+    // when it has one. The constructor belongs to the class, so a private constructor lets it through.
+    if (classdef->tagid >= 0 && classdef->constructor)
+    {
+        setclvalue(L, cls, classdef->constructor);
         lua_call(L, nargs, 1);
         return;
     }
@@ -2086,12 +2095,14 @@ int lua_classimplements(lua_State* L, int idx, int traitidx)
     const TValue* o = index2addr(L, idx);
     if (ttisclass(o))
         return luaR_valueimplements(L, classvalue(o), classvalue(trait));
-    return ttisobject(o) && luaR_implements(objectvalue(o)->lclass, classvalue(trait));
+    // Luwu Tags (rfcs/tags.md): a tag class's values implement its traits
+    LuauClass* lclass = luaY_instanceclass(L->global, o);
+    return lclass && luaR_implements(lclass, classvalue(trait));
 }
 
 const char* lua_getclassname(lua_State* L, int idx)
 {
-    LuauClass* classdef = classofvalue(index2addr(L, idx));
+    LuauClass* classdef = classofvalue(L, index2addr(L, idx));
     return classdef ? getstr(classdef->name) : NULL;
 }
 
@@ -2168,7 +2179,7 @@ int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
 
 const char* lua_getclasstypeof(lua_State* L, int idx)
 {
-    LuauClass* classdef = classofvalue(index2addr(L, idx));
+    LuauClass* classdef = classofvalue(L, index2addr(L, idx));
     return classdef && classdef->typeofname ? getstr(classdef->typeofname) : NULL;
 }
 
@@ -2305,8 +2316,7 @@ static void pushpayload(lua_State* L, LuwuBuiltinClass kind, int idx)
     luaC_checkGC(L);
     luaC_threadbarrier(L);
     ensure_stack(L, 1);
-    LuauObject* object = luaR_newpayload(L, kind, index2addr(L, idx));
-    setobjectvalue(L, L->top, object);
+    luaR_setpayload(L, L->top, kind, index2addr(L, idx));
     api_incr_top(L);
 }
 
@@ -2325,10 +2335,11 @@ void lua_pushresulterr(lua_State* L, int idx)
     pushpayload(L, LUWU_BUILTIN_ERR, idx);
 }
 
+// Luwu Tags (rfcs/tags.md): a `Some` or `Ok` may be a tag
 static bool isbuiltinobject(lua_State* L, int idx, LuwuBuiltinClass kind)
 {
-    const TValue* o = index2addr(L, idx);
-    return ttisobject(o) && objectvalue(o)->lclass == L->global->builtinclasses[kind];
+    LuauClass* lclass = luaY_instanceclass(L->global, index2addr(L, idx));
+    return lclass && lclass == L->global->builtinclasses[kind];
 }
 
 int lua_issome(lua_State* L, int idx)
@@ -2348,17 +2359,88 @@ int lua_isresulterr(lua_State* L, int idx)
 
 int lua_getpayload(lua_State* L, int idx)
 {
-    const TValue* payload = luaR_payload(L, index2addr(L, idx));
-    if (!payload)
+    TValue payload;
+    if (!luaR_getpayload(L, index2addr(L, idx), &payload))
         return LUA_TNONE;
 
     luaC_threadbarrier(L);
     ensure_stack(L, 1);
-    setobj2s(L, L->top, payload);
+    setobj2s(L, L->top, &payload);
     api_incr_top(L);
-    return ttype(payload);
+    return ttype(&payload);
 
 }
+
+int lua_newtag(lua_State* L, const char* name)
+{
+    ensure_stack(L, 1);
+    luaC_checkGC(L);
+    luaC_threadbarrier(L);
+    TString* tname = luaS_new(L, name);
+    int id = luaY_register(L, tname, NULL, NULL, /* pinned= */ true);
+    luaY_settag(L, L->top, id, NULL);
+    api_incr_top(L);
+    return id;
+}
+
+int lua_newtagtype(lua_State* L, const char* name, const char* field)
+{
+    luaC_checkGC(L);
+    TString* tname = luaS_new(L, name);
+    TString* tfield = luaS_new(L, field);
+    return luaY_register(L, tname, tfield, NULL, /* pinned= */ true);
+}
+
+void lua_pushtag(lua_State* L, int id, int idx)
+{
+    api_check(L, unsigned(id) < unsigned(L->global->tagcount) && L->global->tags[id].name);
+    api_check(L, index2addr(L, idx) != luaO_nilobject);
+
+    const LuwuTagInfo* info = luaY_info(L->global, id);
+    if (!info->field)
+        luaG_runerror(L, "Tag '%s' has no field to hold a value", getstr(info->name));
+
+    ensure_stack(L, 1);
+    luaC_checkGC(L);
+    luaC_threadbarrier(L);
+    // the payload's address is read after the stack has grown, which moves it
+    const TValue* payload = index2addr(L, idx);
+    TValue sym;
+    luaY_settag(L, &sym, id, payload);
+    setobj2s(L, L->top, &sym);
+    api_incr_top(L);
+}
+
+int lua_istag(lua_State* L, int idx)
+{
+    return ttistag(index2addr(L, idx));
+}
+
+int lua_tagid(lua_State* L, int idx)
+{
+    const TValue* o = index2addr(L, idx);
+    return ttistag(o) ? tagid(o) : -1;
+}
+
+int lua_gettagpayload(lua_State* L, int idx)
+{
+    const TValue* o = index2addr(L, idx);
+    TValue payload;
+    if (!ttistag(o) || !luaY_getpayload(o, &payload))
+        return LUA_TNONE;
+
+    ensure_stack(L, 1);
+    setobj2s(L, L->top, &payload);
+    api_incr_top(L);
+    return ttype(&payload);
+}
+
+const char* lua_gettagname(lua_State* L, int idx)
+{
+    const TValue* o = index2addr(L, idx);
+    return ttistag(o) ? getstr(luaY_info(L->global, tagid(o))->name) : NULL;
+}
+
 
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): whether `name` is an identifier that isn't a reserved word
 static bool isvalidclassname(const char* name)
@@ -2781,10 +2863,27 @@ static LuauClass* checknotimplemented(lua_State* L, int idx)
     return classdef;
 }
 
+// Luwu Tags (rfcs/tags.md): gives the bodyless tag `id`, which lua_newtag declared, the hidden class that holds the
+// functions of the traits it implements
+static LuauClass* newhiddenclass(lua_State* L, int id)
+{
+    const LuwuTagInfo* info = luaY_info(L->global, id);
+    if (info->field || !info->pinned)
+        luaG_runerror(L, "lua_implementtraits expects a class from lua_newclass or a tag from lua_newtag, got tag '%s'", getstr(info->name));
+    if (info->lclass)
+        luaG_runerror(L, "tag '%s' already implements its traits", getstr(info->name));
+
+    LuauClass* classdef = luaR_newnativewith(L, getstr(info->name), NULL, 0, /* istrait= */ false, /* functions= */ NULL);
+    luaY_sethiddenclass(L, id, classdef);
+    L->top--;
+    return classdef;
+}
+
 void lua_implementtraits(lua_State* L, int idx, int n)
 {
     api_checknelems(L, n);
-    LuauClass* classdef = checknotimplemented(L, idx);
+    const TValue* target = index2addr(L, idx);
+    LuauClass* classdef = ttistag(target) ? newhiddenclass(L, tagid(target)) : checknotimplemented(L, idx);
 
     // the `implements` list as the compiler lays it out: the traits, then how many arguments each takes (none)
     luaD_checkstack(L, n);
@@ -3070,7 +3169,9 @@ int lua_refpool(lua_State* L, int idx)
             setobj2n(L, &g->ref_array[ref], p);
         }
         
-        if (iscollectable(p))
+        // Luwu Tags (rfcs/tags.md): a tag holds its declaration live, and a non-collectable one only gets marked when
+        // atomic traverses the ref pool again
+        if (iscollectable(p) || ttistag(p))
             g->gc_ref_gray = 1;
     }
     
