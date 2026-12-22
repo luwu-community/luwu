@@ -7066,6 +7066,9 @@ static bool isOkToCompare(
     if (NormalizationResult::False != typesHaveIntersection)
         return true;
 
+    if (!normLeft || !normRight)
+        return true;
+
     // We allow anything to be compared to nil or none.
     if (normLeft->isNil() || normRight->isNil() || normLeft->isNone() || normRight->isNone())
         return true;
