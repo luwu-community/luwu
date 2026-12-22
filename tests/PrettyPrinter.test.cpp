@@ -17,6 +17,7 @@ LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuTableFunctionFields)
 LUAU_FASTFLAG(LuwuTableFunctionFields)
+LUAU_FASTFLAG(DebugLuwuPoperators)
 LUAU_FASTFLAG(LuauCstAttr)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDefaultArguments)
@@ -2796,6 +2797,23 @@ type .{Metadata, Entry as FileEntry} = fs
 export type  .{ Box }  =  fs; type Other = number
     )";
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
+TEST_CASE("prettyPrint_push_and_pop")
+{
+    ScopedFastFlag poperators{FFlag::DebugLuwuPoperators, true};
+
+    std::string code = R"(
+const t = {}
+t <+ 1
+t  <+ 1 ,  f()
+self.items<+x
+local x = <-t
+local y = <-  t.items + #t
+local z = a<-b
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+    CHECK_EQ(code, prettyPrint(code).code);
 }
 
 TEST_CASE("prettyPrint_function_attributes")
