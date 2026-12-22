@@ -615,8 +615,8 @@ struct UsageFinder : public AstVisitor
 
     bool visit(AstTypeReference* ref) override
     {
-        if (std::optional<AstName> prefix = ref->prefix)
-            referencedImportedBindings.emplace_back(prefix->value, ref->name.value);
+        if (ref->prefix)
+            referencedImportedBindings.emplace_back(ref->prefixKey(), ref->name.value);
         else
             referencedBindings.emplace_back(ref->name.value);
 
@@ -748,7 +748,19 @@ void cloneTypesFromFragment(
     // Third - any referenced imported type bindings need to be imported in
     for (const auto& [mod, name] : f.referencedImportedBindings)
     {
-        if (std::optional<TypeFun> tf = staleScope->lookupImportedType(mod, name))
+        std::optional<TypeFun> tf = staleScope->lookupImportedType(mod, name);
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): a fragment is parsed without the body around it, so
+        // `Markers.Complete` still has the path as written
+        size_t dot = mod.find('.');
+        for (const Scope* s = staleScope; !tf && s; s = s->parent.get())
+        {
+            if (const Scope::NestedDeclaration* nested = s->lookupNested(mod.substr(0, dot)))
+            {
+                tf = s->lookupImportedType(nested->qualifiedName + (dot == std::string::npos ? "" : mod.substr(dot)), name);
+                break;
+            }
+        }
+        if (tf)
         {
             destScope->importedTypeBindings[mod].insert_or_assign(name, Luau::cloneIncremental(*tf, *destArena, cloneState, destScope));
         }

@@ -3010,6 +3010,17 @@ void TypeChecker2::checkTraitRefs(AstStatClass* stat, const AstArray<AstClassTra
 
                 if (isModule)
                     got = "nil";
+
+                // Luwu Nested Declarations (rfcs/nested-declarations.md): a path that starts at a class or trait,
+                // `Status.Markers.Complete`, names a class or trait nested in it
+                AstExprGlobal* root = pathRoot(index)->as<AstExprGlobal>();
+                std::optional<TypeId> rootValue = root ? scope->lookup(root->name) : std::nullopt;
+                const ExternType* rootType = rootValue ? get<ExternType>(follow(*rootValue)) : nullptr;
+                bool startsAtClass = rootType && (rootType->root == builtinTypes->traitType || rootType->root == builtinTypes->classType);
+                if (startsAtClass && !root->writtenAsSelf)
+                    reportError(unknownMemberType(*scope, *traitRefPrefix(ref), index->index.value), ref.trait->location);
+                else if (root && !rootValue)
+                    reportError(UnknownSymbol{root->sourceName().value, UnknownSymbol::Context::Binding}, root->location);
             }
         }
 
