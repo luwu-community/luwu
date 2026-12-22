@@ -1819,11 +1819,19 @@ void ConstraintGenerator::prototypeClass(
 
         // a member only objects read may share its name with one implementing classes' values read, which keeps the name on them
         std::set<Name> onClassValues;
+        // likewise a member of the trait's value may share its name with one that implementing classes or their objects get
+        std::set<Name> inheritedNames;
         for (const AstClassMember& member : classDecl->members)
         {
+            const AstClassProperty* field = member.get_if<AstClassProperty>();
             const AstClassMethod* method = member.get_if<AstClassMethod>();
             if (method && !method->qualifiedTrait && !method->scopedLocation && (classPlacementBits(*method) & AstClassInherit_Classes))
                 onClassValues.insert(method->functionName.value);
+
+            uint8_t bits = field ? classPlacementBits(*field) : classPlacementBits(*method);
+            bool separate = field ? field->qualifiedTrait || field->scopedLocation : method->qualifiedTrait || method->scopedLocation;
+            if (!separate && (bits & (AstClassInherit_Classes | AstClassInherit_Objects)))
+                inheritedNames.insert(field ? field->name.value : method->functionName.value);
         }
 
         for (const AstClassMember& member : classDecl->members)
@@ -1836,7 +1844,7 @@ void ConstraintGenerator::prototypeClass(
             AstName memberName = written ? written->name : writtenMethod->functionName;
             uint8_t bits = written ? classPlacementBits(*written) : classPlacementBits(*writtenMethod);
             bool qualified = written ? written->qualifiedTrait != nullptr : writtenMethod->qualifiedTrait != nullptr;
-            if (!qualified && !(bits & (AstClassInherit_Classes | AstClassInherit_Objects)))
+            if (!qualified && !(bits & (AstClassInherit_Classes | AstClassInherit_Objects)) && !inheritedNames.count(memberName.value))
                 info.traitOnly.insert(memberName.value);
             else if (!qualified && (bits & AstClassInherit_Objects) && !(bits & AstClassInherit_Classes) && !onClassValues.count(memberName.value))
                 info.notOnClassValues.insert(memberName.value);
