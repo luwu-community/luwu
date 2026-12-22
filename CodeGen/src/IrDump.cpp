@@ -450,6 +450,8 @@ const char* getCmdName(IrCmd cmd)
         return "CHECK_CLASS_TAG_CONSTRUCTIBLE";
     case IrCmd::NEW_TAG_EXTRA:
         return "NEW_TAG_EXTRA";
+    case IrCmd::MAKE_TAG_EXTRA:
+        return "MAKE_TAG_EXTRA";
     case IrCmd::TAG_TVALUE:
         return "TAG_TVALUE";
     case IrCmd::NEW_OBJECT:
@@ -534,6 +536,8 @@ const char* getCmdName(IrCmd cmd)
         return "FALLBACK_TABLEBUNDLE";
     case IrCmd::FALLBACK_SETQUALIFIED:
         return "FALLBACK_SETQUALIFIED";
+    case IrCmd::FALLBACK_DECLARETAG:
+        return "FALLBACK_DECLARETAG";
     case IrCmd::SUBSTITUTE:
         return "SUBSTITUTE";
     case IrCmd::MARK_USED:

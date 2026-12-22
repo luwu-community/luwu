@@ -111,6 +111,7 @@ void initFunctions(NativeContext& context)
     context.executeNEWCLASSMEMBER = executeNEWCLASSMEMBER;
     context.executeINITTRAITS = executeINITTRAITS;
     context.executeWRAPRESULT = executeWRAPRESULT;
+    context.executeDECLARETAG = executeDECLARETAG;
     context.executeGETQUALIFIED = executeGETQUALIFIED;
     context.executeTABLEBUNDLE = executeTABLEBUNDLE;
     context.executeSETQUALIFIED = executeSETQUALIFIED;

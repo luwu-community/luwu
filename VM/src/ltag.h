@@ -10,27 +10,45 @@
 //
 // The encoding is in lobject.h (`tagid`, `tagpayloadtt`).
 
-// What a declaration registered: its name for tostring/typeof, and the class holding a `tag class`'s methods. A
-// freed entry has no name.
+// What a declaration registered: its name for tostring/typeof, the field its values hold, and the class holding a
+// `tag class`'s methods. A freed entry has no name.
 struct LuwuTagInfo
 {
     TString* name;
     TString* field;           // `count` for `tag Wins(count: number)`, NULL for `tag Continue`
-    // The class of a `tag class`. A bodyless tag that implements traits has one too, holding the traits' functions. That
-    // one is hidden: code is always given the tag instead (luaY_declaration). NULL for any other bodyless tag.
+    // The class of a `tag class`. Any other tag that implements traits also has a class for the traits' functions. That one is
+    // `hidden`: code is always given the tag instead (luaY_declaration). NULL for a tag that has neither.
     struct LuauClass* lclass;
+    bool hidden;
     bool pinned;              // declared by the embedder or a builtin library, so the GC never frees it
     int nextfree;             // once freed, the next freed id, or -1
     TString* readablefield;   // `field` when code anywhere may read it, so a read needn't ask who's reading; else NULL
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): the class or trait a bodyless tag is declared in. NULL at
-    // the top level, and for a tag class, whose LuauClass::outerclass says it.
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the class or trait a tag is declared in. NULL at the top
+    // level, and for a tag class, whose LuauClass::outerclass says it.
     struct LuauClass* outerclass;
+    // Gives the field its value when a call on the constructor passes nil. NULL for a field without a default, and when
+    // every call was compiled with the default in place.
+    struct Closure* fielddefault;
 };
 
-// The tag class of `sym`, or a bodyless tag's hidden class. NULL for a bodyless tag that implements nothing.
+// Whether code names the declaration by a tag, not by a class
+inline bool luaY_namedbytag(const LuwuTagInfo* info)
+{
+    return !info->lclass || info->hidden;
+}
+
+// The class whose functions and metamethods `sym` has: its tag class, or its hidden class. NULL for a tag that has neither
+// and for a constructor. A constructor isn't one of the values it makes.
 inline struct LuauClass* luaY_classof(global_State* g, const TValue* sym)
 {
-    return g->tags[tagid(sym)].lclass;
+    return ttistagconstructor(sym) ? NULL : g->tags[tagid(sym)].lclass;
+}
+
+// The hidden class of the constructor `o`. The constructor stands for it where code expects a class value, as in
+// `Some.make()` for a trait's `function make(Self)`. NULL for a constructor without one and for any other value.
+inline struct LuauClass* luaY_constructorclass(global_State* g, const TValue* o)
+{
+    return ttistagconstructor(o) ? g->tags[tagid(o)].lclass : NULL;
 }
 
 // The class of an object or of a tag class's value, NULL for anything else
@@ -46,9 +64,12 @@ inline struct LuauClass* luaY_instanceclass(global_State* g, const TValue* o)
 // declaration is never freed; any other lasts while the GC reaches a value of it, its class or a constant holding it.
 LUAI_FUNC int luaY_register(lua_State* L, TString* name, TString* field, struct LuauClass* lclass, bool pinned);
 LUAI_FUNC const LuwuTagInfo* luaY_info(global_State* g, int id);
-// Gives the bodyless tag `id` the class holding the functions of the traits it implements (LuwuTagInfo::lclass)
+// DECLARETAG. With `like`, declares a new tag that has its name and field and writes the tag to `ra`. Without it, `ra`
+// already holds the tag. `fielddefault` is the function that computes the tag's default. Can run the collector.
+LUAI_FUNC void luaY_declare(lua_State* L, StkId ra, const TValue* like, const TValue* fielddefault);
+// Gives the tag `id` the class holding the functions of the traits it implements (LuwuTagInfo::lclass)
 LUAI_FUNC void luaY_sethiddenclass(lua_State* L, int id, struct LuauClass* lclass);
-// Says that the bodyless tag `id` is declared in the body of `outerclass`
+// Says that the tag `id` is declared in the body of `outerclass`. The tag isn't a tag class.
 LUAI_FUNC void luaY_setouterclass(lua_State* L, int id, struct LuauClass* outerclass);
 
 // Whether a payload of type `tag` can't share the tag's TValue, so luaY_settag boxes it
@@ -108,14 +129,15 @@ LUAU_FORCEINLINE bool luaY_readpublicfield(global_State* g, const TValue* sym, c
     return true;
 }
 
-// Writes the tag with declaration `id` and `payload` to `out`. A NULL payload builds the payload-less value: a
-// bodyless `tag Continue`, or the constructor `Wins` itself.
+// Writes the tag with declaration `id` and `payload` to `out`. A NULL payload builds the value naming the declaration: the
+// tag `Continue` itself, or the constructor `Wins` when it has a field.
 LUAI_FUNC void luaY_settag(lua_State* L, TValue* out, int id, const TValue* payload);
 
 // Writes the payload of `sym` to `out` and returns 1, or returns 0 when it has none.
 LUAI_FUNC int luaY_getpayload(const TValue* sym, TValue* out);
 
-// What a call on the tag `func` runs: its tag class's `__call`. Raises for a bodyless tag.
+// What a call on the tag `func` runs: the function that builds a tag for a constructor, and otherwise the `__call` of the
+// tag's class. Raises for a tag that holds nothing.
 LUAI_FUNC const TValue* luaY_gettmcall(lua_State* L, const TValue* func);
 
 // NEWTAG's slow path: writes the tag of `classdef` holding `value` to `out`, which may be `value` itself. A nil value
@@ -131,12 +153,12 @@ LUAI_FUNC void luaY_newclasstag(lua_State* L, struct LuauClass* classdef, StkId 
 // Raises for any other key, and for a private member `accessor` can't read.
 LUAI_FUNC void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, const Closure* accessor);
 
-// Whether `type` names a kind of tag: a tag class, or a bodyless tag (`Continue`), which is its one value
+// Whether `type` names a kind of tag: a tag class, a constructor (`Wins`), or a tag that holds nothing (`Continue`)
 LUAI_FUNC bool luaY_istype(global_State* g, const TValue* type);
-// `class.isinstance(value, type)` for a tag `type` (luaY_istype). A bodyless tag matches itself.
+// `class.isinstance(value, type)` for a tag `type` (luaY_istype). `Continue` matches itself, and a constructor only the
+// tags it makes.
 LUAI_FUNC bool luaY_isinstance(global_State* g, const TValue* value, const TValue* type);
-// Writes the value naming declaration `id` to `out`: its tag class, the bodyless tag itself, or nil for a tag an
-// embedder declared with a field and no class (lua_newtagtype)
+// Writes the value naming declaration `id` to `out`: its tag class, its constructor, or the tag itself when it holds nothing
 LUAI_FUNC void luaY_declaration(lua_State* L, int id, TValue* out);
 // `class.of(sym)`: pushes the declaration of `sym` (luaY_declaration)
 LUAI_FUNC void luaY_pushdeclaration(lua_State* L, const TValue* sym);

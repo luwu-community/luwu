@@ -426,7 +426,6 @@ declare class: {
 // can add `Opaque`.
 static const char* kBuiltinDefinitionClassTraitsSrc = R"CLASS_SRC(
 declare class: {
-    isinstance: @checked (o: unknown, c: class) -> boolean,
     implements: @checked (o: unknown, t: trait) -> boolean,
     of: @checked (o: unknown) -> class?,
     fields: @checked (o: class | object | trait) -> ({ [string]: unknown }, boolean),
@@ -455,7 +454,10 @@ static std::string classTraitsEntries()
     // Luwu Tags (rfcs/tags.md): a tag is named by its declaration
     const char* name = FFlag::DebugLuwuTags ? "    name: @checked (o: class | object | trait | tag) -> string,\n"
                                             : "    name: @checked (o: class | object | trait) -> string,\n";
-    return std::string(kBuiltinDefinitionClassTraitsSrc) + name + nestedDeclarationEntries();
+    // Luwu Tags (rfcs/tags.md): `class.isinstance` checks for tags with and without a field
+    const char* isinstance = FFlag::DebugLuwuTags ? "    isinstance: @checked (o: unknown, c: class | tag) -> boolean,\n"
+                                                  : "    isinstance: @checked (o: unknown, c: class) -> boolean,\n";
+    return std::string(kBuiltinDefinitionClassTraitsSrc) + isinstance + name + nestedDeclarationEntries();
 }
 
 // Luwu opaque values: the trait the VM builds in luaopen_class, which the `class` module exports

@@ -378,26 +378,16 @@ int32_t BytecodeBuilder::addConstantIntegerHeap(StringRef value, uint8_t mode)
     return addConstant(k, c);
 }
 
-int32_t BytecodeBuilder::addConstantTag(StringRef name, uint32_t declaration)
+int32_t BytecodeBuilder::addConstantTag(StringRef name, StringRef field, uint32_t declaration)
 {
     Constant c = {Constant::Type_Tag};
     c.valueTag.name = addStringTableEntry(name);
-
-    const TagConstant* first = tagConstants.find(declaration);
-    if (first && first->function != currentFunction)
-    {
-        c.valueTag.declaringFunction = first->function + 1;
-        c.valueTag.declaringConstant = first->constant;
-    }
+    c.valueTag.field = field.data ? addStringTableEntry(field) : 0;
 
     ConstantKey k = {Constant::Type_Tag};
     k.value = declaration;
 
-    int32_t id = addConstant(k, c);
-    if (!first && id >= 0)
-        tagConstants[declaration] = {currentFunction, uint32_t(id)};
-
-    return id;
+    return addConstant(k, c);
 }
 
 int32_t BytecodeBuilder::addConstantVectorf(float x, float y, float z, float w)
@@ -532,27 +522,6 @@ int32_t BytecodeBuilder::addClassShape(ClassShape shape)
     constants.push_back(c);
 
     return int32_t(id);
-}
-
-int32_t BytecodeBuilder::addTagClassShape(ClassShape shape, uint32_t declaration)
-{
-    LUAU_ASSERT(shape.isTag && !hasTagDeclaration(declaration));
-
-    int32_t id = addClassShape(std::move(shape));
-    if (id < 0)
-        return id;
-
-    // addConstantTag finds the class under the key of a bodyless tag's constant
-    ConstantKey k = {Constant::Type_Tag};
-    k.value = declaration;
-    constantMap[k] = id;
-    tagConstants[declaration] = {currentFunction, uint32_t(id)};
-    return id;
-}
-
-bool BytecodeBuilder::hasTagDeclaration(uint32_t declaration) const
-{
-    return tagConstants.contains(declaration);
 }
 
 void BytecodeBuilder::emitABC(LuauOpcode op, uint8_t a, uint8_t b, uint8_t c)
@@ -1121,9 +1090,7 @@ void BytecodeBuilder::writeFunction(std::string& ss, uint32_t id, uint8_t flags,
         case Constant::Type_Tag:
             writeByte(ss, LBC_CONSTANT_TAG);
             writeVarInt(ss, c.valueTag.name);
-            writeVarInt(ss, c.valueTag.declaringFunction);
-            if (c.valueTag.declaringFunction != 0)
-                writeVarInt(ss, c.valueTag.declaringConstant);
+            writeVarInt(ss, c.valueTag.field);
             break;
 
         default:
@@ -1244,6 +1211,8 @@ void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) con
         shapeFlags |= LBC_CLASSSHAPE_EXPECTTARGETS;
     if (cs.isTag)
         shapeFlags |= LBC_CLASSSHAPE_TAG;
+    if (cs.isHiddenTag)
+        shapeFlags |= LBC_CLASSSHAPE_HIDDENTAG;
     writeVarInt(ss, shapeFlags);
     // Each member's name and flags byte are written together (properties first, then methods,
     // matching offset order) so the reader can fill in offsetToMember/memberFlags in one pass.
@@ -2217,9 +2186,18 @@ void BytecodeBuilder::validateInstructions() const
             break;
 
         case LOP_NEWTAG:
+        case LOP_MAKETAG:
             VREG(LUAU_INSN_A(insn));
             VREG(LUAU_INSN_B(insn));
             VREG(LUAU_INSN_C(insn));
+            break;
+
+        case LOP_DECLARETAG:
+            VREG(LUAU_INSN_A(insn));
+            if (LUAU_INSN_B(insn) & LBC_DECLARETAG_DEFAULT)
+                VREG(LUAU_INSN_C(insn));
+            if (LUAU_INSN_B(insn) & LBC_DECLARETAG_NEW)
+                VCONST(insns[i + 1], Tag);
             break;
 
         case LOP_GETTABLEBUNDLE:
@@ -3165,6 +3143,24 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
 
     case LOP_NEWTAG:
         formatAppend(result, "NEWTAG R%d R%d R%d\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), LUAU_INSN_C(insn));
+        break;
+
+    case LOP_MAKETAG:
+        formatAppend(result, "MAKETAG R%d R%d R%d\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), LUAU_INSN_C(insn));
+        break;
+
+    case LOP_DECLARETAG:
+        formatAppend(result, "DECLARETAG R%d", LUAU_INSN_A(insn));
+        if (LUAU_INSN_B(insn) & LBC_DECLARETAG_NEW)
+        {
+            formatAppend(result, " K%d [", *code);
+            dumpConstant(result, *code, false);
+            result.append("]");
+        }
+        if (LUAU_INSN_B(insn) & LBC_DECLARETAG_DEFAULT)
+            formatAppend(result, " DEFAULT R%d", LUAU_INSN_C(insn));
+        result.append("\n");
+        code++;
         break;
 
     default:

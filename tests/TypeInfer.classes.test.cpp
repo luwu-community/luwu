@@ -10682,8 +10682,95 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_declared_in_functions")
     CHECK_EQ(result.errors[0].location.begin.line, 8);
 }
 
-// Luwu Tags (rfcs/tags.md): `tag Wins(count: number)` types like `tag class Wins(count: number) end`, in a function too
-TEST_CASE_FIXTURE(ClassesFixture, "tag_shorthand_is_a_tag_class")
+// Luwu Tags (rfcs/tags.md): the `Some` of `tag Some(value: T)` makes tags. It's a tag itself instead of a class.
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_tag_with_one_value_is_not_a_class")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true}, {FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuTraits, true}, {FFlag::LuwuGenericNominals, true}};
+
+    CheckResult result = check(R"(
+        tag Some<T>(value: T)
+        local constructor: tag = Some
+        local made = Some(1)
+        local back = class.of(made)
+
+        local function pick(value: unknown)
+            if class.isinstance(value, Some) then
+                local some = value
+            end
+        end
+
+        local bad: class = Some
+        local swapped: Some<number> = Some
+        local field = Some.value
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK_EQ("Some<number>", toString(requireType("made")));
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 12);
+    CHECK(get<TypeMismatch>(result.errors[1]));
+    CHECK_EQ(result.errors[1].location.begin.line, 13);
+    CHECK(get<UnknownProperty>(result.errors[2]));
+    CHECK_EQ(result.errors[2].location.begin.line, 14);
+}
+
+// Luwu Tags (rfcs/tags.md): a tag declared in a function is new in each call. A value that isn't this call's tag can
+// still be another call's.
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_failed_check_rules_out_only_tags_made_once")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true}, {FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuTraits, true}};
+
+    CheckResult result = check(R"(
+        tag Top(v: number)
+        tag Other
+        local function outside(value: Top | Other)
+            if class.isinstance(value, Top) then
+                local yes = value
+            else
+                local no = value
+            end
+        end
+        local function inside()
+            tag In(v: number)
+            tag Rest
+            return function(value: In | Rest)
+                if class.isinstance(value, In) then
+                    local yes = value
+                else
+                    local no = value
+                end
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Top", toString(requireTypeAtPosition({5, 28})));
+    CHECK_EQ("Other", toString(requireTypeAtPosition({7, 27})));
+    CHECK_EQ("In", toString(requireTypeAtPosition({15, 32})));
+    CHECK_EQ("In | Rest", toString(requireTypeAtPosition({17, 31})));
+}
+
+// Luwu Tags (rfcs/tags.md): a default is typed where the tag is declared. It can read the parameters and the tag itself.
+TEST_CASE_FIXTURE(ClassesFixture, "tag_defaults_see_the_function_around_them")
+{
+    ScopedFastFlag flags[] = {{FFlag::DebugLuwuTags, true}, {FFlag::LuwuDefaultArguments, true}};
+
+    CheckResult result = check(R"(
+        local function f(limit: number, name: string)
+            tag Fits(value: number = limit + 1)
+            tag Next(value: unknown = Next)
+            tag Bad(value: number = name)
+            return Fits(), Next(), Bad()
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 4);
+}
+
+// Luwu Tags (rfcs/tags.md): `tag Wins(count: number)` types its one field, in a function too
+TEST_CASE_FIXTURE(ClassesFixture, "tags_with_one_value_type_their_field")
 {
     ScopedFastFlag flags[] = {
         {FFlag::DebugLuwuTags, true},

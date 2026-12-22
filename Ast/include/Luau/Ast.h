@@ -1722,8 +1722,10 @@ enum class AstTagKind
     None,
     // `tag Continue`: no body, no `end`, and no class at runtime
     Bodyless,
-    // `tag class Meters(value: number) ... end`: a class whose values are tags. `tag Meters(value: number)` declares one
-    // without a body (AstStatClass::isTagShorthand).
+    // `tag Wins(count: number)`: a tag that holds one value. It has no body and no `end`. `Wins` is a tag too, and calling it
+    // makes the tags that hold a value. There's no class at runtime.
+    OneValue,
+    // `tag class Meters(value: number) ... end`: a class whose values are tags
     Class,
 };
 
@@ -1824,13 +1826,11 @@ public:
     AstExpr* extendsBase = nullptr;
     // Luwu Tags (rfcs/tags.md): a tag or tag class, whose `keywordLocation` is its `tag`
     AstTagKind tagKind = AstTagKind::None;
-    // Luwu Tags (rfcs/tags.md): the tag class is written `tag Wins(count: number)` without a body or an `end`
-    bool isTagShorthand = false;
     // Luwu Tags (rfcs/tags.md): this bodyless tag follows the previous one after a comma
     // (`tag Cats, Dogs` is two declarations)
     bool continuesTagList = false;
-    // Luwu Tags (rfcs/tags.md): a tag declared in a function or block, whose name is a local like any other. Its tagKind is
-    // Bodyless, or Class with isTagShorthand.
+    // Luwu Tags (rfcs/tags.md): a tag declared in a function or block, whose name is a local like any other. Each run of
+    // the statement declares a new tag. Its tagKind is Bodyless or OneValue.
     bool isLocalTag = false;
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body, in

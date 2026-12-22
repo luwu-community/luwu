@@ -469,6 +469,7 @@ void check(
     typeChecker.helpifier = helpifier;
 
     typeChecker.visit(sourceModule.root);
+
     typeChecker.reportNoTypeNotes();
 
     unfreeze(module->interfaceTypes);
@@ -4796,7 +4797,7 @@ bool TypeChecker2::checkConstructorReadByName(TypeId tableTy, const std::string&
 
     const ExternType* cls = get<ExternType>(follow(tableTy));
     std::optional<LuwuNominalKind> kind = luwuNominalKindOf(tableTy);
-    const bool isClassOrObject = cls && kind && (isMadeByClass(*kind) || kind == LuwuNominalKind::Class || kind == LuwuNominalKind::Trait);
+    const bool isClassOrObject = kind && kind != LuwuNominalKind::Vector;
     if (!isClassOrObject)
         return false;
 
@@ -4904,7 +4905,7 @@ bool TypeChecker2::isInitWritingItsSelf(const ExternType* cls, const AstExpr* ob
 // Luwu Traits (rfcs/classes/traits.md): a class or trait value, whose const fields not even `__init` writes
 static bool isClassValue(const ExternType* cls, NotNull<BuiltinTypes> builtinTypes)
 {
-    return cls->root == builtinTypes->classType || cls->root == builtinTypes->traitType;
+    return cls->root == builtinTypes->classType || cls->root == builtinTypes->traitType || nominalValueKind(*cls);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a receiver as written when it's a name, and `fallback` otherwise
@@ -9199,7 +9200,7 @@ static bool isFieldOfItsObjects(TypeId tableTy, const std::string& prop)
 {
     const ExternType* classValue = get<ExternType>(follow(tableTy));
     const char* kind = classValue ? nominalValueKind(*classValue) : nullptr;
-    if (!kind || std::string_view(kind) != "class")
+    if (!kind || std::string_view(kind) == "trait")
         return false;
 
     const Obj* obj = classValue->relation->get_if<Obj>();

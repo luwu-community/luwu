@@ -2515,8 +2515,8 @@ static int containerbuffer(lua_State* L, LuauObject* container)
 
 // An element type given as a value (`Vec.of(types.string)`): a primitive's tag, or LUA_TOBJECT and a class or trait.
 // Luwu try expressions: or LUAR_STORAGE_ENUM and a builtin enum (`types.option`). Luwu Integers (rfcs/integers.md): or
-// LUAR_STORAGE_INTEGER and an IntegerMode (`integer.u8`). Luwu Tags (rfcs/tags.md): or LUAR_STORAGE_TAG and a
-// tag class's declaration id.
+// LUAR_STORAGE_INTEGER and an IntegerMode (`integer.u8`). Luwu Tags (rfcs/tags.md): or LUAR_STORAGE_TAG and
+// the declaration id of a tag class or a tag.
 struct GivenType
 {
     uint8_t tag;
@@ -2532,6 +2532,8 @@ static GivenType checkgiventype(lua_State* L, int idx, LuauClass* containerclass
     const TValue* value = L->base + idx - 1;
     if (ttisclass(value) && classvalue(value)->tagid >= 0)
         return {LUAR_STORAGE_TAG, NULL, 0, classvalue(value)->tagid};
+    if (ttistag(value) && luaY_istype(L->global, value))
+        return {LUAR_STORAGE_TAG, NULL, 0, tagid(value)};
     if (ttisclass(value))
         return {LUA_TOBJECT, classvalue(value), 0, -1};
 

@@ -2689,11 +2689,10 @@ TypeFunctionReductionResult<TypeId> objectTypeFunction(
 
 std::optional<TypeId> objectTypeOfClassValue(NotNull<BuiltinTypes> builtinTypes, TypeId classValue)
 {
-    // only a class value (a type rooted at `class`) or a trait (rooted at `trait`, refined by `class.implements`) has an
-    // object type. `root` is the classifier; `relation` carries the link to the object type.
+    // only a class value (rooted at `class`), a trait (rooted at `trait`, refined by `class.implements`), and the
+    // constructor of a tag (rooted at `tag`) have an object type. `relation` carries the link to it.
     const ExternType* klass = get<ExternType>(follow(classValue));
-    const bool hasObjectType = klass && (klass->root == builtinTypes->classType || klass->root == builtinTypes->traitType);
-    if (!hasObjectType || !klass->relation)
+    if (!klass || !nominalValueKind(*klass))
         return std::nullopt;
 
     if (const Obj* obj = klass->relation->get_if<Obj>())

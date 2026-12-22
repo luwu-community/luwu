@@ -2235,6 +2235,24 @@ void translateInstNewTag(IrBuilder& build, const Instruction* pc, int pcpos)
     build.inst(IrCmd::STORE_TVALUE, build.vmReg(ra), tagValue);
 }
 
+// Luwu Tags (rfcs/tags.md): LOP_MAKETAG. It's translateInstNewTag with the id from the constructor. Only a payload
+// that's boxed exits to the VM.
+void translateInstMakeTag(IrBuilder& build, const Instruction* pc, int pcpos)
+{
+    int ra = LUAU_INSN_A(*pc);
+    int rb = LUAU_INSN_B(*pc);
+    int rc = LUAU_INSN_C(*pc);
+
+    IrOp constructorExtra = build.inst(IrCmd::LOAD_EXTRA, build.vmReg(rb));
+    IrOp payloadTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(rc));
+    IrOp payloadExtra = build.inst(IrCmd::LOAD_EXTRA, build.vmReg(rc));
+    IrOp extra = build.inst(IrCmd::MAKE_TAG_EXTRA, constructorExtra, payloadTag, payloadExtra, build.vmExit(pcpos));
+
+    IrOp payload = build.inst(IrCmd::LOAD_TVALUE, build.vmReg(rc));
+    IrOp tagValue = build.inst(IrCmd::TAG_TVALUE, payload, extra, payloadTag);
+    build.inst(IrCmd::STORE_TVALUE, build.vmReg(ra), tagValue);
+}
+
 // The write counterpart. It writes a `const` member only to initialize an object the code just allocated (see
 // LOP_SETOBJECTMEMBER), so there is no authorization here either.
 void translateInstSetObjectMember(IrBuilder& build, const Instruction* pc, int pcpos)

@@ -812,6 +812,17 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
         translateInstNewTag(*this, pc, i);
         break;
 
+    case LOP_MAKETAG:
+        translateInstMakeTag(*this, pc, i);
+        break;
+
+    case LOP_DECLARETAG:
+    {
+        IrOp fielddefault = (LUAU_INSN_B(*pc) & LBC_DECLARETAG_DEFAULT) ? vmReg(LUAU_INSN_C(*pc)) : undef();
+        inst(IrCmd::FALLBACK_DECLARETAG, constUint(i), vmReg(LUAU_INSN_A(*pc)), fielddefault, constInt(LUAU_INSN_B(*pc)));
+        break;
+    }
+
     case LOP_GETQUALIFIED:
         inst(IrCmd::FALLBACK_GETQUALIFIED, constUint(i), vmReg(LUAU_INSN_A(*pc)), vmReg(LUAU_INSN_B(*pc)), vmReg(LUAU_INSN_C(*pc)));
         break;

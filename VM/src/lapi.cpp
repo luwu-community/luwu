@@ -1843,11 +1843,18 @@ void lua_newobject(lua_State* L, int idx)
     luaC_threadbarrier(L);
 
     StkId cls = index2addr(L, idx);
-    if (!ttisclass(cls))
-        luaG_runerror(L, "attempt to construct a %s value", luaT_objtypename(L, cls));
-
     int nargs = cast_int(L->top - (cls + 1));
     api_check(L, nargs >= 0);
+
+    // Luwu Tags (rfcs/tags.md): `Some` of `tag Some(value: T)`
+    if (ttistagconstructor(cls))
+    {
+        lua_call(L, nargs, 1);
+        return;
+    }
+
+    if (!ttisclass(cls))
+        luaG_runerror(L, "attempt to construct a %s value", luaT_objtypename(L, cls));
 
     LuauClass* classdef = classvalue(cls);
 
@@ -1867,18 +1874,6 @@ void lua_newobject(lua_State* L, int idx)
     {
         setclvalue(L, cls, classdef->constructor);
         lua_call(L, nargs, 1);
-        return;
-    }
-
-    // Luwu Tags (rfcs/tags.md): a tag class declared in a function or block, whose value is the first argument
-    if (classdef->tagid >= 0)
-    {
-        TValue value;
-        setnilvalue(&value);
-        if (nargs > 0)
-            setobj(L, &value, cls + 1);
-        luaY_newtag(L, classdef, cls, &value);
-        L->top = cls + 1;
         return;
     }
 
@@ -2090,10 +2085,15 @@ int lua_newtag(lua_State* L, const char* name)
 
 int lua_newtagtype(lua_State* L, const char* name, const char* field)
 {
+    ensure_stack(L, 1);
     luaC_checkGC(L);
+    luaC_threadbarrier(L);
     TString* tname = luaS_new(L, name);
     TString* tfield = luaS_new(L, field);
-    return luaY_register(L, tname, tfield, NULL, /* pinned= */ true);
+    int id = luaY_register(L, tname, tfield, NULL, /* pinned= */ true);
+    luaY_settag(L, L->top, id, NULL);
+    api_incr_top(L);
+    return id;
 }
 
 void lua_pushtag(lua_State* L, int id, int idx)
@@ -2544,13 +2544,20 @@ static LuauClass* checknotimplemented(lua_State* L, int idx)
     return classdef;
 }
 
-// Luwu Tags (rfcs/tags.md): gives the bodyless tag `id`, which lua_newtag declared, the hidden class that holds the
+// Luwu Tags (rfcs/tags.md): gives the tag `id` from lua_newtag or lua_newtagtype the hidden class that holds the
 // functions of the traits it implements
 static LuauClass* newhiddenclass(lua_State* L, int id)
 {
     const LuwuTagInfo* info = luaY_info(L->global, id);
-    if (info->field || !info->pinned)
-        luaG_runerror(L, "lua_implementtraits expects a class from lua_newclass or a tag from lua_newtag, got tag '%s'", getstr(info->name));
+    if (!luaY_namedbytag(info) || !info->pinned)
+    {
+        // TODO: replace with Error.InvalidArgument in try-expressions
+        luaG_runerror(
+            L,
+            "lua_implementtraits expects a class from lua_newclass or a tag from lua_newtag or lua_newtagtype, got tag '%s'",
+            getstr(info->name)
+        );
+    }
     if (info->lclass)
         luaG_runerror(L, "tag '%s' already implements its traits", getstr(info->name));
 

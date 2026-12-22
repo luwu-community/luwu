@@ -606,9 +606,10 @@ LUA_API int lua_isresulterr(lua_State* L, int idx);
 LUA_API int lua_getpayload(lua_State* L, int idx);
 
 // Luwu Tags (rfcs/tags.md): tags for embedders. A declaration is named by the id these return. lua_newtag
-// declares a bodyless tag, `tag Continue`, and pushes it. lua_newtagtype declares a tag holding a field
-// named `field`, without a class, and pushes nothing: lua_pushtag builds its values. The GC never frees these ids:
-// declare each tag once per state.
+// declares a tag that holds nothing, `tag Continue`, and pushes it. lua_newtagtype declares a tag with a field named
+// `field`, `tag Some(value)`, and pushes its constructor. Scripts call the constructor to make a tag. lua_pushtag makes one
+// from C.
+// The GC never frees these ids: declare each tag once per state.
 LUA_API int lua_newtag(lua_State* L, const char* name);
 LUA_API int lua_newtagtype(lua_State* L, const char* name, const char* field);
 // Pushes the tag of declaration `id` holding the value at `idx`. Raises if the declaration has no field.
@@ -618,7 +619,7 @@ LUA_API int lua_istag(lua_State* L, int idx);
 // value, class or constant of it is left, and a later declaration can then get the same id.
 LUA_API int lua_tagid(lua_State* L, int idx);
 // Pushes the value the tag at `idx` holds and returns its type. Pushes nothing and returns LUA_TNONE for a tag
-// without one (`Continue`) and for any other value.
+// without one (`Continue`, or the constructor `Some`) and for any other value.
 LUA_API int lua_gettagpayload(lua_State* L, int idx);
 // The name of the tag's declaration, or NULL for any other value
 LUA_API const char* lua_gettagname(lua_State* L, int idx);
@@ -746,7 +747,7 @@ LUA_API void lua_setmemberdefault(lua_State* L, int idx, const char* name);
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops `n` traits and makes the class at `idx`, which lua_newclass built,
 // implement them, as a class statement's `implements` list does. Call it once, before constructing any object. Raises
 // for a trait that takes parameters or computes a field's value.
-// Luwu Tags (rfcs/tags.md): `idx` can also hold a tag from lua_newtag, as `tag Name implements Trait` declares. Raises
+// Luwu Tags (rfcs/tags.md): `idx` can also hold a tag from lua_newtag or lua_newtagtype, as `tag Name implements Trait` declares. Raises
 // for a trait that adds a field to each value.
 LUA_API void lua_implementtraits(lua_State* L, int idx, int n);
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops a function and makes it the class at `idx`'s implementation of the

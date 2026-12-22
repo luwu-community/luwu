@@ -264,6 +264,8 @@ static void marktagid(global_State* g, int id)
         markobject(g, info.lclass);
     if (info.outerclass)
         markobject(g, info.outerclass);
+    if (info.fielddefault)
+        markobject(g, info.fielddefault);
 }
 
 template<typename T>
@@ -1024,7 +1026,7 @@ static void freetags(global_State* g)
             continue;
 
         LUAU_ASSERT(!info.pinned);
-        info = {NULL, NULL, NULL, false, g->tagfree, NULL, NULL};
+        info = {NULL, NULL, NULL, false, false, g->tagfree, NULL, NULL, NULL};
         g->tagfree = id;
     }
 }
@@ -1178,6 +1180,7 @@ static size_t atomic(lua_State* L)
 
     markobject(g, L); // mark running thread
     markmt(g);        // mark basic metatables (again)
+    markvalue(g, &g->tagconstruct); // Luwu Tags (rfcs/tags.md): so can the function that a call on a constructor runs
     markerrorrecord(g); // Luwu structured runtime errors: an error can be recorded after markroot
 
     // Luwu Integers (rfcs/integers.md): an integer library opened after markroot stores its mode objects only in global_State

@@ -22,7 +22,7 @@ const function tick_of(n: unknown)
     return Tick(n)
 end
 
--- A tag class declared in a function lives as long as its values. Calling the function allocates nothing.
+-- A tag declared in a function lives as long as its values
 do
     const function make_local()
         return loadstring([[
@@ -37,18 +37,145 @@ do
     collectgarbage()
     validate_gc()
     assert(kept_local.n[1] == "payload" and tostring(class.of(kept_local)) ~= "nil")
+end
 
-    const make = make_local()
-    make(1)
+-- The bytes one call of `fn` allocates, averaged over 1000
+const function allocated_by(fn: (n: number) -> ...unknown): number
+    const calls = 1000
+    for i = 1, 10 do
+        fn(i)
+    end
+
     collectgarbage()
     collectgarbage("stop")
     const start = collectgarbage("count")
-    for i = 1, 1000 do
-        make(i)
+    for i = 1, calls do
+        fn(i)
     end
-    const allocated = collectgarbage("count") - start
+    const kilobytes = collectgarbage("count") - start
     collectgarbage("restart")
-    assert(allocated < 1, `1000 calls allocated {allocated} KB`)
+    return kilobytes * 1024 / calls
+end
+
+const function check_allocation(what: string, limit: number, fn: (n: number) -> ...unknown)
+    const bytes = allocated_by(fn)
+    print(what, bytes)
+    assert(bytes <= limit, `{what} allocated {bytes} bytes, over {limit}`)
+end
+
+-- A tag without the `class` keyword has nothing on the heap besides an entry in the state's list of declarations. The
+-- limits leave room for the list's growth. A class would take about 1000 bytes.
+do
+    const NOTHING = 1
+    const PER_DECLARATION = 80
+
+    tag Top(v: unknown)
+    tag TopDefault(v: unknown = 4)
+    tag Single
+    const makers = { Top }
+
+    -- making and matching tags declared outside
+    check_allocation("reading a singleton", NOTHING, function()
+        return Single, Single == Single, class.isinstance(Single, Single)
+    end)
+    check_allocation("making a tag", NOTHING, function(n)
+        return Top(n), TopDefault()
+    end)
+    check_allocation("making a tag through a value", NOTHING, function(n)
+        return makers[1](n), pcall(Top, n)
+    end)
+    check_allocation("matching a tag", NOTHING, function(n)
+        const value = Top(n)
+        return value == Top(n), class.isinstance(value, Top), value.v
+    end)
+
+    -- declaring one in each call
+    check_allocation("declaring a singleton", PER_DECLARATION, function()
+        tag Here
+        return Here
+    end)
+    check_allocation("declaring a tag with a value", PER_DECLARATION, function()
+        tag Here(v: unknown)
+        return Here
+    end)
+    check_allocation("declaring, making and matching", PER_DECLARATION, function(n)
+        tag Here(v: unknown)
+        const value = Here(n)
+        return value == Here(n), class.isinstance(value, Here)
+    end)
+    check_allocation("a default read where the tag is made", PER_DECLARATION, function(n)
+        tag Here(v: unknown = n)
+        return Here()
+    end)
+    check_allocation("four declarations", 4 * PER_DECLARATION, function()
+        tag A, B
+        tag C(v: unknown)
+        tag D(v: unknown)
+        return A, B, C, D
+    end)
+
+    -- What does allocate: the function for a default when the tag itself is passed around, as any closure would, and a box
+    -- for a value that doesn't fit beside the tag's id
+    const CLOSURE = allocated_by(function(n)
+        return function()
+            return n
+        end
+    end)
+    check_allocation("storing a default with the tag", PER_DECLARATION + CLOSURE, function(n)
+        tag Here(v: unknown = n)
+        return Here
+    end)
+    check_allocation("holding a vector", 80, function(n)
+        return Top(vector.create(n, 0, 0))
+    end)
+    check_allocation("holding a tag", 80, function(n)
+        return Top(Top(n))
+    end)
+end
+
+-- Declarations count as garbage. A loop that only declares tags frees them without help and never runs out of ids.
+do
+    const function declare_and_drop(n: number)
+        tag Here(v: unknown = n)
+        const makers = { Here }
+        return makers[1]()
+    end
+
+    collectgarbage()
+    const start = collectgarbage("count")
+    local peak = 0
+    for i = 1, 200000 do
+        declare_and_drop(i)
+        if i % 1000 == 0 then
+            peak = math.max(peak, collectgarbage("count") - start)
+        end
+    end
+    assert(peak < 16 * 1024, `the heap grew by {peak} KB`)
+    collectgarbage()
+    validate_gc()
+end
+
+-- A constructor holds its default function and everything that function captured
+do
+    const function with_default()
+        const held = { "kept" }
+        tag Here(v: unknown = held)
+        return Here
+    end
+
+    const Here = with_default()
+    for _ = 1, 4 do
+        collectgarbage()
+    end
+    validate_gc()
+    assert(Here().v[1] == "kept")
+
+    -- also when only a tag it made is left
+    const made = with_default()(1)
+    collectgarbage()
+    collectgarbage()
+    validate_gc()
+    assert(class.of(made)().v[1] == "kept")
 end
 
 -- Values outlive the chunk that declared them, in plain and weak tables

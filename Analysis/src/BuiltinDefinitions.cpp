@@ -2912,8 +2912,7 @@ bool MagicClassFields::infer(const MagicFunctionCallContext& context)
     // were handed the class type, its relation points (via Obj) at the corresponding instance
     // type.
     const ExternType* instanceEtv = etv;
-    bool isClassOrTraitValue = etv->root == builtinTypes->classType || etv->root == builtinTypes->traitType;
-    if (isClassOrTraitValue && etv->relation)
+    if (nominalValueKind(*etv))
     {
         if (const Obj* obj = get_if<Obj>(&*etv->relation))
             instanceEtv = get<ExternType>(follow(obj->ty));
@@ -3201,6 +3200,10 @@ void MagicClassInstanceCheck::refine(const MagicRefinementContext& context)
     // the error type.
     NotNull<BuiltinTypes> builtinTypes = context.solver->builtinTypes;
     TypeId passed = objectTypeOfClassValue(builtinTypes, argTypes[1]).value_or(builtinTypes->errorType);
+
+    // Luwu Tags (rfcs/tags.md): a tag without a field is the one value of its type
+    if (passed == builtinTypes->errorType && luwuNominalKindOf(argTypes[1]) == LuwuNominalKind::Tag)
+        passed = follow(argTypes[1]);
 
     // Luwu Traits (rfcs/classes/traits.md): with no specific class or trait known (`expected: class | trait`), a value that
     // passes is only known to be some object, or a tag

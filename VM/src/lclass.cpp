@@ -818,7 +818,9 @@ static int luaR_traitmethod(lua_State* L)
     const LuauClass* cls = NULL;
     if (receiver && classmethod && ttisclass(receiver) && !classvalue(receiver)->istrait)
         cls = classvalue(receiver);
-    else if (receiver && !classmethod)
+    else if (receiver && classmethod)
+        cls = luaY_constructorclass(L->global, receiver);
+    else if (receiver)
         cls = luaY_instanceclass(L->global, receiver);
 
     if (!cls || !luaR_implements(cls, trait))
@@ -1020,6 +1022,15 @@ void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TString* name, c
 
 static void luaR_giveclassfield(lua_State* L, const LuauClass* outer, LuauClass* trait, TString* name, const TValue* value);
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): the class of a declaration given its value: a class, or the
+// hidden class of a tag that implements traits. NULL for any other tag, and for a declaration that hasn't run.
+static LuauClass* luaR_declaredclass(lua_State* L, const TValue* declared)
+{
+    if (ttistag(declared))
+        return luaY_info(L->global, tagid(declared))->lclass;
+    return ttisclass(declared) ? classvalue(declared) : NULL;
+}
+
 void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const TValue* value, LuauNewMemberLookup lookup)
 {
     const TValue* offset = nullptr;
@@ -1046,12 +1057,12 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
         return;
     }
 
-    // Luwu Tags (rfcs/tags.md): or a bodyless tag
+    // Luwu Tags (rfcs/tags.md): or a tag
     if (ttistag(value))
         luaY_setouterclass(L, tagid(value), classdef);
 
-    // the functions of a bodyless tag's traits belong to its hidden class, which is declared where the tag is
-    LuauClass* nested = ttisclass(value) ? classvalue(value) : ttistag(value) ? luaY_classof(L->global, value) : NULL;
+    // the functions of a tag's traits belong to the hidden class declared with the tag
+    LuauClass* nested = luaR_declaredclass(L, value);
     if (nested)
     {
         // a class is a constant of the chunk that declares it, so running the chunk again gives it the same outer class
@@ -1093,9 +1104,7 @@ static void luaR_giveclassfield(lua_State* L, const LuauClass* outer, LuauClass*
         if (!(outer->memberflags[off] & LBC_CLASSMEMBER_NESTED))
             continue;
 
-        // Luwu Tags (rfcs/tags.md): a bodyless tag that implements traits has a hidden class
-        LuauClass* nested = ttisclass(member) ? classvalue(member) : ttistag(member) ? luaY_classof(L->global, member) : NULL;
-        // the statement declaring the member hasn't run, or the tag implements nothing
+        LuauClass* nested = luaR_declaredclass(L, member);
         if (!nested)
             continue;
 
@@ -1528,22 +1537,6 @@ int luaR_createobject(lua_State* L)
 
     if (luaR_hasprivateconstructor(classdef))
         luaR_checkprivateconstructor(L, classdef, constructing);
-
-    // Luwu Tags (rfcs/tags.md): a tag class declared in a function or block has no compiled constructor. Its value is the
-    // first argument, nil without one.
-    if (classdef->tagid >= 0)
-    {
-        luaL_checkstack(L, 1, "tag");
-        luaC_checkGC(L);
-        TValue value;
-        setnilvalue(&value);
-        if (L->top - L->base > 1)
-            setobj(L, &value, L->base + 1);
-        luaC_threadbarrier(L);
-        luaY_newtag(L, classdef, L->top, &value);
-        L->top++;
-        return 1;
-    }
 
     // a class without `__init` constructs in steps, from a fixed stack layout (kPodArgument and the rest)
     if (!classdef->hascustominit)
@@ -3447,9 +3440,10 @@ static l_noret luaR_tagtraitfielderror(lua_State* L, const LuauClass* classdef, 
             if (luaR_isbodylesstag(L, classdef))
                 luaR_bodylesstagfielderror(L, classdef, trait);
 
+            // TODO: replace with Error.InvalidImplementation in try-expressions
             luaG_runerror(
                 L,
-                "Tag class '%s' can't implement '%s': its field '%s' would be stored in each value, and a tag holds one field",
+                "Tag '%s' can't implement '%s': its field '%s' would be stored in each value, and a tag holds one field",
                 getstr(classdef->name),
                 getstr(trait->name),
                 name ? getstr(name) : "?"
@@ -3457,7 +3451,8 @@ static l_noret luaR_tagtraitfielderror(lua_State* L, const LuauClass* classdef, 
         }
     }
 
-    luaG_runerror(L, "Tag class '%s' can't implement traits that add fields to each value", getstr(classdef->name));
+    // TODO: replace with Error.InvalidImplementation in try-expressions
+    luaG_runerror(L, "Tag '%s' can't implement traits that add fields to each value", getstr(classdef->name));
 }
 
 void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint32_t n)
@@ -4190,7 +4185,7 @@ void luaR_runimplementedhooks(lua_State* L, LuauClass* classdef)
     classdef->pendinghooks = NULL;
     classdef->numpendinghooks = 0;
 
-    // Each hook is given the finished class, or a bodyless tag in place of its hidden class. An error in one is raised from the class statement.
+    // Each hook is given the finished class, or a tag in place of its hidden class. An error in one is raised from the class statement.
     ptrdiff_t firstslot = savestack(L, first);
     for (uint32_t i = 0; i < numhooks; i++)
     {

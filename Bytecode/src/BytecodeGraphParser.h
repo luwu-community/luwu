@@ -1053,6 +1053,22 @@ struct BytecodeGraphParser
                 addVmConstInput(node, aux);
                 break;
 
+            case LOP_DECLARETAG:
+            {
+                uint8_t flags = LUAU_INSN_B(insn);
+                addImmInput(node, int32_t(flags));
+                // without NEW, the tag is already in A
+                if (flags & LBC_DECLARETAG_NEW)
+                    addVmConstInput(node, aux);
+                else
+                    addVmRegInput(node, LUAU_INSN_A(insn));
+                if (flags & LBC_DECLARETAG_DEFAULT)
+                    addVmRegInput(node, LUAU_INSN_C(insn));
+                addProducer(LUAU_INSN_A(insn), nodeOp);
+                break;
+            }
+
+            case LOP_MAKETAG:
             case LOP_NEWTAG:
                 addVmRegInput(node, LUAU_INSN_B(insn));
                 addVmRegInput(node, LUAU_INSN_C(insn));

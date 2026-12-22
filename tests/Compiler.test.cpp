@@ -39,6 +39,7 @@ LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(LuwuDefaultArguments)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
@@ -15905,6 +15906,66 @@ return t
     CHECK_EQ(budgeted, unbudgeted);
     CHECK_EQ(lastWork, budget.work);
     CHECK_GT(budget.work, 40);
+}
+
+// Luwu Tags (rfcs/tags.md): a tag has no class, and a default is evaluated where the tag is made. Only a tag that's read as a
+// value stores a function for its default.
+TEST_CASE("TagsCompileWithoutAClass")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuDefaultArguments, true}};
+
+    CHECK_EQ("\n" + compileFunction(R"(
+local function f(n)
+    tag Ready
+    tag Fits(v: number = n + 1)
+    return Ready, Fits(), Fits(3)
+end
+)", 0), R"(
+DECLARETAG R1 K0 [tag Ready]
+DECLARETAG R2 K1 [tag Fits]
+MOVE R3 R1
+ADDK R5 R0 K2 [1]
+MAKETAG R4 R2 R5
+LOADN R6 3
+MAKETAG R5 R2 R6
+RETURN R3 3
+)");
+
+    CHECK_EQ("\n" + compileFunction(R"(
+local function g(n)
+    tag Kept(v: number = n)
+    return Kept
+end
+)", 1), R"(
+NEWCLOSURE R2 P0
+CAPTURE VAL R0
+DECLARETAG R1 K0 [tag Kept] DEFAULT R2
+RETURN R1 1
+)");
+}
+
+// Luwu Tags (rfcs/tags.md): a default calls the constructors of other tags. A chain of defaults must not copy each default
+// into the next.
+TEST_CASE("NestedTagDefaultsCompileInLinearSpace")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuDefaultArguments, true}};
+
+    std::string source = "local function f(n)\ntag T0(v: unknown = n)\n";
+    for (int i = 1; i <= 60; ++i)
+    {
+        std::string previous = "T" + std::to_string(i - 1) + "()";
+        source += "tag T" + std::to_string(i) + "(v: unknown = { " + previous + ", " + previous + " })\n";
+    }
+    source += "return T60()\nend\n";
+
+    for (int level = 0; level <= 2; ++level)
+    {
+        Luau::BytecodeBuilder bcb;
+        Luau::CompileOptions options;
+        options.optimizationLevel = level;
+        Luau::compileOrThrow(bcb, source, options);
+        CHECK_LT(bcb.getBytecode().size(), 20000);
+    }
 }
 
 TEST_CASE("CompileBudgetCountsEveryNodeTheFactsWalkReaches")

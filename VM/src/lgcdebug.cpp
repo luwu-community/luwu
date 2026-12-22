@@ -333,6 +333,17 @@ void luaC_validate(lua_State* L)
             LUAU_ASSERT(!isdead(g, obj2gco(g->udatadirectfields[i])));
     }
 
+    // Luwu Tags (rfcs/tags.md): what the declarations hold, and the function that runs a call on a constructor
+    checkliveness(g, &g->tagconstruct);
+    for (int i = 0; i < g->tagcount; i++)
+    {
+        const LuwuTagInfo& info = g->tags[i];
+        if (info.name)
+            LUAU_ASSERT(!isdead(g, obj2gco(info.name)));
+        if (info.name && info.fielddefault)
+            LUAU_ASSERT(!isdead(g, obj2gco(info.fielddefault)));
+    }
+
     validategraylist(g, g->weak);
     validategraylist(g, g->gray);
     validategraylist(g, g->grayagain);

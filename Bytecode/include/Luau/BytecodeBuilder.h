@@ -64,6 +64,7 @@ public:
         // `implements` list (LBC_CLASSSHAPE_IMPLEMENTS)
         bool isTrait = false;
         bool isTag = false; // Luwu Tags (rfcs/tags.md): LBC_CLASSSHAPE_TAG
+        bool isHiddenTag = false; // LBC_CLASSSHAPE_HIDDENTAG
         bool implementsTraits = false;
         // Luwu Enums (rfcs/nested-declarations.md): LBC_CLASSSHAPE_ENUM, LBC_CLASSSHAPE_SEALED and LBC_CLASSSHAPE_VARIANT
         bool isEnum = false;
@@ -87,10 +88,9 @@ public:
     int32_t addConstantNumber(double value);
     int32_t addConstantInteger(int64_t value, uint8_t mode = 0);
     int32_t addConstantIntegerHeap(StringRef value, uint8_t mode = 0);
-    // Luwu Tags (rfcs/tags.md): a bodyless tag's declaration, which the loader registers. Its value is the tag.
-    // `declaration` identifies the statement in the source: every constant of one declaration loads as one tag, in
-    // whichever function it is.
-    int32_t addConstantTag(StringRef name, uint32_t declaration);
+    // Luwu Tags (rfcs/tags.md): a tag without a class. It holds the field `field` when that has a name. `declaration` tells
+    // the function's tag statements apart: the constants of one statement are one constant.
+    int32_t addConstantTag(StringRef name, StringRef field, uint32_t declaration);
     int32_t addConstantVectorf(float x, float y, float z, float w);
     int32_t addConstantVectord(double x, double y, double z, double w);
     int32_t addConstantString(StringRef value);
@@ -102,11 +102,6 @@ public:
 
     int16_t addChildFunction(uint32_t fid);
     int32_t addClassShape(ClassShape shape);
-    // Luwu Tags (rfcs/tags.md): the shape of a tag class that is complete once it's loaded, as the constant that declares
-    // `declaration`. Later constants of the declaration come from addConstantTag.
-    int32_t addTagClassShape(ClassShape shape, uint32_t declaration);
-    // Luwu Tags (rfcs/tags.md): whether a constant declares `declaration` already
-    bool hasTagDeclaration(uint32_t declaration) const;
 
     void emitABC(LuauOpcode op, uint8_t a, uint8_t b, uint8_t c);
     void emitAD(LuauOpcode op, uint8_t a, int16_t d);
@@ -260,10 +255,8 @@ protected:
             uint32_t valueClassShape; // index into classShapes[]
             struct
             {
-                uint32_t name; // index into string table
-                // the function and constant that declare the tag, when an earlier constant does: function id + 1, or 0
-                uint32_t declaringFunction;
-                uint32_t declaringConstant;
+                uint32_t name;  // index into string table
+                uint32_t field; // index into string table, or 0
             } valueTag;
         };
     };
@@ -387,14 +380,6 @@ protected:
     DenseHashMap<ConstantKey, int32_t, ConstantKeyHash> constantMap;
     DenseHashMap<TableShape, int32_t, TableShapeHash> tableShapeMap;
     DenseHashMap<uint32_t, int16_t> protoMap;
-
-    // Luwu Tags (rfcs/tags.md): the first constant of each tag declaration, which the later ones load
-    struct TagConstant
-    {
-        uint32_t function;
-        uint32_t constant;
-    };
-    DenseHashMap<uint32_t, TagConstant> tagConstants{~0u};
 
     int debugLine = 0;
 

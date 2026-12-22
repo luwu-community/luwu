@@ -52,6 +52,7 @@ LUAU_FASTFLAG(DebugLuauCFG)
 LUAU_FASTFLAG(DebugLuauLogCFG)
 LUAU_FASTFLAG(DebugLuauDumpCFGJson)
 LUAU_FASTFLAGVARIABLE(DebugLuauCyclicRequireTypeInference)
+LUAU_FASTFLAG(DebugLuwuTags)
 
 namespace Luau
 {

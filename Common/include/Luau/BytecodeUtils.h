@@ -50,6 +50,7 @@ inline int getOpLength(LuauOpcode op)
     case LOP_GETTABLEBUNDLE:
     case LOP_SETTABLEBUNDLE:
     case LOP_SETQUALIFIED:
+    case LOP_DECLARETAG:
         return 2;
 
     default:

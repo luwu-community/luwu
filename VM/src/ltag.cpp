@@ -11,11 +11,10 @@
 #include "ltable.h"
 #include "ltm.h"
 
+#include "lualib.h"
 #include "lbytecode.h"
 
 #include <string.h>
-
-// A payload that needs `extra` itself can't share the tag's TValue
 
 // One mark bit per id
 static int markwords(int capacity)
@@ -58,11 +57,60 @@ int luaY_register(lua_State* L, TString* name, TString* field, LuauClass* lclass
     global_State* g = L->global;
     // a tag class's field is its first member
     bool privatefield = field && lclass && lclass->memberflags && (lclass->memberflags[0] & LBC_CLASSMEMBER_PRIVATE);
-    g->tags[id] = {name, field, lclass, pinned, -1, privatefield ? NULL : field, NULL};
+    g->tags[id] = {name, field, lclass, /* hidden= */ false, pinned, -1, privatefield ? NULL : field, NULL, NULL};
 
     // marking may have passed the code declaring it already, so this cycle keeps it
     luaC_marktag(g, id);
     return id;
+}
+
+static int registerlike(lua_State* L, int source)
+{
+    global_State* g = L->global;
+
+    // Registering allocates only when the registry grows. Garbage declarations could use up the ids before the heap's size
+    // starts a collection. Each declaration brings the next collection closer by the size of its entry, plus enough that a
+    // large heap is collected about once per million declarations. A stopped collector (SIZE_MAX) stays stopped.
+    size_t debt = sizeof(LuwuTagInfo) + (g->totalbytes >> 20);
+    if (g->GCthreshold != SIZE_MAX)
+        g->GCthreshold -= g->GCthreshold > debt ? debt : g->GCthreshold;
+
+    // copied because registering can move the registry
+    LuwuTagInfo info = *luaY_info(g, source);
+    LUAU_ASSERT(!info.lclass);
+    return luaY_register(L, info.name, info.field, NULL, /* pinned= */ false);
+}
+
+void luaY_declare(lua_State* L, StkId ra, const TValue* like, const TValue* fielddefault)
+{
+    global_State* g = L->global;
+
+    if (like)
+    {
+        // garbage declarations are freed first when the ids run out
+        bool outofids = g->tagfree < 0 && g->tagcount >= LUAY_MAX_ID;
+        if (outofids && g->GCthreshold != SIZE_MAX)
+        {
+            // collecting can move the stack
+            ptrdiff_t slot = savestack(L, ra);
+            ptrdiff_t defaultslot = fielddefault ? savestack(L, fielddefault) : 0;
+            luaC_fullgc(L);
+            ra = restorestack(L, slot);
+            fielddefault = fielddefault ? restorestack(L, defaultslot) : NULL;
+        }
+
+        luaY_settag(L, ra, registerlike(L, tagid(like)), NULL);
+    }
+
+    if (fielddefault)
+    {
+        int id = tagid(ra);
+        LUAU_ASSERT(g->tags[id].field && luaY_namedbytag(luaY_info(g, id)));
+        g->tags[id].fielddefault = clvalue(fielddefault);
+        luaC_tagbarrier(g, id, obj2gco(clvalue(fielddefault)));
+    }
+
+    luaC_checkGC(L);
 }
 
 const LuwuTagInfo* luaY_info(global_State* g, int id)
@@ -73,15 +121,16 @@ const LuwuTagInfo* luaY_info(global_State* g, int id)
 
 void luaY_sethiddenclass(lua_State* L, int id, LuauClass* lclass)
 {
-    LUAU_ASSERT(!luaY_info(L->global, id)->field && !luaY_info(L->global, id)->lclass);
+    LUAU_ASSERT(!luaY_info(L->global, id)->lclass);
     lclass->tagid = id;
     L->global->tags[id].lclass = lclass;
+    L->global->tags[id].hidden = true;
     luaC_tagbarrier(L->global, id, obj2gco(lclass));
 }
 
 void luaY_setouterclass(lua_State* L, int id, LuauClass* outerclass)
 {
-    LUAU_ASSERT(!luaY_info(L->global, id)->field);
+    LUAU_ASSERT(luaY_namedbytag(luaY_info(L->global, id)));
     L->global->tags[id].outerclass = outerclass;
     luaC_tagbarrier(L->global, id, obj2gco(outerclass));
 }
@@ -94,7 +143,7 @@ void luaY_settag(lua_State* L, TValue* out, int id, const TValue* payload)
     if (!payload)
     {
         out->value.gc = NULL;
-        out->extra[0] = header | LUAY_PAYLOAD_ABSENT;
+        out->extra[0] = header | (L->global->tags[id].field ? LUAY_PAYLOAD_CONSTRUCTOR : LUAY_PAYLOAD_ABSENT);
         out->tt = LUA_TTAG;
         return;
     }
@@ -125,7 +174,7 @@ int luaY_getpayload(const TValue* sym, TValue* out)
 {
     int tag = tagpayloadtt(sym);
 
-    if (tag == LUAY_PAYLOAD_ABSENT)
+    if (tag >= LUAY_PAYLOAD_CONSTRUCTOR)
         return 0;
 
     if (tag == LUAY_PAYLOAD_BOXED)
@@ -139,8 +188,64 @@ int luaY_getpayload(const TValue* sym, TValue* out)
     return 1;
 }
 
+// The stack of a call on a constructor: the constructor, then the field's value
+enum
+{
+    kConstructor = 1,
+    kFieldValue = 2,
+};
+
+static int finishconstruct(lua_State* L)
+{
+    LUAU_ASSERT(L->top - L->base == kFieldValue && ttistagconstructor(L->base));
+    luaC_checkGC(L);
+    luaC_threadbarrier(L);
+    StkId value = L->base + kFieldValue - 1;
+    luaY_settag(L, value, tagid(L->base), value);
+    return 1;
+}
+
+static int constructcont(lua_State* L, int status)
+{
+    return finishconstruct(L);
+}
+
+// `Some(...)` where the compiler didn't know that `Some` is a constructor. It drops extra arguments and reads a missing one
+// as nil, like a function does.
+static int construct(lua_State* L)
+{
+    lua_settop(L, kFieldValue);
+    LUAU_ASSERT(ttistagconstructor(L->base + kConstructor - 1));
+
+    Closure* fielddefault = luaY_info(L->global, tagid(L->base))->fielddefault;
+    if (!ttisnil(L->base + kFieldValue - 1) || !fielddefault)
+        return finishconstruct(L);
+
+    // A default is any expression and can yield. One that calls this same constructor reaches the limit on C calls.
+    luaC_threadbarrier(L);
+    setclvalue(L, L->base + kFieldValue - 1, fielddefault);
+    return luaL_callyieldable(L, 0, 1);
+}
+
+static const TValue* constructfunction(lua_State* L)
+{
+    TValue* fn = &L->global->tagconstruct;
+    if (ttisnil(fn))
+    {
+        Closure* cl = luaF_newCclosure(L, 0, L->global->mainthread->gt);
+        cl->c.f = construct;
+        cl->c.cont = constructcont;
+        cl->c.debugname = "tag";
+        setclvalue(L, fn, cl);
+    }
+    return fn;
+}
+
 const TValue* luaY_gettmcall(lua_State* L, const TValue* func)
 {
+    if (ttistagconstructor(func))
+        return constructfunction(L);
+
     const LuwuTagInfo* info = luaY_info(L->global, tagid(func));
     const TValue* call = luaT_gettmbyobj(L, func, TM_CALL);
 
@@ -158,7 +263,8 @@ void luaY_newclasstag(lua_State* L, LuauClass* classdef, StkId ra, int form, uin
     if (form == LBC_NEWOBJECT_ALLOC)
         luaG_runerror(L, "Tag class '%s' can't implement traits yet", getstr(info->name));
 
-    if (!info->field)
+    // the hidden class of a tag gives the tag itself
+    if (info->hidden)
     {
         luaY_settag(L, ra, classdef->tagid, NULL);
         return;
@@ -207,13 +313,16 @@ void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, c
     const LuauClass* lclass = info->lclass;
     if (lclass)
     {
-        const TValue* offsettval = luaH_get(lclass->memberstooffset, key);
+        // a constructor reads what a class value would
+        bool constructor = ttistagconstructor(sym);
+        const TValue* offsettval = constructor ? luaR_classvalueoffset(lclass, tsvalue(key)) : luaH_get(lclass->memberstooffset, key);
         uint32_t offset = ttisnil(offsettval) ? UINT32_MAX : uint32_t(nvalue(offsettval));
+        uint32_t readable = constructor ? lclass->numberofallmembers : lclass->numberofobjectmembers;
 
-        if (offset < lclass->numberofobjectmembers)
+        if (offset < readable)
             luaR_checkprivateaccessfast(L, key, lclass, accessor, offset);
 
-        if (offset >= lclass->numberofinstancemembers && offset < lclass->numberofobjectmembers)
+        if (offset >= lclass->numberofinstancemembers && offset < readable)
         {
             setobj2s(L, val, &lclass->staticmembers[offset - lclass->numberofinstancemembers]);
             return;
@@ -227,8 +336,14 @@ void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, c
         return;
     }
 
+    if (tsvalue(key) == info->field && ttistagconstructor(sym))
+    {
+        // TODO: replace with Error.MissingMember in try-expressions
+        luaG_runerror(L, "Can't read '%s' of '%s' itself: call '%s(...)' to make a tag that holds one", svalue(key), name, name);
+    }
+
     // a tag class's value misses a member as its objects would
-    if (lclass && info->field)
+    if (!luaY_namedbytag(info))
         luaG_missingmembererror(L, sym, key);
 
     luaG_runerror(L, "Tag '%s' has no field '%s'", name, svalue(key));
@@ -238,11 +353,11 @@ l_noret luaY_assignerror(lua_State* L, const TValue* sym, const TValue* key)
 {
     const LuwuTagInfo* info = luaY_info(L->global, tagid(sym));
 
-    if (ttisstring(key) && tsvalue(key) == info->field)
+    if (ttisstring(key) && tsvalue(key) == info->field && !ttistagconstructor(sym))
         luaG_constassignerror(L, sym, key);
 
     const LuauClass* lclass = info->lclass;
-    if (!lclass || !info->field || !ttisstring(key))
+    if (luaY_namedbytag(info) || !ttisstring(key))
         luaG_runerror(L, "Can't assign to tag '%s': tags can't be changed", getstr(info->name));
 
     const TValue* offset = luaH_get(lclass->memberstooffset, key);
@@ -257,12 +372,13 @@ bool luaY_istype(global_State* g, const TValue* type)
     if (ttisclass(type))
         return classvalue(type)->tagid >= 0;
 
-    return ttistag(type) && !taghaspayload(type) && !luaY_info(g, tagid(type))->field;
+    return ttistag(type) && !taghaspayload(type);
 }
 
 bool luaY_isinstance(global_State* g, const TValue* value, const TValue* type)
 {
-    if (!ttistag(value))
+    // `Some` only makes tags: it isn't an instance
+    if (!ttistag(value) || ttistagconstructor(value))
         return false;
 
     if (ttisclass(type))
@@ -275,17 +391,13 @@ bool luaY_isinstance(global_State* g, const TValue* value, const TValue* type)
 void luaY_declaration(lua_State* L, int id, TValue* out)
 {
     const LuwuTagInfo* info = luaY_info(L->global, id);
-    if (!info->field)
+    if (luaY_namedbytag(info))
     {
         luaY_settag(L, out, id, NULL);
     }
-    else if (info->lclass)
-    {
-        setclassvalue(L, out, info->lclass);
-    }
     else
     {
-        setnilvalue(out);
+        setclassvalue(L, out, info->lclass);
     }
 }
 

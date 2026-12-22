@@ -1473,7 +1473,7 @@ struct Printer
                 writer.advance(c->keywordLocation.begin);
                 writer.keyword(c->tagKind != AstTagKind::None ? "tag" : c->kindName());
                 // Luwu Tags (rfcs/tags.md): `tag class Name`
-                if (c->tagKind == AstTagKind::Class && !c->isTagShorthand)
+                if (c->tagKind == AstTagKind::Class)
                     writer.keyword("class");
             }
             writer.advance(c->name->location.begin);
@@ -1665,7 +1665,7 @@ struct Printer
                 visualizeNested(*nested);
 
             // Luwu Tags (rfcs/tags.md): a tag without a body has no `end`
-            bool hasBody = c->tagKind != AstTagKind::Bodyless && !c->isTagShorthand;
+            bool hasBody = c->tagKind == AstTagKind::None || c->tagKind == AstTagKind::Class;
 
             // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's `end` is indented with the class
             if (hasBody && c->outerClass && c->hasEnd)

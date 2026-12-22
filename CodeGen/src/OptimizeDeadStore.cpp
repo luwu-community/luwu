@@ -65,6 +65,7 @@ static bool isUnsafeToSink(IrInst& inst)
     // Branch operand targets a fallback block: can't appear in an exit sync sequence
     case IrCmd::TRY_NUM_TO_INDEX:
     case IrCmd::NEW_TAG_EXTRA:
+    case IrCmd::MAKE_TAG_EXTRA:
     case IrCmd::TRY_CALL_FASTGETTM:
     case IrCmd::TRY_OBJECT_MEMBER_ADDR:
     case IrCmd::TRY_CLASS_MEMBER_ADDR:
@@ -1295,6 +1296,7 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
         state.checkLiveIns(OP_B(inst), index, false);
         break;
     case IrCmd::NEW_TAG_EXTRA:
+    case IrCmd::MAKE_TAG_EXTRA:
         // several jumps to the exit too
         state.checkLiveIns(OP_D(inst), index, false);
         break;
@@ -1402,6 +1404,7 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
     case IrCmd::FALLBACK_GETQUALIFIED:
     case IrCmd::FALLBACK_TABLEBUNDLE:
     case IrCmd::FALLBACK_SETQUALIFIED:
+    case IrCmd::FALLBACK_DECLARETAG:
         if (state.hasGcoToClear)
             state.flushGcoRegs();
 
@@ -1474,6 +1477,7 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
     case IrCmd::FALLBACK_GETQUALIFIED:
     case IrCmd::FALLBACK_TABLEBUNDLE:
     case IrCmd::FALLBACK_SETQUALIFIED:
+    case IrCmd::FALLBACK_DECLARETAG:
         // CALL directly executes a Luau function on the same native stack frame
     case IrCmd::CALL:
         // These instructions use lowering that is not aware of register allocator and demand no active values to exist

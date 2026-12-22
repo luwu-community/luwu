@@ -3331,7 +3331,19 @@ TEST_CASE("ApiTags")
     lua_State* L = globalState.get();
 
     int wins = lua_newtagtype(L, "Wins", "count");
+
+    // the constructor is a tag too, holds nothing, and is called to make one
+    CHECK(lua_istag(L, -1));
+    CHECK(lua_tagid(L, -1) == wins);
+    CHECK(lua_gettagpayload(L, -1) == LUA_TNONE);
+    CHECK(strcmp(luaL_typename(L, -1), "tag") == 0);
+    lua_pushnumber(L, 40);
+    lua_call(L, 1, 1);
+    CHECK(strcmp(luaL_tolstring(L, -1, NULL), "Wins(40)") == 0);
+    lua_settop(L, 0);
+
     int losses = lua_newtagtype(L, "Losses", "count");
+    lua_settop(L, 0);
     int cont = lua_newtag(L, "Continue"); // 1
     lua_pushnil(L); // 2 and 3 keep the indices below
     lua_pushnil(L);
@@ -3428,6 +3440,7 @@ TEST_CASE("ApiTagsGc")
 
     int wins = lua_newtagtype(L, "Wins", "count");
     int losses = lua_newtagtype(L, "Losses", "count");
+    lua_settop(L, 0);
 
     // The tag is the only reference to its table
     lua_newtable(L);
@@ -9214,6 +9227,7 @@ TEST_CASE("TagsGc")
         {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuTags, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuDefaultArguments, true},
     };
 
     auto setup = [](lua_State* L)

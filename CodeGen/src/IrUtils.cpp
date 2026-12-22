@@ -68,6 +68,7 @@ int getOpLength(LuauOpcode op)
     case LOP_GETTABLEBUNDLE:
     case LOP_SETTABLEBUNDLE:
     case LOP_SETQUALIFIED:
+    case LOP_DECLARETAG:
         return 2;
 
     default:
@@ -305,6 +306,7 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::NEW_OBJECT_DEFAULTS:
         return IrValueKind::Pointer;
     case IrCmd::NEW_TAG_EXTRA:
+    case IrCmd::MAKE_TAG_EXTRA:
         return IrValueKind::Int;
     case IrCmd::TAG_TVALUE:
         return IrValueKind::Tvalue;
@@ -413,6 +415,7 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::FALLBACK_GETQUALIFIED:
     case IrCmd::FALLBACK_TABLEBUNDLE:
     case IrCmd::FALLBACK_SETQUALIFIED:
+    case IrCmd::FALLBACK_DECLARETAG:
         return IrValueKind::None;
     case IrCmd::SUBSTITUTE:
         return IrValueKind::Unknown;

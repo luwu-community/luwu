@@ -374,6 +374,7 @@ typedef struct global_State
     int tagcount;
     int tagcapacity;
     int tagfree; // the first freed id, or -1
+    TValue tagconstruct; // the function a call on any constructor (`Some` of `tag Some(value: T)`) runs, nil until the first
     LuwuErrorRecord errorrecord; // Luwu structured runtime errors: the error in flight, see LuwuErrorRecord
     LuaTable* opaqueplaceholder; // Luwu opaque values: what an error record holds in place of an opaque value
     TString* tmname[TM_N]; // array with tag-method names

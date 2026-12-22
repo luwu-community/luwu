@@ -11314,8 +11314,7 @@ TEST_CASE_FIXTURE(Fixture, "tag_shorthand_parses")
     {
         AstStatClass* tag = block->body.data[i]->as<AstStatClass>();
         REQUIRE(tag);
-        CHECK(tag->tagKind == AstTagKind::Class);
-        CHECK(tag->isTagShorthand);
+        CHECK(tag->tagKind == AstTagKind::OneValue);
         CHECK(!tag->isLocalTag);
         CHECK(tag->hasEnd);
         REQUIRE(tag->primaryConstructor);
@@ -11383,7 +11382,7 @@ TEST_CASE_FIXTURE(Fixture, "tag_shorthand_with_a_body_recovers")
     );
     AstStatClass* wins = top->body.data[0]->as<AstStatClass>();
     REQUIRE(wins);
-    CHECK(!wins->isTagShorthand);
+    CHECK(wins->tagKind == AstTagKind::Class);
     CHECK_EQ(wins->members.size, 2);
 
     AstStatBlock* nested = parseWithError(
@@ -11410,32 +11409,54 @@ TEST_CASE_FIXTURE(Fixture, "tag_shorthand_with_a_body_recovers")
     );
 }
 
-// Luwu Tags (rfcs/tags.md): the default of a tag declared in a function can't be a value that a call computes
-TEST_CASE_FIXTURE(Fixture, "tag_defaults_in_functions_are_constants")
+// Luwu Tags (rfcs/tags.md): a default is any expression. A tag declared in a function can be read in its default.
+TEST_CASE_FIXTURE(Fixture, "tag_defaults_are_any_expression")
 {
     ScopedFastFlag _[4]{
         {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuDefaultArguments, true}
     };
 
-    auto errorFor = [&](const std::string& defaultValue) -> std::string
+    for (const char* value : {"4", "nil", "limit", "outer", "{ limit + 1 }", "os.clock()", "function() return limit end"})
     {
-        ParseResult result =
-            tryParse("local outer = 1\nlocal function f(limit)\n    tag Wins(count: unknown = " + defaultValue + ")\n    return Wins\nend");
-        REQUIRE_MESSAGE(result.errors.size() <= 1, defaultValue);
-        return result.errors.empty() ? "" : result.errors[0].getMessage();
-    };
+        std::string tag = "tag Wins(count: unknown = " + std::string(value) + ")\n";
+        CHECK_MESSAGE(tryParse("local outer = 1\n" + tag).errors.empty(), value);
+        CHECK_MESSAGE(tryParse("local outer = 1\nlocal function f(limit)\n" + tag + "return Wins\nend").errors.empty(), value);
+    }
 
-    for (const char* constant : {"4", "-4", "\"x\"", "true", "nil", "(1)"})
-        CHECK_EQ(errorFor(constant), "");
+    AstStatBlock* block = parse("local function f()\n    tag Next(value: unknown = Next)\nend");
+    AstStatClass* next = block->body.data[0]->as<AstStatLocalFunction>()->func->body->body.data[0]->as<AstStatClass>();
+    REQUIRE(next);
+    AstExprLocal* itself = next->primaryConstructor->argsDefaults.data[0]->as<AstExprLocal>();
+    REQUIRE(itself);
+    CHECK_EQ(itself->local, next->name);
+}
 
-    CHECK(errorFor("limit").find("Pass 'limit' as an argument to 'Wins' and remove the default of 'count'") == 0);
-    CHECK(errorFor("outer").find("Pass 'outer' as an argument to 'Wins'") == 0);
-    CHECK(errorFor("{ limit + 1 }").find("Pass 'limit' as an argument to 'Wins'") == 0);
-    CHECK(errorFor("{}").find("Write a constant as the default of 'count', or move tag 'Wins' to the top level") == 0);
-    CHECK(errorFor("os.clock()").find("Write a constant as the default of 'count'") == 0);
+// Luwu Tags (rfcs/tags.md): no code outside a tag's body could read the field
+TEST_CASE_FIXTURE(Fixture, "a_tag_without_a_body_has_no_private_field")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
 
-    // at the top level a default is computed for each tag
-    CHECK(tryParse("local outer = 1\ntag Wins(count: unknown = { outer })").errors.empty());
+    ParseResult result = tryParse("tag Wins(private count: number)\nlocal x = 1");
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getLocation().begin.line, 0);
+    CHECK(result.errors[0].getMessage().find("tag class Wins") != std::string::npos);
+    CHECK_EQ(result.root->body.size, 2);
+
+    CHECK(tryParse("tag class Wins(private count: number)\nend").errors.empty());
+}
+
+// Luwu Tags (rfcs/tags.md): a default nests like any other expression and has the parser's depth limit
+TEST_CASE_FIXTURE(Fixture, "deeply_nested_tag_defaults_hit_the_recursion_limit")
+{
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuDefaultArguments, true}};
+
+    std::string nested = "nil";
+    for (int i = 0; i < 2000; ++i)
+        nested = "function() tag A(value: unknown = " + nested + ") end";
+
+    ParseResult result = tryParse("tag Top(value: unknown = " + nested + ")");
+    REQUIRE(!result.errors.empty());
+    CHECK(result.errors[0].getMessage().find("recursion depth") != std::string::npos);
 }
 
 TEST_CASE_FIXTURE(Fixture, "tag_class_trait_arguments_are_refused")

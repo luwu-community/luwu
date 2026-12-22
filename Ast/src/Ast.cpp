@@ -1371,7 +1371,7 @@ const char* AstStatClass::kindName() const
         return "enum";
     // Luwu Tags (rfcs/tags.md)
     if (tagKind != AstTagKind::None)
-        return tagKind == AstTagKind::Bodyless || isTagShorthand ? "tag" : "tag class";
+        return tagKind == AstTagKind::Class ? "tag class" : "tag";
     return isTrait ? "trait" : "class";
 }
 

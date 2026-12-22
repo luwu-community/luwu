@@ -900,6 +900,7 @@ static int loadsafe(
                 {
                     TString* field = numProperties > 0 ? lco->offsettomember[0] : NULL;
                     lco->tagid = luaY_register(L, lco->name, field, lco, /* pinned= */ false);
+                    L->global->tags[lco->tagid].hidden = (shapeFlags & LBC_CLASSSHAPE_HIDDENTAG) != 0;
                 }
 
                 luaR_sealclassshape(L, lco);
@@ -937,25 +938,14 @@ static int loadsafe(
 
             case LBC_CONSTANT_TAG:
             {
-                // Luwu Tags (rfcs/tags.md): loading a chunk declares its bodyless tags, each load anew. The
-                // constant is the tag without a payload.
+                // Luwu Tags (rfcs/tags.md): loading a chunk declares its top-level tags, each load anew. In a function or
+                // block, the constant is what LOP_DECLARETAG makes new tags like.
                 uint32_t nameid = readVarInt(data, size, offset);
-                LUAU_ASSERT(nameid >= 1 && nameid <= strings.count);
+                uint32_t fieldid = readVarInt(data, size, offset);
+                LUAU_ASSERT(nameid >= 1 && nameid <= strings.count && fieldid <= strings.count);
 
-                // an earlier constant of the same declaration already registered the tag
-                if (uint32_t declaring = readVarInt(data, size, offset))
-                {
-                    uint32_t fid = declaring - 1;
-                    uint32_t index = readVarInt(data, size, offset);
-                    LUAU_ASSERT(fid <= i && (fid < i || index < uint32_t(j)));
-
-                    const Proto* source = fid == i ? p : protos[fid];
-                    LUAU_ASSERT(index < uint32_t(source->sizek) && luaY_istype(L->global, &source->k[index]));
-                    setobj(L, &p->k[j], &source->k[index]);
-                    break;
-                }
-
-                int id = luaY_register(L, strings.data[nameid - 1], NULL, NULL, /* pinned= */ false);
+                TString* field = fieldid ? strings.data[fieldid - 1] : NULL;
+                int id = luaY_register(L, strings.data[nameid - 1], field, NULL, /* pinned= */ false);
                 luaY_settag(L, &p->k[j], id, NULL);
                 break;
             }

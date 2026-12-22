@@ -323,10 +323,10 @@ private:
     AstExpr* copyTraitPath(AstExpr* path);
     // Luwu Tags (rfcs/tags.md): reports a tag with a field in a comma list
     void reportFieldInTagList(const std::vector<AstStatClass*>& tags);
-    // Luwu Tags (rfcs/tags.md): consumes the `class` of a tag class and returns which kind of tag is declared
+    // Luwu Tags (rfcs/tags.md): consumes the `class` of `tag class Name` and returns which kind of tag is declared
     AstTagKind parseTagKind();
     // Luwu Tags (rfcs/tags.md): what comes after the `)` that ends `tag Name(value: T)`
-    enum class TagShorthandTail
+    enum class OneValueTagTail
     {
         // code of the enclosing block or body
         Enclosing,
@@ -335,11 +335,9 @@ private:
         // members indented under the tag, and an `end` in its column
         Body,
     };
-    TagShorthandTail tagShorthandTail(const Location& start);
+    OneValueTagTail oneValueTagTail(const Location& start);
     // Whether the token after `end` is indented as part of the body around the declaration
     bool enclosingBodyContinuesAfter(const Location& end, const Lexeme& next) const;
-    // Luwu Tags (rfcs/tags.md): reports a default that a tag declared in a function or block can't have
-    void checkLocalTagDefault(const AstClassPrimaryConstructor& primaryConstructor, AstName tagName);
     // Luwu Tags (rfcs/tags.md): reports the unmatched `end` the chunk stopped at when it follows a tag without a body and
     // functions. That `end` most likely meant to close a tag class. Returns whether it reported one.
     bool reportEndAfterBodylessTag(AstStatBlock* chunk);
@@ -829,9 +827,6 @@ private:
     unsigned int recursionCounter;
     // Luwu Nested Declarations (rfcs/nested-declarations.md): how many class bodies the declaration being parsed is in
     unsigned int nestedDeclarationDepth;
-    // Luwu Tags (rfcs/tags.md): the tag class parseClassStat is about to parse is written `tag Wins(count: number)`
-    // (parseTagKind)
-    bool tagShorthandFollows = false;
 
     AstName nameSelf;
     AstName nameSelfClass;

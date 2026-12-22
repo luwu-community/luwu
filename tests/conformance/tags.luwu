@@ -241,8 +241,7 @@ for _ = 1, 3 do
     assert(isWins(Wins(1)) and not isWins(Continue) and not isWins(Meters(1)))
 end
 
--- A singleton tag can be declared in a function or block. The loader registers it once, so every call gives the same
--- tag, and two declarations of the same name are different tags.
+-- A tag declared in a function or block is new each time the declaration runs, like a table made there
 local function ready()
     tag Ready
     return Ready
@@ -253,7 +252,7 @@ local function otherReady()
     return Ready
 end
 
-assert(ready() == ready() and ready() ~= otherReady())
+assert(ready() ~= ready() and ready() ~= otherReady())
 assert(tostring(ready()) == "Ready" and type(ready()) == "tag")
 
 local function pair()
@@ -262,14 +261,14 @@ local function pair()
 end
 local left1, right1 = pair()
 local left2, right2 = pair()
-assert(left1 == left2 and right1 == right2 and left1 ~= right1)
+assert(left1 ~= left2 and right1 ~= right2 and left1 ~= right1)
 
 local steps = {}
 for i = 1, 3 do
     tag Step
     steps[i] = Step
 end
-assert(steps[1] == steps[2] and steps[2] == steps[3])
+assert(steps[1] ~= steps[2] and steps[2] ~= steps[3] and steps[1] ~= steps[3])
 
 -- `__wrap` takes the call's arguments and returns the value the tag holds
 tag class Celsius
@@ -455,16 +454,16 @@ class UsesTagInTraitMethod implements TagInTraitMethod end
 
 do
     const value = TagInMethod()
-    assert(value:finished() == value:finished())
+    assert(value:finished() ~= value:finished())
     assert(tostring(value:finished()) == "Finished")
     assert(value:other() == 1)
 
     const user = UsesTagInTraitMethod()
-    assert(user:pending() == user:pending())
+    assert(user:pending() ~= user:pending())
     assert(tostring(user:pending()) == "Waiting")
 end
 
--- A tag declared in a trait's function is one tag, however many classes get the function
+-- A tag declared in a trait's function is new in each call too, whichever class's copy of the function runs
 trait Doner
     function done(self)
         tag Done
@@ -491,14 +490,14 @@ class SecondDoner implements Doner end
 do
     const first, second = FirstDoner(), SecondDoner()
 
-    assert(first:done() == second:done())
-    assert(Doner.done(second) == first:done())
-    assert(first:nested()() == second:nested()())
-    assert(first:done() ~= first:nested()())
+    assert(first:done() ~= second:done())
+    assert(tostring(Doner.done(second)) == tostring(first:done()))
+    assert(first:nested()() ~= second:nested()())
+    assert(first:done() ~= first:done())
 
     const near, far = first:both()
     assert(near ~= far)
-    assert(select(2, second:both()) == far)
+    assert(select(2, second:both()) ~= far)
 end
 
 -- also for a trait from another module, whose functions the VM copies. Each load of a module declares its own tags
@@ -522,12 +521,12 @@ class Mail implements Sender end
 class Parcel implements Sender end
 
 do
-    assert(Mail():sent() == sent)
-    assert(Parcel():sent() == sent)
+    assert(Mail():sent() ~= sent and tostring(Mail():sent()) == "Sent")
+    assert(Parcel():sent() ~= Mail():sent())
     assert(loadstring(sender_source)()[2] ~= sent)
 end
 
--- and called several times from a function -O2 inlines
+-- and called several times from a function -O2 inlines, a declaration still runs each time
 do
     const function make_inlined()
         tag Inlined
@@ -539,10 +538,10 @@ do
     end
 
     const one, two = call_twice()
-    assert(one == two and one == make_inlined())
+    assert(one ~= two and one ~= make_inlined())
 end
 
--- `tag Name(value: T)` declares a tag class without a body
+-- `tag Name(value: T)` declares a tag that holds one value and has no class
 tag Points(count: number = 10)
 
 class Match
@@ -561,8 +560,19 @@ end
 do
     assert(Points(3) == Points(3) and Points(3) ~= Points(4))
     assert(Points().count == 10 and Points(nil) == Points(10))
-    assert(type(Points) == "class" and type(Points(1)) == "tag")
-    assert(tostring(Points(1)) == "Points(1)")
+    assert(type(Points) == "tag" and typeof(Points) == "tag" and type(Points(1)) == "tag")
+    assert(tostring(Points) == "Points" and tostring(Points(1)) == "Points(1)")
+    assert(Points == Points and Points ~= Points() and Points ~= Points(nil))
+    assert(not class.isinstance(Points, Points) and class.isinstance(Points(1), Points))
+    assert(class.name(Points) == "Points" and class.name(Points(1)) == "Points")
+    -- the constructor holds nothing and has no field to read or assign
+    assert(not pcall(function()
+        return (Points :: any).count
+    end))
+    assert(not pcall(function()
+        (Points :: any).count = 1
+        return true
+    end))
     assert(class.of(Points(1)) == Points)
     assert(Match.Goal(5).minute == 5 and Match.Card("red") == Match.Card("red"))
     assert(Match():name() == "match")
@@ -570,7 +580,7 @@ do
     assert(Phase.Running(1) == Phase.Running(1) and class.implements(Phase.Running(1), Phase))
 end
 
--- In a function it's declared once when the chunk loads. Every call gives the same tag class.
+-- In a function each call declares a new one. The tags it makes match only within that call.
 const function step_of(n: unknown)
     tag Step(n: unknown)
     return Step(n), Step
@@ -583,12 +593,14 @@ end
 
 do
     const one, Step = step_of(1)
-    const again, Same = step_of(1)
-    assert(one == again and Step == Same)
-    assert(one ~= other_step_of(1) and one ~= step_of(2))
-    assert(({ [one] = "found" })[step_of(1)] == "found")
+    const again, Other = step_of(1)
+    assert(one ~= again and Step ~= Other)
+    assert(one == Step(1) and one ~= Step(2) and one ~= other_step_of(1))
+    assert(class.isinstance(again, Other) and not class.isinstance(again, Step))
+    assert(({ [one] = "found" })[Step(1)] == "found")
+    assert(({ [one] = "found" })[again] == nil)
     assert(one.n == 1 and tostring(one) == "Step(1)")
-    assert(type(Step) == "class" and type(one) == "tag" and class.of(one) == Step)
+    assert(type(Step) == "tag" and type(one) == "tag" and class.of(one) == Step)
     assert(class.isinstance(one, Step) and not class.isinstance(other_step_of(1), Step))
 
     -- calls the compiler can't build in place
@@ -600,7 +612,7 @@ do
     assert(select("#", Step(1)) == 1)
 
     -- boxed and GC payloads
-    assert(step_of(vector.create(1, 2, 3)) == Step(vector.create(1, 2, 3)))
+    assert(Step(vector.create(1, 2, 3)) == makers[1](vector.create(1, 2, 3)))
     assert(makers[1](one) == Step(one))
     const held = makers[1]({ "kept" })
     collectgarbage()
@@ -609,6 +621,94 @@ do
         held.n = 1
         return true
     end))
+end
+
+-- a default is any expression, computed for each tag that isn't given a value. It reads what's in scope where the tag is
+-- declared, whoever makes the tag.
+do
+    local computed = 0
+    const function compute()
+        computed += 1
+        return computed
+    end
+
+    const function with_defaults(limit: number)
+        local extra = 1
+        tag Fits(n: number = limit + extra)
+        tag Fresh(value: unknown = { compute() })
+        tag Next(value: unknown = Next)
+
+        const inlined = Fits()
+        extra = 10
+        const later = Fits(nil)
+        do
+            -- the default doesn't see the local that hides `limit` here
+            const limit = 1000
+            assert(Fits().n ~= limit + extra)
+        end
+        return inlined, later, Fits, Fresh, Next, Fresh()
+    end
+
+    const inlined, later, Fits, Fresh, Next, fresh = with_defaults(4)
+    assert(inlined.n == 5 and later.n == 14)
+    assert(Fits().n == 14 and Fits(1).n == 1 and select(2, pcall(Fits)).n == 14)
+    assert(fresh.value[1] == 1 and Fresh().value[1] == 2 and Fresh().value[1] == 3)
+    assert(Fresh("given").value == "given" and computed == 3)
+    assert(Next().value == Next)
+
+    -- each call's default reads that call's locals
+    const _, _, OtherFits = with_defaults(100)
+    assert(OtherFits().n == 110 and Fits().n == 14)
+
+    -- a default can yield. The first tag is made in place and the second through the constructor.
+    const function yielding()
+        tag Asked(answer: unknown = coroutine.yield("question"))
+        const direct = Asked()
+        const makers = { Asked }
+        return direct.answer, makers[1]().answer
+    end
+    const thread = coroutine.create(yielding)
+    assert(select(2, coroutine.resume(thread)) == "question")
+    assert(select(2, coroutine.resume(thread, "first")) == "question")
+    const _, first, second = coroutine.resume(thread, "second")
+    assert(first == "first" and second == "second")
+
+    -- an error in a default is the caller's to catch
+    tag Failing(value: unknown = error("no default"))
+    const ok, message = pcall(Failing)
+    assert(not ok and string.find(tostring(message), "no default"))
+    assert(Failing(1).value == 1)
+end
+
+-- a default that makes the tag it's for never ends. It raises instead of crashing.
+do
+    tag Endless(value: unknown = Endless())
+    const direct_ok, direct_message = pcall(function()
+        return Endless()
+    end)
+    assert(not direct_ok and string.find(tostring(direct_message), "stack overflow"))
+    assert(not pcall(Endless))
+    assert(Endless(1).value == 1)
+
+    tag First(value: unknown = nil)
+    local make_second
+    tag Second(value: unknown = make_second())
+    make_second = function()
+        return First(Second())
+    end
+    assert(not pcall(Second))
+
+    -- through functions that each call the next, deeper than C code can call back into Luwu
+    local depth = 0
+    tag Deep(value: unknown = nil)
+    const function nest(n: number)
+        depth = math.max(depth, n)
+        tag Level(value: unknown = nest(n + 1))
+        const makers = { Level }
+        return Deep(makers[1]())
+    end
+    const nested_ok, nested_message = pcall(nest, 1)
+    assert(not nested_ok and depth > 10 and string.find(tostring(nested_message), "stack overflow"))
 end
 
 -- a constant default replaces nil
@@ -624,9 +724,10 @@ do
     const empty, from_nil, two, label, make = defaults()
     assert(empty.n == -3 and from_nil == empty and two.n == 2 and label.text == "none")
     assert(make(2) == two and make(nil) == empty)
+    assert(select(2, defaults()) ~= empty)
 end
 
--- Unrolled loops and inlined functions give one tag
+-- Unrolled loops and inlined functions still declare a new tag each time
 do
     const seen = {}
     const makers = {}
@@ -637,9 +738,10 @@ do
             return Lap(i)
         end
     end
-    assert(seen[1] == seen[2] and seen[2] == seen[3])
+    assert(seen[1] ~= seen[2] and seen[2] ~= seen[3])
     assert(makers[1]() ~= makers[2]() and makers[2]().n == 2)
-    assert(class.of(makers[1]()) == class.of(seen[3]))
+    assert(makers[3]() == makers[3]() and class.of(makers[3]()) == class.of(seen[3]))
+    assert(class.of(makers[1]()) ~= class.of(seen[3]))
 
     const function small(x: number)
         tag Small(x: number)
@@ -649,10 +751,11 @@ do
         return small(x), small(x)
     end
     const first, second = twice(4)
-    assert(first == second and first == small(4))
+    assert(first ~= second and first ~= small(4))
+    assert(first.x == 4 and second.x == 4)
 end
 
--- every class's copy of a trait's function gives the same tag
+-- and so does a trait's function, in every class's copy
 trait Reporter
     function report(self, n: number)
         tag Report(n: number)
@@ -664,8 +767,8 @@ class LoudReporter implements Reporter end
 
 class QuietReporter implements Reporter end
 
-assert(LoudReporter():report(1) == QuietReporter():report(1))
-assert(Reporter.report(LoudReporter(), 1) == QuietReporter():report(1))
+assert(LoudReporter():report(1) ~= QuietReporter():report(1))
+assert(LoudReporter():report(1).n == 1 and Reporter.report(LoudReporter(), 2).n == 2)
 
 -- A tag in a function is a different tag from one with the same name at the top level
 tag Shadowed

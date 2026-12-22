@@ -1302,6 +1302,24 @@ const Instruction* executeGETQUALIFIED(lua_State* L, const Instruction* pc, StkI
     return pc;
 }
 
+// Luwu Tags (rfcs/tags.md): LOP_DECLARETAG for native code (see FALLBACK_DECLARETAG)
+const Instruction* executeDECLARETAG(lua_State* L, const Instruction* pc, StkId base, TValue* k)
+{
+    [[maybe_unused]] Closure* cl = clvalue(L->ci->func);
+    Instruction insn = *pc++;
+    uint32_t aux = *pc++;
+    StkId ra = VM_REG(LUAU_INSN_A(insn));
+    uint8_t flags = LUAU_INSN_B(insn);
+
+    VM_PROTECT(luaY_declare(
+        L,
+        ra,
+        flags & LBC_DECLARETAG_NEW ? VM_KV(aux) : NULL,
+        flags & LBC_DECLARETAG_DEFAULT ? VM_REG(LUAU_INSN_C(insn)) : NULL
+    ));
+    return pc;
+}
+
 // Luwu Traits (rfcs/classes/traits.md): LOP_SETQUALIFIED for native code (see FALLBACK_SETQUALIFIED). Kept in step with
 // VM_CASE(LOP_SETQUALIFIED) in lvmexecute.cpp.
 const Instruction* executeSETQUALIFIED(lua_State* L, const Instruction* pc, StkId base, TValue* k)

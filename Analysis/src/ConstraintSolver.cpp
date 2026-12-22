@@ -1692,7 +1692,10 @@ void ConstraintSolver::fillInDiscriminantTypes(
         {
             std::optional<TypeId> positive = i < call.discriminantTypes.size() ? call.discriminantTypes[i] : std::nullopt;
             TypeId refined = builtinTypes->noRefineType;
-            if (positive && oneWayArgument != i)
+            // Luwu Tags (rfcs/tags.md): the value can still hold the tag another run of the declaration made
+            const ExternType* tag = positive ? get<ExternType>(follow(*positive)) : nullptr;
+            bool mayBeAnotherRuns = tag && tag->isNewEachRun;
+            if (positive && oneWayArgument != i && !mayBeAnotherRuns)
                 refined = arena->addType(NegationType{*positive});
 
             emplaceType<BoundType>(asMutable(follow(*negative)), refined);
