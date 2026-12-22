@@ -1069,6 +1069,12 @@ struct BytecodeGraphParser
                 addVmConstInput(node, aux);
                 break;
 
+            case LOP_NEWTAG:
+                addVmRegInput(node, LUAU_INSN_B(insn));
+                addVmRegInput(node, LUAU_INSN_C(insn));
+                addProducer(LUAU_INSN_A(insn), nodeOp);
+                break;
+
             case LOP_SETOBJECTMEMBER:
                 addVmRegInput(node, LUAU_INSN_A(insn));
                 addVmRegInput(node, LUAU_INSN_B(insn));
