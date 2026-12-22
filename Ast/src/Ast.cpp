@@ -2724,15 +2724,11 @@ void AstTypeReference::visit(AstVisitor* visitor)
 std::string AstTypeReference::prefixKey() const
 {
     LUAU_ASSERT(prefix);
-    if (qualifiers.size == 0)
-        return prefix->value;
-
-    std::string key;
-    for (const AstTypeReferenceQualifier& qualifier : qualifiers)
+    std::string key = nestedName.value ? nestedName.value : prefix->value;
+    for (size_t i = 1; i < qualifiers.size; ++i)
     {
-        if (!key.empty())
-            key += '.';
-        key += qualifier.name.value;
+        key += '.';
+        key += qualifiers.data[i].name.value;
     }
 
     return key;

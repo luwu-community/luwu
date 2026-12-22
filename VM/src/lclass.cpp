@@ -711,8 +711,8 @@ void luaR_checkprivatemember(lua_State* L, const TValue* key, const LuauClass* c
         return;
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): a private nested class can be used by all code in the body
-    // it's declared in, so by the classes nested there too
-    if ((classdef->memberflags[offset] & LBC_CLASSMEMBER_NESTED) && luaR_isdeclaredin(cl->l.p->ownerclass, classdef))
+    // it's declared in, so by the classes nested there too. `cl` is a builtin when only builtins are running.
+    if (!cl->isC && (classdef->memberflags[offset] & LBC_CLASSMEMBER_NESTED) && luaR_isdeclaredin(cl->l.p->ownerclass, classdef))
         return;
 
     // Luwu opaque values: an opaque class doesn't confirm that a private member exists. A private field can only be
@@ -836,8 +836,8 @@ void luaR_checkprivateconstructor(lua_State* L, const LuauClass* classdef, const
 
     // Luwu Traits (rfcs/classes/traits.md): a trait's own code -- its `__create` and its statics -- may construct the classes that implement it,
     // which is what lets a factory trait be the only way to make them. A trait's methods only ever run as each class's
-    // copy, which belongs to that class instead.
-    const LuauClass* owner = cl->l.p->ownerclass;
+    // copy, which belongs to that class instead. `cl` is a builtin when only builtins are running.
+    const LuauClass* owner = cl->isC ? NULL : cl->l.p->ownerclass;
     if (owner && owner->istrait && luaR_implements(classdef, owner))
         return;
 
@@ -2927,6 +2927,23 @@ static LuauClass* luaR_overridingtrait(
     return winner;
 }
 
+// Luwu Tags (rfcs/tags.md): a tag without a class can't have the fields `trait` gives or expects of its values
+static l_noret luaR_bodylesstagfielderror(lua_State* L, const LuauClass* classdef, const LuauClass* trait)
+{
+    luaG_runerror(
+        L,
+        "'%s' cannot implement '%s' because it cannot have fields; consider making it a class instead",
+        getstr(classdef->name),
+        getstr(trait->name)
+    );
+}
+
+// Luwu Tags (rfcs/tags.md): whether `classdef` is the hidden class of a tag without a class
+static bool luaR_isbodylesstag(lua_State* L, const LuauClass* classdef)
+{
+    return classdef->tagid >= 0 && !luaY_info(L->global, classdef->tagid)->field;
+}
+
 // "missing field 'x' required for 'C' to implement 'T'"; `name` is NULL for a constructor
 static l_noret luaR_traitmissingerror(
     lua_State* L,
@@ -2938,6 +2955,9 @@ static l_noret luaR_traitmissingerror(
 {
     if (!name)
         luaG_runerror(L, "missing %s required for '%s' to implement '%s'", kind, getstr(classdef->name), getstr(trait->name));
+
+    if (strcmp(kind, "field") == 0 && luaR_isbodylesstag(L, classdef))
+        luaR_bodylesstagfielderror(L, classdef, trait);
 
     luaG_runerror(L, "missing %s '%s' required for '%s' to implement '%s'", kind, getstr(name), getstr(classdef->name), getstr(trait->name));
 }
@@ -3680,9 +3700,6 @@ static void luaR_implementqualified(lua_State* L, LuauClass* classdef, int first
 // to the tag class `classdef`
 static l_noret luaR_tagtraitfielderror(lua_State* L, const LuauClass* classdef, StkId traits, int numtraits)
 {
-    bool bodyless = !luaY_info(L->global, classdef->tagid)->field;
-    const char* kind = bodyless ? "Tag" : "Tag class";
-
     for (int i = 0; i < numtraits; i++)
     {
         const LuauClass* trait = classvalue(traits + i);
@@ -3694,19 +3711,20 @@ static l_noret luaR_tagtraitfielderror(lua_State* L, const LuauClass* classdef, 
             if (!perValue || (name && !ttisnil(luaH_getstr(classdef->memberstooffset, name))))
                 continue;
 
+            if (luaR_isbodylesstag(L, classdef))
+                luaR_bodylesstagfielderror(L, classdef, trait);
+
             luaG_runerror(
                 L,
-                "%s '%s' can't implement '%s': its field '%s' would be stored in each value, and %s",
-                kind,
+                "Tag class '%s' can't implement '%s': its field '%s' would be stored in each value, and a tag holds one field",
                 getstr(classdef->name),
                 getstr(trait->name),
-                name ? getstr(name) : "?",
-                bodyless ? "a tag without a class has no field" : "a tag holds one field"
+                name ? getstr(name) : "?"
             );
         }
     }
 
-    luaG_runerror(L, "%s '%s' can't implement traits that add fields to each value", kind, getstr(classdef->name));
+    luaG_runerror(L, "Tag class '%s' can't implement traits that add fields to each value", getstr(classdef->name));
 }
 
 void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint32_t n)

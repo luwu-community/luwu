@@ -527,10 +527,9 @@ static std::string nestedDeclarationEntries()
         return "";
 
     // Luwu Tags (rfcs/tags.md): a bodyless tag is declared in a class or trait too
-    std::string parent = FFlag::DebugLuwuTags ? "    parent: @checked (c: class | trait | tag) -> (class | trait)?,\n"
-                                              : "    parent: @checked (c: class | trait) -> (class | trait)?,\n";
-
-    std::string entries = parent + "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n";
+    const std::string declared = FFlag::DebugLuwuTags ? "class | trait | tag" : "class | trait";
+    std::string entries = "    parent: @checked (c: " + declared + ") -> (class | trait)?,\n" +
+                          "    children: @checked (c: class | trait, include_private: boolean?) -> { " + declared + " },\n";
     if (classPathEnabled())
         entries += "    path: @checked (c: class | trait) -> Path,\n"
                    "    Path: class<Path>,\n";

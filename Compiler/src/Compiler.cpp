@@ -3207,7 +3207,7 @@ struct Compiler
             // share one class value and layout), so they don't change which class this names.
             if (!ref->prefix && !typeNamesShadowingClasses.contains(ref->name))
             {
-                if (AstStatClass** cls = classByName.find(ref->name))
+                if (AstStatClass** cls = classByName.find(ref->nestedName.value ? ref->nestedName : ref->name))
                     return *cls;
             }
         }

@@ -120,16 +120,17 @@ struct LintWarning
         Code_StringOperations = 83,        // Luwu: a string library call that `""` makes pointless or wrong (`s:startswith("")`)
         Code_ConfusingGuard = 84,          // Luwu: `x and return`, a long or chained guard statement, or one returning several values
         Code_IsComparison = 85,            // Luwu: `x is "meow"`, a pattern with one value that reads better as `x == "meow"`
-        Code_UncaughtErrors = 86,          // Luwu: a call to a function with error hints outside a `try`. Off by default.
-        Code_ErrorStrings = 87,            // Luwu: `error("unreachable")` or `error("TODO")`, which `unreachable()` and `todo()` raise as variants
-        Code_Todo = 88,                    // Luwu: every `todo()` call, to find the code still to write. Off by default.
-        Code_LuaIntegerUse = 89,           // Luwu: Lua 5.3's integer functions in a Lua module or a `--!nocheck` one
-        Code_UnneededPlaceholder = 90,     // Luwu: `case _ is P` or `Cat(_ is P)`, where the `_` before `is` can go
-        Code_PlacementKeyword = 91,        // Luwu: `inherit(own & classes)`, a pattern a keyword spells (`static`) or no modifier at all
-        Code_UnprovenInteger = 92,         // Luwu: a nested bit method call on a receiver the compiler can't prove is an integer (part of OptimizationHint)
-        Code_ArmPositionRead = 93,         // Luwu: `case err is NotFound then err.1`, a position the pattern could bind
-        Code_MatchTry = 94,                // Luwu: `match try e case ...`, where `try e case ...` matches already
-        Code_MatchTryField = 95,           // Luwu: `match (try e).value`, which can match on the `try` instead
+        Code_UnneededPlaceholder = 86,     // Luwu: `case _ is P` or `Cat(_ is P)`, where the `_` before `is` can go
+        Code_PlacementKeyword = 87,        // Luwu: `inherit(own & classes)`, a pattern a keyword spells (`static`) or no modifier at all
+        Code_NestedShadow = 88,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
+        Code_UncaughtErrors = 89,          // Luwu: a call to a function with error hints outside a `try`. Off by default.
+        Code_ErrorStrings = 90,            // Luwu: `error("unreachable")` or `error("TODO")`, which `unreachable()` and `todo()` raise as variants
+        Code_Todo = 91,                    // Luwu: every `todo()` call, to find the code still to write. Off by default.
+        Code_LuaIntegerUse = 92,           // Luwu: Lua 5.3's integer functions in a Lua module or a `--!nocheck` one
+        Code_UnprovenInteger = 93,         // Luwu: a nested bit method call on a receiver the compiler can't prove is an integer (part of OptimizationHint)
+        Code_ArmPositionRead = 94,         // Luwu: `case err is NotFound then err.1`, a position the pattern could bind
+        Code_MatchTry = 95,                // Luwu: `match try e case ...`, where `try e case ...` matches already
+        Code_MatchTryField = 96,           // Luwu: `match (try e).value`, which can match on the `try` instead
 
         Code__Count
     };
@@ -268,12 +269,13 @@ inline constexpr const char* kWarningNames[] = {
     "StringOperations",
     "ConfusingGuard",
     "IsComparison",
+    "UnneededPlaceholder",
+    "PlacementKeyword",
+    "NestedShadow",
     "UncaughtErrors",
     "ErrorStrings",
     "Todo",
     "LuaIntegerUse",
-    "UnneededPlaceholder",
-    "PlacementKeyword",
     "UnprovenInteger",
     "ArmPositionRead",
     "MatchTry",

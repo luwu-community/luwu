@@ -6943,6 +6943,55 @@ TEST_CASE("StandardLibraryFunctionsAreBuiltins")
     CHECK_MESSAGE(found.empty(), "not builtins: " << (found.empty() ? "" : found[0]));
 }
 
+// Luwu Classes (rfcs/classes): runs `source`, which returns a builtin and its arguments, then calls the builtin as the body
+// of a coroutine that nothing in Luwu resumed. Returns the error, or the last result. No Luwu code is running during the
+// call, so the builtin has no access to private members.
+static std::string runBuiltinCoroutine(const char* source)
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    size_t size = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &size);
+    int loaded = luau_load(L, "=source", bytecode, size, 0);
+    free(bytecode);
+    REQUIRE(loaded == 0);
+    lua_call(L, 0, LUA_MULTRET);
+
+    lua_State* co = lua_newthread(L);
+    lua_insert(L, 1);
+    int count = lua_gettop(L) - 1;
+    lua_xmove(L, co, count);
+    lua_resume(co, nullptr, count - 1);
+    return lua_tostring(co, -1);
+}
+
+TEST_CASE("BuiltinCoroutineHasNoPrivateAccess")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    std::string nestedClass = runBuiltinCoroutine(R"(
+        class Outer
+            private class Secret end
+        end
+        return string.gsub, "Secret", "%a+", setmetatable({}, { __index = Outer })
+    )");
+    CHECK(nestedClass.find("private") != std::string::npos);
+
+    std::string constructor = runBuiltinCoroutine(R"(
+        class Hidden
+            private function __init(self) end
+        end
+        return pcall, Hidden
+    )");
+    CHECK(constructor.find("private") != std::string::npos);
+}
+
 TEST_CASE("Classes")
 {
     ScopedFastFlag sffs[] = {

@@ -591,6 +591,8 @@ private:
         const DenseHashMap<AstName, AstStatClass*>& classesByName,
         MemberTypeParents& parents
     );
+    // fills in Scope::nestedDeclarations for the body of `classDecl` and of the classes nested in it
+    void bindNestedNames(const ScopePtr& scope, AstStatClass* classDecl, bool declared, const Scope* enclosingBody);
     // the entries of the table types in `type`, but not the entries of those entries
     static std::vector<AstStatTypeAlias*> collectTypeEntries(AstType* type);
     void resolveMemberType(AstStatTypeAlias* member);
