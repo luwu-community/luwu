@@ -1613,6 +1613,44 @@ void ConstraintGenerator::prototypeMemberTypes(const ScopePtr& scope, AstArray<A
 
         prototypeMemberType(scope, scope, parentName, parent->second, member, member->exported, nullptr, parents);
     }
+
+    for (AstStat* stat : statements)
+    {
+        if (AstStatClass* classDecl = stat->as<AstStatClass>())
+            bindNestedNames(scope, classDecl, /* declared= */ false, /* enclosingBody= */ nullptr);
+        else if (AstStatClass* shape = declaredShape(stat))
+            bindNestedNames(scope, shape, /* declared= */ true, /* enclosingBody= */ nullptr);
+    }
+}
+
+void ConstraintGenerator::bindNestedNames(const ScopePtr& scope, AstStatClass* classDecl, bool declared, const Scope* enclosingBody)
+{
+    ScopePtr* bodyScope = astClassDefiningScopes.find(classDecl);
+    if (!bodyScope)
+        return;
+
+    (*bodyScope)->enclosingBody = enclosingBody;
+    const std::unordered_map<Name, TypeFun>& selfTypes = (*bodyScope)->importedTypeBindings["Self"];
+
+    for (const AstClassNestedDeclaration& nested : classDecl->nestedDeclarations)
+    {
+        AstStatClass* inner = nested.classDecl;
+        if (!inner && !nested.typeAlias)
+            continue;
+
+        Name name = inner ? inner->memberName() : nested.typeAlias->name.value;
+        auto type = selfTypes.find(name);
+        if (type != selfTypes.end())
+        {
+            Scope::NestedDeclaration declaration{std::string(classDecl->name->name.value) + "." + name, type->second, std::nullopt};
+            if (std::optional<TypeId> value = inner ? nestedClassValue(scope, inner, declared) : std::nullopt)
+                declaration.value = Binding{*value, inner->name->location};
+            (*bodyScope)->nestedDeclarations.emplace(name, std::move(declaration));
+        }
+
+        if (inner)
+            bindNestedNames(scope, inner, declared, bodyScope->get());
+    }
 }
 
 void ConstraintGenerator::prototypeClassMemberTypes(
@@ -2569,7 +2607,8 @@ std::optional<TraitInstantiation> ConstraintGenerator::instantiateTraitRef(
 
     // the type reference `ref` spells, as `resolveType` would read it: `Trait` or `mod.Trait`
     std::optional<AstName> name = traitRefName(ref);
-    std::optional<AstName> prefix = traitRefPrefix(ref);
+    std::optional<std::string> path = traitRefPrefix(ref);
+    std::optional<AstName> prefix = path ? std::make_optional(module->names->getOrAdd(path->c_str())) : std::nullopt;
     bool spellsType = name && (prefix || ref.trait->is<AstExprGlobal>());
     if (!spellsType)
         return std::nullopt;
@@ -7854,7 +7893,9 @@ struct GlobalPrepopulator : AstVisitor
     {
         for (const Luau::AstExpr* expr : assign->vars)
         {
-            if (const AstExprGlobal* g = expr->as<AstExprGlobal>())
+            // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class is bound later, and assigning it is a
+            // syntax error
+            if (const AstExprGlobal* g = expr->as<AstExprGlobal>(); g && !g->writtenName.value)
             {
                 if (!globalScope->lookup(g->name))
                     globalScope->globalsToWarn.insert(g->name.value);

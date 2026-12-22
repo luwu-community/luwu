@@ -61,6 +61,23 @@ struct Scope
     // that names them.
     std::unordered_set<Name> privateMemberTypes;
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a class, trait or type declared in the body this scope is for,
+    // which code in the body names without its path
+    struct NestedDeclaration
+    {
+        Name qualifiedName;
+        // takes only the declaration's generics, since the enclosing class's are in scope
+        TypeFun type;
+        // a member type has none
+        std::optional<Binding> value;
+    };
+    std::unordered_map<Name, NestedDeclaration> nestedDeclarations;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the scope of the body this scope's class is nested in, which
+    // isn't its parent (ConstraintGenerator::prototypeNestedClasses)
+    const Scope* enclosingBody = nullptr;
+    // The declaration `name` means in this scope's body, from the body or the closest one around it, or nullptr
+    const NestedDeclaration* lookupNested(const Name& name) const;
+
     DenseHashSet<Name> builtinTypeNames{""};
     void addBuiltinTypeBinding(const Name& name, const TypeFun& tyFun);
 
@@ -165,8 +182,9 @@ TypeId traitObjectType(const std::optional<TypeFun>& found);
 // Luwu Traits (rfcs/classes/traits.md): the name an `implements` or `needs` entry ends with, `Trait` in `Trait`, `mod.Trait`
 // and `a.b.Trait`; nullopt for any other expression
 std::optional<AstName> traitRefName(const AstClassTraitRef& ref);
-// Luwu Traits (rfcs/classes/traits.md): the module an entry `mod.Trait` reads, when `mod` is a name
-std::optional<AstName> traitRefPrefix(const AstClassTraitRef& ref);
+// Luwu Traits (rfcs/classes/traits.md): the path before an entry's last name, `mod` in `mod.Trait` and
+// `Status.Markers` in `Status.Markers.Complete`
+std::optional<std::string> traitRefPrefix(const AstClassTraitRef& ref);
 // Luwu Traits (rfcs/classes/traits.md): the types the trait arguments of `ref` (an entry naming `traitFun`) are checked
 // against: the type of each parameter's field. An argument past the trait's parameters has none. Neither has any argument
 // of a generic trait, whose field types mention its generics.

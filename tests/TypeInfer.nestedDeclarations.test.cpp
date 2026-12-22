@@ -200,7 +200,7 @@ class Player(
     end
 
     public function bare(self): Gold
-        return 1
+        return "gold"
     end
 end
 
@@ -211,10 +211,8 @@ print(players_by_id, slot, gold)
     )");
 
     LUAU_REQUIRE_ERROR_COUNT(2, result);
-    const UnknownSymbol* bare = get<UnknownSymbol>(result.errors[0]);
-    REQUIRE(bare);
-    CHECK(bare->qualifier == UnknownSymbol::Qualifier::SelfMemberType);
-    CHECK_EQ(toString(result.errors[0]), "Write 'Self.Gold' here: in its class, a member type is named through 'Self'");
+    // `Gold` alone is the member type in the body
+    CHECK(get<TypeMismatch>(result.errors[0]));
     const UnknownSymbol* privateGold = get<UnknownSymbol>(result.errors[1]);
     REQUIRE(privateGold);
     CHECK(privateGold->qualifier == UnknownSymbol::Qualifier::PrivateMemberType);
@@ -833,6 +831,120 @@ TEST_CASE_FIXTURE(NestedDeclarationsFixture, "restated_constructor_field_is_infe
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "declarations_are_named_by_scope_in_their_body")
+{
+    CheckResult result = check(R"(
+trait Status
+    associated enum Markers
+        trait Complete end
+        trait Blocked end
+    end
+    variant enum WaitingOn needs Markers.Blocked
+        associated class Boss(name: string) end
+        type Whom = Boss
+        variant class Administration(who: Whom) end
+    end
+    variant class Finished implements Markers.Complete end
+
+    function boss(self): WaitingOn.Boss
+        return WaitingOn.Boss("vp")
+    end
+end
+
+const complete: Status.Markers.Complete = Status.Finished {}
+const blocked: Status.Markers.Blocked = Status.WaitingOn.Administration(Status.WaitingOn.Boss("a"))
+const done = Status.Finished {}
+const name: string = done:boss().name
+    )");
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    CheckResult outside = check(R"(
+trait Status
+    associated trait Complete end
+end
+class Task implements Complete end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, outside);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_declaration_named_by_scope_hides_the_modules")
+{
+    CheckResult result = check(R"(
+type Item = string
+class Node(public n: number) end
+class List<T>(public head: Node? = nil)
+    public class Node(public value: T, public next: Node?) end
+    public type Item = { value: T }
+
+    public function push(self, value: T): Item
+        self.head = Node(value, self.head)
+        return { value = value }
+    end
+end
+
+const list: List<boolean> = List()
+const item: { value: boolean } = list:push(true)
+const outer: Item = "text"
+const n: number = Node(1).n
+    )");
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    // a declaration with the class's name
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+trait Status
+    associated class Status(n: number) end
+    function make(self): Status
+        return Status(3)
+    end
+end
+class Task implements Status end
+const n: number = Task():make().n
+    )"));
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "misspelled_paths_in_trait_lists_are_reported")
+{
+    CheckResult result = check(R"(
+trait Status
+    associated enum Markers
+        trait Complete end
+    end
+    associated class A implements Markers.Compleet end
+    associated class B implements Markerz.Complete end
+end
+class C implements Status.Markers.Compleet end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    const UnknownSymbol* member = get<UnknownSymbol>(result.errors[0]);
+    REQUIRE(member);
+    CHECK(member->qualifier == UnknownSymbol::Qualifier::NoMemberType);
+    CHECK_EQ(member->module, "Status.Markers");
+    CHECK_EQ(member->member, "Compleet");
+    const UnknownSymbol* root = get<UnknownSymbol>(result.errors[1]);
+    REQUIRE(root);
+    CHECK_EQ(root->name, "Markerz");
+    CHECK(get<UnknownSymbol>(result.errors[2]));
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "typing_names_by_scope")
+{
+    checkTypewriting(
+        *this,
+        "",
+        "trait Status\n    associated enum Markers\n        trait Complete end\n    end\n    variant class Done implements Markers.Complete end\n"
+        "    function done(self): Done\n        return Done {}\n    end\nend",
+        kTypewriterAfter
+    );
+    checkTypewriting(
+        *this,
+        "",
+        "trait Status\n    associated enum Waiting\n        class Manager end\n    end\n    function who(self): Status.Waiting.Manager\n"
+        "        return Waiting.Manager {}\n    end\nend",
+        kTypewriterAfter
+    );
 }
 
 TEST_SUITE_END();
