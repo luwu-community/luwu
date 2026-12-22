@@ -23,12 +23,17 @@
 
 LUAU_FASTFLAG(DebugLuwuTags)
 
-// Luwu try expressions: options and results, the builtin classes `Some`, `Ok` and `Err` (luaR_newnativeclass) and the
-// `None` global. A full option is a tag `Some` makes (an object without DebugLuwuTags). An empty one is the `none`
-// primitive itself, so an empty option allocates nothing; `None` is the same value. `none` gets `get` and `expect` through its type's metatable, whose
-// `__index` only runs when code indexes `none`, which is otherwise an error: nothing else `none` does gets slower. A
-// result is a tag `Ok` makes or an `Err` object. Each holds its value in its first field. An `Err` also has where its error was
-// raised, which a `try` expression fills in.
+// Luwu try expressions: options, results, and the globals that make them (`Some`, `None`, `Ok`, and `Err`). `Some`, `Ok`,
+// and `Err` are builtin classes made with luaR_newnativeclass.
+//
+// An option is a tag made by `Some`, or `none` when it's empty. The global `None` holds the `none` primitive, and an
+// empty option allocates nothing. Without DebugLuwuTags, `Some` and `Ok` make objects instead of tags.
+//
+// The metatable of the `none` type provides `get` and `expect`. Its `__index` runs only when code indexes `none`. No
+// other operation on `none` is slower because of it.
+//
+// A result is a tag made by `Ok` or an object made by `Err`. Tags and `Err` objects hold their value in their first
+// field. An `Err` object also has fields for the place its error was raised. A `try` expression fills them in.
 
 static LuauClass* builtinclass(lua_State* L, LuwuBuiltinClass kind)
 {

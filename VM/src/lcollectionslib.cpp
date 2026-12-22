@@ -301,9 +301,10 @@ static uint32_t checkposition(lua_State* L, int idx, uint32_t last)
 // Vec and VecDeque hold one type of value: the first value one gets fixes it, and a value of any other type raises.
 // nil never goes in. A type is a primitive type, an object's class, or a builtin enum.
 //
-// Luwu try expressions: builtin enums are types whose values come from several variants, classes or primitives: an
-// option is a tag `Some` makes or `none`, a result is a tag `Ok` makes or an `Err` object. A container of an enum takes
-// all of its variants. Enums aren't user facing yet.
+// Luwu try expressions: a builtin enum is a type whose values come from several classes or primitives. An option is a
+// tag made by `Some`, or `none`. A result is a tag made by `Ok` or an object made by `Err`. When the first value put in
+// a container belongs to an enum, you can add values of the enum's other variants too. User code can't declare a
+// builtin enum.
 
 enum BuiltinEnum
 {
