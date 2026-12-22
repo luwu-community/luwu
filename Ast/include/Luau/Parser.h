@@ -856,8 +856,11 @@ private:
     std::vector<BodyName> bodyNames;
     // the size of localStack at the start of each body being parsed
     std::vector<size_t> bodyLocals;
+    // each local's index in localStack, for the locals declared inside a body
+    DenseHashMap<AstLocal*, size_t> bodyLocalIndices{nullptr};
     bool inTraitList = false;
 
+    void pushLocalInScope(AstLocal* local);
     void recordBodyName(AstNode* node, AstName name, AstLocal* local);
     void resolveBodyNames(const AstArray<AstClassNestedDeclaration>& declarations, AstName outerName, size_t namesBegin);
 

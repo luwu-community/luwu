@@ -11127,6 +11127,73 @@ TEST_CASE_FIXTURE(Fixture, "nested_declarations_report_the_disabled_feature")
     }
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a name means the innermost local or nested class with that name
+TEST_CASE_FIXTURE(Fixture, "nested_class_names_and_locals_shadow_each_other")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse(R"(
+local Outer, Inner = 1, 2
+class K(Param: number)
+    class Outer end
+    class Param end
+    x = Param
+    function f()
+        local Inner = 3
+        return Outer, Inner
+    end
+    class Inner end
+    function g()
+        return Inner
+    end
+end
+)");
+    REQUIRE(block);
+
+    struct NameCollector : AstVisitor
+    {
+        std::vector<std::string> names;
+
+        bool visit(AstExprLocal* expr) override
+        {
+            names.push_back("local " + std::string(expr->local->name.value));
+            return true;
+        }
+
+        bool visit(AstExprGlobal* expr) override
+        {
+            names.push_back(expr->name.value);
+            return true;
+        }
+
+        bool visit(AstStatClass*) override
+        {
+            return true;
+        }
+    };
+
+    NameCollector collector;
+    block->visit(&collector);
+    std::sort(collector.names.begin(), collector.names.end());
+    CHECK_EQ(collector.names, std::vector<std::string>{"K.Inner", "K.Outer", "local Inner", "local Param"});
+}
+
+// A search through every local in scope for each name would take several seconds here
+TEST_CASE_FIXTURE(Fixture, "names_in_a_class_body_parse_in_linear_time" * doctest::timeout(4))
+{
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+
+    std::string source = "local a\n";
+    for (int i = 0; i < 200'000; ++i)
+        source += "local z ";
+    source += "\nclass K function f(self)\n";
+    for (int i = 0; i < 200'000; ++i)
+        source += "a();";
+    source += " end end";
+
+    CHECK(tryParse(source).errors.empty());
+}
+
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a class whose `end` is missing ends before a declaration that
 // isn't indented into its body
 TEST_CASE_FIXTURE(Fixture, "unindented_declaration_after_a_class_is_not_nested")
