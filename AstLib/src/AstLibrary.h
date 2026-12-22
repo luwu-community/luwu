@@ -9,9 +9,8 @@
 #include "lclass.h"
 #include "lobject.h"
 
-#include <atomic>
-#include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -29,8 +28,8 @@ enum NodeSlot
 {
     // `comments`: a Comments object, or nil
     kCommentsSlot = 0,
-    // private: the Document object the node was built from, or nil for a node Luwu code made
-    kDocumentSlot,
+    // private: the Parse object the node was built from, or nil for a node Luwu code made
+    kParseSlot,
     // private: the C++ node or struct the node was built from, as light userdata, or nil
     kOriginSlot,
     // private: the node whose field or list held this one when it was built (Node:parent checks it still does)
@@ -41,8 +40,8 @@ enum NodeSlot
 // A NodeList's members after VecDeque's two (the storage and `type`)
 enum NodeListSlot
 {
-    // private: the Document object, or nil for a list Luwu code made
-    kListDocumentSlot = 2,
+    // private: the Parse object the list was built from, or nil for a list Luwu code made
+    kListParseSlot = 2,
     // private: the node the list is a field of
     kListOwnerSlot,
     // private: light userdata pointing to the PendingList that builds its entries, until they're built
@@ -64,31 +63,105 @@ struct PendingList
     FillEntries fill;
     // the class or trait every entry is (an index into the library's classes, see ClassId)
     int element;
-    // the parse `data` points into, which stops being the Document's parse when `Document:update` replaces it
-    DocumentState* state;
 };
 
-// What a parse gave: the C++ tree and everything the library reads from it. Refcounted, never changed after parsing,
-// so documents can share it (the planned luwu_AstDocument).
+// Gives a standard container memory from a parse's arena, which the Lua allocator provides. The arena frees it all with
+// the parse, so memory a growing container leaves behind stays allocated until then.
+template<typename T>
+struct ArenaAllocator
+{
+    using value_type = T;
+
+    Allocator* arena;
+
+    ArenaAllocator(Allocator& arena)
+        : arena(&arena)
+    {
+    }
+    template<typename U>
+    ArenaAllocator(const ArenaAllocator<U>& other)
+        : arena(other.arena)
+    {
+    }
+
+    T* allocate(size_t count)
+    {
+        static_assert(alignof(T) <= 8, "the arena aligns to 8 bytes");
+        return static_cast<T*>(arena->allocate(count * sizeof(T)));
+    }
+    void deallocate(T*, size_t) {}
+
+    template<typename U>
+    bool operator==(const ArenaAllocator<U>& other) const
+    {
+        return arena == other.arena;
+    }
+    template<typename U>
+    bool operator!=(const ArenaAllocator<U>& other) const
+    {
+        return arena != other.arena;
+    }
+};
+
+template<typename T>
+using ArenaVector = std::vector<T, ArenaAllocator<T>>;
+template<typename K, typename V>
+using ArenaMap = std::unordered_map<K, V, std::hash<K>, std::equal_to<K>, ArenaAllocator<std::pair<const K, V>>>;
+template<typename K>
+using ArenaSet = std::unordered_set<K, std::hash<K>, std::equal_to<K>, ArenaAllocator<K>>;
+
+// The CST node of each C++ node that has one: an open-addressed table in the parse's arena, filled once
+class CstTable
+{
+public:
+    void fill(Allocator& arena, const CstNodeMap& nodes);
+    // The CST node of `node`, or NULL
+    CstNode* find(const AstNode* node) const;
+
+private:
+    struct Entry
+    {
+        const AstNode* node;
+        CstNode* cst;
+    };
+
+    static size_t hash(const AstNode* node);
+
+    Entry* entries = nullptr;
+    size_t mask = 0;
+};
+
+// What a parse gave: the C++ tree and everything the library reads from it, never changed after parsing. Its memory
+// comes from the Lua allocator, so the garbage collector counts it and the host's memory limit applies.
 struct DocumentState
 {
-    std::atomic<int> refs{1};
-    std::string source;
+    int refs = 1;
+    lua_State* mainthread;
+    uint8_t memcat;
+    // declared before everything that allocates from it
     Allocator allocator;
-    AstNameTable names{allocator};
-    ParseResult result;
+    std::string_view source;
+    // NULL for ast.expr
+    AstStatBlock* root = nullptr;
+    ArenaVector<Comment> commentlocations{allocator};
+    CstTable cst;
+    // where each syntax error is: a SyntaxError's origin points to its entry
+    ArenaVector<Location> errorlocations{allocator};
     // the byte offset each line starts at, for turning a Location into source text
-    std::vector<size_t> lineoffsets;
+    ArenaVector<size_t> lineoffsets{allocator};
     // the comments attached to each statement, table item or member, by the C++ node's address: indexes into
-    // `result.commentLocations`
+    // `commentlocations`
     struct Attached
     {
-        std::vector<size_t> above;
+        ArenaVector<size_t> above;
         int after = -1;
+
+        explicit Attached(Allocator& arena)
+            : above(arena)
+        {
+        }
     };
-    std::unordered_map<const void*, Attached> comments;
-    // NodeLists waiting to be built point into this; it lives as long as the parse
-    std::vector<std::unique_ptr<PendingList>> pending;
+    ArenaMap<const void*, Attached> comments{allocator};
     // What the library built from each C++ node or struct, by its address: where it is in the source, and the class of
     // the object built from it (-1 for a comment or a syntax error). Methods read a C++ origin only when this says they
     // built it for the object's class, so a node Luwu code made with its private fields written reads nothing.
@@ -100,25 +173,33 @@ struct DocumentState
         const void* subject = nullptr;
         int source = -1;
     };
-    std::unordered_map<const void*, Origin> origins;
+    ArenaMap<const void*, Origin> origins{allocator};
     // The origins that are syntax tree nodes, the only ones methods may turn back into an AstNode
-    std::unordered_set<const void*> nodes;
+    ArenaSet<const void*> nodes{allocator};
     // The statement declaring each local and the local's index in it, filled by the first lookup (initializerof)
     struct Declaration
     {
         AstStat* statement;
         size_t index;
     };
-    std::unordered_map<const AstLocal*, Declaration> declarations;
+    ArenaMap<const AstLocal*, Declaration> declarations{allocator};
     bool declarationsindexed = false;
 
-    // the parses `Document:update` replaced: removed nodes and lists still read their C++ nodes, so they live as long
-    // as this one
-    std::vector<DocumentState*> retired;
+    explicit DocumentState(lua_State* L);
+    DocumentState(const DocumentState&) = delete;
+    DocumentState& operator=(const DocumentState&) = delete;
 
-    ~DocumentState();
+    // The Parse object holds one reference. A query holds another while it reads the C++ tree, because the host's
+    // interrupt can update the document and collect the Parse object.
     void retain();
     void release();
+
+    // Raises a memory error when the Lua allocator refused memory for the parse since the last check
+    void checkmemory(lua_State* L);
+
+private:
+    static void* allocatepage(void* context, size_t size);
+    static void releasepage(void* context, void* page, size_t size);
 };
 
 // The byte offset of `position` in the source, clamped to its end
@@ -190,14 +271,13 @@ void listProducers(std::vector<Producer>& out);
 // The Luwu name of a C++ enum value, generated for each enum the schema lists
 // (pushValue overloads are declared in AstNodes.gen.cpp)
 
-// Builds node objects from a document's C++ tree. Every C++ node gets one object per document: the document's
-// identity table maps the node's address to it.
+// Builds node objects from a parse's C++ tree. Every C++ node gets one object per parse: the Parse object's identity
+// table maps the node's address to it.
 class Builder
 {
 public:
-    Builder(lua_State* L, int documentindex);
-    // Builds from `state`, a parse the Document at `documentindex` had before `Document:update` replaced it
-    Builder(lua_State* L, int documentindex, DocumentState* state);
+    // Builds from the Parse object at `parseindex`
+    Builder(lua_State* L, int parseindex);
 
     lua_State* L;
     DocumentState* state;
@@ -227,14 +307,14 @@ public:
     // Records the object on top of the stack as the one built for `key`
     void remember(const void* key);
     // Records `value` as the value field or entry `index` of `owner`, an object or NodeList built from the parse, started
-    // with (the Document's `originals`), so printing can tell what changed
+    // with (the Parse's `originals`), so printing can tell what changed
     void original(const TValue* ownerslot, int index, const TValue* valueslot);
-    // The Document object the nodes are built from
-    const TValue* document();
+    // The Parse object the nodes are built from
+    const TValue* parse();
 
 private:
     LibraryState* library;
-    int documentindex;
+    int parseindex;
 };
 
 /*
@@ -367,7 +447,7 @@ void Builder::list(const AstArray<T>& array, ClassId element, bool optional)
 LuauObject* checknodeself(lua_State* L, ClassId id, const char* method);
 
 // The C++ origin of the node method `method`'s `self`, a node of class or trait `id`, when its Document built `self`
-// from it. Pushes that Document for a Builder. NULL, pushing nothing, for a node Luwu code made, whatever its private
+// from it. Pushes its Parse for a Builder. NULL, pushing nothing, for a node Luwu code made, whatever its private
 // fields hold.
 const void* trustedorigin(lua_State* L, ClassId id, const char* method);
 

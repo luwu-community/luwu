@@ -50,6 +50,8 @@ enum ExtraClass
     kExtraPath,
     kExtraPathRule,
     kExtraPropertyRule,
+    // what a document's nodes were built from. Luwu code never sees one.
+    kExtraParse,
     kExtraCount,
 };
 
@@ -98,11 +100,21 @@ enum DocumentSlot
     kDocErrorsSlot,
     // the text the tree was parsed from: what `ast.parse` was given, or what `update` printed
     kDocOriginalTextSlot,
-    // private: the table from a C++ node's address to the object built for it
-    kDocNodesSlot,
-    // private: each object built from the parse, and each NodeList it filled, to the values its fields or entries started
-    // with, so printing can tell what changed. Its keys are weak.
-    kDocOriginalsSlot,
+    // private: the Parse object the tree is built from, which `update` replaces
+    kDocParseSlot,
+};
+
+// A Parse's private members. Its native data is the DocumentState. Each node, list, comment and syntax error holds the
+// Parse it was built from, so a parse that `update` replaced is collected with the last object built from it.
+enum ParseSlot
+{
+    kParseDocumentSlot,
+    // the table from a C++ node's address to the object built for it
+    kParseNodesSlot,
+    // each object built from the parse, and each NodeList it filled, to the values its fields or entries started with, so
+    // printing can tell what changed. Its keys are weak. It can't be on the Document: a removed node's children hold the
+    // node as their parent, and the Document would keep them all.
+    kParseOriginalsSlot,
 };
 
 // A Comment's and a SyntaxError's private members, after their public ones, which say where they are
@@ -112,14 +124,14 @@ enum PlacedSlot
     kCommentPrefixSlot,
     kCommentIsDocSlot,
     kCommentOwnerSlot,
-    kCommentDocumentSlot,
+    kCommentParseSlot,
     kCommentOriginSlot,
 };
 
 enum SyntaxErrorSlot
 {
     kErrorMessageSlot,
-    kErrorDocumentSlot,
+    kErrorParseSlot,
     kErrorOriginSlot,
 };
 
@@ -292,8 +304,6 @@ static bool isnodelist(LibraryState* library, const TValue* value)
     return ttisobject(value) && objectvalue(value)->lclass == classof(library, extraclass(kExtraNodeList));
 }
 
-// The parse a node, NodeList, Comment or SyntaxError came from, through the Document object in its `slot`, or NULL for
-// one Luwu code made
 // Whether field `slot` of objects of `classdef` points to a node declared elsewhere instead of holding a child
 static bool isreference(LibraryState* library, const LuauClass* classdef, uint32_t slot)
 {
@@ -305,24 +315,41 @@ static bool isreference(LibraryState* library, const LuauClass* classdef, uint32
     return false;
 }
 
-// The Document in `object`'s field `slot`, or NULL when the field holds anything else. Luwu code can write a node's
-// private fields while constructing it, so the field's class is checked before anything reads the Document's slots or
-// native data.
-static LuauObject* documentobject(LibraryState* library, LuauObject* object, int slot)
+// The Parse in `object`'s field `slot`, or NULL when the field holds anything else. Luwu code can write a node's private
+// fields while constructing it, so the field's class is checked before anything reads the Parse's slots or native data.
+static LuauObject* parseobject(LibraryState* library, LuauObject* object, int slot)
 {
-    const TValue* document = member(object, slot);
-    bool isdocument = ttisobject(document) && objectvalue(document)->lclass == classof(library, extraclass(kExtraDocument));
-    return isdocument ? objectvalue(document) : NULL;
+    const TValue* parse = member(object, slot);
+    bool isparse = ttisobject(parse) && objectvalue(parse)->lclass == classof(library, extraclass(kExtraParse));
+    return isparse ? objectvalue(parse) : NULL;
 }
 
-// The parse behind the Document in `object`'s field `slot`, or NULL for a node Luwu code made
+static DocumentState* stateof(LuauObject* parse)
+{
+    return *static_cast<DocumentState**>(luaR_objectdata(parse));
+}
+
+// The Document of the Parse in `object`'s field `slot`, or NULL for an object Luwu code made
+static LuauObject* documentobject(LibraryState* library, LuauObject* object, int slot)
+{
+    LuauObject* parse = parseobject(library, object, slot);
+    return parse ? objectvalue(member(parse, kParseDocumentSlot)) : NULL;
+}
+
+// The Parse `document`'s tree is built from now
+static LuauObject* currentparse(LuauObject* document)
+{
+    return objectvalue(member(document, kDocParseSlot));
+}
+
+// The parse `object` was built from when it's still its Document's, or NULL when `Document:update` replaced it or Luwu
+// code made the object
 static DocumentState* documentstate(LibraryState* library, LuauObject* object, int slot)
 {
-    LuauObject* document = documentobject(library, object, slot);
-    if (!document)
+    LuauObject* parse = parseobject(library, object, slot);
+    if (!parse || currentparse(objectvalue(member(parse, kParseDocumentSlot))) != parse)
         return NULL;
-    DocumentState** data = static_cast<DocumentState**>(luaR_objectdata(document));
-    return data ? *data : NULL;
+    return stateof(parse);
 }
 
 static const void* originof(LuauObject* object, int slot)
@@ -345,21 +372,81 @@ static int fieldslot(lua_State* L, LuauClass* classdef, const char* name)
 ** DocumentState
 */
 
-DocumentState::~DocumentState()
+DocumentState::DocumentState(lua_State* L)
+    : mainthread(L->global->mainthread)
+    , memcat(L->activememcat)
+    , allocator(PageSource{this, allocatepage, releasepage})
 {
-    for (DocumentState* old : retired)
-        old->release();
+}
+
+void* DocumentState::allocatepage(void* context, size_t size)
+{
+    DocumentState* state = static_cast<DocumentState*>(context);
+    return luaM_trynew_(state->mainthread, size, state->memcat);
+}
+
+void DocumentState::releasepage(void* context, void* page, size_t size)
+{
+    DocumentState* state = static_cast<DocumentState*>(context);
+    luaM_free_(state->mainthread, page, size, state->memcat);
 }
 
 void DocumentState::retain()
 {
-    refs.fetch_add(1);
+    refs++;
 }
 
 void DocumentState::release()
 {
-    if (refs.fetch_sub(1) == 1)
+    if (--refs == 0)
         delete this;
+}
+
+void DocumentState::checkmemory(lua_State* L)
+{
+    if (!allocator.failed())
+        return;
+    allocator.clearFailure();
+    luaD_throw(L, LUA_ERRMEM);
+}
+
+size_t CstTable::hash(const AstNode* node)
+{
+    // the arena aligns nodes to 8 bytes, so the low bits say nothing
+    size_t address = reinterpret_cast<size_t>(node) >> 3;
+    return address ^ (address >> 12);
+}
+
+void CstTable::fill(Allocator& arena, const CstNodeMap& nodes)
+{
+    if (nodes.size() == 0)
+        return;
+
+    size_t capacity = 8;
+    while (capacity * 3 < nodes.size() * 4)
+        capacity *= 2;
+    entries = static_cast<Entry*>(arena.allocate(capacity * sizeof(Entry)));
+    std::fill(entries, entries + capacity, Entry{nullptr, nullptr});
+    mask = capacity - 1;
+
+    for (const auto& [node, cst] : nodes)
+    {
+        size_t index = hash(node) & mask;
+        while (entries[index].node)
+            index = (index + 1) & mask;
+        entries[index] = {node, cst};
+    }
+}
+
+CstNode* CstTable::find(const AstNode* node) const
+{
+    if (!entries || !node)
+        return nullptr;
+
+    size_t index = hash(node) & mask;
+    while (entries[index].node && entries[index].node != node)
+        index = (index + 1) & mask;
+    return entries[index].cst;
 }
 
 size_t byteoffset(const DocumentState& state, const Position& position)
@@ -373,11 +460,12 @@ static std::string sourceof(const DocumentState& state, const Location& location
 {
     size_t begin = byteoffset(state, location.begin);
     size_t end = std::max(begin, byteoffset(state, location.end));
-    return state.source.substr(begin, end - begin);
+    return std::string(state.source.substr(begin, end - begin));
 }
 
 static void computelineoffsets(DocumentState& state)
 {
+    state.lineoffsets.reserve(1 + size_t(std::count(state.source.begin(), state.source.end(), '\n')));
     state.lineoffsets.push_back(0);
     for (size_t i = 0; i < state.source.size(); ++i)
     {
@@ -409,10 +497,10 @@ struct TargetCollector : AstVisitor
         return false;
     }
 
-    const CstNodeMap& cst;
+    const CstTable& cst;
     std::vector<CommentTarget> targets;
 
-    explicit TargetCollector(const CstNodeMap& cst)
+    explicit TargetCollector(const CstTable& cst)
         : cst(cst)
     {
     }
@@ -469,8 +557,8 @@ struct TargetCollector : AstVisitor
     // A member starts at the `|` written before it, so a comment above `| "Read"` goes above "Read"
     bool visit(AstTypeUnion* type) override
     {
-        CstNode* const* found = cst.find(type);
-        const CstTypeUnion* separators = found ? (*found)->as<CstTypeUnion>() : nullptr;
+        CstNode* found = cst.find(type);
+        const CstTypeUnion* separators = found ? found->as<CstTypeUnion>() : nullptr;
         for (size_t i = 0; i < type->types.size; ++i)
         {
             AstType* member = type->types.data[i];
@@ -514,7 +602,7 @@ struct CommentGaps
 
 static CommentGaps commentgaps(const DocumentState& state)
 {
-    const std::vector<Comment>& comments = state.result.commentLocations;
+    const ArenaVector<Comment>& comments = state.commentlocations;
     CommentGaps gaps;
     gaps.nextnonblank.resize(comments.size());
     gaps.runend.resize(comments.size());
@@ -539,7 +627,7 @@ static CommentGaps commentgaps(const DocumentState& state)
 // Whether only whitespace and the comments after `index` sit between comment `index` and `target`
 static bool directlyabove(const DocumentState& state, const CommentGaps& gaps, size_t index, const CommentTarget& target)
 {
-    const std::vector<Comment>& comments = state.result.commentLocations;
+    const ArenaVector<Comment>& comments = state.commentlocations;
     auto after = std::lower_bound(
         comments.begin() + index + 1,
         comments.end(),
@@ -559,12 +647,12 @@ static bool directlyabove(const DocumentState& state, const CommentGaps& gaps, s
 
 static void attachcomments(DocumentState& state)
 {
-    const std::vector<Comment>& comments = state.result.commentLocations;
-    if (comments.empty() || !state.result.root)
+    const ArenaVector<Comment>& comments = state.commentlocations;
+    if (comments.empty() || !state.root)
         return;
 
-    TargetCollector collector(state.result.cstNodeMap);
-    state.result.root->visit(&collector);
+    TargetCollector collector(state.cst);
+    state.root->visit(&collector);
 
     std::vector<CommentTarget> bybegin = collector.targets;
     std::sort(
@@ -605,7 +693,7 @@ static void attachcomments(DocumentState& state)
         bool above = next != bybegin.end() && startsline(state, location.begin) && directlyabove(state, gaps, index, *next);
         if (above)
         {
-            state.comments[next->key].above.push_back(index);
+            state.comments.try_emplace(next->key, state.allocator).first->second.above.push_back(index);
             continue;
         }
 
@@ -623,7 +711,7 @@ static void attachcomments(DocumentState& state)
         --before;
 
         bool trails = before->location.end.line == location.begin.line;
-        DocumentState::Attached& attached = state.comments[before->key];
+        DocumentState::Attached& attached = state.comments.try_emplace(before->key, state.allocator).first->second;
         if (trails && attached.after < 0)
             attached.after = int(index);
     }
@@ -633,16 +721,11 @@ static void attachcomments(DocumentState& state)
 ** Builder
 */
 
-Builder::Builder(lua_State* L, int documentindex)
-    : Builder(L, documentindex, *static_cast<DocumentState**>(luaR_objectdata(objectvalue(luaA_toobject(L, documentindex)))))
-{
-}
-
-Builder::Builder(lua_State* L, int documentindex, DocumentState* state)
+Builder::Builder(lua_State* L, int parseindex)
     : L(L)
-    , state(state)
+    , state(stateof(objectvalue(luaA_toobject(L, parseindex))))
     , library(librarystate(L))
-    , documentindex(lua_absindex(L, documentindex))
+    , parseindex(lua_absindex(L, parseindex))
 {
 }
 
@@ -651,15 +734,15 @@ LuauClass* Builder::classof(ClassId id)
     return AstLib::classof(library, id);
 }
 
-static LuaTable* identitytable(lua_State* L, int documentindex)
+static LuaTable* identitytable(lua_State* L, int parseindex)
 {
-    LuauObject* document = objectvalue(luaA_toobject(L, documentindex));
-    return hvalue(member(document, kDocNodesSlot));
+    LuauObject* parse = objectvalue(luaA_toobject(L, parseindex));
+    return hvalue(member(parse, kParseNodesSlot));
 }
 
 bool Builder::reuse(const void* key)
 {
-    const TValue* existing = luaH_getp(identitytable(L, documentindex), const_cast<void*>(key), 0);
+    const TValue* existing = luaH_getp(identitytable(L, parseindex), const_cast<void*>(key), 0);
     if (ttisnil(existing))
         return false;
 
@@ -674,13 +757,14 @@ void Builder::begin(ClassId id, const void* key, const Location& location, const
     luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
     LuauObject* object = pushnewobject(L, classof(id));
 
-    setmember(L, object, kDocumentSlot, luaA_toobject(L, documentindex));
+    setmember(L, object, kParseSlot, parse());
     TValue origin;
     setpvalue(&origin, const_cast<void*>(key), 0);
     setmember(L, object, kOriginSlot, &origin);
 
     remember(key);
     state->origins[key] = {location, id, subject ? subject : key, source};
+    state->checkmemory(L);
 
     auto attached = state->comments.find(key);
     if (attached == state->comments.end())
@@ -736,7 +820,7 @@ void Builder::original(const TValue* ownerslot, int index, const TValue* valuesl
     const TValue* owner = &ownercopy;
     const TValue* value = &valuecopy;
     luaL_checkstack(L, 3, "the syntax tree is nested too deeply");
-    LuaTable* originals = hvalue(member(objectvalue(luaA_toobject(L, documentindex)), kDocOriginalsSlot));
+    LuaTable* originals = hvalue(member(objectvalue(parse()), kParseOriginalsSlot));
     const TValue* existing = luaH_get(originals, owner);
     if (ttisnil(existing))
     {
@@ -763,16 +847,17 @@ void Builder::lazy(const void* data, size_t count, FillEntries fill, ClassId ele
     }
 
     LuauObject* list = pushnewobject(L, classof(extraclass(kExtraNodeList)));
-    setmember(L, list, kListDocumentSlot, luaA_toobject(L, documentindex));
+    setmember(L, list, kListParseSlot, parse());
     if (count == 0)
     {
         luaR_dequeinit(L, list, classof(element), 0);
         return;
     }
 
-    state->pending.push_back(std::make_unique<PendingList>(PendingList{data, count, fill, element, state}));
+    PendingList* entries = state->allocator.alloc<PendingList>(PendingList{data, count, fill, element});
+    state->checkmemory(L);
     TValue pending;
-    setpvalue(&pending, state->pending.back().get(), 0);
+    setpvalue(&pending, entries, 0);
     setmember(L, list, kListPendingSlot, &pending);
 }
 
@@ -809,10 +894,9 @@ static void fillnodelist(lua_State* L, LuauObject* list)
 
     PendingList* pending = static_cast<PendingList*>(pvalue(pendingslot));
     luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
-    pushtvalue(L, member(list, kListDocumentSlot));
-    // A list removed from the tree before `Document:update` builds from the parse it came from. Its nodes aren't in
-    // the Document's current parse, the same as the removed nodes built before the update.
-    Builder b(L, -1, pending->state);
+    pushtvalue(L, member(list, kListParseSlot));
+    // a list removed from the tree before `Document:update` builds from the parse it came from, which it holds
+    Builder b(L, -1);
 
     luaR_dequeinit(L, list, b.classof(pending->element), uint32_t(pending->count));
     setnilvalue(pendingslot);
@@ -950,7 +1034,7 @@ void builtinproperty(Builder& b, AstExprIndexName* node)
 static const char* commentprefix(const DocumentState& state, const Comment& comment, std::string& storage)
 {
     size_t begin = byteoffset(state, comment.location.begin);
-    const std::string& source = state.source;
+    const std::string_view source = state.source;
     bool block = comment.type == Lexeme::BlockComment || comment.type == Lexeme::BrokenComment;
     if (!block)
     {
@@ -970,7 +1054,7 @@ static const char* commentprefix(const DocumentState& state, const Comment& comm
 static void pushcomment(Builder& b, size_t index, const TValue* owner)
 {
     lua_State* L = b.L;
-    const Comment& comment = b.state->result.commentLocations[index];
+    const Comment& comment = b.state->commentlocations[index];
     if (b.reuse(&comment))
         return;
 
@@ -1003,26 +1087,27 @@ static void pushcomment(Builder& b, size_t index, const TValue* owner)
     setbvalue(&flag, isdoc);
     setmember(L, object, kCommentIsDocSlot, &flag);
     setmember(L, object, kCommentOwnerSlot, &ownervalue);
-    setmember(L, object, kCommentDocumentSlot, b.document());
+    setmember(L, object, kCommentParseSlot, b.parse());
     TValue origin;
     setpvalue(&origin, const_cast<Comment*>(&comment), 0);
     setmember(L, object, kCommentOriginSlot, &origin);
 
     b.state->origins[&comment] = {comment.location};
     b.remember(&comment);
+    b.state->checkmemory(L);
 }
 
 void Builder::remember(const void* key)
 {
-    LuaTable* nodes = identitytable(L, documentindex);
+    LuaTable* nodes = identitytable(L, parseindex);
     TValue* slot = luaH_setp(L, nodes, const_cast<void*>(key), 0);
     setobj2t(L, slot, L->top - 1);
     luaC_barriert(L, nodes, L->top - 1);
 }
 
-const TValue* Builder::document()
+const TValue* Builder::parse()
 {
-    return luaA_toobject(L, documentindex);
+    return luaA_toobject(L, parseindex);
 }
 
 // Pushes `location` as two Location objects, its begin and its end, 1-based
@@ -1042,9 +1127,9 @@ static int pushlocation(lua_State* L, LibraryState* library, const Location& loc
 }
 
 // The location recorded for the C++ node or struct in `object`'s origin slot, or NULL for an object Luwu code made
-static const Location* locationof(LibraryState* library, LuauObject* object, int documentslot, int originslot)
+static const Location* locationof(LibraryState* library, LuauObject* object, int parseslot, int originslot)
 {
-    DocumentState* state = documentstate(library, object, documentslot);
+    DocumentState* state = documentstate(library, object, parseslot);
     const void* origin = originof(object, originslot);
     if (!state || !origin)
         return NULL;
@@ -1087,37 +1172,22 @@ static bool builtfrom(const DocumentState* state, LibraryState* library, const L
 // of the tree. NULL for a node Luwu code made.
 static DocumentState* parseof(LibraryState* library, LuauObject* node)
 {
-    DocumentState* current = documentstate(library, node, kDocumentSlot);
-    const void* origin = originof(node, kOriginSlot);
-    if (builtfrom(current, library, node, origin))
-        return current;
-    if (!current || !origin)
-        return NULL;
-
-    // a replaced parse holds the parses replaced before it
-    std::vector<DocumentState*> older(current->retired.begin(), current->retired.end());
-    while (!older.empty())
-    {
-        DocumentState* state = older.back();
-        older.pop_back();
-        if (builtfrom(state, library, node, origin))
-            return state;
-        older.insert(older.end(), state->retired.begin(), state->retired.end());
-    }
-    return NULL;
+    LuauObject* parse = parseobject(library, node, kParseSlot);
+    DocumentState* state = parse ? stateof(parse) : NULL;
+    return builtfrom(state, library, node, originof(node, kOriginSlot)) ? state : NULL;
 }
 
 const void* trustedorigin(lua_State* L, ClassId id, const char* method)
 {
     LuauObject* self = checknodeself(L, id, method);
     LibraryState* library = librarystate(L);
-    DocumentState* state = documentstate(library, self, kDocumentSlot);
+    DocumentState* state = documentstate(library, self, kParseSlot);
     const void* origin = originof(self, kOriginSlot);
     if (!builtfrom(state, library, self, origin))
         return NULL;
 
     luaD_checkstack(L, 1);
-    setobj2s(L, L->top, member(self, kDocumentSlot));
+    setobj2s(L, L->top, member(self, kParseSlot));
     incr_top(L);
     return origin;
 }
@@ -1137,14 +1207,14 @@ const AstLocal* trustedlocal(lua_State* L, const TValue* binding)
 
     LuauObject* object = objectvalue(binding);
     const void* origin = originof(object, kOriginSlot);
-    bool built = builtfrom(documentstate(library, object, kDocumentSlot), library, object, origin);
+    bool built = builtfrom(documentstate(library, object, kParseSlot), library, object, origin);
     return built ? static_cast<const AstLocal*>(origin) : NULL;
 }
 static int node_location(lua_State* L)
 {
     LibraryState* library = librarystate(L);
     LuauObject* node = checknode(L, library, "location");
-    const Location* location = locationof(library, node, kDocumentSlot, kOriginSlot);
+    const Location* location = locationof(library, node, kParseSlot, kOriginSlot);
     if (!location)
         luaL_error(L, "Node:location: this %s wasn't parsed from source, so it has no location", getstr(node->lclass->name));
     return pushlocation(L, library, *location);
@@ -1240,7 +1310,7 @@ bool Descent::fields(LuauObject* from, int depth)
         LuauObject* child = objectvalue(&field);
         if (child == target)
             return true;
-        const Location* location = locationof(library, child, kDocumentSlot, kOriginSlot);
+        const Location* location = locationof(library, child, kParseSlot, kOriginSlot);
         bool enters = !where || !location || contains(*location, *where);
         if (enters && descend(child, depth + 1))
             return true;
@@ -1262,7 +1332,7 @@ bool Descent::list(LuauObject* list, int depth)
             continue;
         if (objectvalue(&entry) == target)
             return true;
-        const Location* location = locationof(library, objectvalue(&entry), kDocumentSlot, kOriginSlot);
+        const Location* location = locationof(library, objectvalue(&entry), kParseSlot, kOriginSlot);
         bool enters = !where || !location || contains(*location, *where);
         if (enters && descend(objectvalue(&entry), depth + 1))
             return true;
@@ -1295,7 +1365,7 @@ static LuauObject* parentof(lua_State* L, LibraryState* library, LuauObject* nod
     if (LuauObject* parent = confirmedparent(L, library, node))
         return parent;
 
-    LuauObject* document = documentobject(library, node, kDocumentSlot);
+    LuauObject* document = documentobject(library, node, kParseSlot);
     if (!document)
         return NULL;
 
@@ -1309,7 +1379,7 @@ static LuauObject* parentof(lua_State* L, LibraryState* library, LuauObject* nod
     anchorobject(L, top);
     luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
 
-    const Location* where = locationof(library, node, kDocumentSlot, kOriginSlot);
+    const Location* where = locationof(library, node, kParseSlot, kOriginSlot);
     Location target = where ? *where : Location();
     bool reached = where && Descent{L, library, node, &target}.descend(top, 0);
     if (!reached)
@@ -1393,8 +1463,8 @@ static int node_original(lua_State* L)
 {
     LibraryState* library = librarystate(L);
     LuauObject* node = checknode(L, library, "original");
-    const Location* location = locationof(library, node, kDocumentSlot, kOriginSlot);
-    DocumentState* state = documentstate(library, node, kDocumentSlot);
+    const Location* location = locationof(library, node, kParseSlot, kOriginSlot);
+    DocumentState* state = documentstate(library, node, kParseSlot);
     if (!location || !state)
         luaL_error(L, "Node:original: this %s wasn't parsed from source, so it has no original text", getstr(node->lclass->name));
 
@@ -1408,8 +1478,8 @@ static int node_tostring(lua_State* L)
     LibraryState* library = librarystate(L);
     LuauObject* node = checknode(L, library, "__tostring");
     const char* name = getstr(node->lclass->name);
-    const Location* location = locationof(library, node, kDocumentSlot, kOriginSlot);
-    DocumentState* state = documentstate(library, node, kDocumentSlot);
+    const Location* location = locationof(library, node, kParseSlot, kOriginSlot);
+    DocumentState* state = documentstate(library, node, kParseSlot);
     if (!location || !state)
     {
         lua_pushfstring(L, "%s (not from source)", name);
@@ -1765,13 +1835,13 @@ struct Printer
     }
 
     // The values `object`'s fields or entries started with, or NULL when it wasn't built from a parse
-    LuaTable* originalsof(LuauObject* object, int documentslot)
+    LuaTable* originalsof(LuauObject* object, int parseslot)
     {
-        const TValue* document = member(object, documentslot);
-        if (!ttisobject(document) || objectvalue(document)->lclass != classof(library, extraclass(kExtraDocument)))
+        LuauObject* parse = parseobject(library, object, parseslot);
+        if (!parse)
             return NULL;
 
-        LuaTable* originals = hvalue(member(objectvalue(document), kDocOriginalsSlot));
+        LuaTable* originals = hvalue(member(parse, kParseOriginalsSlot));
         TValue key;
         setobjectvalue(L, &key, object);
         const TValue* found = luaH_get(originals, &key);
@@ -1814,7 +1884,7 @@ struct Printer
 
     std::vector<TValue> originalentries(LuauObject* list)
     {
-        LuaTable* originals = originalsof(list, kListDocumentSlot);
+        LuaTable* originals = originalsof(list, kListParseSlot);
         std::vector<TValue> entries;
         for (int i = 1; originals && !ttisnil(luaH_getnum(originals, i)); ++i)
             entries.push_back(*luaH_getnum(originals, i));
@@ -1845,7 +1915,7 @@ struct Printer
         DocumentState* state = NULL;
         size_t begin = 0;
         size_t end = 0;
-        LuaTable* originals = originalsof(node, kDocumentSlot);
+        LuaTable* originals = originalsof(node, kParseSlot);
         if (!placeof(node, &state, &begin, &end))
             return false;
 
@@ -1891,17 +1961,18 @@ struct Printer
         return false;
     }
 
-    // The changes to the objects `document` built from `state`, from the Document's `originals`
-    const Changes& changesof(const DocumentState* state, LuauObject* document)
+    // The changes to the objects built from `parse`, from its `originals`
+    const Changes& changesof(LuauObject* parse)
     {
+        const DocumentState* state = stateof(parse);
+        LuauObject* document = objectvalue(member(parse, kParseDocumentSlot));
         auto known = changed.find(state);
         if (known != changed.end())
             return known->second;
 
-        LUAU_ASSERT(document->lclass == classof(library, extraclass(kExtraDocument)));
         Changes changes;
         luaL_checkstack(L, 3, "the syntax tree is nested too deeply");
-        pushtvalue(L, member(document, kDocOriginalsSlot));
+        pushtvalue(L, member(parse, kParseOriginalsSlot));
         lua_pushnil(L);
         while (lua_next(L, -2))
         {
@@ -1921,13 +1992,13 @@ struct Printer
     void addchange(Changes& changes, const DocumentState* state, LuauObject* document, const TValue* changedvalue)
     {
         LuauObject* placed = ttisobject(changedvalue) ? objectvalue(changedvalue) : NULL;
-        if (!placed || documentobject(library, placed, kDocumentSlot) != document)
+        if (!placed || documentobject(library, placed, kParseSlot) != document)
         {
             changes.elsewhere = true;
             return;
         }
 
-        // a node removed from the tree before an update is in the parse that update replaced
+        // an update moves the nodes in the tree onto a new parse, and leaves the ones removed from it on the old one
         DocumentState* where = NULL;
         size_t begin = 0;
         size_t end = 0;
@@ -1945,11 +2016,11 @@ struct Printer
             DocumentState* state = NULL;
             size_t begin = 0;
             size_t end = 0;
-            LuauObject* document = documentobject(library, list, kListDocumentSlot);
-            if (!document || !ttisobject(owner) || !placeof(objectvalue(owner), &state, &begin, &end))
+            LuauObject* parse = parseobject(library, list, kListParseSlot);
+            if (!parse || !ttisobject(owner) || !placeof(objectvalue(owner), &state, &begin, &end))
                 return true;
 
-            const Changes& changes = changesof(state, document);
+            const Changes& changes = changesof(parse);
             bool touched = changes.elsewhere;
             for (const auto& range : changes.ranges)
                 touched = touched || (range.first >= begin && range.second <= end);
@@ -2039,9 +2110,9 @@ struct Printer
         TValue nodevalue;
         setobjectvalue(L, &nodevalue, node);
         if (isclean(&nodevalue))
-            return state.source.substr(begin, end - begin);
+            return std::string(state.source.substr(begin, end - begin));
 
-        LuaTable* originals = originalsof(node, kDocumentSlot);
+        LuaTable* originals = originalsof(node, kParseSlot);
 
         std::vector<Edit> edits;
         for (uint32_t slot = kFirstFieldSlot; slot < node->lclass->numberofinstancemembers; ++slot)
@@ -2293,7 +2364,7 @@ struct Printer
         {
             return (isnamechar(left) && isnamechar(right)) || (left == '-' && right == '-');
         };
-        const std::string& source = state.source;
+        const std::string_view source = state.source;
         std::string out = text;
         if (begin > 0 && joins(source[begin - 1], text.front()))
             out = " " + out;
@@ -2312,7 +2383,7 @@ struct Printer
     bool haschanged(LuauObject* node, const char* name)
     {
         int slot = fieldslot(L, node->lclass, name);
-        LuaTable* originals = originalsof(node, kDocumentSlot);
+        LuaTable* originals = originalsof(node, kParseSlot);
         return slot >= 0 && !luaO_rawequalObj(member(node, slot), originalof(originals, slot));
     }
 
@@ -2509,7 +2580,7 @@ struct Printer
         size_t stop = start;
         while (stop < state.source.size() && (state.source[stop] == ' ' || state.source[stop] == '\t'))
             ++stop;
-        return state.source.substr(start, stop - start);
+        return std::string(state.source.substr(start, stop - start));
     }
 
     static size_t linestart(const DocumentState& state, size_t offset)
@@ -2537,7 +2608,7 @@ struct Printer
     {
         if (begins.size() < 2)
             return ", ";
-        std::string between = state.source.substr(ends[0], begins[1] - ends[0]);
+        std::string between(state.source.substr(ends[0], begins[1] - ends[0]));
         return between.find("--") == std::string::npos ? between : ", ";
     }
 
@@ -2880,7 +2951,7 @@ struct Query
 
     bool hasproperty(LuauObject* table)
     {
-        DocumentState* state = documentstate(library, table, kDocumentSlot);
+        DocumentState* state = documentstate(library, table, kParseSlot);
         const void* origin = originof(table, kOriginSlot);
         AstNode* node = builtfrom(state, library, table, origin) ? trustednode(state, origin) : nullptr;
         AstExprTable* constructor = node ? node->as<AstExprTable>() : nullptr;
@@ -2895,7 +2966,7 @@ struct Query
     // The path of a node its Document built: a Binding's, an expression's, or with `callee`, a Call's callee's
     bool pathof(LuauObject* node, bool callee, PathValue& path)
     {
-        DocumentState* state = documentstate(library, node, kDocumentSlot);
+        DocumentState* state = documentstate(library, node, kParseSlot);
         const void* origin = originof(node, kOriginSlot);
         if (!builtfrom(state, library, node, origin))
             return false;
@@ -2904,7 +2975,7 @@ struct Query
         if (added)
             state->retain();
         PathIndex& index = found->second;
-        index.root = state->result.root;
+        index.root = state->root;
         if (node->lclass == classof(library, kClass_Binding))
             return localpath(index, static_cast<const AstLocal*>(origin), path);
 
@@ -3200,8 +3271,8 @@ struct BarrenMarker
 static void preparepruning(LuauObject* document, Query& query, const char* method)
 {
     LibraryState* library = query.library;
-    DocumentState* state = document ? *static_cast<DocumentState**>(luaR_objectdata(document)) : NULL;
-    if (!state || !state->result.root)
+    DocumentState* state = document ? stateof(currentparse(document)) : NULL;
+    if (!state || !state->root)
         return;
 
     std::vector<bool> wanted;
@@ -3223,7 +3294,7 @@ static void preparepruning(LuauObject* document, Query& query, const char* metho
 
     // A changed object that moved to another document can't be placed in this one's source
     Printer printer{query.L, library, method, {}};
-    const Printer::Changes& changes = printer.changesof(state, document);
+    const Printer::Changes& changes = printer.changesof(currentparse(document));
     if (changes.elsewhere)
         return;
 
@@ -3233,7 +3304,7 @@ static void preparepruning(LuauObject* document, Query& query, const char* metho
     std::sort(changed.begin(), changed.end());
 
     BarrenMarker marker{query.L, library, *state, wanted, changed, query.barren, {}};
-    marker.mark(state->result.root);
+    marker.mark(state->root);
     query.prune = true;
 }
 
@@ -3563,7 +3634,7 @@ static int node_query(lua_State* L)
     Query query{L, library};
     startquery(L, query, "Node:query");
     if (!query.comments)
-        preparepruning(documentobject(library, node, kDocumentSlot), query, "Node:query");
+        preparepruning(documentobject(library, node, kParseSlot), query, "Node:query");
     query.seen.insert(node);
     query.children(node, 0);
     return pushquery(L);
@@ -3644,7 +3715,7 @@ static int comment_location(lua_State* L)
 {
     LibraryState* library = librarystate(L);
     LuauObject* comment = luaR_checknativeself(L, classof(library, extraclass(kExtraComment)), "location");
-    const Location* location = locationof(library, comment, kCommentDocumentSlot, kCommentOriginSlot);
+    const Location* location = locationof(library, comment, kCommentParseSlot, kCommentOriginSlot);
     if (!location)
         luaL_error(L, "Comment:location: this comment wasn't parsed from source, so it has no location");
     return pushlocation(L, library, *location);
@@ -3705,7 +3776,7 @@ static int syntaxerror_location(lua_State* L)
 {
     LibraryState* library = librarystate(L);
     LuauObject* error = luaR_checknativeself(L, classof(library, extraclass(kExtraSyntaxError)), "location");
-    const Location* location = locationof(library, error, kErrorDocumentSlot, kErrorOriginSlot);
+    const Location* location = locationof(library, error, kErrorParseSlot, kErrorOriginSlot);
     if (!location)
         luaL_error(L, "SyntaxError:location: this error has no location");
     return pushlocation(L, library, *location);
@@ -3723,7 +3794,7 @@ static int nodelist_init(lua_State* L)
     return 0;
 }
 
-static void releasedocument(lua_State* L, void* data)
+static void releaseparse(lua_State* L, void* data)
 {
     DocumentState* state = *static_cast<DocumentState**>(data);
     if (state)
@@ -3737,10 +3808,7 @@ static int refuseconstruction(lua_State* L)
 
 static LuauObject* checkdocument(lua_State* L, LibraryState* library, const char* method)
 {
-    LuauObject* document = luaR_checknativeself(L, classof(library, extraclass(kExtraDocument)), method);
-    if (!*static_cast<DocumentState**>(luaR_objectdata(document)))
-        luaL_error(L, "Document:%s: this document has no source", method);
-    return document;
+    return luaR_checknativeself(L, classof(library, extraclass(kExtraDocument)), method);
 }
 
 // `doc:source()`: the document's code as it is now, with every change made to its tree
@@ -3748,7 +3816,7 @@ static int document_source(lua_State* L)
 {
     LibraryState* library = librarystate(L);
     LuauObject* document = checkdocument(L, library, "source");
-    DocumentState* state = *static_cast<DocumentState**>(luaR_objectdata(document));
+    DocumentState* state = stateof(currentparse(document));
     const TValue* root = member(document, kDocRootSlot);
     if (!isnode(library, root))
     {
@@ -3797,22 +3865,26 @@ static int document_requires(lua_State* L)
 */
 
 // defined with ast.parse below
-static LuauObject* pushdocument(lua_State* L, LibraryState* library, DocumentState* state);
-static void pusherrors(lua_State* L, LibraryState* library, int documentindex);
-static DocumentState* newstate(lua_State* L, int sourceidx);
+static LuauObject* pushdocument(lua_State* L, LibraryState* library, int sourceindex);
+static void pushoriginals(lua_State* L);
+static void pusherrors(lua_State* L, LibraryState* library, LuauObject* document, const std::vector<ParseError>& errors);
+static std::vector<ParseError> parsedocument(lua_State* L, DocumentState& state);
 
-// The options the library parses with, which let the host's interrupt stop the parse. An error can't unwind through the
-// parser, so the interrupt runs in a protected call: its error stops the parse and stays on the stack for `finish`.
+// The options the library parses with, which let the host's interrupt or memory limit stop the parse. An error can't
+// unwind through the parser, so the interrupt runs in a protected call: its error stops the parse and stays on the stack
+// for `finish`.
 struct StoppableParse
 {
     lua_State* L;
+    DocumentState& state;
     CompileBudget budget;
 
-    explicit StoppableParse(lua_State* L)
+    StoppableParse(lua_State* L, DocumentState& state)
         : L(L)
+        , state(state)
     {
         budget.callback = interrupted;
-        budget.context = L;
+        budget.context = this;
         budget.nextCheck = budget.interval;
     }
 
@@ -3823,14 +3895,14 @@ struct StoppableParse
         options.storeCstData = true;
         options.noErrorLimit = true;
         options.language = Language::Luwu;
-        if (L->global->cb.interrupt)
-            options.budget = &budget;
+        options.budget = &budget;
         return options;
     }
 
     // Raises the error that stopped the parse, if one did
     void finish()
     {
+        state.checkmemory(L);
         if (budget.stopped)
             lua_error(L);
     }
@@ -3845,7 +3917,12 @@ private:
 
     static int interrupted(void* context, unsigned long long)
     {
-        return lua_cpcall(static_cast<lua_State*>(context), callinterrupt, NULL) != LUA_OK;
+        StoppableParse* parse = static_cast<StoppableParse*>(context);
+        if (parse->state.allocator.failed())
+            return true;
+        if (!parse->L->global->cb.interrupt)
+            return false;
+        return lua_cpcall(parse->L, callinterrupt, NULL) != LUA_OK;
     }
 };
 
@@ -3855,10 +3932,9 @@ struct Rebinder
 {
     lua_State* L;
     LibraryState* library;
-    // the Document being updated, and the parse it's moving to
-    TValue document;
-    DocumentState* state;
-    // its new identity table and the originals table the walk updates
+    // the Parse the Document is moving to
+    TValue parse;
+    // its new identity table and originals table, which the walk fills
     LuaTable* nodes;
     LuaTable* originals;
     // The walk runs twice. The first checks that every object has a match in the new parse and changes nothing, so a
@@ -3942,7 +4018,7 @@ struct Rebinder
             if (!ttisobject(comment))
                 return;
             setmember(L, objectvalue(comment), kCommentOwnerSlot, &owner);
-            setmember(L, objectvalue(comment), kCommentDocumentSlot, &document);
+            setmember(L, objectvalue(comment), kCommentParseSlot, &parse);
         };
         const TValue* above = member(holder, 0);
         for (int i = 1; ttistable(above) && !ttisnil(luaH_getnum(hvalue(above), i)); ++i)
@@ -3962,7 +4038,7 @@ struct Rebinder
         {
             TValue oldvalue;
             setobjectvalue(L, &oldvalue, old);
-            setmember(L, old, kDocumentSlot, &document);
+            setmember(L, old, kParseSlot, &parse);
             setmember(L, old, kOriginSlot, member(fresh, kOriginSlot));
             put(nodes, member(fresh, kOriginSlot), &oldvalue);
             comments(old, fresh);
@@ -4033,7 +4109,7 @@ struct Rebinder
         LuaTable* values = NULL;
         if (write)
         {
-            setmember(L, old, kListDocumentSlot, &document);
+            setmember(L, old, kListParseSlot, &parse);
             values = snapshot(old);
         }
 
@@ -4053,41 +4129,40 @@ static int document_update(lua_State* L)
 {
     LibraryState* library = librarystate(L);
     LuauObject* document = checkdocument(L, library, "update");
-    DocumentState* old = *static_cast<DocumentState**>(luaR_objectdata(document));
+    LuauObject* old = currentparse(document);
     const TValue* root = member(document, kDocRootSlot);
     if (!isnode(library, root))
         return 0;
 
     Printer printer{L, library, "Document:update", {}};
-    std::string text = printer.documenttext(objectvalue(root), *old);
+    std::string text = printer.documenttext(objectvalue(root), *stateof(old));
 
     // the new parse, built into a scratch Document whose objects are only read
     lua_pushlstring(L, text.data(), text.size());
-    DocumentState* state = newstate(L, lua_gettop(L));
-    lua_pop(L, 1);
-    LuauObject* scratch = pushdocument(L, library, state);
-    int scratchindex = lua_gettop(L);
-    StoppableParse parse(L);
-    state->result = Parser::parse(state->source.data(), state->source.size(), state->names, state->allocator, parse.options());
-    parse.finish();
-    bool replaced = *static_cast<DocumentState**>(luaR_objectdata(document)) != old || !isnode(library, root);
+    LuauObject* scratch = pushdocument(L, library, lua_gettop(L));
+    LuauObject* parse = currentparse(scratch);
+    DocumentState* state = stateof(parse);
+    std::vector<ParseError> errors = parsedocument(L, *state);
+    bool replaced = currentparse(document) != old || !isnode(library, root);
     if (replaced)
         luaL_error(L, "Document:update: the host's interrupt changed the document while it was updating");
-    attachcomments(*state);
-    Builder b(L, scratchindex);
-    pushValue(b, state->result.root);
+
+    pushtvalue(L, member(scratch, kDocParseSlot));
+    Builder b(L, -1);
+    pushValue(b, state->root);
     setmember(L, scratch, kDocRootSlot, L->top - 1);
     lua_pop(L, 1);
 
-    luaL_checkstack(L, 1, "the syntax tree is nested too deeply");
+    luaL_checkstack(L, 3, "the syntax tree is nested too deeply");
     lua_newtable(L);
     int nodesindex = lua_gettop(L);
+    pushoriginals(L);
+    int originalsindex = lua_gettop(L);
 
-    // The objects in the tree get new originals. Objects taken out of it keep the originals from the parse that built
-    // them. Printing reads those when Luwu code puts the objects back.
-    LuaTable* originals = hvalue(member(document, kDocOriginalsSlot));
-    Rebinder rebinder{L, library, {}, state, hvalue(luaA_toobject(L, nodesindex)), originals};
-    setobjectvalue(L, &rebinder.document, document);
+    // The objects in the tree get new originals. Objects taken out of it keep the parse that built them, with its
+    // originals. Printing reads those when Luwu code puts the objects back.
+    Rebinder rebinder{L, library, {}, hvalue(luaA_toobject(L, nodesindex)), hvalue(luaA_toobject(L, originalsindex))};
+    setobjectvalue(L, &rebinder.parse, parse);
     if (!isnode(library, member(scratch, kDocRootSlot)))
         rebinder.fail("root");
     rebinder.node(objectvalue(root), objectvalue(member(scratch, kDocRootSlot)), "root", 0);
@@ -4096,19 +4171,19 @@ static int document_update(lua_State* L)
 
     rebinder.connect();
 
-    // the Document moves to the new parse; the old one lives on for nodes that were removed from the tree
-    state->retain();
-    state->retired.push_back(old);
-    *static_cast<DocumentState**>(luaR_objectdata(document)) = state;
-    setmember(L, document, kDocNodesSlot, luaA_toobject(L, nodesindex));
-    lua_pushlstring(L, state->source.data(), state->source.size());
-    setmember(L, document, kDocOriginalTextSlot, L->top - 1);
+    // The Document moves to the new parse. Nodes removed from the tree still hold the old one, whose identity table is
+    // emptied because it holds the nodes that moved.
+    lua_newtable(L);
+    setmember(L, old, kParseNodesSlot, L->top - 1);
     lua_pop(L, 1);
-
     TValue documentvalue;
     setobjectvalue(L, &documentvalue, document);
-    pushtvalue(L, &documentvalue);
-    pusherrors(L, library, lua_gettop(L));
+    setmember(L, parse, kParseDocumentSlot, &documentvalue);
+    setmember(L, parse, kParseNodesSlot, luaA_toobject(L, nodesindex));
+    setmember(L, parse, kParseOriginalsSlot, luaA_toobject(L, originalsindex));
+    setmember(L, document, kDocParseSlot, &rebinder.parse);
+    setmember(L, document, kDocOriginalTextSlot, member(scratch, kDocOriginalTextSlot));
+    pusherrors(L, library, document, errors);
     setmember(L, document, kDocErrorsSlot, L->top - 1);
     lua_settop(L, 1);
     return 0;
@@ -4136,13 +4211,11 @@ static int document_query(lua_State* L)
     query.visit(&root, 0);
     lua_settop(L, 1);
     lua_newtable(L);
-    TValue documentvalue;
-    setobjectvalue(L, &documentvalue, document);
-    pushtvalue(L, &documentvalue);
+    pushtvalue(L, member(document, kDocParseSlot));
     Builder b(L, -1);
     TValue nothing;
     setnilvalue(&nothing);
-    const std::vector<Comment>& all = b.state->result.commentLocations;
+    const ArenaVector<Comment>& all = b.state->commentlocations;
     for (size_t i = 0; i < all.size(); ++i)
     {
         pushcomment(b, i, &nothing);
@@ -4227,14 +4300,19 @@ static int query_iter(lua_State* L)
 static const uint16_t kPrivate = LBC_CLASSMEMBER_PRIVATE;
 static const uint16_t kConst = LBC_CLASSMEMBER_CONST;
 
-static void addclass(lua_State* L, LibraryState* library, ClassId id, LuauClass* classdef)
+// Records the class on top of the stack and anchors it against collection, since the library's table can be changed
+static void anchorclass(lua_State* L, LibraryState* library, ClassId id, LuauClass* classdef)
 {
     library->classes[id] = classdef;
-    // anchors the class against collection, since the library's table can be changed
     lua_getfield(L, LUA_REGISTRYINDEX, kClassesKey);
     lua_pushvalue(L, -2);
     lua_rawseti(L, -2, id + 1);
     lua_pop(L, 1);
+}
+
+static void addclass(lua_State* L, LibraryState* library, ClassId id, LuauClass* classdef)
+{
+    anchorclass(L, library, id, classdef);
     lua_setfield(L, -2, getstr(classdef->name));
 }
 
@@ -4389,7 +4467,7 @@ static int document_tostring(lua_State* L)
 {
     LibraryState* library = librarystate(L);
     LuauObject* document = checkdocument(L, library, "__tostring");
-    DocumentState* state = *static_cast<DocumentState**>(luaR_objectdata(document));
+    DocumentState* state = stateof(currentparse(document));
     int lines = int(state->lineoffsets.size());
     int errors = countof(member(document, kDocErrorsSlot));
     std::string text = "Document (" + plural(lines, "line");
@@ -4456,7 +4534,7 @@ static int comment_tostring(lua_State* L)
     const TValue* text = member(comment, kCommentTextSlot);
     std::string body = std::string(ttisstring(prefix) ? svalue(prefix) : "--") + (ttisstring(text) ? svalue(text) : "");
     std::string firstline = body.substr(0, body.find('\n'));
-    const Location* location = locationof(library, comment, kCommentDocumentSlot, kCommentOriginSlot);
+    const Location* location = locationof(library, comment, kCommentParseSlot, kCommentOriginSlot);
     return pushstring(L, "Comment" + where(location) + ": " + firstline);
 }
 
@@ -4478,7 +4556,7 @@ static int syntaxerror_tostring(lua_State* L)
     LibraryState* library = librarystate(L);
     LuauObject* error = luaR_checknativeself(L, classof(library, extraclass(kExtraSyntaxError)), "__tostring");
     const TValue* message = member(error, kErrorMessageSlot);
-    const Location* location = locationof(library, error, kErrorDocumentSlot, kErrorOriginSlot);
+    const Location* location = locationof(library, error, kErrorParseSlot, kErrorOriginSlot);
     return pushstring(L, "SyntaxError" + where(location) + ": " + (ttisstring(message) ? svalue(message) : ""));
 }
 
@@ -4511,8 +4589,7 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"root", NULL, kConst, NULL, false},
         {"errors", NULL, kConst, NULL, false},
         {"original", NULL, kConst, NULL, false},
-        {"nodes", NULL, kPrivate, NULL, false},
-        {"originals", NULL, kPrivate, NULL, false},
+        {"parse", NULL, kPrivate, NULL, false},
         {"source", document_source, 0, NULL, false},
         {"update", document_update, 0, NULL, false},
         {"query", document_query, 0, NULL, false},
@@ -4520,8 +4597,17 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"__tostring", document_tostring, 0, NULL, false},
     };
     LuauClass* document = luaR_newnativeclass(L, "Document", kDocumentMembers, membercount(kDocumentMembers), refuseconstruction);
-    luaR_setclassnativedata(document, sizeof(DocumentState*), releasedocument);
     addclass(L, library, extraclass(kExtraDocument), document);
+
+    static const luaR_NativeMember kParseMembers[] = {
+        {"document", NULL, kPrivate, NULL, false},
+        {"nodes", NULL, kPrivate, NULL, false},
+        {"originals", NULL, kPrivate, NULL, false},
+    };
+    LuauClass* parse = luaR_newnativeclass(L, "Parse", kParseMembers, membercount(kParseMembers), refuseconstruction);
+    luaR_setclassnativedata(parse, sizeof(DocumentState*), releaseparse);
+    anchorclass(L, library, extraclass(kExtraParse), parse);
+    lua_pop(L, 1);
 
     static const luaR_NativeMember kCommentsMembers[] = {
         {"above", NULL, 0, NULL, false},
@@ -4619,34 +4705,81 @@ static void checkresults(lua_State* L, const char* function)
         luaL_error(L, "%s needs the result library for its Ok and Err: open it (luaopen_result) before the ast library", function);
 }
 
-// Pushes a new Document object holding `state`, whose reference it takes
-static LuauObject* pushdocument(lua_State* L, LibraryState* library, DocumentState* state)
+// Pushes an empty table for a Parse's `originals`, with weak keys
+static void pushoriginals(lua_State* L)
 {
-    LuauObject* document = pushnewobject(L, classof(library, extraclass(kExtraDocument)));
-    *static_cast<DocumentState**>(luaR_objectdata(document)) = state;
-    lua_newtable(L);
-    setmember(L, document, kDocNodesSlot, L->top - 1);
-    lua_pop(L, 1);
-    lua_pushlstring(L, state->source.data(), state->source.size());
-    setmember(L, document, kDocOriginalTextSlot, L->top - 1);
-    lua_pop(L, 1);
-
     lua_newtable(L);
     lua_createtable(L, 0, 1);
     lua_pushliteral(L, "k");
     lua_setfield(L, -2, "__mode");
     lua_setmetatable(L, -2);
-    setmember(L, document, kDocOriginalsSlot, L->top - 1);
+}
+
+// Pushes a new Document whose Parse holds the source at `sourceindex`, not parsed yet
+static LuauObject* pushdocument(lua_State* L, LibraryState* library, int sourceindex)
+{
+    size_t length = 0;
+    const char* source = luaL_checklstring(L, sourceindex, &length);
+    luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
+
+    LuauObject* document = pushnewobject(L, classof(library, extraclass(kExtraDocument)));
+    setmember(L, document, kDocOriginalTextSlot, luaA_toobject(L, sourceindex));
+
+    LuauObject* parse = pushnewobject(L, classof(library, extraclass(kExtraParse)));
+    setmember(L, parse, kParseDocumentSlot, L->top - 2);
+    lua_newtable(L);
+    setmember(L, parse, kParseNodesSlot, L->top - 1);
     lua_pop(L, 1);
+    pushoriginals(L);
+    setmember(L, parse, kParseOriginalsSlot, L->top - 1);
+    lua_pop(L, 1);
+
+    DocumentState* state = new DocumentState(L);
+    *static_cast<DocumentState**>(luaR_objectdata(parse)) = state;
+    setmember(L, document, kDocParseSlot, L->top - 1);
+    lua_pop(L, 1);
+
+    // the lexer reads the byte after the source
+    char* text = static_cast<char*>(state->allocator.allocate(length + 1));
+    memcpy(text, source, length);
+    text[length] = 0;
+    state->source = std::string_view(text, length);
+    computelineoffsets(*state);
+    state->checkmemory(L);
     return document;
 }
 
-// Pushes a table of the SyntaxError objects for the parse's errors
-static void pusherrors(lua_State* L, LibraryState* library, int documentindex)
+// Moves what the library reads from the parser's result into the parse's arena, and gives the syntax errors, which
+// pusherrors turns into objects. Raises the error that stopped the parse, if one did.
+template<typename Result>
+static std::vector<ParseError> keepresult(DocumentState& state, StoppableParse& parse, Result& result)
 {
-    LuauObject* document = objectvalue(luaA_toobject(L, documentindex));
-    DocumentState* state = *static_cast<DocumentState**>(luaR_objectdata(document));
-    const std::vector<ParseError>& errors = state->result.errors;
+    parse.finish();
+    state.commentlocations.assign(result.commentLocations.begin(), result.commentLocations.end());
+    state.cst.fill(state.allocator, result.cstNodeMap);
+    state.checkmemory(parse.L);
+    return std::move(result.errors);
+}
+
+// Parses `state`'s source as a module
+static std::vector<ParseError> parsedocument(lua_State* L, DocumentState& state)
+{
+    StoppableParse parse(L, state);
+    AstNameTable names(state.allocator);
+    ParseResult result = Parser::parse(state.source.data(), state.source.size(), names, state.allocator, parse.options());
+    std::vector<ParseError> errors = keepresult(state, parse, result);
+    state.root = result.root;
+    attachcomments(state);
+    state.checkmemory(L);
+    return errors;
+}
+
+// Pushes a table of SyntaxError objects for `errors`, the ones `document`'s current parse gave
+static void pusherrors(lua_State* L, LibraryState* library, LuauObject* document, const std::vector<ParseError>& errors)
+{
+    DocumentState* state = stateof(currentparse(document));
+    // reserved once, since the origins point to the entries
+    state->errorlocations.reserve(errors.size());
     lua_createtable(L, int(errors.size()), 0);
     for (size_t i = 0; i < errors.size(); ++i)
     {
@@ -4654,47 +4787,38 @@ static void pusherrors(lua_State* L, LibraryState* library, int documentindex)
         lua_pushstring(L, errors[i].getMessage().c_str());
         setmember(L, error, kErrorMessageSlot, L->top - 1);
         lua_pop(L, 1);
-        setmember(L, error, kErrorDocumentSlot, luaA_toobject(L, documentindex));
+        setmember(L, error, kErrorParseSlot, member(document, kDocParseSlot));
+
+        state->errorlocations.push_back(errors[i].getLocation());
+        Location* location = &state->errorlocations.back();
         TValue origin;
-        setpvalue(&origin, const_cast<ParseError*>(&errors[i]), 0);
+        setpvalue(&origin, location, 0);
         setmember(L, error, kErrorOriginSlot, &origin);
-        state->origins[&errors[i]] = {errors[i].getLocation()};
+        state->origins[location] = {*location};
+        state->checkmemory(L);
         lua_rawseti(L, -2, int(i + 1));
     }
-}
-
-static DocumentState* newstate(lua_State* L, int sourceidx)
-{
-    size_t length = 0;
-    const char* source = luaL_checklstring(L, sourceidx, &length);
-    DocumentState* state = new DocumentState();
-    state->source.assign(source, length);
-    computelineoffsets(*state);
-    return state;
 }
 
 static int ast_parse(lua_State* L)
 {
     checkresults(L, "ast.parse");
     LibraryState* library = librarystate(L);
-    DocumentState* state = newstate(L, 1);
-    LuauObject* document = pushdocument(L, library, state);
+    LuauObject* document = pushdocument(L, library, 1);
     int documentindex = lua_gettop(L);
+    DocumentState* state = stateof(currentparse(document));
+    std::vector<ParseError> errors = parsedocument(L, *state);
 
-    StoppableParse parse(L);
-    state->result = Parser::parse(state->source.data(), state->source.size(), state->names, state->allocator, parse.options());
-    parse.finish();
-    attachcomments(*state);
-
-    Builder b(L, documentindex);
-    pushValue(b, state->result.root);
+    pushtvalue(L, member(document, kDocParseSlot));
+    Builder b(L, -1);
+    pushValue(b, state->root);
     setmember(L, document, kDocRootSlot, L->top - 1);
-    lua_pop(L, 1);
-    pusherrors(L, library, documentindex);
+    lua_pop(L, 2);
+    pusherrors(L, library, document, errors);
     setmember(L, document, kDocErrorsSlot, L->top - 1);
     lua_pop(L, 1);
 
-    if (state->result.errors.empty())
+    if (errors.empty())
         lua_pushresultok(L, documentindex);
     else
         lua_pushresulterr(L, documentindex);
@@ -4705,22 +4829,20 @@ static int ast_expr(lua_State* L)
 {
     checkresults(L, "ast.expr");
     LibraryState* library = librarystate(L);
-    DocumentState* state = newstate(L, 1);
-    pushdocument(L, library, state);
-    int documentindex = lua_gettop(L);
+    LuauObject* document = pushdocument(L, library, 1);
+    DocumentState* state = stateof(currentparse(document));
 
-    StoppableParse parse(L);
+    StoppableParse parse(L, *state);
+    AstNameTable names(state->allocator);
     ParseNodeResult<AstExpr> parsed =
-        Parser::parseExpr(state->source.data(), state->source.size(), state->names, state->allocator, parse.options());
-    parse.finish();
-    state->result.root = NULL;
-    state->result.errors = std::move(parsed.errors);
-    state->result.commentLocations = std::move(parsed.commentLocations);
+        Parser::parseExpr(state->source.data(), state->source.size(), names, state->allocator, parse.options());
+    std::vector<ParseError> errors = keepresult(*state, parse, parsed);
 
-    Builder b(L, documentindex);
+    pushtvalue(L, member(document, kDocParseSlot));
+    Builder b(L, -1);
     pushValue(b, parsed.root);
     int nodeindex = lua_gettop(L);
-    if (state->result.errors.empty())
+    if (errors.empty())
     {
         lua_pushresultok(L, nodeindex);
         return 1;
@@ -4728,7 +4850,7 @@ static int ast_expr(lua_State* L)
 
     LuauObject* fragment = pushnewobject(L, classof(library, extraclass(kExtraFragment)));
     setmember(L, fragment, 0, luaA_toobject(L, nodeindex));
-    pusherrors(L, library, documentindex);
+    pusherrors(L, library, document, errors);
     setmember(L, fragment, 1, L->top - 1);
     lua_pop(L, 1);
     lua_pushresulterr(L, -1);

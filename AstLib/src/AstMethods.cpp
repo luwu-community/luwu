@@ -35,7 +35,7 @@ static bool isidentifier(Builder& b, LuauObject* self)
 // The root of the parse a Builder reads
 static AstStatBlock* rootof(Builder& b)
 {
-    return b.state->result.root;
+    return b.state->root;
 }
 
 // Pushes a table of the objects for `nodes`
@@ -64,7 +64,7 @@ struct InitializerIndexer : AstVisitor
         return false;
     }
 
-    std::unordered_map<const AstLocal*, DocumentState::Declaration>* declarations = nullptr;
+    ArenaMap<const AstLocal*, DocumentState::Declaration>* declarations = nullptr;
 
     bool visit(AstStatLocal* node) override
     {
@@ -97,7 +97,7 @@ static AstExpr* valueat(AstStatLocal* declaration, size_t index)
 // several values, or a destructuring pattern declared it
 static AstExpr* initializerof(DocumentState& state, const AstLocal* local)
 {
-    if (!state.result.root || !local)
+    if (!state.root || !local)
         return nullptr;
 
     // the first lookup indexes every declaration in the parse, so a query over many locals walks the tree once
@@ -105,7 +105,7 @@ static AstExpr* initializerof(DocumentState& state, const AstLocal* local)
     {
         InitializerIndexer indexer;
         indexer.declarations = &state.declarations;
-        state.result.root->visit(&indexer);
+        state.root->visit(&indexer);
         state.declarationsindexed = true;
     }
 

@@ -38,8 +38,8 @@ enum class ModifierRank
 template<typename T>
 const T* cstnode(const DocumentState& state, AstNode* node)
 {
-    CstNode* const* found = state.result.cstNodeMap.find(node);
-    return found && *found ? (*found)->as<T>() : nullptr;
+    CstNode* found = state.cst.find(node);
+    return found ? found->as<T>() : nullptr;
 }
 
 // The position `member` of the CST node of `node` keeps, or nullopt when there's no CST node

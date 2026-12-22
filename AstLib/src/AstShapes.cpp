@@ -70,8 +70,8 @@ static const T* keep(Builder& b, const T& value)
 template<typename T>
 static const T* cstof(Builder& b, AstNode* node)
 {
-    CstNode** found = b.state->result.cstNodeMap.find(node);
-    return found && *found ? (*found)->as<T>() : nullptr;
+    CstNode* found = b.state->cst.find(node);
+    return found ? found->as<T>() : nullptr;
 }
 
 bool ishiddenlocal(const AstLocal* local)

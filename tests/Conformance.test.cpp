@@ -6321,6 +6321,87 @@ TEST_CASE("AstLibraryInterrupts")
     );
 }
 
+// Luwu ast library: a parse's memory counts toward the host's limit, and a replaced parse is collected
+TEST_CASE("AstLibraryMemory")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuAstLibrary, true},
+    };
+
+    struct Budget
+    {
+        size_t used = 0;
+        double limit = HUGE_VAL;
+    };
+    static Budget budget;
+    budget = Budget();
+
+    auto limitedtotal = [](void* ud, void* ptr, size_t osize, size_t nsize) -> void*
+    {
+        Budget* budget = static_cast<Budget*>(ud);
+        if (nsize == 0)
+        {
+            budget->used -= osize;
+            free(ptr);
+            return nullptr;
+        }
+        if (nsize > osize && double(budget->used + (nsize - osize)) > budget->limit)
+            return nullptr;
+        void* block = realloc(ptr, nsize);
+        if (block)
+            budget->used += nsize - osize;
+        return block;
+    };
+
+    runConformance(
+        "ast_memory.luwu",
+        [](lua_State* L)
+        {
+            lua_pop(L, luaopen_ast(L));
+            lua_pushcfunction(
+                L,
+                [](lua_State* L) -> int
+                {
+                    lua_pushnumber(L, double(budget.used));
+                    return 1;
+                },
+                "used"
+            );
+            lua_setglobal(L, "used");
+            lua_pushcfunction(
+                L,
+                [](lua_State* L) -> int
+                {
+                    budget.limit = luaL_checknumber(L, 1);
+                    return 0;
+                },
+                "limit"
+            );
+            lua_setglobal(L, "limit");
+            lua_pushcfunction(
+                L,
+                [](lua_State* L) -> int
+                {
+                    lua_gc(L, LUA_GCCOLLECT, 0);
+                    return 0;
+                },
+                "collect"
+            );
+            lua_setglobal(L, "collect");
+        },
+        nullptr,
+        lua_newstate(limitedtotal, &budget)
+    );
+
+    // closing the state gave back every page
+    CHECK(budget.used == 0);
+}
+
 // Luwu ast library: every kind of node, the syntax of feature flags included
 TEST_CASE("AstLibrarySyntax")
 {
