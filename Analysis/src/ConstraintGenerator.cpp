@@ -3741,31 +3741,52 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatMatch* matc
     ScopePtr matchScope = childScope(match, scope);
     checkMatchSubject(matchScope, match->subject);
 
-    ControlFlow flow = visitMatchArms(matchScope, match, 0);
+    ControlFlow flow = visitMatchArms(matchScope, match);
 
     scope->inheritRefinements(matchScope);
     scope->inheritAssignments(matchScope);
     return flow;
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `match->arms[index]` and the arms after it. A value no arm
-// matches runs nothing.
-ControlFlow ConstraintGenerator::visitMatchArms(const ScopePtr& scope, AstStatMatch* match, size_t index)
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm and the arms after it are checked like an `if`
+// and its `else`. A value no arm matches runs nothing. This loops over the arms because recursing once per arm overflows the
+// stack on a long `match`.
+ControlFlow ConstraintGenerator::visitMatchArms(const ScopePtr& scope, AstStatMatch* match)
 {
-    if (index == match->arms.size)
-        return ControlFlow::None;
+    struct Branch
+    {
+        ScopePtr scope;
+        BranchScopes then;
+        ScopePtr rest;
+        ControlFlow thencf;
+    };
 
-    const AstMatchArm& arm = match->arms.data[index];
-    if (!arm.condition)
-        return visit(scope, arm.body);
+    std::vector<Branch> branches;
+    ScopePtr armScope = scope;
+    ControlFlow flow = ControlFlow::None;
 
-    BranchScopes then = checkMatchArmCondition(scope, arm, arm.body);
-    ScopePtr rest = matchRestScope(scope, match->arms, index, match->location, then.refinement);
+    for (size_t index = 0; index < match->arms.size; ++index)
+    {
+        const AstMatchArm& arm = match->arms.data[index];
+        if (!arm.condition)
+        {
+            flow = visit(armScope, arm.body);
+            break;
+        }
 
-    ControlFlow thencf = visit(then.body, arm.body);
-    ControlFlow restcf = visitMatchArms(rest, match, index + 1);
+        BranchScopes then = checkMatchArmCondition(armScope, arm, arm.body);
+        ScopePtr rest = matchRestScope(armScope, match->arms, index, match->location, then.refinement);
+        ControlFlow thencf = visit(then.body, arm.body);
 
-    return joinBranches(scope, then, rest, thencf, restcf);
+        branches.push_back({armScope, std::move(then), rest, thencf});
+        armScope = std::move(rest);
+    }
+
+    // The last arm joins first: each join adds what the later arms did to the scope the arm before them reads
+    for (auto branch = branches.rbegin(); branch != branches.rend(); ++branch)
+        flow = joinBranches(branch->scope, branch->then, branch->rest, branch->thencf, flow);
+
+    return flow;
 }
 
 void ConstraintGenerator::resolveGenericDefaultParameters(const ScopePtr& defnScope, AstStatTypeAlias* alias, const TypeFun& fun)
@@ -5863,35 +5884,58 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprMatch* match,
     ScopePtr matchScope = childScope(match, scope);
     checkMatchSubject(matchScope, match->subject);
 
-    Inference result = checkMatchArms(matchScope, match, 0, expectedType);
+    Inference result = checkMatchArms(matchScope, match, expectedType);
 
     scope->inheritAssignments(matchScope);
     return result;
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the union of `match->arms[index]`'s value and the values of
-// the arms after it
-Inference ConstraintGenerator::checkMatchArms(const ScopePtr& scope, AstExprMatch* match, size_t index, std::optional<TypeId> expectedType)
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the union of each arm's value and the union of the values
+// of the arms after it. This loops over the arms because recursing once per arm overflows the stack on a long `match`.
+Inference ConstraintGenerator::checkMatchArms(const ScopePtr& scope, AstExprMatch* match, std::optional<TypeId> expectedType)
 {
-    if (index == match->arms.size)
-        return Inference{builtinTypes->neverType};
+    struct Branch
+    {
+        ScopePtr scope;
+        TypeId thenType;
+        ScopePtr rest;
+    };
 
-    const AstMatchArm& arm = match->arms.data[index];
-    if (!arm.condition)
-        return check(scope, arm.value, expectedType);
+    std::vector<Branch> branches;
+    ScopePtr armScope = scope;
+    TypeId result = builtinTypes->neverType;
 
-    BranchScopes then = checkMatchArmCondition(scope, arm, arm.value);
-    TypeId thenType = check(then.body, arm.value, expectedType).ty;
-    scope->inheritAssignments(then.body);
+    for (size_t index = 0; index < match->arms.size; ++index)
+    {
+        const AstMatchArm& arm = match->arms.data[index];
+        if (!arm.condition)
+        {
+            result = check(armScope, arm.value, expectedType).ty;
+            break;
+        }
 
-    if (index + 1 == match->arms.size)
-        return Inference{thenType};
+        BranchScopes then = checkMatchArmCondition(armScope, arm, arm.value);
+        TypeId thenType = check(then.body, arm.value, expectedType).ty;
+        armScope->inheritAssignments(then.body);
 
-    ScopePtr rest = matchRestScope(scope, match->arms, index, match->location, then.refinement);
-    TypeId restType = checkMatchArms(rest, match, index + 1, expectedType).ty;
-    scope->inheritAssignments(rest);
+        if (index + 1 == match->arms.size)
+        {
+            result = thenType;
+            break;
+        }
 
-    return Inference{makeUnion(scope, match->location, thenType, restType)};
+        ScopePtr rest = matchRestScope(armScope, match->arms, index, match->location, then.refinement);
+        branches.push_back({armScope, thenType, rest});
+        armScope = std::move(rest);
+    }
+
+    for (auto branch = branches.rbegin(); branch != branches.rend(); ++branch)
+    {
+        branch->scope->inheritAssignments(branch->rest);
+        result = makeUnion(branch->scope, match->location, branch->thenType, result);
+    }
+
+    return Inference{result};
 }
 
 // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): a `do` expression's type is the union of what its `give`s give. One

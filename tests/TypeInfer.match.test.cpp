@@ -9,6 +9,10 @@
 
 #include "ScopedFlags.h"
 
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
+
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(LuwuIfLocal)
 LUAU_FASTFLAG(LuwuDoExpr)
@@ -979,5 +983,61 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "syntax_errors_carry_their_quick_fixes")
     CHECK_EQ(error->fixes[0].title, "Add a left operand");
     CHECK_EQ(error->fixes[0].replacement, "foo ");
 }
+
+#if !defined(_WIN32)
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match` can have more arms than the type checker could
+// visit by recursing once per arm. The small stack makes a few thousand arms enough to show it.
+TEST_CASE_FIXTURE(BuiltinsFixture, "many_match_arms_dont_overflow_the_stack")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+    };
+
+    constexpr int kArmCount = 8000;
+    constexpr size_t kStackSize = 512 * 1024;
+
+    std::string source = "local function g() return false end\nlocal function f() return 1 end\n";
+
+    source += "local label = match f()\n";
+    for (int i = 0; i < kArmCount; ++i)
+        source += "    when g() then 1\n";
+    source += "    else 0\n";
+
+    source += "match f()\n";
+    for (int i = 0; i < kArmCount; ++i)
+        source += "when g() then g()\n";
+    source += "else g()\nend\n";
+
+    // Built here so that the thread only checks
+    getFrontend();
+
+    struct Job
+    {
+        BuiltinsFixture* fixture;
+        const std::string* source;
+        CheckResult result;
+    };
+    Job job{this, &source, {}};
+
+    pthread_attr_t attributes;
+    REQUIRE_EQ(pthread_attr_init(&attributes), 0);
+    REQUIRE_EQ(pthread_attr_setstacksize(&attributes, kStackSize), 0);
+
+    auto run = [](void* data) -> void*
+    {
+        Job* job = static_cast<Job*>(data);
+        job->result = job->fixture->check(*job->source);
+        return nullptr;
+    };
+
+    pthread_t thread;
+    REQUIRE_EQ(pthread_create(&thread, &attributes, run, &job), 0);
+    REQUIRE_EQ(pthread_join(thread, nullptr), 0);
+    pthread_attr_destroy(&attributes);
+
+    LUAU_REQUIRE_NO_ERRORS(job.result);
+}
+#endif
 
 TEST_SUITE_END();

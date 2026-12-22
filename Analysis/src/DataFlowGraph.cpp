@@ -561,44 +561,60 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatMatch* m)
     {
         PushScope ps{scopeStack, matchScope};
         visitMatchSubject(m->subject);
-        cf = visitMatchArmBlocks(m->arms, 0);
+        cf = visitMatchArmBlocks(m->arms);
     }
 
     outer->inherit(matchScope);
     return cf;
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `arms[index]` and the arms after it, as an `if` whose
-// `else` is the rest
-ControlFlow DataFlowGraphBuilder::visitMatchArmBlocks(const AstArray<AstMatchArm>& arms, size_t index)
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm and the arms after it run as an `if` whose `else`
+// is the rest. This loops over the arms because recursing once per arm overflows the stack on a long `match`.
+ControlFlow DataFlowGraphBuilder::visitMatchArmBlocks(const AstArray<AstMatchArm>& arms)
 {
-    if (index == arms.size)
-        return ControlFlow::None;
-
-    const AstMatchArm& arm = arms.data[index];
-    if (!arm.condition)
-        return visit(arm.body);
-
-    DfgScope* thenScope = makeChildScope();
-    DfgScope* restScope = makeChildScope();
-
-    if (arm.clauses.size == 0)
-        visitExpr(arm.condition);
-
-    ControlFlow thencf;
+    struct Branch
     {
-        PushScope ps{scopeStack, thenScope};
-        visitIfClauses(arm.clauses);
-        thencf = visit(arm.body);
+        DfgScope* thenScope;
+        DfgScope* restScope;
+        ControlFlow thencf;
+    };
+
+    std::vector<Branch> branches;
+    ControlFlow cf = ControlFlow::None;
+
+    for (const AstMatchArm& arm : arms)
+    {
+        if (!arm.condition)
+        {
+            cf = visit(arm.body);
+            break;
+        }
+
+        DfgScope* thenScope = makeChildScope();
+        DfgScope* restScope = makeChildScope();
+
+        if (arm.clauses.size == 0)
+            visitExpr(arm.condition);
+
+        ControlFlow thencf;
+        {
+            PushScope ps{scopeStack, thenScope};
+            visitIfClauses(arm.clauses);
+            thencf = visit(arm.body);
+        }
+
+        branches.push_back({thenScope, restScope, thencf});
+        // The arms after this one are visited inside `restScope`
+        scopeStack.push_back(restScope);
     }
 
-    ControlFlow restcf;
+    for (auto branch = branches.rbegin(); branch != branches.rend(); ++branch)
     {
-        PushScope ps{scopeStack, restScope};
-        restcf = visitMatchArmBlocks(arms, index + 1);
+        scopeStack.pop_back();
+        cf = joinBranches(branch->thenScope, branch->restScope, branch->thencf, cf);
     }
 
-    return joinBranches(thenScope, restScope, thencf, restcf);
+    return cf;
 }
 
 ControlFlow DataFlowGraphBuilder::visit(AstStatWhile* w)
@@ -1474,50 +1490,62 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprMatch* m)
     {
         PushScope ps{scopeStack, matchScope};
         visitMatchSubject(m->subject);
-        visitMatchArmValues(m->arms, 0);
+        visitMatchArmValues(m->arms);
     }
 
     outer->inherit(matchScope);
     return {defArena->freshCell(Symbol{}, m->location), nullptr};
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `arms[index]` and the arms after it, as an if-else
-// expression whose `else` is the rest. A last arm that matches every value is the only way out of the rest.
-void DataFlowGraphBuilder::visitMatchArmValues(const AstArray<AstMatchArm>& arms, size_t index)
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm and the arms after it run as an if-else expression
+// whose `else` is the rest. A last arm that matches every value is the only way out of the rest. This loops over the arms
+// because recursing once per arm overflows the stack on a long `match`.
+void DataFlowGraphBuilder::visitMatchArmValues(const AstArray<AstMatchArm>& arms)
 {
-    if (index == arms.size)
-        return;
-
-    const AstMatchArm& arm = arms.data[index];
-    if (!arm.condition)
+    struct Branch
     {
-        visitExpr(arm.value);
-        return;
+        DfgScope* thenScope;
+        DfgScope* restScope;
+    };
+
+    std::vector<Branch> branches;
+
+    for (size_t index = 0; index < arms.size; ++index)
+    {
+        const AstMatchArm& arm = arms.data[index];
+        if (!arm.condition)
+        {
+            visitExpr(arm.value);
+            break;
+        }
+
+        DfgScope* thenScope = makeChildScope();
+        if (arm.clauses.size == 0)
+            visitExpr(arm.condition);
+
+        {
+            PushScope ps{scopeStack, thenScope};
+            visitIfClauses(arm.clauses);
+            visitExpr(arm.value);
+        }
+
+        if (index + 1 == arms.size && arm.catchAll)
+        {
+            currentScope()->inherit(thenScope);
+            break;
+        }
+
+        DfgScope* restScope = makeChildScope();
+        branches.push_back({thenScope, restScope});
+        // The arms after this one are visited inside `restScope`
+        scopeStack.push_back(restScope);
     }
 
-    DfgScope* thenScope = makeChildScope();
-    if (arm.clauses.size == 0)
-        visitExpr(arm.condition);
-
+    for (auto branch = branches.rbegin(); branch != branches.rend(); ++branch)
     {
-        PushScope ps{scopeStack, thenScope};
-        visitIfClauses(arm.clauses);
-        visitExpr(arm.value);
+        scopeStack.pop_back();
+        join(currentScope(), branch->thenScope, branch->restScope);
     }
-
-    if (index + 1 == arms.size && arm.catchAll)
-    {
-        currentScope()->inherit(thenScope);
-        return;
-    }
-
-    DfgScope* restScope = makeChildScope();
-    {
-        PushScope ps{scopeStack, restScope};
-        visitMatchArmValues(arms, index + 1);
-    }
-
-    join(currentScope(), thenScope, restScope);
 }
 
 // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): the block always ends in a `give`, `return`, `break` or `continue`, so

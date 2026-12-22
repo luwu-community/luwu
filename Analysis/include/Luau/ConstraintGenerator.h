@@ -496,11 +496,11 @@ private:
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
     ControlFlow visit(const ScopePtr& scope, AstStatMatch* match);
-    ControlFlow visitMatchArms(const ScopePtr& scope, AstStatMatch* match, size_t index);
+    ControlFlow visitMatchArms(const ScopePtr& scope, AstStatMatch* match);
     BranchScopes checkMatchArmCondition(const ScopePtr& scope, const AstMatchArm& arm, AstNode* branch);
     ScopePtr matchRestScope(const ScopePtr& scope, const AstArray<AstMatchArm>& arms, size_t index, const Location& matchLocation, RefinementId refinement);
     void checkMatchSubject(const ScopePtr& scope, const AstMatchSubject& subject);
-    Inference checkMatchArms(const ScopePtr& scope, AstExprMatch* match, size_t index, std::optional<TypeId> expectedType);
+    Inference checkMatchArms(const ScopePtr& scope, AstExprMatch* match, std::optional<TypeId> expectedType);
     ScopePtr ifClausesScope(const AstArray<AstIfClause>& clauses, AstNode* branch, const ScopePtr& parent);
     RefinementId checkIfClauses(const ScopePtr& chainScope, const AstArray<AstIfClause>& clauses);
     ControlFlow visit(const ScopePtr& scope, AstStatTypeAlias* alias);
