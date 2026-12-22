@@ -585,7 +585,9 @@ struct OwnerFinder : AstVisitor
 
     bool visit(AstStatClass* node) override
     {
-        return claim(node, node->name == local);
+        // a class's parameters and a tag's value are declared by the class statement too
+        bool isparam = node->primaryConstructor && contains(node->primaryConstructor->args, local);
+        return claim(node, node->name == local || isparam);
     }
 
     // A pattern's names belong to the `Pattern` under these, which binding_declaration finds

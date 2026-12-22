@@ -1466,6 +1466,21 @@ void classparams(Builder& b, AstClassPrimaryConstructor* constructor)
         lua_pushnil(b.L);
 }
 
+// Luwu Tags (rfcs/tags.md): a tag holds at most one value, so only the first parameter is read
+void tagvalue(Builder& b, AstStatClass* node)
+{
+    const AstClassPrimaryConstructor* constructor = node->primaryConstructor;
+    if (!constructor || constructor->args.size == 0)
+    {
+        lua_pushnil(b.L);
+        return;
+    }
+
+    const AstClassPrimaryConstructorParamQualifiers* qualifiers =
+        constructor->argsQualifiers.size > 0 ? &constructor->argsQualifiers.data[0] : nullptr;
+    pushparam(b, constructor->args, constructor->argsDefaults, 0, qualifiers);
+}
+
 void constructoraccess(Builder& b, AstClassPrimaryConstructor* constructor)
 {
     if (!constructor)

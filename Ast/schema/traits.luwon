@@ -204,7 +204,7 @@ return {
         {
             name = "TagClass",
             implements = { "ClassLike" },
-            doc = "`tag class Name(value: T) ... end`: a class whose values are tags. `tag Name(value: T)`, a tag that holds one value, is one too.",
+            doc = "`tag class Name(value: T) ... end`: a class whose values are tags",
             fields = {
                 { name = "binding", type = "Binding" },
                 { name = "isexported", type = "boolean", spell = { ["true"] = "export", ["false"] = "" } },
@@ -218,7 +218,7 @@ return {
             sources = {
                 {
                     cpp = "AstStatClass",
-                    when = "node->tagKind != AstTagKind::None && node->tagKind != AstTagKind::Bodyless",
+                    when = "node->tagKind == AstTagKind::Class",
                     set = {
                         binding = "@classbinding(node, node->name)",
                         isexported = "node->exported",
@@ -244,20 +244,28 @@ return {
         {
             name = "Tag",
             implements = { "Declaration" },
-            doc = "`tag Name` or `tag A, B implements C`: tags that hold no value",
+            doc = "`tag Name`, `tag A, B implements C`, or `tag Name(value: T)`: tags declared without a body",
             fields = {
                 { name = "bindings", type = "NodeList<Binding>", doc = "every tag it declares, in order" },
                 { name = "isexported", type = "boolean", spell = { ["true"] = "export", ["false"] = "" } },
+                { name = "generics", type = "NodeList<Generic>?", doc = "the `<T>` of `tag Name<T>(value: T)`" },
+                {
+                    name = "value",
+                    type = "Param?",
+                    doc = "the value `tag Name(value: T)` holds: its name, annotation, and default. Nil for a tag that holds no value.",
+                },
                 { name = "attributes", type = "NodeList<Attribute>?" },
                 { name = "implemented", type = "NodeList<TraitRef>?", doc = "the traits written after the last name; every tag in the list implements them" },
             },
             sources = {
                 {
                     cpp = "AstStatClass",
-                    when = "node->tagKind == AstTagKind::Bodyless",
+                    when = "node->tagKind == AstTagKind::Bodyless || node->tagKind == AstTagKind::OneValue",
                     set = {
                         bindings = "@tagbindings(node)",
                         isexported = "node->exported",
+                        generics = "@generics(node->generics, node->genericPacks)",
+                        value = "@tagvalue(node)",
                         attributes = "node->attributes",
                         implemented = "@tagtraits(node)",
                     },

@@ -1030,11 +1030,43 @@ end]]
     const declared = shared_traits.root.body:at(1)
     assert(declared is ast.Tag and #declared.bindings == 3 and #declared.implemented == 1)
 
-    -- `tag Name(value: T)` is a TagClass without members
-    const held = doc_of("tag Some(value: number)\nlocal function f() tag In(value: string) return In end")
+    -- `tag Name(value: T)` is a Tag that holds a value
+    const held = doc_of([[
+export tag Some(value: number = 1 + 2)
+tag Box<T>(item: T) implements Named
+tag Continue
+local function f() tag In(value: string) return In end]])
     const some = held.root.body:at(1)
-    assert(some is ast.TagClass and #some.params == 1 and #some.members == 0)
-    assert(some:source() == "tag Some(value: number)" and #all_of(held, ast.TagClass) == 2)
+    assert(some is ast.Tag and some.isexported and #some.bindings == 1 and some.generics == nil)
+    assert(some:source() == "export tag Some(value: number = 1 + 2)" and #all_of(held, ast.TagClass) == 0)
+    const value = some.value
+    assert(value and value.binding.name == "value" and value.default is ast.Binary)
+    assert(value.binding.annotation is ast.TypeReference and value.binding.annotation.name == "number")
+    assert(value:source() == "value: number = 1 + 2" and value:parent() == some)
+    assert(value.binding:declaration() == some and some.bindings:at(1):declaration() == some)
+
+    const box = held.root.body:at(2)
+    assert(box is ast.Tag and #box.generics == 1 and #box.implemented == 1)
+    assert(box.value and box.value.binding.name == "item" and box.value.default == nil)
+
+    const plain = held.root.body:at(3)
+    assert(plain is ast.Tag and plain.value == nil and plain.generics == nil)
+    assert(#all_of(held, ast.Tag) == 4 and #all_of(held, ast.Param) == 3 and #all_of(held, ast.Binary) == 1)
+
+    assert(rewritten("export tag Some(value: number = 1)\nprint(1)", function(changed)
+        const tag = changed.root.body:at(1)
+        assert(tag is ast.Tag and tag.value)
+        tag.isexported = false
+        tag.bindings:at(1).name = "Held"
+        tag.value.binding.name = "amount"
+        tag.value.binding.annotation.name = "integer"
+        tag.value.default = ast.expr("2 * 3"):expect("parses")
+    end) == "tag Held(amount: integer = 2 * 3)\nprint(1)")
+
+    -- a class's parameter is declared by the class
+    const class_params = doc_of("class Point(x: number) end").root.body:at(1)
+    assert(class_params is ast.Class and class_params.params)
+    assert(class_params.params:at(1).binding:declaration() == class_params)
 
     -- an expression's document has no root block
     const parsed = ast.expr("function() tag A, B return A end"):expect("parses")

@@ -1174,16 +1174,20 @@ end
 class type Enum implements Rule<Enum>, Implementable
 end
 
---- `tag class Name(value: T) ... end`: a class whose values are tags. `tag Name(value: T)`, a tag that holds one value, is one too.
+--- `tag class Name(value: T) ... end`: a class whose values are tags
 class type TagClass implements Rule<TagClass>, ClassLike
     public implemented: NodeList<TraitRef>?
 end
 
---- `tag Name` or `tag A, B implements C`: tags that hold no value
+--- `tag Name`, `tag A, B implements C`, or `tag Name(value: T)`: tags declared without a body
 class type Tag implements Rule<Tag>, Declaration
     --- every tag it declares, in order
     public bindings: NodeList<Binding>
     public isexported: boolean
+    --- the `<T>` of `tag Name<T>(value: T)`
+    public generics: NodeList<Generic>?
+    --- the value `tag Name(value: T)` holds: its name, annotation, and default. Nil for a tag that holds no value.
+    public value: Param?
     public attributes: NodeList<Attribute>?
     --- the traits written after the last name; every tag in the list implements them
     public implemented: NodeList<TraitRef>?

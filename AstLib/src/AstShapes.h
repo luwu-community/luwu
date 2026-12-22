@@ -144,6 +144,8 @@ Location typequalifierlocation(const AstTypeReferenceQualifier& qualifier);
 void classbinding(Builder& b, AstStatClass* node, AstLocal* local);
 void tagbindings(Builder& b, AstStatClass* node);
 void tagtraits(Builder& b, AstStatClass* node);
+// The Param of the value `tag Name(value: T)` holds, or nil
+void tagvalue(Builder& b, AstStatClass* node);
 void classparams(Builder& b, AstClassPrimaryConstructor* constructor);
 void constructoraccess(Builder& b, AstClassPrimaryConstructor* constructor);
 void traitrefs(Builder& b, const AstArray<AstClassTraitRef>& refs);

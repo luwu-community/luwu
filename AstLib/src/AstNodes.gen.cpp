@@ -588,6 +588,8 @@ static const ClassId kTagClassTraits[] = {kTrait_ClassLike};
 static const luaR_NativeMember kTagFields[] = {
     {"bindings", NULL, 0},
     {"isexported", NULL, 0},
+    {"generics", NULL, 0},
+    {"value", NULL, 0},
     {"attributes", NULL, 0},
     {"implemented", NULL, 0},
 };
@@ -870,7 +872,7 @@ const NodeClassInfo kNodeClasses[] = {
     {"Trait", kTraitFields, 8, kTraitTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Enum", kEnumFields, 8, kEnumTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"TagClass", kTagClassFields, 8, kTagClassTraits, 1, NULL, 0, NULL, 0, NULL, 0},
-    {"Tag", kTagFields, 4, kTagTraits, 1, NULL, 0, NULL, 0, NULL, 0},
+    {"Tag", kTagFields, 6, kTagTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"TraitRef", kTraitRefFields, 3, kTraitRefTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Placement", kPlacementFields, 2, kPlacementTraits, 1, kPlacementMethods, 1, NULL, 0, NULL, 0},
     {"Field", kFieldFields, 10, kFieldTraits, 1, NULL, 0, NULL, 0, NULL, 0},
@@ -2035,10 +2037,14 @@ void build_Tag_AstStatClass(Builder& b, AstStatClass* node, const void* key)
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->exported);
     b.set(kFirstFieldSlot + 1);
-    b.list(node->attributes, kClass_Attribute, true);
+    generics(b, node->generics, node->genericPacks);
     b.set(kFirstFieldSlot + 2);
-    tagtraits(b, node);
+    tagvalue(b, node);
     b.set(kFirstFieldSlot + 3);
+    b.list(node->attributes, kClass_Attribute, true);
+    b.set(kFirstFieldSlot + 4);
+    tagtraits(b, node);
+    b.set(kFirstFieldSlot + 5);
 }
 
 void build_TraitRef_AstClassTraitRef(Builder& b, AstClassTraitRef* node, const void* key)
@@ -2660,12 +2666,12 @@ static void build_AstStatClass(Builder& b, AstStatClass* node)
         build_Enum_AstStatClass(b, node, node);
         return;
     }
-    if (node->tagKind != AstTagKind::None && node->tagKind != AstTagKind::Bodyless)
+    if (node->tagKind == AstTagKind::Class)
     {
         build_TagClass_AstStatClass(b, node, node);
         return;
     }
-    if (node->tagKind == AstTagKind::Bodyless)
+    if (node->tagKind == AstTagKind::Bodyless || node->tagKind == AstTagKind::OneValue)
     {
         build_Tag_AstStatClass(b, node, node);
         return;
