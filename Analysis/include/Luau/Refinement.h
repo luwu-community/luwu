@@ -74,7 +74,8 @@ struct RefinementArena
     RefinementId conjunction(RefinementId lhs, RefinementId rhs);
     RefinementId disjunction(RefinementId lhs, RefinementId rhs);
     RefinementId equivalence(RefinementId lhs, RefinementId rhs);
-    RefinementId proposition(const RefinementKey* key, TypeId discriminantTy);
+    // Luwu ok operators: `negativeDiscriminantTy` is what a false test refines to, when that isn't the negation
+    RefinementId proposition(const RefinementKey* key, TypeId discriminantTy, TypeId negativeDiscriminantTy = nullptr);
     RefinementId implicitProposition(const RefinementKey* key, TypeId discriminantTy, TypeId negativeDiscriminantTy = nullptr);
 
 private:
