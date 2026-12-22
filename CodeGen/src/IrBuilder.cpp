@@ -12,6 +12,8 @@
 
 #include <string.h>
 
+LUAU_FASTFLAG(DebugLuwuTags)
+
 namespace Luau
 {
 namespace CodeGen
@@ -842,6 +844,10 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
         );
         break;
 
+    case LOP_NEWTAG:
+        translateInstNewTag(*this, pc, i);
+        break;
+
     case LOP_GETQUALIFIED:
         inst(IrCmd::FALLBACK_GETQUALIFIED, constUint(i), vmReg(LUAU_INSN_A(*pc)), vmReg(LUAU_INSN_B(*pc)), vmReg(LUAU_INSN_C(*pc)));
         break;
@@ -937,6 +943,25 @@ void IrBuilder::beginBlock(IrOp block)
 void IrBuilder::loadAndCheckTag(IrOp loc, uint8_t tag, IrOp fallback)
 {
     inst(IrCmd::CHECK_TAG, inst(IrCmd::LOAD_TAG, loc), constTag(tag), fallback);
+}
+
+void IrBuilder::exitIfTagValue(IrOp tag, int pcpos)
+{
+    if (!FFlag::DebugLuwuTags)
+        return;
+
+    IrOp tagExit = fallbackBlock(pcpos);
+    IrOp notTag = block(IrBlockKind::Internal);
+    IrOp notGcTag = block(IrBlockKind::Internal);
+
+    inst(IrCmd::JUMP_EQ_TAG, tag, constTag(LUA_TTAG), tagExit, notTag);
+    beginBlock(notTag);
+    inst(IrCmd::JUMP_EQ_TAG, tag, constTag(LUA_TGCTAG), tagExit, notGcTag);
+
+    beginBlock(tagExit);
+    inst(IrCmd::JUMP, vmExit(pcpos));
+
+    beginBlock(notGcTag);
 }
 
 void IrBuilder::checkSafeEnv(int pcpos)

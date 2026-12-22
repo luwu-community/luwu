@@ -36,6 +36,7 @@ LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuTableFunctionFields)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDestructuring)
@@ -13019,6 +13020,258 @@ TEST_CASE_FIXTURE(Fixture, "push_and_pop_are_errors_in_a_luau_module")
     CHECK_EQ(pop.errors[0].getMessage(), "attempt to use a Luwu-only feature in a Luau module: pop operator '<-'");
 }
 
+// Luwu Tags (rfcs/tags.md)
+TEST_CASE_FIXTURE(Fixture, "tag_declarations_parse")
+{
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuauExportValueSyntax, true}};
+
+    AstStatBlock* block = parse(R"(
+        tag Continue
+        tag class Wins(count: number) end
+        tag Cats, Dogs
+        export tag Shared
+        tag class Meters(value: number)
+            function __add(a: Meters, b: Meters): Meters
+                return Meters(a.value + b.value)
+            end
+        end
+        tag class Celsius
+            value: number
+        end
+    )");
+
+    REQUIRE_EQ(block->body.size, 7);
+
+    AstStatClass* cont = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(cont);
+    CHECK(cont->tagKind == AstTagKind::Bodyless);
+    CHECK(!cont->primaryConstructor);
+
+    AstStatClass* wins = block->body.data[1]->as<AstStatClass>();
+    REQUIRE(wins);
+    CHECK(wins->tagKind == AstTagKind::Class);
+    REQUIRE(wins->primaryConstructor);
+    CHECK_EQ(wins->primaryConstructor->args.size, 1);
+
+    AstStatClass* dogs = block->body.data[3]->as<AstStatClass>();
+    REQUIRE(dogs);
+    CHECK_EQ(std::string(dogs->name->name.value), "Dogs");
+    CHECK(dogs->continuesTagList);
+
+    AstStatClass* shared = block->body.data[4]->as<AstStatClass>();
+    REQUIRE(shared);
+    CHECK(shared->exported);
+
+    AstStatClass* meters = block->body.data[5]->as<AstStatClass>();
+    REQUIRE(meters);
+    CHECK(meters->tagKind == AstTagKind::Class);
+    CHECK_EQ(meters->members.size, 1);
+
+    AstStatClass* celsius = block->body.data[6]->as<AstStatClass>();
+    REQUIRE(celsius);
+    CHECK(celsius->tagKind == AstTagKind::Class);
+    CHECK(!celsius->primaryConstructor);
+
+    // A singleton tag can be declared in a function or block, where its name is a const local. A tag class can't.
+    ParseResult local = tryParse("local function f()\n    tag Ready, Done\n    return Ready, Done\nend");
+    CHECK(local.errors.empty());
+    CHECK(tryParse("local function f()\n    tag Ready\n    Ready = 1\nend").errors.at(0).getMessage().find("Variable 'Ready' is constant") == 0);
+    CHECK(
+        tryParse("local function f()\n    tag class Wins(count: number) end\nend").errors.at(0).getMessage().find("Cannot declare tag 'Wins' inside") == 0
+    );
+
+    // `tag` is only a keyword where a declaration starts
+    CHECK(tryParse("local tag = 1\ntag = tag + 1\nprint(tag)").errors.empty());
+}
+
+TEST_CASE_FIXTURE(Fixture, "tag_declaration_errors")
+{
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    auto onlyError = [&](const char* code) -> std::string
+    {
+        ParseResult result = tryParse(code);
+        REQUIRE_MESSAGE(result.errors.size() == 1, code);
+        return result.errors[0].getMessage();
+    };
+
+    CHECK(onlyError("tag class Point(x: number, y: number) end").find("A tag holds at most one field") == 0);
+    CHECK(onlyError("tag class Point(x: number)\n    y: number\nend").find("A tag holds at most one field") == 0);
+    CHECK(onlyError("tag class Weird(x: number)\n    function __eq(a, b) return true end\nend").find("Tag classes can't define '__eq'") == 0);
+    CHECK(tryParse("tag Wins implements Thing, Other").errors.empty());
+    CHECK(onlyError("tag Wins implements Thing(1)").find("Tags can't pass trait arguments") == 0);
+    CHECK(onlyError("do\n    tag Wins implements Thing\nend").find("Move tag 'Wins' to the top level of the file") == 0);
+    CHECK(onlyError("tag Cats, Dogs(n: number)").find("A tag class can't be part of a comma list") == 0);
+    CHECK_EQ(onlyError("tag Meters(value: number) end"), "Write 'tag class Meters' here: a tag with a field is made by a tag class");
+    CHECK_EQ(onlyError("tag class Ping() end"), "Write 'tag Ping' instead: a tag class without a field can only make one value");
+    CHECK_EQ(onlyError("tag class Ping end"), "Write 'tag Ping' instead: a tag class without a field can only make one value");
+
+    // Luwu Tags (rfcs/tags.md): a tag class constructs through `__wrap`, which has no `self`
+    CHECK_EQ(
+        onlyError("tag class Celsius\n    value: number\n    function __init(self, d) self.value = d end\nend"),
+        "Tag classes can't define '__init': define '__wrap', which takes the call's arguments and returns the value the tag holds"
+    );
+    CHECK(onlyError("tag class Celsius\n    value: number\n    function __wrap(self, d) return d end\nend").find("'__wrap' can't take 'self'") == 0);
+    CHECK(onlyError("tag class Celsius(value: number)\n    function __wrap(d) return d end\nend").find("A tag class with '__wrap' declares its field") == 0);
+    CHECK_EQ(onlyError("class Celsius\n    value: number\n    function __wrap(d) return d end\nend"), "Only tag classes can define '__wrap'");
+    CHECK(tryParse("tag class Celsius\n    value: number\n    function __wrap(d) return d end\nend").errors.empty());
+
+    // Static members and restated parameters aren't fields
+    CHECK(tryParse("tag class Meters(value: number)\n    value: number\n    static unit = \"m\"\nend").errors.empty());
+}
+
+TEST_CASE_FIXTURE(Fixture, "bodyless_tags_implement_traits")
+{
+    ScopedFastFlag _[4]{
+        {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}
+    };
+
+    // `variant` or `associated` covers a whole comma list, which is reported once when it has neither
+    matchParseError(
+        "enum E\n    associated trait A end\n    tag B, C\nend",
+        "Write 'variant' or 'associated' before tag 'B': enum 'E' writes 'associated' on a declaration, so every class, trait, enum and "
+        "tag in it says which it is"
+    );
+
+    AstStatBlock* block = parse(R"(
+        trait Named end
+        tag Idle implements Named
+        enum Status
+            tag Working
+            tag Paused implements Named
+            function f(self) end
+        end
+        tag Cats, Dogs, Birds implements Named, Status.Unknown
+        enum Sound
+            tag Meow, Woof implements Named
+        end
+    )");
+
+    REQUIRE_EQ(block->body.size, 7);
+
+    // the traits after the last name are every tag's, and only that tag says where they're written
+    for (size_t i = 3; i < 6; i++)
+    {
+        AstStatClass* listed = block->body.data[i]->as<AstStatClass>();
+        REQUIRE(listed);
+        REQUIRE_EQ(listed->implements.size, 2);
+        CHECK_EQ(listed->implements.data[0].trait->as<AstExprGlobal>()->name, "Named");
+        CHECK_EQ(listed->implements.data[1].trait->as<AstExprIndexName>()->index, "Unknown");
+        CHECK_EQ(listed->implementsLocation.has_value(), i == 5);
+    }
+
+    AstStatClass* sound = block->body.data[6]->as<AstStatClass>();
+    REQUIRE(sound);
+    for (const AstClassNestedDeclaration& nested : sound->nestedDeclarations)
+    {
+        REQUIRE_EQ(nested.classDecl->implements.size, 2);
+        CHECK(nested.classDecl->implements.data[0].isVariantOf);
+    }
+    AstStatClass* idle = block->body.data[1]->as<AstStatClass>();
+    REQUIRE(idle);
+    CHECK(idle->tagKind == AstTagKind::Bodyless);
+    CHECK_EQ(idle->implements.size, 1);
+
+    // a variant's enum comes first in its list
+    AstStatClass* status = block->body.data[2]->as<AstStatClass>();
+    REQUIRE(status);
+    REQUIRE_EQ(status->nestedDeclarations.size, 2);
+    CHECK(status->nestedDeclarations.data[0].classDecl->variantOf == status);
+    CHECK_EQ(status->nestedDeclarations.data[0].classDecl->implements.size, 1);
+    CHECK_EQ(status->nestedDeclarations.data[1].classDecl->implements.size, 2);
+    CHECK_EQ(status->members.size, 1);
+}
+
+TEST_CASE_FIXTURE(Fixture, "tag_stray_end_recovery")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+
+    ParseResult sameLine = tryParse("tag Name end");
+    REQUIRE_EQ(sameLine.errors.size(), 1);
+    CHECK_EQ(sameLine.errors[0].getMessage(), "Remove this 'end' for a tag, or write 'tag class Name' for a class that creates tags");
+    CHECK_EQ(sameLine.errors[0].getLocation(), Location({0, 9}, {0, 12}));
+
+    // The functions were meant to be its methods
+    ParseResult functions = tryParse(R"(tag Name
+    function foo(self) end
+end)");
+    REQUIRE_EQ(functions.errors.size(), 1);
+    CHECK_EQ(functions.errors[0].getMessage(), "Write 'tag class Name' here to give the tag class a body and functions");
+    CHECK_EQ(functions.errors[0].getLocation(), Location({0, 4}, {0, 4}));
+
+    // An `end` that isn't after a bodyless tag keeps the usual error
+    ParseResult other = tryParse("tag Name\nlocal x = 1\nend");
+    REQUIRE_EQ(other.errors.size(), 1);
+    CHECK(other.errors[0].getMessage().find("Expected <eof>") == 0);
+}
+
+TEST_CASE_FIXTURE(Fixture, "tag_class_trait_arguments_are_refused")
+{
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    ParseResult result = tryParse("trait Tagged(tag: string)\nend\ntag class Meters(value: number) implements Tagged(\"m\")\nend");
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK(result.errors[0].getMessage().find("Tag classes can't pass trait arguments") == 0);
+}
+
+TEST_CASE_FIXTURE(Fixture, "tags_nest_in_class_bodies")
+{
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse(R"(
+        class Status
+            tag class Start(date: number) end
+            tag InProgress
+            tag Paused, Cancelled
+        end
+    )");
+
+    REQUIRE_EQ(block->body.size, 1);
+    AstStatClass* status = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(status);
+    REQUIRE_EQ(status->nestedDeclarations.size, 4);
+    CHECK(status->nestedDeclarations.data[0].classDecl->tagKind == AstTagKind::Class);
+    CHECK(status->nestedDeclarations.data[1].classDecl->tagKind == AstTagKind::Bodyless);
+    CHECK_EQ(std::string(status->nestedDeclarations.data[3].classDecl->declaredName()), "Cancelled");
+    CHECK(status->nestedDeclarations.data[3].classDecl->continuesTagList);
+}
+
+TEST_CASE_FIXTURE(Fixture, "an_access_specifier_on_the_next_line_starts_a_member")
+{
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse(R"(
+        tag class P(public x: number)
+            public tag Q
+            public function f(self)
+                return 1
+            end
+        end
+        tag class Color private (
+            public bits: number
+        ) end
+        print(P.Q)
+    )");
+
+    REQUIRE_EQ(block->body.size, 3);
+    AstStatClass* p = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(p);
+    REQUIRE_EQ(p->nestedDeclarations.size, 1);
+    CHECK(p->nestedDeclarations.data[0].classDecl->tagKind == AstTagKind::Bodyless);
+    AstStatClass* color = block->body.data[1]->as<AstStatClass>();
+    REQUIRE(color);
+    CHECK(color->tagKind == AstTagKind::Class);
+}
+
+TEST_CASE_FIXTURE(Fixture, "tags_need_their_flag")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, false}};
+
+    ParseResult result = tryParse("tag class Wins(count: number) end");
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK(result.errors[0].getMessage().find("DebugLuwuTags") != std::string::npos);
+}
+
 // Luwu Nested Declarations (rfcs/nested-declarations.md)
 TEST_CASE_FIXTURE(Fixture, "nested_type_declarations_parse")
 {
@@ -13335,13 +13588,13 @@ TEST_CASE_FIXTURE(Fixture, "enum_and_variant_errors")
     matchParseError("enum E inherit(classes) class A end end", "Remove 'inherit(classes)': a variant is always an 'own const' member");
     matchParseError(
         "trait T\n    variant class A end\n    class B end\nend",
-        "Write 'variant' or 'associated' before class 'B': trait 'T' writes 'variant' on a declaration, so every class, trait and enum in "
-        "it says which it is"
+        "Write 'variant' or 'associated' before class 'B': trait 'T' writes 'variant' on a declaration, so every class, trait, enum and "
+        "tag in it says which it is"
     );
     matchParseError(
         "enum E\n    class B end\n    associated trait A end\nend",
-        "Write 'variant' or 'associated' before class 'B': enum 'E' writes 'associated' on a declaration, so every class, trait and enum in "
-        "it says which it is"
+        "Write 'variant' or 'associated' before class 'B': enum 'E' writes 'associated' on a declaration, so every class, trait, enum and "
+        "tag in it says which it is"
     );
     matchParseError("enum E class A implements E end end", "Remove 'E' from this list: a variant of enum 'E' implements it already");
     matchParseError(
@@ -13376,6 +13629,20 @@ TEST_CASE_FIXTURE(Fixture, "a_nested_class_that_takes_the_enclosing_end_is_repor
     CHECK(tryParse("enum Option\n    class Some\n        public x: number\nend\nend\n").errors.empty());
 }
 
+TEST_CASE_FIXTURE(Fixture, "a_tag_class_needs_a_name")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}, {FFlag::DebugLuwuTags, true}
+    };
+
+    for (const char* source : {"tag class", "enum E\n    tag class\nend\n"})
+    {
+        ParseResult result = tryParse(source);
+        REQUIRE(1 == result.errors.size());
+        CHECK_EQ(result.errors[0].getMessage(), "Expected a name after 'tag class'");
+    }
+}
+
 TEST_CASE_FIXTURE(Fixture, "a_variable_named_enum_is_not_an_enum")
 {
     ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
@@ -13394,6 +13661,23 @@ TEST_CASE_FIXTURE(Fixture, "deeply_nested_declarations_hit_the_recursion_limit")
     std::string code;
     for (int i = 0; i < 20; i++)
         code += std::string(i, ' ') + "class C" + std::to_string(i) + "\n";
+    for (int i = 19; i >= 0; i--)
+        code += std::string(i, ' ') + "end\n";
+
+    matchParseError(code, "Exceeded allowed recursion depth; simplify your nested declarations to make the code compile");
+}
+
+TEST_CASE_FIXTURE(Fixture, "deeply_nested_tag_declarations_hit_the_recursion_limit")
+{
+    ScopedFastFlag flags[4]{
+        {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}, {FFlag::DebugLuwuTags, true}
+    };
+    ScopedFastInt sfis{FInt::LuauRecursionLimit, 10};
+
+    // each nested tag class is indented one column more than the one it's in
+    std::string code;
+    for (int i = 0; i < 20; i++)
+        code += std::string(i, ' ') + "tag S" + std::to_string(i) + "(x: number)\n";
     for (int i = 19; i >= 0; i--)
         code += std::string(i, ' ') + "end\n";
 

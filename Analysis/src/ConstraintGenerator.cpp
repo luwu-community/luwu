@@ -48,6 +48,7 @@ LUAU_DYNAMIC_FASTINTVARIABLE(LuauConstraintGeneratorRecursionLimit, 300)
 LUAU_FASTINT(LuauCheckRecursionLimit)
 LUAU_FASTFLAG(DebugLuauLogSolverToJson)
 LUAU_FASTFLAG(DebugLuauMagicTypes)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTINTVARIABLE(LuauPrimitiveInferenceInTableLimit, 500)
 LUAU_FASTFLAGVARIABLE(LuauDisallowRedefiningBuiltinTypes)
 LUAU_FASTFLAG(LuauTypeFunctionStructuredErrors)
@@ -2178,10 +2179,13 @@ void ConstraintGenerator::prototypeClass(
     TypeId theTy = nullptr;
     if (!declared)
     {
+        // Luwu Tags (rfcs/tags.md): a tag declared in a function or block binds a local, and a class its global name
+        Symbol name = classDecl->isLocalTag ? Symbol{classDecl->name} : Symbol{classDecl->name->name};
         theTy = arena->addType(BlockedType{});
-        scope->bindings[classDecl->name->name] = Binding{theTy, classDecl->name->location};
+        scope->bindings[name] = Binding{theTy, classDecl->name->location};
         scope->lvalueTypes[dfg->getDef(classDecl->name)] = theTy;
-        classGlobalNames.insert(classDecl->name->name);
+        if (!classDecl->isLocalTag)
+            classGlobalNames.insert(classDecl->name->name);
     }
 
     // Under LuwuGenericNominals, property and method type annotations are resolved
@@ -2479,11 +2483,13 @@ void ConstraintGenerator::prototypeClass(
     if (!positions.values.empty())
         valueUserData->positionalFields = positionNames(positions.values);
 
+    // Luwu Tags (rfcs/tags.md): a tag class's values, and a bodyless tag, are tags
+    bool isTag = classDecl->tagKind != AstTagKind::None;
     TypeId classInstanceTy = arena->addType(
         ExternType{
             typeName,
             std::move(props),
-            builtinTypes->objectType,
+            isTag ? builtinTypes->tagType : builtinTypes->objectType,
             instanceMetatable,
             Tags{},
             std::move(classFieldUserData),
@@ -2638,7 +2644,8 @@ void ConstraintGenerator::prototypeClass(
 
     // A primary constructor counts here too: its `__init` is synthesized from the parameter
     // list, so neither it nor the constructor is the POD table constructor below.
-    bool hasCustomInit = memberIndex.hasConstructor;
+    // Luwu Tags (rfcs/tags.md): a tag class's `__wrap` is its constructor too, known once its signature is (visitClass)
+    bool hasCustomInit = memberIndex.hasConstructor || (classDecl->tagKind == AstTagKind::Class && memberIndex.definesWrap);
 
     // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the POD constructor's table
     // may give a field with a position by name, as an array item or with a number key (`Edge { "a", 3 }`,
@@ -2831,7 +2838,9 @@ void ConstraintGenerator::prototypeClass(
         LUAU_ASSERT(bt);
         LUAU_ASSERT(bt->getOwner() == nullptr);
 
-        emplaceType<BoundType>(asMutable(theTy), externTy);
+        // Luwu Tags (rfcs/tags.md): `tag Continue` names its one value, not a class
+        bool namesValue = classDecl->tagKind == AstTagKind::Bodyless;
+        emplaceType<BoundType>(asMutable(theTy), namesValue ? classInstanceTy : externTy);
     }
 
     // A class in a definition file is a global type, like everything else declared there.
@@ -5899,6 +5908,15 @@ std::shared_ptr<TypeMetadataTable> ConstraintGenerator::declarationComments(cons
 ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatClass* statClass)
 {
     LUAU_ASSERT(FFlag::LuwuClasses);
+
+    // Luwu Tags (rfcs/tags.md): a tag declared in a function or block isn't prototyped with the module's classes, so
+    // its type is made where it's declared. Its name only has to be new among the types declared beside it.
+    if (statClass->isLocalTag)
+    {
+        DenseHashMap<Name, Location> typeNameLocations{Name{}};
+        prototypeClass(scope, statClass, typeNameLocations, /* declared= */ false, {}, {});
+    }
+
     visitClass(scope, statClass, /* declared= */ false);
     return ControlFlow::None;
 }
@@ -6238,6 +6256,24 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                         TypePackId ctorRets = method.function->returnAnnotation ? createSig->retTypes : arena->addTypePack({classDeclRecord->ty});
                         TypeId ctor = constructorFromSignature(
                             *arena, builtinTypes, *createSig, /* replacesObject */ false, ctorRets, createSig->generics, createSig->genericPacks
+                        );
+                        emplaceType<BoundType>(asMutable(follow(classDeclRecord->ctorTy)), ctor);
+                    }
+
+                    // Luwu Tags (rfcs/tags.md): calling a tag class calls `__wrap` with the same arguments and returns a tag
+                    // of the class. TypeChecker2 checks that what `__wrap` returns fits the tag's field.
+                    bool isTagWrap = statClass->tagKind == AstTagKind::Class && method.functionName == "__wrap";
+                    const FunctionType* wrapSig = isTagWrap ? get<FunctionType>(follow(sig.signature)) : nullptr;
+                    if (wrapSig && classDeclRecord->ctorTy && is<BlockedType>(follow(classDeclRecord->ctorTy)))
+                    {
+                        TypeId ctor = constructorFromSignature(
+                            *arena,
+                            builtinTypes,
+                            *wrapSig,
+                            /* replacesObject */ false,
+                            arena->addTypePack({classDeclRecord->ty}),
+                            wrapSig->generics,
+                            wrapSig->genericPacks
                         );
                         emplaceType<BoundType>(asMutable(follow(classDeclRecord->ctorTy)), ctor);
                     }
@@ -6816,11 +6852,11 @@ InferencePack ConstraintGenerator::checkExprCall(
 
         target = follow(target);
 
-        // Luwu Classes (rfcs/classes): setmetatable raises on an object, class or trait value, and
+        // Luwu Classes (rfcs/classes): setmetatable raises on an object, tag, class, trait or vector, and
         // MagicSetMetatable::typeCheck reports it. Leave the target's binding alone, so later uses don't see a metatable
         // wrapped around an object. A target whose type isn't known yet here (a local initialized from a call) still
         // gets one.
-        if (luwuNominalKind(target))
+        if (luwuNominalKindOf(target))
             return InferencePack{arena->addTypePack({target}), {refinementArena.variadic(returnRefinements)}};
 
         AstExpr* targetExpr = call->args.data[0];
@@ -8049,7 +8085,7 @@ static std::optional<TypeId> typeofNameableGlobalType(const Scope* globalScope, 
 
     TypeId ty = follow(typeFun->type);
     const ExternType* etv = get<ExternType>(ty);
-    bool nameable = etv && (etv->parent == builtinTypes->externType || ty == builtinTypes->objectType || ty == builtinTypes->classType ||
+    bool nameable = etv && (etv->parent == builtinTypes->externType || ty == builtinTypes->objectType || ty == builtinTypes->tagType || ty == builtinTypes->classType ||
                             hasTag(ty, kTypeofRootTag));
     if (!nameable)
         return std::nullopt;
@@ -8170,6 +8206,9 @@ std::tuple<TypeId, TypeId, RefinementId> ConstraintGenerator::checkBinary(
             discriminantTy = builtinTypes->classType;
         else if (FFlag::LuwuClasses && typeguard->type == "object")
             discriminantTy = builtinTypes->objectType;
+        // Luwu Tags (rfcs/tags.md): `type` and `typeof` answer "tag" for a tag
+        else if (FFlag::LuwuClasses && FFlag::DebugLuwuTags && typeguard->type == "tag")
+            discriminantTy = builtinTypes->tagType;
         else if (FFlag::LuwuClasses && FFlag::LuwuTraits && typeguard->type == "trait")
             discriminantTy = builtinTypes->traitType;
         else if (builtinClass)
