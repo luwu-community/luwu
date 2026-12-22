@@ -1007,6 +1007,21 @@ void luaZ_pushstring(lua_State* L, const TValue* o)
     lua_pushlstring(L, buf, end - buf);
 }
 
+void luaZ_pushliteral(lua_State* L, const TValue* o)
+{
+    if (luaZ_islimit(o))
+    {
+        lua_pushstring(L, luaZ_sign(o) < 0 ? "integer.dynamic.min" : "integer.dynamic.max");
+        return;
+    }
+
+    // pushing the digits can move the stack `o` is on, so the suffix is read first
+    const char* suffix = luaZ_modename(integermode(o));
+    luaZ_pushstring(L, o);
+    lua_pushstring(L, suffix);
+    lua_concat(L, 2);
+}
+
 // The `width` bits of `digits` (`count` of them) starting at bit `first`
 static uint64_t readbits(const uint64_t* digits, uint32_t count, uint64_t first, int width)
 {
