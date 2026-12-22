@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Luau/NotNull.h"
+#include "Luau/OrderedDenseHashMap.h"
 #include "Luau/Set.h"
 #include "Luau/TypeFwd.h"
 #include "Luau/TypeIds.h"
@@ -166,7 +167,7 @@ struct NormalizedFunctionType
 // * X is either a free type, a generic or a blocked type.
 // * T is a normalized type.
 struct NormalizedType;
-using NormalizedTyvars = std::unordered_map<TypeId, std::unique_ptr<NormalizedType>>;
+using NormalizedTyvars = OrderedDenseHashMap<TypeId, std::unique_ptr<NormalizedType>>;
 
 // Operations provided by `Normalizer` can have ternary results:
 //   1. The operation returned true.

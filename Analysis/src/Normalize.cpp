@@ -1744,22 +1744,22 @@ NormalizationResult Normalizer::unionNormals(NormalizedType& here, const Normali
         return NormalizationResult::True;
     }
 
-    for (auto it = there.tyvars.begin(); it != there.tyvars.end(); it++)
+    for (const auto& [tyvar, interPtr] : there.tyvars)
     {
-        TypeId tyvar = it->first;
-        const NormalizedType& inter = *it->second;
+        const NormalizedType& inter = *interPtr;
         int index = tyvarIndex(tyvar);
         if (index <= ignoreSmallerTyvars)
             continue;
-        auto [emplaced, fresh] = here.tyvars.emplace(tyvar, std::make_unique<NormalizedType>(NormalizedType{builtinTypes}));
+        auto [emplaced, fresh] = here.tyvars.try_insert(tyvar, std::make_unique<NormalizedType>(NormalizedType{builtinTypes}));
+        NormalizedType& target = *emplaced.second;
         if (fresh)
         {
-            NormalizationResult res = unionNormals(*emplaced->second, here, index);
+            NormalizationResult res = unionNormals(target, here, index);
             if (res != NormalizationResult::True)
                 return res;
         }
 
-        NormalizationResult res = unionNormals(*emplaced->second, inter, index);
+        NormalizationResult res = unionNormals(target, inter, index);
         if (res != NormalizationResult::True)
             return res;
     }
@@ -3262,16 +3262,14 @@ NormalizationResult Normalizer::intersectTyvarsWithTy(
 {
     consumeFuel();
 
-    for (auto it = here.begin(); it != here.end();)
+    for (auto& [tyvar, interPtr] : here)
     {
-        NormalizedType& inter = *it->second;
+        NormalizedType& inter = *interPtr;
         NormalizationResult res = intersectNormalWithTy(inter, there, seenTablePropPairs, seenSetTypes);
         if (res != NormalizationResult::True)
             return res;
-        if (isShallowInhabited(inter))
-            ++it;
-        else
-            it = here.erase(it);
+        if (!isShallowInhabited(inter))
+            here.erase(tyvar);
     }
     return NormalizationResult::True;
 }
@@ -3301,10 +3299,10 @@ NormalizationResult Normalizer::intersectNormals(NormalizedType& here, const Nor
         int index = tyvarIndex(tyvar);
         if (ignoreSmallerTyvars < index)
         {
-            auto [found, fresh] = here.tyvars.emplace(tyvar, std::make_unique<NormalizedType>(NormalizedType{builtinTypes}));
+            auto [found, fresh] = here.tyvars.try_insert(tyvar, std::make_unique<NormalizedType>(NormalizedType{builtinTypes}));
             if (fresh)
             {
-                NormalizationResult res = unionNormals(*found->second, here, index);
+                NormalizationResult res = unionNormals(*found.second, here, index);
                 if (res != NormalizationResult::True)
                     return res;
             }
@@ -3326,29 +3324,28 @@ NormalizationResult Normalizer::intersectNormals(NormalizedType& here, const Nor
     intersectFunctions(here.functions, there.functions);
     intersectTables(here.tables, there.tables);
 
-    for (auto it = here.tyvars.begin(); it != here.tyvars.end();)
+    for (auto& [tyvar, interPtr] : here.tyvars)
     {
-        TypeId tyvar = it->first;
-        NormalizedType& inter = *it->second;
+        NormalizedType& inter = *interPtr;
         int index = tyvarIndex(tyvar);
         LUAU_ASSERT(ignoreSmallerTyvars < index);
-        auto found = there.tyvars.find(tyvar);
-        if (found == there.tyvars.end())
+
+        if (auto found = there.tyvars.find(tyvar))
+        {
+            NormalizationResult res = intersectNormals(inter, **found, index);
+            if (res != NormalizationResult::True)
+                return res;
+        }
+        else
         {
             NormalizationResult res = intersectNormals(inter, there, index);
             if (res != NormalizationResult::True)
                 return res;
         }
-        else
-        {
-            NormalizationResult res = intersectNormals(inter, *found->second, index);
-            if (res != NormalizationResult::True)
-                return res;
-        }
-        if (isShallowInhabited(inter))
-            it++;
-        else
-            it = here.tyvars.erase(it);
+
+        // An erased entry keeps its slot: the loop goes on from it
+        if (!isShallowInhabited(inter))
+            here.tyvars.erase(tyvar);
     }
     return NormalizationResult::True;
 }
