@@ -67,7 +67,7 @@ type RunMode = {
 type Config = {
     opt: number,
     mode: Mode,
-    trustAnnotations: boolean,
+    trust_annotations: boolean,
     tag: string,
 }
 
@@ -143,12 +143,12 @@ if withCodegen then
 end
 
 --- Adds a config for each run mode at `-O<opt>`. Their tags start with `prefix`.
-local function add_configs(opt: number, trustAnnotations: boolean, prefix: string)
+local function add_configs(opt: number, trust_annotations: boolean, prefix: string)
     for _, run_mode in run_modes do
         table.insert(configs, {
             opt = opt,
             mode = run_mode.mode,
-            trustAnnotations = trustAnnotations,
+            trust_annotations = trust_annotations,
             tag = prefix .. run_mode.suffix,
         })
     end
@@ -178,7 +178,7 @@ end
 
 local function luauArgs(config: Config): { string }
     local flags = FLAGS
-    if config.trustAnnotations then
+    if config.trust_annotations then
         flags ..= TRUST_ANNOTATIONS_FLAG
     end
     if string.find(config.mode, "--runtime-inlining", 1, true) then
