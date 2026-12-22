@@ -165,7 +165,7 @@ do
     assert(caller(outer, 4) == 28)
 end
 
--- the inlined function reads a local of its caller, which changes the local between calls
+-- a caller changes a local between calls to an inlined function that reads it
 do
     local function accumulate(count: number): number
         local step = 0

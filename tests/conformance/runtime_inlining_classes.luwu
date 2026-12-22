@@ -254,8 +254,8 @@ do
     end
 end
 
--- constructing an object reads its field values from consecutive registers
-class Triple(public first: number, public second: number, public third: number)
+--- constructing an object reads its field values from consecutive registers
+class Triple(first: number, second: number, third: number)
 end
 
 do

@@ -927,7 +927,7 @@ struct Sccp
                 }
                 else if (isConstNumber(lhsLat) && rhsLat.kind == Constness::NotAConstant)
                 {
-                    // Luwu: ADDK and MULK take their constant on the right. Swapping the operands would swap the arguments of `__add` and `__mul`.
+                    // Luwu: ADDK and MULK can only have the constant as their right operand. Swapping the operands would swap the arguments of `__add` and `__mul`.
                     // Upstream swaps the operands.
                     if (inst->op != LOP_SUB && inst->op != LOP_DIV)
                         continue;
