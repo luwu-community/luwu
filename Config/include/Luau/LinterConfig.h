@@ -106,6 +106,8 @@ struct LintWarning
         Code_LuaIntegerUse = 71,           // Luwu: Lua 5.3's integer functions in a Lua module or a `--!nocheck` one
         Code_UnprovenInteger = 72,         // Luwu: a nested bit method call on a receiver the compiler can't prove is an integer (part of OptimizationHint)
         Code_NestedShadow = 73,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
+=======
+        Code_NestedShadow = 74,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
 
         Code__Count
     };
