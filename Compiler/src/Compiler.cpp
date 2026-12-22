@@ -6380,6 +6380,17 @@ struct Compiler
 
         std::vector<ExpectTargetAt> expectTargets;
 
+        // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the static slots with
+        // positions, by the list they went in, like expectTargets
+        struct StaticPositionAt
+        {
+            ShapeList list;
+            size_t index;
+            unsigned position;
+        };
+
+        std::vector<StaticPositionAt> staticPositions;
+
         // The fields on the class value whose values are computed once the class is complete, in declaration order.
         // A value like `static empty = Box(0)` constructs the class, so it needs `__init`, the constructor and the
         // implemented traits. `trait` is set for a class's value of a trait's scoped field (`static Animal.kind = v`).
@@ -6392,7 +6403,7 @@ struct Compiler
 
         std::vector<StaticFieldValue> staticFieldValues;
 
-        auto addStaticSlot = [&](int32_t nameCid, uint16_t flags, uint8_t expectTarget)
+        auto addStaticSlot = [&](int32_t nameCid, uint16_t flags, uint8_t expectTarget, std::optional<unsigned> position = std::nullopt)
         {
             bool classOnly = LBC_CLASSMEMBER_ISCLASSONLY(flags);
             std::vector<int32_t>& names = classOnly ? staticOnlyNames : shape.methodNames;
@@ -6400,6 +6411,8 @@ struct Compiler
 
             if (expectTarget != 0)
                 expectTargets.push_back({classOnly ? ShapeList::StaticOnly : ShapeList::Methods, names.size(), expectTarget});
+            if (position)
+                staticPositions.push_back({classOnly ? ShapeList::StaticOnly : ShapeList::Methods, names.size(), *position});
 
             names.push_back(nameCid);
             flagList.push_back(flags);
@@ -6425,7 +6438,12 @@ struct Compiler
                         // object starts with when that's a constant, and `__traitinit` computes the others.
                         if (!isObjectField(prop))
                         {
-                            addStaticSlot(propNameCid, classFieldFlags(decl, prop), prop.expectLocation ? expectTargetOf(prop.expectTarget) : 0);
+                            addStaticSlot(
+                                propNameCid,
+                                classFieldFlags(decl, prop),
+                                prop.expectLocation ? expectTargetOf(prop.expectTarget) : 0,
+                                classFieldWrittenPosition(prop)
+                            );
 
                             if (prop.defaultValue && !prop.expectLocation && !isComputedScopedObjectField(prop))
                             {
@@ -6627,17 +6645,40 @@ struct Compiler
                 shape.propertyFlags.emplace_back(flags);
                 shape.propertyDefaults.emplace_back(-1);
             }
+        }
 
-            // Luwu Destructuring (rfcs/destructuring.md): a positional pattern reads the parameters' fields in parameter
-            // order, which differs from member order when the body restates a parameter.
-            // Luwu Traits (rfcs/classes/traits.md): only a class has positions. A trait's parameters become fields of the
-            // classes implementing it, which have their own constructors.
+        // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a positional pattern
+        // reads the object fields with positions: a primary constructor's parameters in order unless the class says
+        // otherwise. A trait's object positions are what it expects of the classes implementing it, so they may skip.
+        // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the field each
+        // parameter fills, for embedders that construct a class from its parameters (lua_getconstructorname)
+        if (decl->primaryConstructor && !decl->isTrait)
+        {
+            shape.parameterFields.emplace();
+
+            for (AstLocal* param : decl->primaryConstructor->args)
+            {
+                int offset = classInstanceMemberOffset(decl, param->name, /* forWrite= */ false);
+                LUAU_ASSERT(offset >= 0 && size_t(offset) < shape.propertyNames.size());
+                shape.parameterFields->push_back(uint32_t(offset));
+            }
+        }
+
+        if (AstClassPositions positions(*decl); !positions.objects.empty())
+        {
             shape.propertyPositions.assign(shape.propertyNames.size(), -1);
 
-            for (size_t i = 0; i < decl->primaryConstructor->args.size && !decl->isTrait; ++i)
+            for (size_t i = 0; i < positions.objects.size(); ++i)
             {
-                int offset = classInstanceMemberOffset(decl, decl->primaryConstructor->args.data[i]->name, /* forWrite= */ false);
-                LUAU_ASSERT(offset >= 0 && size_t(offset) < shape.propertyNames.size());
+                AstName name = positions.objects[i].name;
+                if (!name.value)
+                    continue;
+
+                // a `shared` field is in a static slot, which staticPositions gives its position
+                int offset = classInstanceMemberOffset(decl, name, /* forWrite= */ false);
+                if (offset < 0)
+                    continue;
+                LUAU_ASSERT(size_t(offset) < shape.propertyNames.size());
                 shape.propertyFlags[offset] |= LBC_CLASSMEMBER_POSITIONAL;
                 shape.propertyPositions[offset] = int32_t(i);
             }
@@ -6932,6 +6973,15 @@ struct Compiler
                 index += shape.methodNames.size();
 
             shape.expectTargets.emplace_back(uint32_t(index), at.target);
+        }
+
+        for (const StaticPositionAt& at : staticPositions)
+        {
+            size_t index = at.index + shape.propertyNames.size();
+            if (at.list == ShapeList::StaticOnly)
+                index += shape.methodNames.size();
+
+            shape.staticPositions.emplace_back(uint32_t(index), at.position - 1);
         }
 
         shape.methodNames.insert(shape.methodNames.end(), staticOnlyNames.begin(), staticOnlyNames.end());
@@ -10489,8 +10539,8 @@ struct Compiler
     };
 
     // Luwu Destructuring (rfcs/destructuring.md): the field a positional pattern reads from `object`, when this code
-    // proves its class (a method's `self`, a `class.isinstance` check, its construction) and that class's primary
-    // constructor has the position. Reading the field by name then does exactly what LOP_GETPOSITIONAL would.
+    // proves its class (a method's `self`, a `class.isinstance` check, its construction) and that class has the position.
+    // Reading the field by name then does exactly what LOP_GETPOSITIONAL would.
     std::optional<ProvenPositionalField> provenPositionalField(AstExpr* object, size_t position)
     {
         if (!FFlag::LuwuClasses || options.optimizationLevel < 1)
@@ -10511,14 +10561,15 @@ struct Compiler
             }
         }
 
-        if (!receiver.proven || !receiver.cls->primaryConstructor)
+        if (!receiver.proven)
             return std::nullopt;
 
-        const AstArray<AstLocal*>& params = receiver.cls->primaryConstructor->args;
-        if (position >= params.size)
+        // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the class's positions
+        AstClassPositions positions(*receiver.cls);
+        if (position >= positions.objects.size() || !positions.objects[position].name.value)
             return std::nullopt;
 
-        return ProvenPositionalField{object, params.data[position]->name};
+        return ProvenPositionalField{object, positions.objects[position].name};
     }
 
     void compileExprIndexExpr(AstExprIndexExpr* expr, uint8_t target)
@@ -11097,6 +11148,9 @@ struct Compiler
             Kind_IndexBundle,
             // Luwu Traits (rfcs/classes/traits.md): `obj:Trait.name`, a trait's scoped field
             Kind_Qualified,
+            // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `obj.1`, with
+            // position - 1 in `number`
+            Kind_Positional,
         };
 
         Kind kind;
@@ -11273,6 +11327,33 @@ struct Compiler
 
             return result;
         }
+        else if (AstExprIndexExpr* expr = node->as<AstExprIndexExpr>(); expr && expr->positional)
+        {
+            // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `obj.1 = value`. The
+            // parser writes the position as a constant number from 1 to 255.
+            AstExprConstantNumber* number = expr->index->as<AstExprConstantNumber>();
+            LUAU_ASSERT(number && number->value >= 1 && number->value <= 255);
+            size_t position = size_t(number->value) - 1;
+
+            // a proven receiver writes the field by name, so the write can reach it at its constant offset
+            if (std::optional<ProvenPositionalField> proven = provenPositionalField(expr->expr, position))
+            {
+                LValue result = {LValue::Kind_IndexName};
+                result.reg = compileExprAuto(proven->object, rs);
+                result.name = sref(proven->field);
+                result.location = node->location;
+                result.objectMember = provenSelfMemberOffset(proven->object, proven->field, /* forWrite= */ true);
+
+                return result;
+            }
+
+            LValue result = {LValue::Kind_Positional};
+            result.reg = compileExprAuto(expr->expr, rs);
+            result.number = uint8_t(position);
+            result.location = node->location;
+
+            return result;
+        }
         else if (AstExprIndexExpr* expr = node->as<AstExprIndexExpr>())
         {
             uint8_t reg = compileExprAuto(expr->expr, rs);
@@ -11364,6 +11445,10 @@ struct Compiler
         case LValue::Kind_IndexBundle:
             bytecode.emitABC(set ? LOP_SETTABLEBUNDLE : LOP_GETTABLEBUNDLE, reg, lv.reg, lv.index);
             bytecode.emitAux(lv.number);
+            break;
+
+        case LValue::Kind_Positional:
+            bytecode.emitABC(set ? LOP_SETPOSITIONAL : LOP_GETPOSITIONAL, reg, lv.reg, lv.number);
             break;
 
         case LValue::Kind_IndexExpr:
@@ -12521,7 +12606,7 @@ struct Compiler
             const LValue& li = var.lvalue;
 
             bool indexed = li.kind == LValue::Kind_IndexName || li.kind == LValue::Kind_IndexNumber || li.kind == LValue::Kind_IndexExpr ||
-                           li.kind == LValue::Kind_IndexBundle || li.kind == LValue::Kind_Qualified;
+                           li.kind == LValue::Kind_IndexBundle || li.kind == LValue::Kind_Qualified || li.kind == LValue::Kind_Positional;
             if (indexed && assigned[li.reg])
                 conflict[li.reg] = true;
 
