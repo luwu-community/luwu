@@ -14,6 +14,7 @@
 #include "ltm.h"
 
 #include <iterator>
+#include <math.h>
 
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuIntegers)
@@ -1054,7 +1055,11 @@ static void translateInstBinaryNumeric(IrBuilder& build, int ra, int rb, int rc,
 
         // VM has special cases for exponentiation with constants
         if (tm == TM_POW && protok.value.n == 0.5)
-            result = build.inst(IrCmd::SQRT_NUM, vb);
+        {
+            // Luwu: this matches luai_numpowhalf. Upstream uses SQRT_NUM alone and differs from pow for -0 and -inf.
+            IrOp root = build.inst(IrCmd::SQRT_NUM, build.inst(IrCmd::ADD_NUM, vb, build.constDouble(0.0)));
+            result = build.inst(IrCmd::SELECT_NUM, root, build.constDouble(HUGE_VAL), vb, build.constDouble(-HUGE_VAL));
+        }
         else if (tm == TM_POW && protok.value.n == 2.0)
             result = build.inst(IrCmd::MUL_NUM, vb, vb);
         else if (tm == TM_POW && protok.value.n == 3.0)

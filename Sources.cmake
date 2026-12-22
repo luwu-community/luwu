@@ -282,6 +282,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/include/Luau/ModuleResolver.h
     Analysis/include/Luau/NonStrictTypeChecker.h
     Analysis/include/Luau/Normalize.h
+    Analysis/include/Luau/OrderedDenseHashMap.h
     Analysis/include/Luau/OverloadResolver.h
     Analysis/include/Luau/Polarity.h
     Analysis/include/Luau/Predicate.h
@@ -637,6 +638,7 @@ if(TARGET Luwu.UnitTest)
         tests/NonstrictMode.test.cpp
         tests/NonStrictTypeChecker.test.cpp
         tests/Normalize.test.cpp
+        tests/OrderedDenseHashMap.test.cpp
         tests/NotNull.test.cpp
         tests/OkOperators.test.cpp
         tests/OverloadResolver.test.cpp
