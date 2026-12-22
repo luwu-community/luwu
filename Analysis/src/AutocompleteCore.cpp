@@ -997,6 +997,18 @@ AutocompleteEntryMap autocompleteProps(
     return result;
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): calls `visit` with the name and declaration of everything declared
+// in the class body `scope` is for and in the bodies around it, innermost first
+template<typename F>
+static void forEachNestedDeclaration(const ScopePtr& scope, F&& visit)
+{
+    for (const Scope* body = scope.get(); body; body = body->enclosingBody)
+    {
+        for (const auto& [name, nested] : body->nestedDeclarations)
+            visit(name, nested);
+    }
+}
+
 AutocompleteEntryMap autocompleteModuleTypes(const Module& module, const ScopePtr& scopeAtPosition, Position position, std::string_view moduleName)
 {
     AutocompleteEntryMap result;
@@ -1378,6 +1390,14 @@ AutocompleteEntryMap autocompleteTypeNames(
                     ty.type->documentationSymbol
                 };
         }
+
+        forEachNestedDeclaration(
+            scope,
+            [&](const Name& name, const Scope::NestedDeclaration& nested)
+            {
+                result.try_emplace(name, AutocompleteEntry{AutocompleteEntryKind::Type, nested.type.type});
+            }
+        );
 
         for (const auto& [name, _] : scope->importedTypeBindings)
         {
@@ -1769,6 +1789,19 @@ static AutocompleteEntryMap autocompleteStatement(
             }
         }
 
+        forEachNestedDeclaration(
+            scope,
+            [&](const Name& name, const Scope::NestedDeclaration& nested)
+            {
+                if (!nested.value)
+                    return;
+
+                AutocompleteEntry entry{AutocompleteEntryKind::Binding, nested.value->typeId};
+                entry.parens = getParenRecommendation(nested.value->typeId, ancestry, TypeCorrectKind::None);
+                result.try_emplace(name, std::move(entry));
+            }
+        );
+
         scope = scope->parent;
     }
 
@@ -1972,6 +2005,21 @@ static AutocompleteContext autocompleteExpression(
                     };
                 }
             }
+
+            forEachNestedDeclaration(
+                scope,
+                [&](const Name& name, const Scope::NestedDeclaration& nested)
+                {
+                    if (!nested.value)
+                        return;
+
+                    TypeId ty = nested.value->typeId;
+                    TypeCorrectKind typeCorrect = checkTypeCorrectKind(module, typeArena, builtinTypes, node, position, ty);
+                    AutocompleteEntry entry{AutocompleteEntryKind::Binding, ty, /* deprecated= */ false, /* wrongIndexType= */ false, typeCorrect};
+                    entry.parens = getParenRecommendation(ty, ancestry, typeCorrect);
+                    result.try_emplace(name, std::move(entry));
+                }
+            );
 
             scope = scope->parent;
         }
@@ -2716,7 +2764,7 @@ AutocompleteResult autocomplete_(
     else if (auto typeReference = node->as<AstTypeReference>())
     {
         if (typeReference->prefix)
-            return {autocompleteModuleTypes(*module, scopeAtPosition, position, typeReference->prefix->value), ancestry, AutocompleteContext::Type};
+            return {autocompleteModuleTypes(*module, scopeAtPosition, position, typeReference->prefixKey()), ancestry, AutocompleteContext::Type};
         else
             return {autocompleteTypeNames(*module, scopeAtPosition, position, ancestry), ancestry, AutocompleteContext::Type};
     }

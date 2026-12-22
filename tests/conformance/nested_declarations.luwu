@@ -449,4 +449,54 @@ end
 
 assert(class.implements(Tree.Branch.Leaf(), Tree.Branch))
 
+-- code in a body names the declarations nested in it, and in the bodies around it, without their path
+local Entry = "module"
+class Scoped(public first: Entry = Entry(1))
+    public own const early = { Later }
+    public class Entry(public value: number)
+        public function next(self): Entry
+            return Entry(self.value + 1)
+        end
+        public function sibling(): unknown
+            return Later
+        end
+        public function make(): Entry
+            return Self(9)
+        end
+    end
+    public class Later end
+    public own const late = Later
+
+    public function parameter(self, Entry: number): number
+        return Entry + 1
+    end
+    public function shadowed(self): string
+        local Entry = "inner"
+        const function read(): string return Entry end
+        return read()
+    end
+    public function closure(self): () -> Entry
+        return function(): Entry return Entry(7) end
+    end
+end
+
+const scoped = Scoped()
+assert(Entry == "module" and scoped.first.value == 1 and scoped.first:next().value == 2)
+assert(Scoped.Entry.sibling() == Scoped.Later and Scoped.late == Scoped.Later and #Scoped.early == 0)
+assert(scoped:parameter(4) == 5 and scoped:shadowed() == "inner" and scoped:closure()().value == 7)
+assert(Scoped.Entry.make().value == 9)
+
+trait Stage
+    trait Marks
+        trait Ready end
+    end
+    class Go implements Marks.Ready end
+    function ready(self): boolean
+        return class.implements(self, Marks.Ready)
+    end
+end
+class Outside implements Stage, Stage.Marks.Ready end
+class NotReady implements Stage end
+assert(class.implements(Stage.Go(), Stage.Marks.Ready) and Outside():ready() and not NotReady():ready())
+
 return "OK"

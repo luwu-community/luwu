@@ -141,11 +141,26 @@ std::optional<TypeFun> Scope::lookupType(const Name& name) const
         if (it != scope->privateTypeBindings.end())
             return it->second;
 
+        if (const NestedDeclaration* nested = scope->lookupNested(name))
+            return nested->type;
+
         if (scope->parent)
             scope = scope->parent.get();
         else
             return std::nullopt;
     }
+}
+
+const Scope::NestedDeclaration* Scope::lookupNested(const Name& name) const
+{
+    for (const Scope* body = this; body; body = body->enclosingBody)
+    {
+        auto it = body->nestedDeclarations.find(name);
+        if (it != body->nestedDeclarations.end())
+            return &it->second;
+    }
+
+    return nullptr;
 }
 
 AstExpr* pathRoot(AstExpr* path)
@@ -212,8 +227,8 @@ std::optional<TypeFun> Scope::lookupTraitRef(const AstClassTraitRef& ref) const
     if (!index)
         return std::nullopt;
 
-    std::optional<AstName> prefix = traitRefPrefix(ref);
-    if (std::optional<TypeFun> imported = prefix ? lookupImportedType(prefix->value, index->index.value) : std::nullopt)
+    std::optional<std::string> prefix = traitRefPrefix(ref);
+    if (std::optional<TypeFun> imported = prefix ? lookupImportedType(*prefix, index->index.value) : std::nullopt)
         return imported;
 
     AstExpr* root = pathRoot(index);
@@ -247,16 +262,24 @@ std::optional<AstName> traitRefName(const AstClassTraitRef& ref)
     return std::nullopt;
 }
 
-std::optional<AstName> traitRefPrefix(const AstClassTraitRef& ref)
+std::optional<std::string> traitRefPrefix(const AstClassTraitRef& ref)
 {
     AstExprIndexName* index = ref.trait->as<AstExprIndexName>();
     if (!index)
         return std::nullopt;
 
-    if (AstExprLocal* moduleLocal = index->expr->as<AstExprLocal>())
-        return moduleLocal->local->name;
-    if (AstExprGlobal* moduleGlobal = index->expr->as<AstExprGlobal>())
-        return moduleGlobal->name;
+    std::string fields;
+    AstExpr* prefix = index->expr;
+    while (AstExprIndexName* path = prefix->as<AstExprIndexName>())
+    {
+        fields = std::string(".") + path->index.value + fields;
+        prefix = path->expr;
+    }
+
+    if (AstExprLocal* local = prefix->as<AstExprLocal>())
+        return local->local->name.value + fields;
+    if (AstExprGlobal* global = prefix->as<AstExprGlobal>())
+        return global->name.value + fields;
     return std::nullopt;
 }
 
