@@ -833,6 +833,19 @@ TEST_CASE_FIXTURE(NestedDeclarationsFixture, "restated_constructor_field_is_infe
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "objects_read_a_nested_class_that_shares_its_name_with_an_own_field")
+{
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+trait T
+    inherit(objects) class Inner(value: string) end
+    own Inner = 9
+end
+class S implements T end
+const value: string = S().Inner("a").value
+const own: number = T.Inner
+    )"));
+}
+
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "declarations_are_named_by_scope_in_their_body")
 {
     CheckResult result = check(R"(
