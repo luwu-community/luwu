@@ -33,6 +33,7 @@ LUAU_FASTFLAG(LuwuTableFunctionFields)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDestructuring)
+LUAU_FASTFLAG(DebugLuwuPoperators)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuExternTypeGenericMethods)
@@ -12257,6 +12258,114 @@ TEST_CASE_FIXTURE(Fixture, "comment_attributes_typewriting")
         "\n    read: (string) -> string,\n    readfile: (string) -> string,\n}\n"
     );
     checkTypewriting(*this, "--", "@[deprecated]", "\ntype Old = number\n");
+}
+
+TEST_CASE_FIXTURE(Fixture, "push_and_pop")
+{
+    ScopedFastFlag poperators{FFlag::DebugLuwuPoperators, true};
+
+    AstStatBlock* block = parse(R"(
+        const t = {}
+        t <+ 1, f()
+        local x = <-t.items
+        local y = a<-b
+    )");
+
+    REQUIRE_EQ(block->body.size, 4);
+
+    // a const variable can be pushed to: the push changes the table, not the variable
+    AstStatPush* push = block->body.data[1]->as<AstStatPush>();
+    REQUIRE(push);
+    CHECK(push->luwuOnly);
+    CHECK(push->target->is<AstExprLocal>());
+    CHECK_EQ(push->opLocation, Location{{2, 10}, {2, 12}});
+    REQUIRE_EQ(push->values.size, 2);
+    CHECK(push->values.data[1]->is<AstExprCall>());
+
+    // pop binds like `#`: the whole field is the operand
+    AstStatLocal* popped = block->body.data[2]->as<AstStatLocal>();
+    REQUIRE(popped);
+    AstExprPop* pop = popped->values.data[0]->as<AstExprPop>();
+    REQUIRE(pop);
+    CHECK(pop->luwuOnly);
+    CHECK(pop->expr->is<AstExprIndexName>());
+
+    // between two operands, `<-` is still a comparison with a negation
+    AstStatLocal* compared = block->body.data[3]->as<AstStatLocal>();
+    REQUIRE(compared);
+    AstExprBinary* comparison = compared->values.data[0]->as<AstExprBinary>();
+    REQUIRE(comparison);
+    CHECK_EQ(comparison->op, AstExprBinary::CompareLt);
+    CHECK(comparison->right->is<AstExprUnary>());
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_pop_after_less_than_is_not_explicit_type_arguments")
+{
+    ScopedFastFlag poperators{FFlag::DebugLuwuPoperators, true};
+
+    AstStatBlock* block = parse(R"(
+        local a = x < <-t
+        local b = f< <number>>()
+    )");
+
+    REQUIRE_EQ(block->body.size, 2);
+
+    AstStatLocal* compared = block->body.data[0]->as<AstStatLocal>();
+    REQUIRE(compared);
+    AstExprBinary* comparison = compared->values.data[0]->as<AstExprBinary>();
+    REQUIRE(comparison);
+    CHECK_EQ(comparison->op, AstExprBinary::CompareLt);
+    CHECK(comparison->right->is<AstExprPop>());
+
+    // `< <` with no `-` after it still opens type arguments
+    AstStatLocal* instantiated = block->body.data[1]->as<AstStatLocal>();
+    REQUIRE(instantiated);
+    AstExprCall* call = instantiated->values.data[0]->as<AstExprCall>();
+    REQUIRE(call);
+    CHECK(call->func->is<AstExprInstantiate>());
+}
+
+TEST_CASE_FIXTURE(Fixture, "an_arrow_statement_suggests_push_or_pop")
+{
+    ScopedFastFlag poperators{FFlag::DebugLuwuPoperators, true};
+
+    matchParseError("x <- y", "Did you mean 'x <+ y' to push, or 'x = <-y' to pop? A pop's '<-' goes before its container", Location{{0, 0}, {0, 6}});
+    matchParseError("t.items <- y", "Did you mean '<+' to push, or '= <-' to pop? A pop's '<-' goes before its container");
+}
+
+TEST_CASE_FIXTURE(Fixture, "push_target_must_be_a_variable_or_a_field")
+{
+    ScopedFastFlag poperators{FFlag::DebugLuwuPoperators, true};
+
+    matchParseError("(t) <+ 1", "'<+' can only push to a variable or a field");
+    matchParseError("t() <+ 1", "'<+' can only push to a variable or a field", Location{{0, 0}, {0, 3}});
+
+    // a field of a call's result is a target, like `t()[1] = x`
+    parse("t()[1] <+ 1\nt().items <+ 1\n");
+}
+
+TEST_CASE_FIXTURE(Fixture, "push_and_pop_need_their_flag")
+{
+    ScopedFastFlag poperators{FFlag::DebugLuwuPoperators, false};
+
+    matchParseError("t <+ 1", "attempt to use disabled Luwu feature push operator '<+'; enable via FFlag 'DebugLuwuPoperators'", Location{{0, 2}, {0, 4}});
+    matchParseError("local x = <-t", "attempt to use disabled Luwu feature pop operator '<-'; enable via FFlag 'DebugLuwuPoperators'", Location{{0, 10}, {0, 12}});
+}
+
+TEST_CASE_FIXTURE(Fixture, "push_and_pop_are_errors_in_a_luau_module")
+{
+    ScopedFastFlag poperators{FFlag::DebugLuwuPoperators, true};
+
+    ParseOptions luau;
+    luau.language = Language::Luau;
+
+    ParseResult push = tryParse("t <+ 1", luau);
+    REQUIRE(!push.errors.empty());
+    CHECK_EQ(push.errors[0].getMessage(), "attempt to use a Luwu-only feature in a Luau module: push operator '<+'");
+
+    ParseResult pop = tryParse("local x = <-t", luau);
+    REQUIRE(!pop.errors.empty());
+    CHECK_EQ(pop.errors[0].getMessage(), "attempt to use a Luwu-only feature in a Luau module: pop operator '<-'");
 }
 
 // TODO unit tests for various parse errors.
