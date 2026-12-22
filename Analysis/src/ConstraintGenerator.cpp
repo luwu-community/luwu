@@ -59,6 +59,7 @@ LUAU_FASTFLAGVARIABLE(LuwuExternTypeUseDefinitionScope)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuauCyclicRequireTypeInference)
 LUAU_FASTFLAG(DebugLuwuUserDefinedRefinements)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 
 namespace Luau
 {
@@ -2383,6 +2384,7 @@ void ConstraintGenerator::prototypeClass(
         arena->addType(ExternType{typeName, staticProps, valueRoot, metatableTy, Tags{}, nullptr, module->name, classDecl->location});
     getMutable<ExternType>(externTy)->path = path;
     getMutable<ExternType>(classInstanceTy)->path = path;
+    getMutable<ExternType>(classInstanceTy)->isVariant = classDecl->variantOf && !classDecl->isTrait;
 
     // Setup a bidirectional relationship between classes and objects
     getMutable<ExternType>(externTy)->relation.emplace(Obj{classInstanceTy});
@@ -2596,6 +2598,22 @@ TraitInstantiation ConstraintGenerator::instantiateImpliedTrait(
     for (TypeId reference : copiedReferences)
         addConstraint(scope, location, TypeAliasExpansionConstraint{reference});
 
+    return result;
+}
+
+TypeId ConstraintGenerator::inferFromDefault(const ScopePtr& scope, const AstExpr* defaultValue, TypeId defaultType)
+{
+    if (!FFlag::DebugLuwuNestedDeclarations)
+        return defaultType;
+
+    const ExternType* object = get<ExternType>(follow(defaultType));
+    bool mayBeVariant = is<BlockedType, UnionType>(follow(defaultType)) || (object && object->isVariant);
+    if (!mayBeVariant)
+        return defaultType;
+
+    TypeId result = arena->addType(BlockedType{});
+    NotNull<Constraint> constraint = addConstraint(scope, defaultValue->location, DefaultValueConstraint{result, defaultType});
+    getMutable<BlockedType>(result)->setOwner(constraint);
     return result;
 }
 
@@ -4661,7 +4679,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                 }
             }
             else if (paramDefault)
-                paramTy = check(bodyScope, paramDefault).ty;
+                paramTy = inferFromDefault(bodyScope, paramDefault, check(bodyScope, paramDefault).ty);
             else
                 paramTy = builtinTypes->anyType;
 
@@ -4772,6 +4790,11 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                             expectedType = traitFieldType->second;
 
                         target = check(fieldScope, classProp.defaultValue, expectedType).ty;
+
+                        // a class's `shared const` field only ever holds its default
+                        bool isFixed = onClassValue && classProp.isConst && !statClass->isTrait;
+                        if (!isFixed)
+                            target = inferFromDefault(fieldScope, classProp.defaultValue, target);
                     }
                     else if (std::optional<size_t> paramIndex = primaryCtorParamIndex(classProp.name))
                         // a bare restatement (`private const hash`) is initialized from the parameter
@@ -6872,7 +6895,7 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
                 if (hasSpecifiedArgTy)
                     addConstraint(signatureScope, argDefault->location, SubtypeConstraint{found.ty, argTy});
                 else
-                    argTy = found.ty;
+                    argTy = inferFromDefault(signatureScope, argDefault, found.ty);
             }
 
             if (!argTy)

@@ -744,6 +744,10 @@ struct ExternType
     // of it (isSubclass follows these), which is what lets a trait's function take `self` of every implementing class.
     std::vector<TypeId> implementedTraits;
 
+    // Luwu Enums (rfcs/nested-declarations.md): the class is a variant of the enum or trait it's declared in, the first of
+    // `implementedTraits`
+    bool isVariant = false;
+
     // Luwu Traits (rfcs/classes/traits.md): set on the object type of a trait. A trait is modeled as a class whose object
     // type implementing classes are subtypes of.
     struct TraitInfo
