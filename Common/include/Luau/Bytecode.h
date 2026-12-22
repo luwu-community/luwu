@@ -945,6 +945,8 @@ enum LuauProtoFlag
     LPF_INLINABLE = 1 << 3,
     // function that reads upvalues and can be inlined only by runtime inlining
     LPF_INLINABLE_WITH_UPVALUES = 1 << 5,
+    // inlinable function marked `@[inline(reason)]`: runtime inlining allows it a larger size
+    LPF_INLINE_ENCOURAGED = 1 << 6,
 };
 
 enum LuauFeedbackType

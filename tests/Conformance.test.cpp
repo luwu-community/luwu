@@ -74,6 +74,8 @@ LUAU_FASTFLAG(DebugLuauAbortingChecks)
 LUAU_FASTFLAG(LuauBytecodeFold)
 LUAU_FASTFLAG(LuauBytecodeSlotAlloc)
 LUAU_FASTFLAG(LuauCIProto)
+LUAU_FASTFLAG(DebugLuwuEncourageInline)
+LUAU_FASTINT(LuauInlineHitsThreshold)
 LUAU_FASTFLAG(LuauPromoteProto)
 LUAU_FASTINT(CodegenHeuristicsInstructionLimit)
 LUAU_FASTFLAG(LuauIntegerLibrary)
@@ -1644,6 +1646,75 @@ TEST_CASE("RuntimeInliningCallStack")
 
     runtimeInlining = wasInlining;
     codegen = wasCodegen;
+}
+
+// Compiles `source`, whose main chunk returns a function f(x), and tells whether calls in f were inlined after `calls` calls of f(1).
+static bool isInlinedAfter(const std::string& source, int calls)
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+    luau_enable_runtime_inlining(L);
+    luaL_sandbox(L);
+    luaL_sandboxthread(L);
+
+    size_t bytecodeSize = 0;
+    luwu_CompileOptions options = defaultOptions();
+    options.optimizationLevel = 1;
+    char* bytecode = luwu_compile(source.data(), source.size(), &options, &bytecodeSize);
+    int result = luau_load(L, "=RuntimeInliningEncouraged", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE_MESSAGE(result == 0, lua_tostring(L, -1));
+    REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+
+    const Proto* caller = static_cast<const Closure*>(lua_topointer(L, -1))->l.p;
+    double first = 0;
+    for (int i = 0; i < calls; i++)
+    {
+        lua_pushvalue(L, -1);
+        lua_pushnumber(L, 1);
+        REQUIRE(lua_pcall(L, 1, 1, 0) == LUA_OK);
+        if (i == 0)
+            first = lua_tonumber(L, -1);
+        CHECK(lua_tonumber(L, -1) == first);
+        lua_pop(L, 1);
+    }
+
+    return caller->optimized != nullptr;
+}
+
+TEST_CASE("RuntimeInliningEncouraged")
+{
+    ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
+    ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true};
+    ScopedFastFlag encourageInline{FFlag::DebugLuwuEncourageInline, true};
+    ScopedFastInt hitsThreshold{FInt::LuauInlineHitsThreshold, 32};
+
+    const std::string mark = "@[inline(\"hot in the test\")]\n";
+    const std::string caller = "local function caller(x) local r = target(x, 2) return r end\nreturn caller\n";
+
+    auto target = [](int lines)
+    {
+        return "local function target(a, b)\n  local r = a\n" + repeatLine("  r = r / b + a\n", lines) + "  return r\nend\n";
+    };
+    auto targetWithUpvalue = [](const std::string& mark, int lines)
+    {
+        return "local up = 1\nup = 2\n" + mark + "local function target(a, b)\n  local r = a + up\n" + repeatLine("  r = r / b + a\n", lines) +
+               "  return r\nend\n";
+    };
+
+    // marked and unmarked functions are inlined after the same number of calls
+    CHECK(!isInlinedAfter(target(1) + caller, 31));
+    CHECK(isInlinedAfter(target(1) + caller, 32));
+    CHECK(!isInlinedAfter(mark + target(1) + caller, 31));
+    CHECK(isInlinedAfter(mark + target(1) + caller, 32));
+
+    // a marked function is inlined at sizes where an unmarked one is not, up to 768 instructions
+    CHECK(!isInlinedAfter(target(200) + caller, 100));
+    CHECK(isInlinedAfter(mark + target(200) + caller, 100));
+    CHECK(!isInlinedAfter(targetWithUpvalue("", 200) + caller, 100));
+    CHECK(isInlinedAfter(targetWithUpvalue(mark, 200) + caller, 100));
+    CHECK(!isInlinedAfter(mark + target(400) + caller, 100));
 }
 
 TEST_CASE("RuntimeInliningBreakpoint")

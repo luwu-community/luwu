@@ -44,6 +44,10 @@ using RuntimeBcFunction = BcFunction<TValue*>;
 
 constexpr uint32_t kUnassignedPC = ~0;
 
+// Luwu: the largest function marked `@[inline(reason)]` that is inlined. The compiler counts a marked function at a third of its size
+// against a limit of 256 instructions.
+constexpr int kEncouragedInlineMaxSize = 3 * 256;
+
 // Where the code being built came from. Covers the caller and the function being inlined.
 struct SourceMap
 {
@@ -639,8 +643,14 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
     if (callerProto->sizecode > FInt::LuauJitInlineTooLongFunSize || targetProto->sizecode > FInt::LuauJitInlineTooLongFunSize)
         return nullptr;
 
+    const bool encouraged = (targetProto->flags & LPF_INLINE_ENCOURAGED) != 0;
+    if (encouraged && targetProto->sizecode > kEncouragedInlineMaxSize)
+        return nullptr;
+
+    const bool needsCostCheck = !encouraged && targetProto->sizecode > FInt::LuauJitInlineSmallFunSize;
+
     // the compiler computes no cost for a function that reads upvalues
-    if ((targetProto->flags & LPF_INLINABLE_WITH_UPVALUES) != 0 && targetProto->sizecode > FInt::LuauJitInlineSmallFunSize)
+    if (needsCostCheck && (targetProto->flags & LPF_INLINABLE_WITH_UPVALUES) != 0)
         return nullptr;
 
     SourceMap sourceMap;
@@ -648,7 +658,7 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
     if (!callerGraph)
         return nullptr;
 
-    if (targetProto->cost != 0 && targetProto->sizecode > FInt::LuauJitInlineSmallFunSize)
+    if (needsCostCheck && targetProto->cost != 0)
     {
         // Can we calculate constness of arguments before building a caller's graph?
         std::vector<bool> params;

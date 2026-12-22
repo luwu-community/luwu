@@ -731,6 +731,9 @@ struct Compiler
             protoflags |= LPF_INLINABLE_WITH_UPVALUES;
         }
 
+        if (isInlinable && encouragesInline(func))
+            protoflags |= LPF_INLINE_ENCOURAGED;
+
         uint32_t instructionCount = uint32_t(bytecode.getInstructionCount());
         bytecode.endFunction(uint8_t(stackSize), uint8_t(upvals.size()), protoflags, costModel);
 
