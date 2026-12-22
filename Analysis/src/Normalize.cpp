@@ -1017,14 +1017,11 @@ NormalizationResult Normalizer::normalizeIntersections(
     NormalizedType norm{builtinTypes};
     norm.tops = builtinTypes->unknownType;
     // Now we need to intersect the two types
-    for (auto ty : intersections)
-    {
-        NormalizationResult res = intersectNormalWithTy(norm, ty, seenTablePropPairs, seenSet);
-        if (res != NormalizationResult::True)
-            return res;
-    }
+    NormalizationResult res = intersectNormalWithParts(norm, intersections, seenTablePropPairs, seenSet);
+    if (res != NormalizationResult::True)
+        return res;
 
-    NormalizationResult res = unionNormals(outType, norm);
+    res = unionNormals(outType, norm);
     if (res != NormalizationResult::True)
         return res;
 
@@ -1882,7 +1879,7 @@ NormalizationResult Normalizer::unionNormalWithTy(
         seenSetTypes.erase(there);
         return NormalizationResult::True;
     }
-    else if (const IntersectionType* itv = get<IntersectionType>(there))
+    else if (get<IntersectionType>(there))
     {
         if (seenSetTypes.count(there))
             return NormalizationResult::True;
@@ -1890,17 +1887,10 @@ NormalizationResult Normalizer::unionNormalWithTy(
 
         NormalizedType norm{builtinTypes};
         norm.tops = builtinTypes->unknownType;
-        for (IntersectionTypeIterator it = begin(itv); it != end(itv); ++it)
-        {
-            NormalizationResult res = intersectNormalWithTy(norm, *it, seenTablePropPairs, seenSetTypes);
-            if (res != NormalizationResult::True)
-            {
-                seenSetTypes.erase(there);
-                return res;
-            }
-        }
-
+        NormalizationResult partsResult = intersectNormalWithParts(norm, {there}, seenTablePropPairs, seenSetTypes);
         seenSetTypes.erase(there);
+        if (partsResult != NormalizationResult::True)
+            return partsResult;
 
         return unionNormals(here, norm);
     }
@@ -3477,6 +3467,93 @@ NormalizationResult Normalizer::intersectNormals(NormalizedType& here, const Nor
     return NormalizationResult::True;
 }
 
+// Luwu: true for `~table`, and for a negated union holding `table`
+static bool negatesTopTable(TypeId ty)
+{
+    const NegationType* negation = get<NegationType>(ty);
+    if (!negation)
+        return false;
+
+    TypeId negated = follow(negation->ty);
+    if (const UnionType* options = get<UnionType>(negated))
+        return std::any_of(begin(options), end(options), [](TypeId option) { return isPrim(option, PrimitiveType::Table); });
+
+    return isPrim(negated, PrimitiveType::Table);
+}
+
+// Luwu: true for the table type a test on a property makes (`{ read name: truthy }`): read-only properties and no
+// indexer
+static bool isPropertyTestShape(TypeId ty)
+{
+    const TableType* table = get<TableType>(ty);
+    if (!table || table->indexer || table->props.empty())
+        return false;
+
+    return std::all_of(
+        table->props.begin(),
+        table->props.end(),
+        [](const auto& prop)
+        {
+            return !prop.second.writeTy;
+        }
+    );
+}
+
+// Luwu: intersects `here` with each of `parts`. `~table` comes after the other parts and before the table type of any
+// property test. `~table` removes only the table types that are already in `here`, and a table type intersected after
+// it gives the extern types its shape. Upstream follows the written sequence: `{ string } & ~table` is `never` there,
+// but `~table & { string }` keeps the extern types with that shape. Here both are `never`, and a value that isn't a
+// table but has a tested property (`~table & { read name: truthy }`) is an extern type with that shape, whichever side
+// is written first. An extern type named beside them (`Foo & { x: number } & ~table`) keeps the shape.
+NormalizationResult Normalizer::intersectNormalWithParts(
+    NormalizedType& here,
+    const std::vector<TypeId>& parts,
+    SeenTablePropPairs& seenTablePropPairs,
+    Set<TypeId>& seenSetTypes
+)
+{
+    std::vector<TypeId> flat;
+    for (TypeId part : parts)
+    {
+        part = follow(part);
+        if (const IntersectionType* intersection = get<IntersectionType>(part))
+            flat.insert(flat.end(), begin(intersection), end(intersection));
+        else
+            flat.push_back(part);
+    }
+
+    auto negations = std::stable_partition(
+        flat.begin(),
+        flat.end(),
+        [](TypeId part)
+        {
+            return !negatesTopTable(follow(part));
+        }
+    );
+    // With no `~table` there's nothing to order around
+    if (negations != flat.end())
+    {
+        auto shapes = std::stable_partition(
+            flat.begin(),
+            negations,
+            [](TypeId part)
+            {
+                return !isPropertyTestShape(follow(part));
+            }
+        );
+        std::rotate(shapes, negations, flat.end());
+    }
+
+    for (TypeId part : flat)
+    {
+        NormalizationResult res = intersectNormalWithTy(here, part, seenTablePropPairs, seenSetTypes);
+        if (res != NormalizationResult::True)
+            return res;
+    }
+
+    return NormalizationResult::True;
+}
+
 // Luwu: `{ read tag: "x" }`, one read-only singleton property and nothing else (MagicTypeFunctionIs)
 static bool isTagTable(const TableType& table)
 {
@@ -3523,16 +3600,8 @@ NormalizationResult Normalizer::intersectNormalWithTy(
         }
         return intersectNormals(here, norm);
     }
-    else if (const IntersectionType* itv = get<IntersectionType>(there))
-    {
-        for (IntersectionTypeIterator it = begin(itv); it != end(itv); ++it)
-        {
-            NormalizationResult res = intersectNormalWithTy(here, *it, seenTablePropPairs, seenSetTypes);
-            if (res != NormalizationResult::True)
-                return res;
-        }
-        return NormalizationResult::True;
-    }
+    else if (get<IntersectionType>(there))
+        return intersectNormalWithParts(here, {there}, seenTablePropPairs, seenSetTypes);
     else if (get<GenericType>(there) || get<FreeType>(there) || get<BlockedType>(there) || get<PendingExpansionType>(there) ||
              get<TypeFunctionInstanceType>(there))
     {
@@ -3713,17 +3782,20 @@ NormalizationResult Normalizer::intersectNormalWithTy(
         {
             // HACK: Refinements sometimes intersect with ~any under the
             // assumption that it is the same as any.
+            here.tyvars = std::move(tyvars);
             return NormalizationResult::True;
         }
         else if (get<NoRefineType>(t))
         {
             // `*no-refine*` means we will never do anything to affect the intersection.
+            here.tyvars = std::move(tyvars);
             return NormalizationResult::True;
         }
         else if (get<NeverType>(t))
         {
             // if we're intersecting with `~never`, this is equivalent to intersecting with `unknown`
             // this is a noop since an intersection with `unknown` is trivial.
+            here.tyvars = std::move(tyvars);
             return NormalizationResult::True;
         }
         else if (get<UnknownType>(t))
@@ -3783,6 +3855,7 @@ NormalizationResult Normalizer::intersectNormalWithTy(
     else if (get<NoRefineType>(there))
     {
         // `*no-refine*` means we will never do anything to affect the intersection.
+        here.tyvars = std::move(tyvars);
         return NormalizationResult::True;
     }
     else
