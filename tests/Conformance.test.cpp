@@ -89,6 +89,8 @@ LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(LuauDirectFieldGet)
 LUAU_FASTFLAG(LuwuPcallMulti)
+LUAU_FASTFLAG(LuauCIProto)
+LUAU_FASTFLAG(LuauPromoteProto)
 
 #ifndef LUAU_CONFORMANCE_SOURCE_DIR
 // Walks up from the current directory looking for the Client folder,
@@ -4869,7 +4871,12 @@ TEST_CASE("JitInlinerClassMethods")
 // and the runtime inliner
 TEST_CASE("CallStackInlining")
 {
-    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        // the VM only switches a call to the caller's inlined copy with both of these on
+        {FFlag::LuauCIProto, true},
+        {FFlag::LuauPromoteProto, true},
+    };
 
     bool wasJitInliner = jitInliner;
     jitInliner = true;
