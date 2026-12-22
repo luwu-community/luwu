@@ -385,6 +385,14 @@ struct PushTypeConstraint
     NotNull<const AstExpr> expr;
 };
 
+// Luwu Enums (rfcs/nested-declarations.md): resultType is the type of a field or parameter whose default has the type
+// defaultType. A variant gives its enum: `status = Status.NotStarted` can hold every Status.
+struct DefaultValueConstraint
+{
+    TypeId resultType;
+    TypeId defaultType;
+};
+
 using ConstraintV = Variant<
     SubtypeConstraint,
     PackSubtypeConstraint,
@@ -408,7 +416,8 @@ using ConstraintV = Variant<
     PushFunctionTypeConstraint,
     PushTypeConstraint,
     TypeInstantiationConstraint,
-    InstantiateNominalPropConstraint>;
+    InstantiateNominalPropConstraint,
+    DefaultValueConstraint>;
 
 struct Constraint
 {

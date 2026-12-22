@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Linter.h"
 #include "Luau/BuiltinDefinitions.h"
+#include "Luau/LuwuOnlyApi.h"
 
 #include "Fixture.h"
 #include "Typewriter.h"
@@ -8,6 +9,7 @@
 
 #include "doctest.h"
 
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
@@ -6048,6 +6050,10 @@ return removed, frozen, shadowed, owner, check
     std::vector<LintWarning> inLua = luwuOnly("game/c", Language::Lua);
     REQUIRE_EQ(inLua.size(), 3);
     CHECK_EQ(inLua[0].text, "'table.discard' only exists in Luwu, but this is a Lua file; rename it to '.luwu' if it's Luwu code");
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md)
+    CHECK(isLuwuOnlyMember("class", "parent"));
+    CHECK(isLuwuOnlyMember("class", "children"));
 }
 
 // Luwu String Extensions (rfcs/string-extensions.md): the new string functions and methods are Luwu-only too
@@ -7369,6 +7375,39 @@ return Component("submit", 1)
 )");
 
     CHECK(warningsWithCode(result, LintWarning::Code_ExtraArguments).empty());
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md)
+TEST_CASE_FIXTURE(BuiltinsFixture, "NestedShadowFlagsHiddenNames")
+{
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    LintResult result = lint(R"(
+class Node end
+local item = 1
+trait Outer
+    class Node end
+    type item = string
+    class Fine end
+    trait Inner
+        class Fine end
+        type Node = number
+    end
+end
+)");
+
+    std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_NestedShadow);
+    REQUIRE_EQ(found.size(), 3);
+    CHECK_EQ(found[0].location, Location{{4, 10}, {4, 14}});
+    CHECK_EQ(found[0].text, "In 'Outer', the nested class 'Node' shadows the class declared at line 2");
+    // the closest one, not the module's
+    CHECK_EQ(found[1].location, Location{{8, 14}, {8, 18}});
+    CHECK_EQ(found[1].text, "In 'Inner', the nested class 'Fine' shadows the class declared at line 7");
+    CHECK_EQ(found[2].location, Location{{9, 13}, {9, 17}});
+    CHECK_EQ(found[2].text, "In 'Inner', the nested type 'Node' shadows the class declared at line 5");
+
+    LintResult disabled = lint("--!nolint NestedShadow\nclass Node end\ntrait Outer class Node end end");
+    CHECK(warningsWithCode(disabled, LintWarning::Code_NestedShadow).empty());
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "ReturnSelfFlagsSelfReturnedAsTheTrait")
