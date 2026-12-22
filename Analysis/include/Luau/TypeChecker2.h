@@ -344,7 +344,7 @@ private:
         const Name& name,
         bool isField
     );
-    void reportMissingTraitMembers(const ExternType* classType, const MissingTraitMembers& group);
+    void reportMissingTraitMembers(const AstStatClass* stat, const ExternType* classType, const MissingTraitMembers& group);
     void visit(AstStatDeclareClass* stat);
     void visit(AstStatError* stat);
     void visit(AstExpr* expr, ValueContext context);
