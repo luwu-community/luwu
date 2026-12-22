@@ -234,13 +234,52 @@ static bool onDeclaringValue(const AstStatClass* decl, uint8_t bits)
     return (bits & words) != 0;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): the names of the members a trait gives the classes implementing it. Members with
+// different placements can share a name.
+struct TraitMemberNames
+{
+    std::set<Name> onClassValues;
+    std::set<Name> onClassValuesOrObjects;
+
+    explicit TraitMemberNames(const AstStatClass& trait)
+    {
+        for (const AstClassMember& member : trait.members)
+        {
+            const AstClassProperty* field = member.get_if<AstClassProperty>();
+            const AstClassMethod* method = member.get_if<AstClassMethod>();
+            bool separate = field ? field->qualifiedTrait || field->scopedLocation : method->qualifiedTrait || method->scopedLocation;
+            if (!separate)
+                add(field ? field->name.value : method->functionName.value, field ? classPlacementBits(*field) : classPlacementBits(*method));
+        }
+
+        for (const AstClassNestedDeclaration& nested : trait.nestedDeclarations)
+        {
+            if (nested.classDecl)
+                add(nested.classDecl->memberName(), classPlacementBits(nested));
+        }
+    }
+
+private:
+    void add(const char* name, uint8_t bits)
+    {
+        if (bits & AstClassInherit_Classes)
+            onClassValues.insert(name);
+        if (bits & (AstClassInherit_Classes | AstClassInherit_Objects))
+            onClassValuesOrObjects.insert(name);
+    }
+};
+
 // Luwu Traits (rfcs/classes/traits.md): records a trait member that implementing classes' values don't read. Neither they nor
-// objects read an `own` member, and objects alone read an `inherit(objects)` one.
-static void recordTraitPlacement(ExternType::TraitInfo& info, const char* name, uint8_t bits)
+// objects read an `own` member, and objects alone read an `inherit(objects)` one. Another member with the name can still give
+// it to them.
+static void recordTraitPlacement(ExternType::TraitInfo& info, const TraitMemberNames& names, const char* name, uint8_t bits)
 {
     if (!(bits & (AstClassInherit_Classes | AstClassInherit_Objects)))
-        info.traitOnly.insert(name);
-    else if ((bits & AstClassInherit_Objects) && !(bits & AstClassInherit_Classes))
+    {
+        if (!names.onClassValuesOrObjects.count(name))
+            info.traitOnly.insert(name);
+    }
+    else if (!(bits & AstClassInherit_Classes) && !names.onClassValues.count(name))
         info.notOnClassValues.insert(name);
 }
 
@@ -1447,6 +1486,7 @@ void ConstraintGenerator::prototypeNestedClasses(
     ExternType* objectType = getMutable<ExternType>(classInstanceTy);
     LUAU_ASSERT(objectType);
     std::optional<ExternType::TraitInfo>& traitInfo = objectType->traitInfo;
+    const TraitMemberNames memberNames{*classDecl};
 
     for (const AstClassNestedDeclaration& nested : classDecl->nestedDeclarations)
     {
@@ -1491,7 +1531,7 @@ void ConstraintGenerator::prototypeNestedClasses(
 
         if (bits & AstClassInherit_Traits)
             traitInfo->forTraitsProps[name] = prop;
-        recordTraitPlacement(*traitInfo, name, bits);
+        recordTraitPlacement(*traitInfo, memberNames, name, bits);
     }
 }
 
@@ -2210,15 +2250,7 @@ void ConstraintGenerator::prototypeClass(
                 info.parameters.push_back({params->args.data[i]->name.value, params->argsDefaults.data[i] != nullptr});
         }
 
-        // a member only objects read may share its name with one implementing classes' values read, which keeps the name on them
-        std::set<Name> onClassValues;
-        for (const AstClassMember& member : classDecl->members)
-        {
-            const AstClassMethod* method = member.get_if<AstClassMethod>();
-            if (method && !method->qualifiedTrait && !method->scopedLocation && (classPlacementBits(*method) & AstClassInherit_Classes))
-                onClassValues.insert(method->functionName.value);
-        }
-
+        const TraitMemberNames memberNames{*classDecl};
         for (const AstClassMember& member : classDecl->members)
         {
             const AstClassProperty* written = member.get_if<AstClassProperty>();
@@ -2229,9 +2261,8 @@ void ConstraintGenerator::prototypeClass(
             AstName memberName = written ? written->name : writtenMethod->functionName;
             uint8_t bits = written ? classPlacementBits(*written) : classPlacementBits(*writtenMethod);
             bool qualified = written ? written->qualifiedTrait != nullptr : writtenMethod->qualifiedTrait != nullptr;
-            // a class-only member of the same name keeps it on class values
-            if (!qualified && !onClassValues.count(memberName.value))
-                recordTraitPlacement(info, memberName.value, bits);
+            if (!qualified)
+                recordTraitPlacement(info, memberNames, memberName.value, bits);
 
             bool expected = written ? written->expectLocation.has_value() : writtenMethod->expectLocation.has_value();
             if (expected && (bits & AstClassInherit_Traits))
