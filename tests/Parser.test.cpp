@@ -11261,6 +11261,23 @@ TEST_CASE_FIXTURE(Fixture, "enum_and_variant_errors")
     matchParseError("enum E own variant const Short = class A end end", "Write 'variant own const' instead: " + std::string("modifiers go in the order expect, 'class to implement' or 'trait to implement', public or private, variant or associated, scoped, shared, static or own, final, const"));
 }
 
+TEST_CASE_FIXTURE(Fixture, "a_nested_class_that_takes_the_enclosing_end_is_reported_itself")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    ParseResult atEof = tryParse("enum Option\n    class Some\n        public x: number\n\nend\n");
+    REQUIRE(1 == atEof.errors.size());
+    CHECK_EQ(atEof.errors[0].getLocation().begin.line, 1);
+    CHECK_EQ(atEof.errors[0].getMessage(), "Expected 'end' (to close 'Option.Some'); the 'end' at line 5 lines up with 'enum' at line 1");
+
+    ParseResult beforeStatement = tryParse("enum Option\n    class Some\n        public x: number\n\nend\n\nlocal y = 1\n");
+    REQUIRE(1 == beforeStatement.errors.size());
+    CHECK_EQ(beforeStatement.errors[0].getLocation().begin.line, 1);
+
+    // a dedented `end` in a file that closes everything is only formatting
+    CHECK(tryParse("enum Option\n    class Some\n        public x: number\nend\nend\n").errors.empty());
+}
+
 TEST_CASE_FIXTURE(Fixture, "a_variable_named_enum_is_not_an_enum")
 {
     ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
