@@ -130,6 +130,15 @@ std::unique_ptr<ErasedFact> makeFunctionOrderFact(std::vector<AstExprFunction*>&
     return std::make_unique<ErasedFactOf<FunctionOrder>>(functions, hasNativeFunction);
 }
 
+void gatherFunctionsIn(AstNode* root, std::vector<AstExprFunction*>& functions)
+{
+    bool hasNativeFunction = false;
+    FunctionOrder fact{functions, hasNativeFunction};
+    NodeIndex index;
+    FactsWalk<FunctionOrder> walk{index, fact};
+    walk.run(root);
+}
+
 // Records whether the code reads `getfenv` or `setfenv`
 struct FenvUses
 {
