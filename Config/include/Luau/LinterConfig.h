@@ -128,6 +128,9 @@ struct LintWarning
         Code_Todo = 91,                    // Luwu: every `todo()` call, to find the code still to write. Off by default.
         Code_LuaIntegerUse = 92,           // Luwu: Lua 5.3's integer functions in a Lua module or a `--!nocheck` one
         Code_UnprovenInteger = 93,         // Luwu: a nested bit method call on a receiver the compiler can't prove is an integer (part of OptimizationHint)
+        Code_ArmPositionRead = 94,         // Luwu: `case err is NotFound then err.1`, a position the pattern could bind
+        Code_MatchTry = 95,                // Luwu: `match try e case ...`, where `try e case ...` matches already
+        Code_MatchTryField = 96,           // Luwu: `match (try e).value`, which can match on the `try` instead
 
         Code__Count
     };
@@ -274,6 +277,9 @@ inline constexpr const char* kWarningNames[] = {
     "Todo",
     "LuaIntegerUse",
     "UnprovenInteger",
+    "ArmPositionRead",
+    "MatchTry",
+    "MatchTryField",
 };
 // clang-format on
 

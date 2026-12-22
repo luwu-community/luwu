@@ -371,6 +371,7 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::CHECK_TAG_CLASS:
     case IrCmd::CHECK_STORAGE:
     case IrCmd::CHECK_STORAGE_ELEMENT:
+    case IrCmd::TEXT_PUSH:
     case IrCmd::STORE_STORAGE_INT:
     case IrCmd::STORE_STORAGE_PAYLOAD:
     case IrCmd::STORE_STORAGE_INTEGER:
@@ -416,7 +417,6 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::FALLBACK_NEWCLASSMEMBER:
     case IrCmd::FALLBACK_INITTRAITS:
     case IrCmd::FALLBACK_PRESIZETABLE:
-    case IrCmd::FALLBACK_GETQUALIFIED:
     case IrCmd::FALLBACK_GETPOSITIONAL:
     case IrCmd::FALLBACK_TABLEBUNDLE:
     case IrCmd::FALLBACK_SETQUALIFIED:
@@ -573,7 +573,10 @@ static void killIter(IrFunction& function, KillAction initialAction)
             block.kind = IrBlockKind::Dead;
 
             actions.push_back({KillAction::Kind::FinishBlock, {}, action.start, 0});
-            actions.push_back({KillAction::Kind::KillRange, {}, block.start, block.finish});
+            // Luwu: a block that was never terminated has no known end, so its instructions are left alone, as the
+            // recursive kill left them
+            if (block.finish != ~0u)
+                actions.push_back({KillAction::Kind::KillRange, {}, block.start, block.finish});
             break;
         }
         case KillAction::Kind::KillRange:
