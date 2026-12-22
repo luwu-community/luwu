@@ -81,6 +81,7 @@ Closure* luaF_newLclosure(lua_State* L, int nelems, LuaTable* e, Proto* p)
     c->nupvalues = cast_byte(nelems);
     c->stacksize = p->maxstacksize;
     c->preload = 0;
+    c->isbuiltin = 0;
     c->l.p = p;
     for (int i = 0; i < nelems; ++i)
         setnilvalue(&c->l.uprefs[i]);
@@ -96,6 +97,8 @@ Closure* luaF_newCclosure(lua_State* L, int nelems, LuaTable* e)
     c->nupvalues = cast_byte(nelems);
     c->stacksize = LUA_MINSTACK;
     c->preload = 0;
+    // the VM's own C functions are builtins; lua_pushcclosurek decides for the C API
+    c->isbuiltin = 1;
     c->c.f = NULL;
     c->c.cont = NULL;
     c->c.debugname = NULL;
@@ -109,6 +112,7 @@ Closure* luaF_newFatCclosure(lua_State* L, size_t sz, LuaTable* e)
     c->isC = 2;
     c->env = e;
     c->nupvalues = 0;
+    c->isbuiltin = 1;
     c->stacksize = LUA_MINSTACK;
     c->preload = 0;
     c->fatc.f = NULL;

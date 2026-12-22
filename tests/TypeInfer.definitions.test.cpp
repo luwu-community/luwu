@@ -563,6 +563,23 @@ TEST_CASE_FIXTURE(Fixture, "class_definition_indexer")
     CHECK_EQ(toString(requireType("y")), "string");
 }
 
+TEST_CASE_FIXTURE(Fixture, "class_definition_indexer_with_typeof")
+{
+    loadDefinition(R"(
+        declare a: number
+        declare extern type Foo with
+            [typeof(a)]: typeof(a)
+        end
+    )");
+
+    CheckResult result = check(R"(
+        local x: Foo
+        local y = x[1]
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 TEST_CASE_FIXTURE(Fixture, "class_definitions_reference_other_extern_types")
 {
     loadDefinition(R"(

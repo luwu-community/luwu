@@ -195,6 +195,8 @@ static const luaL_Reg dblib[] = {
 
 int luaopen_debug(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     luaL_register(L, LUA_DBLIBNAME, dblib);
 
     if (FFlag::DebugLuwuFFlagsReflection)
