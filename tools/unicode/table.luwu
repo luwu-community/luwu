@@ -1,0 +1,186 @@
+--[=[
+    Packs a per-codepoint property into a three-stage lookup table and writes it as C++.
+]=]
+
+--- The C++ integer type for an unsigned value up to `max`.
+const function unsigned_type(max: number): string
+    return if max < 256 then "uint8_t" elseif max < 65536 then "uint16_t" else "uint32_t"
+end
+
+--- `values` as the body of a C++ array initializer, twenty values per line.
+export function array_body(values: { number }): string
+    const lines = {
+        for first = 1, #values, 20
+        give "    " .. table.concat(values, ", ", first, math.min(first + 19, #values)) .. ","
+    }
+    return table.concat(lines, "\n")
+end
+
+--- How many bytes one value of a C++ integer type from [unsigned_type] takes.
+const function type_bytes(type_name: string): number
+    return match type_name
+        case is "uint8_t" then 1
+        case is "uint16_t" then 2
+        else 4
+end
+
+--- `values` cut into blocks of `2^shift`, with each distinct block stored once.
+type Blocks = {
+    shift: number,
+    --- for each block of the input, the index of its copy in `stored`
+    indexes: { number },
+    --- the distinct blocks' values, one block after the other
+    stored: { number },
+}
+
+--- Cuts `values` into blocks of `2^shift` and stores each distinct block once.
+const function blocks(values: { number }, shift: number): Blocks
+    const block_size = bit32.lshift(1, shift)
+    const indexes: { number } = {}
+    const stored: { number } = {}
+    const block_index: { [string]: number? } = {}
+
+    for first = 1, #values, block_size do
+        const block_values = {
+            for i = first, first + block_size - 1
+            give values[i] or 0
+        }
+        const key = table.concat(block_values, ",")
+        const index = block_index[key] or do
+            const new_index = #stored // block_size
+            block_index[key] = new_index
+            -- appends the new block's values to the end of stored
+            table.move(block_values, 1, block_size, #stored + 1, stored)
+            give new_index
+        table.insert(indexes, index)
+    end
+    return .{ shift, indexes, stored }
+end
+
+--- One way to pack a table: values in `leaves`, and `leaves`' block indexes packed again in `branches`.
+type Packing = {
+    leaves: Blocks,
+    branches: Blocks,
+    bytes: number,
+}
+
+--[=[
+    A per-codepoint property packed into a three-stage lookup table.
+
+    The values are cut into blocks and each distinct block is stored once in `stage3`. The list of block indexes this
+    gives is cut into blocks the same way, giving `stage2`, and `stage1` holds the index of each of those. Codepoints
+    from `limit` on all have the default value 0 and aren't stored.
+]=]
+export class PropertyTable
+    public const name: string
+    public const limit: number
+    --- the C++ type of the values
+    public const value_type: string
+    private const packing: Packing
+
+    --[=[
+        Packs `value(cp)` for every codepoint below `limit`, trying every pair of block sizes and keeping the smallest
+        result. Values must be non-negative integers.
+    ]=]
+    public function __init(self, name: string, limit: number, value: (number) -> number)
+        self.name = name
+        self.limit = limit
+
+        const values = {
+            for code = 0, limit - 1
+            give value(code)
+        }
+        local max_value = 0
+        for _, v in values do
+            max_value = math.max(max_value, v)
+        end
+        self.value_type = unsigned_type(max_value)
+
+        local best: Packing? = nil
+        for leaf_shift = 3, 8 do
+            const leaves = blocks(values, leaf_shift)
+            for branch_shift = 2, 7 do
+                const packing = PropertyTable.pack(leaves, branch_shift, self.value_type)
+                if best == nil or packing.bytes < best.bytes then
+                    best = packing
+                end
+            end
+        end
+        self.packing = best :: Packing
+    end
+
+    --- Packs the leaves' block indexes in blocks of `2^branch_shift`.
+    private function pack(leaves: Blocks, branch_shift: number, value_type: string): Packing
+        const branches = blocks(leaves.indexes, branch_shift)
+        const leaf_count = #leaves.stored // bit32.lshift(1, leaves.shift)
+        const branch_count = #branches.stored // bit32.lshift(1, branch_shift)
+        const bytes =
+            #branches.indexes * type_bytes(unsigned_type(branch_count - 1))
+            + #branches.stored * type_bytes(unsigned_type(leaf_count - 1))
+            + #leaves.stored * type_bytes(value_type)
+        return .{ leaves, branches, bytes }
+    end
+
+    --- How many bytes the three arrays take.
+    public function bytes(self): number
+        return self.packing.bytes
+    end
+
+    --- The three arrays' definitions, for the .cpp file.
+    public function definitions(self): string
+        const .{ leaves, branches } = self.packing
+        return table.concat({
+            `const {self:branch_type()} {self.name}Stage1[] = \{`,
+            array_body(branches.indexes),
+            "};",
+            "",
+            `const {self:leaf_type()} {self.name}Stage2[] = \{`,
+            array_body(branches.stored),
+            "};",
+            "",
+            `const {self.value_type} {self.name}Stage3[] = \{`,
+            array_body(leaves.stored),
+            "};",
+        }, "\n")
+    end
+
+    --[=[
+        The arrays' declarations and an inline lookup function named `name`, for the header. The lookup returns the
+        default value 0 from `limit` on and for negative codepoints. It's inline because the hot loops in Unicode.cpp
+        call it once per codepoint.
+    ]=]
+    public function declarations(self): string
+        const .{ leaves, branches } = self.packing
+        const leaf_mask = bit32.lshift(1, leaves.shift) - 1
+        const branch_mask = bit32.lshift(1, branches.shift) - 1
+        const top_shift = leaves.shift + branches.shift
+
+        return table.concat({
+            `extern const {self:branch_type()} {self.name}Stage1[];`,
+            `extern const {self:leaf_type()} {self.name}Stage2[];`,
+            `extern const {self.value_type} {self.name}Stage3[];`,
+            "",
+            `inline {self.value_type} {self.name}(int32_t codepoint)`,
+            "{",
+            `    if (uint32_t(codepoint) >= {self.limit}u)`,
+            "        return 0;",
+            "",
+            `    uint32_t branch = {self.name}Stage1[codepoint >> {top_shift}];`,
+            `    uint32_t leaf = {self.name}Stage2[(branch << {branches.shift}) | ((codepoint >> {leaves.shift}) & {branch_mask})];`,
+            `    return {self.name}Stage3[(leaf << {leaves.shift}) | (codepoint & {leaf_mask})];`,
+            "}",
+        }, "\n")
+    end
+
+    --- The C++ type of `stage1`'s values, which index blocks of `stage2`.
+    private function branch_type(self): string
+        const branches = self.packing.branches
+        return unsigned_type(#branches.stored // bit32.lshift(1, branches.shift) - 1)
+    end
+
+    --- The C++ type of `stage2`'s values, which index blocks of `stage3`.
+    private function leaf_type(self): string
+        const leaves = self.packing.leaves
+        return unsigned_type(#leaves.stored // bit32.lshift(1, leaves.shift) - 1)
+    end
+end
