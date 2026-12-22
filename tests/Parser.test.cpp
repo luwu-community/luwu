@@ -40,6 +40,7 @@ LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuExternTypeGenericMethods)
 LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 
 // Clip with DebugLuauReportReturnTypeVariadicWithTypeSuffix
 extern bool luau_telemetry_parsed_return_type_variadic_with_type_suffix;
@@ -6315,8 +6316,8 @@ TEST_CASE_FIXTURE(Fixture, "member_modifiers_go_in_one_order")
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
 
     const std::string order =
-        "modifiers go in the order expect, 'class to implement' or 'trait to implement', public or private, scoped, shared, static or "
-        "own, final, const";
+        "modifiers go in the order expect, 'class to implement' or 'trait to implement', public or private, variant or associated, scoped, shared, "
+        "static or own, final, const";
 
     matchParseError("trait T public expect x: number end", "Write 'expect public' instead: " + order);
     matchParseError("trait T shared expect x: number end", "Write 'expect shared' instead: " + order);
@@ -12404,6 +12405,433 @@ TEST_CASE_FIXTURE(Fixture, "push_and_pop_are_errors_in_a_luau_module")
     ParseResult pop = tryParse("local x = <-t", luau);
     REQUIRE(!pop.errors.empty());
     CHECK_EQ(pop.errors[0].getMessage(), "attempt to use a Luwu-only feature in a Luau module: pop operator '<-'");
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md)
+TEST_CASE_FIXTURE(Fixture, "nested_type_declarations_parse")
+{
+    ScopedFastFlag nestedDeclarations{FFlag::DebugLuwuNestedDeclarations, true};
+
+    AstStatBlock* block = parse(R"(
+export type Response.Success = {
+    export type Animal = { name: string },
+    type Reason = | "A" | "B";
+    content: { Animal },
+}
+local a: m.Response<number>.Success.Animal
+)");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 2);
+
+    AstStatTypeAlias* success = block->body.data[0]->as<AstStatTypeAlias>();
+    REQUIRE(success);
+    CHECK(success->exported);
+    REQUIRE_EQ(success->qualifiers.size, 1);
+    CHECK_EQ(std::string(success->qualifiers.data[0].name.value), "Response");
+    CHECK_EQ(std::string(success->name.value), "Success");
+
+    AstTypeTable* table = success->type->as<AstTypeTable>();
+    REQUIRE(table);
+    REQUIRE_EQ(table->declarations.size, 2);
+    CHECK(table->declarations.data[0]->exported);
+    CHECK_EQ(std::string(table->declarations.data[1]->name.value), "Reason");
+    // a union value ends at the entry's separator
+    REQUIRE(table->declarations.data[1]->type->is<AstTypeUnion>());
+    CHECK_EQ(table->declarations.data[1]->type->as<AstTypeUnion>()->types.size, 2);
+    REQUIRE_EQ(table->props.size, 1);
+
+    AstStatLocal* local = block->body.data[1]->as<AstStatLocal>();
+    REQUIRE(local);
+    AstTypeReference* ref = local->vars.data[0]->annotation->as<AstTypeReference>();
+    REQUIRE(ref);
+    REQUIRE_EQ(ref->qualifiers.size, 3);
+    CHECK_EQ(std::string(ref->prefix->value), "m");
+    CHECK(ref->qualifiers.data[1].hasParameterList);
+    CHECK_EQ(ref->qualifiers.data[1].parameters.size, 1);
+    CHECK_EQ(ref->prefixKey(), "m.Response.Success");
+    CHECK_EQ(std::string(ref->name.value), "Animal");
+    std::vector<AstTypeOrPack> storage;
+    CHECK_EQ(ref->allParameters(storage).size, 1);
+}
+
+TEST_CASE_FIXTURE(Fixture, "nested_class_declarations_parse")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse(R"(
+class List
+    public type Value = number
+    private static type Cached = number
+    public class Node(public value: number)
+        public type Id = string
+    end
+    private trait Visitor
+    end
+    public head: List.Node? = nil
+end
+)");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 1);
+
+    AstStatClass* list = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(list);
+    REQUIRE_EQ(list->nestedDeclarations.size, 4);
+    REQUIRE_EQ(list->members.size, 1);
+
+    const AstClassNestedDeclaration& cached = list->nestedDeclarations.data[1];
+    REQUIRE(cached.typeAlias);
+    CHECK(cached.visibility == AstClassMemberVisibility::Private);
+    CHECK(cached.placement == AstClassMemberPlacement::Static);
+
+    AstStatClass* node = list->nestedDeclarations.data[2].classDecl;
+    REQUIRE(node);
+    CHECK_EQ(std::string(node->name->name.value), "List.Node");
+    CHECK_EQ(std::string(node->declaredName()), "Node");
+    CHECK_EQ(node->outerClass, list);
+    CHECK_EQ(node->nestedDeclarations.size, 1);
+
+    AstStatClass* visitor = list->nestedDeclarations.data[3].classDecl;
+    REQUIRE(visitor);
+    CHECK(visitor->isTrait);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `own const Argument = class InvalidArgument` declares a nested class
+// under another member name
+TEST_CASE_FIXTURE(Fixture, "nested_class_declarations_take_another_member_name")
+{
+    ScopedFastFlag flags[4]{
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuGenericNominals, true}
+    };
+
+    AstStatBlock* block = parse(R"(
+trait Error
+    public own const Argument = class InvalidArgument<T>(public value: T)
+    end
+    public own const Group = trait Grouped
+    end
+end
+)");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 1);
+
+    AstStatClass* error = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(error);
+    REQUIRE_EQ(error->nestedDeclarations.size, 2);
+
+    AstStatClass* argument = error->nestedDeclarations.data[0].classDecl;
+    REQUIRE(argument);
+    CHECK_EQ(std::string(argument->name->name.value), "Error.Argument");
+    CHECK_EQ(std::string(argument->declaredName()), "InvalidArgument");
+    CHECK_EQ(std::string(argument->memberName()), "Argument");
+    CHECK(argument->equalsLocation);
+    CHECK_EQ(argument->generics.size, 1);
+
+    AstStatClass* group = error->nestedDeclarations.data[1].classDecl;
+    REQUIRE(group);
+    CHECK(group->isTrait);
+    CHECK_EQ(std::string(group->memberName()), "Group");
+
+    // without a placement, `Argument = class` would read like a field of each object
+    ParseResult unplaced = tryParse("trait Error\n    Argument = class InvalidArgument\n    end\nend");
+    REQUIRE_EQ(unplaced.errors.size(), 1);
+    CHECK_EQ(unplaced.errors[0].getLocation().begin.line, 1);
+
+    // fields named `as` and `dog` stay fields
+    ParseResult fields = tryParse("class Cat\n    class Inner\n        as\n        dog\n    end\nend");
+    CHECK(fields.errors.empty());
+}
+
+TEST_CASE_FIXTURE(Fixture, "nested_class_declarations_take_placements")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse(R"(
+trait Health
+    class Owned end
+    inherit(traits) class Points end
+    shared trait Damage end
+    static class Tally end
+end
+class Npc
+    own class Owned end
+    inherit(objects) class Seen end
+end
+)");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 2);
+
+    AstStatClass* health = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(health);
+    REQUIRE_EQ(health->nestedDeclarations.size, 4);
+    CHECK_EQ(classPlacementBits(health->nestedDeclarations.data[0]), AstClassInherit_Own);
+    CHECK_EQ(classPlacementBits(health->nestedDeclarations.data[1]), AstClassInherit_Traits);
+    CHECK_EQ(classPlacementBits(health->nestedDeclarations.data[2]), AstClassInherit_Own | AstClassInherit_Classes | AstClassInherit_Objects);
+    CHECK(health->nestedDeclarations.data[3].placement == AstClassMemberPlacement::Static);
+    CHECK(reachesImplementingClasses(health->nestedDeclarations.data[3]));
+    CHECK(!reachesImplementingClasses(health->nestedDeclarations.data[0]));
+
+    AstStatClass* npc = block->body.data[1]->as<AstStatClass>();
+    REQUIRE(npc);
+    REQUIRE_EQ(npc->nestedDeclarations.size, 2);
+    CHECK(npc->nestedDeclarations.data[0].placement == AstClassMemberPlacement::TraitOnly);
+    CHECK_EQ(classPlacementBits(npc->nestedDeclarations.data[1]), AstClassInherit_Objects);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class is `own const` by default, and a written placement
+// replaces both words, so it's const only when `const` is written too
+TEST_CASE_FIXTURE(Fixture, "nested_classes_are_const_unless_a_placement_is_written")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse(R"(
+trait Dad
+    class Default end
+    own class Child(name) end
+    own const class Pinned end
+    const class Restated end
+    shared class Shared end
+end
+)");
+    REQUIRE(block);
+    AstStatClass* dad = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(dad);
+    REQUIRE_EQ(dad->nestedDeclarations.size, 5);
+    CHECK(dad->nestedDeclarations.data[0].isConst);
+    CHECK(!dad->nestedDeclarations.data[1].isConst);
+    CHECK(dad->nestedDeclarations.data[2].isConst);
+    CHECK(dad->nestedDeclarations.data[3].isConst);
+    CHECK(!dad->nestedDeclarations.data[4].isConst);
+
+    matchParseError("class C own const type T = number end", "Remove 'const': types are always immutable");
+}
+
+TEST_CASE_FIXTURE(Fixture, "nested_declaration_parse_errors")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    matchParseError(
+        "type T = { err: type Reason = string }",
+        "Declare 'Reason' as an entry in these braces and write 'Reason' here: types can't be declared at a field's type"
+    );
+    matchParseError(
+        "class P(gold: type Gold = number) end",
+        "Declare 'Gold' in the class body and write 'Gold' here: types can't be declared at a parameter's type"
+    );
+    matchParseError(
+        "local x: type X = number",
+        "Declare 'X' in a 'type' statement and write 'X' here: types can't be declared where a type is expected"
+    );
+    matchParseError("class C const type X = number end", "Remove 'const': types are always immutable");
+    matchParseError("class C type X.Y = number end", "Write 'type Y' here: a type in a class body declares a member of the class");
+    matchParseError("class C inherit(traits) class D end end", "Remove 'traits': a class has no traits that need it, only a trait does");
+    matchParseError("class C type X = number type X = string end", "Duplicate member type 'X' in class 'C'");
+    matchParseError("class C class D end static D = 1 end", "Duplicate class member 'D'");
+    matchParseError("type T = { type A.B = number }", "Write 'type B' here: an entry declares a member of the type whose braces it's in");
+    matchParseError("type T = { type A = number a: A }", "Expected ',' after 'type A = ...', got 'a'");
+    matchParseError(
+        "local x: { export type function F(t: type): type return t end }",
+        "Declare type functions in a 'type function' statement: a table type's entries can only be type aliases"
+    );
+    matchParseError(
+        "class C\n    private x = 1\n    class D end\nend",
+        "This class contains non-public members; put the 'public' or 'private' keyword in front of this class to prevent ambiguity"
+    );
+}
+
+// Luwu Enums (rfcs/nested-declarations.md): an enum's nested classes, traits and enums are its variants unless they're
+// written `associated`. A variant gets its enum as the first entry of its `implements` or `needs` list.
+TEST_CASE_FIXTURE(Fixture, "enums_and_variants_parse")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse(R"(
+enum Shape
+    variant class Circle(radius: number) implements Drawable end
+    associated class Helper end
+    variant enum Polygon
+        class Triangle end
+    end
+end
+trait Error
+    associated enum Blame end
+    variant trait Io needs Display end
+    variant: number = 0
+end
+)");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 2);
+
+    AstStatClass* shape = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(shape);
+    CHECK(shape->isEnum);
+    CHECK(shape->isTrait);
+    CHECK(shape->isSealed());
+    REQUIRE_EQ(shape->nestedDeclarations.size, 3);
+
+    AstStatClass* circle = shape->nestedDeclarations.data[0].classDecl;
+    CHECK_EQ(circle->variantOf, shape);
+    REQUIRE_EQ(circle->implements.size, 2);
+    CHECK(circle->implements.data[0].isVariantOf);
+    CHECK_EQ(circle->implements.data[0].trait->as<AstExprGlobal>()->name, "Shape");
+    CHECK(!circle->implements.data[1].isVariantOf);
+
+    CHECK(shape->nestedDeclarations.data[1].associatedLocation);
+    CHECK_EQ(shape->nestedDeclarations.data[1].classDecl->variantOf, nullptr);
+    CHECK_EQ(shape->nestedDeclarations.data[1].classDecl->implements.size, 0);
+
+    // a variant of a nested enum names it by its path
+    AstStatClass* polygon = shape->nestedDeclarations.data[2].classDecl;
+    CHECK(polygon->isEnum);
+    REQUIRE_EQ(polygon->needs.size, 1);
+    AstStatClass* triangle = polygon->nestedDeclarations.data[0].classDecl;
+    REQUIRE_EQ(triangle->implements.size, 1);
+    AstExprIndexName* path = triangle->implements.data[0].trait->as<AstExprIndexName>();
+    REQUIRE(path);
+    CHECK_EQ(path->index, "Polygon");
+    CHECK_EQ(path->expr->as<AstExprGlobal>()->name, "Shape");
+
+    // in a trait, only a declaration written `variant` is one, and a field named `variant` has a type
+    AstStatClass* error = block->body.data[1]->as<AstStatClass>();
+    REQUIRE(error);
+    CHECK(!error->isEnum);
+    CHECK(!error->isSealed());
+    REQUIRE_EQ(error->nestedDeclarations.size, 2);
+    CHECK_EQ(error->nestedDeclarations.data[0].classDecl->variantOf, nullptr);
+    AstStatClass* io = error->nestedDeclarations.data[1].classDecl;
+    CHECK_EQ(io->variantOf, error);
+    REQUIRE_EQ(io->needs.size, 2);
+    CHECK(io->needs.data[0].isVariantOf);
+    REQUIRE_EQ(error->members.size, 1);
+}
+
+TEST_CASE_FIXTURE(Fixture, "enum_and_variant_errors")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    matchParseError("class C variant class A end end", "Remove 'variant': only traits and enums have variants");
+    matchParseError("class C associated class A end end", "Remove 'associated': only traits and enums have variants");
+    matchParseError("enum E variant type K = number end", "Remove 'variant': a type is never a variant");
+    matchParseError("enum E variant function f(self) end end", "Remove 'variant': only a class, trait or enum can be a variant");
+    matchParseError(
+        "enum E\n    variant\n    x: number = 1\nend",
+        "Write 'variant: T' to declare a field named 'variant'. As a modifier, 'variant' only goes before a class, trait or enum"
+    );
+    matchParseError("enum E own class A end end", "Remove 'own': a variant is always an 'own const' member");
+    matchParseError("enum E inherit(classes) class A end end", "Remove 'inherit(classes)': a variant is always an 'own const' member");
+    matchParseError(
+        "trait T\n    variant class A end\n    class B end\nend",
+        "Write 'variant' or 'associated' before class 'B': trait 'T' writes 'variant' on a declaration, so every class, trait and enum in "
+        "it says which it is"
+    );
+    matchParseError(
+        "enum E\n    class B end\n    associated trait A end\nend",
+        "Write 'variant' or 'associated' before class 'B': enum 'E' writes 'associated' on a declaration, so every class, trait and enum in "
+        "it says which it is"
+    );
+    matchParseError("enum E class A implements E end end", "Remove 'E' from this list: a variant of enum 'E' implements it already");
+    matchParseError(
+        "enum E associated class A implements E end end", "Make 'A' a variant instead: only the variants declared in enum 'E' can implement it"
+    );
+    matchParseError(
+        "enum E\n    associated class A\n        class B implements E end\n    end\nend",
+        "'B' can't implement enum 'E': only the variants declared in its body can"
+    );
+    // a trait that is a variant of an enum can be implemented by any class, but the enum itself can't
+    CHECK(parse("enum E\n    variant trait V\n        class X implements E.V end\n    end\nend"));
+    CHECK(parse("trait T\n    associated enum Markers\n        trait Ready end\n    end\n    variant class A implements T.Markers.Ready end\nend"));
+    matchParseError(
+        "trait T\n    associated enum Markers\n        trait Ready end\n    end\n    variant class A implements T.Markers end\nend",
+        "'A' can't implement enum 'Markers': only the variants declared in its body can"
+    );
+    // the enum named by scope
+    matchParseError(
+        "trait T\n    associated enum E\n        class A implements E end\n    end\nend", "Remove 'E' from this list: a variant of enum 'E' implements it already"
+    );
+    matchParseError(
+        "trait T\n    associated class A implements Self.B end\n    associated trait B end\nend",
+        "Write the trait's name without 'Self' here: 'Self' can't be used in an 'implements' list"
+    );
+    matchParseError(
+        "trait T\n    associated class A implements B end\n    associated trait B end\nend",
+        "Move this class below trait 'T.B' (line 3): class 'T.A' relies on 'T.B' being fully initialized before its declaration"
+    );
+    matchParseError(
+        "class T\n    class A end\n    function f() A = 1 end\nend", "'A' refers to a class and cannot be used as a variable name (defined on line 2)"
+    );
+    matchParseError("enum E variant associated class A end end", "Remove 'associated': this member is already 'variant'");
+    matchParseError("enum E own variant const Short = class A end end", "Write 'variant own const' instead: " + std::string("modifiers go in the order expect, 'class to implement' or 'trait to implement', public or private, variant or associated, scoped, shared, static or own, final, const"));
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_nested_class_that_takes_the_enclosing_end_is_reported_itself")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    ParseResult atEof = tryParse("enum Option\n    class Some\n        public x: number\n\nend\n");
+    REQUIRE(1 == atEof.errors.size());
+    CHECK_EQ(atEof.errors[0].getLocation().begin.line, 1);
+    CHECK_EQ(atEof.errors[0].getMessage(), "Expected 'end' (to close 'Option.Some'); the 'end' at line 5 lines up with 'enum' at line 1");
+
+    ParseResult beforeStatement = tryParse("enum Option\n    class Some\n        public x: number\n\nend\n\nlocal y = 1\n");
+    REQUIRE(1 == beforeStatement.errors.size());
+    CHECK_EQ(beforeStatement.errors[0].getLocation().begin.line, 1);
+
+    // a dedented `end` in a file that closes everything is only formatting
+    CHECK(tryParse("enum Option\n    class Some\n        public x: number\nend\nend\n").errors.empty());
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_variable_named_enum_is_not_an_enum")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse("local enum = 5\nenum = enum + 1\nlocal t = { enum = 1, variant = 2 }\nprint(t.enum)");
+    REQUIRE(block);
+    CHECK_EQ(block->body.size, 4);
+}
+
+TEST_CASE_FIXTURE(Fixture, "deeply_nested_declarations_hit_the_recursion_limit")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+    ScopedFastInt sfis{FInt::LuauRecursionLimit, 10};
+
+    // each nested class is indented one column more than the one it's in
+    std::string code;
+    for (int i = 0; i < 20; i++)
+        code += std::string(i, ' ') + "class C" + std::to_string(i) + "\n";
+    for (int i = 19; i >= 0; i--)
+        code += std::string(i, ' ') + "end\n";
+
+    matchParseError(code, "Exceeded allowed recursion depth; simplify your nested declarations to make the code compile");
+}
+
+TEST_CASE_FIXTURE(Fixture, "nested_declarations_report_the_disabled_feature")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, false}};
+
+    for (const char* code : {"type A.B = number", "type T = { type A = number }", "local a: A.B.C", "local a: A<number>.B", "class C type X = number end"})
+    {
+        ParseResult result = tryParse(code);
+        REQUIRE_EQ(result.errors.size(), 1);
+        CHECK(result.errors[0].getMessage().find("DebugLuwuNestedDeclarations") != std::string::npos);
+    }
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a class whose `end` is missing ends before a declaration that
+// isn't indented into its body
+TEST_CASE_FIXTURE(Fixture, "unindented_declaration_after_a_class_is_not_nested")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    ParseResult result = tryParse(R"(
+class A
+    x = 1
+class B
+end
+)");
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getMessage(), "Expected 'end' (to close 'class' at line 2), got 'class'");
 }
 
 // TODO unit tests for various parse errors.
