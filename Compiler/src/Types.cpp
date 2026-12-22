@@ -94,6 +94,14 @@ static LuauBytecodeType getType(
         if (ref->prefix)
             return LBC_TYPE_ANY;
 
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): the name of a nested class or member type, which hides
+        // an alias or class of the module with that name
+        if (ref->nestedName.value)
+        {
+            bool isGenericName = isGeneric(ref->name, generics) || classGenerics.contains(ref->name);
+            return !isGenericName && classNames.contains(ref->nestedName) ? LBC_TYPE_OBJECT : LBC_TYPE_ANY;
+        }
+
         if (AstStatTypeAlias* const* alias = typeAliases.find(ref->name); alias && *alias)
         {
             if (seenAliases.contains((*alias)->name))
@@ -585,7 +593,7 @@ struct TypeMapper
     bool namesClass(const AstType* type) const
     {
         const AstTypeReference* ref = type->as<AstTypeReference>();
-        return ref && !ref->prefix && classNames.contains(ref->name);
+        return ref && !ref->prefix && !ref->nestedName.value && classNames.contains(ref->name);
     }
 
     bool isWritten(AstLocal* local) const
@@ -620,7 +628,7 @@ struct TypeMapper
             return false;
 
         const AstTypeReference* ref = retPack->typeList.types.data[0]->as<AstTypeReference>();
-        if (!ref || ref->prefix || !classNames.contains(ref->name))
+        if (!ref || ref->prefix || ref->nestedName.value || !classNames.contains(ref->name))
             return false;
 
         return !isGeneric(ref->name, decl->generics) && !isGeneric(ref->name, method->function->generics);

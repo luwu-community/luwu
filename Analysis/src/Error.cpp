@@ -1110,7 +1110,7 @@ struct ErrorConverter
             case UnknownSymbol::Qualifier::PrivateMemberType:
                 return "Type '" + e.name + "' is private to '" + e.module + "'; only code in '" + e.module + "' can name it";
             case UnknownSymbol::Qualifier::SelfMemberType:
-                return "Write 'Self." + e.name + "' here: in its class, a member type is named through 'Self'";
+                return "Write 'Self." + e.name + "' here: a member type a class gets from its trait is named through 'Self'";
             case UnknownSymbol::Qualifier::Unknown:
                 break;
             }
@@ -2417,6 +2417,11 @@ static std::vector<std::string> typeNamesInScope(const Scope& scope)
             names.push_back(name);
         for (const auto& [name, _] : s->privateTypeBindings)
             names.push_back(name);
+        for (const Scope* body = s; body; body = body->enclosingBody)
+        {
+            for (const auto& [name, _] : body->nestedDeclarations)
+                names.push_back(name);
+        }
     }
     return names;
 }
@@ -2451,8 +2456,11 @@ UnknownSymbol unknownTypeReference(const Scope& scope, const AstTypeReference& r
     }
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): `Response.Success.X` qualifies `X` with `Response.Success`
-    std::string module = reference.prefixKey();
-    std::string member = reference.name.value;
+    return unknownMemberType(scope, reference.prefixKey(), reference.name.value);
+}
+
+UnknownSymbol unknownMemberType(const Scope& scope, std::string module, std::string member)
+{
     UnknownSymbol error{module + "." + member, UnknownSymbol::Context::Type};
 
     for (const Scope* s = &scope; s; s = s->parent.get())

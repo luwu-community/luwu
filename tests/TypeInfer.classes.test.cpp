@@ -6509,6 +6509,33 @@ TEST_CASE_FIXTURE(ClassesFixture, "inherit_traits_members_reach_needing_traits")
 
 // Luwu Traits (rfcs/classes/traits.md): a trait's `static` and `shared` members land on implementing classes, and its
 // `own` ones stay on the trait
+// Luwu Traits (rfcs/classes/traits.md): a trait's `own` member and one that objects or class values get can share a name
+TEST_CASE_FIXTURE(ClassesFixture, "traits_own_member_shares_its_name_with_an_inherited_one")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+        trait Counter
+            inherit(objects) count = "a"
+            own count = 9
+        end
+        class Clicks implements Counter end
+
+        const ofObject: string = Clicks().count
+        const ofTrait: number = Counter.count
+    )"));
+
+    CheckResult onClass = check(R"(
+        trait Counter
+            inherit(objects) count = "a"
+            own count = 9
+        end
+        class Clicks implements Counter end
+        local count = Clicks.count
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, onClass);
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "trait_member_placements_reach_implementing_classes")
 {
     ScopedFastFlag _{FFlag::LuwuTraits, true};
