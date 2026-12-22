@@ -3164,7 +3164,7 @@ std::optional<TypeFun> ConstraintGenerator::lookupTraitRef(const ScopePtr& scope
     AstExprIndexName* path = ref.trait->as<AstExprIndexName>();
     AstExprLocal* root = path ? pathRoot(path)->as<AstExprLocal>() : nullptr;
     std::optional<TypeId> local = root ? scope->lookup(dfg->getDef(root)) : std::nullopt;
-    const TypeIds* assigned = local ? localTypes.find(*local) : nullptr;
+    const TypeIds* assigned = local ? localTypes.get(*local) : nullptr;
     if (!assigned || assigned->size() != 1)
         return std::nullopt;
 
