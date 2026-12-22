@@ -327,4 +327,47 @@ do
     end
 end
 
+-- arithmetic with a constant argument handles strings, NaN, metamethods, and the order of the operands
+do
+    const function describe(left, right)
+        return `{type(left)} {type(right)}`
+    end
+    const object = setmetatable({}, {
+        __add = describe,
+        __sub = describe,
+        __mul = describe,
+        __pow = describe,
+    })
+    const negative_zero = -0
+
+    const functions = {
+        function(a, x) return x + a end,
+        function(a, x) return x - a end,
+        function(a, x) return x * a end,
+        function(a, x) return x ^ a end,
+    }
+    -- one caller per function: every call site sees one target and one constant
+    const callers = {
+        function(i, x) const r = functions[i](-0, x) return r end,
+        function(i, x) const r = functions[i](-0, x) return r end,
+        function(i, x) const r = functions[i](-0, x) return r end,
+        function(i, x) const r = functions[i](-0, x) return r end,
+    }
+    for i, caller in callers do
+        for _ = 1, 100 do
+            caller(i, 3)
+        end
+    end
+
+    assert(type(callers[1](1, "5")) == "number" and callers[1](1, "5") == 5)
+    assert(type(callers[2](2, "5")) == "number" and callers[2](2, "5") == 5)
+    assert(1 / callers[3](3, 2) == 1 / negative_zero)
+    const product = callers[3](3, math.huge)
+    assert(product ~= product)
+    for i = 1, 4 do
+        assert(callers[i](i, object) == "table number")
+        assert(not pcall(callers[i], i, nil))
+    end
+end
+
 return 'OK'
