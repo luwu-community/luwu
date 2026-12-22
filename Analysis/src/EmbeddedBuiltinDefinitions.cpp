@@ -667,7 +667,8 @@ class type Err<E>(
     public function __tostring(self): string
 end
 
--- An empty option is `none` itself, which has `get` and `expect` (makeNoneMetatable). `None` is the same value.
+-- An empty option is `none` itself, which has `get` and `expect` (makeNoneMetatable). `None` is the same value and type.
+export type None = none
 export type Option<T> = Some<T> | none
 export type Result<T, E> = Ok<T> | Err<E>
 
