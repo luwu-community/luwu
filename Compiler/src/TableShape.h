@@ -4,6 +4,8 @@
 #include "Luau/Ast.h"
 #include "Luau/DenseHash.h"
 
+#include <memory>
+
 namespace Luau
 {
 namespace Compile
@@ -15,7 +17,10 @@ struct TableShape
     unsigned int hashSize = 0;
 };
 
-void predictTableShapes(DenseHashMap<AstExprTable*, TableShape>& shapes, AstNode* root);
+class ErasedFact;
+
+// Predicts the size of tables that start empty from the fields and array items code assigns to them afterwards
+std::unique_ptr<ErasedFact> makeTableShapeFact(DenseHashMap<AstExprTable*, TableShape>& shapes);
 
 } // namespace Compile
 } // namespace Luau

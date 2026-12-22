@@ -21,6 +21,9 @@ typedef int (*lua_LibraryMemberTypeCallback)(const char* library, const char* me
 // use luau_set_compile_constant_*** set of functions for values
 typedef void (*lua_LibraryMemberConstantCallback)(const char* library, const char* member, lua_CompileConstant* constant);
 
+// Luwu: called with the work luwu_compile has spent so far; a nonzero result stops the compile (luwu_CompileOptions::budget)
+typedef int (*luwu_CompileBudgetCallback)(void* context, unsigned long long work);
+
 struct lua_CompileOptions
 {
     // 0 - no optimization
@@ -101,6 +104,13 @@ struct luwu_CompileOptions
     // the language the source is written in, a lua_Language. Luwu syntax in Luau or Lua source is a compile error,
     // even when its FFlag is on.
     int language; // default=LUA_LANGUAGE_LUWU
+
+    // called every 1024 units of work with the work spent so far. Each token lexed, statement compiled, call inlined
+    // and loop iteration unrolled is a unit. A nonzero result stops the compile, and luwu_compile returns bytecode
+    // holding the error "Parsing was stopped by the embedder" or "Compiling was stopped by the embedder". The callback
+    // must return normally: a longjmp or a Rust panic through the compiler's frames is undefined behavior.
+    luwu_CompileBudgetCallback budget; // default=NULL
+    void* budgetContext;               // passed to budget
 };
 
 // Luwu: the language a module is written in (luwu_CompileOptions::language)
