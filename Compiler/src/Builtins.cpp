@@ -75,7 +75,7 @@ Builtin getBuiltin(AstExpr* node, const DenseHashMap<AstName, Global>& globals, 
     }
 }
 
-static int getBuiltinFunctionId(const Builtin& builtin, const CompileOptions& options)
+int getBuiltinFunctionId(const Builtin& builtin, const CompileOptions& options)
 {
     if (builtin.isGlobal("assert"))
         return LBF_ASSERT;
