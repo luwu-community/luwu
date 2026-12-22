@@ -807,11 +807,14 @@ struct TypesLibraryFixture
     ScopedFastFlag runtimeTypes{FFlag::DebugLuwuRuntimeTypesLibrary, true};
     ScopedFastFlag fflagsReflection{FFlag::DebugLuwuFFlagsReflection, true};
     std::unique_ptr<lua_State, void (*)(lua_State*)> state{luaL_newstate(), lua_close};
+    // The checker the state owns
+    luwu_Analysis* analysis = nullptr;
 
     TypesLibraryFixture()
     {
         luaL_openlibs(state.get());
-        REQUIRE(luwu_analysis_extendtypes(state.get()));
+        analysis = luwu_analysis_extendtypes(state.get());
+        REQUIRE(analysis);
     }
 
     // Runs `source` and gives the error it raised, or "" when it ran
@@ -830,6 +833,77 @@ struct TypesLibraryFixture
         return error;
     }
 };
+
+// The types library over a checker with a short time limit, for sources that run forever
+struct LimitedTypesLibraryFixture : TypesLibraryFixture
+{
+    LimitedTypesLibraryFixture()
+    {
+        luwu_analysis_settimelimit(analysis, 0.2);
+    }
+};
+
+TEST_CASE_FIXTURE(LimitedTypesLibraryFixture, "types_register_stops_a_config_that_runs_forever" * doctest::timeout(20))
+{
+    CHECK(run(R"(
+        types.register({
+            { kind = "Config", path = "/v/.config", src = "while true do end", schema = ".config.luau" },
+            { kind = "Module", path = "/v/main", src = "return require('@lib/thing')\n" },
+        })
+        local ok, found = types.analyze("/v/main")
+        assert(ok == false)
+        local config_error = false
+        for _, diagnostic in found do
+            config_error = config_error or diagnostic.code == "ConfigError"
+        end
+        assert(config_error)
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(LimitedTypesLibraryFixture, "types_queries_stop_a_type_function_that_runs_forever" * doctest::timeout(20))
+{
+    CHECK(run(R"(
+        types.register({
+            { kind = "Module", path = "/v/main", src = "type function g(t) while true do end end\nlocal x: g<string> = 1\nreturn x\n" },
+        })
+        types.at("/v/main", 2, 7)
+        assert(#types.completions("/v/main", 2, 7) >= 0)
+
+        -- the analysis after a query that ran out of time reports the timeout, and so does the one after it
+        for i = 1, 2 do
+            local ok, found = types.analyze("/v/main")
+            assert(ok == false)
+            local timed_out = false
+            for _, diagnostic in found do
+                timed_out = timed_out or diagnostic.code == "TimeLimit"
+            end
+            assert(timed_out)
+        end
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(LimitedTypesLibraryFixture, "types_register_stops_definitions_that_run_forever" * doctest::timeout(20))
+{
+    std::string error = run(R"(
+        types.register({
+            { kind = "Definitions", namespace = "app", src = "type function g(t) while true do end end\ndeclare x: g<string>\n" },
+        })
+    )");
+    CHECK(error.find("app") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(LimitedTypesLibraryFixture, "types_analyze_cannot_ask_for_more_time_than_the_host_gives" * doctest::timeout(20))
+{
+    CHECK(run(R"(
+        types.register({
+            { kind = "Module", path = "/v/main", src = "type function g(t) while true do end end\nlocal x: g<string> = 1\nreturn x\n" },
+        })
+        for _, limit in { 0, -1, 1000000, math.huge, 0 / 0 } do
+            local ok = types.analyze("/v/main", { moduletimelimit = limit })
+            assert(ok == false)
+        end
+    )") == "");
+}
 
 TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_gives_the_modules_still_needed")
 {

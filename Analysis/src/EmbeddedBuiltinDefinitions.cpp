@@ -480,7 +480,7 @@ export type Definitions = {
 export type Registration = Module | Config | Definitions
 
 export type AnalyzeOptions = {
-    --- The longest one module's check may take, in seconds
+    --- The longest one module's check may take, in seconds. The host's limit applies when it's shorter or this is left out.
     moduletimelimit: number?,
     --- Fast flags to check with, by name (`debug.fflags("all")` lists them). They're set only while the analysis runs.
     fflags: { [string]: boolean }?,

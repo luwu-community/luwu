@@ -14,6 +14,7 @@
 #include "Luau/LinterConfig.h"
 #include "Luau/LuauConfig.h"
 #include "Luau/StringUtils.h"
+#include "Luau/TimeTrace.h"
 #include "Luau/ToString.h"
 
 #include "lua.h"
@@ -153,7 +154,7 @@ struct LuaFileResolver : CliFileResolver
         else
             resolved = CliFileResolver::resolveModule(context, node, limits);
 
-        recordMissing(context, node, resolved);
+        recordMissing(context, node, resolved, limits);
         return resolved;
     }
 
@@ -181,7 +182,12 @@ struct LuaFileResolver : CliFileResolver
         return shown;
     }
 
-    void recordMissing(const Luau::ModuleInfo* context, Luau::AstExpr* node, const std::optional<Luau::ModuleInfo>& resolved)
+    void recordMissing(
+        const Luau::ModuleInfo* context,
+        Luau::AstExpr* node,
+        const std::optional<Luau::ModuleInfo>& resolved,
+        const Luau::TypeCheckLimits& limits
+    )
     {
         Luau::AstExprConstantString* expr = node->as<Luau::AstExprConstantString>();
         if (!context || !expr)
@@ -205,13 +211,17 @@ struct LuaFileResolver : CliFileResolver
             return;
 
         std::string require(expr->value.data, expr->value.size);
-        std::optional<std::string> path = resolved ? withoutModuleExtension(resolved->name) : expectedPath(context->name, require);
+        std::optional<std::string> path = resolved ? withoutModuleExtension(resolved->name) : expectedPath(context->name, require, limits);
         entries.push_back({expr->location, std::move(require), std::move(path)});
     }
 
     // The absolute module path a require names by the require-by-string rules: relative to the requirer, or to an alias
     // from its config. nullopt when it names none.
-    std::optional<std::string> expectedPath(const Luau::ModuleName& requirer, const std::string& require) const
+    std::optional<std::string> expectedPath(
+        const Luau::ModuleName& requirer,
+        const std::string& require,
+        const Luau::TypeCheckLimits& limits
+    ) const
     {
         std::optional<std::string> directory = getParentPath(requirer);
         if (!directory)
@@ -245,7 +255,7 @@ struct LuaFileResolver : CliFileResolver
         }
         else
         {
-            const Luau::Config& config = configs->getConfig(requirer, Luau::TypeCheckLimits{});
+            const Luau::Config& config = configs->getConfig(requirer, limits);
             const Luau::Config::AliasInfo* info = config.aliases.find(alias);
             if (!info)
                 return std::nullopt;
@@ -410,23 +420,39 @@ struct luwu_Cancellation
 namespace
 {
 
-// Applies an analysis's time limit and cancellation to the checker's options while it runs, and restores them after
+// The time limit, in seconds, that luwu_analysis_extendtypes gives its checker. It stops configs and type functions that
+// loop forever in the sources a script registers.
+constexpr double kDefaultLibraryTimeLimit = 10;
+
+// The shorter of the checker's time limit and the one `options` asks for. Either is 0 for none.
+static std::optional<double> moduleTimeLimit(double checkerLimit, const luwu_AnalyzeOptions* options)
+{
+    double asked = options ? options->moduletimelimit : 0;
+    bool hasCheckerLimit = checkerLimit > 0;
+    bool hasAsked = asked > 0;
+    if (hasAsked && hasCheckerLimit)
+        return std::min(asked, checkerLimit);
+    if (hasAsked)
+        return asked;
+    if (hasCheckerLimit)
+        return checkerLimit;
+    return std::nullopt;
+}
+
+// Applies a call's time limit and cancellation to the frontend's options while it runs, and restores them after
 struct AnalyzeLimits
 {
     Luau::Frontend& frontend;
     std::optional<double> moduleTimeLimitSec;
     std::shared_ptr<Luau::FrontendCancellationToken> cancellationToken;
 
-    AnalyzeLimits(Luau::Frontend& frontend, const luwu_AnalyzeOptions* options)
+    AnalyzeLimits(Luau::Frontend& frontend, double checkerLimit, const luwu_AnalyzeOptions* options)
         : frontend(frontend)
         , moduleTimeLimitSec(frontend.options.moduleTimeLimitSec)
         , cancellationToken(frontend.options.cancellationToken)
     {
-        if (!options)
-            return;
-        if (options->moduletimelimit > 0)
-            frontend.options.moduleTimeLimitSec = options->moduletimelimit;
-        if (options->cancellation)
+        frontend.options.moduleTimeLimitSec = moduleTimeLimit(checkerLimit, options);
+        if (options && options->cancellation)
             frontend.options.cancellationToken = options->cancellation->token;
     }
 
@@ -562,6 +588,12 @@ struct luwu_Analysis
     // The fast flags of the last analysis. Its cached modules were checked with them, and every other call runs with them.
     AnalysisFlags analyzedFlags;
 
+    // The longest one module's check may take, in seconds, or 0 for no limit
+    double timeLimit = 0;
+
+    // The modules whose last check passed its time limit. The next analysis checks them again to report the timeout.
+    std::unordered_set<Luau::ModuleName> timedOutModules;
+
     // The modules whose last check kept their types, which queries read
     std::unordered_set<Luau::ModuleName> typedModules;
     std::string typeAtResult;
@@ -593,6 +625,15 @@ struct luwu_Analysis
         Luau::FrontendOptions options;
         options.runLintChecks = true;
         return options;
+    }
+
+    // Limits for a check or parse that starts now
+    Luau::TypeCheckLimits limitsFromNow() const
+    {
+        Luau::TypeCheckLimits limits;
+        if (timeLimit > 0)
+            limits.finishTime = Luau::TimeTrace::getClock() + timeLimit;
+        return limits;
     }
 
     int fail(std::string message)
@@ -637,7 +678,8 @@ struct luwu_Analysis
                 "@" + name,
                 /* captureComments */ false,
                 /* typeCheckForAutocomplete */ false,
-                Luau::Language(language)
+                Luau::Language(language),
+                limitsFromNow()
             );
 
         for (const Luau::ParseError& error : result.parseResult.errors)
@@ -649,6 +691,8 @@ struct luwu_Analysis
                 addFileDiagnostic(name, "TypeError", Luau::toString(error, Luau::TypeErrorToStringOptions{&fileResolver}), error.location);
         }
 
+        if (result.module && result.module->timeout)
+            return fail(Luau::format("The definitions '%s' didn't load in %g seconds", name.c_str(), timeLimit));
         if (!result.success)
             return fail(Luau::format("The definitions '%s' have errors and didn't load", name.c_str()));
         return 0;
@@ -711,7 +755,11 @@ struct luwu_Analysis
         Luau::ModuleName name = moduleNameOf(path);
         recheckForFlags(options);
         FlagOverrides flags{analyzedFlags};
-        AnalyzeLimits limits{frontend, options};
+        AnalyzeLimits limits{frontend, timeLimit, options};
+        for (const Luau::ModuleName& module : timedOutModules)
+            frontend.markDirty(module);
+        timedOutModules.clear();
+
         std::vector<Luau::ModuleName> checked;
         try
         {
@@ -734,7 +782,7 @@ struct luwu_Analysis
         }
 
         collectDiagnostics(name);
-        addTimeouts(checked, options);
+        addTimeouts(checked);
         collectMissingModules(name);
         return 0;
     }
@@ -768,20 +816,22 @@ struct luwu_Analysis
     }
 
     // An error on each checked module that ran out of time, whose other errors may be incomplete
-    void addTimeouts(const std::vector<Luau::ModuleName>& checked, const luwu_AnalyzeOptions* options)
+    void addTimeouts(const std::vector<Luau::ModuleName>& checked)
     {
+        double seconds = frontend.options.moduleTimeLimitSec.value_or(0);
         for (const Luau::ModuleName& module : checked)
         {
             Luau::ModulePtr result = frontend.moduleResolver.getModule(module);
             if (!result || !result->timeout)
                 continue;
 
+            timedOutModules.insert(module);
             AnalyzeDiagnostic diagnostic;
             diagnostic.moduleName = fileResolver.getHumanReadableModuleName(module);
             diagnostic.severity = DiagnosticSeverity::Error;
             diagnostic.kind = "TimeLimit";
             diagnostic.message =
-                Luau::format("Checking this module took longer than %g seconds, so its errors may be incomplete", options->moduletimelimit);
+                Luau::format("Checking this module took longer than %g seconds, so its errors may be incomplete", seconds);
             diagnostics.push_back(std::move(diagnostic));
         }
     }
@@ -895,7 +945,7 @@ struct luwu_Analysis
         // Tracing the module's requires finds the ones no registered module answers, for the embedder to register next
         if (registeredName)
         {
-            frontend.parse(*registeredName);
+            frontend.parse(*registeredName, limitsFromNow());
             addMissingModules(*registeredName);
         }
         return 0;
@@ -1050,8 +1100,10 @@ struct luwu_Analysis
         bool hasTypes = typedModules.count(name) > 0 && !frontend.isDirty(name);
         if (!hasTypes)
         {
+            AnalyzeLimits limits{frontend, timeLimit, nullptr};
             frontend.markDirty(name);
-            frontend.check(name);
+            Luau::CheckResult result = frontend.check(name);
+            timedOutModules.insert(result.timeoutHits.begin(), result.timeoutHits.end());
             typedModules.insert(name);
         }
 
@@ -1206,6 +1258,11 @@ void luwu_analysis_free(luwu_Analysis* analysis)
     catch (...)
     {
     }
+}
+
+void luwu_analysis_settimelimit(luwu_Analysis* analysis, double seconds)
+{
+    analysis->timeLimit = seconds;
 }
 
 int luwu_analysis_registerdefinitions(
@@ -1886,6 +1943,8 @@ luwu_Analysis* luwu_analysis_extendtypes(lua_State* L)
         lua_pop(L, 1);
         return nullptr;
     }
+
+    analysis->timeLimit = kDefaultLibraryTimeLimit;
 
     // The state owns the checker: the functions hold it as an upvalue, and it's freed with them
     luwu_Analysis** slot = static_cast<luwu_Analysis**>(lua_newuserdatadtor(L, sizeof(luwu_Analysis*), freeTypesAnalysis));

@@ -59,10 +59,17 @@ typedef struct luwu_Diagnostic
 LUAANALYSIS_API luwu_Analysis* luwu_analysis_new(void);
 LUAANALYSIS_API void luwu_analysis_free(luwu_Analysis* analysis);
 
+// Sets the longest one module's check may take in every later call, in seconds, or 0 for no limit. Checking a module runs
+// its type functions and the `.config.luau` files that apply to it. Without a limit, a loop in either one hangs the call.
+// The limit also covers the configs a registration runs and the check of registered definitions.
+//
+// A checker from luwu_analysis_new starts with no limit. One from luwu_analysis_extendtypes starts with 10 seconds.
+LUAANALYSIS_API void luwu_analysis_settimelimit(luwu_Analysis* analysis, double seconds);
+
 // Registers definitions (`declare` statements) whose globals and types every checked module sees. `name` is the
 // namespace users see them under: "seal" shows as `@seal`. `options->language` is the language they're written in, Luwu
 // for NULL options. Their diagnostics replace the current ones. Returns 0 when they loaded, or nonzero when they don't
-// parse or type check. Definitions must be registered before the first analysis.
+// parse or type check, or pass the time limit. Definitions must be registered before the first analysis.
 LUAANALYSIS_API int luwu_analysis_registerdefinitions(
     luwu_Analysis* analysis,
     const char* name,
@@ -139,8 +146,9 @@ typedef struct luwu_FlagSetting
 
 typedef struct luwu_AnalyzeOptions
 {
-    // The longest one module's check may take, in seconds, or 0 for no limit. A module past it gets a "TimeLimit" error,
-    // and its other errors may be incomplete.
+    // The longest one module's check may take, in seconds, or 0 for the checker's limit (luwu_analysis_settimelimit). The
+    // checker's limit also applies when it's shorter than this one. A module past the limit gets a "TimeLimit" error, and
+    // its other errors may be incomplete.
     double moduletimelimit;
     // Cancels the analysis when luwu_analysis_cancel is called on it from another thread, or NULL
     luwu_Cancellation* cancellation;
@@ -154,8 +162,8 @@ typedef struct luwu_AnalyzeOptions
     const char* fflagpreset;
 } luwu_AnalyzeOptions;
 
-// Checks the module at the module path `path` and every module it requires, replacing the diagnostics with the module's.
-// NULL options mean no limit. Returns 0 when the check ran, whatever it found, or nonzero when it failed or was
+// Checks the module at the module path `path` and every module it requires. The module's diagnostics replace the last ones.
+// NULL options mean the checker's time limit. Returns 0 when the check ran, whatever it found, or nonzero when it failed or was
 // cancelled. An internal compiler error is reported as a diagnostic.
 LUAANALYSIS_API int luwu_analysis_analyzemodule(luwu_Analysis* analysis, const char* path, const luwu_AnalyzeOptions* options);
 
@@ -201,7 +209,8 @@ LUAANALYSIS_API const char* luwu_analysis_lasterror(luwu_Analysis* analysis);
 
 // The type of what's at a zero-based position in the module at the module path `path`: the expression there, or the binding a declaration there
 // introduces. The file is checked first unless its last check kept its types. Returns NULL when nothing there has a
-// type, and also when the call failed, which `luwu_analysis_lasterror` tells apart. Valid until the next query.
+// type or when the call failed. Only a failed call sets `luwu_analysis_lasterror`. Valid until the next query. Types are
+// incomplete in a module whose check passed the time limit.
 //
 // The first query makes the checker keep the types of every module it checks from then on, which costs memory.
 LUAANALYSIS_API const char* luwu_analysis_typeat(luwu_Analysis* analysis, const char* path, int line, int column);
@@ -253,7 +262,9 @@ LUAANALYSIS_API size_t luwu_analysis_completioncount(luwu_Analysis* analysis);
 LUAANALYSIS_API int luwu_analysis_getcompletion(luwu_Analysis* analysis, size_t index, luwu_Completion* out);
 
 // Luwu runtime types library: adds `types.register`, `types.definitions`, `types.analyze`, `types.at`,
-// `types.completions` and `types.modules` to L's `types` library, over a checker L owns and frees. Returns that checker,
-// so the host can register definitions or set a resolver before the first analysis, or NULL when the
-// DebugLuwuRuntimeAnalysis fast flag is off or L has no `types` library (DebugLuwuRuntimeTypesLibrary).
+// `types.completions`, and `types.modules` to L's `types` library, over a checker L owns and frees.
+//
+// Returns that checker, or NULL when the DebugLuwuRuntimeAnalysis fast flag is off or L has no `types` library
+// (DebugLuwuRuntimeTypesLibrary). Use it to register definitions, set a resolver, or change the time limit (10 seconds for
+// each module) before the first analysis.
 LUAANALYSIS_API luwu_Analysis* luwu_analysis_extendtypes(lua_State* L);

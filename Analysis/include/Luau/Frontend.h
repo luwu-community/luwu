@@ -186,7 +186,8 @@ struct Frontend
     // The default value assuming there is no workspace setup yet
     std::atomic<SolverMode> useNewLuauSolver;
     // Parse module graph and prepare SourceNode/SourceModule data, including required dependencies without running typechecking
-    void parse(const ModuleName& name);
+    // Luwu: `limits` stops the configs that parsing runs
+    void parse(const ModuleName& name, const TypeCheckLimits& limits = {});
     void parseModules(const std::vector<ModuleName>& name);
 
     // Parse and typecheck module graph
@@ -229,7 +230,9 @@ struct Frontend
         bool captureComments,
         bool typeCheckForAutocomplete = false,
         // Luwu: the language the definitions are written in
-        Language language = Language::Luwu
+        Language language = Language::Luwu,
+        // Luwu: definitions that take longer than these limits don't load
+        TypeCheckLimits limits = {}
     );
 
     // Batch module checking. Queue modules and check them together, retrieve results with 'getCheckResult'
