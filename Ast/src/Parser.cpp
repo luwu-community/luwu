@@ -1156,7 +1156,10 @@ AstStatBlock* Parser::parseBlockNoScope(bool doExprBody)
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match` statement's arm ends where the next one starts
     bool matchArm = nextBlockIsMatchArm;
+    bool outerInArmBeforeAnother = inArmBeforeAnother;
+    inArmBeforeAnother = matchArm && !nextBlockIsElseArm;
     nextBlockIsMatchArm = false;
+    nextBlockIsElseArm = false;
 
     const Position prevPosition = lexer.previousLocation().end;
 
@@ -1203,6 +1206,7 @@ AstStatBlock* Parser::parseBlockNoScope(bool doExprBody)
 
     blockAllowsDeclarations = outerBlockAllowsDeclarations;
     doExprTopLevel = outerDoExprTopLevel;
+    inArmBeforeAnother = outerInArmBeforeAnother;
 
     const Location location = Location(prevPosition, lexer.current().location.begin);
 
@@ -10569,9 +10573,10 @@ AstExpr* Parser::parseMatchArmValue(const char* introducer, bool& isContinue)
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a statement arm's block, which ends at the next arm, an
 // `else` or the `match`'s `end`
-AstStatBlock* Parser::parseMatchArmBlock()
+AstStatBlock* Parser::parseMatchArmBlock(bool isElse)
 {
     nextBlockIsMatchArm = true;
+    nextBlockIsElseArm = isElse;
     return parseBlock();
 }
 
@@ -10720,7 +10725,7 @@ AstStat* Parser::parseMatchStat()
             AstMatchArm arm = parseMatchArmHead(subject.local);
             if (arm.thenLocation)
                 opener = Lexeme(*arm.thenLocation, Lexeme::ReservedThen);
-            arm.body = parseMatchArmBlock();
+            arm.body = parseMatchArmBlock(/* isElse= */ false);
             restoreLocals(armLocalsBegin);
             arms.push_back(arm);
         }
@@ -10742,17 +10747,26 @@ AstStat* Parser::parseMatchStat()
             arm.keywordLocation = lexer.current().location;
             opener = lexer.current();
             nextLexeme(); // else
-            arm.body = parseMatchArmBlock();
+            arm.body = parseMatchArmBlock(/* isElse= */ true);
             arms.push_back(arm);
         }
 
         hasEnd = expectsEnd && expectMatchEndAndConsume(Lexeme::ReservedEnd, opener);
 
-        // An arm on the line after the `end` was meant to be before it. It's reported and parsed as an arm of this
-        // match, so it doesn't fail as a statement and close the blocks around the match early.
-        bool armAfterEnd = hasEnd && lexer.current().location.begin.line > lexer.previousLocation().end.line && matchArmFollows();
+        // An arm on the line after the `end` was meant to be before it. Parsing it as an arm of this match after the error
+        // keeps it from failing as a statement and closing the blocks around the match early. When this match is in an arm of
+        // another one, the arm is the other match's.
+        bool armOnNextLine = lexer.current().location.begin.line > lexer.previousLocation().end.line;
+        bool armAfterEnd = hasEnd && !inArmBeforeAnother && armOnNextLine && matchArmFollows();
         if (!armAfterEnd)
             break;
+
+        // Later passes stop at an `else` arm. One with arms after it becomes `when true` to keep them reading the rest.
+        if (AstMatchArm& last = arms.back(); last.kind == AstMatchArm::Else)
+        {
+            last.kind = AstMatchArm::When;
+            last.condition = allocator.alloc<AstExprConstantBool>(last.keywordLocation, true);
+        }
 
         report(
             lexer.current().location,

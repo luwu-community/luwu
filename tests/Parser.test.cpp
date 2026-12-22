@@ -10090,6 +10090,83 @@ end
     }
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the arm after a nested match's `end` is the outer match's
+TEST_CASE_FIXTURE(Fixture, "a_case_after_a_nested_match_is_the_outer_match_s")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    AstStatBlock* block = parse(R"(
+local v, w = ...
+match v
+case is 1 then
+    match w
+    case is 2 then
+        print(2)
+    else
+        print(3)
+    end
+case is 4 then
+    match w
+    when w then
+        print(5)
+    end
+when v then
+    print(6)
+end
+)");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 2);
+    AstStatMatch* outer = block->body.data[1]->as<AstStatMatch>();
+    REQUIRE(outer);
+    REQUIRE_EQ(outer->arms.size, 3);
+    AstStatMatch* inner = outer->arms.data[0].body->body.data[0]->as<AstStatMatch>();
+    REQUIRE(inner);
+    CHECK_EQ(inner->arms.size, 2);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the outer match can't take the arm when a block is between
+// the two matches or when the nested one is in the outer `else`
+TEST_CASE_FIXTURE(Fixture, "a_case_after_the_end_of_a_match_no_outer_arm_follows")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    ParseResult result = tryParse(R"(
+local v, w = ...
+match v
+case is 1 then
+    if w then
+        match w
+        case is 2 then
+            print(2)
+        end
+        case is 3 then
+            print(3)
+        end
+    end
+else
+    match w
+    case is 4 then
+        print(4)
+    end
+    case is 5 then
+        print(5)
+    end
+end
+)");
+    REQUIRE(result.root);
+    REQUIRE_EQ(result.errors.size(), 2);
+    CHECK_EQ(result.errors[0].getLocation().begin, Position(9, 8));
+    CHECK_EQ(result.errors[1].getLocation().begin, Position(18, 4));
+}
+
 TEST_CASE_FIXTURE(Fixture, "match_without_the_flag_says_how_to_enable_it")
 {
     ScopedFastFlag sffs[] = {

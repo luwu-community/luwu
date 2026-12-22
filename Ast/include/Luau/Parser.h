@@ -618,7 +618,7 @@ private:
     AstMatchSubject parseMatchSubject(const Location& start);
     AstMatchArm parseMatchArmHead(AstLocal* subject);
     AstExpr* parseMatchArmValue(const char* introducer, bool& isContinue);
-    AstStatBlock* parseMatchArmBlock();
+    AstStatBlock* parseMatchArmBlock(bool isElse);
     bool skipArmBeingTyped(bool report, const char* message);
     void recordArmContinues(AstArray<AstMatchArm>& arms, const std::vector<size_t>& continues);
     bool parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain);
@@ -1090,6 +1090,10 @@ private:
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the next block is a `match` statement's arm, which ends where
     // the next arm starts (see parseMatchArmBlock)
     bool nextBlockIsMatchArm = false;
+    // Whether that arm is the `else`
+    bool nextBlockIsElseArm = false;
+    // Whether the statements being parsed are directly in a `case` or `when` arm. A `case` after them is the next arm.
+    bool inArmBeforeAnother = false;
 
     // Luwu Declare Statements (rfcs/declare-statements.md): whether the block being parsed may contain `declare`
     // (the top level, or a `do` block there), and what the next block parseBlockNoScope starts should allow.
