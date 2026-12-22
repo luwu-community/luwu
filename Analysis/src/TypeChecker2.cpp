@@ -4732,7 +4732,7 @@ void TypeChecker2::checkPrivatePropertyAccess(TypeId tableTy, const std::string&
         {
             // a class's functions are its only read-only members; its fields are always read-write,
             // even `const` ones (see ConstraintGenerator)
-            if (found->isPrivate && !isInsideClassDeclaration(cls, module->name, location))
+            if (found->isPrivate && !canReadPrivateMember(cls, *found, module->name, location))
             {
                 PrivatePropertyAccess error{tableTy, prop, found->isReadOnly(), cls->name};
                 // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class or trait is a read-only member too
