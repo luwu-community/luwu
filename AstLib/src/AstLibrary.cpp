@@ -3865,6 +3865,15 @@ struct Rebinder
     // failed update leaves the tree as it was. The second, with `write`, moves the objects.
     bool write = false;
     WalkLimit limit;
+    // A field that points to a declaration elsewhere in the tree (`Identifier.binding`), and the object the new parse
+    // built for that declaration
+    struct Reference
+    {
+        LuauObject* holder;
+        int slot;
+        TValue target;
+    };
+    std::vector<Reference> references;
 
     l_noret fail(const std::string& path)
     {
@@ -3967,7 +3976,10 @@ struct Rebinder
             std::string fieldpath = path + "." + getstr(old->lclass->offsettomember[slot]);
             if (isreference(library, old->lclass, slot))
             {
-                // a reference (`Identifier.binding`) points into the same tree, whose objects stay the same
+                // `connect` sets it once every object has moved
+                if (write)
+                    references.push_back({old, int(slot), *parsed});
+                continue;
             }
             else if (isnode(library, now) && isnode(library, parsed))
             {
@@ -3989,6 +4001,25 @@ struct Rebinder
 
             if (write)
                 record(values, int(slot), member(old, int(slot)));
+        }
+    }
+
+    // Points each reference at what the new parse resolved it to, which changes when a declaration was added or removed
+    void connect()
+    {
+        for (const Reference& reference : references)
+        {
+            const TValue* target = &reference.target;
+            if (isnode(library, target))
+            {
+                const TValue* origin = member(objectvalue(target), kOriginSlot);
+                const TValue* moved = luaH_get(nodes, origin);
+                if (ttisnil(moved))
+                    put(nodes, origin, target);
+                else
+                    target = moved;
+            }
+            setmember(L, reference.holder, reference.slot, target);
         }
     }
 
@@ -4062,6 +4093,8 @@ static int document_update(lua_State* L)
     rebinder.node(objectvalue(root), objectvalue(member(scratch, kDocRootSlot)), "root", 0);
     rebinder.write = true;
     rebinder.node(objectvalue(root), objectvalue(member(scratch, kDocRootSlot)), "root", 0);
+
+    rebinder.connect();
 
     // the Document moves to the new parse; the old one lives on for nodes that were removed from the tree
     state->retain();

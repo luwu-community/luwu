@@ -779,6 +779,32 @@ do
     assert(not pcall(call.location, call))
     assert(doc:source() == "local a = 1\nlocal b = 2\nlocal c = 3\n")
 end
+-- after an update, names refer to the declarations the code has now
+do
+    const doc = ast.parse("local x = 1\nlocal x = 2\nlocal x = 3\nprint(x)\n"):expect("parses")
+    const body = doc.root.body
+    const first, second, third = body:at(1), body:at(2), body:at(3)
+    const reads = body:at(4).args:at(1)
+    const function declared(statement)
+        return statement:query(ast.Binding):next()
+    end
+    const first_binding, third_binding = declared(first), declared(third)
+    assert(third_binding.shadows == declared(second))
+    assert(reads.binding == third_binding)
+
+    body:remove(2)
+    doc:update()
+    assert(third_binding.shadows == first_binding)
+
+    body:remove(2)
+    doc:update()
+    assert(reads.binding == first_binding)
+
+    body:remove(1)
+    doc:update()
+    assert(reads.binding == nil)
+    assert(doc:source() == "print(x)\n")
+end
 -- a statement removed before an update can be put back: it prints from the parse it was removed from, with its changes
 do
     const doc = ast.parse("if a then\n    f(1, 2)\nend\nlocal z = 1\n"):expect("parses")
