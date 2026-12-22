@@ -79,10 +79,16 @@ struct ConfigValue : public Variant<std::string, double, bool, ConfigTable>
     using Variant::Variant;
 };
 
+// Luwu: the most memory a configuration's Lua state may use by default, in bytes
+constexpr size_t kDefaultConfigMemoryLimit = 256 * 1024 * 1024;
+
 struct InterruptCallbacks
 {
     std::function<void(lua_State*)> initCallback;
-    void (*interruptCallback)(lua_State* L, int gc);
+    void (*interruptCallback)(lua_State* L, int gc) = nullptr;
+    // Luwu: the most memory the configuration's Lua state may use, in bytes. The table copied out of the state has the same
+    // limit. Upstream sets no limit.
+    size_t memoryLimit = kDefaultConfigMemoryLimit;
 };
 
 // Executes the contents of `source` in a sandboxed Luau VM and extracts the

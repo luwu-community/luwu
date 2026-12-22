@@ -8,6 +8,7 @@
 #include "ScopedFlags.h"
 
 #include "doctest.h"
+#include "lua.h"
 
 #include <iostream>
 #include <optional>
@@ -344,6 +345,132 @@ TEST_CASE("interrupt_execution" * doctest::timeout(2))
     );
     REQUIRE(!configTable);
     CHECK(error.find("interrupted") != std::string_view::npos);
+}
+
+TEST_CASE("coroutines_reach_the_interrupt_with_the_thread_data_of_their_creator")
+{
+    std::string source = R"(
+        coroutine.wrap(function()
+            coroutine.wrap(function()
+                for i = 1, 3 do end
+            end)()
+        end)()
+        return {}
+    )";
+
+    static int missing;
+    static int reached;
+    missing = 0;
+    reached = 0;
+    int data = 0;
+    std::string error;
+    std::optional<ConfigTable> configTable = extractConfig(
+        source,
+        {
+            [&data](lua_State* L)
+            {
+                lua_setthreaddata(L, &data);
+            },
+            [](lua_State* L, int gc)
+            {
+                ++reached;
+                if (!lua_getthreaddata(L))
+                    ++missing;
+            },
+        },
+        &error
+    );
+    REQUIRE(configTable);
+    CHECK(reached > 0);
+    CHECK(missing == 0);
+}
+
+TEST_CASE("a_configuration_past_its_memory_limit_fails")
+{
+    InterruptCallbacks callbacks;
+    callbacks.memoryLimit = 8 * 1024 * 1024;
+
+    std::string error;
+    CHECK(!extractConfig("local t = {} while true do t[#t + 1] = string.rep('x', 100000) .. #t end", callbacks, &error));
+    CHECK(error == "not enough memory");
+
+    CHECK(extractConfig("return { a = string.rep('x', 100000) }", callbacks, &error));
+
+    // Too little to open the libraries
+    for (size_t limit : {0, 1000, 20000})
+    {
+        callbacks.memoryLimit = limit;
+        CHECK(!extractConfig("return {}", callbacks, &error));
+        CHECK(error.find("not enough memory") != std::string::npos);
+    }
+}
+
+TEST_CASE("a_configuration_that_uses_its_memory_before_returning_does_not_crash")
+{
+    // Fills the memory limit, frees nothing, then returns the deepest table the limits allow
+    std::string source = R"(
+        local deep = {}
+        for i = 1, 98 do deep = { deep } end
+        local fill = {}
+        pcall(function()
+            while true do fill[#fill + 1] = string.rep("x", 1000) .. #fill end
+        end)
+        return { deep }
+    )";
+    InterruptCallbacks callbacks;
+    callbacks.memoryLimit = 4 * 1024 * 1024;
+
+    std::string error;
+    extractConfig(source, callbacks, &error);
+}
+
+TEST_CASE("a_configuration_table_nested_too_deep_fails")
+{
+    std::string error;
+    CHECK(!extractConfig("local t = {} t.t = t return t", InterruptCallbacks{}, &error));
+    CHECK(error.find("nest") != std::string::npos);
+
+    CHECK(!extractConfig("local t = {} for i = 1, 200000 do t = { t } end return t", InterruptCallbacks{}, &error));
+    CHECK(error.find("nest") != std::string::npos);
+
+    CHECK(extractConfig("local t = {} for i = 1, 99 do t = { t } end return t", InterruptCallbacks{}, &error));
+}
+
+TEST_CASE("a_configuration_table_too_large_to_copy_fails" * doctest::timeout(20))
+{
+    std::string error;
+    CHECK(!extractConfig("local t = {} for i = 1, 60 do t = { t, t } end return t", InterruptCallbacks{}, &error));
+    CHECK(error == "configuration table is too large");
+
+    // One long string in many places
+    CHECK(!extractConfig("local s = string.rep('x', 10000000) local t = {} for i = 1, 100000 do t[i] = s end return t", InterruptCallbacks{}, &error));
+    CHECK(error == "configuration table is too large");
+}
+
+TEST_CASE("a_configuration_error_that_is_not_a_string_is_reported")
+{
+    std::string error;
+    CHECK(!extractConfig("error({})", InterruptCallbacks{}, &error));
+    CHECK(error.find("isn't a string") != std::string::npos);
+}
+
+TEST_CASE("a_configuration_key_that_is_the_empty_string_is_ignored")
+{
+    std::string error;
+    std::optional<ConfigTable> configTable = extractConfig("return { [''] = 1, a = 2 }", InterruptCallbacks{}, &error);
+    REQUIRE(configTable);
+    CHECK(configTable->size() == 1);
+    CHECK(configTable->contains("a"));
+}
+
+TEST_CASE("a_globals_index_outside_the_array_fails")
+{
+    for (const char* index : {"-1", "0", "2", "1e300", "math.huge"})
+    {
+        Config config;
+        std::string source = "return { luau = { globals = { [" + std::string(index) + "] = 'x' } } }";
+        CHECK(extractLuauConfig(source, config, std::nullopt, InterruptCallbacks{}));
+    }
 }
 
 TEST_CASE("validate_return_value")
