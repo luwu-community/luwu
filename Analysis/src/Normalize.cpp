@@ -3343,7 +3343,7 @@ NormalizationResult Normalizer::intersectNormals(NormalizedType& here, const Nor
                 return res;
         }
 
-        // An erased entry keeps its slot: the loop goes on from it
+        // The loop can go on after erasing the entry it's on: erasing moves no other entry
         if (!isShallowInhabited(inter))
             here.tyvars.erase(tyvar);
     }
