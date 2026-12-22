@@ -1174,12 +1174,12 @@ end
 class type Enum implements Rule<Enum>, Implementable
 end
 
---- `tag class Name(value: T) ... end`: a class whose values are tags
+--- `tag class Name(value: T) ... end`: a class whose values are tags. `tag Name(value: T)`, a tag that holds one value, is one too.
 class type TagClass implements Rule<TagClass>, ClassLike
     public implemented: NodeList<TraitRef>?
 end
 
---- `tag Name` or `tag A, B implements C`: tags without a body
+--- `tag Name` or `tag A, B implements C`: tags that hold no value
 class type Tag implements Rule<Tag>, Declaration
     --- every tag it declares, in order
     public bindings: NodeList<Binding>

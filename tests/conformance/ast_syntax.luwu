@@ -1030,6 +1030,12 @@ end]]
     const declared = shared_traits.root.body:at(1)
     assert(declared is ast.Tag and #declared.bindings == 3 and #declared.implemented == 1)
 
+    -- `tag Name(value: T)` is a TagClass without members
+    const held = doc_of("tag Some(value: number)\nlocal function f() tag In(value: string) return In end")
+    const some = held.root.body:at(1)
+    assert(some is ast.TagClass and #some.params == 1 and #some.members == 0)
+    assert(some:source() == "tag Some(value: number)" and #all_of(held, ast.TagClass) == 2)
+
     -- an expression's document has no root block
     const parsed = ast.expr("function() tag A, B return A end"):expect("parses")
     assert(parsed is ast.Function and #parsed.body.body == 2)

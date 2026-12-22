@@ -204,7 +204,7 @@ return {
         {
             name = "TagClass",
             implements = { "ClassLike" },
-            doc = "`tag class Name(value: T) ... end`: a class whose values are tags",
+            doc = "`tag class Name(value: T) ... end`: a class whose values are tags. `tag Name(value: T)`, a tag that holds one value, is one too.",
             fields = {
                 { name = "binding", type = "Binding" },
                 { name = "isexported", type = "boolean", spell = { ["true"] = "export", ["false"] = "" } },
@@ -218,7 +218,7 @@ return {
             sources = {
                 {
                     cpp = "AstStatClass",
-                    when = "node->tagKind == AstTagKind::Class",
+                    when = "node->tagKind != AstTagKind::None && node->tagKind != AstTagKind::Bodyless",
                     set = {
                         binding = "@classbinding(node, node->name)",
                         isexported = "node->exported",
@@ -244,7 +244,7 @@ return {
         {
             name = "Tag",
             implements = { "Declaration" },
-            doc = "`tag Name` or `tag A, B implements C`: tags without a body",
+            doc = "`tag Name` or `tag A, B implements C`: tags that hold no value",
             fields = {
                 { name = "bindings", type = "NodeList<Binding>", doc = "every tag it declares, in order" },
                 { name = "isexported", type = "boolean", spell = { ["true"] = "export", ["false"] = "" } },

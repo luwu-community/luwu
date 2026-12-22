@@ -2660,7 +2660,7 @@ static void build_AstStatClass(Builder& b, AstStatClass* node)
         build_Enum_AstStatClass(b, node, node);
         return;
     }
-    if (node->tagKind == AstTagKind::Class)
+    if (node->tagKind != AstTagKind::None && node->tagKind != AstTagKind::Bodyless)
     {
         build_TagClass_AstStatClass(b, node, node);
         return;
