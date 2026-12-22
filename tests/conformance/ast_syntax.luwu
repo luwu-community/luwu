@@ -763,10 +763,10 @@ end
 do
     const source = "trait Status\n    class Done end\n    function finish(self)\n        const made: Done = Done()\n        return made\n    end\nend"
     const doc = ast.parse(source):expect("parses")
-    const call = doc:query(ast.Call):first()
+    const call = doc:query(ast.Call):all()[1]
     assert(call is ast.Call and call.callee is ast.Identifier)
     assert(call.callee.name == "Done")
-    const reference = doc:query(ast.TypeReference):first()
+    const reference = doc:query(ast.TypeReference):all()[1]
     assert(reference is ast.TypeReference and reference.name == "Done")
 
     call.callee.name = "Finished"
