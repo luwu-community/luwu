@@ -1,0 +1,92 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+print("testing private access of trait members and constructor code through inlining")
+
+-- Luwu Traits (rfcs/classes/traits.md): inlining a method into another class's code, or computing a class's field from
+-- its constructor's parameter, must not change which private members the code can read. The Conformance test runs this
+-- file at -O2, where methods inline.
+
+local function raises(f, message)
+    local ok, err = pcall(f)
+    assert(not ok and string.find(err, message, 1, true), err)
+end
+
+-- a qualified read of a trait's private scoped field, when the implementing class has a public field of that name
+trait Vault
+    private scoped code = "1234"
+end
+
+class Peeker()
+    public tag = "peeker"
+    public function peek(self, other)
+        local r = other:Vault.code
+        return r
+    end
+end
+
+class Safe() implements Vault
+    public code = "public code"
+    public function ask(self)
+        local peeker = Peeker()
+        local r = peeker:peek(self)
+        return r
+    end
+end
+
+raises(function() return Safe():ask() end, "'Vault.code' is private to 'Vault'")
+raises(function() return Peeker():peek(Safe()) end, "'Vault.code' is private to 'Vault'")
+
+class Leaker(private p)
+    public leaked = p:Vault.code
+end
+
+class Lender() implements Vault
+    public code = "public code"
+    public function lend(self)
+        return Leaker(self).leaked
+    end
+end
+
+raises(function() return Lender():lend() end, "'Vault.code' is private to 'Vault'")
+raises(function() return Leaker(Lender()).leaked end, "'Vault.code' is private to 'Vault'")
+
+-- a function in a class's scoped value or `implements` argument runs with the class's private access, so a method of
+-- another class inlined into it must not read the class's private fields
+class Reader()
+    public tag = "reader"
+    public function peek(self, o)
+        local r = o.secret
+        return r
+    end
+end
+
+trait Opener
+    expect scoped open: any
+end
+
+class Locked() implements Opener
+    private secret = "scoped secret"
+    public Opener.open = function(o)
+        local reader = Reader()
+        local r = reader:peek(o)
+        return r
+    end
+end
+
+local locked = Locked()
+raises(function() return locked:Opener.open(locked) end, "'secret' is a private member of 'Locked'")
+
+trait Holder(public reader: any)
+end
+
+class Held() implements Holder(function(o)
+    local reader = Reader()
+    local r = reader:peek(o)
+    return r
+end)
+    private secret = "argument secret"
+end
+
+local held = Held()
+raises(function() return held.reader(held) end, "'secret' is a private member of 'Held'")
+
+return "OK"
