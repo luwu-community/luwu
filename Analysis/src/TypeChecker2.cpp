@@ -811,7 +811,7 @@ const AstStat* TypeChecker2::getFallthrough(const AstStat* node)
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
     if (node->is<AstStatMatch>())
-        return Luau::getFallthrough(node);
+        return Luau::getFallthrough(node, &module->neverReturningCalls, &module->exhaustiveStatements);
 
     if (node->is<AstStatReturn>())
         return nullptr;
@@ -5516,10 +5516,11 @@ static std::optional<std::string> readPathName(const AstExpr* expr)
 bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
 {
     const AstExprConstantNumber* number = indexExpr->index->as<AstExprConstantNumber>();
-    if (!number || number->value < 1)
+    if (!number || number->value < 0)
         return false;
 
-    size_t position = size_t(number->value) - 1;
+    // Luwu Tags (rfcs/tags.md): `.0` reads a tag's field, its first position
+    size_t position = number->value >= 1 ? size_t(number->value) - 1 : 0;
 
     std::vector<TypeId> options;
     TypeId exprType = follow(lookupType(indexExpr->expr));
@@ -5551,6 +5552,18 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
 
     for (TypeId option : options)
     {
+        // Luwu bundles: a bundle has a position for each of its values, and any past them when it has a rest
+        if (std::optional<BundleShape> shape = bundleShapeOf(option))
+        {
+            if (!shape->at(builtinTypes, position))
+            {
+                PositionalDestructuring error{toString(option), position, std::nullopt, /* notObject */ false, inPattern};
+                error.bundleSize = shape->head.size();
+                reportError(std::move(error), indexExpr->location);
+            }
+            continue;
+        }
+
         const ExternType* cls = get<ExternType>(option);
         const ClassFieldUserData* data = getClassFieldUserData(option);
         if (!data)
@@ -5567,6 +5580,19 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
             continue;
         }
         LUAU_ASSERT(cls);
+
+        // Luwu Tags (rfcs/tags.md): a tag's field is `.0`, and an object's positions start at `.1`. A pattern's
+        // first element reads either.
+        bool readsZero = number->value == 0;
+        bool onTag = luwuNominalKindOf(option) == LuwuNominalKind::Tag;
+        if (!inPattern && readsZero != onTag && data->positionalFields)
+        {
+            PositionalDestructuring error{cls->name, position, data->positionalFields};
+            error.zeroOnObject = readsZero;
+            error.positionOnTag = onTag;
+            reportError(std::move(error), indexExpr->location);
+            continue;
+        }
 
         bool hasPosition = data->positionalFields && position < data->positionalFields->size();
         if (hasPosition)
@@ -6065,13 +6091,15 @@ void TypeChecker2::visitExprName(
 }
 
 // Luwu: with class compat, the `class` library's definitions have both languages' names (EmbeddedBuiltinDefinitions), and
-// each module sees only its own: upstream's `classof` in a Luau module, Luwu's `of`, `name` and `fields` in a Luwu module.
+// each module sees only its own: upstream's `classof` in a Luau module, and Luwu's `of`, `name`, `fields`, `implements`,
+// `member`, `Member` and `Opaque` in a Luwu module.
 static bool isOtherLanguagesClassMember(Language language, std::string_view member)
 {
     if (language == Language::Luwu)
         return member == "classof";
 
-    return member == "of" || member == "name" || member == "fields";
+    return member == "of" || member == "name" || member == "fields" || member == "implements" || member == "member" || member == "Member" ||
+           member == "Opaque";
 }
 
 void TypeChecker2::visit(AstExprIndexName* indexName, ValueContext context)
@@ -9721,6 +9749,12 @@ bool TypeChecker2::testPotentialLiteralIsSubtype(AstExpr* expr, TypeId expectedT
         return passes;
     }
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm's value, like an if-else expression's branches
+    // Luwu ok operators: an ok value skips the arms of `x ? case ...` and is the match's value, so the whole type is
+    // checked
+    else if (auto match = expr->as<AstExprMatch>(); match && match->okPosition)
+    {
+        return testIsSubtype(exprType, expectedType, expr->location);
+    }
     else if (auto match = expr->as<AstExprMatch>())
     {
         bool passes = true;
