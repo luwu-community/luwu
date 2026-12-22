@@ -1321,7 +1321,7 @@ const char* AstStatClass::memberName() const
 
 bool AstStatClass::isSealed() const
 {
-    return isEnum || (isTrait && variantOf && variantOf->isSealed());
+    return isEnum;
 }
 
 const char* AstStatClass::kindName() const
