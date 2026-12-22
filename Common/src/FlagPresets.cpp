@@ -86,6 +86,7 @@ const FlagPresetEntry kEntries[] = {
     {"LuwuTableComprehensions", FlagPreset::New},
     {"LuwuTableFunctionFields", FlagPreset::New},
     {"LuwuTraits", FlagPreset::New},
+    {"LuwuMathExtensions", FlagPreset::New},
 
     // The DebugLuwu flags the rest of the language needs
     {"DebugLuwuEncourageInline", FlagPreset::WorkInProgress},
