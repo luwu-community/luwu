@@ -1,6 +1,6 @@
 -- Luwu Enums (rfcs/nested-declarations.md): an enum is a trait that only the variants declared in its body implement. A
 -- trait's variants are the declarations written `variant`, and an enum's are every class, trait and enum not written
--- `associated`.
+-- `associated`. A body that writes either word writes one on each of them.
 
 local function raises(f: () -> (), expected: string)
     local ok, err = pcall(f)
@@ -19,16 +19,16 @@ enum Shape
         return if kind == "circle" then Shape.Circle(1) else Shape.Square(1)
     end
 
-    class Circle(radius: number)
+    variant class Circle(radius: number)
         name = "round"
     end
 
-    class Square(side: number)
+    variant class Square(side: number)
         name = "square"
     end
 
     -- a variant enum needs the enum, so its variants implement both
-    enum Polygon
+    variant enum Polygon
         class Triangle
             name = "pointy"
         end
@@ -48,7 +48,7 @@ assert(typeof(Shape) == "trait")
 enum Empty end
 raises(function() return Empty() end, "enum 'Empty' can't be called: it has no '__create'")
 
--- in a trait, `variant` opts in, and once one declaration says it every other one says `associated`
+-- in a trait, `variant` opts in
 trait Error
     type Kind = string
 
@@ -76,12 +76,55 @@ assert(not class.implements(Error.Blame.Misuse(), Error))
 
 -- a variant declared under another member name is still a variant
 enum Token
-    own const Word = class WordToken(text: string) end
+    variant own const Word = class WordToken(text: string) end
     associated own const Reader = class TokenReader end
 end
 
 assert(class.name(Token.Word) == "WordToken" and class.implements(Token.Word("hi"), Token))
 assert(not class.implements(Token.Reader(), Token))
+
+-- a variant reads the value of a `shared` or `static` field that is declared below it
+enum Settings
+    class Early
+        function read(self)
+            return self.limit
+        end
+    end
+
+    -- a field a variant declares itself keeps that value
+    class Own
+        shared limit = 1
+    end
+
+    enum Inner
+        class Deep end
+    end
+
+    enum Changed
+        shared limit = 7
+        class Deeper end
+    end
+
+    shared limit = 1 + 2
+    static registry = {}
+    shared const early = Settings.Early()
+    class Late end
+end
+
+assert(Settings.Early().limit == 3 and Settings.Early.limit == 3 and Settings.Early():read() == 3)
+assert(Settings.Late().limit == 3 and Settings.Inner.Deep().limit == 3)
+assert(Settings.Own().limit == 1 and Settings.Changed.Deeper().limit == 7)
+assert(Settings.Early.registry == Settings.registry and Settings.Inner.Deep.registry == Settings.registry)
+assert(Settings.Early.early == Settings.early and Settings.early.limit == 3)
+
+-- a plain trait gives the classes declared in it that implement it the same values
+trait Plugin
+    class Builtin implements Plugin end
+    class Unrelated end
+    shared version = "1.0"
+end
+assert(Plugin.Builtin().version == "1.0")
+raises(function() return Plugin.Unrelated().version end, "version")
 
 -- an enum and a variant trait of one are sealed: nothing else can implement or need them. The names are passed in, so
 -- only the runtime knows what they are.

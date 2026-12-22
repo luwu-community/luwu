@@ -1015,6 +1015,8 @@ bool ConstraintSolver::tryDispatch(NotNull<const Constraint> constraint, bool fo
         success = tryDispatch(*ptc, constraint, force);
     else if (auto inpc = get<InstantiateNominalPropConstraint>(*constraint))
         success = tryDispatch(*inpc, constraint, force);
+    else if (auto dvc = get<DefaultValueConstraint>(*constraint))
+        success = tryDispatch(*dvc, constraint, force);
     else
         LUAU_ASSERT(false);
 
@@ -3354,6 +3356,26 @@ bool ConstraintSolver::tryDispatch(const SimplifyConstraint& c, NotNull<const Co
     // we emplace a type that we do not claim we can mutate. Probably means
     // this code is smelly and should be reworked.
     cgraph->shiftReferences(target, result);
+    return true;
+}
+
+bool ConstraintSolver::tryDispatch(const DefaultValueConstraint& c, NotNull<const Constraint> constraint, bool force)
+{
+    TypeId defaultType = follow(c.defaultType);
+    if (isBlocked(defaultType) && !force)
+        return block(defaultType, constraint);
+
+    // `if ready then Status.Finished else Status.NotStarted` is a union of variants, which has to be known in full
+    if (const UnionType* options = get<UnionType>(defaultType); options && !force)
+    {
+        for (TypeId option : options->options)
+        {
+            if (isBlocked(option))
+                return block(option, constraint);
+        }
+    }
+
+    bind(constraint, c.resultType, typeOfDefaultValue(NotNull{arena}, builtinTypes, defaultType));
     return true;
 }
 

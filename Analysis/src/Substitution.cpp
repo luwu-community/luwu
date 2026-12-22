@@ -170,6 +170,7 @@ static TypeId shallowClone(TypeId ty, TypeArena& dest, const TxnLog* log, bool t
             }
             // Luwu Traits (rfcs/classes/traits.md)
             clone.implementedTraits = a.implementedTraits;
+            clone.isVariant = a.isVariant;
             clone.traitInfo = a.traitInfo;
             clone.traitIntersection = a.traitIntersection;
             clone.printsAsBundle = a.printsAsBundle;
