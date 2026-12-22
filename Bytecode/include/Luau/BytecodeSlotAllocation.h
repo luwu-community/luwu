@@ -69,6 +69,7 @@ inline bool isLayoutBarrier(LuauOpcode op)
     case LOP_GETVARARGS:
     case LOP_CAPTURE:
     case LOP_CLOSEUPVALS:
+    case LOP_NEWOBJECT:
         return true;
     default:
         return false;
@@ -254,6 +255,14 @@ struct SlotAllocator
             std::optional<int> results = immediate(instruction, 1);
             if (std::optional<uint16_t> base = inheritedSlot(instructionOp); base && results && *results > 0)
                 for (uint32_t slot = *base; slot < std::min<uint32_t>(*base + uint32_t(*results), inheritedFrame); ++slot)
+                    reserve(slot);
+        }
+
+        if (instruction.op == LOP_NEWOBJECT)
+        {
+            // the INIT form also writes the two slots after the object
+            if (std::optional<uint16_t> base = inheritedSlot(instructionOp))
+                for (uint32_t slot = *base; slot < std::min<uint32_t>(*base + 3, inheritedFrame); ++slot)
                     reserve(slot);
         }
 
