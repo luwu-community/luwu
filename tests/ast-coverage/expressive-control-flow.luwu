@@ -1,0 +1,42 @@
+-- The AstWalkCoverage corpus for expressive-control-flow: `do` expressions and `give`, table comprehensions and their
+-- items, `match` expressions and statements, `is` patterns, and `when` chains.
+
+local function read(): number?
+    return 7
+end
+
+local squares = {
+    for i = 1, 5 when i % 2 == 1
+        give i * i
+}
+
+local labels = {
+    for _, n in squares do
+        const label = `n{n}`
+        give label
+}
+
+local total = do
+    local sum = 0
+    for _, n in squares do
+        sum += n
+    end
+    give sum
+
+local kind = match total
+    case is 35 then "expected"
+    case is number when total > 100 then "large"
+    else "other"
+
+match const n = read()
+case is number then
+    print("read", n)
+else
+    print("nothing")
+end
+
+if const n = read() when n > 3 then
+    print(n is number, n is not string)
+end
+
+print(labels, kind)
