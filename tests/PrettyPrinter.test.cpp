@@ -2409,6 +2409,7 @@ tag Busy implements  Named
 export tag class Wins(count: number)
 end
 tag Cats, Dogs
+tag Birds, Fish implements Named
 tag class Meters(value: number)
     function add(self, other: Meters): Meters
         return Meters(self.value + other.value)

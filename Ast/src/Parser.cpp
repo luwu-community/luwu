@@ -3153,11 +3153,12 @@ void Parser::markVariants(AstStatClass* cls)
             continue;
 
         bool saysWhich = nested.variantLocation || nested.associatedLocation;
-        if (wordWritten && !saysWhich)
+        // one word goes before a whole `tag A, B` list
+        if (wordWritten && !saysWhich && !variant->continuesTagList)
             report(
                 variant->keywordLocation,
-                "Write 'variant' or 'associated' before %s '%s': %s '%s' writes '%s' on a declaration, so every class, trait and enum "
-                "in it says which it is",
+                "Write 'variant' or 'associated' before %s '%s': %s '%s' writes '%s' on a declaration, so every class, trait, enum "
+                "and tag in it says which it is",
                 variant->kindName(),
                 variant->declaredName(),
                 cls->kindName(),
@@ -3651,7 +3652,7 @@ void Parser::shareTagListTraits(const std::vector<AstStatClass*>& tags)
         std::vector<AstClassTraitRef> refs(written.begin(), written.end());
         for (AstClassTraitRef& ref : refs)
             ref.trait = copyTraitPath(ref.trait);
-        tags[i]->implements = copy(refs);
+        tags[i]->implements = copy(refs.data(), refs.size());
     }
 }
 

@@ -10784,7 +10784,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "bodyless_tags_implement_traits")
 
     CheckResult unrelated = check(R"(
         enum Status
-            tag Working
+            variant tag Working
             associated tag Note
         end
         local status: Status = Status.Note

@@ -685,6 +685,42 @@ trait Reshaped needs Shape end
     CHECK_EQ(result.errors[2].location.begin.line, 15);
 }
 
+// Luwu Tags (rfcs/tags.md): a tag as a default gives its enum too, and a comma list's tags all get its traits
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_default_that_is_a_tag_gives_its_enum")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+enum Status
+    associated trait Complete end
+    variant tag Todo
+    variant tag Finished, Dropped implements Status.Complete
+
+    function describe(self): string
+        return "status"
+    end
+end
+
+class Task(name: string, status = Status.Todo)
+    function describe(self): string
+        return self.status:describe()
+    end
+end
+
+tag class Boxed(status = Status.Todo) end
+local function update(status = Status.Todo)
+    return status
+end
+
+local complete: { Status.Complete } = { Status.Finished, Status.Dropped }
+local status = update(Status.Dropped)
+print(complete, Task("a", Status.Finished), Boxed(Status.Dropped))
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Status", toString(requireType("status")));
+}
+
 // Luwu Enums (rfcs/nested-declarations.md): a field or parameter whose default is a variant can hold every variant
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_default_that_is_a_variant_gives_its_enum")
 {
