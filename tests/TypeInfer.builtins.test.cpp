@@ -13,6 +13,7 @@ using namespace Luau;
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuwuStringExtensions)
 LUAU_FASTFLAG(LuwuBufferBatched)
+LUAU_FASTFLAG(LuwuMathExtensions)
 
 TEST_SUITE_BEGIN("BuiltinTests");
 
@@ -2141,6 +2142,59 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "vector_lerp_should_not_crash")
             return vector.lerp(vector.zero, vector.create(x, y, z), 0.5)
         end
     )"));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "math_extensions_are_typed")
+{
+    ScopedFastFlag mathExtensions{FFlag::LuwuMathExtensions, true};
+
+    CheckResult result = check(R"(
+        local inf = math.inf
+        local epsilon = math.epsilon
+        local exactlimit = math.exactlimit
+        local close = math.isclose(0.1 + 0.2, 0.3)
+        local near_zero = math.isclose(1e-20, 0, nil, 1e-12)
+        local gap = math.ulp(1)
+        local gaps = vector.ulp(vector.one)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("number", toString(requireType("inf")));
+    CHECK_EQ("number", toString(requireType("epsilon")));
+    CHECK_EQ("number", toString(requireType("exactlimit")));
+    CHECK_EQ("boolean", toString(requireType("close")));
+    CHECK_EQ("boolean", toString(requireType("near_zero")));
+    CHECK_EQ("number", toString(requireType("gap")));
+    CHECK_EQ("vector", toString(requireType("gaps")));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "math_extensions_check_their_arguments")
+{
+    ScopedFastFlag mathExtensions{FFlag::LuwuMathExtensions, true};
+
+    CheckResult result = check(R"(
+        local a = math.isclose(1, "2")
+        local b = math.ulp(vector.one)
+        local c = vector.ulp(1)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    for (const TypeError& error : result.errors)
+        CHECK(get<TypeMismatch>(error));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "math_extensions_are_missing_with_the_flag_off")
+{
+    ScopedFastFlag mathExtensions{FFlag::LuwuMathExtensions, false};
+
+    CheckResult result = check(R"(
+        local inf = math.inf
+        local gaps = vector.ulp(vector.one)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    for (const TypeError& error : result.errors)
+        CHECK(get<UnknownProperty>(error));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "instantiation_works_on_builtins")
