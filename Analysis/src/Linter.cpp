@@ -1242,7 +1242,19 @@ private:
     bool visit(AstStatClass* node) override
     {
         classes[node->name->name] = node;
+        reportBuiltinShadow(node->name);
         return true;
+    }
+
+    // Luwu Classes (rfcs/classes): `local table` is common and stays quiet, but a declaration named after a builtin is
+    // reported. `class Some` hides the builtin from the rest of the module and reads like it where it's used.
+    void reportBuiltinShadow(AstLocal* name)
+    {
+        Global* global = globals.find(name->name);
+        if (!global || !global->builtin)
+            return;
+
+        emitWarning(*context, LintWarning::Code_LocalShadow, name->location, "Declaring '%s' shadows a builtin global", name->name.value);
     }
 
     bool visit(AstExprLocal* node) override
