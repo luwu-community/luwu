@@ -965,7 +965,12 @@ static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, c
             break;
         }
     }
-    TString* traceback = luaG_traceback(L, int(L->ci - ci) + 1);
+    // the levels down to the catching frame, counted as lua_stackdepth counts them: a frame a tail call replaced is a
+    // level of its own (Luwu proper tail calls)
+    int levels = 1;
+    for (CallInfo* walk = L->ci; walk > ci; --walk)
+        levels += ((walk->flags & LUA_CALLINFO_TAIL) && walk->tailp) ? 2 : 1;
+    TString* traceback = luaG_traceback(L, levels);
 
     TValue error;
     setobj(L, &error, L->top - 1);
