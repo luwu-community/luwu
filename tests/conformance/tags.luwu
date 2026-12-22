@@ -786,4 +786,47 @@ do
     assert(tostring(Shadowed) == "Shadowed" and ShadowedPoints(1).n == 1)
 end
 
+-- errors about what a tag class makes call it a tag, never an object
+tag class Tallied(count: number)
+    static total = 0
+end
+
+do
+    tag Holds(value: number)
+
+    const function raised(run: () -> unknown): string
+        const ok, message = pcall(run)
+        assert(not ok)
+        return tostring(message)
+    end
+    const tallied: any = Tallied(3)
+    const tallied_class: any = Tallied
+    const holds: any = Holds(1)
+
+    const messages = {
+        missing = raised(function()
+            return tallied.nope
+        end),
+        static = raised(function()
+            return tallied.total
+        end),
+        field = raised(function()
+            return tallied_class.count
+        end),
+        init = raised(function()
+            return tallied_class.__init
+        end),
+    }
+    for _, message in messages do
+        assert(string.find(message, "tag", 1, true) and not string.find(message, "object", 1, true), message)
+    end
+
+    -- a tag without a class isn't a readonly table either
+    const assigned = raised(function()
+        holds.value = 2
+        return nil
+    end)
+    assert(string.find(assigned, "Can't assign to tag 'Holds'", 1, true), assigned)
+end
+
 return "OK"

@@ -302,8 +302,8 @@ static uint32_t checkposition(lua_State* L, int idx, uint32_t last)
 // nil never goes in. A type is a primitive type, an object's class, or a builtin enum.
 //
 // Luwu try expressions: builtin enums are types whose values come from several variants, classes or primitives: an
-// option is a `Some` object or `none`, a result an `Ok` or an `Err` object. A container of an enum takes all of its
-// variants. Enums aren't user facing yet.
+// option is a tag `Some` makes or `none`, a result is a tag `Ok` makes or an `Err` object. A container of an enum takes
+// all of its variants. Enums aren't user facing yet.
 
 enum BuiltinEnum
 {

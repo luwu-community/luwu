@@ -4930,11 +4930,14 @@ void TypeChecker2::reportSharedFieldWrite(
 )
 {
     std::string receiver = writtenReceiver(objectExpr, cls->name);
+    const char* noun = cls->root == builtinTypes->tagType ? "tag" : "object";
     std::string message = format(
-        "%s%s%s is shared between all objects of its class and cannot be mutated through this object; mutate it through class '%s' instead",
+        "%s%s%s is shared between all %ss of its class and cannot be mutated through this %s; mutate it through class '%s' instead",
         receiver.c_str(),
         separator,
         prop.c_str(),
+        noun,
+        noun,
         cls->name.c_str()
     );
     reportError(GenericError{std::move(message)}, location);

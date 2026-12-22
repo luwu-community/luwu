@@ -199,6 +199,13 @@ inline const char* luaR_kindname(const LuauClass* cls)
     return cls->isenum ? "enum" : cls->istrait ? "trait" : "class";
 }
 
+// Luwu Tags (rfcs/tags.md): what calling `classdef` makes, for error messages: "tag" for a tag class and "object" for any
+// other class
+inline const char* luaR_madenoun(const LuauClass* classdef)
+{
+    return classdef->tagid >= 0 ? "tag" : "object";
+}
+
 // Luwu Classes (rfcs/classes): the closure of the Luwu code a VM-internal C function acts for, or NULL
 LUAI_FUNC const Closure* luaR_callinglua(lua_State* L);
 
