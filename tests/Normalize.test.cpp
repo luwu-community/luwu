@@ -769,6 +769,55 @@ TEST_CASE_FIXTURE(NormalizeFixture, "bare_negated_boolean")
     }
 }
 
+TEST_CASE_FIXTURE(NormalizeFixture, "negated_top_table_intersects_the_same_in_either_order")
+{
+    getFrontend();
+
+    TypeId notTable = arena.addType(NegationType{getBuiltins()->tableType});
+    TypeId stringArray = arena.addType(
+        TableType{TableType::Props{}, TableIndexer{getBuiltins()->numberType, getBuiltins()->stringType}, TypeLevel{}, TableState::Sealed}
+    );
+
+    auto intersection = [&](std::vector<TypeId> parts)
+    {
+        std::shared_ptr<const NormalizedType> norm = normalize(arena.addType(IntersectionType{std::move(parts)}));
+        REQUIRE(norm);
+        return toString(typeFromNormal(*norm));
+    };
+
+    CHECK("never" == intersection({stringArray, notTable}));
+    CHECK("never" == intersection({notTable, stringArray}));
+    CHECK("never" == intersection({arena.addType(IntersectionType{{notTable, stringArray}}), getBuiltins()->unknownType}));
+    CHECK("never" == intersection({getBuiltins()->unknownType, notTable, stringArray}));
+}
+
+TEST_CASE_FIXTURE(NormalizeFixture, "negated_top_table_keeps_a_named_extern_type_with_the_shape")
+{
+    createSomeExternTypes(getFrontend());
+    check("");
+
+    TypeId parent = getFrontend().globals.globalScope->lookupType("Parent")->type;
+    TypeId notTable = arena.addType(NegationType{getBuiltins()->tableType});
+    TypeId shape = arena.addType(
+        TableType{TableType::Props{{"extra", Property::rw(getBuiltins()->numberType)}}, std::nullopt, TypeLevel{}, TableState::Sealed}
+    );
+
+    std::vector<std::vector<TypeId>> orders = {
+        {parent, shape, notTable},
+        {shape, notTable, parent},
+        {notTable, shape, parent},
+        {notTable, parent, shape},
+    };
+
+    for (std::vector<TypeId>& parts : orders)
+    {
+        std::shared_ptr<const NormalizedType> norm = normalize(arena.addType(IntersectionType{parts}));
+        REQUIRE(norm);
+        CHECK(norm->tables.empty());
+        CHECK(!norm->externTypes.isNever());
+    }
+}
+
 TEST_CASE_FIXTURE(Fixture, "higher_order_function_normalization")
 {
     check(R"(
