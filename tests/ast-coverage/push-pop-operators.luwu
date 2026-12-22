@@ -1,0 +1,6 @@
+-- The AstWalkCoverage corpus for push-pop-operators: `<+` pushes and `<-` pops.
+
+local stack = {}
+stack <+ 1, 2
+local top = <-stack
+print(top, #stack)
