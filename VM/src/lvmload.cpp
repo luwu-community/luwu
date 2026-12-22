@@ -1031,7 +1031,7 @@ static int loadsafe(
                     LUAU_ASSERT(fid <= i && (fid < i || index < uint32_t(j)));
 
                     const Proto* source = fid == i ? p : protos[fid];
-                    LUAU_ASSERT(index < uint32_t(source->sizek) && ttistag(&source->k[index]));
+                    LUAU_ASSERT(index < uint32_t(source->sizek) && luaY_istype(L->global, &source->k[index]));
                     setobj(L, &p->k[j], &source->k[index]);
                     break;
                 }

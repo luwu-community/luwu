@@ -542,6 +542,27 @@ int32_t BytecodeBuilder::addClassShape(ClassShape shape)
     return int32_t(id);
 }
 
+int32_t BytecodeBuilder::addTagClassShape(ClassShape shape, uint32_t declaration)
+{
+    LUAU_ASSERT(shape.isTag && !hasTagDeclaration(declaration));
+
+    int32_t id = addClassShape(std::move(shape));
+    if (id < 0)
+        return id;
+
+    // addConstantTag finds the class under the key of a bodyless tag's constant
+    ConstantKey k = {Constant::Type_Tag};
+    k.value = declaration;
+    constantMap[k] = id;
+    tagConstants[declaration] = {currentFunction, uint32_t(id)};
+    return id;
+}
+
+bool BytecodeBuilder::hasTagDeclaration(uint32_t declaration) const
+{
+    return tagConstants.contains(declaration);
+}
+
 void BytecodeBuilder::emitABC(LuauOpcode op, uint8_t a, uint8_t b, uint8_t c)
 {
     uint32_t insn = uint32_t(op) | (a << 8) | (b << 16) | (c << 24);

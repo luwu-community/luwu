@@ -11074,7 +11074,8 @@ private:
         for (const AstClassNestedDeclaration& nested : node->nestedDeclarations)
         {
             const AstStatClass* tag = nested.classDecl;
-            if (!tag || tag->tagKind != AstTagKind::Bodyless)
+            bool hasNoBody = tag && (tag->tagKind == AstTagKind::Bodyless || tag->isTagShorthand);
+            if (!hasNoBody)
                 continue;
 
             auto next = std::upper_bound(starts.begin(), starts.end(), tag->location.end);

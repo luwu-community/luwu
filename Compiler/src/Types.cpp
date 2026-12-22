@@ -504,7 +504,8 @@ struct TypeMapper
             popTypeAliases(aliasStackTops.back());
             aliasStackTops.pop_back();
         }
-        else if (node->is<AstStatClass>())
+        // Luwu Tags (rfcs/tags.md): a tag declared in a method leaves the generics of the method's class in scope
+        else if (AstStatClass* decl = node->as<AstStatClass>(); decl && !decl->isLocalTag)
         {
             classGenerics.clear();
         }

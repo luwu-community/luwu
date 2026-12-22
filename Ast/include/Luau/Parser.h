@@ -136,7 +136,7 @@ private:
 
     static ParseResult finishParse(Parser& p, AstStatBlock* root, const char* buffer, size_t bufferSize);
 
-    bool blockFollow(const Lexeme& l);
+    static bool blockFollow(const Lexeme& l);
     // Luwu: extra `end` recovery (see Parser::parse)
     static ParseResult parseOnce(
         const char* buffer,
@@ -396,16 +396,33 @@ private:
         bool isEnum = false
     );
 
-    // Luwu Tags (rfcs/tags.md): `tag Name`, `tag A, B` or `tag class Name ... end`, with the current token
-    // after `tag`
+    // Luwu Tags (rfcs/tags.md): parses what follows `tag` in `tag Name`, `tag A, B`, `tag Name(value: T)`, or
+    // `tag class Name ... end`
     AstStat* parseTagStat(const Location& start, bool exported, const Location& tagLocation, const AstArray<AstAttr*>& attributes);
     // Luwu Tags (rfcs/tags.md): gives every tag of `tag A, B implements C` the traits written after the last one
     void shareTagListTraits(const std::vector<AstStatClass*>& tags);
     AstExpr* copyTraitPath(AstExpr* path);
-    // Luwu Tags (rfcs/tags.md): whether `tag` declares a tag class, consuming its `class`
-    bool tagClassFollows();
-    // Luwu Tags (rfcs/tags.md): reports the unmatched `end` the chunk stopped at when it follows a bodyless tag and
-    // functions, which most likely meant to close a tag class. Returns whether it did.
+    // Luwu Tags (rfcs/tags.md): reports a tag with a field in a comma list
+    void reportFieldInTagList(const std::vector<AstStatClass*>& tags);
+    // Luwu Tags (rfcs/tags.md): consumes the `class` of a tag class and returns which kind of tag is declared
+    AstTagKind parseTagKind();
+    // Luwu Tags (rfcs/tags.md): what comes after the `)` that ends `tag Name(value: T)`
+    enum class TagShorthandTail
+    {
+        // code of the enclosing block or body
+        Enclosing,
+        // an `end` that closes nothing else
+        ExtraEnd,
+        // members indented under the tag, and an `end` in its column
+        Body,
+    };
+    TagShorthandTail tagShorthandTail(const Location& start);
+    // Whether the token after `end` is indented as part of the body around the declaration
+    bool enclosingBodyContinuesAfter(const Location& end, const Lexeme& next) const;
+    // Luwu Tags (rfcs/tags.md): reports a default that a tag declared in a function or block can't have
+    void checkLocalTagDefault(const AstClassPrimaryConstructor& primaryConstructor, AstName tagName);
+    // Luwu Tags (rfcs/tags.md): reports the unmatched `end` the chunk stopped at when it follows a tag without a body and
+    // functions. That `end` most likely meant to close a tag class. Returns whether it reported one.
     bool reportEndAfterBodylessTag(AstStatBlock* chunk);
 
     // Luwu Traits (rfcs/classes/traits.md): the entries of an `implements` or `needs` list, after the keyword.
@@ -1168,12 +1185,15 @@ private:
     // Luwu: where the statement being parsed starts (see nextLineStartsStatement)
     Position statementStart{0, 0};
 
+    // Luwu: where the statement or declaration whose body is being parsed starts, or nullopt at the top level
+    std::optional<Position> enclosingBodyStart;
+
     unsigned int recursionCounter;
     // Luwu Nested Declarations (rfcs/nested-declarations.md): how many class bodies the declaration being parsed is in
     unsigned int nestedDeclarationDepth;
-    // Luwu Tags (rfcs/tags.md): the name of a tag class written without its `class` (`tag Wins(count) ... end`),
-    // which parseClassStat reports once it knows whether the class has a field
-    std::optional<Location> tagClassWithoutKeyword;
+    // Luwu Tags (rfcs/tags.md): the tag class parseClassStat is about to parse is written `tag Wins(count: number)`
+    // (parseTagKind)
+    bool tagShorthandFollows = false;
 
     // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): where the expression directly inside the innermost `(` being parsed
     // starts, so a `do` expression can tell it is parenthesized.

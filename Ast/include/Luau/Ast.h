@@ -2006,6 +2006,18 @@ bool isObjectField(const AstClassProperty& prop);
 
 // Luwu Traits (rfcs/classes/traits.md): whether a class's function takes `self` first, as a method does
 bool hasSelfParameter(const AstExprFunction& fn);
+
+// Luwu Integers (rfcs/integers.md): whether an integer literal is a constant that fits inline. `negated` is for
+// a literal after `-`. A bigint literal is built at load time. Negating an unsigned literal raises.
+bool isInlineIntegerConstant(const AstExprConstantInteger* literal, bool negated);
+
+// Luwu Classes (rfcs/classes): a field default that is a compile-time constant can be stored on
+// the class itself and copied into every new instance without a `__defaults` closure. Anything else --
+// a table literal, a call, a concatenation of locals -- needs the closure to evaluate it again on each
+// construction (a `= {}` default must hand out a *fresh* table).
+// Deliberately syntactic: the compiler asks in ClassMemberSynthesis, before constant folding, and only
+// needs a subset of what folding will later recognize (see getConstantIndex).
+bool isConstantClassDefault(AstExpr* expr);
 // Luwu Traits (rfcs/classes/traits.md): whether a class's function takes `Self` first, as a class method does
 bool hasClassParameter(const AstExprFunction& fn);
 
@@ -2086,7 +2098,8 @@ enum class AstTagKind
     None,
     // `tag Continue`: no body, no `end`, and no class at runtime
     Bodyless,
-    // `tag class Meters(value: number) ... end`: a class whose values are tags
+    // `tag class Meters(value: number) ... end`: a class whose values are tags. `tag Meters(value: number)` declares one
+    // without a body (AstStatClass::isTagShorthand).
     Class,
 };
 
@@ -2187,10 +2200,13 @@ public:
     AstExpr* extendsBase = nullptr;
     // Luwu Tags (rfcs/tags.md): a tag or tag class, whose `keywordLocation` is its `tag`
     AstTagKind tagKind = AstTagKind::None;
+    // Luwu Tags (rfcs/tags.md): the tag class is written `tag Wins(count: number)` without a body or an `end`
+    bool isTagShorthand = false;
     // Luwu Tags (rfcs/tags.md): this bodyless tag follows the previous one after a comma
     // (`tag Cats, Dogs` is two declarations)
     bool continuesTagList = false;
-    // Luwu Tags (rfcs/tags.md): a bodyless tag declared in a function or block, whose name is a local like any other
+    // Luwu Tags (rfcs/tags.md): a tag declared in a function or block, whose name is a local like any other. Its tagKind is
+    // Bodyless, or Class with isTagShorthand.
     bool isLocalTag = false;
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body, in

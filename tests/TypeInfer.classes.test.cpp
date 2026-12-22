@@ -11717,6 +11717,75 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_declared_in_functions")
     CHECK_EQ(result.errors[0].location.begin.line, 8);
 }
 
+// Luwu Tags (rfcs/tags.md): `tag Wins(count: number)` types like `tag class Wins(count: number) end`, in a function too
+TEST_CASE_FIXTURE(ClassesFixture, "tag_shorthand_is_a_tag_class")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuDefaultArguments, true},
+    };
+
+    CheckResult result = check(R"(
+        tag Wins(count: number)
+        class Status
+            tag Start(date: number)
+        end
+        local w = Wins(4)
+        local n: number = w.count
+        local d: number = Status.Start(1).date
+
+        local function pick(flag: boolean)
+            tag Found(at: number = 0)
+            tag Missing(why: string)
+            local answer: Found | Missing = if flag then Found(1) else Missing("x")
+            local again = Found()
+            local at: number = again.at
+            return answer, Found, at
+        end
+
+        local picked, Found = pick(true)
+        local other = Found(2)
+        local bad: number = picked
+        local worse = Found("x")
+        local worst = Wins("x")
+        print(n, d, other, bad, worse, worst)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK_EQ("Wins", toString(requireType("w")));
+    CHECK_EQ("Found", toString(requireType("other")));
+    for (size_t i = 0; i < 3; i++)
+    {
+        CHECK(get<TypeMismatch>(result.errors[i]));
+        CHECK_EQ(result.errors[i].location.begin.line, 20 + i);
+    }
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "tag_shorthand_is_typed_without_cascades")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuDefaultArguments, true},
+    };
+
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+
+    const char* after = "\nlocal unrelated = 1\nprint(unrelated)\n";
+    checkTypewriting(*this, "", "tag Wins(count: number)\nprint(Wins(4).count)", after);
+    checkTypewriting(
+        *this, "local function f()\n", "    tag Step(n: number = 1)\n    return Step(2)", "\nend\nprint(f())\nlocal unrelated = 1\nprint(unrelated)\n"
+    );
+    checkTypewriting(
+        *this,
+        "enum Status\n    tag Idle\n",
+        "    tag Start(date: number)",
+        "\n    tag Stop(date: number)\n    function show(self) return 1 end\nend\nprint(Status.Stop(1), Status.Idle)\n"
+    );
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "tags_nest_in_class_bodies")
 {
     ScopedFastFlag flags[] = {{FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}, {FFlag::LuwuGenericNominals, true}};

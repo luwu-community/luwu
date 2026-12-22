@@ -1789,6 +1789,22 @@ int luaR_createobject(lua_State* L)
     if (luaR_hasprivateconstructor(classdef))
         luaR_checkprivateconstructor(L, classdef, constructing);
 
+    // Luwu Tags (rfcs/tags.md): a tag class declared in a function or block has no compiled constructor. Its value is the
+    // first argument, nil without one.
+    if (classdef->tagid >= 0)
+    {
+        luaL_checkstack(L, 1, "tag");
+        luaC_checkGC(L);
+        TValue value;
+        setnilvalue(&value);
+        if (L->top - L->base > 1)
+            setobj(L, &value, L->base + 1);
+        luaC_threadbarrier(L);
+        luaY_newtag(L, classdef, L->top, &value);
+        L->top++;
+        return 1;
+    }
+
     // a class without `__init` constructs in steps, from a fixed stack layout (kPodArgument and the rest)
     if (!classdef->hascustominit)
     {
