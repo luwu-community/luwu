@@ -518,32 +518,35 @@ return Cat
     CHECK_EQ(result.warnings[0].text, "Variable 'Cat' shadows class 'Cat' declared at line 2");
 }
 
-TEST_CASE_FIXTURE(BuiltinsFixture, "LocalShadowDeclarationNamedAfterABuiltin")
+TEST_CASE_FIXTURE(BuiltinsFixture, "LocalShadowLuwuBuiltinClasses")
 {
-    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
 
-    LintResult result = lint(R"(
-class math
-end
-trait string
-end
-local table = 1
-return math, table
-)");
+    const char* source = R"(
+local Some = 1
+local Ok = 2
+local Err = 3
+local Error = 4
+local function None() end
+return Some, Ok, Err, Error, None
+)";
 
-    // other lints can report `local table`
-    std::vector<LintWarning> shadows;
-    for (const LintWarning& warning : result.warnings)
-    {
-        if (warning.code == LintWarning::Code_LocalShadow)
-            shadows.push_back(warning);
-    }
+    fileResolver.source["game/a"] = source;
+    std::vector<LintWarning> found = warningsWithCode(lintModule("game/a"), LintWarning::Code_LocalShadow);
+    REQUIRE(5 == found.size());
+    CHECK_EQ(found[0].text, "Variable 'Some' shadows the builtin 'Some'");
 
-    REQUIRE(2 == shadows.size());
-    CHECK_EQ(shadows[0].location.begin.line, 1);
-    CHECK_EQ(shadows[0].text, "Declaring 'math' shadows a builtin global");
-    CHECK_EQ(shadows[1].location.begin.line, 3);
-    CHECK_EQ(shadows[1].text, "Declaring 'string' shadows a builtin global");
+    fileResolver.source["game/b"] = source;
+    configResolver.configFiles["game/b"].language = Language::Luau;
+    CHECK(warningsWithCode(lintModule("game/b"), LintWarning::Code_LocalShadow).empty());
 }
 
 TEST_CASE_FIXTURE(Fixture, "LocalUnused")
