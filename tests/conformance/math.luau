@@ -55,8 +55,8 @@ assert(tonumber(string.rep('1', 32), 2) + 1 == 2^32)
 --assert(tonumber('-fffffFFFFF', 16)-1 == -2^40)
 assert(tonumber('ffffFFFF', 16)+1 == 2^32)
 
-assert(1.1 == 1.+.1)
-assert(100.0 == 1E2 and .01 == 1e-2)
+assert(1.1 == 1.+0.1)
+assert(100.0 == 1E2 and 0.01 == 1e-2)
 assert(1111111111111111-1111111111111110== 1000.00e-03)
 --     1234567890123456
 assert(1.1 == '1.'+'.1')
