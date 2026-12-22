@@ -778,6 +778,28 @@ TEST_CASE_FIXTURE(NormalizeFixture, "bare_negated_boolean")
     }
 }
 
+// luau-lang/luau#2985: the order of the type variables in a normalized type decides how much work normalizing them takes.
+// With a hash map's order, this file ran out of normalizer fuel on libstdc++ and was never solved.
+TEST_CASE_FIXTURE(BuiltinsFixture, "refining_a_union_of_free_types_completes_on_every_standard_library")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local t = {}
+        t.elements = { "Fire", "Water", "Nature", "Spark", "Blast", "Holy", "Curse", "Cosmic" }
+        t.infusable = {}
+        for _, element in t.elements do
+            if element ~= "Normal" then
+                table.insert(t.infusable, element)
+            end
+        end
+        return t
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 TEST_CASE_FIXTURE(Fixture, "higher_order_function_normalization")
 {
     check(R"(
