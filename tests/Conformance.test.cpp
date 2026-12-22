@@ -4865,6 +4865,27 @@ TEST_CASE("JitInlinerClassMethods")
     jitInliner = wasJitInliner;
 }
 
+// A function that calls debug.info or debug.traceback stays in a separate frame under both the compiler's inliner (O2)
+// and the runtime inliner
+TEST_CASE("CallStackInlining")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
+    bool wasJitInliner = jitInliner;
+    jitInliner = true;
+
+    for (int optimizationLevel : {1, 2})
+    {
+        CAPTURE(optimizationLevel);
+        luwu_CompileOptions copts = defaultOptions();
+        copts.optimizationLevel = optimizationLevel;
+
+        runConformance("call_stack_inlining.luwu", nullptr, nullptr, nullptr, &copts);
+    }
+
+    jitInliner = wasJitInliner;
+}
+
 TEST_CASE("ClassesFixesVm")
 {
     runClassesFixesConformance("classes_fixes_vm.luwu");
