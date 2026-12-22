@@ -275,6 +275,8 @@ static const luaL_Reg co_funcs[] = {
 
 int luaopen_coroutine(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     luaL_register(L, LUA_COLIBNAME, co_funcs);
 
     lua_pushcclosurek(L, coresumey, "resume", 0, coresumecont);
