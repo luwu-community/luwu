@@ -13207,6 +13207,46 @@ L0: RETURN R2 4
     );
 }
 
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `x.1 = v` is SETPOSITIONAL,
+// and a write through a proven receiver is a field write at a constant offset
+TEST_CASE("PositionalWritesCompileLikeFieldWrites")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}};
+
+    const char* source = R"(
+class Cat(name: string, age: number)
+    function rename(self, to)
+        self.1 = to
+    end
+end
+local function f(x)
+    x.2 = 3
+    x.1 += 1
+end
+return f
+)";
+
+    CHECK_EQ(
+        "\n" + compileFunction(source, 0, 1),
+        R"(
+CHECKSELFCLASS R0 OWNER K0 ['rename']
+SETOBJECTMEMBER R1 R0 0
+RETURN R0 0
+)"
+    );
+    CHECK_EQ(
+        "\n" + compileFunction(source, 1, 1),
+        R"(
+LOADN R1 3
+SETPOSITIONAL R1 R0 1 [2]
+GETPOSITIONAL R1 R0 0 [1]
+ADDK R1 R1 K0 [1]
+SETPOSITIONAL R1 R0 0 [1]
+RETURN R0 0
+)"
+    );
+}
+
 // Luwu Destructuring (rfcs/destructuring.md): `x.1` compiles like a pattern's element, and an array pattern's element
 // like `t[1]`
 TEST_CASE("PositionReadsAndArrayPatternsCompileLikeTheirAccess")
