@@ -3624,7 +3624,13 @@ bool Parser::tagClassFollows()
     bool accessSpecifier = next.type == Lexeme::Name && (AstName(next.name) == "public" || AstName(next.name) == "private");
     bool parameters = next.type == '(' || next.type == '<' || (accessSpecifier && sameLine);
     if (!parameters)
+    {
+        // `tag class` with its name still to write, rather than a tag named `class`
+        if (current.type == Lexeme::Name && AstName(current.name) == "class")
+            report(current.location, "Expected a name after 'tag class'");
+
         return false;
+    }
 
     tagClassWithoutKeyword = current.location;
     return true;

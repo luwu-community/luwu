@@ -11629,6 +11629,20 @@ TEST_CASE_FIXTURE(Fixture, "a_nested_class_that_takes_the_enclosing_end_is_repor
     CHECK(tryParse("enum Option\n    class Some\n        public x: number\nend\nend\n").errors.empty());
 }
 
+TEST_CASE_FIXTURE(Fixture, "a_tag_class_needs_a_name")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}, {FFlag::DebugLuwuTags, true}
+    };
+
+    for (const char* source : {"tag class", "enum E\n    tag class\nend\n"})
+    {
+        ParseResult result = tryParse(source);
+        REQUIRE(1 == result.errors.size());
+        CHECK_EQ(result.errors[0].getMessage(), "Expected a name after 'tag class'");
+    }
+}
+
 TEST_CASE_FIXTURE(Fixture, "a_variable_named_enum_is_not_an_enum")
 {
     ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
