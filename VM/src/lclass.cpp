@@ -615,6 +615,31 @@ static const Closure* luaR_callingluafrom(lua_State* L, CallInfo* from)
     return NULL;
 }
 
+const Closure* luaR_accessor(lua_State* L)
+{
+    const Closure* builtin = NULL;
+
+    // A coroutine acts on behalf of the thread that resumed it, so the search goes on in the resumer's frames
+    for (lua_State* thread = L; thread; thread = thread->resumer)
+    {
+        for (CallInfo* ci = thread->ci; ci > thread->base_ci; ci--)
+        {
+            const Closure* cl = clvalue(ci->func);
+            if (!cl->isC || !cl->isbuiltin)
+                return cl;
+
+            builtin = cl;
+        }
+    }
+
+    return builtin;
+}
+
+bool luaR_isnativeaccessor(const Closure* cl)
+{
+    return !cl || (cl->isC && !cl->isbuiltin);
+}
+
 const Closure* luaR_callinglua(lua_State* L)
 {
     return luaR_callingluafrom(L, L->ci);
@@ -686,9 +711,9 @@ void luaR_checkprivatemember(lua_State* L, const TValue* key, const LuauClass* c
     // for embedder provided code written in luwu, embedders could try to use debug apis to see
     // if any suspicious luwu/c stack frames exist and reject suspicious ones via runtime error from within truly private code.
     
-    // A builtin doesn't count as native code here: Luwu code reaching a member through one (pcall, xpcall, coroutine lib fns)
-    // is still checked (see luaR_callinglua).
-    if (!cl || cl->isC)
+    // A builtin doesn't count as native code here: Luwu code reaching a member through one (pcall, string.gsub, a coroutine
+    // whose body is a builtin) is still checked (see luaR_accessor).
+    if (luaR_isnativeaccessor(cl))
         return;
 
     if (luaR_closureownsprivateaccess(classdef, cl))
@@ -810,7 +835,7 @@ void luaR_checkprivateconstructor(lua_State* L, const LuauClass* classdef, const
     LUAU_ASSERT(luaR_hasprivateconstructor(classdef));
 
     // See luaR_checkprivateaccess for why native code is trusted.
-    if (!cl || cl->isC || luaR_closureownsprivateaccess(classdef, cl))
+    if (luaR_isnativeaccessor(cl) || luaR_closureownsprivateaccess(classdef, cl))
         return;
 
     // Luwu Traits (rfcs/classes/traits.md): a trait's own code -- its `__create` and its statics -- may construct the classes that implement it,
@@ -1479,7 +1504,7 @@ static void luaR_applyobjectfieldsas(lua_State* L, LuauClass* classdef, LuauObje
 
 void luaR_applyobjectfieldsslow(lua_State* L, LuauClass* classdef, LuauObject* object, const TValue* arg)
 {
-    luaR_applyobjectfieldsas(L, classdef, object, arg, isLua(L->ci) ? clvalue(L->ci->func) : NULL);
+    luaR_applyobjectfieldsas(L, classdef, object, arg, luaR_accessor(L));
 }
 
 // Initializes the object with the POD constructor, from the user-provided table at `args` mapping
@@ -1759,12 +1784,11 @@ int luaR_createobject(lua_State* L)
 
     // Ensure a private constructor is only callable from within its own class.
     //
-    // Construction happens on behalf of whoever called the class, so authority is the nearest Lua
-    // frame rather than the frame directly below: for `pcall(SomeClass, ...)` that frame is `pcall`,
-    // and a builtin is not authority for anything. Native code with no Lua frame under it at all is
-    // trusted, same as an access it performs itself. That authority decides both whether a private
-    // constructor may be called and whether the POD constructor may read an argument's private fields.
-    const Closure* constructing = luaR_callinglua(L);
+    // Construction happens on behalf of whoever called the class: for `pcall(SomeClass, ...)` the frame
+    // below is `pcall`, and a builtin is not authority for anything (luaR_accessor). That authority
+    // decides both whether a private constructor may be called and whether the POD constructor may read
+    // an argument's private fields.
+    const Closure* constructing = luaR_accessor(L);
 
     if (luaR_hasprivateconstructor(classdef))
         luaR_checkprivateconstructor(L, classdef, constructing);
