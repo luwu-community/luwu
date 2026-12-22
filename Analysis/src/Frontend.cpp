@@ -1284,7 +1284,7 @@ void Frontend::checkBuildQueueItem(BuildQueueItem& item)
 
     for (const ParseError& pe : sourceModule.parseErrors)
     {
-        parseErrors.emplace_back(pe.getLocation(), moduleInfo.name, SyntaxError{pe.what()});
+        parseErrors.emplace_back(pe.getLocation(), moduleInfo.name, SyntaxError{pe.what(), pe.getFixes()});
 
         // Luwu: a parse error's note follows it like a type error's
         if (const std::optional<ParseError::Note>& note = pe.getNote())

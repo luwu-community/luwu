@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <deque>
 
+LUAU_FASTFLAG(LuwuDoExpr)
+
 namespace Luau
 {
 namespace Compile
@@ -292,8 +294,13 @@ struct FunctionContentsFact
 
     // Whether only statements separate the return from the function around it. A return in an expression that holds
     // statements doesn't return from the function.
+    // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): a `do` expression can `return` from anywhere inside an
+    // expression, so with LuwuDoExpr every return belongs to the innermost function around it.
     static bool returnsFromFunction(WalkContext& context)
     {
+        if (FFlag::LuwuDoExpr)
+            return true;
+
         const std::vector<WalkedNode>& nodes = context.index.nodes();
         for (uint32_t number = nodes[context.number()].parent; number != kNoNode; number = nodes[number].parent)
         {
