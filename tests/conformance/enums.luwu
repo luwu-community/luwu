@@ -126,8 +126,8 @@ end
 assert(Plugin.Builtin().version == "1.0")
 raises(function() return Plugin.Unrelated().version end, "version")
 
--- an enum and a variant trait of one are sealed: nothing else can implement or need them. The names are passed in, so
--- only the runtime knows what they are.
+-- an enum is sealed: only its variants can implement or need it. A trait that is one of its variants is open, and
+-- implementing that trait implements the enum. The names are passed in, so only the runtime knows what they are.
 local function chunk(src: string, ...: unknown)
     local f, err = loadstring(src)
     assert(f, err)
@@ -149,7 +149,22 @@ raises(function()
     chunk([[local sealed = ... trait Reshaped needs sealed end class Outside implements Reshaped name = "x" end]], Shape.Polygon)
 end, "trait 'Reshaped' can't need enum 'Polygon': only the variants declared in its body can")
 raises(function()
-    chunk([[local sealed = ... class Stray implements sealed end]], Animal.Pet)
-end, "class 'Stray' can't implement trait 'Pet': only the variants declared in its body can")
+    chunk([[local sealed = ... class Stray implements sealed end]], Animal)
+end, "class 'Stray' can't implement enum 'Animal': only the variants declared in its body can")
+
+local Stray = chunk([[local open = ... trait Tame needs open end class Stray implements Tame end return Stray]], Animal.Pet)
+assert(class.implements(Stray(), Animal.Pet) and class.implements(Stray(), Animal))
+
+-- an enum of markers, implemented by variants of the trait around it
+trait Status
+    associated enum Markers
+        trait NotReady end
+        trait Blocked end
+    end
+    variant class Backlog implements Status.Markers.NotReady end
+    variant class Waiting implements Status.Markers.Blocked end
+end
+assert(class.implements(Status.Backlog(), Status.Markers.NotReady) and class.implements(Status.Backlog(), Status.Markers))
+assert(class.implements(Status.Backlog(), Status) and not class.implements(Status.Waiting(), Status.Markers.NotReady))
 
 return "OK"

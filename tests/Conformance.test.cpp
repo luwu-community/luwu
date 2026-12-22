@@ -4822,9 +4822,15 @@ TEST_CASE("NestedDeclarations")
         {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuDefaultArguments, true},
     };
 
+    luwu_CompileOptions optimized = defaultOptions();
+    optimized.optimizationLevel = 2;
+
     runConformance("nested_declarations.luwu");
+    // methods are inlined into code outside their class
+    runConformance("nested_declarations.luwu", nullptr, nullptr, nullptr, &optimized);
 }
 
 // Luwu Enums (rfcs/nested-declarations.md): enums, which only their variants implement, and `variant` in traits

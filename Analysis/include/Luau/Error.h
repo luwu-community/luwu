@@ -777,8 +777,8 @@ struct LoopVariableMistake
     bool operator==(const LoopVariableMistake& rhs) const;
 };
 
-// Luwu Enums (rfcs/nested-declarations.md): an `implements` or `needs` entry naming a sealed trait (an enum, or a variant
-// trait of one) from outside its variants. Only the variants declared in its body implement it.
+// Luwu Enums (rfcs/nested-declarations.md): an `implements` or `needs` entry naming a sealed trait (an enum) from outside
+// its variants. Only the variants declared in its body implement it.
 struct SealedTraitImplemented
 {
     // the class or trait whose list has the entry, and whether it's a trait
