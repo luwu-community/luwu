@@ -853,8 +853,9 @@ struct PositionalDestructuring
     Name className;
     // The position read, 0 for the first
     size_t position = 0;
-    // The primary constructor's parameters, unset when the class has none
-    std::optional<std::vector<Name>> parameters;
+    // The fields objects of the class read by position, position 1 first, "" for a position they skip. Unset when the
+    // class has no positions.
+    std::optional<std::vector<Name>> positions;
     // Only objects have positions: `className` is the type of something else, a table say
     bool notObject = false;
     // An element of a positional pattern rather than `x.1`
