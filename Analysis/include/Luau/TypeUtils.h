@@ -485,10 +485,16 @@ const char* luwuNominalKind(TypeId ty);
 std::string describeLuwuNominalValue(TypeId ty);
 
 /**
+ * Luwu Nested Declarations (rfcs/nested-declarations.md): how code refers to a class or trait: its name, or its path when
+ * it's nested (`List.Node`).
+ */
+std::string nominalPath(const ExternType& etv);
+
+/**
  * Luwu Classes (rfcs/classes): the check to use instead of comparing with a class or trait (`obj == Cat`,
  * `typeof(obj) == "Cat"`): `class.isinstance(value, Cat)`, or `class.implements(value, Named)` for a trait.
  */
-std::string luwuNominalCheckSuggestion(const std::string& declarationName, bool isTrait);
+std::string luwuNominalCheckSuggestion(const ExternType& declaration, bool isTrait);
 
 /**
  * Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): marks `prop` deprecated when the
@@ -518,6 +524,12 @@ ExternType* declaringValueOf(ExternType* objectType);
  * object of a class gives the class's value. Nothing for any other type, a union included.
  */
 std::optional<TypeId> classValueOfObjectType(NotNull<BuiltinTypes> builtinTypes, TypeId objectType);
+
+/**
+ * Luwu Enums (rfcs/nested-declarations.md): the type a field or parameter without an annotation gets from its default's
+ * type. A variant gives the enum or trait it's declared in, so `status = Status.NotStarted` can hold every Status.
+ */
+TypeId typeOfDefaultValue(NotNull<TypeArena> arena, NotNull<BuiltinTypes> builtinTypes, TypeId defaultType);
 
 /**
  * Luwu Classes (rfcs/classes): what calling the class or trait value `ty` calls -- the class's constructor, or a trait's

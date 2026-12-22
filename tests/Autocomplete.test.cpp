@@ -28,6 +28,7 @@ LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(LuwuIfLocal)
 LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuDoExpr)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
@@ -1372,6 +1373,33 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_member_placements")
     CHECK(inTrait.entryMap.count("own"));
     CHECK(inTrait.entryMap.count("scoped"));
     CHECK(inTrait.entryMap.count("expect"));
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a trait or enum body offers `variant` and `associated`
+TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_variant_and_associated")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    check(R"(
+        enum Erroring
+            var@1
+        end
+        class Cat
+            @2
+        end
+    )");
+
+    auto inEnum = autocomplete('1');
+    CHECK(inEnum.entryMap.count("variant"));
+    CHECK(inEnum.entryMap.count("associated"));
+
+    auto inClass = autocomplete('2');
+    CHECK(!inClass.entryMap.count("variant"));
+    CHECK(!inClass.entryMap.count("associated"));
 }
 
 // Luwu Traits (rfcs/classes/traits.md): `inherit` starts a member, and inside its parentheses the words it doesn't have yet
