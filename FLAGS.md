@@ -151,6 +151,7 @@ upstream hasn't taken.
 | `LuauAddRecursionCounterToNonStrictTypeChecker` | FFlag | Analysis | Fix | 0.710 | Recommended | master | Adds a recursion counter to the nonstrict type checker, so deeply nested code stops before overflowing the stack. |
 | `LuauAllowGlobalDeclarationToBeCalledClass` | FFlag | Parser | Fix | 0.722 | Recommended | master | Parses `declare class: T` as a global named `class` rather than as an extern class declaration, so a `class` library can be declared. |
 | `LuauBytecodeFold` | FFlag | VM | Perf | 0.731 |  | master | Makes the JIT inliner constant-fold the combined caller graph before emitting the inlined proto. |
+| `LuauBytecodeSlotAlloc` | FFlag | VM | Perf | 0.743 |  | master | Makes runtime inlining reuse registers in the function it builds, which removes copies of arguments and results. |
 | `LuauCheckFunctionStatementTypes` | FFlag | Analysis | Fix | 0.710 | Recommended | master | Checks that a function defined with `function t.x()` matches the declared type of the field it is assigned to. |
 | `LuauCheckRecursionLimit` | FInt = 300 | Analysis | Limit | 0.501 |  | master | Maximum nesting depth of statements and expressions the old solver checks before it reports "code too complex" (default 300). |
 | `LuauCodeGenBlockSize` | FInt = 4 * 1024 * 1024 | CodeGen | Limit | 0.602 |  | master | Size of each executable memory block the native code allocator reserves (default 4 MiB). |

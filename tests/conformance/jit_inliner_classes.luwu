@@ -1,8 +1,8 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 print("testing the JIT inliner with class methods")
 
--- Each call site runs more often than the inliner's hit threshold. A class method's prologue reads its class from its
--- proto, so inlining across a method would lose it.
+-- Each call site runs more often than the inliner's hit threshold. The VM checks `self`, private access and const writes
+-- against the class that owns the running function, and an inlined method runs as part of its caller.
 
 class Box(public key: string)
     public function visit(self, f)
@@ -85,6 +85,144 @@ do
     for _ = 1, 500 do
         local ok, err = pcall(secret.visit, secret, steal)
         assert(not ok and string.find(tostring(err), "private", 1, true), tostring(err))
+    end
+end
+
+-- a method called with an object of another class still raises after it is inlined, from inside another class's method
+class Caller()
+    public function measure(self, b)
+        local r = Box.size(b)
+        return r
+    end
+end
+
+do
+    local caller = Caller()
+    local box = Box("k")
+    for _ = 1, 500 do
+        assert(caller:measure(box) == 1)
+    end
+
+    local ok, err = pcall(caller.measure, caller, Other("k"))
+    assert(not ok and string.find(tostring(err), "Box", 1, true), tostring(err))
+end
+
+-- a method that calls another method of its class
+class Total(private amount: number)
+    public function add(self, n)
+        self.amount += n
+        return self.amount
+    end
+
+    public function add_twice(self, n)
+        local _ = self:add(n)
+        local r = self:add(n)
+        return r
+    end
+
+    public function add_to(self, other, n)
+        other.amount += n
+        return other.amount
+    end
+end
+
+do
+    local total = Total(0)
+    for i = 1, 500 do
+        assert(total:add_twice(1) == i * 2)
+    end
+
+    -- `add_to` writes a private field by name, and it still may when a plain function calls it
+    local function transfer(from, to)
+        local r = from:add_to(to, 1)
+        return r
+    end
+    local target = Total(0)
+    for i = 1, 500 do
+        assert(transfer(total, target) == i)
+    end
+end
+
+-- a method may still use its class's private constructor
+class Token
+    public id: number
+
+    private function __init(self, id)
+        self.id = id
+    end
+
+    public function create(id)
+        return Token(id)
+    end
+
+    public function next(self)
+        local r = Token(self.id + 1)
+        return r
+    end
+end
+
+do
+    local function advance(token)
+        local r = token:next()
+        return r
+    end
+    local token = Token.create(0)
+    for i = 1, 500 do
+        token = advance(token)
+        assert(token.id == i)
+    end
+end
+
+-- a function `__init` calls can't write a const field, however often it is called
+class Fixed
+    public const value: number
+
+    public function __init(self, value, f)
+        self.value = value
+        local _ = f(self)
+    end
+end
+
+do
+    local function noop(_)
+        return 1
+    end
+    local function write(object)
+        object.value = 5
+        return 1
+    end
+
+    for i = 1, 500 do
+        assert(Fixed(i, noop).value == i)
+        local ok, err = pcall(Fixed, i, write)
+        assert(not ok and string.find(tostring(err), "const", 1, true), tostring(err))
+    end
+end
+
+-- constructing a class from an object copies its private fields only when the class itself does it
+class Pair
+    private left: number = 1
+    public right: number = 2
+
+    public function copy(self)
+        local r = Pair(self)
+        return r
+    end
+
+    public function sum(self)
+        return self.left + self.right
+    end
+end
+
+do
+    local function duplicate(pair)
+        local r = pair:copy()
+        return r
+    end
+    local pair = Pair({ left = 5, right = 6 })
+    for _ = 1, 500 do
+        pair = duplicate(pair)
+        assert(pair:sum() == 11)
     end
 end
 

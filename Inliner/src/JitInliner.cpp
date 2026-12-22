@@ -14,6 +14,7 @@
 #include "RuntimeBytecodeBuilder.h"
 #include "TValueVmConstImpl.h"
 
+#include "lclass.h"
 #include "lfunc.h"
 #include "lgc.h"
 #include "lmem.h"
@@ -205,6 +206,7 @@ Proto* createInlinedProto(lua_State* L, Proto* caller, Proto* target, RuntimeBcF
     p->userdata = caller->userdata;
     p->source = caller->source;
     p->linedefined = caller->linedefined;
+    p->ownerclass = caller->ownerclass;
 
     p->k = luaM_newarray(L, graph.constants.size(), TValue, L->activememcat);
     p->sizek = int(graph.constants.size());
@@ -375,6 +377,104 @@ bool isEnvDependentOrUsesSelect(Proto* proto, bool crossEnv)
     return false;
 }
 
+// Whether running this code could check access to a private member by the member's name.
+// GETOBJECTMEMBER and SETOBJECTMEMBER don't check: the compiler emits them only where it has proven the access is allowed.
+bool accessesMembersByName(Proto* proto)
+{
+    Instruction* codeend = proto->code + proto->sizecode;
+    for (Instruction* pc = proto->code; pc < codeend;)
+    {
+        switch (LUAU_INSN_OP(*pc))
+        {
+        case LOP_GETIMPORT:
+        case LOP_GETTABLE:
+        case LOP_SETTABLE:
+        case LOP_GETTABLEKS:
+        case LOP_SETTABLEKS:
+        case LOP_GETUDATAKS:
+        case LOP_SETUDATAKS:
+        case LOP_NAMECALL:
+        case LOP_NAMECALLUDATA:
+        // constructing an object from another one reads the other one's fields by name
+        case LOP_CALL:
+        case LOP_CALLFB:
+        case LOP_NEWOBJECT:
+            return true;
+        default:
+            break;
+        }
+        pc += Luau::getOpLength(static_cast<LuauOpcode>(LUAU_INSN_OP(*pc)));
+    }
+    return false;
+}
+
+// Luwu Classes (rfcs/classes): the VM allows private access and const writes based on the class that owns the running
+// function. Inlined code runs as part of the caller, so it may be inlined only when the caller's class gives it the same answers.
+bool hasSameClassAccessWhenInlined(Closure* caller, Proto* targetProto)
+{
+    LuauClass* callerClass = caller->l.p->ownerclass;
+    LuauClass* targetClass = targetProto->ownerclass;
+
+    // a class's `__init` may write const fields, and the functions it calls may not
+    if (callerClass && luaR_closureisinit(callerClass, caller))
+        return false;
+
+    if (callerClass == targetClass)
+        return true;
+
+    for (LuauClass* classdef : {callerClass, targetClass})
+    {
+        if (!classdef)
+            continue;
+
+        // a private constructor checks which class the constructing function belongs to
+        if (luaR_hasprivateconstructor(classdef))
+            return false;
+
+        if (classdef->hasprivatemembers && accessesMembersByName(targetProto))
+            return false;
+    }
+
+    return true;
+}
+
+// Luwu Classes (rfcs/classes): a method starts by checking that `self` is an object of the class that owns the running function.
+// Inlined into a function another class owns, or none, the check has to name the method's class, so it is loaded from a constant.
+// `classConstant` must outlive the graph.
+bool loadClassForSelfChecks(RuntimeBcFunction& target, TValue* classConstant)
+{
+    std::vector<BcOp> checks;
+    for (uint32_t i = 0; i < target.instructions.size(); ++i)
+    {
+        const BcInst& inst = target.instructions[i];
+        if (inst.op == LOP_CHECKSELFCLASS && target.immOp(inst.ops[BcCheckSelfClass<TValue*>::kUsesOwner]).valueInt != 0)
+            checks.push_back(BcOp{BcOpKind::Inst, i});
+    }
+
+    if (checks.empty())
+        return true;
+
+    if (target.maxstacksize >= kMaxInlinerCombinedStackSize)
+        return false;
+
+    BcOp constant = target.addConst(classConstant);
+    Reg classReg = target.maxstacksize++;
+
+    for (BcOp check : checks)
+    {
+        BcLoadKX<TValue*> load = BcLoadKX<TValue*>::create(target);
+        load.setConstant(constant);
+        load.setOutReg(classReg);
+        load.insertBefore(target.inst(check));
+
+        BcCheckSelfClass<TValue*> selfCheck = target.as<BcCheckSelfClass<TValue*>>(check);
+        selfCheck.setClass(load.op());
+        selfCheck.setUsesOwner(0);
+    }
+
+    return true;
+}
+
 Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t pc)
 {
     LUAU_ASSERT(!caller->isC && !target->isC);
@@ -391,11 +491,6 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
 
     LUAU_ASSERT(target->nupvalues == 0);
 
-    // Luwu Classes (rfcs/classes): the new proto has no ownerclass, which a method's prologue (LBC_SELFCLASS_OWNER) and
-    // private access read. Giving it the caller's class would check an inlined method of another class against it.
-    if (callerProto->ownerclass || targetProto->ownerclass)
-        return nullptr;
-
     // recursive inlining is not supported yet.
     if (targetProto->funid == callerProto->funid)
         return nullptr;
@@ -410,6 +505,9 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
     // Luwu: a function that has had a breakpoint has LOP_BREAK in its code, which the graph parser can't read. Upstream records
     // this in Proto::execflags, which Luwu doesn't have.
     if (callerProto->debuginsn != nullptr || targetProto->debuginsn != nullptr)
+        return nullptr;
+
+    if (!hasSameClassAccessWhenInlined(caller, targetProto))
         return nullptr;
 
     if (isEnvDependentOrUsesSelect(targetProto, caller->env != target->env))
@@ -448,6 +546,15 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
 
     if (!targetGraph)
         return nullptr;
+
+    // the graph points at this constant until createInlinedProto copies it
+    TValue classConstant;
+    if (targetProto->ownerclass && targetProto->ownerclass != callerProto->ownerclass)
+    {
+        setclassvalue(L, &classConstant, targetProto->ownerclass);
+        if (!loadClassForSelfChecks(targetGraph->first, &classConstant))
+            return nullptr;
+    }
 
     if (!inlineCall(callerGraph->first, targetGraph->first, callerGraph->second, targetProto->funid))
         return nullptr;

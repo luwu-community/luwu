@@ -265,6 +265,25 @@ struct BcLoadNil : public BcInstHelper<VmConst, BcLoadNil<VmConst>>
 };
 
 template<typename VmConst = BcVmConst>
+struct BcLoadKX : public BcInstHelper<VmConst, BcLoadKX<VmConst>>
+{
+    static const LuauOpcode opcode = LOP_LOADKX;
+    BC_OP(Constant, 0)
+};
+
+// Luwu Classes (rfcs/classes)
+template<typename VmConst = BcVmConst>
+struct BcCheckSelfClass : public BcInstHelper<VmConst, BcCheckSelfClass<VmConst>>
+{
+    static const LuauOpcode opcode = LOP_CHECKSELFCLASS;
+    BC_OP(Self, 0)
+    // the instruction that loads the class. It is an unused immediate when UsesOwner is 1
+    BC_OP(Class, 1)
+    // 1 to take the class from the running function's Proto::ownerclass
+    INT_IMM(UsesOwner, 2)
+};
+
+template<typename VmConst = BcVmConst>
 struct BcNamecall : public BcInstHelper<VmConst, BcNamecall<VmConst>>
 {
     static const LuauOpcode opcode = LOP_NAMECALL;
