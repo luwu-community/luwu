@@ -74,6 +74,7 @@
 //   Luwu Traits (rfcs/classes/traits.md): the shape flags varint in LBC_CONSTANT_CLASS_SHAPE (LBC_CLASSSHAPE_TRAIT,
 //   LBC_CLASSSHAPE_IMPLEMENTS, LBC_CLASSSHAPE_EXPECTTARGETS), the placement, EXPECTED, OPTIONAL and FINAL member
 //   flags, NEWCLASSMEMBER's IMPLEMENTS form and LBF_CLASS_OF.
+//   Luwu Destructuring: GETPOSITIONAL, and LBC_CLASSMEMBER_POSITIONAL with its position in LBC_CONSTANT_CLASS_SHAPE.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -612,6 +613,15 @@ enum LuauOpcode
     // AUX: the field's name as a constant string
     LOP_SETQUALIFIED,
 
+    // GETPOSITIONAL: Luwu Destructuring (rfcs/destructuring.md): the element at position C + 1 of a positional pattern
+    // `.(a, b)`. For an object, the member at that position of its class (LuauClass::positionalmembers), read with the
+    // same private-access check as reading it by name; a class without a primary constructor, or a position past its
+    // last parameter, raises. For any other value, B[C + 1], like GETTABLEN.
+    // A: target register
+    // B: register holding the value
+    // C: position - 1 (0..255)
+    LOP_GETPOSITIONAL,
+
     // Enum entry for number of opcodes, not a valid opcode by itself!
     LOP__COUNT
 };
@@ -793,6 +803,10 @@ enum LuwuBytecodeTag
 // Luwu Traits (rfcs/classes/traits.md): the member is a field, of each object or on the class value. A static slot
 // holds either a field (`static count = 0`) or a function, and their placements can be the same.
 #define LBC_CLASSMEMBER_FIELD (1 << 13)
+// Luwu Destructuring (rfcs/destructuring.md): set on an instance member that a primary constructor parameter declares.
+// Its position, 0 for the first parameter, follows the flags (after the constant default's index, when it has one). A
+// positional pattern `.(a, b)` reads members in that order (LOP_GETPOSITIONAL).
+#define LBC_CLASSMEMBER_POSITIONAL (1 << 14)
 
 // Luwu Traits (rfcs/classes/traits.md): who may provide an expected member, in the shape's expect targets
 // (LBC_CLASSSHAPE_EXPECTTARGETS). An expected member that isn't listed may be provided by anyone.
