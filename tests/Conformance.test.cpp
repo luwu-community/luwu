@@ -5077,6 +5077,8 @@ static void runClassesFixesConformance(const char* name)
 // Luwu Classes (rfcs/classes): runtime inlining of class methods
 TEST_CASE("RuntimeInliningClassMethods")
 {
+    ScopedFastFlag luauBytecodeFold{FFlag::LuauBytecodeFold, true};
+    ScopedFastFlag luauBytecodeSlotAlloc{FFlag::LuauBytecodeSlotAlloc, true};
     ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
     ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true};
 

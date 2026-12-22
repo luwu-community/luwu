@@ -254,4 +254,29 @@ do
     end
 end
 
+-- constructing an object reads its field values from consecutive registers
+class Triple(public first: number, public second: number, public third: number)
+end
+
+do
+    local functions = {
+        function(a, b)
+            return a * b
+        end,
+    }
+    local function build(i, a, b)
+        local product = functions[i](a, b)
+        local sum = a + b
+        local scaled = product * sum
+        local offset = a - scaled
+        local triple = Triple(offset, a - 1, b - 2)
+        return triple
+    end
+
+    for i = 1, 100 do
+        local triple = build(1, i, 3)
+        assert(triple.first == i - i * 3 * (i + 3) and triple.second == i - 1 and triple.third == 1)
+    end
+end
+
 return "OK"

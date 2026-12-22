@@ -69,6 +69,7 @@ inline bool isLayoutBarrier(LuauOpcode op)
     case LOP_GETVARARGS:
     case LOP_CAPTURE:
     case LOP_CLOSEUPVALS:
+    // Luwu Classes (rfcs/classes): the field values or call frame sit right above A
     case LOP_NEWOBJECT:
         return true;
     default:
