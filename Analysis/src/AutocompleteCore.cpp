@@ -31,6 +31,7 @@ LUAU_FASTINT(LuauTypeInferIterationLimit)
 LUAU_FASTINT(LuauTypeInferRecursionLimit)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAGVARIABLE(DebugLuauMagicVariableNames)
 LUAU_FASTFLAGVARIABLE(LuauAutocompleteExport)
 LUAU_FASTFLAG(LuauExportValueSyntax)
@@ -3026,6 +3027,13 @@ AutocompleteResult autocomplete_(
             ret["final"] = {AutocompleteEntryKind::Keyword};
             ret["own"] = {AutocompleteEntryKind::Keyword};
             ret["scoped"] = {AutocompleteEntryKind::Keyword};
+        }
+
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): a trait or enum says which of its declarations are variants
+        if (FFlag::DebugLuwuNestedDeclarations && classStat->isTrait)
+        {
+            ret["variant"] = {AutocompleteEntryKind::Keyword};
+            ret["associated"] = {AutocompleteEntryKind::Keyword};
         }
 
         // Luwu Traits (rfcs/classes/traits.md): on the declaration's own line, before its first member, the next word may

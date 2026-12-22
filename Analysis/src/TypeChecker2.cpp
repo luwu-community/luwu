@@ -5876,6 +5876,11 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
             }
         }
 
+        // Luwu Traits (rfcs/classes/traits.md): a trait's value and one of an implementing class have different metatables,
+        // and `==` between them is how the value is tested for being that one
+        if (isEquality && !matches)
+            matches = subtyping->isSubtype(leftType, rightType, scope).isSubtype || subtyping->isSubtype(rightType, leftType, scope).isSubtype;
+
         // If we're working with things that are not tables, the metatable comparisons above are a little excessive
         // It's ok for one type to have a meta table and the other to not. In that case, we should fall back on
         // checking if the intersection of the typeArguments is inhabited. If `typesHaveIntersection` failed due to limits,
