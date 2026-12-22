@@ -1342,6 +1342,23 @@ bool isInsideClassDeclaration(const ExternType* cls, const ModuleName& moduleNam
     return true;
 }
 
+bool canReadPrivateMember(const ExternType* cls, const Property& prop, const ModuleName& moduleName, const Location& location)
+{
+    if (isInsideClassDeclaration(cls, moduleName, location))
+        return true;
+
+    if (!prop.location || !cls->definitionLocation || cls->definitionModuleName != moduleName || !cls->definitionLocation->encloses(location))
+        return false;
+
+    for (const Location& nested : cls->nestedDefinitionLocations)
+    {
+        if (nested.encloses(*prop.location))
+            return true;
+    }
+
+    return false;
+}
+
 static const char* luwuNominalKindOfExternType(const ExternType* etv)
 {
     // The roots `object`, `class` and `trait` have no root of their own.

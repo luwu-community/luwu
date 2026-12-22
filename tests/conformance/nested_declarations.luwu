@@ -96,6 +96,56 @@ end
 local all = Vault.nested()
 assert(#all == 2 and all[1] == Vault.Door and class.name(all[2]) == "Key")
 
+-- all code in the body a private nested class is declared in can use it
+trait Status
+    private associated trait Ready end
+    private associated trait Deep needs Status.Ready end
+    private associated class Key(public n: number) end
+
+    public variant class Idle() implements Status.Ready
+        public function key(): number
+            return Status.Key(4).n
+        end
+        -- the member read through another variable
+        public function indirect(): number
+            const status = Status
+            return status.Key(5).n
+        end
+        public function closure(): () -> number
+            return function()
+                return Status.Key(6).n
+            end
+        end
+    end
+    public variant class Busy(public key = Status.Key(1)) implements Status.Deep end
+    public variant class Done() end
+
+    public shared limit = Status.Key(2)
+
+    public function ready(self): boolean
+        return class.implements(self, Status.Ready)
+    end
+end
+-- a class outside the trait runs copies of its functions
+class Elsewhere() implements Status end
+
+assert(Status.Idle():ready() and Status.Busy():ready() and not Status.Done():ready())
+assert(not Elsewhere():ready() and Elsewhere.limit.n == 2)
+assert(Status.Busy().key.n == 1 and Status.Idle.key() == 4 and Status.Idle.indirect() == 5 and Status.Idle.closure()() == 6)
+
+-- code outside that body can't, a class implementing the trait included
+class Outsider() implements Status
+    public function reach(): unknown
+        return Status.Key
+    end
+end
+raises(function()
+    return Status.Key
+end, "private")
+raises(function()
+    return Outsider.reach()
+end, "private")
+
 -- siblings and deeper nesting
 class Outer
     class Middle
