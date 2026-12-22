@@ -744,8 +744,8 @@ LUA_API void lua_traitneeds(lua_State* L, int idx, int n);
 // each object holds gets it as its default, copied into each object as it's constructed. A field with OWN or CLASSES gets
 // it as its one value. Call it before anything constructs or implements the class or trait.
 LUA_API void lua_setmemberdefault(lua_State* L, int idx, const char* name);
-// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops `n` traits and makes the class at `idx`, which lua_newclass built,
-// implement them, as a class statement's `implements` list does. Call it once, before constructing any object. Raises
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops `n` traits and makes the class at `idx` implement them, as a class
+// statement's `implements` list does. The class comes from lua_newclass. Call it once, before constructing any object. Raises
 // for a trait that takes parameters or computes a field's value.
 // Luwu Tags (rfcs/tags.md): `idx` can also hold a tag from lua_newtag or lua_newtagtype, as `tag Name implements Trait` declares. Raises
 // for a trait that adds a field to each value.

@@ -4078,7 +4078,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             continue;
 
         if (tagKind == AstTagKind::OneValue)
-            report(implements.data[i].location, "Tags can't pass trait arguments: they'd be stored in each value, and a tag holds one field");
+            report(implements.data[i].location, "Tags can't pass trait arguments: a tag holds one field and has no room to store the arguments");
         else if (bodyless)
             report(implements.data[i].location, "Tags can't pass trait arguments: they'd be stored in each value, and a tag without a class has no field");
         else
@@ -4257,8 +4257,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         {
             report(
                 name->location,
-                "Write 'tag class %s' here: only code in the tag's body can read a private field, and 'tag %s(...)' has no body",
-                name->name.value,
+                "Write 'tag class %s' here to give the tag a body: only code in the body can read a private field",
                 name->name.value
             );
         }

@@ -2531,7 +2531,7 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
 
         for (const Name& name : traitFields->fieldNames)
         {
-            // Luwu Tags (rfcs/tags.md): a field each value would store, which a tag without a class can't
+            // Luwu Tags (rfcs/tags.md): each value would store this field, but a tag without a class has no room for it
             const Property* traitField = stat->tagKind == AstTagKind::Bodyless ? findNominalMember(traitType, name) : nullptr;
             if (traitField && !traitField->isSharedField && !traitType->traitInfo->expectations.count(name))
                 addMissingTraitMember(missing, stat, traitType, name, /* isField= */ true);
