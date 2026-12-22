@@ -100,7 +100,11 @@ struct FindFunctionTypeIn : IterativeTypeVisitor
  */
 bool isCheckableExpr(const AstExpr* expr)
 {
-    return isLiteral(expr) || expr->is<AstExprGroup>() || expr->is<AstExprIfElse>();
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match`'s arms take the expected type, like an if-else
+    // expression's branches
+    // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): so do the values a `do` expression gives
+    bool checkableLuwuExpr = expr->is<AstExprMatch>() || expr->is<AstExprDo>();
+    return isLiteral(expr) || expr->is<AstExprGroup>() || expr->is<AstExprIfElse>() || checkableLuwuExpr;
 }
 
 struct BidirectionalTypePusher
@@ -202,6 +206,26 @@ struct BidirectionalTypePusher
         {
             pushType(expectedType, ternary->trueExpr);
             pushType(expectedType, ternary->falseExpr);
+            return exprType;
+        }
+
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm's value, like an if-else expression's branches
+        if (auto match = expr->as<AstExprMatch>())
+        {
+            for (const AstMatchArm& arm : match->arms)
+                pushType(expectedType, arm.value);
+            return exprType;
+        }
+
+        // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): each value the `do` expression gives. A `give [k] = v` in a
+        // comprehension's item writes the comprehension's table instead.
+        if (auto doExpr = expr->as<AstExprDo>(); doExpr && !doExpr->shorthand)
+        {
+            for (AstStatGive* give : doExpr->gives())
+            {
+                if (!give->item)
+                    pushType(expectedType, give->value);
+            }
             return exprType;
         }
 
