@@ -818,6 +818,26 @@ TEST_CASE_FIXTURE(NormalizeFixture, "negated_top_table_keeps_a_named_extern_type
     }
 }
 
+TEST_CASE_FIXTURE(NormalizeFixture, "intersecting_with_a_no_op_type_keeps_the_generics")
+{
+    getFrontend();
+
+    TypeId generic = arena.addType(GenericType{"T", Polarity::Unknown});
+    std::vector<TypeId> noOps = {
+        arena.addType(NegationType{getBuiltins()->neverType}),
+        arena.addType(NegationType{getBuiltins()->anyType}),
+        arena.addType(NegationType{getBuiltins()->noRefineType}),
+        getBuiltins()->noRefineType,
+    };
+
+    for (TypeId noOp : noOps)
+    {
+        std::shared_ptr<const NormalizedType> norm = normalize(arena.addType(IntersectionType{{generic, noOp}}));
+        REQUIRE(norm);
+        CHECK("T" == toString(typeFromNormal(*norm)));
+    }
+}
+
 TEST_CASE_FIXTURE(Fixture, "higher_order_function_normalization")
 {
     check(R"(

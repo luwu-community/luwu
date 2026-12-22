@@ -3612,17 +3612,20 @@ NormalizationResult Normalizer::intersectNormalWithTy(
         {
             // HACK: Refinements sometimes intersect with ~any under the
             // assumption that it is the same as any.
+            here.tyvars = std::move(tyvars);
             return NormalizationResult::True;
         }
         else if (get<NoRefineType>(t))
         {
             // `*no-refine*` means we will never do anything to affect the intersection.
+            here.tyvars = std::move(tyvars);
             return NormalizationResult::True;
         }
         else if (get<NeverType>(t))
         {
             // if we're intersecting with `~never`, this is equivalent to intersecting with `unknown`
             // this is a noop since an intersection with `unknown` is trivial.
+            here.tyvars = std::move(tyvars);
             return NormalizationResult::True;
         }
         else if (get<UnknownType>(t))
@@ -3658,6 +3661,7 @@ NormalizationResult Normalizer::intersectNormalWithTy(
     else if (get<NoRefineType>(there))
     {
         // `*no-refine*` means we will never do anything to affect the intersection.
+        here.tyvars = std::move(tyvars);
         return NormalizationResult::True;
     }
     else
