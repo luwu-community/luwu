@@ -812,7 +812,6 @@ static int loadsafe(
                 size_t peekOffset = offset;
                 bool hasConstDefaults = false;
                 bool hasPrimaryInit = false;
-                int numPositional = 0;
 
                 for (uint32_t idx = 0; idx < numMembers; idx++)
                 {
@@ -830,12 +829,9 @@ static int loadsafe(
                         hasConstDefaults = true;
                     }
 
-                    // so is a primary constructor parameter's position
+                    // so is a field's position
                     if (idx < numProperties && (flags & LBC_CLASSMEMBER_POSITIONAL))
-                    {
                         readVarInt(data, size, peekOffset);
-                        numPositional++;
-                    }
                 }
 
                 // A class without a custom `__init` still has an `__init` member, which only exists to
@@ -852,10 +848,6 @@ static int loadsafe(
                 lco->issealed = (shapeFlags & LBC_CLASSSHAPE_SEALED) != 0;
                 lco->isvariant = (shapeFlags & LBC_CLASSSHAPE_VARIANT) != 0;
 
-                // Luwu Destructuring (rfcs/destructuring.md): only a primary constructor's parameters have positions
-                LUAU_ASSERT(hasPrimaryInit || numPositional == 0);
-                if (hasPrimaryInit)
-                    luaR_newpositionalmembers(L, lco, numPositional);
 
                 // A reserved `__init` goes before the members only the class value can read (luaR_isclassonly),
                 // which the compiler writes last, so those stay at the end.
@@ -909,8 +901,8 @@ static int loadsafe(
                     if (idx < numProperties && (flags & LBC_CLASSMEMBER_POSITIONAL))
                     {
                         uint32_t position = readVarInt(data, size, offset);
-                        LUAU_ASSERT(int(position) < lco->numberofpositional);
-                        lco->positionalmembers[position] = memberOffset;
+                        LUAU_ASSERT(position < 255);
+                        luaR_setmemberposition(L, lco, memberOffset, int(position) + 1);
                     }
 
                     // Luwu Traits (rfcs/classes/traits.md): a static member may share an object field's name, and a scoped
@@ -948,6 +940,40 @@ static int loadsafe(
                         lco->expecttargets[memberOff] = target;
                     }
                 }
+
+                // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the field each
+                // primary constructor parameter fills
+                if (shapeFlags & LBC_CLASSSHAPE_PARAMETERS)
+                {
+                    int numParameters = int(readVarInt(data, size, offset));
+                    lco->numberofparameters = numParameters;
+                    if (numParameters > 0)
+                        lco->parametermembers = luaM_newarray(L, numParameters, uint32_t, lco->memcat);
+
+                    for (int i = 0; i < numParameters; i++)
+                    {
+                        uint32_t idx = readVarInt(data, size, offset);
+                        LUAU_ASSERT(idx < numProperties);
+                        lco->parametermembers[i] = idx >= reservedInitIdx ? idx + 1 : idx;
+                    }
+                }
+
+                // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the positions of
+                // the members in static slots
+                if (shapeFlags & LBC_CLASSSHAPE_STATICPOSITIONS)
+                {
+                    uint32_t numPositions = readVarInt(data, size, offset);
+                    for (uint32_t i = 0; i < numPositions; i++)
+                    {
+                        uint32_t idx = readVarInt(data, size, offset);
+                        uint32_t position = readVarInt(data, size, offset);
+                        uint32_t memberOff = idx >= reservedInitIdx ? idx + 1 : idx;
+                        LUAU_ASSERT(memberOff < lco->numberofallmembers && position < 255);
+                        luaR_setmemberposition(L, lco, memberOff, int(position) + 1);
+                    }
+                }
+
+                luaR_buildpositions(L, lco, hasPrimaryInit && !lco->istrait);
 
                 luaR_sealclassshape(L, lco);
                 setclassvalue(L, &p->k[j], lco);
