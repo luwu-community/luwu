@@ -550,6 +550,12 @@ ExternType* declaringValueOf(ExternType* objectType);
 std::optional<TypeId> classValueOfObjectType(NotNull<BuiltinTypes> builtinTypes, TypeId objectType);
 
 /**
+ * Luwu Enums (rfcs/nested-declarations.md): the type a field or parameter without an annotation gets from its default's
+ * type. A variant gives the enum or trait it's declared in, so `status = Status.NotStarted` can hold every Status.
+ */
+TypeId typeOfDefaultValue(NotNull<TypeArena> arena, NotNull<BuiltinTypes> builtinTypes, TypeId defaultType);
+
+/**
  * Luwu Classes (rfcs/classes): what calling the class or trait value `ty` calls -- the class's constructor, or a trait's
  * `__create` -- as its `__call` metamethod, taking the value itself first. Nothing for any other type.
  */

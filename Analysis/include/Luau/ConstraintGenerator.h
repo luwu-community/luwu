@@ -383,6 +383,10 @@ private:
 
     NotNull<Constraint> addConstraint(const ScopePtr& scope, const Location& location, ConstraintV cv);
 
+    // Luwu Enums (rfcs/nested-declarations.md): the type a field or parameter without an annotation gets from its default
+    // (see typeOfDefaultValue)
+    TypeId inferFromDefault(const ScopePtr& scope, const AstExpr* defaultValue, TypeId defaultType);
+
     /**
      * Adds a constraint to a given scope.
      * @param scope the scope to add the constraint to. Must not be null.
