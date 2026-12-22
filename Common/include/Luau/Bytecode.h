@@ -957,7 +957,7 @@ enum LuauClassExpectTarget
 // - EXPECTTARGETS: after the members, the trait lists who may provide its expected members: a count, then a member
 //   index (counting properties, then methods) and a LuauClassExpectTarget for each.
 // - Luwu Enums (rfcs/nested-declarations.md): ENUM: the trait is an enum, which only changes how it's printed.
-// - SEALED: only the trait's variants can implement or need it. Set on an enum and on a variant trait of a sealed one.
+// - SEALED: only the trait's variants can implement or need it. Set on an enum.
 // - VARIANT: the class is a variant of the trait or enum it's declared in. That trait is the first entry of its
 //   `implements` list, or of its `needs` for a variant trait, and the only one it may implement or need while sealed.
 #define LBC_CLASSSHAPE_TRAIT (1 << 0)

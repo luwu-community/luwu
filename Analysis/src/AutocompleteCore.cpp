@@ -781,9 +781,9 @@ static void autocompleteProps(
                 // class's definition block.
                 if (prop.isPrivate)
                 {
-                    bool insideOwningClass =
-                        owner && !nodes.empty() && isInsideClassDeclaration(owner, module.name, nodes.back()->location);
-                    if (!insideOwningClass)
+                    bool readable =
+                        owner && !nodes.empty() && canReadPrivateMember(owner, prop, module.name, nodes.back()->location);
+                    if (!readable)
                         continue;
                 }
                 Luau::TypeId type;

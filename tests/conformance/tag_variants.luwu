@@ -207,6 +207,36 @@ assert(Progress.Waiting.Manager:is_blocked() and Progress.Waiting.Director:is_bl
 assert(class.implements(Progress.Waiting.Director, Progress) and class.parent(Progress.Backlog) == Progress)
 assert(Progress.Todo.limit == 3 and Progress.Backlog.limit == 3 and Progress.Waiting.Manager.limit == 3)
 
+-- all code in a body can use its private declarations: `implements` lists, and the trait's functions run on any variant
+trait Job
+    private associated trait Ready end
+    private associated enum Markers
+        trait Complete end
+        trait Blocked end
+    end
+    private variant tag Hidden implements Job.Ready
+    public variant tag Todo, Backlog implements Job.Ready
+    public variant tag Done implements Job.Markers.Complete
+    public variant tag class Waiting(public whom: string) implements Job.Markers.Blocked end
+
+    public function is_ready(self): boolean
+        return class.implements(self, Job.Ready)
+    end
+    public function is_marked(self): boolean
+        const job = Job
+        return class.implements(self, job.Markers)
+    end
+    public function is_hidden(self): boolean
+        return self == Job.Hidden
+    end
+end
+tag Outside implements Job
+assert(Job.Todo:is_ready() and Job.Backlog:is_ready() and not Job.Done:is_ready() and not Outside:is_ready())
+assert(Job.Done:is_marked() and Job.Waiting("Sam"):is_marked() and not Job.Todo:is_marked())
+assert(not Job.Todo:is_hidden() and not Outside:is_hidden())
+raises(function() return Job.Hidden end, "private")
+raises(function() return Job.Ready end, "private")
+
 -- what a tag can't implement
 const function fails_to_load(source: string, expected: string)
     const chunk, message = loadstring(source)

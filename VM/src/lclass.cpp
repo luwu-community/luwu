@@ -453,6 +453,8 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* c
     luaR_checkprivatemember(L, key, classdef, cl, offset);
 }
 
+static bool luaR_isdeclaredin(const LuauClass* classdef, const LuauClass* outer);
+
 void luaR_checkprivatemember(lua_State* L, const TValue* key, const LuauClass* classdef, const Closure* cl, uint32_t offset)
 {
     if ((classdef->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) == 0)
@@ -471,6 +473,11 @@ void luaR_checkprivatemember(lua_State* L, const TValue* key, const LuauClass* c
         return;
 
     if (luaR_closureownsprivateaccess(classdef, cl))
+        return;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a private nested class can be used by all code in the body
+    // it's declared in, so by the classes nested there too
+    if ((classdef->memberflags[offset] & LBC_CLASSMEMBER_NESTED) && luaR_isdeclaredin(cl->l.p->ownerclass, classdef))
         return;
 
     // Luwu opaque values: an opaque class doesn't confirm that a private member exists. A private field can only be
@@ -1041,12 +1048,12 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
 
     // Luwu Tags (rfcs/tags.md): or a bodyless tag
     if (ttistag(value))
-    {
         luaY_setouterclass(L, tagid(value), classdef);
-    }
-    else if (ttisclass(value))
+
+    // the functions of a bodyless tag's traits belong to its hidden class, which is declared where the tag is
+    LuauClass* nested = ttisclass(value) ? classvalue(value) : ttistag(value) ? luaY_classof(L->global, value) : NULL;
+    if (nested)
     {
-        LuauClass* nested = classvalue(value);
         // a class is a constant of the chunk that declares it, so running the chunk again gives it the same outer class
         LUAU_ASSERT(!nested->outerclass || nested->outerclass == classdef);
         nested->outerclass = classdef;
