@@ -10750,6 +10750,31 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_failed_check_rules_out_only_tags_made_once
     CHECK_EQ("In | Rest", toString(requireTypeAtPosition({17, 31})));
 }
 
+// Luwu Tags (rfcs/tags.md): a `tag` can be any declaration. A value that fails the check can still have any of its types.
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_failed_check_for_an_unknown_tag_rules_out_nothing")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true}, {FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuTraits, true}};
+
+    CheckResult result = check(R"(
+        tag Top(v: number)
+        tag Other
+        local function f(value: Top | Other, kind: tag)
+            if class.isinstance(value, Other) then
+                return
+            end
+            local top = value
+            if class.isinstance(value, kind) then
+                return
+            end
+            local still = value
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Top", toString(requireTypeAtPosition({7, 26})));
+    CHECK_EQ("Top", toString(requireTypeAtPosition({11, 28})));
+}
+
 // Luwu Tags (rfcs/tags.md): a default is typed where the tag is declared. It can read the parameters and the tag itself.
 TEST_CASE_FIXTURE(ClassesFixture, "tag_defaults_see_the_function_around_them")
 {

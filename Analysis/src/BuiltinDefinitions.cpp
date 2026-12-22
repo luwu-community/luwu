@@ -3184,6 +3184,15 @@ static std::optional<TypeId> classValuesImplementing(TypeId traitObject)
     return etv->traitInfo->implementorClass;
 }
 
+// Luwu Tags (rfcs/tags.md): the type of `Continue` from `tag Continue`. The `tag` type and a tag that holds a value have more
+// than one value: failing to match one of them doesn't rule the type out.
+static bool isTagWithoutField(TypeId ty)
+{
+    const ExternType* etv = get<ExternType>(follow(ty));
+    const ClassFieldUserData* fields = etv ? dynamic_cast<const ClassFieldUserData*>(etv->userData.get()) : nullptr;
+    return fields && fields->fieldNames.empty() && luwuNominalKindOf(ty) == LuwuNominalKind::Tag;
+}
+
 void MagicClassInstanceCheck::refine(const MagicRefinementContext& context)
 {
     // The value checked is the first argument. A method call (`lib:isinstance(c)`) puts `lib` there, which is not what
@@ -3202,7 +3211,7 @@ void MagicClassInstanceCheck::refine(const MagicRefinementContext& context)
     TypeId passed = objectTypeOfClassValue(builtinTypes, argTypes[1]).value_or(builtinTypes->errorType);
 
     // Luwu Tags (rfcs/tags.md): a tag without a field is the one value of its type
-    if (passed == builtinTypes->errorType && luwuNominalKindOf(argTypes[1]) == LuwuNominalKind::Tag)
+    if (passed == builtinTypes->errorType && isTagWithoutField(argTypes[1]))
         passed = follow(argTypes[1]);
 
     // Luwu Traits (rfcs/classes/traits.md): with no specific class or trait known (`expected: class | trait`), a value that
