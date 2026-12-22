@@ -957,6 +957,8 @@ static void pushopaquetrait(lua_State* L)
 */
 int luaopen_class(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     luaL_register(L, LUA_CLASSLIBNAME, classlib);
 
     // Luwu: upstream Luau's name for `class.of`, for Luau modules with class compat. One library serves every module in
