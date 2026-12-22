@@ -391,6 +391,26 @@ TEST_CASE_FIXTURE(FeedbackVectorFixture, "call_slot_after_long_jump")
     CHECK_EQ(LUAU_INSN_OP(f->code[fbslot.call_target.pc]), LOP_CALLFB);
 }
 
+TEST_CASE_FIXTURE(FeedbackVectorFixture, "global_functions_are_not_inlinable")
+{
+    compile(R"(
+        local t = {}
+        local up = 1
+        function globalFunction() return 1 end
+        function globalWithUpvalue() return up end
+        function t.field() return 1 end
+        local function localFunction() return 1 end
+        up = 2
+    )");
+
+    Proto* top = load();
+
+    CHECK_EQ(top->p[0]->flags & (LPF_INLINABLE | LPF_INLINABLE_WITH_UPVALUES), 0);
+    CHECK_EQ(top->p[1]->flags & (LPF_INLINABLE | LPF_INLINABLE_WITH_UPVALUES), 0);
+    CHECK_NE(top->p[2]->flags & LPF_INLINABLE, 0);
+    CHECK_NE(top->p[3]->flags & LPF_INLINABLE, 0);
+}
+
 TEST_CASE_FIXTURE(FeedbackVectorFixture, "require_call_blocks_inline")
 {
     compile(R"(

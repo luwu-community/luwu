@@ -1651,7 +1651,7 @@ TEST_CASE("RuntimeInliningBreakpoint")
     ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
     ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true};
 
-    const std::string source = "function target(x)\n"
+    const std::string source = "local function target(x)\n"
                                "  local y = x + 1\n"
                                "  return y\n"
                                "end\n"
@@ -1659,7 +1659,8 @@ TEST_CASE("RuntimeInliningBreakpoint")
                                "  local z = target(x)\n"
                                "  return z\n"
                                "end\n"
-                               "for i = 1, 100 do caller(i) end\n";
+                               "for i = 1, 100 do caller(i) end\n"
+                               "exposed_target = target\n";
 
     StateRef globalState(luaL_newstate(), lua_close);
     lua_State* L = globalState.get();
@@ -1695,7 +1696,7 @@ TEST_CASE("RuntimeInliningBreakpoint")
 
     lua_getglobal(L, "caller");
     REQUIRE(static_cast<const Closure*>(lua_topointer(L, -1))->l.p->deoptimized != nullptr);
-    lua_getglobal(L, "target");
+    lua_getglobal(L, "exposed_target");
 
     // a breakpoint in the inlined function stops in the code inlined into its caller
     CHECK(lua_breakpoint(L, -1, 2, true) == 2);

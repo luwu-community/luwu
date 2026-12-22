@@ -8,7 +8,8 @@
 
 typedef struct lua_State lua_State;
 
-// Lets the VM replace hot calls of small functions with their code. Call it before running anything.
+// Lets the VM replace hot calls of small functions with their code. Call it before running anything. Functions declared as globals are
+// never inlined.
 //
 // Errors, tracebacks, and breakpoints treat an inlined function like a called one. Three things differ:
 // - lua_getinfo with "f" gives the function that the code was inlined into.

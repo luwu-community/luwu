@@ -718,7 +718,8 @@ struct Compiler
             protoflags |= LPF_NATIVE_FUNCTION;
 
         // A function that calls require can't be inlined: require resolves paths from the chunk of the function that calls it
-        bool isInlinable = !hasMultiRet && !hasRequire && !getfenvUsed && !setfenvUsed;
+        // Luwu: runtime inlining skips global functions. Upstream inlines a global function like any other.
+        bool isInlinable = !hasMultiRet && !hasRequire && !getfenvUsed && !setfenvUsed && !globalFunctions.contains(func);
         uint64_t costModel = 0;
         if (isInlinable && upvals.empty())
         {
@@ -8254,11 +8255,13 @@ struct Compiler
     struct FunctionVisitor : AstVisitor
     {
         std::vector<AstExprFunction*>& functions;
+        DenseHashSet<AstExprFunction*>& globalFunctions;
         bool hasTypes = false;
         bool hasNativeFunction = false;
 
-        FunctionVisitor(std::vector<AstExprFunction*>& functions)
+        FunctionVisitor(std::vector<AstExprFunction*>& functions, DenseHashSet<AstExprFunction*>& globalFunctions)
             : functions(functions)
+            , globalFunctions(globalFunctions)
         {
             // preallocate the result; this works around std::vector's inefficient growth policy for small arrays
             functions.reserve(16);
@@ -8285,6 +8288,14 @@ struct Compiler
                 hasNativeFunction = true;
 
             return false;
+        }
+
+        bool visit(AstStatFunction* node) override
+        {
+            if (node->name->is<AstExprGlobal>())
+                globalFunctions.insert(node->func);
+
+            return true;
         }
 
         bool visit(AstStatTypeFunction* node) override
@@ -9183,6 +9194,9 @@ struct Compiler
     bool hasRequire = false;
     AstExprFunction* currentFunction = nullptr;
 
+    // functions declared as `function name()`
+    DenseHashSet<AstExprFunction*> globalFunctions{nullptr};
+
     size_t blockDepth = 0;
 
     bool getfenvUsed = false;
@@ -9274,13 +9288,15 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     // gathers all functions with the invariant that all function references are to functions earlier in the list
     // for example, function foo() return function() end end will result in two vector entries, [0] = anonymous and [1] = foo
     std::vector<AstExprFunction*> functions;
-    Compiler::FunctionVisitor functionVisitor(functions);
+    DenseHashSet<AstExprFunction*> globalFunctions{nullptr};
+    Compiler::FunctionVisitor functionVisitor(functions, globalFunctions);
     root->visit(&functionVisitor);
 
     if (functionVisitor.hasNativeFunction)
         setCompileOptionsForNativeCompilation(options);
 
     Compiler compiler(bytecode, options, names);
+    compiler.globalFunctions = std::move(globalFunctions);
     compiler.trustTypeAnnotations = trustTypeAnnotations;
     compiler.nativeModule = (mainFlags & LPF_NATIVE_MODULE) != 0;
 
