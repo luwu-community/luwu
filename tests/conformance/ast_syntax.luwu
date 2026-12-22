@@ -773,4 +773,406 @@ do
     assert(string.find(doc:source(), "const made: Done = Finished()", 1, true))
 end
 
+const function doc_of(source: string): ast.Document
+    match ast.parse(source)
+    case is Ok(doc) then
+        return doc
+    case is Err(broken) then
+        error(`{broken.errors[1].message}: {source}`)
+    end
+end
+
+--- The nested declaration that is member `index` of a class
+const function nested_at(class_like: ast.ClassLike, index: number): ast.NestedDeclaration
+    const member = class_like.members:at(index)
+    assert(member is ast.NestedDeclaration, `member {index} is a {class.name(class.of(member))}`)
+    return member
+end
+
+--- What the document prints as after `change`. The printed code has to parse and update to the same tree.
+const function rewritten(source: string, change: (doc: ast.Document) -> ()): string
+    const doc = doc_of(source)
+    change(doc)
+    const text = doc:source()
+    doc:update()
+    assert(doc:source() == text and doc.original == text)
+    assert(doc.root:inspect() == doc_of(text).root:inspect())
+    return text
+end
+
+const function refused(source: string, change: (doc: ast.Document) -> ()): string
+    const doc = doc_of(source)
+    change(doc)
+    const ok, message = pcall(function()
+        return doc:source()
+    end)
+    assert(not ok)
+    return tostring(message)
+end
+
+-- declarations nested in a class: members in source order, each with its modifiers and the declaration
+do
+    const source = [[
+class Outer
+    public class Inner
+        value = 1
+    end
+    public x = 1
+    private trait Shape needs Base
+    end
+    public own const Argument = class InvalidArgument
+    end
+    public static class Shared end
+    public type Slot = number
+    public function get(self) end
+    private inherit(own & classes) const class Both end
+end]]
+    const doc = doc_of(source)
+    assert(doc:source() == source and doc.root:original() == source)
+
+    const outer = doc.root.body:at(1)
+    assert(outer is ast.Class and #outer.members == 8)
+    assert(outer.members:at(2) is ast.Field and outer.members:at(7) is ast.Method)
+
+    const inner = nested_at(outer, 1)
+    assert(inner.name == "Inner" and inner.access == "public" and inner.isconst)
+    assert(inner.placement.spelling == nil and #inner.placement.words == 1 and inner.placement:has("own"))
+    assert(inner.marker == nil and not inner.isvariant and not inner.isscoped and inner.qualifier == nil)
+    assert(inner:source() == "public class Inner\n        value = 1\n    end")
+    assert(inner:parent() == outer)
+    const inner_class = inner.declaration
+    assert(inner_class is ast.Class and inner_class.binding.name == "Inner")
+    assert(inner_class:source() == "class Inner\n        value = 1\n    end")
+    assert(inner_class:parent() == inner and inner_class.binding:declaration() == inner_class)
+
+    const shape = nested_at(outer, 3)
+    assert(shape.access == "private" and shape.declaration is ast.Trait)
+    assert(#shape.declaration.needed == 1)
+
+    const argument = nested_at(outer, 4)
+    assert(argument.name == "Argument" and argument.placement.spelling == "own" and argument.isconst)
+    assert(argument.declaration is ast.Class and argument.declaration.binding.name == "InvalidArgument")
+    assert(argument.declaration:source() == "class InvalidArgument\n    end")
+
+    const shared_class = nested_at(outer, 5)
+    assert(shared_class.placement.spelling == "static" and not shared_class.isconst)
+
+    const slot = nested_at(outer, 6)
+    assert(slot.name == "Slot" and slot.declaration is ast.TypeAlias and slot.isconst)
+    assert(slot:source() == "public type Slot = number")
+
+    const both = nested_at(outer, 8)
+    assert(both.placement.spelling == "inherit" and #both.placement.words == 2 and both.isconst)
+
+    -- queries reach nested declarations, however deep
+    assert(#doc:query(ast.Class):all() == 5)
+    assert(#doc:query(ast.ClassLike):all() == 6)
+    assert(#doc:query(ast.NestedDeclaration):all() == 6)
+    assert(#doc:query(ast.MemberNode):all() == 9)
+    assert(#outer.members:query(ast.Field):all() == 2)
+    assert(#doc_of("class A class B class C x = 1 end end end"):query(ast.Field):all() == 1)
+    assert(#doc_of("local x = 1 class A class B end end"):query(ast.Class):all() == 2)
+end
+
+-- enums: `variant` and `associated`, and what they are without either
+do
+    const source = [[
+export enum Shape needs Printable
+    class Circle(radius: number) end
+    enum Polygon
+        tag Triangle, Square
+    end
+    trait Curve
+    end
+    tag Empty
+    type Id = number
+    function area(self) end
+end
+
+enum Status
+    variant class Done end
+    associated class Info end
+    variant own const Failed = class Failure implements Printable
+    end
+    associated tag Unknown
+end
+
+trait Event
+    variant tag class Key(code: number) end
+    associated trait Source end
+end
+
+trait Plain
+    class Data end
+end]]
+    const doc = doc_of(source)
+    const shape = doc.root.body:at(1)
+    assert(shape is ast.Enum and shape is not ast.Trait and shape implements ast.ClassLike)
+    assert(shape.isexported and shape.binding.name == "Shape" and #shape.needed == 1)
+    assert(shape.binding:declaration() == shape)
+    assert(#shape.members == 6)
+
+    const circle = nested_at(shape, 1)
+    assert(circle.isvariant and circle.marker == nil and circle.declaration is ast.Class)
+    -- the enum a variant implements isn't written, so it isn't in the tree
+    assert(circle.declaration.implemented == nil)
+    const polygon = nested_at(shape, 2)
+    assert(polygon.isvariant and polygon.declaration is ast.Enum and polygon.declaration.needed == nil)
+    const corners = nested_at(polygon.declaration, 1)
+    assert(corners.isvariant and corners.name == "Triangle" and corners.declaration is ast.Tag)
+    assert(#corners.declaration.bindings == 2 and corners.declaration.bindings:at(2).name == "Square")
+    assert(nested_at(shape, 3).isvariant and nested_at(shape, 3).declaration is ast.Trait)
+    assert(nested_at(shape, 4).isvariant and nested_at(shape, 4).declaration is ast.Tag)
+    assert(not nested_at(shape, 5).isvariant and nested_at(shape, 5).declaration is ast.TypeAlias)
+
+    const status = doc.root.body:at(2)
+    assert(status is ast.Enum)
+    assert(nested_at(status, 1).marker == "variant" and nested_at(status, 1).isvariant)
+    assert(nested_at(status, 1):source() == "variant class Done end")
+    assert(nested_at(status, 2).marker == "associated" and not nested_at(status, 2).isvariant)
+    const failed = nested_at(status, 3)
+    assert(failed.name == "Failed" and failed.marker == "variant" and failed.placement.spelling == "own")
+    assert(failed.declaration is ast.Class and #failed.declaration.implemented == 1)
+    assert(nested_at(status, 4).marker == "associated" and nested_at(status, 4).declaration is ast.Tag)
+
+    const event = doc.root.body:at(3)
+    assert(event is ast.Trait)
+    const key = nested_at(event, 1)
+    assert(key.isvariant and key.marker == "variant" and key.declaration is ast.TagClass)
+    assert(nested_at(event, 2).marker == "associated" and not nested_at(event, 2).isvariant)
+    const plain = doc.root.body:at(4)
+    assert(plain is ast.Trait and not nested_at(plain, 1).isvariant and nested_at(plain, 1).marker == nil)
+
+    assert(#doc:query(ast.Enum):all() == 3)
+    assert(#doc:query(ast.Tag):all() == 3)
+    assert(#doc:query(ast.TagClass):all() == 1)
+end
+
+-- tags: a `tag A, B` list is one Tag, and a tag class is a class of its own kind
+do
+    const source = [[
+export tag Red, Green
+tag Blue implements Color, Named -- the last one
+
+export tag class Meters(value: number) implements Unit
+    function double(self) end
+end
+
+local function f()
+    tag Local, Other
+    return Local
+end]]
+    const doc = doc_of(source)
+    const body = doc.root.body
+    assert(#body == 4)
+
+    const list = body:at(1)
+    assert(list is ast.Tag and list implements ast.Declaration and not (list implements ast.ClassLike))
+    assert(list.isexported and #list.bindings == 2 and list.implemented == nil)
+    assert(list:source() == "export tag Red, Green")
+    assert(list.bindings:at(1):declaration() == list and list.bindings:at(2):declaration() == list)
+    assert(list:next() == body:at(2))
+
+    const blue = body:at(2)
+    assert(blue is ast.Tag and not blue.isexported and #blue.implemented == 2)
+    assert(blue.comments and blue.comments.after.text)
+
+    const meters = body:at(3)
+    assert(meters is ast.TagClass and meters is not ast.Class and meters implements ast.ClassLike)
+    assert(meters.isexported and #meters.params == 1 and #meters.implemented == 1 and #meters.members == 1)
+
+    const func = body:at(4)
+    assert(func is ast.LocalFunction and #func.func.body.body == 2)
+    const read = doc:query(ast.Return):all()[1].values:at(1)
+    const inside = func.func.body.body:at(1)
+    assert(inside is ast.Tag and read is ast.Identifier and read.binding == inside.bindings:at(1))
+
+    -- the traits after a list are every tag's, and are written once
+    const shared_traits = doc_of("tag A, B, C implements X")
+    assert(#shared_traits.root.body == 1 and #shared_traits:query(ast.TraitRef):all() == 1)
+    const declared = shared_traits.root.body:at(1)
+    assert(declared is ast.Tag and #declared.bindings == 3 and #declared.implemented == 1)
+
+    -- an expression's document has no root block
+    const parsed = ast.expr("function() tag A, B return A end"):expect("parses")
+    assert(parsed is ast.Function and #parsed.body.body == 2)
+end
+
+-- the types nested declarations add, and the paths that name them
+do
+    const doc = doc_of([[
+type Response = { type Success = number, ok: Success }
+type Response.Failure = string
+type A = List<number>.Node<string>
+type B = m.Response.Success
+type C = m.Plain]])
+    const body = doc.root.body
+    const response = body:at(1)
+    assert(response is ast.TypeAlias and response.qualifiers == nil and response.value is ast.TableType)
+    assert(#response.value.declarations == 1 and response.value.declarations:at(1).name == "Success")
+    assert(#response.value.props == 1)
+
+    const failure = body:at(2)
+    assert(failure is ast.TypeAlias and failure.name == "Failure" and failure.qualifiers:at(1).name == "Response")
+
+    const a = body:at(3)
+    assert(a is ast.TypeAlias and a.value is ast.TypeReference)
+    assert(a.value.name == "Node" and #a.value.generics == 1 and #a.value.qualifiers == 1)
+    assert(a.value.qualifiers:at(1):source() == "List<number>")
+    assert(a.value.qualifiers:at(1).generics:at(1) is ast.TypeReference)
+    const b = body:at(4)
+    assert(b is ast.TypeAlias and b.value is ast.TypeReference and #b.value.qualifiers == 2)
+    const c = body:at(5)
+    assert(c is ast.TypeAlias and c.value is ast.TypeReference and c.value.qualifiers == nil and c.value.module.name == "m")
+
+    assert(rewritten("type A = List<number>.Node", function(changed)
+        const reference = changed:query(ast.TypeReference):all()[1]
+        assert(reference is ast.TypeReference)
+        reference.qualifiers:at(1).name = "Queue"
+        reference.qualifiers:at(1).generics:at(1).name = "string"
+    end) == "type A = Queue<string>.Node")
+end
+
+-- a nested declaration read by its name and by its path has one path
+do
+    const doc = doc_of("class List\n    class Node end\n    function f(self) return Node end\nend\nprint(List.Node)")
+    const reads = {
+        for read in doc:query(ast.Identifier, ast.Property)
+        when const path = read:path()
+        when tostring(path) == tostring(doc:query(ast.Property):all()[1]:path())
+        give read
+    }
+    assert(#reads == 2)
+end
+
+-- the words on a nested declaration are written, added and removed in their places
+do
+    const source = "enum E\n    variant class A end\n    associated tag B, C\n    associated own class D end\nend"
+    assert(rewritten(source, function(doc)
+        const enum = doc.root.body:at(1)
+        assert(enum is ast.Enum)
+        nested_at(enum, 1).marker = "associated"
+        nested_at(enum, 1).declaration.binding.name = "First"
+        nested_at(enum, 2).marker = "variant"
+        nested_at(enum, 2).declaration.bindings:remove(1)
+        nested_at(enum, 3).isconst = true
+    end) == "enum E\n    associated class First end\n    variant tag C\n    associated own const class D end\nend")
+
+    assert(rewritten("class O\n    class I end\n    static const trait T end\nend", function(doc)
+        const outer = doc.root.body:at(1)
+        assert(outer is ast.Class)
+        nested_at(outer, 1).access = "private"
+        nested_at(outer, 2).access = "public"
+        nested_at(outer, 2).isconst = false
+    end) == "class O\n    private class I end\n    public static trait T end\nend")
+
+    assert(rewritten("trait T\n    private tag A\nend", function(doc)
+        const outer = doc.root.body:at(1)
+        assert(outer is ast.Trait)
+        nested_at(outer, 1).marker = "variant"
+        outer.isexported = true
+    end) == "export trait T\n    private variant tag A\nend")
+
+    assert(rewritten("class O\n    own const X = class Y end\nend", function(doc)
+        for member in doc:query(ast.NestedDeclaration) do
+            member.name = "Z"
+        end
+    end) == "class O\n    own const Z = class Y end\nend")
+
+    assert(rewritten("export tag A, B implements X, Y\nprint(1)", function(doc)
+        const list = doc.root.body:at(1)
+        assert(list is ast.Tag)
+        list.isexported = false
+        list.bindings:at(2).name = "C"
+        list.implemented:remove(1)
+    end) == "tag A, C implements Y\nprint(1)")
+
+    const function change_first(name: string, value: unknown): (doc: ast.Document) -> ()
+        return function(doc)
+            const member = doc:query(ast.NestedDeclaration):all()[1] :: any -- the field is chosen by name
+            member[name] = value
+        end
+    end
+    assert(string.find(refused("class O class I end end", change_first("name", "J")), "named by its declaration", 1, true))
+    assert(string.find(refused("class O class I end end", change_first("isconst", false)), "unless a placement", 1, true))
+    assert(string.find(refused("class O type I = number end", change_first("isconst", false)), "always const", 1, true))
+    assert(string.find(refused("enum O class I end end", change_first("isvariant", false)), "read-only", 1, true))
+end
+
+-- members and statements keep their indentation when a tree around them changes
+do
+    const source = [[
+class Outer
+    class Inner
+        function f(self)
+            foo()
+        end
+    end
+
+    class Other
+        x = 1
+    end
+end]]
+    assert(rewritten(source, function(doc)
+        for call in doc:query(ast.Call) do
+            call.callee.name = "bar"
+        end
+    end) == (source:gsub("foo", "bar")))
+
+    -- a nested class moved to the top level loses the indentation it had
+    assert(rewritten(source .. "\nprint(1)", function(doc)
+        const outer = doc.root.body:at(1)
+        assert(outer is ast.Class)
+        const other = nested_at(outer, 2)
+        outer.members:remove(2)
+        doc.root.body:insert(2, other.declaration)
+    end) == [[
+class Outer
+    class Inner
+        function f(self)
+            foo()
+        end
+    end
+
+end
+class Other
+    x = 1
+end
+print(1)]])
+
+    -- entries that share a line are cut out of it
+    assert(rewritten("if x then foo() bar() end", function(doc)
+        const branch = doc.root.body:at(1)
+        assert(branch is ast.IfStat)
+        branch.body.body:remove(1)
+    end) == "if x then bar() end")
+    assert(rewritten("enum E tag A class B end tag C end", function(doc)
+        const enum = doc.root.body:at(1)
+        assert(enum is ast.Enum)
+        enum.members:remove(2)
+    end) == "enum E tag A tag C end")
+    assert(rewritten("f(g(), h())\nprint(1)", function(doc)
+        const call = doc.root.body:at(1)
+        assert(call is ast.Call)
+        call.args:remove(1)
+    end) == "f(h())\nprint(1)")
+end
+
+-- comments attach to nested declarations and to a whole tag list
+do
+    const doc = doc_of("enum E\n    -- above A\n    tag A, B -- after B\n    -- above C\n    class C end\nend")
+    const enum = doc.root.body:at(1)
+    assert(enum is ast.Enum)
+    const list = nested_at(enum, 1)
+    assert(#list.comments.above == 1 and list.comments.after)
+    assert(#nested_at(enum, 2).comments.above == 1)
+end
+
+-- `declare class` is one statement, without the global the parser writes for it
+do
+    const block = parse("declare class Outer\n    class Inner end\nend\ndeclare x: number")
+    assert(#block.body == 2 and block.body:at(1) is ast.DeclareClass and block.body:at(2) is ast.DeclareGlobal)
+    assert(nested_at(block.body:at(1).declaration, 1).name == "Inner")
+end
+
 return "OK"

@@ -209,10 +209,10 @@ std::optional<Location> functionoptional(const DocumentState& state, const AstCl
 
 // Where a modifier of rank `rank` goes among `written`, the member's modifiers by rank, or `fallback` when none of them
 // is written after it
-static Position modifierbefore(const std::optional<Location> (&written)[7], ModifierRank rank, const Position& fallback)
+static Position modifierbefore(const std::optional<Location> (&written)[kModifierRanks], ModifierRank rank, const Position& fallback)
 {
     std::optional<Position> found;
-    for (int i = int(rank) + 1; i < 7; ++i)
+    for (int i = int(rank) + 1; i < kModifierRanks; ++i)
     {
         if (written[i] && (!found || written[i]->begin < *found))
             found = written[i]->begin;
@@ -231,10 +231,11 @@ static std::optional<Location> placementof(const Member& member)
 
 Position modifierinsert(const AstClassProperty& property, ModifierRank rank)
 {
-    const std::optional<Location> written[7] = {
+    const std::optional<Location> written[kModifierRanks] = {
         property.expectLocation,
         property.expectTargetLocation,
         property.qualifierLocation,
+        std::nullopt,
         property.scopedLocation,
         placementof(property),
         property.finalLocation,
@@ -246,16 +247,36 @@ Position modifierinsert(const AstClassProperty& property, ModifierRank rank)
 
 Position modifierinsert(const AstClassMethod& method, ModifierRank rank)
 {
-    const std::optional<Location> written[7] = {
+    const std::optional<Location> written[kModifierRanks] = {
         method.expectLocation,
         method.expectTargetLocation,
         method.qualifierLocation,
+        std::nullopt,
         method.scopedLocation,
         placementof(method),
         method.finalLocation,
         std::nullopt,
     };
     return modifierbefore(written, rank, method.keywordLocation.begin);
+}
+
+Position modifierinsert(const AstClassNestedDeclaration& nested, ModifierRank rank)
+{
+    const std::optional<Location> written[kModifierRanks] = {
+        std::nullopt,
+        std::nullopt,
+        nested.qualifierLocation,
+        nested.variantLocation ? nested.variantLocation : nested.associatedLocation,
+        std::nullopt,
+        placementof(nested),
+        std::nullopt,
+        nested.constLocation,
+    };
+    if (nested.typeAlias)
+        return modifierbefore(written, rank, nested.typeAlias->typeLocation.begin);
+
+    const std::optional<Location>& membername = nested.classDecl->memberNameLocation;
+    return modifierbefore(written, rank, membername ? membername->begin : nested.classDecl->keywordLocation.begin);
 }
 
 Position paraminsert(const ClassParam& param, bool access)

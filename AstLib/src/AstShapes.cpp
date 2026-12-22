@@ -105,13 +105,119 @@ void pushValue(Builder& b, int value)
 ** Blocks and names
 */
 
-const void* statementkey(const AstArray<AstStat*>& body, size_t index)
+// Finds the `tag A, B` lists among the statements of blocks and the declarations nested in bodies
+struct TagListIndexer : AstVisitor
+{
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md):
+    // the library works on the code as written, not the clauses a pattern makes
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
+    DocumentState& state;
+    // the tags of the list being read
+    std::vector<AstStatClass*> tags;
+
+    explicit TagListIndexer(DocumentState& state)
+        : state(state)
+    {
+    }
+
+    // Reads the next declaration of a block or body, or NULL for anything else
+    void read(AstStatClass* node)
+    {
+        bool istag = node && node->tagKind == AstTagKind::Bodyless;
+        bool continues = istag && node->continuesTagList && !tags.empty();
+        if (!continues)
+            finish();
+        if (istag)
+            tags.push_back(node);
+    }
+
+    // Records the list read so far
+    void finish()
+    {
+        if (tags.empty())
+            return;
+
+        AstStatClass** kept = static_cast<AstStatClass**>(state.allocator.allocate(sizeof(AstStatClass*) * tags.size()));
+        std::copy(tags.begin(), tags.end(), kept);
+        for (AstStatClass* tag : tags)
+            state.taglists[tag] = AstArray<AstStatClass*>{kept, tags.size()};
+        tags.clear();
+    }
+
+    bool visit(AstStatBlock* block) override
+    {
+        for (AstStat* stat : block->body)
+            read(stat->as<AstStatClass>());
+        finish();
+        return true;
+    }
+
+    bool visit(AstStatClass* node) override
+    {
+        for (const AstClassNestedDeclaration& nested : node->nestedDeclarations)
+            read(nested.classDecl);
+        finish();
+        return true;
+    }
+};
+
+AstArray<AstStatClass*> taglist(DocumentState& state, AstStatClass* tag)
+{
+    if (!state.taglistsindexed && state.tree)
+    {
+        TagListIndexer indexer(state);
+        state.tree->visit(&indexer);
+        state.taglistsindexed = true;
+    }
+
+    auto found = state.taglists.find(tag);
+    if (found != state.taglists.end())
+        return found->second;
+
+    // a tag inside a statement that didn't parse isn't in a block's or a body's list
+    AstArray<AstStatClass*> alone{state.allocator.alloc<AstStatClass*>(tag), 1};
+    state.taglists[tag] = alone;
+    return alone;
+}
+
+bool islatertag(DocumentState& state, AstStatClass* node)
+{
+    return node && node->tagKind == AstTagKind::Bodyless && taglist(state, node).data[0] != node;
+}
+
+Location classlocation(DocumentState& state, AstStatClass* node)
+{
+    Location location = node->location;
+    if (node->outerClass)
+        location.begin = node->keywordLocation.begin;
+    if (node->tagKind == AstTagKind::Bodyless)
+    {
+        AstArray<AstStatClass*> tags = taglist(state, node);
+        location.end = tags.data[tags.size - 1]->location.end;
+    }
+    return location;
+}
+
+const void* statementkey(DocumentState& state, const AstArray<AstStat*>& body, size_t index)
 {
     AstStat* stat = body.data[index];
+    if (islatertag(state, stat->as<AstStatClass>()))
+        return nullptr;
     if (AstStatLocal* local = stat->as<AstStatLocal>(); local && (local->destructuredFrom || local->destructuredFromLoop))
         return nullptr;
     if (AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>(); alias && alias->destructuredFrom)
         return nullptr;
+    // the parser adds a statement after `declare class Name` for the global that holds the class
+    if (stat->is<AstStatDeclareGlobal>() && index > 0)
+    {
+        AstStatDeclareClass* declared = body.data[index - 1]->as<AstStatDeclareClass>();
+        if (declared && declared->shape->location == stat->location)
+            return nullptr;
+    }
     if (stat->is<AstStatBlock>())
         return &body.data[index];
     return stat;
@@ -134,7 +240,7 @@ static void fillstatements(Builder& b, const void* data, size_t)
     const AstArray<AstStat*>& body = *static_cast<const AstArray<AstStat*>*>(data);
     for (size_t i = 0; i < body.size; ++i)
     {
-        const void* key = statementkey(body, i);
+        const void* key = statementkey(*b.state, body, i);
         if (!key)
             continue;
 
@@ -1293,9 +1399,52 @@ int placement_has(lua_State* L)
     return 1;
 }
 
+Location typequalifierlocation(const AstTypeReferenceQualifier& qualifier)
+{
+    const Position& close = qualifier.closeParametersPosition;
+    if (!qualifier.hasParameterList || close == Position::missing())
+        return qualifier.location;
+    return Location(qualifier.location.begin, Position(close.line, close.column + 1));
+}
+
 /*
-** Classes and traits
+** Classes, traits, enums and tags
 */
+
+// Pushes the Binding of a class, trait, enum or tag. The C++ local of one declared in a body is named by its path
+// (`List.Node`), and the Binding by the name written after its keyword.
+void classbinding(Builder& b, AstStatClass* node, AstLocal* local)
+{
+    if (b.reuse(local))
+        return;
+
+    pushbinding(b, local);
+    if (node->outerClass)
+        setstring(b, kSlot_Binding_name, node->declaredName());
+}
+
+static void filltagbindings(Builder& b, const void* data, size_t count)
+{
+    AstStatClass* const* tags = static_cast<AstStatClass* const*>(data);
+    for (size_t i = 0; i < count; ++i)
+    {
+        classbinding(b, tags[i], tags[i]->name);
+        b.append();
+    }
+}
+
+void tagbindings(Builder& b, AstStatClass* node)
+{
+    AstArray<AstStatClass*> tags = taglist(*b.state, node);
+    b.lazy(tags.data, tags.size, filltagbindings, kClass_Binding, false);
+}
+
+// The traits written after a list's last name. Every tag of the list has a copy, and the last tag's has the locations.
+void tagtraits(Builder& b, AstStatClass* node)
+{
+    AstArray<AstStatClass*> tags = taglist(*b.state, node);
+    traitrefs(b, tags.data[tags.size - 1]->implements);
+}
 
 static void fillclassparams(Builder& b, const void* data, size_t)
 {
@@ -1327,7 +1476,9 @@ void constructoraccess(Builder& b, AstClassPrimaryConstructor* constructor)
 
 void traitrefs(Builder& b, const AstArray<AstClassTraitRef>& refs)
 {
-    b.list(refs, kClass_TraitRef, true);
+    // Luwu Enums (rfcs/nested-declarations.md): the parser adds a variant's trait as an unwritten first entry
+    size_t unwritten = refs.size > 0 && refs.data[0].isVariantOf ? 1 : 0;
+    b.list(AstArray<AstClassTraitRef>{refs.data + unwritten, refs.size - unwritten}, kClass_TraitRef, true);
 }
 
 void traitargs(Builder& b, const AstArray<AstExpr*>& args, bool hasArgs)
@@ -1637,29 +1788,106 @@ Location memberlocation(const AstClassMember& member)
     return Location(begin, method->function->location.end);
 }
 
-static void fillmembers(Builder& b, const void* data, size_t count)
+Location memberlocation(DocumentState& state, const AstClassNestedDeclaration& nested)
 {
-    const AstClassMember* members = static_cast<const AstClassMember*>(data);
-    for (size_t i = 0; i < count; ++i)
+    Location location = nested.typeAlias ? nested.typeAlias->location : classlocation(state, nested.classDecl);
+    std::optional<Location> membername = nested.classDecl ? nested.classDecl->memberNameLocation : std::nullopt;
+    std::optional<Location> pattern = nested.inheritPattern ? std::optional<Location>(nested.inheritPattern->location) : std::nullopt;
+    for (const std::optional<Location>& written :
+         {nested.qualifierLocation, nested.variantLocation, nested.associatedLocation, nested.placementLocation, pattern,
+          nested.constLocation, membername})
     {
-        const AstClassMember* member = &members[i];
-        if (b.reuse(member))
-        {
-            b.append();
-            continue;
-        }
+        if (written && written->begin < location.begin)
+            location.begin = written->begin;
+    }
+    return location;
+}
 
-        if (const AstClassProperty* property = member->get_if<AstClassProperty>())
-            pushproperty(b, member, *property);
-        else
-            pushmethod(b, member, *member->get_if<AstClassMethod>());
+static void pushmember(Builder& b, const AstClassMember* member)
+{
+    if (b.reuse(member))
+        return;
+
+    if (const AstClassProperty* property = member->get_if<AstClassProperty>())
+        pushproperty(b, member, *property);
+    else
+        pushmethod(b, member, *member->get_if<AstClassMethod>());
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): the member for a class, trait, enum, tag or type in a body
+static void pushnested(Builder& b, const AstClassNestedDeclaration* nested)
+{
+    if (b.reuse(nested))
+        return;
+
+    static const std::optional<Location> kNotScoped;
+    AstStatClass* declaration = nested->classDecl;
+    Location namelocation = nested->typeAlias ? nested->typeAlias->nameLocation : declaration->memberNameLocation.value_or(declaration->name->location);
+    MemberParts parts{
+        nested->visibility,
+        nested->qualifierLocation,
+        /* qualifiedTrait= */ nullptr,
+        nested->placement,
+        nested->inheritPattern,
+        nested->placementLocation,
+        kNotScoped,
+        namelocation,
+        classPlacementBits(*nested),
+    };
+
+    b.begin(
+        kClass_NestedDeclaration, nested, memberlocation(*b.state, *nested), nested, kSource_NestedDeclaration_AstClassNestedDeclaration
+    );
+    setmemberparts<
+        kSlot_NestedDeclaration_name,
+        kSlot_NestedDeclaration_access,
+        kSlot_NestedDeclaration_qualifier,
+        kSlot_NestedDeclaration_placement,
+        kSlot_NestedDeclaration_isscoped>(b, nested, nested->typeAlias ? nested->typeAlias->name : AstName(declaration->memberName()), parts);
+    setbool(b, kSlot_NestedDeclaration_isconst, nested->isConst);
+    setbool(b, kSlot_NestedDeclaration_isvariant, declaration && declaration->variantOf);
+
+    const char* marker = nested->variantLocation ? "variant" : nested->associatedLocation ? "associated" : nullptr;
+    setstring(b, kSlot_NestedDeclaration_marker, marker);
+    AstNode* node = nested->typeAlias ? static_cast<AstNode*>(nested->typeAlias) : declaration;
+    setfield(b, kSlot_NestedDeclaration_declaration, node);
+}
+
+// The C++ class keeps the declarations in its body apart from its fields and functions, each in source order
+static void fillmembers(Builder& b, const void* data, size_t)
+{
+    const AstStatClass* node = static_cast<const AstStatClass*>(data);
+    const AstClassMember* member = node->members.begin();
+    for (const AstClassNestedDeclaration& nested : node->nestedDeclarations)
+    {
+        if (islatertag(*b.state, nested.classDecl))
+            continue;
+
+        Position start = memberlocation(*b.state, nested).begin;
+        for (; member != node->members.end() && memberlocation(*member).begin < start; ++member)
+        {
+            pushmember(b, member);
+            b.append();
+        }
+        pushnested(b, &nested);
+        b.append();
+    }
+
+    for (; member != node->members.end(); ++member)
+    {
+        pushmember(b, member);
         b.append();
     }
 }
 
-void members(Builder& b, AstStatClass*, const AstArray<AstClassMember>& members)
+void members(
+    Builder& b,
+    AstStatClass* node,
+    const AstArray<AstClassMember>& members,
+    const AstArray<AstClassNestedDeclaration>& nestedDeclarations
+)
 {
-    b.lazy(members.data, members.size, fillmembers, kTrait_MemberNode, false);
+    b.lazy(node, members.size + nestedDeclarations.size, fillmembers, kTrait_MemberNode, false);
 }
 
 } // namespace AstLib

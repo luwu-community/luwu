@@ -211,7 +211,7 @@ return {
                 "--- several values.",
                 "initializer(self): Expr?",
                 "--- The node that declares the binding: its Local (an `if const` link's included),",
-                "--- LocalFunction, ForStat, Class or Trait, the Function whose parameter or receiver it is,",
+                "--- LocalFunction, ForStat, Class, Trait, Enum, TagClass or Tag, the Function whose parameter or receiver it is,",
                 "--- or the Pattern that binds it in an `is` pattern or a `case` arm",
                 "declaration(self): Node?",
                 "--- Every Identifier in the document that reads the binding: `#binding:uses():all()` counts them",
@@ -414,6 +414,11 @@ return {
                 { name = "value", type = "Type" },
                 { name = "isexported", type = "boolean", spell = { ["true"] = "export", ["false"] = "" } },
                 { name = "attributes", type = "NodeList<Attribute>?" },
+                {
+                    name = "qualifiers",
+                    type = "NodeList<TypeQualifier>?",
+                    doc = "the `Response` of `type Response.Success = T`, outermost first; nil for a plain name",
+                },
             },
             sources = {
                 {
@@ -425,6 +430,7 @@ return {
                         value = "node->type",
                         isexported = "node->exported",
                         attributes = "node->attributes",
+                        qualifiers = "node->qualifiers",
                     },
                     write = {
                         name = "node->nameLocation",
@@ -1312,6 +1318,11 @@ return {
                     doc = "the `module` of `module.Type`, bound like any other name, so its binding's `uses()` include it",
                 },
                 { name = "generics", type = "NodeList<Node>?", doc = "the type arguments, types and type packs" },
+                {
+                    name = "qualifiers",
+                    type = "NodeList<TypeQualifier>?",
+                    doc = "every name before the last in `A.B.C` or `Response<number>.Success`, outermost first; nil for `name` and `module.name`. `module` is the first of these names.",
+                },
             },
             sources = {
                 {
@@ -1320,9 +1331,28 @@ return {
                         name = "node->name",
                         module = "@moduleidentifier(node, node->prefix, node->prefixLocal, node->prefixLocation)",
                         generics = "node->parameters",
+                        qualifiers = "node->qualifiers",
                     },
                     write = { name = "node->nameLocation" },
                 },
+            },
+        },
+        {
+            name = "TypeQualifier",
+            implements = { "Node" },
+            doc = "A name before the last in a type's path and its type arguments: `Response<number>` in `Response<number>.Success`",
+            fields = {
+                { name = "name", type = "string", spell = "name" },
+                { name = "generics", type = "NodeList<Node>?", doc = "the type arguments, types and type packs" },
+            },
+            sources = {
+                {
+                    cpp = "AstTypeReferenceQualifier",
+                    set = { name = "node->name", generics = "node->parameters" },
+                    location = "typequalifierlocation(*node)",
+                    write = { name = "node->location" },
+                },
+                { cpp = "AstQualifierName", set = { name = "node->name" }, write = { name = "node->location" } },
             },
         },
         {
@@ -1338,11 +1368,17 @@ return {
                     spell = "@tabletype",
                     doc = "written `{ T }`, which is `{ [number]: T }`; only a table type with no properties can change it",
                 },
+                { name = "declarations", type = "NodeList<TypeAlias>?", doc = "the `type Slot = T` entries in the braces" },
             },
             sources = {
                 {
                     cpp = "AstTypeTable",
-                    set = { props = "node->props", indexer = "node->indexer", isarray = "@isarraytype(node)" },
+                    set = {
+                        props = "node->props",
+                        indexer = "node->indexer",
+                        isarray = "@isarraytype(node)",
+                        declarations = "node->declarations",
+                    },
                     write = { isarray = "node->location" },
                 },
             },
@@ -1610,13 +1646,16 @@ return {
 
     hidden = {
         -- where a node is: `location()` gives it
-        AstNode = { "location", "luwuOnly" },
+        AstNode = { "location", "luwuOnly", "walkNumber" },
         -- a `;` after a statement only matters to printing, which copies the source
         AstStat = { "hasSemicolon" },
         AstStatBlock = { "hasEnd" },
         -- the compiler's and type checker's view of names
         AstLocal = { "location", "functionDepth", "loopDepth", "isCaseBinding", "isComprehensionTable" },
         AstExprLocal = { "upvalue" },
+        -- `sourceName()` picks one of them: a nested declaration's name is its path, and `writtenName` is the source's
+        AstExprGlobal = { "name", "writtenName" },
+        AstDestructureField = { "keyLocal" },
         AstExprFunction = { "functionDepth", "debugname", "argLocation", "varargLocation" },
         -- calls and reads the parser writes for patterns and positional destructuring, which aren't in the source
         AstExprCall = { "argLocation", "fromDotPositional", "fromPattern" },
@@ -1657,7 +1696,16 @@ return {
             "nameLocation",
             "superNameLocation",
         },
-        AstTypeReference = { "hasParameterList", "nameLocation", "fromDotPositional" },
+        AstTypeReference = { "hasParameterList", "nameLocation", "fromDotPositional", "nestedName" },
+        AstTypeReferenceQualifier = {
+            "location",
+            "hasParameterList",
+            "openParametersPosition",
+            "parametersCommaPositions",
+            "closeParametersPosition",
+            "dotPosition",
+        },
+        AstQualifierName = { "dotPosition" },
         AstTableProp = { "location", "accessLocation" },
         -- a `?` in a union, which makes it an OptionalType or a UnionType's `isoptional`
         AstTypeOptional = { "*" },

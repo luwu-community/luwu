@@ -244,6 +244,8 @@ export type PlacementWord = "own" | "classes" | "objects" | "traits"
 
 export type Implementer = "class" | "trait"
 
+export type VariantMarker = "variant" | "associated"
+
 --- What `query` takes to find nodes of type `T`: a node class or trait (`ast.Call`, `ast.Expr`), a Path, or a rule `ast.Call:to`, `ast.Binding:to` or `ast.Table:with` makes.
 trait type Rule<T>
 end
@@ -358,7 +360,7 @@ end
 trait type Exit needs Rule<Exit>, Stat, Expr
 end
 
---- What classes and traits share. `doc:query(ast.ClassLike)` finds both.
+--- What classes, traits, enums and tag classes share. `doc:query(ast.ClassLike)` finds all four, nested ones included.
 trait type ClassLike needs Rule<ClassLike>, Declaration
     public binding: Binding
     public isexported: boolean
@@ -425,7 +427,7 @@ class type Binding implements Rule<Binding>, Node
     --- several values.
     public function initializer(self): Expr?
     --- The node that declares the binding: its Local (an `if const` link's included),
-    --- LocalFunction, ForStat, Class or Trait, the Function whose parameter or receiver it is,
+    --- LocalFunction, ForStat, Class, Trait, Enum, TagClass or Tag, the Function whose parameter or receiver it is,
     --- or the Pattern that binds it in an `is` pattern or a `case` arm
     public function declaration(self): Node?
     --- Every Identifier in the document that reads the binding: `#binding:uses():all()` counts them
@@ -520,6 +522,8 @@ class type TypeAlias implements Rule<TypeAlias>, Declaration
     public value: Type
     public isexported: boolean
     public attributes: NodeList<Attribute>?
+    --- the `Response` of `type Response.Success = T`, outermost first; nil for a plain name
+    public qualifiers: NodeList<TypeQualifier>?
 end
 
 --- `type .{ A, B as C } = module`: type aliases for a module's exported types
@@ -871,6 +875,15 @@ class type TypeReference implements Rule<TypeReference>, Type
     public module: Identifier?
     --- the type arguments, types and type packs
     public generics: NodeList<Node>?
+    --- every name before the last in `A.B.C` or `Response<number>.Success`, outermost first; nil for `name` and `module.name`. `module` is the first of these names.
+    public qualifiers: NodeList<TypeQualifier>?
+end
+
+--- A name before the last in a type's path and its type arguments: `Response<number>` in `Response<number>.Success`
+class type TypeQualifier implements Rule<TypeQualifier>, Node
+    public name: string
+    --- the type arguments, types and type packs
+    public generics: NodeList<Node>?
 end
 
 --- `{ name: string, [string]: number }`, and `{ T }` for an array
@@ -879,6 +892,8 @@ class type TableType implements Rule<TableType>, Type
     public indexer: TypeIndexer?
     --- written `{ T }`, which is `{ [number]: T }`; only a table type with no properties can change it
     public isarray: boolean
+    --- the `type Slot = T` entries in the braces
+    public declarations: NodeList<TypeAlias>?
 end
 
 --- `name: T`, `read name: T` in a table type, or an extern type's property or method
@@ -1150,6 +1165,26 @@ class type Trait implements Rule<Trait>, ClassLike
     public needed: NodeList<TraitRef>?
 end
 
+--- `enum Name ... end`: a trait only the variants declared in its body implement. Its NestedDeclaration members say which are variants.
+class type Enum implements Rule<Enum>, ClassLike
+    public needed: NodeList<TraitRef>?
+end
+
+--- `tag class Name(value: T) ... end`: a class whose values are tags
+class type TagClass implements Rule<TagClass>, ClassLike
+    public implemented: NodeList<TraitRef>?
+end
+
+--- `tag Name` or `tag A, B implements C`: tags without a body
+class type Tag implements Rule<Tag>, Declaration
+    --- every tag it declares, in order
+    public bindings: NodeList<Binding>
+    public isexported: boolean
+    public attributes: NodeList<Attribute>?
+    --- the traits written after the last name; every tag in the list implements them
+    public implemented: NodeList<TraitRef>?
+end
+
 --- `Health(150)` in `implements Health(150)`, or `Iterable<T>` in `needs Iterable<T>`
 class type TraitRef implements Rule<TraitRef>, Node
     public of: Expr
@@ -1176,6 +1211,17 @@ class type Field implements Rule<Field>, MemberNode
     --- a trait's `final name = value`, which only the trait sets
     public isfinal: boolean
     public attributes: NodeList<Attribute>?
+end
+
+--- A class, trait, enum, tag or type declared in a class, trait or enum body: `private class Node ... end`, `variant tag Done`, `type Slot = number`. `declaration` is the declaration itself.
+class type NestedDeclaration implements Rule<NestedDeclaration>, MemberNode
+    --- whether the outer class's member can't be reassigned: a declaration with no written placement is const, and one with a placement is const only when `const` is written too
+    public isconst: boolean
+    --- whether it's a variant of the trait or enum it's declared in. An enum's declarations are variants unless they're written `associated`. A trait's are variants only when they're written `variant`. A type never is.
+    public isvariant: boolean
+    --- the `variant` or `associated` written before it; nil when neither is
+    public marker: VariantMarker?
+    public declaration: ClassLike | Tag | TypeAlias
 end
 
 --- `function with_capacity(n: number)`: no receiver
@@ -1329,6 +1375,7 @@ declare ast: {
     DeclareFunction: class<DeclareFunction>,
     DeclareExternType: class<DeclareExternType>,
     TypeReference: class<TypeReference>,
+    TypeQualifier: class<TypeQualifier>,
     TableType: class<TableType>,
     TypeProperty: class<TypeProperty>,
     TypeIndexer: class<TypeIndexer>,
@@ -1365,9 +1412,13 @@ declare ast: {
     Pop: class<Pop>,
     Class: class<Class>,
     Trait: class<Trait>,
+    Enum: class<Enum>,
+    TagClass: class<TagClass>,
+    Tag: class<Tag>,
     TraitRef: class<TraitRef>,
     Placement: class<Placement>,
     Field: class<Field>,
+    NestedDeclaration: class<NestedDeclaration>,
     ClassFunction: class<ClassFunction>,
     Method: class<Method>,
     SelfMethod: class<SelfMethod>,

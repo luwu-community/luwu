@@ -25,6 +25,7 @@ export NOT_VISITED: { [string]: string? } = {
     ["AstStatClass::name"] = "the class's local has no annotation",
     ["AstStatClass::initSelf"] = "the object a trait's field defaults initialize has no annotation",
     ["AstStatClass::outerClass"] = "the class this one is declared in, which visits it",
+    ["AstStatClass::variantOf"] = "the trait or enum this one is declared in, which visits it",
     ["AstExprTableComprehension::it"] = "the table being built has no annotation",
     ["AstExprTableComprehension::item"] = "the item is the last statement of the innermost loop's body, which `loop` reaches",
     ["AstStatComprehensionItem::givenItems"] = "the items of the `give`s in `value`, which those `give`s visit",

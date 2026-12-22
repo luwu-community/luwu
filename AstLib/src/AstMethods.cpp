@@ -3,6 +3,8 @@
 
 #include "AstNodes.gen.h"
 
+#include "Luau/StringUtils.h"
+
 #include "lualib.h"
 
 #include "ldo.h"
@@ -653,9 +655,12 @@ int binding_declaration(lua_State* L)
     finder.local = static_cast<const AstLocal*>(origin);
     if (rootof(b))
         rootof(b)->visit(&finder);
-    pushValue(b, finder.found);
-
     AstNode* found = finder.found;
+    // Luwu Tags (rfcs/tags.md): the Tag of `tag A, B` declares every name in the list
+    if (AstStatClass* tag = found ? found->as<AstStatClass>() : nullptr; islatertag(*b.state, tag))
+        found = taglist(*b.state, tag).data[0];
+    pushValue(b, found);
+
     bool inpattern = found && (found->is<AstExprMatch>() || found->is<AstStatMatch>() || found->is<AstExprMatchPattern>());
     if (inpattern)
         findbindingpattern(b);
@@ -774,9 +779,13 @@ static bool exprpathat(PathIndex& index, const AstExpr* expr, PathValue& path, i
 
     if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
     {
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested declaration's name is its path. `Node`
+        // in `List`'s body refers to what `List.Node` does outside it.
+        std::vector<std::string_view> parts = split(global->name.value, '.');
         path = PathValue{};
         path.kind = PathValue::Global;
-        path.name = global->name.value;
+        path.name = parts[0];
+        path.steps.assign(parts.begin() + 1, parts.end());
         return true;
     }
 

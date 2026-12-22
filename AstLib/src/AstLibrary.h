@@ -143,6 +143,8 @@ struct DocumentState
     std::string_view source;
     // NULL for ast.expr
     AstStatBlock* root = nullptr;
+    // The whole parsed tree: `root`, or the expression ast.expr parsed
+    AstNode* tree = nullptr;
     ArenaVector<Comment> commentlocations{allocator};
     CstTable cst;
     // where each syntax error is: a SyntaxError's origin points to its entry
@@ -184,6 +186,10 @@ struct DocumentState
     };
     ArenaMap<const AstLocal*, Declaration> declarations{allocator};
     bool declarationsindexed = false;
+    // The tags of each `tag A, B` list in order, by each of its tags. A tag declared alone has a list of one. Filled by
+    // the first lookup (taglist).
+    ArenaMap<const AstStatClass*, AstArray<AstStatClass*>> taglists{allocator};
+    bool taglistsindexed = false;
 
     explicit DocumentState(lua_State* L);
     DocumentState(const DocumentState&) = delete;

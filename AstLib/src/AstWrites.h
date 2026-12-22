@@ -28,11 +28,13 @@ enum class ModifierRank
     Expect,
     Target,
     Access,
+    Variant,
     Scoped,
     Placement,
     Final,
     Const,
 };
+constexpr int kModifierRanks = int(ModifierRank::Const) + 1;
 
 // The CST node of `node`, or NULL
 template<typename T>
@@ -70,7 +72,7 @@ std::optional<Location> attributename(const DocumentState& state, AstAttr* node)
 // The keyword a declaration starts with: `export`, `const` or `local`
 std::optional<Location> localkeyword(const DocumentState& state, AstStatLocal* node);
 
-// The `export` before a class or trait, and where one goes: before its `declare`, `open` and `class` or `trait`
+// The `export` before a class, trait, enum or tag, and where one goes: before its `declare`, `open` and keyword
 std::optional<Location> classexport(const DocumentState& state, AstStatClass* node);
 Position classexportinsert(const DocumentState& state, AstStatClass* node);
 
@@ -97,9 +99,10 @@ std::optional<Location> unionoptional(AstTypeUnion* node);
 std::optional<Location> functionoptional(const DocumentState& state, const AstClassMethod& method);
 
 // Where a member modifier of rank `rank` goes when the member has none: before the first modifier written after it, or
-// before the member's name or `function`
+// before the member's name or keyword
 Position modifierinsert(const AstClassProperty& property, ModifierRank rank);
 Position modifierinsert(const AstClassMethod& method, ModifierRank rank);
+Position modifierinsert(const AstClassNestedDeclaration& nested, ModifierRank rank);
 
 // Where a primary constructor parameter's access specifier (`access`) or its `const` goes when it has none
 Position paraminsert(const ClassParam& param, bool access);

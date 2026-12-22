@@ -1,13 +1,14 @@
 --[=[
     The `ast` library's nodes for classes and traits (branch `traits`): class and trait declarations, their members
-    and placements, and `declare class`. See core.luwon for the format.
+    and placements, and `declare class`. Enums and the declarations nested in a body (branch `nested-declarations`) and
+    tags (branch `tags`) are here too, since all of them are the C++ class AstStatClass. See core.luwon for the format.
 ]=]
 return {
     traits = {
         {
             name = "ClassLike",
             needs = { "Declaration" },
-            doc = "What classes and traits share. `doc:query(ast.ClassLike)` finds both.",
+            doc = "What classes, traits, enums and tag classes share. `doc:query(ast.ClassLike)` finds all four, nested ones included.",
             fields = {
                 { name = "binding", type = "Binding" },
                 { name = "isexported", type = "boolean" },
@@ -86,25 +87,26 @@ return {
             sources = {
                 {
                     cpp = "AstStatClass",
-                    when = "!node->isTrait",
+                    when = "!node->isTrait && node->tagKind == AstTagKind::None",
                     set = {
-                        binding = "node->name",
+                        binding = "@classbinding(node, node->name)",
                         isexported = "node->exported",
                         generics = "@generics(node->generics, node->genericPacks)",
                         params = "@classparams(node->primaryConstructor)",
                         constructoraccess = "@constructoraccess(node->primaryConstructor)",
-                        members = "@members(node, node->members)",
+                        members = "@members(node, node->members, node->nestedDeclarations)",
                         attributes = "node->attributes",
                         implemented = "@traitrefs(node->implements)",
                         base = "node->extendsBase",
                         isopen = "node->openLocation.has_value()",
                     },
+                    location = "classlocation(*b.state, node)",
                     write = {
                         isexported = { at = "classexport(state, node)", insert = "classexportinsert(state, node)" },
                         constructoraccess = {
                             at = "node->primaryConstructor ? node->primaryConstructor->qualifierLocation : std::nullopt",
                             insert = "node->primaryConstructor ? std::optional<Position>(node->primaryConstructor->argLocation.begin) : std::nullopt",
-                            absent = "only a class or trait with a parameter list has a constructor access specifier",
+                            absent = "only a class, trait, enum or tag class with a parameter list has a constructor access specifier",
                         },
                         isopen = { at = "node->openLocation", insert = "node->keywordLocation.begin" },
                     },
@@ -128,24 +130,132 @@ return {
             sources = {
                 {
                     cpp = "AstStatClass",
-                    when = "node->isTrait",
+                    when = "node->isTrait && !node->isEnum",
                     set = {
-                        binding = "node->name",
+                        binding = "@classbinding(node, node->name)",
                         isexported = "node->exported",
                         generics = "@generics(node->generics, node->genericPacks)",
                         params = "@classparams(node->primaryConstructor)",
                         constructoraccess = "@constructoraccess(node->primaryConstructor)",
-                        members = "@members(node, node->members)",
+                        members = "@members(node, node->members, node->nestedDeclarations)",
                         attributes = "node->attributes",
                         needed = "@traitrefs(node->needs)",
                     },
+                    location = "classlocation(*b.state, node)",
                     write = {
                         isexported = { at = "classexport(state, node)", insert = "classexportinsert(state, node)" },
                         constructoraccess = {
                             at = "node->primaryConstructor ? node->primaryConstructor->qualifierLocation : std::nullopt",
                             insert = "node->primaryConstructor ? std::optional<Position>(node->primaryConstructor->argLocation.begin) : std::nullopt",
-                            absent = "only a class or trait with a parameter list has a constructor access specifier",
+                            absent = "only a class, trait, enum or tag class with a parameter list has a constructor access specifier",
                         },
+                    },
+                },
+            },
+        },
+        {
+            name = "Enum",
+            implements = { "ClassLike" },
+            doc = "`enum Name ... end`: a trait only the variants declared in its body implement. Its NestedDeclaration members say which are variants.",
+            fields = {
+                { name = "binding", type = "Binding" },
+                { name = "isexported", type = "boolean", spell = { ["true"] = "export", ["false"] = "" } },
+                { name = "generics", type = "NodeList<Generic>?" },
+                { name = "params", type = "NodeList<Param>?" },
+                { name = "constructoraccess", type = "Access?", spell = { public = "public", private = "private", default = "", ["nil"] = "" } },
+                { name = "members", type = "NodeList<MemberNode>" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
+                { name = "needed", type = "NodeList<TraitRef>?" },
+            },
+            sources = {
+                {
+                    cpp = "AstStatClass",
+                    when = "node->isEnum",
+                    set = {
+                        binding = "@classbinding(node, node->name)",
+                        isexported = "node->exported",
+                        generics = "@generics(node->generics, node->genericPacks)",
+                        params = "@classparams(node->primaryConstructor)",
+                        constructoraccess = "@constructoraccess(node->primaryConstructor)",
+                        members = "@members(node, node->members, node->nestedDeclarations)",
+                        attributes = "node->attributes",
+                        needed = "@traitrefs(node->needs)",
+                    },
+                    location = "classlocation(*b.state, node)",
+                    write = {
+                        isexported = { at = "classexport(state, node)", insert = "classexportinsert(state, node)" },
+                        constructoraccess = {
+                            at = "node->primaryConstructor ? node->primaryConstructor->qualifierLocation : std::nullopt",
+                            insert = "node->primaryConstructor ? std::optional<Position>(node->primaryConstructor->argLocation.begin) : std::nullopt",
+                            absent = "only a class, trait, enum or tag class with a parameter list has a constructor access specifier",
+                        },
+                    },
+                },
+            },
+        },
+        {
+            name = "TagClass",
+            implements = { "ClassLike" },
+            doc = "`tag class Name(value: T) ... end`: a class whose values are tags",
+            fields = {
+                { name = "binding", type = "Binding" },
+                { name = "isexported", type = "boolean", spell = { ["true"] = "export", ["false"] = "" } },
+                { name = "generics", type = "NodeList<Generic>?" },
+                { name = "params", type = "NodeList<Param>?" },
+                { name = "constructoraccess", type = "Access?", spell = { public = "public", private = "private", default = "", ["nil"] = "" } },
+                { name = "members", type = "NodeList<MemberNode>" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
+                { name = "implemented", type = "NodeList<TraitRef>?" },
+            },
+            sources = {
+                {
+                    cpp = "AstStatClass",
+                    when = "node->tagKind == AstTagKind::Class",
+                    set = {
+                        binding = "@classbinding(node, node->name)",
+                        isexported = "node->exported",
+                        generics = "@generics(node->generics, node->genericPacks)",
+                        params = "@classparams(node->primaryConstructor)",
+                        constructoraccess = "@constructoraccess(node->primaryConstructor)",
+                        members = "@members(node, node->members, node->nestedDeclarations)",
+                        attributes = "node->attributes",
+                        implemented = "@traitrefs(node->implements)",
+                    },
+                    location = "classlocation(*b.state, node)",
+                    write = {
+                        isexported = { at = "classexport(state, node)", insert = "classexportinsert(state, node)" },
+                        constructoraccess = {
+                            at = "node->primaryConstructor ? node->primaryConstructor->qualifierLocation : std::nullopt",
+                            insert = "node->primaryConstructor ? std::optional<Position>(node->primaryConstructor->argLocation.begin) : std::nullopt",
+                            absent = "only a class, trait, enum or tag class with a parameter list has a constructor access specifier",
+                        },
+                    },
+                },
+            },
+        },
+        {
+            name = "Tag",
+            implements = { "Declaration" },
+            doc = "`tag Name` or `tag A, B implements C`: tags without a body",
+            fields = {
+                { name = "bindings", type = "NodeList<Binding>", doc = "every tag it declares, in order" },
+                { name = "isexported", type = "boolean", spell = { ["true"] = "export", ["false"] = "" } },
+                { name = "attributes", type = "NodeList<Attribute>?" },
+                { name = "implemented", type = "NodeList<TraitRef>?", doc = "the traits written after the last name; every tag in the list implements them" },
+            },
+            sources = {
+                {
+                    cpp = "AstStatClass",
+                    when = "node->tagKind == AstTagKind::Bodyless",
+                    set = {
+                        bindings = "@tagbindings(node)",
+                        isexported = "node->exported",
+                        attributes = "node->attributes",
+                        implemented = "@tagtraits(node)",
+                    },
+                    location = "classlocation(*b.state, node)",
+                    write = {
+                        isexported = { at = "classexport(state, node)", insert = "classexportinsert(state, node)" },
                     },
                 },
             },
@@ -211,6 +321,59 @@ return {
                         access = { at = "node->qualifierLocation", insert = "modifierinsert(*node, ModifierRank::Access)" },
                         isscoped = { at = "node->scopedLocation", insert = "modifierinsert(*node, ModifierRank::Scoped)" },
                         isfinal = { at = "node->finalLocation", insert = "modifierinsert(*node, ModifierRank::Final)" },
+                        isconst = { at = "node->constLocation", insert = "modifierinsert(*node, ModifierRank::Const)" },
+                    },
+                },
+            },
+        },
+        {
+            name = "NestedDeclaration",
+            implements = { "MemberNode" },
+            doc = "A class, trait, enum, tag or type declared in a class, trait or enum body: `private class Node ... end`, `variant tag Done`, `type Slot = number`. `declaration` is the declaration itself.",
+            fields = {
+                {
+                    name = "name",
+                    type = "string",
+                    spell = "name",
+                    doc = "the member's name: `Argument` in `own const Argument = class InvalidArgument`, and otherwise the declaration's name. A `tag A, B` list is one member named after its first tag; `declaration.bindings` has every name.",
+                },
+                { name = "access", type = "Access", spell = { public = "public", private = "private", default = "" } },
+                { name = "qualifier", type = "Expr?", const = true, doc = "always nil" },
+                { name = "placement", type = "Placement", doc = "`own` when none is written" },
+                { name = "isscoped", type = "boolean", readonly = true, doc = "always false" },
+                {
+                    name = "isconst",
+                    type = "boolean",
+                    spell = "@nestedconst",
+                    doc = "whether the outer class's member can't be reassigned: a declaration with no written placement is const, and one with a placement is const only when `const` is written too",
+                },
+                {
+                    name = "isvariant",
+                    type = "boolean",
+                    readonly = true,
+                    doc = "whether it's a variant of the trait or enum it's declared in. An enum's declarations are variants unless they're written `associated`. A trait's are variants only when they're written `variant`. A type never is.",
+                },
+                {
+                    name = "marker",
+                    type = "VariantMarker?",
+                    spell = { variant = "variant", associated = "associated", ["nil"] = "" },
+                    doc = "the `variant` or `associated` written before it; nil when neither is",
+                },
+                { name = "declaration", type = "ClassLike | Tag | TypeAlias" },
+            },
+            writes = {
+                {
+                    cpp = "AstClassNestedDeclaration",
+                    write = {
+                        name = {
+                            at = "node->classDecl ? node->classDecl->memberNameLocation : std::nullopt",
+                            absent = "this member is named by its declaration: rename the declaration's binding, or a type's `name`",
+                        },
+                        access = { at = "node->qualifierLocation", insert = "modifierinsert(*node, ModifierRank::Access)" },
+                        marker = {
+                            at = "node->variantLocation ? node->variantLocation : node->associatedLocation",
+                            insert = "modifierinsert(*node, ModifierRank::Variant)",
+                        },
                         isconst = { at = "node->constLocation", insert = "modifierinsert(*node, ModifierRank::Const)" },
                     },
                 },
@@ -427,6 +590,7 @@ return {
         { luwu = "PlacementSpelling", values = { "inherit", "shared", "static", "own" } },
         { luwu = "PlacementWord", values = { "own", "classes", "objects", "traits" } },
         { luwu = "Implementer", values = { "class", "trait" } },
+        { luwu = "VariantMarker", values = { "variant", "associated" } },
     },
 
     hidden = {
@@ -441,8 +605,20 @@ return {
             "initSelf",
             -- every `inherit(...)` in the body for editors; each member's `placement` gives its own
             "inheritPatterns",
+            -- the list's Tag holds every name of `tag A, B`
+            "continuesTagList",
+            -- where a bodyless tag is declared already says it
+            "isLocalTag",
+            -- the NestedDeclaration around a nested class holds what these say
+            "outerClass",
+            "variantOf",
+            "memberNameLocation",
+            "equalsLocation",
+            -- the name `@classbinding` gives the binding
+            "writtenName",
         },
-        AstClassTraitRef = { "argsLocation" },
+        -- `isVariantOf` marks the unwritten entry `@traitrefs` leaves out
+        AstClassTraitRef = { "argsLocation", "isVariantOf" },
         AstExprSelfClass = { "classOf" },
     },
 }

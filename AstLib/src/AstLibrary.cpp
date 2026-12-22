@@ -497,11 +497,13 @@ struct TargetCollector : AstVisitor
         return false;
     }
 
+    DocumentState& state;
     const CstTable& cst;
     std::vector<CommentTarget> targets;
 
-    explicit TargetCollector(const CstTable& cst)
-        : cst(cst)
+    explicit TargetCollector(DocumentState& state)
+        : state(state)
+        , cst(state.cst)
     {
     }
 
@@ -511,12 +513,13 @@ struct TargetCollector : AstVisitor
         {
             // A statement that's only a call is the call (the schema's `forwards`)
             AstStat* stat = block->body.data[i];
-            const void* key = statementkey(block->body, i);
+            const void* key = statementkey(state, block->body, i);
             if (!key)
                 continue;
             if (AstStatExpr* expr = stat->as<AstStatExpr>(); expr && expr->expr->is<AstExprCall>())
                 key = expr->expr;
-            targets.push_back({key, stat->location});
+            AstStatClass* declaration = stat->as<AstStatClass>();
+            targets.push_back({key, declaration ? classlocation(state, declaration) : stat->location});
         }
         return true;
     }
@@ -525,6 +528,11 @@ struct TargetCollector : AstVisitor
     {
         for (const AstClassMember& member : node->members)
             targets.push_back({&member, memberlocation(member)});
+        for (const AstClassNestedDeclaration& nested : node->nestedDeclarations)
+        {
+            if (!islatertag(state, nested.classDecl))
+                targets.push_back({&nested, memberlocation(state, nested)});
+        }
         return true;
     }
 
@@ -544,6 +552,8 @@ struct TargetCollector : AstVisitor
             targets.push_back({&prop, Location(prop.location, prop.type->location)});
         if (table->indexer)
             targets.push_back({table->indexer, table->indexer->location});
+        for (AstStatTypeAlias* declaration : table->declarations)
+            targets.push_back({declaration, declaration->location});
         return true;
     }
 
@@ -651,7 +661,7 @@ static void attachcomments(DocumentState& state)
     if (comments.empty() || !state.root)
         return;
 
-    TargetCollector collector(state.cst);
+    TargetCollector collector(state);
     state.root->visit(&collector);
 
     std::vector<CommentTarget> bybegin = collector.targets;
@@ -2863,8 +2873,9 @@ std::string spell_tabletype(Printer& printer, LuauObject* node, const std::strin
     const TValue* props = printer.field(node, "props");
     const TValue* indexer = printer.field(node, "indexer");
     bool hasprops = isnodelist(printer.library, props) && !printer.entriesof(objectvalue(props)).empty();
-    if (hasprops || !isnode(printer.library, indexer))
-        printer.fail(path, "only a table type with an indexer and no properties can be written as an array");
+    bool hasdeclarations = !ttisnil(printer.field(node, "declarations"));
+    if (hasprops || hasdeclarations || !isnode(printer.library, indexer))
+        printer.fail(path, "only a table type with an indexer and no properties or types can be written as an array");
 
     LuauObject* index = objectvalue(indexer);
     const TValue* key = printer.field(index, "key");
@@ -2901,6 +2912,22 @@ std::string spell_destructurekey(Printer& printer, LuauObject* node, const std::
 
     std::string binding = printer.name(printer.field(objectvalue(target), "name"), path);
     return binding == name ? name : name + " as " + binding;
+}
+
+// The `const` of a declaration nested in a class, trait or enum. Without a placement it's const whether that's written
+// or not, and types are always const.
+std::string spell_nestedconst(Printer& printer, LuauObject* node, const std::string& path)
+{
+    if (!l_isfalse(printer.field(node, "isconst")))
+        return "const";
+
+    const AstClassNestedDeclaration* nested = static_cast<const AstClassNestedDeclaration*>(printer.subject(node));
+    bool placed = nested->placementLocation || nested->inheritPattern;
+    if (nested->typeAlias)
+        printer.fail(path, "a type is always const");
+    if (!placed)
+        printer.fail(path, "a nested declaration is const unless a placement like `own` is written before it");
+    return "";
 }
 
 // `node:source()`: the node's code as it is now, with every change made to it
@@ -4829,6 +4856,7 @@ static std::vector<ParseError> parsedocument(lua_State* L, DocumentState& state)
     ParseResult result = Parser::parse(state.source.data(), state.source.size(), names, state.allocator, parse.options());
     std::vector<ParseError> errors = keepresult(state, parse, result);
     state.root = result.root;
+    state.tree = result.root;
     attachcomments(state);
     state.checkmemory(L);
     return errors;
@@ -4897,6 +4925,7 @@ static int ast_expr(lua_State* L)
     ParseNodeResult<AstExpr> parsed =
         Parser::parseExpr(state->source.data(), state->source.size(), names, state->allocator, parse.options());
     std::vector<ParseError> errors = keepresult(*state, parse, parsed);
+    state->tree = parsed.root;
 
     pushtvalue(L, member(document, kDocParseSlot));
     Builder b(L, -1);

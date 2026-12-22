@@ -24,12 +24,25 @@ namespace AstLib
 // Whether `local` is one the parser made rather than one the source names: a destructured value or a matched value
 bool ishiddenlocal(const AstLocal* local);
 
-// The key a statement of `body` is built under, or NULL for one the parser wrote that blocks leave out (the locals a
-// destructuring declaration desugars to). A `do ... end` statement is keyed by its slot: its block is the DoStat's body.
-const void* statementkey(const AstArray<AstStat*>& body, size_t index);
+// Luwu Tags (rfcs/tags.md): the tags declared together with the bodyless tag `tag`, in order: `A` and `B` for either tag
+// of `tag A, B`. The C++ tree has a declaration for each one, and the library builds one Tag for the list.
+AstArray<AstStatClass*> taglist(DocumentState& state, AstStatClass* tag);
+
+// Whether `node` is a tag after the first in a `tag A, B` list. The first one's Tag holds it.
+bool islatertag(DocumentState& state, AstStatClass* node);
+
+// Where a class, trait, enum or tag declaration is in the source. One declared in a body starts at its keyword. The
+// modifiers before that belong to the NestedDeclaration.
+Location classlocation(DocumentState& state, AstStatClass* node);
+
+// The key a statement of `body` is built under, or NULL for one that blocks leave out: the locals a destructuring
+// declaration desugars to, the global a `declare class` declares, and the later tags of a `tag A, B` list. A `do ... end`
+// statement is keyed by its slot: its block is the DoStat's body.
+const void* statementkey(DocumentState& state, const AstArray<AstStat*>& body, size_t index);
 
 // Where a class or trait member is in the source
 Location memberlocation(const AstClassMember& member);
+Location memberlocation(DocumentState& state, const AstClassNestedDeclaration& nested);
 
 // The value pushers for C++ types no schema class reads itself
 void pushValue(Builder& b, const AstTypeOrPack& typeOrPack);
@@ -124,12 +137,23 @@ void ispattern(Builder& b, AstExprMatchPattern* node, AstLocal* subject, const A
 void implementedtraits(Builder& b, AstExprMatchPattern* node, const AstArray<AstPatternAlternative>& alternatives);
 void clauses(Builder& b, AstExprTableComprehension* node, AstStat* loop, unsigned int count);
 
-// Classes and traits
+// A name before the last in a type's path, from the name to the `>` of its type arguments
+Location typequalifierlocation(const AstTypeReferenceQualifier& qualifier);
+
+// Classes, traits, enums and tags
+void classbinding(Builder& b, AstStatClass* node, AstLocal* local);
+void tagbindings(Builder& b, AstStatClass* node);
+void tagtraits(Builder& b, AstStatClass* node);
 void classparams(Builder& b, AstClassPrimaryConstructor* constructor);
 void constructoraccess(Builder& b, AstClassPrimaryConstructor* constructor);
 void traitrefs(Builder& b, const AstArray<AstClassTraitRef>& refs);
 void traitargs(Builder& b, const AstArray<AstExpr*>& args, bool hasArgs);
-void members(Builder& b, AstStatClass* node, const AstArray<AstClassMember>& members);
+void members(
+    Builder& b,
+    AstStatClass* node,
+    const AstArray<AstClassMember>& members,
+    const AstArray<AstClassNestedDeclaration>& nestedDeclarations
+);
 
 // Node methods the shapes need: `DoExpr:exits()` and `Placement:has(word)`
 int doexpr_exits(lua_State* L);

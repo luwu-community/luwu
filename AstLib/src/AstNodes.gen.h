@@ -70,6 +70,7 @@ enum : ClassId
     kClass_DeclareFunction,
     kClass_DeclareExternType,
     kClass_TypeReference,
+    kClass_TypeQualifier,
     kClass_TableType,
     kClass_TypeProperty,
     kClass_TypeIndexer,
@@ -106,9 +107,13 @@ enum : ClassId
     kClass_Pop,
     kClass_Class,
     kClass_Trait,
+    kClass_Enum,
+    kClass_TagClass,
+    kClass_Tag,
     kClass_TraitRef,
     kClass_Placement,
     kClass_Field,
+    kClass_NestedDeclaration,
     kClass_ClassFunction,
     kClass_Method,
     kClass_SelfMethod,
@@ -176,6 +181,7 @@ enum : int
     kSlot_TypeAlias_value = kFirstFieldSlot + 2,
     kSlot_TypeAlias_isexported = kFirstFieldSlot + 3,
     kSlot_TypeAlias_attributes = kFirstFieldSlot + 4,
+    kSlot_TypeAlias_qualifiers = kFirstFieldSlot + 5,
     kSlot_TypeDestructure_module = kFirstFieldSlot + 0,
     kSlot_TypeDestructure_aliases = kFirstFieldSlot + 1,
     kSlot_TypeDestructure_isexported = kFirstFieldSlot + 2,
@@ -289,9 +295,13 @@ enum : int
     kSlot_TypeReference_name = kFirstFieldSlot + 0,
     kSlot_TypeReference_module = kFirstFieldSlot + 1,
     kSlot_TypeReference_generics = kFirstFieldSlot + 2,
+    kSlot_TypeReference_qualifiers = kFirstFieldSlot + 3,
+    kSlot_TypeQualifier_name = kFirstFieldSlot + 0,
+    kSlot_TypeQualifier_generics = kFirstFieldSlot + 1,
     kSlot_TableType_props = kFirstFieldSlot + 0,
     kSlot_TableType_indexer = kFirstFieldSlot + 1,
     kSlot_TableType_isarray = kFirstFieldSlot + 2,
+    kSlot_TableType_declarations = kFirstFieldSlot + 3,
     kSlot_TypeProperty_name = kFirstFieldSlot + 0,
     kSlot_TypeProperty_annotation = kFirstFieldSlot + 1,
     kSlot_TypeProperty_access = kFirstFieldSlot + 2,
@@ -397,6 +407,26 @@ enum : int
     kSlot_Trait_members = kFirstFieldSlot + 5,
     kSlot_Trait_attributes = kFirstFieldSlot + 6,
     kSlot_Trait_needed = kFirstFieldSlot + 7,
+    kSlot_Enum_binding = kFirstFieldSlot + 0,
+    kSlot_Enum_isexported = kFirstFieldSlot + 1,
+    kSlot_Enum_generics = kFirstFieldSlot + 2,
+    kSlot_Enum_params = kFirstFieldSlot + 3,
+    kSlot_Enum_constructoraccess = kFirstFieldSlot + 4,
+    kSlot_Enum_members = kFirstFieldSlot + 5,
+    kSlot_Enum_attributes = kFirstFieldSlot + 6,
+    kSlot_Enum_needed = kFirstFieldSlot + 7,
+    kSlot_TagClass_binding = kFirstFieldSlot + 0,
+    kSlot_TagClass_isexported = kFirstFieldSlot + 1,
+    kSlot_TagClass_generics = kFirstFieldSlot + 2,
+    kSlot_TagClass_params = kFirstFieldSlot + 3,
+    kSlot_TagClass_constructoraccess = kFirstFieldSlot + 4,
+    kSlot_TagClass_members = kFirstFieldSlot + 5,
+    kSlot_TagClass_attributes = kFirstFieldSlot + 6,
+    kSlot_TagClass_implemented = kFirstFieldSlot + 7,
+    kSlot_Tag_bindings = kFirstFieldSlot + 0,
+    kSlot_Tag_isexported = kFirstFieldSlot + 1,
+    kSlot_Tag_attributes = kFirstFieldSlot + 2,
+    kSlot_Tag_implemented = kFirstFieldSlot + 3,
     kSlot_TraitRef_of = kFirstFieldSlot + 0,
     kSlot_TraitRef_args = kFirstFieldSlot + 1,
     kSlot_TraitRef_generics = kFirstFieldSlot + 2,
@@ -412,6 +442,15 @@ enum : int
     kSlot_Field_isconst = kFirstFieldSlot + 7,
     kSlot_Field_isfinal = kFirstFieldSlot + 8,
     kSlot_Field_attributes = kFirstFieldSlot + 9,
+    kSlot_NestedDeclaration_name = kFirstFieldSlot + 0,
+    kSlot_NestedDeclaration_access = kFirstFieldSlot + 1,
+    kSlot_NestedDeclaration_qualifier = kFirstFieldSlot + 2,
+    kSlot_NestedDeclaration_placement = kFirstFieldSlot + 3,
+    kSlot_NestedDeclaration_isscoped = kFirstFieldSlot + 4,
+    kSlot_NestedDeclaration_isconst = kFirstFieldSlot + 5,
+    kSlot_NestedDeclaration_isvariant = kFirstFieldSlot + 6,
+    kSlot_NestedDeclaration_marker = kFirstFieldSlot + 7,
+    kSlot_NestedDeclaration_declaration = kFirstFieldSlot + 8,
     kSlot_ClassFunction_name = kFirstFieldSlot + 0,
     kSlot_ClassFunction_access = kFirstFieldSlot + 1,
     kSlot_ClassFunction_qualifier = kFirstFieldSlot + 2,
@@ -542,6 +581,8 @@ enum : int
     kSource_DeclareFunction_AstStatDeclareFunction,
     kSource_DeclareExternType_AstStatDeclareExternType,
     kSource_TypeReference_AstTypeReference,
+    kSource_TypeQualifier_AstTypeReferenceQualifier,
+    kSource_TypeQualifier_AstQualifierName,
     kSource_TableType_AstTypeTable,
     kSource_TypeProperty_AstTableProp,
     kSource_TypeProperty_AstDeclaredExternTypeProperty,
@@ -580,8 +621,12 @@ enum : int
     kSource_Pop_AstExprPop,
     kSource_Class_AstStatClass,
     kSource_Trait_AstStatClass,
+    kSource_Enum_AstStatClass,
+    kSource_TagClass_AstStatClass,
+    kSource_Tag_AstStatClass,
     kSource_TraitRef_AstClassTraitRef,
     kSource_Field_AstClassProperty,
+    kSource_NestedDeclaration_AstClassNestedDeclaration,
     kSource_ClassFunction_AstClassMethod,
     kSource_Method_AstClassMethod,
     kSource_SelfMethod_AstClassMethod,
@@ -604,6 +649,16 @@ inline void pushValue(Builder& b, const AstLocal& node)
 }
 void pushValue(Builder& b, const AstExprTable::Item* node);
 inline void pushValue(Builder& b, const AstExprTable::Item& node)
+{
+    pushValue(b, &node);
+}
+void pushValue(Builder& b, const AstTypeReferenceQualifier* node);
+inline void pushValue(Builder& b, const AstTypeReferenceQualifier& node)
+{
+    pushValue(b, &node);
+}
+void pushValue(Builder& b, const AstQualifierName* node);
+inline void pushValue(Builder& b, const AstQualifierName& node)
 {
     pushValue(b, &node);
 }
@@ -697,6 +752,8 @@ void build_DeclareGlobal_AstStatDeclareGlobal(Builder& b, AstStatDeclareGlobal* 
 void build_DeclareFunction_AstStatDeclareFunction(Builder& b, AstStatDeclareFunction* node, const void* key);
 void build_DeclareExternType_AstStatDeclareExternType(Builder& b, AstStatDeclareExternType* node, const void* key);
 void build_TypeReference_AstTypeReference(Builder& b, AstTypeReference* node, const void* key);
+void build_TypeQualifier_AstTypeReferenceQualifier(Builder& b, AstTypeReferenceQualifier* node, const void* key);
+void build_TypeQualifier_AstQualifierName(Builder& b, AstQualifierName* node, const void* key);
 void build_TableType_AstTypeTable(Builder& b, AstTypeTable* node, const void* key);
 void build_TypeProperty_AstTableProp(Builder& b, AstTableProp* node, const void* key);
 void build_TypeProperty_AstDeclaredExternTypeProperty(Builder& b, AstDeclaredExternTypeProperty* node, const void* key);
@@ -732,6 +789,9 @@ void build_Push_AstStatPush(Builder& b, AstStatPush* node, const void* key);
 void build_Pop_AstExprPop(Builder& b, AstExprPop* node, const void* key);
 void build_Class_AstStatClass(Builder& b, AstStatClass* node, const void* key);
 void build_Trait_AstStatClass(Builder& b, AstStatClass* node, const void* key);
+void build_Enum_AstStatClass(Builder& b, AstStatClass* node, const void* key);
+void build_TagClass_AstStatClass(Builder& b, AstStatClass* node, const void* key);
+void build_Tag_AstStatClass(Builder& b, AstStatClass* node, const void* key);
 void build_TraitRef_AstClassTraitRef(Builder& b, AstClassTraitRef* node, const void* key);
 void build_DeclareClass_AstStatDeclareClass(Builder& b, AstStatDeclareClass* node, const void* key);
 void build_Try_AstExprTry(Builder& b, AstExprTry* node, const void* key);
