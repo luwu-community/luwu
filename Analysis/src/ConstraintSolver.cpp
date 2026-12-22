@@ -3452,10 +3452,35 @@ bool ConstraintSolver::tryDispatch(const InstantiateNominalPropConstraint& c, No
         return true;
     }
 
+    std::vector<TypeId> typeParams = c.typeParams;
+    std::vector<TypeId> typeArguments = c.typeArguments;
+
+    // Luwu Traits (rfcs/classes/traits.md): a qualified read whose receiver wasn't solved during constraint generation
+    if (c.selfReceiver)
+    {
+        TypeId receiver = follow(c.selfReceiver->receiver);
+        if (isBlocked(receiver) && !force)
+            return block(receiver, constraint);
+
+        const ExternType* traitType = get<ExternType>(follow(c.templateType));
+        std::optional<TypeId> object = selfClassOfReceiver(builtinTypes, receiver);
+
+        // Without a class for `Self`, the function stays generic over it
+        if (!object || !traitType || !traitType->traitInfo)
+        {
+            bind(constraint, c.target, templateProp);
+            return true;
+        }
+
+        SelfSubstitution self = selfFunctionSubstitution(*traitType->traitInfo, c.selfReceiver->function, c.selfReceiver->scoped, *object);
+        typeParams.insert(typeParams.end(), self.params.begin(), self.params.end());
+        typeArguments.insert(typeArguments.end(), self.args.begin(), self.args.end());
+    }
+
     ApplyTypeFunction applyTypeFunction{arena};
 
-    for (size_t i = 0; i < c.typeParams.size() && i < c.typeArguments.size(); ++i)
-        applyTypeFunction.typeArguments[c.typeParams[i]] = c.typeArguments[i];
+    for (size_t i = 0; i < typeParams.size() && i < typeArguments.size(); ++i)
+        applyTypeFunction.typeArguments[typeParams[i]] = typeArguments[i];
 
     for (size_t i = 0; i < c.typePackParams.size() && i < c.typePackArguments.size(); ++i)
         applyTypeFunction.typePackArguments[c.typePackParams[i]] = c.typePackArguments[i];
