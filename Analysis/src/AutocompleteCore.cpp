@@ -35,6 +35,7 @@ LUAU_FASTFLAG(LuwuIfLocal)
 LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(DebugLuwuLiteralTypes)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAGVARIABLE(DebugLuauMagicVariableNames)
 LUAU_FASTFLAGVARIABLE(LuauAutocompleteExport)
 LUAU_FASTFLAG(LuauExportValueSyntax)
@@ -771,9 +772,9 @@ static void autocompleteProps(
                 // class's definition block.
                 if (prop.isPrivate)
                 {
-                    bool insideOwningClass =
-                        owner && !nodes.empty() && isInsideClassDeclaration(owner, module.name, nodes.back()->location);
-                    if (!insideOwningClass)
+                    bool readable =
+                        owner && !nodes.empty() && canReadPrivateMember(owner, prop, module.name, nodes.back()->location);
+                    if (!readable)
                         continue;
                 }
                 Luau::TypeId type;
@@ -3460,6 +3461,13 @@ AutocompleteResult autocomplete_(
             ret["scoped"] = {AutocompleteEntryKind::Keyword};
         }
 
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): a trait or enum says which of its declarations are variants
+        if (FFlag::DebugLuwuNestedDeclarations && classStat->isTrait)
+        {
+            ret["variant"] = {AutocompleteEntryKind::Keyword};
+            ret["associated"] = {AutocompleteEntryKind::Keyword};
+        }
+
         // Luwu Traits (rfcs/classes/traits.md): on the declaration's own line, before its first member, the next word may
         // start its `implements` (a class) or `needs` (a trait) list
         unsigned headerLine = classStat->name->location.end.line;
@@ -3467,9 +3475,9 @@ AutocompleteResult autocomplete_(
             headerLine = classStat->primaryConstructor->argLocation.end.line;
 
         bool onHeaderLine = position.line == headerLine;
-        if (FFlag::LuwuTraits && onHeaderLine && classStat->isTrait && classStat->needs.size == 0)
+        if (FFlag::LuwuTraits && onHeaderLine && classStat->isTrait && !classStat->needsLocation)
             ret["needs"] = {AutocompleteEntryKind::Keyword};
-        else if (FFlag::LuwuTraits && onHeaderLine && !classStat->isTrait && classStat->implements.size == 0)
+        else if (FFlag::LuwuTraits && onHeaderLine && !classStat->isTrait && !classStat->implementsLocation)
             ret["implements"] = {AutocompleteEntryKind::Keyword};
 
         if (FFlag::LuwuTraits && !onHeaderLine && !classStat->isTrait)
