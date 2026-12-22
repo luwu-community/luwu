@@ -121,10 +121,10 @@ struct Scope
 
     // Luwu: what tests on properties (`not h.enc`) have refined so far, so that a test contradicting an earlier one can
     // be told apart from a union running out of members (ConstraintGenerator::refineUnlessContradicted).
-    // `propertyTests` holds, for each def a test refined, the last test on each property path below it on the way to
-    // this scope (`enc` for `h`, the empty path for `h.enc` itself). Each test links to the test before it, so a scope
-    // shares the earlier tests instead of copying them. `propertyRefinementBases` holds the type each def had before
-    // the first of those tests refined it.
+    // `propertyTests` holds, for each def a test in this scope refined, the last test on each property path below it
+    // (`enc` for `h`, the empty path for `h.enc` itself). A path this scope didn't test is found in a parent
+    // (lookupPropertyTest). Each test links to the test before it: no scope copies the earlier tests.
+    // `propertyRefinementBases` holds the type each def had before the first of those tests refined it.
     struct PropertyTest
     {
         TypeId discriminant;
@@ -135,7 +135,7 @@ struct Scope
     using PropertyTests = std::unordered_map<std::string, std::shared_ptr<const PropertyTest>>;
     DenseHashMap<const Def*, PropertyTests> propertyTests{nullptr};
     DenseHashMap<const Def*, TypeId> propertyRefinementBases{nullptr};
-    const PropertyTests* lookupPropertyTests(DefId def) const;
+    std::shared_ptr<const PropertyTest> lookupPropertyTest(DefId def, const std::string& path) const;
     std::optional<TypeId> lookupPropertyRefinementBase(DefId def) const;
 
     void inheritAssignments(const ScopePtr& childScope);
