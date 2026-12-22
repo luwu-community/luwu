@@ -29,8 +29,10 @@ static Luau::Require::NavigationContext::ConfigStatus convert(VfsNavigator::Conf
         return Luau::Require::NavigationContext::ConfigStatus::Absent;
 }
 
-FileNavigationContext::FileNavigationContext(std::string requirerPath)
+FileNavigationContext::FileNavigationContext(std::string requirerPath, const VfsFiles& files)
     : requirerPath(std::move(requirerPath))
+    , files(files)
+    , vfs(files)
 {
 }
 
@@ -62,7 +64,7 @@ Luau::Require::NavigationContext::NavigateResult FileNavigationContext::toChild(
 
 bool FileNavigationContext::isModulePresent() const
 {
-    return isFile(vfs.getAbsoluteFilePath());
+    return files.isFile(vfs.getAbsoluteFilePath());
 }
 
 std::optional<std::string> FileNavigationContext::getIdentifier() const
