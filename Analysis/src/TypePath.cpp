@@ -146,14 +146,16 @@ size_t PathHash::operator()(const PackSlice& slice) const
     return slice.start_index;
 }
 
-size_t PathHash::operator()(const Reduction& reduction) const
+// Luwu: this hash and the one below leave out the address of the type. Errors are reported in the order of a hash set of
+// paths, and hashing the address, as upstream does, changes that order from run to run.
+size_t PathHash::operator()(const Reduction&) const
 {
-    return std::hash<TypeId>()(reduction.resultType);
+    return 1;
 }
 
-size_t PathHash::operator()(const GenericPackMapping& mapping) const
+size_t PathHash::operator()(const GenericPackMapping&) const
 {
-    return std::hash<TypePackId>()(mapping.mappedType);
+    return 2;
 }
 
 size_t PathHash::operator()(const Component& component) const

@@ -174,7 +174,9 @@ struct ConstraintGenerator
     std::function<void(const ModuleName&, const ScopePtr&)> prepareModuleScope;
     std::vector<RequireCycle> requireCycles;
 
-    DenseHashMap<TypeId, TypeIds> localTypes{nullptr};
+    // Luwu: keeps insertion order. The loop over it binds each blocked type to a union that can hold the others, and
+    // upstream runs that loop in an order that depends on the addresses of the types.
+    InsertionOrderedMap<TypeId, TypeIds> localTypes;
 
     DenseHashMap<AstExpr*, Inference> inferredExprCache{nullptr};
 

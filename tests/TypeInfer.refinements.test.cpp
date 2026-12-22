@@ -3502,4 +3502,33 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "refine_not_nil_waits_for_blocked_target")
     CHECK_EQ("string", toString(requireTypeAtPosition({13, 22})));
 }
 
+// Luwu: the type checker gives the same errors for the same code wherever its types are allocated. Upstream orders the
+// parts of `{ string } & ~table` by address, and only one of the two orders reports an error here.
+TEST_CASE_FIXTURE(BuiltinsFixture, "refinement_errors_do_not_depend_on_type_addresses")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    static constexpr int kChecks = 50;
+
+    // Every module stays alive until the end, so each check allocates its types at new addresses
+    std::vector<ModulePtr> modules;
+    size_t checksWithErrors = 0;
+    for (int i = 0; i < kChecks; ++i)
+    {
+        CheckResult result = check(R"(
+            --!strict
+            local function f(format: { string })
+                if typeof(format) ~= "table" then
+                    local n: number = format
+                end
+            end
+        )");
+        modules.push_back(getMainModule());
+        if (!result.errors.empty())
+            ++checksWithErrors;
+    }
+
+    CHECK(checksWithErrors == 0);
+}
+
 TEST_SUITE_END();

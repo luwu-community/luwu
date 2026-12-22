@@ -635,7 +635,7 @@ std::optional<TypeId> ConstraintGenerator::lookup(const ScopePtr& scope, Locatio
             if (!ty)
             {
                 ty = arena->addType(BlockedType{});
-                localTypes.try_insert(*ty, {});
+                localTypes.insert(*ty, {});
                 rootScope->lvalueTypes[operand] = *ty;
             }
 
@@ -1868,7 +1868,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* stat
             assignee = arena->addType(BlockedType{});
         }
 
-        localTypes.try_insert(assignee, {});
+        localTypes.insert(assignee, {});
         assignees.push_back(assignee);
 
         if (!firstValueType)
@@ -1913,7 +1913,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* stat
     for (size_t i = 0; i < statLocal->vars.size; ++i)
     {
         LUAU_ASSERT(get<BlockedType>(assignees[i]));
-        TypeIds* localDomain = localTypes.find(assignees[i]);
+        TypeIds* localDomain = localTypes.get(assignees[i]);
         LUAU_ASSERT(localDomain);
 
         if (statLocal->vars.data[i]->annotation)
@@ -4060,7 +4060,7 @@ Inference ConstraintGenerator::checkIndexName(
     // the current lexical position within the script.
     if (!tt)
     {
-        if (TypeIds* localDomain = localTypes.find(obj); localDomain && 1 == localDomain->size())
+        if (TypeIds* localDomain = localTypes.get(obj); localDomain && 1 == localDomain->size())
             tt = getTableType(*localDomain->begin());
     }
 
@@ -4559,7 +4559,7 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprLocal* local
     if (FFlag::DebugLuauCFG)
     {
         TypeId assignTy = resolveLHSType(scope, local->location, CFG::LValue{static_cast<AstExpr*>(local)});
-        localTypes.try_insert(assignTy, {});
+        localTypes.insert(assignTy, {});
         localTypes[assignTy].insert(rhsType);
 
         std::optional<TypeId> annotatedTy = scope->lookup(local->local);
@@ -4577,7 +4577,7 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprLocal* local
 
     if (ty)
     {
-        TypeIds* localDomain = localTypes.find(*ty);
+        TypeIds* localDomain = localTypes.get(*ty);
         if (localDomain && !local->upvalue)
             localDomain->insert(rhsType);
     }
@@ -5890,7 +5890,7 @@ bool ConstraintGenerator::recordPropertyAssignment(TypeId ty)
         }
         else if (auto mt = get<MetatableType>(t))
             queue.push_back(mt->table);
-        else if (TypeIds* localDomain = localTypes.find(t))
+        else if (TypeIds* localDomain = localTypes.get(t))
         {
             for (TypeId domainTy : *localDomain)
                 queue.push_back(domainTy);

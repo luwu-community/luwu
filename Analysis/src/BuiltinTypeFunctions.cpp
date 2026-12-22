@@ -1618,7 +1618,9 @@ TypeFunctionReductionResult<TypeId> intersectTypeFunction(
     // fold over the types with `simplifyIntersection`
     TypeId resultTy = ctx->builtins->unknownType;
     // collect types which caused intersection to return never
-    DenseHashSet<TypeId> unintersectableTypes{nullptr};
+    // Luwu: a TypeIds, which iterates in insertion order. Upstream iterates a DenseHashSet, so the order of the parts
+    // below depends on the addresses of the types, and so do the errors of anything that reads the intersection.
+    TypeIds unintersectableTypes;
     for (auto ty : types)
     {
         // skip any `*no-refine*` types.
@@ -1654,17 +1656,13 @@ TypeFunctionReductionResult<TypeId> intersectTypeFunction(
 
     if (!unintersectableTypes.empty())
     {
-        unintersectableTypes.insert(resultTy);
-        if (unintersectableTypes.size() > 1)
-        {
-            TypeId intersection =
-                ctx->arena->addType(IntersectionType{std::vector<TypeId>(unintersectableTypes.begin(), unintersectableTypes.end())});
-            return {intersection, Reduction::MaybeOk, {}, {}};
-        }
-        else
-        {
-            return {*unintersectableTypes.begin(), Reduction::MaybeOk, {}, {}};
-        }
+        // The types that did intersect come first, as in `{ string } & ~table`
+        TypeIds parts{resultTy};
+        parts.insert(unintersectableTypes.begin(), unintersectableTypes.end());
+        if (parts.size() > 1)
+            return {ctx->arena->addType(IntersectionType{parts.take()}), Reduction::MaybeOk, {}, {}};
+
+        return {parts.front(), Reduction::MaybeOk, {}, {}};
     }
     // if the intersection simplifies to `never`, this gives us bad autocomplete.
     // we'll just produce the intersection plainly instead, but this might be revisitable
