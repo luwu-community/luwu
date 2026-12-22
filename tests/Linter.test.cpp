@@ -520,6 +520,26 @@ return Cat
     CHECK_EQ(result.warnings[0].text, "Variable 'Cat' shadows class 'Cat' declared at line 2");
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "LocalShadowDeclarationNamedAfterABuiltin")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    LintResult result = lint(R"(
+class math
+end
+trait string
+end
+local table = 1
+return math, table
+)");
+
+    REQUIRE(2 == result.warnings.size());
+    CHECK_EQ(result.warnings[0].location.begin.line, 1);
+    CHECK_EQ(result.warnings[0].text, "Declaring 'math' shadows a builtin global");
+    CHECK_EQ(result.warnings[1].location.begin.line, 3);
+    CHECK_EQ(result.warnings[1].text, "Declaring 'string' shadows a builtin global");
+}
+
 TEST_CASE_FIXTURE(Fixture, "LocalUnused")
 {
     LintResult result = lint(R"(
