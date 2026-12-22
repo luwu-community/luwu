@@ -265,7 +265,7 @@ return {
                 { cpp = "AstExprLocal", set = { name = "node->local->name", binding = "node->local" }, write = { name = "node->location" } },
                 {
                     cpp = "AstExprGlobal",
-                    set = { name = "@globalname(node->name, node->writtenAsSelf)", builtin = "@builtinglobal" },
+                    set = { name = "@globalname(node->sourceName(), node->writtenAsSelf)", builtin = "@builtinglobal" },
                     write = { name = "node->location" },
                 },
                 -- `Self` in a trait method: the class of the object it's called on

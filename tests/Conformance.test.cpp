@@ -6424,6 +6424,7 @@ TEST_CASE("AstLibrarySyntax")
         {FFlag::LuwuDestructuring, true},
         {FFlag::LuwuTableComprehensions, true},
         {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::DebugLuwuPoperators, true},
         {FFlag::DebugLuwuOkOperators, true},
         {FFlag::DebugLuwuIntegers, true},

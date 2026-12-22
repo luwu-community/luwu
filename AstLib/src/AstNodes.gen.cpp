@@ -1031,7 +1031,7 @@ void build_Identifier_AstExprLocal(Builder& b, AstExprLocal* node, const void* k
 void build_Identifier_AstExprGlobal(Builder& b, AstExprGlobal* node, const void* key)
 {
     b.begin(kClass_Identifier, key, node->location, node, kSource_Identifier_AstExprGlobal);
-    globalname(b, node->name, node->writtenAsSelf);
+    globalname(b, node->sourceName(), node->writtenAsSelf);
     b.set(kFirstFieldSlot + 0);
     builtinglobal(b, node);
     b.set(kFirstFieldSlot + 2);

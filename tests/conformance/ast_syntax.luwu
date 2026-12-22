@@ -759,4 +759,18 @@ do
     assert(suffixof("7i") == "i")
 end
 
+-- a name for a nested declaration is the one written, not its path
+do
+    const source = "trait Status\n    class Done end\n    function finish(self)\n        const made: Done = Done()\n        return made\n    end\nend"
+    const doc = ast.parse(source):expect("parses")
+    const call = doc:query(ast.Call):first()
+    assert(call is ast.Call and call.callee is ast.Identifier)
+    assert(call.callee.name == "Done")
+    const reference = doc:query(ast.TypeReference):first()
+    assert(reference is ast.TypeReference and reference.name == "Done")
+
+    call.callee.name = "Finished"
+    assert(string.find(doc:source(), "const made: Done = Finished()", 1, true))
+end
+
 return "OK"
