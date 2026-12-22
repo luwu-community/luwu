@@ -314,6 +314,13 @@ struct CostModel
                 lists.back() += ac.model == 0 ? Cost(1) : ac;
             }
         }
+        else if (AstStatOkAssign* okAssign = node->as<AstStatOkAssign>())
+        {
+            assign(okAssign->var);
+
+            // Luwu ok operators: the test and its jump, and an extra table operation when lhs isn't a local
+            lists.back() += okAssign->var->is<AstExprLocal>() ? 2 : 4;
+        }
         else if (AstStatCompoundAssign* compound = node->as<AstStatCompoundAssign>())
         {
             assign(compound->var);
@@ -580,6 +587,24 @@ struct CostModel
         {
             // Luwu try expressions: wrapping the value and jumping over the handler
             return model(index, children.take(expr->expr)) + 3;
+        }
+        // Luwu ok operators: OKTEST and a jump, and a chain's move to its target
+        else if (AstExprOkStep* expr = node->as<AstExprOkStep>())
+        {
+            return model(index, children.take(expr->expr)) + 2;
+        }
+        else if (AstExprOkTest* expr = node->as<AstExprOkTest>())
+        {
+            return model(index, children.take(expr->expr)) + 1;
+        }
+        else if (AstExprOkChain* expr = node->as<AstExprOkChain>())
+        {
+            return model(index, children.take(expr->expr)) + 1;
+        }
+        else if (AstExprOkCoalesce* expr = node->as<AstExprOkCoalesce>())
+        {
+            Cost left = model(index, children.take(expr->left));
+            return left + model(index, children.take(expr->right)) + 2;
         }
         else
         {

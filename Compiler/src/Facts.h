@@ -68,6 +68,11 @@ struct NodeKinds
     X(AstExprMatch) \
     X(AstExprTableComprehension) \
     X(AstExprTry) \
+    X(AstExprOkStep) \
+    X(AstExprOkTest) \
+    X(AstExprOkChain) \
+    X(AstExprOkCoalesce) \
+    X(AstStatOkAssign) \
     X(AstExprError) \
     X(AstStatBlock) \
     X(AstStatIf) \
@@ -174,6 +179,10 @@ using OrdinaryNodeKinds = NodeKinds<
     AstExprMatch,
     AstExprTableComprehension,
     AstExprTry,
+    AstExprOkStep,
+    AstExprOkTest,
+    AstExprOkChain,
+    AstExprOkCoalesce,
     AstExprError,
     AstStatBlock,
     AstStatIf,
@@ -198,6 +207,7 @@ using OrdinaryNodeKinds = NodeKinds<
     AstStatGive,
     AstStatComprehensionItem,
     AstStatMatch,
+    AstStatOkAssign,
     AstStatError>;
 
 // Joins node kind lists: `Concat<A, B>` lists the kinds of both
