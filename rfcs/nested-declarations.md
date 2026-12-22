@@ -112,18 +112,17 @@ local pair: Result<string>.Pair<number> = { first = "a", second = 2 }
 
 A `type Name = T` line in a class or trait body declares a member type. It takes `public` or `private` under the class's
 all-or-none rule for access specifiers, and a `private` member type can only be named inside the class. In the body, a member
-type is written `Self.Name`, the way runtime members are always qualified: a bare `Name` is an error that suggests `Self.Name`.
-Outside the class it's `Player.Name`.
+type is written `Name` or `Self.Name` (see [Names in a body](#names-in-a-body)). Outside the class it's `Player.Name`.
 
 ```luwu
 class Player(
-    public const id: Self.UserId,
-    private gold: Self.Gold = 0
+    public const id: UserId,
+    private gold: Gold = 0
 )
     public type UserId = number
     private type Gold = number
 
-    public function rich(self): Self.Gold
+    public function rich(self): Gold
         return self.gold
     end
 end
@@ -134,10 +133,52 @@ const players_by_id: { [Player.UserId]: Player } = {}
 `const type` is a syntax error: types are always immutable. A member type's placement is `own` unless it says otherwise. In a
 class every placement means the class. In a trait an `own` member type stays on the trait (`Health.Points`), and a `static` or
 `shared` one is also a member type of each class that implements the trait (`Npc.Max`), the same classes a runtime member
-with that placement reaches.
+with that placement reaches. The implementing class's code writes it as `Self.Max`.
 
 A generic class's member types use the class's generic parameters: a `type Item = { inner: T }` in `Box<T>` is
 `Box<number>.Item` outside the class.
+
+### Names in a body
+
+Code in a class, trait or enum body can name the types, classes, traits and enums declared in that body without the path to
+them. That includes the code of the classes nested in it, trait lists, type annotations and default values:
+
+```luwu
+trait Status
+    associated enum Markers
+        trait Blocked end
+        trait Complete end
+    end
+
+    variant enum WaitingOn needs Markers.Blocked
+        associated class Manager end
+        associated class Director end
+        type Whom = Manager | Director
+        variant class Approval(who: Whom) end
+    end
+
+    variant class Finished implements Markers.Complete end
+
+    function is_complete(self): boolean
+        return self implements Markers.Complete
+    end
+end
+```
+
+A name means the closest declaration around the code that uses it. A local declared inside the body comes first, then the
+body's declarations, then those of each body around it, and then the module's names. The order of declarations in a body
+doesn't matter, except that a trait has to be declared above the classes that implement it.
+
+The names stop at the end of the body. A class that implements `Status` somewhere else writes `Status.Markers.Complete`.
+
+**Only declarations can be named this way.** Fields and functions still need `self.`, `Self.` or the class's name, and
+`static` functions do too. Adding a `static function find` to a class can't change what a call to `find(x)` in the class does.
+
+A class's `implements` or `needs` list can't use the declarations in the class's body, because the class needs its traits
+before its body runs. `Self` is an error in those lists for the same reason.
+
+The `NestedShadow` lint warns about a nested declaration that hides a class, type or variable declared around it. You can turn
+it off with `--!nolint NestedShadow` when that's intentional.
 
 ### Classes and traits in classes and traits
 
@@ -150,7 +191,7 @@ class belongs to no object of the outer class.
 
 ```luwu
 class List
-    private head: List.Node? = nil
+    private head: Node? = nil
 
     public class Node(public value: number)
     end
@@ -159,7 +200,7 @@ class List
     end
 
     public function push(self, value: number)
-        self.head = List.Node(value)
+        self.head = Node(value)
     end
 end
 ```
@@ -203,13 +244,13 @@ infers the outer class's parameters from its arguments.
 
 ```luwu
 class List<T>
-    public class Node(public value: T, public next: List<T>.Node?)
+    public class Node(public value: T, public next: Node?)
     end
 
-    public head: Self.Node? = nil
+    public head: Node? = nil
 
     public function push(self, value: T)
-        self.head = List.Node(value, self.head)
+        self.head = Node(value, self.head)
     end
 end
 
@@ -333,6 +374,10 @@ bound under its outer type's qualified name (`Response.Success`), a module's exp
 requiring module binds them under the module's name (`m.Response`). `AstTypeReference` has a chain of qualifiers, each of
 which can carry type arguments.
 
+The parser works out what a name in a body means when the body ends (`Parser::resolveBodyNames`). It gives an expression the
+qualified name (`AstExprGlobal::name`) next to the written one (`writtenName`), and a type the qualified name of its first part
+(`AstTypeReference::nestedName`), so the compiler and the type checker agree on every name.
+
 ## C API
 
 Nothing yet. An embedder that wants to walk nested classes reads `class.parent` and `class.children` through the library.
@@ -354,6 +399,9 @@ before a member.
   (`type .{Animal} = Response.Success`) is the planned way to name it shorter.
 
 ## Alternatives
+
+- **Naming members through `Self` only.** This was the first design. Paths like `Status.WaitingOn.Manager` repeated in every trait
+  list and annotation made nested enums hard to read, and `Self` can't name a declaration of a body further out.
 
 - **Declarations standing for themselves inside a type** (`| type Success = { ... }` as a union arm, `err: type Reason = ...`).
   They read badly once nested, and Luwu doesn't use declarations as values elsewhere.

@@ -11552,7 +11552,7 @@ TEST_CASE_FIXTURE(Fixture, "nested_declaration_parse_errors")
     );
     matchParseError(
         "class P(gold: type Gold = number) end",
-        "Declare 'Gold' in the class body and write 'Self.Gold' here: types can't be declared at a parameter's type"
+        "Declare 'Gold' in the class body and write 'Gold' here: types can't be declared at a parameter's type"
     );
     matchParseError(
         "local x: type X = number",
@@ -11679,6 +11679,21 @@ TEST_CASE_FIXTURE(Fixture, "enum_and_variant_errors")
     matchParseError(
         "trait T\n    associated enum Markers\n        trait Ready end\n    end\n    variant class A implements T.Markers end\nend",
         "'A' can't implement enum 'Markers': only the variants declared in its body can"
+    );
+    // the enum named by scope
+    matchParseError(
+        "trait T\n    associated enum E\n        class A implements E end\n    end\nend", "Remove 'E' from this list: a variant of enum 'E' implements it already"
+    );
+    matchParseError(
+        "trait T\n    associated class A implements Self.B end\n    associated trait B end\nend",
+        "Write the trait's name without 'Self' here: 'Self' can't be used in an 'implements' list"
+    );
+    matchParseError(
+        "trait T\n    associated class A implements B end\n    associated trait B end\nend",
+        "Move this class below trait 'T.B' (line 3): class 'T.A' relies on 'T.B' being fully initialized before its declaration"
+    );
+    matchParseError(
+        "class T\n    class A end\n    function f() A = 1 end\nend", "'A' refers to a class and cannot be used as a variable name (defined on line 2)"
     );
     matchParseError("enum E variant associated class A end end", "Remove 'associated': this member is already 'variant'");
     matchParseError("enum E own variant const Short = class A end end", "Write 'variant own const' instead: " + std::string("modifiers go in the order expect, 'class to implement' or 'trait to implement', public or private, variant or associated, scoped, shared, static or own, final, const"));
