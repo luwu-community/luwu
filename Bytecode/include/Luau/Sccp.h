@@ -915,6 +915,12 @@ struct Sccp
 
                 if (isConstNumber(rhsLat) && lhsLat.kind == Constness::NotAConstant)
                 {
+                    // Luwu: POWK multiplies or takes a square root for these exponents. The result can differ from POW's pow().
+                    // Upstream converts all three.
+                    double exponent = impl->asNumber(*rhsLat.constant);
+                    if (inst->op == LOP_POW && (exponent == 0.5 || exponent == 2.0 || exponent == 3.0))
+                        continue;
+
                     // can fold this to a <ARITH>K variant
                     nonConstantOp = lhs;
                     constantK = rhsLat;
