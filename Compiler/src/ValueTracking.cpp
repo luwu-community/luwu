@@ -43,6 +43,7 @@ struct ValueFacts
         AstExprMatchPattern,
         AstExprMatch,
         AstExprTableComprehension,
+        AstExprTry,
         AstExprError,
         AstStatBlock,
         AstStatIf,
