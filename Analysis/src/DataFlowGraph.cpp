@@ -1011,9 +1011,11 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatClass* d)
     LUAU_ASSERT(FFlag::LuwuClasses);
     DefId def = defArena->freshCell(d->name, d->name->location);
 
+    // Luwu Tags (rfcs/tags.md): a tag declared in a function or block binds a local, and a class its global name
+    Symbol name = d->isLocalTag ? Symbol{d->name} : Symbol{d->name->name};
     graph.localDefs[d->name] = def;
-    currentScope()->bindings[d->name->name] = def;
-    captures[d->name->name].allVersions.push_back(def);
+    currentScope()->bindings[name] = def;
+    captures[name].allVersions.push_back(def);
 
     visitClassShape(d);
 

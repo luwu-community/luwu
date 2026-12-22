@@ -290,6 +290,29 @@ print(Shape.Circle(2) implements Shape) -- true
 print(class.parent(Shape.Circle) == Shape) -- true
 ```
 
+A tag declared in an enum's body is a variant too. `tag Working` is a value rather than a class: it implements the enum, and you can call the
+enum's functions on it without creating an object.
+
+```luwu
+enum Status
+    tag Working
+    tag Done
+    tag class Failed(reason: string) end
+
+    function finished(self): boolean
+        return self ~= Status.Working
+    end
+end
+
+print(Status.Done:finished()) -- true
+print(Status.Done implements Status) -- true
+print(class.parent(Status.Done) == Status) -- true
+```
+
+A tag has nowhere to store a field for each value. An enum whose fields are stored in each value therefore can't have tags as variants. Outside an
+enum, write `tag Idle implements Named` at the top level of a file to give a tag a trait's functions. Every tag in a comma list gets the traits
+written after the last name: in `tag Idle, Busy implements Named`, both tags implement `Named`.
+
 Write `associated` before a class, trait or enum in an enum's body to make it a namespace member instead of a variant.
 In a trait's body it's the other way round: a nested declaration is a namespace member unless it's written `variant`.
 Once any declaration in a body is written `variant` or `associated`, every class, trait and enum declared there has to say
@@ -339,8 +362,8 @@ variant's.
 
 Two functions are added to the `class` library:
 
-- `class.parent(C)` returns the class or trait `C` is declared in, or `nil` for a class declared at the top level.
-- `class.children(C, include_private: boolean?)` returns the classes and traits declared in `C`'s body, in declaration order.
+- `class.parent(C)` returns the class or trait that the class, trait or tag `C` is declared in, or `nil` for one declared at the top level.
+- `class.children(C, include_private: boolean?)` returns the classes, traits and tags declared in `C`'s body, in declaration order.
   Private ones are left out unless `include_private` is `true`, which only code inside `C` may pass: anywhere else
   the call raises, so a private class is as hidden from reflection as a private field.
 
@@ -395,7 +418,7 @@ before a member.
 - Member types of a trait from another module, and of a generic trait, reaching the classes that implement it.
 - Editor support in luwu-lsp: completion after `Response.`, hover, go to definition and highlighting.
 - An `internal` access specifier for members shared with the classes nested in a class.
-- Exhaustive `match` over an enum's variants, and tags as variants (`tag Misuse` in an enum body) once `tags` is merged.
+- Exhaustive `match` over an enum's variants.
 
 ## Prior art
 

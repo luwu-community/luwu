@@ -4,6 +4,7 @@
 #include "linteger.h"
 
 #include "lstate.h"
+#include "ltag.h"
 #include "lstring.h"
 #include "ltable.h"
 #include "lgc.h"
@@ -812,8 +813,6 @@ static int luauF_type(lua_State* L, StkId res, TValue* arg0, int nresults, StkId
     if (nparams >= 1 && nresults <= 1)
     {
         int tt = ttype(arg0);
-        if (tt == LUA_TSYMNONE)
-            return -1;
 
         TString* ttname = L->global->ttname[tt];
 
@@ -1165,7 +1164,8 @@ static int luauF_format(lua_State* L, StkId res, TValue* arg0, int nresults, Stk
 
 static int luauF_class_isinstance(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
 {
-    if (nparams >= 2 && nresults <= 1 && ttisclass(args))
+    // Luwu Tags (rfcs/tags.md): tags take the library's path (luaY_isinstance)
+    if (nparams >= 2 && nresults <= 1 && ttisclass(args) && !ttistag(arg0))
     {
         setbvalue(res, ttisobject(arg0) && objectvalue(arg0)->lclass == classvalue(args));
         return 1;
@@ -1421,7 +1421,8 @@ static int luauF_integercast(lua_State* L, StkId res, TValue* arg0, int nresults
 
 static int luauF_class_of(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
 {
-    if (nparams >= 1 && nresults <= 1)
+    // Luwu Tags (rfcs/tags.md): tags take the library's path (luaY_pushdeclaration)
+    if (nparams >= 1 && nresults <= 1 && !ttistag(arg0))
     {
         if (ttisobject(arg0))
         {
@@ -1463,6 +1464,13 @@ static int luauF_payloadconstruct(lua_State* L, StkId res, TValue* arg0, int nre
     LuauClass* classdef = L->global->builtinclasses[Kind];
     if (!classdef || nresults > 1 || nparams < 1)
         return -1;
+
+    // Luwu Tags (rfcs/tags.md): a tag class's value is a tag holding the first argument
+    if (classdef->tagid >= 0)
+    {
+        luaY_settag(L, res, classdef->tagid, arg0);
+        return 1;
+    }
 
     if (luaC_needsGC(L))
         return -1; // we can't call luaC_checkGC so fall back to C implementation
