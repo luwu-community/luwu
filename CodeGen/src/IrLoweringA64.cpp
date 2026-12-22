@@ -2469,13 +2469,17 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         emitUpdateBase(build);
         break;
     case IrCmd::GET_UPVALUE:
+    case IrCmd::GET_CLOSURE_UPVALUE:
     {
         inst.regA64 = regs.allocReg(KindA64::q, index);
 
         RegisterA64 temp1 = regs.allocTemp(KindA64::x);
         RegisterA64 temp2 = regs.allocTemp(KindA64::w);
 
-        build.add(temp1, rClosure, uint16_t(offsetof(Closure, l.uprefs) + sizeof(TValue) * vmUpvalueOp(OP_A(inst))));
+        bool ownUpvalue = inst.cmd == IrCmd::GET_UPVALUE;
+        RegisterA64 closure = ownUpvalue ? rClosure : regOp(OP_A(inst));
+        unsigned upvalueIndex = ownUpvalue ? vmUpvalueOp(OP_A(inst)) : uintOp(OP_B(inst));
+        build.add(temp1, closure, uint16_t(offsetof(Closure, l.uprefs) + sizeof(TValue) * upvalueIndex));
 
         // uprefs[] is either an actual value, or it points to UpVal object which has a pointer to value
         Label skip;

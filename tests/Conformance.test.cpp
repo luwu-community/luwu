@@ -1538,6 +1538,45 @@ static std::string repeatLine(const char* line, int count)
     return result;
 }
 
+TEST_CASE("RuntimeInliningUpvalues")
+{
+    ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
+    ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true};
+
+    bool wasInlining = runtimeInlining;
+    bool wasCodegen = codegen;
+    runtimeInlining = true;
+
+    SUBCASE("Interpreted")
+    {
+        codegen = false;
+    }
+    SUBCASE("Native")
+    {
+        codegen = true;
+    }
+
+    runConformance(
+        "runtime_inlining_upvalues.luau",
+        [](lua_State* L)
+        {
+            lua_pushcfunction(
+                L,
+                [](lua_State* L)
+                {
+                    lua_pushboolean(L, static_cast<const Closure*>(lua_topointer(L, 1))->l.p->deoptimized != nullptr);
+                    return 1;
+                },
+                "has_inlined_version"
+            );
+            lua_setglobal(L, "has_inlined_version");
+        }
+    );
+
+    runtimeInlining = wasInlining;
+    codegen = wasCodegen;
+}
+
 TEST_CASE("RuntimeInliningLongJump")
 {
     ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};

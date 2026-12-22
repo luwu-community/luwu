@@ -553,6 +553,9 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
     case LOP_GETUPVAL:
         translateInstGetUpval(*this, pc, i);
         break;
+    case LOP_GETCLOSUREUPVAL:
+        translateInstGetClosureUpval(*this, pc, i);
+        break;
     case LOP_SETUPVAL:
         translateInstSetUpval(*this, pc, i);
         break;

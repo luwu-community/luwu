@@ -1131,6 +1131,17 @@ void translateInstGetUpval(IrBuilder& build, const Instruction* pc, int pcpos)
     build.inst(IrCmd::STORE_TVALUE, build.vmReg(ra), value);
 }
 
+void translateInstGetClosureUpval(IrBuilder& build, const Instruction* pc, int pcpos)
+{
+    int ra = LUAU_INSN_A(*pc);
+    int rb = LUAU_INSN_B(*pc);
+    int up = LUAU_INSN_C(*pc);
+
+    IrOp closure = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
+    IrOp value = build.inst(IrCmd::GET_CLOSURE_UPVALUE, closure, build.constUint(up));
+    build.inst(IrCmd::STORE_TVALUE, build.vmReg(ra), value);
+}
+
 void translateInstSetUpval(IrBuilder& build, const Instruction* pc, int pcpos)
 {
     int ra = LUAU_INSN_A(*pc);

@@ -644,6 +644,11 @@ enum class IrCmd : uint8_t
     // A: UPn
     GET_UPVALUE,
 
+    // Load an upvalue of another function
+    // A: pointer (Closure)
+    // B: unsigned int (upvalue index)
+    GET_CLOSURE_UPVALUE,
+
     // Store TValue into a function upvalue
     // A: UPn
     // B: TValue

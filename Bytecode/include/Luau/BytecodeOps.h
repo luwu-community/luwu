@@ -332,6 +332,15 @@ struct BcCmpProto : public BcInstHelper<VmConst, BcCmpProto<VmConst>>
 };
 
 template<typename VmConst = BcVmConst>
+struct BcGetClosureUpval : public BcInstHelper<VmConst, BcGetClosureUpval<VmConst>>
+{
+    static const LuauOpcode opcode = LOP_GETCLOSUREUPVAL;
+
+    BC_OP(Closure, 0)
+    INT_IMM(Index, 1)
+};
+
+template<typename VmConst = BcVmConst>
 struct BcSetList : public BcInstHelper<VmConst, BcSetList<VmConst>>
 {
     static const LuauOpcode opcode = LOP_SETLIST;

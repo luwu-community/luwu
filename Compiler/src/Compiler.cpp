@@ -725,6 +725,10 @@ struct Compiler
             protoflags |= LPF_INLINABLE;
             costModel = modelCost(func->body, func->args.data, func->args.size, builtins, constants);
         }
+        else if (isInlinable)
+        {
+            protoflags |= LPF_INLINABLE_WITH_UPVALUES;
+        }
 
         uint32_t instructionCount = uint32_t(bytecode.getInstructionCount());
         bytecode.endFunction(uint8_t(stackSize), uint8_t(upvals.size()), protoflags, costModel);

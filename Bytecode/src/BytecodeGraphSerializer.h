@@ -686,6 +686,10 @@ struct BytecodeGraphSerializer
             bcb.emitAux(getVmConstInputAux(insn, 4));
             break;
 
+        case LOP_GETCLOSUREUPVAL:
+            bcb.emitABC(LOP_GETCLOSUREUPVAL, getRegister(insnOp), getRegInput(insn, 0), getImmInt(insn, 1));
+            break;
+
         case LOP_GETOBJECTMEMBER:
             bcb.emitABC(LOP_GETOBJECTMEMBER, getRegister(insnOp), getRegInput(insn, 0), 0);
             bcb.emitAux(getImmInt(insn, 1));

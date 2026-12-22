@@ -258,6 +258,8 @@ const char* getLuauOpcodeName(LuauOpcode cmd)
         return "GETOBJECTMEMBER";
     case LOP_SETOBJECTMEMBER:
         return "SETOBJECTMEMBER";
+    case LOP_GETCLOSUREUPVAL:
+        return "GETCLOSUREUPVAL";
     default:
         LUAU_ASSERT(!"Unsupported opcode");
         return "unknown";

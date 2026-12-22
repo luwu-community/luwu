@@ -340,6 +340,7 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::CONCAT:
         return IrValueKind::None;
     case IrCmd::GET_UPVALUE:
+    case IrCmd::GET_CLOSURE_UPVALUE:
         return IrValueKind::Tvalue;
     case IrCmd::SET_UPVALUE:
     case IrCmd::CHECK_TAG:

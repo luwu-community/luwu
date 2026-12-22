@@ -226,4 +226,27 @@ do
     end
 end
 
+-- an inlined function that constructs an object of a class it captured
+class Ticket(public const id: number)
+    public function sum_of_ids(self, count: number): number
+        const make = function(id: number)
+            const ticket = Ticket(id)
+            return ticket
+        end
+
+        local sum = 0
+        for id = 1, count do
+            sum += make(id).id
+        end
+        return sum
+    end
+end
+
+do
+    const ticket = Ticket(1)
+    for _ = 1, 3 do
+        assert(ticket:sum_of_ids(100) == 5050)
+    end
+end
+
 return "OK"

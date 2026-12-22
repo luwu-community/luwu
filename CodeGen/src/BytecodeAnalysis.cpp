@@ -1606,6 +1606,15 @@ static void analyzeBytecodeTypesPass(
                 // The next call can belong to the body inlined after this guard instead of the NAMECALL
                 knownNextCallResult = LBC_TYPE_ANY;
                 break;
+            case LOP_GETCLOSUREUPVAL:
+            {
+                int ra = LUAU_INSN_A(*pc);
+
+                bcType.a = LBC_TYPE_FUNCTION;
+                regTags[ra] = LBC_TYPE_ANY;
+                bcType.result = regTags[ra];
+                break;
+            }
             case LOP_GETOBJECTMEMBER:
             {
                 // Luwu Classes (rfcs/classes): the member's type is unknown here, like GETTABLEKS's result
@@ -1698,6 +1707,7 @@ static void visitBytecodeRegWrites(const IrFunction& function, const std::vector
     case LOP_MINUS:
     case LOP_LENGTH:
     case LOP_GETOBJECTMEMBER:
+    case LOP_GETCLOSUREUPVAL:
         visit(ra, function.bcTypes[pc].result);
         break;
     case LOP_NEWOBJECT:

@@ -524,10 +524,8 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
     if (callerProto->optimized != nullptr)
         return nullptr;
 
-    if ((targetProto->flags & LPF_INLINABLE) == 0)
+    if ((targetProto->flags & (LPF_INLINABLE | LPF_INLINABLE_WITH_UPVALUES)) == 0)
         return nullptr;
-
-    LUAU_ASSERT(target->nupvalues == 0);
 
     // recursive inlining is not supported yet.
     if (targetProto->funid == callerProto->funid)
@@ -557,6 +555,10 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
         return nullptr;
 
     if (callerProto->sizecode > FInt::LuauJitInlineTooLongFunSize || targetProto->sizecode > FInt::LuauJitInlineTooLongFunSize)
+        return nullptr;
+
+    // the compiler computes no cost for a function that reads upvalues
+    if ((targetProto->flags & LPF_INLINABLE_WITH_UPVALUES) != 0 && targetProto->sizecode > FInt::LuauJitInlineSmallFunSize)
         return nullptr;
 
     auto callerGraph = buildGraphFromProto(callerProto, pc);

@@ -2006,6 +2006,7 @@ void BytecodeBuilder::validateInstructions() const
             LUAU_ASSERT((insns[i + 1] & ~(0xffu | LBC_JUMPXISA_JUMPIFINSTANCE | LBC_JUMPXISA_CHECKCLASS)) == 0);
             break;
 
+        case LOP_GETCLOSUREUPVAL:
         case LOP_GETOBJECTMEMBER:
         case LOP_SETOBJECTMEMBER:
             VREG(LUAU_INSN_A(insn));
@@ -2143,7 +2144,8 @@ void BytecodeBuilder::validateVariadic() const
             // variadic sequence since they are never executed if FASTCALL does anything, so it's okay to skip their validation until CALL
             // (we can't simply start a variadic sequence here because that would trigger assertions during linked CALL validation)
         }
-        else if (op == LOP_CLOSEUPVALS || op == LOP_NAMECALL || op == LOP_GETIMPORT || op == LOP_MOVE || op == LOP_GETUPVAL || op == LOP_GETGLOBAL ||
+        else if (op == LOP_CLOSEUPVALS || op == LOP_NAMECALL || op == LOP_GETIMPORT || op == LOP_MOVE || op == LOP_GETUPVAL || op == LOP_GETCLOSUREUPVAL ||
+                 op == LOP_GETGLOBAL ||
                  op == LOP_GETTABLEKS || op == LOP_COVERAGE)
         {
             // instructions inside a variadic sequence must be neutral (can't change L->top)
@@ -2808,6 +2810,10 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
             (*code & LBC_JUMPXISA_JUMPIFINSTANCE) ? "" : " NOT",
             (*code & LBC_JUMPXISA_CHECKCLASS) ? " CHECKCLASS" : ""
         );
+        break;
+
+    case LOP_GETCLOSUREUPVAL:
+        formatAppend(result, "GETCLOSUREUPVAL R%d R%d %d\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), LUAU_INSN_C(insn));
         break;
 
     case LOP_GETOBJECTMEMBER:

@@ -30,7 +30,6 @@ struct CallInliner
     uint32_t callerInstSizeBeforeInline = 0;
     uint32_t callerVmConstSizeBeforeInline = 0;
     uint32_t callerProtoSizeBeforeInline = 0;
-    uint32_t callerUpValSizeBeforeInline = 0;
     uint32_t callerFeedbackSlotSizeBeforeInline = 0;
 
     std::vector<BcOp> returnOps;
@@ -115,6 +114,22 @@ struct CallInliner
         caller.instOp(splitOp).block = insnBlock.op;
 
         return {prevBlock, nextBlock};
+    }
+
+    // An inlined body can read the upvalues of the called closure. It can't assign them or share them with a new closure.
+    bool readsUpvaluesOnly()
+    {
+        for (const BcInst& inst : target.instructions)
+        {
+            if (inst.op == LOP_SETUPVAL)
+                return false;
+
+            for (BcOp op : inst.ops)
+                if (op.kind == BcOpKind::VmUpvalue && inst.op != LOP_GETUPVAL)
+                    return false;
+        }
+
+        return true;
     }
 
     bool followsNamecallUdata()
@@ -214,18 +229,6 @@ struct CallInliner
     {
         LUAU_ASSERT(targetProtoOp.kind == BcOpKind::VmProto);
         return BcOp{BcOpKind::VmProto, callerProtoSizeBeforeInline + targetProtoOp.index};
-    }
-
-    void allocateUpValues()
-    {
-        callerUpValSizeBeforeInline = caller.nups;
-        caller.nups += target.nups;
-    }
-
-    BcOp mapUpValueOp(BcOp targetUpval)
-    {
-        LUAU_ASSERT(targetUpval.kind == BcOpKind::VmUpvalue);
-        return BcOp{BcOpKind::VmUpvalue, callerUpValSizeBeforeInline + targetUpval.index};
     }
 
     void findTargetCallProjections()
@@ -471,7 +474,8 @@ struct CallInliner
         case BcOpKind::VmProto:
             return mapProtoOp(targetOp);
         case BcOpKind::VmUpvalue:
-            return mapUpValueOp(targetOp);
+            LUAU_ASSERT(!"GETUPVAL is replaced by migrateInstructions");
+            return targetOp;
         default:
             return targetOp;
         }
@@ -581,7 +585,15 @@ struct CallInliner
             callerInst->block = mapBlockOp(targetInst->block);
             callerInst->line = call->line;
 
-            if (target.is_vararg && isMultiConsumer(target, targetInst) && isGetVarArg(targetInst->ops.back()))
+            if (targetInst->op == LOP_GETUPVAL)
+            {
+                // the called closure stays in its register for the whole inlined body
+                callerInst->op = LOP_GETCLOSUREUPVAL;
+                BcGetClosureUpval<VmConst> load = caller.template as<BcGetClosureUpval<VmConst>>(callerInsnOp);
+                load.setClosure(call.Target());
+                load.setIndex(targetInst->ops[0].index);
+            }
+            else if (target.is_vararg && isMultiConsumer(target, targetInst) && isGetVarArg(targetInst->ops.back()))
             {
                 for (BcOp inp : targetInst->ops)
                 {
@@ -661,7 +673,6 @@ struct CallInliner
         allocateVmConsts();
         allocateFeedbackSlots();
         allocateProtos();
-        allocateUpValues();
     }
 
     void setFallthrough(BcEdges& edges, BcOp entry)
@@ -707,8 +718,7 @@ struct CallInliner
         if (call.ParamCount() < 0 || call.ReturnCount() < 0)
             return false;
 
-        // inlining of upvalues is not supported yet
-        if (target.nups > 0)
+        if (!readsUpvaluesOnly())
             return false;
 
         // the VM runs NAMECALLUDATA and the call after it as one step, so a guard can't go between them

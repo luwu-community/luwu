@@ -820,6 +820,7 @@ struct Sccp
         case LOP_LOADB:
         case LOP_LOADNIL:
         case LOP_GETUPVAL:
+        case LOP_GETCLOSUREUPVAL:
             return true;
         default:
             return false;
