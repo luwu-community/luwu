@@ -187,8 +187,13 @@ only place a class declaration can follow `=`.
 
 A class's name never includes the classes it's nested in: error messages and hovers print `Node`, not `List.Node`.
 
-**Private means private.** Nesting gives no private access in either direction: `List`'s code can't read `List.Cache`'s private
-fields, `List.Cache`'s code can't read `List`'s, and two classes nested in `List` can't read each other's. An `internal` access
+**A `private` nested class can be used by all code in the body it's declared in.** `private class Cache` in `List` hides
+`List.Cache` from code outside `List`. `List`'s functions and field values can use it, and so can the other classes nested in
+`List`, in their code and in their `implements` lists. A trait's functions can use the trait's private nested classes in every
+class that implements the trait, but the code of an implementing class outside the trait can't.
+
+**Nesting gives no access to private fields and functions.** `List`'s code can't read `List.Cache`'s private fields,
+`List.Cache`'s code can't read `List`'s, and two classes nested in `List` can't read each other's. An `internal` access
 specifier for members shared across a class and the classes nested in it is planned, but not designed yet.
 
 A nested class uses the outer class's generic parameters through lexical scope, like a member type does, unless it declares

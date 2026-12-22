@@ -437,6 +437,8 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* c
     luaR_checkprivatemember(L, key, classdef, cl, offset);
 }
 
+static bool luaR_isdeclaredin(const LuauClass* classdef, const LuauClass* outer);
+
 void luaR_checkprivatemember(lua_State* L, const TValue* key, const LuauClass* classdef, const Closure* cl, uint32_t offset)
 {
     if ((classdef->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) == 0)
@@ -455,6 +457,11 @@ void luaR_checkprivatemember(lua_State* L, const TValue* key, const LuauClass* c
         return;
 
     if (luaR_closureownsprivateaccess(classdef, cl))
+        return;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a private nested class can be used by all code in the body
+    // it's declared in, so by the classes nested there too
+    if ((classdef->memberflags[offset] & LBC_CLASSMEMBER_NESTED) && luaR_isdeclaredin(cl->l.p->ownerclass, classdef))
         return;
 
     luaG_privateaccesserror(L, key, classdef->name);

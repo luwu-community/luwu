@@ -1684,6 +1684,26 @@ void ConstraintGenerator::prototypeClassMemberTypes(
             scope->privateMemberTypes.insert(member->qualifiedName);
     }
 
+    // The private types are bound in this class's scope, which the scopes of the classes nested in it aren't inside. All
+    // code in the body can name them, so each of those scopes gets them too.
+    std::unordered_map<Name, std::unordered_map<Name, TypeFun>>& bodyTypes = (*defnScope)->importedTypeBindings;
+    if (auto privateTypes = bodyTypes.find(className); privateTypes != bodyTypes.end())
+    {
+        std::vector<AstStatClass*> outers{classDecl};
+        for (size_t i = 0; i < outers.size(); ++i)
+        {
+            for (const AstClassNestedDeclaration& nested : outers[i]->nestedDeclarations)
+            {
+                if (!nested.classDecl)
+                    continue;
+
+                outers.push_back(nested.classDecl);
+                if (ScopePtr* nestedScope = astClassDefiningScopes.find(nested.classDecl))
+                    (*nestedScope)->importedTypeBindings[className] = privateTypes->second;
+            }
+        }
+    }
+
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits a trait declares `static`, `shared`
     // or with `classes` in their pattern are member types of the classes implementing it too. Only a trait from this module
     // that has no generics gives them yet.

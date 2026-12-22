@@ -466,6 +466,11 @@ std::optional<std::string> describeOptionalOperands(TypeId left, std::optional<T
  */
 bool isInsideClassDeclaration(const ExternType* cls, const ModuleName& moduleName, const Location& location);
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): whether code at `location` may read `prop`, a private member of
+// `cls`. Only the class's code may, except that a private nested class is for all code in the body it's declared in, the
+// classes nested there included.
+bool canReadPrivateMember(const ExternType* cls, const Property& prop, const ModuleName& moduleName, const Location& location);
+
 /**
  * Luwu Classes (rfcs/classes): "object", "class" or "trait" when `ty` is an object, a class value or a trait value
  * (or one of those roots itself), and nullptr for anything else. These are the words `type` and `typeof` answer at

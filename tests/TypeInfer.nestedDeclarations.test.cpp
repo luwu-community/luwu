@@ -661,6 +661,66 @@ trait Reshaped needs Shape end
     CHECK_EQ(result.errors[2].location.begin.line, 15);
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a private nested class is for all code in the body it's declared
+// in. The nested classes' private fields are still only for their own code.
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "private_nested_classes_are_readable_in_the_enclosing_body")
+{
+    CheckResult inside = check(R"(
+trait Status
+    private associated trait Ready end
+    private associated class Key(public n: number, private secret: number) end
+    public variant class Idle() implements Status.Ready
+        public function key(): Status.Key
+            return Status.Key(1, 2)
+        end
+    end
+    public variant class Busy(public key = Status.Key(1, 2)) end
+    public variant enum Waiting
+        class Deep(key: Status.Key, count: Status.Count) end
+    end
+    private type Count = number
+end
+    )");
+    LUAU_REQUIRE_NO_ERRORS(inside);
+
+    CheckResult type = check(R"(
+trait Status
+    private associated class Key(public n: number) end
+    public variant class Idle() end
+end
+class Outsider(key: Status.Key) implements Status end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, type);
+    CHECK(get<UnknownSymbol>(type.errors[0]));
+
+    CheckResult outside = check(R"(
+trait Status
+    private associated class Key(public n: number, private secret: number) end
+    private hidden: number = 1
+    public variant class Idle()
+        public function secret(): number
+            return Status.Key(1, 2).secret
+        end
+        public function hidden_of(status: Status): number
+            return status.hidden
+        end
+    end
+    public function shown(self): number
+        return self.hidden
+    end
+end
+class Outsider() implements Status
+    public function reach(): unknown
+        return Status.Key
+    end
+end
+print(Status.Key)
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(4, outside);
+    for (const TypeError& error : outside.errors)
+        CHECK(get<PrivatePropertyAccess>(error));
+}
+
 // Luwu Enums (rfcs/nested-declarations.md): a field or parameter whose default is a variant can hold every variant
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_default_that_is_a_variant_gives_its_enum")
 {
