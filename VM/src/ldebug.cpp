@@ -17,6 +17,15 @@ LUAU_FASTFLAG(LuauCIProto)
 
 static const char* getfuncname(Closure* cl);
 
+// inlining at runtime replaces a function's proto, and new calls run the replacement
+static Proto* getlatestproto(Proto* p)
+{
+    while (p->optimized)
+        p = p->optimized;
+
+    return p;
+}
+
 static int currentpc(lua_State* L, CallInfo* ci)
 {
     if (FFlag::LuauCIProto)
@@ -539,7 +548,7 @@ void luaG_breakpoint(lua_State* L, Proto* p, int line, bool enable)
 
     for (int i = 0; i < p->sizep; ++i)
     {
-        luaG_breakpoint(L, p->p[i], line, enable);
+        luaG_breakpoint(L, getlatestproto(p->p[i]), line, enable);
     }
 }
 
@@ -636,7 +645,7 @@ static int getnextline(Proto* p, int line)
 
     for (int i = 0; i < p->sizep; ++i)
     {
-        int candidate = getnextline(p->p[i], line);
+        int candidate = getnextline(getlatestproto(p->p[i]), line);
 
         if (candidate == line)
             return line;
@@ -653,7 +662,7 @@ int lua_breakpoint(lua_State* L, int funcindex, int line, int enabled)
     const TValue* func = luaA_toobject(L, funcindex);
     api_check(L, ttisfunction(func) && !clvalue(func)->isC);
 
-    Proto* p = clvalue(func)->l.p;
+    Proto* p = getlatestproto(clvalue(func)->l.p);
 
     // set the breakpoint to the next closest line with valid instructions
     int target = getnextline(p, line);

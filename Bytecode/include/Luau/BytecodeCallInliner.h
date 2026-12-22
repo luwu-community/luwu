@@ -3,7 +3,7 @@
 
 #include "Luau/BytecodeGraph.h"
 #include "Luau/BytecodeOps.h"
-#include "Luau/DenseHash.h"
+#include "Luau/DenseHash2.h"
 
 #include <algorithm>
 #include <unordered_map>
@@ -25,29 +25,29 @@ struct CallInliner
     BcCallFB<VmConst> call;
     std::vector<BcOp> callParams;
     Reg targetReg;
-    uint32_t callerFbVecSize;
 
     uint32_t callerBlocksSizeBeforeInline = 0;
     uint32_t callerInstSizeBeforeInline = 0;
     uint32_t callerVmConstSizeBeforeInline = 0;
     uint32_t callerProtoSizeBeforeInline = 0;
     uint32_t callerUpValSizeBeforeInline = 0;
+    uint32_t callerFeedbackSlotSizeBeforeInline = 0;
 
     std::vector<BcOp> returnOps;
     std::unordered_set<BcOp, BcOpHash> callProjections;
     std::unordered_map<BcOp, std::vector<BcOp>, BcOpHash> varArgMoves;
+    std::vector<std::pair<BcOp, BcOp>> returnSites;
     // memoizes target-phi -> caller-phi so a target phi referenced both in a block's phi list and as
     // another phi's operand maps to a single caller phi. Without this, the operand reference would get
     // its own unanchored duplicate that SCCP never visits (it only visits phis listed in a block)
-    DenseHashMap<BcOp, BcOp, BcOpHash> mappedPhis{BcOp()};
+    DenseHashMap2<BcOp, BcOp, BcOpHash> mappedPhis;
 
-    CallInliner(BcFunction<VmConst>& caller, BcFunction<VmConst>& target, BcOp callOp, uint32_t callerFbVecSize)
+    CallInliner(BcFunction<VmConst>& caller, BcFunction<VmConst>& target, BcOp callOp)
         : caller(caller)
         , target(target)
         , call(caller.template as<BcCallFB<VmConst>>(callOp))
         , callParams(call.params())
         , targetReg(call.getOutReg())
-        , callerFbVecSize(callerFbVecSize)
     {
     }
 
@@ -117,32 +117,12 @@ struct CallInliner
         return {prevBlock, nextBlock};
     }
 
-    BcOp replaceNamecall(BcNamecall<VmConst> namecall, BcRef<BcBlock>& prevBlock)
+    bool followsNamecallUdata()
     {
-        // move LOP_NAMECALL to call block
-        namecall.prependTo(call->block);
-        prevBlock->ops.pop_back();
-        LUAU_ASSERT(targetReg == namecall.getOutReg());
-        Reg tableReg = namecall.getOutReg() + 1;
-
-        // and replace it with LOP_MOVE + LOP_GETTABLEKS
-        BcMove move = BcMove<VmConst>::create(caller);
-        move.setSrc(namecall.Table());
-        move.setOutReg(tableReg);
-        move.appendTo(prevBlock.op);
-
-        // GETTABLEKS can clobber original source register of NAMECALL and put a function closure there
-        // But MOVE target already has a table at this point.
-        namecall.setTable(move.op());
-
-        BcGetTableKS getTableKS = BcGetTableKS<VmConst>::create(caller);
-        getTableKS.setSource(move.op());
-        getTableKS.setHint(namecall.Hint());
-        getTableKS.setKey(namecall.Key().op.index);
-        getTableKS.setOutReg(targetReg);
-        getTableKS.appendTo(prevBlock.op);
-
-        return getTableKS.op();
+        const auto& ops = caller.blockOp(call->block).ops;
+        auto it = std::find(ops.begin(), ops.end(), call.op());
+        LUAU_ASSERT(it != ops.end());
+        return it != ops.begin() && caller.instOp(*std::prev(it)).op == LOP_NAMECALLUDATA;
     }
 
     void appendCmpProto(BcRef<BcBlock>& prevBlock, BcOp targetOp, uint32_t targetProtoId)
@@ -173,10 +153,29 @@ struct CallInliner
         caller.instructions.resize(callerInstSizeBeforeInline + target.instructions.size());
     }
 
+    uint32_t mapInstIndex(uint32_t index)
+    {
+        if (index == kInvalidInstIdx)
+            return kInvalidInstIdx;
+
+        return callerInstSizeBeforeInline + index;
+    }
+
     BcOp mapInstOp(BcOp targetInst)
     {
         LUAU_ASSERT(targetInst.kind == BcOpKind::Inst);
-        return BcOp{BcOpKind::Inst, callerInstSizeBeforeInline + targetInst.index};
+        return BcOp{BcOpKind::Inst, mapInstIndex(targetInst.index)};
+    }
+
+    uint32_t mapVmConstIndex(uint32_t index)
+    {
+        return callerVmConstSizeBeforeInline + index;
+    }
+
+    BcOp mapVmConstOp(BcOp targetVmConst)
+    {
+        LUAU_ASSERT(targetVmConst.kind == BcOpKind::VmConst);
+        return BcOp{BcOpKind::VmConst, mapVmConstIndex(targetVmConst.index)};
     }
 
     void allocateVmConsts()
@@ -187,16 +186,28 @@ struct CallInliner
             caller.constants.push_back(c);
     }
 
-    BcOp mapVmConstOp(BcOp targetVmConst)
+    void allocateFeedbackSlots()
     {
-        LUAU_ASSERT(targetVmConst.kind == BcOpKind::VmConst);
-        return BcOp{BcOpKind::VmConst, callerVmConstSizeBeforeInline + targetVmConst.index};
+        callerFeedbackSlotSizeBeforeInline = uint32_t(caller.feedbackSlots.size());
+        caller.feedbackSlots.reserve(callerFeedbackSlotSizeBeforeInline + target.feedbackSlots.size());
+
+        for (BcFeedbackSlot slot : target.feedbackSlots)
+        {
+            if (slot.kind == LFT_CALLTARGET)
+                slot.callTarget.inst = mapInstIndex(slot.callTarget.inst);
+            else
+                LUAU_ASSERT(!"unknown feedback slot kind");
+
+            caller.feedbackSlots.push_back(slot);
+        }
     }
 
     void allocateProtos()
     {
         callerProtoSizeBeforeInline = uint32_t(caller.protos.size());
-        caller.protos.resize(callerProtoSizeBeforeInline + target.protos.size());
+        caller.protos.reserve(callerProtoSizeBeforeInline + target.protos.size());
+        for (auto p : target.protos)
+            caller.protos.push_back(p);
     }
 
     BcOp mapProtoOp(BcOp targetProtoOp)
@@ -270,12 +281,12 @@ struct CallInliner
         }
     }
 
-    bool replaceReturn(BcRef<BcBlock>& nextBlock, BcOp callerBlockOp, BcOp targetReturnOp)
+    void replaceReturn(BcRef<BcBlock>& nextBlock, BcOp callerBlockOp, BcOp targetReturnOp)
     {
         BcRef<BcBlock> callerBlock = caller.block(callerBlockOp);
         BcReturn ret = target.template as<BcReturn<VmConst>>(targetReturnOp);
-        if (ret.ReturnCount() < 0)
-            return false;
+        // multi-value returns are rejected by migrateBlocks before collecting the site
+        LUAU_ASSERT(ret.ReturnCount() >= 0);
         std::vector<BcOp> values = ret.values();
         uint32_t i = 0;
         for (; i < values.size(); i++)
@@ -298,7 +309,6 @@ struct CallInliner
 
         callerBlock->successors.push_back({BcBlockEdgeKind::Fallthrough, nextBlock.op});
         nextBlock->predecessors.push_back({BcBlockEdgeKind::Fallthrough, callerBlockOp});
-        return true;
     }
 
     void replaceGetVarArg(BcOp callerBlockOp, BcOp targetGetVarArgsOp)
@@ -364,12 +374,6 @@ struct CallInliner
             for (auto& e : targetBlock.predecessors)
                 callerBlock.predecessors.push_back({e.kind, mapBlockOp(e.target)});
 
-            for (auto phiOp : targetBlock.phis)
-            {
-                BcOp callerPhiOp = mapToCallerOp(phiOp);
-                callerBlock.phis.push_back(callerPhiOp);
-            }
-
             for (auto op : targetBlock.ops)
             {
                 BcInst& inst = target.instOp(op);
@@ -379,10 +383,11 @@ struct CallInliner
                 }
                 else if (inst.op == LOP_RETURN)
                 {
-                    if (!replaceReturn(nextBlock, callerBlockOp, op))
+                    if (target.template as<BcReturn<VmConst>>(op).ReturnCount() < 0)
                         return false;
+                    returnSites.push_back({callerBlockOp, op});
                 }
-                else
+                else if (inst.op != LOP_PREPVARARGS)
                 {
                     BcOp callerInstOp = mapInstOp(op);
                     callerBlock.appendInstruction(callerInstOp);
@@ -417,6 +422,13 @@ struct CallInliner
 
             BcOp callerPhiOp = caller.addPhi();
             mappedPhis[targetOp] = callerPhiOp;
+
+            // loop-carried phis have a register we need to preserve as well
+            if (auto it = target.regs.find(targetOp); it != target.regs.end())
+            {
+                caller.regs[callerPhiOp] = mapToCallerReg(it->second);
+            }
+
             BcRef<BcPhi> targetPhi = target.phi(targetOp);
             for (uint32_t i = 0; i < targetPhi->ops.size(); i++)
             {
@@ -425,6 +437,7 @@ struct CallInliner
                 BcRef<BcPhi> callerPhi = caller.phi(callerPhiOp);
                 caller.addUse(callerPhi, mapped);
             }
+
             return callerPhiOp;
         }
         case BcOpKind::Proj:
@@ -466,7 +479,9 @@ struct CallInliner
 
     Reg mapToCallerReg(Reg reg)
     {
-        return targetReg + 1 + (target.is_vararg ? static_cast<uint8_t>(callParams.size()) : 0) + reg;
+        Reg callerReg = targetReg + 1 + (target.is_vararg ? static_cast<uint8_t>(callParams.size()) : 0) + reg;
+        LUAU_ASSERT(callerReg < caller.maxstacksize);
+        return callerReg;
     }
 
     bool isMultiConsumer(BcFunction<VmConst>& graph, BcRef<BcInst>& inst)
@@ -493,7 +508,11 @@ struct CallInliner
         case LOP_SETLIST:
         {
             auto setList = BcSetList<VmConst>::from(graph, inst);
-            setList.setCount(static_cast<uint32_t>(setList.params().size()));
+            uint32_t count = static_cast<uint32_t>(setList.params().size());
+            if (count == 0)
+                setList.detach();
+            else
+                setList.setCount(count);
             break;
         }
         case LOP_RETURN:
@@ -527,6 +546,25 @@ struct CallInliner
         return inst->op == LOP_GETVARARGS;
     }
 
+    void migrateBlockPhis()
+    {
+        // This pass cannot be joined with migrateBlocks.
+        // The reason is phi can refer GETVARARGS instruction's projection.
+        // mapToCallerOp tries to map it to corresponding MOVE or LOADNIL,
+        // but they are only materialized during migrateBlocks pass.
+        for (uint32_t i = 0; i < target.blocks.size(); i++)
+        {
+            BcBlock& targetBlock = target.blocks[i];
+            BcBlock& callerBlock = caller.blocks[callerBlocksSizeBeforeInline + i];
+
+            for (auto phiOp : targetBlock.phis)
+            {
+                BcOp callerPhiOp = mapToCallerOp(phiOp);
+                callerBlock.phis.push_back(callerPhiOp);
+            }
+        }
+    }
+
     void migrateInstructions()
     {
         for (uint32_t i = 0; i < target.instructions.size(); i++)
@@ -536,7 +574,7 @@ struct CallInliner
             BcRef<BcInst> targetInst = target.inst(targetInsnOp);
             BcRef<BcInst> callerInst = caller.inst(callerInsnOp);
 
-            if (targetInst->op == LOP_RETURN || targetInst->op == LOP_GETVARARGS)
+            if (targetInst->op == LOP_RETURN || targetInst->op == LOP_GETVARARGS || targetInst->op == LOP_PREPVARARGS)
                 continue;
 
             callerInst->op = targetInst->op;
@@ -574,7 +612,11 @@ struct CallInliner
                 // Feedback slots are concatenated in optimized version: caller's slots + target's slots.
                 // So all target's slot should be increased by caller's slots count.
                 BcCallFB<VmConst> fbcall = BcCallFB<VmConst>::from(caller, callerInst);
-                fbcall.setFbSlot(fbcall.FbSlot() + callerFbVecSize);
+
+                // do not migrate sealed fbcalls
+                if (fbcall.FbSlot() != -1)
+                    fbcall.setFbSlot(fbcall.FbSlot() + callerFeedbackSlotSizeBeforeInline);
+
                 break;
             }
             default:
@@ -612,18 +654,12 @@ struct CallInliner
                 replaceCallUsagesInOps(BcOp{BcOpKind::Phi, i}, caller.phis[i].ops);
     }
 
-    void dropPrepVarArgsInInlinedPath()
-    {
-        BcRef<BcBlock> inlinedEntryBlock = caller.block(mapBlockOp(target.entryBlock));
-        if (inlinedEntryBlock->ops.size() > 0 && caller.instOp(inlinedEntryBlock->ops.front()).op == LOP_PREPVARARGS)
-            inlinedEntryBlock->ops.pop_front();
-    }
-
     void allocateGraphEntitiesForTarget()
     {
         allocateBlocks();
         allocateInstructions();
         allocateVmConsts();
+        allocateFeedbackSlots();
         allocateProtos();
         allocateUpValues();
     }
@@ -662,7 +698,8 @@ struct CallInliner
         uint32_t newMaxStackSize = static_cast<uint32_t>(caller.maxstacksize) + static_cast<uint32_t>(target.maxstacksize);
 
         if (target.is_vararg)
-            newMaxStackSize += uint32_t(callParams.size());
+            // If there are less call arguments than target.numparams it will be filled with nils.
+            newMaxStackSize += std::max(uint8_t(callParams.size()), target.numparams);
 
         if (newMaxStackSize >= kMaxInlinerCombinedStackSize)
             return false;
@@ -674,19 +711,16 @@ struct CallInliner
         if (target.nups > 0)
             return false;
 
+        // the VM runs NAMECALLUDATA and the call after it as one step, so a guard can't go between them
+        if (followsNamecallUdata())
+            return false;
+
         caller.maxstacksize = newMaxStackSize;
 
         auto [prevBlock, nextBlock] = splitBlockOnOp(call.op());
 
-        BcOp targetOp = call.Target();
-        if (prevBlock->ops.size() > 0)
-        {
-            auto lastInst = caller.inst(prevBlock->ops.back());
-            if (lastInst->op == LOP_NAMECALL)
-                targetOp = replaceNamecall(caller.template as<BcNamecall<VmConst>>(lastInst.op), prevBlock);
-        }
-
-        appendCmpProto(prevBlock, targetOp, targetProtoId);
+        // A NAMECALL before the call stays in prevBlock: the guard tests the method it found, and the fallback call uses the same lookup.
+        appendCmpProto(prevBlock, call.Target(), targetProtoId);
 
         // Seal FB slot of inlined call.
         call.setFbSlot(-1);
@@ -694,6 +728,19 @@ struct CallInliner
         allocateGraphEntitiesForTarget();
 
         fillUnderCallArguments();
+
+        if (target.is_vararg)
+        {
+            // PREPVARARGS relocates fixed parameters, but loop phis retain those callee registers after inlining
+            for (Reg param = 0; param < target.numparams; ++param)
+            {
+                BcMove move = BcMove<VmConst>::create(caller);
+                move.setSrc(callParams[param]);
+                move.setOutReg(mapToCallerReg(param));
+                move.appendTo(mapBlockOp(target.entryBlock));
+                callParams[param] = move.op();
+            }
+        }
 
         findTargetCallProjections();
 
@@ -721,6 +768,11 @@ struct CallInliner
         setFallthrough(prevBlock->successors, callerInlinedEntry.op);
         setFallthrough(callerInlinedEntry->predecessors, prevBlock.op);
 
+        migrateBlockPhis();
+
+        for (auto& [callerBlockOp, targetReturnOp] : returnSites)
+            replaceReturn(nextBlock, callerBlockOp, targetReturnOp);
+
         migrateInstructions();
 
         replaceCallUsagesWithReturnPhis();
@@ -728,8 +780,6 @@ struct CallInliner
         for (BcOp retOp : returnOps)
             if (retOp.kind == BcOpKind::Phi)
                 nextBlock->phis.push_back(retOp);
-
-        dropPrepVarArgsInInlinedPath();
 
         LUAU_ASSERT(validate());
 
@@ -805,9 +855,9 @@ struct CallInliner
 };
 
 template<typename VmConst>
-bool inlineCall(BcFunction<VmConst>& caller, BcFunction<VmConst>& target, BcOp callOp, uint32_t targetProtoId, uint32_t callerFbVecSize = 0)
+bool inlineCall(BcFunction<VmConst>& caller, BcFunction<VmConst>& target, BcOp callOp, uint32_t targetProtoId)
 {
-    CallInliner<VmConst> inliner(caller, target, callOp, callerFbVecSize);
+    CallInliner<VmConst> inliner(caller, target, callOp);
     return inliner.inlineTarget(targetProtoId);
 }
 

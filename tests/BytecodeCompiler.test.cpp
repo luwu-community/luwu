@@ -1,6 +1,8 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/BytecodeBuilder.h"
 #include "Luau/BytecodeGraph.h"
+#include "Luau/BytecodeOps.h"
+#include "Luau/Sccp.h"
 #include "Luau/BytecodeValidation.h"
 #include "Luau/BytecodeWire.h"
 #include "Luau/Compiler.h"
@@ -1175,6 +1177,71 @@ TEST_CASE_FIXTURE(BytecodeCompilerFixture, "classes_declaration_roundtrips")
         }
 
         REQUIRE_EQ(extractCode(bytecode->first), extractCode(Bytecode::toFunctionBytecode(bcb, *module)));
+    }
+}
+
+// A comparison used as a value compiles to two LOADBs, and the first one skips the second
+TEST_CASE_FIXTURE(BytecodeCompilerFixture, "comparison_value_has_no_loadb_fallthrough")
+{
+    auto fn = buildBytecode(R"(
+        local function lessThan(a, b)
+            return a < b
+        end
+    )");
+    REQUIRE(fn);
+    CHECK(verifyUseConsistency(*fn));
+
+    size_t skippingLoads = 0;
+    for (const BcInst& inst : fn->instructions)
+    {
+        if (inst.op != LOP_LOADB || inst.ops.size() < 2)
+            continue;
+
+        skippingLoads++;
+        const auto& successors = fn->blockOp(inst.block).successors;
+        REQUIRE_EQ(successors.size(), 1);
+        CHECK(successors[0].kind == BcBlockEdgeKind::Branch);
+    }
+    CHECK_EQ(skippingLoads, 1);
+
+    BcVmConstImpl impl(*fn);
+    foldConstants(*fn, impl);
+    CHECK(verifyUseConsistency(*fn));
+}
+
+TEST_CASE_FIXTURE(BytecodeCompilerFixture, "for_loops_roundtrip")
+{
+    checkRoundtrip(R"(
+        for outer = 1, outerLimit do
+            for inner = 1, innerLimit do
+                consume(outer, inner)
+            end
+        end
+    )");
+    checkRoundtrip(R"(
+        for key, value in iterate() do
+            consume(key, value)
+        end
+    )");
+}
+
+TEST_CASE_FIXTURE(BytecodeCompilerFixture, "call_feedback_slots")
+{
+    auto fn = buildBytecode(R"(
+        function fn()
+            local a = f()
+            local b = g()
+            return a, b
+        end
+    )");
+    REQUIRE(fn);
+    REQUIRE_EQ(fn->feedbackSlots.size(), 2);
+
+    for (int32_t slot = 0; slot < 2; ++slot)
+    {
+        BcOp callOp{BcOpKind::Inst, fn->feedbackSlots[slot].callTarget.inst};
+        REQUIRE(fn->instOp(callOp).op == LOP_CALLFB);
+        CHECK_EQ(fn->as<BcCallFB<>>(callOp).FbSlot(), slot);
     }
 }
 

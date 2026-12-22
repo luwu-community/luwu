@@ -90,13 +90,6 @@ namespace Luau
 
 using namespace Luau::Compile;
 
-static const uint32_t kMaxRegisterCount = 255;
-static const uint32_t kMaxUpvalueCount = 200;
-static const uint32_t kMaxLocalCount = 200;
-static const uint32_t kMaxInstructionCount = 1'000'000'000;
-
-static const uint8_t kInvalidReg = 255;
-
 static const uint32_t kDefaultAllocPc = ~0u;
 static const size_t kNoClosureEdge = ~size_t(0);
 
@@ -4123,7 +4116,7 @@ struct Compiler
         bool canInline = currentFunction->functionDepth != 0 && !multCall && !multRet;
         if (bfid < 0 && canInline)
         {
-            uint32_t fbSlot = bytecode.addFbSlot(LuauFeedbackType::LFT_CALLTARGET);
+            uint32_t fbSlot = bytecode.addCallTargetSlot(uint32_t(bytecode.getInstructionCount()));
             bytecode.emitABC(LOP_CALLFB, regs, multCall ? 0 : uint8_t(expr->self + expr->args.size + 1), multRet ? 0 : uint8_t(targetCount + 1));
             bytecode.emitAux(fbSlot);
         }

@@ -72,6 +72,7 @@ void luaC_validate(lua_State* L);
 LUAU_FASTFLAG(LuauCodegenDseRestoreHints)
 LUAU_FASTFLAG(DebugLuauAbortingChecks)
 LUAU_FASTFLAG(LuauBytecodeFold)
+LUAU_FASTFLAG(LuauBytecodeSlotAlloc)
 LUAU_FASTINT(CodegenHeuristicsInstructionLimit)
 LUAU_FASTFLAG(LuauIntegerLibrary)
 LUAU_FASTFLAG(LuauIntegerType2)
@@ -1434,7 +1435,117 @@ TEST_CASE("Attrib")
 TEST_CASE("JitInliner")
 {
     ScopedFastFlag luauBytecodeFold{FFlag::LuauBytecodeFold, true};
-    runConformance("jit_inliner.luau", nullptr, nullptr, nullptr, nullptr, /*skipCodegen=*/true);
+    ScopedFastFlag luauBytecodeSlotAlloc{FFlag::LuauBytecodeSlotAlloc, true};
+
+    bool wasEnabled = jitInliner;
+    jitInliner = true;
+    runConformance("jit_inliner.luau");
+    jitInliner = wasEnabled;
+}
+
+static double runJitInlinerLongJump(const std::string& source)
+{
+    bool wasEnabled = jitInliner;
+    jitInliner = true;
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    luau_enable_jit_inliner(L);
+    luaL_openlibs(L);
+    luaL_sandbox(L);
+    luaL_sandboxthread(L);
+
+    luwu_CompileOptions copts = defaultOptions();
+    copts.optimizationLevel = 1;
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source.data(), source.size(), &copts, &bytecodeSize);
+    int result = luau_load(L, "=JitInlinerLongJump", bytecode, bytecodeSize, 0);
+    free(bytecode);
+
+    jitInliner = wasEnabled;
+
+    REQUIRE(result == 0);
+    REQUIRE(lua_resume(L, nullptr, 0) == 0);
+    return lua_tonumber(L, -1);
+}
+
+static std::string repeatLine(const char* line, int count)
+{
+    std::string result;
+    for (int i = 0; i < count; i++)
+        result += line;
+    return result;
+}
+
+TEST_CASE("JitInlinerLongJump")
+{
+    const std::string header = "local function target(x) return x + 1 end\n"
+                               "local function caller(f, n, c)\n";
+    const std::string footer = "  for j = 1, 32 do n = f(n) end\n"
+                               "  return n\n"
+                               "end\n"
+                               "local s = 0\n"
+                               "for i = 1, 1000 do s = s + caller(target, i, i % 100 == 0) end\n"
+                               "return s\n";
+    const std::string body = repeatLine("    n = n + 1\n", 40000);
+    // sum of i, plus 32 target calls each, plus the long body on 10 of the 1000 calls
+    const double expected = 500500 + 1000 * 32 + 10 * 40000;
+
+    CHECK(runJitInlinerLongJump(header + "  if c then\n" + body + "  end\n" + footer) == expected);
+
+    CHECK(runJitInlinerLongJump(header + "  while c do\n" + body + "    c = false\n  end\n" + footer) == expected);
+
+    CHECK(runJitInlinerLongJump(header + "  if n % 2 == 0 then n = n + 1 end\n  if c then\n" + body + "  end\n" + footer) == expected + 500);
+
+    CHECK(runJitInlinerLongJump(header + "  for j = 1, c and 1 or 0 do\n" + body + "  end\n" + footer) == expected);
+
+    CHECK(runJitInlinerLongJump(header + "  for _ in ipairs(c and {1} or {}) do\n" + body + "  end\n" + footer) == expected);
+}
+
+// Two modules run in their own global tables. A function that reads a global must keep reading its own module's table.
+TEST_CASE("JitInlinerOtherEnvironment")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    luau_enable_jit_inliner(L);
+    luaL_openlibs(L);
+    luaL_sandbox(L);
+
+    auto loadModule = [&](const char* source)
+    {
+        lua_State* module = lua_newthread(L);
+        luaL_sandboxthread(module);
+
+        luwu_CompileOptions copts = defaultOptions();
+        size_t bytecodeSize = 0;
+        char* bytecode = luwu_compile(source, strlen(source), &copts, &bytecodeSize);
+        int result = luau_load(module, "=module", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(result == 0);
+        return module;
+    };
+
+    lua_State* library = loadModule("marker = 'library' return function() return marker end");
+    REQUIRE(lua_resume(library, nullptr, 0) == 0);
+
+    lua_State* user = loadModule(R"(
+        local read = ...
+        marker = 'user'
+        local function caller(f)
+            local result = f()
+            return result
+        end
+        for i = 1, 100 do
+            assert(caller(read) == 'library')
+        end
+    )");
+    lua_xmove(library, user, 1);
+    int status = lua_resume(user, nullptr, 1);
+    INFO((status == 0 ? "" : lua_tostring(user, -1)));
+    CHECK(status == 0);
 }
 
 static bool blockableReallocAllowed = true;
