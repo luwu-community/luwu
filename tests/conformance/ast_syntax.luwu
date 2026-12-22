@@ -782,6 +782,12 @@ const function doc_of(source: string): ast.Document
     end
 end
 
+--- Every node of the kind `rule` in a document, a list or a node, in source order
+const function all_of<T>(searched: ast.Document | ast.NodeList<ast.Node>, rule: ast.Rule<T>): { T }
+    const found = searched:query(rule)
+    return found:all()
+end
+
 --- The nested declaration that is member `index` of a class
 const function nested_at(class_like: ast.ClassLike, index: number): ast.NestedDeclaration
     const member = class_like.members:at(index)
@@ -865,13 +871,13 @@ end]]
     assert(both.placement.spelling == "inherit" and #both.placement.words == 2 and both.isconst)
 
     -- queries reach nested declarations, however deep
-    assert(#doc:query(ast.Class):all() == 5)
-    assert(#doc:query(ast.ClassLike):all() == 6)
-    assert(#doc:query(ast.NestedDeclaration):all() == 6)
-    assert(#doc:query(ast.MemberNode):all() == 9)
-    assert(#outer.members:query(ast.Field):all() == 2)
-    assert(#doc_of("class A class B class C x = 1 end end end"):query(ast.Field):all() == 1)
-    assert(#doc_of("local x = 1 class A class B end end"):query(ast.Class):all() == 2)
+    assert(#all_of(doc, ast.Class) == 5)
+    assert(#all_of(doc, ast.ClassLike) == 6)
+    assert(#all_of(doc, ast.NestedDeclaration) == 6)
+    assert(#all_of(doc, ast.MemberNode) == 9)
+    assert(#all_of(outer.members, ast.Field) == 2)
+    assert(#all_of(doc_of("class A class B class C x = 1 end end end"), ast.Field) == 1)
+    assert(#all_of(doc_of("local x = 1 class A class B end end"), ast.Class) == 2)
 end
 
 -- enums: `variant` and `associated`, and what they are without either
@@ -914,7 +920,7 @@ end]]
 
     const circle = nested_at(shape, 1)
     assert(circle.isvariant and circle.marker == nil and circle.declaration is ast.Class)
-    -- the enum a variant implements isn't written, so it isn't in the tree
+    -- `implemented` only has the traits written in the source, and `Circle` writes none
     assert(circle.declaration.implemented == nil)
     const polygon = nested_at(shape, 2)
     assert(polygon.isvariant and polygon.declaration is ast.Enum and polygon.declaration.needed == nil)
@@ -943,9 +949,9 @@ end]]
     const plain = doc.root.body:at(4)
     assert(plain is ast.Trait and not nested_at(plain, 1).isvariant and nested_at(plain, 1).marker == nil)
 
-    assert(#doc:query(ast.Enum):all() == 3)
-    assert(#doc:query(ast.Tag):all() == 3)
-    assert(#doc:query(ast.TagClass):all() == 1)
+    assert(#all_of(doc, ast.Enum) == 3)
+    assert(#all_of(doc, ast.Tag) == 3)
+    assert(#all_of(doc, ast.TagClass) == 1)
 end
 
 -- tags: a `tag A, B` list is one Tag, and a tag class is a class of its own kind
@@ -970,7 +976,10 @@ end]]
     assert(list is ast.Tag and list implements ast.Declaration and not (list implements ast.ClassLike))
     assert(list.isexported and #list.bindings == 2 and list.implemented == nil)
     assert(list:source() == "export tag Red, Green")
-    assert(list.bindings:at(1):declaration() == list and list.bindings:at(2):declaration() == list)
+    for _, binding in list.bindings do
+        assert(binding:declaration() == list)
+    end
+
     assert(list:next() == body:at(2))
 
     const blue = body:at(2)
@@ -983,13 +992,13 @@ end]]
 
     const func = body:at(4)
     assert(func is ast.LocalFunction and #func.func.body.body == 2)
-    const read = doc:query(ast.Return):all()[1].values:at(1)
+    const read = all_of(doc, ast.Return)[1].values:at(1)
     const inside = func.func.body.body:at(1)
     assert(inside is ast.Tag and read is ast.Identifier and read.binding == inside.bindings:at(1))
 
     -- the traits after a list are every tag's, and are written once
     const shared_traits = doc_of("tag A, B, C implements X")
-    assert(#shared_traits.root.body == 1 and #shared_traits:query(ast.TraitRef):all() == 1)
+    assert(#shared_traits.root.body == 1 and #all_of(shared_traits, ast.TraitRef) == 1)
     const declared = shared_traits.root.body:at(1)
     assert(declared is ast.Tag and #declared.bindings == 3 and #declared.implemented == 1)
 
@@ -1018,15 +1027,16 @@ type C = m.Plain]])
     const a = body:at(3)
     assert(a is ast.TypeAlias and a.value is ast.TypeReference)
     assert(a.value.name == "Node" and #a.value.generics == 1 and #a.value.qualifiers == 1)
-    assert(a.value.qualifiers:at(1):source() == "List<number>")
-    assert(a.value.qualifiers:at(1).generics:at(1) is ast.TypeReference)
+    const list_type = a.value.qualifiers:at(1)
+    assert(list_type:source() == "List<number>")
+    assert(list_type.generics:at(1) is ast.TypeReference)
     const b = body:at(4)
     assert(b is ast.TypeAlias and b.value is ast.TypeReference and #b.value.qualifiers == 2)
     const c = body:at(5)
     assert(c is ast.TypeAlias and c.value is ast.TypeReference and c.value.qualifiers == nil and c.value.module.name == "m")
 
     assert(rewritten("type A = List<number>.Node", function(changed)
-        const reference = changed:query(ast.TypeReference):all()[1]
+        const reference = all_of(changed, ast.TypeReference)[1]
         assert(reference is ast.TypeReference)
         reference.qualifiers:at(1).name = "Queue"
         reference.qualifiers:at(1).generics:at(1).name = "string"
@@ -1039,7 +1049,7 @@ do
     const reads = {
         for read in doc:query(ast.Identifier, ast.Property)
         when const path = read:path()
-        when tostring(path) == tostring(doc:query(ast.Property):all()[1]:path())
+        when tostring(path) == tostring(all_of(doc, ast.Property)[1]:path())
         give read
     }
     assert(#reads == 2)
@@ -1087,16 +1097,28 @@ do
         list.implemented:remove(1)
     end) == "tag A, C implements Y\nprint(1)")
 
-    const function change_first(name: string, value: unknown): (doc: ast.Document) -> ()
-        return function(doc)
-            const member = doc:query(ast.NestedDeclaration):all()[1] :: any -- the field is chosen by name
-            member[name] = value
-        end
+    -- changes a field of the first nested declaration, and gives the error printing raises
+    const function refused_first(source: string, change: (member: ast.NestedDeclaration) -> ()): string
+        return refused(source, function(doc)
+            change(all_of(doc, ast.NestedDeclaration)[1])
+        end)
     end
-    assert(string.find(refused("class O class I end end", change_first("name", "J")), "named by its declaration", 1, true))
-    assert(string.find(refused("class O class I end end", change_first("isconst", false)), "unless a placement", 1, true))
-    assert(string.find(refused("class O type I = number end", change_first("isconst", false)), "always const", 1, true))
-    assert(string.find(refused("enum O class I end end", change_first("isvariant", false)), "read-only", 1, true))
+    const renamed = refused_first("class O class I end end", function(member)
+        member.name = "J"
+    end)
+    assert(string.find(renamed, "named by its declaration", 1, true))
+    const unplaced = refused_first("class O class I end end", function(member)
+        member.isconst = false
+    end)
+    assert(string.find(unplaced, "unless a placement", 1, true))
+    const type_member = refused_first("class O type I = number end", function(member)
+        member.isconst = false
+    end)
+    assert(string.find(type_member, "always const", 1, true))
+    const unmarked = refused_first("enum O class I end end", function(member)
+        member.isvariant = false
+    end)
+    assert(string.find(unmarked, "read-only", 1, true))
 end
 
 -- members and statements keep their indentation when a tree around them changes
