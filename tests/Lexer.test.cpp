@@ -270,6 +270,72 @@ TEST_CASE("double_quoted_string")
     CHECK_EQ(lexeme.getQuoteStyle(), Lexeme::QuoteStyle::Double);
 }
 
+// Every way of looking ahead gives the tokens a lexer that never looks ahead gives
+TEST_CASE("lookahead_does_not_change_the_tokens")
+{
+    const std::string testInput = R"(
+local a = { b = `x{ { c = `y{d}z{e}` } }w` } -- comment
+--[[ block
+comment ]] --[=[ another ]=]
+a.b.c = "string" .. [[long
+string]] ..  1.5 -- last
+}}` broken { ` --[[ never closed)";
+
+    for (bool skipComments : {false, true})
+    {
+        for (bool lexerSkipsComments : {false, true})
+        {
+            for (int lookaheads : {1, 2})
+            {
+                Luau::Allocator alloc;
+                AstNameTable table(alloc);
+                Lexer plain(testInput.c_str(), testInput.size(), table);
+                Lexer looking(testInput.c_str(), testInput.size(), table);
+                plain.setSkipComments(lexerSkipsComments);
+                looking.setSkipComments(lexerSkipsComments);
+
+                for (int token = 0; token < 200; ++token)
+                {
+                    Lexeme ahead = looking.lookahead();
+                    if (lookaheads == 2)
+                        CHECK(looking.lookahead().location == ahead.location);
+
+                    Lexer copy = plain;
+                    Lexeme expectedAhead = copy.next();
+                    CHECK(ahead.type == expectedAhead.type);
+                    CHECK(ahead.location == expectedAhead.location);
+
+                    Lexeme expected = plain.next(skipComments, true);
+                    Lexeme got = looking.next(skipComments, true);
+                    CHECK(got.type == expected.type);
+                    CHECK(got.location == expected.location);
+                    CHECK(got.toString() == expected.toString());
+                    CHECK(looking.previousLocation() == plain.previousLocation());
+                    CHECK(looking.getOffset() == plain.getOffset());
+                    CHECK((looking.peekBraceStackTop() == plain.peekBraceStackTop()));
+
+                    if (expected.type == Lexeme::Eof)
+                        break;
+                }
+
+                CHECK(plain.current().type == Lexeme::Eof);
+            }
+        }
+    }
+}
+
+TEST_CASE("nextline_after_lookahead_skips_the_line")
+{
+    const std::string testInput = "a b c\nd";
+    Luau::Allocator alloc;
+    AstNameTable table(alloc);
+    Lexer lexer(testInput.c_str(), testInput.size(), table);
+    lexer.next();
+    CHECK(lexer.lookahead().toString() == "'b'");
+    lexer.nextline();
+    CHECK(lexer.current().toString() == "'d'");
+}
+
 TEST_CASE("lexer_determines_string_block_depth_0")
 {
     const std::string testInput = "[[ test ]]";
