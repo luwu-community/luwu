@@ -885,12 +885,18 @@ TEST_CASE_FIXTURE(LimitedTypesLibraryFixture, "types_queries_stop_a_type_functio
 
 TEST_CASE_FIXTURE(LimitedTypesLibraryFixture, "types_register_stops_definitions_that_run_forever" * doctest::timeout(20))
 {
-    std::string error = run(R"(
+    // The stopped type function is a type error. Whether definitions with a type error load isn't this test's concern.
+    run(R"(
         types.register({
             { kind = "Definitions", namespace = "app", src = "type function g(t) while true do end end\ndeclare x: g<string>\n" },
         })
     )");
-    CHECK(error.find("app") != std::string::npos);
+
+    REQUIRE(luwu_analysis_diagnosticcount(analysis) == 1);
+    luwu_Diagnostic diagnostic;
+    REQUIRE(luwu_analysis_getdiagnostic(analysis, 0, &diagnostic) == 0);
+    CHECK(std::string(diagnostic.module) == "app");
+    CHECK(std::string(diagnostic.message).find("allotted time") != std::string::npos);
 }
 
 TEST_CASE_FIXTURE(LimitedTypesLibraryFixture, "types_analyze_cannot_ask_for_more_time_than_the_host_gives" * doctest::timeout(20))
