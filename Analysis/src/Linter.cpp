@@ -8338,6 +8338,15 @@ public:
         CaptureCollector captures{&pass.captured, &pass.capturedWrites};
         context.root->visit(&captures);
 
+        AstStatBlock* module = context.root->as<AstStatBlock>();
+        LUAU_ASSERT(module);
+
+        for (AstStat* stat : module->body)
+        {
+            if (AstStatClass* decl = stat->as<AstStatClass>())
+                pass.declarations.insert(decl->name->name);
+        }
+
         context.root->visit(&pass);
     }
 
@@ -8358,6 +8367,8 @@ private:
     // Locals some nested function reads or writes, and the ones it writes
     DenseHashSet<AstLocal*> captured{nullptr};
     DenseHashSet<AstLocal*> capturedWrites{nullptr};
+    // Luwu Classes (rfcs/classes): the names the module's top-level declarations bind
+    DenseHashSet<AstName> declarations{AstName()};
 
     struct CaptureCollector : AssignmentTargetVisitor
     {
@@ -8585,7 +8596,7 @@ private:
         std::vector<AstLocal*> lengths; // `#t`
     };
 
-    static bool collectConditionReads(AstExpr* expr, ConditionReads& reads)
+    bool collectConditionReads(AstExpr* expr, ConditionReads& reads) const
     {
         expr = unwrapGroup(expr);
 
@@ -8598,6 +8609,10 @@ private:
         if (expr->is<AstExprConstantBool>() || expr->is<AstExprConstantNil>() || expr->is<AstExprConstantNumber>() ||
             expr->is<AstExprConstantString>())
             return true;
+
+        // Luwu Classes (rfcs/classes): a top-level declaration's name is read as a global and can't be written
+        if (AstExprGlobal* global = expr->as<AstExprGlobal>())
+            return declarations.contains(global->name);
 
         if (AstExprUnary* unary = expr->as<AstExprUnary>())
         {
@@ -8614,6 +8629,21 @@ private:
 
         if (AstExprBinary* binary = expr->as<AstExprBinary>())
             return collectConditionReads(binary->left, reads) && collectConditionReads(binary->right, reads);
+
+        // Luwu Pattern Matching: `x is Done` reads what `x == Done` reads. A pattern that binds is left alone.
+        if (AstExprMatchPattern* pattern = expr->as<AstExprMatchPattern>())
+        {
+            if (!pattern->value || pattern->subject || !collectConditionReads(pattern->value, reads))
+                return false;
+
+            for (const AstPatternAlternative& alternative : pattern->alternatives)
+            {
+                if (alternative.operand && !collectConditionReads(alternative.operand, reads))
+                    return false;
+            }
+
+            return true;
+        }
 
         return false;
     }

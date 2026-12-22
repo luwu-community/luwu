@@ -6724,6 +6724,33 @@ return f
     CHECK_EQ(7, found[1].location.begin.line);
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "ForeverLoopReadsIsPatterns")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuMatchExpressions, true}};
+
+    LintResult result = lint(R"(
+class Done
+end
+local function wait(state: unknown)
+    repeat
+    until state is Done
+    while state is not "done" | nil do
+    end
+end
+local function poll(state: unknown, read: () -> unknown)
+    repeat
+        state = read()
+    until state is Done
+end
+return wait, poll
+)");
+
+    std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_ForeverLoop);
+    REQUIRE(2 == found.size());
+    CHECK_EQ(found[0].location.begin.line, 4);
+    CHECK_EQ(found[1].location.begin.line, 6);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "ForeverLoop")
 {
     LintResult result = lint(R"(
