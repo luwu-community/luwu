@@ -3353,11 +3353,30 @@ static bool negatesTopTable(TypeId ty)
     return isPrim(negated, PrimitiveType::Table);
 }
 
-// Luwu: intersects `here` with each of `parts` and leaves `~table` for the end. `~table` removes only the table types
-// that are already in `here`. A table type intersected after it still gives the extern types its shape. Upstream follows
-// the written sequence: `{ string } & ~table` is `never` there, but `~table & { string }` keeps the extern types with
-// that shape. Leaving `~table` for the end gives `never` for both. An extern type named beside them
-// (`Foo & { x: number } & ~table`) keeps the shape either way.
+// Luwu: true for the table type a test on a property makes (`{ read name: truthy }`): read-only properties and no
+// indexer
+static bool isPropertyTestShape(TypeId ty)
+{
+    const TableType* table = get<TableType>(ty);
+    if (!table || table->indexer || table->props.empty())
+        return false;
+
+    return std::all_of(
+        table->props.begin(),
+        table->props.end(),
+        [](const auto& prop)
+        {
+            return !prop.second.writeTy;
+        }
+    );
+}
+
+// Luwu: intersects `here` with each of `parts`. `~table` comes after the other parts and before the table type of any
+// property test. `~table` removes only the table types that are already in `here`, and a table type intersected after
+// it gives the extern types its shape. Upstream follows the written sequence: `{ string } & ~table` is `never` there,
+// but `~table & { string }` keeps the extern types with that shape. Here both are `never`, and a value that isn't a
+// table but has a tested property (`~table & { read name: truthy }`) is an extern type with that shape, whichever side
+// is written first. An extern type named beside them (`Foo & { x: number } & ~table`) keeps the shape.
 NormalizationResult Normalizer::intersectNormalWithParts(
     NormalizedType& here,
     const std::vector<TypeId>& parts,
@@ -3375,7 +3394,7 @@ NormalizationResult Normalizer::intersectNormalWithParts(
             flat.push_back(part);
     }
 
-    std::stable_partition(
+    auto negations = std::stable_partition(
         flat.begin(),
         flat.end(),
         [](TypeId part)
@@ -3383,6 +3402,19 @@ NormalizationResult Normalizer::intersectNormalWithParts(
             return !negatesTopTable(follow(part));
         }
     );
+    // With no `~table` there's nothing to order around
+    if (negations != flat.end())
+    {
+        auto shapes = std::stable_partition(
+            flat.begin(),
+            negations,
+            [](TypeId part)
+            {
+                return !isPropertyTestShape(follow(part));
+            }
+        );
+        std::rotate(shapes, negations, flat.end());
+    }
 
     for (TypeId part : flat)
     {
