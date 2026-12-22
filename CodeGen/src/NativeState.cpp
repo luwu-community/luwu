@@ -87,6 +87,7 @@ void initFunctions(NativeContext& context)
     context.libm_tanh = tanh;
 
     context.forgLoopTableIter = forgLoopTableIter;
+    context.barrierTag = barrierTag;
     context.forgLoopNodeIter = forgLoopNodeIter;
     context.forgLoopNonTableFallback = forgLoopNonTableFallback;
     context.forgLoopNonTableFallback_DEPRECATED = forgLoopNonTableFallback_DEPRECATED;

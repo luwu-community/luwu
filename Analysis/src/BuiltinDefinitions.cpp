@@ -41,6 +41,7 @@ LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(LuwuBufferBatched)
+LUAU_FASTFLAG(DebugLuwuTags)
 
 namespace Luau
 {
@@ -1332,6 +1333,41 @@ static void loadRuntimeTypesLibrary(Frontend& frontend, GlobalTypes& globals, bo
         globals.globalScope->bindings[symbol] = binding;
 }
 
+// Luwu Tags (rfcs/tags.md): makes `declared`, a builtin class (under `object`) or extern type (under `userdata`),
+// a type of tags
+static void declareTagValues(NotNull<BuiltinTypes> builtinTypes, TypeId declared)
+{
+    ExternType* values = getMutable<ExternType>(follow(declared));
+    LUAU_ASSERT(values && (values->parent == builtinTypes->objectType || values->parent == builtinTypes->externType));
+    if (!values)
+        return;
+
+    values->parent = builtinTypes->tagType;
+    values->root = builtinTypes->tagType;
+}
+
+// Luwu Tags (rfcs/tags.md): the instantiations the definitions made of `templates` before their classes became tag
+// classes, like the `Some<T>` in `Option<T>`
+struct EarlyTagInstantiations : TypeOnceVisitor
+{
+    NotNull<BuiltinTypes> builtinTypes;
+    DenseHashSet<TypeId> templates{nullptr};
+
+    explicit EarlyTagInstantiations(NotNull<BuiltinTypes> builtinTypes)
+        : TypeOnceVisitor("EarlyTagInstantiations", /* skipBoundTypes */ true)
+        , builtinTypes(builtinTypes)
+    {
+    }
+
+    bool visit(TypeId ty, const ExternType& etv) override
+    {
+        bool instantiatesTemplate = etv.genericTemplate && templates.contains(follow(*etv.genericTemplate));
+        if (instantiatesTemplate && etv.parent == builtinTypes->objectType)
+            declareTagValues(builtinTypes, ty);
+        return true;
+    }
+};
+
 void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeCheckForAutocomplete)
 {
     LUAU_ASSERT(!globals.globalTypes.types.isFrozen());
@@ -1355,6 +1391,30 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
         typeCheckForAutocomplete
     );
     LUAU_ASSERT(loadResult.success);
+
+    // Luwu Tags (rfcs/tags.md): `Some` and `Ok` are tag classes (maketagclass in lresultlib.cpp). Their values
+    // are tags before anything instantiates the generic classes.
+    if (FFlag::DebugLuwuTags && resultLibraryEnabled())
+    {
+        EarlyTagInstantiations instantiations{builtinTypes};
+        for (const char* name : {"Some", "Ok"})
+        {
+            std::optional<TypeFun> declared = globals.globalScope->lookupType(name);
+            LUAU_ASSERT(declared);
+            if (!declared)
+                continue;
+
+            declareTagValues(builtinTypes, declared->type);
+            instantiations.templates.insert(follow(declared->type));
+        }
+
+        for (const auto& [_, alias] : globals.globalScope->exportedTypeBindings)
+            instantiations.traverse(alias.type);
+        for (const auto& [_, alias] : globals.globalScope->privateTypeBindings)
+            instantiations.traverse(alias.type);
+        for (const auto& [_, binding] : globals.globalScope->bindings)
+            instantiations.traverse(binding.typeId);
+    }
 
     if (classLibraryModule)
         registerBuiltinModule(frontend, globals, "class", getClassDefinitionSource(), typeCheckForAutocomplete);
@@ -1559,7 +1619,19 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
         prepareBundleTypes(globals);
     }
     if (collectionsLibraryEnabled())
+    {
         registerBuiltinModule(frontend, globals, "collections", getCollectionsDefinitionSource(), typeCheckForAutocomplete);
+
+        // Luwu Tags (rfcs/tags.md): `types.number` and the other values that describe a container's elements are
+        // tags at runtime. Their type is the opaque `PrimitiveType` the collections declarations give them, unless a
+        // fuller `types` library declares them otherwise.
+        std::optional<Binding> types = FFlag::DebugLuwuTags ? globals.globalScope->linearSearchForBinding("types") : std::nullopt;
+        const TableType* library = types ? get<TableType>(follow(types->typeId)) : nullptr;
+        auto number = library ? library->props.find("number") : TableType::Props::const_iterator{};
+        bool opaque = library && number != library->props.end() && number->second.readTy && get<ExternType>(follow(*number->second.readTy));
+        if (opaque)
+            declareTagValues(builtinTypes, *number->second.readTy);
+    }
     if (serializationLibraryEnabled(frontend.getLuauSolverMode()))
         registerBuiltinModule(frontend, globals, "serialization", getSerializationDefinitionSource(), typeCheckForAutocomplete);
     // Luwu structured runtime errors: `Error.NotIndexable` and the other variants are types too
@@ -2668,7 +2740,7 @@ static bool reportLuwuNominalFirstArgument(const MagicFunctionTypeCheckContext& 
         return false;
 
     TypeId firstArgument = follow(paramTypes[0]);
-    if (!luwuNominalKind(firstArgument))
+    if (!luwuNominalKindOf(firstArgument))
         return false;
 
     ctx.typechecker->reportError(TypeMismatch{ctx.builtinTypes->tableType, firstArgument}, ctx.callSite->args.data[0]->location);
@@ -3346,7 +3418,7 @@ static bool collectClassName(NotNull<BuiltinTypes> builtinTypes, TypeId ty, std:
         return false;
 
     TypeId root = *etv->root;
-    if (root != builtinTypes->classType && root != builtinTypes->objectType && root != builtinTypes->traitType)
+    if (root != builtinTypes->classType && !isMadeByClassRoot(builtinTypes, root) && root != builtinTypes->traitType)
         return false;
 
     // a class and its objects share a name, as do the instantiations of a generic class
@@ -3397,12 +3469,12 @@ bool MagicClassName::infer(const MagicFunctionCallContext& context)
     return true;
 }
 
-// The class value that made an object of type `ty`, or nullopt when `ty` isn't an object type known to come from one
+// The class value that made an object or tag of type `ty`, or nullopt when `ty` isn't known to come from one
 static std::optional<TypeId> classOfObjectType(NotNull<BuiltinTypes> builtinTypes, TypeId ty)
 {
-    // `class<object>` is `class`, but `class.of` of a value typed `object` has nothing to narrow to
+    // `class<object>` is `class`, but `class.of` of a value typed `object` or `tag` has nothing to narrow to
     const ExternType* etv = get<ExternType>(follow(ty));
-    if (!etv || etv->root != builtinTypes->objectType || follow(ty) == builtinTypes->objectType)
+    if (!etv || !etv->root || !isMadeByClassRoot(builtinTypes, *etv->root))
         return std::nullopt;
 
     return classValueOfObjectType(builtinTypes, ty);
@@ -3574,9 +3646,9 @@ void MagicClassInstanceCheck::refine(const MagicRefinementContext& context)
     TypeId passed = objectTypeOfClassValue(builtinTypes, argTypes[1]).value_or(builtinTypes->errorType);
 
     // Luwu Traits (rfcs/classes/traits.md): with no specific class or trait known (`expected: class | trait`), a value that
-    // passes is only known to be some object
+    // passes is only known to be some object, or a tag
     if (passed == builtinTypes->errorType && isAnyClassOrTraitValue(builtinTypes, argTypes[1]))
-        passed = builtinTypes->objectType;
+        passed = anyMadeByClassType(builtinTypes, context.solver->arena);
     else if (std::optional<TypeId> classValues = classValuesImplementing(passed))
         passed = context.solver->arena->addType(UnionType{{passed, *classValues}});
 

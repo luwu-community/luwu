@@ -11,6 +11,7 @@
 #include "ltable.h"
 
 #include <string.h>
+#include "ltag.h"
 
 #include "Luau/Common.h"
 #include "Luau/LuwuFlags.h"
@@ -23,11 +24,19 @@ LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 static int class_isinstance(lua_State* L)
 {
     luaL_checkany(L, 1);
-    luaL_checktype(L, 2, LUA_TCLASS);
     const TValue* inst = luaA_toobject(L, 1);
     const TValue* obj = luaA_toobject(L, 2);
+
+    // Luwu Tags (rfcs/tags.md): a bodyless tag's declaration value is a type too
+    if (obj && ttistag(obj) && luaY_istype(L->global, obj))
+    {
+        lua_pushboolean(L, luaY_isinstance(L->global, inst, obj));
+        return 1;
+    }
+
+    luaL_checktype(L, 2, LUA_TCLASS);
     const LuauClass* lclass = classvalue(obj);
-    bool isInstance = ttisobject(inst) && objectvalue(inst)->lclass == lclass;
+    bool isInstance = (ttisobject(inst) && objectvalue(inst)->lclass == lclass) || luaY_isinstance(L->global, inst, obj);
     lua_pushboolean(L, isInstance);
     return 1;
 }
@@ -45,8 +54,9 @@ static int class_implements(lua_State* L)
     if (!trait->istrait)
         luaL_error(L, "class.implements expects a trait, but '%s' is a class; use class.isinstance", getstr(trait->name));
 
-    bool implements = ttisobject(value) ? luaR_implements(objectvalue(value)->lclass, trait)
-                                         : ttisclass(value) && luaR_valueimplements(L, classvalue(value), trait);
+    // Luwu Tags (rfcs/tags.md): a tag class's values implement its traits
+    LuauClass* instanceclass = luaY_instanceclass(L->global, value);
+    bool implements = instanceclass ? luaR_implements(instanceclass, trait) : ttisclass(value) && luaR_valueimplements(L, classvalue(value), trait);
     lua_pushboolean(L, implements);
     return 1;
 }
@@ -54,6 +64,14 @@ static int class_implements(lua_State* L)
 static int class_of(lua_State* L)
 {
     luaL_checkany(L, 1);
+
+    // Luwu Tags (rfcs/tags.md): a tag's class, or its declaration value without a class
+    if (lua_istag(L, 1))
+    {
+        luaY_pushdeclaration(L, luaA_toobject(L, 1));
+        return 1;
+    }
+
     if (!lua_isobject(L, 1))
     {
         lua_pushnil(L);
@@ -739,7 +757,8 @@ static int class_members(lua_State* L)
 
 static int class_name(lua_State* L)
 {
-    const char* name = lua_getclassname(L, 1);
+    // Luwu Tags (rfcs/tags.md): a bodyless tag has a name but no class
+    const char* name = lua_istag(L, 1) ? lua_gettagname(L, 1) : lua_getclassname(L, 1);
     luaL_argexpected(L, name, 1, "class or object");
     lua_pushstring(L, name);
     return 1;
@@ -840,11 +859,23 @@ static int class_path(lua_State* L)
 // Luwu Nested Declarations (rfcs/nested-declarations.md): class.parent(C) -> the class or trait C is declared in, or nil
 static int class_parent(lua_State* L)
 {
-    luaL_checktype(L, 1, LUA_TCLASS);
-    const LuauClass* lclass = classvalue(luaA_toobject(L, 1));
+    luaL_checkany(L, 1);
+    const TValue* declared = luaA_toobject(L, 1);
+    LuauClass* outerclass;
 
-    if (lclass->outerclass)
-        luaA_pushclass(L, lclass->outerclass);
+    // Luwu Tags (rfcs/tags.md): a bodyless tag is its own declaration, unlike a tag class's value
+    if (ttistag(declared) && luaY_istype(L->global, declared))
+    {
+        outerclass = luaY_info(L->global, tagid(declared))->outerclass;
+    }
+    else
+    {
+        luaL_checktype(L, 1, LUA_TCLASS);
+        outerclass = classvalue(declared)->outerclass;
+    }
+
+    if (outerclass)
+        luaA_pushclass(L, outerclass);
     else
         lua_pushnil(L);
     return 1;
@@ -881,7 +912,7 @@ static int class_children(lua_State* L)
 
         const TValue* nested = &lclass->staticmembers[offset - lclass->numberofinstancemembers];
         // nil until the outer class statement gives the member its value
-        if (!ttisclass(nested))
+        if (!ttisclass(nested) && !ttistag(nested))
             continue;
 
         luaA_pushvalue(L, nested);

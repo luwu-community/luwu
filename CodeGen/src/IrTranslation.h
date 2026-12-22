@@ -82,6 +82,7 @@ void translateInstSetTableKS(IrBuilder& build, const Instruction* pc, int pcpos)
 // Luwu Classes (rfcs/classes): member read at a constant offset on a proven receiver.
 void translateInstGetObjectMember(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstNewObject(IrBuilder& build, const Instruction* pc, int pcpos);
+void translateInstNewTag(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstSetObjectMember(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstGetGlobal(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstSetGlobal(IrBuilder& build, const Instruction* pc, int pcpos);

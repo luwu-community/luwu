@@ -2622,7 +2622,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         tmp1.free();
 
-        if (OP_C(inst).kind == IrOpKind::Undef || isGCO(tagOp(OP_C(inst))))
+        if (OP_C(inst).kind == IrOpKind::Undef || needsBarrier(tagOp(OP_C(inst))))
         {
             callBarrierObject(
                 regs, build, tmp2.release(), {}, regOp(OP_B(inst)), OP_B(inst), OP_C(inst).kind == IrOpKind::Undef ? -1 : tagOp(OP_C(inst))
@@ -2894,6 +2894,15 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         jumpOrAbortOnUndef(ConditionX64::NotEqual, OP_C(inst), index, next);
         break;
     }
+    case IrCmd::CHECK_TAG_CLASS:
+    {
+        ScopedRegX64 tmp{regs, SizeX64::dword};
+        build.mov(tmp.reg, regOp(OP_A(inst)));
+        build.shr(tmp.reg, LUAY_ID_SHIFT);
+        build.cmp(tmp.reg, dword[regOp(OP_B(inst)) + offsetof(LuauClass, tagid)]);
+        jumpOrAbortOnUndef(ConditionX64::NotEqual, OP_C(inst), index, next);
+        break;
+    }
     case IrCmd::TRY_OBJECT_MEMBER_ADDR:
     {
         Label abort; // used when guard aborts execution
@@ -3107,6 +3116,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
     }
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
+    case IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE:
     {
         // The runtime conditions of executeNEWOBJECT's member-copy case (see IrData.h). The class's
         // shape is guaranteed by the compiler. A custom `__init` that reaches this check is always a
@@ -3123,12 +3133,24 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         ScopedRegX64 flags{regs, SizeX64::qword};
         ScopedRegX64 offset{regs, SizeX64::qword};
 
-        // Luwu Traits (rfcs/classes/traits.md): ALLOC keeps the constant defaults, but needs the traits implemented
-        if (inst.cmd == IrCmd::CHECK_CLASS_ALLOCATABLE)
+        // Luwu Tags (rfcs/tags.md): a tag class's values are tags, which NEWTAG builds, and an object class's values are
+        // objects. A tag's default applies to a nil payload, which NEW_TAG_EXTRA refuses.
+        bool tagClass = inst.cmd == IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE;
+        build.cmp(dword[classReg + offsetof(LuauClass, tagid)], -1);
+        build.jcc(tagClass ? ConditionX64::Equal : ConditionX64::NotEqual, fail);
+
+        // Luwu Traits (rfcs/classes/traits.md): ALLOC keeps the constant defaults, but needs the traits implemented, and so
+        // does a tag class
+        if (inst.cmd == IrCmd::CHECK_CLASS_ALLOCATABLE || tagClass)
+        {
             build.cmp(byte[classReg + offsetof(LuauClass, traitspending)], 0);
-        else
+            build.jcc(ConditionX64::NotEqual, fail);
+        }
+        else if (!tagClass)
+        {
             build.cmp(qword[classReg + offsetof(LuauClass, memberdefaults)], 0);
-        build.jcc(ConditionX64::NotEqual, fail);
+            build.jcc(ConditionX64::NotEqual, fail);
+        }
 
         Label constructible;
         build.cmp(byte[classReg + offsetof(LuauClass, hascustominit)], 0);
@@ -3148,6 +3170,89 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         build.setLabel(constructible);
         finalizeTargetLabel(OP_B(inst), index, fresh);
+        break;
+    }
+    case IrCmd::NEW_TAG_EXTRA:
+    {
+        // luaY_settag's `extra` word for an unboxed payload: the id, then an integer payload's mode, then its tag
+        Label fresh;
+        Label& fail = getTargetLabel(OP_D(inst), index, fresh);
+
+        ScopedRegX64 tt{regs, SizeX64::dword};
+        ScopedRegX64 id{regs, SizeX64::dword};
+        inst.regX64 = regs.allocReg(SizeX64::dword, index);
+        RegisterX64 extra = inst.regX64;
+
+        // a payload of known type that's stored as it is: everything but the class's id is known here
+        if (OP_B(inst).kind == IrOpKind::Constant && !tagPayloadRefused(tagOp(OP_B(inst))) && !tagPayloadHasMode(tagOp(OP_B(inst))))
+        {
+            build.mov(extra, dword[regOp(OP_A(inst)) + offsetof(LuauClass, tagid)]);
+            build.shl(extra, LUAY_ID_SHIFT);
+            build.or_(extra, tagOp(OP_B(inst)));
+            finalizeTargetLabel(OP_D(inst), index, fresh);
+            break;
+        }
+
+        if (OP_B(inst).kind == IrOpKind::Constant)
+            build.mov(tt.reg, tagOp(OP_B(inst)));
+        else
+            build.mov(tt.reg, regOp(OP_B(inst)));
+
+        for (uint8_t refusedTag : kTagPayloadsRefused)
+        {
+            build.cmp(tt.reg, refusedTag);
+            build.jcc(ConditionX64::Equal, fail);
+        }
+
+        if (OP_C(inst).kind == IrOpKind::Constant)
+            build.mov(extra, intOp(OP_C(inst)));
+        else
+            build.mov(extra, regOp(OP_C(inst)));
+        build.and_(extra, (1 << LUAY_MODE_BITS) - 1);
+
+        // only an integer's `extra` is its mode
+        Label integer;
+        build.cmp(tt.reg, LUA_TINTEGER);
+        build.jcc(ConditionX64::Equal, integer);
+        build.cmp(tt.reg, LUA_THEAPINTEGER);
+        build.jcc(ConditionX64::Equal, integer);
+        build.xor_(extra, extra);
+        build.setLabel(integer);
+
+        build.shl(extra, LUAY_TAG_BITS);
+        build.or_(extra, tt.reg);
+        build.mov(id.reg, dword[regOp(OP_A(inst)) + offsetof(LuauClass, tagid)]);
+        build.shl(id.reg, LUAY_ID_SHIFT);
+        build.or_(extra, id.reg);
+
+        finalizeTargetLabel(OP_D(inst), index, fresh);
+        break;
+    }
+    case IrCmd::TAG_TVALUE:
+    {
+        // `extra` is the TValue's third dword and its tag the fourth
+        inst.regX64 = regs.allocRegOrReuse(SizeX64::xmmword, index, {OP_A(inst)});
+
+        if (OP_B(inst).kind == IrOpKind::Constant)
+            build.vpinsrd(inst.regX64, regOp(OP_A(inst)), build.i32(intOp(OP_B(inst))), 2);
+        else
+            build.vpinsrd(inst.regX64, regOp(OP_A(inst)), regOp(OP_B(inst)), 2);
+
+        // iscollectable: the payload's tag is a GC type's
+        if (OP_C(inst).kind == IrOpKind::Constant)
+        {
+            build.vpinsrd(inst.regX64, inst.regX64, build.i32(tagOp(OP_C(inst)) >= LUA_TSTRING ? LUA_TGCTAG : LUA_TTAG), 3);
+            break;
+        }
+
+        ScopedRegX64 tt{regs, SizeX64::dword};
+        Label done;
+        build.mov(tt.reg, LUA_TTAG);
+        build.cmp(regOp(OP_C(inst)), LUA_TSTRING);
+        build.jcc(ConditionX64::Less, done);
+        build.mov(tt.reg, LUA_TGCTAG);
+        build.setLabel(done);
+        build.vpinsrd(inst.regX64, inst.regX64, tt.reg, 3);
         break;
     }
     case IrCmd::NEW_OBJECT:
@@ -3346,12 +3451,12 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         // such as SET_UPVALUE. This is the same code as BARRIER_TABLE_FORWARD except for the barrier
         // function it calls.
         Label skip;
+        Label tagPath;
+        int ratag = OP_C(inst).kind == IrOpKind::Undef ? -1 : tagOp(OP_C(inst));
 
         ScopedRegX64 tmp{regs, SizeX64::qword};
 
-        checkObjectBarrierConditions(
-            build, tmp.reg, regOp(OP_A(inst)), noreg, OP_B(inst), OP_C(inst).kind == IrOpKind::Undef ? -1 : tagOp(OP_C(inst)), skip
-        );
+        checkObjectBarrierConditions(build, tmp.reg, regOp(OP_A(inst)), noreg, OP_B(inst), ratag, skip, tagPath);
 
         {
             ScopedSpills spillGuard(regs);
@@ -3363,6 +3468,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             callWrap.call(qword[rNativeContext + offsetof(NativeContext, luaC_barrierf)]);
         }
 
+        callBarrierTag(regs, build, noreg, OP_B(inst), ratag, skip, tagPath);
         build.setLabel(skip);
         break;
     }
@@ -3372,12 +3478,12 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
     case IrCmd::BARRIER_TABLE_FORWARD:
     {
         Label skip;
+        Label tagPath;
+        int ratag = OP_C(inst).kind == IrOpKind::Undef ? -1 : tagOp(OP_C(inst));
 
         ScopedRegX64 tmp{regs, SizeX64::qword};
 
-        checkObjectBarrierConditions(
-            build, tmp.reg, regOp(OP_A(inst)), noreg, OP_B(inst), OP_C(inst).kind == IrOpKind::Undef ? -1 : tagOp(OP_C(inst)), skip
-        );
+        checkObjectBarrierConditions(build, tmp.reg, regOp(OP_A(inst)), noreg, OP_B(inst), ratag, skip, tagPath);
 
         {
             ScopedSpills spillGuard(regs);
@@ -3389,6 +3495,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             callWrap.call(qword[rNativeContext + offsetof(NativeContext, luaC_barriertable)]);
         }
 
+        callBarrierTag(regs, build, noreg, OP_B(inst), ratag, skip, tagPath);
         build.setLabel(skip);
         break;
     }

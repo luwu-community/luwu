@@ -9,6 +9,7 @@ LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(LuwuBufferBatched)
@@ -505,7 +506,6 @@ declare class: {
     isinstance: @checked (o: unknown, c: class) -> boolean,
     implements: @checked (o: unknown, t: trait) -> boolean,
     of: @checked (o: unknown) -> class?,
-    name: @checked (o: class | object | trait) -> string,
     fields: @checked (o: class | object | trait) -> ({ [string]: unknown }, boolean),
 )CLASS_SRC";
 
@@ -525,8 +525,10 @@ static std::string nestedDeclarationEntries()
     if (!FFlag::DebugLuwuNestedDeclarations)
         return "";
 
-    std::string entries = "    parent: @checked (c: class | trait) -> (class | trait)?,\n"
-                          "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n";
+    // Luwu Tags (rfcs/tags.md): a bodyless tag is declared in a class or trait too
+    const std::string declared = FFlag::DebugLuwuTags ? "class | trait | tag" : "class | trait";
+    std::string entries = "    parent: @checked (c: " + declared + ") -> (class | trait)?,\n" +
+                          "    children: @checked (c: class | trait, include_private: boolean?) -> { " + declared + " },\n";
     if (classPathEnabled())
         entries += "    path: @checked (c: class | trait) -> Path,\n"
                    "    Path: class<Path>,\n";
@@ -553,7 +555,10 @@ end
 // The `class` library's entries with traits, without its closing brace
 static std::string classTraitsEntries()
 {
-    return nestedDeclarationTypes() + kBuiltinDefinitionClassTraitsSrc + nestedDeclarationEntries();
+    // Luwu Tags (rfcs/tags.md): a tag is named by its declaration
+    const char* name = FFlag::DebugLuwuTags ? "    name: @checked (o: class | object | trait | tag) -> string,\n"
+                                            : "    name: @checked (o: class | object | trait) -> string,\n";
+    return nestedDeclarationTypes() + kBuiltinDefinitionClassTraitsSrc + name + nestedDeclarationEntries();
 }
 
 // Luwu opaque values: the trait the VM builds in luaopen_class, which the `class` module exports
@@ -1706,13 +1711,17 @@ std::string getCollectionsDefinitionSource()
     }
 
     // Luwu try expressions: with the result library, `v.type` is `none` until the first value and then `Some(type)`
-    // (initstorage in lcollectionslib.cpp)
+    // (initstorage in lcollectionslib.cpp). Without it, `v.type` is nil until then. Luwu Tags (rfcs/tags.md):
+    // `typevalue<T>` is the type that describes T.
+    const char* described = FFlag::LuwuClasses && FFlag::DebugLuwuTags ? "typevalue<T>" : "unknown";
+    const std::string typeMember = "public const type: unknown";
+    std::string declared = "public const type: unknown";
     if (resultLibraryEnabled())
-    {
-        const std::string typeMember = "public const type: unknown";
-        for (size_t at = source.find(typeMember); at != std::string::npos; at = source.find(typeMember, at))
-            source.replace(at, typeMember.size(), "public const type: Option<unknown>");
-    }
+        declared = std::string("public const type: Option<") + described + ">";
+    else if (FFlag::LuwuClasses && FFlag::DebugLuwuTags)
+        declared = std::string("public const type: ") + described + "?";
+    for (size_t at = source.find(typeMember); at != std::string::npos; at = source.find(typeMember, at + declared.size()))
+        source.replace(at, typeMember.size(), declared);
 
     return source;
 }

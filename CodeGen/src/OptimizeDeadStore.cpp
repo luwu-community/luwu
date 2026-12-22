@@ -66,6 +66,7 @@ static bool isUnsafeToSink(IrInst& inst)
 
     // Branch operand targets a fallback block: can't appear in an exit sync sequence
     case IrCmd::TRY_NUM_TO_INDEX:
+    case IrCmd::NEW_TAG_EXTRA:
     case IrCmd::TRY_CALL_FASTGETTM:
     case IrCmd::TRY_OBJECT_MEMBER_ADDR:
     case IrCmd::TRY_CLASS_MEMBER_ADDR:
@@ -1278,6 +1279,7 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
         state.checkLiveIns(OP_B(inst), index, true);
         break;
     case IrCmd::CHECK_OBJECT_CLASS:
+    case IrCmd::CHECK_TAG_CLASS:
         state.checkLiveIns(OP_C(inst), index, true);
         break;
     case IrCmd::CHECK_STORAGE:
@@ -1290,8 +1292,13 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
         break;
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
+    case IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE:
         // This instruction has several jumps to the exit in the lowering and that prevents exit sync record from being generated
         state.checkLiveIns(OP_B(inst), index, false);
+        break;
+    case IrCmd::NEW_TAG_EXTRA:
+        // several jumps to the exit too
+        state.checkLiveIns(OP_D(inst), index, false);
         break;
     case IrCmd::CHECK_BUFFER_LEN:
         state.checkLiveIns(OP_F(inst), index, true);

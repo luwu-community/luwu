@@ -216,6 +216,9 @@ struct ShadowingTypeNames
 
     void enter(AstStatClass* node, WalkContext& context)
     {
+        // Luwu Tags (rfcs/tags.md): a tag declared in a function or block can share its name with a top-level class
+        if (node->isLocalTag)
+            typeNames.insert(node->name->name);
         addGenerics(node->generics);
     }
 
