@@ -71,6 +71,7 @@ inline bool isNonTerminatingJump(IrCmd cmd)
     case IrCmd::CHECK_TAG_CLASS:
     case IrCmd::CHECK_STORAGE:
     case IrCmd::CHECK_STORAGE_ELEMENT:
+    case IrCmd::TEXT_PUSH:
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
     case IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE:

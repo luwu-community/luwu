@@ -1826,8 +1826,6 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         }
         break;
     }
-    case IrCmd::LOAD_EXTRA:
-        break;
     case IrCmd::LOAD_FLOAT:
         if (OP_A(inst).kind == IrOpKind::VmReg)
         {
@@ -3545,6 +3543,10 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         break;
     case IrCmd::CHECK_STORAGE:
     case IrCmd::CHECK_STORAGE_ELEMENT:
+        break;
+    case IrCmd::TEXT_PUSH:
+        // Luwu Text: writes the Text's block and members, never VM registers
+        state.invalidateHeap();
         break;
 
     case IrCmd::ADD_VEC:
