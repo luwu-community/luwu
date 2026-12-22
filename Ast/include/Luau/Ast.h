@@ -598,6 +598,15 @@ public:
     // Luwu Traits (rfcs/classes/traits.md): written `Self` in a class's body, or in a trait function without `self`.
     // `name` is the class or trait, so `Self` compiles and type checks exactly like its name.
     bool writtenAsSelf = false;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a class or trait nested in a body this expression is in, named
+    // by scope. `name` is its qualified name (`Status.Markers`) and this is the name in the source (`Markers`). Unset for
+    // every other global.
+    AstName writtenName;
+
+    AstName sourceName() const
+    {
+        return writtenName.value ? writtenName : name;
+    }
 };
 
 class AstExprVarargs : public AstExpr
@@ -2080,9 +2089,13 @@ public:
     // Empty for `name` and `prefix.name`; when it isn't, `prefix` is the first qualifier's name.
     AstArray<AstTypeReferenceQualifier> qualifiers{nullptr, 0};
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): when the reference's first name is a declaration nested in a
+    // body the reference is in, that declaration's qualified name: `Status.Markers` for `Markers` and `Markers.Complete`
+    AstName nestedName;
+
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the key a type's scope binds this reference's prefix under
-    // (Scope::importedTypeBindings), the qualifiers joined with `.`: `m.Response` for `m.Response.Success`. Only for a
-    // reference with a prefix.
+    // (Scope::importedTypeBindings), the qualifiers joined with `.`: `m.Response` for `m.Response.Success`. The first
+    // is `nestedName` when that's set. Only for a reference with a prefix.
     std::string prefixKey() const;
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the type arguments of every qualifier and then the
     // reference's, which is the order a member type's parameters are in (the outer type's come first). That's

@@ -210,6 +210,8 @@ struct UnknownSymbol
 
 // The error for a type reference that names no type in `scope`.
 UnknownSymbol unknownTypeReference(const Scope& scope, const AstTypeReference& reference);
+// The error for `module.member`, which names no type in `scope`. `module` may be a path, `Status.Markers`.
+UnknownSymbol unknownMemberType(const Scope& scope, std::string module, std::string member);
 
 struct UnknownProperty
 {
