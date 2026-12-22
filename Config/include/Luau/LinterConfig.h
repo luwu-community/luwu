@@ -107,8 +107,11 @@ struct LintWarning
         Code_UnprovenInteger = 72,         // Luwu: a nested bit method call on a receiver the compiler can't prove is an integer (part of OptimizationHint)
         Code_MisleadingIndentation = 73,   // Luwu Tags: a class member indented under a bodyless tag, as if it were the tag's
         Code_NestedShadow = 74,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
-=======
         Code_NestedShadow = 75,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
+=========
+        Code_NestedShadow = 76,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
+=======
+        Code_NestedShadow = 77,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
 
         Code__Count
     };
@@ -232,6 +235,7 @@ inline constexpr const char* kWarningNames[] = {
     "LuaIntegerUse",
     "UnprovenInteger",
     "MisleadingIndentation",
+=======
     "NestedShadow",
 };
 // clang-format on
