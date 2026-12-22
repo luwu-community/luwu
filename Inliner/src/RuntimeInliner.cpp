@@ -22,6 +22,7 @@
 #include "lobject.h"
 #include "lstate.h"
 
+#include <algorithm>
 #include <optional>
 
 LUAU_FASTINTVARIABLE(LuauJitInlineThreshold, 25)
@@ -249,8 +250,8 @@ Proto* createInlinedProto(lua_State* L, Proto* caller, Proto* target, RuntimeBcF
     p->p = luaM_newarray(L, graph.protos.size(), Proto*, L->activememcat);
     p->sizep = int(graph.protos.size());
     LUAU_ASSERT(p->sizep == (caller->sizep + target->sizep));
-    memcpy(p->p, caller->p, caller->sizep * sizeof(Proto*));
-    memcpy(p->p + caller->sizep, target->p, target->sizep * sizeof(Proto*));
+    std::copy_n(caller->p, caller->sizep, p->p);
+    std::copy_n(target->p, target->sizep, p->p + caller->sizep);
 
     p->code = luaM_newarray(L, codeData.code.size(), Instruction, L->activememcat);
     p->sizecode = int(codeData.code.size());
@@ -267,8 +268,8 @@ Proto* createInlinedProto(lua_State* L, Proto* caller, Proto* target, RuntimeBcF
     uint32_t feedbackvecsize = caller->feedbackvecsize + target->feedbackvecsize;
     p->feedbackvec = luaM_newarray(L, feedbackvecsize, FeedbackVectorSlot, L->activememcat);
     p->feedbackvecsize = feedbackvecsize;
-    memcpy(p->feedbackvec, caller->feedbackvec, caller->feedbackvecsize * sizeof(FeedbackVectorSlot));
-    memcpy(p->feedbackvec + caller->feedbackvecsize, target->feedbackvec, target->feedbackvecsize * sizeof(FeedbackVectorSlot));
+    std::copy_n(caller->feedbackvec, caller->feedbackvecsize, p->feedbackvec);
+    std::copy_n(target->feedbackvec, target->feedbackvecsize, p->feedbackvec + caller->feedbackvecsize);
 
     LUAU_ASSERT(graph.feedbackSlots.size() == p->feedbackvecsize);
     for (uint32_t i = 0; i < p->feedbackvecsize; ++i)
@@ -633,8 +634,8 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
 
     std::vector<Proto*> protos;
     protos.resize(callerProto->sizep + targetProto->sizep);
-    memcpy(protos.data(), callerProto->p, callerProto->sizep * sizeof(Proto*));
-    memcpy(protos.data() + callerProto->sizep, targetProto->p, targetProto->sizep * sizeof(Proto*));
+    std::copy_n(callerProto->p, callerProto->sizep, protos.data());
+    std::copy_n(targetProto->p, targetProto->sizep, protos.data() + callerProto->sizep);
 
     if (std::optional<CodeData> codeData = emitCode(L, callerGraph->first, protos))
     {
