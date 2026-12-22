@@ -1,6 +1,8 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/ConstraintSolver.h"
 
+#include "Luau/BuiltinDefinitions.h"
+
 #include "Luau/Anyification.h"
 #include "Luau/ApplyTypeFunction.h"
 #include "Luau/AstUtils.h"
@@ -3075,16 +3077,25 @@ bool ConstraintSolver::tryDispatchPositional(
     if (const UnionType* union_ = get<UnionType>(subjectType))
     {
         for (TypeId option : union_)
-            options.push_back(positionalObjectType(option));
+            options.push_back(option);
     }
     else
     {
-        options.push_back(positionalObjectType(subjectType));
+        options.push_back(subjectType);
     }
 
     std::vector<TypeId> results;
     for (TypeId option : options)
     {
+        // Luwu bundles: a bundle's positions are its class's type arguments, and an intersection reads its bundles'. It
+        // reads the whole intersection, before positionalObjectType keeps only its first class.
+        if (std::optional<TypeId> read = readBundlePosition(builtinTypes, NotNull{arena}, option, position))
+        {
+            results.push_back(*read);
+            continue;
+        }
+
+        option = positionalObjectType(option);
         if (get<AnyType>(option))
         {
             results.push_back(builtinTypes->anyType);
