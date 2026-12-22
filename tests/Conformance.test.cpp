@@ -5868,6 +5868,22 @@ TEST_CASE("NestedDeclarations")
     runConformance("nested_declarations.luwu", nullptr, nullptr, nullptr, &optimized);
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): bare nested names in patterns
+TEST_CASE("NestedDeclarationsInPatterns")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    runConformance("nested_patterns.luwu");
+}
+
 // Luwu Enums (rfcs/nested-declarations.md): enums, which only their variants implement, and `variant` in traits
 TEST_CASE("Enums")
 {

@@ -14798,10 +14798,21 @@ AstExpr* Parser::useOperand(AstExpr* operand)
 // whose alternatives are tested more than once. Anything else is the expression itself.
 AstExpr* Parser::cloneOperand(AstExpr* operand)
 {
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a copied name can be a nested declaration's too
     if (AstExprGlobal* global = operand->as<AstExprGlobal>())
-        return allocator.alloc<AstExprGlobal>(global->location, global->name);
+    {
+        AstExprGlobal* copied = allocator.alloc<AstExprGlobal>(global->location, global->name);
+        if (!global->writtenAsSelf)
+            recordBodyName(copied, global->name, nullptr);
+        return copied;
+    }
     if (AstExprLocal* local = operand->as<AstExprLocal>())
-        return allocator.alloc<AstExprLocal>(local->location, local->local, local->upvalue);
+    {
+        // resolveBodyNames may replace this node with an AstExprGlobal
+        AstExprLocal* copied = new (allocator.allocate(sizeof(AstExprGlobal))) AstExprLocal(local->location, local->local, local->upvalue);
+        recordBodyName(copied, local->local->name, local->local);
+        return copied;
+    }
     if (AstExprIndexName* index = operand->as<AstExprIndexName>())
     {
         AstExpr* object = cloneOperand(index->expr);
