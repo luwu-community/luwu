@@ -11169,7 +11169,6 @@ TEST_CASE_FIXTURE(Fixture, "tag_declaration_errors")
     CHECK(onlyError("tag class Weird(x: number)\n    function __eq(a, b) return true end\nend").find("Tag classes can't define '__eq'") == 0);
     CHECK(tryParse("tag Wins implements Thing, Other").errors.empty());
     CHECK(onlyError("tag Wins implements Thing(1)").find("Tags can't pass trait arguments") == 0);
-    CHECK(onlyError("tag Cats, Dogs implements Thing").find("Write 'tag Dogs implements ...' as a separate declaration") == 0);
     CHECK(onlyError("do\n    tag Wins implements Thing\nend").find("Move tag 'Wins' to the top level of the file") == 0);
     CHECK(onlyError("tag Cats, Dogs(n: number)").find("A tag class can't be part of a comma list") == 0);
     CHECK_EQ(onlyError("tag Meters(value: number) end"), "Write 'tag class Meters' here: a tag with a field is made by a tag class");

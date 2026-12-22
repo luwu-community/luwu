@@ -197,7 +197,6 @@ tag Plain implements Labeled
 ]], "label")
 fails_to_load("trait T end\nlocal function f()\n    tag Local implements T\nend", "Move tag 'Local' to the top level")
 fails_to_load("trait T(x: number) end\ntag A implements T(1)", "Tags can't pass trait arguments")
-fails_to_load("trait T end\ntag A, B implements T", "tags in a comma list can't implement traits")
 fails_to_load("enum E\n    tag A\nend\ntag B implements E", "only the variants declared in its body can")
 
 -- a tag keeps its functions and its parent alive, and collecting it frees them

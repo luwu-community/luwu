@@ -264,8 +264,8 @@ print(class.parent(Status.Done) == Status) -- true
 ```
 
 A tag has nowhere to store a field for each value. An enum whose fields are stored in each value therefore can't have tags as variants. Outside an
-enum, write `tag Idle implements Named` at the top level of a file to give a tag a trait's functions. Only a tag declared alone can have an
-`implements` list: in `tag A, B`, neither can.
+enum, write `tag Idle implements Named` at the top level of a file to give a tag a trait's functions. Every tag in a comma list gets the traits
+written after the last name: in `tag Idle, Busy implements Named`, both tags implement `Named`.
 
 Write `associated` before a class, trait or enum in an enum's body to make it a namespace member instead of a variant.
 In a trait's body it's the other way round: a nested declaration is a namespace member unless it's written `variant`.
