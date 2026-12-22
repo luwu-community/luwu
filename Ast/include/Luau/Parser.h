@@ -138,6 +138,8 @@ private:
         std::vector<Location>* extraEndSuspects
     );
     void noteEndClosing(const Position& openerBegin);
+    void noteDedentedClassEnd(const Location& classStart, const Location& header, AstName name);
+    bool reportDedentedClassEnd(const Location& outerStart, const char* outerKind, const Location& outerKeyword);
     void skipExtraEnd();
     bool blockEnds();
     bool classBodyEnds();
@@ -904,6 +906,15 @@ private:
 
     // Luwu: `end`s that may be extra, each indented past the opener it closes with the block's code continuing after it
     std::vector<Location> extraEndSuspects;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the last nested class closed by a dedented `end`
+    struct DedentedClassEnd
+    {
+        Location header;
+        AstName name;
+        Position end;
+    };
+    std::optional<DedentedClassEnd> dedentedClassEnd;
     // Luwu: in a recovery parse, the `end` to report as extra and skip
     std::optional<Location> extraEnd;
 
