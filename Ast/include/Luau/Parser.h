@@ -638,6 +638,7 @@ private:
 
     // prefixexp -> NAME | '(' expr ')'
     AstExpr* parsePrefixExpr();
+    AstExpr* parseParenthesizedValueList(Position start, AstExpr* first);
 
     // primaryexp -> prefixexp { `.' NAME | `[' exp `]' | TypeInstantiation | `:' NAME [TypeInstantiation] funcargs | funcargs }
     AstExpr* parsePrimaryExpr(bool asStatement);
@@ -1268,6 +1269,9 @@ private:
     // `match` probe scanned, by the offset after the opening bracket. Later probes jump over the span, so nested `match`
     // subjects are scanned once.
     std::unordered_map<unsigned int, Lexer> probedBracketCloses;
+
+    // Luwu: where the parentheses around a return statement's first value open, for the error on `return (a, b)`
+    Position returnValueParen = Position::missing();
 
     DenseHashMap<AstName, Location> declaredExportBindings;
     // Luwu Export Values (rfcs/export-values.md): exports declared without a value, reported once the module is parsed
