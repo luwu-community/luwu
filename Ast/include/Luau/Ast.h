@@ -2043,6 +2043,16 @@ struct AstClassTraitRef
     bool isVariantOf = false;
 };
 
+// Luwu Tags (rfcs/tags.md): which kind of tag a class declaration declares, if any
+enum class AstTagKind
+{
+    None,
+    // `tag Continue`: no body, no `end`, and no class at runtime
+    Bodyless,
+    // `tag class Meters(value: number) ... end`: a class whose values are tags
+    Class,
+};
+
 class AstStatClass;
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a type, class or trait declared in a class or trait body. One
@@ -2124,7 +2134,8 @@ public:
     AstLocal* initSelf = nullptr;
     // Luwu Traits (rfcs/classes/traits.md): a class's `implements` list. Always empty on a trait.
     AstArray<AstClassTraitRef> implements{nullptr, 0};
-    // Luwu Traits (rfcs/classes/traits.md): the `implements` and `needs` keywords; nullopt when the list is absent
+    // Luwu Traits (rfcs/classes/traits.md): the `implements` and `needs` keywords; nullopt when the list is absent.
+    // Luwu Tags (rfcs/tags.md): in `tag A, B implements C`, both tags have the list and only `B` has its location.
     std::optional<Location> implementsLocation = std::nullopt;
     std::optional<Location> needsLocation = std::nullopt;
     // Luwu Traits (rfcs/classes/traits.md): a trait's `needs` list; entries never have trait arguments. Always empty on a class.
@@ -2137,6 +2148,13 @@ public:
     std::optional<Location> openLocation = std::nullopt;
     std::optional<Location> extendsLocation = std::nullopt;
     AstExpr* extendsBase = nullptr;
+    // Luwu Tags (rfcs/tags.md): a tag or tag class, whose `keywordLocation` is its `tag`
+    AstTagKind tagKind = AstTagKind::None;
+    // Luwu Tags (rfcs/tags.md): this bodyless tag follows the previous one after a comma
+    // (`tag Cats, Dogs` is two declarations)
+    bool continuesTagList = false;
+    // Luwu Tags (rfcs/tags.md): a bodyless tag declared in a function or block, whose name is a local like any other
+    bool isLocalTag = false;
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body, in
     // declaration order
@@ -2169,6 +2187,9 @@ public:
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the member of the outer class that holds a nested class:
     // `Node` for `List.Node`, `Argument` for `own const Argument = class InvalidArgument`
     const char* memberName() const;
+    // Luwu Tags (rfcs/tags.md): the field a tag class declares in its body, which its tags hold; nullptr when it
+    // declares none there
+    const AstClassProperty* tagField() const;
 };
 
 // Luwu Traits (rfcs/classes/traits.md): a class's or trait's members by name, from one pass over its body, for the checks
@@ -2204,6 +2225,8 @@ public:
     bool hasConstructor = false;
     // a `__create` that isn't an expectation
     bool definesCreate = false;
+    // Luwu Tags (rfcs/tags.md): a `__wrap`, which only a tag class defines
+    bool definesWrap = false;
     // an expected `__init`
     bool expectsInit = false;
 
