@@ -95,6 +95,64 @@ struct ClassLexicalOwners
 
 LUWU_REGISTER_FACT(ClassLexicalOwners);
 
+struct PrivateNestedReads
+{
+    static constexpr const char* kName = "PrivateNestedReads";
+
+    using Handles = NodeKinds<AstStatClass, AstExprIndexName>;
+    using Ignores = Concat<NodeKinds<AstStatTypeAlias, AstStatTypeFunction, AstExprFunction>, Without<ClassFactIgnores, AstExprIndexName>>;
+
+    const std::unordered_map<std::string, PrivateNestedClass>& privateClasses;
+    DenseHashMap<AstExprIndexName*, AstLocal*>& reads;
+    std::vector<AstStatClass*> classes;
+
+    PrivateNestedReads(
+        const std::unordered_map<std::string, PrivateNestedClass>& privateClasses,
+        DenseHashMap<AstExprIndexName*, AstLocal*>& reads
+    )
+        : privateClasses(privateClasses)
+        , reads(reads)
+    {
+    }
+
+    void enter(AstStatClass* node, WalkContext& context)
+    {
+        classes.push_back(node);
+    }
+
+    void exit(AstStatClass* node, WalkContext& context)
+    {
+        LUAU_ASSERT(!classes.empty() && classes.back() == node);
+        classes.pop_back();
+    }
+
+    void enter(AstExprIndexName* node, WalkContext& context)
+    {
+        if (classes.empty() || node->qualifiedTrait)
+            return;
+
+        std::optional<std::string> path = dottedGlobalName(node);
+        auto it = path ? privateClasses.find(*path) : privateClasses.end();
+        if (it == privateClasses.end())
+            return;
+
+        // nested classes are compiled at the top level, so the classes around this one come from `outerClass`
+        for (const AstStatClass* cls = classes.back(); cls; cls = cls->outerClass)
+        {
+            if (cls->name == it->second.outer->name)
+            {
+                reads[node] = it->second.local;
+                return;
+            }
+        }
+    }
+
+    // A read in an unknown node isn't recorded, so it's checked at runtime
+    void fallback(AstNode* node, WalkContext& context, bool entering) {}
+};
+
+LUWU_REGISTER_FACT(PrivateNestedReads);
+
 // Every name a type alias, type function or generic parameter declares. Generic parameters of function types count
 // wherever the function type is written.
 struct ShadowingTypeNames
@@ -164,6 +222,27 @@ struct ShadowingTypeNames
 };
 
 LUWU_REGISTER_FACT(ShadowingTypeNames);
+
+std::optional<std::string> dottedGlobalName(AstExpr* expr)
+{
+    if (AstExprGlobal* global = expr->as<AstExprGlobal>())
+        return std::string(global->name.value);
+
+    AstExprIndexName* index = expr->as<AstExprIndexName>();
+    std::optional<std::string> prefix = index && index->op == '.' ? dottedGlobalName(index->expr) : std::nullopt;
+    if (!prefix)
+        return std::nullopt;
+
+    return *prefix + "." + index->index.value;
+}
+
+std::unique_ptr<ErasedFact> makePrivateNestedReadsFact(
+    const std::unordered_map<std::string, PrivateNestedClass>& privateClasses,
+    DenseHashMap<AstExprIndexName*, AstLocal*>& reads
+)
+{
+    return std::make_unique<ErasedFactOf<PrivateNestedReads>>(privateClasses, reads);
+}
 
 std::unique_ptr<ErasedFact> makeClassLexicalOwnersFact(DenseHashMap<AstExprFunction*, AstStatClass*>& owners)
 {
