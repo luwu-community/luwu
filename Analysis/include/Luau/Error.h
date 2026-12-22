@@ -173,6 +173,26 @@ struct UnknownSymbol
     Name meant;
     std::optional<Location> definition;
 
+    // Luwu Traits (rfcs/classes/traits.md): the unknown name qualifies a trait-scoped access, `Json` in `cat:Json:encode()`
+    struct TraitQualifier
+    {
+        // `cat` as written, or the class's name when the receiver isn't a name
+        Name receiver;
+        bool receiverIsClass = false;
+        // What follows the qualifier: `:encode()` or `.species`
+        Name access;
+        // `mod.Json` when a local in scope holds the trait the receiver implements under that name
+        Name path;
+
+        bool operator==(const TraitQualifier& rhs) const
+        {
+            return receiver == rhs.receiver && receiverIsClass == rhs.receiverIsClass && access == rhs.access && path == rhs.path;
+        }
+    };
+    std::optional<TraitQualifier> traitQualifier;
+    // Luwu: whether the message carries help (see Helpifier)
+    bool showHelp = true;
+
     bool operator==(const UnknownSymbol& rhs) const;
 };
 
@@ -183,6 +203,15 @@ struct UnknownProperty
 {
     TypeId table;
     Name key;
+    // Luwu Classes (rfcs/classes): `table` is a class value and `key` is a field of its objects (`Paint.gloss`)
+    bool fieldOfItsObjects = false;
+    // Luwu Traits (rfcs/classes/traits.md): that member of its objects is a function only objects call (`inherit(objects)`)
+    bool functionOfItsObjects = false;
+    // Luwu Traits (rfcs/classes/traits.md): `key` names a trait the object's class implements (`cat.Animal`), so the help
+    // suggests a trait-scoped read (`cat:Animal.species`)
+    bool traitScoped = false;
+    // Luwu: whether the message carries help (see Helpifier)
+    bool showHelp = true;
 
     bool operator==(const UnknownProperty& rhs) const;
 };
@@ -214,6 +243,11 @@ struct CannotCompareUnrelatedTypes
     TypeId left;
     TypeId right;
     AstExprBinary::Op op;
+
+    // Luwu Classes (rfcs/classes): how the source spells each operand (`o`, `a.pet`) when it is a name, for the help on
+    // comparing a class with an object
+    std::optional<std::string> leftName = std::nullopt;
+    std::optional<std::string> rightName = std::nullopt;
 
     bool operator==(const CannotCompareUnrelatedTypes& rhs) const;
 };
@@ -375,6 +409,18 @@ struct IllegalRequire
     std::string moduleName;
     std::string reason;
 
+    // Luwu: a module whose returns can't be required gets its own message and help, which `reason` isn't used for
+    enum class Returns
+    {
+        Other,
+        Nothing,
+        TooMany,
+    };
+    Returns returns = Returns::Other;
+    // with TooMany: how many values the module returns, a minimum when the last one is a call or `...`
+    size_t returnCount = 0;
+    bool returnCountIsMinimum = false;
+
     bool operator==(const IllegalRequire& rhs) const;
 };
 
@@ -498,6 +544,10 @@ struct TypePackMismatch
 struct DynamicPropertyLookupOnExternTypesUnsafe
 {
     TypeId ty;
+    // Luwu Traits (rfcs/classes/traits.md): the key is a trait the object's class implements (`cat[Animal]`), so the help
+    // suggests a trait-scoped read (`cat:Animal.species`)
+    bool traitScoped = false;
+    bool showHelp = true;
 
     bool operator==(const DynamicPropertyLookupOnExternTypesUnsafe& rhs) const;
 };
