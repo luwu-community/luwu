@@ -843,33 +843,59 @@ namespace
  */
 struct FindSimplificationBlockers : IterativeTypeVisitor
 {
-    bool found = false;
+    // The unsolved type that blocks the simplification, or null if there is none
+    TypeId blocker = nullptr;
 
-    FindSimplificationBlockers()
+    // Luwu: the results of earlier searches (see mustDeferIntersection)
+    const DenseHashMap<TypeId, TypeId>& knownBlockers;
+
+    explicit FindSimplificationBlockers(const DenseHashMap<TypeId, TypeId>& knownBlockers)
         : IterativeTypeVisitor("FindSimplificationBlockers", /* skipBoundTypes */ true)
+        , knownBlockers(knownBlockers)
     {
     }
 
-    bool visit(TypeId) override
+    static bool isBlocker(TypeId ty)
     {
-        return !found;
+        ty = follow(ty);
+        return is<BlockedType>(ty) || is<FreeType>(ty) || is<PendingExpansionType>(ty);
     }
 
-    bool visit(TypeId, const BlockedType&) override
+    bool visit(TypeId ty) override
     {
-        found = true;
+        if (blocker)
+            return false;
+
+        const TypeId* known = knownBlockers.find(ty);
+        if (!known)
+            return true;
+
+        if (!*known)
+            return false;
+
+        // A blocker found earlier can be solved by now, and then the type has to be searched again for another one
+        if (!isBlocker(*known))
+            return true;
+
+        blocker = *known;
         return false;
     }
 
-    bool visit(TypeId, const FreeType&) override
+    bool visit(TypeId ty, const BlockedType&) override
     {
-        found = true;
+        blocker = ty;
         return false;
     }
 
-    bool visit(TypeId, const PendingExpansionType&) override
+    bool visit(TypeId ty, const FreeType&) override
     {
-        found = true;
+        blocker = ty;
+        return false;
+    }
+
+    bool visit(TypeId ty, const PendingExpansionType&) override
+    {
+        blocker = ty;
         return false;
     }
 
@@ -886,11 +912,21 @@ struct FindSimplificationBlockers : IterativeTypeVisitor
     }
 };
 
-bool mustDeferIntersection(TypeId ty)
+// Luwu: refining a value again wraps the type from its previous refinement: a type function instance or a union.
+// `knownBlockers` maps each of those types to the blocker found in it, or to null. A search stops at the previous
+// refinement instead of searching the whole type. Upstream searches the whole type for every refinement and takes cubic
+// time when a value is refined many times.
+bool mustDeferIntersection(TypeId ty, DenseHashMap<TypeId, TypeId>& knownBlockers)
 {
-    FindSimplificationBlockers bts;
+    ty = follow(ty);
+
+    FindSimplificationBlockers bts{knownBlockers};
     bts.run(ty);
-    return bts.found;
+
+    if (is<TypeFunctionInstanceType>(ty) || is<UnionType>(ty))
+        knownBlockers[ty] = bts.blocker;
+
+    return bts.blocker != nullptr;
 }
 } // namespace
 
@@ -944,10 +980,10 @@ void ConstraintGenerator::applyRefinements(const ScopePtr& scope, Location locat
             // the potentially expensive check on mustDeferIntersection
             std::vector<TypeId> discriminants;
             RefinementsOpKind kind = RefinementsOpKind::None;
-            bool mustDefer = mustDeferIntersection(ty);
+            bool mustDefer = mustDeferIntersection(ty, simplificationBlockers);
             for (TypeId dt : partition.discriminantTypes)
             {
-                mustDefer = mustDefer || mustDeferIntersection(dt);
+                mustDefer = mustDefer || mustDeferIntersection(dt, simplificationBlockers);
                 if (mustDefer)
                 {
                     if (kind == RefinementsOpKind::Intersect)

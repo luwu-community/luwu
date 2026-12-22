@@ -97,6 +97,10 @@ private:
     bool hasSeen(const void* tv);
     void unsee(const void* tv);
 
+    // Whether the type may be nested in itself. False when it hasn't been processed yet.
+    bool mayBeCyclic(TypeId ty) const;
+    bool mayBeCyclic(TypePackId tp) const;
+
     template<typename TID>
     bool isCyclic(TID ty) const;
 

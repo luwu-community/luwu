@@ -233,6 +233,10 @@ private:
 
     DenseHashMap<std::pair<TypeId, std::string>, TypeId, PairHash<TypeId, std::string>> propIndexPairsSeen{{nullptr, ""}};
 
+    // Luwu: the unsolved type found in each type function instance and union that applyRefinements searched, or null
+    // if it has none
+    DenseHashMap<TypeId, TypeId> simplificationBlockers{nullptr};
+
     // Used to keep track of when we are inside a large table and should
     // opt *not* to do type inference for singletons.
     size_t largeTableDepth = 0;

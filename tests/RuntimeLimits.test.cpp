@@ -710,4 +710,37 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "nested_calls_in_table_literal_arguments_chec
     CHECK(large < kMaxGrowth * small);
 }
 
+// Luwu: refining one value many times (`if x == 1 then return end`, then `if x == 2 then return end`, ...) doesn't
+// search the whole refined type again for each refinement. Upstream does, and takes cubic time.
+// Like the test above, this compares how the time grows instead of using a time limit.
+TEST_CASE_FIXTURE(BuiltinsFixture, "refining_one_value_many_times_does_not_take_cubic_time")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    static constexpr int kSmallStatements = 250;
+    static constexpr int kLargeStatements = 8 * kSmallStatements;
+    // Between the growth with the fix (about 19x) and without it (about 380x)
+    static constexpr double kMaxGrowth = 40.0;
+
+    auto secondsToCheck = [&](int statements)
+    {
+        std::string src = "local function f(): any return nil end\nlocal x = f()\n";
+        for (int i = 0; i < statements; ++i)
+            src += "if x == " + std::to_string(i) + " then return end\n";
+
+        // The result isn't checked: refining a value this many times can reach the solver's recursion limit
+        auto start = std::chrono::steady_clock::now();
+        check(src);
+        std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+        return elapsed.count();
+    };
+
+    // The first check also pays for setting up the builtins, so it isn't timed
+    secondsToCheck(kSmallStatements);
+    double small = secondsToCheck(kSmallStatements);
+    double large = secondsToCheck(kLargeStatements);
+    INFO("checking " << kSmallStatements << " statements took " << small << "s, and " << kLargeStatements << " took " << large << "s");
+    CHECK(large < kMaxGrowth * small);
+}
+
 TEST_SUITE_END();
