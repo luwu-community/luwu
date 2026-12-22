@@ -309,6 +309,10 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::NEW_OBJECT:
     case IrCmd::NEW_OBJECT_DEFAULTS:
         return IrValueKind::Pointer;
+    case IrCmd::NEW_TAG_EXTRA:
+        return IrValueKind::Int;
+    case IrCmd::TAG_TVALUE:
+        return IrValueKind::Tvalue;
     case IrCmd::TRY_NUM_TO_INDEX:
         return IrValueKind::Int;
     case IrCmd::TRY_CALL_FASTGETTM:
@@ -364,6 +368,7 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::CHECK_NODE_NO_NEXT:
     case IrCmd::CHECK_NODE_VALUE:
     case IrCmd::CHECK_OBJECT_CLASS:
+    case IrCmd::CHECK_TAG_CLASS:
     case IrCmd::CHECK_STORAGE:
     case IrCmd::CHECK_STORAGE_ELEMENT:
     case IrCmd::STORE_STORAGE_INT:
@@ -372,6 +377,7 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::COPY_STORAGE_ENTRY:
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
+    case IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE:
     case IrCmd::CHECK_BUFFER_LEN:
     case IrCmd::CHECK_BUFFER_MUTABLE:
     case IrCmd::CHECK_USERDATA_TAG:
@@ -617,6 +623,16 @@ bool isGCO(uint8_t tag)
 
     // mirrors iscollectable(o) from VM/lobject.h
     return tag >= LUA_TSTRING;
+}
+
+bool needsBarrier(uint8_t tag)
+{
+    return isGCO(tag) || tag == LUA_TTAG;
+}
+
+bool maybeTag(int tag)
+{
+    return tag == -1 || tag == LUA_TTAG || tag == LUA_TGCTAG;
 }
 
 bool isUserdataBytecodeType(uint8_t ty)
