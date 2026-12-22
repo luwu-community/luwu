@@ -99,7 +99,8 @@ static LuauBytecodeType getType(
         if (ref->nestedName.value)
         {
             bool isGenericName = isGeneric(ref->name, generics) || classGenerics.contains(ref->name);
-            return !isGenericName && classNames.contains(ref->nestedName) ? LBC_TYPE_OBJECT : LBC_TYPE_ANY;
+            const LuauBytecodeType* nominal = isGenericName ? nullptr : nominalTypes.find(ref->nestedName);
+            return nominal ? *nominal : LBC_TYPE_ANY;
         }
 
         if (AstStatTypeAlias* const* alias = typeAliases.find(ref->name); alias && *alias)
