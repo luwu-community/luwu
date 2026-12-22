@@ -602,6 +602,9 @@ typedef struct Closure
     uint8_t nupvalues;
     uint8_t stacksize;
     uint8_t preload;
+    // Luwu Classes (rfcs/classes): a C function the VM or a standard library made, which has no member access rights of
+    // its own (see luaR_accessor)
+    uint8_t isbuiltin;
 
     GCObject* gclist;
     struct LuaTable* env;
