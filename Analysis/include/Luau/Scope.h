@@ -119,8 +119,8 @@ struct Scope
     // types here.
     DenseHashMap<const Def*, TypeId> rvalueRefinements{nullptr};
 
-    // Luwu: what tests on properties (`not h.enc`) have refined so far, so that a test contradicting an earlier one can
-    // be told apart from a union running out of members (ConstraintGenerator::refineUnlessContradicted).
+    // Luwu: what tests on properties (`not h.enc`) have refined so far. ConstraintGenerator::refineUnlessContradicted
+    // reads it to tell a test that contradicts an earlier one apart from a union running out of members.
     // `propertyTests` holds, for each def a test in this scope refined, the last test on each property path below it
     // (`enc` for `h`, the empty path for `h.enc` itself). A path this scope didn't test is found in a parent
     // (lookupPropertyTest). Each test links to the test before it: no scope copies the earlier tests.
