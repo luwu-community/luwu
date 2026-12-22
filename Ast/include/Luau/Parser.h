@@ -75,6 +75,8 @@ struct WrittenClassModifier
         Expect,
         Target,
         Access,
+        // Luwu Enums (rfcs/nested-declarations.md): `variant` or `associated`
+        Variant,
         Scoped,
         Placement,
         Final,
@@ -143,6 +145,8 @@ private:
         std::vector<Location>* extraEndSuspects
     );
     void noteEndClosing(const Position& openerBegin);
+    void noteDedentedClassEnd(const Location& classStart, const Location& header, AstName name);
+    bool reportDedentedClassEnd(const Location& outerStart, const char* outerKind, const Location& outerKeyword);
     void skipExtraEnd();
     bool blockEnds();
     bool classBodyEnds();
@@ -353,6 +357,14 @@ private:
     AstStat* parseReturn();
     AstStatReturn* finishReturn(const Location& start, TempVector<AstExpr*>& list, TempVector<Position>& commaPositions);
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `[export] type Slot = T` as a table type's entry
+    bool typeEntryFollows();
+    AstStatTypeAlias* parseTypeEntry();
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `type Reason = T` where a type is expected, which is an error.
+    // Called with the `type` keyword parsed; returns the declared type.
+    bool misplacedTypeDeclarationFollows(const Location& typeKeywordLocation);
+    AstType* parseMisplacedTypeDeclaration(const Location& typeKeywordLocation);
+
     // type Name `=' Type
     AstStat* parseTypeAlias(
         const Location& start,
@@ -372,7 +384,10 @@ private:
         const Location& classKeywordLocation,
         const AstArray<AstAttr*>& classAttributes = {nullptr, 0},
         bool declared = false,
-        bool isTrait = false
+        bool isTrait = false,
+        AstLocal* outerClassLocal = nullptr,
+        const std::optional<Name>& memberName = std::nullopt,
+        bool isEnum = false
     );
 
     // Luwu Traits (rfcs/classes/traits.md): the entries of an `implements` or `needs` list, after the keyword.
@@ -380,7 +395,18 @@ private:
 
     // True when the class body is looking at something that reads as a statement rather than a class
     // member, which means the class was never closed. See its definition.
-    bool classBodyLooksLikeStatement();
+    // Given where the declaration of the class whose body is being parsed starts
+    bool classBodyLooksLikeStatement(const Location& classStart);
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): whether a `type`, `class` or `trait` declaration starts here in a
+    // class or trait body
+    bool nestedClassDeclarationFollows();
+    bool nestedClassKeywordFollowsEquals();
+    // Luwu Enums (rfcs/nested-declarations.md): makes the variants declared in `cls`'s body implement or need it
+    // (AstStatClass::variantOf), once `cls` is built
+    void markVariants(AstStatClass* cls);
+    // Luwu Enums (rfcs/nested-declarations.md): reports an `implements` or `needs` entry in `root`'s declaration that names
+    // a sealed trait declared there. Given a top-level class or trait.
+    void reportSealedTraitRefs(AstStatClass* root);
 
     // Luwu Traits (rfcs/classes/traits.md): reports a member's modifiers written out of order or twice
     void reportClassModifierOrder(const std::vector<WrittenClassModifier>& written);
@@ -1023,6 +1049,8 @@ private:
     Position statementStart{0, 0};
 
     unsigned int recursionCounter;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): how many class bodies the declaration being parsed is in
+    unsigned int nestedDeclarationDepth;
 
     // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): where the expression directly inside the innermost `(` being parsed
     // starts, so a `do` expression can tell it is parenthesized.
@@ -1113,6 +1141,15 @@ private:
 
     // Luwu: `end`s that may be extra, each indented past the opener it closes with the block's code continuing after it
     std::vector<Location> extraEndSuspects;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the last nested class closed by a dedented `end`
+    struct DedentedClassEnd
+    {
+        Location header;
+        AstName name;
+        Position end;
+    };
+    std::optional<DedentedClassEnd> dedentedClassEnd;
     // Luwu: in a recovery parse, the `end` to report as extra and skip
     std::optional<Location> extraEnd;
 
@@ -1139,6 +1176,34 @@ private:
         bool inParameters = false;
     };
     std::optional<SelfClassContext> selfClass;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): what the type being parsed is the type of, which says
+    // where to move a `type X = T` written there instead (parseMisplacedTypeDeclaration)
+    enum class TypeDeclarationSite
+    {
+        Statement,
+        TableField,
+        ConstructorParameter,
+    };
+    TypeDeclarationSite typeDeclarationSite = TypeDeclarationSite::Statement;
+
+    struct TypeDeclarationSiteGuard
+    {
+        Parser& parser;
+        TypeDeclarationSite enclosing;
+
+        TypeDeclarationSiteGuard(Parser& parser, TypeDeclarationSite site)
+            : parser(parser)
+            , enclosing(parser.typeDeclarationSite)
+        {
+            parser.typeDeclarationSite = site;
+        }
+
+        ~TypeDeclarationSiteGuard()
+        {
+            parser.typeDeclarationSite = enclosing;
+        }
+    };
 
     std::vector<ParseError> parseErrors;
 
@@ -1187,6 +1252,10 @@ private:
     std::vector<AstExprTable::Item> scratchItem;
     std::vector<CstExprTable::Item> scratchCstItem;
     std::vector<AstArgumentName> scratchArgName;
+    std::vector<AstQualifierName> scratchQualifierNames;
+    std::vector<AstTypeReferenceQualifier> scratchTypeReferenceQualifiers;
+    std::vector<AstStatTypeAlias*> scratchTypeDeclarations;
+    std::vector<AstClassNestedDeclaration> scratchNestedDeclarations;
     std::vector<AstGenericType*> scratchGenericTypes;
     std::vector<AstGenericTypePack*> scratchGenericTypePacks;
     std::vector<std::optional<AstArgumentName>> scratchOptArgName;
