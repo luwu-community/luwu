@@ -122,6 +122,7 @@ struct LintWarning
         Code_IsComparison = 85,            // Luwu: `x is "meow"`, a pattern with one value that reads better as `x == "meow"`
         Code_UnneededPlaceholder = 86,     // Luwu: `case _ is P` or `Cat(_ is P)`, where the `_` before `is` can go
         Code_PlacementKeyword = 87,        // Luwu: `inherit(own & classes)`, a pattern a keyword spells (`static`) or no modifier at all
+        Code_NestedShadow = 88,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
 
         Code__Count
     };
@@ -262,6 +263,7 @@ inline constexpr const char* kWarningNames[] = {
     "IsComparison",
     "UnneededPlaceholder",
     "PlacementKeyword",
+    "NestedShadow",
 };
 // clang-format on
 
