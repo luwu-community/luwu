@@ -286,4 +286,45 @@ do
     end
 end
 
+-- a closure changes the variable it captured after the variable got a new constant value
+do
+    const functions = {
+        function()
+            local value = 1
+            const function increment() value += 1 end
+            value = 5
+            increment()
+            return value
+        end,
+        function(n)
+            local value = 1.5
+            const function get() return value end
+            value = 5.5
+            const sum = n + value
+            return sum + get()
+        end,
+        function()
+            local value = 1
+            const function increment() value += 1 end
+            value = 0
+            increment()
+            if value == 0 then
+                return "stale"
+            end
+            return value
+        end,
+    }
+    -- one caller per function: every call site sees one target
+    const callers = {
+        function(i, n) const r = functions[i](n) return r end,
+        function(i, n) const r = functions[i](n) return r end,
+        function(i, n) const r = functions[i](n) return r end,
+    }
+    for _ = 1, 100 do
+        assert(callers[1](1, 1) == 6)
+        assert(callers[2](2, 1) == 12)
+        assert(callers[3](3, 1) == 1)
+    end
+end
+
 return 'OK'

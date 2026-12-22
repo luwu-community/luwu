@@ -8,6 +8,7 @@
 #include "Luau/VecDeque.h"
 #include "Luau/DenseHash2.h"
 
+#include <bitset>
 #include <cstdint>
 #include <optional>
 #include <utility>
@@ -296,6 +297,9 @@ struct Sccp
     // when a def's lattice value changes, its uses must be re-evaluated
     VecDeque<BcOp> ssaWorklist;
 
+    // registers a CAPTURE takes by reference
+    std::bitset<256> referenceCaptures;
+
     explicit Sccp(BcFunction<VmConst>& func, VmConstOps* impl)
         : func(func)
         , impl(impl)
@@ -429,6 +433,9 @@ struct Sccp
             fold = lattice.merge(impl, fold);
         }
 
+        if (isCapturedByReference(phi.op))
+            fold = ConstnessLattice(Constness::NotAConstant);
+
         const ConstnessLattice& prevLattice = state.opConstness[phi.op];
         if (!fold.equal(impl, prevLattice))
         {
@@ -441,29 +448,8 @@ struct Sccp
     // evaluate an instruction, comparing against the previous lattice value, and inserting all uses into the SSA worklist if it changed
     void visitInst(BcRef<BcInst> inst)
     {
-        // CAPTURE REF can be mutated externally via SETUPVAL
-        // the SSA graph doesn't model that alias, so mark the source non-constant to avoid folding a stale value
-        if (inst->op == LOP_CAPTURE && inst->ops.size() >= 2)
-        {
-            const BcOp& captureTypeOp = inst->ops[0];
-            LUAU_ASSERT(captureTypeOp.kind == BcOpKind::Imm);
-            const BcImm& captureImm = func.immOp(captureTypeOp);
-            if (captureImm.kind == BcImmKind::Int && captureImm.valueInt == LCT_REF)
-            {
-                const BcOp& srcOp = inst->ops[1];
-                ConstnessLattice prev = state.opConstness[srcOp];
-                if (prev.kind != Constness::NotAConstant && (srcOp.kind == BcOpKind::Inst || srcOp.kind == BcOpKind::Phi))
-                {
-                    state.opConstness[srcOp] = ConstnessLattice(Constness::NotAConstant);
-
-
-                    for (BcOp use : usesOf(func, srcOp))
-                        ssaWorklist.push_back(use);
-                }
-            }
-        }
-
-        ConstnessLattice lattice = interpreter.evaluate(inst->op, inst);
+        ConstnessLattice lattice =
+            isCapturedByReference(inst.op) ? ConstnessLattice(Constness::NotAConstant) : interpreter.evaluate(inst->op, inst);
         const ConstnessLattice& prevLattice = state.opConstness[inst.op];
 
         ConstnessLattice newVal = lattice.merge(impl, prevLattice);
@@ -487,8 +473,54 @@ struct Sccp
         state.opConstness[inst.op] = newVal;
     }
 
+    std::optional<Reg> registerOf(BcOp op)
+    {
+        if (op.kind == BcOpKind::VmReg)
+            return static_cast<Reg>(op.index);
+        if (auto it = func.regs.find(op); it != func.regs.end())
+            return it->second;
+        // a phi the inliner made for a call's results isn't in `regs`. All of its operands share one register.
+        if (op.kind == BcOpKind::Phi && !func.phiOp(op).ops.empty())
+            return registerOf(func.phiOp(op).ops[0]);
+        if (op.kind == BcOpKind::Proj)
+        {
+            if (std::optional<Reg> base = registerOf(func.projOp(op).op))
+                return static_cast<Reg>(*base + func.projOp(op).index);
+        }
+        return std::nullopt;
+    }
+
+    // Luwu: a closure that captured a register by reference can change it at any call, and the graph doesn't show that write.
+    // No value in such a register is folded. Upstream excludes only the value the register held when it was captured.
+    void collectReferenceCaptures()
+    {
+        for (BcBlock& block : func.blocks)
+        {
+            for (BcOp op : block.ops)
+            {
+                BcInst& inst = func.instOp(op);
+                if (inst.op != LOP_CAPTURE || func.immOp(inst.ops[0]).valueInt != LCT_REF)
+                    continue;
+
+                if (std::optional<Reg> reg = registerOf(inst.ops[1]))
+                    referenceCaptures.set(*reg);
+            }
+        }
+    }
+
+    bool isCapturedByReference(BcOp op)
+    {
+        if (referenceCaptures.none())
+            return false;
+
+        std::optional<Reg> reg = registerOf(op);
+        return reg && referenceCaptures.test(*reg);
+    }
+
     void propagate()
     {
+        collectReferenceCaptures();
+
         BcRef<BcBlock> entryBlock = func.block(func.entryBlock);
         BcRef<BcBlock> exitBlock = func.block(func.exitBlock);
         // the entry block is always live
@@ -826,15 +858,6 @@ struct Sccp
         default:
             return false;
         }
-    }
-
-    std::optional<Reg> registerOf(BcOp op)
-    {
-        if (op.kind == BcOpKind::VmReg)
-            return static_cast<Reg>(op.index);
-        if (auto it = func.regs.find(op); it != func.regs.end())
-            return it->second;
-        return std::nullopt;
     }
 
     void eraseDeadProducer(BcOp op)
