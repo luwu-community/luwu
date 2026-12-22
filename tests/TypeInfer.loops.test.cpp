@@ -2299,4 +2299,14 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_loop_over_a_self_referential_metatabl
     )"));
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_loop_over_metatables_whose_tables_form_a_cycle")
+{
+    // each metatable's table is the other metatable
+    LUAU_REQUIRE_ERRORS(check(R"(
+        x = setmetatable(setmetatable(x, {}), {})
+        for _ in x do
+        end
+    )"));
+}
+
 TEST_SUITE_END();
