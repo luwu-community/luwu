@@ -15968,6 +15968,36 @@ TEST_CASE("NestedTagDefaultsCompileInLinearSpace")
     }
 }
 
+// Luwu Tags (rfcs/tags.md): a comparison that can't match stops the module from compiling at every optimization level. A tag
+// that only might be compared with another call's doesn't.
+TEST_CASE("ComparingWithAnotherCallsTagIsACompileError")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+
+    auto errorLine = [](const std::string& source, int level) -> int
+    {
+        try
+        {
+            Luau::BytecodeBuilder bcb;
+            Luau::CompileOptions options;
+            options.optimizationLevel = level;
+            Luau::compileOrThrow(bcb, source, options);
+        }
+        catch (Luau::CompileError& e)
+        {
+            return int(e.getLocation().begin.line);
+        }
+        return -1;
+    };
+
+    for (int level = 0; level <= 2; ++level)
+    {
+        CHECK_EQ(errorLine("local function walk(n)\ntag Done\nif walk(n - 1) == Done then return end\nreturn Done\nend", level), 2);
+        CHECK_EQ(errorLine("local function walk(n)\ntag Done\nlocal r\nrepeat r = walk(n)\nuntil r == Done\nreturn Done\nend", level), 4);
+        CHECK_EQ(errorLine("local function walk(n)\ntag Done\nif n == 0 then return Done end\nreturn walk(n - 1)\nend", level), -1);
+    }
+}
+
 TEST_CASE("CompileBudgetCountsEveryNodeTheFactsWalkReaches")
 {
     // a single statement, so only the facts walk's nodes can spend 2000 units

@@ -6,6 +6,7 @@
 #include "Luau/Location.h"
 #include "Luau/NotNull.h"
 #include "Luau/ParseOptions.h"
+#include "Luau/TagIdentity.h"
 #include "Luau/Type.h"
 #include "Luau/TypeFunctionError.h"
 #include "Luau/TypeIds.h"
@@ -804,6 +805,15 @@ struct SealedTraitImplemented
     bool operator==(const SealedTraitImplemented& rhs) const;
 };
 
+// Luwu Tags (rfcs/tags.md): a comparison that can't match. The tag is new each time its function or loop body runs and the
+// other value was made by another run. The compiler refuses it too.
+struct UnsharedTagComparison
+{
+    TagIdentityProblem problem;
+
+    bool operator==(const UnsharedTagComparison& rhs) const;
+};
+
 // Luwu: a remark on code that an error elsewhere explains. It isn't an error (it changes no error count), so it is kept
 // in `Module::notes`; editors show it less prominently.
 struct DiagnosticNote
@@ -1115,7 +1125,8 @@ using TypeErrorData = Variant<
     NoTypeUse,
     LuaIntegerUse,
     LoopVariableMistake,
-    SealedTraitImplemented>;
+    SealedTraitImplemented,
+    UnsharedTagComparison>;
 
 struct TypeErrorSummary
 {

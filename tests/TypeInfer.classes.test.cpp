@@ -10769,6 +10769,33 @@ TEST_CASE_FIXTURE(ClassesFixture, "tag_defaults_see_the_function_around_them")
     CHECK_EQ(result.errors[0].location.begin.line, 4);
 }
 
+// Luwu Tags (rfcs/tags.md): the error the compiler raises, in every mode that checks the module
+TEST_CASE_FIXTURE(ClassesFixture, "comparing_with_another_calls_tag_is_an_error")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    const std::string source = R"(
+        local function walk(n: number): unknown
+            tag Done
+            if n == 0 then
+                return Done
+            end
+            return walk(n - 1) == Done
+        end
+    )";
+
+    for (Mode mode : {Mode::Strict, Mode::Nonstrict})
+    {
+        CheckResult result = check(mode, source);
+        LUAU_REQUIRE_ERROR_COUNT(1, result);
+        const UnsharedTagComparison* comparison = get<UnsharedTagComparison>(result.errors[0]);
+        REQUIRE(comparison);
+        CHECK_EQ(comparison->problem.tag, "Done");
+        CHECK_EQ(comparison->problem.function, "walk");
+        CHECK_EQ(result.errors[0].location.begin.line, 6);
+    }
+}
+
 // Luwu Tags (rfcs/tags.md): `tag Wins(count: number)` types its one field, in a function too
 TEST_CASE_FIXTURE(ClassesFixture, "tags_with_one_value_type_their_field")
 {

@@ -39,6 +39,7 @@ target_sources(Luwu.Ast PRIVATE
     Ast/include/Luau/Location.h
     Ast/include/Luau/ParseOptions.h
     Ast/include/Luau/Parser.h
+    Ast/include/Luau/TagIdentity.h
     Ast/include/Luau/ParseResult.h
     Ast/include/Luau/PrettyPrinter.h
 
@@ -50,6 +51,7 @@ target_sources(Luwu.Ast PRIVATE
     Ast/src/Lexer.cpp
     Ast/src/Location.cpp
     Ast/src/Parser.cpp
+    Ast/src/TagIdentity.cpp
     Ast/src/PrettyPrinter.cpp
 )
 
@@ -624,6 +626,7 @@ if(TARGET Luwu.UnitTest)
         tests/Set.test.cpp
         tests/StringUtils.test.cpp
         tests/Subtyping.test.cpp
+        tests/TagIdentity.test.cpp
         tests/Symbol.test.cpp
         tests/ToDot.test.cpp
         tests/TopoSort.test.cpp

@@ -21,6 +21,7 @@
 #include "Luau/TimeTrace.h"
 #include "Luau/TypeArena.h"
 #include "Luau/TypeCheckLimits.h"
+#include "Luau/TagIdentity.h"
 #include "Luau/TypeChecker2.h"
 #include "Luau/TypeInfer.h"
 #include "Luau/TypeStateMap.h"
@@ -51,8 +52,8 @@ LUAU_FASTFLAGVARIABLE(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuauCFG)
 LUAU_FASTFLAG(DebugLuauLogCFG)
 LUAU_FASTFLAG(DebugLuauDumpCFGJson)
-LUAU_FASTFLAGVARIABLE(DebugLuauCyclicRequireTypeInference)
 LUAU_FASTFLAG(DebugLuwuTags)
+LUAU_FASTFLAGVARIABLE(DebugLuauCyclicRequireTypeInference)
 
 namespace Luau
 {
@@ -1826,6 +1827,14 @@ ModulePtr check(
         catch (const UserCancelError&)
         {
             module->cancelled = true;
+        }
+
+        // Luwu Tags (rfcs/tags.md): the compiler refuses these comparisons in every mode because they can't match
+        if (FFlag::DebugLuwuTags && mode != Mode::NoCheck)
+        {
+            for (const TagIdentityProblem& problem : findTagIdentityProblems(sourceModule.root))
+                if (problem.isCertain())
+                    module->errors.emplace_back(problem.location, module->name, UnsharedTagComparison{problem});
         }
 
         if (FFlag::LuauExportValueSyntax && FFlag::LuauExportValueTypecheck && !module->timeout && !module->cancelled)

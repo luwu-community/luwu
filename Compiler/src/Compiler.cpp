@@ -9,6 +9,7 @@
 #include "Luau/Parser.h"
 #include "Luau/InsertionOrderedMap.h"
 #include "Luau/StringUtils.h"
+#include "Luau/TagIdentity.h"
 #include "Luau/TimeTrace.h"
 
 #include "Builtins.h"
@@ -13221,10 +13222,12 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
             compiler.scopedValueTargets,
             functions
         );
+        bool declaresLocalTag = false;
         compiler.moduleIndex.forEachIn<AstStatClass>(
             root,
             [&](AstStatClass* node)
             {
+                declaresLocalTag = declaresLocalTag || node->isLocalTag;
                 classMemberSynthesis.add(node);
             }
         );
@@ -13267,6 +13270,15 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
         // a class named by an annotation matters only when annotations are acted on
         if (compiler.trustsTypeAnnotations())
             compiler.typeNamesShadowingClasses = std::move(shadowingTypeNames);
+
+        // Luwu Tags (rfcs/tags.md): a tag is new each time its statement runs. A recursive function can compare tags that are
+        // never equal.
+        if (declaresLocalTag)
+        {
+            for (const TagIdentityProblem& problem : findTagIdentityProblems(root))
+                if (problem.isCertain())
+                    CompileError::raise(problem.location, "%s", toString(problem).c_str());
+        }
 
         // Luwu Tags (rfcs/tags.md): this runs before the traits' functions are copied because each copy needs these functions too
         compiler.valueTags.resolve();

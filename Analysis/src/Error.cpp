@@ -2039,6 +2039,11 @@ struct ErrorConverter
         );
     }
 
+    std::string operator()(const UnsharedTagComparison& e) const
+    {
+        return toString(e.problem);
+    }
+
     std::string operator()(const NoTypeUse& e) const
     {
         Helpifier helpifier{e.showHelp};
@@ -2588,6 +2593,11 @@ bool LoopVariableMistake::operator==(const LoopVariableMistake& rhs) const
 bool SealedTraitImplemented::operator==(const SealedTraitImplemented& rhs) const
 {
     return user == rhs.user && userIsTrait == rhs.userIsTrait && trait == rhs.trait && traitIsEnum == rhs.traitIsEnum;
+}
+
+bool UnsharedTagComparison::operator==(const UnsharedTagComparison& rhs) const
+{
+    return problem == rhs.problem;
 }
 
 bool NoTypeUse::operator==(const NoTypeUse& rhs) const
@@ -3191,7 +3201,8 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
                        std::is_same_v<T, LuaIntegerUse>)
     {
     }
-    else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, SealedTraitImplemented>)
+    else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, SealedTraitImplemented> ||
+                       std::is_same_v<T, UnsharedTagComparison>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)
