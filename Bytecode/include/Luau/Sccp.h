@@ -404,6 +404,7 @@ struct Sccp
             // FORGLOOP has two leading imm operands FORGPREP* lack, so its target is ops[5]
             return conditionalTargets(inst, inst->ops[5], ConditionState::Unknown, true);
         case LOP_CMPPROTO:
+        case LOP_JUMPXISA:
             return conditionalTargets(inst, inst->ops[2], ConditionState::Unknown, true);
         case LOP_JUMPX:
             LUAU_ASSERT(!"Should have never parsed this");

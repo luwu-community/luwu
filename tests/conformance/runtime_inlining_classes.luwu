@@ -279,4 +279,33 @@ do
     end
 end
 
+-- both branches of an instance check stay reachable
+do
+    local functions = {
+        function(value)
+            return value
+        end,
+    }
+    local function kind(i, value)
+        local result
+        local same = functions[i](value)
+        if class.isinstance(same, Triple) then
+            result = 1
+        else
+            result = 2
+        end
+
+        if result == 1 then
+            return "triple"
+        end
+        return "other"
+    end
+
+    local triple = Triple(1, 2, 3)
+    for _ = 1, 100 do
+        assert(kind(1, triple) == "triple")
+        assert(kind(1, 5) == "other")
+    end
+end
+
 return "OK"
