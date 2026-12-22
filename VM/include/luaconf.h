@@ -98,6 +98,11 @@
 #define LUAI_MAXCCALLS 200
 #endif
 
+// LUAI_BIGINTINTERRUPT is how many limb operations bigint arithmetic does between calls to the interrupt callback
+#ifndef LUAI_BIGINTINTERRUPT
+#define LUAI_BIGINTINTERRUPT 65536
+#endif
+
 // buffer size used for on-stack string operations; this limit depends on native stack size
 #ifndef LUA_BUFFERSIZE
 #define LUA_BUFFERSIZE 512
