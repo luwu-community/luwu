@@ -473,10 +473,21 @@ static bool isPresetFlag(const char* name)
     return false;
 }
 
+// Every fast flag's value at one moment
+using FlagValues = std::vector<std::pair<Luau::FValue<bool>*, bool>>;
+
+static FlagValues currentFlagValues()
+{
+    FlagValues values;
+    for (Luau::FValue<bool>* flag = Luau::FValue<bool>::list; flag; flag = flag->next)
+        values.push_back({flag, flag->value});
+    return values;
+}
+
 // Sets an analysis's fast flags while an API call runs, and restores the process's after it
 struct FlagOverrides
 {
-    std::vector<std::pair<Luau::FValue<bool>*, bool>> saved;
+    FlagValues saved;
 
     explicit FlagOverrides(const AnalysisFlags& flags)
     {
@@ -493,6 +504,15 @@ struct FlagOverrides
         for (const auto& [name, value] : flags.settings)
         {
             if (Luau::FValue<bool>* flag = findFlag(name.c_str()))
+                set(flag, value);
+        }
+    }
+
+    explicit FlagOverrides(const FlagValues& values)
+    {
+        for (const auto& [flag, value] : values)
+        {
+            if (flag->value != value)
                 set(flag, value);
         }
     }
@@ -525,6 +545,12 @@ struct luwu_Analysis
     CliConfigResolver configResolver{Luau::Mode::Strict};
     Luau::Frontend frontend;
 
+    // Checking the builtin definitions takes most of a checker's startup time. `loadBuiltins` does it on first use, since
+    // a state with the `types` library has a checker even if its code never calls it.
+    bool builtinsLoaded = false;
+    // The fast flags the checker was made with, which the builtins are checked with
+    FlagValues builtinFlags = currentFlagValues();
+
     // Builtin and loaded definitions are frozen at the first check; nothing can be loaded after it.
     bool globalsFrozen = false;
 
@@ -550,7 +576,16 @@ struct luwu_Analysis
         fileResolver.registered = &files;
         fileResolver.configs = &configResolver;
         configResolver.files = &files;
+    }
+
+    // Loads the builtin definitions if they aren't loaded. Call it before reading or adding globals.
+    void loadBuiltins()
+    {
+        if (builtinsLoaded)
+            return;
+        FlagOverrides flags{builtinFlags};
         Luau::registerBuiltinGlobals(frontend, frontend.globals);
+        builtinsLoaded = true;
     }
 
     static Luau::FrontendOptions frontendOptions()
@@ -589,6 +624,7 @@ struct luwu_Analysis
         if (globalsFrozen)
             return fail(Luau::format("Register the definitions '%s' before the first analysis; definitions can't change after it", name.c_str()));
 
+        loadBuiltins();
         diagnostics.clear();
         legend.clear();
 
@@ -622,6 +658,7 @@ struct luwu_Analysis
     {
         if (globalsFrozen)
             return;
+        loadBuiltins();
         Luau::freeze(frontend.globals.globalTypes);
         globalsFrozen = true;
     }

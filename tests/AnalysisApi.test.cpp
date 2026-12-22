@@ -227,6 +227,16 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "registers_definitions")
     CHECK(std::string(found[0].kind) == "TypeError");
 }
 
+TEST_CASE_FIXTURE(AnalysisApiFixture, "definitions_registered_after_a_module_use_the_builtins")
+{
+    std::string main = write("main.luau", "local size = measure({ 1 })\nlocal pi = math.pi\nreturn size + pi\n");
+    const char* definitions = "declare function measure(items: typeof(table.pack(1))): number\n";
+    REQUIRE(luwu_analysis_registerdefinitions(analysis.get(), "host", definitions, strlen(definitions), nullptr) == 0);
+
+    CHECK(typeAt(main, 0, 6) == "number");
+    CHECK(typeAt(main, 1, 6) == "number");
+}
+
 TEST_CASE_FIXTURE(AnalysisApiFixture, "refuses_definitions_after_the_first_analysis")
 {
     const char* definitions = "declare function greet(name: string): string\n";
