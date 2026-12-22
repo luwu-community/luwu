@@ -25,6 +25,7 @@ const FlagPresetEntry kEntries[] = {
     {"LuauUdataMetatablePinned", FlagPreset::Fixes},
     {"LuwuExportedClassIsNilWorkaround", FlagPreset::Fixes},
     {"LuwuExternTypeUseDefinitionScope", FlagPreset::Fixes},
+    {"LuwuVisitPatternClauses", FlagPreset::Fixes},
 
     // Upstream's other flags: fixes still behind a flag upstream, speedups and features
     {"FixMathNoisePrecision", FlagPreset::Recommended},
@@ -74,14 +75,19 @@ const FlagPresetEntry kEntries[] = {
     {"LuwuDeclareStatements", FlagPreset::New},
     {"LuwuDefaultArguments", FlagPreset::New},
     {"LuwuDestructuring", FlagPreset::New},
+    {"LuwuDoExpr", FlagPreset::New},
     {"LuwuExternTypeGenericMethods", FlagPreset::New},
     {"LuwuGenericNominals", FlagPreset::New},
+    {"LuwuIfLocal", FlagPreset::New},
     {"LuwuInLuwuDocs", FlagPreset::New},
     {"LuwuNoinlineAttribute", FlagPreset::New},
+    {"LuwuTableComprehensions", FlagPreset::New},
+    {"LuwuTableFunctionFields", FlagPreset::New},
     {"LuwuTraits", FlagPreset::New},
 
     // The DebugLuwu flags the rest of the language needs
     {"DebugLuwuEncourageInline", FlagPreset::WorkInProgress},
+    {"DebugLuwuMatchExpressions", FlagPreset::WorkInProgress},
     {"DebugLuwuUserDefinedRefinements", FlagPreset::WorkInProgress},
 };
 

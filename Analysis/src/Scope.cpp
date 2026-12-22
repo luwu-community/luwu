@@ -23,6 +23,20 @@ Scope::Scope(const ScopePtr& parent, int subLevel)
     level.subLevel = subLevel;
 }
 
+// Luwu: frees the chain of parents in a loop. Upstream's implicit destructor recurses once per scope. A `match` nests a
+// scope per arm, more scopes than the stack has room to recurse through.
+Scope::~Scope()
+{
+    ScopePtr next = std::move(parent);
+
+    // A scope that something else still holds stays alive along with the rest of its chain
+    while (next && next.use_count() == 1)
+    {
+        ScopePtr above = std::move(next->parent);
+        next = std::move(above);
+    }
+}
+
 void Scope::addBuiltinTypeBinding(const Name& name, const TypeFun& tyFun)
 {
     exportedTypeBindings[name] = tyFun;
