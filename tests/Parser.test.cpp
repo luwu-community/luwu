@@ -11330,9 +11330,9 @@ TEST_CASE_FIXTURE(Fixture, "enums_and_variants_parse")
 
     AstStatBlock* block = parse(R"(
 enum Shape
-    class Circle(radius: number) implements Drawable end
+    variant class Circle(radius: number) implements Drawable end
     associated class Helper end
-    enum Polygon
+    variant enum Polygon
         class Triangle end
     end
 end
@@ -11405,6 +11405,11 @@ TEST_CASE_FIXTURE(Fixture, "enum_and_variant_errors")
     matchParseError(
         "trait T\n    variant class A end\n    class B end\nend",
         "Write 'variant' or 'associated' before class 'B': trait 'T' writes 'variant' on a declaration, so every class, trait and enum in "
+        "it says which it is"
+    );
+    matchParseError(
+        "enum E\n    class B end\n    associated trait A end\nend",
+        "Write 'variant' or 'associated' before class 'B': enum 'E' writes 'associated' on a declaration, so every class, trait and enum in "
         "it says which it is"
     );
     matchParseError("enum E class A implements E end end", "Remove 'E' from this list: a variant of enum 'E' implements it already");

@@ -986,6 +986,8 @@ void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TString* name, c
     invalidateTMcache(classdef->metatable);
 }
 
+static void luaR_giveclassfield(lua_State* L, const LuauClass* outer, LuauClass* trait, TString* name, const TValue* value);
+
 void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const TValue* value, LuauNewMemberLookup lookup)
 {
     const TValue* offset = nullptr;
@@ -1015,6 +1017,69 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
         luaC_objbarrier(L, nested, classdef);
         nested->membername = name;
         luaC_objbarrier(L, nested, name);
+    }
+    else if (classdef->istrait && lookup == LUAR_NEWMEMBER_CLASSVALUE)
+        luaR_giveclassfield(L, classdef, classdef, name, value);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): whether `classdef` is `outer` or declared somewhere in its body
+static bool luaR_isdeclaredin(const LuauClass* classdef, const LuauClass* outer)
+{
+    while (classdef && classdef != outer)
+        classdef = classdef->outerclass;
+    return classdef == outer;
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): whether `inner` is declared in the body of `trait` and gives
+// `name` another value, which the classes implementing both get
+static bool luaR_overridesclassfield(const LuauClass* inner, const LuauClass* trait, TString* name)
+{
+    if (inner == trait || !luaR_isdeclaredin(inner, trait))
+        return false;
+
+    const TValue* offset = luaR_classvalueoffset(inner, name);
+    return !ttisnil(offset) && !(inner->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_EXPECTED);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a class starts with the value a trait's field has when the class
+// implements the trait, and a class nested in the trait does that before the fields below it have values. This gives
+// `value` to the classes declared in `outer` that are still missing it.
+static void luaR_giveclassfield(lua_State* L, const LuauClass* outer, LuauClass* trait, TString* name, const TValue* value)
+{
+    for (uint32_t off = outer->numberofinstancemembers; off < outer->numberofallmembers; off++)
+    {
+        const TValue* member = &outer->staticmembers[off - outer->numberofinstancemembers];
+        if (!(outer->memberflags[off] & LBC_CLASSMEMBER_NESTED) || !ttisclass(member))
+            continue;
+
+        LuauClass* nested = classvalue(member);
+        luaR_giveclassfield(L, nested, trait, name, value);
+
+        bool implements = false;
+        bool overridden = false;
+        for (uint32_t i = 0; i < nested->numtraits; i++)
+        {
+            implements = implements || nested->traits[i] == trait;
+            overridden = overridden || luaR_overridesclassfield(nested->traits[i], trait, name);
+        }
+
+        const TValue* offset = luaR_classvalueoffset(nested, name);
+        if (!implements || overridden || ttisnil(offset))
+            continue;
+
+        uint32_t target = uint32_t(nvalue(offset));
+        uint16_t flags = nested->memberflags[target];
+        // only a field the class declares itself has LBC_CLASSMEMBER_HASDEFAULT (luaR_implementtraits)
+        bool fromtrait = target >= nested->numberofinstancemembers && (flags & LBC_CLASSMEMBER_FIELD) && !(flags & LBC_CLASSMEMBER_HASDEFAULT);
+        if (!fromtrait)
+            continue;
+
+        TValue* slot = &nested->staticmembers[target - nested->numberofinstancemembers];
+        if (!ttisnil(slot))
+            continue;
+
+        setobj(L, slot, value);
+        luaC_barrier(L, nested, value);
     }
 }
 

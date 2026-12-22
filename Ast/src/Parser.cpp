@@ -3090,9 +3090,13 @@ void Parser::markVariants(AstStatClass* cls)
     if (!cls->isTrait)
         return;
 
-    bool variantWritten = false;
+    // the first of `variant` and `associated` written in the body
+    const char* wordWritten = nullptr;
     for (const AstClassNestedDeclaration& nested : cls->nestedDeclarations)
-        variantWritten = variantWritten || nested.variantLocation;
+    {
+        if (!wordWritten && (nested.variantLocation || nested.associatedLocation))
+            wordWritten = nested.variantLocation ? "variant" : "associated";
+    }
 
     // the entry names the outer trait by its path: `Outer.Inner`
     std::string path = cls->name->name.value;
@@ -3104,15 +3108,16 @@ void Parser::markVariants(AstStatClass* cls)
             continue;
 
         bool saysWhich = nested.variantLocation || nested.associatedLocation;
-        if (variantWritten && !saysWhich)
+        if (wordWritten && !saysWhich)
             report(
                 variant->keywordLocation,
-                "Write 'variant' or 'associated' before %s '%s': %s '%s' writes 'variant' on a declaration, so every class, trait and enum "
+                "Write 'variant' or 'associated' before %s '%s': %s '%s' writes '%s' on a declaration, so every class, trait and enum "
                 "in it says which it is",
                 variant->kindName(),
                 variant->declaredName(),
                 cls->kindName(),
-                cls->declaredName()
+                cls->declaredName(),
+                wordWritten
             );
 
         bool isVariant = nested.variantLocation || (cls->isEnum && !nested.associatedLocation);

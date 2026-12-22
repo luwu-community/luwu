@@ -597,11 +597,11 @@ enum Shape
         return `shape {self.name}`
     end
 
-    class Circle(radius: number)
+    variant class Circle(radius: number)
         name = "circle"
     end
 
-    enum Polygon
+    variant enum Polygon
         class Triangle
             name = "triangle"
         end
@@ -661,6 +661,72 @@ trait Reshaped needs Shape end
     CHECK_EQ(result.errors[2].location.begin.line, 15);
 }
 
+// Luwu Enums (rfcs/nested-declarations.md): a field or parameter whose default is a variant can hold every variant
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_default_that_is_a_variant_gives_its_enum")
+{
+    CheckResult result = check(R"(
+enum Status
+    class Idle end
+    class Failed(reason: string) end
+
+    enum Waiting
+        class Queued end
+    end
+
+    function describe(self): string
+        return "status"
+    end
+end
+
+class Task(name: string, status = Status.Idle())
+    before = Status.Idle()
+    shared latest = Status.Idle()
+    shared const fixed = Status.Failed("fixed")
+
+    function describe(self): string
+        return self.status:describe()
+    end
+end
+
+local ready: boolean = true
+local function update(status = Status.Idle(), either = if ready then Status.Idle() else nil)
+    return status, either
+end
+
+local task = Task("a", Status.Failed("b"))
+task.before = Status.Failed("c")
+Task.latest = Status.Waiting.Queued()
+local reason: string = Task.fixed.reason
+local status, either = update(Status.Failed("d"), Status.Failed("e"))
+
+class Wait(state = Status.Waiting.Queued()) end
+local waiting = Wait()
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Status", toString(requireType("status")));
+    CHECK_EQ("Status?", toString(requireType("either")));
+
+    // a variant of a nested enum gives the nested one, and nothing else fits
+    CheckResult wrong = check(R"(
+enum Status
+    class Idle end
+    enum Waiting
+        class Queued end
+    end
+end
+
+class Wait(state = Status.Waiting.Queued()) end
+class Task(status = Status.Idle()) end
+local wait = Wait(Status.Idle())
+local task = Task(1)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, wrong);
+    CHECK_EQ(wrong.errors[0].location.begin.line, 10);
+    CHECK_EQ(wrong.errors[1].location.begin.line, 11);
+}
+
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "typing_enums")
 {
     checkTypewriting(*this, "", "enum Shape\n    class Circle(radius: number)\n        label = \"\"\n    end\nend", kTypewriterAfter);
@@ -668,7 +734,7 @@ TEST_CASE_FIXTURE(NestedDeclarationsFixture, "typing_enums")
         *this, "", "trait Error\n    variant class NotFound(path: string)\n        label = \"\"\n    end\n    associated class Context end\nend", kTypewriterAfter
     );
     checkTypewriting(
-        *this, "", "enum Shape\n    associated enum Kind\n        class Round\n            label = \"\"\n        end\n    end\nend", kTypewriterAfter
+        *this, "", "enum Shape\n    associated enum Kind\n        class Round\n            label = \"\"\n        end\n    end\n    variant class Circle end\nend", kTypewriterAfter
     );
 }
 
