@@ -133,7 +133,8 @@ static int class_fields(lua_State* L)
 
 static int class_name(lua_State* L)
 {
-    const char* name = lua_getclassname(L, 1);
+    // Luwu Tags (rfcs/tags.md): a bodyless tag has a name but no class
+    const char* name = lua_istag(L, 1) ? lua_gettagname(L, 1) : lua_getclassname(L, 1);
     luaL_argexpected(L, name, 1, "class or object");
     lua_pushstring(L, name);
     return 1;
@@ -142,11 +143,23 @@ static int class_name(lua_State* L)
 // Luwu Nested Declarations (rfcs/nested-declarations.md): class.parent(C) -> the class or trait C is declared in, or nil
 static int class_parent(lua_State* L)
 {
-    luaL_checktype(L, 1, LUA_TCLASS);
-    const LuauClass* lclass = classvalue(luaA_toobject(L, 1));
+    luaL_checkany(L, 1);
+    const TValue* declared = luaA_toobject(L, 1);
+    LuauClass* outerclass;
 
-    if (lclass->outerclass)
-        luaA_pushclass(L, lclass->outerclass);
+    // Luwu Tags (rfcs/tags.md): a bodyless tag is its own declaration, unlike a tag class's value
+    if (ttistag(declared) && luaY_istype(L->global, declared))
+    {
+        outerclass = luaY_info(L->global, tagid(declared))->outerclass;
+    }
+    else
+    {
+        luaL_checktype(L, 1, LUA_TCLASS);
+        outerclass = classvalue(declared)->outerclass;
+    }
+
+    if (outerclass)
+        luaA_pushclass(L, outerclass);
     else
         lua_pushnil(L);
     return 1;

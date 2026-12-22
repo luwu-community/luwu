@@ -2532,10 +2532,27 @@ static LuauClass* checknotimplemented(lua_State* L, int idx)
     return classdef;
 }
 
+// Luwu Tags (rfcs/tags.md): gives the bodyless tag `id`, which lua_newtag declared, the hidden class that holds the
+// functions of the traits it implements
+static LuauClass* newhiddenclass(lua_State* L, int id)
+{
+    const LuwuTagInfo* info = luaY_info(L->global, id);
+    if (info->field || !info->pinned)
+        luaG_runerror(L, "lua_implementtraits expects a class from lua_newclass or a tag from lua_newtag, got tag '%s'", getstr(info->name));
+    if (info->lclass)
+        luaG_runerror(L, "tag '%s' already implements its traits", getstr(info->name));
+
+    LuauClass* classdef = luaR_newnativewith(L, getstr(info->name), NULL, 0, /* istrait= */ false, /* functions= */ NULL);
+    luaY_sethiddenclass(L, id, classdef);
+    L->top--;
+    return classdef;
+}
+
 void lua_implementtraits(lua_State* L, int idx, int n)
 {
     api_checknelems(L, n);
-    LuauClass* classdef = checknotimplemented(L, idx);
+    const TValue* target = index2addr(L, idx);
+    LuauClass* classdef = ttistag(target) ? newhiddenclass(L, tagid(target)) : checknotimplemented(L, idx);
 
     // the `implements` list as the compiler lays it out: the traits, then how many arguments each takes (none)
     luaD_checkstack(L, n);

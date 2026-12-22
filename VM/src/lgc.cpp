@@ -262,6 +262,8 @@ static void marktagid(global_State* g, int id)
         markobject(g, info.field);
     if (info.lclass)
         markobject(g, info.lclass);
+    if (info.outerclass)
+        markobject(g, info.outerclass);
 }
 
 template<typename T>
@@ -1022,7 +1024,7 @@ static void freetags(global_State* g)
             continue;
 
         LUAU_ASSERT(!info.pinned);
-        info = {NULL, NULL, NULL, false, g->tagfree};
+        info = {NULL, NULL, NULL, false, g->tagfree, NULL, NULL};
         g->tagfree = id;
     }
 }
@@ -1667,6 +1669,13 @@ void luaC_marktag(global_State* g, int id)
 {
     if (keepinvariant(g))
         marktagid(g, id);
+}
+
+void luaC_tagbarrier(global_State* g, int id, GCObject* v)
+{
+    bool marked = (g->tagmarks[id >> 5] >> (id & 31)) & 1;
+    if (keepinvariant(g) && marked && iswhite(v))
+        reallymarkobject(g, v);
 }
 
 void luaC_barrierback(lua_State* L, GCObject* o, GCObject** gclist)

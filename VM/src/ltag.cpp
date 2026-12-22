@@ -58,7 +58,7 @@ int luaY_register(lua_State* L, TString* name, TString* field, LuauClass* lclass
     global_State* g = L->global;
     // a tag class's field is its first member
     bool privatefield = field && lclass && lclass->memberflags && (lclass->memberflags[0] & LBC_CLASSMEMBER_PRIVATE);
-    g->tags[id] = {name, field, lclass, pinned, -1, privatefield ? NULL : field};
+    g->tags[id] = {name, field, lclass, pinned, -1, privatefield ? NULL : field, NULL};
 
     // marking may have passed the code declaring it already, so this cycle keeps it
     luaC_marktag(g, id);
@@ -69,6 +69,21 @@ const LuwuTagInfo* luaY_info(global_State* g, int id)
 {
     LUAU_ASSERT(unsigned(id) < unsigned(g->tagcount) && g->tags[id].name);
     return &g->tags[id];
+}
+
+void luaY_sethiddenclass(lua_State* L, int id, LuauClass* lclass)
+{
+    LUAU_ASSERT(!luaY_info(L->global, id)->field && !luaY_info(L->global, id)->lclass);
+    lclass->tagid = id;
+    L->global->tags[id].lclass = lclass;
+    luaC_tagbarrier(L->global, id, obj2gco(lclass));
+}
+
+void luaY_setouterclass(lua_State* L, int id, LuauClass* outerclass)
+{
+    LUAU_ASSERT(!luaY_info(L->global, id)->field);
+    L->global->tags[id].outerclass = outerclass;
+    luaC_tagbarrier(L->global, id, obj2gco(outerclass));
 }
 
 void luaY_settag(lua_State* L, TValue* out, int id, const TValue* payload)
@@ -127,10 +142,13 @@ int luaY_getpayload(const TValue* sym, TValue* out)
 const TValue* luaY_gettmcall(lua_State* L, const TValue* func)
 {
     const LuwuTagInfo* info = luaY_info(L->global, tagid(func));
-    if (!info->lclass && !taghaspayload(func))
+    const TValue* call = luaT_gettmbyobj(L, func, TM_CALL);
+
+    // a bodyless tag gets a `__call` only from a trait it implements
+    if (ttisnil(call) && !info->field)
         luaG_runerror(L, "Can't call tag '%s': it's a value, so write '%s' without parentheses", getstr(info->name), getstr(info->name));
 
-    return luaT_gettmbyobj(L, func, TM_CALL);
+    return call;
 }
 
 void luaY_newclasstag(lua_State* L, LuauClass* classdef, StkId ra, int form, uint32_t aux)
@@ -210,7 +228,7 @@ void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, c
     }
 
     // a tag class's value misses a member as its objects would
-    if (lclass)
+    if (lclass && info->field)
         luaG_missingmembererror(L, sym, key);
 
     luaG_runerror(L, "Tag '%s' has no field '%s'", name, svalue(key));
@@ -224,7 +242,7 @@ l_noret luaY_assignerror(lua_State* L, const TValue* sym, const TValue* key)
         luaG_constassignerror(L, sym, key);
 
     const LuauClass* lclass = info->lclass;
-    if (!lclass || !ttisstring(key))
+    if (!lclass || !info->field || !ttisstring(key))
         luaG_runerror(L, "Can't assign to tag '%s': tags can't be changed", getstr(info->name));
 
     const TValue* offset = luaH_get(lclass->memberstooffset, key);
@@ -257,13 +275,13 @@ bool luaY_isinstance(global_State* g, const TValue* value, const TValue* type)
 void luaY_declaration(lua_State* L, int id, TValue* out)
 {
     const LuwuTagInfo* info = luaY_info(L->global, id);
-    if (info->lclass)
-    {
-        setclassvalue(L, out, info->lclass);
-    }
-    else if (!info->field)
+    if (!info->field)
     {
         luaY_settag(L, out, id, NULL);
+    }
+    else if (info->lclass)
+    {
+        setclassvalue(L, out, info->lclass);
     }
     else
     {

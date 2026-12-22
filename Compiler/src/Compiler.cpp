@@ -6211,7 +6211,9 @@ struct Compiler
         RegScope _(this);
 
         // Luwu Tags (rfcs/tags.md): a bodyless tag is a constant the loader registers, so there's no class to build
-        if (decl->tagKind == AstTagKind::Bodyless)
+        // unless it implements traits
+        bool bodyless = decl->tagKind == AstTagKind::Bodyless;
+        if (bodyless && decl->implements.size == 0)
         {
             int32_t cid = bytecode.addConstantTag(sref(AstName(decl->declaredName())));
             checkConstant(cid, decl->name->location);
@@ -6220,12 +6222,19 @@ struct Compiler
             return;
         }
 
+        // Luwu Tags (rfcs/tags.md): a bodyless tag that implements traits gets a hidden class holding their functions. It's
+        // built in a temporary so that no code sees it: the tag's local goes from nil to the tag.
+        uint8_t tagReg = dest;
+        if (bodyless)
+            dest = allocReg(decl, 1u);
+
         bytecode.emitAD(LOP_LOADKX, dest, 0);
 
         // The class's real write has now been emitted (in program order); any closure compiled
         // from here on (this class's own methods, or a later class's) can safely capture this
         // local immutably. See classLocalFinalized's declaration.
-        classLocalFinalized[*classLocal] = true;
+        // Luwu Tags (rfcs/tags.md): the local of a tag with a hidden class is written once its traits are implemented.
+        classLocalFinalized[*classLocal] = !bodyless;
 
         // We want to load the class constant up front, but in order to load
         // the class constant we need to build it first. To avoid a second
@@ -6241,7 +6250,7 @@ struct Compiler
         shape.className = bytecode.addConstantString(sref(names.getOrAdd(decl->declaredName())));
         checkConstant(shape.className, decl->name->location);
         shape.isTrait = decl->isTrait;
-        shape.isTag = decl->tagKind == AstTagKind::Class;
+        shape.isTag = decl->tagKind != AstTagKind::None;
         shape.implementsTraits = decl->implements.size > 0;
         // Luwu Enums (rfcs/nested-declarations.md): the parser put a variant's trait first in its list
         shape.isEnum = decl->isEnum;
@@ -6743,6 +6752,14 @@ struct Compiler
 
             bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_IMPLEMENTS, traitRegs);
             bytecode.emitAux(uint32_t(count));
+
+            // Luwu Tags (rfcs/tags.md): the hidden class's one value is the tag
+            if (bodyless)
+            {
+                bytecode.emitABC(LOP_NEWOBJECT, tagReg, dest, LBC_NEWOBJECT_DEFAULT);
+                bytecode.emitAux(0);
+                classLocalFinalized[*classLocal] = true;
+            }
         }
 
         std::stable_sort(
@@ -6838,8 +6855,9 @@ struct Compiler
             LUAU_ASSERT(exportReg >= 0);
             uint8_t tableReg = uint8_t(exportReg);
 
-            emitLoadK(dest, classConst);
-            bytecode.emitABC(LOP_SETTABLEKS, dest, tableReg, uint8_t(BytecodeBuilder::getStringHash(sref(decl->name->name))));
+            if (!bodyless)
+                emitLoadK(dest, classConst);
+            bytecode.emitABC(LOP_SETTABLEKS, tagReg, tableReg, uint8_t(BytecodeBuilder::getStringHash(sref(decl->name->name))));
             bytecode.emitAux(shape.className);
         }
     }

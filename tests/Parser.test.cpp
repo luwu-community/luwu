@@ -11167,7 +11167,10 @@ TEST_CASE_FIXTURE(Fixture, "tag_declaration_errors")
     CHECK(onlyError("tag class Point(x: number, y: number) end").find("A tag holds at most one field") == 0);
     CHECK(onlyError("tag class Point(x: number)\n    y: number\nend").find("A tag holds at most one field") == 0);
     CHECK(onlyError("tag class Weird(x: number)\n    function __eq(a, b) return true end\nend").find("Tag classes can't define '__eq'") == 0);
-    CHECK(onlyError("tag Wins implements Thing").find("Only a tag class can implement traits") == 0);
+    CHECK(tryParse("tag Wins implements Thing, Other").errors.empty());
+    CHECK(onlyError("tag Wins implements Thing(1)").find("Tags can't pass trait arguments") == 0);
+    CHECK(onlyError("tag Cats, Dogs implements Thing").find("Write 'tag Dogs implements ...' as a separate declaration") == 0);
+    CHECK(onlyError("do\n    tag Wins implements Thing\nend").find("Move tag 'Wins' to the top level of the file") == 0);
     CHECK(onlyError("tag Cats, Dogs(n: number)").find("A tag class can't be part of a comma list") == 0);
     CHECK_EQ(onlyError("tag Meters(value: number) end"), "Write 'tag class Meters' here: a tag with a field is made by a tag class");
     CHECK_EQ(onlyError("tag class Ping() end"), "Write 'tag Ping' instead: a tag class without a field can only make one value");
@@ -11185,6 +11188,38 @@ TEST_CASE_FIXTURE(Fixture, "tag_declaration_errors")
 
     // Static members and restated parameters aren't fields
     CHECK(tryParse("tag class Meters(value: number)\n    value: number\n    static unit = \"m\"\nend").errors.empty());
+}
+
+TEST_CASE_FIXTURE(Fixture, "bodyless_tags_implement_traits")
+{
+    ScopedFastFlag _[4]{
+        {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}
+    };
+
+    AstStatBlock* block = parse(R"(
+        trait Named end
+        tag Idle implements Named
+        enum Status
+            tag Working
+            tag Paused implements Named
+            function f(self) end
+        end
+    )");
+
+    REQUIRE_EQ(block->body.size, 3);
+    AstStatClass* idle = block->body.data[1]->as<AstStatClass>();
+    REQUIRE(idle);
+    CHECK(idle->tagKind == AstTagKind::Bodyless);
+    CHECK_EQ(idle->implements.size, 1);
+
+    // a variant's enum comes first in its list
+    AstStatClass* status = block->body.data[2]->as<AstStatClass>();
+    REQUIRE(status);
+    REQUIRE_EQ(status->nestedDeclarations.size, 2);
+    CHECK(status->nestedDeclarations.data[0].classDecl->variantOf == status);
+    CHECK_EQ(status->nestedDeclarations.data[0].classDecl->implements.size, 1);
+    CHECK_EQ(status->nestedDeclarations.data[1].classDecl->implements.size, 2);
+    CHECK_EQ(status->members.size, 1);
 }
 
 TEST_CASE_FIXTURE(Fixture, "tag_stray_end_recovery")

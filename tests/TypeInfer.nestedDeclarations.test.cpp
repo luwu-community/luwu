@@ -21,6 +21,7 @@ LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
 
@@ -506,6 +507,29 @@ end
 local parent: (class | trait)? = class.parent(List.Node)
 local children: { class | trait } = class.children(List, true)
 print(parent, children)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// Luwu Tags (rfcs/tags.md): a bodyless tag has a parent and a name, like a class
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_parent_and_name_take_tags")
+{
+    ScopedFastFlag flags[]{
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    CheckResult result = check(R"(
+enum Status
+    tag Working
+end
+local parent: (class | trait)? = class.parent(Status.Working)
+local name: string = class.name(Status.Working)
+print(parent, name)
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);

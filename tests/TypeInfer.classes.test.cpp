@@ -10701,6 +10701,76 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_get_what_classes_give_objects")
     CHECK_EQ("Wins", toString(requireTypeAtPosition({18, 29})));
 }
 
+// Luwu Tags (rfcs/tags.md): a bodyless tag is a value of the traits it implements, as an enum's variant or with `implements`
+TEST_CASE_FIXTURE(ClassesFixture, "bodyless_tags_implement_traits")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    CheckResult result = check(R"(
+        trait Named
+            function label(self): string
+                return class.name(self)
+            end
+        end
+        enum Status
+            tag Working
+            tag Done
+            function finished(self): boolean
+                return self == Status.Done
+            end
+        end
+        tag Idle implements Named
+
+        local status: Status = Status.Working
+        local finished = Status.Working:finished()
+        local named: Named = Idle
+        local label = Idle:label()
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("boolean", toString(requireType("finished")));
+    CHECK_EQ("string", toString(requireType("label")));
+    // a value typed as a trait can be equal to any object or tag implementing it, and never to another one
+    CheckResult compared = check(R"(
+        trait Shape end
+        class Square() implements Shape end
+        class Unrelated() end
+        local function same(shape: Shape, square: Square): boolean
+            return shape == square
+        end
+        local function different(square: Square, unrelated: Unrelated): boolean
+            return square == unrelated
+        end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, compared);
+    CHECK_EQ(compared.errors[0].location.begin.line, 8);
+
+    // a tag has no body to define what a trait expects, or to hold a trait's field
+    CheckResult expects = check(R"(
+        trait Scored
+            expect function score(self): number
+        end
+        tag Idle implements Scored
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, expects);
+
+    CheckResult unrelated = check(R"(
+        enum Status
+            tag Working
+            associated tag Note
+        end
+        local status: Status = Status.Note
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, unrelated);
+
+    const char* before = "trait Named\n    function label(self): string return \"\" end\nend\n";
+    checkTypewriting(*this, before, "tag Idle implements Named\nprint(Idle:label())", "\nlocal unrelated = 1\nprint(unrelated)\n");
+}
+
 // Luwu Tags (rfcs/tags.md): a container's `type` is an option of what describes its elements at runtime: the class
 // that makes them, a `types` value, or `class | trait | tag` when the element type isn't known
 TEST_CASE_FIXTURE(BuiltinsFixture, "collections_type_is_typed_from_the_elements")

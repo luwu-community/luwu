@@ -429,7 +429,6 @@ declare class: {
     isinstance: @checked (o: unknown, c: class) -> boolean,
     implements: @checked (o: unknown, t: trait) -> boolean,
     of: @checked (o: unknown) -> class?,
-    name: @checked (o: class | object | trait) -> string,
     fields: @checked (o: class | object | trait) -> ({ [string]: unknown }, boolean),
 )CLASS_SRC";
 
@@ -442,14 +441,21 @@ static std::string nestedDeclarationEntries()
     if (!FFlag::DebugLuwuNestedDeclarations)
         return "";
 
-    return "    parent: @checked (c: class | trait) -> (class | trait)?,\n"
+    // Luwu Tags (rfcs/tags.md): a bodyless tag is declared in a class or trait too
+    std::string parent = FFlag::DebugLuwuTags ? "    parent: @checked (c: class | trait | tag) -> (class | trait)?,\n"
+                                              : "    parent: @checked (c: class | trait) -> (class | trait)?,\n";
+
+    return parent +
            "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n";
 }
 
 // The `class` library's entries with traits, without its closing brace
 static std::string classTraitsEntries()
 {
-    return kBuiltinDefinitionClassTraitsSrc + nestedDeclarationEntries();
+    // Luwu Tags (rfcs/tags.md): a tag is named by its declaration
+    const char* name = FFlag::DebugLuwuTags ? "    name: @checked (o: class | object | trait | tag) -> string,\n"
+                                            : "    name: @checked (o: class | object | trait) -> string,\n";
+    return std::string(kBuiltinDefinitionClassTraitsSrc) + name + nestedDeclarationEntries();
 }
 
 // Luwu opaque values: the trait the VM builds in luaopen_class, which the `class` module exports

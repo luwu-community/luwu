@@ -3563,7 +3563,7 @@ void Parser::reportClassModifierOrder(const std::vector<WrittenClassModifier>& w
 // target ::= `class' `to' `implement' | `trait' `to' `implement'
 // A class member may be `shared' or `static' too, after its access specifier.
 // Luwu Tags (rfcs/tags.md):
-// tagstat ::= `tag' Name {`,' Name} | `tag' `class' classbody
+// tagstat ::= `tag' Name {`,' Name} | `tag' Name `implements' traitRefList | `tag' `class' classbody
 AstStat* Parser::parseTagStat(const Location& start, bool exported, const Location& tagLocation, const AstArray<AstAttr*>& attributes)
 {
     checkLuwuFeature(tagLocation, kTagsFeature, FFlag::DebugLuwuTags);
@@ -3599,12 +3599,26 @@ AstStat* Parser::parseTagStat(const Location& start, bool exported, const Locati
         nextLexeme();
         AstStat* next = parseClassStat(comma, exported, tagLocation, {nullptr, 0}, false, false, AstTagKind::Bodyless);
         if (AstStatClass* cls = next->as<AstStatClass>())
+        {
             cls->continuesTagList = true;
+            reportTagListImplements(cls);
+        }
         markExported(next);
         pendingStatements.push_back(next);
     }
 
     return first;
+}
+
+// `tag A, B implements C` reads as if both tags implemented `C`
+void Parser::reportTagListImplements(AstStatClass* last)
+{
+    if (last->implementsLocation)
+        report(
+            *last->implementsLocation,
+            "Write 'tag %s implements ...' as a separate declaration: tags in a comma list can't implement traits",
+            last->declaredName()
+        );
 }
 
 // Consumes the `class` of `tag class Name` and returns true. A bodyless tag followed by parentheses, generics or a
@@ -3897,9 +3911,14 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     }
 
     // Luwu Tags (rfcs/tags.md): trait arguments are stored in each value, and a tag holds one field
-    for (size_t i = 0; tagKind == AstTagKind::Class && i < implements.size; i++)
+    for (size_t i = 0; tagKind != AstTagKind::None && i < implements.size; i++)
     {
-        if (implements.data[i].hasArgs)
+        if (!implements.data[i].hasArgs)
+            continue;
+
+        if (bodyless)
+            report(implements.data[i].location, "Tags can't pass trait arguments: they'd be stored in each value, and a tag without a class has no field");
+        else
             report(implements.data[i].location, "Tag classes can't pass trait arguments: they'd be stored in each value, and a tag holds one field");
     }
 
@@ -4054,8 +4073,14 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     // Luwu Tags (rfcs/tags.md): a bodyless tag ends at its name or its parameter list, and has no `end`
     if (bodyless)
     {
-        if (implementsKeywordLocation)
-            report(*implementsKeywordLocation, "Only a tag class can implement traits; write 'tag class %s' and close it with 'end'", name->name.value);
+        // implementing a trait creates the functions the tag gets from it, which happens once, at the top level
+        bool inFunctionOrBlock = recursionCounter > 1 && !outerClassLocal;
+        if (implementsKeywordLocation && inFunctionOrBlock)
+            report(
+                *implementsKeywordLocation,
+                "Move tag '%s' to the top level of the file to implement traits: a tag declared in a function or block can't",
+                name->name.value
+            );
 
         return finishClass(Location(start, lexer.previousLocation()), /* hasEnd= */ true);
     }
@@ -4782,6 +4807,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                         continue;
 
                     nested.classDecl->continuesTagList = !first;
+                    if (!first)
+                        reportTagListImplements(nested.classDecl);
                     addNested(nested, nested.classDecl->name->location, names.getOrAdd(nested.classDecl->memberName()));
                 }
                 nestedDeclarationDepth--;
