@@ -93,6 +93,7 @@ const FlagPresetEntry kEntries[] = {
     {"DebugLuwuEncourageInline", FlagPreset::WorkInProgress},
     {"DebugLuwuLiteralTypes", FlagPreset::WorkInProgress},
     {"DebugLuwuMatchExpressions", FlagPreset::WorkInProgress},
+    {"DebugLuwuOkOperators", FlagPreset::WorkInProgress},
     {"DebugLuwuPoperators", FlagPreset::WorkInProgress},
     {"DebugLuwuTryExpressions", FlagPreset::WorkInProgress},
     {"DebugLuwuUserDefinedRefinements", FlagPreset::WorkInProgress},
