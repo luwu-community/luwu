@@ -55,6 +55,7 @@ typedef struct luwu_Diagnostic
 // the DebugLuwuRuntimeAnalysis fast flag is off. Every call on the checker turns on the flags of the "recommended" preset
 // (luau_setfflagpreset), or the ones the last analysis asked for, on top of the flags the process has on. The process's
 // flags are restored when the call returns, but flags are process-wide, so other threads see the change while it runs.
+// The first call that needs types also checks the builtin definitions, which takes tens of milliseconds.
 LUAANALYSIS_API luwu_Analysis* luwu_analysis_new(void);
 LUAANALYSIS_API void luwu_analysis_free(luwu_Analysis* analysis);
 
