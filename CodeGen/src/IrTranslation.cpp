@@ -1272,8 +1272,8 @@ void beforeInstForNPrep(IrBuilder& build, const Instruction* pc, int pcpos)
     build.numericLoopStack.push_back({stepK, pcpos + 1, ra});
 }
 
-// Runtime inlining removes the FORNLOOP of a loop that never repeats, which leaves its entry on the stack. The entry for a FORNLOOP is
-// the last one with the same register: loops inside each other use different registers.
+// Finds the numericLoopStack entry that the FORNPREP of this loop pushed. It is the last entry with the same register because nested loops
+// use different registers. Entries above it belong to loops that never repeat: runtime inlining removed the FORNLOOP that pops such an entry.
 static size_t findLoopInfo(IrBuilder& build, int ra)
 {
     size_t i = build.numericLoopStack.size();

@@ -147,6 +147,7 @@ struct CallInliner
         cmpProto.setProtoId(targetProtoId);
         cmpProto.setFallback(call->block);
         cmpProto.appendTo(prevBlock.op);
+        caller.instOp(cmpProto.op()).line = call->line;
         addSuccessor(prevBlock, caller.block(call->block), BcBlockEdgeKind::Branch);
     }
 
@@ -583,7 +584,7 @@ struct CallInliner
 
             callerInst->op = targetInst->op;
             callerInst->block = mapBlockOp(targetInst->block);
-            callerInst->line = call->line;
+            callerInst->line = targetInst->line;
 
             if (targetInst->op == LOP_GETUPVAL)
             {

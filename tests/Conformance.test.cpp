@@ -1579,6 +1579,141 @@ TEST_CASE("RuntimeInliningUpvalues")
     codegen = wasCodegen;
 }
 
+// Adds two globals: has_inlined_version(f) tells whether calls in f were inlined. load_module(name, source) runs source as a separate file.
+static void setupCallStackHelpers(lua_State* L)
+{
+    lua_pushcfunction(
+        L,
+        [](lua_State* L)
+        {
+            lua_pushboolean(L, static_cast<const Closure*>(lua_topointer(L, 1))->l.p->deoptimized != nullptr);
+            return 1;
+        },
+        "has_inlined_version"
+    );
+    lua_setglobal(L, "has_inlined_version");
+
+    lua_pushcfunction(
+        L,
+        [](lua_State* L)
+        {
+            std::string name = std::string("=") + luaL_checkstring(L, 1);
+            const char* source = luaL_checkstring(L, 2);
+
+            size_t bytecodeSize = 0;
+            luwu_CompileOptions options = defaultOptions();
+            char* bytecode = luwu_compile(source, strlen(source), &options, &bytecodeSize);
+            int result = luau_load(L, name.c_str(), bytecode, bytecodeSize, 0);
+            free(bytecode);
+            REQUIRE(result == 0);
+
+            if (codegen && luau_codegen_supported())
+                luau_codegen_compile(L, -1);
+
+            lua_call(L, 0, 1);
+            return 1;
+        },
+        "load_module"
+    );
+    lua_setglobal(L, "load_module");
+}
+
+TEST_CASE("RuntimeInliningCallStack")
+{
+    ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
+    ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true};
+
+    bool wasInlining = runtimeInlining;
+    bool wasCodegen = codegen;
+    runtimeInlining = true;
+
+    SUBCASE("Interpreted")
+    {
+        codegen = false;
+    }
+    SUBCASE("Native")
+    {
+        codegen = true;
+    }
+
+    // compiler inlining at -O2 would leave no calls to inline
+    luwu_CompileOptions copts = defaultOptions();
+    copts.optimizationLevel = 1;
+
+    runConformance("runtime_inlining_call_stack.luau", setupCallStackHelpers, nullptr, nullptr, &copts);
+
+    runtimeInlining = wasInlining;
+    codegen = wasCodegen;
+}
+
+TEST_CASE("RuntimeInliningBreakpoint")
+{
+    ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
+    ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true};
+
+    const std::string source = "function target(x)\n"
+                               "  local y = x + 1\n"
+                               "  return y\n"
+                               "end\n"
+                               "function caller(x)\n"
+                               "  local z = target(x)\n"
+                               "  return z\n"
+                               "end\n"
+                               "for i = 1, 100 do caller(i) end\n";
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+    luau_enable_runtime_inlining(L);
+    luaL_sandbox(L);
+    luaL_sandboxthread(L);
+
+    size_t bytecodeSize = 0;
+    luwu_CompileOptions options = defaultOptions();
+    options.optimizationLevel = 1;
+    char* bytecode = luwu_compile(source.data(), source.size(), &options, &bytecodeSize);
+    int result = luau_load(L, "=RuntimeInliningBreakpoint", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(result == 0);
+    REQUIRE(lua_pcall(L, 0, 0, 0) == LUA_OK);
+
+    static std::vector<std::string> hits;
+    hits.clear();
+    lua_callbacks(L)->debugbreak = [](lua_State* L, lua_Debug* ar)
+    {
+        hits.push_back(std::to_string(ar->currentline) + "\n" + lua_debugtrace(L));
+    };
+
+    auto callCaller = [&]
+    {
+        lua_getglobal(L, "caller");
+        lua_pushinteger(L, 1);
+        REQUIRE(lua_pcall(L, 1, 1, 0) == LUA_OK);
+        CHECK(lua_tointeger(L, -1) == 2);
+        lua_pop(L, 1);
+    };
+
+    lua_getglobal(L, "caller");
+    REQUIRE(static_cast<const Closure*>(lua_topointer(L, -1))->l.p->deoptimized != nullptr);
+    lua_getglobal(L, "target");
+
+    // a breakpoint in the inlined function stops in the code inlined into its caller
+    CHECK(lua_breakpoint(L, -1, 2, true) == 2);
+    callCaller();
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0] == "2\nRuntimeInliningBreakpoint:2 function target\nRuntimeInliningBreakpoint:6 function caller\n");
+
+    CHECK(lua_breakpoint(L, -1, 2, false) == 2);
+    callCaller();
+    CHECK(hits.size() == 1);
+
+    // lines of the inlined function aren't lines of the caller
+    CHECK(lua_breakpoint(L, -2, 2, true) == 6);
+    callCaller();
+    REQUIRE(hits.size() == 2);
+    CHECK(hits[1] == "6\nRuntimeInliningBreakpoint:6 function caller\n");
+}
+
 TEST_CASE("RuntimeInliningLongJump")
 {
     ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};

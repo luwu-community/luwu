@@ -16,6 +16,7 @@
 #include "TValueVmConstImpl.h"
 
 #include "lclass.h"
+#include "ldebug.h"
 #include "lfunc.h"
 #include "lgc.h"
 #include "lmem.h"
@@ -43,7 +44,50 @@ using RuntimeBcFunction = BcFunction<TValue*>;
 
 constexpr uint32_t kUnassignedPC = ~0;
 
-std::optional<std::pair<RuntimeBcFunction, BcOp>> buildGraphFromProto(Proto* p, std::optional<uint32_t> callPc = {})
+// Where the code being built came from. Covers the caller and the function being inlined.
+struct SourceMap
+{
+    std::vector<CodeLocation> locations{CodeLocation{}}; // starts with the entry for kNoLocation
+    std::vector<InlineSite> sites;
+};
+
+// Adds a location for each instruction word of p and returns their indices. The code of p goes to inline site `site`, or to the
+// function being built for -1.
+std::vector<uint32_t> addLocations(SourceMap& sourceMap, Proto* p, int site)
+{
+    // p can have functions inlined into it already
+    const int firstNestedSite = int(sourceMap.sites.size());
+    for (int i = 0; i < p->sizeinlinesites; i++)
+    {
+        InlineSite nested = p->inlinesites[i];
+        nested.parent = nested.parent == -1 ? site : nested.parent + firstNestedSite;
+        sourceMap.sites.push_back(nested);
+    }
+
+    std::vector<uint32_t> indices(p->sizecode);
+    int range = 0;
+    int nestedSite = -1;
+    for (int i = 0; i < p->sizecode; i++)
+    {
+        while (range < p->sizeinlineranges && p->inlineranges[range].startpc <= i)
+            nestedSite = p->inlineranges[range++].site;
+
+        CodeLocation location;
+        location.line = luaG_getline(p, i);
+        location.site = nestedSite == -1 ? site : nestedSite + firstNestedSite;
+
+        indices[i] = uint32_t(sourceMap.locations.size());
+        sourceMap.locations.push_back(location);
+    }
+
+    return indices;
+}
+
+std::optional<std::pair<RuntimeBcFunction, BcOp>> buildGraphFromProto(
+    Proto* p,
+    std::vector<uint32_t> locations,
+    std::optional<uint32_t> callPc = {}
+)
 {
     RuntimeBcFunction fn;
 
@@ -82,17 +126,12 @@ std::optional<std::pair<RuntimeBcFunction, BcOp>> buildGraphFromProto(Proto* p, 
         }
     }
 
-    std::vector<uint32_t> lines(p->sizecode, 0);
-    if (p->lineinfo != nullptr && p->abslineinfo != nullptr)
-        for (int i = 0; i < p->sizecode; i++)
-            lines[i] = p->abslineinfo[i >> p->linegaplog2] + p->lineinfo[i];
-
     std::vector<uint32_t> insnsPC;
     BytecodeGraphParser<TValue*> graphParser(fn);
 
     Instruction* code = p->code;
     const LuauOpcode callFbOpcode = static_cast<LuauOpcode>(LOP_CALLFB);
-    if (!graphParser.rebuildGraph(code, p->sizecode, lines, insnsPC))
+    if (!graphParser.rebuildGraph(code, p->sizecode, locations, insnsPC))
         return {};
 
     for (BcFeedbackSlot& graphSlot : fn.feedbackSlots)
@@ -123,7 +162,12 @@ std::optional<std::pair<RuntimeBcFunction, BcOp>> buildGraphFromProto(Proto* p, 
     return {{fn, callOp}};
 }
 
-std::optional<CodeData> emitCode(lua_State* L, RuntimeBcFunction& graph, std::vector<Proto*>& protos)
+std::optional<CodeData> emitCode(
+    lua_State* L,
+    RuntimeBcFunction& graph,
+    std::vector<Proto*>& protos,
+    const std::vector<CodeLocation>& locations
+)
 {
     RuntimeBytecodeBuilder bcb(L, graph.constants, protos);
     bcb.beginFunction(graph.numparams, graph.is_vararg);
@@ -171,7 +215,7 @@ std::optional<CodeData> emitCode(lua_State* L, RuntimeBcFunction& graph, std::ve
         LUAU_ASSERT(slotId == i);
     }
 
-    auto res = bcb.finishAndDumpCode(graph.maxstacksize, graph.nups);
+    auto res = bcb.finishAndDumpCode(graph.maxstacksize, graph.nups, locations);
 
     for (uint32_t i = 0; i < graph.instructions.size(); i++)
     {
@@ -225,7 +269,14 @@ void copyArgumentAndUpvalueTypes(lua_State* L, Proto* p, Proto* original)
 }
 
 // Returns null when the caller has native code and the new version could not be compiled.
-Proto* createInlinedProto(lua_State* L, Proto* caller, Proto* target, RuntimeBcFunction& graph, CodeData& codeData)
+Proto* createInlinedProto(
+    lua_State* L,
+    Proto* caller,
+    Proto* target,
+    RuntimeBcFunction& graph,
+    CodeData& codeData,
+    const std::vector<InlineSite>& sites
+)
 {
     Proto* p = luaF_newproto(L);
 
@@ -261,6 +312,19 @@ Proto* createInlinedProto(lua_State* L, Proto* caller, Proto* target, RuntimeBcF
     p->abslineinfo = codeData.abslineinfo;
     p->lineinfo = codeData.lineinfo;
     p->sizelineinfo = codeData.sizelineinfo;
+
+    p->inlinesites = luaM_newarray(L, sites.size(), InlineSite, L->activememcat);
+    p->sizeinlinesites = int(sites.size());
+    std::copy(sites.begin(), sites.end(), p->inlinesites);
+
+    // empty when folding removed all of the inlined code
+    if (!codeData.inlineRanges.empty())
+    {
+        p->inlineranges = luaM_newarray(L, codeData.inlineRanges.size(), InlineRange, L->activememcat);
+        p->sizeinlineranges = int(codeData.inlineRanges.size());
+        std::copy(codeData.inlineRanges.begin(), codeData.inlineRanges.end(), p->inlineranges);
+    }
+
     p->codeentry = p->code;
     p->bytecodeid = caller->bytecodeid;
     p->cost = caller->cost;
@@ -302,6 +366,7 @@ Proto* createInlinedProto(lua_State* L, Proto* caller, Proto* target, RuntimeBcF
     p->deoptimized = caller;
     caller->optimized = p;
     luaC_objbarrier(L, caller, p);
+    L->global->hasinlinedcode = true;
 
     return p;
 }
@@ -578,7 +643,8 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
     if ((targetProto->flags & LPF_INLINABLE_WITH_UPVALUES) != 0 && targetProto->sizecode > FInt::LuauJitInlineSmallFunSize)
         return nullptr;
 
-    auto callerGraph = buildGraphFromProto(callerProto, pc);
+    SourceMap sourceMap;
+    auto callerGraph = buildGraphFromProto(callerProto, addLocations(sourceMap, callerProto, -1), pc);
     if (!callerGraph)
         return nullptr;
 
@@ -604,7 +670,11 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
         }
     }
 
-    auto targetGraph = buildGraphFromProto(targetProto);
+    const CodeLocation callLocation = sourceMap.locations[callerGraph->first.instOp(callerGraph->second).line];
+    const int targetSite = int(sourceMap.sites.size());
+    sourceMap.sites.push_back({targetProto, callLocation.line, callLocation.site});
+
+    auto targetGraph = buildGraphFromProto(targetProto, addLocations(sourceMap, targetProto, targetSite));
 
     if (!targetGraph)
         return nullptr;
@@ -637,9 +707,9 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
     std::copy_n(callerProto->p, callerProto->sizep, protos.data());
     std::copy_n(targetProto->p, targetProto->sizep, protos.data() + callerProto->sizep);
 
-    if (std::optional<CodeData> codeData = emitCode(L, callerGraph->first, protos))
+    if (std::optional<CodeData> codeData = emitCode(L, callerGraph->first, protos, sourceMap.locations))
     {
-        createInlinedProto(L, callerProto, targetProto, callerGraph->first, *codeData);
+        createInlinedProto(L, callerProto, targetProto, callerGraph->first, *codeData, sourceMap.sites);
     }
 
     // To prevent triggering of optimizations in already optimized proto sealing all feedback slots.

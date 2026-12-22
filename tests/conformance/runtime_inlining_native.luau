@@ -120,7 +120,7 @@ do
     assert(dot(setmetatable({}, Pair), 1) == "pair")
 end
 
--- inlining removes the end of a loop that always breaks, and the loop around it keeps its step
+-- Inlining removes the end of a loop that always breaks. The loop around it must still advance by the step in its header.
 do
     local function count(stop)
         local rounds = 0

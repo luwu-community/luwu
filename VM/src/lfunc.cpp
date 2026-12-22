@@ -63,6 +63,11 @@ Proto* luaF_newproto(lua_State* L)
     f->deoptimized = nullptr;
     f->cost = 0;
 
+    f->inlinesites = NULL;
+    f->inlineranges = NULL;
+    f->sizeinlinesites = 0;
+    f->sizeinlineranges = 0;
+
     return f;
 }
 
@@ -215,6 +220,12 @@ void luaF_freeproto(lua_State* L, Proto* f, lua_Page* page)
 
     if (f->feedbackvec)
         luaM_freearray(L, f->feedbackvec, f->feedbackvecsize, FeedbackVectorSlot, f->memcat);
+
+    if (f->inlinesites)
+        luaM_freearray(L, f->inlinesites, f->sizeinlinesites, InlineSite, f->memcat);
+
+    if (f->inlineranges)
+        luaM_freearray(L, f->inlineranges, f->sizeinlineranges, InlineRange, f->memcat);
 
     luaM_freegco(L, f, sizeof(Proto), f->memcat, page);
 }

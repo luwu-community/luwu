@@ -38,5 +38,19 @@ LUAI_FUNC bool luaG_onbreak(lua_State* L);
 
 LUAI_FUNC int luaG_getline(Proto* p, int pc);
 
+// One level of the call stack as Lua code sees it. A function inlined at runtime has a level but shares its caller's CallInfo.
+typedef struct StackFrame
+{
+    CallInfo* ci;
+    int site;       // index in the proto's inlinesites, or -1 when the frame is the function that ci called
+    int calleesite; // the site of the inlined call this frame is waiting on, or -1
+} StackFrame;
+
+LUAI_FUNC bool luaG_getframe(lua_State* L, int level, StackFrame* frame);
+// Moves to the caller of `frame`. Returns false at the end of the stack.
+LUAI_FUNC bool luaG_callerframe(lua_State* L, StackFrame* frame);
+// lua_getinfo for a frame
+LUAI_FUNC void luaG_getframeinfo(lua_State* L, const StackFrame* frame, const char* what, lua_Debug* ar);
+
 LUAI_FUNC int luaG_isnative(lua_State* L, int level);
 LUAI_FUNC int luaG_hasnative(lua_State* L, int level);

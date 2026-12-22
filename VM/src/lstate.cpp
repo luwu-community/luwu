@@ -300,6 +300,7 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
 
     g->gcstats = GCStats();
     g->lastprotoid = 1;
+    g->hasinlinedcode = false;
 
 #ifdef LUAI_GCMETRICS
     g->gcmetrics = GCMetrics();
