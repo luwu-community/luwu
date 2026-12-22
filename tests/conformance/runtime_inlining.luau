@@ -256,4 +256,34 @@ do
     assert(not string.find(message, ":0:", 1, true))
 end
 
+-- a loop with no exit and no branches jumps back into the middle of the block it ends
+do
+    const seen = {}
+    const function record(value)
+        table.insert(seen, value)
+        if #seen == 4 then
+            error("stop")
+        end
+    end
+    const functions = {
+        function(callback)
+            local value = 0
+            while true do
+                callback(value)
+                value = 5
+            end
+        end,
+    }
+    const function caller(index)
+        const result = functions[index](record)
+        return result
+    end
+
+    for _ = 1, 100 do
+        table.clear(seen)
+        assert(not pcall(caller, 1))
+        assert(table.concat(seen, " ") == "0 5 5 5")
+    end
+end
+
 return 'OK'

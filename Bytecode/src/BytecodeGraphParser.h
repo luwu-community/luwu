@@ -140,6 +140,9 @@ struct BytecodeGraphParser
                             for (auto& backEdge : func.blockOp(edge.target).predecessors)
                                 if (backEdge.target == prevBlockOp)
                                     backEdge.target = newBlockOp;
+                        // A jump back into the block being scanned belongs to the second half of it.
+                        if (currentBlock == prevBlockOp)
+                            currentBlock = newBlockOp;
                     }
                 }
                 addSuccessor(currentBlock, blockByPC[target], isLoopJump(op) ? BcBlockEdgeKind::Loop : BcBlockEdgeKind::Branch);
