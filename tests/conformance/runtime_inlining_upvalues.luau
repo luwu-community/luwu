@@ -165,4 +165,31 @@ do
     assert(caller(outer, 4) == 28)
 end
 
+-- the inlined function reads a local of its caller, which changes the local between calls
+do
+    local function accumulate(count: number): number
+        local step = 0
+        local function read_step()
+            local current = step
+            return current
+        end
+
+        local sum = 0
+        for i = 1, count do
+            step = 1
+            local first = read_step()
+            step = i
+            local second = read_step()
+            sum += first * 1000 + second
+        end
+        step = 7
+        local last = read_step()
+        return sum + last
+    end
+
+    for _ = 1, 100 do
+        assert(accumulate(10) == 10062)
+    end
+end
+
 return "OK"

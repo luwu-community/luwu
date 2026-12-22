@@ -1439,13 +1439,11 @@ TEST_CASE("Attrib")
 // Initially designed to catch pointer ASAN issues with TempTValueBacking
 TEST_CASE("RuntimeInlining")
 {
+    // inlined code runs only with LuauCIProto and LuauPromoteProto on
     ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
     ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true};
     ScopedFastFlag luauBytecodeFold{FFlag::LuauBytecodeFold, true};
     ScopedFastFlag luauBytecodeSlotAlloc{FFlag::LuauBytecodeSlotAlloc, true};
-    // inlined code runs only with these two on
-    ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
-    ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true};
 
     bool wasEnabled = runtimeInlining;
     runtimeInlining = true;

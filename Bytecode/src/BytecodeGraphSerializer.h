@@ -723,6 +723,7 @@ struct BytecodeGraphSerializer
         std::vector<BcOp> schedule = reschedule();
         std::vector<uint32_t> insnsPC;
         insnsPC.resize(func.instructions.size(), ~0u);
+        LuauOpcode lastOpcode = LOP_NOP;
 
         for (size_t i = 0; i < schedule.size(); i++)
         {
@@ -742,9 +743,14 @@ struct BytecodeGraphSerializer
             {
                 LUAU_ASSERT(op.kind == BcOpKind::Inst);
                 insnsPC[op.index] = bcb.getDebugPC();
+                lastOpcode = func.instOp(op).op;
                 emitInstruction(op);
             }
         }
+
+        // Luwu: native compilation needs code that ends in a RETURN. Folding removes the one after a loop that never exits.
+        if (lastOpcode != LOP_RETURN)
+            bcb.emitABC(LOP_RETURN, 0, 1, 0);
 
         for (auto& jump : jumps)
             patchJump(jump);
