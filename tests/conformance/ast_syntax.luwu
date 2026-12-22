@@ -920,7 +920,7 @@ end]]
 
     const circle = nested_at(shape, 1)
     assert(circle.isvariant and circle.marker == nil and circle.declaration is ast.Class)
-    -- `implemented` only has the traits written in the source, and `Circle` writes none
+    -- `implemented` is nil because `Circle` has no `implements` in the source
     assert(circle.declaration.implemented == nil)
     const polygon = nested_at(shape, 2)
     assert(polygon.isvariant and polygon.declaration is ast.Enum and polygon.declaration.needed == nil)
