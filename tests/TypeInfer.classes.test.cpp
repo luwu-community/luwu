@@ -3600,6 +3600,30 @@ TEST_CASE_FIXTURE(ClassesFixture, "class_of_a_generic_class_without_type_argumen
 
 // Luwu Traits (rfcs/classes/traits.md)
 
+// Luwu Traits (rfcs/classes/traits.md): a trait's value can be compared with a value of a class implementing it
+TEST_CASE_FIXTURE(ClassesFixture, "a_trait_value_compares_with_an_implementing_class")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    CheckResult result = check(R"(
+        trait Status
+        end
+        class Done implements Status
+        end
+        class Other
+        end
+
+        local status: Status = Done()
+        local done = Done()
+        local a = status == done
+        local b = done ~= status
+        local c = done == Other()
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 12);
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "trait_members_are_the_implementing_class_members")
 {
     ScopedFastFlag traits{FFlag::LuwuTraits, true};
