@@ -266,6 +266,7 @@ public:
 
     bool tryDispatch(const PushFunctionTypeConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const PushTypeConstraint& c, NotNull<const Constraint> constraint, bool force);
+    bool tryDispatch(const DefaultValueConstraint& c, NotNull<const Constraint> constraint, bool force);
 
     // for a, ... in some_table do
     // also handles __iter metamethod
