@@ -11728,6 +11728,13 @@ private:
 class LintErrorStrings : AstVisitor
 {
 public:
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the clauses of `v is A(n) | B(n)` end in an
+    // `error("unreachable")` nobody wrote
+    bool visitsPatternClauses() const override
+    {
+        return false;
+    }
+
     LUAU_NOINLINE static void process(LintContext& context)
     {
         if (!context.module || context.module->language != Language::Luwu || !resultLibraryEnabled())

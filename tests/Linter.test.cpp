@@ -47,6 +47,7 @@ LUAU_FASTFLAG(LuwuStringExtensions)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
+LUAU_FASTFLAG(LuwuVisitPatternClauses)
 LUAU_FASTFLAG(DebugLuwuUnicodeText)
 
 using namespace Luau;
@@ -6791,6 +6792,45 @@ return f, g
     CHECK(texts[4].find("todo(\"parse octal\")") != std::string::npos);
     CHECK(texts[5].find("todo()") != std::string::npos);
     CHECK(texts[6].find("todo()") != std::string::npos);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
+TEST_CASE_FIXTURE(BuiltinsFixture, "ErrorStringsIgnoresWhatAPatternIsParsedInto")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuVisitPatternClauses, true},
+    };
+    LintResult result = lint(R"(
+class A(n: number) end
+class B(n: number) end
+const function pick(v: unknown): number?
+    if v is A(n) | B(n) then
+        return n
+    end
+    error("unreachable")
+end
+print(pick(A(1)))
+)");
+
+    size_t count = 0;
+    for (const LintWarning& warning : result.warnings)
+    {
+        if (warning.code != LintWarning::Code_ErrorStrings)
+            continue;
+        ++count;
+        CHECK_EQ(warning.location.begin.line, 7);
+    }
+    CHECK_EQ(count, 1);
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "ErrorStringsOnlyInLuwuModules")
