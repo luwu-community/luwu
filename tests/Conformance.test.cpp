@@ -2692,6 +2692,36 @@ TEST_CASE("Debug")
     runConformance("debug.luau");
 }
 
+TEST_CASE("SandboxBoundary")
+{
+    runConformance(
+        "sandboxboundary.luau",
+        [](lua_State* L)
+        {
+            // bounded(f, ...) calls f with every frame under it hidden from level walks
+            lua_pushcfunction(
+                L,
+                [](lua_State* L) -> int
+                {
+                    luaL_checktype(L, 1, LUA_TFUNCTION);
+
+                    int oldboundary = L->sandboxboundary;
+                    L->sandboxboundary = int(L->ci - L->base_ci);
+                    int status = lua_pcall(L, lua_gettop(L) - 1, LUA_MULTRET, 0);
+                    L->sandboxboundary = oldboundary;
+
+                    if (status != LUA_OK)
+                        lua_error(L);
+
+                    return lua_gettop(L);
+                },
+                "bounded"
+            );
+            lua_setglobal(L, "bounded");
+        }
+    );
+}
+
 TEST_CASE("Debugger")
 {
     static int breakhits = 0;
