@@ -176,6 +176,8 @@ public:
     void setReadNames(bool read);
     // Luwu: every token lexed spends a unit of `budget`, and copies of the lexer share it. A stop raises a ParseError.
     void setBudget(CompileBudget* budget);
+    // Luwu Unicode Identifiers (rfcs/unicode-identifiers.md): names may use XID_Start and XID_Continue characters.
+    void setUnicodeNames(bool allow);
 
     const Location& previousLocation() const
     {
@@ -245,6 +247,7 @@ private:
     void readBackslashInString();
 
     std::pair<AstName, Lexeme::Type> readName();
+    size_t unicodeNameCharSize(bool start) const;
 
     Lexeme readNumber(const Position& start, unsigned int startOffset);
 
@@ -267,6 +270,7 @@ private:
 
     bool skipComments;
     bool readNames;
+    bool unicodeNames;
 
     std::vector<BraceType> braceStack;
 
