@@ -9537,6 +9537,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "option_and_result_types")
         local code = bad:err()
         local missing = bad:ok()
         local typed: Option<number> = None
+        local absent: None = None
+        local either_empty: string | None = none
         local typedhit: Option<number> = hit
         local either: Result<string, number> = if value > 1 then good else bad
     )");
