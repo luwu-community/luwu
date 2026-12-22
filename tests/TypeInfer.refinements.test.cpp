@@ -3235,7 +3235,7 @@ TEST_CASE_FIXTURE(Fixture, "type_function_reduction_with_union_type_application"
             end
 
             if animStringValueObject then
-                toolAnimTime = time + .3
+                toolAnimTime = time + 0.3
             end
 
             if time > toolAnimTime then
