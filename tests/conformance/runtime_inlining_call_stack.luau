@@ -58,7 +58,7 @@ do
     end
 end
 
--- a function from another file is reported with that file's name
+-- a function from another module is reported with that module's name
 do
     const assert_positive = load_module("other_module", [[
 local function assert_positive(value)

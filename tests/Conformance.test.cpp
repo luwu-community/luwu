@@ -1581,7 +1581,7 @@ TEST_CASE("RuntimeInliningUpvalues")
     codegen = wasCodegen;
 }
 
-// Adds two globals: has_inlined_version(f) tells whether calls in f were inlined. load_module(name, source) runs source as a separate file.
+// Adds two globals: has_inlined_version(f) tells whether calls in f were inlined. load_module(name, source) runs source as a separate module.
 static void setupCallStackHelpers(lua_State* L)
 {
     lua_pushcfunction(
