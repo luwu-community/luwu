@@ -1,0 +1,102 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Serialization (rfcs/serialization.md) and Luwu Integers (rfcs/integers.md): integers in Luwon and JSON
+--!nocheck
+print("testing serialization of integers")
+
+local Luwon = serialization.Luwon
+local Json = serialization.Json
+
+local function expectfail(s, expected, f, ...)
+    local ok, err = pcall(f, ...)
+    assert(not ok, `{s}: succeeded`)
+    assert(string.find(tostring(err), expected, 1, true), `{s} expected:\n\t{expected}\nActual:\n\t{err}`)
+end
+
+-- Two integers are the same when they're equal and have one mode
+local function same(a, b)
+    return typeof(a) == typeof(b) and a == b
+end
+
+-- every mode writes its literal, and reads back as an equal integer of the same mode
+local values = {
+    5int,
+    -5int,
+    0int,
+    2int ^ 80int,
+    -(2int ^ 80int),
+    integer.dynamic.max,
+    integer.dynamic.min,
+    127i8,
+    -128i8,
+    255u8,
+    -32768i16,
+    65535u16,
+    -2147483648i32,
+    4294967295u32,
+    -9223372036854775807i64 - 1i64,
+    18446744073709551615u64,
+}
+for _, value in values do
+    local text = Luwon.encode(value)
+    assert(text == `return {string.format("%q", value)}\n`, text)
+    local back = Luwon.decode(text)
+    assert(same(back, value), `{text} read back as {back} ({typeof(back)})`)
+end
+
+assert(Luwon.encode(7u8) == "return 7u8\n")
+assert(Luwon.encode(2int ^ 80int) == "return 1208925819614629174706176int\n")
+assert(Luwon.encode(integer.dynamic.max) == "return integer.dynamic.max\n")
+assert(Luwon.encode(integer.dynamic.min) == "return integer.dynamic.min\n")
+
+-- tables of integers, integer keys included
+local mixed = { 1u8, 2int ^ 70int, count = 3i32, [4int] = "four", [2int ^ 65int] = true, top = integer.dynamic.max }
+local mixedText = Luwon.encode(mixed)
+local mixedBack = Luwon.decode(mixedText)
+assert(same(mixedBack[1], 1u8) and same(mixedBack[2], 2int ^ 70int), mixedText)
+assert(same(mixedBack.count, 3i32) and same(mixedBack.top, integer.dynamic.max), mixedText)
+assert(mixedBack[4int] == "four" and mixedBack[4] == nil, mixedText)
+assert(mixedBack[2int ^ 65int] == true, mixedText)
+
+-- comments on an integer key stay with it. Keys that aren't numbers, strings or booleans are written last.
+local commented = Luwon.decode("return {\n    -- the answer\n    [42u8] = true,\n    big = 2int ^ 80int,\n}\n")
+local commentedText = Luwon.encode(commented)
+assert(commentedText == "return {\n    big = 1208925819614629174706176int,\n    -- the answer\n    [42u8] = true,\n}\n", commentedText)
+
+-- literals in every base the language reads, and constant arithmetic as the VM computes it
+assert(same(Luwon.decode("return 0xffu8"), 255u8))
+assert(same(Luwon.decode("return 0b1010_u16"), 10u16))
+assert(same(Luwon.decode("return 1_000int"), 1000int))
+assert(same(Luwon.decode("return 2int ^ 80int"), 2int ^ 80int))
+assert(same(Luwon.decode("return 1u8 + 2u8"), 3u8))
+assert(same(Luwon.decode("return 250u8 + 10u8"), 250u8 + 10u8))
+assert(same(Luwon.decode("return 7int // 2int"), 3int))
+assert(same(Luwon.decode("return -7int % 3int"), -7int % 3int))
+assert(same(Luwon.decode("return -2int ^ 2int"), -4int))
+assert(same(Luwon.decode("return -128i8"), -128i8))
+assert(same(Luwon.decode("return integer.dynamic.max + 1int"), integer.dynamic.max))
+assert(same(Luwon.decode("return -integer.dynamic.max"), integer.dynamic.min))
+assert(same(Luwon.decode("const big = 2int ^ 64int\nreturn big * big - 1int"), (2int ^ 64int) * (2int ^ 64int) - 1int))
+assert(Luwon.decode("const n = 2int ^ 70int\nreturn `{n}!`") == "1180591620717411303424!")
+assert(Luwon.decode("return 5u8 .. 'x'") == "5x")
+assert(same(Luwon.decode("const t = { n = 6u16 }\nreturn t.n * 2u16"), 12u16))
+
+-- errors are the VM's, at the expression
+expectfail("mixing an int with a number", "attempt to perform arithmetic (add) on int and number", Luwon.decode, "return 7int + 1.5")
+expectfail("mixing modes", "u8", Luwon.decode, "return 1u8 + 1u16")
+expectfail("division by zero", "attempt to divide by zero", Luwon.decode, "return 1int // 0int")
+expectfail("an out of range literal", "300 is too large for u8", Luwon.decode, "return 300u8")
+expectfail("Luau's suffix", "Luau's 'i' integer suffix isn't allowed in a data file", Luwon.decode, "return 7i")
+expectfail("a huge power", "Integers in a data file can't have more than 4096 digits", Luwon.decode, "return 10int ^ 5000int")
+expectfail("squaring through consts", "Integers in a data file can't have more than 4096 digits", Luwon.decode, [[
+const a = 10int ^ 2000int
+const b = a * a
+return b * b
+]])
+expectfail("another field of a mode", "Only constant values are allowed in a data file", Luwon.decode, "return integer.dynamic.middle")
+
+-- JSON writes an integer's digits, a u64 past INT64_MAX included, and can't write the limits
+assert(Json.encode({ 18446744073709551615u64, -5i8, 2int ^ 70int }) == "[18446744073709551615,-5,1180591620717411303424]")
+expectfail("JSON and integer.dynamic.max", "can't write integer.dynamic.max as JSON", Json.encode, integer.dynamic.max)
+expectfail("JSON and integer.dynamic.min", "can't write integer.dynamic.min as JSON", Json.encode, integer.dynamic.min)
+
+return "OK"
