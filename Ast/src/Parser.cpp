@@ -1073,6 +1073,37 @@ void Parser::noteEndClosing(const Position& openerBegin)
         extraEndSuspects.push_back(end);
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class closed by an `end` indented less than it is has
+// probably taken the enclosing declaration's `end`
+void Parser::noteDedentedClassEnd(const Location& classStart, const Location& header, AstName name)
+{
+    const Location& end = lexer.current().location;
+    bool dedented = end.begin.line > classStart.begin.line && end.begin.column < classStart.begin.column;
+    if (nestedDeclarationDepth > 0 && dedented)
+        dedentedClassEnd = DedentedClassEnd{header, name, end.begin};
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): reports a missing `end` at the nested class that took the one
+// lined up with the declaration starting at `outerStart`. False when no nested class did.
+bool Parser::reportDedentedClassEnd(const Location& outerStart, const char* outerKind, const Location& outerKeyword)
+{
+    bool takenFromOuter = dedentedClassEnd && dedentedClassEnd->header.begin.line > outerStart.begin.line &&
+                          dedentedClassEnd->end.column == outerStart.begin.column;
+    if (!takenFromOuter)
+        return false;
+
+    report(
+        dedentedClassEnd->header,
+        "Expected 'end' (to close '%s'); the 'end' at line %d lines up with '%s' at line %d",
+        dedentedClassEnd->name.value,
+        dedentedClassEnd->end.line + 1,
+        outerKind,
+        outerKeyword.begin.line + 1
+    );
+    dedentedClassEnd.reset();
+    return true;
+}
+
 // Luwu: in a recovery parse (Parser::parse), reports and skips the `end` marked as extra
 void Parser::skipExtraEnd()
 {
@@ -4299,7 +4330,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         // report the missing `end` here and hand the rest of the file back to the enclosing block.
         if (!startsQualifiedField() && classBodyLooksLikeStatement(start))
         {
-            report(
+            if (!reportDedentedClassEnd(start, kind, classKeywordLocation))
+                report(
                 lexer.current().location,
                 "Expected 'end' (to close '%s' at line %d), got %s",
                 kind,
@@ -5691,8 +5723,14 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     // An unterminated class ends at its last member, not at the statement that follows it.
     Location end = unterminated ? lexer.previousLocation() : lexer.current().location;
     if (!unterminated && lexer.current().type == Lexeme::ReservedEnd)
+    {
         noteEndClosing(start.begin);
-    bool hasEnd = unterminated ? false : expectAndConsume(Lexeme::ReservedEnd, kind);
+        noteDedentedClassEnd(start, Location(classKeywordLocation, nameLocal->location), nameLocal->name);
+    }
+
+    bool missingEnd = !unterminated && lexer.current().type != Lexeme::ReservedEnd;
+    bool explained = missingEnd && reportDedentedClassEnd(start, kind, classKeywordLocation);
+    bool hasEnd = unterminated || explained ? false : expectAndConsume(Lexeme::ReservedEnd, kind);
     Location location{start, end};
 
     // Luwu Tags (rfcs/tags.md): a tag class's fields, in its parameter list or its body, are at most one. More
