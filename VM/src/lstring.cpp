@@ -6,6 +6,8 @@
 #include "lgc.h"
 #include "lmem.h"
 
+#include "Luau/StringHash.h"
+
 #include <string.h>
 
 LUAU_FASTFLAG(LuwuExternalString)
@@ -43,6 +45,13 @@ unsigned int luaS_hash(const char* str, size_t len)
         h ^= (h << 5) + (h >> 2) + (uint8_t)str[i - 1];
 
     return h;
+}
+
+// Luwu: the hash `g` gives a string: Luau::fastStringHash under LuwuFastStringHash, which the VM reads when it's created,
+// or luaS_hash. Upstream calls luaS_hash everywhere.
+static unsigned int hashstring(global_State* g, const char* str, size_t len)
+{
+    return g->faststringhash ? Luau::fastStringHash(str, len) : luaS_hash(str, len);
 }
 
 void luaS_resize(lua_State* L, int newsize)
@@ -119,7 +128,7 @@ TString* luaS_bufstart(lua_State* L, size_t size)
 
 TString* luaS_buffinish(lua_State* L, TString* ts)
 {
-    unsigned int h = luaS_hash(ts->data, ts->len);
+    unsigned int h = hashstring(L->global, ts->data, ts->len);
     stringtable* tb = &L->global->strt;
     int bucket = lmod(h, tb->size);
 
@@ -151,20 +160,68 @@ TString* luaS_buffinish(lua_State* L, TString* ts)
     return ts;
 }
 
-TString* luaS_newlstr(lua_State* L, const char* str, size_t l)
+// Luwu: the interned string holding `l` bytes from `str`, whose hash is `h`, or NULL when there's none. A string the GC
+// found dead is revived. Upstream compares the length and then the bytes of each string in the bucket; this compares
+// the hash first, so other strings in the bucket are passed over without a memcmp call.
+static TString* findstr(global_State* g, const char* str, size_t l, unsigned int h)
 {
-    unsigned int h = luaS_hash(str, l);
-    for (TString* el = L->global->strt.hash[lmod(h, L->global->strt.size)]; el != NULL; el = el->next)
+    for (TString* el = g->strt.hash[lmod(h, g->strt.size)]; el != NULL; el = el->next)
     {
-        if (el->len == l && (memcmp(str, getstr(el), l) == 0))
+        if (el->hash == h && el->len == l && memcmp(str, getstr(el), l) == 0)
         {
             // string may be dead
-            if (isdead(L->global, obj2gco(el)))
+            if (isdead(g, obj2gco(el)))
                 changewhite(obj2gco(el));
             return el;
         }
     }
-    return newlstr(L, str, l, h); // not found
+    return NULL;
+}
+
+TString* luaS_newlstr(lua_State* L, const char* str, size_t l)
+{
+    unsigned int h = hashstring(L->global, str, l);
+    TString* el = findstr(L->global, str, l, h);
+    return el ? el : newlstr(L, str, l, h);
+}
+
+// Luwu: a hint to load the cache line at `p`, which does nothing where the compiler has no such builtin
+#if defined(__GNUC__) || defined(__clang__)
+#define prefetchline(p) __builtin_prefetch(p)
+#else
+#define prefetchline(p) ((void)(p))
+#endif
+
+// Luwu: luaS_newlstr for each of the `n` strings (at most LUAS_BATCH) of `lens[i]` bytes from `data[i]`, written to
+// `out[i]`. The caller stores them somewhere the GC sees before anything can run a GC step.
+//
+// Looking a string up misses the cache twice: once on its bucket and once on the first string there. Prefetching every
+// bucket and then every first string before any lookup lets those misses overlap instead of following one another. The
+// prefetches are hints only. The lookups read the string table as it is then, after the strings created earlier in
+// the batch and any resize they caused.
+void luaS_newlstrbatch(lua_State* L, const char* const* data, const size_t* lens, int n, TString** out)
+{
+    LUAU_ASSERT(n >= 0 && n <= LUAS_BATCH);
+    stringtable* tb = &L->global->strt;
+    unsigned int hashes[LUAS_BATCH];
+    for (int i = 0; i < n; i++)
+    {
+        hashes[i] = hashstring(L->global, data[i], lens[i]);
+        prefetchline(&tb->hash[lmod(hashes[i], tb->size)]);
+    }
+
+    for (int i = 0; i < n; i++)
+    {
+        TString* first = tb->hash[lmod(hashes[i], tb->size)];
+        if (first)
+            prefetchline(first);
+    }
+
+    for (int i = 0; i < n; i++)
+    {
+        TString* el = findstr(L->global, data[i], lens[i], hashes[i]);
+        out[i] = el ? el : newlstr(L, data[i], lens[i], hashes[i]);
+    }
 }
 
 TString* luaS_newexternallstr(lua_State* L, const char* str, size_t l, void* userdata, lua_StringFree free_cb)
@@ -177,7 +234,7 @@ TString* luaS_newexternallstr(lua_State* L, const char* str, size_t l, void* use
         luaM_toobig(L, "external string too big", MAXSSIZE);
     }
 
-    unsigned int h = luaS_hash(str, l);
+    unsigned int h = hashstring(L->global, str, l);
     for (TString* el = L->global->strt.hash[lmod(h, L->global->strt.size)]; el != NULL; el = el->next)
     {
         if (el->len == l && (memcmp(str, getstr(el), l) == 0))
