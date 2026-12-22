@@ -3510,7 +3510,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "refinement_errors_do_not_depend_on_type_addr
 
     static constexpr int kChecks = 50;
 
-    // Every module stays alive until the end, so each check allocates its types at new addresses
+    // Keeping every module alive until the end makes each check allocate its types at new addresses
     std::vector<ModulePtr> modules;
     size_t checksWithErrors = 0;
     for (int i = 0; i < kChecks; ++i)

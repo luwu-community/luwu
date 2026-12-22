@@ -1618,8 +1618,9 @@ TypeFunctionReductionResult<TypeId> intersectTypeFunction(
     // fold over the types with `simplifyIntersection`
     TypeId resultTy = ctx->builtins->unknownType;
     // collect types which caused intersection to return never
-    // Luwu: a TypeIds, which iterates in insertion order. Upstream iterates a DenseHashSet, so the order of the parts
-    // below depends on the addresses of the types, and so do the errors of anything that reads the intersection.
+
+    // Luwu: a TypeIds keeps the order the types were added in. Upstream uses a DenseHashSet and orders the parts of the
+    // intersection below by the addresses of the types. The same code could then get different errors on each run.
     TypeIds unintersectableTypes;
     for (auto ty : types)
     {

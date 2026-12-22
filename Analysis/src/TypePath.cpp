@@ -146,8 +146,8 @@ size_t PathHash::operator()(const PackSlice& slice) const
     return slice.start_index;
 }
 
-// Luwu: this hash and the one below leave out the address of the type. Errors are reported in the order of a hash set of
-// paths, and hashing the address, as upstream does, changes that order from run to run.
+// Luwu: this hash and the one below leave out the address of the type. The type checker loops over a hash set of paths to
+// report errors. Upstream hashes the address too and reports the same errors in a different order on each run.
 size_t PathHash::operator()(const Reduction&) const
 {
     return 1;

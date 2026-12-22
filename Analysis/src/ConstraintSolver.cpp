@@ -733,7 +733,8 @@ void ConstraintSolver::run()
 void ConstraintSolver::finalizeTypeFunctions()
 {
     // At this point, we've generalized. Let's try to finish reducing as much as we can, we'll leave warning to the typechecker
-    // Luwu: a copy, since reducing a type function can add another one to the map
+
+    // Luwu: this loops over a copy because reducing a type function can add another one to the map.
     const InsertionOrderedMap<TypeId, const Constraint*> toFinalize = typeFunctionsToFinalize;
     for (const auto& [t, constraint] : toFinalize)
     {
