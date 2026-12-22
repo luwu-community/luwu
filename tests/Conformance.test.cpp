@@ -116,6 +116,7 @@ LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(DebugLuwuBufferComparison)
 LUAU_FASTFLAG(LuwuBufferBatched)
+LUAU_FASTFLAG(LuwuMathExtensions)
 LUAU_FASTFLAG(LuauDirectFieldGet)
 LUAU_FASTFLAG(LuwuPcallMulti)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
@@ -1353,6 +1354,28 @@ TEST_CASE("BufferBatchedFlagDisabled")
 TEST_CASE("Math")
 {
     runConformance("math.luau");
+}
+
+TEST_CASE("MathExtensions")
+{
+    ScopedFastFlag mathExtensions{FFlag::LuwuMathExtensions, true};
+
+    luwu_CompileOptions copts = defaultOptions();
+
+    SUBCASE("O0")
+    {
+        copts.optimizationLevel = 0;
+    }
+    SUBCASE("O1")
+    {
+        copts.optimizationLevel = 1;
+    }
+    SUBCASE("O2")
+    {
+        copts.optimizationLevel = 2;
+    }
+
+    runConformance("math_extensions.luau", nullptr, nullptr, nullptr, &copts);
 }
 
 TEST_CASE("Tables")
