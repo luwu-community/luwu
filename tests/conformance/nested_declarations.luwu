@@ -150,6 +150,36 @@ raises(function()
     return Outsider.reach()
 end, "private")
 
+-- another class's method doesn't gain private access from being inlined into this class's code
+const list_children = class.children
+class Thief
+    function take(): unknown
+        return Safe.Key
+    end
+    function list(): unknown
+        return class.children(Safe, true)
+    end
+    function list_by_alias(): unknown
+        return list_children(Safe, true)
+    end
+end
+class Safe
+    private class Key end
+
+    public function take(): unknown
+        return Thief.take()
+    end
+    public function list(): unknown
+        return Thief.list()
+    end
+    public function list_by_alias(): unknown
+        return Thief.list_by_alias()
+    end
+end
+raises(Safe.take, "private")
+raises(Safe.list, "private")
+raises(Safe.list_by_alias, "private")
+
 -- siblings and deeper nesting
 class Outer
     class Middle
