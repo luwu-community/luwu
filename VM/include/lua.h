@@ -88,6 +88,7 @@ enum lua_Type
     LUA_TVECTOR,
 #endif
     LUA_TSYMNONE,
+    LUA_TTAG, // Luwu Tags: a tag whose payload isn't a GC object, or that has none
 
     LUA_TSTRING, // all types above this must be value types, all types below this must be GC types - see iscollectable
 
@@ -99,6 +100,7 @@ enum lua_Type
     LUA_TCLASS,
     LUA_TOBJECT,
     LUA_THEAPINTEGER,
+    LUA_TGCTAG, // Luwu Tags: a tag whose payload is a GC object, which `value` points at
 
     // When vector components are 'double', it is a GCObject with heap-allocated data
 #if LUA_VECTOR_DOUBLE == 1
@@ -648,6 +650,24 @@ LUA_API int lua_isresulterr(lua_State* L, int idx);
 // any other value.
 LUA_API int lua_getpayload(lua_State* L, int idx);
 
+// Luwu Tags (rfcs/tags.md): tags for embedders. A declaration is named by the id these return. lua_newtag
+// declares a bodyless tag, `tag Continue`, and pushes it. lua_newtagtype declares a tag holding a field
+// named `field`, without a class, and pushes nothing: lua_pushtag builds its values. The GC never frees these ids:
+// declare each tag once per state.
+LUA_API int lua_newtag(lua_State* L, const char* name);
+LUA_API int lua_newtagtype(lua_State* L, const char* name, const char* field);
+// Pushes the tag of declaration `id` holding the value at `idx`. Raises if the declaration has no field.
+LUA_API void lua_pushtag(lua_State* L, int id, int idx);
+LUA_API int lua_istag(lua_State* L, int idx);
+// The declaration id of the tag at `idx`, or -1 for any other value. The GC frees a script's declaration once no
+// value, class or constant of it is left, and a later declaration can then get the same id.
+LUA_API int lua_tagid(lua_State* L, int idx);
+// Pushes the value the tag at `idx` holds and returns its type. Pushes nothing and returns LUA_TNONE for a tag
+// without one (`Continue`) and for any other value.
+LUA_API int lua_gettagpayload(lua_State* L, int idx);
+// The name of the tag's declaration, or NULL for any other value
+LUA_API const char* lua_gettagname(lua_State* L, int idx);
+
 // Luwu collections: element types the host reads and writes directly in a `Vec` or `VecDeque`. Each entry is a C value
 // of the type in the comment, with no tag.
 #define LUA_VECNUMBER 0 // double
@@ -777,6 +797,8 @@ LUA_API void lua_setmemberdefault(lua_State* L, int idx, const char* name);
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops `n` traits and makes the class at `idx`, which lua_newclass built,
 // implement them, as a class statement's `implements` list does. Call it once, before constructing any object. Raises
 // for a trait that takes parameters or computes a field's value.
+// Luwu Tags (rfcs/tags.md): `idx` can also hold a tag from lua_newtag, as `tag Name implements Trait` declares. Raises
+// for a trait that adds a field to each value.
 LUA_API void lua_implementtraits(lua_State* L, int idx, int n);
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops a function and makes it the class at `idx`'s implementation of the
 // function `name` of the trait at `traitidx`, like `function Trait.name` in a class body. Call it before
