@@ -743,4 +743,42 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "refining_one_value_many_times_does_not_take_
     CHECK(large < kMaxGrowth * small);
 }
 
+// Luwu: many tests on properties of one value (`if not x.a1 then return end`, then `if not x.a2 then return end`, ...)
+// don't copy the earlier tests for each new one.
+TEST_CASE_FIXTURE(BuiltinsFixture, "testing_many_properties_of_one_value_does_not_take_quadratic_time")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    static constexpr int kSmallStatements = 1000;
+    static constexpr int kLargeStatements = 8 * kSmallStatements;
+    // Between the growth of a linear check (about 8x) and of a quadratic one (about 60x)
+    static constexpr double kMaxGrowth = 25.0;
+
+    auto secondsToCheck = [&](int statements)
+    {
+        std::string src = "local x: any = nil\n";
+        for (int i = 0; i < statements; ++i)
+            src += "if not x.a" + std::to_string(i) + " then return end\n";
+
+        auto start = std::chrono::steady_clock::now();
+        try
+        {
+            check(src);
+        }
+        catch (const InternalCompilerError&)
+        {
+            // Refining a value this many times reaches the solver's recursion limit, after constraint generation
+        }
+        std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+        return elapsed.count();
+    };
+
+    // The first check isn't timed: it also pays for setting up the builtins
+    secondsToCheck(kSmallStatements);
+    double small = secondsToCheck(kSmallStatements);
+    double large = secondsToCheck(kLargeStatements);
+    INFO("checking " << kSmallStatements << " statements took " << small << "s, and " << kLargeStatements << " took " << large << "s");
+    CHECK(large < kMaxGrowth * small);
+}
+
 TEST_SUITE_END();
