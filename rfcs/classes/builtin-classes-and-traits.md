@@ -162,7 +162,7 @@ These are the places Luwu uses, or plans to use, a builtin class where a primiti
   `nil` included, with a type for each position.
 - **`Ok`, `Err`, `Some` and `None`** replace `nil`-or-error return pairs and the option and result tables every Luau library reinvents. Since
   they're builtin, `try` and the `?` operators test them with a class compare and a field load instead of a call to `__ok`.
-- **Builtin error classes** (`Runtime`, `MissingMember`, `OutOfRange`, `UnexpectedType` and the rest) replace the strings the VM and the standard
+- **Builtin error classes** (`Runtime`, `MissingMember`, `OutOfRange`, `InvalidType` and the rest) replace the strings the VM and the standard
   library raise. A `try` that catches one gets a value it can match on instead of a message it has to parse.
 - **`Text`** (a prototype in the glue between `full-unicode-support` and `integers`) replaces building strings out of tables of pieces. A `Text`
   owns a byte buffer, stays valid UTF-8, and appends in place, so `text ..= line` never makes a new `Text`.

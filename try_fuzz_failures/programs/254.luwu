@@ -1,0 +1,381 @@
+--!optimize 2
+
+local function deep(n, f, ...)
+    local a, b, c, d = n, n + 1, n + 2, n + 3
+    if n <= 0 then
+        return f(...)
+    end
+    local r = deep(n - 1, f, ...)
+    if a + b + c + d < 0 then
+        return nil
+    end
+    return r
+end
+
+local function raise(kind)
+    if kind == 1 then
+        error("boom")
+    elseif kind == 2 then
+        -- a message built from it (`expect`'s) is the same in both runs
+        error(setmetatable({ code = 7 }, { __tostring = function() return "code 7" end }))
+    elseif kind == 3 then
+        error(42)
+    elseif kind == 4 then
+        local t = nil
+        return t.x
+    elseif kind == 5 then
+        return string.rep()
+    elseif kind == 6 then
+        collectgarbage("step")
+        error("after gc")
+    elseif kind == 7 then
+        return deep(1e7, raise, 0)
+    end
+    return kind * 10
+end
+
+-- yields once, then raises or returns like `raise`
+local function yielding(kind)
+    coroutine.yield()
+    return raise(kind)
+end
+
+-- the kind a loop's iteration raises, leaving out stack overflow, which is slow
+local function kind_at(i, salt)
+    local kind = (i * 7 + salt) % 10 + 1
+    return if kind == 7 then 8 else kind
+end
+
+-- An error the VM or a library raised is an `Error` variant under `try` and its message under `pcall`, which has the
+-- positions in front
+local function isvariant(value)
+    return string.sub(typeof(value), 1, 6) == "Error."
+end
+
+local function withoutpositions(message)
+    local stripped = message
+    while true do
+        local shorter = string.gsub(stripped, "^[^:\n]*:%d+: ", "", 1)
+        if shorter == stripped then
+            return stripped
+        end
+        stripped = shorter
+    end
+end
+
+local function equal(a, b)
+    if rawequal(a, b) then
+        return true
+    end
+    if isvariant(a) and type(b) == "string" then
+        return tostring(a) == withoutpositions(b)
+    end
+    if type(a) == "table" and type(b) == "table" then
+        return a.code == b.code
+    end
+    return a ~= a and b ~= b
+end
+
+local function describe(value)
+    if type(value) == "table" then
+        return `table code {value.code}`
+    end
+    return tostring(value)
+end
+
+-- the result as an object
+local function check_object(case, ok, value, r)
+    if ok then
+        assert(class.isinstance(r, Ok), `case {case}: pcall succeeded with {describe(value)}, try gave {r}`)
+        assert(equal(r.value, value), `case {case}: value {describe(r.value)} vs {describe(value)}`)
+    else
+        assert(class.isinstance(r, Err), `case {case}: pcall failed with {describe(value)}, try gave {r}`)
+        assert(equal(r.error, value), `case {case}: error {describe(r.error)} vs {describe(value)}`)
+        assert(type(r.traceback) == "string", `case {case}: no traceback`)
+    end
+end
+
+-- a nested try's value, through the object
+local function unwrap(r)
+    return r:expect("inner")
+end
+
+-- the result read through `ok` and `err`, which the compiler keeps in registers
+local function check_methods(case, ok, value, got, raised)
+    if ok then
+        assert(equal(got, value) and raised == none, `case {case}: ok() {describe(got)} err() {describe(raised)} vs {describe(value)}`)
+    else
+        assert(got == none and equal(raised, value), `case {case}: ok() {describe(got)} err() {describe(raised)} vs error {describe(value)}`)
+    end
+end
+
+do
+    local ok, v = pcall(function() return string.gsub("ab", "%w", function() return deep(1, raise, 10) end) end); local r = try string.gsub("ab", "%w", function() return deep(1, raise, 10) end)
+    check_object(1, ok, v, r)
+end
+do
+    collectgarbage("collect")
+    local ok, v = pcall(function() return select(2, pcall(raise, 8)) end); local r = try select(2, pcall(raise, 8))
+    local isok = class.isinstance(r, Ok)
+    assert(isok == ok, "case 2: isinstance ok")
+    if class.isinstance(r, Err) then
+        assert(not ok and equal(r.error, v), "case 2: err branch")
+    elseif not class.isinstance(r, Ok) then
+        error("case 2: neither variant")
+    else
+        assert(ok and equal(r.value, v), "case 2: ok branch")
+    end
+end
+do
+    local function hot()
+        local sum = 0
+        for i = 1, 30 do
+            local k = kind_at(i, 1)
+            sum += 1
+            local ok, v = pcall(function() return select(2, pcall(raise, k)) end); local r = try select(2, pcall(raise, k))
+            sum += 1
+            check_methods(3, ok, v, r:ok(), r:err())
+        end
+        return sum
+    end
+    assert(hot() == 60, "case 3: hot loop locals")
+end
+do
+    local ok, v = pcall(function() return deep(40, raise, 8) + 1 end); local r = try deep(40, raise, 8) + 1
+    check_object(4, ok, v, r)
+end
+do
+    collectgarbage("collect")
+    local ok, v = pcall(function() return deep(5, raise, 10) end); local r = try deep(5, raise, 10)
+    local isok = class.isinstance(r, Ok)
+    assert(isok == ok, "case 5: isinstance ok")
+    if class.isinstance(r, Err) then
+        assert(not ok and equal(r.error, v), "case 5: err branch")
+    elseif not class.isinstance(r, Ok) then
+        error("case 5: neither variant")
+    else
+        assert(ok and equal(r.value, v), "case 5: ok branch")
+    end
+end
+do
+    collectgarbage("collect")
+    local function v(...)
+        local ok, val = pcall(function(...) return deep(400, raise, ...) end, ...); local r = try deep(400, raise, ...)
+        check_object(6, ok, val, r)
+    end
+    v(6)
+end
+do
+    local ok, v = pcall(function() return deep(3000, raise, 7) end); local r = try deep(3000, raise, 7)
+    check_object(7, ok, v, r)
+end
+do
+    local ok, v = pcall(function() return string.gsub("ab", "%w", function() return deep(3000, raise, 1) end) end); local r = try string.gsub("ab", "%w", function() return deep(3000, raise, 1) end)
+    if ok then
+        assert(equal(r.value, v), "case 8: value")
+        local wrong = try r.error
+        assert(class.isinstance(wrong, Err), "case 8: ok had an error field")
+    else
+        assert(equal(r.error, v) and r.line ~= nil and r.traceback ~= nil, "case 8: error")
+        local wrong = try r.value
+        assert(class.isinstance(wrong, Err), "case 8: err had a value field")
+    end
+end
+do
+    local ok, v = pcall(function() return string.gsub("ab", "%w", function() return deep(400, raise, 3) end) end); local r = try string.gsub("ab", "%w", function() return deep(400, raise, 3) end)
+    if ok then
+        assert(equal(r.value, v), "case 9: value")
+        local wrong = try r.error
+        assert(class.isinstance(wrong, Err), "case 9: ok had an error field")
+    else
+        assert(equal(r.error, v) and r.line ~= nil and r.traceback ~= nil, "case 9: error")
+        local wrong = try r.value
+        assert(class.isinstance(wrong, Err), "case 9: err had a value field")
+    end
+end
+do
+    collectgarbage("collect")
+    local ok, v = pcall(function() return unwrap(try select(2, pcall(raise, 9))) end); local r = try unwrap(try select(2, pcall(raise, 9)))
+    check_methods(10, ok, v, r:ok(), r:err())
+end
+do
+    local ok, v = pcall(function() return deep(3000, raise, 8) end); local r = try deep(3000, raise, 8)
+    if ok then
+        assert(equal(r.value, v), "case 11: value")
+        local wrong = try r.error
+        assert(class.isinstance(wrong, Err), "case 11: ok had an error field")
+    else
+        assert(equal(r.error, v) and r.line ~= nil and r.traceback ~= nil, "case 11: error")
+        local wrong = try r.value
+        assert(class.isinstance(wrong, Err), "case 11: err had a value field")
+    end
+end
+do
+    local co = coroutine.wrap(function()
+        local ok, v = pcall(function() return deep(0, yielding, 3) end); local r = try deep(0, yielding, 3)
+        check_object(12, ok, v, r)
+        return "done"
+    end)
+    co(); co(); assert(co() == "done", "case 12: coroutine")
+end
+do
+    local function v(...)
+        local ok, val = pcall(function(...) return deep(40, raise, ...) end, ...); local r = try deep(40, raise, ...)
+        check_object(13, ok, val, r)
+    end
+    v(3)
+end
+do
+    local ok, v = pcall(function() return deep(40, raise, 3) end); local r = try deep(40, raise, 3)
+    local isok = class.isinstance(r, Ok)
+    assert(isok == ok, "case 14: isinstance ok")
+    if class.isinstance(r, Err) then
+        assert(not ok and equal(r.error, v), "case 14: err branch")
+    elseif not class.isinstance(r, Ok) then
+        error("case 14: neither variant")
+    else
+        assert(ok and equal(r.value, v), "case 14: ok branch")
+    end
+end
+do
+    local ok, v = pcall(function() return #tostring(deep(5, raise, 5) + 1) end); local r = try #tostring(deep(5, raise, 5) + 1)
+    if ok then
+        assert(equal(r.value, v), "case 15: value")
+        local wrong = try r.error
+        assert(class.isinstance(wrong, Err), "case 15: ok had an error field")
+    else
+        assert(equal(r.error, v) and r.line ~= nil and r.traceback ~= nil, "case 15: error")
+        local wrong = try r.value
+        assert(class.isinstance(wrong, Err), "case 15: err had a value field")
+    end
+end
+do
+    local ok, v = pcall(function() return #tostring(setmetatable({}, { __index = function() return deep(400, raise, 1) end }).field) end); local r = try #tostring(setmetatable({}, { __index = function() return deep(400, raise, 1) end }).field)
+    if ok then
+        assert(equal(r.value, v), "case 16: value")
+        local wrong = try r.error
+        assert(class.isinstance(wrong, Err), "case 16: ok had an error field")
+    else
+        assert(equal(r.error, v) and r.line ~= nil and r.traceback ~= nil, "case 16: error")
+        local wrong = try r.value
+        assert(class.isinstance(wrong, Err), "case 16: err had a value field")
+    end
+end
+do
+    local ok, v = pcall(function() return select(2, pcall(raise, 1)) end); local r = try select(2, pcall(raise, 1))
+    check_object(17, ok, v, r)
+end
+do
+    local ok, v = pcall(function() return select(2, pcall(raise, 6)) end); local r = try select(2, pcall(raise, 6))
+    local isok = class.isinstance(r, Ok)
+    assert(isok == ok, "case 18: isinstance ok")
+    if class.isinstance(r, Err) then
+        assert(not ok and equal(r.error, v), "case 18: err branch")
+    elseif not class.isinstance(r, Ok) then
+        error("case 18: neither variant")
+    else
+        assert(ok and equal(r.value, v), "case 18: ok branch")
+    end
+end
+do
+    local function v(...)
+        local ok, val = pcall(function(...) return deep(3000, raise, ...) end, ...); local r = try deep(3000, raise, ...)
+        check_object(19, ok, val, r)
+    end
+    v(8)
+end
+do
+    local function v(...)
+        local ok, val = pcall(function(...) return deep(400, raise, ...) end, ...); local r = try deep(400, raise, ...)
+        check_object(20, ok, val, r)
+    end
+    v(9)
+end
+do
+    collectgarbage("collect")
+    local ok, v = pcall(function() return deep(3000, raise, 6) + 1 end); local r = try deep(3000, raise, 6) + 1
+    local isok = class.isinstance(r, Ok)
+    assert(isok == ok, "case 21: isinstance ok")
+    if class.isinstance(r, Err) then
+        assert(not ok and equal(r.error, v), "case 21: err branch")
+    elseif not class.isinstance(r, Ok) then
+        error("case 21: neither variant")
+    else
+        assert(ok and equal(r.value, v), "case 21: ok branch")
+    end
+end
+do
+    collectgarbage("collect")
+    local co = coroutine.wrap(function()
+        local ok, v = pcall(function() return deep(0, yielding, 1) end); local r = try deep(0, yielding, 1)
+        check_object(22, ok, v, r)
+        return "done"
+    end)
+    co(); co(); assert(co() == "done", "case 22: coroutine")
+end
+do
+    local function hot()
+        local sum, errs, vals = 0, 0, 0
+        for i = 1, 60 do
+            sum += 1
+            local r = try deep(0, raise, kind_at(i, 6))
+            sum += 1
+            if class.isinstance(r, Err) then
+                errs += 1
+            else
+                vals += r.value
+            end
+        end
+        return sum, errs, vals
+    end
+    local function reference()
+        local sum, errs, vals = 0, 0, 0
+        for i = 1, 60 do
+            sum += 1
+            local ok, v = pcall(deep, 0, raise, kind_at(i, 6))
+            sum += 1
+            if not ok then
+                errs += 1
+            else
+                vals += v
+            end
+        end
+        return sum, errs, vals
+    end
+    local a, b, c = hot()
+    local x, y, z = reference()
+    assert(a == x and b == y and c == z, `case 23: hot loop nil nil nil vs nil nil nil`)
+end
+do
+    local function v(...)
+        local ok, val = pcall(function(...) return deep(400, raise, ...) end, ...); local r = try deep(400, raise, ...)
+        check_object(24, ok, val, r)
+    end
+    v(4)
+end
+do
+    local co = coroutine.wrap(function()
+        local ok, v = pcall(function() return deep(5, yielding, 3) end); local r = try deep(5, yielding, 3)
+        check_object(25, ok, v, r)
+        return "done"
+    end)
+    co(); co(); assert(co() == "done", "case 25: coroutine")
+end
+do
+    collectgarbage("collect")
+    local ok, v = pcall(function() return #tostring(setmetatable({}, { __index = function() return deep(40, raise, 1) end }).field) end); local r = try #tostring(setmetatable({}, { __index = function() return deep(40, raise, 1) end }).field)
+    check_methods(26, ok, v, r:ok(), r:err())
+end
+do
+    local ok, v = pcall(function() return deep(1, raise, 9) end); local r = try deep(1, raise, 9)
+    check_methods(27, ok, v, r:ok(), r:err())
+end
+do
+    local co = coroutine.wrap(function()
+        local ok, v = pcall(function() return deep(1, yielding, 3) end); local r = try deep(1, yielding, 3)
+        check_object(28, ok, v, r)
+        return "done"
+    end)
+    co(); co(); assert(co() == "done", "case 28: coroutine")
+end
+print("OK")
