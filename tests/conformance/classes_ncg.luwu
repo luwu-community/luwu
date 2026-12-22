@@ -634,4 +634,39 @@ expectpass("a method call site alternating tables and objects resolves every cal
     end
 end)
 
+class UnusedReadPair(a: number, b: number)
+end
+
+class UnusedReadSingle(public c: number, private hidden: number)
+end
+
+expectpass("a member read raises its error when nothing uses the value", function()
+    local function missingfield()
+        local value = UnusedReadPair(1, 2)
+        value = UnusedReadSingle(3, 4)
+        local unused = value.b
+    end
+
+    local function privatefield()
+        local value = UnusedReadPair(1, 2)
+        value = UnusedReadSingle(3, 4)
+        local unused = value.hidden
+    end
+
+    local function missingstatic(target: class)
+        local value = UnusedReadPair(1, 2)
+        value = UnusedReadPair(3, 4)
+        local unused = target.missing
+    end
+
+    local ok, err = pcall(missingfield)
+    assert(not ok and string.find(err, "do not have a field named 'b'", 1, true))
+
+    ok, err = pcall(privatefield)
+    assert(not ok and string.find(err, "'hidden' is a private member", 1, true))
+
+    ok, err = pcall(missingstatic, UnusedReadSingle)
+    assert(not ok and string.find(err, "does not have a member named 'missing'", 1, true))
+end)
+
 return 'OK'
