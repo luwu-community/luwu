@@ -146,14 +146,16 @@ size_t PathHash::operator()(const PackSlice& slice) const
     return slice.start_index;
 }
 
-size_t PathHash::operator()(const Reduction& reduction) const
+// Luwu: this hash and the one below leave out the address of the type. The type checker loops over a hash set of paths to
+// report errors. Upstream hashes the address too and reports the same errors in a different order on each run.
+size_t PathHash::operator()(const Reduction&) const
 {
-    return std::hash<TypeId>()(reduction.resultType);
+    return 1;
 }
 
-size_t PathHash::operator()(const GenericPackMapping& mapping) const
+size_t PathHash::operator()(const GenericPackMapping&) const
 {
-    return std::hash<TypePackId>()(mapping.mappedType);
+    return 2;
 }
 
 size_t PathHash::operator()(const Component& component) const

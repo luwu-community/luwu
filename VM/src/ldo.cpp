@@ -707,6 +707,7 @@ static int resume_start(lua_State* L, lua_State* from, int nargs)
 
     L->baseCcalls = ++L->nCcalls;
     L->isactive = true;
+    L->resumer = from;
 
     luaC_threadbarrier(L);
 
@@ -772,6 +773,7 @@ static int resume_finish(lua_State* L, int status, int oldnCcalls, bool keepreco
     L->baseCcalls = L->nCcalls;
 
     L->isactive = false;
+    L->resumer = NULL;
 
     if (status != LUA_OK)
     {

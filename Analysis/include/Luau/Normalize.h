@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Luau/NotNull.h"
+#include "Luau/OrderedDenseHashMap.h"
 #include "Luau/Set.h"
 #include "Luau/TypeFwd.h"
 #include "Luau/TypeIds.h"
@@ -166,7 +167,7 @@ struct NormalizedFunctionType
 // * X is either a free type, a generic or a blocked type.
 // * T is a normalized type.
 struct NormalizedType;
-using NormalizedTyvars = std::unordered_map<TypeId, std::unique_ptr<NormalizedType>>;
+using NormalizedTyvars = OrderedDenseHashMap<TypeId, std::unique_ptr<NormalizedType>>;
 
 // Operations provided by `Normalizer` can have ternary results:
 //   1. The operation returned true.
@@ -427,6 +428,12 @@ private:
     );
     NormalizationResult intersectNormals(NormalizedType& here, const NormalizedType& there, int ignoreSmallerTyvars = -1);
     NormalizationResult intersectNormalWithTy(NormalizedType& here, TypeId there, SeenTablePropPairs& seenTablePropPairs, Set<TypeId>& seenSetTypes);
+    NormalizationResult intersectNormalWithParts(
+        NormalizedType& here,
+        const std::vector<TypeId>& parts,
+        SeenTablePropPairs& seenTablePropPairs,
+        Set<TypeId>& seenSetTypes
+    );
     NormalizationResult normalizeIntersections(
         const std::vector<TypeId>& intersections,
         NormalizedType& outType,

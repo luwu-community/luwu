@@ -1146,11 +1146,10 @@ void Unifier::tryUnifyNormalizedTypes(
 
     for (auto& [tyvar, subIntersect] : subNorm.tyvars)
     {
-        auto found = superNorm.tyvars.find(tyvar);
-        if (found == superNorm.tyvars.end())
-            tryUnifyNormalizedTypes(subTy, superTy, *subIntersect, superNorm, reason, error);
+        if (auto found = superNorm.tyvars.find(tyvar))
+            tryUnifyNormalizedTypes(subTy, superTy, *subIntersect, **found, reason, error);
         else
-            tryUnifyNormalizedTypes(subTy, superTy, *subIntersect, *found->second, reason, error);
+            tryUnifyNormalizedTypes(subTy, superTy, *subIntersect, superNorm, reason, error);
         if (!errors.empty())
             return;
     }
