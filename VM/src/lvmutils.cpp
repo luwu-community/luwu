@@ -208,16 +208,34 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
 
 void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
 {
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class or trait value's
+    // positions are read like its members, by name
+    if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisclass(t)))
+    {
+        LuauClass* lco = classvalue(t);
+        // a gap the class's traits fill once it implements them
+        bool missing = position >= lco->numberofvaluepositional || lco->valuepositionalmembers[position] == UINT32_MAX;
+        if (missing)
+            luaG_positionalerror(L, lco, position, /* onvalue= */ true);
+
+        TValue key;
+        setsvalue(L, &key, lco->offsettomember[lco->valuepositionalmembers[position]]);
+        luaV_gettable(L, t, &key, val);
+        return;
+    }
+
     if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(t)))
     {
         LuauObject* inst = objectvalue(t);
         LuauClass* lco = inst->lclass;
 
-        // a class without a primary constructor has -1 positions
+        // a class without a primary constructor or positions has -1
         if (position >= lco->numberofpositional)
-            luaG_positionalerror(L, lco, position);
+            luaG_positionalerror(L, lco, position, /* onvalue= */ false);
 
+        // every object's class has implemented its traits, which fill the gaps a class's positions can have before then
         uint32_t offset = lco->positionalmembers[position];
+        LUAU_ASSERT(offset != UINT32_MAX);
         TValue key;
         setsvalue(L, &key, lco->offsettomember[offset]);
         luaR_checkprivateaccessfast(L, &key, lco, isLua(L->ci) ? clvalue(L->ci->func) : nullptr, offset);
@@ -226,6 +244,33 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
     }
 
     // only objects have positions: a table's numbers are keys
+    luaG_runerror(
+        L,
+        "value of type %s does not have a constant positional member at offset %d; did you mean to use runtime indexing syntax [%d] instead?",
+        luaT_objtypename(L, t),
+        position + 1,
+        position + 1
+    );
+}
+
+void luaV_setpositional(lua_State* L, const TValue* t, int position, StkId val)
+{
+    bool onvalue = ttisclass(t);
+    if (LUAU_UNLIKELY(FFlag::LuwuClasses && (onvalue || ttisobject(t))))
+    {
+        LuauClass* lco = onvalue ? classvalue(t) : objectvalue(t)->lclass;
+        int count = onvalue ? lco->numberofvaluepositional : lco->numberofpositional;
+        uint32_t offset = position < count ? (onvalue ? lco->valuepositionalmembers[position] : lco->positionalmembers[position]) : UINT32_MAX;
+        if (offset == UINT32_MAX)
+            luaG_positionalerror(L, lco, position, onvalue);
+
+        // a write by name checks constness and privacy; the class holds the name, so it stays alive
+        TValue key;
+        setsvalue(L, &key, lco->offsettomember[offset]);
+        luaV_settable(L, t, &key, val);
+        return;
+    }
+
     luaG_runerror(
         L,
         "value of type %s does not have a constant positional member at offset %d; did you mean to use runtime indexing syntax [%d] instead?",
