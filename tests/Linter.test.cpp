@@ -4312,6 +4312,24 @@ return t, f, print, p, export, g
     CHECK_EQ(builtin[4].text, "'string' hides the builtin 'string' here");
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "BuiltinShadowByADeclaration")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    LintResult result = lint(R"(
+class math
+end
+trait string
+end
+return math
+)");
+
+    std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_BuiltinShadow);
+    REQUIRE(2 == found.size());
+    CHECK_EQ(found[0].text, "'math' hides the builtin 'math' here");
+    CHECK_EQ(found[1].location.begin.line, 3);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "BuiltinShadowOfNoneIsOnlyForLuwuFiles")
 {
     const char* source = "local none = 1\nreturn none\n";

@@ -4873,6 +4873,19 @@ private:
         }
     }
 
+    // Luwu Classes (rfcs/classes): a class or trait declaration binds its name too. Unlike a local's, any builtin's name
+    // is reported, the embedder's included.
+    bool visit(AstStatClass* node) override
+    {
+        const AstLocal* name = node->name;
+        if (enabled.builtin && context->builtinGlobals.find(name->name))
+            emitWarning(
+                *context, LintWarning::Code_BuiltinShadow, name->location, "'%s' hides the builtin '%s' here", name->name.value, name->name.value
+            );
+
+        return true;
+    }
+
     bool visit(AstStatLocal* node) override
     {
         for (AstLocal* local : node->vars)
