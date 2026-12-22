@@ -19,6 +19,9 @@ class ErasedFact;
 // `hasNativeFunction` when one of them has the `@native` attribute.
 std::unique_ptr<ErasedFact> makeFunctionOrderFact(std::vector<AstExprFunction*>& functions, bool& hasNativeFunction);
 
+// The functions in `root`'s subtree, `root` included, in the order makeFunctionOrderFact's fact gives
+void gatherFunctionsIn(AstNode* root, std::vector<AstExprFunction*>& functions);
+
 // Whether the code reads the globals `getfenv` and `setfenv`, which disable some optimizations
 std::unique_ptr<ErasedFact> makeFenvUsesFact(bool& getfenvUsed, bool& setfenvUsed);
 
