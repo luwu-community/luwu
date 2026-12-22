@@ -942,6 +942,19 @@ static int loadsafe(
                 uint32_t nameid = readVarInt(data, size, offset);
                 LUAU_ASSERT(nameid >= 1 && nameid <= strings.count);
 
+                // an earlier constant of the same declaration already registered the tag
+                if (uint32_t declaring = readVarInt(data, size, offset))
+                {
+                    uint32_t fid = declaring - 1;
+                    uint32_t index = readVarInt(data, size, offset);
+                    LUAU_ASSERT(fid <= i && (fid < i || index < uint32_t(j)));
+
+                    const Proto* source = fid == i ? p : protos[fid];
+                    LUAU_ASSERT(index < uint32_t(source->sizek) && ttistag(&source->k[index]));
+                    setobj(L, &p->k[j], &source->k[index]);
+                    break;
+                }
+
                 int id = luaY_register(L, strings.data[nameid - 1], NULL, NULL, /* pinned= */ false);
                 luaY_settag(L, &p->k[j], id, NULL);
                 break;

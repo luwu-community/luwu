@@ -421,6 +421,19 @@ struct Compiler
             CompileError::raise(location, "Exceeded constant limit; simplify the code to compile");
     }
 
+    // Luwu Tags (rfcs/tags.md): the current function's constant for a bodyless tag's declaration. Every function
+    // compiling the statement (a trait function's copies, an inlined or unrolled body) loads the same tag.
+    int32_t addTagConstant(AstStatClass* decl)
+    {
+        uint32_t& declaration = tagDeclarationIds[decl];
+        if (declaration == 0)
+            declaration = uint32_t(tagDeclarationIds.size());
+
+        int32_t cid = bytecode.addConstantTag(sref(AstName(decl->declaredName())), declaration);
+        checkConstant(cid, decl->name->location);
+        return cid;
+    }
+
     int getLocalReg(AstLocal* local)
     {
         Local* l = locals.find(local);
@@ -948,8 +961,8 @@ struct Compiler
         // inliner honors the attribute too.
         const bool isNoinline = FFlag::LuwuNoinlineAttribute && func->hasAttribute(AstAttr::Type::Noinline);
         // A function that calls require can't be inlined: require resolves paths from the chunk of the function that calls it
-        // Luwu Tags (rfcs/tags.md): a function that declares a tag can't be inlined either: each copy would register a
-        // tag of its own, and every call has to give the same one
+        // Luwu Tags (rfcs/tags.md): a function that declares a tag can't be inlined either: stubUncalledFunctions could then
+        // drop its body, and with it the constant that declares the tag, which the inlined copies load
         bool isInlinable = !hasMultiRet && !hasRequire && !declaresLocalTag && !getfenvUsed && !setfenvUsed && !isNoinline;
         uint64_t costModel = 0;
         if (isInlinable && upvals.empty())
@@ -1002,7 +1015,6 @@ struct Compiler
         hasMultiRet = false;
         hasRequire = false;
         declaresLocalTag = false;
-        localTagConstants.clear();
         currentFunction = nullptr;
         activeFunctionCopies = nullptr;
 
@@ -6222,9 +6234,7 @@ struct Compiler
         bool bodyless = decl->tagKind == AstTagKind::Bodyless;
         if (bodyless && decl->implements.size == 0)
         {
-            int32_t cid = bytecode.addConstantTag(sref(AstName(decl->declaredName())));
-            checkConstant(cid, decl->name->location);
-            emitLoadK(dest, cid);
+            emitLoadK(dest, addTagConstant(decl));
             classLocalFinalized[*classLocal] = true;
             return;
         }
@@ -11250,17 +11260,12 @@ struct Compiler
         else if (FFlag::LuwuClasses && node->is<AstStatClass>() && node->as<AstStatClass>()->isLocalTag)
         {
             // Luwu Tags (rfcs/tags.md): a tag declared in a function or block is a local holding a constant the loader
-            // registered, so each run of the statement loads the same tag
+            // registered, so every run of the statement loads the same tag
             AstStatClass* decl = node->as<AstStatClass>();
             uint8_t reg = allocReg(decl, 1u);
             uint32_t allocpc = bytecode.getDebugPC();
             declaresLocalTag = true;
-
-            int32_t* known = localTagConstants.find(decl);
-            int32_t cid = known ? *known : bytecode.addConstantTag(sref(AstName(decl->declaredName())));
-            checkConstant(cid, decl->name->location);
-            localTagConstants[decl] = cid;
-            emitLoadK(reg, cid);
+            emitLoadK(reg, addTagConstant(decl));
             pushLocal(decl->name, reg, allocpc);
         }
         else if (FFlag::LuwuClasses && node->is<AstStatClass>())
@@ -12708,6 +12713,8 @@ struct Compiler
     const FunctionCopies* activeFunctionCopies = nullptr;
     // Each copy's original, for the analyses keyed by function that only see the parsed tree (buildTypeMap)
     DenseHashMap<AstExprFunction*, AstExprFunction*> copiedFunctionOriginal{nullptr};
+    // Luwu Tags (rfcs/tags.md): a number for each bodyless tag declaration compiled so far (addTagConstant)
+    DenseHashMap<AstStatClass*, uint32_t> tagDeclarationIds{nullptr};
 
     // What each function's body has, for gatherConstUpvals and the return analysis; compileOrThrow points it at the module
     FunctionContents functionContents{nullptr};
@@ -12800,10 +12807,8 @@ struct Compiler
     bool hasLoops = false;
     bool hasMultiRet = false;
     bool hasRequire = false;
-    // Luwu Tags (rfcs/tags.md): the current function declares a tag in its body, and the constant each declaration
-    // loads, which an unrolled loop compiles more than once
+    // Luwu Tags (rfcs/tags.md): the current function declares a tag in its body
     bool declaresLocalTag = false;
-    DenseHashMap<AstStatClass*, int32_t> localTagConstants{nullptr};
     AstExprFunction* currentFunction = nullptr;
 
     size_t blockDepth = 0;

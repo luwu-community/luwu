@@ -88,8 +88,9 @@ public:
     int32_t addConstantInteger(int64_t value, uint8_t mode = 0);
     int32_t addConstantIntegerHeap(StringRef value, uint8_t mode = 0);
     // Luwu Tags (rfcs/tags.md): a bodyless tag's declaration, which the loader registers. Its value is the tag.
-    // Every call adds a new constant.
-    int32_t addConstantTag(StringRef name);
+    // `declaration` identifies the statement in the source: every constant of one declaration loads as one tag, in
+    // whichever function it is.
+    int32_t addConstantTag(StringRef name, uint32_t declaration);
     int32_t addConstantVectorf(float x, float y, float z, float w);
     int32_t addConstantVectord(double x, double y, double z, double w);
     int32_t addConstantString(StringRef value);
@@ -252,6 +253,13 @@ protected:
             uint32_t valueTable;      // index into tableShapes[]
             uint32_t valueClosure;    // index of function in global list
             uint32_t valueClassShape; // index into classShapes[]
+            struct
+            {
+                uint32_t name; // index into string table
+                // the function and constant that declare the tag, when an earlier constant does: function id + 1, or 0
+                uint32_t declaringFunction;
+                uint32_t declaringConstant;
+            } valueTag;
         };
     };
 
@@ -366,7 +374,6 @@ protected:
 
     std::vector<TableShape> tableShapes;
     std::vector<ClassShape> classShapes;
-    uint32_t tagDeclarations = 0; // Luwu Tags (rfcs/tags.md): keeps each declaration's constant separate
 
     std::vector<uint32_t> fbSlots;
 
@@ -375,6 +382,14 @@ protected:
     DenseHashMap<ConstantKey, int32_t, ConstantKeyHash> constantMap;
     DenseHashMap<TableShape, int32_t, TableShapeHash> tableShapeMap;
     DenseHashMap<uint32_t, int16_t> protoMap;
+
+    // Luwu Tags (rfcs/tags.md): the first constant of each tag declaration, which the later ones load
+    struct TagConstant
+    {
+        uint32_t function;
+        uint32_t constant;
+    };
+    DenseHashMap<uint32_t, TagConstant> tagConstants{~0u};
 
     int debugLine = 0;
 

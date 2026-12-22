@@ -378,15 +378,26 @@ int32_t BytecodeBuilder::addConstantIntegerHeap(StringRef value, uint8_t mode)
     return addConstant(k, c);
 }
 
-int32_t BytecodeBuilder::addConstantTag(StringRef name)
+int32_t BytecodeBuilder::addConstantTag(StringRef name, uint32_t declaration)
 {
     Constant c = {Constant::Type_Tag};
-    c.valueString = addStringTableEntry(name);
+    c.valueTag.name = addStringTableEntry(name);
+
+    const TagConstant* first = tagConstants.find(declaration);
+    if (first && first->function != currentFunction)
+    {
+        c.valueTag.declaringFunction = first->function + 1;
+        c.valueTag.declaringConstant = first->constant;
+    }
 
     ConstantKey k = {Constant::Type_Tag};
-    k.value = ++tagDeclarations;
+    k.value = declaration;
 
-    return addConstant(k, c);
+    int32_t id = addConstant(k, c);
+    if (!first && id >= 0)
+        tagConstants[declaration] = {currentFunction, uint32_t(id)};
+
+    return id;
 }
 
 int32_t BytecodeBuilder::addConstantVectorf(float x, float y, float z, float w)
@@ -1088,7 +1099,10 @@ void BytecodeBuilder::writeFunction(std::string& ss, uint32_t id, uint8_t flags,
 
         case Constant::Type_Tag:
             writeByte(ss, LBC_CONSTANT_TAG);
-            writeVarInt(ss, c.valueString);
+            writeVarInt(ss, c.valueTag.name);
+            writeVarInt(ss, c.valueTag.declaringFunction);
+            if (c.valueTag.declaringFunction != 0)
+                writeVarInt(ss, c.valueTag.declaringConstant);
             break;
 
         default:
@@ -2376,7 +2390,7 @@ void BytecodeBuilder::dumpConstant(std::string& result, int k, bool detailed) co
     }
     case Constant::Type_Tag:
     {
-        const StringRef& name = debugStrings[data.valueString - 1];
+        const StringRef& name = debugStrings[data.valueTag.name - 1];
         formatAppend(result, "tag %.*s", int(name.length), name.data);
         break;
     }
