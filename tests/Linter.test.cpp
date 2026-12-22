@@ -10,6 +10,8 @@
 #include "doctest.h"
 
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuSerialization)
@@ -8730,6 +8732,45 @@ return covered, missed
     REQUIRE(1 == result.warnings.size());
     CHECK_EQ(result.warnings[0].location.begin.line, 15);
     CHECK(result.warnings[0].text.find("'missed'") != std::string::npos);
+}
+
+// Luwu Tags (rfcs/tags.md)
+TEST_CASE_FIXTURE(Fixture, "MisleadingIndentationUnderABodylessTag")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    LintResult result = lint(R"(
+class Foo
+    tag Name
+        function foo(self)
+        end
+    tag Other
+    function bar(self)
+    end
+end
+)");
+
+    REQUIRE(1 == result.warnings.size());
+    CHECK_EQ(result.warnings[0].code, LintWarning::Code_MisleadingIndentation);
+    CHECK_EQ(result.warnings[0].text, "Did you mean to make 'Name' a tag class?");
+    CHECK_EQ(result.warnings[0].location.begin.line, 2);
+}
+
+// Luwu Tags (rfcs/tags.md): `tag A, B` is one statement, at the top level and in a function
+TEST_CASE_FIXTURE(Fixture, "SameLineStatementSkipsTagLists")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+
+    LintResult result = lint(R"(
+tag Yes, No
+local function pick(flag)
+    tag Left, Right
+    return if flag then Left else Right
+end
+print(Yes, No, pick(true))
+)");
+
+    REQUIRE(0 == result.warnings.size());
 }
 
 TEST_SUITE_END();

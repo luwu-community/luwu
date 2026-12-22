@@ -21,6 +21,7 @@ LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
 
@@ -539,6 +540,29 @@ print(parent, children)
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+// Luwu Tags (rfcs/tags.md): a bodyless tag has a parent and a name, like a class
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_parent_and_name_take_tags")
+{
+    ScopedFastFlag flags[]{
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    CheckResult result = check(R"(
+enum Status
+    tag Working
+end
+local parent: (class | trait)? = class.parent(Status.Working)
+local name: string = class.name(Status.Working)
+print(parent, name)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a declared trait in a definition file holds nested classes, which
 // are its members and member types
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "declared_traits_hold_nested_classes")
@@ -687,6 +711,42 @@ trait Reshaped needs Shape end
     REQUIRE(reshaped);
     CHECK(reshaped->userIsTrait);
     CHECK_EQ(result.errors[2].location.begin.line, 15);
+}
+
+// Luwu Tags (rfcs/tags.md): a tag as a default gives its enum too, and a comma list's tags all get its traits
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_default_that_is_a_tag_gives_its_enum")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+enum Status
+    associated trait Complete end
+    variant tag Todo
+    variant tag Finished, Dropped implements Status.Complete
+
+    function describe(self): string
+        return "status"
+    end
+end
+
+class Task(name: string, status = Status.Todo)
+    function describe(self): string
+        return self.status:describe()
+    end
+end
+
+tag class Boxed(status = Status.Todo) end
+local function update(status = Status.Todo)
+    return status
+end
+
+local complete: { Status.Complete } = { Status.Finished, Status.Dropped }
+local status = update(Status.Dropped)
+print(complete, Task("a", Status.Finished), Boxed(Status.Dropped))
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Status", toString(requireType("status")));
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a private nested class is for all code in the body it's declared

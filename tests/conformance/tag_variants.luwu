@@ -1,0 +1,293 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Tags (rfcs/tags.md): bodyless tags as variants of enums and traits, and `tag Name implements Trait`
+print("testing tag variants")
+
+local function raises(f: () -> (), expected: string)
+    local ok, err = pcall(f)
+    assert(not ok, `expected an error containing '{expected}'`)
+    assert(string.find(tostring(err), expected, 1, true), `'{err}' doesn't contain '{expected}'`)
+end
+
+enum Status
+    shared limit = 3
+
+    variant tag Working
+    variant tag Done, Cancelled
+    variant tag class Failed
+        reason: string
+    end
+    variant class Paused(since: number) end
+    associated tag Unrelated
+
+    function meow(self): string
+        return `{class.name(self)} meows`
+    end
+
+    function finished(self): boolean
+        return self:is_done() or self == Status.Cancelled
+    end
+
+    function is_done(self): boolean
+        return self == Status.Done
+    end
+
+    function same(self, other)
+        return self == other
+    end
+
+    function __tostring(self)
+        return `Status.{class.name(self)}`
+    end
+
+    function __call(self, times: number)
+        return times * 2
+    end
+end
+
+-- every variant implements the enum, whatever kind of declaration it is
+const variants = { Status.Working, Status.Done, Status.Cancelled, Status.Failed { reason = "x" }, Status.Paused(1) }
+for _, variant in variants do
+    assert(class.implements(variant, Status))
+end
+assert(not class.implements(Status.Unrelated, Status))
+
+-- a variant is still a bare tag, and its value is its declaration
+assert(type(Status.Working) == "tag" and typeof(Status.Working) == "tag")
+assert(class.of(Status.Working) == Status.Working)
+assert(class.isinstance(Status.Working, Status.Working) and not class.isinstance(Status.Working, Status.Done))
+assert(Status.Working == Status.Working and Status.Working ~= Status.Done)
+assert(({ [Status.Working] = "w", [Status.Done] = "d" })[Status.Working] == "w")
+assert(class.name(Status.Working) == "Working" and class.name(Status.Unrelated) == "Unrelated")
+
+-- it has the enum's functions, shared members and metamethods
+assert(Status.Working:meow() == "Working meows" and Status.Done:meow() == "Done meows")
+assert(Status.meow(Status.Working) == "Working meows")
+assert(Status.Done:finished() and Status.Cancelled:finished() and not Status.Working:finished())
+assert(Status.Working.limit == 3)
+assert(tostring(Status.Working) == "Status.Working" and tostring(Status.Unrelated) == "Unrelated")
+assert(Status.Working(21) == 42)
+const meow = Status.Working.meow
+assert(meow(Status.Working) == "Working meows")
+raises(function() meow(Status.Done) end, "meow")
+raises(function() meow(5) end, "meow")
+raises(function() Status.meow(Status.Unrelated) end, "Status")
+raises(function() return Status.Working.nothing end, "Tag 'Working' has no field 'nothing'")
+raises(function() Status.Working.limit = 4 end, "Can't assign to tag 'Working': tags can't be changed")
+raises(function() Status.Unrelated() end, "Can't call tag 'Unrelated'")
+
+-- many calls, so native code runs every variant through one call site
+local total = 0
+for i = 1, 200 do
+    const status = if i % 2 == 0 then Status.Done else Status.Working
+    if status:finished() then
+        total += 1
+    end
+end
+assert(total == 100)
+
+-- class.parent gives the class or trait a tag is declared in
+assert(class.parent(Status.Working) == Status and class.parent(Status.Unrelated) == Status)
+assert(class.parent(Status.Failed) == Status)
+class Holder
+    tag Inside
+end
+assert(class.parent(Holder.Inside) == Holder)
+tag Alone
+assert(class.parent(Alone) == nil)
+raises(function() class.parent(5) end, "class expected, got number")
+raises(function() class.parent(Status.Failed { reason = "x" }) end, "class expected, got tag")
+
+-- a hook, `class.of(self)` and a function called on the tag are given the tag
+const implemented = {}
+trait Watched
+    public final function __implemented(cls)
+        table.insert(implemented, cls)
+    end
+
+    public function itself(self)
+        return class.of(self)
+    end
+
+    private function secret(self): string
+        return `secret {class.name(self)}`
+    end
+
+    public function reveal(self): string
+        return self:secret()
+    end
+
+    -- compiled for `Lone` before its declaration runs, which must not hand out anything but the tag
+    public function lone(self)
+        return Lone
+    end
+end
+
+trait Loud needs Watched
+    function shout(self): string
+        return string.upper(self:reveal())
+    end
+end
+
+trait Named
+    expect function label(self): string
+end
+
+-- a tag outside an enum implements traits like a class does, needed ones included
+tag Lone implements Loud
+assert(#implemented == 1 and implemented[1] == Lone and type(implemented[1]) == "tag")
+assert(class.implements(Lone, Loud) and class.implements(Lone, Watched))
+assert(Lone:itself() == Lone and Lone:lone() == Lone and type(Lone:lone()) == "tag")
+assert(Lone:reveal() == "secret Lone" and Lone:shout() == "SECRET LONE")
+raises(function() return Lone.secret end, "private")
+assert(class.parent(Lone) == nil)
+
+-- each running of a chunk declares other tags
+const declare_lone = loadstring([[
+trait Quiet
+    function hush(self) return class.name(self) end
+end
+tag Soft implements Quiet
+return Soft
+]])
+const first, second = declare_lone(), declare_lone()
+assert(first == second and first:hush() == "Soft" and second:hush() == "Soft")
+
+-- a nested tag that isn't a variant can implement a trait too
+class Room
+    tag Door implements Loud
+end
+assert(Room.Door:shout() == "SECRET DOOR" and class.parent(Room.Door) == Room)
+
+-- a trait's variants, and a variant trait whose implementors are tags
+trait Signal
+    function urgent(self): boolean
+        return class.implements(self, Signal.Alarm)
+    end
+
+    variant tag Idle
+    variant trait Alarm end
+    associated tag Note
+end
+tag Fire implements Signal.Alarm
+assert(class.implements(Signal.Idle, Signal) and not Signal.Idle:urgent())
+assert(class.implements(Fire, Signal) and Fire:urgent())
+assert(not class.implements(Signal.Note, Signal))
+
+-- every tag in a comma list gets the traits written after it, on top of the enum it's a variant of
+trait Announced
+    function label(self): string
+        return `named {class.name(self)}`
+    end
+end
+tag Cats, Dogs implements Announced, Signal.Alarm
+assert(Cats:label() == "named Cats" and Dogs:label() == "named Dogs")
+assert(Cats:urgent() and Dogs:urgent() and Cats ~= Dogs)
+
+enum Progress
+    associated trait Ready end
+    associated trait Blocked end
+    variant tag Todo, Backlog implements Progress.Ready
+    variant enum Waiting needs Progress.Blocked
+        tag Manager, Director
+    end
+    variant tag Cancelled
+
+    function is_ready(self): boolean
+        return class.implements(self, Progress.Ready)
+    end
+    function is_blocked(self): boolean
+        return class.implements(self, Progress.Blocked)
+    end
+
+    -- variants declared above a shared field read its value
+    shared limit = 1 + 2
+end
+assert(Progress.Todo:is_ready() and Progress.Backlog:is_ready() and not Progress.Cancelled:is_ready())
+assert(Progress.Waiting.Manager:is_blocked() and Progress.Waiting.Director:is_blocked() and not Progress.Todo:is_blocked())
+assert(class.implements(Progress.Waiting.Director, Progress) and class.parent(Progress.Backlog) == Progress)
+assert(Progress.Todo.limit == 3 and Progress.Backlog.limit == 3 and Progress.Waiting.Manager.limit == 3)
+
+-- all code in a body can use its private declarations: `implements` lists, and the trait's functions run on any variant
+trait Job
+    private associated trait Ready end
+    private associated enum Markers
+        trait Complete end
+        trait Blocked end
+    end
+    private variant tag Hidden implements Job.Ready
+    public variant tag Todo, Backlog implements Job.Ready
+    public variant tag Done implements Job.Markers.Complete
+    public variant tag class Waiting(public whom: string) implements Job.Markers.Blocked end
+
+    public function is_ready(self): boolean
+        return class.implements(self, Job.Ready)
+    end
+    public function is_marked(self): boolean
+        const job = Job
+        return class.implements(self, job.Markers)
+    end
+    public function is_hidden(self): boolean
+        return self == Job.Hidden
+    end
+end
+tag Outside implements Job
+assert(Job.Todo:is_ready() and Job.Backlog:is_ready() and not Job.Done:is_ready() and not Outside:is_ready())
+assert(Job.Done:is_marked() and Job.Waiting("Sam"):is_marked() and not Job.Todo:is_marked())
+assert(not Job.Todo:is_hidden() and not Outside:is_hidden())
+raises(function() return Job.Hidden end, "private")
+raises(function() return Job.Ready end, "private")
+
+-- what a tag can't implement
+const function fails_to_load(source: string, expected: string)
+    const chunk, message = loadstring(source)
+    if not chunk then
+        assert(string.find(message, expected, 1, true), message)
+        return
+    end
+    raises(chunk, expected)
+end
+
+fails_to_load([[
+enum Counted
+    count = 0
+    tag One
+end
+]], "Tag 'One' can't implement 'Counted': its field 'count' would be stored in each value, and a tag without a class has no field")
+fails_to_load([[
+trait Labeled
+    expect function label(self): string
+end
+tag Plain implements Labeled
+]], "label")
+fails_to_load("trait T end\nlocal function f()\n    tag Local implements T\nend", "Move tag 'Local' to the top level")
+fails_to_load("trait T(x: number) end\ntag A implements T(1)", "Tags can't pass trait arguments")
+fails_to_load("enum E\n    tag A\nend\ntag B implements E", "only the variants declared in its body can")
+
+-- a tag keeps its functions and its parent alive, and collecting it frees them
+do
+    local kept = loadstring([[
+enum Kind
+    tag Only
+    function name(self) return class.name(self) end
+end
+return Kind.Only
+]])()
+    for _ = 1, 5 do
+        collectgarbage()
+        const garbage = {}
+        for i = 1, 1000 do
+            garbage[i] = { i }
+        end
+    end
+    assert(kept:name() == "Only")
+    const parent = class.parent(kept)
+    assert(class.name(parent) == "Kind" and parent.Only == kept)
+end
+
+for _ = 1, 300 do
+    const tag = loadstring("enum K\n    tag A\n    function f(self) return self end\nend\nreturn K.A")()
+    assert(tag:f() == tag)
+end
+collectgarbage()
+
+return "OK"
