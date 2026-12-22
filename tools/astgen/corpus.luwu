@@ -1,0 +1,159 @@
+--[=[
+    Writes the generated AST coverage corpus: a piece of code for every node kind in every child position that takes
+    more than one kind, from the snippets and templates in `corpus.luwon`. `AstWalkCoverage` checks the facts walk and
+    every compiler fact against each piece. A pair that doesn't compile is left out: a position takes only the kinds the
+    grammar allows there.
+]=]
+
+const children = require("./children")
+const clang = require("./clang")
+const host = require("./host")
+
+export OUTPUT = "tests/ast-coverage/generated.luwu"
+
+--- `corpus.luwon`, see its header
+type CorpusData = {
+    snippets: { [string]: string },
+    contextual: { [string]: string },
+    slots: { [string]: string },
+    top_level: { [string]: true? },
+    parser_made: { [string]: string },
+}
+
+--- The node classes whose subclasses go in the same positions: a position holding an `AstExpr` takes any expression
+const CATEGORIES = { "AstExpr", "AstStat", "AstType", "AstTypePack" }
+
+--- One piece of the corpus: a node kind in a child position
+type Piece = {
+    slot: string,
+    kind: string,
+    code: string,
+}
+
+--- The node kinds among `classes` that can go in a position holding a `node`
+const function kinds_for(tree: clang.CppTree, classes: { string }, node: string): { string }
+    return {
+        for _, cpp in classes
+        when tree:derives(cpp, node)
+        give cpp
+    }
+end
+
+--- Whether the node class `cpp` is an expression, statement, type or type pack
+const function in_category(tree: clang.CppTree, cpp: string): boolean
+    for _, category in CATEGORIES when tree:derives(cpp, category) do
+        return true
+    end
+    return false
+end
+
+--- `template` with `$` replaced by `snippet`, then every `__N` by `number`
+const function fill(template: string, snippet: string, number: number): string
+    const filled = template:gsub("%$", function()
+        return snippet
+    end)
+    return (filled:gsub("__N", tostring(number)))
+end
+
+--- `code` inside a function taking `...`, with a local `l`, in a loop, so `break`, `return` and `l` work in it
+const function wrapped(code: string): string
+    const lines = {
+        for line in (`{code}\n`):gmatch("([^\n]*)\n")
+        give if line == "" then "" else `            {line}`
+    }
+    return `do\n    local function _(...)\n        local l = \{}\n        while true do\n{table.concat(lines, "\n")}\n        end\n    end\nend`
+end
+
+--- The pieces for the position `key` and the problems with its template, numbering pieces from `first`
+const function slot_pieces(
+    data: CorpusData,
+    key: string,
+    kinds: { string },
+    first: number
+): ({ Piece }, { string })
+    const template = data.slots[key]
+    if not template then
+        return {}, { `{key} has no template in corpus.luwon` }
+    end
+
+    const pieces: { Piece } = {}
+    for _, kind in kinds when const snippet = data.snippets[kind] do
+        const filled = fill(template, snippet, first + #pieces)
+        const code = if data.top_level[key] then filled else wrapped(filled)
+        if host.compiles(code) then
+            table.insert(pieces, {
+                slot = key,
+                kind = kind,
+                code = code,
+            })
+        end
+    end
+
+    if #pieces == 0 then
+        return pieces, { `{key}'s template compiles with no node kind` }
+    end
+    return pieces, {}
+end
+
+--- The keys of `map` that aren't in `used`, each as a problem naming `what`
+const function unused(map: { read [string]: unknown }, used: { [string]: true? }, what: string): { string }
+    const names = {
+        for name in map
+        when not used[name]
+        give `{what} {name} in corpus.luwon names no child position`
+    }
+    table.sort(names)
+    return names
+end
+
+--- The corpus's text and the problems with `corpus.luwon`: positions without templates, kinds without snippets
+export function generate(tree: clang.CppTree): (string, { string })
+    const data = host.load("./corpus.luwon") :: CorpusData
+    const classes = children.node_classes(tree)
+    const problems = {
+        for _, cpp in classes
+        when in_category(tree, cpp)
+        when not data.snippets[cpp] and not data.contextual[cpp]
+        give `{cpp} has no snippet in corpus.luwon`
+    }
+
+    const slots = {
+        for _, cpp in classes
+        for _, slot in children.slots_of(tree, cpp)
+        give slot
+    }
+
+    const pieces: { Piece } = {}
+    const used: { [string]: true? } = {}
+    for _, slot in slots do
+        -- a struct in a variant can repeat a position: both a class's fields and methods have `qualifiedTrait`
+        const key = `{slot.cpp}::{slot.path}`
+        continue if used[key]
+        used[key] = true
+
+        const kinds = kinds_for(tree, classes, slot.node)
+        continue if #kinds < 2 or data.parser_made[key]
+
+        const found, wrong = slot_pieces(data, key, kinds, #pieces + 1)
+        -- copies this position's pieces and problems to the end of the lists
+        table.move(found, 1, #found, #pieces + 1, pieces)
+        table.move(wrong, 1, #wrong, #problems + 1, problems)
+    end
+
+    const stale = unused(data.slots, used, "template")
+    table.move(stale, 1, #stale, #problems + 1, problems)
+
+    const parts = {
+        "-- Generated by tools/astgen (corpus.luwu) from tools/astgen/corpus.luwon; don't edit by hand. Every node kind",
+        "-- in every child position that takes more than one kind, for AstWalkCoverage.",
+    }
+    for _, piece in pieces do
+        table.insert(parts, `\n-- {piece.slot}: {piece.kind}\n{piece.code}`)
+    end
+    const text = table.concat(parts, "\n") .. "\n"
+
+    if not host.compiles(text) then
+        table.insert(problems, `{OUTPUT} doesn't compile as a whole`)
+    end
+    return text, problems
+end

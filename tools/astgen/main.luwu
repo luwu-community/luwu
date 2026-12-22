@@ -1,0 +1,102 @@
+--[=[
+    The `ast` library's generator. Run it from the repository root with Luwu seal:
+
+    ```sh
+    seal tools/astgen/main.luwu generate   # writes the generated C++ and type definitions
+    seal tools/astgen/main.luwu check      # fails when the schema and the C++ headers disagree
+    seal tools/astgen/main.luwu cpp [name] # lists the C++ syntax tree's classes, or one class's fields
+    seal tools/astgen/main.luwu visits     # fails when a node class's ::visit misses one of its children
+    ```
+]=]
+
+const env = require("@std/env")
+const clang = require("./clang")
+const corpus = require("./corpus")
+const coverage = require("./coverage")
+const emit_cpp = require("./emit_cpp")
+const emit_types = require("./emit_types")
+const host = require("./host")
+const schema = require("./schema")
+const visits = require("./visits")
+
+type Command = "Generate" | "Check" | "Cpp" | "Visits"
+
+const COMMAND_WORDS: { [string]: Command? } = {
+    generate = "Generate",
+    check = "Check",
+    cpp = "Cpp",
+    visits = "Visits",
+}
+
+--- Prints the C++ classes, or the fields of the one named `name`
+const function list_cpp(tree: clang.CppTree, name: string?)
+    if name then
+        for _, field in tree:fields_of(name) do
+            print(`{field.name}: {field.type}`)
+        end
+        return
+    end
+
+    const names = {
+        for record_name in tree.records
+        give record_name
+    }
+    table.sort(names)
+    print(table.concat(names, "\n"))
+end
+
+const word = env.args[1] or "generate"
+const command = COMMAND_WORDS[word]
+if not command then
+    host.complain(`unknown command '{word}': expected generate, check, cpp or visits`)
+    host.exit(1)
+end
+
+const tree = clang.read(".")
+if command == "Cpp" then
+    list_cpp(tree, env.args[2])
+    host.exit(0)
+end
+
+if command == "Visits" then
+    const misses = visits.misses(tree, ".")
+    for _, miss in misses do
+        host.complain(miss:describe())
+    end
+    host.exit(if #misses > 0 then 1 else 0)
+end
+
+const model, problems = schema.load(tree)
+for _, problem in problems do
+    host.complain(problem)
+end
+if #problems > 0 then
+    host.exit(1)
+end
+
+const gaps = coverage.gaps(model, tree)
+const corpus_text, corpus_problems = corpus.generate(tree)
+if command == "Check" then
+    for _, gap in gaps do
+        host.complain(gap:describe())
+    end
+    for _, problem in corpus_problems do
+        host.complain(problem)
+    end
+    host.exit(if #gaps + #corpus_problems > 0 then 1 else 0)
+end
+
+const outputs = {
+    [emit_cpp.OUTPUT] = emit_cpp.generate(model, tree),
+    [emit_cpp.HEADER] = emit_cpp.generate_header(model, tree),
+    [emit_types.OUTPUT] = emit_types.generate(model),
+    [corpus.OUTPUT] = corpus_text,
+}
+for path, text in outputs do
+    const status = if host.write(path, text) then "wrote" else "unchanged"
+    print(`{status} {path}`)
+end
+print(`{#gaps} C++ fields or classes the schema doesn't cover yet (run check to list them)`)
+for _, problem in corpus_problems do
+    host.complain(problem)
+end

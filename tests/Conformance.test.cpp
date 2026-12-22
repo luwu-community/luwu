@@ -14,6 +14,7 @@
 #include "luacodegen.h"
 #include "luajitinliner.h"
 #include "luwuserialization.h"
+#include "luaast.h"
 
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/DenseHash.h"
@@ -122,6 +123,7 @@ LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuSerialization)
+LUAU_FASTFLAG(DebugLuwuAstLibrary)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(DebugLuwuOkOperators)
 LUAU_FASTFLAG(LuwuDeclareStatements)
@@ -6219,6 +6221,247 @@ TEST_CASE("SerializationJson")
     );
 }
 
+// Luwu ast library: parsing source into node objects, queried and matched with `is` patterns
+TEST_CASE("AstLibrary")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuStringExtensions, true},
+        {FFlag::LuwuTableComprehensions, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::DebugLuwuAstLibrary, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    runConformance(
+        "ast.luwu",
+        [](lua_State* L)
+        {
+            lua_pop(L, luaopen_ast(L));
+        }
+    );
+}
+
+// Luwu ast library: the host's interrupt and memory limit stop its parses, walks and printing
+TEST_CASE("AstLibraryInterrupts")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuAstLibrary, true},
+    };
+
+    static int callsleft;
+    static int calls;
+    static int callback;
+
+    // stop_after(calls, f): whether an interrupt that raises on its `calls`th call stopped `f`
+    auto stopafter = [](lua_State* L) -> int
+    {
+        callsleft = luaL_checkinteger(L, 1);
+        luaL_checktype(L, 2, LUA_TFUNCTION);
+        lua_callbacks(L)->interrupt = [](lua_State* L, int gc)
+        {
+            if (gc < 0 && --callsleft == 0)
+                luaL_error(L, "stopped");
+        };
+        lua_settop(L, 2);
+        int status = lua_pcall(L, 0, 0, 0);
+        lua_callbacks(L)->interrupt = nullptr;
+        lua_pushboolean(L, status == LUA_ERRRUN && strstr(lua_tostring(L, -1), "stopped") != nullptr);
+        return 1;
+    };
+
+    // during(callback, f): runs `f` with an interrupt that calls `callback`, and gives how many times it did
+    auto during = [](lua_State* L) -> int
+    {
+        luaL_checktype(L, 1, LUA_TFUNCTION);
+        luaL_checktype(L, 2, LUA_TFUNCTION);
+        lua_settop(L, 2);
+        callback = lua_ref(L, 1);
+        calls = 0;
+        lua_callbacks(L)->interrupt = [](lua_State* L, int gc)
+        {
+            // only the library's work: the VM calls the interrupt from Luwu functions
+            lua_Debug ar = {};
+            bool fromlibrary = gc < 0 && lua_getinfo(L, 0, "s", &ar) && strcmp(ar.what, "C") == 0;
+            if (!fromlibrary)
+                return;
+
+            auto interrupt = lua_callbacks(L)->interrupt;
+            lua_callbacks(L)->interrupt = nullptr;
+            ++calls;
+            luaL_checkstack(L, 1, "interrupt");
+            lua_getref(L, callback);
+            int status = lua_pcall(L, 0, 0, 0);
+            if (status != LUA_OK)
+                lua_pop(L, 1);
+            lua_callbacks(L)->interrupt = interrupt;
+        };
+        lua_call(L, 0, 0);
+        lua_callbacks(L)->interrupt = nullptr;
+        lua_unref(L, callback);
+        lua_pushinteger(L, calls);
+        return 1;
+    };
+
+    auto collect = [](lua_State* L) -> int
+    {
+        lua_gc(L, LUA_GCCOLLECT, 0);
+        return 0;
+    };
+
+    static lua_CFunction functions[] = {stopafter, during, collect};
+    runConformance(
+        "ast_interrupt.luwu",
+        [](lua_State* L)
+        {
+            lua_pop(L, luaopen_ast(L));
+            lua_pushcfunction(L, functions[0], "stop_after");
+            lua_setglobal(L, "stop_after");
+            lua_pushcfunction(L, functions[1], "during");
+            lua_setglobal(L, "during");
+            lua_pushcfunction(L, functions[2], "collect");
+            lua_setglobal(L, "collect");
+        },
+        nullptr,
+        lua_newstate(limitedRealloc, nullptr)
+    );
+}
+
+// Luwu ast library: a parse's memory counts toward the host's limit, and a replaced parse is collected
+TEST_CASE("AstLibraryMemory")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuAstLibrary, true},
+    };
+
+    struct Budget
+    {
+        size_t used = 0;
+        double limit = HUGE_VAL;
+    };
+    static Budget budget;
+    budget = Budget();
+
+    auto limitedtotal = [](void* ud, void* ptr, size_t osize, size_t nsize) -> void*
+    {
+        Budget* budget = static_cast<Budget*>(ud);
+        if (nsize == 0)
+        {
+            budget->used -= osize;
+            free(ptr);
+            return nullptr;
+        }
+        if (nsize > osize && double(budget->used + (nsize - osize)) > budget->limit)
+            return nullptr;
+        void* block = realloc(ptr, nsize);
+        if (block)
+            budget->used += nsize - osize;
+        return block;
+    };
+
+    runConformance(
+        "ast_memory.luwu",
+        [](lua_State* L)
+        {
+            lua_pop(L, luaopen_ast(L));
+            lua_pushcfunction(
+                L,
+                [](lua_State* L) -> int
+                {
+                    lua_pushnumber(L, double(budget.used));
+                    return 1;
+                },
+                "used"
+            );
+            lua_setglobal(L, "used");
+            lua_pushcfunction(
+                L,
+                [](lua_State* L) -> int
+                {
+                    budget.limit = luaL_checknumber(L, 1);
+                    return 0;
+                },
+                "limit"
+            );
+            lua_setglobal(L, "limit");
+            lua_pushcfunction(
+                L,
+                [](lua_State* L) -> int
+                {
+                    lua_gc(L, LUA_GCCOLLECT, 0);
+                    return 0;
+                },
+                "collect"
+            );
+            lua_setglobal(L, "collect");
+        },
+        nullptr,
+        lua_newstate(limitedtotal, &budget)
+    );
+
+    // closing the state gave back every page
+    CHECK(budget.used == 0);
+}
+
+// Luwu ast library: every kind of node, the syntax of feature flags included
+TEST_CASE("AstLibrarySyntax")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuTableComprehensions, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::DebugLuwuPoperators, true},
+        {FFlag::DebugLuwuOkOperators, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::LuwuStringExtensions, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuTableFunctionFields, true},
+        {FFlag::DebugLuwuAstLibrary, true},
+    };
+
+    runConformance(
+        "ast_syntax.luwu",
+        [](lua_State* L)
+        {
+            lua_pop(L, luaopen_ast(L));
+        }
+    );
+}
+
 // Luwu Serialization (rfcs/serialization.md): `collections`' data structures, lossy and lossless, in every format
 TEST_CASE("SerializationCollections")
 {
@@ -10641,6 +10884,12 @@ TEST_CASE("lua_findunuseduserdatatag")
 
     int available = lua_findunuseduserdatatag(L);
     CHECK_EQ(available, 3);
+
+    // Consume all remaining public tags up to LUA_UTAG_RESERVED_START
+    for (int tag = 3; tag < LUA_UTAG_RESERVED_START; tag++)
+        lua_setuserdatadtor(L, tag, [](lua_State*, void*){});
+
+    CHECK_EQ(lua_findunuseduserdatatag(L), -1);
 }
 
 TEST_CASE("lua_findlightuserdatatag")
@@ -10652,6 +10901,12 @@ TEST_CASE("lua_findlightuserdatatag")
 
     int available = lua_findunusedlightuserdatatag(L);
     CHECK_EQ(available, 1);
+
+    // Consume all remaining public lightuserdata tags up to LUA_LUTAG_RESERVED_START
+    for (int tag = 1; tag < LUA_LUTAG_RESERVED_START; tag++)
+        lua_setlightuserdataname(L, tag, "reserved");
+
+    CHECK_EQ(lua_findunusedlightuserdatatag(L), -1);
 }
 
 struct StateChangeTestState

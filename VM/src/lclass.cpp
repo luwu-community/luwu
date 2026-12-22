@@ -137,6 +137,7 @@ LuauClass* luaR_newclass(
     classdef->valuepositionalmembers = NULL;
     classdef->numberofvaluepositional = -1;
     classdef->typeofname = NULL;
+    classdef->fill = NULL;
     classdef->nativesize = 0;
     classdef->nativedtor = NULL;
     classdef->nativenamespace = NULL;

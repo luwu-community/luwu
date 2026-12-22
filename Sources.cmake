@@ -362,6 +362,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/src/DcrLogger.cpp
     Analysis/src/Def.cpp
     Analysis/src/EmbeddedBuiltinDefinitions.cpp
+    Analysis/src/AstDefinitions.gen.cpp
     Analysis/src/Error.cpp
     Analysis/src/ExpectedTypeVisitor.cpp
     Analysis/src/FileResolver.cpp
@@ -656,6 +657,7 @@ if(TARGET Luwu.UnitTest)
         tests/StringUtils.test.cpp
         tests/Subtyping.test.cpp
         tests/Symbol.test.cpp
+        tests/CStackDepth.test.cpp
         tests/ToDot.test.cpp
         tests/TopoSort.test.cpp
         tests/ToString.test.cpp
@@ -775,6 +777,21 @@ if(TARGET Luwu.Require)
     Require/src/RequireNavigator.cpp)
 endif()
 
+if(TARGET Luwu.AstLib)
+    # Luwu.AstLib Sources
+    target_sources(Luwu.AstLib PRIVATE
+    AstLib/include/luaast.h
+    AstLib/src/AstLibrary.h
+    AstLib/src/AstLibrary.cpp
+    AstLib/src/AstNodes.gen.h
+    AstLib/src/AstNodes.gen.cpp
+    AstLib/src/AstShapes.h
+    AstLib/src/AstShapes.cpp
+    AstLib/src/AstWrites.h
+    AstLib/src/AstWrites.cpp
+    AstLib/src/AstMethods.cpp)
+endif()
+
 if(TARGET Luwu.Serialization)
     # Luwu.Serialization Sources
     target_sources(Luwu.Serialization PRIVATE
@@ -831,3 +848,4 @@ if(TARGET Luwu.Bytecode.CLI)
     target_sources(Luwu.Bytecode.CLI PRIVATE
         CLI/src/Bytecode.cpp)
 endif()
+

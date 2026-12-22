@@ -149,6 +149,11 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuRuntimeAnalysis)
 // `debug` has no `fflags` as in upstream Luau.
 LUAU_FASTFLAGVARIABLE(DebugLuwuFFlagsReflection)
 
+// Luwu ast library: the `ast` library, which parses Luwu source into syntax tree nodes Luwu code can read and query.
+// A prototype whose API can still change. Needs LuwuClasses, LuwuTraits, DebugLuwuBuiltinClasses for its NodeList and
+// DebugLuwuTryExpressions for the Ok and Err its parse functions give.
+LUAU_FASTFLAGVARIABLE(DebugLuwuAstLibrary)
+
 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): fields named by their position
 // (`1: string`, `public const 2: Node`). In progress, so a Debug flag. It only changes what the parser accepts.
 LUAU_FASTFLAGVARIABLE(DebugLuwuNamelessFields)

@@ -1,0 +1,22 @@
+--[=[
+    The `ast` library's nodes for try expressions (branch `try-expressions`). See core.luwon for the format.
+]=]
+return {
+    classes = {
+        {
+            name = "Try",
+            implements = { "Expr" },
+            doc = "`try f()`: the call's result as an `Ok`, or what it raised as an `Err`",
+            fields = {
+                { name = "expr", type = "Expr" },
+            },
+            sources = {
+                { cpp = "AstExprTry", set = { expr = "node->expr" } },
+            },
+        },
+    },
+
+    hidden = {
+        AstExprTry = { "tryLocation" },
+    },
+}
