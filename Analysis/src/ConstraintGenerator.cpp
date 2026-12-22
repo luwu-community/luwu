@@ -1029,15 +1029,12 @@ void ConstraintGenerator::applyRefinements(const ScopePtr& scope, Location locat
     {
         if (partition.propertyTests.empty())
             continue;
-        Scope::PropertyTests tests;
-        if (const Scope::PropertyTests* earlier = scope->lookupPropertyTests(def))
-            tests = *earlier;
         for (const auto& [path, discriminant] : partition.propertyTests)
         {
-            std::shared_ptr<const Scope::PropertyTest>& last = tests[path];
-            last = std::make_shared<const Scope::PropertyTest>(Scope::PropertyTest{discriminant, last, std::nullopt});
+            std::shared_ptr<const Scope::PropertyTest> previous = scope->lookupPropertyTest(def, path);
+            scope->propertyTests[def][path] =
+                std::make_shared<const Scope::PropertyTest>(Scope::PropertyTest{discriminant, std::move(previous), std::nullopt});
         }
-        scope->propertyTests[def] = std::move(tests);
     }
 
     for (auto& c : constraints)
@@ -1060,8 +1057,7 @@ TypeId ConstraintGenerator::refineUnlessContradicted(
 )
 {
     std::optional<TypeId> base = scope->lookupPropertyRefinementBase(def);
-    const Scope::PropertyTests* earlier = scope->lookupPropertyTests(def);
-    if (!base || !earlier)
+    if (!base)
     {
         scope->propertyRefinementBases[def] = unrefined;
         return refined;
@@ -1071,10 +1067,10 @@ TypeId ConstraintGenerator::refineUnlessContradicted(
     std::vector<TypeId> args{refined, refined};
     for (const auto& [path, discriminant] : partition.propertyTests)
     {
-        auto it = earlier->find(path);
-        if (it == earlier->end() || !it->second)
+        std::shared_ptr<const Scope::PropertyTest> earlier = scope->lookupPropertyTest(def, path);
+        if (!earlier)
             continue;
-        TypeId before = intersectPropertyTests(scope, location, *it->second);
+        TypeId before = intersectPropertyTests(scope, location, *earlier);
         args.push_back(createTypeFunctionInstance(builtinTypes->typeFunctions->intersectFunc, {before, discriminant}, {}, scope, location));
     }
     if (args.size() == 2)
@@ -4660,9 +4656,8 @@ void ConstraintGenerator::forgetPropertyTests(const ScopePtr& scope, AstExpr* as
     if (!tableDef || !propertyDef)
         return;
 
-    const Scope::PropertyTests* tests = scope->lookupPropertyTests(*tableDef);
     std::optional<TypeId> base = scope->lookupPropertyRefinementBase(*tableDef);
-    if (!tests || !base || !tests->count(name))
+    if (!base || !scope->lookupPropertyTest(*tableDef, name))
         return;
 
     TypeId declared = arena->addType(BlockedType{});
