@@ -2621,6 +2621,19 @@ std::optional<TypeId> objectTypeOfClassValue(NotNull<BuiltinTypes> builtinTypes,
     return std::nullopt;
 }
 
+std::optional<TypeId> selfClassOfReceiver(NotNull<BuiltinTypes> builtinTypes, TypeId receiver)
+{
+    std::optional<TypeId> object = objectTypeOfClassValue(builtinTypes, receiver);
+    if (!object && declaringValueOf(receiver))
+        object = receiver;
+
+    const ExternType* objectType = object ? get<ExternType>(follow(*object)) : nullptr;
+    if (!objectType || objectType->traitInfo)
+        return std::nullopt;
+
+    return object;
+}
+
 // The mirror of `object<C>`: maps an object type to the class value it was declared by. Only an object
 // type (a type rooted at `object`) has one; `relation` carries the link back.
 //

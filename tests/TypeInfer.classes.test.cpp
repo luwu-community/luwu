@@ -2772,6 +2772,60 @@ TEST_CASE_FIXTURE(ClassesFixture, "generic_class_value_against_its_object_is_sai
     CHECK_EQ("Expected this to be the class 'Box', but got an object of class 'Box<number>' instead", toString(result.errors[0]));
 }
 
+// Luwu Traits (rfcs/classes/traits.md): `Self` is the receiver's class for a receiver from another module or from a call.
+// Both get their type after constraint generation.
+TEST_CASE_FIXTURE(ClassesFixture, "qualified_class_methods_of_an_unsolved_receiver_have_its_class_for_self")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/A"] = R"(
+        export trait Json
+            scoped function decode(Self, text: string): Self
+                return Self:Json:decode(text)
+            end
+
+            function parse(Self, text: string): Self
+                return Self:parse(text)
+            end
+        end
+
+        export class Agent implements Json
+            public id: string?
+        end
+    )";
+
+    fileResolver.source["game/B"] = R"(
+        local A = require(game.A)
+        local function agent()
+            return A.Agent
+        end
+
+        local decoded = A.Agent:A.Json:decode("{}")
+        local parsed = A.Agent:A.Json:parse("{}")
+        local called = agent():A.Json:decode("{}")
+        local imported = A.Agent
+        local aliased = imported:A.Json:parse("{}")
+        local id = decoded.id
+    )";
+
+    CheckResult result = getFrontend().check("game/B");
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    ModulePtr b = getFrontend().moduleResolver.getModule("game/B");
+    REQUIRE(b);
+    for (const char* name : {"decoded", "parsed", "called", "aliased"})
+    {
+        std::optional<TypeId> ty = lookupName(b->getModuleScope(), name);
+        REQUIRE(ty);
+        CHECK_EQ(toString(*ty), "Agent");
+    }
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "uninstantiable_class_is_not_constructed_by_another_class_of_the_same_name")
 {
     ScopedFastFlag sffs[] = {
