@@ -894,26 +894,36 @@ AstStatBlock* Parser::parseChunk()
 // declared at the top level, so the whole chunk says whether that global is really a later trait.
 void Parser::checkTraitsDeclaredBeforeUse(AstStatBlock* chunk)
 {
-    DenseHashMap<AstName, const AstStatClass*> traits{AstName()};
-
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): nested classes and traits run in the order they're written too
+    std::vector<const AstStatClass*> declarations;
     for (AstStat* stat : chunk->body)
     {
-        const AstStatClass* trait = stat->as<AstStatClass>();
-        if (trait && trait->isTrait && !traits.contains(trait->name->name))
-            traits[trait->name->name] = trait;
+        if (const AstStatClass* decl = stat->as<AstStatClass>())
+            declarations.push_back(decl);
+    }
+    for (size_t i = 0; i < declarations.size(); ++i)
+    {
+        for (const AstClassNestedDeclaration& nested : declarations[i]->nestedDeclarations)
+        {
+            if (nested.classDecl)
+                declarations.push_back(nested.classDecl);
+        }
+    }
+
+    // by qualified name, `Status.Markers`
+    std::unordered_map<std::string, const AstStatClass*> traits;
+    for (const AstStatClass* decl : declarations)
+    {
+        if (decl->isTrait)
+            traits.emplace(decl->name->name.value, decl);
     }
 
     // A trait of the chunk a reference names. One declared above it is a local by then, and one below a global.
     auto chunkTrait = [&](AstExpr* expr) -> const AstStatClass*
     {
-        AstName name;
-        if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
-            name = global->name;
-        else if (const AstExprLocal* local = expr->as<AstExprLocal>())
-            name = local->local->name;
-
-        const AstStatClass* const* trait = name.value ? traits.find(name) : nullptr;
-        return trait ? *trait : nullptr;
+        std::optional<std::string> name = classRefName(expr);
+        auto trait = name ? traits.find(*name) : traits.end();
+        return trait != traits.end() ? trait->second : nullptr;
     };
 
     // `class Cat` or `trait B`, which the error and its note span
@@ -954,10 +964,9 @@ void Parser::checkTraitsDeclaredBeforeUse(AstStatBlock* chunk)
             );
     };
 
-    for (AstStat* stat : chunk->body)
+    for (const AstStatClass* cls : declarations)
     {
-        const AstStatClass* cls = stat->as<AstStatClass>();
-        if (!cls || cls->isTrait)
+        if (cls->isTrait)
             continue;
 
         for (const AstClassTraitRef& ref : cls->implements)
@@ -1810,6 +1819,11 @@ bool Parser::isExprLValue(AstExpr* expr)
     // called.
     AstExprIndexName* index = expr->as<AstExprIndexName>();
     AstExprGlobal* global = expr->as<AstExprGlobal>();
+
+    // the target was parsed just now, so it's the last name when it is one
+    if (!bodyNames.empty() && bodyNames.back().node == expr)
+        bodyNames.back().isAssigned = true;
+
     return (expr->is<AstExprLocal>() && !expr->as<AstExprLocal>()->local->isConst) ||
            (global && !global->writtenAsSelf && !(FFlag::LuwuClasses && getMatchingClass(expr) != nullptr)) ||
            expr->is<AstExprIndexExpr>() || (index && (!index->qualifiedTrait || index->op == '.'));
@@ -3124,18 +3138,6 @@ void Parser::markVariants(AstStatClass* cls)
         Location location = nested.variantLocation ? *nested.variantLocation : variant->keywordLocation;
         AstArray<AstClassTraitRef>& refs = variant->isTrait ? variant->needs : variant->implements;
 
-        for (const AstClassTraitRef& ref : refs)
-        {
-            if (classRefName(ref.trait) == path)
-                report(
-                    ref.trait->location,
-                    "Remove '%s' from this list: a variant of %s '%s' %s it already",
-                    path.c_str(),
-                    cls->kindName(),
-                    cls->declaredName(),
-                    variant->isTrait ? "needs" : "implements"
-                );
-        }
 
         AstExpr* trait = nullptr;
         size_t partStart = 0;
@@ -3186,6 +3188,19 @@ void Parser::reportSealedTraitRefs(AstStatClass* root)
         for (const AstClassTraitRef& ref : refs)
         {
             std::optional<std::string> named = ref.isVariantOf ? std::nullopt : classRefName(ref.trait);
+            if (const AstStatClass* outer = decl->variantOf; outer && named == outer->name->name.value)
+            {
+                report(
+                    ref.trait->location,
+                    "Remove '%s' from this list: a variant of %s '%s' %s it already",
+                    outer->declaredName(),
+                    outer->kindName(),
+                    outer->declaredName(),
+                    decl->isTrait ? "needs" : "implements"
+                );
+                continue;
+            }
+
             auto sealed = std::find_if(
                 declarations.begin(),
                 declarations.end(),
@@ -3556,11 +3571,20 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     else if (FFlag::LuwuTraits && name->name == nameSelfClass)
         report(name->location, "A %s can't be named 'Self': 'Self' names the class or trait whose body it's in", kind);
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's local has its qualified name, `List.Node`,
+    // which ends in the member name when the declaration gives one (`own const Argument = class InvalidArgument`)
+    AstName localName = name->name;
+    if (outerClassLocal)
+    {
+        const Name& member = memberName ? *memberName : *name;
+        localName = names.getOrAdd((std::string(outerClassLocal->name.value) + "." + member.name.value).c_str());
+    }
+
     // Luwu Traits (rfcs/classes/traits.md): `Self` refers to this class or trait until its declaration ends. Classes and
     // traits are only declared at the top level, but a misplaced one is still parsed.
     std::optional<SelfClassContext> enclosingSelfClass = selfClass;
     if (FFlag::LuwuTraits && !declared)
-        selfClass = SelfClassContext{name->name, isTrait, functionStack.size() - 1};
+        selfClass = SelfClassContext{localName, isTrait, functionStack.size() - 1};
 
     struct RestoreSelfClass
     {
@@ -3580,6 +3604,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         // a type alias's -- `class Box<T = string>`.
         std::tie(generics, genericPacks) = parseGenericTypeList(/* withDefaultValues= */ true);
     }
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the parameters can name the body's declarations too
+    size_t bodyNamesBegin = bodyNames.size();
+    bodyLocals.push_back(localStack.size());
 
     // Luwu Classes (rfcs/classes): an optional primary constructor, which may carry an access
     // specifier of its own: `class Cat(name: string)`, `class Account private (holder: User)`.
@@ -3793,15 +3821,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     };
 
     // Not pushed as a local: this is what makes hoisted classes work.
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's local has its qualified name, `List.Node`,
-    // which ends in the member name when the declaration gives one (`own const Argument = class InvalidArgument`)
-    AstName localName = name->name;
-    if (outerClassLocal)
-    {
-        const Name& member = memberName ? *memberName : *name;
-        localName = names.getOrAdd((std::string(outerClassLocal->name.value) + "." + member.name.value).c_str());
-    }
-
     AstLocal* nameLocal =
         allocator.alloc<AstLocal>(localName, name->location, nullptr, functionStack.size() - 1, functionStack.back().loopDepth, nullptr, true);
 
@@ -5438,6 +5457,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     cls->extendsLocation = extendsLocation;
     cls->extendsBase = extendsBase;
     cls->nestedDeclarations = copy(nestedDeclarations);
+    resolveBodyNames(cls->nestedDeclarations, localName, bodyNamesBegin);
+    bodyLocals.pop_back();
     cls->writtenName = name->name;
     if (memberName && outerClassLocal)
         cls->memberNameLocation = memberName->location;
@@ -5501,14 +5522,24 @@ AstArray<AstClassTraitRef> Parser::parseClassTraitRefs(bool allowArgs, AstClassP
         if (!allowArgs)
             functionStack.emplace_back(needsFunction);
 
+        if (selfClass && lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == nameSelfClass)
+            report(
+                lexer.current().location,
+                "Write the trait's name without 'Self' here: 'Self' can't be used in %s list",
+                allowArgs ? "an 'implements'" : "a 'needs'"
+            );
+
+        bool enclosingTraitList = inTraitList;
+        inTraitList = true;
         AstExpr* trait = parseNameExpr("trait name");
 
-        while (lexer.current().type == '.' && lexer.lookahead().type == Lexeme::Name)
+        // no class member starts with `.`, so one without a name after it is a path still being typed
+        while (lexer.current().type == '.')
         {
             Position opPosition = lexer.current().location.begin;
             nextLexeme();
 
-            Name index = parseName("trait name");
+            Name index = parseIndexName("trait name", opPosition);
             trait = allocator.alloc<AstExprIndexName>(Location(start, index.location), trait, index.name, index.location, opPosition, '.');
         }
 
@@ -5519,6 +5550,7 @@ AstArray<AstClassTraitRef> Parser::parseClassTraitRefs(bool allowArgs, AstClassP
 
         if (lexer.current().type == '<')
             ref.typeArguments = parseTypeParams();
+        inTraitList = enclosingTraitList;
 
         if (lexer.current().type == '(')
         {
@@ -7521,7 +7553,7 @@ AstType* Parser::parseMisplacedTypeDeclaration(const Location& typeKeywordLocati
             break;
         case TypeDeclarationSite::ConstructorParameter:
             report(
-                where, "Declare '%s' in the class body and write 'Self.%s' here: types can't be declared at a parameter's type", name, name
+                where, "Declare '%s' in the class body and write '%s' here: types can't be declared at a parameter's type", name, name
             );
             break;
         case TypeDeclarationSite::Statement:
@@ -8261,9 +8293,10 @@ AstTypeOrPack Parser::parseSimpleType(bool allowPack, bool inDeclarationContext)
         parseReferenceParameters();
 
         // Luwu Nested Declarations (rfcs/nested-declarations.md): a member type of a member type, `Response.Success.Animal`, or
-        // of a generic type, `Response<number>.Success`. Every qualifier goes in `qualifiers`.
+        // of a generic type, `Response<number>.Success`. Every qualifier goes in `qualifiers`. A `.` with no name after it
+        // is a path still being typed, and `.{` and `.(` start a pattern.
         TempVector<AstTypeReferenceQualifier> qualifiers(scratchTypeReferenceQualifiers);
-        while (lexer.current().type == '.' && lexer.lookahead().type == Lexeme::Name)
+        while (lexer.current().type == '.' && lexer.lookahead().type != '{' && lexer.lookahead().type != '(')
         {
             if (qualifiers.empty() && prefix)
             {
@@ -8303,6 +8336,7 @@ AstTypeOrPack Parser::parseSimpleType(bool allowPack, bool inDeclarationContext)
         AstTypeReference* node =
             allocator.alloc<AstTypeReference>(Location(start, end), prefix, name.name, prefixLocation, name.location, hasParameters, parameters, prefixLocal);
         node->qualifiers = copy(qualifiers);
+        recordBodyName(node, prefix ? *prefix : name.name, prefixLocal);
         if (options.storeCstData)
             cstNodeMap[node] = allocator.alloc<CstTypeReference>(
                 prefixPointPosition, parametersOpeningPosition, parametersCommaPositions, parametersClosingPosition
@@ -8639,10 +8673,111 @@ AstExpr* Parser::nameExpr(const Name& name)
         if (local->functionDepth < typeFunctionDepth)
             return reportExprError(lexer.current().location, {}, "Type function cannot reference outer local '%s'", local->name.value);
 
-        return allocator.alloc<AstExprLocal>(name.location, local, local->functionDepth != functionStack.size() - 1);
+        bool upvalue = local->functionDepth != functionStack.size() - 1;
+        if (bodyLocals.empty())
+            return allocator.alloc<AstExprLocal>(name.location, local, upvalue);
+
+        // resolveBodyNames may replace this node with an AstExprGlobal
+        static_assert(sizeof(AstExprGlobal) >= sizeof(AstExprLocal) && alignof(AstExprGlobal) == alignof(AstExprLocal), "reused in place");
+        AstExprLocal* expr = new (allocator.allocate(sizeof(AstExprGlobal))) AstExprLocal(name.location, local, upvalue);
+        recordBodyName(expr, name.name, local);
+        return expr;
     }
 
-    return allocator.alloc<AstExprGlobal>(name.location, name.name);
+    AstExprGlobal* expr = allocator.alloc<AstExprGlobal>(name.location, name.name);
+    recordBodyName(expr, name.name, nullptr);
+    return expr;
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `local` is the local the name means without nested declarations
+void Parser::recordBodyName(AstNode* node, AstName name, AstLocal* local)
+{
+    // a type function runs without the module's values and types
+    if (bodyLocals.empty() || typeFunctionDepth > 0)
+        return;
+
+    size_t minDepth = 1;
+    if (local)
+    {
+        auto position = std::find(localStack.rbegin(), localStack.rend(), local);
+        size_t index = position == localStack.rend() ? 0 : size_t(localStack.rend() - position) - 1;
+        while (minDepth <= bodyLocals.size() && bodyLocals[minDepth - 1] <= index)
+            minDepth++;
+    }
+
+    size_t maxDepth = bodyLocals.size() - (inTraitList ? 1 : 0);
+    if (minDepth <= maxDepth)
+        bodyNames.push_back({node, name, minDepth, maxDepth});
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): matches the names written in the body that is ending, at
+// `namesBegin` and after in `bodyNames`, to the body's declarations. The names left are the enclosing body's to match.
+void Parser::resolveBodyNames(const AstArray<AstClassNestedDeclaration>& declarations, AstName outerName, size_t namesBegin)
+{
+    size_t depth = bodyLocals.size();
+
+    DenseHashMap<AstName, AstName> qualifiedNames{AstName()};
+    for (const AstClassNestedDeclaration& nested : declarations)
+    {
+        AstName name = nested.classDecl ? names.getOrAdd(nested.classDecl->memberName()) : nested.typeAlias->name;
+        qualifiedNames[name] = names.getOrAdd((std::string(outerName.value) + "." + name.value).c_str());
+    }
+
+    DenseHashSet<AstName> classNames{AstName()};
+    for (const AstClassNestedDeclaration& nested : declarations)
+    {
+        if (nested.classDecl)
+            classNames.insert(names.getOrAdd(nested.classDecl->memberName()));
+    }
+
+    size_t kept = namesBegin;
+    for (size_t i = namesBegin; i < bodyNames.size(); ++i)
+    {
+        BodyName use = bodyNames[i];
+        bool inReach = use.minDepth <= depth && depth <= use.maxDepth;
+        AstTypeReference* type = use.node->as<AstTypeReference>();
+        // a member type isn't a value
+        const AstName* qualified = inReach && (type || classNames.contains(use.name)) ? qualifiedNames.find(use.name) : nullptr;
+
+        if (!qualified)
+        {
+            if (use.minDepth < depth)
+                bodyNames[kept++] = use;
+            continue;
+        }
+
+        if (type)
+        {
+            type->nestedName = *qualified;
+            type->prefixLocal = nullptr;
+            continue;
+        }
+
+        AstExprGlobal* global = use.node->as<AstExprGlobal>();
+        if (!global)
+            global = new (use.node) AstExprGlobal(use.node->location, use.name);
+        global->name = *qualified;
+        global->writtenName = use.name;
+
+        if (use.isAssigned)
+        {
+            auto nested = std::find_if(
+                declarations.begin(),
+                declarations.end(),
+                [&](const AstClassNestedDeclaration& candidate)
+                {
+                    return candidate.classDecl && use.name == candidate.classDecl->memberName();
+                }
+            );
+            report(
+                global->location,
+                "'%s' refers to a class and cannot be used as a variable name (defined on line %d)",
+                use.name.value,
+                nested->classDecl->location.begin.line + 1
+            );
+        }
+    }
+    bodyNames.resize(kept);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): `Self`, the class the running code was reached through. In a class it's the
