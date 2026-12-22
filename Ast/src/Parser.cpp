@@ -13174,7 +13174,7 @@ static constexpr size_t kMaxBundleValues = 1024;
 
 const char* const kDotPositionalTypeTooManyError = "A '.(...)' bundle type holds at most 1024 types";
 const char* const kDotPositionalTypeRestNotLastError =
-    "Move this type pack to the end of the bundle type; it holds the rest of the positions, so nothing can follow it";
+    "Move this type pack after the bundle type's other types. A type pack must come last.";
 
 // Luwu bundles: `.(a, b)` where a value goes builds a bundle of its values, the way `local .(a, b) = t` takes one apart.
 // It's the call `bundle.pack(a, b)` on the global, so a local named `bundle` doesn't change it. A last value that's a
@@ -16555,24 +16555,23 @@ AstExpr* Parser::parseLeaveInValue(const char* keyword)
     bool isReturn = strcmp(keyword, "return") == 0;
     bool isGive = strcmp(keyword, "give") == 0;
 
-    std::string where = format("A '%s' can be a value after 'or' or 'and' and in if and match arms", keyword);
-    // `do give v` would give from the new `do` expression, not leave the one the `give` is in
-    std::string escape = isGive ? "" : format("; elsewhere write 'do %s%s'", keyword, isReturn ? " ..." : "");
-    report(
-        start,
-        "'%s' can't be a value here: it would always leave before the expression around it finishes. %s%s",
-        keyword,
-        where.c_str(),
-        escape.c_str()
-    );
-    unsigned errorIndex = unsigned(parseErrors.size() - 1);
-
     nextLexeme();
 
-    TempVector<AstExpr*> values(scratchExpr);
     const Lexeme& next = lexer.current();
     bool valueFollows = (isReturn || isGive) && next.location.begin.line == start.end.line && !valueEnds(next) &&
                         !closesOpenBracket(next) && next.type != ',' && next.type != Lexeme::ReservedThen;
+
+    // `do give v` would give from the new `do` expression, not leave the one the `give` is in
+    if (isGive)
+        report(start, "Use 'give' as a value only after 'or', after 'and', or in an 'if' or 'match' arm");
+    else
+    {
+        report(start, "Did you mean 'do %s%s'? A bare '%s' can't be used as a value here.", keyword, valueFollows ? " ..." : "", keyword);
+        addFixToReported(start, {format("Write 'do %s'", keyword), Location(start.begin, start.begin), "do "});
+    }
+    unsigned errorIndex = unsigned(parseErrors.size() - 1);
+
+    TempVector<AstExpr*> values(scratchExpr);
     if (valueFollows && isReturn)
         parseExprList(values);
     else if (valueFollows)

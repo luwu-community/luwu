@@ -12342,9 +12342,8 @@ TEST_CASE_FIXTURE(Fixture, "leave_where_a_value_goes_is_an_error")
     ScopedFastFlag ifLocal{FFlag::LuwuIfLocal, true};
     ScopedFastFlag matchExpressions{FFlag::DebugLuwuMatchExpressions, true};
 
-    const std::string returnError =
-        "'return' can't be a value here: it would always leave before the expression around it finishes. A 'return' can be a "
-        "value after 'or' or 'and' and in if and match arms; elsewhere write 'do return ...'";
+    const std::string returnError = "Did you mean 'do return ...'? A bare 'return' can't be used as a value here.";
+    const std::string bareReturnError = "Did you mean 'do return'? A bare 'return' can't be used as a value here.";
 
     auto checkOneError = [&](const std::string& source, const std::string& message)
     {
@@ -12359,28 +12358,28 @@ TEST_CASE_FIXTURE(Fixture, "leave_where_a_value_goes_is_an_error")
     checkOneError("local function f()\n    local y = return 5\n    print(y)\nend", returnError);
     checkOneError("local function f()\n    local y = not (return 5)\n    print(y)\nend", returnError);
     checkOneError("local function f()\n    local y = (return 1, 2)\n    print(y)\nend", returnError);
-    checkOneError("local function f()\n    local y = 1 + (return)\n    print(y)\nend", returnError);
+    checkOneError("local function f()\n    local y = 1 + (return)\n    print(y)\nend", bareReturnError);
     checkOneError("local function f()\n    print(return 1, 2)\nend", returnError);
     checkOneError("local function f(r)\n    if const value = r when (return value) then end\nend", returnError);
     checkOneError("local function f(r)\n    if r is Ok when return r then end\nend", returnError);
-    checkOneError("local function f(r)\n    if r is Ok when return then end\nend", returnError);
+    checkOneError("local function f(r)\n    if r is Ok when return then end\nend", bareReturnError);
 
-    checkOneError(
-        "for i = 1, 2 do\n    local y = not (break)\nend",
-        "'break' can't be a value here: it would always leave before the expression around it finishes. A 'break' can be a value "
-        "after 'or' or 'and' and in if and match arms; elsewhere write 'do break'"
-    );
+    checkOneError("for i = 1, 2 do\n    local y = not (break)\nend", "Did you mean 'do break'? A bare 'break' can't be used as a value here.");
     checkOneError(
         "for i = 1, 2 do\n    local r = do\n        local y = (continue)\n        give y\nend",
-        "'continue' can't be a value here: it would always leave before the expression around it finishes. A 'continue' can be a "
-        "value after 'or' or 'and' and in if and match arms; elsewhere write 'do continue'"
+        "Did you mean 'do continue'? A bare 'continue' can't be used as a value here."
     );
     // The message can't suggest `do give`: it gives from a new `do` expression
     checkOneError(
-        "local r = do\n    local y = not (give 1)\n    give y",
-        "'give' can't be a value here: it would always leave before the expression around it finishes. A 'give' can be a value "
-        "after 'or' or 'and' and in if and match arms"
+        "local r = do\n    local y = not (give 1)\n    give y", "Use 'give' as a value only after 'or', after 'and', or in an 'if' or 'match' arm"
     );
+
+    // the quick fix writes the `do`
+    ParseResult fixable = tryParse("local y = return 5");
+    REQUIRE_EQ(fixable.errors.size(), 1);
+    REQUIRE_EQ(fixable.errors[0].getFixes().size(), 1);
+    CHECK_EQ(fixable.errors[0].getFixes()[0].replacement, "do ");
+    CHECK_EQ(fixable.errors[0].getFixes()[0].range, Location{{0, 10}, {0, 10}});
 
     // where another path gives the value, a leave is one
     const char* allowed[] = {
