@@ -653,7 +653,7 @@ struct Printer
         else if (const auto& a = expr.as<AstExprGlobal>())
         {
             // Luwu Traits (rfcs/classes/traits.md): `Self` names the class or trait it refers to
-            writer.identifier(a->writtenAsSelf ? "Self" : a->name.value);
+            writer.identifier(a->writtenAsSelf ? "Self" : a->sourceName().value);
         }
         else if (expr.is<AstExprSelfClass>())
         {

@@ -18,6 +18,7 @@
 LUAU_DYNAMIC_FASTINT(LuauSubtypingRecursionLimit)
 
 LUAU_FASTINT(LuauTypeInferRecursionLimit)
+LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuGenericNominals)
@@ -1283,6 +1284,50 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_variant_and_associated")
     auto inClass = autocomplete('2');
     CHECK(!inClass.entryMap.count("variant"));
     CHECK(!inClass.entryMap.count("associated"));
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md)
+TEST_CASE_FIXTURE(ACFixture, "autocomplete_nested_declarations")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    auto completing = [&](const std::string& whom, const std::string& returned, const std::string& value, const std::string& after)
+    {
+        check(
+            "trait Status\n    associated enum Waiting\n        class Manager end\n        type Whom = " + whom +
+            "\n    end\n    associated class Done end\n    function f(self): " + returned + "\n        return " + value +
+            "\n    end\nend\nlocal x: " + after + "\n"
+        );
+        return autocomplete('1').entryMap;
+    };
+
+    // names in scope: the body's and those of the bodies around it
+    AutocompleteEntryMap inBody = completing("M@1", "unknown", "1", "number");
+    CHECK(inBody.count("Manager"));
+    CHECK(inBody.count("Waiting"));
+    CHECK(inBody.count("Done"));
+
+    // a path offers what its last name declares, not what its first name does
+    for (const AutocompleteEntryMap& afterPath :
+         {completing("Status.Waiting.@1", "unknown", "1", "number"),
+          completing("Waiting.@1", "unknown", "1", "number"),
+          completing("Manager", "Waiting.@1", "1", "number"),
+          completing("Manager", "unknown", "1", "Status.Waiting.@1")})
+    {
+        CHECK(afterPath.count("Manager"));
+        CHECK(!afterPath.count("Done"));
+        CHECK(!afterPath.count("Waiting"));
+    }
+
+    AutocompleteEntryMap value = completing("Manager", "unknown", "D@1", "number");
+    CHECK(value.count("Waiting"));
+    CHECK(value.count("Done"));
+    CHECK(!value.count("Manager"));
 }
 
 // Luwu Traits (rfcs/classes/traits.md): `inherit` starts a member, and inside its parentheses the words it doesn't have yet
