@@ -120,4 +120,29 @@ do
     assert(dot(setmetatable({}, Pair), 1) == "pair")
 end
 
-return "OK"
+-- inlining removes the end of a loop that always breaks, and the loop around it keeps its step
+do
+    local function count(stop)
+        local rounds = 0
+        for i = 0.5, 2, 0.5 do
+            for _ = 1, 3 do
+                if stop then
+                    break
+                end
+            end
+            rounds += i
+        end
+        return rounds
+    end
+
+    local function caller(f)
+        const rounds = f(true)
+        return rounds
+    end
+
+    warm_up(caller, 100, count)
+    assert(has_native_inlined_version(caller))
+    assert(caller(count) == 5)
+end
+
+return 'OK'

@@ -1458,6 +1458,7 @@ TEST_CASE("RuntimeInliningNative")
 
     ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
     ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true};
+    ScopedFastFlag luauBytecodeFold{FFlag::LuauBytecodeFold, true};
 
     Luau::CodeGen::CompilationOptions nativeOpts = defaultCodegenOptions();
 

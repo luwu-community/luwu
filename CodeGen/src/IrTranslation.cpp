@@ -1269,13 +1269,25 @@ void beforeInstForNPrep(IrBuilder& build, const Instruction* pc, int pcpos)
     int ra = LUAU_INSN_A(*pc);
 
     IrOp stepK = getLoopStepK(build, ra);
-    build.numericLoopStack.push_back({stepK, pcpos + 1});
+    build.numericLoopStack.push_back({stepK, pcpos + 1, ra});
+}
+
+// Runtime inlining removes the FORNLOOP of a loop that never repeats, which leaves its entry on the stack. The entry for a FORNLOOP is
+// the last one with the same register: loops inside each other use different registers.
+static size_t findLoopInfo(IrBuilder& build, int ra)
+{
+    size_t i = build.numericLoopStack.size();
+
+    while (i > 0 && build.numericLoopStack[i - 1].ra != ra)
+        i--;
+
+    CODEGEN_ASSERT(i > 0);
+    return i - 1;
 }
 
 void afterInstForNLoop(IrBuilder& build, const Instruction* pc)
 {
-    CODEGEN_ASSERT(!build.numericLoopStack.empty());
-    build.numericLoopStack.pop_back();
+    build.numericLoopStack.resize(findLoopInfo(build, LUAU_INSN_A(*pc)));
 }
 
 void translateInstForNPrep(IrBuilder& build, const Instruction* pc, int pcpos)
@@ -1338,8 +1350,7 @@ void translateInstForNLoop(IrBuilder& build, const Instruction* pc, int pcpos)
     IrOp loopRepeat = build.blockAtInst(repeatJumpTarget);
     IrOp loopExit = build.blockAtInst(pcpos + getOpLength(LuauOpcode(LUAU_INSN_OP(*pc))));
 
-    CODEGEN_ASSERT(!build.numericLoopStack.empty());
-    IrBuilder::LoopInfo loopInfo = build.numericLoopStack.back();
+    IrBuilder::LoopInfo loopInfo = build.numericLoopStack[findLoopInfo(build, ra)];
 
     // normally, the interrupt is placed at the beginning of the loop body by FORNPREP translation
     // however, there are rare cases where FORNLOOP might not jump directly to the first loop instruction
