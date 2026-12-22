@@ -951,6 +951,28 @@ private:
     };
     std::optional<SelfClassContext> selfClass;
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a name written in a class or trait body. A declaration
+    // nested in the body can come after the name, so names are matched to declarations when each body ends.
+    struct BodyName
+    {
+        // an AstExprGlobal, an AstExprLocal for a local declared outside the body, or an AstTypeReference
+        AstNode* node;
+        AstName name;
+        // The bodies whose declarations the name can mean, by depth. A local declared in a body is found before the
+        // declarations of the bodies around it. A body's declarations can't be named in its `implements` or `needs` list.
+        size_t minDepth;
+        size_t maxDepth;
+        // the name is assigned to, which a class or trait can't be
+        bool isAssigned = false;
+    };
+    std::vector<BodyName> bodyNames;
+    // the size of localStack at the start of each body being parsed
+    std::vector<size_t> bodyLocals;
+    bool inTraitList = false;
+
+    void recordBodyName(AstNode* node, AstName name, AstLocal* local);
+    void resolveBodyNames(const AstArray<AstClassNestedDeclaration>& declarations, AstName outerName, size_t namesBegin);
+
     // Luwu Nested Declarations (rfcs/nested-declarations.md): what the type being parsed is the type of, which says
     // where to move a `type X = T` written there instead (parseMisplacedTypeDeclaration)
     enum class TypeDeclarationSite
