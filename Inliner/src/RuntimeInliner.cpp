@@ -415,6 +415,18 @@ bool isEnvDependentOrUsesSelect(Proto* proto, bool crossEnv)
     return false;
 }
 
+bool recordsCoverage(Proto* proto)
+{
+    Instruction* codeend = proto->code + proto->sizecode;
+    for (Instruction* pc = proto->code; pc < codeend;)
+    {
+        if (LUAU_INSN_OP(*pc) == LOP_COVERAGE)
+            return true;
+        pc += Luau::getOpLength(static_cast<LuauOpcode>(LUAU_INSN_OP(*pc)));
+    }
+    return false;
+}
+
 // Whether running this code could check access to a private member by the member's name.
 // GETOBJECTMEMBER and SETOBJECTMEMBER don't check: the compiler emits them only where it has proven the access is allowed.
 bool accessesMembersByName(Proto* proto)
@@ -546,6 +558,10 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
     // The inlined version runs the way the caller does. Interpreting a native target there would be slower than calling it, and a
     // native caller needs a host that lets its new version be compiled.
     if (runsNatively(callerProto) ? L->global->ecb.compileinlined == nullptr : runsNatively(targetProto))
+        return nullptr;
+
+    // Luwu: lua_getcoverage reads the counts from the original code and would miss what a copy counts. Upstream inlines these functions.
+    if (recordsCoverage(callerProto) || recordsCoverage(targetProto))
         return nullptr;
 
     if (!hasSameClassAccessWhenInlined(caller, targetProto))

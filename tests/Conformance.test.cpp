@@ -3710,7 +3710,7 @@ TEST_CASE("TagMethodError")
     }
 }
 
-TEST_CASE("Coverage")
+static void runCoverageConformance()
 {
     luwu_CompileOptions copts = defaultOptions();
     copts.optimizationLevel = 1; // disable inlining to get fixed expected hit results
@@ -3767,6 +3767,22 @@ TEST_CASE("Coverage")
         nullptr,
         &copts
     );
+}
+
+TEST_CASE("Coverage")
+{
+    runCoverageConformance();
+}
+
+TEST_CASE("RuntimeInliningCoverage")
+{
+    ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
+    ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true};
+
+    bool wasEnabled = runtimeInlining;
+    runtimeInlining = true;
+    runCoverageConformance();
+    runtimeInlining = wasEnabled;
 }
 
 TEST_CASE("StringConversion")
