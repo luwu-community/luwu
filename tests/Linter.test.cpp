@@ -535,11 +535,19 @@ local table = 1
 return math, table
 )");
 
-    REQUIRE(2 == result.warnings.size());
-    CHECK_EQ(result.warnings[0].location.begin.line, 1);
-    CHECK_EQ(result.warnings[0].text, "Declaring 'math' shadows a builtin global");
-    CHECK_EQ(result.warnings[1].location.begin.line, 3);
-    CHECK_EQ(result.warnings[1].text, "Declaring 'string' shadows a builtin global");
+    // other lints can report `local table`
+    std::vector<LintWarning> shadows;
+    for (const LintWarning& warning : result.warnings)
+    {
+        if (warning.code == LintWarning::Code_LocalShadow)
+            shadows.push_back(warning);
+    }
+
+    REQUIRE(2 == shadows.size());
+    CHECK_EQ(shadows[0].location.begin.line, 1);
+    CHECK_EQ(shadows[0].text, "Declaring 'math' shadows a builtin global");
+    CHECK_EQ(shadows[1].location.begin.line, 3);
+    CHECK_EQ(shadows[1].text, "Declaring 'string' shadows a builtin global");
 }
 
 TEST_CASE_FIXTURE(Fixture, "LocalUnused")
