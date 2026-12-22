@@ -21,6 +21,7 @@
 #include "Luau/NeverReturns.h"
 #include "Luau/Normalize.h"
 #include "Luau/OverloadResolver.h"
+#include "Luau/PrettyPrinter.h"
 #include "Luau/Subtyping.h"
 #include "Luau/TimeTrace.h"
 #include "Luau/ToString.h"
@@ -1387,10 +1388,18 @@ static std::string countOfValues(size_t count)
     return std::to_string(count) + " values";
 }
 
-// Luwu: loop variable `i` as written, for quoting in a suggestion. None when it can't be quoted.
+// Luwu: loop variable `i` as written, for quoting in a suggestion: its pattern when it has one (Luwu Destructuring,
+// rfcs/destructuring.md). None for a pattern written over several lines, which doesn't fit in a message.
 static std::optional<std::string> loopVariableSource(AstStatForIn* forIn, size_t i)
 {
-    return std::string(forIn->vars.data[i]->name.value);
+    if (i >= forIn->destructure.size || !forIn->destructure.data[i])
+        return std::string(forIn->vars.data[i]->name.value);
+
+    const AstDestructurePattern& pattern = *forIn->destructure.data[i];
+    bool oneLine = !pattern.location || pattern.local->location.begin.line == pattern.location->end.line;
+    if (!oneLine)
+        return std::nullopt;
+    return toString(pattern);
 }
 
 // Luwu: the loop's variables as written, without the ones `dropped` marks. None when one of them can't be quoted.
@@ -1410,11 +1419,18 @@ static std::optional<std::string> keptLoopVariables(AstStatForIn* forIn, const s
     return kept;
 }
 
-// Luwu: where loop variable `i` is written, its annotation included
+// Luwu: where loop variable `i` is written, its annotation included. A pattern (Luwu Destructuring,
+// rfcs/destructuring.md) starts at its name, or at its `.` when it has none.
 static Location loopVariableSpan(AstStatForIn* forIn, size_t i)
 {
     AstLocal* var = forIn->vars.data[i];
     Location span = var->location;
+    const AstDestructurePattern* pattern = i < forIn->destructure.size ? forIn->destructure.data[i] : nullptr;
+    if (pattern && pattern->location)
+    {
+        bool named = var->name != kDestructuredLocalName;
+        span = Location{named ? var->location.begin : pattern->location->begin, pattern->location->end};
+    }
     if (var->annotation)
         span.end = var->annotation->location.end;
     return span;
@@ -2125,6 +2141,12 @@ void TypeChecker2::visit(AstStatTypeAlias* stat)
     }
 
     visitGenerics(stat->generics, stat->genericPacks);
+
+    // Luwu Destructuring (rfcs/destructuring.md): a destructured alias of a generic type has its generics, so its
+    // reference, written without type arguments, isn't checked against them
+    if (const Scope* scope = findInnermostScope(stat->location); scope && importedGenericOfDestructuredAlias(*scope, stat))
+        return;
+
     visit(stat->type);
 }
 
@@ -4450,6 +4472,104 @@ TypeId TypeChecker2::stripFromNilAndReport(TypeId ty, const Location& location)
     return ty;
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): `expr` as written when it's a read path (`v.type`, `pair.1`), for messages
+static std::optional<std::string> readPathName(const AstExpr* expr)
+{
+    if (const AstExprGroup* group = expr->as<AstExprGroup>())
+        return readPathName(group->expr);
+    if (const AstExprLocal* local = expr->as<AstExprLocal>())
+        return std::string(local->local->name.value);
+    if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
+        return std::string(global->name.value);
+
+    if (const AstExprIndexName* index = expr->as<AstExprIndexName>())
+    {
+        std::optional<std::string> base = readPathName(index->expr);
+        return base ? std::optional<std::string>{*base + "." + index->index.value} : std::nullopt;
+    }
+
+    const AstExprIndexExpr* positional = expr->as<AstExprIndexExpr>();
+    const AstExprConstantNumber* number = positional && positional->positional ? positional->index->as<AstExprConstantNumber>() : nullptr;
+    std::optional<std::string> base = number ? readPathName(positional->expr) : std::nullopt;
+    if (!base)
+        return std::nullopt;
+    return *base + "." + std::to_string(size_t(number->value));
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): a position read (`x.1`, or an element of `.(a, b)`) from an object, or a
+// union of objects, reads the field each class's primary constructor takes at that position. Anything else has no
+// positions. Returns false only when the position isn't a number literal.
+bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
+{
+    const AstExprConstantNumber* number = indexExpr->index->as<AstExprConstantNumber>();
+    if (!number || number->value < 1)
+        return false;
+
+    size_t position = size_t(number->value) - 1;
+
+    std::vector<TypeId> options;
+    TypeId exprType = follow(lookupType(indexExpr->expr));
+    if (const UnionType* union_ = get<UnionType>(exprType))
+    {
+        for (TypeId option : union_)
+            options.push_back(follow(option));
+    }
+    else
+    {
+        options.push_back(exprType);
+    }
+
+    visit(indexExpr->expr, ValueContext::RValue);
+
+    // the parser writes the position of a pattern's element nowhere in the source
+    bool inPattern = indexExpr->index->location.begin == indexExpr->index->location.end;
+
+    // `unknown`, or a union where some options have positions, needs narrowing before a position can be read
+    bool someHavePositions = std::any_of(
+        options.begin(),
+        options.end(),
+        [](TypeId option)
+        {
+            return getClassFieldUserData(option) != nullptr;
+        }
+    );
+    std::string valueName = readPathName(indexExpr->expr).value_or("");
+
+    for (TypeId option : options)
+    {
+        const ExternType* cls = get<ExternType>(option);
+        const ClassFieldUserData* data = getClassFieldUserData(option);
+        if (!data)
+        {
+            // only objects have positions; `any` and an earlier error read as anything
+            bool readsAnything = get<AnyType>(option) || get<ErrorType>(option);
+            if (readsAnything)
+                continue;
+
+            PositionalDestructuring error{toString(option), position, std::nullopt, /* notObject */ true, inPattern};
+            error.needsNarrowing = get<UnknownType>(option) || someHavePositions;
+            error.valueName = valueName;
+            reportError(std::move(error), indexExpr->location);
+            continue;
+        }
+        LUAU_ASSERT(cls);
+
+        bool hasPosition = data->positionalFields && position < data->positionalFields->size();
+        if (hasPosition)
+        {
+            checkPrivatePropertyAccess(option, (*data->positionalFields)[position], indexExpr->location);
+            continue;
+        }
+
+        // A class without a primary constructor can't be destructured at any position: one error for the pattern
+        bool reportsPattern = data->positionalFields || position == 0;
+        if (reportsPattern)
+            reportError(PositionalDestructuring{cls->name, position, data->positionalFields}, indexExpr->location);
+    }
+
+    return true;
+}
+
 void TypeChecker2::checkPrivatePropertyAccess(TypeId tableTy, const std::string& prop, const Location& location)
 {
     if (!FFlag::LuwuClasses)
@@ -4960,6 +5080,9 @@ void TypeChecker2::visit(AstExprIndexExpr* indexExpr, ValueContext context)
         visitExprName(indexExpr->expr, indexExpr->location, stringValue, context, astIndexExprType, 0);
         return;
     }
+
+    if (indexExpr->positional && checkPositionalElement(indexExpr))
+        return;
 
     visit(indexExpr->expr, ValueContext::RValue);
     visit(indexExpr->index, ValueContext::RValue);
