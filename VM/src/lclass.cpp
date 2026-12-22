@@ -1031,9 +1031,13 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
     setobj(L, slot, value);
     luaC_barrier(L, classdef, value);
 
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member holds a class or trait declared in this one's body.
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member holds a class or trait declared in this one's body
     if (!(classdef->memberflags[offsetint] & LBC_CLASSMEMBER_NESTED))
+    {
+        if (classdef->istrait && lookup == LUAR_NEWMEMBER_CLASSVALUE)
+            luaR_giveclassfield(L, classdef, classdef, name, value);
         return;
+    }
 
     // Luwu Tags (rfcs/tags.md): or a bodyless tag
     if (ttistag(value))
@@ -1050,8 +1054,6 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
         nested->membername = name;
         luaC_objbarrier(L, nested, name);
     }
-    else if (classdef->istrait && lookup == LUAR_NEWMEMBER_CLASSVALUE)
-        luaR_giveclassfield(L, classdef, classdef, name, value);
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): whether `classdef` is `outer` or declared somewhere in its body
@@ -1081,10 +1083,15 @@ static void luaR_giveclassfield(lua_State* L, const LuauClass* outer, LuauClass*
     for (uint32_t off = outer->numberofinstancemembers; off < outer->numberofallmembers; off++)
     {
         const TValue* member = &outer->staticmembers[off - outer->numberofinstancemembers];
-        if (!(outer->memberflags[off] & LBC_CLASSMEMBER_NESTED) || !ttisclass(member))
+        if (!(outer->memberflags[off] & LBC_CLASSMEMBER_NESTED))
             continue;
 
-        LuauClass* nested = classvalue(member);
+        // Luwu Tags (rfcs/tags.md): a bodyless tag that implements traits has a hidden class
+        LuauClass* nested = ttisclass(member) ? classvalue(member) : ttistag(member) ? luaY_classof(L->global, member) : NULL;
+        // the statement declaring the member hasn't run, or the tag implements nothing
+        if (!nested)
+            continue;
+
         luaR_giveclassfield(L, nested, trait, name, value);
 
         bool implements = false;
