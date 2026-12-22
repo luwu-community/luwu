@@ -314,6 +314,19 @@ struct CostModel
                 lists.back() += ac.model == 0 ? Cost(1) : ac;
             }
         }
+        else if (AstStatPush* push = node->as<AstStatPush>())
+        {
+            // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): one instruction after the operands, which can call
+            // __push
+            ChildCursor children{index, number};
+            lists.back() += model(index, children.take(push->target));
+
+            for (AstExpr* value : push->values)
+                lists.back() += model(index, children.take(value));
+
+            lists.back() += 1;
+            return ReplayStep::Skip;
+        }
         else if (AstStatOkAssign* okAssign = node->as<AstStatOkAssign>())
         {
             assign(okAssign->var);
@@ -581,7 +594,7 @@ struct CostModel
         else if (AstExprPop* expr = node->as<AstExprPop>())
         {
             // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): one instruction, which can call __pop
-            return model(expr->expr) + 1;
+            return model(index, children.take(expr->expr)) + 1;
         }
         else if (AstExprTry* expr = node->as<AstExprTry>())
         {

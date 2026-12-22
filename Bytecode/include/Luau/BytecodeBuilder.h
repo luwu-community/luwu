@@ -76,13 +76,6 @@ public:
         // Luwu Destructuring (rfcs/destructuring.md): parallel to propertyNames: for a member flagged
         // LBC_CLASSMEMBER_POSITIONAL, its position among the primary constructor's parameters; -1 for every other member.
         std::vector<int32_t> propertyPositions;
-        // Luwu Enums (rfcs/nested-declarations.md): LBC_CLASSSHAPE_ENUM, LBC_CLASSSHAPE_SEALED and LBC_CLASSSHAPE_VARIANT
-        bool isEnum = false;
-        bool isSealed = false;
-        bool isVariant = false;
-        // Luwu Traits (rfcs/classes/traits.md): the trait's expected members that name who may provide them
-        // (LBC_CLASSSHAPE_EXPECTTARGETS), as a member index (properties, then methods) and a LuauClassExpectTarget
-        std::vector<std::pair<uint32_t, uint8_t>> expectTargets;
         // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class with a primary
         // constructor (LBC_CLASSSHAPE_PARAMETERS) lists the property index of the field each parameter fills
         std::optional<std::vector<uint32_t>> parameterFields;
