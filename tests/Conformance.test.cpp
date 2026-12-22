@@ -73,6 +73,8 @@ LUAU_FASTFLAG(LuauCodegenDseRestoreHints)
 LUAU_FASTFLAG(DebugLuauAbortingChecks)
 LUAU_FASTFLAG(LuauBytecodeFold)
 LUAU_FASTFLAG(LuauBytecodeSlotAlloc)
+LUAU_FASTFLAG(LuauCIProto)
+LUAU_FASTFLAG(LuauPromoteProto)
 LUAU_FASTINT(CodegenHeuristicsInstructionLimit)
 LUAU_FASTFLAG(LuauIntegerLibrary)
 LUAU_FASTFLAG(LuauIntegerType2)
@@ -313,6 +315,9 @@ static StateRef runConformance(
 
     if (runtimeInlining)
         luau_enable_runtime_inlining(L);
+
+    if (runtimeInlining && codegen && !skipCodegen && luau_codegen_supported())
+        Luau::CodeGen::enableRuntimeCompilation(L, codegenOptions ? *codegenOptions : defaultCodegenOptions());
 
     luaL_openlibs(L);
 
@@ -1434,6 +1439,8 @@ TEST_CASE("Attrib")
 // Initially designed to catch pointer ASAN issues with TempTValueBacking
 TEST_CASE("RuntimeInlining")
 {
+    ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
+    ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true};
     ScopedFastFlag luauBytecodeFold{FFlag::LuauBytecodeFold, true};
     ScopedFastFlag luauBytecodeSlotAlloc{FFlag::LuauBytecodeSlotAlloc, true};
 
@@ -1441,6 +1448,58 @@ TEST_CASE("RuntimeInlining")
     runtimeInlining = true;
     runConformance("runtime_inlining.luau");
     runtimeInlining = wasEnabled;
+}
+
+TEST_CASE("RuntimeInliningNative")
+{
+    if (!luau_codegen_supported())
+        return;
+
+    ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
+    ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true};
+
+    Luau::CodeGen::CompilationOptions nativeOpts = defaultCodegenOptions();
+
+    SUBCASE("NoIrHooks") {}
+    SUBCASE("IrHooks")
+    {
+        nativeOpts.hooks.vectorNamecallBytecodeType = vectorNamecallBytecodeType;
+        nativeOpts.hooks.vectorNamecall = vectorNamecall;
+    }
+
+    bool wasInlining = runtimeInlining;
+    bool wasCodegen = codegen;
+    runtimeInlining = true;
+    codegen = true;
+
+    runConformance(
+        "runtime_inlining_native.luau",
+        [](lua_State* L)
+        {
+            setupVectorHelpers(L);
+            setupNativeHelpers(L);
+
+            lua_pushcfunction(
+                L,
+                [](lua_State* L)
+                {
+                    const Proto* inlined = static_cast<const Closure*>(lua_topointer(L, 1))->l.p;
+                    lua_pushboolean(L, inlined->deoptimized != nullptr && inlined->execdata != nullptr);
+                    return 1;
+                },
+                "has_native_inlined_version"
+            );
+            lua_setglobal(L, "has_native_inlined_version");
+        },
+        nullptr,
+        nullptr,
+        nullptr,
+        false,
+        &nativeOpts
+    );
+
+    runtimeInlining = wasInlining;
+    codegen = wasCodegen;
 }
 
 static double runRuntimeInliningLongJump(const std::string& source)
@@ -1481,6 +1540,9 @@ static std::string repeatLine(const char* line, int count)
 
 TEST_CASE("RuntimeInliningLongJump")
 {
+    ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
+    ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true};
+
     const std::string header = "local function target(x) return x + 1 end\n"
                                "local function caller(f, n, c)\n";
     const std::string footer = "  for j = 1, 32 do n = f(n) end\n"
@@ -1507,6 +1569,9 @@ TEST_CASE("RuntimeInliningLongJump")
 // Two modules run in their own global tables. A function that reads a global must keep reading its own module's table.
 TEST_CASE("RuntimeInliningOtherEnvironment")
 {
+    ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
+    ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true};
+
     StateRef globalState(luaL_newstate(), lua_close);
     lua_State* L = globalState.get();
 
@@ -4970,6 +5035,9 @@ static void runClassesFixesConformance(const char* name)
 // Luwu Classes (rfcs/classes): runtime inlining of class methods
 TEST_CASE("RuntimeInliningClassMethods")
 {
+    ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
+    ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true};
+
     bool wasEnabled = runtimeInlining;
     runtimeInlining = true;
     runClassesFixesConformance("runtime_inlining_classes.luwu");

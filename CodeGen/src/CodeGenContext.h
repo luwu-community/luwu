@@ -1,13 +1,16 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #pragma once
 
+#include "Luau/CodeGenOptions.h"
 #include "Luau/SharedCodeAllocator.h"
 
 #include "NativeState.h"
 
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdint.h>
+#include <unordered_map>
 
 namespace Luau
 {
@@ -26,6 +29,13 @@ struct ModuleBindResult
     CodeGenCompilationResult compilationResult = {};
 
     uint32_t functionsBound = 0;
+};
+
+// State a code generation context keeps for each VM that uses it
+struct VmCodeGenData
+{
+    // Options for functions compiled while the program runs
+    CompilationOptions options;
 };
 
 class BaseCodeGenContext
@@ -51,7 +61,9 @@ public:
         size_t codeSize
     ) = 0;
 
-    virtual void onCloseState() noexcept = 0;
+    virtual VmCodeGenData& getVmData(lua_State* mainThread) = 0;
+
+    virtual void onCloseState(lua_State* mainThread) noexcept = 0;
     virtual void onDestroyFunction(void* execdata) noexcept = 0;
 
     CodeAllocator codeAllocator;
@@ -84,11 +96,15 @@ public:
         size_t codeSize
     ) override;
 
-    void onCloseState() noexcept override;
+    VmCodeGenData& getVmData(lua_State* mainThread) override;
+
+    void onCloseState(lua_State* mainThread) noexcept override;
     void onDestroyFunction(void* execdata) noexcept override;
 
 private:
     SharedCodeAllocator sharedAllocator;
+
+    VmCodeGenData vmData;
 };
 
 class SharedCodeGenContext final : public BaseCodeGenContext
@@ -108,11 +124,16 @@ public:
         size_t codeSize
     ) override;
 
-    void onCloseState() noexcept override;
+    VmCodeGenData& getVmData(lua_State* mainThread) override;
+
+    void onCloseState(lua_State* mainThread) noexcept override;
     void onDestroyFunction(void* execdata) noexcept override;
 
 private:
     SharedCodeAllocator sharedAllocator;
+
+    std::mutex vmDataMutex;
+    std::unordered_map<lua_State*, std::unique_ptr<VmCodeGenData>> vmData;
 };
 
 // JIT layout randomization helpers

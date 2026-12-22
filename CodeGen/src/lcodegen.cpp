@@ -15,6 +15,11 @@ void luau_codegen_create(lua_State* L)
     Luau::CodeGen::create(L);
 }
 
+void luau_codegen_enable_runtime_compilation(lua_State* L)
+{
+    Luau::CodeGen::enableRuntimeCompilation(L, Luau::CodeGen::CompilationOptions{});
+}
+
 void luau_codegen_compile(lua_State* L, int idx)
 {
     Luau::CodeGen::CompilationOptions options;

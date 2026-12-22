@@ -5,8 +5,8 @@
         seal tests/classes_fuzz/run.luau --luau build-assert/luwu [--start 1] [--count 100] [--jobs 16] [--work DIR] [--keep] [--no-codegen]
 
     For every seed, gen.luau writes a random class program (a main module plus a required module) and this script
-    runs it with the given `luau` CLI at -O0/-O1/-O2, each interpreted, with --runtime-inlining, with
-    --codegen and with --codegen-cold. Use an assert-enabled build (build-assert/) so internal invariants are checked too.
+    runs it with the given `luau` CLI at -O0/-O1/-O2, each interpreted, with --runtime-inlining,
+    with --codegen, with both, and with --codegen-cold. Use an assert-enabled build (build-assert/) so internal invariants are checked too.
     Pass --no-codegen on a platform without native code generation (e.g. 32-bit Windows) to run only the interpreted
     configs.
 
@@ -58,7 +58,7 @@ type ProblemKind = "CRASH" | "TIMEOUT" | "EXIT" | "INVALID" | "INCOMPLETE" | "VA
 
 type Config = {
     opt: number,
-    mode: "" | "--runtime-inlining" | "--codegen" | "--codegen-cold",
+    mode: "" | "--runtime-inlining" | "--codegen" | "--codegen --runtime-inlining" | "--codegen-cold",
     trustAnnotations: boolean,
     tag: string,
 }
@@ -112,6 +112,7 @@ for opt = 0, 2 do
     table.insert(configs, { opt = opt, mode = "--runtime-inlining", trustAnnotations = false, tag = `O{opt}ri` })
     if withCodegen then
         table.insert(configs, { opt = opt, mode = "--codegen", trustAnnotations = false, tag = `O{opt}cg` })
+        table.insert(configs, { opt = opt, mode = "--codegen --runtime-inlining", trustAnnotations = false, tag = `O{opt}cgri` })
         table.insert(configs, { opt = opt, mode = "--codegen-cold", trustAnnotations = false, tag = `O{opt}cgcold` })
     end
 end
@@ -120,6 +121,7 @@ table.insert(configs, { opt = 2, mode = "", trustAnnotations = true, tag = "O2tr
 table.insert(configs, { opt = 2, mode = "--runtime-inlining", trustAnnotations = true, tag = "O2trustri" })
 if withCodegen then
     table.insert(configs, { opt = 2, mode = "--codegen", trustAnnotations = true, tag = "O2trustcg" })
+    table.insert(configs, { opt = 2, mode = "--codegen --runtime-inlining", trustAnnotations = true, tag = "O2trustcgri" })
     table.insert(configs, { opt = 2, mode = "--codegen-cold", trustAnnotations = true, tag = "O2trustcgcold" })
 end
 
@@ -144,13 +146,15 @@ local function luauArgs(config: Config): { string }
     if config.trustAnnotations then
         flags ..= TRUST_ANNOTATIONS_FLAG
     end
-    if config.mode == "--runtime-inlining" then
+    if string.find(config.mode, "--runtime-inlining", 1, true) then
         flags ..= RUNTIME_INLINING_FLAGS
     end
 
     local list = { `-O{config.opt}`, flags }
     if config.mode ~= "" then
-        table.insert(list, config.mode)
+        for _, option in string.split(config.mode, " ") do
+            table.insert(list, option)
+        end
     end
     table.insert(list, mainFile(config))
     return list

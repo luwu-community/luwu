@@ -115,6 +115,10 @@ struct NativeContext
     const Instruction* (*executeDUPCLOSURE)(lua_State* L, const Instruction* pc, StkId base, TValue* k) = nullptr;
     const Instruction* (*executePREPVARARGS)(lua_State* L, const Instruction* pc, StkId base, TValue* k) = nullptr;
 
+    // Versions of callProlog and callFallback for calls that count towards runtime inlining
+    Closure* (*callPrologRecordHit)(lua_State* L, TValue* ra, StkId argtop, int nresults) = nullptr;
+    Closure* (*callFallbackRecordHit)(lua_State* L, StkId ra, StkId argtop, int nresults) = nullptr;
+
     // Fast call methods, implemented in C
     luau_FastFunction luauF_table[256] = {};
 };

@@ -3340,7 +3340,10 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.mov(x0, rState);
         build.add(x1, rBase, uint16_t(vmRegOp(OP_A(inst)) * sizeof(TValue)));
         build.mov(w3, intOp(OP_C(inst)));
-        build.ldr(x4, mem(rNativeContext, offsetof(NativeContext, callFallback)));
+        if (HAS_OP_D(inst))
+            build.ldr(x4, mem(rNativeContext, offsetof(NativeContext, callFallbackRecordHit)));
+        else
+            build.ldr(x4, mem(rNativeContext, offsetof(NativeContext, callFallback)));
         build.blr(x4);
 
         emitUpdateBase(build);

@@ -1602,6 +1602,10 @@ static void analyzeBytecodeTypesPass(
             case LOP_JUMPXISA:
             case LOP_SETOBJECTMEMBER:
                 break;
+            case LOP_CMPPROTO:
+                // The next call can belong to the body inlined after this guard instead of the NAMECALL
+                knownNextCallResult = LBC_TYPE_ANY;
+                break;
             case LOP_GETOBJECTMEMBER:
             {
                 // Luwu Classes (rfcs/classes): the member's type is unknown here, like GETTABLEKS's result

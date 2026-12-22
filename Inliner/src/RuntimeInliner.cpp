@@ -6,6 +6,7 @@
 #include "Luau/BytecodeGraph.h"
 #include "Luau/BytecodeSlotAllocation.h"
 #include "Luau/BytecodeUtils.h"
+#include "Luau/BytecodeWire.h"
 #include "Luau/Common.h"
 #include "Luau/Sccp.h"
 
@@ -191,6 +192,38 @@ std::optional<CodeData> emitCode(lua_State* L, RuntimeBcFunction& graph, std::ve
     return {res};
 }
 
+bool runsNatively(Proto* p)
+{
+    // a breakpoint or disableNativeExecutionForFunction can leave native code unused
+    return p->execdata != nullptr && p->codeentry != p->code;
+}
+
+// Native code is specialized on the types of arguments and upvalues. Inlining keeps both. The types of locals are left out because
+// they name registers and instructions of the original code.
+void copyArgumentAndUpvalueTypes(lua_State* L, Proto* p, Proto* original)
+{
+    if (original->typeinfo == nullptr)
+        return;
+
+    LUAU_ASSERT(p->numparams == original->numparams && p->nups == original->nups);
+
+    std::string_view info(reinterpret_cast<const char*>(original->typeinfo), original->sizetypeinfo);
+    size_t offset = 0;
+    uint32_t functionTypeSize = readVarInt(info.data(), offset);
+    uint32_t upvalueCount = readVarInt(info.data(), offset);
+    size_t countsSize = offset;
+    readVarInt(info.data(), offset); // number of locals
+
+    std::string types(info.substr(0, countsSize));
+    types += '\0'; // no locals
+    types += info.substr(offset, functionTypeSize + upvalueCount);
+
+    p->typeinfo = luaM_newarray(L, types.size(), uint8_t, p->memcat);
+    p->sizetypeinfo = int(types.size());
+    memcpy(p->typeinfo, types.data(), types.size());
+}
+
+// Returns null when the caller has native code and the new version could not be compiled.
 Proto* createInlinedProto(lua_State* L, Proto* caller, Proto* target, RuntimeBcFunction& graph, CodeData& codeData)
 {
     Proto* p = luaF_newproto(L);
@@ -259,6 +292,11 @@ Proto* createInlinedProto(lua_State* L, Proto* caller, Proto* target, RuntimeBcF
             LUAU_ASSERT(!"unknown feedback slot kind");
         }
     }
+
+    copyArgumentAndUpvalueTypes(L, p, caller);
+
+    if (runsNatively(caller) && !L->global->ecb.compileinlined(L, p))
+        return nullptr;
 
     p->deoptimized = caller;
     caller->optimized = p;
@@ -505,6 +543,11 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
     // Luwu: a function that has had a breakpoint has LOP_BREAK in its code, which the graph parser can't read. Upstream records
     // this in Proto::execflags, which Luwu doesn't have.
     if (callerProto->debuginsn != nullptr || targetProto->debuginsn != nullptr)
+        return nullptr;
+
+    // The inlined version runs the way the caller does. Interpreting a native target there would be slower than calling it, and a
+    // native caller needs a host that lets its new version be compiled.
+    if (runsNatively(callerProto) ? L->global->ecb.compileinlined == nullptr : runsNatively(targetProto))
         return nullptr;
 
     if (!hasSameClassAccessWhenInlined(caller, targetProto))

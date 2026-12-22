@@ -871,6 +871,7 @@ enum class IrCmd : uint8_t
     // A: Rn (function, followed by arguments)
     // B: int (argument count or -1 to use all arguments up to stack top)
     // C: int (result count or -1 to preserve all results and adjust stack top)
+    // D: int (optional, 1 when the call counts towards runtime inlining)
     // Note: return values are placed starting from Rn specified in 'A'
     CALL,
 
@@ -1584,6 +1585,7 @@ struct IrFunction
     LoweringStats* stats = nullptr;
 
     bool recordCounters = false; // Taken from CompilationOptions for easy access
+    bool recordCallHits = false; // Calls with a feedback slot count towards runtime inlining
 
     uint64_t jitRngState = 0; // PCG32 state for NOP padding; seeded per-function in lowerFunction
 

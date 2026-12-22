@@ -97,6 +97,9 @@ void initFunctions(NativeContext& context)
 
     context.callFallback = callFallback;
 
+    context.callPrologRecordHit = callPrologRecordHit;
+    context.callFallbackRecordHit = callFallbackRecordHit;
+
     context.executeGETGLOBAL = executeGETGLOBAL;
     context.executeSETGLOBAL = executeSETGLOBAL;
     context.executeGETTABLEKS = executeGETTABLEKS;

@@ -2178,14 +2178,18 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
 
     BytecodeTypes bcTypes = build.function.getBytecodeTypesAt(pcpos);
 
+    // Host hooks replace the method lookup and its call together. After runtime inlining a CMPPROTO guard sits between the two.
+    LuauOpcode nextOp = LuauOpcode(LUAU_INSN_OP(pc[2]));
+    bool isCallNext = nextOp == LOP_CALL || nextOp == LOP_CALLFB;
+    CODEGEN_ASSERT(isCallNext || nextOp == LOP_CMPPROTO);
+
     if (bcTypes.a == LBC_TYPE_VECTOR)
     {
         build.loadAndCheckTag(build.vmReg(rb), LUA_TVECTOR, build.vmExit(pcpos));
 
-        if (build.hostHooks.vectorNamecall)
+        if (build.hostHooks.vectorNamecall && isCallNext)
         {
             Instruction call = pc[2];
-            CODEGEN_ASSERT(LUAU_INSN_OP(call) == LOP_CALLFB || LUAU_INSN_OP(call) == LOP_CALL);
 
             int callra = LUAU_INSN_A(call);
             int nparams = LUAU_INSN_B(call) - 1;
@@ -2206,10 +2210,9 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
     {
         build.loadAndCheckTag(build.vmReg(rb), LUA_TUSERDATA, build.vmExit(pcpos));
 
-        if (build.hostHooks.userdataNamecall)
+        if (build.hostHooks.userdataNamecall && isCallNext)
         {
             Instruction call = pc[2];
-            CODEGEN_ASSERT(LUAU_INSN_OP(call) == LOP_CALLFB || LUAU_INSN_OP(call) == LOP_CALL);
 
             int callra = LUAU_INSN_A(call);
             int nparams = LUAU_INSN_B(call) - 1;

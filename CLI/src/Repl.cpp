@@ -211,6 +211,9 @@ void setupState(lua_State* L)
     if (runtimeInlining)
         Luau::RuntimeInliner::setup(L);
 
+    if (codegen && runtimeInlining)
+        Luau::CodeGen::enableRuntimeCompilation(L, Luau::CodeGen::CompilationOptions{});
+
     luaL_openlibs(L);
 
     static const luaL_Reg funcs[] = {

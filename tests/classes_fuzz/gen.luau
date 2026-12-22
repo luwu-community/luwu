@@ -579,11 +579,11 @@ local function generate(seed: number): (string, string)
                     "end",
                     "local callers = { caller }",
                     `local o = {make}`,
+                    `local other = {rng.pick({ `{r2}.make()`, `{r2}.make()`, "legacy", "tbl", "nil" })}`,
                     "local last",
                     "for i = 1, 6 do",
                     "    last = callers[i % 1 + 1](o)",
                     "end",
-                    `local other = {rng.pick({ `{r2}.make()`, `{r2}.make()`, "legacy", "tbl", "nil" })}`,
                     "local reached, result = pcall(callers[1], other)",
                     "return last, if reached then result else 'raised'",
                 }, isSketchy(c, m.name))
