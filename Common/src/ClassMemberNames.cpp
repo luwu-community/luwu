@@ -9,7 +9,8 @@ namespace Luau
 namespace
 {
 
-const uint8_t kBoth = ClassMemberName_InClasses | ClassMemberName_InTraits;
+// Luwu Tags (rfcs/tags.md): tag classes take what classes take, except where an entry says otherwise
+const uint8_t kBoth = ClassMemberName_InClasses | ClassMemberName_InTraits | ClassMemberName_InTags;
 const uint8_t kNoPlacement = 0;
 const uint8_t kAnyPlacement = (1 << int(ClassMemberNamePlacement::Shared)) | (1 << int(ClassMemberNamePlacement::Static)) |
                               (1 << int(ClassMemberNamePlacement::TraitOnly));
@@ -17,19 +18,24 @@ const uint8_t kTraitOnly = 1 << int(ClassMemberNamePlacement::TraitOnly);
 const uint8_t kStaticOrTraitOnly = (1 << int(ClassMemberNamePlacement::Static)) | kTraitOnly;
 
 const ClassMemberName kNames[] = {
-    // A trait's `__init` is the constructor it expects, which implementing classes write themselves
-    {"__init", ClassMemberNameKind::Constructor, kBoth, ClassMemberNamePlacement::Shared, kTraitOnly, true, "(self)", ClassMemberNameReturn::Nothing, false, ClassMemberNameAccess::Any},
+    // A trait's `__init` is the constructor it expects, which implementing classes write themselves. Luwu Tags
+    // (rfcs/tags.md): a tag class constructs with `__wrap` instead, since a tag has no object for `self` to be.
+    {"__init", ClassMemberNameKind::Constructor, ClassMemberName_InClasses | ClassMemberName_InTraits, ClassMemberNamePlacement::Shared, kTraitOnly, true, "(self)", ClassMemberNameReturn::Nothing, false, ClassMemberNameAccess::Any},
 
     // A trait's factory, and its hook for each implementing class. Both run on the trait, never on an object.
     {"__create", ClassMemberNameKind::TraitHook, ClassMemberName_InTraits, ClassMemberNamePlacement::TraitOnly, kTraitOnly, true, "(...)", ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
     {"__implemented", ClassMemberNameKind::TraitHook, ClassMemberName_InTraits, ClassMemberNamePlacement::TraitOnly, kTraitOnly, true, "(cls)", ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
+
+    // Luwu Tags (rfcs/tags.md): `Color(r, g, b)` calls `__wrap(r, g, b)` and makes a tag holding what it returns
+    {"__wrap", ClassMemberNameKind::TagFactory, ClassMemberName_InTags, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(...)", ClassMemberNameReturn::Value, false, ClassMemberNameAccess::Public},
 
     // The VM finds a metamethod on the object's class by name, so it's always shared. A metamethod can also be the class
     // value's (`static`, taking `Self`) or the trait value's (`own`), which the VM finds on that value the same way, except
     // `__call`: calling a class value constructs it, and calling a trait value runs its `__create`. Operators are public.
     // Outside its class, `tostring` ignores a private `__tostring` and gives the default text.
     {"__tostring", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self): string", ClassMemberNameReturn::String, true, ClassMemberNameAccess::Any},
-    {"__eq", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self, other): boolean", ClassMemberNameReturn::Boolean, true, ClassMemberNameAccess::Public},
+    // Luwu Tags (rfcs/tags.md): tags compare by declaration and payload, as table keys do, so they take no `__eq`
+    {"__eq", ClassMemberNameKind::Metamethod, ClassMemberName_InClasses | ClassMemberName_InTraits, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self, other): boolean", ClassMemberNameReturn::Boolean, true, ClassMemberNameAccess::Public},
     {"__lt", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self, other): boolean", ClassMemberNameReturn::Boolean, true, ClassMemberNameAccess::Public},
     {"__le", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self, other): boolean", ClassMemberNameReturn::Boolean, true, ClassMemberNameAccess::Public},
     {"__len", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self): number", ClassMemberNameReturn::Number, true, ClassMemberNameAccess::Public},
@@ -77,8 +83,8 @@ const ClassMemberName kNames[] = {
 
     // What the compiler writes: a class's computed field defaults and its trait initialization without an `__init`, and a
     // trait's initializer and `needs` list. A trait's are the VM's, which implementing classes don't get.
-    {"__defaults", ClassMemberNameKind::Internal, ClassMemberName_InClasses, ClassMemberNamePlacement::Shared, kNoPlacement, false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
-    {"__implements", ClassMemberNameKind::Internal, ClassMemberName_InClasses, ClassMemberNamePlacement::Shared, kNoPlacement, false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
+    {"__defaults", ClassMemberNameKind::Internal, ClassMemberName_InClasses | ClassMemberName_InTags, ClassMemberNamePlacement::Shared, kNoPlacement, false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
+    {"__implements", ClassMemberNameKind::Internal, ClassMemberName_InClasses | ClassMemberName_InTags, ClassMemberNamePlacement::Shared, kNoPlacement, false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
     {"__traitinit", ClassMemberNameKind::Internal, ClassMemberName_InTraits, ClassMemberNamePlacement::Shared, kNoPlacement, true, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
     {"__needs", ClassMemberNameKind::Internal, ClassMemberName_InTraits, ClassMemberNamePlacement::Shared, kNoPlacement, true, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
 };

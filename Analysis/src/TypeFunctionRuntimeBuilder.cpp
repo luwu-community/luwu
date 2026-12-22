@@ -13,6 +13,7 @@
 #include "Luau/TypeArena.h"
 #include "Luau/TypeFwd.h"
 #include "Luau/TypeFunctionRuntime.h"
+#include "Luau/TypeUtils.h"
 #include "Luau/TypePack.h"
 #include "Luau/TypeOrPack.h"
 #include "Luau/ToString.h"
@@ -599,15 +600,17 @@ private:
     void serializeChildren(const ExternType* c1, TypeFunctionExternType* c2)
     {
         // Luwu Classes (rfcs/classes): a type function sees a class's or trait's members as code outside it does. Private
-        // members are left out, and so are the constructor and a trait's hooks (`__init`, `__create`): they aren't part of the type,
+        // members are left out, and so are the constructors and a trait's hooks (`__init`, `__wrap`, `__create`): they aren't part of the type,
         // and a generic class's `__init` is generic over the class's generics, which the type it would make has lost.
         const NotNull<BuiltinTypes> builtins = state->ctx->builtins;
-        const bool isUserNominal = c1->root == builtins->objectType || c1->root == builtins->classType || c1->root == builtins->traitType;
+        const bool isUserNominal =
+            c1->root && (isMadeByClassRoot(builtins, *c1->root) || c1->root == builtins->classType || c1->root == builtins->traitType);
 
         for (const auto& [k, p] : c1->props())
         {
             const ClassMemberName* special = findClassMemberName(k.c_str());
-            const bool constructs = special && (special->kind == ClassMemberNameKind::Constructor || special->kind == ClassMemberNameKind::TraitHook);
+            const bool constructs = special && (special->kind == ClassMemberNameKind::Constructor || special->kind == ClassMemberNameKind::TraitHook ||
+                                                    special->kind == ClassMemberNameKind::TagFactory);
             const bool hiddenFromOutside = p.isPrivate || constructs;
             if (isUserNominal && hiddenFromOutside)
                 continue;
