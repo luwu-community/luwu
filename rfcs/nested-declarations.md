@@ -275,8 +275,8 @@ with a type or another modifier: `variant: Kind`, `const associated = 1`.
 **Nothing outside an enum can implement it.** A class that writes `implements Shape` and a trait that writes `needs Shape`
 are errors in the parser when the enum is in the same declaration, in the type checker, and at runtime when the class
 statement runs. That covers a class nested in an associated class of the enum too: only the enum's direct variants
-implement it. A variant trait of an enum is sealed as well, because a class implementing it would implement the enum. A
-variant trait of a plain trait stays open. You can check membership with `implements` or `class.parent`:
+implement it. A trait that is a variant of the enum stays open: any class can implement it, and implements the enum through
+it. You can use that to group marker traits in an enum. You can check membership with `implements` or `class.parent`:
 `x implements Shape` is true for every variant's objects, and `class.parent(Shape.Circle) == Shape`.
 
 The parser puts the enum first in a variant's `implements` list, or in its `needs` list for a variant trait or enum.

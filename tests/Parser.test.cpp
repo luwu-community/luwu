@@ -11019,9 +11019,12 @@ TEST_CASE_FIXTURE(Fixture, "enum_and_variant_errors")
         "enum E\n    associated class A\n        class B implements E end\n    end\nend",
         "'B' can't implement enum 'E': only the variants declared in its body can"
     );
+    // a trait that is a variant of an enum can be implemented by any class, but the enum itself can't
+    CHECK(parse("enum E\n    variant trait V\n        class X implements E.V end\n    end\nend"));
+    CHECK(parse("trait T\n    associated enum Markers\n        trait Ready end\n    end\n    variant class A implements T.Markers.Ready end\nend"));
     matchParseError(
-        "enum E\n    variant trait V\n        class X implements E.V end\n    end\nend",
-        "Make 'X' a variant instead: only the variants declared in trait 'V' can implement it"
+        "trait T\n    associated enum Markers\n        trait Ready end\n    end\n    variant class A implements T.Markers end\nend",
+        "'A' can't implement enum 'Markers': only the variants declared in its body can"
     );
     matchParseError("enum E variant associated class A end end", "Remove 'associated': this member is already 'variant'");
     matchParseError("enum E own variant const Short = class A end end", "Write 'variant own const' instead: " + std::string("modifiers go in the order expect, 'class to implement' or 'trait to implement', public or private, variant or associated, scoped, shared, static or own, final, const"));
