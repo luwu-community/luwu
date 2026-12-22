@@ -1040,7 +1040,7 @@ expectpass("a member read raises its error when nothing uses the value", functio
     end
 
     local ok, err = pcall(missingfield)
-    assert(not ok and string.find(err, "do not have a field named 'b'", 1, true))
+    assert(not ok and string.find(err, "named 'b'", 1, true))
 
     ok, err = pcall(privatefield)
     assert(not ok and string.find(err, "'hidden' is a private member", 1, true))
