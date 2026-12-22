@@ -1371,7 +1371,7 @@ const char* AstStatClass::kindName() const
         return "enum";
     // Luwu Tags (rfcs/tags.md)
     if (tagKind != AstTagKind::None)
-        return tagKind == AstTagKind::Bodyless ? "tag" : "tag class";
+        return tagKind == AstTagKind::Bodyless || isTagShorthand ? "tag" : "tag class";
     return isTrait ? "trait" : "class";
 }
 
@@ -1464,6 +1464,40 @@ AstClassMemberPlacement classMemberPlacementIn(bool isTrait, AstClassMemberPlace
     if (!isTrait && placement == AstClassMemberPlacement::TraitOnly)
         return AstClassMemberPlacement::Static;
     return placement;
+}
+
+bool isInlineIntegerConstant(const AstExprConstantInteger* literal, bool negated)
+{
+    bool negatedUnsigned = negated && isUnsignedIntegerMode(IntegerMode(literal->mode));
+    return literal->parseResult != ConstantNumberParseResult::HeapInteger && !negatedUnsigned;
+}
+
+bool isConstantClassDefault(AstExpr* expr)
+{
+    while (AstExprGroup* group = expr->as<AstExprGroup>())
+        expr = group->expr;
+
+    if (expr->is<AstExprConstantNil>() || expr->is<AstExprConstantBool>() || expr->is<AstExprConstantNumber>() ||
+        expr->is<AstExprConstantString>())
+        return true;
+
+    if (AstExprConstantInteger* literal = expr->as<AstExprConstantInteger>())
+        return isInlineIntegerConstant(literal, /* negated= */ false);
+
+    // `-1` parses as a unary op over a literal. Numeric literals only: `-"5"` is coerced and `-true`
+    // raises when the code runs. Neither is a constant the class can hold.
+    if (AstExprUnary* unary = expr->as<AstExprUnary>(); unary && unary->op == AstExprUnary::Op::Minus)
+    {
+        AstExpr* operand = unary->expr;
+
+        while (AstExprGroup* group = operand->as<AstExprGroup>())
+            operand = group->expr;
+
+        AstExprConstantInteger* literal = operand->as<AstExprConstantInteger>();
+        return operand->is<AstExprConstantNumber>() || (literal && isInlineIntegerConstant(literal, /* negated= */ true));
+    }
+
+    return false;
 }
 
 bool hasSelfParameter(const AstExprFunction& fn)

@@ -6171,10 +6171,14 @@ class Foo
     tag Other
     function bar(self)
     end
+    tag Wins(count: number)
+        function baz(self)
+        end
 end
 )");
 
-    REQUIRE(1 == result.warnings.size());
+    REQUIRE(2 == result.warnings.size());
+    CHECK_EQ(result.warnings[1].text, "Did you mean to make 'Wins' a tag class?");
     CHECK_EQ(result.warnings[0].code, LintWarning::Code_MisleadingIndentation);
     CHECK_EQ(result.warnings[0].text, "Did you mean to make 'Name' a tag class?");
     CHECK_EQ(result.warnings[0].location.begin.line, 2);

@@ -2398,6 +2398,7 @@ TEST_CASE("tag_round_trip")
         {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuTags, true},
         {FFlag::LuauExportValueSyntax, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     std::string code = R"(
@@ -2410,6 +2411,16 @@ export tag class Wins(count: number)
 end
 tag Cats, Dogs
 tag Birds, Fish implements Named
+tag Losses(count: number);
+export tag Draws(count: number) implements Named
+class Status
+    tag Start(date: number)
+    tag Paused, Cancelled
+end
+local function f()
+    tag Step(n: number)
+    return Step
+end
 tag class Meters(value: number)
     function add(self, other: Meters): Meters
         return Meters(self.value + other.value)

@@ -141,6 +141,13 @@ struct ValueFacts
             return;
         }
 
+        // Luwu Tags (rfcs/tags.md): code reads a tag declared in a function or block through its local, not by name
+        if (decl->isLocalTag)
+        {
+            (void)variables[decl->name];
+            return;
+        }
+
         // Unlike AstStatLocalFunction, we don't mark this local written just for existing --
         // a class's own hoisting placeholder write is not a real mutation (see
         // Compiler::classLocalFinalized). Only a genuine reassignment via AstStatAssign/

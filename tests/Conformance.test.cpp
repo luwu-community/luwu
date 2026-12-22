@@ -3285,6 +3285,46 @@ TEST_CASE("ApiType")
 }
 
 // Luwu Tags (rfcs/tags.md): the representation, through the C API
+// Luwu Tags (rfcs/tags.md): lua_newobject builds tags from a tag class declared in a function
+TEST_CASE("ApiConstructsLocalTags")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = R"(
+        local function f()
+            tag Step(n: number = 5)
+            return Step, Step(7)
+        end
+        return f()
+    )";
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    REQUIRE(luau_load(L, "=localtag", bytecode, bytecodeSize, 0) == 0);
+    free(bytecode);
+    REQUIRE(lua_pcall(L, 0, 2, 0) == LUA_OK);
+
+    lua_pushvalue(L, 1);
+    lua_pushnumber(L, 7);
+    lua_newobject(L, 3);
+    CHECK(lua_istag(L, -1));
+    CHECK(lua_rawequal(L, -1, 2));
+
+    // without an argument the field takes its default
+    lua_pushvalue(L, 1);
+    lua_newobject(L, 4);
+    CHECK(lua_gettop(L) == 4);
+    CHECK(strcmp(luaL_tolstring(L, -1, NULL), "Step(5)") == 0);
+}
+
 TEST_CASE("ApiTags")
 {
     StateRef globalState(luaL_newstate(), lua_close);

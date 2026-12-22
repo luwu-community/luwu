@@ -11170,8 +11170,12 @@ TEST_CASE_FIXTURE(Fixture, "tag_declaration_errors")
     CHECK(tryParse("tag Wins implements Thing, Other").errors.empty());
     CHECK(onlyError("tag Wins implements Thing(1)").find("Tags can't pass trait arguments") == 0);
     CHECK(onlyError("do\n    tag Wins implements Thing\nend").find("Move tag 'Wins' to the top level of the file") == 0);
-    CHECK(onlyError("tag Cats, Dogs(n: number)").find("A tag class can't be part of a comma list") == 0);
-    CHECK_EQ(onlyError("tag Meters(value: number) end"), "Write 'tag class Meters' here: a tag with a field is made by a tag class");
+    CHECK(onlyError("tag Cats, Dogs(n: number)").find("Declare 'tag Dogs(...)' on a separate line") == 0);
+    CHECK(onlyError("tag Cats(n: number), Dogs, Birds(n: number)").find("Declare 'tag Cats(...)' on a separate line") == 0);
+    CHECK(onlyError("tag Point(x: number, y: number)").find("A tag holds at most one field") == 0);
+    CHECK(onlyError("tag Ping()").find("Write 'tag Ping' without parentheses") == 0);
+    CHECK(onlyError("tag Pin private (digits: number)").find("Write 'tag class Pin' here") == 0);
+    CHECK(onlyError("tag Pin private (digits: number) end").find("Write 'tag class Pin' here") == 0);
     CHECK_EQ(onlyError("tag class Ping() end"), "Write 'tag Ping' instead: a tag class without a field can only make one value");
     CHECK_EQ(onlyError("tag class Ping end"), "Write 'tag Ping' instead: a tag class without a field can only make one value");
 
@@ -11272,6 +11276,166 @@ end)");
     ParseResult other = tryParse("tag Name\nlocal x = 1\nend");
     REQUIRE_EQ(other.errors.size(), 1);
     CHECK(other.errors[0].getMessage().find("Expected <eof>") == 0);
+}
+
+TEST_CASE_FIXTURE(Fixture, "tag_shorthand_parses")
+{
+    ScopedFastFlag _[7]{
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    AstStatBlock* block = parse(R"(
+        trait Named end
+        tag Wins(count: number)
+        export tag Losses(count: number)
+        tag Box<T>(value: T) implements Named
+        function after() end
+        enum Status
+            variant tag Start(date: number)
+            variant tag Idle
+            associated tag Note(text: string)
+            function f(self) end
+        end
+        local function f()
+            tag Step(n: number = -1)
+            do tag Inner(n: number) end
+            return Step
+        end
+    )");
+
+    REQUIRE_EQ(block->body.size, 7);
+    for (size_t i = 1; i < 4; i++)
+    {
+        AstStatClass* tag = block->body.data[i]->as<AstStatClass>();
+        REQUIRE(tag);
+        CHECK(tag->tagKind == AstTagKind::Class);
+        CHECK(tag->isTagShorthand);
+        CHECK(!tag->isLocalTag);
+        CHECK(tag->hasEnd);
+        REQUIRE(tag->primaryConstructor);
+        CHECK(tag->primaryConstructor->argsQualifiers.data[0].isConst);
+    }
+    CHECK(block->body.data[2]->as<AstStatClass>()->exported);
+    CHECK_EQ(block->body.data[1]->location, Location({2, 8}, {2, 31}));
+    CHECK(block->body.data[4]->is<AstStatFunction>());
+
+    AstStatClass* status = block->body.data[5]->as<AstStatClass>();
+    REQUIRE(status);
+    REQUIRE_EQ(status->nestedDeclarations.size, 3);
+    CHECK(status->nestedDeclarations.data[0].classDecl->variantOf == status);
+    CHECK(status->nestedDeclarations.data[2].classDecl->variantOf == nullptr);
+    CHECK_EQ(status->members.size, 1);
+
+    AstStatLocalFunction* function = block->body.data[6]->as<AstStatLocalFunction>();
+    REQUIRE(function);
+    AstStatClass* step = function->func->body->body.data[0]->as<AstStatClass>();
+    REQUIRE(step);
+    CHECK(step->isLocalTag);
+
+    // code after it is the enclosing body's, however it's laid out
+    for (const char* source : {
+             "tag Wins(count: number)\n    function f() end\n",
+             "tag Wins(count: number)\n    function f()\n        g()\nend\n",
+             "enum E\n    tag A(x: number)\n        function f(self) end\nend\n",
+             "enum E\n    tag A(x: number)\n        function f(self) end\n    end\nlocal x = 1\n",
+             "enum E\ntag A(x: number)\n    function f(self) end\nend\n",
+             "enum E\n    tag A(x: number) end\nlocal x = 1\n",
+             "enum E tag A(x: number) end\n",
+             "do\n    tag A(x: number) end\nlocal x = 1\n",
+             "do\ndo\ntag A(x: number) end\nend\n",
+             "f(function()\n    tag A(x: number) end)\n",
+         })
+    {
+        CHECK_MESSAGE(tryParse(source).errors.empty(), source);
+    }
+}
+
+// Luwu Tags (rfcs/tags.md): a body or an `end` written after the shorthand is reported once, and the file around it parses
+TEST_CASE_FIXTURE(Fixture, "tag_shorthand_with_a_body_recovers")
+{
+    ScopedFastFlag _[4]{
+        {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}
+    };
+
+    const std::string body = "Write 'tag class Wins(...)' here to give the tag a body: 'tag Wins(...)' ends at its ')'";
+    const std::string extraEnd = "Remove this 'end': 'tag Wins(...)' has no body and ends at its ')'";
+
+    auto parseWithError = [&](const std::string& code, const std::string& message, size_t statements) -> AstStatBlock*
+    {
+        ParseResult result = tryParse(code);
+        REQUIRE_MESSAGE(result.errors.size() == 1, code);
+        CHECK_EQ(result.errors[0].getMessage(), message);
+        REQUIRE(result.root);
+        CHECK_EQ(result.root->body.size, statements);
+        return result.root;
+    };
+
+    AstStatBlock* top = parseWithError(
+        "tag Wins(count: number)\n    function a(self)\n        if a then return 1 end\n    end\n    static function b() return 1 end\nend\nlocal x = 1",
+        body,
+        2
+    );
+    AstStatClass* wins = top->body.data[0]->as<AstStatClass>();
+    REQUIRE(wins);
+    CHECK(!wins->isTagShorthand);
+    CHECK_EQ(wins->members.size, 2);
+
+    AstStatBlock* nested = parseWithError(
+        "enum E\n    tag Wins(count: number)\n        function a(self) end\n    end\n    tag B\n    tag C(x: number)\nend\nlocal x = 1", body, 2
+    );
+    AstStatClass* e = nested->body.data[0]->as<AstStatClass>();
+    REQUIRE(e);
+    CHECK_EQ(e->nestedDeclarations.size, 3);
+
+    // as the last declaration of the enum
+    parseWithError("enum E\n    tag Wins(count: number)\n        function a(self) end\n    end\nend\nlocal x = 1", body, 2);
+
+    parseWithError("tag Wins(count: number) end\nlocal x = 1", extraEnd, 2);
+    parseWithError("tag Wins(count: number)\nend\nlocal x = 1", extraEnd, 2);
+    AstStatBlock* oldSyntax = parseWithError("enum E\n    tag Wins(count: number) end\n    tag B\nend\nlocal x = 1", extraEnd, 2);
+    CHECK_EQ(oldSyntax->body.data[0]->as<AstStatClass>()->nestedDeclarations.size, 2);
+    parseWithError("local function f()\n    tag Wins(count: number) end\n    return Wins\nend\nlocal x = 1", extraEnd, 2);
+
+    parseWithError(
+        "local function f()\n    tag Wins(count: number)\n        function a(self) end\n    end\n    return 1\nend\nlocal x = 1",
+        "Move tag 'Wins' to the top level of the file and write 'tag class Wins(...)' to give the tag a body: a tag in a function or block can't "
+        "have one",
+        2
+    );
+}
+
+// Luwu Tags (rfcs/tags.md): the default of a tag declared in a function can't be a value that a call computes
+TEST_CASE_FIXTURE(Fixture, "tag_defaults_in_functions_are_constants")
+{
+    ScopedFastFlag _[4]{
+        {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuDefaultArguments, true}
+    };
+
+    auto errorFor = [&](const std::string& defaultValue) -> std::string
+    {
+        ParseResult result =
+            tryParse("local outer = 1\nlocal function f(limit)\n    tag Wins(count: unknown = " + defaultValue + ")\n    return Wins\nend");
+        REQUIRE_MESSAGE(result.errors.size() <= 1, defaultValue);
+        return result.errors.empty() ? "" : result.errors[0].getMessage();
+    };
+
+    for (const char* constant : {"4", "-4", "\"x\"", "true", "nil", "(1)"})
+        CHECK_EQ(errorFor(constant), "");
+
+    CHECK(errorFor("limit").find("Pass 'limit' as an argument to 'Wins' and remove the default of 'count'") == 0);
+    CHECK(errorFor("outer").find("Pass 'outer' as an argument to 'Wins'") == 0);
+    CHECK(errorFor("{ limit + 1 }").find("Pass 'limit' as an argument to 'Wins'") == 0);
+    CHECK(errorFor("{}").find("Write a constant as the default of 'count', or move tag 'Wins' to the top level") == 0);
+    CHECK(errorFor("os.clock()").find("Write a constant as the default of 'count'") == 0);
+
+    // at the top level a default is computed for each tag
+    CHECK(tryParse("local outer = 1\ntag Wins(count: unknown = { outer })").errors.empty());
 }
 
 TEST_CASE_FIXTURE(Fixture, "tag_class_trait_arguments_are_refused")
@@ -11764,7 +11928,7 @@ TEST_CASE_FIXTURE(Fixture, "deeply_nested_tag_declarations_hit_the_recursion_lim
     // each nested tag class is indented one column more than the one it's in
     std::string code;
     for (int i = 0; i < 20; i++)
-        code += std::string(i, ' ') + "tag S" + std::to_string(i) + "(x: number)\n";
+        code += std::string(i, ' ') + "tag class S" + std::to_string(i) + "(x: number)\n";
     for (int i = 19; i >= 0; i--)
         code += std::string(i, ' ') + "end\n";
 

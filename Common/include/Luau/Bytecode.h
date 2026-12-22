@@ -762,7 +762,8 @@ enum LuauBytecodeTag
     LBC_CONSTANT_INTEGER_HEAP,
     // Luwu Tags (rfcs/tags.md): a bodyless tag: its name, as a string table index, then 0 to declare the tag. A
     // declaration compiled into several functions is declared once: its other constants give the declaring function's
-    // id + 1 and that constant's index instead of 0. WIP bytecode only.
+    // id + 1 and that constant's index instead of 0. The declaring constant may also be the LBC_CONSTANT_CLASS_SHAPE of a
+    // tag class declared in a function or block. WIP bytecode only.
     LBC_CONSTANT_TAG,
 
     /** WARNING: This must always be last. */

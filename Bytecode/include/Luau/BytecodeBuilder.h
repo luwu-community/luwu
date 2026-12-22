@@ -102,6 +102,11 @@ public:
 
     int16_t addChildFunction(uint32_t fid);
     int32_t addClassShape(ClassShape shape);
+    // Luwu Tags (rfcs/tags.md): the shape of a tag class that is complete once it's loaded, as the constant that declares
+    // `declaration`. Later constants of the declaration come from addConstantTag.
+    int32_t addTagClassShape(ClassShape shape, uint32_t declaration);
+    // Luwu Tags (rfcs/tags.md): whether a constant declares `declaration` already
+    bool hasTagDeclaration(uint32_t declaration) const;
 
     void emitABC(LuauOpcode op, uint8_t a, uint8_t b, uint8_t c);
     void emitAD(LuauOpcode op, uint8_t a, int16_t d);

@@ -22,6 +22,35 @@ const function tick_of(n: unknown)
     return Tick(n)
 end
 
+-- A tag class declared in a function lives as long as its values. Calling the function allocates nothing.
+do
+    const function make_local()
+        return loadstring([[
+            return function(n)
+                tag Local(n: unknown)
+                return Local(n)
+            end
+        ]])()
+    end
+
+    const kept_local = make_local()({ "payload" })
+    collectgarbage()
+    validate_gc()
+    assert(kept_local.n[1] == "payload" and tostring(class.of(kept_local)) ~= "nil")
+
+    const make = make_local()
+    make(1)
+    collectgarbage()
+    collectgarbage("stop")
+    const start = collectgarbage("count")
+    for i = 1, 1000 do
+        make(i)
+    end
+    const allocated = collectgarbage("count") - start
+    collectgarbage("restart")
+    assert(allocated < 1, `1000 calls allocated {allocated} KB`)
+end
+
 -- Values outlive the chunk that declared them, in plain and weak tables
 const kept = {}
 const weak = setmetatable({}, { __mode = "kv" })
