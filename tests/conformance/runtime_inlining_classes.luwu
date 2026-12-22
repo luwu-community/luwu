@@ -1,5 +1,5 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
-print("testing the JIT inliner with class methods")
+print("testing runtime inlining with class methods")
 
 -- Each call site runs more often than the inliner's hit threshold. The VM checks `self`, private access and const writes
 -- against the class that owns the running function, and an inlined method runs as part of its caller.

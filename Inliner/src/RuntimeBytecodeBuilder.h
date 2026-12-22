@@ -12,7 +12,7 @@
 
 namespace Luau
 {
-namespace JitInliner
+namespace RuntimeInliner
 {
 
 struct CodeData
@@ -230,5 +230,5 @@ struct RuntimeBytecodeBuilder : public BytecodeBuilder
     }
 };
 
-} // namespace JitInliner
+} // namespace RuntimeInliner
 } // namespace Luau

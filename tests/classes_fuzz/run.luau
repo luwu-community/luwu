@@ -5,9 +5,10 @@
         seal tests/classes_fuzz/run.luau --luau build-assert/luwu [--start 1] [--count 100] [--jobs 16] [--work DIR] [--keep] [--no-codegen]
 
     For every seed, gen.luau writes a random class program (a main module plus a required module) and this script
-    runs it with the given `luau` CLI at -O0/-O1/-O2, each interpreted, with --codegen and with --codegen-cold. Use an
-    assert-enabled build (build-assert/) so internal invariants are checked too. Pass --no-codegen on a platform
-    without native code generation (e.g. 32-bit Windows) to run only the interpreted configs.
+    runs it with the given `luau` CLI at -O0/-O1/-O2, each interpreted, with --runtime-inlining, with
+    --codegen and with --codegen-cold. Use an assert-enabled build (build-assert/) so internal invariants are checked too.
+    Pass --no-codegen on a platform without native code generation (e.g. 32-bit Windows) to run only the interpreted
+    configs.
 
     Reported problems:
       CRASH        the process died from a signal or dumped core (asserts land here)
@@ -43,6 +44,8 @@ const FLAGS = "--fflags="
 -- and this flag decides whether that directive counts. It only changes O2, where inlining runs, so it is a
 -- variant of the O2 configs rather than a second copy of the whole matrix.
 const TRUST_ANNOTATIONS_FLAG = ",DebugLuwuCompilerTrustsTypeAnnotations=true"
+-- Inlining a call the second time it runs, instead of the 32nd, reaches runtime inlining in short programs.
+const RUNTIME_INLINING_FLAGS = ",LuauInlineHitsThreshold=2,LuauBytecodeFold=true,LuauBytecodeSlotAlloc=true"
 const RUN_TIMEOUT_SECONDS = 60
 -- how long to wait for the output of a program that already exited: reads return as soon as the reader threads reach the
 -- end of the pipes, so this only bounds a pipe something else still holds open
@@ -55,7 +58,7 @@ type ProblemKind = "CRASH" | "TIMEOUT" | "EXIT" | "INVALID" | "INCOMPLETE" | "VA
 
 type Config = {
     opt: number,
-    mode: "" | "--codegen" | "--codegen-cold",
+    mode: "" | "--runtime-inlining" | "--codegen" | "--codegen-cold",
     trustAnnotations: boolean,
     tag: string,
 }
@@ -106,6 +109,7 @@ const withCodegen = parsed.flags["--no-codegen"] ~= true
 const configs: { Config } = {}
 for opt = 0, 2 do
     table.insert(configs, { opt = opt, mode = "", trustAnnotations = false, tag = `O{opt}` })
+    table.insert(configs, { opt = opt, mode = "--runtime-inlining", trustAnnotations = false, tag = `O{opt}ri` })
     if withCodegen then
         table.insert(configs, { opt = opt, mode = "--codegen", trustAnnotations = false, tag = `O{opt}cg` })
         table.insert(configs, { opt = opt, mode = "--codegen-cold", trustAnnotations = false, tag = `O{opt}cgcold` })
@@ -113,6 +117,7 @@ for opt = 0, 2 do
 end
 -- annotation-driven inlining only exists at O2
 table.insert(configs, { opt = 2, mode = "", trustAnnotations = true, tag = "O2trust" })
+table.insert(configs, { opt = 2, mode = "--runtime-inlining", trustAnnotations = true, tag = "O2trustri" })
 if withCodegen then
     table.insert(configs, { opt = 2, mode = "--codegen", trustAnnotations = true, tag = "O2trustcg" })
     table.insert(configs, { opt = 2, mode = "--codegen-cold", trustAnnotations = true, tag = "O2trustcgcold" })
@@ -135,7 +140,15 @@ local function mainFile(config: Config): string
 end
 
 local function luauArgs(config: Config): { string }
-    local list = { `-O{config.opt}`, if config.trustAnnotations then FLAGS .. TRUST_ANNOTATIONS_FLAG else FLAGS }
+    local flags = FLAGS
+    if config.trustAnnotations then
+        flags ..= TRUST_ANNOTATIONS_FLAG
+    end
+    if config.mode == "--runtime-inlining" then
+        flags ..= RUNTIME_INLINING_FLAGS
+    end
+
+    local list = { `-O{config.opt}`, flags }
     if config.mode ~= "" then
         table.insert(list, config.mode)
     end

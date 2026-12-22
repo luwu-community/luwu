@@ -1,5 +1,5 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
-#include "Luau/JitInliner.h"
+#include "Luau/RuntimeInliner.h"
 
 #include "Luau/Bytecode.h"
 #include "Luau/BytecodeCallInliner.h"
@@ -34,7 +34,7 @@ using namespace Luau::Bytecode;
 
 namespace Luau
 {
-namespace JitInliner
+namespace RuntimeInliner
 {
 
 using RuntimeBcFunction = BcFunction<TValue*>;
@@ -597,5 +597,5 @@ void disable(lua_State* L)
     L->global->ecb.inlinefunction = nullptr;
 }
 
-} // namespace JitInliner
+} // namespace RuntimeInliner
 } // namespace Luau

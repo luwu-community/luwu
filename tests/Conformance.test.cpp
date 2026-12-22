@@ -7,7 +7,7 @@
 #include "lualib.h"
 #include "luacode.h"
 #include "luacodegen.h"
-#include "luajitinliner.h"
+#include "luaruntimeinliner.h"
 
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/DenseHash.h"
@@ -57,7 +57,7 @@
 
 extern bool verbose;
 extern bool codegen;
-extern bool jitInliner;
+extern bool runtimeInlining;
 extern int optimizationLevel;
 
 // internal functions, declared in lgc.h - not exposed via lua.h
@@ -311,8 +311,8 @@ static StateRef runConformance(
     if (codegen && !skipCodegen && luau_codegen_supported())
         luau_codegen_create(L);
 
-    if (jitInliner)
-        luau_enable_jit_inliner(L);
+    if (runtimeInlining)
+        luau_enable_runtime_inlining(L);
 
     luaL_openlibs(L);
 
@@ -1430,28 +1430,28 @@ TEST_CASE("Attrib")
     runConformance("attrib.luau");
 }
 
-// Exercises the runtime JIT inliner with constant folding
+// Exercises runtime inlining with constant folding
 // Initially designed to catch pointer ASAN issues with TempTValueBacking
-TEST_CASE("JitInliner")
+TEST_CASE("RuntimeInlining")
 {
     ScopedFastFlag luauBytecodeFold{FFlag::LuauBytecodeFold, true};
     ScopedFastFlag luauBytecodeSlotAlloc{FFlag::LuauBytecodeSlotAlloc, true};
 
-    bool wasEnabled = jitInliner;
-    jitInliner = true;
-    runConformance("jit_inliner.luau");
-    jitInliner = wasEnabled;
+    bool wasEnabled = runtimeInlining;
+    runtimeInlining = true;
+    runConformance("runtime_inlining.luau");
+    runtimeInlining = wasEnabled;
 }
 
-static double runJitInlinerLongJump(const std::string& source)
+static double runRuntimeInliningLongJump(const std::string& source)
 {
-    bool wasEnabled = jitInliner;
-    jitInliner = true;
+    bool wasEnabled = runtimeInlining;
+    runtimeInlining = true;
 
     StateRef globalState(luaL_newstate(), lua_close);
     lua_State* L = globalState.get();
 
-    luau_enable_jit_inliner(L);
+    luau_enable_runtime_inlining(L);
     luaL_openlibs(L);
     luaL_sandbox(L);
     luaL_sandboxthread(L);
@@ -1461,10 +1461,10 @@ static double runJitInlinerLongJump(const std::string& source)
 
     size_t bytecodeSize = 0;
     char* bytecode = luwu_compile(source.data(), source.size(), &copts, &bytecodeSize);
-    int result = luau_load(L, "=JitInlinerLongJump", bytecode, bytecodeSize, 0);
+    int result = luau_load(L, "=RuntimeInliningLongJump", bytecode, bytecodeSize, 0);
     free(bytecode);
 
-    jitInliner = wasEnabled;
+    runtimeInlining = wasEnabled;
 
     REQUIRE(result == 0);
     REQUIRE(lua_resume(L, nullptr, 0) == 0);
@@ -1479,7 +1479,7 @@ static std::string repeatLine(const char* line, int count)
     return result;
 }
 
-TEST_CASE("JitInlinerLongJump")
+TEST_CASE("RuntimeInliningLongJump")
 {
     const std::string header = "local function target(x) return x + 1 end\n"
                                "local function caller(f, n, c)\n";
@@ -1493,24 +1493,24 @@ TEST_CASE("JitInlinerLongJump")
     // sum of i, plus 32 target calls each, plus the long body on 10 of the 1000 calls
     const double expected = 500500 + 1000 * 32 + 10 * 40000;
 
-    CHECK(runJitInlinerLongJump(header + "  if c then\n" + body + "  end\n" + footer) == expected);
+    CHECK(runRuntimeInliningLongJump(header + "  if c then\n" + body + "  end\n" + footer) == expected);
 
-    CHECK(runJitInlinerLongJump(header + "  while c do\n" + body + "    c = false\n  end\n" + footer) == expected);
+    CHECK(runRuntimeInliningLongJump(header + "  while c do\n" + body + "    c = false\n  end\n" + footer) == expected);
 
-    CHECK(runJitInlinerLongJump(header + "  if n % 2 == 0 then n = n + 1 end\n  if c then\n" + body + "  end\n" + footer) == expected + 500);
+    CHECK(runRuntimeInliningLongJump(header + "  if n % 2 == 0 then n = n + 1 end\n  if c then\n" + body + "  end\n" + footer) == expected + 500);
 
-    CHECK(runJitInlinerLongJump(header + "  for j = 1, c and 1 or 0 do\n" + body + "  end\n" + footer) == expected);
+    CHECK(runRuntimeInliningLongJump(header + "  for j = 1, c and 1 or 0 do\n" + body + "  end\n" + footer) == expected);
 
-    CHECK(runJitInlinerLongJump(header + "  for _ in ipairs(c and {1} or {}) do\n" + body + "  end\n" + footer) == expected);
+    CHECK(runRuntimeInliningLongJump(header + "  for _ in ipairs(c and {1} or {}) do\n" + body + "  end\n" + footer) == expected);
 }
 
 // Two modules run in their own global tables. A function that reads a global must keep reading its own module's table.
-TEST_CASE("JitInlinerOtherEnvironment")
+TEST_CASE("RuntimeInliningOtherEnvironment")
 {
     StateRef globalState(luaL_newstate(), lua_close);
     lua_State* L = globalState.get();
 
-    luau_enable_jit_inliner(L);
+    luau_enable_runtime_inlining(L);
     luaL_openlibs(L);
     luaL_sandbox(L);
 
@@ -4967,13 +4967,13 @@ static void runClassesFixesConformance(const char* name)
     }
 }
 
-// Luwu Classes (rfcs/classes): the JIT inliner leaves class methods alone
-TEST_CASE("JitInlinerClassMethods")
+// Luwu Classes (rfcs/classes): runtime inlining of class methods
+TEST_CASE("RuntimeInliningClassMethods")
 {
-    bool wasJitInliner = jitInliner;
-    jitInliner = true;
-    runClassesFixesConformance("jit_inliner_classes.luwu");
-    jitInliner = wasJitInliner;
+    bool wasEnabled = runtimeInlining;
+    runtimeInlining = true;
+    runClassesFixesConformance("runtime_inlining_classes.luwu");
+    runtimeInlining = wasEnabled;
 }
 
 TEST_CASE("ClassesFixesVm")

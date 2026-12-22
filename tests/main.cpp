@@ -49,7 +49,7 @@ bool codegen = false;
 std::optional<unsigned> randomSeed;
 
 // Run conformance tests with JIT bytecode inliner
-bool jitInliner = false;
+bool runtimeInlining = false;
 
 static bool skipFastFlag(const char* flagName)
 {
@@ -403,9 +403,9 @@ int main(int argc, char** argv)
         codegen = true;
     }
 
-    if (doctest::parseFlag(argc, argv, "--jit-inliner"))
+    if (doctest::parseFlag(argc, argv, "--runtime-inlining"))
     {
-        jitInliner = true;
+        runtimeInlining = true;
     }
 
     doctest::String optlevel;

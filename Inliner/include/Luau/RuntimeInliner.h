@@ -7,11 +7,11 @@ struct lua_State;
 
 namespace Luau
 {
-namespace JitInliner
+namespace RuntimeInliner
 {
 
 void setup(lua_State* L);
 void disable(lua_State* L);
 
-} // namespace JitInliner
+} // namespace RuntimeInliner
 } // namespace Luau

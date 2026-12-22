@@ -68,13 +68,13 @@ target_sources(Luwu.Bytecode PRIVATE
 
 # Luwu.Inliner Sources
 target_sources(Luwu.Inliner PRIVATE
-    Inliner/include/Luau/JitInliner.h
-    Inliner/include/luajitinliner.h
+    Inliner/include/Luau/RuntimeInliner.h
+    Inliner/include/luaruntimeinliner.h
 
-    Inliner/src/JitInliner.cpp
+    Inliner/src/RuntimeInliner.cpp
     Inliner/src/TValueVmConstImpl.cpp
     Inliner/src/TValueVmConstImpl.h
-    Inliner/src/luajitinliner.cpp
+    Inliner/src/luaruntimeinliner.cpp
     Inliner/src/RuntimeBytecodeBuilder.h
 )
 

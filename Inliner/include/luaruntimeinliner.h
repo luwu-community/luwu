@@ -2,12 +2,12 @@
 #pragma once
 
 // Can be used to reconfigure visibility/exports for public APIs
-#ifndef LUAJITINLINER_API
-#define LUAJITINLINER_API extern
+#ifndef LUARUNTIMEINLINER_API
+#define LUARUNTIMEINLINER_API extern
 #endif
 
 typedef struct lua_State lua_State;
 
-LUAJITINLINER_API void luau_enable_jit_inliner(lua_State* L);
+LUARUNTIMEINLINER_API void luau_enable_runtime_inlining(lua_State* L);
 
-LUAJITINLINER_API void luau_disable_jit_inliner(lua_State* L);
+LUARUNTIMEINLINER_API void luau_disable_runtime_inlining(lua_State* L);
