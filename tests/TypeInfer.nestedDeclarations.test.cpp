@@ -817,4 +817,22 @@ TEST_CASE_FIXTURE(NestedDeclarationsFixture, "deeply_nested_classes_are_too_comp
     CHECK(tooComplex);
 }
 
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "restated_constructor_field_is_inferred_from_a_call")
+{
+    // the field's type is still blocked on the call when the constructor's parameters become fields
+    CheckResult result = check(R"(
+        const function clamp(x: number): string
+            return tostring(x)
+        end
+
+        class Size(scale: number)
+            scale = clamp(scale)
+        end
+
+        const scale: string = Size(1).scale
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 TEST_SUITE_END();

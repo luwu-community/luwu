@@ -4994,8 +4994,11 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
             // resolves the member type itself, above)
             if (TypeId* memberTy = classDeclRecord->memberTypes.find(param->name))
             {
+                // A restated field can still be blocked on the constraint that infers it from its default. That type has an
+                // owner, and the placeholder of a field nothing declares doesn't.
                 TypeId blockedTy = follow(*memberTy);
-                if (is<BlockedType>(blockedTy))
+                const BlockedType* placeholder = get<BlockedType>(blockedTy);
+                if (placeholder && !placeholder->getOwner())
                     emplaceType<BoundType>(asMutable(blockedTy), paramTy);
             }
         }
