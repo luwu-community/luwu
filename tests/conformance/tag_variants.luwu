@@ -11,12 +11,12 @@ end
 enum Status
     shared limit = 3
 
-    tag Working
-    tag Done, Cancelled
-    tag class Failed
+    variant tag Working
+    variant tag Done, Cancelled
+    variant tag class Failed
         reason: string
     end
-    class Paused(since: number) end
+    variant class Paused(since: number) end
     associated tag Unrelated
 
     function meow(self): string
@@ -173,6 +173,40 @@ assert(class.implements(Signal.Idle, Signal) and not Signal.Idle:urgent())
 assert(class.implements(Fire, Signal) and Fire:urgent())
 assert(not class.implements(Signal.Note, Signal))
 
+-- every tag in a comma list gets the traits written after it, on top of the enum it's a variant of
+trait Announced
+    function label(self): string
+        return `named {class.name(self)}`
+    end
+end
+tag Cats, Dogs implements Announced, Signal.Alarm
+assert(Cats:label() == "named Cats" and Dogs:label() == "named Dogs")
+assert(Cats:urgent() and Dogs:urgent() and Cats ~= Dogs)
+
+enum Progress
+    associated trait Ready end
+    associated trait Blocked end
+    variant tag Todo, Backlog implements Progress.Ready
+    variant enum Waiting needs Progress.Blocked
+        tag Manager, Director
+    end
+    variant tag Cancelled
+
+    function is_ready(self): boolean
+        return class.implements(self, Progress.Ready)
+    end
+    function is_blocked(self): boolean
+        return class.implements(self, Progress.Blocked)
+    end
+
+    -- variants declared above a shared field read its value
+    shared limit = 1 + 2
+end
+assert(Progress.Todo:is_ready() and Progress.Backlog:is_ready() and not Progress.Cancelled:is_ready())
+assert(Progress.Waiting.Manager:is_blocked() and Progress.Waiting.Director:is_blocked() and not Progress.Todo:is_blocked())
+assert(class.implements(Progress.Waiting.Director, Progress) and class.parent(Progress.Backlog) == Progress)
+assert(Progress.Todo.limit == 3 and Progress.Backlog.limit == 3 and Progress.Waiting.Manager.limit == 3)
+
 -- what a tag can't implement
 const function fails_to_load(source: string, expected: string)
     const chunk, message = loadstring(source)
@@ -197,7 +231,6 @@ tag Plain implements Labeled
 ]], "label")
 fails_to_load("trait T end\nlocal function f()\n    tag Local implements T\nend", "Move tag 'Local' to the top level")
 fails_to_load("trait T(x: number) end\ntag A implements T(1)", "Tags can't pass trait arguments")
-fails_to_load("trait T end\ntag A, B implements T", "tags in a comma list can't implement traits")
 fails_to_load("enum E\n    tag A\nend\ntag B implements E", "only the variants declared in its body can")
 
 -- a tag keeps its functions and its parent alive, and collecting it frees them

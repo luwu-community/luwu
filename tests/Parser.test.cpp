@@ -13716,7 +13716,6 @@ TEST_CASE_FIXTURE(Fixture, "tag_declaration_errors")
     CHECK(onlyError("tag class Weird(x: number)\n    function __eq(a, b) return true end\nend").find("Tag classes can't define '__eq'") == 0);
     CHECK(tryParse("tag Wins implements Thing, Other").errors.empty());
     CHECK(onlyError("tag Wins implements Thing(1)").find("Tags can't pass trait arguments") == 0);
-    CHECK(onlyError("tag Cats, Dogs implements Thing").find("Write 'tag Dogs implements ...' as a separate declaration") == 0);
     CHECK(onlyError("do\n    tag Wins implements Thing\nend").find("Move tag 'Wins' to the top level of the file") == 0);
     CHECK(onlyError("tag Cats, Dogs(n: number)").find("A tag class can't be part of a comma list") == 0);
     CHECK_EQ(onlyError("tag Meters(value: number) end"), "Write 'tag class Meters' here: a tag with a field is made by a tag class");
@@ -13743,6 +13742,13 @@ TEST_CASE_FIXTURE(Fixture, "bodyless_tags_implement_traits")
         {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}
     };
 
+    // `variant` or `associated` covers a whole comma list, which is reported once when it has neither
+    matchParseError(
+        "enum E\n    associated trait A end\n    tag B, C\nend",
+        "Write 'variant' or 'associated' before tag 'B': enum 'E' writes 'associated' on a declaration, so every class, trait, enum and "
+        "tag in it says which it is"
+    );
+
     AstStatBlock* block = parse(R"(
         trait Named end
         tag Idle implements Named
@@ -13751,9 +13757,32 @@ TEST_CASE_FIXTURE(Fixture, "bodyless_tags_implement_traits")
             tag Paused implements Named
             function f(self) end
         end
+        tag Cats, Dogs, Birds implements Named, Status.Unknown
+        enum Sound
+            tag Meow, Woof implements Named
+        end
     )");
 
-    REQUIRE_EQ(block->body.size, 3);
+    REQUIRE_EQ(block->body.size, 7);
+
+    // the traits after the last name are every tag's, and only that tag says where they're written
+    for (size_t i = 3; i < 6; i++)
+    {
+        AstStatClass* listed = block->body.data[i]->as<AstStatClass>();
+        REQUIRE(listed);
+        REQUIRE_EQ(listed->implements.size, 2);
+        CHECK_EQ(listed->implements.data[0].trait->as<AstExprGlobal>()->name, "Named");
+        CHECK_EQ(listed->implements.data[1].trait->as<AstExprIndexName>()->index, "Unknown");
+        CHECK_EQ(listed->implementsLocation.has_value(), i == 5);
+    }
+
+    AstStatClass* sound = block->body.data[6]->as<AstStatClass>();
+    REQUIRE(sound);
+    for (const AstClassNestedDeclaration& nested : sound->nestedDeclarations)
+    {
+        REQUIRE_EQ(nested.classDecl->implements.size, 2);
+        CHECK(nested.classDecl->implements.data[0].isVariantOf);
+    }
     AstStatClass* idle = block->body.data[1]->as<AstStatClass>();
     REQUIRE(idle);
     CHECK(idle->tagKind == AstTagKind::Bodyless);
@@ -14101,9 +14130,9 @@ TEST_CASE_FIXTURE(Fixture, "enums_and_variants_parse")
 
     AstStatBlock* block = parse(R"(
 enum Shape
-    class Circle(radius: number) implements Drawable end
+    variant class Circle(radius: number) implements Drawable end
     associated class Helper end
-    enum Polygon
+    variant enum Polygon
         class Triangle end
     end
 end
@@ -14175,8 +14204,13 @@ TEST_CASE_FIXTURE(Fixture, "enum_and_variant_errors")
     matchParseError("enum E inherit(classes) class A end end", "Remove 'inherit(classes)': a variant is always an 'own const' member");
     matchParseError(
         "trait T\n    variant class A end\n    class B end\nend",
-        "Write 'variant' or 'associated' before class 'B': trait 'T' writes 'variant' on a declaration, so every class, trait and enum in "
-        "it says which it is"
+        "Write 'variant' or 'associated' before class 'B': trait 'T' writes 'variant' on a declaration, so every class, trait, enum and "
+        "tag in it says which it is"
+    );
+    matchParseError(
+        "enum E\n    class B end\n    associated trait A end\nend",
+        "Write 'variant' or 'associated' before class 'B': enum 'E' writes 'associated' on a declaration, so every class, trait, enum and "
+        "tag in it says which it is"
     );
     matchParseError("enum E class A implements E end end", "Remove 'E' from this list: a variant of enum 'E' implements it already");
     matchParseError(

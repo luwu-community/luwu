@@ -2021,6 +2021,9 @@ const char* AstStatClass::kindName() const
 {
     if (isEnum)
         return "enum";
+    // Luwu Tags (rfcs/tags.md)
+    if (tagKind != AstTagKind::None)
+        return tagKind == AstTagKind::Bodyless ? "tag" : "tag class";
     return isTrait ? "trait" : "class";
 }
 

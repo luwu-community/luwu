@@ -1546,6 +1546,34 @@ ExternType* declaringValueOf(ExternType* objectType)
     return klass ? getMutable<ExternType>(follow(klass->ty)) : nullptr;
 }
 
+TypeId typeOfDefaultValue(NotNull<TypeArena> arena, NotNull<BuiltinTypes> builtinTypes, TypeId defaultType)
+{
+    defaultType = follow(defaultType);
+
+    const ExternType* object = get<ExternType>(defaultType);
+    if (object && object->isVariant && !object->implementedTraits.empty())
+        return follow(object->implementedTraits.front());
+
+    const UnionType* options = get<UnionType>(defaultType);
+    if (!options)
+        return defaultType;
+
+    bool hasVariant = false;
+    for (TypeId option : options)
+    {
+        const ExternType* variant = get<ExternType>(follow(option));
+        hasVariant = hasVariant || (variant && variant->isVariant);
+    }
+
+    if (!hasVariant)
+        return defaultType;
+
+    TypeId result = builtinTypes->neverType;
+    for (TypeId option : options)
+        result = simplifyUnion(builtinTypes, arena, result, typeOfDefaultValue(arena, builtinTypes, option)).result;
+    return result;
+}
+
 std::optional<TypeId> classValueOfObjectType(NotNull<BuiltinTypes> builtinTypes, TypeId objectType)
 {
     objectType = follow(objectType);

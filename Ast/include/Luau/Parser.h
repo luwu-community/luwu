@@ -399,8 +399,10 @@ private:
     // Luwu Tags (rfcs/tags.md): `tag Name`, `tag A, B` or `tag class Name ... end`, with the current token
     // after `tag`
     AstStat* parseTagStat(const Location& start, bool exported, const Location& tagLocation, const AstArray<AstAttr*>& attributes);
+    // Luwu Tags (rfcs/tags.md): gives every tag of `tag A, B implements C` the traits written after the last one
+    void shareTagListTraits(const std::vector<AstStatClass*>& tags);
+    AstExpr* copyTraitPath(AstExpr* path);
     // Luwu Tags (rfcs/tags.md): whether `tag` declares a tag class, consuming its `class`
-    void reportTagListImplements(AstStatClass* last);
     bool tagClassFollows();
     // Luwu Tags (rfcs/tags.md): reports the unmatched `end` the chunk stopped at when it follows a bodyless tag and
     // functions, which most likely meant to close a tag class. Returns whether it did.

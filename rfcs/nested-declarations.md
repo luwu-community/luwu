@@ -226,11 +226,11 @@ enum Shape
         return `{self.name} {class.name(class.of(self))}`
     end
 
-    class Circle(radius: number)
+    variant class Circle(radius: number)
         name = "round"
     end
 
-    enum Polygon
+    variant enum Polygon
         class Triangle
             name = "pointy"
         end
@@ -264,13 +264,13 @@ print(class.parent(Status.Done) == Status) -- true
 ```
 
 A tag has nowhere to store a field for each value. An enum whose fields are stored in each value therefore can't have tags as variants. Outside an
-enum, write `tag Idle implements Named` at the top level of a file to give a tag a trait's functions. Only a tag declared alone can have an
-`implements` list: in `tag A, B`, neither can.
+enum, write `tag Idle implements Named` at the top level of a file to give a tag a trait's functions. Every tag in a comma list gets the traits
+written after the last name: in `tag Idle, Busy implements Named`, both tags implement `Named`.
 
 Write `associated` before a class, trait or enum in an enum's body to make it a namespace member instead of a variant.
 In a trait's body it's the other way round: a nested declaration is a namespace member unless it's written `variant`.
-Once any declaration in a body is written `variant`, every class, trait and enum declared there has to say `variant` or
-`associated`. A reader then knows which declarations are variants without checking whether the body is an enum's or a
+Once any declaration in a body is written `variant` or `associated`, every class, trait and enum declared there has to say
+which it is. A reader then knows which declarations are variants without checking whether the body is an enum's or a
 trait's. Types, fields and functions are never variants and take neither word.
 
 ```luwu
@@ -306,6 +306,11 @@ The parser puts the enum first in a variant's `implements` list, or in its `need
 Writing the enum there too is an error. For a nested enum the entry is the enum's path (`Shape.Polygon`), and the compiler
 reads a path naming an enclosing class from that class's binding. The member holding the class only gets its value once
 the enclosing class is built, after its variants.
+
+A field or parameter without a type annotation can hold every variant when its default is one. In
+`class Task(status = Status.Idle())`, `status` has type `Status`, so you can write `Task(Status.Failed("offline"))`. A variant of
+a nested enum gives the nested enum's type. A class's `shared const` field always holds its default, and its type is the
+variant's.
 
 ### The class library
 

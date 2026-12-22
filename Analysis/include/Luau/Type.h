@@ -861,6 +861,10 @@ struct ExternType
     // isNominalSubclass compares it, because the type function making them runs again in every module that uses it.
     std::shared_ptr<const GeneratedNominalKey> generatedKey;
 
+    // Luwu Enums (rfcs/nested-declarations.md): the class is a variant of the enum or trait it's declared in, the first of
+    // `implementedTraits`
+    bool isVariant = false;
+
     // Luwu Traits (rfcs/classes/traits.md): set on the object type of a trait. A trait is modeled as a class whose object
     // type implementing classes are subtypes of.
     struct TraitInfo

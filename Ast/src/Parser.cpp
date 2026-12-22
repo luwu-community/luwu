@@ -5195,9 +5195,13 @@ void Parser::markVariants(AstStatClass* cls)
     if (!cls->isTrait)
         return;
 
-    bool variantWritten = false;
+    // the first of `variant` and `associated` written in the body
+    const char* wordWritten = nullptr;
     for (const AstClassNestedDeclaration& nested : cls->nestedDeclarations)
-        variantWritten = variantWritten || nested.variantLocation;
+    {
+        if (!wordWritten && (nested.variantLocation || nested.associatedLocation))
+            wordWritten = nested.variantLocation ? "variant" : "associated";
+    }
 
     // the entry names the outer trait by its path: `Outer.Inner`
     std::string path = cls->name->name.value;
@@ -5209,15 +5213,17 @@ void Parser::markVariants(AstStatClass* cls)
             continue;
 
         bool saysWhich = nested.variantLocation || nested.associatedLocation;
-        if (variantWritten && !saysWhich)
+        // one word goes before a whole `tag A, B` list
+        if (wordWritten && !saysWhich && !variant->continuesTagList)
             report(
                 variant->keywordLocation,
-                "Write 'variant' or 'associated' before %s '%s': %s '%s' writes 'variant' on a declaration, so every class, trait and enum "
-                "in it says which it is",
+                "Write 'variant' or 'associated' before %s '%s': %s '%s' writes '%s' on a declaration, so every class, trait, enum "
+                "and tag in it says which it is",
                 variant->kindName(),
                 variant->declaredName(),
                 cls->kindName(),
-                cls->declaredName()
+                cls->declaredName(),
+                wordWritten
             );
 
         bool isVariant = nested.variantLocation || (cls->isEnum && !nested.associatedLocation);
@@ -5769,7 +5775,7 @@ void Parser::reportClassPositions(const AstStatClass& cls)
 // target ::= `class' `to' `implement' | `trait' `to' `implement'
 // A class member may be `shared' or `static' too, after its access specifier.
 // Luwu Tags (rfcs/tags.md):
-// tagstat ::= `tag' Name {`,' Name} | `tag' Name `implements' traitRefList | `tag' `class' classbody
+// tagstat ::= `tag' Name {`,' Name} [`implements' traitRefList] | `tag' `class' classbody
 AstStat* Parser::parseTagStat(const Location& start, bool exported, const Location& tagLocation, const AstArray<AstAttr*>& attributes)
 {
     checkLuwuFeature(tagLocation, kTagsFeature, FFlag::DebugLuwuTags);
@@ -5797,6 +5803,10 @@ AstStat* Parser::parseTagStat(const Location& start, bool exported, const Locati
     if (tagClass)
         return first;
 
+    std::vector<AstStatClass*> tags;
+    if (AstStatClass* cls = first->as<AstStatClass>())
+        tags.push_back(cls);
+
     // `tag Cats, Dogs` declares each name. parseBlockNoScope appends the later ones after the first.
     while (lexer.current().type == ',')
     {
@@ -5807,24 +5817,49 @@ AstStat* Parser::parseTagStat(const Location& start, bool exported, const Locati
         if (AstStatClass* cls = next->as<AstStatClass>())
         {
             cls->continuesTagList = true;
-            reportTagListImplements(cls);
+            tags.push_back(cls);
         }
         markExported(next);
         pendingStatements.push_back(next);
     }
+    shareTagListTraits(tags);
 
     return first;
 }
 
-// `tag A, B implements C` reads as if both tags implemented `C`
-void Parser::reportTagListImplements(AstStatClass* last)
+// A copy of the path of an `implements` entry (parseClassTraitRefs)
+AstExpr* Parser::copyTraitPath(AstExpr* path)
 {
-    if (last->implementsLocation)
-        report(
-            *last->implementsLocation,
-            "Write 'tag %s implements ...' as a separate declaration: tags in a comma list can't implement traits",
-            last->declaredName()
+    if (AstExprGlobal* global = path->as<AstExprGlobal>())
+        return allocator.alloc<AstExprGlobal>(global->location, global->name);
+
+    if (AstExprLocal* local = path->as<AstExprLocal>())
+        return allocator.alloc<AstExprLocal>(local->location, local->local, local->upvalue);
+
+    if (AstExprIndexName* index = path->as<AstExprIndexName>())
+        return allocator.alloc<AstExprIndexName>(
+            index->location, copyTraitPath(index->expr), index->index, index->indexLocation, index->opPosition, index->op
         );
+
+    // a path that didn't parse
+    return path;
+}
+
+// `tag A, B implements C`: the list after the last name is every tag's. Only the last one has an `implementsLocation`,
+// where a printer writes the list.
+void Parser::shareTagListTraits(const std::vector<AstStatClass*>& tags)
+{
+    if (tags.empty() || !tags.back()->implementsLocation)
+        return;
+
+    const AstArray<AstClassTraitRef>& written = tags.back()->implements;
+    for (size_t i = 0; i + 1 < tags.size(); i++)
+    {
+        std::vector<AstClassTraitRef> refs(written.begin(), written.end());
+        for (AstClassTraitRef& ref : refs)
+            ref.trait = copyTraitPath(ref.trait);
+        tags[i]->implements = copy(refs.data(), refs.size());
+    }
 }
 
 // Consumes the `class` of `tag class Name` and returns true. A bodyless tag followed by parentheses, generics or a
@@ -7038,6 +7073,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
                 enterNestedDeclaration();
 
+                std::vector<AstStatClass*> tags;
                 for (bool first = true; first || (!tagClass && lexer.current().type == ','); first = false)
                 {
                     Location start = declarationStart;
@@ -7053,10 +7089,11 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                         continue;
 
                     nested.classDecl->continuesTagList = !first;
-                    if (!first)
-                        reportTagListImplements(nested.classDecl);
+                    tags.push_back(nested.classDecl);
                     addNested(nested, nested.classDecl->name->location, names.getOrAdd(nested.classDecl->memberName()));
                 }
+                if (!tagClass)
+                    shareTagListTraits(tags);
                 nestedDeclarationDepth--;
                 return;
             }

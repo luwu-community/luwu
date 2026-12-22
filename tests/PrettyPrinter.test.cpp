@@ -2199,10 +2199,10 @@ TEST_CASE("enums_and_variants_print_as_written")
 
     std::string code = R"(
 export enum Shape
-    class Circle(radius: number) implements Drawable
+    variant class Circle(radius: number) implements Drawable
     end
     associated class Helper end
-    enum Polygon needs Drawable
+    variant enum Polygon needs Drawable
         class Triangle end
     end
 end
@@ -2422,6 +2422,7 @@ tag Busy implements  Named
 export tag class Wins(count: number)
 end
 tag Cats, Dogs
+tag Birds, Fish implements Named
 tag class Meters(value: number)
     function add(self, other: Meters): Meters
         return Meters(self.value + other.value)
