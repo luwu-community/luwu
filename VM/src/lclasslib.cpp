@@ -196,7 +196,7 @@ static int class_children(lua_State* L)
 
         const TValue* nested = &lclass->staticmembers[offset - lclass->numberofinstancemembers];
         // nil until the outer class statement gives the member its value
-        if (!ttisclass(nested))
+        if (!ttisclass(nested) && !ttistag(nested))
             continue;
 
         luaA_pushvalue(L, nested);

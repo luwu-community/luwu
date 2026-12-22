@@ -445,8 +445,8 @@ static std::string nestedDeclarationEntries()
     std::string parent = FFlag::DebugLuwuTags ? "    parent: @checked (c: class | trait | tag) -> (class | trait)?,\n"
                                               : "    parent: @checked (c: class | trait) -> (class | trait)?,\n";
 
-    return parent +
-           "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n";
+    const char* child = FFlag::DebugLuwuTags ? "class | trait | tag" : "class | trait";
+    return parent + "    children: @checked (c: class | trait, include_private: boolean?) -> { " + child + " },\n";
 }
 
 // The `class` library's entries with traits, without its closing brace
