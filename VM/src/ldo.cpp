@@ -965,11 +965,12 @@ static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, c
             break;
         }
     }
-    // the levels down to the catching frame, counted as lua_stackdepth counts them: a frame a tail call replaced is a
-    // level of its own (Luwu proper tail calls)
+    // the number of levels down to the catching frame, the same count lua_stackdepth gives. A function inlined at
+    // runtime and a function that a tail call replaced each have a level and no CallInfo.
     int levels = 1;
-    for (CallInfo* walk = L->ci; walk > ci; --walk)
-        levels += ((walk->flags & LUA_CALLINFO_TAIL) && walk->tailp) ? 2 : 1;
+    StackFrame frame;
+    for (bool found = luaG_getframe(L, 0, &frame); found && frame.ci > ci; found = luaG_callerframe(L, &frame))
+        levels++;
     TString* traceback = luaG_traceback(L, levels);
 
     TValue error;

@@ -35,6 +35,39 @@ using namespace Luau;
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
 TEST_SUITE_BEGIN("TypeInferMatch");
 
+// The arms after an `else` are checked too
+TEST_CASE_FIXTURE(BuiltinsFixture, "arms_after_an_else_and_its_end_are_checked")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    CheckResult result = check(R"(
+        local v = "a"
+        match v
+        case is "a" then
+            print("a")
+        else
+            print("other")
+        end
+        case is "b" then
+            local n: number = tostring(1)
+        else
+            print("again")
+        end
+    )");
+    REQUIRE(!result.errors.empty());
+    CHECK(get<SyntaxError>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin, Position(8, 8));
+
+    bool checkedLaterArm = false;
+    for (const TypeError& error : result.errors)
+        checkedLaterArm |= error.location.begin.line == 9;
+    CHECK(checkedLaterArm);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "match_gives_the_union_of_its_arms")
 {
     ScopedFastFlag sffs[] = {

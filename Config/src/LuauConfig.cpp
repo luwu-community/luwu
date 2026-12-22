@@ -64,6 +64,14 @@ struct ConfigCopyBudget
     }
 };
 
+// The memory one slot of a ConfigTable takes
+constexpr size_t kConfigSlotSize = sizeof(ConfigTableKey) + sizeof(ConfigValue);
+
+// A ConfigTable starts with 16 slots and doubles them when three quarters are full. It holds the old and the new slots
+// while it grows. That's at most 4 slots for each entry.
+constexpr size_t kMinConfigTableSize = 16 * kConfigSlotSize;
+constexpr size_t kMaxConfigEntrySize = 4 * kConfigSlotSize;
+
 // The length of the string at `index`, or 0 for any other value
 static size_t stringSize(lua_State* L, int index)
 {
@@ -78,12 +86,15 @@ static std::optional<ConfigTable> serializeTable(lua_State* L, std::string* erro
     if (depth > kMaxConfigTableDepth)
         RETURN_WITH_ERROR("configuration tables can't nest more than " + std::to_string(kMaxConfigTableDepth) + " levels deep");
 
+    if (!budget.spend(kMinConfigTableSize))
+        RETURN_WITH_ERROR("configuration table is too large");
+
     lua_pushnil(L);
     while (lua_next(L, -2) != 0)
     {
         ThreadPopper popper(L); // Remove value from stack after processing
 
-        size_t entrySize = sizeof(ConfigTableKey) + sizeof(ConfigValue) + stringSize(L, -2) + stringSize(L, -1);
+        size_t entrySize = kMaxConfigEntrySize + stringSize(L, -2) + stringSize(L, -1);
         if (!budget.spend(entrySize))
             RETURN_WITH_ERROR("configuration table is too large");
 

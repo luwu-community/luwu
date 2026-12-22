@@ -543,6 +543,35 @@ do
     assert(reads == 1 and captured and captured() == 7)
 end
 
+-- a `match` statement in an arm ends at its `end`, and the next arm is the outer match's
+do
+    local function nested(v: string, w: number): string
+        local ran = "none"
+        match v
+        case is "a" then
+            match w
+            case is 1 then
+                ran = "a1"
+            else
+                ran = "a other"
+            end
+        case is "b" then
+            match w
+            when w > 1 then
+                ran = "b big"
+            end
+        else
+            ran = "other"
+        end
+        return ran
+    end
+    assert(nested("a", 1) == "a1")
+    assert(nested("a", 2) == "a other")
+    assert(nested("b", 2) == "b big")
+    assert(nested("b", 1) == "none")
+    assert(nested("c", 1) == "other")
+end
+
 -- `implements` takes alternatives, in an `if` and in a `case`
 do
     local function problem(file: unknown)

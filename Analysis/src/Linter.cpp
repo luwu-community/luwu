@@ -1337,6 +1337,9 @@ private:
         const char* unusedKind = nullptr;
         // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): a comprehension's `it`, where it's first read
         std::optional<Location> firstUse;
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern's plain name for an element, like the
+        // `x` in `Err(x)`
+        bool patternElement = false;
     };
 
     struct Global
@@ -1411,6 +1414,8 @@ private:
             // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case` name over another binding was meant as a
             // test, which says more than the binding being unused or shadowing
             if (l.first->isCaseBinding && reportCaseBindingShadow(l.first))
+                continue;
+            if (l.second.patternElement && reportPatternElementShadow(l.first))
                 continue;
 
             if (l.first->isComprehensionTable)
@@ -1505,6 +1510,52 @@ private:
             "Did you mean 'case is %s'? A name after 'case' binds the value, and '%s' is already a global",
             name,
             name
+        );
+        return true;
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `Err(NotFound)` where `NotFound` is a class or a
+    // binding from outside the pattern or the function. The element binds a new local that matches every value, but the
+    // name reads like a test for the thing it hides.
+    bool reportPatternElementShadow(AstLocal* local)
+    {
+        const char* name = local->name.value;
+        // `_` and names starting with it say the value is ignored
+        if (name[0] == '_')
+            return false;
+
+        const char* kind = nullptr;
+        const AstLocal* hidden = nullptr;
+        AstStatClass** cls = classes.find(local->name);
+        if (cls)
+        {
+            kind = (*cls)->isTrait ? "trait" : "class";
+            hidden = (*cls)->name;
+        }
+        else if (AstLocal* shadow = declaredShadow(local))
+        {
+            // Names for matched values are often reused (`Err(e)` inside an `Err(e)` arm), and the hidden one isn't a test
+            const Local* info = locals.find(shadow);
+            if (info && info->patternElement)
+                return false;
+
+            kind = shadow->isConst ? "const" : "local";
+            hidden = shadow;
+        }
+
+        if (!hidden)
+            return false;
+
+        emitWarning(
+            *context,
+            LintWarning::Code_LocalShadow,
+            local->location,
+            "Did you mean '%s %s'? This name binds the value instead of testing for the %s '%s' declared at line %d",
+            cls && (*cls)->isTrait ? "implements" : "is",
+            name,
+            kind,
+            name,
+            hidden->location.begin.line + 1
         );
         return true;
     }
@@ -1975,8 +2026,26 @@ private:
             AstExprGlobal* global = isValue ? alternative.operand->as<AstExprGlobal>() : nullptr;
             if (global && global->name == "none")
                 nonePatterns.push_back(global);
+
+            if (alternative.fields)
+                markPatternElements(*alternative.fields);
         }
         return true;
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): marks the plain names in `pattern`'s elements and in
+    // the patterns nested in it. A `.{name}` field isn't one because it names what it reads.
+    void markPatternElements(const AstDestructurePattern& pattern)
+    {
+        bool elements = pattern.positional || pattern.array;
+        for (const AstDestructureField& field : pattern.fields)
+        {
+            const AstDestructurePattern& target = field.target;
+            bool plainName = target.local && target.local->name != kDestructuredLocalName && !target.location && !target.test;
+            if (elements && plainName)
+                locals[target.local].patternElement = true;
+            markPatternElements(target);
+        }
     }
 
     bool visit(AstExprGlobal* node) override
@@ -12681,7 +12750,8 @@ private:
 };
 
 // Luwu try expressions: a `match` on a `try` that doesn't need the `match` or that reads the result's field. `try e case
-// ...` already matches on the result (MatchTry), and `match (try e).value` can match on the `try` (MatchTryField).
+// ...` already matches on the result (MatchTry), and `match (try e).value` can match on the `try` (MatchTryField). A `try`
+// inside a `match` arm also takes the `case`s after it, even ones lined up with that arm (MisleadingIndentation).
 class LintMatchTry : AstVisitor
 {
 public:
@@ -12689,6 +12759,7 @@ public:
     {
         bool matchTry = false;
         bool matchTryField = false;
+        bool misleadingIndentation = false;
     };
 
     LUAU_NOINLINE static void process(LintContext& context, const Enabled& enabled)
@@ -12703,6 +12774,77 @@ public:
 private:
     LintContext* context;
     Enabled enabled;
+
+    // An enclosing match, whose next arms can follow the code being visited
+    struct OpenMatch
+    {
+        AstNode* node;
+        // Null for a bracketed expression or a function: a `try` in one takes no arms written after it
+        const AstArray<AstMatchArm>* arms;
+        const char* keyword;
+        Position subjectEnd;
+    };
+
+    std::vector<OpenMatch> openMatches;
+
+    // `try e case ...`, which starts where the `try` does
+    static AstExprTry* triedWithArms(const AstExprMatch* node)
+    {
+        AstExprTry* tried = node->subject.value->as<AstExprTry>();
+        bool startsAtTry = tried && !node->okPosition && node->location.begin == tried->tryLocation.begin;
+        return startsAtTry ? tried : nullptr;
+    }
+
+    // Whether arm `i` is the first thing on its line, after a subject ending at `subjectEnd`
+    static bool startsLine(const AstArray<AstMatchArm>& arms, size_t i, Position subjectEnd)
+    {
+        unsigned int before = i == 0 ? subjectEnd.line : arms.data[i - 1].keywordLocation.begin.line;
+        return arms.data[i].keywordLocation.begin.line > before;
+    }
+
+    // The innermost match around `tried` whose arms start at `column` or past it, or null
+    const OpenMatch* matchLinedUpWith(const AstExprTry* tried, unsigned int column) const
+    {
+        for (auto open = openMatches.rbegin(); open != openMatches.rend() && open->arms; ++open)
+        {
+            const AstArray<AstMatchArm>& arms = *open->arms;
+            for (size_t i = 0; i < arms.size && arms.data[i].keywordLocation.begin < tried->location.begin; ++i)
+            {
+                if (startsLine(arms, i, open->subjectEnd) && column <= arms.data[i].keywordLocation.begin.column)
+                    return &*open;
+            }
+        }
+        return nullptr;
+    }
+
+    // `case is "a" then try f()` with the match's next `case` on the line below: the `try` takes that arm and every arm
+    // after it. Arms written for the `try` are indented past the arm it's in.
+    void checkTakenArms(const AstExprMatch* node, const AstExprTry* tried)
+    {
+        for (size_t i = 0; i < node->arms.size; ++i)
+        {
+            const AstMatchArm& arm = node->arms.data[i];
+            if (!startsLine(node->arms, i, tried->location.end))
+                continue;
+
+            const OpenMatch* outer = matchLinedUpWith(tried, arm.keywordLocation.begin.column);
+            if (!outer)
+                continue;
+
+            emitWarning(
+                *context,
+                LintWarning::Code_MisleadingIndentation,
+                arm.keywordLocation,
+                "Put parentheses around the 'try' on line %d%s: this arm and any after it belong to that 'try', not to the '%s' on line %d "
+                "they line up with",
+                tried->tryLocation.begin.line + 1,
+                i == 0 ? "" : " and its own arms",
+                outer->keyword,
+                outer->node->location.begin.line + 1
+            );
+            return;
+        }
+    }
 
     // `(try e).value` or `(try e).error`
     void checkSubjectField(const AstMatchSubject& subject)
@@ -12721,15 +12863,36 @@ private:
         );
     }
 
+    // A `try` in brackets or in a function takes no arms written after its closing bracket or `end`
+    bool visit(AstExpr* node) override
+    {
+        bool bracketed = node->is<AstExprGroup>() || node->is<AstExprCall>() || node->is<AstExprTable>() || node->is<AstExprFunction>();
+        if (bracketed)
+            openMatches.push_back({node, /* arms= */ nullptr, /* keyword= */ nullptr, Position{0, 0}});
+        return true;
+    }
+
+    void endVisit(AstNode* node) override
+    {
+        if (!openMatches.empty() && openMatches.back().node == node)
+            openMatches.pop_back();
+    }
+
     bool visit(AstExprMatch* node) override
     {
         checkSubjectField(node->subject);
 
-        // `try e case ...` starts where the `try` does, and a named subject (`match const r = try e`) needs its `match`
+        AstExprTry* takesArms = triedWithArms(node);
+        if (enabled.misleadingIndentation && takesArms)
+            checkTakenArms(node, takesArms);
+
+        const char* opener = takesArms ? "try" : node->okPosition ? "?" : "match";
+        openMatches.push_back({node, &node->arms, opener, node->subject.value->location.end});
+
+        // a named subject (`match const r = try e`) needs its `match`
         AstExprTry* tried = node->subject.value->as<AstExprTry>();
-        bool matchWritten = tried && node->location.begin != tried->tryLocation.begin;
         bool named = node->subject.declaration && node->subject.declaration->keywordLocation;
-        if (enabled.matchTry && matchWritten && !named && !node->okPosition)
+        if (enabled.matchTry && tried && !takesArms && !named && !node->okPosition)
         {
             Position begin = node->location.begin;
             Location keyword(begin, Position(begin.line, begin.column + unsigned(sizeof("match") - 1)));
@@ -12747,6 +12910,7 @@ private:
     bool visit(AstStatMatch* node) override
     {
         checkSubjectField(node->subject);
+        openMatches.push_back({node, &node->arms, "match", node->subject.value->location.end});
         return true;
     }
 };
@@ -14317,7 +14481,9 @@ std::vector<LintWarning> lint(
     LintMatchTry::Enabled matchTry;
     matchTry.matchTry = context.warningEnabled(LintWarning::Code_MatchTry);
     matchTry.matchTryField = context.warningEnabled(LintWarning::Code_MatchTryField);
-    if (FFlag::DebugLuwuMatchExpressions && FFlag::DebugLuwuTryExpressions && (matchTry.matchTry || matchTry.matchTryField))
+    matchTry.misleadingIndentation = context.warningEnabled(LintWarning::Code_MisleadingIndentation);
+    bool lintsMatchTry = matchTry.matchTry || matchTry.matchTryField || matchTry.misleadingIndentation;
+    if (FFlag::DebugLuwuMatchExpressions && FFlag::DebugLuwuTryExpressions && lintsMatchTry)
         LintMatchTry::process(context, matchTry);
 
     // UnflippedGuard also checks plain `if` guards, so it runs without do expressions

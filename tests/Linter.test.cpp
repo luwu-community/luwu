@@ -3838,6 +3838,107 @@ return f, g, h
     CHECK_EQ(warnings[2].text, "Bind this position in the pattern as 'name': 'case c is Cat(name, age)'");
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `Box(limit)` binds a new `limit` that matches every value.
+// An element named like something declared outside the pattern was probably meant as a test, whichever function declares it.
+TEST_CASE_FIXTURE(Fixture, "PatternElementShadows")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    LintResult result = lint(R"(
+const limit = 5
+local other = 6
+class Box(public value: unknown) end
+class Missing end
+trait Named end
+local function f(v: unknown)
+    if v is Box(other) then
+        print(other)
+    end
+    return match v
+        case is Box(limit) then 1
+        case is Box(Missing) then 2
+        case is Box(Named) then 3
+        case is Box(is limit) then 4
+        case is Box(is Box(limit)) then 5
+        else nil
+end
+return f, limit, other
+)");
+
+    std::vector<LintWarning> shadows = localShadows(result);
+    REQUIRE_EQ(shadows.size(), 5);
+
+    CHECK_EQ(shadows[0].location, Location(Position(7, 16), Position(7, 21)));
+    CHECK(shadows[0].text.find("'is other'") != std::string::npos);
+    CHECK(shadows[0].text.find("the local 'other' declared at line 3") != std::string::npos);
+
+    CHECK_EQ(shadows[1].location, Location(Position(11, 20), Position(11, 25)));
+    CHECK(shadows[1].text.find("'is limit'") != std::string::npos);
+    CHECK(shadows[1].text.find("the const 'limit' declared at line 2") != std::string::npos);
+
+    CHECK(shadows[2].text.find("'is Missing'") != std::string::npos);
+    CHECK(shadows[2].text.find("the class 'Missing' declared at line 5") != std::string::npos);
+
+    CHECK(shadows[3].text.find("'implements Named'") != std::string::npos);
+    CHECK(shadows[3].text.find("the trait 'Named' declared at line 6") != std::string::npos);
+
+    CHECK_EQ(shadows[4].location, Location(Position(15, 27), Position(15, 32)));
+
+    // the names meant as tests aren't also reported unused
+    CHECK(warningsWithCode(result, LintWarning::Code_LocalUnused).empty());
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a name that isn't meant as a test keeps the ordinary shadow
+// warning for names from the same function
+TEST_CASE_FIXTURE(Fixture, "PatternBindingsThatReuseANameShadowNormally")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    LintResult result = lint(R"(
+class Box(public value: unknown) end
+const value = 5
+const _value = 6
+local function f(v: unknown)
+    if v is Box {value} then
+        print(value)
+    end
+    if v is Box(_value) then
+        print(v)
+    end
+    if v is Box(inner) then
+        const function again(w: unknown)
+            if w is Box(inner) then
+                print(inner)
+            end
+        end
+        print(inner, again)
+    end
+    const count = 1
+    if v is Box {value as count} then
+        print(count)
+    end
+    return count
+end
+return f, value, _value
+)");
+
+    std::vector<LintWarning> shadows = localShadows(result);
+    REQUIRE_EQ(shadows.size(), 1);
+    CHECK_EQ(shadows[0].location.begin.line, 20);
+    CHECK_EQ(shadows[0].text.find("Did you mean"), std::string::npos);
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a name an `is` pattern binds twice shadows its first
 // binding
 TEST_CASE_FIXTURE(Fixture, "a_name_bound_twice_in_an_is_pattern_shadows")
@@ -3901,6 +4002,111 @@ return Counter, Cat
     CHECK_EQ(warnings[3].text, "Remove 'inherit(own & classes & objects)': a method has this placement without it");
     // in a class, `classes` is the class value
     CHECK_EQ(warnings[4].text, "Write 'shared' here: 'inherit(classes & objects)' is the same placement");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "TryTakesTheArmsOfTheMatchAroundIt")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    LintResult result = lint(R"(
+local function f(): number
+    return 1
+end
+local function g(mode: string)
+    local a = match mode
+        case is "one line" then try f()
+        case is "taken" then 2
+        else 3
+    local b = match mode
+        case is "own arms" then try f()
+            case is Ok(n) then n
+        case is "taken" then 2
+        else 3
+    match mode
+    case is "statement" then
+        a = try f()
+    case is "taken" then
+        a = 2
+    end
+    local c = try f()
+        case is Ok(n) then try f()
+        case is Err(_) then 2
+        else 3
+    return a, b, c
+end
+return g
+)");
+
+    std::vector<LintWarning> warnings = warningsWithCode(result, LintWarning::Code_MisleadingIndentation);
+    REQUIRE_EQ(warnings.size(), 4);
+    CHECK_EQ(warnings[0].location, Location(Position(7, 8), Position(7, 12)));
+    CHECK(warnings[0].text.find("parentheses around the 'try' on line 7:") != std::string::npos);
+    CHECK(warnings[0].text.find("the 'match' on line 6") != std::string::npos);
+    // the parentheses go around the arms written for the `try` too
+    CHECK_EQ(warnings[1].location, Location(Position(12, 8), Position(12, 12)));
+    CHECK(warnings[1].text.find("'try' on line 11 and its own arms") != std::string::npos);
+    CHECK_EQ(warnings[2].location, Location(Position(17, 4), Position(17, 8)));
+    CHECK(warnings[2].text.find("the 'match' on line 15") != std::string::npos);
+    CHECK_EQ(warnings[3].location, Location(Position(22, 8), Position(22, 12)));
+    CHECK(warnings[3].text.find("the 'try' on line 21") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "TryWithItsOwnArmsInAMatchArm")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    std::string source = R"(
+local function f(): number
+    return 1
+end
+local function g(mode: string)
+    local a = match mode
+        case is "indented" then try f()
+            case is Ok(n) then n
+            else 0
+        case is "one line" then try f() case is Ok(n) then n else 0
+        case is "own lines" then
+            try f()
+            case is Ok(n) then n
+            else 0
+        case is "parentheses" then (try f())
+        case is "both" then (try f()
+            case is Ok(n) then n
+            else 0)
+        case is "a call" then tostring(try f()
+        case is Ok(n) then n
+        else 0)
+        else 3
+    match mode
+    case is "statement" then
+        a = try f()
+            case is Ok(n) then n
+            else 0
+    case is "own lines" then
+        a = try f()
+        case is Ok(n) then n
+        else 0
+    end
+    local b = match mode case is "a" then try f() case is Ok(n) then n else 0 else 1
+    return a, b
+end
+return g
+)";
+    // throws on a syntax error
+    parse(source);
+    LintResult result = lint(source);
+
+    CHECK(warningsWithCode(result, LintWarning::Code_MisleadingIndentation).empty());
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "MatchTry")

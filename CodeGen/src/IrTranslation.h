@@ -15,7 +15,7 @@ namespace CodeGen
 enum class IrCondition : uint8_t;
 struct IrOp;
 struct IrBuilder;
-enum class IrCmd : uint8_t;
+enum class IrCmd : uint16_t;
 
 void translateInstLoadNil(IrBuilder& build, const Instruction* pc);
 void translateInstLoadB(IrBuilder& build, const Instruction* pc, int pcpos);
@@ -50,6 +50,7 @@ void translateInstLength(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstNewTable(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstDupTable(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstGetUpval(IrBuilder& build, const Instruction* pc, int pcpos);
+void translateInstGetClosureUpval(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstSetUpval(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstCloseUpvals(IrBuilder& build, const Instruction* pc);
 IrOp translateFastCallN(
