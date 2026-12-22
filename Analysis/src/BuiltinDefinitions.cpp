@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/BuiltinDefinitions.h"
 
+#include "Luau/ApplyTypeFunction.h"
 #include "Luau/Ast.h"
 #include "Luau/BuiltinTypeFunctions.h"
 #include "Luau/Clone.h"
@@ -12,6 +13,7 @@
 #include "Luau/Frontend.h"
 #include "Luau/Module.h"
 #include "Luau/NotNull.h"
+#include "Luau/Simplify.h"
 #include "Luau/Subtyping.h"
 #include "Luau/Symbol.h"
 #include "Luau/Type.h"
@@ -23,6 +25,7 @@
 #include "Luau/TypeUtils.h"
 
 #include <algorithm>
+#include <cmath>
 #include <string_view>
 
 /** FIXME: Many of these type definitions are not quite completely accurate.
@@ -410,6 +413,697 @@ void makeVectorMetatable(NotNull<BuiltinTypes> builtinTypes)
     persist(*vectorCls->metatable);
 }
 
+// Luwu bundles: the class of each fixed size, as the `bundle` library exports them (kBundleClassNames in
+// lcollectionslib.cpp). Larger bundles are `BigBundle<T...>`.
+static const char* const kBundleClassNames[] = {
+    "Bundle0", "Bundle1", "Bundle2", "Bundle3", "Bundle4", "Bundle5", "Bundle6",
+};
+static constexpr size_t kBundleClassCount = sizeof(kBundleClassNames) / sizeof(kBundleClassNames[0]);
+static const char* const kBigBundleName = "BigBundle";
+static_assert(kBundleClassCount == kBundleFixedMax + 1, "one bundle class per fixed size");
+
+// Luwu bundles: the most values a bundle holds (LUWU_BUNDLE_LIMIT in the VM)
+static constexpr size_t kBundleLimit = 1024;
+
+// Luwu bundles: a type the `bundle` library exports. It's looked up in the outermost scope, where the builtin library's
+// types are: a module can file its own types under the name `bundle`.
+static std::optional<TypeFun> bundleExport(const Scope* scope, const char* name)
+{
+    while (scope->parent)
+        scope = scope->parent.get();
+    return scope->lookupImportedType("bundle", name);
+}
+
+bool isBundlePackCall(const AstExprCall* call)
+{
+    const AstExprIndexName* index = call->func->as<AstExprIndexName>();
+    const AstExprGlobal* library = index ? index->expr->as<AstExprGlobal>() : nullptr;
+    return library && library->name == "bundle" && index->index == "pack";
+}
+
+// Luwu bundles: whether the literal `arg` can be a value of the type `position`. Anything that isn't a string or boolean
+// literal, and any type this doesn't look into (a generic, a table), counts as fitting.
+static bool literalFits(const AstExpr* arg, TypeId position)
+{
+    const AstExprConstantString* string = arg->as<AstExprConstantString>();
+    const AstExprConstantBool* boolean = arg->as<AstExprConstantBool>();
+    if (!string && !boolean)
+        return true;
+
+    position = follow(position);
+    if (const UnionType* options = get<UnionType>(position))
+    {
+        for (TypeId option : options->options)
+        {
+            if (literalFits(arg, option))
+                return true;
+        }
+        return false;
+    }
+
+    if (const SingletonType* singleton = get<SingletonType>(position))
+    {
+        if (const StringSingleton* text = get<StringSingleton>(singleton))
+            return string && text->value == std::string_view(string->value.data, string->value.size);
+        const BooleanSingleton* flag = get<BooleanSingleton>(singleton);
+        return boolean && flag && flag->value == boolean->value;
+    }
+
+    if (const PrimitiveType* primitive = get<PrimitiveType>(position))
+    {
+        if (primitive->type == PrimitiveType::String)
+            return string != nullptr;
+        if (primitive->type == PrimitiveType::Boolean)
+            return boolean != nullptr;
+        return false;
+    }
+    return true;
+}
+
+std::optional<std::vector<TypeId>> expectedBundlePositions(
+    TypeArena* arena,
+    const Scope* scope,
+    TypeId expected,
+    const AstExprCall* literal,
+    const AstExpr* completing
+)
+{
+    size_t count = literal->args.size;
+    expected = follow(expected);
+    if (std::optional<std::vector<TypeId>> positions = bundlePositions(scope, expected))
+        return positions;
+
+    // An intersection's first bundle part decides: the literal is still checked against the whole intersection
+    if (const IntersectionType* parts = get<IntersectionType>(expected))
+    {
+        for (TypeId part : parts->parts)
+        {
+            if (std::optional<std::vector<TypeId>> positions = expectedBundlePositions(arena, scope, part, literal, completing))
+                return positions;
+        }
+        return std::nullopt;
+    }
+
+    const UnionType* options = get<UnionType>(expected);
+    if (!options)
+        return std::nullopt;
+
+    // The literal's strings and booleans pick out the bundles it can be: `.(true, 1)` where an
+    // `.(true, number) | .(false, string)` goes is the first. A position of several left can be what it is in any of them.
+    std::vector<std::vector<TypeId>> candidates;
+    for (TypeId option : options->options)
+    {
+        std::optional<std::vector<TypeId>> positions = bundlePositions(scope, option);
+        if (!positions || positions->size() != count)
+            continue;
+
+        bool fits = true;
+        for (size_t i = 0; i < count && fits; i++)
+            fits = literal->args.data[i] == completing || literalFits(literal->args.data[i], (*positions)[i]);
+        if (fits)
+            candidates.push_back(std::move(*positions));
+    }
+    if (candidates.empty())
+        return std::nullopt;
+    if (candidates.size() == 1)
+        return std::move(candidates[0]);
+
+    std::vector<TypeId> merged;
+    for (size_t i = 0; i < count; i++)
+    {
+        std::vector<TypeId> members;
+        for (const std::vector<TypeId>& candidate : candidates)
+            members.push_back(candidate[i]);
+        merged.push_back(arena->addType(UnionType{std::move(members)}));
+    }
+    return merged;
+}
+
+std::optional<BundleShape> bundleShapeOf(TypeId ty)
+{
+    ty = follow(ty);
+    if (const ExternType* etv = get<ExternType>(ty))
+        return bundleShape(etv);
+
+    const IntersectionType* parts = get<IntersectionType>(ty);
+    if (!parts)
+        return std::nullopt;
+    for (TypeId part : parts->parts)
+    {
+        const ExternType* etv = get<ExternType>(follow(part));
+        if (std::optional<BundleShape> shape = etv ? bundleShape(etv) : std::nullopt)
+            return shape;
+    }
+    return std::nullopt;
+}
+
+std::optional<TypeId> readBundlePosition(NotNull<BuiltinTypes> builtinTypes, NotNull<TypeArena> arena, TypeId ty, size_t position)
+{
+    ty = follow(ty);
+    if (const ExternType* etv = get<ExternType>(ty))
+    {
+        std::optional<BundleShape> shape = bundleShape(etv);
+        if (!shape)
+            return std::nullopt;
+        return shape->at(builtinTypes, position).value_or(builtinTypes->errorType);
+    }
+
+    const IntersectionType* parts = get<IntersectionType>(ty);
+    if (!parts)
+        return std::nullopt;
+
+    std::optional<TypeId> result;
+    for (TypeId part : parts->parts)
+    {
+        const ExternType* etv = get<ExternType>(follow(part));
+        std::optional<BundleShape> shape = etv ? bundleShape(etv) : std::nullopt;
+        if (!shape)
+            continue;
+        TypeId read = shape->at(builtinTypes, position).value_or(builtinTypes->errorType);
+        result = result ? simplifyIntersection(builtinTypes, arena, *result, read).result : read;
+    }
+    return result;
+}
+
+std::optional<std::vector<TypeId>> bundlePositions(const Scope* scope, TypeId ty)
+{
+    ty = follow(ty);
+    const ExternType* etv = get<ExternType>(ty);
+    if (!etv)
+        return std::nullopt;
+
+    if (std::optional<TypeFun> big = bundleExport(scope, kBigBundleName))
+    {
+        bool isBig = etv->genericTemplate && follow(*etv->genericTemplate) == follow(big->type) && etv->instantiatedTypePackParams.size() == 1;
+        if (isBig)
+        {
+            auto [positions, tail] = flatten(etv->instantiatedTypePackParams[0]);
+            if (tail)
+                return std::nullopt;
+            return positions;
+        }
+    }
+
+    for (size_t size = 0; size < kBundleClassCount; size++)
+    {
+        std::optional<TypeFun> declared = bundleExport(scope, kBundleClassNames[size]);
+        if (!declared)
+            continue;
+
+        TypeId declaredTy = follow(declared->type);
+        if (size == 0 && ty == declaredTy)
+            return std::vector<TypeId>{};
+        if (etv->genericTemplate && follow(*etv->genericTemplate) == declaredTy && etv->instantiatedTypeParams.size() == size)
+            return etv->instantiatedTypeParams;
+    }
+    return std::nullopt;
+}
+
+// Luwu bundles: the bundle class instance whose positions have the types `positions`, then the types of `rest` when
+// there's a rest, or nullopt past the bundle limit. A bundle with a rest (`.(number, T...)`) has no size the checker
+// knows, so it's a `BigBundle`, which any size fits by position.
+static std::optional<TypeId> bundleType(
+    const MagicFunctionCallContext& context,
+    std::vector<TypeId> positions,
+    std::optional<TypePackId> rest = std::nullopt
+)
+{
+    if (positions.size() > kBundleLimit)
+        return std::nullopt;
+
+    bool fixed = !rest && positions.size() < kBundleClassCount;
+    const Scope* scope = context.constraint->scope.get();
+    std::optional<TypeFun> declared = bundleExport(scope, fixed ? kBundleClassNames[positions.size()] : kBigBundleName);
+    if (!declared)
+        return std::nullopt;
+    if (fixed && positions.empty())
+        return declared->type;
+
+    TypeArena* arena = context.solver->arena;
+    std::vector<TypeId> typeArguments;
+    std::vector<TypePackId> packArguments;
+    if (fixed)
+        typeArguments = std::move(positions);
+    else
+        packArguments.push_back(arena->addTypePack(TypePack{std::move(positions), rest}));
+
+    std::vector<TypeId> copiedReferences;
+    TypeId instance = instantiateGenericNominal(arena, declared->type, std::move(typeArguments), std::move(packArguments), copiedReferences);
+    for (TypeId reference : copiedReferences)
+        context.solver->queueExpansion(reference, context.constraint->scope, context.constraint->location);
+    return instance;
+}
+
+// Luwu builtin classes: what `typeof` gives an object of each class the `collections` library exports
+// (luaopen_collections)
+static const std::pair<const char*, const char*> kCollectionsTypeofNames[] = {
+    {"orderedmap", "OrderedMap"},
+    {"vec", "Vec"},
+    {"vecdeque", "VecDeque"},
+};
+
+bool isBuiltinClassTypeofName(const std::string& name)
+{
+    if (name == "bundle")
+        return bundleLibraryEnabled();
+    for (const auto& [typeofName, className] : kCollectionsTypeofNames)
+    {
+        if (name == typeofName)
+            return collectionsLibraryEnabled();
+    }
+    return false;
+}
+
+// Luwu builtin classes: the class type of the `collections` class whose objects `typeof` names `name`
+static std::optional<TypeId> collectionsTypeofType(const Scope* globalScope, const std::string& name)
+{
+    for (const auto& [typeofName, className] : kCollectionsTypeofNames)
+    {
+        if (name != typeofName)
+            continue;
+        if (std::optional<TypeFun> declared = globalScope->lookupImportedType("collections", className))
+            return follow(declared->type);
+    }
+    return std::nullopt;
+}
+
+std::optional<TypeId> builtinClassTypeofType(
+    TypeArena* arena,
+    NotNull<BuiltinTypes> builtinTypes,
+    const Scope* globalScope,
+    const std::string& name,
+    std::vector<TypeId>& copiedReferences
+)
+{
+    if (name != "bundle")
+        return collectionsTypeofType(globalScope, name);
+
+    // `.(...unknown)`, which every bundle is (isAnyBundle)
+    std::optional<TypeFun> big = bundleExport(globalScope, kBigBundleName);
+    if (!big)
+        return std::nullopt;
+    TypePackId anyPositions = arena->addTypePack(TypePack{{}, arena->addTypePack(VariadicTypePack{builtinTypes->unknownType})});
+    return instantiateGenericNominal(arena, big->type, {}, {anyPositions}, copiedReferences);
+}
+
+std::optional<std::string> fixedElementContainerName(TypeArena* arena, const Scope* scope, TypeId classValue)
+{
+    const ExternType* classType = get<ExternType>(follow(classValue));
+    const Obj* instance = classType && classType->relation ? classType->relation->get_if<Obj>() : nullptr;
+    const ExternType* object = instance ? get<ExternType>(follow(instance->ty)) : nullptr;
+    if (!object)
+        return std::nullopt;
+    TypeId objectTemplate = follow(object->genericTemplate.value_or(instance->ty));
+
+    const Scope* globalScope = scope;
+    while (globalScope->parent)
+        globalScope = globalScope->parent.get();
+
+    const std::pair<const char*, const char*> containers[] = {{"vec", "Vec"}, {"vecdeque", "VecDeque"}};
+    for (const auto& [typeofName, name] : containers)
+    {
+        std::optional<TypeId> declared = collectionsTypeofType(globalScope, typeofName);
+        if (declared && follow(*declared) == objectTemplate)
+            return std::string(name);
+    }
+    return std::nullopt;
+}
+
+// Luwu bundles: the position a literal number names, or nullopt for anything else
+static std::optional<size_t> literalPosition(const AstExpr* expr)
+{
+    const AstExprConstantNumber* number = expr->as<AstExprConstantNumber>();
+    if (!number || number->value != std::floor(number->value) || number->value < 0 || number->value > double(kBundleLimit))
+        return std::nullopt;
+    return size_t(number->value);
+}
+
+// Luwu bundles: the range of positions a call's literal arguments `first` and `last` name, defaulting to the whole bundle
+// of `size` values. nullopt when an argument isn't a literal, or the range is out of bounds, which raises at runtime.
+static std::optional<std::pair<size_t, size_t>> literalRange(const AstExprCall* call, size_t firstArg, size_t size)
+{
+    size_t first = 1;
+    size_t last = size;
+    if (call->args.size > firstArg)
+    {
+        std::optional<size_t> position = literalPosition(call->args.data[firstArg]);
+        if (!position)
+            return std::nullopt;
+        first = *position;
+    }
+    if (call->args.size > firstArg + 1)
+    {
+        std::optional<size_t> position = literalPosition(call->args.data[firstArg + 1]);
+        if (!position)
+            return std::nullopt;
+        last = *position;
+    }
+
+    bool inBounds = first >= 1 && last <= size && last + 1 >= first;
+    if (!inBounds)
+        return std::nullopt;
+    return std::make_pair(first, last);
+}
+
+// Luwu bundles: the types of the positions a call's literal arguments `first` and `last` pick out of a bundle with a rest
+// (`b:sub(2)`, `bundle.unpack(b, 2, 3)`). A range without an end keeps the rest: `.(number, T...)` from 2 is `T...`, and
+// `.(number, ...string)` from 5 is `...string`. A range with an end has a size, and a generic pack's positions in it
+// are `unknown`. nullopt when an argument isn't a literal, or a range without an end starts inside a generic pack.
+static std::optional<TypePack> sliceBundleWithRest(
+    NotNull<BuiltinTypes> builtinTypes,
+    const AstExprCall* call,
+    size_t firstArg,
+    const BundleShape& shape
+)
+{
+    size_t first = 1;
+    if (call->args.size > firstArg)
+    {
+        std::optional<size_t> position = literalPosition(call->args.data[firstArg]);
+        if (!position || *position < 1)
+            return std::nullopt;
+        first = *position;
+    }
+
+    if (call->args.size <= firstArg + 1)
+    {
+        if (first <= shape.head.size() + 1)
+            return TypePack{std::vector<TypeId>(shape.head.begin() + (first - 1), shape.head.end()), shape.rest};
+        if (shape.rest && get<VariadicTypePack>(follow(*shape.rest)))
+            return TypePack{{}, shape.rest};
+        return std::nullopt;
+    }
+
+    std::optional<size_t> last = literalPosition(call->args.data[firstArg + 1]);
+    if (!last || *last + 1 < first)
+        return std::nullopt;
+
+    std::vector<TypeId> positions;
+    for (size_t position = first; position <= *last; position++)
+        positions.push_back(shape.at(builtinTypes, position - 1).value_or(builtinTypes->unknownType));
+    return TypePack{std::move(positions), std::nullopt};
+}
+
+// Luwu bundles: the positions a call's literal arguments `first` and `last` pick out of a bundle (`b:sub(2, 3)`), or
+// nullopt when an argument isn't a literal or the range is out of bounds
+static std::optional<TypePack> sliceBundle(
+    NotNull<BuiltinTypes> builtinTypes,
+    const AstExprCall* call,
+    size_t firstArg,
+    const BundleShape& shape
+)
+{
+    if (shape.rest)
+        return sliceBundleWithRest(builtinTypes, call, firstArg, shape);
+
+    std::optional<std::pair<size_t, size_t>> range = literalRange(call, firstArg, shape.head.size());
+    if (!range)
+        return std::nullopt;
+    return TypePack{std::vector<TypeId>(shape.head.begin() + (range->first - 1), shape.head.begin() + range->second), std::nullopt};
+}
+
+// Luwu bundles: the union of the positions of a bundle that's only its rest, or nullopt for a generic pack
+static std::optional<TypeId> anyRestPosition(NotNull<TypeArena> arena, TypePackId rest)
+{
+    return BundleShape{{}, rest}.anyPosition(arena);
+}
+
+namespace
+{
+
+// Luwu bundles: the types of `bundle.pack`, `bundle.unpack`, `bundle.concat`, `b:sub` and `b:with`. Each position of a
+// bundle keeps its own type, and a literal position picks out one. Without enough to go on (a multiret argument, a
+// position that isn't a literal) the declared types stand.
+struct MagicBundle final : MagicFunction
+{
+    enum class Operation
+    {
+        Pack,
+        Unpack,
+        Concat,
+        Sub,
+        With,
+    };
+
+    explicit MagicBundle(Operation operation)
+        : operation(operation)
+    {
+    }
+
+    std::optional<WithPredicate<TypePackId>> handleOldSolver(TypeChecker&, const ScopePtr&, const AstExprCall&, WithPredicate<TypePackId>) override
+    {
+        return std::nullopt;
+    }
+
+    bool infer(const MagicFunctionCallContext& context) override
+    {
+        const auto& [argTypes, argTail] = flatten(context.arguments);
+        NotNull<BuiltinTypes> builtinTypes = context.solver->builtinTypes;
+        TypeArena* arena = context.solver->arena;
+
+        std::optional<TypePackId> result;
+        switch (operation)
+        {
+        case Operation::Pack:
+        {
+            // `bundle.pack(...)` with `...: T...` is a `.(T...)`
+            if (std::optional<TypeId> bundle = bundleType(context, argTypes, argTail))
+                result = arena->addTypePack({*bundle});
+            break;
+        }
+        case Operation::Concat:
+        {
+            if (argTail)
+                return false;
+            std::vector<TypeId> head;
+            std::optional<TypePackId> rest;
+            for (TypeId arg : argTypes)
+            {
+                std::optional<BundleShape> part = bundleShapeOf(arg);
+                if (!part)
+                    return false;
+                if (!rest)
+                {
+                    head.insert(head.end(), part->head.begin(), part->head.end());
+                    rest = part->rest;
+                    continue;
+                }
+
+                // Positions after a rest have no index the checker knows, so they join it: `.(...string)` then
+                // `.(number)` is `.(...string | number)`. Past a generic pack, they could be anything.
+                bool empty = part->head.empty() && !part->rest;
+                if (empty)
+                    continue;
+                std::optional<TypeId> before = anyRestPosition(NotNull{arena}, *rest);
+                std::optional<TypeId> after = part->anyPosition(NotNull{arena});
+                TypeId joined = builtinTypes->unknownType;
+                if (before && after)
+                    joined = simplifyUnion(builtinTypes, NotNull{arena}, *before, *after).result;
+                rest = arena->addTypePack(VariadicTypePack{joined});
+            }
+            if (std::optional<TypeId> bundle = bundleType(context, std::move(head), rest))
+                result = arena->addTypePack({*bundle});
+            break;
+        }
+        case Operation::Unpack:
+        case Operation::Sub:
+        {
+            if (argTypes.empty())
+                return false;
+            std::optional<BundleShape> shape = bundleShapeOf(argTypes[0]);
+            if (!shape)
+                return false;
+
+            // `b:sub(i, j)` doesn't list `b` among the call's arguments; `bundle.unpack(b, i, j)` does
+            size_t firstArg = context.callSite->self ? 0 : 1;
+            std::optional<TypePack> slice = sliceBundle(builtinTypes, context.callSite, firstArg, *shape);
+            if (!slice)
+            {
+                // a range that isn't literal can hold any of the positions, as many times as the bundle has values
+                std::optional<TypeId> anyPosition = shape->anyPosition(NotNull{arena});
+                if (!anyPosition)
+                    return false;
+                slice = TypePack{{}, arena->addTypePack(VariadicTypePack{*anyPosition})};
+            }
+
+            if (operation == Operation::Unpack)
+                result = arena->addTypePack(std::move(*slice));
+            else if (std::optional<TypeId> bundle = bundleType(context, std::move(slice->head), slice->tail))
+                result = arena->addTypePack({*bundle});
+            break;
+        }
+        case Operation::With:
+        {
+            if (argTypes.size() < 3)
+                return false;
+            std::optional<BundleShape> shape = bundleShapeOf(argTypes[0]);
+            if (!shape)
+                return false;
+
+            // A literal position takes the value's type. A literal position past the head is somewhere in the rest, and
+            // any other position could be any of them.
+            size_t positionArg = context.callSite->self ? 0 : 1;
+            std::optional<size_t> position;
+            if (context.callSite->args.size > positionArg)
+                position = literalPosition(context.callSite->args.data[positionArg]);
+
+            std::vector<TypeId>& head = shape->head;
+            TypeId value = argTypes[2];
+            bool exact = position && *position >= 1 && *position <= head.size();
+            if (exact)
+            {
+                head[*position - 1] = value;
+            }
+            else
+            {
+                bool inRest = position && *position > head.size() && shape->rest;
+                if (!inRest)
+                {
+                    for (TypeId& slot : head)
+                        slot = simplifyUnion(builtinTypes, NotNull{arena}, slot, value).result;
+                }
+                if (shape->rest)
+                {
+                    std::optional<TypeId> anyPosition = anyRestPosition(NotNull{arena}, *shape->rest);
+                    if (!anyPosition)
+                        return false;
+                    TypeId joined = simplifyUnion(builtinTypes, NotNull{arena}, *anyPosition, value).result;
+                    shape->rest = arena->addTypePack(VariadicTypePack{joined});
+                }
+            }
+
+            if (std::optional<TypeId> bundle = bundleType(context, std::move(head), shape->rest))
+                result = arena->addTypePack({*bundle});
+            break;
+        }
+        }
+
+        if (!result)
+            return false;
+
+        asMutable(context.result)->ty.emplace<BoundTypePack>(*result);
+        return true;
+    }
+
+private:
+    Operation operation;
+};
+
+} // namespace
+
+// Luwu collections and bundles: loads a builtin library's declarations as the exports of a module called `name`
+// A builtin module's globals keep the documentation symbols every builtin has (`@luau/global/class`), which editors' docs
+// files use, though loadDefinitionFile named them after the module (`@luau/class/global/class`)
+static void restoreDocumentationSymbols(ScopePtr library, const std::string& moduleName)
+{
+    const std::string from = moduleName + "/global/";
+    const std::string to = "@luau/global/";
+    auto restore = [&](std::optional<std::string>& symbol)
+    {
+        if (symbol && symbol->compare(0, from.size(), from) == 0)
+            symbol = to + symbol->substr(from.size());
+    };
+
+    for (auto& [name, binding] : library->bindings)
+    {
+        restore(binding.documentationSymbol);
+        TableType* table = getMutable<TableType>(follow(binding.typeId));
+        ExternType* externType = table ? nullptr : getMutable<ExternType>(follow(binding.typeId));
+        TableType::Props* props = table ? &table->props : externType ? &externType->props() : nullptr;
+        if (!props)
+            continue;
+        for (auto& [propName, prop] : *props)
+            restore(prop.documentationSymbol);
+    }
+}
+
+static void registerBuiltinModule(
+    Frontend& frontend,
+    GlobalTypes& globals,
+    const Name& name,
+    const std::string& source,
+    bool typeCheckForAutocomplete
+)
+{
+    // each module is its own definition module, so a type's definitionLocation points into one source
+    const std::string moduleName = "@luau/" + name;
+    ScopePtr library = std::make_shared<Scope>(globals.globalScope);
+    LoadDefinitionFileResult result =
+        frontend.loadDefinitionFile(globals, library, source, moduleName, /* captureComments */ false, typeCheckForAutocomplete);
+    LUAU_ASSERT(result.success);
+    restoreDocumentationSymbols(library, moduleName);
+    globals.builtinModules.push_back({moduleName, source});
+
+    // Luwu collections: `Groups` is what `v:groups(n)` gives, and it stays unnameable until loops are values (`loop`)
+    std::unordered_map<Name, TypeFun> exported = library->exportedTypeBindings;
+    if (name == "collections")
+        exported.erase("Groups");
+
+    globals.globalScope->importedTypeBindings[name] = std::move(exported);
+    globals.globalScope->importedModules[name] = moduleName;
+    for (const auto& [symbol, binding] : library->bindings)
+        globals.globalScope->bindings[symbol] = binding;
+}
+
+// Luwu bundles: gives the library's functions and each bundle class's `sub` and `with` their exact types (MagicBundle),
+// and has the classes print as `.(A, B)`
+static void prepareBundleTypes(GlobalTypes& globals)
+{
+    using Operation = MagicBundle::Operation;
+
+    if (const TableType* library = get<TableType>(follow(getGlobalBinding(globals, "bundle"))))
+    {
+        const std::pair<const char*, Operation> functions[] = {
+            {"pack", Operation::Pack},
+            {"unpack", Operation::Unpack},
+            {"concat", Operation::Concat},
+            {"sub", Operation::Sub},
+            {"with", Operation::With},
+        };
+        for (const auto& [name, operation] : functions)
+        {
+            auto prop = library->props.find(name);
+            if (prop != library->props.end() && prop->second.readTy)
+                attachMagicFunction(*prop->second.readTy, std::make_shared<MagicBundle>(operation));
+        }
+    }
+
+    for (const auto& [name, declared] : globals.globalScope->importedTypeBindings["bundle"])
+    {
+        ExternType* etv = getMutable<ExternType>(follow(declared.type));
+        if (!etv)
+            continue;
+
+        etv->printsAsBundle = true;
+
+        // `b[n]` reads any position: the union of the positions' types, which a `BigBundle` can't spell
+        if (!etv->instantiatedTypePackParams.empty())
+        {
+            etv->indexer = TableIndexer{globals.builtinTypes->numberType, globals.builtinTypes->unknownType, /* isReadOnly */ true};
+        }
+        else if (etv->instantiatedTypeParams.size() == 1)
+        {
+            etv->indexer = TableIndexer{globals.builtinTypes->numberType, etv->instantiatedTypeParams[0], /* isReadOnly */ true};
+        }
+        else if (!etv->instantiatedTypeParams.empty())
+        {
+            TypeId positions = globals.globalTypes.addType(UnionType{etv->instantiatedTypeParams});
+            etv->indexer = TableIndexer{globals.builtinTypes->numberType, positions, /* isReadOnly */ true};
+        }
+
+        const std::pair<const char*, Operation> methods[] = {
+            {"sub", Operation::Sub},
+            {"with", Operation::With},
+        };
+        for (const auto& [method, operation] : methods)
+        {
+            auto prop = etv->props().find(method);
+            if (prop != etv->props().end() && prop->second.readTy)
+                attachMagicFunction(*prop->second.readTy, std::make_shared<MagicBundle>(operation));
+        }
+    }
+}
+
 void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeCheckForAutocomplete)
 {
     LUAU_ASSERT(!globals.globalTypes.types.isFrozen());
@@ -423,10 +1117,19 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
         builtinTypes->typeFunctions->addToScope(NotNull{&arena}, NotNull{globals.globalScope.get()});
 
 
+    bool classLibraryModule = classLibraryIsModule(frontend.getLuauSolverMode());
     LoadDefinitionFileResult loadResult = frontend.loadDefinitionFile(
-        globals, globals.globalScope, getBuiltinDefinitionSource(), "@luau", /* captureComments */ false, typeCheckForAutocomplete
+        globals,
+        globals.globalScope,
+        getBuiltinDefinitionSource(classLibraryModule),
+        "@luau",
+        /* captureComments */ false,
+        typeCheckForAutocomplete
     );
     LUAU_ASSERT(loadResult.success);
+
+    if (classLibraryModule)
+        registerBuiltinModule(frontend, globals, "class", getClassDefinitionSource(), typeCheckForAutocomplete);
 
     TypeId genericK = arena.addType(GenericType{globalScope, "K", Polarity::Mixed});
     TypeId genericV = arena.addType(GenericType{globalScope, "V", Polarity::Mixed});
@@ -585,6 +1288,18 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
     TypeId requireTy = getGlobalBinding(globals, "require");
     attachTag(requireTy, kRequireTagName);
     attachMagicFunction(requireTy, std::make_shared<MagicRequire>());
+
+    // Luwu collections and bundles: builtin modules. Their types are their exports, filed under the library's name the way
+    // a required module's are, so code imports them (`type .{ Vec } = collections`, `const .{ Pair } = bundle`) or names
+    // them (`collections.Vec<T>`) instead of finding them as globals. The library value is a global.
+    // `bundle` goes first: `collections` declarations name its types.
+    if (bundleLibraryEnabled())
+    {
+        registerBuiltinModule(frontend, globals, "bundle", getBundleDefinitionSource(), typeCheckForAutocomplete);
+        prepareBundleTypes(globals);
+    }
+    if (collectionsLibraryEnabled())
+        registerBuiltinModule(frontend, globals, "collections", getCollectionsDefinitionSource(), typeCheckForAutocomplete);
 
     // Global scope cannot be the parent of the type checking environment because it can be changed by the embedder
     globals.globalTypeFunctionScope->exportedTypeBindings = globals.globalScope->exportedTypeBindings;
