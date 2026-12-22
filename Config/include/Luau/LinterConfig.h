@@ -123,6 +123,9 @@ struct LintWarning
         Code_UnneededPlaceholder = 86,     // Luwu: `case _ is P` or `Cat(_ is P)`, where the `_` before `is` can go
         Code_PlacementKeyword = 87,        // Luwu: `inherit(own & classes)`, a pattern a keyword spells (`static`) or no modifier at all
         Code_NestedShadow = 88,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
+        Code_UncaughtErrors = 89,          // Luwu: a call to a function with error hints outside a `try`. Off by default.
+        Code_ErrorStrings = 90,            // Luwu: `error("unreachable")` or `error("TODO")`, which `unreachable()` and `todo()` raise as variants
+        Code_Todo = 91,                    // Luwu: every `todo()` call, to find the code still to write. Off by default.
 
         Code__Count
     };
@@ -264,6 +267,9 @@ inline constexpr const char* kWarningNames[] = {
     "UnneededPlaceholder",
     "PlacementKeyword",
     "NestedShadow",
+    "UncaughtErrors",
+    "ErrorStrings",
+    "Todo",
 };
 // clang-format on
 
