@@ -656,6 +656,26 @@ return Cat
     CHECK_EQ(result.warnings[0].text, "Variable 'Cat' shadows class 'Cat' declared at line 2");
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "LocalShadowDeclarationNamedAfterABuiltin")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    LintResult result = lint(R"(
+class math
+end
+trait string
+end
+local table = 1
+return math, table
+)");
+
+    REQUIRE(2 == result.warnings.size());
+    CHECK_EQ(result.warnings[0].location.begin.line, 1);
+    CHECK_EQ(result.warnings[0].text, "Declaring 'math' shadows a builtin global");
+    CHECK_EQ(result.warnings[1].location.begin.line, 3);
+    CHECK_EQ(result.warnings[1].text, "Declaring 'string' shadows a builtin global");
+}
+
 TEST_CASE_FIXTURE(Fixture, "LocalUnused")
 {
     LintResult result = lint(R"(
@@ -8045,6 +8065,33 @@ return f
         "apply them after the loop"
     );
     CHECK_EQ(7, found[1].location.begin.line);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "ForeverLoopReadsIsPatterns")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuMatchExpressions, true}};
+
+    LintResult result = lint(R"(
+class Done
+end
+local function wait(state: unknown)
+    repeat
+    until state is Done
+    while state is not "done" | nil do
+    end
+end
+local function poll(state: unknown, read: () -> unknown)
+    repeat
+        state = read()
+    until state is Done
+end
+return wait, poll
+)");
+
+    std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_ForeverLoop);
+    REQUIRE(2 == found.size());
+    CHECK_EQ(found[0].location.begin.line, 4);
+    CHECK_EQ(found[1].location.begin.line, 6);
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "ForeverLoop")
