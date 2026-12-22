@@ -5554,21 +5554,6 @@ Inference ConstraintGenerator::checkIndexName(
         return Inference{result};
 }
 
-// Luwu Traits (rfcs/classes/traits.md): the object type of a qualified read's receiver when it's a class or an object of
-// one, and not a trait or an object typed as one: the class a scoped function's `Self` is
-static std::optional<TypeId> receiverClassObject(NotNull<BuiltinTypes> builtinTypes, TypeId receiver)
-{
-    std::optional<TypeId> object = objectTypeOfClassValue(builtinTypes, receiver);
-    if (!object && declaringValueOf(receiver))
-        object = receiver;
-
-    const ExternType* objectType = object ? get<ExternType>(follow(*object)) : nullptr;
-    if (!objectType || objectType->traitInfo)
-        return std::nullopt;
-
-    return object;
-}
-
 // Luwu Traits (rfcs/classes/traits.md): a trait's member of type `member` as a qualified read through `receiver` gets
 // it: a function generic over `Self` has the receiver's class for it when that's known, as an implementing class's copy
 // of the function does. `scoped` says the member is a scoped one.
@@ -5584,7 +5569,24 @@ TypeId ConstraintGenerator::qualifiedMemberFor(
     const ExternType::TraitInfo& info = *get<ExternType>(follow(trait))->traitInfo;
     const auto& functions = scoped ? info.scopedSelfFunctions : info.selfFunctions;
     bool namesSelf = functions.count(indexName->index.value) > 0;
-    std::optional<TypeId> object = namesSelf ? receiverClassObject(builtinTypes, receiver) : std::nullopt;
+    if (!namesSelf)
+        return member;
+
+    // A receiver from `require` or a call has no type yet. The solver finds its class.
+    TypeId followed = follow(receiver);
+    bool unsolved = get<BlockedType>(followed) || get<PendingExpansionType>(followed) || get<TypeFunctionInstanceType>(followed);
+    if (unsolved)
+    {
+        TypeId placeholder = arena->addType(BlockedType{});
+        InstantiateNominalPropConstraint::SelfReceiver selfReceiver{receiver, indexName->index.value, scoped};
+        NotNull<Constraint> constraint = addConstraint(
+            scope, indexName->location, InstantiateNominalPropConstraint{member, placeholder, trait, trait, {}, {}, {}, {}, std::move(selfReceiver)}
+        );
+        getMutable<BlockedType>(placeholder)->setOwner(constraint);
+        return placeholder;
+    }
+
+    std::optional<TypeId> object = selfClassOfReceiver(builtinTypes, followed);
     if (!object)
         return member;
 
