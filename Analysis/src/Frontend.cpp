@@ -261,7 +261,8 @@ LoadDefinitionFileResult Frontend::loadDefinitionFile(
     const std::string& packageName,
     bool captureComments,
     bool typeCheckForAutocomplete,
-    Language language
+    Language language,
+    TypeCheckLimits limits
 )
 {
     LUAU_TIMETRACE_SCOPE("loadDefinitionFile", "Frontend");
@@ -275,11 +276,16 @@ LoadDefinitionFileResult Frontend::loadDefinitionFile(
         return LoadDefinitionFileResult{false, std::move(parseResult), std::move(sourceModule), nullptr};
 
     Frontend::Stats dummyStats;
-    ModulePtr checkedModule =
-        check(sourceModule, Mode::Definition, {}, std::nullopt, /*forAutocomplete*/ false, /*recordJsonLog*/ false, dummyStats, {});
+    ModulePtr checkedModule = check(
+        sourceModule, Mode::Definition, {}, std::nullopt, /*forAutocomplete*/ false, /*recordJsonLog*/ false, dummyStats, std::move(limits)
+    );
 
     // Luwu: type errors don't stop a definition file from loading. Upstream fails the whole file, dropping every
-    // global it declares over one mistake. The errors stay in the module for callers to report.
+    // global it declares over one mistake. The errors stay in the module for callers to report. A check that timed out
+    // or was cancelled may have left types unsolved, so its definitions don't load.
+    if (checkedModule->timeout || checkedModule->cancelled)
+        return LoadDefinitionFileResult{false, std::move(parseResult), std::move(sourceModule), std::move(checkedModule)};
+
     persistCheckedTypes(checkedModule, globals, std::move(targetScope), packageName);
 
     return LoadDefinitionFileResult{true, std::move(parseResult), std::move(sourceModule), std::move(checkedModule)};
@@ -510,7 +516,7 @@ SolverMode Frontend::getLuauSolverMode() const
     return useNewLuauSolver.load();
 }
 
-void Frontend::parse(const ModuleName& name)
+void Frontend::parse(const ModuleName& name, const TypeCheckLimits& limits)
 {
     LUAU_TIMETRACE_SCOPE("Frontend::parse", "Frontend");
     LUAU_TIMETRACE_ARGUMENT("name", name.c_str());
@@ -519,7 +525,7 @@ void Frontend::parse(const ModuleName& name)
         return;
 
     std::vector<ModuleName> buildQueue;
-    parseGraph(buildQueue, name, {}, false);
+    parseGraph(buildQueue, name, limits, false);
 }
 
 void Frontend::parseModules(const std::vector<ModuleName>& names)

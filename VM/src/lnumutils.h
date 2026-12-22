@@ -44,6 +44,12 @@ inline uint64_t mul128(uint64_t x, uint64_t y, uint64_t* hi)
 #define luai_numle(a, b) ((a) <= (b))
 #define luai_inteq(a, b) ((a) == (b))
 
+// Luwu: pow(a, 0.5) computed with the faster sqrt. The two differ for -0 (pow gives +0) and -inf (pow gives inf).
+inline double luai_numpowhalf(double a)
+{
+    return a == -HUGE_VAL ? HUGE_VAL : sqrt(a + 0.0);
+}
+
 inline bool luai_veceq(const float* a, const float* b)
 {
 #if LUA_VECTOR_SIZE == 4

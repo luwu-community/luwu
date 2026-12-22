@@ -1,5 +1,9 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 -- Luwu Tags (rfcs/tags.md)
+-- allow-file(doc-comment): the declarations are test fixtures, and the comment above each group says what it checks
+-- allow-file(redundant-public): the test writes `public` out to check that it parses
+-- allow-file(shared-prefix): each test group declares separate names, and nesting them would change what is tested
+-- allow-file(naming): older test names that this file already used
 print("testing tags")
 
 tag class Wins(count: number) end
@@ -458,6 +462,84 @@ do
     const user = UsesTagInTraitMethod()
     assert(user:pending() == user:pending())
     assert(tostring(user:pending()) == "Waiting")
+end
+
+-- A tag declared in a trait's function is one tag, however many classes get the function
+trait Doner
+    function done(self)
+        tag Done
+        return Done
+    end
+
+    function nested(self)
+        return function()
+            tag Nested
+            return Nested
+        end
+    end
+
+    function both(self)
+        tag Near, Far
+        return Near, Far
+    end
+end
+
+class FirstDoner implements Doner end
+
+class SecondDoner implements Doner end
+
+do
+    const first, second = FirstDoner(), SecondDoner()
+
+    assert(first:done() == second:done())
+    assert(Doner.done(second) == first:done())
+    assert(first:nested()() == second:nested()())
+    assert(first:done() ~= first:nested()())
+
+    const near, far = first:both()
+    assert(near ~= far)
+    assert(select(2, second:both()) == far)
+end
+
+-- also for a trait from another module, whose functions the VM copies. Each load of a module declares its own tags
+const sender_source = [[
+    trait Sender
+        function sent(self)
+            tag Sent
+            return Sent
+        end
+    end
+
+    class Local implements Sender end
+
+    return { Sender, Local():sent() }
+]]
+const loaded_sender = loadstring(sender_source)()
+const Sender, sent = loaded_sender[1], loaded_sender[2]
+
+class Mail implements Sender end
+
+class Parcel implements Sender end
+
+do
+    assert(Mail():sent() == sent)
+    assert(Parcel():sent() == sent)
+    assert(loadstring(sender_source)()[2] ~= sent)
+end
+
+-- and called several times from a function -O2 inlines
+do
+    const function make_inlined()
+        tag Inlined
+        return Inlined
+    end
+
+    const function call_twice()
+        return make_inlined(), make_inlined()
+    end
+
+    const one, two = call_twice()
+    assert(one == two and one == make_inlined())
 end
 
 return "OK"

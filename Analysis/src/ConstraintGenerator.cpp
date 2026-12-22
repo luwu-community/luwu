@@ -1223,7 +1223,7 @@ std::optional<TypeId> ConstraintGenerator::lookup(const ScopePtr& scope, Locatio
             if (!ty)
             {
                 ty = arena->addType(BlockedType{});
-                localTypes.try_insert(*ty, {});
+                localTypes.insert(*ty, {});
                 rootScope->lvalueTypes[operand] = *ty;
             }
 
@@ -1436,33 +1436,59 @@ namespace
  */
 struct FindSimplificationBlockers : IterativeTypeVisitor
 {
-    bool found = false;
+    // The unsolved type that blocks the simplification, or null if there is none
+    TypeId blocker = nullptr;
 
-    FindSimplificationBlockers()
+    // Luwu: the results of earlier searches (see mustDeferIntersection)
+    const DenseHashMap<TypeId, TypeId>& knownBlockers;
+
+    explicit FindSimplificationBlockers(const DenseHashMap<TypeId, TypeId>& knownBlockers)
         : IterativeTypeVisitor("FindSimplificationBlockers", /* skipBoundTypes */ true)
+        , knownBlockers(knownBlockers)
     {
     }
 
-    bool visit(TypeId) override
+    static bool isBlocker(TypeId ty)
     {
-        return !found;
+        ty = follow(ty);
+        return is<BlockedType>(ty) || is<FreeType>(ty) || is<PendingExpansionType>(ty);
     }
 
-    bool visit(TypeId, const BlockedType&) override
+    bool visit(TypeId ty) override
     {
-        found = true;
+        if (blocker)
+            return false;
+
+        const TypeId* known = knownBlockers.find(ty);
+        if (!known)
+            return true;
+
+        if (!*known)
+            return false;
+
+        // A blocker found earlier can be solved by now, and then the type has to be searched again for another one
+        if (!isBlocker(*known))
+            return true;
+
+        blocker = *known;
         return false;
     }
 
-    bool visit(TypeId, const FreeType&) override
+    bool visit(TypeId ty, const BlockedType&) override
     {
-        found = true;
+        blocker = ty;
         return false;
     }
 
-    bool visit(TypeId, const PendingExpansionType&) override
+    bool visit(TypeId ty, const FreeType&) override
     {
-        found = true;
+        blocker = ty;
+        return false;
+    }
+
+    bool visit(TypeId ty, const PendingExpansionType&) override
+    {
+        blocker = ty;
         return false;
     }
 
@@ -1479,11 +1505,21 @@ struct FindSimplificationBlockers : IterativeTypeVisitor
     }
 };
 
-bool mustDeferIntersection(TypeId ty)
+// Luwu: refining a value again wraps the type from its previous refinement: a type function instance or a union.
+// `knownBlockers` maps each of those types to the blocker found in it, or to null. A search stops at the previous
+// refinement instead of searching the whole type. Upstream searches the whole type for every refinement and takes cubic
+// time when a value is refined many times.
+bool mustDeferIntersection(TypeId ty, DenseHashMap<TypeId, TypeId>& knownBlockers)
 {
-    FindSimplificationBlockers bts;
+    ty = follow(ty);
+
+    FindSimplificationBlockers bts{knownBlockers};
     bts.run(ty);
-    return bts.found;
+
+    if (is<TypeFunctionInstanceType>(ty) || is<UnionType>(ty))
+        knownBlockers[ty] = bts.blocker;
+
+    return bts.blocker != nullptr;
 }
 } // namespace
 
@@ -1545,10 +1581,10 @@ void ConstraintGenerator::applyRefinements(const ScopePtr& scope, Location locat
             // the potentially expensive check on mustDeferIntersection
             std::vector<TypeId> discriminants;
             RefinementsOpKind kind = RefinementsOpKind::None;
-            bool mustDefer = mustDeferIntersection(ty);
+            bool mustDefer = mustDeferIntersection(ty, simplificationBlockers);
             for (TypeId dt : partition.discriminantTypes)
             {
-                mustDefer = mustDefer || mustDeferIntersection(dt);
+                mustDefer = mustDefer || mustDeferIntersection(dt, simplificationBlockers);
                 if (mustDefer)
                 {
                     if (kind == RefinementsOpKind::Intersect)
@@ -4180,7 +4216,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* stat
             assignee = arena->addType(BlockedType{});
         }
 
-        localTypes.try_insert(assignee, {});
+        localTypes.insert(assignee, {});
         assignees.push_back(assignee);
 
         if (!firstValueType)
@@ -4256,7 +4292,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* stat
     for (size_t i = 0; i < statLocal->vars.size; ++i)
     {
         LUAU_ASSERT(get<BlockedType>(assignees[i]));
-        TypeIds* localDomain = localTypes.find(assignees[i]);
+        TypeIds* localDomain = localTypes.get(assignees[i]);
         LUAU_ASSERT(localDomain);
 
         if (statLocal->vars.data[i]->annotation && !literalLocals[i])
@@ -5420,37 +5456,56 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatMatch* matc
     ScopePtr matchScope = childScope(match, scope);
     checkMatchSubject(matchScope, match->subject);
 
-    ControlFlow flow = visitMatchArms(matchScope, match, 0);
+    ControlFlow flow = visitMatchArms(matchScope, match);
 
     scope->inheritRefinements(matchScope);
     scope->inheritAssignments(matchScope);
     return flow;
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `match->arms[index]` and the arms after it. A value no arm
-// matches runs nothing.
-ControlFlow ConstraintGenerator::visitMatchArms(const ScopePtr& scope, AstStatMatch* match, size_t index)
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm and the arms after it are checked like an `if`
+// and its `else`. A value no arm matches runs nothing. This loops over the arms because recursing once per arm overflows the
+// stack on a long `match`.
+ControlFlow ConstraintGenerator::visitMatchArms(const ScopePtr& scope, AstStatMatch* match)
 {
-    if (index == match->arms.size)
+    struct Branch
     {
-        // Luwu exhaustive fallthrough: here no arm matched
-        if (tailBranches.contains(match))
-            recordSkipPathTypes(scope, match, matchSubjectDefs(*dfg, match->subject));
+        ScopePtr scope;
+        BranchScopes then;
+        ScopePtr rest;
+        ControlFlow thencf;
+    };
 
-        return ControlFlow::None;
+    std::vector<Branch> branches;
+    ScopePtr armScope = scope;
+    ControlFlow flow = ControlFlow::None;
+
+    for (size_t index = 0; index < match->arms.size; ++index)
+    {
+        const AstMatchArm& arm = match->arms.data[index];
+        if (!arm.condition)
+        {
+            flow = visit(armScope, arm.body);
+            break;
+        }
+
+        BranchScopes then = checkMatchArmCondition(armScope, arm, arm.body);
+        ScopePtr rest = matchRestScope(armScope, match->arms, index, match->location, then.refinement);
+        ControlFlow thencf = visit(then.body, arm.body);
+
+        branches.push_back({armScope, std::move(then), rest, thencf});
+        armScope = std::move(rest);
     }
 
-    const AstMatchArm& arm = match->arms.data[index];
-    if (!arm.condition)
-        return visit(scope, arm.body);
+    // Luwu exhaustive fallthrough: `armScope` is where no arm matched
+    if (tailBranches.contains(match))
+        recordSkipPathTypes(armScope, match, matchSubjectDefs(*dfg, match->subject));
 
-    BranchScopes then = checkMatchArmCondition(scope, arm, arm.body);
-    ScopePtr rest = matchRestScope(scope, match->arms, index, match->location, then.refinement);
+    // The last arm joins first: each join adds what the later arms did to the scope the arm before them reads
+    for (auto branch = branches.rbegin(); branch != branches.rend(); ++branch)
+        flow = joinBranches(branch->scope, branch->then, branch->rest, branch->thencf, flow);
 
-    ControlFlow thencf = visit(then.body, arm.body);
-    ControlFlow restcf = visitMatchArms(rest, match, index + 1);
-
-    return joinBranches(scope, then, rest, thencf, restcf);
+    return flow;
 }
 
 void ConstraintGenerator::resolveGenericDefaultParameters(const ScopePtr& defnScope, AstStatTypeAlias* alias, const TypeFun& fun)
@@ -7513,7 +7568,7 @@ Inference ConstraintGenerator::checkIndexName(
     // the current lexical position within the script.
     if (!tt)
     {
-        if (TypeIds* localDomain = localTypes.find(obj); localDomain && 1 == localDomain->size())
+        if (TypeIds* localDomain = localTypes.get(obj); localDomain && 1 == localDomain->size())
             tt = getTableType(*localDomain->begin());
     }
 
@@ -7550,21 +7605,6 @@ Inference ConstraintGenerator::checkIndexName(
         return Inference{result};
 }
 
-// Luwu Traits (rfcs/classes/traits.md): the object type of a qualified read's receiver when it's a class or an object of
-// one, and not a trait or an object typed as one: the class a scoped function's `Self` is
-static std::optional<TypeId> receiverClassObject(NotNull<BuiltinTypes> builtinTypes, TypeId receiver)
-{
-    std::optional<TypeId> object = objectTypeOfClassValue(builtinTypes, receiver);
-    if (!object && declaringValueOf(receiver))
-        object = receiver;
-
-    const ExternType* objectType = object ? get<ExternType>(follow(*object)) : nullptr;
-    if (!objectType || objectType->traitInfo)
-        return std::nullopt;
-
-    return object;
-}
-
 // Luwu Traits (rfcs/classes/traits.md): a trait's member of type `member` as a qualified read through `receiver` gets
 // it: a function generic over `Self` has the receiver's class for it when that's known, as an implementing class's copy
 // of the function does. `scoped` says the member is a scoped one.
@@ -7580,7 +7620,24 @@ TypeId ConstraintGenerator::qualifiedMemberFor(
     const ExternType::TraitInfo& info = *get<ExternType>(follow(trait))->traitInfo;
     const auto& functions = scoped ? info.scopedSelfFunctions : info.selfFunctions;
     bool namesSelf = functions.count(indexName->index.value) > 0;
-    std::optional<TypeId> object = namesSelf ? receiverClassObject(builtinTypes, receiver) : std::nullopt;
+    if (!namesSelf)
+        return member;
+
+    // A receiver from `require` or a call has no type yet. The solver finds its class.
+    TypeId followed = follow(receiver);
+    bool unsolved = get<BlockedType>(followed) || get<PendingExpansionType>(followed) || get<TypeFunctionInstanceType>(followed);
+    if (unsolved)
+    {
+        TypeId placeholder = arena->addType(BlockedType{});
+        InstantiateNominalPropConstraint::SelfReceiver selfReceiver{receiver, indexName->index.value, scoped};
+        NotNull<Constraint> constraint = addConstraint(
+            scope, indexName->location, InstantiateNominalPropConstraint{member, placeholder, trait, trait, {}, {}, {}, {}, std::move(selfReceiver)}
+        );
+        getMutable<BlockedType>(placeholder)->setOwner(constraint);
+        return placeholder;
+    }
+
+    std::optional<TypeId> object = selfClassOfReceiver(builtinTypes, followed);
     if (!object)
         return member;
 
@@ -7947,7 +8004,7 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprMatch* match,
     if (match->okPosition)
         okTy = narrowOkMatchSubject(matchScope, match);
 
-    Inference result = checkMatchArms(matchScope, match, 0, expectedType);
+    Inference result = checkMatchArms(matchScope, match, expectedType);
 
     scope->inheritAssignments(matchScope);
     if (okTy)
@@ -7972,29 +8029,52 @@ TypeId ConstraintGenerator::narrowOkMatchSubject(const ScopePtr& scope, AstExprM
     return refineOk(scope, match->location, *subjectTy, /* ok= */ true);
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the union of `match->arms[index]`'s value and the values of
-// the arms after it
-Inference ConstraintGenerator::checkMatchArms(const ScopePtr& scope, AstExprMatch* match, size_t index, std::optional<TypeId> expectedType)
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the union of each arm's value and the union of the values
+// of the arms after it. This loops over the arms because recursing once per arm overflows the stack on a long `match`.
+Inference ConstraintGenerator::checkMatchArms(const ScopePtr& scope, AstExprMatch* match, std::optional<TypeId> expectedType)
 {
-    if (index == match->arms.size)
-        return Inference{builtinTypes->neverType};
+    struct Branch
+    {
+        ScopePtr scope;
+        TypeId thenType;
+        ScopePtr rest;
+    };
 
-    const AstMatchArm& arm = match->arms.data[index];
-    if (!arm.condition)
-        return check(scope, arm.value, expectedType);
+    std::vector<Branch> branches;
+    ScopePtr armScope = scope;
+    TypeId result = builtinTypes->neverType;
 
-    BranchScopes then = checkMatchArmCondition(scope, arm, arm.value);
-    TypeId thenType = check(then.body, arm.value, expectedType).ty;
-    scope->inheritAssignments(then.body);
+    for (size_t index = 0; index < match->arms.size; ++index)
+    {
+        const AstMatchArm& arm = match->arms.data[index];
+        if (!arm.condition)
+        {
+            result = check(armScope, arm.value, expectedType).ty;
+            break;
+        }
 
-    if (index + 1 == match->arms.size)
-        return Inference{thenType};
+        BranchScopes then = checkMatchArmCondition(armScope, arm, arm.value);
+        TypeId thenType = check(then.body, arm.value, expectedType).ty;
+        armScope->inheritAssignments(then.body);
 
-    ScopePtr rest = matchRestScope(scope, match->arms, index, match->location, then.refinement);
-    TypeId restType = checkMatchArms(rest, match, index + 1, expectedType).ty;
-    scope->inheritAssignments(rest);
+        if (index + 1 == match->arms.size)
+        {
+            result = thenType;
+            break;
+        }
 
-    return Inference{makeUnion(scope, match->location, thenType, restType)};
+        ScopePtr rest = matchRestScope(armScope, match->arms, index, match->location, then.refinement);
+        branches.push_back({armScope, thenType, rest});
+        armScope = std::move(rest);
+    }
+
+    for (auto branch = branches.rbegin(); branch != branches.rend(); ++branch)
+    {
+        branch->scope->inheritAssignments(branch->rest);
+        result = makeUnion(branch->scope, match->location, branch->thenType, result);
+    }
+
+    return Inference{result};
 }
 
 // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): a `do` expression's type is the union of what its `give`s give. One
@@ -8630,7 +8710,7 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprLocal* local
     if (FFlag::DebugLuauCFG)
     {
         TypeId assignTy = resolveLHSType(scope, local->location, CFG::LValue{static_cast<AstExpr*>(local)});
-        localTypes.try_insert(assignTy, {});
+        localTypes.insert(assignTy, {});
         localTypes[assignTy].insert(rhsType);
 
         std::optional<TypeId> annotatedTy = scope->lookup(local->local);
@@ -8648,7 +8728,7 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprLocal* local
 
     if (ty)
     {
-        TypeIds* localDomain = localTypes.find(*ty);
+        TypeIds* localDomain = localTypes.get(*ty);
         if (localDomain && !local->upvalue)
             localDomain->insert(rhsType);
     }
@@ -10887,7 +10967,7 @@ bool ConstraintGenerator::recordPropertyAssignment(TypeId ty)
         }
         else if (auto mt = get<MetatableType>(t))
             queue.push_back(mt->table);
-        else if (TypeIds* localDomain = localTypes.find(t))
+        else if (TypeIds* localDomain = localTypes.get(t))
         {
             for (TypeId domainTy : *localDomain)
                 queue.push_back(domainTy);

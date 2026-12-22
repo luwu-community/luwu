@@ -1745,7 +1745,10 @@ TypeFunctionReductionResult<TypeId> intersectTypeFunction(
     // fold over the types with `simplifyIntersection`
     TypeId resultTy = ctx->builtins->unknownType;
     // collect types which caused intersection to return never
-    DenseHashSet<TypeId> unintersectableTypes{nullptr};
+
+    // Luwu: a TypeIds keeps the order the types were added in. Upstream uses a DenseHashSet and orders the parts of the
+    // intersection below by the addresses of the types. The same code could then get different errors on each run.
+    TypeIds unintersectableTypes;
     for (auto ty : types)
     {
         // skip any `*no-refine*` types.
@@ -1781,17 +1784,13 @@ TypeFunctionReductionResult<TypeId> intersectTypeFunction(
 
     if (!unintersectableTypes.empty())
     {
-        unintersectableTypes.insert(resultTy);
-        if (unintersectableTypes.size() > 1)
-        {
-            TypeId intersection =
-                ctx->arena->addType(IntersectionType{std::vector<TypeId>(unintersectableTypes.begin(), unintersectableTypes.end())});
-            return {intersection, Reduction::MaybeOk, {}, {}};
-        }
-        else
-        {
-            return {*unintersectableTypes.begin(), Reduction::MaybeOk, {}, {}};
-        }
+        // The types that did intersect come first, as in `{ string } & ~table`
+        TypeIds parts{resultTy};
+        parts.insert(unintersectableTypes.begin(), unintersectableTypes.end());
+        if (parts.size() > 1)
+            return {ctx->arena->addType(IntersectionType{parts.take()}), Reduction::MaybeOk, {}, {}};
+
+        return {parts.front(), Reduction::MaybeOk, {}, {}};
     }
     // if the intersection simplifies to `never`, this gives us bad autocomplete.
     // we'll just produce the intersection plainly instead, but this might be revisitable
@@ -2774,6 +2773,19 @@ std::optional<TypeId> objectTypeOfClassValue(NotNull<BuiltinTypes> builtinTypes,
         return obj->ty;
 
     return std::nullopt;
+}
+
+std::optional<TypeId> selfClassOfReceiver(NotNull<BuiltinTypes> builtinTypes, TypeId receiver)
+{
+    std::optional<TypeId> object = objectTypeOfClassValue(builtinTypes, receiver);
+    if (!object && declaringValueOf(receiver))
+        object = receiver;
+
+    const ExternType* objectType = object ? get<ExternType>(follow(*object)) : nullptr;
+    if (!objectType || objectType->traitInfo)
+        return std::nullopt;
+
+    return object;
 }
 
 // The mirror of `object<C>`: maps an object type to the class value it was declared by. Only an object

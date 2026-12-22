@@ -320,7 +320,9 @@ struct ConstraintGenerator final : TraitConstraints
     std::function<void(const ModuleName&, const ScopePtr&)> prepareModuleScope;
     std::vector<RequireCycle> requireCycles;
 
-    DenseHashMap<TypeId, TypeIds> localTypes{nullptr};
+    // Luwu: keeps insertion order. Each blocked type in it is bound to a union that can hold the others. Upstream binds
+    // them ordered by the addresses of the types.
+    InsertionOrderedMap<TypeId, TypeIds> localTypes;
 
     DenseHashMap<AstExpr*, Inference> inferredExprCache{nullptr};
 
@@ -386,6 +388,10 @@ private:
     Polarity polarity = Polarity::None;
 
     DenseHashMap<std::pair<TypeId, std::string>, TypeId, PairHash<TypeId, std::string>> propIndexPairsSeen{{nullptr, ""}};
+
+    // Luwu: the unsolved type found in each type function instance and union that applyRefinements searched, or null
+    // if it has none
+    DenseHashMap<TypeId, TypeId> simplificationBlockers{nullptr};
 
     // Used to keep track of when we are inside a large table and should
     // opt *not* to do type inference for singletons.
@@ -657,11 +663,11 @@ private:
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
     ControlFlow visit(const ScopePtr& scope, AstStatMatch* match);
-    ControlFlow visitMatchArms(const ScopePtr& scope, AstStatMatch* match, size_t index);
+    ControlFlow visitMatchArms(const ScopePtr& scope, AstStatMatch* match);
     BranchScopes checkMatchArmCondition(const ScopePtr& scope, const AstMatchArm& arm, AstNode* branch);
     ScopePtr matchRestScope(const ScopePtr& scope, const AstArray<AstMatchArm>& arms, size_t index, const Location& matchLocation, RefinementId refinement);
     void checkMatchSubject(const ScopePtr& scope, const AstMatchSubject& subject);
-    Inference checkMatchArms(const ScopePtr& scope, AstExprMatch* match, size_t index, std::optional<TypeId> expectedType);
+    Inference checkMatchArms(const ScopePtr& scope, AstExprMatch* match, std::optional<TypeId> expectedType);
     ScopePtr ifClausesScope(const AstArray<AstIfClause>& clauses, AstNode* branch, const ScopePtr& parent);
     RefinementId checkIfClauses(const ScopePtr& chainScope, const AstArray<AstIfClause>& clauses);
     ControlFlow visit(const ScopePtr& scope, AstStatTypeAlias* alias);

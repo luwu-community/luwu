@@ -798,7 +798,10 @@ bool ConstraintSolver::reduceRecursiveReturnsWithLowerBounds()
 void ConstraintSolver::finalizeTypeFunctions()
 {
     // At this point, we've generalized. Let's try to finish reducing as much as we can, we'll leave warning to the typechecker
-    for (auto [t, constraint] : typeFunctionsToFinalize)
+
+    // Luwu: this loops over a copy because reducing a type function can add another one to the map.
+    const InsertionOrderedMap<TypeId, const Constraint*> toFinalize = typeFunctionsToFinalize;
+    for (const auto& [t, constraint] : toFinalize)
     {
         TypeId ty = follow(t);
         if (get<TypeFunctionInstanceType>(ty))
@@ -3859,10 +3862,35 @@ bool ConstraintSolver::tryDispatch(const InstantiateNominalPropConstraint& c, No
         return true;
     }
 
+    std::vector<TypeId> typeParams = c.typeParams;
+    std::vector<TypeId> typeArguments = c.typeArguments;
+
+    // Luwu Traits (rfcs/classes/traits.md): a qualified read whose receiver wasn't solved during constraint generation
+    if (c.selfReceiver)
+    {
+        TypeId receiver = follow(c.selfReceiver->receiver);
+        if (isBlocked(receiver) && !force)
+            return block(receiver, constraint);
+
+        const ExternType* traitType = get<ExternType>(follow(c.templateType));
+        std::optional<TypeId> object = selfClassOfReceiver(builtinTypes, receiver);
+
+        // Without a class for `Self`, the function stays generic over it
+        if (!object || !traitType || !traitType->traitInfo)
+        {
+            bind(constraint, c.target, templateProp);
+            return true;
+        }
+
+        SelfSubstitution self = selfFunctionSubstitution(*traitType->traitInfo, c.selfReceiver->function, c.selfReceiver->scoped, *object);
+        typeParams.insert(typeParams.end(), self.params.begin(), self.params.end());
+        typeArguments.insert(typeArguments.end(), self.args.begin(), self.args.end());
+    }
+
     ApplyTypeFunction applyTypeFunction{arena};
 
-    for (size_t i = 0; i < c.typeParams.size() && i < c.typeArguments.size(); ++i)
-        applyTypeFunction.typeArguments[c.typeParams[i]] = c.typeArguments[i];
+    for (size_t i = 0; i < typeParams.size() && i < typeArguments.size(); ++i)
+        applyTypeFunction.typeArguments[typeParams[i]] = typeArguments[i];
 
     for (size_t i = 0; i < c.typePackParams.size() && i < c.typePackArguments.size(); ++i)
         applyTypeFunction.typePackArguments[c.typePackParams[i]] = c.typePackArguments[i];
@@ -4666,7 +4694,8 @@ TablePropLookupResult ConstraintSolver::lookupTableProp(
     else if (auto utv = get<UnionType>(subjectType))
     {
         std::vector<TypeId> blocked;
-        std::set<TypeId> options;
+        // Luwu: a TypeIds keeps insertion order. Upstream's std::set orders the options by address.
+        TypeIds options;
 
         for (TypeId ty : utv)
         {
@@ -4682,11 +4711,11 @@ TablePropLookupResult ConstraintSolver::lookupTableProp(
         if (options.empty())
             return {{}, std::nullopt};
         else if (options.size() == 1)
-            return {{}, *begin(options)};
+            return {{}, options.front()};
         else if (options.size() == 2 && !suppressSimplification)
         {
-            TypeId one = *begin(options);
-            TypeId two = *(++begin(options));
+            TypeId one = options.front();
+            TypeId two = *(options.begin() + 1);
 
             // if we're in an lvalue context, we need the _common_ type here.
             if (context == ValueContext::LValue)
@@ -4696,14 +4725,15 @@ TablePropLookupResult ConstraintSolver::lookupTableProp(
         }
         // if we're in an lvalue context, we need the _common_ type here.
         else if (context == ValueContext::LValue)
-            return {{}, arena->addType(IntersectionType{std::vector<TypeId>(begin(options), end(options))})};
+            return {{}, arena->addType(IntersectionType{options.take()})};
         else
-            return {{}, arena->addType(UnionType{std::vector<TypeId>(begin(options), end(options))})};
+            return {{}, arena->addType(UnionType{options.take()})};
     }
     else if (auto itv = get<IntersectionType>(subjectType))
     {
         std::vector<TypeId> blocked;
-        std::set<TypeId> options;
+        // Luwu: a TypeIds keeps insertion order. Upstream's std::set orders the options by address.
+        TypeIds options;
 
         for (TypeId ty : itv)
         {
@@ -4719,15 +4749,15 @@ TablePropLookupResult ConstraintSolver::lookupTableProp(
         if (options.empty())
             return {{}, std::nullopt};
         else if (options.size() == 1)
-            return {{}, *begin(options)};
+            return {{}, options.front()};
         else if (options.size() == 2 && !suppressSimplification)
         {
-            TypeId one = *begin(options);
-            TypeId two = *(++begin(options));
+            TypeId one = options.front();
+            TypeId two = *(options.begin() + 1);
             return {{}, simplifyIntersection(constraint->scope, constraint->location, one, two)};
         }
         else
-            return {{}, arena->addType(IntersectionType{std::vector<TypeId>(begin(options), end(options))})};
+            return {{}, arena->addType(IntersectionType{options.take()})};
     }
     else if (auto pt = get<PrimitiveType>(subjectType))
     {
