@@ -5004,6 +5004,73 @@ TEST_CASE_FIXTURE(ClassesFixture, "generic_trait_needs_chain_shares_its_instanti
     CHECK_LE(getMainModule()->internalTypes->types.size(), 10000);
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "generic_trait_is_a_subtype_of_the_instantiations_it_needs")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+    ScopedFastFlag generics{FFlag::LuwuGenericNominals, true};
+
+    CheckResult result = check(R"(
+        trait T1<X> end
+        trait T2<X> needs T1<{X}> end
+        trait T3<X> needs T2<{X}> end
+        trait Pair<A, B> end
+        trait Swapped<A, B> needs Pair<{B}, A> end
+        trait Tree<X> end
+        trait Forest<X> needs Tree<Forest<X>> end
+
+        class Leaf implements T3<number> end
+
+        local function deep(t: T3<number>, c: Leaf)
+            local a: T1<{{number}}> = t
+            local b: T2<{number}> = t
+            local d: T1<{{number}}> = c
+            local e: T2<{number}>? = c
+        end
+
+        local function pair(t: Swapped<number, string>)
+            local a: Pair<{string}, number> = t
+        end
+
+        local function tree(t: Forest<number>)
+            local a: Tree<Forest<number>> = t
+        end
+
+        local function take(t: T1<{number}>) end
+        local function pass(t: T2<number>)
+            take(t)
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "generic_trait_needed_instantiation_checks_its_arguments")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+    ScopedFastFlag generics{FFlag::LuwuGenericNominals, true};
+
+    CheckResult result = check(R"(
+        trait T1<X> end
+        trait T2<X> needs T1<{X}> end
+        trait Pair<A, B> end
+        trait Swapped<A, B> needs Pair<{B}, A> end
+
+        local function near(t: T2<number>)
+            local a: T1<number> = t
+            local b: T1<{string}> = t
+        end
+
+        local function pair(t: Swapped<number, string>)
+            local a: Pair<{number}, string> = t
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 7);
+    CHECK_EQ(result.errors[1].location.begin.line, 8);
+    CHECK_EQ(result.errors[2].location.begin.line, 12);
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "generic_trait_needs_across_modules")
 {
     ScopedFastFlag sffs[] = {
