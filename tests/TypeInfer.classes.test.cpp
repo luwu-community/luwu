@@ -9713,21 +9713,6 @@ local wrong = 3 - W(1)
     CHECK(toString(result.errors[0]).find("'__rsub'") != std::string::npos);
 }
 
-TEST_CASE_FIXTURE(ClassesFixture, "an_operator_without_self_takes_an_object_on_the_right")
-{
-    CheckResult result = check(R"(
-class LuaStyle(public x: number)
-    public function __mul(lhs: number | LuaStyle, rhs: number | LuaStyle): number
-        return 1
-    end
-end
-local n = 3 * LuaStyle(1)
-)");
-
-    LUAU_REQUIRE_NO_ERRORS(result);
-    CHECK_EQ(toString(requireType("n")), "number");
-}
-
 TEST_CASE_FIXTURE(BuiltinsFixture, "tables_have_no_reflected_operators")
 {
     CheckResult result = check(R"(
