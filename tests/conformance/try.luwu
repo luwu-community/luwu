@@ -2,8 +2,8 @@
 print("testing try expressions")
 
 -- `try e` gives an `Ok` holding e's value or an `Err` holding the error evaluating it raised
-
-local function boom(n: number)
+--- Raises an error `n` calls down. The varargs keep it from being inlined because an inlined call has no frame.
+local function boom(n: number, ...: unknown)
     if n == 0 then
         error("boom")
     end
