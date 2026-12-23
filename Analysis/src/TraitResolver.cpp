@@ -236,6 +236,32 @@ static DenseHashMap<TypeId, size_t> needsComponents(const std::vector<TypeId>& r
     return componentOf;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): the instantiation of `neededTemplate` that `needing` lists, or nullptr when that has
+// to be built. `needing` is a trait or an instantiation of one.
+static TypeId listedInstantiation(const ExternType& needing, TypeId neededTemplate)
+{
+    for (size_t i = 0; i < needing.implementedTraits.size(); ++i)
+    {
+        TypeId listed = follow(needing.implementedTraits[i]);
+        if (traitTemplateOf(listed) != neededTemplate)
+            continue;
+
+        // A trait in a cycle of `needs` can list a generic trait without instantiating it
+        const ExternType* listedType = get<ExternType>(listed);
+        if (!listedType || !listedType->genericTemplate)
+            return nullptr;
+
+        // Substitution gives up on a type that is too large. The instantiation then lists the same type as its template,
+        // written in the generics of the template.
+        const ExternType* needingTemplate = needing.genericTemplate ? get<ExternType>(follow(*needing.genericTemplate)) : nullptr;
+        bool sameAsTemplate =
+            needingTemplate && i < needingTemplate->implementedTraits.size() && follow(needingTemplate->implementedTraits[i]) == listed;
+        return sameAsTemplate && listedType->hasUnresolvedGenerics ? nullptr : listed;
+    }
+
+    return nullptr;
+}
+
 void TraitResolver::linkTraitNeeds(const ScopePtr& scope, const std::vector<AstStatClass*>& traitDecls)
 {
     // A trait of the block that was prototyped, and the trait each of its `needs` entries names (nullptr for none)
@@ -322,8 +348,8 @@ void TraitResolver::linkTraitNeeds(const ScopePtr& scope, const std::vector<AstS
 
         // the needed trait each `inherit(traits)` copy came from
         std::map<Name, const ExternType*> copiedFrom;
-        // the type arguments each needed trait's entry gives it, in this trait's generics (`needs Base<T>`)
-        DenseHashMap<const ExternType*, std::optional<std::vector<TypeId>>> argumentsOf{nullptr};
+        // each needed trait's instantiation in this trait's generics (`Base<T>` for `needs Base<T>`), by template
+        DenseHashMap<const ExternType*, const ExternType*> instantiationOf{nullptr};
 
         // A trait's value implements each trait it needs that gives it everything (traitDescribesTraitValues)
         if (ExternType* traitValueType = declaringValueOf(traitType))
@@ -367,18 +393,28 @@ void TraitResolver::linkTraitNeeds(const ScopePtr& scope, const std::vector<AstS
             TypeId neededTy = traitTemplateOf(listed);
             const ExternType* neededType = get<ExternType>(neededTy);
 
-            // `needing`'s type arguments in this trait's generics are substituted into its entry
-            const std::optional<std::vector<TypeId>>* needingArgs = argumentsOf.find(needing);
-            std::vector<TypeId> copiedReferences;
-            std::optional<std::vector<TypeId>> args = neededTraitTypeArguments(
-                arena, *needing, neededTy, needingArgs && *needingArgs ? **needingArgs : std::vector<TypeId>{}, copiedReferences
-            );
-            argumentsOf[neededType] = args;
+            const ExternType* const* found = instantiationOf.find(needing);
+            const ExternType* needingInstantiation = found ? *found : nullptr;
 
-            // `trait Mut<T> needs Base<T>`: Mut's copy of Base's `first(self): T?` returns Mut's `T`
+            // `trait Mut<T> needs Base<T>`: Mut's copy of Base's `first(self): T?` returns Mut's `T`.
+            // `needing` already lists the instantiation. Building it again would copy every trait it needs in turn.
             std::optional<TraitInstantiation> instantiation;
-            if (args)
-                instantiation = constraints->instantiateImpliedTrait(scope, location, neededTy, *args, std::move(copiedReferences));
+            if (TypeId listedHere = listedInstantiation(needingInstantiation ? *needingInstantiation : *needing, neededTy))
+            {
+                instantiation = TraitInstantiation{listedHere, neededType->instantiatedTypeParams, get<ExternType>(listedHere)->instantiatedTypeParams};
+            }
+            else
+            {
+                std::vector<TypeId> copiedReferences;
+                std::optional<std::vector<TypeId>> args = neededTraitTypeArguments(
+                    arena, *needing, neededTy, needingInstantiation ? needingInstantiation->instantiatedTypeParams : std::vector<TypeId>{}, copiedReferences
+                );
+                if (args)
+                    instantiation = constraints->instantiateImpliedTrait(scope, location, neededTy, std::move(*args), std::move(copiedReferences));
+            }
+
+            if (instantiation)
+                instantiationOf[neededType] = get<ExternType>(instantiation->instantiated);
 
             auto asSeenHere = [&](const Property& prop)
             {
