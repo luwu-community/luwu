@@ -200,7 +200,7 @@ static void addplacement(luaL_Strbuf* buffer, const LuauClass* owner, uint32_t o
     if (offset < owner->numberofinstancemembers)
         return;
 
-    uint16_t placement = owner->memberflags[offset] & LBC_CLASSMEMBER_PLACEMENT;
+    uint32_t placement = owner->memberflags[offset] & LBC_CLASSMEMBER_PLACEMENT;
     const char* keyword = NULL;
     if (placement == LBC_CLASSMEMBER_OWN)
         keyword = "own ";
@@ -415,7 +415,7 @@ static void pushnewmember(lua_State* L, LuauClass* cls, const MemberInfo& info)
 // read through the class has none.
 static void pushnewclassmember(lua_State* L, LuauClass* cls, uint32_t offset, const LuauObject* object)
 {
-    uint16_t flags = cls->memberflags[offset];
+    uint32_t flags = cls->memberflags[offset];
     bool isfield = offset < cls->numberofinstancemembers;
     // Luwu Traits (rfcs/classes/traits.md): a `shared` or `static` field is const only when it says so, like an object's
     bool isclassfield = !isfield && (flags & LBC_CLASSMEMBER_FIELD) != 0;
@@ -491,7 +491,7 @@ static void pushcachedmember(lua_State* L, LuauClass* cls, int key, PushNew push
 // field on the class value that can be reassigned. That one is created each time so its value is the current one.
 static void pushclassmember(lua_State* L, LuauClass* cls, uint32_t offset, const LuauObject* object)
 {
-    uint16_t flags = cls->memberflags[offset];
+    uint32_t flags = cls->memberflags[offset];
     bool reassignable = offset >= cls->numberofinstancemembers && (flags & LBC_CLASSMEMBER_FIELD) && !(flags & LBC_CLASSMEMBER_CONST);
     if (object || reassignable)
         return pushnewclassmember(L, cls, offset, object);
@@ -673,7 +673,7 @@ static int class_memberfields(lua_State* L)
 // public unless `withprivate`. Through an object only the members objects read are listed.
 static bool listsstaticmember(const LuauClass* cls, uint32_t offset, bool throughobject, bool withprivate)
 {
-    uint16_t flags = cls->memberflags[offset];
+    uint32_t flags = cls->memberflags[offset];
     if (!cls->offsettomember[offset] || (flags & LBC_CLASSMEMBER_EXPECTED))
         return false;
 
