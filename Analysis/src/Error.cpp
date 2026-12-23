@@ -1932,6 +1932,12 @@ struct ErrorConverter
                (modifier ? std::string(modifier) + " " : "") + member + " = value'";
     }
 
+    std::string operator()(const ExpandingTraitEntry& e) const
+    {
+        const char* verb = e.isTrait ? "need" : "implement";
+        return "'" + e.name + "' can't " + verb + " '" + e.entry + "': it would need an endless chain of types, each wrapping '" + e.param + "' deeper";
+    }
+
     std::string operator()(const LoopVariableMistake& e) const
     {
         return e.message;
@@ -2480,6 +2486,11 @@ bool ClassTypeofSpelling::operator==(const ClassTypeofSpelling& rhs) const
 bool ScopedFieldPlacement::operator==(const ScopedFieldPlacement& rhs) const
 {
     return traitName == rhs.traitName && field == rhs.field && className == rhs.className && placement == rhs.placement;
+}
+
+bool ExpandingTraitEntry::operator==(const ExpandingTraitEntry& rhs) const
+{
+    return name == rhs.name && isTrait == rhs.isTrait && entry == rhs.entry && param == rhs.param;
 }
 
 bool LoopVariableMistake::Fix::operator==(const Fix& rhs) const
@@ -3098,7 +3109,8 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     {
     }
     else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, ClassTypeofSpelling> ||
-                       std::is_same_v<T, ScopedFieldPlacement> || std::is_same_v<T, SealedTraitImplemented>)
+                       std::is_same_v<T, ScopedFieldPlacement> || std::is_same_v<T, SealedTraitImplemented> ||
+                       std::is_same_v<T, ExpandingTraitEntry>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)
