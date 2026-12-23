@@ -4506,6 +4506,30 @@ bool Parser::classBodyLooksLikeStatement(const Location& classStart)
     return ident == "class" || ident == "export" || ident == "type" || ((ident == "trait" || ident == "enum") && traitsEnabled());
 }
 
+// Luwu Traits (rfcs/classes/traits.md): the fix for `inherit(Animal)` or `inherit Animal` (`name`, after the `inherit` at
+// `start`) written first in a body whose header lists no traits: the trait moves into the header as `implements Animal`
+// (or `needs Animal`). There's no fix when code sits between the header and the pattern: one edit would delete it.
+void Parser::addListTraitFix(const Lexeme& name, const Location& start, bool parenthesized, const char* listKeyword)
+{
+    if (!classBody || classBody->listsTraits)
+        return;
+
+    const Lexeme& after = lexer.lookahead();
+    bool aloneInParens = !parenthesized || after.type == ')';
+    if (!aloneInParens)
+        return;
+
+    size_t headerEnd = lexer.offsetOf(classBody->headerEnd);
+    std::string_view between = lexer.source(headerEnd, lexer.offsetOf(start.begin));
+    bool onlySpace = between.find_first_not_of(" \t\r\n") == std::string_view::npos;
+    if (!onlySpace)
+        return;
+
+    Position patternEnd = parenthesized ? after.location.end : name.location.end;
+    std::string written = std::string(listKeyword) + " " + name.name;
+    addFixToReported(name.location, {"Write '" + written + "' after the name", Location(classBody->headerEnd, patternEnd), " " + written});
+}
+
 AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
 {
     Location start = lexer.current().location;
@@ -4576,12 +4600,20 @@ AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
             else if (namesType)
             {
                 namedType = true;
+                const char* listKeyword = isTrait ? "needs" : "implements";
+                const char* declarationName = classBody ? classBody->name.value : (isTrait ? "Trait" : "Class");
+                // prose: user's wording
+                // prose: quick fix added
                 report(
                     current.location,
-                    "Did you mean '%s %s'? 'inherit(...)' takes placement patterns: 'own', 'classes', 'objects' or 'traits'",
-                    isTrait ? "needs" : "implements",
-                    current.name
+                    "Did you mean '%s %s %s'? The 'inherit' modifier %s one or more placement words 'own', 'classes', 'objects' or 'traits' "
+                    "separated by '&'",
+                    declarationName,
+                    listKeyword,
+                    current.name,
+                    isTrait ? "only accepts" : "is only for traits and enums and accepts"
                 );
+                addListTraitFix(current, start, open.has_value(), listKeyword);
             }
             else if (looksLikeParam)
                 report(current.location, "'inherit(...)' takes placement patterns, not parameters: write 'own', 'classes', 'objects' or 'traits'");
@@ -5058,6 +5090,19 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
         return -1;
     };
+
+    // Luwu Traits (rfcs/classes/traits.md): Parser::classBody for this body. A class body can declare more classes, and the
+    // guard puts back the outer body's context when the inner body ends.
+    struct RestoreClassBody
+    {
+        std::optional<ClassBody>& slot;
+        std::optional<ClassBody> saved;
+        ~RestoreClassBody()
+        {
+            slot = saved;
+        }
+    } restoreClassBody{classBody, classBody};
+    classBody = ClassBody{name->name, lexer.previousLocation().end, implements.size > 0 || needs.size > 0};
 
     // Not pushed as a local: this is what makes hoisted classes work.
     AstLocal* nameLocal =
@@ -6514,7 +6559,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (metamethod && onObjects && !takesSelf && body->body->hasEnd)
             {
                 Location at = firstParam ? body->args.data[0]->location : name.location;
-                report(at, "'%s' is a metamethod of objects, so its first parameter must be 'self'", name.name.value);
+                report(at, "'%s' takes the object first: name its first parameter 'self'", name.name.value);
             }
 
             // Luwu Traits (rfcs/classes/traits.md): a scoped or qualified function is only reached through its trait, so

@@ -125,8 +125,8 @@ do
     assert(fn == nil and string.find(tostring(err), "'__call' can't be 'own': calling a trait value runs '__create'", 1, true))
 end
 
--- a trait's metamethod goes to every value its placement names, and without a placement to objects. Each class runs its
--- own copy, which still counts as the trait's one metamethod when two values are compared.
+-- a trait's metamethod goes to every value its placement names, and without a placement to objects. Comparing two
+-- values treats the classes' copies of one trait function as one metamethod.
 trait Ranked
     expect rank: number
     function __lt(self, other)
