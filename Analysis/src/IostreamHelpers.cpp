@@ -251,6 +251,10 @@ static void errorToString(std::ostream& stream, const T& err)
                << ", returned = " << toString(err.returned) << " }";
     else if constexpr (std::is_same_v<T, DocSyntaxError>)
         stream << "DocSyntaxError { " << err.message << " }";
+    else if constexpr (std::is_same_v<T, ClassTypeofSpelling>)
+        stream << "ClassTypeofSpelling { className = " << err.className << ", written = " << err.written << " }";
+    else if constexpr (std::is_same_v<T, ScopedFieldPlacement>)
+        stream << "ScopedFieldPlacement { member = " << err.traitName << "." << err.field << ", className = " << err.className << " }";
     else if constexpr (std::is_same_v<T, LoopVariableMistake>)
         stream << "LoopVariableMistake { " << err.message << " }";
     else if constexpr (std::is_same_v<T, UninstantiableClass>)

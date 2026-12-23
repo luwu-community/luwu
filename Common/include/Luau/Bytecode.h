@@ -720,7 +720,7 @@ enum LuwuBytecodeTag
 // Luwu Classes (rfcs/classes): per-member attribute bits serialized as part of
 // LBC_CONSTANT_CLASS_SHAPE, as a varint. The single source of truth for these bits; both the compiler
 // (Compiler/src/Compiler.cpp) and the VM (VM/src/lclass.h/.cpp) use these directly. The VM keeps them in
-// 16 bits; native code only tests bits in the low byte (PRIVATE, CONST, FINAL and UNREADABLE).
+// 32 bits; native code only tests bits in the low byte (PRIVATE, CONST, FINAL and UNREADABLE).
 #define LBC_CLASSMEMBER_PRIVATE (1 << 0)
 #define LBC_CLASSMEMBER_CONST (1 << 1)
 // Luwu Traits (rfcs/classes/traits.md): set on a trait's `final` members, which implementing classes can't define.
@@ -793,6 +793,10 @@ enum LuwuBytecodeTag
 // Luwu Traits (rfcs/classes/traits.md): the member is a field, of each object or on the class value. A static slot
 // holds either a field (`static count = 0`) or a function, and their placements can be the same.
 #define LBC_CLASSMEMBER_FIELD (1 << 13)
+// Luwu Traits (rfcs/classes/traits.md): a metamethod that the values its OWN and CLASSES bits name use as their own too:
+// the trait value for OWN, and each implementing class's value for CLASSES (`static function __lt(a, b)` in a trait). A
+// metamethod without it is only its objects'.
+#define LBC_CLASSMEMBER_VALUEMETAMETHOD (1 << 16)
 
 // Luwu Traits (rfcs/classes/traits.md): who may provide an expected member, in the shape's expect targets
 // (LBC_CLASSSHAPE_EXPECTTARGETS). An expected member that isn't listed may be provided by anyone.

@@ -14,7 +14,6 @@ const uint8_t kNoPlacement = 0;
 const uint8_t kAnyPlacement = (1 << int(ClassMemberNamePlacement::Shared)) | (1 << int(ClassMemberNamePlacement::Static)) |
                               (1 << int(ClassMemberNamePlacement::TraitOnly));
 const uint8_t kTraitOnly = 1 << int(ClassMemberNamePlacement::TraitOnly);
-const uint8_t kStaticOrTraitOnly = (1 << int(ClassMemberNamePlacement::Static)) | kTraitOnly;
 
 const ClassMemberName kNames[] = {
     // A trait's `__init` is the constructor it expects, which implementing classes write themselves
@@ -24,26 +23,27 @@ const ClassMemberName kNames[] = {
     {"__create", ClassMemberNameKind::TraitHook, ClassMemberName_InTraits, ClassMemberNamePlacement::TraitOnly, kTraitOnly, true, "(...)", ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
     {"__implemented", ClassMemberNameKind::TraitHook, ClassMemberName_InTraits, ClassMemberNamePlacement::TraitOnly, kTraitOnly, true, "(cls)", ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
 
-    // The VM finds a metamethod on the object's class by name, so it's always shared. A metamethod can also be the class
-    // value's (`static`, taking `Self`) or the trait value's (`own`), which the VM finds on that value the same way, except
-    // `__call`: calling a class value constructs it, and calling a trait value runs its `__create`. Operators are public.
+    // The VM finds a metamethod on the object's class by name. Without a placement it's its objects'; with one, every value the
+    // placement names uses it (`static` gives a trait's to the trait value and each implementing class's value), which the
+    // VM finds on that value the same way. `__call` is the exception: calling a class value constructs it, and calling a
+    // trait value runs its `__create`. Operators are public.
     // Outside its class, `tostring` ignores a private `__tostring` and gives the default text.
-    {"__tostring", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self): string", ClassMemberNameReturn::String, true, ClassMemberNameAccess::Any},
-    {"__eq", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self, other): boolean", ClassMemberNameReturn::Boolean, true, ClassMemberNameAccess::Public},
-    {"__lt", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self, other): boolean", ClassMemberNameReturn::Boolean, true, ClassMemberNameAccess::Public},
-    {"__le", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self, other): boolean", ClassMemberNameReturn::Boolean, true, ClassMemberNameAccess::Public},
-    {"__len", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self): number", ClassMemberNameReturn::Number, true, ClassMemberNameAccess::Public},
-    {"__add", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
-    {"__sub", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
-    {"__mul", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
-    {"__div", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
-    {"__idiv", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
-    {"__mod", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
-    {"__pow", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
-    {"__unm", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
-    {"__concat", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    {"__tostring", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kAnyPlacement, false, "(self): string", ClassMemberNameReturn::String, true, ClassMemberNameAccess::Any},
+    {"__eq", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kAnyPlacement, false, "(self, other): boolean", ClassMemberNameReturn::Boolean, true, ClassMemberNameAccess::Public},
+    {"__lt", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kAnyPlacement, false, "(self, other): boolean", ClassMemberNameReturn::Boolean, true, ClassMemberNameAccess::Public},
+    {"__le", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kAnyPlacement, false, "(self, other): boolean", ClassMemberNameReturn::Boolean, true, ClassMemberNameAccess::Public},
+    {"__len", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kAnyPlacement, false, "(self): number", ClassMemberNameReturn::Number, true, ClassMemberNameAccess::Public},
+    {"__add", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kAnyPlacement, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    {"__sub", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kAnyPlacement, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    {"__mul", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kAnyPlacement, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    {"__div", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kAnyPlacement, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    {"__idiv", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kAnyPlacement, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    {"__mod", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kAnyPlacement, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    {"__pow", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kAnyPlacement, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    {"__unm", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kAnyPlacement, false, "(self)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    {"__concat", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kAnyPlacement, false, "(self, other)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
     {"__call", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self, ...)", ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Public},
-    {"__iter", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
+    {"__iter", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kAnyPlacement, false, "(self)", ClassMemberNameReturn::Value, true, ClassMemberNameAccess::Public},
 
     // Classes have their own member lookup and layout, which these would replace
     {"__index", ClassMemberNameKind::ForbiddenMetamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
