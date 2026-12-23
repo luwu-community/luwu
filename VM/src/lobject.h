@@ -686,7 +686,7 @@ typedef struct LuauClass
 
     // Per-member attribute bits, indexed by the same offset as `offsettomember` (see
     // LBC_CLASSMEMBER_* in Luau/Bytecode.h). Owned by this class object; freed in luaR_freeclass.
-    uint16_t* memberflags;
+    uint32_t* memberflags;
 
     // True if any entry in `memberflags` has LBC_CLASSMEMBER_PRIVATE set, or the class has a static member the class value
     // doesn't read (`inherit(objects)`). Lets a member access whose slot is already cached skip the access check entirely
