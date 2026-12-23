@@ -2,6 +2,7 @@
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #include "lualib.h"
 
+#include "lstate.h"
 #include "lcommon.h"
 #include "lnumutils.h"
 
@@ -246,6 +247,8 @@ static const luaL_Reg bitlib[] = {
 
 int luaopen_bit32(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     luaL_register(L, LUA_BITLIBNAME, bitlib);
 
     return 1;
