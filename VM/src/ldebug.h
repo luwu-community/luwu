@@ -84,8 +84,23 @@ LUAI_FUNC void luaG_breakpoint(lua_State* L, Proto* p, int line, bool enable);
 LUAI_FUNC bool luaG_onbreak(lua_State* L);
 
 LUAI_FUNC int luaG_getline(Proto* p, int pc);
-// Luwu try expressions: the trace lua_debugtrace writes, for the top `levels` frames only
-LUAI_FUNC TString* luaG_traceback(lua_State* L, int levels);
+// Luwu try expressions: a saved frame is a value holding the frame's function (a C closure or a Luau function's
+// Proto). The value's `extra` holds the frame's current line, or `~line` for a frame that a tail call put in place of its
+// caller's. Only the collector and the functions below read one.
+
+// How many levels of the stack a traceback from the error down to `ci` shows. A function inlined at runtime and a function
+// that a tail call replaced each have a level and no CallInfo.
+LUAI_FUNC int luaG_levelsdownto(lua_State* L, CallInfo* ci);
+// How many frames of a stack `levels` deep are saved: all of them, or the ones lua_debugtrace shows of a deeper stack
+LUAI_FUNC int luaG_savedframecount(int levels);
+// Saves luaG_savedframecount(levels) of the top `levels` frames to `frames`
+LUAI_FUNC void luaG_saveframes(lua_State* L, int levels, TValue* frames);
+// Saves the innermost frame that isn't a C function's to `frame`, or nil without one. Gives its line, or 0.
+LUAI_FUNC int luaG_saveraisingframe(lua_State* L, TValue* frame);
+// The trace lua_debugtrace writes, for the frames luaG_saveframes saved with the same `levels`
+LUAI_FUNC TString* luaG_savedtraceback(lua_State* L, const TValue* frames, int levels);
+// The name of the module a frame luaG_saveraisingframe saved is in, or NULL
+LUAI_FUNC TString* luaG_savedmodule(lua_State* L, const TValue* frame);
 
 // The number of stack levels that level walks can see: the frames above the sandbox boundary
 inline int luaG_visiblelevels(lua_State* L)

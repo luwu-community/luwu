@@ -719,7 +719,7 @@ reentry:
                         if (LUAU_LIKELY(slot < inst->lclass->numberofobjectmembers && tsvalue(kv) == inst->lclass->offsettomember[slot]))
                         {
                             if (LUAU_UNLIKELY(inst->lclass->hasprivatemembers))
-                                luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, slot, pc);
+                                luaR_checkobjectreadfast(L, kv, inst, cl, slot, pc);
                             setobj2s(L, ra, luaR_lookupmemberatoffset(inst, slot));
                             VM_NEXT();
                         }
@@ -735,7 +735,7 @@ reentry:
                                 VM_NEXT();
                             }
                             const uint32_t offsetnum = uint32_t(nvalue(offset));
-                            luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offsetnum, pc);
+                            luaR_checkobjectreadfast(L, kv, inst, cl, offsetnum, pc);
                             setobj2s(L, ra, luaR_lookupmemberatoffset(inst, offsetnum));
                             VM_PATCH_MEMBER_SLOT(pc - 2, offsetnum);
                             VM_NEXT();
@@ -1157,7 +1157,7 @@ reentry:
                     if (slot < inst->lclass->numberofobjectmembers && tsvalue(kv) == inst->lclass->offsettomember[slot])
                     {
                         if (LUAU_UNLIKELY(inst->lclass->hasprivatemembers))
-                            luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, slot, pc);
+                            luaR_checkobjectreadfast(L, kv, inst, cl, slot, pc);
 
                         // Luwu collections: a builtin class's fast method runs here instead of the call that follows
                         if (LUAU_UNLIKELY(inst->lclass->fastmethods != NULL) && inst->lclass->fastmethods[slot])
@@ -1196,7 +1196,7 @@ reentry:
                         else
                         {
                             const uint32_t offsetnum = uint32_t(nvalue(offset));
-                            luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offsetnum, pc);
+                            luaR_checkobjectreadfast(L, kv, inst, cl, offsetnum, pc);
                             setobj2s(L, ra + 1, rb);
                             setobj2s(L, ra, luaR_lookupmemberatoffset(inst, offsetnum));
                             VM_PATCH_MEMBER_SLOT(pc - 2, offsetnum);
@@ -3879,7 +3879,8 @@ reentry:
                         setobj2s(L, ra, tm);
                         const Instruction* ncslot = pc - 1;
 
-                        LUAU_ASSERT(LUAU_INSN_OP(*pc) == LOP_CALL || LUAU_INSN_OP(*pc) == LOP_CALLFB);
+                        // a TAILCALL here acts as a CALL for every result: the RETURN after it returns the results
+                        LUAU_ASSERT(LUAU_INSN_OP(*pc) == LOP_CALL || LUAU_INSN_OP(*pc) == LOP_CALLFB || LUAU_INSN_OP(*pc) == LOP_TAILCALL);
                         insn = *pc++;
                         if (LUAU_INSN_OP(insn) == LOP_CALLFB)
                             pc++;
@@ -4853,6 +4854,9 @@ reentry:
                 }
 
                 // Lua tailcall: reuse current stack frame
+                // Switch to the runtime-inlined version before reading stacksize: that version can need a larger frame.
+                Proto* p = FFlag::LuauCIProto ? getproto(ccl) : ccl->l.p;
+
                 // Grow the stack before the frame changes: running out of memory here must leave the caller's frame whole.
                 // The shift below only moves values down: room past argtop is also room past the callee's top.
                 VM_PROTECT_PC();
@@ -4880,13 +4884,12 @@ reentry:
                 base = L->base = ci->base = pfunc + 1;
                 L->top = res;
                 ci->top = L->top + ccl->stacksize;
+                LUAU_ASSERT(ci->top <= L->stack_last);
 
                 if (FFlag::LuauCIProto)
-                    ci->p = getproto(ccl);
+                    ci->p = p;
 
                 ci->flags = (ci->flags & ~LUA_CALLINFO_NATIVE) | LUA_CALLINFO_TAIL;
-
-                Proto* p = ccl->l.p;
 
                 // fill unused parameters with nil
                 StkId argi = L->top;

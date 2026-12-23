@@ -15,6 +15,7 @@ option(LUAU_BUILD_FUZZ "Build libFuzzer fuzz targets (needs LLVM Clang)" OFF)
 option(LUAU_WERROR "Warnings as errors" OFF)
 option(LUAU_STATIC_CRT "Link with the static CRT (/MT)" OFF)
 option(LUAU_EXTERN_C "Use extern C for all APIs" OFF)
+option(LUWU_RAISE_BY_RETURN "Raise errors from lua_raise without a C++ exception" OFF)
 option(LUAU_BUILD_SHARED "Build as a shared library" OFF)
 option(LUWU_FULL_UNICODE "Include the Unicode case mapping, normalization and word break tables (about 120 KB)" ON)
 
@@ -228,6 +229,10 @@ target_compile_options(Luwu.Require PRIVATE ${LUAU_OPTIONS})
 target_compile_options(Luwu.Serialization PRIVATE ${LUAU_OPTIONS})
 target_compile_options(Luwu.AstLib PRIVATE ${LUAU_OPTIONS})
 target_compile_options(isocline PRIVATE ${LUAU_OPTIONS} ${ISOCLINE_OPTIONS})
+
+if(LUWU_RAISE_BY_RETURN)
+    target_compile_definitions(Luwu.VM PUBLIC LUA_USE_RAISE_BY_RETURN=1)
+endif()
 
 if(NOT LUWU_FULL_UNICODE)
     # Luwu Unicode text handling: functions that need the tables raise, and names in source are kept as written

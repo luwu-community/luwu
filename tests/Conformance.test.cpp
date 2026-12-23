@@ -2524,6 +2524,105 @@ static int resumeerror(lua_State* L)
     return 0;
 }
 
+// Raises the value it is given with lua_raise
+static int raisevalue(lua_State* L)
+{
+    luaL_checkany(L, 1);
+    lua_settop(L, 1);
+    return lua_raise(L);
+}
+
+// Yields, then raises the value it is resumed with
+static int yieldthenraise(lua_State* L)
+{
+    return lua_yield(L, 0);
+}
+
+static int yieldthenraisecont(lua_State* L, int status)
+{
+    return lua_raise(L);
+}
+
+// Calls a function from C. The local's destructor has to run when the call raises an error
+static int destroyed = 0;
+
+static int callwithlocal(lua_State* L)
+{
+    struct Local
+    {
+        ~Local()
+        {
+            destroyed++;
+        }
+    } local;
+
+    lua_call(L, 0, 0);
+    return 0;
+}
+
+static int destroyedcount(lua_State* L)
+{
+    lua_pushinteger(L, destroyed);
+    return 1;
+}
+
+TEST_CASE("RaiseByReturn")
+{
+    destroyed = 0;
+    runConformance(
+        "raise_by_return.luau",
+        [](lua_State* L)
+        {
+            lua_pushcfunction(L, raisevalue, "raisevalue");
+            lua_setglobal(L, "raisevalue");
+
+            lua_pushcclosurek(L, yieldthenraise, "yieldthenraise", 0, yieldthenraisecont);
+            lua_setglobal(L, "yieldthenraise");
+
+#if !LUA_USE_LONGJMP
+            lua_pushcfunction(L, callwithlocal, "callwithlocal");
+            lua_setglobal(L, "callwithlocal");
+
+            lua_pushcfunction(L, destroyedcount, "destroyedcount");
+            lua_setglobal(L, "destroyedcount");
+#endif
+        }
+    );
+}
+
+// lua_pcall and lua_resume from the embedder's side
+TEST_CASE("RaiseByReturnFromEmbedder")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    for (int i = 0; i < 3; i++)
+    {
+        lua_pushcfunction(L, raisevalue, "raisevalue");
+        lua_pushinteger(L, 42);
+        CHECK(lua_pcall(L, 1, 1, 0) == LUA_ERRRUN);
+        CHECK(lua_tointeger(L, -1) == 42);
+        CHECK(lua_gettop(L) == 1);
+        CHECK(lua_status(L) == LUA_OK);
+        lua_pop(L, 1);
+    }
+
+    lua_State* co = lua_newthread(L);
+    lua_pushcfunction(co, raisevalue, "raisevalue");
+    lua_pushinteger(co, 7);
+    CHECK(lua_resume(co, L, 1) == LUA_ERRRUN);
+    CHECK(lua_status(co) == LUA_ERRRUN);
+    CHECK(lua_tointeger(co, -1) == 7);
+
+    lua_State* yielding = lua_newthread(L);
+    lua_pushcclosurek(yielding, yieldthenraise, "yieldthenraise", 0, yieldthenraisecont);
+    CHECK(lua_resume(yielding, L, 0) == LUA_YIELD);
+    lua_pushinteger(yielding, 9);
+    CHECK(lua_resume(yielding, L, 1) == LUA_ERRRUN);
+    CHECK(lua_tointeger(yielding, -1) == 9);
+}
+
 TEST_CASE("PCall")
 {
     runConformance(
@@ -7121,6 +7220,15 @@ TEST_CASE("TryExpressions")
     runConformance("try_variants.luwu");
     runConformance("try_inlined.luwu");
     runConformance("try_errors.luwu");
+    runConformance("try_traceback.luwu");
+    runConformance(
+        "try_raise_by_return.luwu",
+        [](lua_State* L)
+        {
+            lua_pushcfunction(L, raisevalue, "raisevalue");
+            lua_setglobal(L, "raisevalue");
+        }
+    );
 }
 
 TEST_CASE("Integers")
@@ -12466,6 +12574,68 @@ return "OK"
     }
 }
 
+// Luwu proper tail calls: a TAILCALL to a function with a runtime-inlined version makes room for that version, whose
+// frame can be larger
+TEST_CASE("ProperTailCallsToOptimizedProto")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+        {FFlag::LuauCIProto, true},
+        {FFlag::LuauPromoteProto, true},
+    };
+
+    std::string locals;
+    for (int i = 1; i <= 180; i++)
+        locals += (i > 1 ? ", a" : "a") + std::to_string(i);
+
+    std::string source = R"(
+local function caller(f, x)
+    return f(x)
+end
+local function small(x)
+    return x
+end
+local function large(x)
+    local )" + locals + R"( = x
+    a180 = a1
+    return a180
+end
+return caller, small, large
+)";
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luau_compile(source.data(), source.size(), nullptr, &bytecodeSize);
+    int loaded = luau_load(L, "=tail_call_optimized", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(loaded == 0);
+    REQUIRE(lua_pcall(L, 0, 3, 0) == LUA_OK);
+
+    // Link the two protos the way the runtime inliner links a function to its inlined version. The collector stays off
+    // because these links have no GC barrier.
+    lua_gc(L, LUA_GCSTOP, 0);
+    Proto* small = static_cast<const Closure*>(lua_topointer(L, 2))->l.p;
+    Proto* large = static_cast<const Closure*>(lua_topointer(L, 3))->l.p;
+    small->optimized = large;
+    large->deoptimized = small;
+
+    // a new coroutine's stack is too small for `large`
+    lua_State* co = lua_newthread(L);
+    REQUIRE(co->stacksize < large->maxstacksize);
+    lua_pushvalue(L, 1);
+    lua_pushvalue(L, 2);
+    lua_pushnumber(L, 7);
+    lua_xmove(L, co, 3);
+
+    REQUIRE(lua_resume(co, nullptr, 2) == LUA_OK);
+    CHECK(lua_tonumber(co, -1) == 7);
+    CHECK(static_cast<const Closure*>(lua_topointer(L, 2))->l.p == large);
+    CHECK(co->stacksize > large->maxstacksize);
+}
+
 // Luwu proper tail calls: a return of a fast method's call (a collection's `get`, or any method named like one) runs
 // the method inline or tail calls it
 TEST_CASE("ProperTailCallsToFastMethodNames")
@@ -12608,6 +12778,78 @@ return "OK"
 )");
 }
 
+// Luwu proper tail calls: `return Step(1)` on a tag returns the new tag. Making a tag calls no function that could take
+// over the frame.
+TEST_CASE("ProperTailCallsThatMakeTags")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+    };
+
+    checkTailCallsAtEveryLevel("=make_tags", R"(
+tag Step(n: unknown)
+tag Count(n: number = 5)
+
+-- the recursive call keeps -O2 from inlining the function
+local function step(n, again)
+    if again then
+        return step(n, false)
+    end
+    local a, b, c = "stale", "stale", "stale"
+    return Step(n)
+end
+
+local function count(again)
+    if again then
+        return count(false)
+    end
+    return Count()
+end
+
+local function nested(again)
+    if again then
+        return nested(false)
+    end
+    return Step(Step(1))
+end
+
+-- leaves values where the frames below had theirs
+local function dirty()
+    local a, b, c, d, e, f, g, h = {}, {}, {}, {}, {}, {}, {}, {}
+    return #a + #b + #c + #d + #e + #f + #g + #h
+end
+
+for i = 1, 20 do
+    dirty()
+    assert(select("#", step(i, true)) == 1)
+    dirty()
+    assert(step(i, true) == Step(i))
+    dirty()
+    assert(select("#", count(true)) == 1 and count(true) == Count(5))
+    dirty()
+    assert(select("#", nested(true)) == 1 and nested(true) == Step(Step(1)))
+end
+
+-- the tag's own argument is still a call
+local function id(x)
+    return x
+end
+local function wrapped(n)
+    if n == 0 then
+        return Step(id("done"))
+    end
+    return wrapped(n - 1)
+end
+assert(wrapped(100000) == Step("done"))
+return "OK"
+)");
+}
+
 // Luwu proper tail calls: a return inside a try range is a plain call: the range has to catch what the callee raises
 TEST_CASE("ProperTailCallsInTryRanges")
 {
@@ -12645,6 +12887,65 @@ TEST_CASE("ProperTailCallsInTryRanges")
         REQUIRE(loaded == 0);
 
         if (codegen && luau_codegen_supported())
+            luau_codegen_compile(L, -1);
+
+        int status = lua_pcall(L, 0, 1, 0);
+        REQUIRE_MESSAGE(status == LUA_OK, lua_tostring(L, -1));
+        CHECK_EQ(std::string(lua_tostring(L, -1)), "OK");
+    }
+}
+
+// Luwu proper tail calls: a return of a method call on userdata with direct access runs the host's namecall handler and
+// returns its results
+TEST_CASE("ProperTailCallsToUserdataMethods")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+    };
+
+    const std::string source = R"(
+local function dot(a, b)
+    return a:Dot(b)
+end
+for i = 1, 20 do
+    assert(dot(vec2(i, 2), vec2(3, 4)) == i * 3 + 8)
+    assert(select("#", dot(vec2(i, 2), vec2(3, 4))) == 1)
+end
+return "OK"
+)";
+
+    for (bool native : {false, true})
+    {
+        if (native && !(codegen && luau_codegen_supported()))
+            continue;
+
+        INFO("native " << native);
+
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+        if (native)
+            luau_codegen_create(L);
+        luaL_openlibs(L);
+
+        nameToAtom.clear();
+        nextAtomId = 1;
+        atomToDirectSlot.clear();
+        lua_callbacks(L)->useratom = [](lua_State* L, const char* s, size_t l) -> int16_t
+        {
+            return getOrCreateAtom(std::string(s, l));
+        };
+        setupVectorHelpers(L);
+        setupUserdataHelpers(L);
+        REQUIRE(lua_registeruserdatadirectaccess(L, kTagVec2, vec2DirectIndex, vec2DirectNewindex, vec2DirectNamecall) == 1);
+
+        size_t bytecodeSize = 0;
+        char* bytecode = luau_compile(source.data(), source.size(), nullptr, &bytecodeSize);
+        int loaded = luau_load(L, "=tail_call_userdata", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loaded == 0);
+
+        if (native)
             luau_codegen_compile(L, -1);
 
         int status = lua_pcall(L, 0, 1, 0);

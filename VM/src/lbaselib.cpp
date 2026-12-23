@@ -95,7 +95,7 @@ static int luaB_error(lua_State* L)
         lua_pushvalue(L, 1);
         lua_concat(L, 2);
     }
-    lua_error(L);
+    return lua_raise(L);
 }
 
 static int luaB_getmetatable(lua_State* L)

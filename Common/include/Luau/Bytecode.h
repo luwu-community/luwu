@@ -77,7 +77,8 @@
 //   Luwu Destructuring: GETPOSITIONAL, and LBC_CLASSMEMBER_POSITIONAL with its position in LBC_CONSTANT_CLASS_SHAPE.
 //   Luwu try expressions: LBF_OPTION_SOME to LBF_RESULT_ERR.
 //   Luwu try expressions: WRAPRESULT, RESULTGET, and each function's protected ranges after its inlining cost: a varint count,
-//   then per range the varints start pc, end pc (exclusive) and handler pc, and a byte for the target register.
+//   then per range the varints start pc, end pc (exclusive) and handler pc, a byte for the target register, and a byte that
+//   is 1 when the handler needs the `Err` object.
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
 //   Luwu string.format fastcall: LBF_STRING_FORMAT, including after the format string of an interpolated string.
 //   Luwu ok operators: OKTEST.
@@ -639,7 +640,7 @@ enum LuauOpcode
 
     // WRAPRESULT: Luwu try expressions: wraps a value in an `Ok` or an `Err`. A `try` expression ends with the `Ok` form,
     // and its protected range's handler starts with the `Err` form: when the VM resumes there, it has put the caught
-    // error in A and where it was raised in A + 1 to A + 3 (module, line, traceback).
+    // error in A and the `Err` holding it in A + 1, or nil there when the range doesn't need the `Err`.
     // A: register holding the value, and receiving the result
     // B: LBC_WRAPRESULT_OK or LBC_WRAPRESULT_ERR
     LOP_WRAPRESULT,
@@ -817,7 +818,8 @@ enum LuauOpcode
 enum LuauWrapResultForm
 {
     LBC_WRAPRESULT_OK = 0,
-    // The error in A, then its module, line and traceback in A + 1 to A + 3
+    // The error in A and its `Err` in A + 1. The result is that `Err`. When A + 1 is nil, it's a new `Err` that doesn't
+    // know where the error was raised.
     LBC_WRAPRESULT_ERR = 1,
 };
 
@@ -828,9 +830,9 @@ enum LuauResultGetForm
     LBC_RESULTGET_ERR = 1,
 };
 
-// Luwu try expressions: a result kept in registers holds its value or error, the three registers LOP_WRAPRESULT's `err`
+// Luwu try expressions: a result kept in registers holds its value or error, the `Err` or nil that LOP_WRAPRESULT's `err`
 // form reads, then whether it's an `ok`
-#define LBC_TRYRESULT_OKFLAG 4
+#define LBC_TRYRESULT_OKFLAG 2
 
 // Luwu Classes (rfcs/classes): JUMPXISA aux flags (see LOP_JUMPXISA)
 // Jump when the value is an instance of the class, rather than when it is not
@@ -927,7 +929,8 @@ enum LuwuBytecodeTag
 // Never serialized: the VM sets this on a member that nothing may read by name. Every class's `__init` has it, since
 // calling `__init` on a constructed object would re-run construction, which may reassign its `const` fields.
 // Construction finds `__init` through LuauClass::initoffset, so it is unaffected. A trait's members other than its
-// functions have it too (luaR_sealclassshape). Lives here so no compiler-emitted bit can collide with it.
+// functions have it too (luaR_sealclassshape). So do the fields of an `Err` that are written when they're first read
+// (luaR_writeerrorigin). Lives here so no compiler-emitted bit can collide with it.
 #define LBC_CLASSMEMBER_UNREADABLE (1 << 3)
 
 // Bits 4 and 5 mean one thing on a field and another on a function (LBC_CLASSMEMBER_FIELD tells them apart).

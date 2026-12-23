@@ -166,7 +166,7 @@ static int auxwrapfinish(lua_State* L, int r)
             // Luwu structured runtime errors: the error stays recorded, and its message gets the same position
             luaG_prefixerrorrecord(L);
         }
-        lua_error(L); // propagate error
+        return lua_raise(L); // propagate error
     }
     return r;
 }

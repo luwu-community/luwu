@@ -151,7 +151,7 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
             }
 
             const uint32_t offset = uint32_t(nvalue(offsettval));
-            luaR_checkprivateaccessfast(L, key, inst->lclass, accessor, offset);
+            luaR_checkobjectreadfast(L, key, inst, accessor, offset);
             setobj2s(L, val, luaR_lookupmemberatoffset(inst, offset));
             return;
         }
@@ -278,7 +278,7 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
         LUAU_ASSERT(offset != UINT32_MAX);
         TValue key;
         setsvalue(L, &key, lco->offsettomember[offset]);
-        luaR_checkprivateaccessfast(L, &key, lco, isLua(L->ci) ? clvalue(L->ci->func) : nullptr, offset);
+        luaR_checkobjectreadfast(L, &key, inst, isLua(L->ci) ? clvalue(L->ci->func) : nullptr, offset);
         setobj2s(L, val, luaR_lookupmemberatoffset(inst, offset));
         return;
     }
