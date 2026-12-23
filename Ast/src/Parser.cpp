@@ -9226,11 +9226,9 @@ AstExpr* Parser::parsePrimaryExpr(bool asStatement)
         else if (spacedOkStepFollows())
         {
             const Lexeme& step = lexer.lookahead();
-            report(
-                Location(lexer.current().location, step.location),
-                "Remove the space after '?': a chain step is written 'x?%c'",
-                char(step.type)
-            );
+            Location spaced(lexer.current().location, step.location);
+            report(spaced, "Remove the space after '?': a chain step is written 'x?%c'", char(step.type));
+            addEditToReported(spaced, spaced, format("?%c", char(step.type)));
             expr = parseOkStep(start, expr);
             hasOkSteps = true;
         }
@@ -9386,6 +9384,7 @@ AstExpr* Parser::parseOkTest(Position start, AstExpr* expr)
     if (next.location.begin == question.end && startsOkFallback(next))
     {
         report(question, "Put spaces around '?' to give a fallback: 'x ? y'");
+        addEditToReported(question, question, " ? ");
         AstExpr* right = parseExpr();
         return allocator.alloc<AstExprOkCoalesce>(Location(start, right->location.end), expr, right, question.begin);
     }
@@ -9405,18 +9404,30 @@ void Parser::reportOkFallbackSpacing(const Location& question)
     bool bundleFollows = next.type == '.' && (lexer.lookahead().type == '(' || lexer.lookahead().type == '{');
     if (stepToken && !bundleFollows)
     {
+        Location step(question, next.location);
         report(
-            Location(question, next.location),
+            step,
             "%s: a chain step is written 'x?%c'",
             touches ? "Remove the space before '?'" : "Remove the spaces around '?'",
             char(next.type)
         );
+
+        std::string before = sourceAt(Location(Position(question.begin.line, 0), question.begin));
+        size_t valueEnd = before.find_last_not_of(" \t");
+        if (valueEnd != std::string::npos)
+        {
+            Position afterValue(question.begin.line, unsigned(valueEnd + 1));
+            addEditToReported(step, Location(afterValue, next.location.end), format("?%c", char(next.type)));
+        }
         nextLexeme();
         return;
     }
 
     if (touches && startsOkFallback(next))
+    {
         report(question, "Put a space after '?' to give a fallback: 'x ? y'");
+        addEditToReported(question, question, "? ");
+    }
 }
 
 AstExpr* Parser::parseOkCoalesce(const Location& start, AstExpr* left)
