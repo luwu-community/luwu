@@ -11821,6 +11821,198 @@ end
     CHECK_EQ(collector.names, std::vector<std::string>{"K.Inner", "K.Outer", "local Inner", "local Param"});
 }
 
+TEST_CASE("nested_declaration_error_fixes")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+    ScopedFastFlag luwuNestedDeclarations{FFlag::DebugLuwuNestedDeclarations, true};
+
+    checkParseFix(
+        "Remove 'const'",
+        R"(
+        class A
+            const type T = number
+        end
+    )",
+        R"(
+        class A
+            type T = number
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'variant'",
+        R"(
+        class A
+            variant type T = number
+        end
+    )",
+        R"(
+        class A
+            type T = number
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'variant'",
+        R"(
+        class A
+            variant class B
+            end
+        end
+    )",
+        R"(
+        class A
+            class B
+            end
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert 'own const'",
+        R"(
+        class B
+        end
+        class A
+            C = class B2
+            end
+        end
+    )",
+        R"(
+        class B
+        end
+        class A
+            own const C = class B2
+            end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'own const variant' with 'variant own const'",
+        R"(
+        trait A
+            own const variant class B
+            end
+        end
+    )",
+        R"(
+        trait A
+            variant own const class B
+            end
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'own'",
+        R"(
+        trait A
+            own variant class B
+            end
+        end
+    )",
+        R"(
+        trait A
+            variant class B
+            end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'A.T' with 'T'",
+        R"(
+        class A
+            type A.T = number
+        end
+    )",
+        R"(
+        class A
+            type T = number
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'implements A'",
+        R"(
+        trait A
+            variant class B implements A
+            end
+        end
+    )",
+        R"(
+        trait A
+            variant class B
+            end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'T.X' with 'X'",
+        R"(
+        type T = {
+            type T.X = number,
+        }
+    )",
+        R"(
+        type T = {
+            type X = number,
+        }
+    )"
+    );
+    checkParseFix(
+        "Remove 'Self.'",
+        R"(
+        trait A
+        end
+        class B implements Self.A
+        end
+    )",
+        R"(
+        trait A
+        end
+        class B implements A
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert 'variant'",
+        R"(
+        trait A
+            variant class B
+            end
+            own const C = class D
+            end
+        end
+    )",
+        R"(
+        trait A
+            variant class B
+            end
+            variant own const C = class D
+            end
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert 'associated'",
+        R"(
+        trait A
+            variant class B
+            end
+            own const C = class D
+            end
+        end
+    )",
+        R"(
+        trait A
+            variant class B
+            end
+            associated own const C = class D
+            end
+        end
+    )"
+    );
+}
+
 // A search through every local in scope for each name would take several seconds here
 TEST_CASE_FIXTURE(Fixture, "names_in_a_class_body_parse_in_linear_time" * doctest::timeout(4))
 {

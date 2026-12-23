@@ -3181,6 +3181,7 @@ void Parser::markVariants(AstStatClass* cls)
 
         bool saysWhich = nested.variantLocation || nested.associatedLocation;
         if (wordWritten && !saysWhich)
+        {
             report(
                 variant->keywordLocation,
                 "Write 'variant' or 'associated' before %s '%s': %s '%s' writes '%s' on a declaration, so every class, trait and enum "
@@ -3191,6 +3192,16 @@ void Parser::markVariants(AstStatClass* cls)
                 cls->declaredName(),
                 wordWritten
             );
+
+            Position before = variant->keywordLocation.begin;
+            for (const std::optional<Location>& modifier : {nested.placementLocation, nested.constLocation, variant->memberNameLocation})
+            {
+                if (modifier && modifier->begin < before)
+                    before = modifier->begin;
+            }
+            addEditToReported(variant->keywordLocation, Location(before, before), "variant ");
+            addEditToReported(variant->keywordLocation, Location(before, before), "associated ");
+        }
 
         bool isVariant = nested.variantLocation || (cls->isEnum && !nested.associatedLocation);
         if (!isVariant)
@@ -3246,8 +3257,11 @@ void Parser::reportSealedTraitRefs(AstStatClass* root)
         const AstArray<AstClassTraitRef>& refs = decl->isTrait ? decl->needs : decl->implements;
         const char* verb = decl->isTrait ? "need" : "implement";
 
-        for (const AstClassTraitRef& ref : refs)
+        const std::optional<Location>& list = decl->isTrait ? decl->needsLocation : decl->implementsLocation;
+
+        for (size_t i = 0; i < refs.size; ++i)
         {
+            const AstClassTraitRef& ref = refs.data[i];
             std::optional<std::string> named = ref.isVariantOf ? std::nullopt : classRefName(ref.trait);
             if (const AstStatClass* outer = decl->variantOf; outer && named == outer->name->name.value)
             {
@@ -3259,6 +3273,19 @@ void Parser::reportSealedTraitRefs(AstStatClass* root)
                     outer->declaredName(),
                     decl->isTrait ? "needs" : "implements"
                 );
+
+                // the entry with one of its commas, or the whole list when nothing else is in it
+                bool isFirst = i == 0 || refs.data[i - 1].isVariantOf;
+                Location entry = ref.location;
+                if (i + 1 < refs.size)
+                    entry.end = refs.data[i + 1].location.begin;
+                else if (!isFirst)
+                    entry.begin = refs.data[i - 1].location.end;
+                else if (list)
+                    entry.begin = list->begin;
+                bool parenthesized = list && entry.begin == list->begin && sourceAt(Location(list->end, ref.location.begin)).find('(') != std::string::npos;
+                if (!parenthesized)
+                    addEditToReported(ref.trait->location, entry, "");
                 continue;
             }
 
@@ -4553,7 +4580,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 report(attributes.data[0]->location, "Remove the attributes: a %s declared in a %s can't take them", word.value, kind);
 
             if (constLocation && declaresType)
+            {
                 report(*constLocation, "Remove 'const': types are always immutable");
+                addEditToReported(*constLocation, *constLocation, "");
+            }
 
             // Luwu Enums (rfcs/nested-declarations.md): a class, trait or enum declared in an enum is a variant unless it's
             // written `associated`, and one declared in a trait only when it's written `variant`
@@ -4564,6 +4594,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 report(*variantWord, "Remove '%s': a type is never a variant", variantText);
             else if (variantWord && !isTrait)
                 report(*variantWord, "Remove '%s': only traits and enums have variants", variantText);
+
+            if (variantWord && !takesVariantWord)
+                addEditToReported(*variantWord, *variantWord, "");
 
             AstClassNestedDeclaration nested;
             nested.variantLocation = takesVariantWord ? variantLocation : std::nullopt;
@@ -4577,6 +4610,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             bool placementWritten = placementLocation || inheritPattern;
             // `Argument = class ...` without a placement reads like a field in each object
             if (renamedMember && !placementWritten)
+            {
                 report(
                     renamedMember->location,
                     "Write 'own const %s' here: without a placement, '%s = %s' reads like a field of each object",
@@ -4584,6 +4618,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     renamedMember->name.value,
                     word.value
                 );
+                Position before = constLocation ? constLocation->begin : renamedMember->location.begin;
+                addEditToReported(renamedMember->location, Location(before, before), constLocation ? "own " : "own const ");
+            }
             nested.isConst = declaresType || !placementWritten || constLocation.has_value();
             nested.constLocation = declaresType ? std::nullopt : constLocation;
 
@@ -4592,11 +4629,11 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             bool isVariant = takesVariantWord && (variantLocation || (isEnum && !associatedLocation));
             bool writesOwnConst = placement == AstClassMemberPlacement::TraitOnly && !inheritPattern && constLocation;
             if (isVariant && placementWritten && !writesOwnConst)
-                report(
-                    inheritPattern ? inheritPattern->location : *placementLocation,
-                    "Remove '%s': a variant is always an 'own const' member",
-                    placementText().c_str()
-                );
+            {
+                Location placedAt = inheritPattern ? inheritPattern->location : *placementLocation;
+                report(placedAt, "Remove '%s': a variant is always an 'own const' member", placementText().c_str());
+                addEditToReported(placedAt, placedAt, "");
+            }
 
             Location nameLocation;
             AstName declaredName;
@@ -4610,13 +4647,12 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 LUAU_ASSERT(nested.typeAlias);
 
                 if (nested.typeAlias->qualifiers.size > 0)
-                    report(
-                        Location(nested.typeAlias->qualifiers.data[0].location, nested.typeAlias->nameLocation),
-                        "Write 'type %s' here: a type in a %s body declares a member of the %s",
-                        nested.typeAlias->name.value,
-                        kind,
-                        kind
-                    );
+                {
+                    Location path(nested.typeAlias->qualifiers.data[0].location, nested.typeAlias->nameLocation);
+                    const char* typeName = nested.typeAlias->name.value;
+                    report(path, "Write 'type %s' here: a type in a %s body declares a member of the %s", typeName, kind, kind);
+                    addEditToReported(path, path, typeName);
+                }
 
                 nameLocation = nested.typeAlias->nameLocation;
                 declaredName = nested.typeAlias->name;
@@ -4705,7 +4741,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     text
                 );
             else if (variantWord)
+            {
                 report(*variantWord, "Remove '%s': only a class, trait or enum can be a variant", text);
+                addEditToReported(*variantWord, *variantWord, "");
+            }
         };
 
         if (expectLocation && !isTrait)
@@ -5682,11 +5721,16 @@ AstArray<AstClassTraitRef> Parser::parseClassTraitRefs(bool allowArgs, AstClassP
             functionStack.emplace_back(needsFunction);
 
         if (selfClass && lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == nameSelfClass)
+        {
+            Location self = lexer.current().location;
             report(
-                lexer.current().location,
+                self,
                 "Write the trait's name without 'Self' here: 'Self' can't be used in %s list",
                 allowArgs ? "an 'implements'" : "a 'needs'"
             );
+            if (lexer.lookahead().type == '.')
+                addEditToReported(self, Location(self, lexer.lookahead().location), "");
+        }
 
         bool enclosingTraitList = inTraitList;
         inTraitList = true;
@@ -7675,11 +7719,11 @@ AstStatTypeAlias* Parser::parseTypeEntry()
     }
 
     if (entry->qualifiers.size > 0)
-        report(
-            Location(entry->qualifiers.data[0].location, entry->nameLocation),
-            "Write 'type %s' here: an entry declares a member of the type whose braces it's in",
-            entry->name.value
-        );
+    {
+        Location path(entry->qualifiers.data[0].location, entry->nameLocation);
+        report(path, "Write 'type %s' here: an entry declares a member of the type whose braces it's in", entry->name.value);
+        addEditToReported(path, path, entry->name.value);
+    }
 
     return entry;
 }
