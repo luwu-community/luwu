@@ -2636,7 +2636,7 @@ bool TypeMismatch::operator==(const TypeMismatch& rhs) const
 
 bool TypeMismatch::Explained::operator==(const Explained& rhs) const
 {
-    return wantedExpansion == rhs.wantedExpansion && givenExpansion == rhs.givenExpansion && notation == rhs.notation;
+    return wantedExpansion == rhs.wantedExpansion && givenExpansion == rhs.givenExpansion && notation == rhs.notation && wraps == rhs.wraps;
 }
 
 bool UnknownSymbol::operator==(const UnknownSymbol& rhs) const
