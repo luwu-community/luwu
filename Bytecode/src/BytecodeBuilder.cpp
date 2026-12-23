@@ -765,7 +765,7 @@ void BytecodeBuilder::pushDebugLocal(StringRef name, uint8_t reg, uint32_t start
     debugLocals.push_back(local);
 }
 
-void BytecodeBuilder::pushTryRange(uint32_t startpc, uint32_t endpc, uint32_t handlerpc, uint8_t target)
+void BytecodeBuilder::pushTryRange(uint32_t startpc, uint32_t endpc, uint32_t handlerpc, uint8_t target, bool needsErr)
 {
     LUAU_ASSERT(startpc < endpc && endpc <= handlerpc);
 
@@ -774,8 +774,24 @@ void BytecodeBuilder::pushTryRange(uint32_t startpc, uint32_t endpc, uint32_t ha
     range.endpc = endpc;
     range.handlerpc = handlerpc;
     range.target = target;
+    range.needsErr = needsErr;
 
     tryRanges.push_back(range);
+}
+
+void BytecodeBuilder::requireTryErr(uint8_t target)
+{
+    for (size_t i = tryRanges.size(); i > 0; --i)
+    {
+        TryRange& range = tryRanges[i - 1];
+        if (range.target == target)
+        {
+            range.needsErr = true;
+            return;
+        }
+    }
+
+    LUAU_ASSERT(!"no try range has this target");
 }
 
 void BytecodeBuilder::pushDebugUpval(StringRef name)
@@ -1142,6 +1158,7 @@ void BytecodeBuilder::writeFunction(std::string& ss, uint32_t id, uint8_t flags,
             writeVarInt(ss, range.endpc);
             writeVarInt(ss, range.handlerpc);
             writeByte(ss, range.target);
+            writeByte(ss, range.needsErr ? 1 : 0);
         }
     }
     else
@@ -2129,9 +2146,9 @@ void BytecodeBuilder::validateInstructions() const
             break;
 
         case LOP_WRAPRESULT:
-            // the `err` form reads where the error was raised from the three registers after A
+            // the `err` form reads the `Err` object from the register after A
             LUAU_ASSERT(LUAU_INSN_B(insn) <= LBC_WRAPRESULT_ERR);
-            VREG(LUAU_INSN_A(insn) + (LUAU_INSN_B(insn) == LBC_WRAPRESULT_ERR ? 3 : 0));
+            VREG(LUAU_INSN_A(insn) + (LUAU_INSN_B(insn) == LBC_WRAPRESULT_ERR ? 1 : 0));
             break;
 
         case LOP_RESULTGET:
@@ -3221,7 +3238,15 @@ std::string BytecodeBuilder::dumpCurrentFunction(std::vector<int>& dumpinstoffs)
     if (dumpFlags & Dump_Code)
     {
         for (const TryRange& range : tryRanges)
-            formatAppend(result, "try: pc %d to %d, handler pc %d, R%d\n", range.startpc, range.endpc - 1, range.handlerpc, range.target);
+            formatAppend(
+                result,
+                "try: pc %d to %d, handler pc %d, R%d%s\n",
+                range.startpc,
+                range.endpc - 1,
+                range.handlerpc,
+                range.target,
+                range.needsErr ? ", needs Err" : ""
+            );
     }
 
     if (dumpFlags & Dump_Constants)
