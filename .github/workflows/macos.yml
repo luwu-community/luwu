@@ -1,0 +1,116 @@
+name: macos
+
+# The macOS jobs run on every push to master and on PRs with the `macos` label. Add it when a PR is ready to merge.
+# GitHub gives the org too few macOS runners to test every push to every PR.
+on:
+  push:
+    branches:
+      - 'master'
+    paths-ignore:
+      - 'docs/**'
+      - 'papers/**'
+      - 'rfcs/**'
+      - '*.md'
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths-ignore:
+      - 'docs/**'
+      - 'papers/**'
+      - 'rfcs/**'
+      - '*.md'
+
+# A push to a PR cancels the PR's older run. Pushes to master never cancel each other. Adding a label other than `macos`
+# starts a run where every job is skipped. It gets a separate group because it would cancel a run that is still testing.
+concurrency:
+  group: macos-${{(github.event.action != 'labeled' || github.event.label.name == 'macos') && github.event.pull_request.number || github.run_id}}
+  cancel-in-progress: true
+
+jobs:
+  # GitHub gives the org only a few macOS runners. A job that waits too long for one is cancelled ("not acquired by
+  # Runner of type hosted") and fails the PR. This gate holds a run's macOS jobs until no other run uses a macOS runner.
+  # Runs take turns oldest first. macOS jobs from other workflows count too.
+  macos-gate:
+    name: macos gate
+    # a label other than `macos` doesn't test the PR again
+    if: >-
+      github.event_name == 'push'
+      || (contains(github.event.pull_request.labels.*.name, 'macos')
+      && (github.event.action != 'labeled' || github.event.label.name == 'macos'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions:
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # must match the macos job's max-parallel
+      MACOS_SLOTS: 1
+    steps:
+    - name: wait for free macOS runners
+      shell: bash
+      run: |
+        repo="$GITHUB_REPOSITORY"
+        while :; do
+          used=0
+          for id in $(gh api "repos/$repo/actions/runs?status=in_progress&per_page=100" --jq '.workflow_runs[].id') \
+                    $(gh api "repos/$repo/actions/runs?status=queued&per_page=100" --jq '.workflow_runs[].id'); do
+            if [ "$id" = "$GITHUB_RUN_ID" ]; then
+              continue
+            fi
+            # "<macOS jobs not completed> <gate status or none>"
+            read -r active gate < <(gh api "repos/$repo/actions/runs/$id/jobs?filter=latest&per_page=100" --jq '
+              ([.jobs[] | select(any(.labels[]; test("macos")) and .status != "completed")] | length) as $active
+              | ([.jobs[] | select(.name == "macos gate") | .status] | first // "none") as $gate
+              | "\($active) \($gate)"') || true
+            if [ -z "$gate" ]; then
+              # the API call failed: assume the run holds every slot until the next poll
+              used=$(( used + MACOS_SLOTS ))
+            elif [ "$gate" = "none" ] || [ "$gate" = "completed" ]; then
+              # holds its runners: another workflow, or a run whose gate already let it through
+              used=$(( used + (active < MACOS_SLOTS ? active : MACOS_SLOTS) ))
+            elif [ "$id" -lt "$GITHUB_RUN_ID" ]; then
+              # an older run still waiting at its gate goes first
+              used=$(( used + MACOS_SLOTS ))
+            fi
+          done
+          # this run's max-parallel takes every slot, so it waits until no other run holds one
+          if [ "$used" -eq 0 ]; then
+            echo "macOS runners free, starting"
+            break
+          fi
+          echo "$used macOS runners taken or reserved by other runs, waiting"
+          sleep 120
+        done
+
+  macos:
+    needs: macos-gate
+    strategy:
+      # the second of two jobs started together can wait past the limit for a runner while the first one runs
+      max-parallel: 1
+      matrix:
+        # both are ARM Macs. The one with `gcc` also builds and tests with that version of GCC.
+        os: [{name: macos-26, version: macos-26}, {name: macos-15, version: macos-15, gcc: 15}]
+    name: ${{matrix.os.name}} with Clang${{matrix.os.gcc && ' and GCC' || ''}}
+    runs-on: ${{matrix.os.version}}
+    steps:
+    - uses: actions/checkout@v1
+    - uses: ./.github/actions/install-seal
+    - uses: ./.github/actions/test-unix
+      with:
+        cc: clang
+        cxx: clang++
+    - name: build and test with GCC
+      # g++ on a Mac is Apple's Clang. Homebrew's GCC has its version in its name.
+      if: matrix.os.gcc != ''
+      env:
+        CC: gcc-${{matrix.os.gcc}}
+        CXX: g++-${{matrix.os.gcc}}
+        # the Clang build already ran the classes fuzzer
+        LUWU_SKIP_CLASSES_FUZZ: 1
+      run: |
+        "$CXX" --version
+        # -k reports the errors of every source instead of stopping at the first
+        make -k -j2 config=debug werror=1 native=1 luwu-tests luwu luwu-analyze luwu-compile
+        ./luwu-tests
+        ./luwu-tests --fflags=true
+        ./luwu-tests -ts=Conformance --codegen -O2
+        ./luwu-tests -ts=Conformance --codegen -O2 --fflags=true
