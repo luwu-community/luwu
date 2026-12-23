@@ -4992,6 +4992,61 @@ TEST_CASE_FIXTURE(ClassesFixture, "generic_trait_needed_instantiation_checks_its
     CHECK_EQ(result.errors[2].location.begin.line, 12);
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "trait_entries_whose_type_arguments_grow_without_end_are_reported")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+    ScopedFastFlag generics{FFlag::LuwuGenericNominals, true};
+
+    CheckResult result = check(R"(
+        trait U<Y> end
+        trait Direct<X> needs U<Direct<{X}>> end
+        trait Nested<X> needs U<{Nested<X?>}> end
+        trait First<X> needs U<Second<{X}>> end
+        trait Second<X> needs U<First<X>> end
+        type Wrap<X> = Aliased<{X}>
+        trait Aliased<X> needs U<Wrap<X>> end
+        class Cell<X> implements U<Cell<{X}>> end
+
+        local c: Cell<number>
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(6, result);
+
+    const std::vector<std::pair<std::string, unsigned int>> expected{
+        {"Direct", 2}, {"Nested", 3}, {"First", 4}, {"Second", 5}, {"Aliased", 7}, {"Cell", 8}
+    };
+    for (size_t i = 0; i < expected.size(); ++i)
+    {
+        const ExpandingTraitEntry* error = get<ExpandingTraitEntry>(result.errors[i]);
+        REQUIRE(error);
+        CHECK_EQ(expected[i].first, error->name);
+        CHECK_EQ("X", error->param);
+        CHECK_EQ(expected[i].second, result.errors[i].location.begin.line);
+    }
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "trait_entries_that_reach_finitely_many_types_are_allowed")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+    ScopedFastFlag generics{FFlag::LuwuGenericNominals, true};
+
+    CheckResult result = check(R"(
+        trait U<Y> end
+        trait Same<X> needs U<Same<X>> end
+        trait Fixed<X> needs U<Fixed<number>> end
+        trait Swapped<A, B> needs U<Swapped<B, A>> end
+        trait Wrapped<A, B> needs U<Wrapped<number, {A}>> end
+        trait Outside<X> needs U<{Outside<X>}>, U<{X}> end
+        class Own implements Same<number> end
+
+        local same: Same<number> = Own()
+        local above: U<Same<number>> = same
+    )");
+
+    for (const TypeError& error : result.errors)
+        CHECK_MESSAGE(!get<ExpandingTraitEntry>(error), toString(error));
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "generic_trait_needs_across_modules")
 {
     ScopedFastFlag sffs[] = {

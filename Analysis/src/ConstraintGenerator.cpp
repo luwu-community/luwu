@@ -15,6 +15,8 @@
 #include "Luau/DcrLogger.h"
 #include "Luau/Def.h"
 #include "Luau/DenseHash.h"
+#include "Luau/ExpandingTraitRefs.h"
+#include "Luau/PrettyPrinter.h"
 #include "Luau/Instantiation2.h"
 #include "Luau/IterativeTypeVisitor.h"
 #include "Luau/ModuleResolver.h"
@@ -2113,12 +2115,14 @@ std::optional<TraitInstantiation> ConstraintGenerator::instantiateTraitRef(
         return std::nullopt;
 
     TraitInstantiation result;
+    const bool expands = expandingTraitRefs.contains(&ref);
     for (const AstTypeOrPack& arg : ref.typeArguments)
     {
         if (!arg.type)
             return std::nullopt;
 
-        result.args.push_back(resolveType_(scope, arg.type, /* inTypeArguments */ true));
+        // an entry that was reported isn't resolved, so nothing instantiates the types written in it
+        result.args.push_back(expands ? builtinTypes->errorType : resolveType_(scope, arg.type, /* inTypeArguments */ true));
     }
 
     // missing arguments take the trait's defaults
@@ -2175,6 +2179,31 @@ TypeId ConstraintGenerator::instantiateTraitMember(
     );
     getMutable<BlockedType>(placeholder)->setOwner(constraint);
     return placeholder;
+}
+
+void ConstraintGenerator::reportExpandingTraitRefs(const AstArray<AstStat*>& statements)
+{
+    if (!FFlag::LuwuGenericNominals)
+        return;
+
+    for (const ExpandingTraitRef& expanding : findExpandingTraitRefs(statements))
+    {
+        std::string entry = toString(expanding.ref->trait);
+        const char* separator = "<";
+        for (const AstTypeOrPack& arg : expanding.ref->typeArguments)
+        {
+            entry += separator;
+            entry += arg.type ? toString(arg.type) : toString(arg.typePack);
+            separator = ", ";
+        }
+        entry += ">";
+
+        expandingTraitRefs.insert(expanding.ref);
+        reportError(
+            expanding.ref->location,
+            ExpandingTraitEntry{expanding.owner->name->name.value, expanding.owner->isTrait, entry, expanding.param.value}
+        );
+    }
 }
 
 std::optional<TypeFun> ConstraintGenerator::lookupTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref)
@@ -2658,6 +2687,8 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
         // block's requires are imported before its traits are linked
         for (AstStatLocal* local : locals)
             importRequiredTypes(scope, local);
+
+        reportExpandingTraitRefs(statements);
 
         if (!traits.empty())
             traitResolver().linkTraitNeeds(scope, traits);

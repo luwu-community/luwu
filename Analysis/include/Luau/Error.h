@@ -818,6 +818,21 @@ struct ScopedFieldPlacement
     bool operator==(const ScopedFieldPlacement& rhs) const;
 };
 
+// Luwu Traits (rfcs/classes/traits.md): an `implements`/`needs` entry whose type arguments grow without end
+// (`trait T<X> needs U<T<{X}>>`).
+struct ExpandingTraitEntry
+{
+    // the class or trait that has the entry
+    std::string name;
+    bool isTrait = false;
+    // the entry as written, without trait arguments
+    std::string entry;
+    // the type parameter that is wrapped deeper each time around
+    std::string param;
+
+    bool operator==(const ExpandingTraitEntry& rhs) const;
+};
+
 // Luwu: a remark on code that an error elsewhere explains. It isn't an error (it changes no error count), so it is kept
 // in `Module::notes`; editors show it less prominently.
 struct DiagnosticNote
@@ -1131,7 +1146,8 @@ using TypeErrorData = Variant<
     ClassTypeofSpelling,
     ScopedFieldPlacement,
     MetamethodMissingSelf,
-    ImpossiblePattern>;
+    ImpossiblePattern,
+    ExpandingTraitEntry>;
 
 struct TypeErrorSummary
 {
