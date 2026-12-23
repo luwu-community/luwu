@@ -190,7 +190,8 @@ These functions could be proposed upstream as they are.
   language does this. It also can't combine with variadic trim strings, because a mode argument can't come after
   `...`.
 - **`ltrim`/`rtrim` or `lstrip`/`rstrip`.** Short and Lua-like next to `gsub` and `gmatch`, but a one-letter difference
-  is easy to miss when reading nested or tired code. `trimstart`/`trimend` also match `startswith`/`endswith`.
+  is easy to miss when you're tired or quickly glancing over code. `trimstart`/`trimend` also match
+  `startswith`/`endswith`.
 - **`trimfront`/`trimback`** (seal's names). No language uses them for strings.
 - **Trim strings as a set of characters** (Python, Go, C#, PHP). A set can't express multi-character tokens like
   `"\r\n"` or `"//"`. Tokens can express a set as one single-character token per character.
