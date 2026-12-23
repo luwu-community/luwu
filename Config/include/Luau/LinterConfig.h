@@ -110,6 +110,19 @@ struct LintWarning
     // problems.
     bool hint = false;
 
+    // Luwu: the code the message says to write, as edits an editor offers as a quick fix. One entry per choice it gives.
+    struct Edit
+    {
+        Location range;
+        std::string replacement;
+    };
+    struct Fix
+    {
+        std::string title;
+        std::vector<Edit> edits;
+    };
+    std::vector<Fix> fixes;
+
     static const char* getName(Code code);
     static Code parseName(const char* name);
     // Luwu: `All`, which `--!nolint All` and `@[nolint(All)]` take to mean every lint, on purpose
