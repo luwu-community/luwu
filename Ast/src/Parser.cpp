@@ -8288,8 +8288,10 @@ static bool isLintScopeComment(const Lexeme& comment)
     const std::string_view text(comment.data, comment.getLength());
     for (std::string_view name : {"@[nolint", "@[lint"})
     {
-        const bool nameEnds = text.size() == name.size() || !(isalnum(static_cast<unsigned char>(text[name.size()])) || text[name.size()] == '_');
-        if (text.substr(0, name.size()) == name && nameEnds)
+        if (text.substr(0, name.size()) != name)
+            continue;
+
+        if (text.size() == name.size() || !(isalnum(static_cast<unsigned char>(text[name.size()])) || text[name.size()] == '_'))
             return true;
     }
     return false;
