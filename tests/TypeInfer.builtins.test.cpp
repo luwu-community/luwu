@@ -988,6 +988,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_string_extensions")
         local stripped = string.trimstart(s, " ", "\t")
         local ended = s:trimend()
         local starts = s:startswith("key", "  key")
+        local headless = s:cutstart("  ", "\t")
+        local tailless = string.cutend(s, "  ")
         local ends = string.endswith(s, "  ")
         local has = s:contains("=")
         local replaced = s:replace("=", ": ", 1)
@@ -998,6 +1000,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_string_extensions")
     CHECK_EQ("string", toString(requireType("trimmed")));
     CHECK_EQ("string", toString(requireType("stripped")));
     CHECK_EQ("string", toString(requireType("ended")));
+    CHECK_EQ("string", toString(requireType("headless")));
+    CHECK_EQ("string", toString(requireType("tailless")));
     CHECK_EQ("boolean", toString(requireType("starts")));
     CHECK_EQ("boolean", toString(requireType("ends")));
     CHECK_EQ("boolean", toString(requireType("has")));
@@ -1076,12 +1080,14 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_string_extensions_need_a_needle")
         local a = ("hello"):startswith()
         local b = string.contains("hello")
         local c = ("hello"):trim(1)
+        local d = ("hello"):cutend()
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    LUAU_REQUIRE_ERROR_COUNT(4, result);
     CHECK(get<CountMismatch>(result.errors[0]));
     CHECK(get<CountMismatch>(result.errors[1]));
     CHECK(get<TypeMismatch>(result.errors[2]));
+    CHECK(get<CountMismatch>(result.errors[3]));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_string_extensions_flag_off")

@@ -1,5 +1,5 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
--- Luwu String Extensions (rfcs/string-extensions.md): trim, trimstart, trimend, startswith, endswith, contains, replace
+-- Luwu String Extensions (rfcs/string-extensions.md): trim, trimstart, trimend, cutstart, cutend, startswith, endswith, contains, replace,
 -- and split's maxpieces argument
 print("testing string extensions")
 
@@ -98,6 +98,26 @@ assert(string.trim("-hi-", "", "-") == "hi")
 -- trim strings are literal, never patterns
 assert(string.trim("..hi..", ".") == "hi")
 assert(string.trim("hi", ".") == "hi")
+
+-- cutstart and cutend remove one copy of the first needle that matches at their end
+assert(string.cutstart("--flag", "-") == "-flag")
+assert(string.cutend("backup.tar.gz.gz", ".gz") == "backup.tar.gz")
+assert(string.cutend("a.luau", ".lua", ".luau") == "a")
+assert(string.cutend("abab", "ab", "abab") == "ab")
+assert(string.cutstart("abab", "abab", "ab") == "")
+assert(string.cutstart("hello", "x") == "hello")
+assert(string.cutend("hello", "hello!") == "hello")
+assert(string.cutstart("", "a") == "")
+assert(string.cutstart("a.b", ".") == "a.b")
+assert(string.cutstart("a\0b", "a\0") == "b")
+assert(string.cutstart("  hi", "") == "  hi")
+assert(string.cutend("hi-", "", "-") == "hi")
+assert(string.cutstart("--hi", "-", nil) == "-hi")
+assert(raises(string.cutstart, "hi"))
+assert(raises(string.cutend, "hi", nil))
+assert(raises(string.cutstart, "hi", "x", nil, "h"))
+assert(("v1.2"):cutstart("v") == "1.2")
+assert(string.gsub("ab\n", "z", ""):cutend("\n") == "ab")
 
 -- replace
 assert(string.replace("the cat sat", "at", "og") == "the cog sog")
