@@ -1,8 +1,8 @@
 # String Extensions
 
-> **WIP: agent-written draft.** While the Luwu community grows, `integration` temporarily accepts agent-written RFCs as specifications for
-> experimental features ([AI policy](https://luwu.org/development/ai-policy.html)). This RFC must be redesigned and rewritten primarily by humans
-> before it's accepted.
+> **Agent-written, reviewed by a human.** While the Luwu community grows, `integration` temporarily accepts agent-written RFCs as specifications
+> for experimental features ([AI policy](https://luwu.org/development/ai-policy.html)). This RFC still has to be redesigned and rewritten primarily by
+> humans before it's accepted.
 
 Status: Implemented (Flagged)
 
@@ -10,34 +10,43 @@ FFlag: LuwuStringExtensions
 
 ## Summary
 
-Add `string.trim`, `string.trimstart`, `string.trimend`, `string.startswith`, `string.endswith`, `string.contains` and
-`string.replace` to the string library, and an optional `maxpieces` argument to `string.split`. None of them use patterns.
-Nearly every Luau project writes these by hand with patterns that are often subtly wrong.
+Add these functions to the string library:
+
+- `string.trim`
+- `string.trimstart`
+- `string.trimend`
+- `string.startswith`
+- `string.endswith`
+- `string.contains`
+- `string.replace`
+- `string.cutstart`
+- `string.cutend`
+
+Also add an optional `maxpieces` argument to `string.split`. None of these use patterns.
 
 ## Motivation
 
-Luau's string library has no literal (non-pattern) way to do the most common text operations. Each one ends up as a
-pattern or a `find`/`sub` pair:
+In Luau, it's really annoying to check how a string starts or ends, search it, trim it, or replace part of it. The
+string library has no function for most of these jobs. You have to work out each one from `sub`, `find`, `match`, and
+`gsub`:
 
 ```luau
-local trimmed = string.match(s, "^%s*(.-)%s*$")
 local starts = string.sub(s, 1, #prefix) == prefix
+local ends = string.sub(s, -#suffix) == suffix -- false for an empty suffix, unless s is empty too
 local has = string.find(s, needle, 1, true) ~= nil
+local trimmed = string.match(s, "^%s*(.-)%s*$")
 local replaced = string.gsub(s, old, new)
 ```
 
-Each of these has a trap:
+You could wrap these in helper functions, but people mostly don't. They write the expression out by hand where they
+need it, or give up and use whatever is close enough: a plain `find`, a `gsub`, or a `match` pattern. Those shortcuts
+have traps:
 
-- **`gsub` treats `old` as a pattern and `new` as a replacement template.** `string.gsub("a.b", ".", "")` returns an
-  empty string. A `%` in `new` is special. User input has to be escaped by hand before it can be searched for or
-  inserted. Because `gsub` also returns the count as a second value, `table.insert(t, s:gsub(a, b))` passes three
-  arguments and raises.
-- **`find` without its fourth argument is a pattern search.** `string.find(s, ".")` finds the first character, not the
-  first dot.
-- **`%s` only matches ASCII whitespace.** A no-break space (U+00A0), an ideographic space (U+3000) or a byte order mark
-  at the start of a file survives the usual trim pattern. Text pasted from the web or read from a Windows file often
-  has all three.
-- **Removing a suffix or a repeated token takes a loop** of `sub` calls, with off-by-one errors waiting at each end.
+- **`gsub` and `match` take patterns.** Users often forget to escape dots, percent signs, and other magic characters in
+  strings that represent file paths or user input.
+- **`find` takes a pattern too** unless you pass `true` as its fourth argument.
+- **`%s` only matches ASCII whitespace.** A no-break space or a byte order mark survives the usual trim pattern.
+- **Removing a repeated suffix takes a loop** that's easy to get off by one.
 
 Every mainstream language has these functions, and people coming to Luwu expect them.
 
@@ -46,8 +55,11 @@ slow as `string.sub(s, 1, 3)`.
 
 ## Design
 
-All of these are byte-based and literal: arguments are never patterns. They are also methods, so `s:trim()` and
-`s:startswith("x")` work.
+We are adding nine new functions to the `string` standard library alongside reducing the method call overhead of
+string library functions called through the string metatable.
+
+All of these are byte-based and literal: arguments are never patterns. You can also call each one as a method, as in `s:trim()`
+or `s:startswith("x")`. Luwu's `Text` class, a UTF-8 string buffer, will also have all of these functions.
 
 ### `string.startswith`, `string.endswith`, `string.contains`
 
@@ -70,7 +82,8 @@ if not line:startswith("#") and line:contains("=") then
 end
 ```
 
-An empty string matches anything: `s:startswith("")` is `true`, as in Python, JavaScript, Rust and Go.
+For parity with the same functions in other languages such as Python, JavaScript, Rust, and Go, an empty string matches
+anything: `s:startswith("")` is `true`.
 
 Comparing bytes is correct for UTF-8 text: a valid UTF-8 string can't match in the middle of a character.
 
@@ -84,19 +97,15 @@ string.trimend(s: string, ...: string): string
 
 `trim` removes from both ends of `s`, `trimstart` from the start only, and `trimend` from the end only.
 
-**With no strings,** they remove whitespace: every character with the Unicode `White_Space` property, and U+FEFF (the
-byte order mark). `White_Space` is tab, line feed, vertical tab, form feed, carriage return, space, U+0085, U+00A0,
-U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F and U+3000. The byte order mark isn't whitespace, but it's
-never wanted at either end of text.
+To remove a single prefix or suffix, use [`cutstart` or `cutend`](#stringcutstart-stringcutend) instead.
 
-```luau
-print(("  hello  "):trim())          --> "hello"
-print(("\u{FEFF}name,age\r\n"):trim()) --> "name,age"
-print(("  hello  "):trimend())       --> "  hello"
-```
+With one or more needles, they:
 
-**With strings,** they remove only those, as whole tokens, until none of them is left at the end being trimmed. At each
-step the first given string that matches is removed:
+- remove only those needles, until none of them is left at the end being trimmed;
+- remove the first given needle that matches at each step;
+- treat each needle as a whole token and not a set of characters (pass `"\r", "\n"` to remove either one);
+- leave whitespace alone unless a needle names it;
+- ignore empty needles.
 
 ```luau
 print(("--title--"):trim("-"))          --> "title"
@@ -106,11 +115,38 @@ print(("line\n"):trimend("\r\n"))       --> "line\n"
 print(("line\r\n\n"):trimend("\r", "\n")) --> "line"
 ```
 
-Giving strings replaces the default: `s:trim("-")` doesn't remove whitespace. Empty strings are ignored. Trailing `nil`
-arguments count as absent: `s:trim(nil)` removes whitespace like `s:trim()`.
+With zero needles, they remove:
 
-Each string is a whole token, not a set of characters. To remove any of several characters, pass each one:
-`trimend(s, "\r", "\n")`.
+- every character with the Unicode [`White_Space` property](https://en.wikipedia.org/wiki/Whitespace_character#Unicode);
+- U+FEFF, the byte order mark (it isn't whitespace, but it's never wanted at either end of text).
+
+Trailing `nil` arguments don't count as needles: `s:trim(nil)` removes whitespace like `s:trim()`.
+
+```luau
+print(("  hello  "):trim())          --> "hello"
+print(("\u{FEFF}name,age\r\n"):trim()) --> "name,age"
+print(("  hello  "):trimend())       --> "  hello"
+```
+
+### `string.cutstart`, `string.cutend`
+
+```luau
+string.cutstart(s: string, prefix: string, ...: string): string
+string.cutend(s: string, suffix: string, ...: string): string
+```
+
+Use these to remove exactly one prefix or suffix. Each one:
+
+- removes one copy of the first given needle that matches;
+- returns `s` unchanged when no needle matches;
+- requires at least one needle;
+- ignores empty needles.
+
+```luau
+print(("backup.tar.gz.gz"):cutend(".gz"))   --> "backup.tar.gz"
+print(("--flag"):cutstart("-"))             --> "-flag"
+print(("init.luau"):cutend(".luwu", ".luau")) --> "init"
+```
 
 ### `string.replace`
 
@@ -118,8 +154,8 @@ Each string is a whole token, not a set of characters. To remove any of several 
 string.replace(s: string, old: string, new: string, max: number?): string
 ```
 
-Replaces at most `max` occurrences of `old` in `s` with `new` (every occurrence when `max` is `nil`). It works left
-to right without overlapping matches. Both `old` and `new` are literal:
+Replaces at most `max` instances of `old` in `s` with the plain replacement string `new` (every instance when `max` is
+`nil`). It works left to right without overlapping matches. `old` is literal too:
 
 ```luau
 print(("a.b.c"):replace(".", "/"))          --> "a/b/c"
@@ -128,10 +164,10 @@ print(("aaaa"):replace("a", "b", 2))        --> "bbaa"
 print(("aaa"):replace("aa", "b"))           --> "ba"
 ```
 
-Because it returns only the new string, unlike `gsub`, `table.insert(t, s:replace(a, b))` works. An empty `old` is an
-error: inserting `new` between every byte would split UTF-8 characters and is never what's meant. A negative, fractional or
-NaN `max` is an error. A `max` of `0` returns `s` unchanged, and a `max` no string can reach, like `math.huge`, replaces
-every occurrence.
+Because it returns only the new string, unlike `gsub`, `table.insert(t, s:replace(a, b))` works. It raises an error on an
+empty `old`: inserting `new` between every byte would split UTF-8 characters and is never what's meant. It also raises an
+error on a negative, fractional, or NaN `max`. A `max` of `0` returns `s` unchanged, and a `max` no string can reach, like
+`math.huge`, replaces every occurrence.
 
 ### `string.split`'s `maxpieces` argument
 
@@ -139,22 +175,27 @@ every occurrence.
 string.split(s: string, sep: string?, maxpieces: number?): { string }
 ```
 
-With `maxpieces`, `split` returns at most that many pieces, and the last piece holds the rest of the string. Splitting once is
-the common case:
+With `maxpieces`, `split` returns an array of at most that many elements. The last element holds the rest of the string,
+separators included. For example, pass `2` to split a string once:
 
 ```luau
 const left, right = table.unpack(vals:split(" = ", 2))
 ```
 
-Counting pieces matches the number of names the result is unpacked into. `maxpieces` must be a whole number of at least
-`1`. A count no string can reach, like `math.huge`, is the same as no limit. Without `maxpieces`, `split` behaves as it
-does today.
+`maxpieces` counts the elements in the resulting array and not the number of splits. We went back and forth between the two
+and picked elements because that's what most other languages do: Rust, Go, Java, C#, Ruby, and PHP all count elements. The
+exception is Python, whose `maxsplit` counts splits. A count of elements also matches the number of names you unpack the
+array into, like `left` and `right` above. Counting splits has caused off-by-one bugs with seal's `splitfront` and
+`splitback`.
+
+`maxpieces` must be a whole number of at least `1`. Passing `math.huge` or another count that no string can reach is the
+same as passing no limit. `split` without `maxpieces` behaves as it does today.
 
 ### Type system
 
-The functions are typed as shown above. `s:startswith()` is a type error as well as a runtime error, because the first
-needle of `startswith`, `endswith` and `contains` is a required parameter. The trims accept no strings, so
-`s:trim()` typechecks.
+The functions are typed as shown above. The `prefix`, `suffix`, and `needle` parameters are intentionally required to make you
+pass at least one string to `startswith`, `endswith`, and `contains`. Calling `s:startswith` with zero arguments is both a
+type error and a runtime error. You can call `s:trim()` with zero needles.
 
 ## Compatibility
 
@@ -168,7 +209,7 @@ These functions could be proposed upstream as they are.
 
 ## Drawbacks
 
-- **Seven new names in the string library.** They appear in autocomplete and can't be used for something else later.
+- **Nine new names in the string library.** They appear in autocomplete and can't be used for something else later.
 - **Token trimming differs from Python's `strip(chars)`.** `strip("\r\n")` in Python removes any `\r` or `\n`, while
   `trimend("\r\n")` removes only the pair. Someone coming from Python can get this wrong.
 - **`split`'s `maxpieces` counts pieces, not splits.** Python's `split(sep, maxsplit)` and seal's `str.splitfront` count
@@ -181,8 +222,6 @@ These functions could be proposed upstream as they are.
 - **Proofs trust other builtins.** `tostring(x)`, `type(x)` and `assert` are assumed to be the real ones. If an
   embedder replaces them with versions that break their contract, a "proven" receiver that isn't a string gets the
   `string` function's argument error instead of its own method.
-- **Byte-based.** Because `contains` and the others compare bytes, equal-looking text in different Unicode encodings
-  doesn't match. That belongs with Luwu's Unicode text handling work, not here.
 
 ## Alternatives
 
@@ -197,39 +236,35 @@ These functions could be proposed upstream as they are.
   `"\r\n"` or `"//"`. Tokens can express a set as one single-character token per character.
 - **Trim strings in a table** (`trim(s, { "\r", "\n" })`). A table literal allocates every time it's evaluated unless
   the caller hoists it. Variadic arguments never allocate.
+- **A `max` argument on the trims** instead of `cutstart` and `cutend`. The needles are variadic and nothing can follow `...`.
+  Putting `max` before them would let the second argument be a number or a string.
+- **`removeprefix`/`removesuffix`** (Python) for `cutstart` and `cutend`. The names are long, and `cutstart`/`cutend` match
+  `trimstart`/`trimend`.
 - **A single needle for `startswith` and friends.** Simpler, but checking several suffixes is common (`.luau` or
   `.luwu`). The variadic form costs nothing when a call passes one needle.
-- **`split` counting splits** (Python's `maxsplit`, seal's `splitfront`), so `split(sep, 1)` splits once. It reads
-  well for the common case, but every other mainstream language counts pieces (see Prior art). A piece count also
-  matches the names the result is unpacked into, and counting splits has caused off-by-one bugs with seal's
-  `splitfront` and `splitback` that a piece limit would have avoided.
+- **`split` counting splits** (Python's `maxsplit`, seal's `splitfront`). Writing `split(sep, 1)` to split once reads well
+  for the common case. The `string.split` section under Design says why we count elements.
 - **Naming it `limit`** (Java, Ruby) or `length`. `limit` doesn't say what's counted, and `length` reads like the length of
   each piece. `maxpieces` says it's a maximum and that it counts pieces, and it's the counterpart of Python's
   `maxsplit`.
-- **Not adding them.** Every project keeps writing the patterns in Motivation, with their traps.
-
-## Future work
-
-- **Native lowering of the fastcalls.** Native code calls the same fastcall functions as the interpreter. A call with
-  one constant needle could instead compile to a length check and a compare (or a `memchr`) with no call at all.
-- **Lints** suggesting these functions over the patterns they replace: `find(s, x, 1, true)` to `contains`,
-  `gsub` with a literal pattern to `replace`, `match(s, "^%s*(.-)%s*$")` to `trim`.
-- **Removing exactly one prefix or suffix** (Python's `removeprefix`).
+- **Leaving the functions out.** Code would still write out the expressions in Motivation and hit the same traps.
 
 ## Prior art
 
-| | trim | starts / ends / contains | literal replace |
-|---|---|---|---|
-| Python | `strip`, `lstrip`, `rstrip` (optional character set) | `startswith`, `endswith` (a string or a tuple), `in` | `replace(old, new, count)` |
-| JavaScript | `trim`, `trimStart`, `trimEnd` | `startsWith`, `endsWith`, `includes` | `replaceAll` |
-| Rust | `trim`, `trim_start`, `trim_end`, `trim_matches` (any pattern) | `starts_with`, `ends_with`, `contains` | `replace`, `replacen` |
-| Go | `TrimSpace`, `Trim` (set of characters), `TrimPrefix`, `TrimSuffix` | `HasPrefix`, `HasSuffix`, `Contains` | `Replace(s, old, new, n)` |
-| C# | `Trim`, `TrimStart`, `TrimEnd` (optional characters) | `StartsWith`, `EndsWith`, `Contains` | `Replace` |
+| | trim | remove one prefix / suffix | starts / ends / contains | literal replace |
+|---|---|---|---|---|
+| Python | `strip`, `lstrip`, `rstrip` (optional character set) | `removeprefix`, `removesuffix` | `startswith`, `endswith` (a string or a tuple), `in` | `replace(old, new, count)` |
+| JavaScript | `trim`, `trimStart`, `trimEnd` | none | `startsWith`, `endsWith`, `includes` | `replaceAll` |
+| Rust | `trim`, `trim_start`, `trim_end`, `trim_matches` (any pattern) | `strip_prefix`, `strip_suffix` | `starts_with`, `ends_with`, `contains` | `replace`, `replacen` |
+| Go | `TrimSpace`, `Trim` (set of characters) | `CutPrefix`, `CutSuffix`, `TrimPrefix`, `TrimSuffix` | `HasPrefix`, `HasSuffix`, `Contains` | `Replace(s, old, new, n)` |
+| C# | `Trim`, `TrimStart`, `TrimEnd` (optional characters) | none | `StartsWith`, `EndsWith`, `Contains` | `Replace` |
 
-Rust and JavaScript also use Unicode `White_Space` for their default trim. JavaScript also trims U+FEFF like this proposal.
-`split`'s `maxpieces` counts pieces like Rust's `splitn`, Go's `SplitN`, Java's `split(regex, limit)`, C#'s
-`Split(separator, count)`, Ruby's `split(pattern, limit)` and PHP's `explode`. Python's `maxsplit` counts splits
-instead.
+Several behaviors in this proposal match or borrow from what other languages already do:
+
+- **Default trim:** Rust and JavaScript also trim the Unicode `White_Space` property. JavaScript trims U+FEFF too.
+- **`cutstart` and `cutend`:** the names come from Go's single-removal functions `CutPrefix` and `CutSuffix`.
+- **`maxpieces`:** Rust's `splitn`, Go's `SplitN`, Java's `split(regex, limit)`, C#'s `Split(separator, count)`,
+  Ruby's `split(pattern, limit)`, and PHP's `explode` also count pieces. Python's `maxsplit` counts splits.
 
 ## Implementation details
 
@@ -240,9 +275,9 @@ instead.
 - **Method calls are as fast as the function form.**
   - When the receiver is proven to be a string, `s:name(...)` compiles exactly as `string.name(s, ...)`, for every
     `string` function. Proven means a literal, an interpolated string, the result of a `string` function that returns
-    a string, `tostring`/`type`/`typeof`/`table.concat`, a concatenation of those and number constants, an unwritten
-    local holding one, or a local checked by `type(x) == "string"` in an `if` or `assert`. Under `--!trust`, a
-    `string` annotation counts too.
+    a string, `tostring`/`type`/`typeof`/`table.concat`, a concatenation of those with number constants, an unwritten
+    local holding one, or a local checked by `type(x) == "string"` in an `if` or `assert`. Under
+    [`--!trust`](trust-performance-directive.md), a `string` annotation counts too.
   - Otherwise, a method call named after a builtin whose fast path takes only a string receiver (`byte`, `len`, `sub`,
     `startswith`, `endswith`, `contains`) compiles to that builtin's `FASTCALL1`, `FASTCALL2`, `FASTCALL2K` or
     `FASTCALL3` naming the receiver's register. The method call (`NAMECALL` and `CALL`) follows as the fallback, and a

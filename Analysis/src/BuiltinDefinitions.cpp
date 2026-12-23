@@ -1408,8 +1408,8 @@ TypeId makeStringMetatable(NotNull<BuiltinTypes> builtinTypes, SolverMode mode)
 
     if (FFlag::LuwuStringExtensions)
     {
-        // Luwu String Extensions (rfcs/string-extensions.md): the trims take any number of strings to remove.
-        // startswith, endswith and contains need one needle and take any number of alternatives, so `s:startswith()` is an
+        // Luwu String Extensions (rfcs/string-extensions.md): you can pass the trims any number of strings to remove. You
+        // have to pass at least one needle to cutstart, cutend, startswith, endswith, and contains: `s:startswith()` is an
         // error.
         FunctionType trimFtv{{}, {}, arena->addTypePack(TypePack{{stringType}, stringVariadicList}), oneStringPack, {}, /* hasSelf */ true};
         trimFtv.argNames = {FunctionArgument{"self", {}}};
@@ -1425,6 +1425,13 @@ TypeId makeStringMetatable(NotNull<BuiltinTypes> builtinTypes, SolverMode mode)
         stringLib["trim"] = {trimFunc};
         stringLib["trimstart"] = {trimFunc};
         stringLib["trimend"] = {trimFunc};
+        FunctionType cutFtv{{}, {}, needleTestParams, oneStringPack, {}, /* hasSelf */ true};
+        cutFtv.argNames = {FunctionArgument{"self", {}}};
+        cutFtv.isCheckedFunction = true;
+        const TypeId cutFunc = arena->addType(std::move(cutFtv));
+
+        stringLib["cutstart"] = {cutFunc};
+        stringLib["cutend"] = {cutFunc};
         stringLib["startswith"] = {needleTestFunc};
         stringLib["endswith"] = {needleTestFunc};
         stringLib["contains"] = {needleTestFunc};

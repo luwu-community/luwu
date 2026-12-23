@@ -478,9 +478,9 @@ TEST_CASE_FIXTURE(ACBuiltinsFixture, "get_string_completions")
 
     auto ac = autocomplete('1');
 
-    // Luwu String Extensions (rfcs/string-extensions.md): 7 more methods (trim, trimstart, trimend, startswith, endswith,
-    // contains, replace)
-    CHECK_EQ(FFlag::LuwuStringExtensions ? 24 : 17, ac.entryMap.size());
+    // Luwu String Extensions (rfcs/string-extensions.md): 9 more methods (trim, trimstart, trimend, cutstart, cutend,
+    // startswith, endswith, contains, replace)
+    CHECK_EQ(FFlag::LuwuStringExtensions ? 26 : 17, ac.entryMap.size());
     LUAU_CHECK_HAS_NO_KEY(ac.entryMap, "discard");
     CHECK_EQ(ac.context, AutocompleteContext::Property);
 }
@@ -3740,7 +3740,7 @@ s:@1
 
     auto ac = autocomplete('1');
 
-    for (const char* name : {"trim", "trimstart", "trimend", "startswith", "endswith", "contains", "replace"})
+    for (const char* name : {"trim", "trimstart", "trimend", "cutstart", "cutend", "startswith", "endswith", "contains", "replace"})
     {
         REQUIRE_MESSAGE(ac.entryMap.count(name), name);
         CHECK_MESSAGE(ac.entryMap[name].wrongIndexType == false, name);

@@ -1397,7 +1397,7 @@ TEST_CASE("StringExtensionsFlagDisabled")
     luaL_openlibs(L);
 
     lua_getglobal(L, "string");
-    for (const char* name : {"trim", "trimstart", "trimend", "startswith", "endswith", "contains", "replace"})
+    for (const char* name : {"trim", "trimstart", "trimend", "cutstart", "cutend", "startswith", "endswith", "contains", "replace"})
     {
         lua_getfield(L, -1, name);
         CHECK_MESSAGE(lua_isnil(L, -1), name);
