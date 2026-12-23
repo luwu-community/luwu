@@ -638,7 +638,7 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
 
             if (slot < inst->lclass->numberofobjectmembers && tsvalue(kv) == inst->lclass->offsettomember[slot])
             {
-                luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, slot);
+                luaR_checkobjectreadfast(L, kv, inst, cl, slot);
                 setobj2s(L, ra, luaR_lookupmemberatoffset(inst, slot));
                 return pc;
             }
@@ -652,7 +652,7 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
                     return pc;
                 }
                 const uint32_t offsetnum = uint32_t(nvalue(offset));
-                luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offsetnum);
+                luaR_checkobjectreadfast(L, kv, inst, cl, offsetnum);
                 setobj2s(L, ra, luaR_lookupmemberatoffset(inst, offsetnum));
                 patchCachedMemberSlot(pc - 2, offsetnum);
                 return pc;
@@ -862,7 +862,7 @@ const Instruction* executeNAMECALL(lua_State* L, const Instruction* pc, StkId ba
             offset = uint32_t(nvalue(found));
         }
 
-        luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offset);
+        luaR_checkobjectreadfast(L, kv, inst, cl, offset);
 
         // note: order of copies allows rb to alias ra+1 or ra
         setobj2s(L, ra + 1, rb);

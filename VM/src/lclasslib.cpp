@@ -82,7 +82,7 @@ static int class_fields(lua_State* L)
     luaL_checkany(L, 1);
 
     const LuauClass* lclass;
-    const LuauObject* object = NULL;
+    LuauObject* object = NULL;
     if (lua_isclass(L, 1))
     {
         lclass = classvalue(luaA_toobject(L, 1));
@@ -100,6 +100,9 @@ static int class_fields(lua_State* L)
     checkreflectable(L, lclass, "list the fields");
 
     lua_createtable(L, 0, lclass->numberofinstancemembers);
+
+    if (object)
+        luaR_writeerrorigin(L, object);
 
     bool complete = true;
     for (uint32_t offset = 0; offset < lclass->numberofinstancemembers; offset++)

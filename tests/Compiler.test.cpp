@@ -14740,7 +14740,7 @@ local r = try f(a)
 return r
 )"),
         R"(
-try: pc 1 to 4, handler pc 7, R1
+try: pc 1 to 4, handler pc 7, R1, needs Err
 GETIMPORT R1 1 [f]
 LOADN R2 1
 CALL R1 1 1
@@ -14782,22 +14782,28 @@ local r = try f()
 return r.value + 1
 )"),
         R"(
-try: pc 1 to 3, handler pc 5, R0
+try: pc 1 to 3, handler pc 5, R0, needs Err
 GETIMPORT R0 1 [f]
 CALL R0 0 1
-LOADB R4 1 +1
-LOADB R4 0
-L0: MOVE R6 R0
-JUMPIF R4 L1
-MOVE R7 R0
-MOVE R8 R1
-MOVE R9 R2
-MOVE R10 R3
-WRAPRESULT R7 ERR
-GETTABLEKS R6 R7 K3 ['value']
-L1: ADDK R5 R6 K2 [1]
-RETURN R5 1
+LOADB R2 1 +1
+LOADB R2 0
+L0: MOVE R4 R0
+JUMPIF R2 L1
+MOVE R5 R0
+MOVE R6 R1
+WRAPRESULT R5 ERR
+GETTABLEKS R4 R5 K3 ['value']
+L1: ADDK R3 R4 K2 [1]
+RETURN R3 1
 )");
+
+    // where the error was raised is read from the `Err` in the second register
+    std::string traceback = compileFunction0(R"(
+local r = try f()
+return r.traceback
+)");
+    CHECK(traceback.find("needs Err") != std::string::npos);
+    CHECK(traceback.find("GETTABLEKS R3 R1 K") != std::string::npos);
 
     // `ok` and `err` are one instruction each, and never need the object
     std::string methods = compileFunction0(R"(
@@ -14807,6 +14813,7 @@ return r:ok(), r:err()
     CHECK(methods.find(" R0 OK\n") != std::string::npos);
     CHECK(methods.find(" R0 ERR\n") != std::string::npos);
     CHECK(methods.find("WRAPRESULT") == std::string::npos);
+    CHECK(methods.find("needs Err") == std::string::npos);
 
     // passing the result anywhere needs the object
     std::string escaping = compileFunction0(R"(
@@ -14840,16 +14847,16 @@ GETIMPORT R0 1 [Ok]
 GETIMPORT R1 3 [Err]
 GETIMPORT R2 5 [f]
 CALL R2 0 1
-LOADB R6 1 +1
-LOADB R6 0
-L0: JUMPIFNOT R6 L1
-LOADN R7 1
-RETURN R7 1
-L1: JUMPIFNOT R6 L2
-LOADN R7 2
-RETURN R7 1
-L2: NOT R7 R6
-RETURN R7 1
+LOADB R4 1 +1
+LOADB R4 0
+L0: JUMPIFNOT R4 L1
+LOADN R5 1
+RETURN R5 1
+L1: JUMPIFNOT R4 L2
+LOADN R5 2
+RETURN R5 1
+L2: NOT R5 R4
+RETURN R5 1
 )");
 
     // O1 doesn't assume builtins, and an `Ok` of the module's own isn't the class, so both test the object

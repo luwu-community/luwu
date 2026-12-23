@@ -178,6 +178,10 @@ ifneq ($(nativelj),)
 	TESTS_ARGS+=--codegen
 endif
 
+ifneq ($(raisebyreturn),)
+	CXXFLAGS+=-DLUA_USE_RAISE_BY_RETURN=1
+endif
+
 # target-specific flags
 $(COMMON_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include
 $(AST_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IAst/include
