@@ -179,7 +179,8 @@ TEST_CASE("NativeModuleRefRefcounting")
     REQUIRE(modRefA->getRefcount() == 1);
     REQUIRE(modRefB->getRefcount() == 1);
 
-#if defined(__linux__) && defined(__GNUC__)
+// GCC warns about a self move on every platform
+#if defined(__GNUC__) && (defined(__linux__) || !defined(__clang__))
 #else
     // NativeModuleRef self move assignment:
     {
