@@ -10045,27 +10045,25 @@ bb_bytecode_0:
   CALL R2, 1i, 1i
   SET_SAVEDPC 5u
   STORE_TAG R3, tnil
-  STORE_TAG R4, tnil
-  STORE_TAG R5, tnil
-  STORE_INT R6, 1i
-  STORE_TAG R6, tboolean
+  STORE_INT R4, 1i
+  STORE_TAG R4, tboolean
   JUMP bb_bytecode_2
 bb_bytecode_1:
-  STORE_INT R6, 0i
-  STORE_TAG R6, tboolean
+  STORE_INT R4, 0i
+  STORE_TAG R4, tboolean
   JUMP bb_bytecode_2
 bb_bytecode_2:
-  JUMP_IF_TRUTHY R6, bb_3, bb_4
+  JUMP_IF_TRUTHY R4, bb_3, bb_4
 bb_3:
-  %19 = LOAD_TVALUE R2
-  STORE_TVALUE R7, %19
+  %17 = LOAD_TVALUE R2
+  STORE_TVALUE R5, %17
   JUMP bb_5
 bb_4:
-  STORE_TAG R7, tsymnone
+  STORE_TAG R5, tsymnone
   JUMP bb_5
 bb_5:
   INTERRUPT 7u
-  RETURN R7, 1i
+  RETURN R5, 1i
 )"
     );
 }

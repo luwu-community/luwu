@@ -373,9 +373,9 @@ void IrBuilder::beforeInstWithTryRanges(LuauOpcode op, int i)
     if (raisesInRange && target > 0)
         inst(IrCmd::MARK_TRY_READS, vmReg(0), constInt(target));
 
-    // A result kept in registers gets its flag right after its range (see compileTryRange). The code after it reads where
-    // an error was raised behind a test of the flag, which the IR can't follow, so on the ok path those registers are
-    // defined here instead of only by the VM.
+    // A result kept in registers gets its flag right after its range (see compileTryRange). The code after it tests the
+    // flag before it reads the `Err`. The IR can't follow that test. The ok path defines the register of the `Err` here
+    // because otherwise only the VM would.
     int endTarget = tryRangeEndTargets[i];
     bool setsOkFlag = op == LOP_LOADB && int(LUAU_INSN_A(function.proto->code[i])) == endTarget + LBC_TRYRESULT_OKFLAG;
     if (endTarget != kNoTryRange && setsOkFlag)
