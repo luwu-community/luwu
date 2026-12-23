@@ -345,7 +345,7 @@ void luaR_setmemberposition(lua_State* L, LuauClass* classdef, uint32_t offset, 
 struct luaR_PositionLayout
 {
     TString* const* names;
-    const uint16_t* flags;
+    const uint32_t* flags;
     const uint8_t* positions;
     uint32_t ninst;
     uint32_t nall;
@@ -374,7 +374,7 @@ static bool luaR_positiononobjects(const luaR_PositionLayout& layout, uint32_t o
 // the ones it gives classes (`classes`) or expects of them are theirs.
 static bool luaR_positiononvalue(const luaR_PositionLayout& layout, uint32_t offset)
 {
-    uint16_t flags = layout.flags[offset];
+    uint32_t flags = layout.flags[offset];
     if (offset < layout.ninst)
         return false;
     if (layout.istrait)
@@ -3918,7 +3918,7 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
             for (uint32_t off = 0; trait->memberpositions && off < trait->numberofallmembers; off++)
             {
                 TString* name = trait->offsettomember[off];
-                uint16_t flags = trait->memberflags[off];
+                uint32_t flags = trait->memberflags[off];
                 bool positioned = name && trait->memberpositions[off] && !(flags & LBC_CLASSMEMBER_EXPECTED) && !luaR_isscoped(trait, off);
                 if (!positioned)
                     continue;
@@ -3928,7 +3928,7 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
                     continue;
 
                 bool isfield = off < trait->numberofinstancemembers;
-                uint16_t placement = luaR_classcopyplacement(flags);
+                uint32_t placement = luaR_classcopyplacement(flags);
                 bool onobjects = isfield || (placement & LBC_CLASSMEMBER_OBJECTS);
                 bool onvalue = !isfield && (placement & LBC_CLASSMEMBER_ONVALUE);
                 checker.claim(name, trait->memberpositions[off], onobjects, onvalue);
