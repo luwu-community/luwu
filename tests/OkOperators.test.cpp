@@ -2,7 +2,6 @@
 // Luwu ok operators: `a ? b`, `x ?= v` and the `?.`, `?:` and `?[` chain steps
 #include "Fixture.h"
 #include "ParseFix.h"
-#include "ParseFix.h"
 #include "Typewriter.h"
 
 #include "Luau/BytecodeBuilder.h"
