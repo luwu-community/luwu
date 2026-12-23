@@ -548,7 +548,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "try_conditions_need_an_ok_test")
     }
 }
 
-// `try` may not be what these conditions need, so there's nothing to suggest
+// The lint reports these conditions without a suggestion because removing the `try` may be the right fix
 TEST_CASE_FIXTURE(BuiltinsFixture, "try_conditions_without_a_call_get_no_suggestion")
 {
     ScopedFastFlag sffs[] = {
