@@ -820,7 +820,7 @@ private:
     struct ClassBody
     {
         AstName name;
-        // where its header (name, primary constructor and trait list) ends
+        // where its header ends: the name, the primary constructor, and the trait list
         Position headerEnd;
         // whether the header lists traits with `implements` or `needs`
         bool listsTraits = false;

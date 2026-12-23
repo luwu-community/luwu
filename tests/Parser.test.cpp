@@ -6486,7 +6486,7 @@ TEST_CASE_FIXTURE(Fixture, "inherit_pattern_errors")
     matchParseError("class Cat inherit(Animal)\n x = 1\n end", inClass);
     matchParseError("class Cat\n inherit Animal\n x = 1\n end", inClass);
 
-    // the fix moves the trait into the header when nothing else is between them
+    // the fix moves the trait into the header when only whitespace separates the header and the pattern
     checkParseFix(
         "Write 'implements Animal' after the name",
         "trait Animal end\nclass Cat\n    inherit(Animal)\n    x = 1\nend",
