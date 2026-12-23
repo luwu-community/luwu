@@ -8370,6 +8370,30 @@ local function f() end
     );
 }
 
+TEST_CASE("parse_error_fixes_allow_attributes")
+{
+    ScopedFastFlag luwuAttributesEverywhere{FFlag::LuwuAttributesEverywhere, true};
+    ParseOptions luau;
+    luau.language = Language::Luau;
+
+    checkParseFix("Replace '@[deprecated]' with '--@[deprecated]'", "@[deprecated] local x = 1", "--@[deprecated]\nlocal x = 1", luau);
+    checkParseFix(
+        "Replace '@[deprecated { use = \"y\" }]' with '--@[deprecated { use = \"y\" }]'",
+        R"(
+        type T = {
+            @[deprecated { use = "y" }] x: number,
+        }
+    )",
+        R"(
+        type T = {
+            --@[deprecated { use = "y" }]
+            x: number,
+        }
+    )",
+        luau
+    );
+}
+
 TEST_CASE_FIXTURE(Fixture, "comment_attributes_mean_the_same_as_written_ones")
 {
     ScopedFastFlag attributesEverywhere{FFlag::LuwuAttributesEverywhere, true};

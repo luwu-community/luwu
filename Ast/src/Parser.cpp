@@ -1867,6 +1867,47 @@ void Parser::checkAttributeLanguage(const Location& location, const char* attrib
         attributeName,
         hasArguments ? " ..." : ""
     );
+    addCommentAttributeFix(location);
+}
+
+// Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the fix that writes the attribute just reported
+// at `location` as a comment. It needs an attribute that starts its line, alone in its brackets.
+void Parser::addCommentAttributeFix(const Location& location)
+{
+    size_t begin = lexer.offsetOf(location.begin);
+    size_t end = lexer.offsetOf(location.end);
+    Location written = location;
+    std::string attribute = sourceAt(location);
+
+    if (attribute.front() == '@')
+    {
+        attribute.erase(0, 1);
+    }
+    else
+    {
+        bool aloneInBrackets = location.begin.column >= 2 && lexer.source(begin - 2, begin) == "@[" && lexer.source(end, end + 1) == "]";
+        if (!aloneInBrackets)
+            return;
+        written.begin.column -= 2;
+        written.end.column += 1;
+        end++;
+    }
+
+    std::string indent = sourceAt(Location(Position(written.begin.line, 0), written.begin));
+    if (indent.find_first_not_of(" \t") != std::string::npos)
+        return;
+
+    std::string comment = "--@[" + attribute + "]";
+    std::string title = "Replace '" + sourceAt(written) + "' with '" + comment + "'";
+    while (lexer.source(end, end + 1) == " " || lexer.source(end, end + 1) == "\t")
+    {
+        end++;
+        written.end.column++;
+    }
+
+    std::string_view next = lexer.source(end, end + 1);
+    bool codeFollows = next != "\n" && next != "\r";
+    addFixToReported(location, {std::move(title), written, codeFollows ? comment + "\n" + indent : comment});
 }
 
 Location Parser::getAttributeStartLocation(

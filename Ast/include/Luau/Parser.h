@@ -237,6 +237,7 @@ private:
 
     // Reports an attribute written as `@...` in a Luau or Lua module on a position upstream can't parse attributes on.
     void checkAttributeLanguage(const Location& location, const char* attributeName, bool hasArguments, AstAttr::Context context);
+    void addCommentAttributeFix(const Location& location);
 
     // attributes local function Name funcbody
     // attributes function funcname funcbody
