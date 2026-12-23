@@ -3491,6 +3491,7 @@ AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
                 const char* listKeyword = isTrait ? "needs" : "implements";
                 const char* declarationName = classBody ? classBody->name.value : (isTrait ? "Trait" : "Class");
                 // prose: user's wording
+                // prose: quick fix added
                 report(
                     current.location,
                     "Did you mean '%s %s %s'? The 'inherit' modifier %s one or more placement words 'own', 'classes', 'objects' or 'traits' "
