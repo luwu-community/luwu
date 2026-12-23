@@ -113,6 +113,111 @@ check("metamethods and iterators", function()
     assert(not ok and err == value)
 end)
 
+check("C functions as metamethods", function()
+    local object, other = raisingobject()
+    local key = "key"
+    local cases: { () -> any } = {
+        function() return object.field end,
+        function() return object[key] end,
+        function() return object[1] end,
+        function() object.field = 1 return nil end,
+        function() object[key] = 1 return nil end,
+        function() return object:method() end,
+        function() return object() end,
+        function() return object + 1 end,
+        function() return object - 1 end,
+        function() return object * other end,
+        function() return object / 2 end,
+        function() return object // 2 end,
+        function() return object % 2 end,
+        function() return object ^ 2 end,
+        function() return -object end,
+        function() return #object end,
+        function() return object .. "text" end,
+        function() return object == other end,
+        function() return object < other end,
+        function() return object <= other end,
+        function() for _ in object do end return nil end,
+    }
+    for i, case in cases do
+        for _ = 1, 3 do
+            local ok, err = pcall(case)
+            assert(not ok and rawequal(err, object), i)
+            -- the next call isn't affected
+            assert(pcall(function() return i end))
+        end
+    end
+end)
+
+--- Errors that the VM and the library throw as C++ exceptions, next to the message each one gives
+local thrown = {
+    ["attempt to index nil"] = function()
+        local nothing: any = nil
+        return nothing.field
+    end,
+    ["attempt to perform arithmetic"] = function()
+        return ({} :: any) + 1
+    end,
+    ["invalid argument #1 to 'rep'"] = function()
+        string.rep({} :: any, 1)
+    end,
+    ["assertion failed!"] = function()
+        assert(false)
+    end,
+    ["stack overflow"] = function()
+        local function recurse(): number
+            return recurse() + 1
+        end
+        recurse()
+    end,
+}
+
+check("thrown errors inside raised ones", function()
+    for message, throw in thrown do
+        -- caught, then raised by return
+        local ok, err = pcall(function()
+            local inner_ok, inner_err = pcall(throw)
+            assert(not inner_ok)
+            error(inner_err, 0)
+        end)
+        assert(not ok and string.find(err, message, 1, true), message)
+
+        -- raised by return, then thrown past the same frames
+        ok, err = pcall(function()
+            assert(not pcall(raisevalue, value))
+            throw()
+        end)
+        assert(not ok and string.find(err, message, 1, true), message)
+
+        -- the handler of one kind raises the other
+        ok = xpcall(raisevalue, throw, value)
+        assert(not ok)
+        ok = xpcall(throw, function()
+            raisevalue(value)
+        end)
+        assert(not ok)
+
+        -- through a coroutine whose pcall yielded first
+        local co = coroutine.create(function()
+            local first_ok, first = pcall(function()
+                coroutine.yield()
+                throw()
+            end)
+            local second_ok, second = pcall(function()
+                coroutine.yield()
+                raisevalue(value)
+            end)
+            assert(not first_ok and not second_ok and second == value)
+            return first
+        end)
+        assert(coroutine.resume(co))
+        assert(coroutine.resume(co))
+        ok, err = coroutine.resume(co)
+        assert(ok and string.find(err, message, 1, true), message)
+        assert(pcall(function() end))
+    end
+end)
+
 check("captured locals are closed", function()
     local read
     pcall(function()
@@ -207,6 +312,23 @@ if callwithlocal then
     end)
     assert(not ok and err == value)
     assert(destroyedcount() == before + 1)
+
+    -- a destructor calls a function that catches errors of its own while the C function leaves
+    local cleaned = 0
+    function cleanup()
+        cleaned += 1
+        assert(not pcall(raisevalue, 1))
+        assert(not pcall(string.rep))
+    end
+    for i = 1, 3 do
+        ok, err = pcall(raisewithcleanup, value)
+        assert(not ok and err == value and cleaned == i)
+    end
+
+    -- lua_raise throws right away in builds that don't return errors
+    ok, err = pcall(raisethenthrow, value)
+    assert(not ok and (err == value or string.find(err, "thrown after lua_raise", 1, true)))
+    assert(pcall(function() end))
 end
 
 return "OK"
