@@ -10160,8 +10160,8 @@ TEST_CASE("StringMethodsOnProvenStringsCompileAsFunctions")
         {R"(local s = "a" return s:format())", R"(local s = "a" return string.format(s))"},
     };
 
-    for (const auto& [method, function] : kSameAsFunctionForm)
-        CHECK_MESSAGE(compileFunction0(method) == compileFunction0(function), method);
+    for (const std::pair<const char*, const char*>& pair : kSameAsFunctionForm)
+        CHECK_MESSAGE(compileFunction0(pair.first) == compileFunction0(pair.second), pair.first);
 
     // these stay method calls: an unproven receiver, a written local, a branch that writes the local, a name the string
     // library doesn't have, and a `string` global the module assigns
