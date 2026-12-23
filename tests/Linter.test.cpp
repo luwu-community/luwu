@@ -5674,6 +5674,67 @@ return load, outside
     CHECK_EQ(found[2].location.begin.line, 23);
 }
 
+// Luwu try expressions: `Ok` and `Err` are both truthy, so a condition that is only a `try` never fails
+TEST_CASE_FIXTURE(BuiltinsFixture, "TryTruthiness")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    LintResult result = lint(R"(
+local function read(path: string): boolean
+    return #path > 0
+end
+local n = 0
+if try read("a") then
+    n += 1
+elseif not try read("a very long path that does not fit in a short message") then
+    n += 2
+end
+while (try read("b")) do
+    n += 3
+end
+repeat
+    n += 4
+until try read("c") and n > 2
+local m = if n > 1 then 1 elseif try read("d") then 2 else 3
+
+local kept = try read("e")
+if n > 1 and try read("f") then
+    n += 5
+end
+if read("g") then
+    n += 6
+end
+if (try read("h")).ok then
+    n += 7
+end
+return n, m, kept
+)");
+
+    std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_TryTruthiness);
+    REQUIRE_EQ(found.size(), 5);
+
+    CHECK_EQ(found[0].location, Location{{5, 3}, {5, 16}});
+    CHECK_NE(found[0].text.find("'try read(\"a\")' is always truthy"), std::string::npos);
+
+    // a long call is shortened, and `not` makes the condition always false
+    CHECK_EQ(found[1].location.begin, Position{7, 7});
+    CHECK_NE(found[1].text.find("'not try read(...)' is always false"), std::string::npos);
+
+    CHECK_EQ(found[2].location.begin, Position{10, 7});
+    // `try` takes the whole `and`
+    CHECK_NE(found[3].text.find("'try read(\"c\") and n > 2' is always truthy"), std::string::npos);
+    CHECK_EQ(found[4].location.begin.line, 16);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "DiscardedResult")
 {
     LintResult result = lint(R"(
