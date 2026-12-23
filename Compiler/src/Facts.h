@@ -63,6 +63,10 @@ struct NodeKinds
     X(AstExprInterpString) \
     X(AstExprInstantiate) \
     X(AstExprSelfClass) \
+    X(AstExprDo) \
+    X(AstExprMatchPattern) \
+    X(AstExprMatch) \
+    X(AstExprTableComprehension) \
     X(AstExprError) \
     X(AstStatBlock) \
     X(AstStatIf) \
@@ -87,6 +91,9 @@ struct NodeKinds
     X(AstStatDeclareExternType) \
     X(AstStatDeclareClass) \
     X(AstStatError) \
+    X(AstStatGive) \
+    X(AstStatComprehensionItem) \
+    X(AstStatMatch) \
     X(AstTypeReference) \
     X(AstTypeTable) \
     X(AstTypeFunction) \
@@ -161,6 +168,10 @@ using OrdinaryNodeKinds = NodeKinds<
     AstExprInterpString,
     AstExprInstantiate,
     AstExprSelfClass,
+    AstExprDo,
+    AstExprMatchPattern,
+    AstExprMatch,
+    AstExprTableComprehension,
     AstExprError,
     AstStatBlock,
     AstStatIf,
@@ -182,6 +193,9 @@ using OrdinaryNodeKinds = NodeKinds<
     AstStatDeclareFunction,
     AstStatDeclareExternType,
     AstStatDeclareClass,
+    AstStatGive,
+    AstStatComprehensionItem,
+    AstStatMatch,
     AstStatError>;
 
 // Joins node kind lists: `Concat<A, B>` lists the kinds of both
@@ -844,6 +858,13 @@ private:
 // Turns a node into its children: `visit` returns true for the node itself and records each child
 struct ChildCollector : AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the clauses a pattern makes are compiled like any
+    // other, and the locals they bind are tracked like any other
+    bool visitsPatternClauses() const override
+    {
+        return true;
+    }
+
     AstNode* parent = nullptr;
     std::vector<AstNode*> children;
     // Leaves out type annotations when set: no fact in the walk looks at them
