@@ -351,6 +351,19 @@ struct MagicFunction
         return false;
     }
 
+    // Luwu: an argument whose type the call can't be solved against yet. The new solver puts the call off until the argument
+    // has one or until nothing else can make progress.
+    virtual std::optional<TypeId> unfilledArgument(TypePackId arguments) const
+    {
+        return std::nullopt;
+    }
+
+    // Luwu: the signature without generics to solve this call with when the arguments decide the generic types
+    virtual std::optional<TypeId> signatureFor(NotNull<struct ConstraintSolver> solver, TypePackId arguments) const
+    {
+        return std::nullopt;
+    }
+
     virtual ~MagicFunction() {}
 };
 
@@ -401,6 +414,11 @@ struct FunctionType
     bool isCheckedFunction = false;
     bool isDeprecatedFunction = false;
     std::shared_ptr<AstAttr::DeprecatedInfo> deprecatedInfo;
+
+    // Luwu: from `@nodiscard` / `@[nodiscard("reason")]`. A call whose result isn't used is reported (the DiscardedResult
+    // lint), with the reason when there is one.
+    bool isNodiscard = false;
+    std::string nodiscardReason;
 
     // Set when this function type is the target of a `type X = (...) -> ...` alias. See TableType::name/syntheticName.
     std::optional<std::string> name;

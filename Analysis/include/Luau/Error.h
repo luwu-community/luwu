@@ -5,6 +5,7 @@
 #include "Luau/Helpifier.h"
 #include "Luau/Location.h"
 #include "Luau/NotNull.h"
+#include "Luau/ParseResult.h"
 #include "Luau/Type.h"
 #include "Luau/TypeFunctionError.h"
 #include "Luau/TypeIds.h"
@@ -287,6 +288,8 @@ struct IncorrectGenericParameterCount
 struct SyntaxError
 {
     std::string message;
+    // Luwu: the edits the message's "Did you mean" suggests, for tools to offer as quick fixes
+    std::vector<ParseError::Fix> fixes;
 
     bool operator==(const SyntaxError& rhs) const;
 };
@@ -709,6 +712,18 @@ struct LoopVariableMistake
     bool operator==(const LoopVariableMistake& rhs) const;
 };
 
+// Luwu Classes (rfcs/classes): a class's value annotated as `typeof(Cat)` instead of `class<Cat>`
+struct ClassTypeofSpelling
+{
+    std::string className;
+    // the `typeof` as written
+    std::string written;
+    // whether `className` names the type here: an imported class or a shadowed name has no bare spelling
+    bool nameable = false;
+
+    bool operator==(const ClassTypeofSpelling& rhs) const;
+};
+
 // Luwu: a remark on code that an error elsewhere explains. It isn't an error (it changes no error count), so it is kept
 // in `Module::notes`; editors show it less prominently.
 struct DiagnosticNote
@@ -1018,7 +1033,8 @@ using TypeErrorData = Variant<
     Typo,
     UnreachableCodeUse,
     NoTypeUse,
-    LoopVariableMistake>;
+    LoopVariableMistake,
+    ClassTypeofSpelling>;
 
 struct TypeErrorSummary
 {

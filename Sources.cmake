@@ -10,6 +10,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/HashUtil.h
     Common/include/Luau/InsertionOrderedMap.h
     Common/include/Luau/SmallVector.h
+    Common/include/Luau/NativeNames.h
     Common/include/Luau/StringUtils.h
     Common/include/Luau/TimeTrace.h
     Common/include/Luau/Variant.h
@@ -246,6 +247,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/include/Luau/IterativeTypeVisitor.h
     Analysis/include/Luau/JsonEmitter.h
     Analysis/include/Luau/Linter.h
+    Analysis/include/Luau/LuwuOnlyApi.h
     Analysis/include/Luau/LValue.h
     Analysis/include/Luau/Metamethods.h
     Analysis/include/Luau/MismatchExplanation.h
@@ -550,6 +552,7 @@ if(TARGET Luwu.UnitTest)
         tests/Generalization.test.cpp
         tests/InsertionOrderedMap.test.cpp
         tests/IostreamOptional.h
+        tests/ParseFix.h
         tests/IrAssembly.test.cpp
         tests/IrBuilder.test.cpp
         tests/IrCallWrapperX64.test.cpp

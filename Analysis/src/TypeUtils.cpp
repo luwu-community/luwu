@@ -1266,4 +1266,84 @@ bool isInsideClassDeclaration(const ExternType* cls, const ModuleName& moduleNam
     return cls->definitionLocation && cls->definitionModuleName == moduleName && cls->definitionLocation->encloses(location);
 }
 
+static const char* luwuNominalKindOfExternType(const ExternType* etv)
+{
+    // The roots `object`, `class` and `trait` have no root of their own.
+    const ExternType* rootEtv = etv->root ? get<ExternType>(follow(*etv->root)) : etv;
+    if (!rootEtv)
+        return nullptr;
+
+    if (rootEtv->name == "object")
+        return "object";
+    if (rootEtv->name == "class")
+        return "class";
+    if (rootEtv->name == "trait")
+        return "trait";
+
+    return nullptr;
+}
+
+const char* luwuNominalKind(TypeId ty)
+{
+    ty = follow(ty);
+
+    if (const ExternType* etv = get<ExternType>(ty))
+        return luwuNominalKindOfExternType(etv);
+
+    const UnionType* utv = get<UnionType>(ty);
+    if (!utv)
+        return nullptr;
+
+    // UnionTypeIterator follows and flattens nested unions, and stops on cycles.
+    const char* kind = nullptr;
+    for (TypeId option : utv)
+    {
+        const ExternType* etv = get<ExternType>(option);
+        const char* optionKind = etv ? luwuNominalKindOfExternType(etv) : nullptr;
+        if (!optionKind || (kind && std::string_view(kind) != optionKind))
+            return nullptr;
+
+        kind = optionKind;
+    }
+
+    return kind;
+}
+
+void applyDeprecatedAttribute(Property& prop, const AstArray<AstAttr*>& attributes)
+{
+    std::optional<AstAttr::DeprecatedInfo> info = findDeprecatedInfo(attributes);
+    if (!info)
+        return;
+
+    prop.deprecated = true;
+    if (info->use)
+        prop.deprecatedSuggestion = *info->use;
+}
+
+std::optional<TypeId> genericClassValueType(const Scope& scope, const AstType* argument)
+{
+    const AstTypeReference* ref = argument->as<AstTypeReference>();
+    if (!ref || ref->hasParameterList)
+        return std::nullopt;
+
+    std::optional<TypeFun> alias;
+    if (ref->prefix)
+        alias = scope.lookupImportedType(ref->prefix->value, ref->name.value);
+    else
+        alias = scope.lookupType(ref->name.value);
+
+    if (!alias || (alias->typeParams.empty() && alias->typePackParams.empty()))
+        return std::nullopt;
+
+    const ExternType* object = get<ExternType>(follow(alias->type));
+    if (!object || !object->relation)
+        return std::nullopt;
+
+    const Klass* klass = object->relation->get_if<Klass>();
+    if (!klass)
+        return std::nullopt;
+
+    return klass->ty;
+}
+
 } // namespace Luau

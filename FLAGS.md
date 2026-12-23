@@ -22,7 +22,10 @@ The columns:
 
 An embedder can turn on a whole preset with `luau_setfflagpreset("<name>")` (in `lapix.h`) before it creates a state,
 instead of naming each flag. It returns how many flags it turned on, or -1 for a name that isn't a preset. Each preset
-holds every flag of the presets above it:
+holds every flag of the presets above it. The command line tools and the test runner take a preset's name in `--fflags`:
+`--fflags=workinprogress` adds the `DebugLuwu` flags to the ones the tools turn on by default, and `--fflags=false,fixes`
+leaves only the fixes on.
+
 
 | Preset | Name | What it turns on |
 | --- | --- | --- |
