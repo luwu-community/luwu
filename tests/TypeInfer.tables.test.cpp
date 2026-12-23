@@ -3541,7 +3541,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "access_index_metamethod_that_returns_variadi
 
     // Luwu: `x` gets `t` itself, which isn't a string, so the metamethod is missing `self` before it
     LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK(get<GenericError>(result.errors[0]));
+    CHECK(get<MetamethodMissingSelf>(result.errors[0]));
 
     ToStringOptions o;
     o.exhaustive = true;
