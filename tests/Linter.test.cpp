@@ -5145,6 +5145,41 @@ return f
     );
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "loop_variable_write_fix_writes_through_the_table")
+{
+    auto fixed = [this](const std::string& source)
+    {
+        LintResult result = lint(source);
+        result.warnings = warningsWithCode(result, LintWarning::Code_LoopVariableWrite);
+        return applyLintFix(source, result);
+    };
+
+    CHECK(
+        fixed("return function(m: { [string]: number }) for k, v in m do v = 0 end end") ==
+        "return function(m: { [string]: number }) for k, v in m do m[k] = 0 end end"
+    );
+    CHECK(
+        fixed("return function(m: { [string]: number }) for k, v in m do v += 1 end end") ==
+        "return function(m: { [string]: number }) for k, v in m do m[k] += 1 end end"
+    );
+
+    // the loop has no name for the key
+    CHECK(fixed("return function(m: { [string]: number }) for _, v in m do v = 0 end end") == std::nullopt);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "misspelled_lint_names_have_a_fix")
+{
+    auto fixed = [this](const std::string& source)
+    {
+        LintResult result = lint(source);
+        result.warnings = warningsWithCode(result, LintWarning::Code_CommentDirective);
+        return applyLintFix(source, result);
+    };
+
+    CHECK(fixed("--!lint LocalUnsed\n") == "--!lint LocalUnused\n");
+    CHECK(fixed("@[nolint(LocalUnsed)]\nlocal function f() end\nf()") == "@[nolint(LocalUnused)]\nlocal function f() end\nf()");
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "IteratedTableWrite")
 {
     LintResult result = lint(R"(

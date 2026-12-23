@@ -4278,7 +4278,10 @@ void Parser::reportRedundantExportKeyword(
             "Luwu does not support 'export local' syntax (exported values are always const), use a local binding and export it later"
         );
     else if (!valueless)
+    {
         report(keywordLocation, "Remove this 'const' keyword, exported values are always const");
+        addEditToReported(keywordLocation, keywordLocation, "");
+    }
 }
 
 // Luwu Export Values (rfcs/export-values.md): an export without a value usually lacks one by mistake. Written as
@@ -4441,6 +4444,7 @@ AstStat* Parser::parseExportValue(
         if (lexer.current().type == Lexeme::ReservedFunction)
         {
             report(start, "'export' must be followed by an identifier or 'function'; try removing 'local'");
+            addEditToReported(start, localKeywordLocation, "");
             return exportFunctionStat();
         }
 

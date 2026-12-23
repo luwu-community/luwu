@@ -8438,6 +8438,14 @@ export z = x + y
     CHECK(typeInLuau.errors.empty());
 }
 
+TEST_CASE("export_const_fix_removes_the_const")
+{
+    ScopedFastFlag luauExportValueSyntax{FFlag::LuauExportValueSyntax, true};
+
+    checkParseFix("Remove 'const'", "export const x = 1", "export x = 1");
+    checkParseFix("Remove 'local'", "export local function f() end", "export function f() end");
+}
+
 TEST_CASE_FIXTURE(Fixture, "extern_read_write_attributes")
 {
     ScopedFastFlag _[] = {{FFlag::DebugLuauForceOldSolver, false}};

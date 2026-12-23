@@ -4393,7 +4393,8 @@ static void lintComments(LintContext& context, const std::vector<HotComment>& ho
                 else if (LintWarning::parseName(rule) == LintWarning::Code_Unknown)
                 {
                     if (const char* suggestion = fuzzyMatch(rule, kWarningNames + 1, LintWarning::Code__Count - 1))
-                        emitWarning(
+                    {
+                        LintWarning* warning = emitWarning(
                             context,
                             LintWarning::Code_CommentDirective,
                             hc.location,
@@ -4401,6 +4402,8 @@ static void lintComments(LintContext& context, const std::vector<HotComment>& ho
                             rule,
                             suggestion
                         );
+                        suggestReplacing(warning, directiveWord(hc, notspace), rule, suggestion);
+                    }
                     else
                         emitWarning(
                             context, LintWarning::Code_CommentDirective, hc.location, "lint directive refers to unknown lint rule '%s'", rule
@@ -6781,10 +6784,14 @@ private:
             Iterated iterated = iteratedTable(forIn);
             std::optional<std::string> tableName = iterated.table ? shortExprName(unwrapGroup(iterated.table)) : std::nullopt;
             bool namedKey = forIn->vars.size >= 2 && std::string_view(forIn->vars.data[0]->name.value) != "_";
+            std::string element;
             if (tableName && namedKey && local == forIn->vars.data[1])
-                fix = "write through the table instead ('" + *tableName + "[" + forIn->vars.data[0]->name.value + "] = ...')";
+            {
+                element = *tableName + "[" + forIn->vars.data[0]->name.value + "]";
+                fix = "write through the table instead ('" + element + " = ...')";
+            }
 
-            emitWarning(
+            LintWarning* warning = emitWarning(
                 *context,
                 LintWarning::Code_LoopVariableWrite,
                 stat->location,
@@ -6792,6 +6799,13 @@ private:
                 local->name.value,
                 fix.c_str()
             );
+            for (AstExprLocal* target : writes.writeTargets)
+            {
+                if (!element.empty() && target->local == local && stat->location.encloses(target->location))
+                    suggestReplacing(warning, target->location, local->name.value, element);
+            }
+            if (AstStatCompoundAssign* compound = stat->as<AstStatCompoundAssign>(); compound && !element.empty())
+                suggestReplacing(warning, compound->var->location, local->name.value, element);
         }
     }
 
@@ -8868,7 +8882,8 @@ private:
                 continue;
 
             if (const char* suggestion = fuzzyMatch(name, kWarningNames + 1, LintWarning::Code__Count - 1))
-                emitWarning(
+            {
+                LintWarning* warning = emitWarning(
                     *context,
                     LintWarning::Code_CommentDirective,
                     nameLocation,
@@ -8877,6 +8892,8 @@ private:
                     name.c_str(),
                     suggestion
                 );
+                suggestReplacing(warning, nameLocation, name, suggestion);
+            }
             else
                 emitWarning(
                     *context,
