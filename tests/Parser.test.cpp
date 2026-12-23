@@ -13319,6 +13319,21 @@ TEST_CASE_FIXTURE(Fixture, "positional_destructuring_mistakes_get_one_error_that
     );
 }
 
+TEST_CASE("destructuring_error_fixes")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    checkParseFix("Insert 'local'", ".{x, y} = t", "local .{x, y} = t");
+    checkParseFix("Insert '.'", "local {x, y} = t", "local .{x, y} = t");
+    checkParseFix("Remove 'as b'", "local .(a as b, c) = f()", "local .(a, c) = f()");
+    checkParseFix("Replace 'key.inner' with 'key.{inner}'", "local .{key.inner} = t", "local .{key.{inner}} = t");
+    checkParseFix("Replace ': number as name' with 'as name: number'", "local .{key: number as name} = t", "local .{key as name: number} = t");
+    checkParseFix("Replace '01' with '1'", "local .{01 as x} = t", "local .{1 as x} = t");
+    checkParseFix("Replace '\"key\"' with '[\"key\"]'", "local .{\"key\" as k} = t", "local .{[\"key\"] as k} = t");
+    checkParseFix("Replace ''my key'' with '['my key']'", "local .{'my key' as k, b} = t", "local .{['my key'] as k, b} = t");
+    checkParseFix("Replace 'a as b' with 'b = a'", "local t = .{a as b, c}", "local t = .{b = a, c}");
+}
+
 TEST_CASE_FIXTURE(Fixture, "destructuring_is_luwu_only")
 {
     ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
