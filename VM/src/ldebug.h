@@ -109,6 +109,7 @@ typedef struct StackFrame
     CallInfo* ci;
     int site;       // index in the proto's inlinesites, or -1 when the frame is the function that ci called
     int calleesite; // the site of the inlined call this frame is waiting on, or -1
+    bool elided;    // the function that a tail call replaced with the one ci runs (ci->tailp)
 } StackFrame;
 
 LUAI_FUNC bool luaG_getframe(lua_State* L, int level, StackFrame* frame);
