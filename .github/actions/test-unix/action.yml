@@ -1,0 +1,39 @@
+name: test on Unix
+description: Builds and runs the tests and the CLI with the sanitizers on. The Linux and macOS jobs share it.
+
+inputs:
+  cc:
+    description: the C compiler
+    required: true
+  cxx:
+    description: the C++ compiler
+    required: true
+
+runs:
+  using: composite
+  steps:
+  - name: make tests
+    shell: bash
+    run: |
+      CC=${{inputs.cc}} CXX=${{inputs.cxx}} make -j2 config=sanitize werror=1 native=1 luwu-tests
+  - name: run tests
+    shell: bash
+    run: |
+      ./luwu-tests
+      ./luwu-tests --fflags=true
+  - name: run extra conformance tests
+    shell: bash
+    run: |
+      ./luwu-tests -ts=Conformance -O2
+      ./luwu-tests -ts=Conformance -O2 --fflags=true
+      ./luwu-tests -ts=Conformance --codegen
+      ./luwu-tests -ts=Conformance --codegen --fflags=true
+      ./luwu-tests -ts=Conformance --codegen -O2
+      ./luwu-tests -ts=Conformance --codegen -O2 --fflags=true
+  - name: make cli
+    shell: bash
+    run: |
+      make -j2 config=sanitize werror=1 luwu luwu-analyze luwu-compile # match config with tests to improve build time
+      ./luwu tests/conformance/assert.luau
+      ./luwu-analyze tests/conformance/assert.luau
+      ./luwu-compile tests/conformance/assert.luau
