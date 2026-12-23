@@ -865,6 +865,10 @@ struct ExternType
     // `implementedTraits`
     bool isVariant = false;
 
+    // Luwu Tags (rfcs/tags.md): the tag is declared in a function or block and is new each time the declaration runs. A
+    // value of this type may hold another run's tag. A check that fails doesn't rule the type out.
+    bool isNewEachRun = false;
+
     // Luwu Traits (rfcs/classes/traits.md): set on the object type of a trait. A trait is modeled as a class whose object
     // type implementing classes are subtypes of.
     struct TraitInfo
@@ -916,6 +920,10 @@ struct ExternType
         // The trait's members that objects of implementing classes read and their class values don't
         // (`inherit(objects)`, `inherit(own & objects)`)
         std::set<Name> notOnClassValues;
+        // Luwu Tags (rfcs/tags.md): the trait's members that only tags read (`inherit(tags)`), which classes whose values
+        // are objects don't get, and the ones only objects read (`inherit(objects)`), which tag classes don't get
+        std::set<Name> notOnObjects;
+        std::set<Name> notOnTags;
         // The trait's members that implementing classes' values have and the trait's value doesn't (`inherit(classes)`
         // without `own`), which `props` of the trait's value type leaves out
         Props classesOnlyProps;
@@ -1531,10 +1539,11 @@ struct BuiltinTypes
 
     // Every nominal-type root, for logic that reasons about the whole extern
     // lattice rather than one type (e.g. the normalizer's top/unknown checks).
-    // These are the parentless extern-type tops: userdata/class/object/vector, and trait with traits enabled.
+    // These are the parentless extern-type tops: userdata/class/object/vector, trait with traits enabled, and tag with
+    // tags enabled.
     struct NominalRoots
     {
-        std::array<TypeId, 5> roots;
+        std::array<TypeId, 6> roots;
         size_t count;
 
         const TypeId* begin() const
@@ -1575,6 +1584,9 @@ public:
     const TypeId functionType;
     const TypeId externType;
     const TypeId objectType;
+    // Luwu Tags (rfcs/tags.md): the top of tag values (`Continue`, `Wins(40)`, `Some(1)`), a root of its own.
+    // Tags and objects are both made by classes and share what that gives them (see LuwuNominalKind).
+    const TypeId tagType;
     const TypeId classType;
     // Luwu Traits (rfcs/classes/traits.md): the top of trait values (`trait Name` binds one). It is its own root, not a
     // `class`: a trait can't be constructed or passed to `class.isinstance`.

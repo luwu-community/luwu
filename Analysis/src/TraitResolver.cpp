@@ -696,6 +696,9 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
     if (!classType)
         return expectedFieldTypes;
 
+    // Luwu Tags (rfcs/tags.md): a tag class's values are tags, whose type has the `tag` root as its parent
+    const bool valuesAreTags = classType->parent && follow(*classType->parent) == builtinTypes->tagType;
+
     const std::string className = cls->declaredName();
 
     // The listed traits, then the traits without parameters they need, each once (the runtime's rule)
@@ -1145,9 +1148,13 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
             return false;
         };
 
+        // Luwu Tags (rfcs/tags.md): a tag class's values are tags, which read what the trait gives `tags` where objects read
+        // what it gives `objects`
+        const std::set<Name>& notOnValues = valuesAreTags ? info.notOnTags : info.notOnObjects;
+
         for (const auto& [name, prop] : traitType->props())
         {
-            if (!provide(name, prop))
+            if (notOnValues.count(name) || !provide(name, prop))
                 continue;
 
             SelfSubstitution self = selfFieldSubstitution(info, name, record->ty);
@@ -1202,7 +1209,7 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
         {
             for (const auto& [name, prop] : traitMetatable->props)
             {
-                if (provide(name, prop))
+                if (!notOnValues.count(name) && provide(name, prop))
                     classMetatable->props[name] = instantiateMemberOf(trait, traitType, name, prop, location);
             }
         }
