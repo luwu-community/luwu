@@ -947,14 +947,17 @@ bool Parser::reportEndAfterBodylessTag(AstStatBlock* chunk)
             return false;
 
         const char* name = tag->name->name.value;
+        Location beforeName(tag->name->location.begin, tag->name->location.begin);
         if (functions == 0)
+        {
             report(lexer.current().location, "Remove this 'end' for a tag, or write 'tag class %s' for a class that creates tags", name);
+            addEditToReported(lexer.current().location, lexer.current().location, "");
+        }
         else
-            report(
-                Location(tag->name->location.begin, tag->name->location.begin),
-                "Write 'tag class %s' here to give the tag class a body and functions",
-                name
-            );
+        {
+            report(beforeName, "Write 'tag class %s' here to give the tag class a body and functions", name);
+            addEditToReported(beforeName, beforeName, "class ");
+        }
 
         nextLexeme();
         return true;
@@ -4362,6 +4365,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     {
         OneValueTagTail tail = oneValueTagTail(start);
         bool headerReported = parseErrors.size() > errorsBeforeClass;
+        Location beforeName(name->location.begin, name->location.begin);
+        // a tag class needs an `end`
+        bool endWritten = tail == OneValueTagTail::Body || tail == OneValueTagTail::ExtraEnd;
 
         if (headerReported)
         {
@@ -4375,10 +4381,14 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 name->name.value,
                 toString(ctorVisibility).c_str()
             );
+            if (endWritten)
+                addEditToReported(name->location, beforeName, "class ");
         }
         else if (!primaryConstructor || primaryConstructor->args.size == 0)
         {
             report(name->location, "Write 'tag %s' without parentheses: a tag that holds no field is a single value", name->name.value);
+            if (primaryConstructor)
+                addEditToReported(name->location, primaryConstructor->argLocation, "");
         }
         else if (primaryConstructor->argsQualifiers.data[0].visibility == AstClassMemberVisibility::Private)
         {
@@ -4387,6 +4397,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 "Write 'tag class %s' here to give the tag a body: only code in the body can read a private field",
                 name->name.value
             );
+            if (endWritten)
+                addEditToReported(name->location, beforeName, "class ");
         }
         else if (tail == OneValueTagTail::Body && inFunctionOrBlock)
         {
@@ -4401,15 +4413,17 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         else if (tail == OneValueTagTail::Body)
         {
             report(
-                Location(name->location.begin, name->location.begin),
+                beforeName,
                 "Write 'tag class %s(...)' here to give the tag a body: 'tag %s(...)' ends at its ')'",
                 name->name.value,
                 name->name.value
             );
+            addEditToReported(beforeName, beforeName, "class ");
         }
         else if (tail == OneValueTagTail::ExtraEnd)
         {
             report(lexer.current().location, "Remove this 'end': 'tag %s(...)' has no body and ends at its ')'", name->name.value);
+            addEditToReported(lexer.current().location, lexer.current().location, "");
         }
 
         if (tail == OneValueTagTail::Body)
@@ -6242,11 +6256,19 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 fields[0].first.value
             );
         else if (fields.empty())
+        {
             report(
                 name->location,
                 "Write 'tag %s' instead: a tag class without a field can only make one value",
                 name->name.value
             );
+            if (declarations.empty() && !primaryConstructor && hasEnd)
+            {
+                std::string header = sourceAt(Location(name->location.begin, end.begin));
+                header.erase(header.find_last_not_of(" \t\r\n") + 1);
+                addEditToReported(name->location, location, "tag " + header);
+            }
+        }
     }
 
     return finishClass(location, hasEnd);

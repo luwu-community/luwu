@@ -11874,6 +11874,59 @@ TEST_CASE_FIXTURE(Fixture, "tag_declaration_errors")
     CHECK(tryParse("tag class Meters(value: number)\n    value: number\n    static unit = \"m\"\nend").errors.empty());
 }
 
+TEST_CASE("tag_error_fixes")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTags{FFlag::DebugLuwuTags, true};
+
+    checkParseFix("Remove 'end'", "tag A end", "tag A");
+    checkParseFix("Remove '()'", "tag A()", "tag A");
+    checkParseFix(
+        "Insert 'class'",
+        R"(
+        tag A(x: number)
+            function f(self) end
+        end
+    )",
+        R"(
+        tag class A(x: number)
+            function f(self) end
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert 'class'",
+        R"(
+        tag A(private x: number)
+        end
+    )",
+        R"(
+        tag class A(private x: number)
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'end'",
+        R"(
+        tag A(const x: number)
+        end
+    )",
+        R"(
+        tag A(const x: number)
+    )"
+    );
+    checkParseFix(
+        "Replace 'tag class A...' with 'tag A'",
+        R"(
+        tag class A
+        end
+    )",
+        R"(
+        tag A
+    )"
+    );
+}
+
 TEST_CASE_FIXTURE(Fixture, "bodyless_tags_implement_traits")
 {
     ScopedFastFlag _[4]{
