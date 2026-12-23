@@ -11781,8 +11781,8 @@ TEST_CASE_FIXTURE(Fixture, "tag_declarations_parse")
         tag Cats, Dogs
         export tag Shared
         tag class Meters(value: number)
-            function __add(a: Meters, b: Meters): Meters
-                return Meters(a.value + b.value)
+            function __add(self, other: Meters): Meters
+                return Meters(self.value + other.value)
             end
         end
         tag class Celsius
@@ -11847,7 +11847,7 @@ TEST_CASE_FIXTURE(Fixture, "tag_declaration_errors")
 
     CHECK(onlyError("tag class Point(x: number, y: number) end").find("A tag holds at most one field") == 0);
     CHECK(onlyError("tag class Point(x: number)\n    y: number\nend").find("A tag holds at most one field") == 0);
-    CHECK(onlyError("tag class Weird(x: number)\n    function __eq(a, b) return true end\nend").find("Tag classes can't define '__eq'") == 0);
+    CHECK(onlyError("tag class Weird(x: number)\n    function __eq(self, other) return true end\nend").find("Tag classes can't define '__eq'") == 0);
     CHECK(tryParse("tag Wins implements Thing, Other").errors.empty());
     CHECK(onlyError("tag Wins implements Thing(1)").find("Tags can't pass trait arguments") == 0);
     CHECK(onlyError("do\n    tag Wins implements Thing\nend").find("Move tag 'Wins' to the top level of the file") == 0);
