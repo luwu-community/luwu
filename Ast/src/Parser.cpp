@@ -3491,11 +3491,22 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
                              AstName(lexer.lookahead().name) != "type";
     if (exportsClassValue)
     {
-        report(*exportLocation, kDeclareExportClassError, lexer.current().name, lexer.lookahead().name);
+        const char* keyword = lexer.current().name;
+        const Lexeme& declared = lexer.lookahead();
+        Location keywords(exportKeywordLocation ? *exportKeywordLocation : start, declared.location);
+        report(*exportLocation, kDeclareExportClassError, keyword, declared.name);
+        addEditToReported(*exportLocation, keywords, format("export %s type %s", keyword, declared.name));
         exportLocation.reset();
     }
     else if (misplacedLocation)
+    {
         report(*misplacedLocation, "%s", kDeclareExportOrderError);
+        bool exportsExternType = lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "extern";
+        if (exportKeywordLocation)
+            addEditToReported(*misplacedLocation, *misplacedLocation, "");
+        else if (exportsExternType)
+            addEditToReported(*misplacedLocation, Location(start, *misplacedLocation), "export declare");
+    }
 
     if (exportLocation && !declaresClass())
     {
@@ -3520,11 +3531,15 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
         if (typeKeyword && exportKeywordLocation)
         {
             report(start, kExportDeclareClassTypeError, lexer.lookahead().name);
+            addEditToReported(start, start, "");
             nextLexeme();
         }
         else if (typeKeyword)
         {
-            report(Location(classKeywordLocation, lexer.current().location), kDeclareClassTypeError, lexer.lookahead().name, lexer.lookahead().name);
+            Location keywords(classKeywordLocation, lexer.current().location);
+            report(keywords, kDeclareClassTypeError, lexer.lookahead().name, lexer.lookahead().name);
+            addEditToReported(keywords, start, "");
+            addEditToReported(keywords, lexer.current().location, "");
             nextLexeme();
         }
 
@@ -3812,7 +3827,9 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
                 // Luwu: `name = T` is how a declared class writes a default; an extern type has no defaults
                 if (lexer.current().type == '=')
                 {
-                    report(lexer.current().location, "Extern type properties have no defaults; write 'name: T'");
+                    Location equals = lexer.current().location;
+                    report(equals, "Extern type properties have no defaults; write 'name: T'");
+                    addEditToReported(equals, Location(lexer.previousLocation().end, equals.end), ":");
                     nextLexeme();
                 }
                 else
@@ -3910,15 +3927,21 @@ void Parser::skipClassOnlyExternTypeKeywords()
             return;
 
         AstName keyword(lexer.current().name);
+        Location location = lexer.current().location;
         if (keyword == "public" || keyword == "private")
-            report(
-                lexer.current().location,
-                "Extern types have no access specifiers; every member is public. For a class's type, use 'class type'"
-            );
+        {
+            report(location, "Extern types have no access specifiers; every member is public. For a class's type, use 'class type'");
+            if (keyword == "public")
+                addEditToReported(location, location, "");
+        }
         else if (keyword == "const")
-            report(lexer.current().location, "Extern types have no 'const'; write 'read' for a read-only property");
+        {
+            report(location, "Extern types have no 'const'; write 'read' for a read-only property");
+            if (next == Lexeme::Name)
+                addEditToReported(location, location, "read");
+        }
         else if (keyword == "expect" || keyword == "final")
-            report(lexer.current().location, "'%s' belongs in a trait, not an extern type", keyword.value);
+            report(location, "'%s' belongs in a trait, not an extern type", keyword.value);
         else
             return;
 

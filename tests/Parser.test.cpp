@@ -8773,6 +8773,123 @@ TEST_CASE_FIXTURE(Fixture, "declare_export_is_written_export_declare")
     CHECK_EQ(result.root->body.data[0]->location.begin, Position{0, 0});
 }
 
+TEST_CASE("parse_error_fixes_declare")
+{
+    ScopedFastFlag luwuDeclareStatements{FFlag::LuwuDeclareStatements, true};
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ParseOptions declarations;
+    declarations.allowDeclarationSyntax = true;
+
+    checkParseFix(
+        "Replace 'declare export class X' with 'export class type X'",
+        R"(
+        declare export class X
+            y: number
+        end
+    )",
+        R"(
+        export class type X
+            y: number
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Remove 'declare'",
+        R"(
+        export declare class type X
+            y: number
+        end
+    )",
+        R"(
+        export class type X
+            y: number
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Remove 'declare'",
+        R"(
+        declare class type X
+            y: number
+        end
+    )",
+        R"(
+        class type X
+            y: number
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Replace '=' with ':'",
+        R"(
+        declare extern type X with
+            y = number
+        end
+    )",
+        R"(
+        declare extern type X with
+            y: number
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Replace 'const' with 'read'",
+        R"(
+        declare extern type X with
+            const y: number
+        end
+    )",
+        R"(
+        declare extern type X with
+            read y: number
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Remove 'public'",
+        R"(
+        declare extern type X with
+            public y: number
+        end
+    )",
+        R"(
+        declare extern type X with
+            y: number
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Remove 'export'",
+        R"(
+        export declare export extern type X with
+        end
+    )",
+        R"(
+        export declare extern type X with
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Replace 'declare export' with 'export declare'",
+        R"(
+        declare export extern type X with
+        end
+    )",
+        R"(
+        export declare extern type X with
+        end
+    )",
+        declarations
+    );
+}
+
 TEST_CASE_FIXTURE(Fixture, "declared_types_are_written_out_and_never_shadowed")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuDeclareStatements, true}, {FFlag::LuwuClasses, true}};
