@@ -438,6 +438,11 @@ typedef struct Proto
     // additionally requires the closure to be the class's `__init`.
     struct LuauClass* ownerclass;
 
+    // Luwu Traits (rfcs/classes/traits.md): the trait function's proto that this proto is a class's copy of, or NULL for
+    // any other proto. Copies of one trait function count as one metamethod when two values are compared
+    // (samemetamethod in lvmutils.cpp). It is GC-marked in traverseproto.
+    struct Proto* traitorigin;
+
     GCObject* gclist;
 
     int sizecode;
@@ -701,7 +706,7 @@ typedef struct LuauClass
 
     // Per-member attribute bits, indexed by the same offset as `offsettomember` (see
     // LBC_CLASSMEMBER_* in Luau/Bytecode.h). Owned by this class object; freed in luaR_freeclass.
-    uint16_t* memberflags;
+    uint32_t* memberflags;
 
     // True if any entry in `memberflags` has LBC_CLASSMEMBER_PRIVATE set, or the class has a static member the class value
     // doesn't read (`inherit(objects)`). Lets a member access whose slot is already cached skip the access check entirely

@@ -8,6 +8,7 @@
 #include "Luau/Common.h"
 
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace Luau
@@ -208,6 +209,11 @@ public:
     };
 
     std::optional<Lexer::BraceType> peekBraceStackTop();
+
+    // Luwu: the offset of `position` in the buffer. It counts lines from the current one, so call it only for errors.
+    std::size_t offsetOf(Position position) const;
+    // Luwu: the source between two offsets, up to the end of the buffer
+    std::string_view source(std::size_t begin, std::size_t end) const;
 
 private:
     char peekch() const;

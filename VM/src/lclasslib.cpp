@@ -871,7 +871,7 @@ static int class_children(lua_State* L)
     int count = 0;
     for (uint32_t offset = lclass->numberofinstancemembers; offset < lclass->numberofallmembers; offset++)
     {
-        uint16_t flags = lclass->memberflags[offset];
+        uint32_t flags = lclass->memberflags[offset];
         if (!(flags & LBC_CLASSMEMBER_NESTED))
             continue;
 

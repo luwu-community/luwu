@@ -1997,6 +1997,29 @@ struct ErrorConverter
         return message;
     }
 
+    std::string operator()(const ClassTypeofSpelling& e) const
+    {
+        const std::string kind = e.isTrait ? "trait" : "class";
+        const std::string spelling =
+            e.nameable ? "'" + kind + "<" + e.className + ">'" : "'" + kind + "<T>', where T is the type of '" + e.className + "' objects,";
+        const std::string target = e.isTrait ? "the trait '" + e.className + "'" : "the class of '" + e.className + "'";
+        return "Use " + spelling + " instead of '" + e.written + "' to get " + target;
+    }
+
+    std::string operator()(const ScopedFieldPlacement& e) const
+    {
+        const char* modifier = toString(e.placement);
+        const std::string member = e.traitName + "." + e.field;
+        std::string requirement = "shared";
+        if (e.placement == AstClassMemberPlacement::Default)
+            requirement = "a field of each object";
+        else if (e.placement == AstClassMemberPlacement::Static)
+            requirement = "static";
+
+        return "'" + member + "' must be " + requirement + " for '" + e.className + "' to implement '" + e.traitName + "': write '" +
+               (modifier ? std::string(modifier) + " " : "") + member + " = value'";
+    }
+
     std::string operator()(const LoopVariableMistake& e) const
     {
         return e.message;
@@ -2421,7 +2444,7 @@ bool TypeMismatch::operator==(const TypeMismatch& rhs) const
 
 bool TypeMismatch::Explained::operator==(const Explained& rhs) const
 {
-    return wantedExpansion == rhs.wantedExpansion && givenExpansion == rhs.givenExpansion && notation == rhs.notation;
+    return wantedExpansion == rhs.wantedExpansion && givenExpansion == rhs.givenExpansion && notation == rhs.notation && wraps == rhs.wraps;
 }
 
 bool UnknownSymbol::operator==(const UnknownSymbol& rhs) const
@@ -2573,6 +2596,16 @@ bool UnreachableCodeUse::operator==(const UnreachableCodeUse& rhs) const
     return use == rhs.use && name == rhs.name && reason == rhs.reason && showHelp == rhs.showHelp;
 }
 
+bool ClassTypeofSpelling::operator==(const ClassTypeofSpelling& rhs) const
+{
+    return className == rhs.className && isTrait == rhs.isTrait && written == rhs.written && nameable == rhs.nameable;
+}
+
+bool ScopedFieldPlacement::operator==(const ScopedFieldPlacement& rhs) const
+{
+    return traitName == rhs.traitName && field == rhs.field && className == rhs.className && placement == rhs.placement;
+}
+
 bool LoopVariableMistake::Fix::operator==(const Fix& rhs) const
 {
     return title == rhs.title && range == rhs.range && replacement == rhs.replacement;
@@ -2690,7 +2723,7 @@ bool IncorrectGenericParameterCount::operator==(const IncorrectGenericParameterC
 
 bool SyntaxError::operator==(const SyntaxError& rhs) const
 {
-    return message == rhs.message;
+    return message == rhs.message && fixes == rhs.fixes;
 }
 
 bool CodeTooComplex::operator==(const CodeTooComplex&) const
@@ -3197,7 +3230,8 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     else if constexpr (std::is_same_v<T, PositionalDestructuring>)
     {
     }
-    else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, SealedTraitImplemented>)
+    else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, ClassTypeofSpelling> ||
+                       std::is_same_v<T, ScopedFieldPlacement> || std::is_same_v<T, SealedTraitImplemented>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)
