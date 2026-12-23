@@ -121,6 +121,9 @@ struct TypeMismatch
         // `MismatchNotation` bits used by `reason`.
         uint8_t notation = 0;
 
+        // What the message says to put around the value, like `{ ` and ` }`, with one entry per choice it gives
+        std::vector<std::pair<std::string, std::string>> wraps;
+
         bool operator==(const Explained& rhs) const;
     };
 
