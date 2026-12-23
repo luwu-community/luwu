@@ -61,12 +61,17 @@
 // this lua_State::status code is internal and should not be used by users
 #define SCHEDULED_REENTRY 0x7f
 
+// the lua_State::status between lua_raise and the code that handles the error on top of the stack
+// the frames in between return as they do for a yield. No user code runs while this is the status
+#define SCHEDULED_RAISE 0x7e
+
 // type of protected functions, to be ran by `runprotected'
 typedef void (*Pfunc)(lua_State* L, void* ud);
 
 LUAI_FUNC CallInfo* luaD_growCI(lua_State* L);
 
 LUAI_FUNC bool luaD_performcally(lua_State* L, StkId func, int nresults);
+// luaD_callint leaves an error from lua_raise for its caller, a function that luaD_pcall runs. The others throw it.
 LUAI_FUNC void luaD_callint(lua_State* L, StkId func, int nresults, bool forreentry);
 LUAI_FUNC void luaD_call(lua_State* L, StkId func, int nresults);
 LUAI_FUNC void luaD_callny(lua_State* L, StkId func, int nresults);
