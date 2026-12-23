@@ -104,6 +104,7 @@ struct LintWarning
         Code_ErrorStrings = 69,            // Luwu: `error("unreachable")` or `error("TODO")`, which `unreachable()` and `todo()` raise as variants
         Code_Todo = 70,                    // Luwu: every `todo()` call, to find the code still to write. Off by default.
         Code_NestedShadow = 71,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
+        Code_TryTruthiness = 72,           // Luwu: `if try f() then`, which is always true since `Ok` and `Err` are both truthy
 
         Code__Count
     };
@@ -225,6 +226,7 @@ inline constexpr const char* kWarningNames[] = {
     "ErrorStrings",
     "Todo",
     "NestedShadow",
+    "TryTruthiness",
 };
 // clang-format on
 
