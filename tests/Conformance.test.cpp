@@ -1439,6 +1439,20 @@ TEST_CASE("JitInliner")
     runConformance("jit_inliner.luau", nullptr, nullptr, nullptr, nullptr, /*skipCodegen=*/true);
 }
 
+TEST_CASE("JitInlinerEndlessLoop")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauBytecodeFold, true},
+        {FFlag::LuauCIProto, true},
+        {FFlag::LuauPromoteProto, true},
+    };
+
+    bool wasJitInliner = jitInliner;
+    jitInliner = true;
+    runConformance("jit_inliner_endless_loop.luau", nullptr, nullptr, nullptr, nullptr, /*skipCodegen=*/true);
+    jitInliner = wasJitInliner;
+}
+
 static bool blockableReallocAllowed = true;
 
 static void* blockableRealloc(void* ud, void* ptr, size_t osize, size_t nsize)

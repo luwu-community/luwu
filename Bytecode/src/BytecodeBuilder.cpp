@@ -2,9 +2,11 @@
 #include "Luau/BytecodeBuilder.h"
 
 #include "Luau/BytecodeUtils.h"
+#include "Luau/SmallVector.h"
 #include "Luau/StringUtils.h"
 
 #include <algorithm>
+#include <array>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1576,6 +1578,7 @@ void BytecodeBuilder::validate() const
 {
     validateInstructions();
     validateVariadic();
+    validateCaptures();
 }
 
 void BytecodeBuilder::validateInstructions() const
@@ -1605,7 +1608,6 @@ void BytecodeBuilder::validateInstructions() const
         LUAU_ASSERT(i <= insns.size());
     }
 
-    std::vector<uint8_t> openCaptures;
 
     // validate individual instructions
     for (size_t i = 0; i < insns.size();)
@@ -1653,8 +1655,6 @@ void BytecodeBuilder::validateInstructions() const
 
         case LOP_CLOSEUPVALS:
             VREG(LUAU_INSN_A(insn));
-            while (openCaptures.size() && openCaptures.back() >= LUAU_INSN_A(insn))
-                openCaptures.pop_back();
             break;
 
         case LOP_GETIMPORT:
@@ -1957,7 +1957,6 @@ void BytecodeBuilder::validateInstructions() const
 
             case LCT_REF:
                 VREG(LUAU_INSN_B(insn));
-                openCaptures.push_back(LUAU_INSN_B(insn));
                 break;
 
             case LCT_UPVAL:
@@ -2031,12 +2030,6 @@ void BytecodeBuilder::validateInstructions() const
         i += getOpLength(op);
         LUAU_ASSERT(i <= insns.size());
     }
-
-    // all CAPTURE REF instructions must have a CLOSEUPVALS instruction after them in the bytecode stream
-    // this doesn't guarantee safety as it doesn't perform basic block based analysis, but if this fails
-    // then the bytecode is definitely unsafe to run since the compiler won't generate backwards branches
-    // except for loop edges
-    LUAU_ASSERT(openCaptures.empty());
 
 #undef VREG
 #undef VREGEND
@@ -2165,6 +2158,188 @@ void BytecodeBuilder::validateVariadic() const
 
     LUAU_ASSERT(!variadicSeq);
 }
+
+void BytecodeBuilder::validateCaptures() const
+{
+    // Mark jump targets
+    std::vector<int8_t> jumpTargets(insns.size(), 0);
+
+    for (int i = 0; i < int(insns.size());)
+    {
+        LuauOpcode op = LuauOpcode(LUAU_INSN_OP(insns[i]));
+
+        int target = getJumpTarget(insns[i], uint32_t(i));
+
+        if (target >= 0 && !isFastCall(op))
+            jumpTargets[target] = 1;
+
+        i += getOpLength(op);
+    }
+
+    struct BytecodeBlock
+    {
+        int startpc = -1;
+        int finishpc = -1;
+        std::array<bool, 256> captured;
+        bool visited = false;
+        bool inWorklist = false;
+        SmallVector<uint32_t, 4> predecessors;
+        SmallVector<uint32_t, 4> successors;
+    };
+
+    // Reconstruct bytecode basic block graph
+    std::vector<BytecodeBlock> blocks;
+    blocks.push_back(BytecodeBlock{0, -1});
+
+    int previ = 0;
+    for (int i = 0; i < int(insns.size());)
+    {
+        LuauOpcode op = LuauOpcode(LUAU_INSN_OP(insns[i]));
+        int nexti = i + getOpLength(op);
+
+        // If instruction is a jump target, begin new block starting from it
+        if (i != 0 && jumpTargets[i] == 1)
+        {
+            blocks.back().finishpc = previ;
+            blocks.push_back(BytecodeBlock{i, -1});
+        }
+
+        int target = getJumpTarget(insns[i], uint32_t(i));
+
+        // Implicit fallthrough terminate the block and might start a new one
+        if ((target >= 0 && !isFastCall(op)) || op == LOP_RETURN)
+        {
+            blocks.back().finishpc = i;
+
+            // Start a new block if there was no explicit jump for the fallthrough
+            if (nexti < int(insns.size()) && jumpTargets[nexti] == 0)
+                blocks.push_back(BytecodeBlock{nexti, -1});
+        }
+
+        previ = i;
+        i = nexti;
+    }
+
+    if (!blocks.empty() && blocks.back().finishpc == -1)
+        blocks.back().finishpc = previ;
+
+    // Collect mapping from instruction to a block
+    std::vector<uint32_t> ownerBlockIdx(insns.size(), ~0u);
+
+    for (uint32_t blockIdx = 0; blockIdx < uint32_t(blocks.size()); blockIdx++)
+    {
+        BytecodeBlock& block = blocks[blockIdx];
+
+        for (int i = block.startpc; i <= block.finishpc; i += getOpLength(LuauOpcode(LUAU_INSN_OP(insns[i]))))
+            ownerBlockIdx[i] = blockIdx;
+    }
+
+    // Collect predecessors and successors
+    for (uint32_t blockIdx = 0; blockIdx < uint32_t(blocks.size()); blockIdx++)
+    {
+        BytecodeBlock& block = blocks[blockIdx];
+
+        // Loop variables are used after the loop to handle fallthrough
+        int i = block.startpc;
+        uint32_t insn = 0;
+        LuauOpcode op = LOP_NOP;
+
+        while (i <= block.finishpc)
+        {
+            insn = insns[i];
+            op = LuauOpcode(LUAU_INSN_OP(insn));
+
+            int target = getJumpTarget(insn, i);
+
+            if (target >= 0 && !isFastCall(op))
+            {
+                uint32_t targetIdx = ownerBlockIdx[target];
+                LUAU_ASSERT(targetIdx != ~0u);
+                block.successors.push_back(targetIdx);
+                blocks[targetIdx].predecessors.push_back(blockIdx);
+            }
+
+            i += getOpLength(op);
+        }
+
+        // Include fallthrough jump as well (excluding non-fallthrough version of LOADB)
+        if (isFallthrough(op) && !(isSkipC(op) && LUAU_INSN_C(insn) != 0) && i < int(insns.size()))
+        {
+            uint32_t targetIdx = ownerBlockIdx[i];
+            LUAU_ASSERT(targetIdx != ~0u && blockIdx != targetIdx);
+            block.successors.push_back(targetIdx);
+            blocks[targetIdx].predecessors.push_back(blockIdx);
+        }
+    }
+
+    // Walk the graph and ensure that at any reachable RETURN, we have all upvalues closed
+    std::vector<uint32_t> worklist;
+
+    worklist.push_back(0);
+    blocks[0].inWorklist = true;
+
+    while (!worklist.empty())
+    {
+        uint32_t blockIdx = worklist.back();
+        worklist.pop_back();
+
+        BytecodeBlock& block = blocks[blockIdx];
+        block.visited = true;
+        block.inWorklist = false;
+
+        std::array<bool, 256> oldCaptured = block.captured;
+
+        // Collect captured registers from each predecessor
+        for (uint32_t predIdx : block.predecessors)
+        {
+            BytecodeBlock& pred = blocks[predIdx];
+
+            for (int reg = 0; reg < int(pred.captured.size()); reg++)
+                block.captured[reg] |= pred.captured[reg];
+        }
+
+        for (int i = block.startpc; i <= block.finishpc;)
+        {
+            uint32_t insn = insns[i];
+            LuauOpcode op = LuauOpcode(LUAU_INSN_OP(insn));
+
+            switch (op)
+            {
+            case LOP_CLOSEUPVALS:
+                for (int reg = LUAU_INSN_A(insn); reg < int(block.captured.size()); reg++)
+                    block.captured[reg] = false;
+                break;
+            case LOP_CAPTURE:
+                if (LUAU_INSN_A(insn) == LCT_REF)
+                    block.captured[LUAU_INSN_B(insn)] = true;
+                break;
+            case LOP_RETURN:
+                for (int reg = 0; reg < int(block.captured.size()); reg++)
+                    LUAU_ASSERT(block.captured[reg] == false);
+                break;
+            default:
+                break;
+            }
+
+            i += getOpLength(op);
+        }
+
+        bool changed = oldCaptured != block.captured;
+
+        // Check all successors if something changed or if they have not been visited yet
+        for (uint32_t succIdx : block.successors)
+        {
+            BytecodeBlock& succ = blocks[succIdx];
+
+            if ((!succ.visited || changed) && !succ.inWorklist)
+            {
+                worklist.push_back(succIdx);
+                succ.inWorklist = true;
+            }
+        }
+    }
+}
+
 #endif
 
 static bool printableStringConstant(const char* str, size_t len)
