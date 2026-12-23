@@ -7969,6 +7969,13 @@ TEST_CASE_FIXTURE(Fixture, "an_arrow_statement_suggests_push_or_pop")
     matchParseError("t.items <- y", "Did you mean '<+' to push, or '= <-' to pop? A pop's '<-' goes before its container");
 }
 
+TEST_CASE("mistaken_push_arrow_fixes")
+{
+    ScopedFastFlag luwuPoperators{FFlag::DebugLuwuPoperators, true};
+
+    checkParseFix("Replace 'x <- y' with 'x <+ y'", "x <- y", "x <+ y");
+}
+
 TEST_CASE_FIXTURE(Fixture, "push_target_must_be_a_variable_or_a_field")
 {
     ScopedFastFlag poperators{FFlag::DebugLuwuPoperators, true};

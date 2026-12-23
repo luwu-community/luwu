@@ -3347,11 +3347,12 @@ AstStat* Parser::parseMistakenPushArrow(AstExpr* target)
     AstExpr* value = parseExpr();
     Location location(target->location, value->location);
 
+    AstStat* node = nullptr;
     AstName targetName = getIdentifier(target);
     AstName valueName = getIdentifier(value);
     if (targetName.value && valueName.value)
     {
-        return reportStatError(
+        node = reportStatError(
             location,
             copy({target, value}),
             {},
@@ -3362,10 +3363,20 @@ AstStat* Parser::parseMistakenPushArrow(AstExpr* target)
             valueName.value
         );
     }
+    else
+    {
+        node = reportStatError(
+            location, copy({target, value}), {}, "Did you mean '<+' to push, or '= <-' to pop? A pop's '<-' goes before its container"
+        );
+    }
 
-    return reportStatError(
-        location, copy({target, value}), {}, "Did you mean '<+' to push, or '= <-' to pop? A pop's '<-' goes before its container"
-    );
+    std::string container = sourceAt(target->location);
+    std::string operand = sourceAt(value->location);
+    if (isExprLValue(target))
+        addEditToReported(location, location, container + " <+ " + operand);
+    if (isExprLValue(target) && isExprLValue(value))
+        addEditToReported(location, location, container + " = <-" + operand);
+    return node;
 }
 
 bool Parser::popFollows()
