@@ -77,6 +77,8 @@ struct MismatchExplanation
     std::vector<std::string> typoProperties;
     // Where the bullets' mismatched properties are declared, said there.
     std::vector<MismatchNote> notes;
+    // What the message says to put around the given value, one entry per choice (`TypeMismatch::Explained::wraps`)
+    std::vector<std::pair<std::string, std::string>> wraps;
 
 
 };
