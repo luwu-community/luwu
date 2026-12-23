@@ -26,13 +26,13 @@ inline size_t luaR_objectsize(uint32_t nummembers)
 
 // Luwu Traits (rfcs/classes/traits.md): whether a member with these flags is read through the class value only
 // (`static`, `own`). Such members take the last static slots.
-inline bool luaR_isclassonly(uint16_t flags)
+inline bool luaR_isclassonly(uint32_t flags)
 {
     return LBC_CLASSMEMBER_ISCLASSONLY(flags);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): whether implementing classes don't get a trait's member with these flags
-inline bool luaR_istraitonly(uint16_t flags)
+inline bool luaR_istraitonly(uint32_t flags)
 {
     return LBC_CLASSMEMBER_ISTRAITONLY(flags);
 }
@@ -261,7 +261,7 @@ LUAU_FORCEINLINE void luaR_checkclassvalueaccessfast(
     const Instruction* pc = NULL
 )
 {
-    uint16_t flags = classdef->memberflags[offset];
+    uint32_t flags = classdef->memberflags[offset];
     bool restricted = (flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0 || (flags & LBC_CLASSMEMBER_ONVALUE) == 0;
     if (LUAU_UNLIKELY(restricted))
     {
@@ -371,7 +371,7 @@ LUAI_FUNC void luaR_mapmembername(
     LuaTable** scopedtooffset,
     TString* name,
     uint32_t offset,
-    const uint16_t* flags,
+    const uint32_t* flags,
     uint32_t numberofinstancemembers
 );
 
