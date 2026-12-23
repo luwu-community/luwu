@@ -1086,7 +1086,7 @@ static void luaR_giveclassfield(lua_State* L, const LuauClass* outer, LuauClass*
             continue;
 
         uint32_t target = uint32_t(nvalue(offset));
-        uint16_t flags = nested->memberflags[target];
+        uint32_t flags = nested->memberflags[target];
         // only a field the class declares itself has LBC_CLASSMEMBER_HASDEFAULT (luaR_implementtraits)
         bool fromtrait = target >= nested->numberofinstancemembers && (flags & LBC_CLASSMEMBER_FIELD) && !(flags & LBC_CLASSMEMBER_HASDEFAULT);
         if (!fromtrait)
