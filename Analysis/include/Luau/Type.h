@@ -1501,6 +1501,10 @@ TypePackId bundlePositionPack(NotNull<TypeArena> arena, const ExternType* etv);
 // Luwu bundles: the 0-based position the property name `name` reads (`"1"` is 0), or nullopt when it isn't a position
 std::optional<size_t> bundlePositionOfName(const std::string& name);
 
+// Luwu Traits (rfcs/classes/traits.md): the instantiation of `nominal`'s generic declaration that `cls` is, extends,
+// implements or needs, or nullptr. Its type arguments may differ from `nominal`'s: the caller compares them.
+const ExternType* findNominalSupertype(const ExternType* cls, const ExternType* nominal);
+
 // Luwu Traits (rfcs/classes/traits.md): a trait, or an intersection of traits. Two of these may share instances even when neither is a subtype
 // of the other, unlike two classes, which are final.
 bool isTraitLike(const ExternType* ty);
