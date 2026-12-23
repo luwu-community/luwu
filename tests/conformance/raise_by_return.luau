@@ -1,7 +1,7 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 print("testing errors that C functions raise with lua_raise")
 
--- `check` runs each case twice. pcall can yield in the second run because a coroutine runs it
+--- Runs a test case twice. pcall can yield in the second run because a coroutine runs it.
 local function check(name: string, case: () -> ())
     case()
     local co = coroutine.create(case)
@@ -81,7 +81,7 @@ check("metamethods and iterators", function()
         __iter = function()
             return raisevalue, value
         end,
-    }) :: any
+    })
     local ok, err = pcall(function()
         return object.missing
     end)
