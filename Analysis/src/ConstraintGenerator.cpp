@@ -2125,7 +2125,7 @@ std::optional<TraitInstantiation> ConstraintGenerator::instantiateTraitRef(
         if (!arg.type)
             return std::nullopt;
 
-        // an entry that was reported isn't resolved, so nothing instantiates the types written in it
+        // a reported entry is left unresolved to keep the types written in it from being instantiated
         result.args.push_back(expands ? builtinTypes->errorType : resolveType_(scope, arg.type, /* inTypeArguments */ true));
     }
 
