@@ -3171,9 +3171,8 @@ AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
                 namedType = true;
                 report(
                     current.location,
-                    "Did you mean '%s %s'? 'inherit(...)' takes placement patterns: 'own', 'classes', 'objects' or 'traits'",
-                    isTrait ? "needs" : "implements",
-                    current.name
+                    "'inherit(...)' takes placement words like 'own' and 'objects', not a trait: %s",
+                    isTrait ? "a trait lists the traits it needs after 'needs'" : "a class lists its traits after 'implements'"
                 );
             }
             else if (looksLikeParam)
@@ -4853,7 +4852,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (metamethod && onObjects && !takesSelf && body->body->hasEnd)
             {
                 Location at = firstParam ? body->args.data[0]->location : name.location;
-                report(at, "'%s' is a metamethod of objects, so its first parameter must be 'self'", name.name.value);
+                report(at, "'%s' takes the object first: name its first parameter 'self'", name.name.value);
             }
 
             // Luwu Traits (rfcs/classes/traits.md): a scoped or qualified function is only reached through its trait, so
