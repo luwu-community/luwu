@@ -80,10 +80,26 @@ jobs:
          ./luwu tests/conformance/assert.luau
          ./luwu-analyze tests/conformance/assert.luau
          ./luwu-compile tests/conformance/assert.luau
+    - name: build and test with GCC
+      # g++ on a Mac is Apple's Clang. Homebrew's GCC has its version in its name.
+      if: matrix.os.gcc != ''
+      env:
+        CC: gcc-${{matrix.os.gcc}}
+        CXX: g++-${{matrix.os.gcc}}
+        # the Clang build already ran the classes fuzzer
+        LUWU_SKIP_CLASSES_FUZZ: 1
+      run: |
+        "$CXX" --version
+        # -k reports the errors of every source instead of stopping at the first
+        make -k -j2 config=debug werror=1 native=1 luwu-tests luwu luwu-analyze luwu-compile
+        ./luwu-tests
+        ./luwu-tests --fflags=true
+        ./luwu-tests -ts=Conformance --codegen -O2
+        ./luwu-tests -ts=Conformance --codegen -O2 --fflags=true
 
   # GitHub gives the org only a few macOS runners. A job that waits too long for one is cancelled ("not acquired by
-  # Runner of type hosted"), which fails the PR. This gate holds a run's macOS jobs until it can have MACOS_SLOTS of
-  # them running at once. Runs take turns oldest first, and macOS jobs from other workflows count toward the limit.
+  # Runner of type hosted") and fails the PR. This gate holds a run's macOS jobs until no other run uses a macOS runner.
+  # Runs take turns oldest first. macOS jobs from other workflows count too.
   macos-gate:
     name: macos gate
     runs-on: ubuntu-latest
@@ -93,7 +109,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       # must match the macos job's max-parallel
-      MACOS_SLOTS: 3
+      MACOS_SLOTS: 1
     steps:
     - name: wait for free macOS runners
       shell: bash
@@ -134,11 +150,16 @@ jobs:
   macos:
     needs: macos-gate
     strategy:
-      max-parallel: 3
+      # the second of two jobs started together can wait past the limit for a runner while the first one runs
+      max-parallel: 1
       matrix:
-        os: [{name: macos, version: macos-latest}, {name: macos-arm, version: macos-15}]
-        compiler: *unix-compilers
-    name: ${{matrix.os.name}} with ${{matrix.compiler.name}}
+        # both are ARM Macs. The one with `gcc` also builds and tests with that version of GCC.
+        os: [{name: macos-26, version: macos-26}, {name: macos-15, version: macos-15, gcc: 15}]
+        compiler:
+          - name: Clang
+            cc: clang
+            cxx: clang++
+    name: ${{matrix.os.name}} with ${{matrix.compiler.name}}${{matrix.os.gcc && ' and GCC' || ''}}
     runs-on: ${{matrix.os.version}}
     steps: *unix-steps
 
