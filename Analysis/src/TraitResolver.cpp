@@ -555,7 +555,7 @@ TypeId TraitResolver::qualifiedMemberTrait(
     if (!traitType)
     {
         const char* verb = cls->isTrait ? "needs" : "implements";
-        constraints->reportError(qualifiedTrait->location, GenericError{format("'%s' is qualified with something that isn't a trait; qualify it with a trait '%s' %s", name, cls->name->name.value, verb)});
+        constraints->reportError(qualifiedTrait->location, GenericError{format("'%s' is qualified with something that isn't a trait; qualify it with a trait '%s' %s", name, cls->declaredName(), verb)});
         return nullptr;
     }
 
@@ -564,7 +564,7 @@ TypeId TraitResolver::qualifiedMemberTrait(
         const char* traitName = traitType->name.c_str();
         constraints->reportError(
             qualifiedTrait->location,
-            GenericError{format("'%s' %s of '%s', so it has to %s '%s'", cls->name->name.value, what, traitName, cls->isTrait ? "need" : "implement", traitName)}
+            GenericError{format("'%s' %s of '%s', so it has to %s '%s'", cls->declaredName(), what, traitName, cls->isTrait ? "need" : "implement", traitName)}
         );
         return nullptr;
     }
@@ -622,7 +622,7 @@ void TraitResolver::checkScopedExpectations(const ScopePtr& scope, AstStatClass*
                 continue;
 
             const char* traitName = traitType->name.c_str();
-            const char* className = cls->name->name.value;
+            const char* className = cls->declaredName();
             bool isField = traitType->traitInfo->scopedFields.count(name) > 0;
             if (cls->isTrait)
                 constraints->reportError(
@@ -660,7 +660,7 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
     if (!classType)
         return expectedFieldTypes;
 
-    const std::string className = cls->name->name.value;
+    const std::string className = cls->declaredName();
 
     // The listed traits, then the traits without parameters they need, each once (the runtime's rule)
     std::vector<std::pair<TypeId, Location>> traits;
