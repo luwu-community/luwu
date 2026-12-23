@@ -6605,8 +6605,7 @@ static std::optional<std::string> spellNameExpr(const AstExpr* expr)
     return std::nullopt;
 }
 
-// `valueKind` is "class", or "trait" for a trait's value
-void TypeChecker2::reportClassTypeofSpelling(AstTypeTypeof* ty, const std::string& className, TypeId objectTy, const char* valueKind)
+void TypeChecker2::reportClassTypeofSpelling(AstTypeTypeof* ty, const std::string& className, TypeId objectTy, bool isTrait)
 {
     // The suggestion names the class's type only where that name resolves to it: an imported class
     // or a shadowed name has no bare spelling here.
@@ -6614,13 +6613,8 @@ void TypeChecker2::reportClassTypeofSpelling(AstTypeTypeof* ty, const std::strin
     std::optional<TypeFun> named = scope ? scope->lookupType(className) : std::nullopt;
     const bool nameable = named && follow(named->type) == follow(objectTy);
 
-    const std::string typeofText = "'typeof(" + spellNameExpr(ty->expr).value_or("...") + ")'";
-    const std::string kind = valueKind;
-    const std::string classText =
-        nameable ? "'" + kind + "<" + className + ">'" : "'" + kind + "<T>', where T is the type of '" + className + "' objects,";
-
-    const std::string target = kind == "trait" ? "the trait '" + className + "'" : "the class of '" + className + "'";
-    reportError(GenericError{"Use " + classText + " instead of " + typeofText + " to get " + target}, ty->location);
+    std::string written = "typeof(" + spellNameExpr(ty->expr).value_or("...") + ")";
+    reportError(ClassTypeofSpelling{className, isTrait, std::move(written), nameable}, ty->location);
 }
 
 void TypeChecker2::visit(AstTypeTypeof* ty)
@@ -6640,7 +6634,7 @@ void TypeChecker2::visit(AstTypeTypeof* ty)
             if ((isClassValue || isTraitValue) && klass->relation)
             {
                 if (const Obj* obj = klass->relation->get_if<Obj>())
-                    reportClassTypeofSpelling(ty, klass->name, obj->ty, isTraitValue ? "trait" : "class");
+                    reportClassTypeofSpelling(ty, klass->name, obj->ty, isTraitValue);
             }
         }
     }
@@ -7835,7 +7829,7 @@ static std::optional<std::string> destinationName(const SourceModule& sourceModu
 
 // Luwu try expressions: "Wrap this in 'Ok(...)' to make it fit 'Ok<T>'" when `given` fits the value of an `Ok`, `Err` or
 // `Some` that `expected` has as a member, and nullopt otherwise. A variant given as another variant is a real mismatch.
-std::optional<std::string> TypeChecker2::variantWrapHint(TypeId given, TypeId expected, NotNull<Scope> scope)
+std::optional<TypeChecker2::VariantWrapHint> TypeChecker2::variantWrapHint(TypeId given, TypeId expected, NotNull<Scope> scope)
 {
     if (!resultLibraryEnabled() || builtinVariant(scope, given))
         return std::nullopt;
@@ -7847,6 +7841,7 @@ std::optional<std::string> TypeChecker2::variantWrapHint(TypeId given, TypeId ex
     else
         options.push_back(expected);
 
+    VariantWrapHint hint;
     std::vector<std::string> wrappers;
     std::vector<std::string> wrapped;
     for (TypeId option : options)
@@ -7858,17 +7853,22 @@ std::optional<std::string> TypeChecker2::variantWrapHint(TypeId given, TypeId ex
 
         wrappers.push_back("'" + std::string(variant->name) + "(...)'");
         wrapped.push_back("'" + toString(option) + "'");
+        hint.wraps.push_back({std::string(variant->name) + "(", ")"});
     }
 
     if (wrappers.empty())
         return std::nullopt;
     if (wrappers.size() == 1)
-        return "Wrap this in " + wrappers[0] + " to make it fit " + wrapped[0] + ".";
+    {
+        hint.message = "Wrap this in " + wrappers[0] + " to make it fit " + wrapped[0] + ".";
+        return hint;
+    }
 
     std::string choices = wrappers[0];
     for (size_t i = 1; i < wrappers.size(); ++i)
         choices += (i + 1 == wrappers.size() ? " or " : ", ") + wrappers[i];
-    return "Wrap this in " + choices + ": it fits " + MismatchWording::joinedWithAnd(wrapped) + ".";
+    hint.message = "Wrap this in " + choices + ": it fits " + MismatchWording::joinedWithAnd(wrapped) + ".";
+    return hint;
 }
 
 void TypeChecker2::explainError(
@@ -7997,11 +7997,12 @@ void TypeChecker2::explainError(
     }
 
     // Luwu try expressions: a value that fits the `T` of an expected `Ok<T>`, `Err<E>` or `Some<T>` only needs wrapping
-    if (std::optional<std::string> wrap = variantWrapHint(subTy, superTy, scope))
+    if (std::optional<VariantWrapHint> wrap = variantWrapHint(subTy, superTy, scope))
     {
-        TypeMismatch tm{superTy, subTy, MismatchWording::paragraph(*wrap)};
+        TypeMismatch tm{superTy, subTy, MismatchWording::paragraph(wrap->message)};
         tm.givenVariable = variable;
         tm.explained = TypeMismatch::Explained{};
+        tm.explained->wraps = std::move(wrap->wraps);
         tm.contextVerb = contextVerb;
         reportError(std::move(tm), location);
         return;
