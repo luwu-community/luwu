@@ -1073,7 +1073,7 @@ static const luaL_Reg kBundleFunctions[] = {
     {NULL, NULL},
 };
 
-static const uint16_t kPrivateField = LBC_CLASSMEMBER_PRIVATE;
+static const uint32_t kPrivateField = LBC_CLASSMEMBER_PRIVATE;
 
 // OrderedMap: a map in an order the user decides. Every entry has an id that stays the same while it exists, the
 // index of its key and value. Lookups go key, id, value. The order is an array of ids and each id's position is kept
