@@ -125,4 +125,72 @@ do
     assert(fn == nil and string.find(tostring(err), "'__call' can't be 'own': calling a trait value runs '__create'", 1, true))
 end
 
+-- a trait's metamethod goes to every value its placement names, and without a placement to objects. Each class runs its
+-- own copy, which still counts as the trait's one metamethod when two values are compared.
+trait Ranked
+    expect rank: number
+    function __lt(self, other)
+        return self.rank < other.rank
+    end
+    static function __le(a, b)
+        return a.order <= b.order
+    end
+    own function __tostring(trait)
+        return "Ranked"
+    end
+    inherit(classes) function __len(cls)
+        return cls.order
+    end
+    inherit(objects) function __concat(self, other)
+        return `{self.rank}{other.rank}`
+    end
+end
+
+class Low(rank: number) implements Ranked
+    static order = 1
+end
+
+class High(rank: number) implements Ranked
+    static order = 2
+end
+
+do
+    -- objects of two classes compare through the trait's `__lt`
+    assert(Low(1) < High(2) and not (High(2) < Low(1)))
+    assert(Low(1) .. High(2) == "12")
+
+    -- `static` reaches the trait value and each class value, `inherit(classes)` only the class values
+    assert(Low <= High and not (High <= Low))
+    assert(#Low == 1 and #High == 2)
+    assert(tostring(Ranked) == "Ranked")
+    local ok = pcall(function()
+        local value: any = Ranked
+        return #value
+    end)
+    assert(not ok)
+
+    -- objects don't get `inherit(classes)` metamethods
+    ok = pcall(function()
+        local low: any = Low(1)
+        return #low
+    end)
+    assert(not ok)
+end
+
+-- two closures of one ordinary function stay two metamethods, as in Luau
+do
+    -- the upvalue keeps Luau from sharing one closure between the calls
+    local function make(answer)
+        return setmetatable({}, {
+            __lt = function()
+                return answer
+            end,
+        })
+    end
+    local ok = pcall(function()
+        return make(true) < make(true)
+    end)
+    assert(not ok)
+end
+
 return "OK"

@@ -6295,31 +6295,66 @@ TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
     const AstClassMethod* objects = cat->members.data[1].get_if<AstClassMethod>();
     REQUIRE(classValue);
     REQUIRE(objects);
-    CHECK(isValueMetamethod(*classValue));
-    CHECK(!isValueMetamethod(*objects));
+    CHECK(isValueMetamethod(*classValue, /* inTrait */ false));
+    CHECK(!isValueMetamethod(*objects, /* inTrait */ false));
 
     AstStatClass* json = block->body.data[2]->as<AstStatClass>();
     REQUIRE(json);
     const AstClassMethod* traitValue = json->members.data[0].get_if<AstClassMethod>();
     REQUIRE(traitValue);
-    CHECK(isValueMetamethod(*traitValue));
+    CHECK(isValueMetamethod(*traitValue, /* inTrait */ true));
 
     // every metamethod but `__call` can be the class value's (value_metamethods_and_call)
     matchParseError(
         "class C function __call(Self) end end", "'__call' can't take 'Self': calling a class value constructs an object; write '__init' instead"
     );
-    matchParseError(
-        "trait T function __tostring(Self) end end",
-        "Write 'own function __tostring(trait)' to give the trait value a '__tostring'; each class writes "
-        "'function __tostring(Self)' for its class value"
-    );
-    matchParseError(
-        "trait T own function __tostring(self) end end",
-        "Rename 'self': a trait value's '__tostring' is passed the trait, as in 'own function __tostring(trait)'"
-    );
+    matchParseError("trait T own function __lt(self, other) end end", "Rename 'self': an 'own' metamethod is passed the trait, not an object");
+    // objects pass themselves first, so their metamethods take `self`; values' metamethods take any name
+    matchParseError("class C function __lt(cls) end end", "'__lt' is a metamethod of objects, so its first parameter must be 'self'");
+    matchParseError("trait T inherit(objects) function __concat(a, b) end end", "'__concat' is a metamethod of objects, so its first parameter must be 'self'");
+    matchParseError("class C function __len() end end", "'__len' is a metamethod of objects, so its first parameter must be 'self'");
+    CHECK_EQ(parse("trait T inherit(classes) function __len(cls) return 0 end end")->body.size, 1);
+    matchParseError("trait T own function __lt(Self, other) end end", "Rename 'Self': an 'own' metamethod is passed the trait, not a class");
     matchParseError(
         "class C function __tostring(Self) end static function __tostring(Self) end end", "Duplicate class member 'Self.__tostring'"
     );
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a trait's metamethod goes to every value its placement names, whatever its first
+// parameter is called, and without a placement it's its objects'
+TEST_CASE_FIXTURE(Fixture, "trait_metamethods_follow_their_placement")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    AstStatBlock* block = parse(R"(
+        trait Ord
+            function __lt(self, other) return true end
+            static function __le(a, b) return true end
+            own function __tostring(trait) return "Ord" end
+            inherit(classes) function __len(cls) return 0 end
+            shared function __unm(self) return self end
+            inherit(objects) function __concat(self, other) return "" end
+            function __add(Self, other) return Self end
+        end
+    )");
+    REQUIRE(block);
+    REQUIRE(block->body.size == 1);
+
+    AstStatClass* ord = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(ord);
+    REQUIRE(ord->members.size == 7);
+
+    const uint8_t own = AstClassInherit_Own;
+    const uint8_t classes = AstClassInherit_Classes;
+    const uint8_t expected[] = {0, own | classes, own, classes, own | classes, 0, own | classes};
+    for (size_t i = 0; i < ord->members.size; ++i)
+    {
+        const AstClassMethod* method = ord->members.data[i].get_if<AstClassMethod>();
+        REQUIRE(method);
+        CHECK_EQ(valueMetamethodBits(*method), expected[i]);
+        // only `own` keeps it off implementing classes, so only it needs no member slot
+        CHECK_EQ(isValueMetamethod(*method, /* inTrait */ true), i == 2);
+    }
 }
 
 TEST_CASE_FIXTURE(Fixture, "class_method_Self_parameter_rules")
