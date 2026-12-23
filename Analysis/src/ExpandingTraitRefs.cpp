@@ -10,10 +10,11 @@
 namespace Luau
 {
 
-// Luwu Traits (rfcs/classes/traits.md): instantiating a generic trait instantiates the traits it needs, with their type
-// arguments. After `trait T<X> needs U<T<{X}>>`, `T<X>` needs `T<{X}>`, which needs `T<{{X}}>`, and so on without end.
+// Luwu Traits (rfcs/classes/traits.md): instantiating a generic trait also instantiates the traits it needs and passes
+// them type arguments. In `trait T<X> needs U<T<{X}>>`, the type `T<X>` needs `T<{X}>`. That type needs `T<{{X}}>`, and
+// the chain never ends.
 //
-// The graph has a node for each type parameter of the block's generic classes, traits and type aliases. A reference
+// The graph has a node for each type parameter of the block's generic classes, traits, and type aliases. A reference
 // `R<a>` written in an entry (or an alias) of `D` adds an edge from each parameter of `D` in `a` to the parameter of `R`
 // that `a` fills. The edge grows the type when `a` is more than the parameter itself (`{X}`, `Box<X>`, `X?`). The types
 // are endless exactly when a cycle has a growing edge. A class's members don't count: they are instantiated when read.
@@ -129,7 +130,7 @@ struct Graph
     {
         const Declaration& source = declarations[from];
 
-        // the declaration's own generics shadow the block's names
+        // a generic of the declaration shadows a block name
         bool isOwnGeneric = std::find(source.params.begin(), source.params.end(), name) != source.params.end();
         const size_t* target = declarationOf.find(name);
         if (isOwnGeneric || !target)
