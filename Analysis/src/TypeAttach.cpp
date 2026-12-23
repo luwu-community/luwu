@@ -118,6 +118,15 @@ class TypeRehydrationVisitor
         return false;
     }
 
+    // The unions, intersections and negations being written. A type can reach itself through them alone, without a
+    // table in between, so they need their own guard.
+    std::set<const void*> writing;
+
+    AstType* cycle()
+    {
+        return allocator->alloc<AstTypeReference>(Location(), std::nullopt, AstName("*CYCLE*"), std::nullopt, Location());
+    }
+
 public:
     TypeRehydrationVisitor(Allocator* alloc, SyntheticNames* syntheticNames, const TypeRehydrationOptions& options = TypeRehydrationOptions())
         : allocator(alloc)
@@ -450,6 +459,9 @@ public:
     }
     AstType* operator()(const UnionType& uv)
     {
+        if (!writing.insert(&uv).second)
+            return cycle();
+
         AstArray<AstType*> unionTypes;
         unionTypes.size = uv.options.size();
         unionTypes.data = static_cast<AstType**>(allocator->allocate(sizeof(AstType*) * unionTypes.size));
@@ -457,10 +469,14 @@ public:
         {
             unionTypes.data[i] = Luau::visit(*this, uv.options[i]->ty);
         }
+        writing.erase(&uv);
         return allocator->alloc<AstTypeUnion>(Location(), unionTypes);
     }
     AstType* operator()(const IntersectionType& uv)
     {
+        if (!writing.insert(&uv).second)
+            return cycle();
+
         AstArray<AstType*> intersectionTypes;
         intersectionTypes.size = uv.parts.size();
         intersectionTypes.data = static_cast<AstType**>(allocator->allocate(sizeof(AstType*) * intersectionTypes.size));
@@ -468,6 +484,7 @@ public:
         {
             intersectionTypes.data[i] = Luau::visit(*this, uv.parts[i]->ty);
         }
+        writing.erase(&uv);
         return allocator->alloc<AstTypeIntersection>(Location(), intersectionTypes);
     }
     AstType* operator()(const LazyType& ltv)
@@ -487,10 +504,14 @@ public:
     }
     AstType* operator()(const NegationType& ntv)
     {
+        if (!writing.insert(&ntv).second)
+            return cycle();
+
         AstArray<AstTypeOrPack> params;
         params.size = 1;
         params.data = static_cast<AstTypeOrPack*>(allocator->allocate(sizeof(AstTypeOrPack)));
         params.data[0] = AstTypeOrPack{Luau::visit(*this, ntv.ty->ty), nullptr};
+        writing.erase(&ntv);
 
         return allocator->alloc<AstTypeReference>(Location(), std::nullopt, AstName("negate"), std::nullopt, Location(), true, params);
     }
