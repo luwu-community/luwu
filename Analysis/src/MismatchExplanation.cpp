@@ -1959,6 +1959,8 @@ std::optional<MismatchExplanation> explainOnce(
         std::string subject = variable ? quoted(*variable) : "The given value";
         bool givenIsArray = nesting->first == Difference::Kind::ArrayOfExpected;
         explanation.reason = paragraph(arrayNestingSentence(subject, givenIsArray, variable));
+        if (variable && !givenIsArray)
+            explanation.wraps.push_back({"{ ", " }"});
         nameHeaderTypes(true);
         return explanation;
     }
