@@ -3252,8 +3252,7 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     }
     else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, ClassTypeofSpelling> ||
                        std::is_same_v<T, ScopedFieldPlacement> || std::is_same_v<T, SealedTraitImplemented> ||
-                       std::is_same_v<T, UnsharedTagComparison> ||
-                       std::is_same_v<T, ExpandingTraitEntry>)
+                       std::is_same_v<T, UnsharedTagComparison> || std::is_same_v<T, ExpandingTraitEntry>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)
