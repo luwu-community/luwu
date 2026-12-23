@@ -11,6 +11,7 @@ namespace Luau
 {
 class AstNode;
 class AstStatBlock;
+struct AstDestructurePattern;
 
 struct PrettyPrintResult
 {
@@ -27,6 +28,9 @@ std::string prettyPrint(AstStatBlock& block);
 std::string prettyPrint(AstStatBlock& block, const CstNodeMap& cstNodeMap);
 std::string prettyPrintWithTypes(AstStatBlock& block);
 std::string prettyPrintWithTypes(AstStatBlock& block, const CstNodeMap& cstNodeMap);
+
+// Luwu Destructuring (rfcs/destructuring.md): a pattern as written, with its name if it has one, without type annotations
+std::string toString(const AstDestructurePattern& pattern);
 
 // Only fails when parsing fails and we're not ignoring parse errors.
 PrettyPrintResult prettyPrint(std::string_view source, ParseOptions options = ParseOptions{}, bool withTypes = false, bool ignoreParseErrors = false);
