@@ -3943,7 +3943,8 @@ struct Compiler
     {
         static const char* const kFunctions[] = {
             "byte", "char", "find", "format", "gmatch", "gsub", "len", "lower", "match", "rep", "reverse", "sub", "upper", "split", "pack",
-            "packsize", "unpack", "trim", "trimstart", "trimend", "startswith", "endswith", "contains", "replace",
+            "packsize", "unpack", "trim", "trimstart", "trimend", "cutstart", "cutend", "startswith", "endswith", "contains",
+            "replace",
         };
 
         return isOneOf(name, kFunctions);
@@ -3953,7 +3954,8 @@ struct Compiler
     static bool returnsString(AstName name)
     {
         static const char* const kFunctions[] = {
-            "char", "format", "gsub", "lower", "rep", "reverse", "sub", "upper", "trim", "trimstart", "trimend", "replace",
+            "char", "format", "gsub", "lower", "rep", "reverse", "sub", "upper", "trim", "trimstart", "trimend", "cutstart", "cutend",
+            "replace",
         };
 
         return isOneOf(name, kFunctions);

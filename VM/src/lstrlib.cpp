@@ -1305,6 +1305,45 @@ static int str_trimend(lua_State* L)
     return trimEdges(L, /* fromStart */ false, /* fromEnd */ true);
 }
 
+// Removes one copy of the first needle that argument 1 starts (or ends) with. The first needle (argument 2) is required; the
+// rest are alternatives.
+static int cutEdge(lua_State* L, bool atEnd)
+{
+    size_t length;
+    const char* s = luaL_checklstring(L, 1, &length);
+    luaL_checkstring(L, 2);
+
+    // a trailing nil is an absent needle, like the trims' trailing nils
+    int top = lua_gettop(L);
+    while (top > 2 && lua_isnil(L, top))
+        top--;
+
+    for (int arg = 2; arg <= top; arg++)
+    {
+        size_t needleLength;
+        const char* needle = luaL_checklstring(L, arg, &needleLength);
+
+        if (needleLength > 0 && spanAtEdge(needle, needleLength, s, length, atEnd))
+        {
+            lua_pushlstring(L, atEnd ? s : s + needleLength, length - needleLength);
+            return 1;
+        }
+    }
+
+    lua_pushvalue(L, 1);
+    return 1;
+}
+
+static int str_cutstart(lua_State* L)
+{
+    return cutEdge(L, /* atEnd */ false);
+}
+
+static int str_cutend(lua_State* L)
+{
+    return cutEdge(L, /* atEnd */ true);
+}
+
 // Whether argument 1 passes the test for any needle. The first needle (argument 2) is required; the rest are
 // alternatives.
 static int testAnyNeedle(lua_State* L, NeedleTest test)
@@ -1391,6 +1430,8 @@ static const luaL_Reg strlibextensions[] = {
     {"trim", str_trim},
     {"trimstart", str_trimstart},
     {"trimend", str_trimend},
+    {"cutstart", str_cutstart},
+    {"cutend", str_cutend},
     {"startswith", str_startswith},
     {"endswith", str_endswith},
     {"contains", str_contains},
