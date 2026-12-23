@@ -8537,8 +8537,8 @@ private:
     }
 };
 
-// Luwu try expressions: a `try` that is a whole condition. An `Ok` and an `Err` are both truthy, so `if try f() then`
-// always runs its body and `if not try f() then` never does.
+// Luwu try expressions: reports a condition that is only a `try`. `if try f() then` always runs its
+// body because `Ok` and `Err` are both truthy.
 class LintTryTruthiness : AstVisitor
 {
 public:
@@ -8570,8 +8570,8 @@ private:
         return std::nullopt;
     }
 
-    // The source of `expr` when it's short, or nullopt. The message puts it in single quotes, so its strings get double
-    // ones.
+    // The source of `expr` when it's short, or nullopt. Its strings are written in double quotes because the message puts
+    // the code in single quotes.
     static std::optional<std::string> shortCode(AstExpr* expr)
     {
         std::string code = toString(expr);
@@ -8583,7 +8583,7 @@ private:
         return fits ? std::optional<std::string>(code) : std::nullopt;
     }
 
-    // `expr` on one line, with a long call's arguments cut (`read(...)`)
+    // `expr` on one line. The arguments of a long call become `...`, as in `read(...)`
     static std::string shown(AstExpr* expr)
     {
         if (std::optional<std::string> code = shortCode(expr))
