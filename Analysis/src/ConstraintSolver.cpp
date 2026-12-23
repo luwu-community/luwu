@@ -2128,6 +2128,19 @@ struct PendingTypeFunctionFinder : TypeOnceVisitor
     }
 };
 
+bool ConstraintSolver::mustWaitForArgument(const FunctionType& callee, TypePackId arguments, bool force) const
+{
+    return !force && callee.magic && callee.magic->unfilledArgument(arguments);
+}
+
+std::optional<TypeId> ConstraintSolver::magicSignature(const FunctionType& callee, TypePackId arguments)
+{
+    if (!callee.magic)
+        return std::nullopt;
+
+    return callee.magic->signatureFor(NotNull{this}, arguments);
+}
+
 bool ConstraintSolver::tryDispatch(const FunctionCallConstraint& c, NotNull<const Constraint> constraint, bool force)
 {
     TypeId fn = follow(c.fn);
@@ -2235,6 +2248,16 @@ bool ConstraintSolver::tryDispatch(const FunctionCallConstraint& c, NotNull<cons
     const FunctionType* ftv = get<FunctionType>(fn);
     if (ftv)
     {
+        // Luwu: the solver retries an unblocked constraint on every pass. A write to a table never unblocks a blocked one.
+        if (mustWaitForArgument(*ftv, argsPack, force))
+            return false;
+
+        if (std::optional<TypeId> signature = magicSignature(*ftv, argsPack))
+        {
+            fn = *signature;
+            ftv = get<FunctionType>(fn);
+        }
+
         if (ftv->magic && c.callSite)
         {
             usedMagic = ftv->magic->infer(MagicFunctionCallContext{NotNull{this}, constraint, NotNull{c.callSite}, c.argsPack, result});
@@ -2592,6 +2615,13 @@ bool ConstraintSolver::tryDispatch(const FunctionCheckConstraint& c, NotNull<con
 
     if (!ftv)
         return true;
+
+    // Luwu: a comparator's parameters get their types here. This constraint has to wait for the same argument as the call.
+    if (mustWaitForArgument(*ftv, argsPack, force))
+        return false;
+
+    if (std::optional<TypeId> signature = magicSignature(*ftv, argsPack))
+        ftv = get<FunctionType>(*signature);
 
     DenseHashMap<TypeId, TypeId> replacements{nullptr};
     DenseHashMap<TypePackId, TypePackId> replacementPacks{nullptr};
