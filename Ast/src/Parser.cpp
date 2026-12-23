@@ -3382,7 +3382,7 @@ bool Parser::classBodyLooksLikeStatement(const Location& classStart)
 
 // Luwu Traits (rfcs/classes/traits.md): the fix for `inherit(Animal)` or `inherit Animal` (`name`, after the `inherit` at
 // `start`) written first in a body whose header lists no traits: the trait moves into the header as `implements Animal`
-// (or `needs Animal`). Anything else between the header and the pattern would be lost, so then there's no fix.
+// (or `needs Animal`). There's no fix when code sits between the header and the pattern: one edit would delete it.
 void Parser::addListTraitFix(const Lexeme& name, const Location& start, bool parenthesized, const char* listKeyword)
 {
     if (!classBody || classBody->listsTraits)
@@ -3964,8 +3964,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         return -1;
     };
 
-    // Luwu Traits (rfcs/classes/traits.md): Parser::classBody, put back when the body ends, since a body can declare more
-    // classes
+    // Luwu Traits (rfcs/classes/traits.md): Parser::classBody for this body. A class body can declare more classes, and the
+    // guard puts back the outer body's context when the inner body ends.
     struct RestoreClassBody
     {
         std::optional<ClassBody>& slot;
