@@ -2236,6 +2236,12 @@ struct ErrorConverter
         return message;
     }
 
+    std::string operator()(const ExpandingTraitEntry& e) const
+    {
+        const char* verb = e.isTrait ? "need" : "implement";
+        return "'" + e.name + "' can't " + verb + " '" + e.entry + "': it would need an endless chain of types, each wrapping '" + e.param + "' deeper";
+    }
+
     std::string operator()(const LoopVariableMistake& e) const
     {
         return e.message;
@@ -2865,6 +2871,11 @@ bool MetamethodMissingSelf::operator==(const MetamethodMissingSelf& rhs) const
 bool ImpossiblePattern::operator==(const ImpossiblePattern& rhs) const
 {
     return value == rhs.value && className == rhs.className && *valueType == *rhs.valueType && missingTry == rhs.missingTry;
+}
+
+bool ExpandingTraitEntry::operator==(const ExpandingTraitEntry& rhs) const
+{
+    return name == rhs.name && isTrait == rhs.isTrait && entry == rhs.entry && param == rhs.param;
 }
 
 bool LoopVariableMistake::Fix::operator==(const Fix& rhs) const
@@ -3520,7 +3531,8 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     }
     else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, ClassTypeofSpelling> ||
                        std::is_same_v<T, ScopedFieldPlacement> || std::is_same_v<T, MetamethodMissingSelf> ||
-                       std::is_same_v<T, SealedTraitImplemented> || std::is_same_v<T, UnsharedTagComparison>)
+                       std::is_same_v<T, ExpandingTraitEntry> || std::is_same_v<T, SealedTraitImplemented> ||
+                       std::is_same_v<T, UnsharedTagComparison>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)

@@ -251,8 +251,6 @@ static void errorToString(std::ostream& stream, const T& err)
     else if constexpr (std::is_same_v<T, InconsistentReturn>)
         stream << "InconsistentReturn { otherReturns = " << err.otherReturns << ", othersReturn = " << toString(err.othersReturn)
                << ", returned = " << toString(err.returned) << " }";
-    else if constexpr (std::is_same_v<T, DocSyntaxError>)
-        stream << "DocSyntaxError { " << err.message << " }";
     else if constexpr (std::is_same_v<T, PositionalDestructuring>)
         stream << "PositionalDestructuring { className = " << err.className << ", position = " << err.position << " }";
     else if constexpr (std::is_same_v<T, ClassTypeofSpelling>)
@@ -264,6 +262,10 @@ static void errorToString(std::ostream& stream, const T& err)
     else if constexpr (std::is_same_v<T, ImpossiblePattern>)
         stream << "ImpossiblePattern { value = " << err.value << ", className = " << err.className
                << ", valueType = " << toString(err.valueType) << " }";
+    else if constexpr (std::is_same_v<T, ExpandingTraitEntry>)
+        stream << "ExpandingTraitEntry { name = " << err.name << ", entry = " << err.entry << ", param = " << err.param << " }";
+    else if constexpr (std::is_same_v<T, DocSyntaxError>)
+        stream << "DocSyntaxError { " << err.message << " }";
     else if constexpr (std::is_same_v<T, LoopVariableMistake>)
         stream << "LoopVariableMistake { " << err.message << " }";
     else if constexpr (std::is_same_v<T, UnsharedTagComparison>)
