@@ -33,10 +33,15 @@ static const uint32_t kPayloadField = LBC_CLASSMEMBER_CONST;
 
 // The first field of a `Some`, `Ok` or `Err`
 static const int kPayload = 0;
+// The flags of an `Err`'s module and traceback. They make every read call luaR_checkobjectread.
+static const uint32_t kWrittenOnReadField = LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_UNREADABLE;
+
 // `Err`'s position fields, after its error
 static const int kErrModule = 1;
 static const int kErrLine = 2;
 static const int kErrTraceback = 3;
+// The fields of an `Err`. One that `try` made has its saved frames after them (luaR_newcaughterr).
+static const int kErrFields = 4;
 
 template<LuwuBuiltinClass Kind>
 static LuauObject* checkpayload(lua_State* L, const char* method)
@@ -75,18 +80,63 @@ LuauObject* luaR_newpayload(lua_State* L, LuwuBuiltinClass kind, const TValue* v
     return object;
 }
 
+LuauObject* luaR_newcaughterr(lua_State* L, const TValue* error, int levels)
+{
+    LuauClass* classdef = builtinclass(L, LUWU_BUILTIN_ERR);
+    if (!classdef)
+        return NULL;
+
+    LUAU_ASSERT(classdef->numberofinstancemembers == uint32_t(kErrFields));
+    uint32_t nummembers = uint32_t(kErrFields + luaG_savedframecount(levels));
+    LuauObject* object = luaM_newgco(L, LuauObject, luaR_objectsize(nummembers), L->activememcat);
+    luaC_init(L, object, LUA_TOBJECT);
+    object->storagekind = LUAR_STORAGE_NONE;
+    object->lclass = classdef;
+    object->numberofmembers = nummembers;
+
+    // Until luaR_writeerrorigin runs, `module` holds the frame that raised the error and `traceback` the number of frames
+    TValue* members = luaR_members(object);
+    setobj(L, &members[kPayload], error);
+    int line = luaG_saveraisingframe(L, &members[kErrModule]);
+    setnilvalue(&members[kErrLine]);
+    if (line > 0)
+        setnvalue(&members[kErrLine], line);
+    setnvalue(&members[kErrTraceback], levels);
+    luaG_saveframes(L, levels, &members[kErrFields]);
+    return object;
+}
+
+void luaR_writeerrorigin(lua_State* L, LuauObject* object)
+{
+    TValue* members = luaR_members(object);
+    bool isErr = object->lclass == builtinclass(L, LUWU_BUILTIN_ERR);
+    bool unwritten = isErr && object->numberofmembers > uint32_t(kErrFields) && ttisnumber(&members[kErrTraceback]);
+    if (!unwritten)
+        return;
+
+    TString* traceback = luaG_savedtraceback(L, &members[kErrFields], int(nvalue(&members[kErrTraceback])));
+    TString* module = luaG_savedmodule(L, &members[kErrModule]);
+
+    setsvalue(L, &members[kErrTraceback], traceback);
+    luaC_barrier(L, object, &members[kErrTraceback]);
+    setnilvalue(&members[kErrModule]);
+    if (module)
+    {
+        setsvalue(L, &members[kErrModule], module);
+        luaC_barrier(L, object, &members[kErrModule]);
+    }
+}
+
 void luaR_wrapresult(lua_State* L, StkId ra, bool caught)
 {
-    LuauObject* result = luaR_newpayload(L, caught ? LUWU_BUILTIN_ERR : LUWU_BUILTIN_OK, ra);
-    if (caught)
+    if (caught && !ttisnil(ra + 1))
     {
-        // the module, line and traceback fields follow the payload; a new object needs no barrier
-        LUAU_ASSERT(result->numberofmembers >= kPayload + 4);
-        TValue* members = luaR_members(result);
-        for (int i = 1; i <= 3; i++)
-            setobj(L, &members[kPayload + i], ra + i);
+        LUAU_ASSERT(ttisobject(ra + 1) && objectvalue(ra + 1)->lclass == builtinclass(L, LUWU_BUILTIN_ERR));
+        setobj2s(L, ra, ra + 1);
+        return;
     }
 
+    LuauObject* result = luaR_newpayload(L, caught ? LUWU_BUILTIN_ERR : LUWU_BUILTIN_OK, ra);
     setobjectvalue(L, ra, result);
 }
 
@@ -147,6 +197,7 @@ static int payloadtostring(lua_State* L)
 
     if (Kind == LUWU_BUILTIN_ERR)
     {
+        luaR_writeerrorigin(L, holder);
         const TValue* members = luaR_members(holder);
         if (ttisstring(&members[kErrModule]))
         {
@@ -248,9 +299,9 @@ static const luaR_NativeMember kOkMembers[] = {
 
 static const luaR_NativeMember kErrMembers[] = {
     {"error", NULL, kPayloadField},
-    {"module", NULL, kPayloadField},
+    {"module", NULL, kWrittenOnReadField},
     {"line", NULL, kPayloadField},
-    {"traceback", NULL, kPayloadField},
+    {"traceback", NULL, kWrittenOnReadField},
     {"ok", errok, 0, nonefast},
     {"expect", errexpect, 0},
     {"err", errerr, 0, payloadgetfast},

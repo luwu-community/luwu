@@ -5231,6 +5231,7 @@ TEST_CASE("TryExpressions")
     runConformance("try_variants.luwu");
     runConformance("try_inlined.luwu");
     runConformance("try_errors.luwu");
+    runConformance("try_traceback.luwu");
     runConformance(
         "try_raise_by_return.luwu",
         [](lua_State* L)

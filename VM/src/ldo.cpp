@@ -970,8 +970,8 @@ static const LuauTryRange* findtryrange(Proto* p, int pc)
     return NULL;
 }
 
-// Resumes ci at the range's handler, with the error and where it was raised in the handler's registers. A native frame
-// stays native: the run's next luau_execute enters its code at the handler.
+// Puts the error and the `Err` for it in the handler's registers and resumes ci at the range's handler. A frame running
+// native code keeps running native code because the run's next luau_execute enters it at the handler.
 static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, const TryRun& run)
 {
     // Luwu structured runtime errors: a recorded error becomes an object of its variant, or its message when the result
@@ -989,23 +989,11 @@ static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, c
         }
     }
 
-    // where the error was raised, read while the frames that raised it are still there
-    TString* module = NULL;
-    int line = 0;
-    lua_Debug ar;
-    for (int level = 0; lua_getinfo(L, level, "sl", &ar); ++level)
-    {
-        if (strcmp(ar.what, "C") != 0)
-        {
-            module = luaS_new(L, ar.short_src);
-            line = ar.currentline;
-            break;
-        }
-    }
-    TString* traceback = luaG_traceback(L, int(L->ci - ci) + 1);
-
     TValue error;
     setobj(L, &error, L->top - 1);
+
+    // made while the frames that raised the error are still there
+    LuauObject* err = range.needserr ? luaR_newcaughterr(L, &error, int(L->ci - ci) + 1) : NULL;
 
     StkId target = ci->base + range.target;
     luaF_close(L, target);
@@ -1021,21 +1009,12 @@ static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, c
     L->top = ci->top;
 
     // the rest of the range's registers can be half written, and the GC is about to traverse them
-    for (StkId reg = target + 4; reg < L->top; reg++)
+    for (StkId reg = target + 1; reg < L->top; reg++)
         setnilvalue(reg);
 
     setobj2s(L, target, &error);
-    setnilvalue(target + 1);
-    setnilvalue(target + 2);
-    if (module)
-    {
-        setsvalue(L, target + 1, module);
-    }
-    if (line > 0)
-    {
-        setnvalue(target + 2, line);
-    }
-    setsvalue(L, target + 3, traceback);
+    if (err)
+        setobjectvalue(L, target + 1, err);
 
     ci->savedpc = clvalue(ci->func)->l.p->code + range.handlerpc;
 

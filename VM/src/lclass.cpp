@@ -207,7 +207,7 @@ static void luaR_noteaccessflags(LuauClass* classdef, uint32_t off)
     bool objectsonly = (flags & (LBC_CLASSMEMBER_ONVALUE | LBC_CLASSMEMBER_OBJECTS)) == LBC_CLASSMEMBER_OBJECTS;
     bool notonvalue = off >= classdef->numberofinstancemembers && objectsonly;
 
-    classdef->hasprivatemembers |= (flags & LBC_CLASSMEMBER_PRIVATE) != 0 || notonvalue;
+    classdef->hasprivatemembers |= (flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0 || notonvalue;
     classdef->hasconstmembers |= (flags & LBC_CLASSMEMBER_CONST) != 0;
 }
 
@@ -399,7 +399,9 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* c
 {
     // deviaze: unlike upstream, we reject all user code calls to __init. We may relax this if a usecase appears later.
     // (.__init reinits open huge cans of soundness holes around const and private ownership laundering)
-    if (LUAU_UNLIKELY((classdef->memberflags[offset] & LBC_CLASSMEMBER_UNREADABLE) != 0))
+    // The fields of an `Err` have the bit too, and anything may read them (luaR_checkobjectread).
+    bool unreadable = (classdef->memberflags[offset] & LBC_CLASSMEMBER_UNREADABLE) != 0;
+    if (LUAU_UNLIKELY(unreadable && (classdef->istrait || offset == classdef->initoffset)))
     {
         // Luwu Traits (rfcs/classes/traits.md): the members of a trait that can't be read through it (see luaR_sealclassshape)
         if (classdef->istrait)
@@ -447,6 +449,12 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* c
     }
 
     luaR_checkprivatemember(L, key, classdef, cl, offset);
+}
+
+void luaR_checkobjectread(lua_State* L, const TValue* key, LuauObject* object, const Closure* cl, uint32_t offset)
+{
+    luaR_checkprivateaccess(L, key, object->lclass, cl, offset);
+    luaR_writeerrorigin(L, object);
 }
 
 static bool luaR_isdeclaredin(const LuauClass* classdef, const LuauClass* outer);

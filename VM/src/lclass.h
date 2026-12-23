@@ -269,6 +269,28 @@ LUAU_FORCEINLINE void luaR_checkprivateaccessfast(
     }
 }
 
+// luaR_checkprivateaccess for a read of `object`'s member at `offset`. Luwu try expressions: reading where an `Err`'s error
+// was raised writes those fields first (luaR_writeerrorigin).
+LUAI_FUNC void luaR_checkobjectread(lua_State* L, const TValue* key, LuauObject* object, const Closure* cl, uint32_t offset);
+
+// luaR_checkprivateaccessfast for a read of `object`'s member at `offset`. Read the member after it, not before.
+LUAU_FORCEINLINE void luaR_checkobjectreadfast(
+    lua_State* L,
+    const TValue* key,
+    LuauObject* object,
+    const Closure* cl,
+    uint32_t offset,
+    const Instruction* pc = NULL
+)
+{
+    if (LUAU_UNLIKELY((object->lclass->memberflags[offset] & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0))
+    {
+        if (pc)
+            L->ci->savedpc = pc;
+        luaR_checkobjectread(L, key, object, cl, offset);
+    }
+}
+
 /**
  * Luwu Traits (rfcs/classes/traits.md): gives `trait` its copies of the `inherit(traits)` members of every trait it needs,
  * directly or through others: a function copied for `trait`, and any other value as it is (LuauClass::fromtraits). Runs
@@ -555,8 +577,17 @@ LUAI_FUNC int luaR_fieldsinit(lua_State* L);
 // library isn't open.
 LUAI_FUNC LuauObject* luaR_newpayload(lua_State* L, LuwuBuiltinClass kind, const TValue* value);
 
-// Luwu try expressions: LOP_WRAPRESULT. Replaces the value in `ra` with an `Ok` holding it, or with `caught` an `Err`
-// holding the error in `ra` and where it was raised in `ra + 1` to `ra + 3`. Doesn't run the collector.
+// Luwu try expressions: makes the `Err` for `error` while the top `levels` frames are raising it. The `Err` keeps the
+// function and line of each frame until luaR_writeerrorigin turns those into its text fields. Gives NULL when the result library
+// isn't open. Doesn't run the collector.
+LUAI_FUNC LuauObject* luaR_newcaughterr(lua_State* L, const TValue* error, int levels);
+
+// Luwu try expressions: writes the `module` and `traceback` of an `Err` from its saved frames, unless they're written
+// already. Does nothing for any other object. Call it before reading those fields. Doesn't run the collector.
+LUAI_FUNC void luaR_writeerrorigin(lua_State* L, LuauObject* object);
+
+// Luwu try expressions: LOP_WRAPRESULT. Replaces the value in `ra` with an `Ok` holding it, or with `caught` the `Err` in
+// `ra + 1`. When that's nil, it's a new `Err` holding the error in `ra`. Doesn't run the collector.
 LUAI_FUNC void luaR_wrapresult(lua_State* L, StkId ra, bool caught);
 
 // Luwu try expressions: the value a `Some`, `Ok` or `Err` holds, or NULL for any other value

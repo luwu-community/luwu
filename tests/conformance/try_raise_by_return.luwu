@@ -18,7 +18,8 @@ check("the C function itself", function()
 end)
 
 check("module, line and traceback", function()
-    local function fail()
+    -- the varargs keep it from being inlined
+    local function fail(...: unknown)
         error("message", 0)
     end
     local function outer()
