@@ -2334,24 +2334,27 @@ SubtypingResult Subtyping::isCovariantWith(
     // Here the machinery *is* available, so compare the arguments properly. A nominal's type
     // parameters are invariant, so this is equivalence, not subtyping -- `Exception<string>` still
     // has nothing to do with `Exception<number>`.
-    if (FFlag::LuwuGenericNominals && subExternType->name == superExternType->name &&
-        subExternType->definitionModuleName == superExternType->definitionModuleName &&
-        subExternType->definitionLocation == superExternType->definitionLocation &&
-        subExternType->instantiatedTypeParams.size() == superExternType->instantiatedTypeParams.size() &&
-        subExternType->instantiatedTypePackParams.size() == superExternType->instantiatedTypePackParams.size() &&
-        (!subExternType->instantiatedTypeParams.empty() || !subExternType->instantiatedTypePackParams.empty()))
+    //
+    // The arguments compared are those of the supertype with `superExternType`'s declaration: a `T4<number>` is a
+    // `T3<{number}>` when `trait T4<X> needs T3<{X}>`.
+    const ExternType* matched = nullptr;
+    if (FFlag::LuwuGenericNominals && (!superExternType->instantiatedTypeParams.empty() || !superExternType->instantiatedTypePackParams.empty()))
+        matched = findNominalSupertype(subExternType, superExternType);
+
+    if (matched && matched->instantiatedTypeParams.size() == superExternType->instantiatedTypeParams.size() &&
+        matched->instantiatedTypePackParams.size() == superExternType->instantiatedTypePackParams.size())
     {
         SubtypingResult result{true};
         bool anyUnsuppressedMismatch = false;
 
         // Luwu bundles: a bundle can't be changed, so its positions are covariant: `.("torch", number)` is an
         // `.(ItemId, number)`
-        const ExternType* declared = subExternType->genericTemplate ? get<ExternType>(follow(*subExternType->genericTemplate)) : nullptr;
+        const ExternType* declared = matched->genericTemplate ? get<ExternType>(follow(*matched->genericTemplate)) : nullptr;
         bool covariant = declared && declared->printsAsBundle;
 
-        for (size_t i = 0; i < subExternType->instantiatedTypeParams.size(); ++i)
+        for (size_t i = 0; i < matched->instantiatedTypeParams.size(); ++i)
         {
-            TypeId subArg = follow(subExternType->instantiatedTypeParams[i]);
+            TypeId subArg = follow(matched->instantiatedTypeParams[i]);
             TypeId superArg = follow(superExternType->instantiatedTypeParams[i]);
             SubtypingResult argResult = covariant ? isCovariantWith(env, subArg, superArg, scope) : isInvariantWith(env, subArg, superArg, scope);
             // An argument that's an error type was reported where it was written (`.(Nope)`). The normalizer, which
@@ -2362,9 +2365,9 @@ SubtypingResult Subtyping::isCovariantWith(
             result.andAlso(std::move(argResult));
         }
 
-        for (size_t i = 0; i < subExternType->instantiatedTypePackParams.size(); ++i)
+        for (size_t i = 0; i < matched->instantiatedTypePackParams.size(); ++i)
         {
-            TypePackId subArg = follow(subExternType->instantiatedTypePackParams[i]);
+            TypePackId subArg = follow(matched->instantiatedTypePackParams[i]);
             TypePackId superArg = follow(superExternType->instantiatedTypePackParams[i]);
             SubtypingResult argResult = covariant ? isCovariantWith(env, subArg, superArg, scope) : isInvariantWith(env, subArg, superArg, scope);
             if (containsErrorType(superArg))
