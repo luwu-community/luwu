@@ -262,6 +262,7 @@ private:
 
     // Reports an attribute written as `@...` in a Luau or Lua module on a position upstream can't parse attributes on.
     void checkAttributeLanguage(const Location& location, const char* attributeName, bool hasArguments, AstAttr::Context context);
+    void addCommentAttributeFix(const Location& location);
 
     // attributes local function Name funcbody
     // attributes function funcname funcbody
@@ -562,6 +563,7 @@ private:
 
     // stringinterp ::= <INTERP_BEGIN> exp {<INTERP_MID> exp} <INTERP_END>
     AstExpr* parseInterpString();
+    AstExpr* parseInterpDoubleBrace(const Location& location);
 
     // TypeInstantiation ::= `<' `<' [TypeList] `>' `>'
     AstArray<AstTypeOrPack> parseTypeInstantiationExpr(CstTypeInstantiation* cstNodeOut = nullptr, Location* endLocationOut = nullptr);
@@ -663,6 +665,13 @@ private:
     // Luwu: an error with a note at `noteLocation` (ParseError::Note)
     void reportWithNote(const Location& location, const Location& noteLocation, const std::string& noteMessage, const char* format, ...)
         LUAU_PRINTF_ATTR(5, 6);
+    void addFixToReported(const Location& location, ParseError::Fix fix);
+    // Luwu: attaches a fix that writes `replacement` over the code at `range`, titled "Replace 'x' with 'y'", "Insert 'y'" or
+    // "Remove 'x'". Removed code takes the spaces around it, and words that would touch are kept apart.
+    void addEditToReported(const Location& location, const Location& range, std::string replacement);
+    // Luwu: the source code at `location`. It counts lines, so call it only for errors.
+    std::string sourceAt(const Location& location) const;
+    void addConfusableFix();
 
     void reportNameError(const char* context);
 
@@ -893,6 +902,8 @@ private:
     };
 
     std::vector<ParseError> parseErrors;
+    // Luwu: whether the last report was left out because the error before it is at the same location
+    bool skippedReport = false;
 
     std::vector<unsigned int> matchRecoveryStopOnToken;
 

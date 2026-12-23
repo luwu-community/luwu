@@ -2341,9 +2341,31 @@ local c: typeof(Cat) = Cat
 )");
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
-    auto err = get<GenericError>(result.errors[0]);
+    auto err = get<ClassTypeofSpelling>(result.errors[0]);
     REQUIRE(err);
-    CHECK_EQ("Use 'class<Cat>' instead of 'typeof(Cat)' to get the class of 'Cat'", err->message);
+    CHECK_EQ("Cat", err->className);
+    CHECK_EQ("typeof(Cat)", err->written);
+    CHECK(err->nameable);
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "typeof_of_a_trait_value_suggests_the_trait_type")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+trait Named
+end
+
+local t: typeof(Named) = Named
+)");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    auto err = get<ClassTypeofSpelling>(result.errors[0]);
+    REQUIRE(err);
+    CHECK_EQ("Named", err->className);
+    CHECK_EQ("typeof(Named)", err->written);
+    CHECK(err->isTrait);
+    CHECK(err->nameable);
 }
 
 TEST_CASE_FIXTURE(ClassesFixture, "typeof_of_an_object_is_still_allowed")
@@ -6973,10 +6995,19 @@ TEST_CASE_FIXTURE(ClassesFixture, "scoped_value_placements_are_checked")
     LUAU_REQUIRE_ERROR_COUNT(3, result);
     CHECK_EQ(result.errors[0].location.begin.line, 14);
     CHECK(toString(result.errors[0]).find("'Animal.items' must be a field of each object") != std::string::npos);
+    const ScopedFieldPlacement* items = get<ScopedFieldPlacement>(result.errors[0]);
+    REQUIRE(items);
+    CHECK(items->placement == AstClassMemberPlacement::Default);
     CHECK_EQ(result.errors[1].location.begin.line, 15);
     CHECK(toString(result.errors[1]).find("'Animal.kind' must be shared") != std::string::npos);
+    const ScopedFieldPlacement* kind = get<ScopedFieldPlacement>(result.errors[1]);
+    REQUIRE(kind);
+    CHECK(kind->placement == AstClassMemberPlacement::Shared);
     CHECK_EQ(result.errors[2].location.begin.line, 16);
     CHECK(toString(result.errors[2]).find("'Animal.registry' must be static") != std::string::npos);
+    const ScopedFieldPlacement* registry = get<ScopedFieldPlacement>(result.errors[2]);
+    REQUIRE(registry);
+    CHECK(registry->placement == AstClassMemberPlacement::Static);
 
     const char* typed = "trait Animal\n"
                         "    scoped shared kind = \"animal\"\n"
