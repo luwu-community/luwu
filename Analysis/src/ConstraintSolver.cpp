@@ -3636,14 +3636,14 @@ bool ConstraintSolver::tryDispatchIterableTable(TypeId iteratorTy, const Iterabl
         // Luwu: the same goes for an unsealed table that another unsolved constraint can still change. `t = {}` then
         // `table.insert(t, { ... })` gives `t` its indexer only when that call is solved, and the call waits for its
         // argument's expected type first. Upstream iterates `t` before that and binds the loop's variables to the error
-        // type, which then hides every mistake made with them.
+        // type. Every mistake made with those variables is then hidden.
         if (iteratorTable->state == TableState::Unsealed && !force && hasUnresolvedConstraints(iteratorTy))
             return block(iteratorTy, constraint);
 
         // Luwu: once nothing else can change it, an unsealed table whose element type is still free holds exactly what
         // was put in it: the free type's lower bound. Settle the element type there, as `t[#t + 1] = v` does. Left free,
-        // the uses of the loop's variables become its upper bounds instead, so `for _, e in t do e.x end` decided what
-        // `t` held and reported the mismatch at the `table.insert` that put the real value in.
+        // the uses of the loop's variables become its upper bounds instead. `for _, e in t do e.x end` then decided what
+        // `t` held. The mismatch was reported at the `table.insert` that put the real value in.
         if (iteratorTable->state == TableState::Unsealed && !force && iteratorTable->indexer)
         {
             TypeId element = follow(iteratorTable->indexer->indexResultType);
@@ -3658,8 +3658,8 @@ bool ConstraintSolver::tryDispatchIterableTable(TypeId iteratorTy, const Iterabl
             std::vector<TypeId> expectedVariables;
             // Add an intersection ReduceConstraint for the indexer result type to denote it can't be nil
             // Luwu: `refine`, not `intersect`, from upstream 0.734 (`LuauIterableConstraintMutatesIterator`). `intersect` can't
-            // reduce over a generic, so iterating a `{ T }` left the value as an unreduced `intersect<T, ~nil>`, and
-            // `table.insert(t, value)` reported a generic bounds mismatch with an empty lower bound.
+            // reduce over a generic. Iterating a `{ T }` therefore left the value as an unreduced `intersect<T, ~nil>`.
+            // The error was a generic bounds mismatch with an empty lower bound at `table.insert(t, value)`.
             const TypeId intersectionWithNotNil = arena->addTypeFunction(
                 builtinTypes->typeFunctions->refineFunc, {iteratorTable->indexer->indexResultType, builtinTypes->notNilType}
             );
