@@ -428,6 +428,11 @@ typedef struct Proto
     // additionally requires the closure to be the class's `__init`.
     struct LuauClass* ownerclass;
 
+    // Luwu Traits (rfcs/classes/traits.md): the trait function's proto that this proto is a class's copy of, or NULL for
+    // any other proto. Copies of one trait function count as one metamethod when two values are compared
+    // (samemetamethod in lvmutils.cpp). It is GC-marked in traverseproto.
+    struct Proto* traitorigin;
+
     GCObject* gclist;
 
     int sizecode;
