@@ -6480,11 +6480,11 @@ TEST_CASE_FIXTURE(Fixture, "inherit_pattern_errors")
     CHECK_EQ(parse("trait T inherit(own) function f(self) end end")->body.size, 1);
 
     // `inherit(...)` mistaken for inheritance or a parameter list, joined wrongly, or written without its parentheses
-    const std::string onlyPlacements = " The 'inherit' modifier only accepts one or more placement words 'own', 'classes', 'objects' or 'traits' "
-                                       "separated by '&'";
-    matchParseError("trait T inherit(Animal) x = 1 end", "Did you mean 'T needs Animal'?" + onlyPlacements);
-    matchParseError("class Cat inherit(Animal)\n x = 1\n end", "Did you mean 'Cat implements Animal'?" + onlyPlacements);
-    matchParseError("class Cat\n inherit Animal\n x = 1\n end", "Did you mean 'Cat implements Animal'?" + onlyPlacements);
+    const std::string placementWords = " one or more placement words 'own', 'classes', 'objects' or 'traits' separated by '&'";
+    matchParseError("trait T inherit(Animal) x = 1 end", "Did you mean 'T needs Animal'? The 'inherit' modifier only accepts" + placementWords);
+    const std::string inClass = "Did you mean 'Cat implements Animal'? The 'inherit' modifier is only for traits and enums and accepts" + placementWords;
+    matchParseError("class Cat inherit(Animal)\n x = 1\n end", inClass);
+    matchParseError("class Cat\n inherit Animal\n x = 1\n end", inClass);
 
     // the fix moves the trait into the header when nothing else is between them
     checkParseFix(

@@ -3198,11 +3198,12 @@ AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
                 // prose: user's wording
                 report(
                     current.location,
-                    "Did you mean '%s %s %s'? The 'inherit' modifier only accepts one or more placement words 'own', 'classes', 'objects' or "
-                    "'traits' separated by '&'",
+                    "Did you mean '%s %s %s'? The 'inherit' modifier %s one or more placement words 'own', 'classes', 'objects' or 'traits' "
+                    "separated by '&'",
                     declarationName,
                     listKeyword,
-                    current.name
+                    current.name,
+                    isTrait ? "only accepts" : "is only for traits and enums and accepts"
                 );
                 addListTraitFix(current, start, open.has_value(), listKeyword);
             }
