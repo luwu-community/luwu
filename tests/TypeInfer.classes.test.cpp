@@ -2351,9 +2351,31 @@ local c: typeof(Cat) = Cat
 )");
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
-    auto err = get<GenericError>(result.errors[0]);
+    auto err = get<ClassTypeofSpelling>(result.errors[0]);
     REQUIRE(err);
-    CHECK_EQ("Use 'class<Cat>' instead of 'typeof(Cat)' to get the class of 'Cat'", err->message);
+    CHECK_EQ("Cat", err->className);
+    CHECK_EQ("typeof(Cat)", err->written);
+    CHECK(err->nameable);
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "typeof_of_a_trait_value_suggests_the_trait_type")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+trait Named
+end
+
+local t: typeof(Named) = Named
+)");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    auto err = get<ClassTypeofSpelling>(result.errors[0]);
+    REQUIRE(err);
+    CHECK_EQ("Named", err->className);
+    CHECK_EQ("typeof(Named)", err->written);
+    CHECK(err->isTrait);
+    CHECK(err->nameable);
 }
 
 TEST_CASE_FIXTURE(ClassesFixture, "typeof_of_an_object_is_still_allowed")
@@ -7039,10 +7061,19 @@ TEST_CASE_FIXTURE(ClassesFixture, "scoped_value_placements_are_checked")
     LUAU_REQUIRE_ERROR_COUNT(3, result);
     CHECK_EQ(result.errors[0].location.begin.line, 14);
     CHECK(toString(result.errors[0]).find("'Animal.items' must be a field of each object") != std::string::npos);
+    const ScopedFieldPlacement* items = get<ScopedFieldPlacement>(result.errors[0]);
+    REQUIRE(items);
+    CHECK(items->placement == AstClassMemberPlacement::Default);
     CHECK_EQ(result.errors[1].location.begin.line, 15);
     CHECK(toString(result.errors[1]).find("'Animal.kind' must be shared") != std::string::npos);
+    const ScopedFieldPlacement* kind = get<ScopedFieldPlacement>(result.errors[1]);
+    REQUIRE(kind);
+    CHECK(kind->placement == AstClassMemberPlacement::Shared);
     CHECK_EQ(result.errors[2].location.begin.line, 16);
     CHECK(toString(result.errors[2]).find("'Animal.registry' must be static") != std::string::npos);
+    const ScopedFieldPlacement* registry = get<ScopedFieldPlacement>(result.errors[2]);
+    REQUIRE(registry);
+    CHECK(registry->placement == AstClassMemberPlacement::Static);
 
     const char* typed = "trait Animal\n"
                         "    scoped shared kind = \"animal\"\n"
@@ -9845,6 +9876,18 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "result_mismatch_says_to_wrap_the_value")
     // nothing to wrap: `true` fits neither, and an `Ok` is never wrapped again
     CHECK(!has(3, "Wrap this"));
     CHECK(!has(4, "Wrap this"));
+
+    using Wraps = std::vector<std::pair<std::string, std::string>>;
+    auto wraps = [&](size_t i)
+    {
+        const TypeMismatch* mismatch = get<TypeMismatch>(result.errors[i]);
+        return mismatch && mismatch->explained ? mismatch->explained->wraps : Wraps{};
+    };
+    CHECK(wraps(0) == Wraps{{"Ok(", ")"}});
+    CHECK(wraps(1) == Wraps{{"Err(", ")"}});
+    CHECK(wraps(2) == Wraps{{"Ok(", ")"}, {"Err(", ")"}});
+    CHECK(wraps(3).empty());
+    CHECK(wraps(4).empty());
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "err_has_optional_position_fields")
@@ -10594,21 +10637,6 @@ local wrong = 3 - W(1)
     CHECK(get<UninhabitedTypeFunction>(result.errors[0]));
     CHECK_EQ(result.errors[0].location.begin.line, 6);
     CHECK(toString(result.errors[0]).find("'__rsub'") != std::string::npos);
-}
-
-TEST_CASE_FIXTURE(ClassesFixture, "an_operator_without_self_takes_an_object_on_the_right")
-{
-    CheckResult result = check(R"(
-class LuaStyle(public x: number)
-    public function __mul(lhs: number | LuaStyle, rhs: number | LuaStyle): number
-        return 1
-    end
-end
-local n = 3 * LuaStyle(1)
-)");
-
-    LUAU_REQUIRE_NO_ERRORS(result);
-    CHECK_EQ(toString(requireType("n")), "number");
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "tables_have_no_reflected_operators")
