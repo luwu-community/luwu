@@ -153,12 +153,12 @@ tag class Meters(value: number)
         return Meters(self.value + other.value)
     end
 
-    function __add(a: Meters, b: Meters): Meters
-        return Meters(a.value + b.value)
+    function __add(self, other: Meters): Meters
+        return Meters(self.value + other.value)
     end
 
-    function __lt(a: Meters, b: Meters): boolean
-        return a.value < b.value
+    function __lt(self, other: Meters): boolean
+        return self.value < other.value
     end
 
     function __tostring(self): string

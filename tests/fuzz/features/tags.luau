@@ -20,8 +20,8 @@ tag class FzMeters(value: number)
         return FzMeters((self.value + other.value) % 9973)
     end
 
-    function __add(a: FzMeters, b: FzMeters): FzMeters
-        return FzMeters((a.value * 2 + b.value) % 9973)
+    function __add(self, other: FzMeters): FzMeters
+        return FzMeters((self.value * 2 + other.value) % 9973)
     end
 end
 ]====]
