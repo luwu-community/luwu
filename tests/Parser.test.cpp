@@ -6483,9 +6483,18 @@ TEST_CASE_FIXTURE(Fixture, "inherit_pattern_errors")
     // `inherit(...)` mistaken for inheritance or a parameter list, joined wrongly, or written without its parentheses
     const std::string placementWords = " one or more placement words 'own', 'classes', 'objects' or 'traits' separated by '&'";
     matchParseError("trait T inherit(Animal) x = 1 end", "Did you mean 'T needs Animal'? The 'inherit' modifier only accepts" + placementWords);
-    const std::string inClass = "Did you mean 'Cat implements Animal'? The 'inherit' modifier is only for traits and enums and accepts" + placementWords;
+    const std::string inClass = "Did you mean 'Cat implements Animal'? The 'inherit' modifier is mostly for traits and enums and accepts" + placementWords;
     matchParseError("class Cat inherit(Animal)\n x = 1\n end", inClass);
     matchParseError("class Cat\n inherit Animal\n x = 1\n end", inClass);
+
+    // static analysis adds help on what the placement words mean
+    ParseOptions analysis;
+    analysis.analysisErrors = true;
+    ParseResult helped = tryParse("class Cat inherit(Animal)\n x = 1\n end", analysis);
+    REQUIRE(!helped.errors.empty());
+    const std::string& helpedMessage = helped.errors[0].getMessage();
+    CHECK(helpedMessage.rfind(inClass + "\n\nHelp (Placement words):\n", 0) == 0);
+    CHECK(helpedMessage.find("after 'implements' in its header") != std::string::npos);
 
     // the fix moves the trait into the header when only whitespace separates the header and the pattern
     checkParseFix(
