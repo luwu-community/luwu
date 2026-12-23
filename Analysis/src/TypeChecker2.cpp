@@ -4709,10 +4709,8 @@ void TypeChecker2::reportClassTypeofSpelling(AstTypeTypeof* ty, const std::strin
     std::optional<TypeFun> named = scope ? scope->lookupType(className) : std::nullopt;
     const bool nameable = named && follow(named->type) == follow(objectTy);
 
-    const std::string typeofText = "'typeof(" + spellNameExpr(ty->expr).value_or("...") + ")'";
-    const std::string classText = nameable ? "'class<" + className + ">'" : "'class<T>', where T is the type of '" + className + "' objects,";
-
-    reportError(GenericError{"Use " + classText + " instead of " + typeofText + " to get the class of '" + className + "'"}, ty->location);
+    std::string written = "typeof(" + spellNameExpr(ty->expr).value_or("...") + ")";
+    reportError(ClassTypeofSpelling{className, std::move(written), nameable}, ty->location);
 }
 
 void TypeChecker2::visit(AstTypeTypeof* ty)
