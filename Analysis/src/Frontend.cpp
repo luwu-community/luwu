@@ -1276,7 +1276,7 @@ void Frontend::checkBuildQueueItem(BuildQueueItem& item)
     ErrorVec parseErrors;
 
     for (const ParseError& pe : sourceModule.parseErrors)
-        parseErrors.emplace_back(pe.getLocation(), moduleInfo.name, SyntaxError{pe.what()});
+        parseErrors.emplace_back(pe.getLocation(), moduleInfo.name, SyntaxError{pe.what(), pe.getFixes()});
     module->errors.insert(module->errors.begin(), parseErrors.begin(), parseErrors.end());
 
     moduleInfo.module = module;
