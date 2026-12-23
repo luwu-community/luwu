@@ -7952,6 +7952,13 @@ end
     CHECK(result.errors.empty());
 }
 
+TEST_CASE("leading_dot_number_fix_adds_the_zero")
+{
+    ScopedFastFlag luwuDecimalsNeedLeadingZero{FFlag::LuwuDecimalsNeedLeadingZero, true};
+
+    checkParseFix("Replace '.5' with '0.5'", "local x = .5", "local x = 0.5");
+}
+
 TEST_CASE_FIXTURE(Fixture, "luau_and_lua_modules_accept_decimals_without_a_leading_zero")
 {
     ScopedFastFlag sff{FFlag::LuwuDecimalsNeedLeadingZero, true};

@@ -6208,7 +6208,10 @@ AstExpr* Parser::parseNumber()
     // Luwu: report `.5` in a Luwu file and keep its value for the rest of the parse.
     bool needsLeadingZero = FFlag::LuwuDecimalsNeedLeadingZero && options.language == Language::Luwu && scratchData[0] == '.';
     if (needsLeadingZero)
+    {
         report(start, "Write '0%s' instead of '%s'; numbers in Luwu files start with a digit", scratchData.c_str(), scratchData.c_str());
+        addEditToReported(start, start, "0" + scratchData);
+    }
 
     // Remove all internal _ - they don't hold any meaning and this allows parsing code to just pass the string pointer to strtod et al
     if (scratchData.find('_') != std::string::npos)
