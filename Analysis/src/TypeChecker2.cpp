@@ -5524,9 +5524,22 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
 
     NormalizationResult typesHaveIntersection = normalizer.isIntersectionInhabited(leftType, rightType);
 
+    // Luwu Traits (rfcs/classes/traits.md): two classes a trait gives one `__lt` or `__le` share it, so their values compare
+    // through it although neither is the other's type
+    bool sharedTraitOrder = false;
+    if (isComparison)
+    {
+        auto it = kBinaryOpMetamethods.find(expr->op);
+        ErrorVec ignored;
+        std::optional<TypeId> leftMm = findMetatableEntry(builtinTypes, ignored, leftType, it->second, expr->left->location);
+        std::optional<TypeId> rightMm = findMetatableEntry(builtinTypes, ignored, rightType, it->second, expr->right->location);
+        sharedTraitOrder = leftMm && rightMm && follow(*leftMm) == follow(*rightMm) && get<ExternType>(leftType) &&
+                           get<ExternType>(follow(rightType));
+    }
+
     if (isEquality || isComparison)
     {
-        if (!isOkToCompare(normalizer, typesHaveIntersection, normLeft, normRight))
+        if (!sharedTraitOrder && !isOkToCompare(normalizer, typesHaveIntersection, normLeft, normRight))
         {
             CannotCompareUnrelatedTypes error{leftType, rightType, expr->op, bindingName(expr->left), bindingName(expr->right)};
             reportError(std::move(error), expr->location);
@@ -5543,7 +5556,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
     {
         std::optional<TypeId> leftMt = getMetatable(leftType, builtinTypes);
         std::optional<TypeId> rightMt = getMetatable(rightType, builtinTypes);
-        bool matches = leftMt == rightMt;
+        bool matches = leftMt == rightMt || sharedTraitOrder;
 
 
         if (isEquality && !matches)
@@ -6194,8 +6207,7 @@ static std::optional<std::string> spellNameExpr(const AstExpr* expr)
     return std::nullopt;
 }
 
-// `valueKind` is "class", or "trait" for a trait's value
-void TypeChecker2::reportClassTypeofSpelling(AstTypeTypeof* ty, const std::string& className, TypeId objectTy, const char* valueKind)
+void TypeChecker2::reportClassTypeofSpelling(AstTypeTypeof* ty, const std::string& className, TypeId objectTy, bool isTrait)
 {
     // The suggestion names the class's type only where that name resolves to it: an imported class
     // or a shadowed name has no bare spelling here.
@@ -6203,13 +6215,8 @@ void TypeChecker2::reportClassTypeofSpelling(AstTypeTypeof* ty, const std::strin
     std::optional<TypeFun> named = scope ? scope->lookupType(className) : std::nullopt;
     const bool nameable = named && follow(named->type) == follow(objectTy);
 
-    const std::string typeofText = "'typeof(" + spellNameExpr(ty->expr).value_or("...") + ")'";
-    const std::string kind = valueKind;
-    const std::string classText =
-        nameable ? "'" + kind + "<" + className + ">'" : "'" + kind + "<T>', where T is the type of '" + className + "' objects,";
-
-    const std::string target = kind == "trait" ? "the trait '" + className + "'" : "the class of '" + className + "'";
-    reportError(GenericError{"Use " + classText + " instead of " + typeofText + " to get " + target}, ty->location);
+    std::string written = "typeof(" + spellNameExpr(ty->expr).value_or("...") + ")";
+    reportError(ClassTypeofSpelling{className, isTrait, std::move(written), nameable}, ty->location);
 }
 
 void TypeChecker2::visit(AstTypeTypeof* ty)
@@ -6229,7 +6236,7 @@ void TypeChecker2::visit(AstTypeTypeof* ty)
             if ((isClassValue || isTraitValue) && klass->relation)
             {
                 if (const Obj* obj = klass->relation->get_if<Obj>())
-                    reportClassTypeofSpelling(ty, klass->name, obj->ty, isTraitValue ? "trait" : "class");
+                    reportClassTypeofSpelling(ty, klass->name, obj->ty, isTraitValue);
             }
         }
     }
