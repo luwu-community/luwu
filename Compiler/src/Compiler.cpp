@@ -5934,9 +5934,9 @@ struct Compiler
 
     // Luwu Traits (rfcs/classes/traits.md): the LBC_CLASSMEMBER_* pattern bits of a placement's AstClassInheritWord bits. In a
     // class, `own` and `classes` both mean the class value.
-    static uint16_t placementFlags(const AstStatClass* decl, uint8_t bits)
+    static uint32_t placementFlags(const AstStatClass* decl, uint8_t bits)
     {
-        uint16_t flags = 0;
+        uint32_t flags = 0;
         if (bits & AstClassInherit_Own)
             flags |= LBC_CLASSMEMBER_OWN;
         if (bits & AstClassInherit_Classes)
@@ -5953,9 +5953,9 @@ struct Compiler
     }
 
     // Luwu Traits (rfcs/classes/traits.md): the placement bits of a class's or trait's function
-    static uint16_t classFunctionPlacementFlags(const AstStatClass* decl, const AstClassMethod& method)
+    static uint32_t classFunctionPlacementFlags(const AstStatClass* decl, const AstClassMethod& method)
     {
-        uint16_t flags = placementFlags(decl, classPlacementBits(method));
+        uint32_t flags = placementFlags(decl, classPlacementBits(method));
 
         // a scoped function is placed like any other, in the trait's slot of the class
         if (method.scopedLocation && effectivePlacement(method) != AstClassMemberPlacement::TraitOnly)
@@ -5981,9 +5981,9 @@ struct Compiler
     }
 
     // Luwu Traits (rfcs/classes/traits.md): the bits of a field on the class value
-    static uint16_t classFieldFlags(AstStatClass* decl, const AstClassProperty& prop)
+    static uint32_t classFieldFlags(AstStatClass* decl, const AstClassProperty& prop)
     {
-        uint16_t flags = LBC_CLASSMEMBER_FIELD | placementFlags(decl, classPlacementBits(prop));
+        uint32_t flags = LBC_CLASSMEMBER_FIELD | placementFlags(decl, classPlacementBits(prop));
         if (prop.scopedLocation)
             flags |= LBC_CLASSMEMBER_SCOPED;
         if (prop.visibility == AstClassMemberVisibility::Private)
@@ -6088,7 +6088,7 @@ struct Compiler
         // Luwu Traits (rfcs/classes/traits.md): the members read through the class value only (LBC_CLASSMEMBER_ISCLASSONLY)
         // take the last static slots, so they are collected here and added to the shape after every other member
         std::vector<int32_t> staticOnlyNames;
-        std::vector<uint16_t> staticOnlyFlags;
+        std::vector<uint32_t> staticOnlyFlags;
 
         // Luwu Traits (rfcs/classes/traits.md): the expected members that name who may provide them (`expect class to
         // override`), each by the list it went in and its index there. Their indices in the shape are only known once
@@ -6132,11 +6132,11 @@ struct Compiler
 
         std::vector<StaticFieldValue> staticFieldValues;
 
-        auto addStaticSlot = [&](int32_t nameCid, uint16_t flags, uint8_t expectTarget, std::optional<unsigned> position = std::nullopt)
+        auto addStaticSlot = [&](int32_t nameCid, uint32_t flags, uint8_t expectTarget, std::optional<unsigned> position = std::nullopt)
         {
             bool classOnly = LBC_CLASSMEMBER_ISCLASSONLY(flags);
             std::vector<int32_t>& names = classOnly ? staticOnlyNames : shape.methodNames;
-            std::vector<uint16_t>& flagList = classOnly ? staticOnlyFlags : shape.methodFlags;
+            std::vector<uint32_t>& flagList = classOnly ? staticOnlyFlags : shape.methodFlags;
 
             if (expectTarget != 0)
                 expectTargets.push_back({classOnly ? ShapeList::StaticOnly : ShapeList::Methods, names.size(), expectTarget});
@@ -6191,7 +6191,7 @@ struct Compiler
 
                         shape.propertyNames.emplace_back(propNameCid);
 
-                        uint16_t flags = LBC_CLASSMEMBER_FIELD | placementFlags(decl, classPlacementBits(prop));
+                        uint32_t flags = LBC_CLASSMEMBER_FIELD | placementFlags(decl, classPlacementBits(prop));
                         if (prop.visibility == AstClassMemberVisibility::Private)
                             flags |= LBC_CLASSMEMBER_PRIVATE;
                         if (prop.isConst)
@@ -6251,7 +6251,7 @@ struct Compiler
                             int methodNameCid = bytecode.addConstantString(sref(method.functionName));
                             checkConstant(methodNameCid, method.nameLocation);
 
-                            uint16_t flags = LBC_CLASSMEMBER_EXPECTED | classFunctionPlacementFlags(decl, method);
+                            uint32_t flags = LBC_CLASSMEMBER_EXPECTED | classFunctionPlacementFlags(decl, method);
                             if (method.visibility == AstClassMemberVisibility::Private)
                                 flags |= LBC_CLASSMEMBER_PRIVATE;
                             if (method.isOptional)
@@ -6262,7 +6262,7 @@ struct Compiler
 
                         // Luwu Traits (rfcs/classes/traits.md): the class or trait value's own metamethod has no member slot; it
                         // goes in the value's metatable
-                        if (isValueMetamethod(method))
+                        if (isValueMetamethod(method, decl->isTrait))
                         {
                             compileExprFunction(method.function, temp);
                             int nameCid = bytecode.addConstantString(sref(method.functionName));
@@ -6288,11 +6288,13 @@ struct Compiler
                         int methodNameCid = bytecode.addConstantString(sref(method.functionName));
                         checkConstant(methodNameCid, method.function->location);
 
-                        uint16_t flags = classFunctionPlacementFlags(decl, method);
+                        uint32_t flags = classFunctionPlacementFlags(decl, method);
                         if (method.visibility == AstClassMemberVisibility::Private)
                             flags |= LBC_CLASSMEMBER_PRIVATE;
                         if (method.finalLocation)
                             flags |= LBC_CLASSMEMBER_FINAL;
+                        if (valueMetamethodBits(method))
+                            flags |= LBC_CLASSMEMBER_VALUEMETAMETHOD;
 
                         bool takesSelf = method.function->args.size > 0 && method.function->args.data[0]->name == "self";
                         if (decl->isTrait && takesSelf)
@@ -6326,7 +6328,7 @@ struct Compiler
             checkConstant(nameCid, nested.decl->name->location);
             nestedClassNames.push_back(nameCid);
 
-            uint16_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_HASDEFAULT | LBC_CLASSMEMBER_NESTED;
+            uint32_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_HASDEFAULT | LBC_CLASSMEMBER_NESTED;
             if (nested.declaration->isConst)
                 flags |= LBC_CLASSMEMBER_CONST;
             flags |= placementFlags(decl, classPlacementBits(*nested.declaration));
@@ -6365,7 +6367,7 @@ struct Compiler
 
                 // the parameter gives its field a value (LBC_CLASSMEMBER_HASDEFAULT), through the synthesized
                 // `__init` rather than a default in the class shape
-                uint16_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_HASDEFAULT;
+                uint32_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_HASDEFAULT;
                 if (qualifiers.visibility == AstClassMemberVisibility::Private)
                     flags |= LBC_CLASSMEMBER_PRIVATE;
                 if (qualifiers.isConst)
@@ -6424,7 +6426,7 @@ struct Compiler
             checkConstant(propNameCid, prop->nameLocation);
             shape.propertyNames.emplace_back(propNameCid);
 
-            uint16_t flags = LBC_CLASSMEMBER_SCOPED | LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_HASDEFAULT;
+            uint32_t flags = LBC_CLASSMEMBER_SCOPED | LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_HASDEFAULT;
             int32_t defaultCid = -1;
 
             if (podConstDefaults)
@@ -6452,7 +6454,7 @@ struct Compiler
             int initNameCid = bytecode.addConstantString(sref(initName));
             checkConstant(initNameCid, decl->location);
             shape.methodNames.emplace_back(initNameCid);
-            uint16_t initFlags = LBC_CLASSMEMBER_PRIMARYINIT;
+            uint32_t initFlags = LBC_CLASSMEMBER_PRIMARYINIT;
             if (decl->primaryConstructor->visibility == AstClassMemberVisibility::Private)
                 initFlags |= LBC_CLASSMEMBER_PRIVATE;
             shape.methodFlags.emplace_back(initFlags);

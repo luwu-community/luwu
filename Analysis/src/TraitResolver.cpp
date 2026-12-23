@@ -1170,6 +1170,15 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
                     classMetatable->props[name] = instantiateMemberOf(trait, traitType, name, prop, location);
             }
         }
+
+        // the metamethods the trait gives class values, unless the class has its own
+        TableType* classValueMetatable =
+            classValueType && classValueType->metatable ? getMutable<TableType>(follow(*classValueType->metatable)) : nullptr;
+        for (const auto& [name, prop] : info.classValueMetamethods)
+        {
+            if (classValueMetatable && !classValueMetatable->props.count(name))
+                classValueMetatable->props[name] = instantiateMemberOf(trait, traitType, name, prop, location);
+        }
     }
 
     // Every expectation has to be met by the finished class, by the class itself or by another trait

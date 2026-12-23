@@ -422,6 +422,9 @@ static void traverseproto(global_State* g, Proto* f)
     // uses it as the class (its error path reads the class name).
     if (f->ownerclass)
         markobject(g, f->ownerclass);
+
+    if (f->traitorigin)
+        markobject(g, f->traitorigin);
 }
 
 static void traverseclosure(global_State* g, Closure* cl)
