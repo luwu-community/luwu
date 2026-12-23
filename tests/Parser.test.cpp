@@ -35,6 +35,7 @@ LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuExternTypeGenericMethods)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(LuauIntegerType2)
 
 // Clip with DebugLuauReportReturnTypeVariadicWithTypeSuffix
 extern bool luau_telemetry_parsed_return_type_variadic_with_type_suffix;
@@ -1047,6 +1048,14 @@ TEST_CASE_FIXTURE(Fixture, "integer_literal_negated_unsigned")
     // A minus that isn't right before the literal is a runtime negation, not a negative literal
     result = tryParse("return -(5u8), 1u8 - 5u8");
     CHECK(result.errors.empty());
+}
+
+TEST_CASE("negated_unsigned_literal_fix")
+{
+    ScopedFastFlag luwuIntegers{FFlag::DebugLuwuIntegers, true};
+    ScopedFastFlag luauIntegerType2{FFlag::LuauIntegerType2, true};
+
+    checkParseFix("Replace '-5u8' with '-5i8'", "local x = -5u8", "local x = -5i8");
 }
 
 // Luwu Integers (rfcs/integers.md): a sized literal must fit its mode, and the literal still parses

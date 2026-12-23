@@ -10849,12 +10849,14 @@ AstExpr* Parser::parseNumber()
                     replacement = "-" + digits + integerSuffixText(signedModeForNegated(mode, magnitude));
                 }
 
+                Location literal(*minus, start.end);
                 report(
-                    Location(*minus, start.end),
+                    literal,
                     "Write '%s' instead of '-%s': unsigned integers can't be negative",
                     replacement.c_str(),
                     written.c_str()
                 );
+                addEditToReported(literal, literal, std::move(replacement));
             }
 
             // Out of range is reported but still gives a literal, so the rest of the expression checks
