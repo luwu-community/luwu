@@ -1,4 +1,6 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- allow-file(any): the tests pass values of the wrong type on purpose
+-- allow-file(cast): the tests pass values of the wrong type on purpose
 print("testing errors that C functions raise with lua_raise")
 
 --- Runs a test case twice. pcall can yield in the second run because a coroutine runs it.
