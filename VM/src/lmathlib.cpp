@@ -2,6 +2,7 @@
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #include "lualib.h"
 
+#include "lnumutils.h"
 #include "lstate.h"
 
 #include <limits>
@@ -17,9 +18,14 @@
 #define LUAU_SQRT2 (1.41421356237309504880)
 #define LUAU_TAU (6.28318530717958647692)
 
+// Luwu Math Extensions (rfcs/math-extensions.md): 2^-52 and 2^53 - 1
+#define LUAU_EPSILON (std::numeric_limits<double>::epsilon())
+#define LUAU_EXACTLIMIT (9007199254740991.0)
+
 #define PCG32_INC 105
 
 LUAU_FASTFLAGVARIABLE(FixMathNoisePrecision)
+LUAU_FASTFLAG(LuwuMathExtensions)
 
 static uint32_t pcg32_random(uint64_t* state)
 {
@@ -470,6 +476,43 @@ static int math_isfinite(lua_State* L)
     return 1;
 }
 
+// Luwu Math Extensions (rfcs/math-extensions.md): Python's `math.isclose` (PEP 485). An infinity is only close to
+// itself, since the relative tolerance next to one is infinite.
+static int math_isclose(lua_State* L)
+{
+    double a = luaL_checknumber(L, 1);
+    double b = luaL_checknumber(L, 2);
+    double rel = luaL_optnumber(L, 3, 1e-9);
+    double absolute = luaL_optnumber(L, 4, 0.0);
+    luaL_argcheck(L, !(rel < 0.0), 3, "'rel' can't be negative");
+    luaL_argcheck(L, !(absolute < 0.0), 4, "'abs' can't be negative");
+
+    if (a == b)
+    {
+        lua_pushboolean(L, true);
+        return 1;
+    }
+
+    if (isinf(a) || isinf(b))
+    {
+        lua_pushboolean(L, false);
+        return 1;
+    }
+
+    double tolerance = fmax(rel * fmax(fabs(a), fabs(b)), absolute);
+    lua_pushboolean(L, fabs(a - b) <= tolerance);
+    return 1;
+}
+
+// Luwu Math Extensions (rfcs/math-extensions.md)
+static int math_ulp(lua_State* L)
+{
+    double x = luaL_checknumber(L, 1);
+
+    lua_pushnumber(L, luai_ulpd(x));
+    return 1;
+}
+
 static const luaL_Reg mathlib[] = {
     {"abs", math_abs},
     {"acos", math_acos},
@@ -538,6 +581,20 @@ int luaopen_math(lua_State* L)
     lua_setfield(L, -2, "sqrt2");
     lua_pushnumber(L, LUAU_TAU);
     lua_setfield(L, -2, "tau");
+
+    if (FFlag::LuwuMathExtensions)
+    {
+        lua_pushnumber(L, HUGE_VAL);
+        lua_setfield(L, -2, "inf");
+        lua_pushnumber(L, LUAU_EPSILON);
+        lua_setfield(L, -2, "epsilon");
+        lua_pushnumber(L, LUAU_EXACTLIMIT);
+        lua_setfield(L, -2, "exactlimit");
+        lua_pushcfunction(L, math_isclose, "isclose");
+        lua_setfield(L, -2, "isclose");
+        lua_pushcfunction(L, math_ulp, "ulp");
+        lua_setfield(L, -2, "ulp");
+    }
 
     return 1;
 }
