@@ -3171,8 +3171,12 @@ AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
                 namedType = true;
                 report(
                     current.location,
-                    "'inherit(...)' takes placement words like 'own' and 'objects', not a trait: %s",
-                    isTrait ? "a trait lists its needed traits after 'needs'" : "a class lists its traits after 'implements'"
+                    "To %s '%s', write '%s %s' after the %s name: 'inherit(...)' only takes placement words like 'own' and 'objects'",
+                    isTrait ? "need" : "implement",
+                    current.name,
+                    isTrait ? "needs" : "implements",
+                    current.name,
+                    isTrait ? "trait" : "class"
                 );
             }
             else if (looksLikeParam)
