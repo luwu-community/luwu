@@ -972,6 +972,13 @@ static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, c
     luaF_close(L, target);
     L->ci = ci;
     L->base = ci->base;
+
+    // recording an error can raise the limit of the frame that catches it
+    StkId framelimit = ci->base + clvalue(ci->func)->stacksize;
+    if (ci->top > framelimit)
+    {
+        ci->top = framelimit;
+    }
     L->top = ci->top;
 
     // the rest of the range's registers can be half written, and the GC is about to traverse them
