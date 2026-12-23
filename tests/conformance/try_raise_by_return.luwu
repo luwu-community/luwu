@@ -3,6 +3,7 @@ print("testing try with errors that C functions raise with lua_raise")
 
 const value = {}
 
+--- Runs a test case twice: directly, then in a coroutine.
 const function check(name: string, case: () -> ())
     case()
     const co = coroutine.create(case)
