@@ -1148,8 +1148,8 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
             return false;
         };
 
-        // Luwu Tags (rfcs/tags.md): a tag class's values are tags, which read what the trait gives `tags` where objects read
-        // what it gives `objects`
+        // Luwu Tags (rfcs/tags.md): a tag class's values are tags: they read the trait's members for `tags` in place of the ones
+        // for `objects`
         const std::set<Name>& notOnValues = valuesAreTags ? info.notOnTags : info.notOnObjects;
 
         for (const auto& [name, prop] : traitType->props())
