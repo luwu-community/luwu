@@ -4156,7 +4156,9 @@ LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
                 // its classes have their own constructors and positions
                 if (isTrait)
                 {
-                    report(qualifiers.positionModifier->location, "Remove 'position(n)': a trait's parameters have no positions");
+                    Location written = qualifiers.positionModifier->location;
+                    report(written, "Remove 'position(n)': a trait's parameters have no positions");
+                    addEditToReported(written, written, "");
                     qualifiers.positionModifier = std::nullopt;
                 }
 
@@ -4876,9 +4878,12 @@ Parser::Name Parser::parseClassNumericalFieldName(const std::optional<AstClassPo
         report(location, "Positions stop at %u; '%s' is too large", kMaxClassPosition, text.c_str());
 
     if (modifier && modifier->position == position)
+    {
         report(
             modifier->location, "Remove this 'position' modifier, the name of a positional-only field is just its position '%s'", text.c_str()
         );
+        addEditToReported(modifier->location, modifier->location, "");
+    }
     else if (modifier)
         report(modifier->location, "A numerical field's name is its position and may not be overridden by the 'position' modifier");
 
@@ -5932,7 +5937,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             }
 
             if (positionModifier)
+            {
                 report(positionModifier->location, "Remove 'position(n)': a %s declared in a %s has no position", word.value, kind);
+                addEditToReported(positionModifier->location, positionModifier->location, "");
+            }
 
             // Luwu Enums (rfcs/nested-declarations.md): a class, trait or enum declared in an enum is a variant unless it's
             // written `associated`, and one declared in a trait only when it's written `variant`
@@ -6361,6 +6369,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     "Did you forget this field's name? To define a nameless field, use '%s' syntax instead",
                     example.c_str()
                 );
+                addEditToReported(positionModifier->location, positionModifier->location, propName->name.value);
                 positionModifier = std::nullopt;
             }
 
@@ -6568,7 +6577,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
             // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md)
             if (positionModifier)
+            {
                 report(positionModifier->location, "Remove 'position(n)': functions can't have positions");
+                addEditToReported(positionModifier->location, positionModifier->location, "");
+            }
 
             // `const shared function`, where the `const` came before another modifier
             if (constLocation)

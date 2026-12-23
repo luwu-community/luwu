@@ -12597,6 +12597,94 @@ TEST_CASE_FIXTURE(Fixture, "positional_fields_parse_errors")
     CHECK(errorsOf("const 1 = 2").size() > 0);
 }
 
+TEST_CASE("positional_field_error_fixes")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+    ScopedFastFlag luwuNestedDeclarations{FFlag::DebugLuwuNestedDeclarations, true};
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+    ScopedFastFlag luwuNamelessFields{FFlag::DebugLuwuNamelessFields, true};
+
+    checkParseFix(
+        "Remove 'position(1)'",
+        R"(
+        trait A(position(1) x: number)
+        end
+    )",
+        R"(
+        trait A(x: number)
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'position(1)'",
+        R"(
+        class A
+            position(1) 1: number
+        end
+    )",
+        R"(
+        class A
+            1: number
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'position(1)'",
+        R"(
+        class A
+            position(1) type T = number
+        end
+    )",
+        R"(
+        class A
+            type T = number
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'position(1)'",
+        R"(
+        class A
+            position(1) function f() end
+        end
+    )",
+        R"(
+        class A
+            function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert 'expect'",
+        R"(
+        trait A
+            position(1) x: number
+        end
+    )",
+        R"(
+        trait A
+            expect position(1) x: number
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'position(1)' with '1'",
+        R"(
+        class A
+            position(1): string
+            b: number
+        end
+    )",
+        R"(
+        class A
+            1: string
+            b: number
+        end
+    )"
+    );
+}
+
 TEST_CASE_FIXTURE(Fixture, "numerical_fields_need_their_flag")
 {
     ScopedFastFlag sffs[] = {
