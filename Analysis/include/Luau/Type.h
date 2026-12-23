@@ -351,6 +351,19 @@ struct MagicFunction
         return false;
     }
 
+    // Luwu: an argument whose type the call can't be solved against yet. The new solver puts the call off until the argument
+    // has one or until nothing else can make progress.
+    virtual std::optional<TypeId> unfilledArgument(TypePackId arguments) const
+    {
+        return std::nullopt;
+    }
+
+    // Luwu: the signature without generics to solve this call with when the arguments decide the generic types
+    virtual std::optional<TypeId> signatureFor(NotNull<struct ConstraintSolver> solver, TypePackId arguments) const
+    {
+        return std::nullopt;
+    }
+
     virtual ~MagicFunction() {}
 };
 
