@@ -952,8 +952,8 @@ static bool luaR_isforwardedfield(const LuauClass* trait, uint32_t off)
 
 // Luwu Traits (rfcs/classes/traits.md): the placement bits of a class's copy of a trait's member. The class value reads it
 // when the trait's pattern has `classes`, and objects when it has `objects`.
-// Luwu Tags (rfcs/tags.md): a trait member's flags as a class whose values are tags (`totags`) or objects reads them:
-// LBC_CLASSMEMBER_OBJECTS when the member reaches its values, and no LBC_CLASSMEMBER_TAGS
+// Luwu Tags (rfcs/tags.md): the flags a tag class (`totags`) or another class reads from a trait's member. The result has
+// LBC_CLASSMEMBER_OBJECTS when the member reaches the class's values and never has LBC_CLASSMEMBER_TAGS.
 static uint32_t luaR_classsideflags(uint32_t traitflags, bool totags)
 {
     bool tovalues = (traitflags & (totags ? LBC_CLASSMEMBER_TAGS : LBC_CLASSMEMBER_OBJECTS)) != 0;
@@ -2012,7 +2012,8 @@ static Proto* luaR_copyproto(lua_State* L, Proto* p)
     c->linegaplog2 = p->linegaplog2;
     c->linedefined = p->linedefined;
     c->bytecodeid = p->bytecodeid;
-    c->funid = p->funid;
+    // The runtime inliner tells functions apart by funid, and this copy belongs to another class than `p` does
+    c->funid = L->global->lastprotoid == 0 ? 0 : L->global->lastprotoid++;
     c->cost = p->cost;
 
     // Each size is set right after its array exists, so a failed allocation leaves a proto luaF_freeproto can free. An

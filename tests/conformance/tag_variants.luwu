@@ -323,8 +323,8 @@ for _ = 1, 300 do
 end
 collectgarbage()
 
--- a trait's metamethod reaches tags through `tags`, which `shared` and an unplaced metamethod include, and each variant's
--- copy of `__lt` counts as the enum's one `__lt`
+-- The word `tags` gives a trait's metamethod to tags. `shared` and a metamethod without a placement include it.
+-- Comparing two variants treats their copies of `__lt` as the enum's one `__lt`.
 enum Mood
     tag Great
     tag Depressed
@@ -347,11 +347,12 @@ raises(function()
     local _ = #mood
 end, "attempt to get length")
 
--- `inherit(classes)` reaches a tag class's value, and `shared` its tags
 trait Measured
+    -- `inherit(classes)` gives `#` to the tag class's value
     inherit(classes) function __len(cls)
         return 7
     end
+    -- `shared` gives `-` to the tag class's tags
     shared function __unm(self)
         return self
     end

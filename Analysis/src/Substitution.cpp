@@ -398,7 +398,11 @@ void Tarjan::visitChildren(TypeId ty, int index)
         if (etv->traitInfo && etv->traitInfo->implementorClass)
             visitChild(*etv->traitInfo->implementorClass);
 
-        if (etv->traitInfo)
+        // The arguments of a trait's `needs` entries are in its template's generics, and only read from the template. An
+        // instantiation has them substituted in `implementedTraits`. Visiting them here would reach every needed trait's
+        // template, and through it all that the template lists.
+        const bool visitsNeededArguments = !isInstantiation || substitutesGenericTemplates();
+        if (etv->traitInfo && visitsNeededArguments)
         {
             for (const auto& [trait, arguments] : etv->traitInfo->neededTypeArguments)
             {
@@ -406,7 +410,10 @@ void Tarjan::visitChildren(TypeId ty, int index)
                 for (TypeId argument : arguments)
                     visitChild(argument);
             }
+        }
 
+        if (etv->traitInfo)
+        {
             if (etv->traitInfo->selfMarker)
                 visitChild(*etv->traitInfo->selfMarker);
             for (const auto& [_, field] : etv->traitInfo->selfFieldTemplates)
@@ -1122,7 +1129,8 @@ void Substitution::replaceChildren(TypeId ty)
         if (etv->traitInfo && etv->traitInfo->implementorClass)
             etv->traitInfo->implementorClass = replace(*etv->traitInfo->implementorClass);
 
-        if (etv->traitInfo)
+        const bool visitsNeededArguments = !isInstantiation || substitutesGenericTemplates();
+        if (etv->traitInfo && visitsNeededArguments)
         {
             for (auto& [trait, arguments] : etv->traitInfo->neededTypeArguments)
             {
@@ -1130,7 +1138,10 @@ void Substitution::replaceChildren(TypeId ty)
                 for (TypeId& argument : arguments)
                     argument = replace(argument);
             }
+        }
 
+        if (etv->traitInfo)
+        {
             if (etv->traitInfo->selfMarker)
                 etv->traitInfo->selfMarker = replace(*etv->traitInfo->selfMarker);
             for (auto& [_, field] : etv->traitInfo->selfFieldTemplates)

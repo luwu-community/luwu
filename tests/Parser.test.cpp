@@ -6945,9 +6945,9 @@ TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
     );
     matchParseError("trait T own function __lt(self, other) end end", "Rename 'self': an 'own' metamethod is passed the trait, not an object");
     // objects pass themselves first, so their metamethods take `self`; values' metamethods take any name
-    matchParseError("class C function __lt(cls) end end", "'__lt' is a metamethod of objects, so its first parameter must be 'self'");
-    matchParseError("trait T inherit(objects) function __concat(a, b) end end", "'__concat' is a metamethod of objects, so its first parameter must be 'self'");
-    matchParseError("class C function __len() end end", "'__len' is a metamethod of objects, so its first parameter must be 'self'");
+    matchParseError("class C function __lt(cls) end end", "'__lt' takes the object first: name its first parameter 'self'");
+    matchParseError("trait T inherit(objects) function __concat(a, b) end end", "'__concat' takes the object first: name its first parameter 'self'");
+    matchParseError("class C function __len() end end", "'__len' takes the object first: name its first parameter 'self'");
     CHECK_EQ(parse("trait T inherit(classes) function __len(cls) return 0 end end")->body.size, 1);
     matchParseError("trait T own function __lt(Self, other) end end", "Rename 'Self': an 'own' metamethod is passed the trait, not a class");
     matchParseError(
@@ -7505,10 +7505,27 @@ TEST_CASE_FIXTURE(Fixture, "inherit_pattern_errors")
     CHECK_EQ(parse("trait T inherit(own) function f(self) end end")->body.size, 1);
 
     // `inherit(...)` mistaken for inheritance or a parameter list, joined wrongly, or written without its parentheses
-    const std::string patterns = "'inherit(...)' takes placement patterns: 'own', 'classes', 'objects' or 'traits'";
-    matchParseError("trait T inherit(Animal) x = 1 end", "Did you mean 'needs Animal'? " + patterns);
-    matchParseError("class Cat inherit(Animal)\n x = 1\n end", "Did you mean 'implements Animal'? " + patterns);
-    matchParseError("class Cat\n inherit Animal\n x = 1\n end", "Did you mean 'implements Animal'? " + patterns);
+    const std::string placementWords = " one or more placement words 'own', 'classes', 'objects' or 'traits' separated by '&'";
+    matchParseError("trait T inherit(Animal) x = 1 end", "Did you mean 'T needs Animal'? The 'inherit' modifier only accepts" + placementWords);
+    const std::string inClass = "Did you mean 'Cat implements Animal'? The 'inherit' modifier is only for traits and enums and accepts" + placementWords;
+    matchParseError("class Cat inherit(Animal)\n x = 1\n end", inClass);
+    matchParseError("class Cat\n inherit Animal\n x = 1\n end", inClass);
+
+    // the fix moves the trait into the header when only whitespace separates the header and the pattern
+    checkParseFix(
+        "Write 'implements Animal' after the name",
+        "trait Animal end\nclass Cat\n    inherit(Animal)\n    x = 1\nend",
+        "trait Animal end\nclass Cat implements Animal\n    x = 1\nend"
+    );
+    checkParseFix("Write 'needs Animal' after the name", "trait Animal end\ntrait Pet inherit Animal end", "trait Animal end\ntrait Pet needs Animal end");
+    checkParseFix(
+        "Write 'implements Animal' after the name",
+        "trait Animal end\nclass Cat(name: string)\n    inherit(Animal)\nend",
+        "trait Animal end\nclass Cat(name: string) implements Animal\nend"
+    );
+    // a header listing traits, or a member before the pattern, would lose code to a one-edit fix
+    CHECK_FALSE(applyParseFix("trait Animal end\ntrait Pet end\nclass Cat implements Pet\n    inherit(Animal)\nend", "Write 'implements Animal' after the name"));
+    CHECK_FALSE(applyParseFix("trait Animal end\nclass Cat\n    x = 1\n    inherit(Animal)\nend", "Write 'implements Animal' after the name"));
     const std::string notParams = "'inherit(...)' takes placement patterns, not parameters: write 'own', 'classes', 'objects' or 'traits'";
     matchParseError("trait T inherit(name: string) x = 1 end", notParams);
     matchParseError("trait T inherit(name, age) x = 1 end", notParams);
@@ -14714,9 +14731,14 @@ TEST_CASE_FIXTURE(Fixture, "inherit_tags_word")
     }
 
     matchParseError("trait T inherit(own & bogus) x = 1 end", "Expected 'own', 'classes', 'objects', 'traits' or 'tags' in 'inherit(...)', got 'bogus'");
+    matchParseError(
+        "tag class Meters(value: number)\n    inherit(Animal)\nend",
+        "Did you mean 'Meters implements Animal'? The 'inherit' modifier is only for traits and enums and accepts one or more placement words "
+        "'own', 'classes', 'objects', 'traits' or 'tags' separated by '&'"
+    );
 
     // a tag's metamethod is passed the tag first, as an object's is
-    matchParseError("trait T inherit(tags) function __lt(a, b) end end", "'__lt' is a metamethod of objects, so its first parameter must be 'self'");
+    matchParseError("trait T inherit(tags) function __lt(a, b) end end", "'__lt' takes the object first: name its first parameter 'self'");
 }
 
 TEST_CASE_FIXTURE(Fixture, "tag_declaration_errors")

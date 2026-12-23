@@ -2351,6 +2351,20 @@ TEST_CASE("RuntimeInliningOtherEnvironment")
     CHECK(status == 0);
 }
 
+TEST_CASE("JitInlinerEndlessLoop")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauBytecodeFold, true},
+        {FFlag::LuauCIProto, true},
+        {FFlag::LuauPromoteProto, true},
+    };
+
+    bool wasJitInliner = jitInliner;
+    jitInliner = true;
+    runConformance("jit_inliner_endless_loop.luau", nullptr, nullptr, nullptr, nullptr, /*skipCodegen=*/true);
+    jitInliner = wasJitInliner;
+}
+
 static bool blockableReallocAllowed = true;
 
 static void* blockableRealloc(void* ud, void* ptr, size_t osize, size_t nsize)
@@ -7707,6 +7721,21 @@ TEST_CASE("RuntimeInliningClassMethods")
     runtimeInlining = wasEnabled;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a trait function's copy for one class isn't inlined for another class
+TEST_CASE("RuntimeInliningTraitCopies")
+{
+    ScopedFastFlag luauBytecodeFold{FFlag::LuauBytecodeFold, true};
+    ScopedFastFlag luauBytecodeSlotAlloc{FFlag::LuauBytecodeSlotAlloc, true};
+    ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
+    ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true};
+    ScopedFastFlag debugLuwuNestedDeclarations{FFlag::DebugLuwuNestedDeclarations, true};
+
+    bool wasEnabled = runtimeInlining;
+    runtimeInlining = true;
+    runClassesFixesConformance("runtime_inlining_trait_copies.luwu");
+    runtimeInlining = wasEnabled;
+}
+
 // A function that calls debug.info or debug.traceback stays in a separate frame under both the compiler's inliner (O2)
 // and the runtime inliner
 TEST_CASE("CallStackInlining")
@@ -7718,7 +7747,7 @@ TEST_CASE("CallStackInlining")
         {FFlag::LuauPromoteProto, true},
     };
 
-    bool wasRuntimeInlining = runtimeInlining;
+    bool wasEnabled = runtimeInlining;
     runtimeInlining = true;
 
     for (int optimizationLevel : {1, 2})
@@ -7730,7 +7759,7 @@ TEST_CASE("CallStackInlining")
         runConformance("call_stack_inlining.luwu", nullptr, nullptr, nullptr, &copts);
     }
 
-    runtimeInlining = wasRuntimeInlining;
+    runtimeInlining = wasEnabled;
 }
 
 TEST_CASE("ClassesFixesVm")
