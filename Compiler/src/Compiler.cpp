@@ -7761,14 +7761,14 @@ struct Compiler
         }
     }
 
-    // Luwu try expressions: a result kept in registers (see tryResultLocals) holds its value or error at the first, where
-    // an error was raised in the next three, and in the last whether it's an `ok`
-    static constexpr unsigned kTryResultRegisters = 5;
+    // Luwu try expressions: a result kept in registers (see tryResultLocals) holds its value or error at the first, the
+    // `Err` of an error at the second, and in the last whether it's an `ok`. The `Err` is nil when nothing reads it.
+    static constexpr unsigned kTryResultRegisters = LBC_TRYRESULT_OKFLAG + 1;
     static constexpr uint8_t kTryResultOkFlag = LBC_TRYRESULT_OKFLAG;
 
-    // Luwu try expressions: evaluates expr into reg in a protected range. An error raised there resumes at the handler,
-    // with the error in reg and where it was raised in the three registers after it. The result is an `Ok` or `Err`
-    // object (see LOP_WRAPRESULT), or with `inRegisters` the flag in reg + kTryResultOkFlag.
+    // Luwu try expressions: evaluates expr into reg in a protected range. When that raises an error, the VM puts the error
+    // in reg and the `Err` for it in the next register, then resumes at the handler. The result is an `Ok` or `Err` object
+    // (see LOP_WRAPRESULT), or with `inRegisters` the flag in reg + kTryResultOkFlag.
     void compileTryRange(AstExprTry* expr, uint8_t reg, bool inRegisters)
     {
         // The registers after reg are free while expr runs: the VM writes them only once expr has raised, and the flag
@@ -7783,7 +7783,7 @@ struct Compiler
             bytecode.emitABC(LOP_LOADB, uint8_t(reg + kTryResultOkFlag), 1, 1);
             size_t handlerLabel = bytecode.emitLabel();
             bytecode.emitABC(LOP_LOADB, uint8_t(reg + kTryResultOkFlag), 0, 0);
-            bytecode.pushTryRange(uint32_t(startLabel), uint32_t(endLabel), uint32_t(handlerLabel), reg);
+            bytecode.pushTryRange(uint32_t(startLabel), uint32_t(endLabel), uint32_t(handlerLabel), reg, /* needsErr= */ false);
             return;
         }
 
@@ -7796,7 +7796,7 @@ struct Compiler
 
         size_t doneLabel = bytecode.emitLabel();
         patchJump(expr, jumpLabel, doneLabel);
-        bytecode.pushTryRange(uint32_t(startLabel), uint32_t(endLabel), uint32_t(handlerLabel), reg);
+        bytecode.pushTryRange(uint32_t(startLabel), uint32_t(endLabel), uint32_t(handlerLabel), reg, /* needsErr= */ true);
     }
 
     // Luwu try expressions: `try expr` evaluates expr in fresh registers, so that nothing the range writes is live outside
@@ -7805,8 +7805,8 @@ struct Compiler
     {
         RegScope rs(this);
 
-        // the value or the caught error, then where an error was raised
-        uint8_t reg = allocReg(expr, 4u);
+        // the value or the caught error, then the error's `Err`
+        uint8_t reg = allocReg(expr, 2u);
         compileTryRange(expr, reg, /* inRegisters= */ false);
 
         if (target != reg)
@@ -7824,8 +7824,8 @@ struct Compiler
         pushLocal(stat->vars.data[0], reg, allocpc);
     }
 
-    // The field of a result a try result's register holds: value and error at 0, then module, line and
-    // traceback. -1 for a name that isn't a field.
+    // The index of a result's field in this order: the value or error, then the module, line, and traceback of an `Err`.
+    // -1 for a name that isn't a field.
     static int tryResultField(AstName name)
     {
         if (name == "value" || name == "error")
@@ -7929,8 +7929,8 @@ struct Compiler
         {
             RegScope rs(this);
 
-            uint8_t object = allocReg(call, 4u);
-            for (uint8_t i = 0; i < 4; ++i)
+            uint8_t object = allocReg(call, 2u);
+            for (uint8_t i = 0; i < 2; ++i)
                 bytecode.emitABC(LOP_MOVE, uint8_t(object + i), uint8_t(reg + i), 0);
             bytecode.emitABC(LOP_WRAPRESULT, object, LBC_WRAPRESULT_ERR, 0);
 
@@ -7972,21 +7972,28 @@ struct Compiler
         compileTryResultRead(expr, field, /* okField= */ expr->index == "value", reg, target, targetTemp, readObject);
     }
 
-    // Luwu try expressions: register `field` of a try result kept in registers, which holds a field of the ok variant or
-    // of the err one. The other variant doesn't have it, so reading it there builds the real object and reads from that
-    // with `readObject`, which raises what reading the object would.
+    // Luwu try expressions: reads field `field` (tryResultField) of a try result kept in registers, a field of the ok
+    // variant with `okField` and of the err one without it. The value or error is in a register, and the other fields are
+    // read from the `Err` with `readObject`. Reading a field the variant doesn't have builds the real object and reads
+    // from that to raise the same error.
     template<typename ReadObject>
     void compileTryResultRead(AstExpr* expr, int field, bool okField, uint8_t reg, uint8_t target, bool targetTemp, ReadObject readObject)
     {
         uint8_t okFlag = uint8_t(reg + kTryResultOkFlag);
+        bool inRegister = field == 0;
+
+        // reading `value` of an err raises an error that holds the `Err`
+        if (okField || !inRegister)
+            bytecode.requireTryErr(reg);
 
         // The field is read before the check when target is a temporary, so the right variant takes one jump. A local's
         // register must still hold its value when the read raises.
         size_t otherVariantJump = 0;
         size_t doneJump = 0;
-        if (targetTemp)
+        bool readFirst = targetTemp && inRegister;
+        if (readFirst)
         {
-            bytecode.emitABC(LOP_MOVE, target, uint8_t(reg + field), 0);
+            bytecode.emitABC(LOP_MOVE, target, reg, 0);
             doneJump = bytecode.emitLabel();
             bytecode.emitAD(okField ? LOP_JUMPIF : LOP_JUMPIFNOT, okFlag, 0);
         }
@@ -7994,7 +8001,10 @@ struct Compiler
         {
             otherVariantJump = bytecode.emitLabel();
             bytecode.emitAD(okField ? LOP_JUMPIFNOT : LOP_JUMPIF, okFlag, 0);
-            bytecode.emitABC(LOP_MOVE, target, uint8_t(reg + field), 0);
+            if (inRegister)
+                bytecode.emitABC(LOP_MOVE, target, reg, 0);
+            else
+                readObject(uint8_t(reg + 1));
             doneJump = bytecode.emitLabel();
             bytecode.emitAD(LOP_JUMP, 0, 0);
         }
@@ -8004,7 +8014,7 @@ struct Compiler
             RegScope rs(this);
 
             // `value` is missing from an err, the other fields from an ok
-            unsigned count = okField ? 4u : 1u;
+            unsigned count = okField ? 2u : 1u;
             uint8_t object = allocReg(expr, count);
             for (unsigned i = 0; i < count; ++i)
                 bytecode.emitABC(LOP_MOVE, uint8_t(object + i), uint8_t(reg + i), 0);
@@ -8013,7 +8023,7 @@ struct Compiler
         }
 
         size_t doneLabel = bytecode.emitLabel();
-        if (!targetTemp)
+        if (!readFirst)
             patchJump(expr, otherVariantJump, otherVariantLabel);
         patchJump(expr, doneJump, doneLabel);
     }

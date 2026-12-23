@@ -1886,12 +1886,12 @@ static bool updateLocalTypeCandidates(
         );
     }
 
-    // Luwu try expressions: resuming at a handler writes the caught error and where it was raised (see LOP_WRAPRESULT)
+    // Luwu try expressions: resuming at a handler writes the caught error and its `Err` (see LOP_WRAPRESULT)
     for (int i = 0; i < function.proto->sizetryranges; i++)
     {
         const LuauTryRange& range = function.proto->tryranges[i];
 
-        for (int reg = range.target; reg < range.target + 4; reg++)
+        for (int reg = range.target; reg < range.target + 2; reg++)
             recordWrite(reg, LBC_TYPE_ANY, int(range.handlerpc));
     }
 
