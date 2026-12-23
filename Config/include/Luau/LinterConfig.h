@@ -108,6 +108,7 @@ struct LintWarning
         Code_MisleadingIndentation = 73,   // Luwu Tags: a class member indented under a bodyless tag, as if it were the tag's
         Code_NestedShadow = 74,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
         Code_RecursiveTag = 75,            // Luwu Tags: a recursive function returning or storing a tag it declares, which is new in each call
+        Code_TryTruthiness = 76,           // Luwu: `if try f() then`, which is always true since `Ok` and `Err` are both truthy
 
         Code__Count
     };
@@ -233,6 +234,7 @@ inline constexpr const char* kWarningNames[] = {
     "MisleadingIndentation",
     "NestedShadow",
     "RecursiveTag",
+    "TryTruthiness",
 };
 // clang-format on
 

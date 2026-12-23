@@ -974,8 +974,9 @@ struct Compiler
         // LPF_INLINABLE, for a native-code inliner to read. A `@noinline` function is left unmarked so that
         // inliner honors the attribute too.
         const bool isNoinline = FFlag::LuwuNoinlineAttribute && func->hasAttribute(AstAttr::Type::Noinline);
-        // A function that calls require can't be inlined: require resolves paths from the chunk of the function that calls it
-        bool isInlinable = !hasMultiRet && !hasRequire && !getfenvUsed && !setfenvUsed && !isNoinline;
+        // A function that calls require can't be inlined: require resolves paths from the chunk of the function that calls it.
+        // debug.info and debug.traceback read the call stack. An inlined function has no frame on it.
+        bool isInlinable = !hasMultiRet && !hasRequire && !readsCallStack && !getfenvUsed && !setfenvUsed && !isNoinline;
         uint64_t costModel = 0;
         if (isInlinable && upvals.empty())
         {
@@ -991,11 +992,12 @@ struct Compiler
         f.upvals = upvals;
         f.instructionCount = instructionCount;
         f.hasLoops = hasLoops;
+        f.readsCallStack = readsCallStack;
 
         // record information for inlining
         if (options.optimizationLevel >= 2 && !func->vararg && !func->self && !getfenvUsed && !setfenvUsed)
         {
-            f.canInline = !isNoinline;
+            f.canInline = !readsCallStack && !isNoinline;
             f.stackSize = stackSize;
             f.costModel = costModel == 0 ? modelCost(moduleIndex, func->body, func->args.data, func->args.size, builtins, constants) : costModel;
 
@@ -1026,6 +1028,7 @@ struct Compiler
         hasLoops = false;
         hasMultiRet = false;
         hasRequire = false;
+        readsCallStack = false;
         currentFunction = nullptr;
         activeFunctionCopies = nullptr;
 
@@ -1470,7 +1473,25 @@ struct Compiler
             return "it's declared with ':' outside a class";
         if (getfenvUsed || setfenvUsed)
             return "the module uses getfenv or setfenv";
+        if (const Function* fi = functions.find(func); fi && fi->readsCallStack)
+            return "it calls debug.info or debug.traceback";
         return "it's also marked @noinline";
+    }
+
+    // Luwu: whether `call` calls debug.info or debug.traceback. A local alias of either function counts.
+    bool isCallStackRead(AstExprCall* call) const
+    {
+        if (call->self)
+            return false;
+
+        Builtin builtin = getBuiltin(call->func, globals, variables);
+        return builtin.isMethod("debug", "info") || builtin.isMethod("debug", "traceback");
+    }
+
+    void remarkCallStackRead(AstExprFunction* func)
+    {
+        if (const Function* fi = functions.find(func); fi && fi->readsCallStack)
+            bytecode.addDebugRemark("inlining failed: function calls debug.info or debug.traceback");
     }
 
     void reportInlineTooExpensive(AstExprFunction* func, int inlinedCost, int inlineProfit)
@@ -3768,6 +3789,10 @@ struct Compiler
                 if (checksPrivacy && privatelyConstructed)
                     inlinable = false;
 
+                // at the construction site the call would describe the caller of the constructor
+                if (self->isCallStackRead(call))
+                    inlinable = false;
+
                 checkCall(call);
             }
             else if (AstExprGlobal* global = node->as<AstExprGlobal>())
@@ -4880,6 +4905,9 @@ struct Compiler
                 hasRequire = true;
         }
 
+        if (isCallStackRead(expr))
+            readsCallStack = true;
+
         // Luwu try expressions: a result kept in registers answers its own `ok`, `err` and `expect`, always with one value
         AstExprLocal* resultLocal = nullptr;
         AstExprIndexName* resultMethod = tryResultMethodCall(expr, resultLocal);
@@ -4944,6 +4972,8 @@ struct Compiler
                     bytecode.addDebugRemark("inlining failed: can't inline recursive calls");
                 else if (getfenvUsed || setfenvUsed)
                     bytecode.addDebugRemark("inlining failed: module uses getfenv/setfenv");
+                else
+                    remarkCallStackRead(func);
             }
         }
 
@@ -4968,6 +4998,7 @@ struct Compiler
                 {
                     remarkNoinline(sfunc);
                     refuseEncouragedInline(expr, sfunc, whyNeverInlined(sfunc, fi != nullptr));
+                    remarkCallStackRead(sfunc);
                 }
 
                 if (fi && fi->canInline &&
@@ -4996,7 +5027,10 @@ struct Compiler
                 AstExprIndexName* idx = expr->func->as<AstExprIndexName>();
 
                 if (!(fi && fi->canInline))
+                {
                     refuseEncouragedInline(expr, mfunc, whyNeverInlined(mfunc, fi != nullptr));
+                    remarkCallStackRead(mfunc);
+                }
 
                 if (fi && fi->canInline && idx &&
                     tryCompileInlinedCall(
@@ -12665,6 +12699,8 @@ struct Compiler
         ReturnKind returnKind = ReturnKind::None;
         AstLocal* returnLocal = nullptr; // For Parameter/Local ReturnKind
         bool returnLocalCaptured = false;
+        // Luwu: the body calls debug.info or debug.traceback (isCallStackRead)
+        bool readsCallStack = false;
     };
 
     struct Local
@@ -12928,6 +12964,8 @@ struct Compiler
     bool hasLoops = false;
     bool hasMultiRet = false;
     bool hasRequire = false;
+    // Luwu: the function being compiled calls debug.info or debug.traceback
+    bool readsCallStack = false;
     AstExprFunction* currentFunction = nullptr;
 
     size_t blockDepth = 0;
