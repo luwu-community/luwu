@@ -7,6 +7,14 @@
 #include "ScopedFlags.h"
 
 LUAU_FASTFLAG(LuwuDoExpr)
+LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
+LUAU_FASTFLAG(LuwuNonePrimitive)
+LUAU_FASTFLAG(LuwuDeclareStatements)
+LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 
 using namespace Luau;
@@ -375,6 +383,125 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_guard_narrows_its_condition_for_the_rest_o
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// Luwu try expressions: an error can leave a `try` before or after any assignment in it, so the code after the `try` sees
+// the type a variable had before it and every type it was given inside
+TEST_CASE_FIXTURE(BuiltinsFixture, "assignments_in_a_try_join_the_type_before_it")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    // `v` is what each program reads after its `try`
+    struct Case
+    {
+        const char* source;
+        const char* type;
+    };
+    const Case cases[] = {
+        // one assignment, which may not have run
+        {R"(
+local v: number? = nil
+const _ = try do
+    v = risky(2)
+    give risky(2)
+)",
+         "number?"},
+
+        // two assignments of different types
+        {R"(
+local v: string | number | boolean = true
+const _ = try do
+    v = risky(1)
+    v = tostring(risky(2))
+    give risky(3)
+)",
+         "boolean | number | string"},
+
+        // an assignment on a path that raises
+        {R"(
+local v: number | string = "start"
+const _ = try do
+    if risky(1) == 1 then
+        v = 5
+        error("no")
+    end
+    give risky(2)
+)",
+         "number | string"},
+
+        // what a test in the block proved doesn't hold after it
+        {R"(
+local v: number? = if risky(1) == 1 then 1 else nil
+const _ = try do
+    assert(v)
+    give v + risky(1)
+)",
+         "number?"},
+
+        // a block that never gives
+        {R"(
+local v: number? = nil
+for i = 1, 3 do
+    const _ = try do
+        v = risky(i)
+        continue if i == 1
+        break
+end
+)",
+         "number?"},
+
+        // a `try` in a `try`
+        {R"(
+local v: number | string | nil = nil
+const _ = try do
+    const _ = try do
+        v = risky(1)
+        give risky(1)
+    v = "done"
+    give risky(1)
+)",
+         "(number | string)?"},
+
+        // a function in the block runs when it's called
+        {R"(
+local v: number? = nil
+v = 1
+const f = try do
+    give function()
+        local v = "inner"
+        v = "other"
+        return v
+    end
+)",
+         "number"},
+
+        // no assignment: the type stays narrowed
+        {R"(
+local v: number? = nil
+v = 1
+const _ = try risky(v)
+)",
+         "number"},
+    };
+
+    for (const Case& c : cases)
+    {
+        INFO(c.source);
+        CheckResult result =
+            check(std::string("--!strict\nlocal function risky(n: number): number\n    return n\nend\n") + c.source + "local after = v\n");
+        LUAU_REQUIRE_NO_ERRORS(result);
+        CHECK_EQ(toString(requireType("after")), c.type);
+    }
 }
 
 // Code after the typed text. It uses nothing the typed text declares, so it stays clean whatever is typed above it.
