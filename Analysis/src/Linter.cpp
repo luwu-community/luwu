@@ -8618,7 +8618,7 @@ private:
 
         std::string call = std::string(replacement->global) + "(" + (replacement->message.empty() ? "" : quoted(replacement->message)) + ")";
         const char* variant = strcmp(replacement->global, "unreachable") == 0 ? "Error.Unreachable" : "Error.Unimplemented";
-        emitWarning(
+        LintWarning* warning = emitWarning(
             *context,
             LintWarning::Code_ErrorStrings,
             node->location,
@@ -8626,6 +8626,8 @@ private:
             call.c_str(),
             variant
         );
+        if (warning)
+            warning->fixes.push_back({"Call '" + std::string(replacement->global) + "' instead", {{node->location, call}}});
         return true;
     }
 };

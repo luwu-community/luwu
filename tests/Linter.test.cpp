@@ -4524,6 +4524,29 @@ return f, g
     CHECK(texts[6].find("todo()") != std::string::npos);
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "error_strings_fixes_call_the_global")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    auto fixed = [&](const std::string& source)
+    {
+        return applyLintFix(source, lint(source));
+    };
+    CHECK_EQ(fixed("error(\"unreachable: checked above\")\n"), "unreachable(\"checked above\")\n");
+    CHECK_EQ(fixed("error(\"todo: parse octal\")\n"), "todo(\"parse octal\")\n");
+    CHECK_EQ(fixed("error(\"not implemented\")\n"), "todo()\n");
+    // the reason it can't happen is for the author to write
+    CHECK_EQ(fixed("error(\"unreachable\")\n"), std::nullopt);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "ErrorStringsOnlyInLuwuModules")
 {
     ScopedFastFlag sffs[] = {

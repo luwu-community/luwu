@@ -9874,6 +9874,18 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "result_mismatch_says_to_wrap_the_value")
     // nothing to wrap: `true` fits neither, and an `Ok` is never wrapped again
     CHECK(!has(3, "Wrap this"));
     CHECK(!has(4, "Wrap this"));
+
+    using Wraps = std::vector<std::pair<std::string, std::string>>;
+    auto wraps = [&](size_t i)
+    {
+        const TypeMismatch* mismatch = get<TypeMismatch>(result.errors[i]);
+        return mismatch && mismatch->explained ? mismatch->explained->wraps : Wraps{};
+    };
+    CHECK(wraps(0) == Wraps{{"Ok(", ")"}});
+    CHECK(wraps(1) == Wraps{{"Err(", ")"}});
+    CHECK(wraps(2) == Wraps{{"Ok(", ")"}, {"Err(", ")"}});
+    CHECK(wraps(3).empty());
+    CHECK(wraps(4).empty());
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "err_has_optional_position_fields")

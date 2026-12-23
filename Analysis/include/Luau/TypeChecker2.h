@@ -433,7 +433,13 @@ private:
     // Luwu (helpful subtyping errors): reports `error` for a property `tableTy` doesn't have, or a typo when it has one
     // spelled almost the same.
     bool reportDisabledLibraryMember(AstExpr* expr, const std::string& propName, const Location& location);
-    std::optional<std::string> variantWrapHint(TypeId given, TypeId expected, NotNull<Scope> scope);
+    // Luwu try expressions: what a value needs around it to fit, and the sentence saying so
+    struct VariantWrapHint
+    {
+        std::string message;
+        std::vector<std::pair<std::string, std::string>> wraps;
+    };
+    std::optional<VariantWrapHint> variantWrapHint(TypeId given, TypeId expected, NotNull<Scope> scope);
     void reportMissingProperty(TypeErrorData error, TypeId tableTy, const std::string& prop, const std::string& receiver, const Location& location);
     // If the named property is `private` on some user-defined class in tableTy's hierarchy, and
     // `location` falls outside of that class's own definition block, report an error.
