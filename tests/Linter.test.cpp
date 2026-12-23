@@ -3,6 +3,7 @@
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/LuwuOnlyApi.h"
 
+#include "ClassesFixture.h"
 #include "Fixture.h"
 #include "Typewriter.h"
 #include "ScopedFlags.h"
@@ -23,16 +24,20 @@ LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
+LUAU_FASTFLAG(DebugLuwuBufferBatched)
 LUAU_FASTFLAG(LuauCstAttr)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(LuwuIfLocal)
 LUAU_FASTFLAG(LuwuDoExpr)
+LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(DebugLuwuBufferComparison)
+LUAU_FASTFLAG(LuwuMathExtensions)
 LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuauSolverV2)
 LUAU_FASTFLAG(LuwuDefaultArguments)
-LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(LuwuOctalLiterals)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(LuauFunctionUnusedRecursiveLinting)
@@ -42,6 +47,7 @@ LUAU_FASTFLAG(LuwuStringExtensions)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
+LUAU_FASTFLAG(LuwuVisitPatternClauses)
 LUAU_FASTFLAG(DebugLuwuUnicodeText)
 
 using namespace Luau;
@@ -3256,28 +3262,30 @@ print(a)
     CHECK_EQ(shadow[0].text, "Variable 'a' shadows previous declaration at line 3");
 }
 
-TEST_CASE_FIXTURE(Fixture, "LintsSeeLoopWhenChains")
+TEST_CASE_FIXTURE(Fixture, "LintsSeeLoopWhenChainsAndDestructuredLoopBindings")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
     };
 
     LintResult result = lint(R"(
 local function f(): number? return 1 end
 local people = {}
 
-for _, name in people when name do print(name) end
+for _, .{name, unused} in people when name do print(name) end
 while local x = f() do print(x) end
 while local y = f() do end
 for i = 1, 3 when i > 1 do print(i) end
 )");
 
-    // the `when` chain is written in the loop's header, not as a statement of its body
+    // the fields and the `when` chain are written in the loop's header, not as statements of its body
     CHECK(warningsWithCode(result, LintWarning::Code_SameLineStatement).empty());
 
     std::vector<LintWarning> unused = warningsWithCode(result, LintWarning::Code_LocalUnused);
-    REQUIRE_EQ(unused.size(), 1);
-    CHECK_EQ(unused[0].text, "Variable 'y' is never used; prefix with '_' to silence");
+    REQUIRE_EQ(unused.size(), 2);
+    CHECK_EQ(unused[0].text, "Variable 'unused' is never used; prefix with '_' to silence");
+    CHECK_EQ(unused[1].text, "Variable 'y' is never used; prefix with '_' to silence");
 
     // a `while local` loop ends when its binding is falsy
     CHECK(warningsWithCode(result, LintWarning::Code_ForeverLoop).empty());
@@ -3464,6 +3472,35 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "AmbiguousContinuationWaitsForTheOperand")
 
     // `local b = a -` has no right operand while it's typed, and the next line's `local` isn't one
     checkTypewriting(*this, "local a = 1\n", "local b = a - a", "\nlocal after = 2\nprint(after)\n");
+}
+
+// Luwu try expressions: `try` at the end of a line takes the expression on the next one, so a `;` starts a statement
+TEST_CASE_FIXTURE(Fixture, "AmbiguousContinuationAfterTry")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+    };
+
+    LintResult result = lint(R"(
+local function f(g)
+    local a = try
+    g()
+    -- not reported: indented past the statement
+    local b = try
+        g()
+    return a, b
+end
+return f
+)");
+
+    std::vector<LintWarning> warnings = warningsWithCode(result, LintWarning::Code_AmbiguousContinuation);
+    REQUIRE_EQ(warnings.size(), 1);
+    CHECK_EQ(
+        warnings[0].text,
+        "This line continues the expression above it as a 'try' expression; to start a new statement here, end line 3 with ';'"
+    );
+    CHECK_EQ(warnings[0].location.begin, Position(3, 4));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "AmbiguousContinuationIsOnlyForLuwuFiles")
@@ -3712,6 +3749,230 @@ return f, g
     CHECK_EQ(warnings[2].location, Location(Position(14, 13), Position(14, 14)));
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "UnneededPlaceholderInPositions")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    LintResult result = lint(R"(
+class Foo(public value: unknown, public other: unknown)
+end
+local function f(x: unknown)
+    if x is Foo(_ is string, other) then
+        print(other)
+    end
+    -- not reported: a field's `as _`, and placeholders with no test after them
+    if x is Foo { value as _ is Foo(inner) } then
+        print(inner)
+    end
+    if x is Foo(_, count is number) then
+        print(count)
+    end
+    return match x
+        case _ is Foo(_ is string) then 1
+        else 2
+end
+local function g(x: unknown)
+    return x is Foo(_ is number)
+end
+return f, g
+)");
+
+    std::vector<LintWarning> warnings = warningsWithCode(result, LintWarning::Code_UnneededPlaceholder);
+    REQUIRE_EQ(warnings.size(), 4);
+    CHECK_EQ(warnings[3].text, "This placeholder isn't needed here; you can write 'x is Foo(is number)'");
+    CHECK_EQ(warnings[0].text, "This placeholder isn't needed here; you can write 'x is Foo(is string, other)'");
+    CHECK_EQ(warnings[0].location, Location(Position(4, 16), Position(4, 17)));
+    CHECK_EQ(warnings[1].text, "This placeholder isn't needed here; you can write 'case is Foo(is string)'");
+    CHECK_EQ(warnings[1].location, Location(Position(15, 13), Position(15, 14)));
+    CHECK_EQ(warnings[2].text, "This placeholder isn't needed here; you can write 'case is Foo(is string)'");
+    CHECK_EQ(warnings[2].location, Location(Position(15, 22), Position(15, 23)));
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "ArmPositionRead")
+{
+    // the names of a class's positions come from its type
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauSolverV2, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    LintResult result = lint(R"(
+class Cat(public name: string, public age: number)
+end
+local function f(x: unknown)
+    return match x
+        case c is Cat then c.1
+        else nil
+end
+local function g(x: unknown)
+    match x
+        case c is Cat when c.2 > 1 then
+            print(c, c.1)
+    end
+end
+local function h(x: unknown, name: string)
+    -- not reported: no position read, positions bound in the pattern already, and a name the pattern would hide
+    return match x
+        case c is Cat when c.name ~= "" then c.age
+        case c is Cat(n) then c.2
+        case c is Cat then c.1 .. name
+        else nil
+end
+return f, g, h
+)");
+
+    std::vector<LintWarning> warnings = warningsWithCode(result, LintWarning::Code_ArmPositionRead);
+    REQUIRE_EQ(warnings.size(), 3);
+    CHECK(warnings[0].hint);
+    CHECK_EQ(warnings[0].text, "Bind this position in the pattern as 'name': 'case is Cat(name)'");
+    CHECK_EQ(warnings[0].location, Location(Position(5, 27), Position(5, 30)));
+    CHECK_EQ(warnings[1].text, "Bind this position in the pattern as 'age': 'case c is Cat(name, age)'");
+    CHECK_EQ(warnings[2].text, "Bind this position in the pattern as 'name': 'case c is Cat(name, age)'");
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `Box(limit)` binds a new `limit` that matches every value.
+// An element named like something declared outside the pattern was probably meant as a test, whichever function declares it.
+TEST_CASE_FIXTURE(Fixture, "PatternElementShadows")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    LintResult result = lint(R"(
+const limit = 5
+local other = 6
+class Box(public value: unknown) end
+class Missing end
+trait Named end
+local function f(v: unknown)
+    if v is Box(other) then
+        print(other)
+    end
+    return match v
+        case is Box(limit) then 1
+        case is Box(Missing) then 2
+        case is Box(Named) then 3
+        case is Box(is limit) then 4
+        case is Box(is Box(limit)) then 5
+        else nil
+end
+return f, limit, other
+)");
+
+    std::vector<LintWarning> shadows = localShadows(result);
+    REQUIRE_EQ(shadows.size(), 5);
+
+    CHECK_EQ(shadows[0].location, Location(Position(7, 16), Position(7, 21)));
+    CHECK(shadows[0].text.find("'is other'") != std::string::npos);
+    CHECK(shadows[0].text.find("the local 'other' declared at line 3") != std::string::npos);
+
+    CHECK_EQ(shadows[1].location, Location(Position(11, 20), Position(11, 25)));
+    CHECK(shadows[1].text.find("'is limit'") != std::string::npos);
+    CHECK(shadows[1].text.find("the const 'limit' declared at line 2") != std::string::npos);
+
+    CHECK(shadows[2].text.find("'is Missing'") != std::string::npos);
+    CHECK(shadows[2].text.find("the class 'Missing' declared at line 5") != std::string::npos);
+
+    CHECK(shadows[3].text.find("'implements Named'") != std::string::npos);
+    CHECK(shadows[3].text.find("the trait 'Named' declared at line 6") != std::string::npos);
+
+    CHECK_EQ(shadows[4].location, Location(Position(15, 27), Position(15, 32)));
+
+    // the names meant as tests aren't also reported unused
+    CHECK(warningsWithCode(result, LintWarning::Code_LocalUnused).empty());
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a name that isn't meant as a test keeps the ordinary shadow
+// warning for names from the same function
+TEST_CASE_FIXTURE(Fixture, "PatternBindingsThatReuseANameShadowNormally")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    LintResult result = lint(R"(
+class Box(public value: unknown) end
+const value = 5
+const _value = 6
+local function f(v: unknown)
+    if v is Box {value} then
+        print(value)
+    end
+    if v is Box(_value) then
+        print(v)
+    end
+    if v is Box(inner) then
+        const function again(w: unknown)
+            if w is Box(inner) then
+                print(inner)
+            end
+        end
+        print(inner, again)
+    end
+    const count = 1
+    if v is Box {value as count} then
+        print(count)
+    end
+    return count
+end
+return f, value, _value
+)");
+
+    std::vector<LintWarning> shadows = localShadows(result);
+    REQUIRE_EQ(shadows.size(), 1);
+    CHECK_EQ(shadows[0].location.begin.line, 20);
+    CHECK_EQ(shadows[0].text.find("Did you mean"), std::string::npos);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a name an `is` pattern binds twice shadows its first
+// binding
+TEST_CASE_FIXTURE(Fixture, "a_name_bound_twice_in_an_is_pattern_shadows")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    LintResult result = lint(R"(
+class P(public a: number, public b: number) end
+local function f(x: P)
+    if x is P(a, a) then
+        print(a)
+    end
+    if x is P {a, b as a} then
+        print(a)
+    end
+    return match x
+        case is P(c, c) then c
+        else 0
+end
+return f
+)");
+
+    std::vector<LintWarning> shadows = warningsWithCode(result, LintWarning::Code_LocalShadow);
+    REQUIRE_EQ(shadows.size(), 3);
+    CHECK_EQ(shadows[0].text, "Variable 'a' shadows previous declaration at line 4");
+    CHECK_EQ(shadows[1].text, "Variable 'a' shadows previous declaration at line 7");
+    CHECK_EQ(shadows[2].text, "Variable 'c' shadows previous declaration at line 11");
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a pattern a keyword spells reads better as the keyword, and the default as nothing
 TEST_CASE_FIXTURE(Fixture, "PlacementKeyword")
 {
@@ -3741,6 +4002,191 @@ return Counter, Cat
     CHECK_EQ(warnings[3].text, "Remove 'inherit(own & classes & objects)': a method has this placement without it");
     // in a class, `classes` is the class value
     CHECK_EQ(warnings[4].text, "Write 'shared' here: 'inherit(classes & objects)' is the same placement");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "TryTakesTheArmsOfTheMatchAroundIt")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    LintResult result = lint(R"(
+local function f(): number
+    return 1
+end
+local function g(mode: string)
+    local a = match mode
+        case is "one line" then try f()
+        case is "taken" then 2
+        else 3
+    local b = match mode
+        case is "own arms" then try f()
+            case is Ok(n) then n
+        case is "taken" then 2
+        else 3
+    match mode
+    case is "statement" then
+        a = try f()
+    case is "taken" then
+        a = 2
+    end
+    local c = try f()
+        case is Ok(n) then try f()
+        case is Err(_) then 2
+        else 3
+    return a, b, c
+end
+return g
+)");
+
+    std::vector<LintWarning> warnings = warningsWithCode(result, LintWarning::Code_MisleadingIndentation);
+    REQUIRE_EQ(warnings.size(), 4);
+    CHECK_EQ(warnings[0].location, Location(Position(7, 8), Position(7, 12)));
+    CHECK(warnings[0].text.find("parentheses around the 'try' on line 7:") != std::string::npos);
+    CHECK(warnings[0].text.find("the 'match' on line 6") != std::string::npos);
+    // the parentheses go around the arms written for the `try` too
+    CHECK_EQ(warnings[1].location, Location(Position(12, 8), Position(12, 12)));
+    CHECK(warnings[1].text.find("'try' on line 11 and its own arms") != std::string::npos);
+    CHECK_EQ(warnings[2].location, Location(Position(17, 4), Position(17, 8)));
+    CHECK(warnings[2].text.find("the 'match' on line 15") != std::string::npos);
+    CHECK_EQ(warnings[3].location, Location(Position(22, 8), Position(22, 12)));
+    CHECK(warnings[3].text.find("the 'try' on line 21") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "TryWithItsOwnArmsInAMatchArm")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    std::string source = R"(
+local function f(): number
+    return 1
+end
+local function g(mode: string)
+    local a = match mode
+        case is "indented" then try f()
+            case is Ok(n) then n
+            else 0
+        case is "one line" then try f() case is Ok(n) then n else 0
+        case is "own lines" then
+            try f()
+            case is Ok(n) then n
+            else 0
+        case is "parentheses" then (try f())
+        case is "both" then (try f()
+            case is Ok(n) then n
+            else 0)
+        case is "a call" then tostring(try f()
+        case is Ok(n) then n
+        else 0)
+        else 3
+    match mode
+    case is "statement" then
+        a = try f()
+            case is Ok(n) then n
+            else 0
+    case is "own lines" then
+        a = try f()
+        case is Ok(n) then n
+        else 0
+    end
+    local b = match mode case is "a" then try f() case is Ok(n) then n else 0 else 1
+    return a, b
+end
+return g
+)";
+    // throws on a syntax error
+    parse(source);
+    LintResult result = lint(source);
+
+    CHECK(warningsWithCode(result, LintWarning::Code_MisleadingIndentation).empty());
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "MatchTry")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    LintResult result = lint(R"(
+local function f(): number
+    return 1
+end
+local a = match try f()
+    case other then 1
+local b = try f()
+    case other then 1
+-- not reported: a named subject, a match statement, and a 'try' in parentheses
+local c = match const r = try f()
+    case other then r
+match try f()
+    case other then
+        print(other)
+end
+local d = match (try f())
+    case other then 1
+local e = match (try f()).value
+    case other then other
+match (try f()).error
+    case other then
+        print(other)
+end
+return a, b, c, d, e
+)");
+
+    std::vector<LintWarning> keywords = warningsWithCode(result, LintWarning::Code_MatchTry);
+    REQUIRE_EQ(keywords.size(), 1);
+    CHECK_EQ(keywords[0].text, "The 'match' keyword isn't needed in this position because 'try' automatically opens match arms");
+    CHECK_EQ(keywords[0].location, Location(Position(4, 10), Position(4, 15)));
+
+    std::vector<LintWarning> fields = warningsWithCode(result, LintWarning::Code_MatchTryField);
+    REQUIRE_EQ(fields.size(), 2);
+    CHECK_EQ(fields[0].text, "Pattern match on this 'try' directly instead of accessing its value");
+    CHECK_EQ(fields[0].location, Location(Position(17, 16), Position(17, 31)));
+    CHECK_EQ(fields[1].text, "Pattern match on this 'try' directly instead of accessing its error");
+}
+
+// Luwu try expressions: an error variant's positions have the names its class gives them
+TEST_CASE_FIXTURE(BuiltinsFixture, "ArmPositionReadOfAnErrorVariant")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauSolverV2, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    LintResult result = lint(R"(
+local function describe(problem: unknown)
+    return match problem
+        case err is Error.PermissionDenied then err.1
+        else nil
+end
+return describe
+)");
+
+    std::vector<LintWarning> warnings = warningsWithCode(result, LintWarning::Code_ArmPositionRead);
+    REQUIRE_EQ(warnings.size(), 1);
+    CHECK_EQ(warnings[0].text, "Bind this position in the pattern as 'context': 'case is Error.PermissionDenied(context)'");
 }
 
 TEST_CASE_FIXTURE(Fixture, "UnflippedGuardInAnIf")
@@ -4000,6 +4446,7 @@ TEST_CASE_FIXTURE(Fixture, "BindingSwallowsCondition")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
     };
 
     LintResult result = lint(R"(
@@ -4025,6 +4472,7 @@ if local user = find(1) and find(2) then print(user) end
 if local field = t.inner and t.inner.field then print(field) end
 if local fallback = t.value or 0 then print(fallback) end
 if local grouped = (find(1) and t.flag == 1) then print(grouped) end
+if local .{name} = find(1) then print(name) end
 )");
 
     std::vector<LintWarning> warnings = warningsWithCode(result, LintWarning::Code_BindingSwallowsCondition);
@@ -4457,6 +4905,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "KeywordShadowAndBuiltinShadow")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
     };
 
     LintResult result = lint(R"(
@@ -4468,7 +4917,7 @@ for _, type in {} do end
 local function f(typeof, ok) return typeof, ok end
 local print = print
 if local table = {} then end
-local string = "s"
+local .{string} = { string = "s" }
 local export = 1
 local function g(const) return const end
 
@@ -6355,6 +6804,26 @@ return map, shadowed, count, point
     CHECK_EQ(found[2].location, Location({6, 14}, {6, 20}));
 }
 
+// Luwu runtime types library: `types.analyze`, `debug.fflags` and the rest are Luwu-only in a Luau file
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsRuntimeTypesInLuauFiles")
+{
+    fileResolver.source["game/a"] = R"(
+local flags = debug.fflags()
+local ok = types.analyze("src/main")
+return flags, ok
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            found.push_back(warning);
+
+    REQUIRE_EQ(found.size(), 2);
+    CHECK_EQ(found[0].location.begin.line, 1);
+    CHECK_EQ(found[1].location.begin.line, 2);
+}
+
 // Luwu try expressions: `Ok`, `Err`, `Some` and `None` are Luwu-only globals. A local with one of their names is the
 // module's own.
 TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsResultGlobalsInLuauFiles")
@@ -6531,6 +7000,45 @@ return f, g
     CHECK(texts[6].find("todo()") != std::string::npos);
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
+TEST_CASE_FIXTURE(BuiltinsFixture, "ErrorStringsIgnoresWhatAPatternIsParsedInto")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuVisitPatternClauses, true},
+    };
+    LintResult result = lint(R"(
+class A(n: number) end
+class B(n: number) end
+const function pick(v: unknown): number?
+    if v is A(n) | B(n) then
+        return n
+    end
+    error("unreachable")
+end
+print(pick(A(1)))
+)");
+
+    size_t count = 0;
+    for (const LintWarning& warning : result.warnings)
+    {
+        if (warning.code != LintWarning::Code_ErrorStrings)
+            continue;
+        ++count;
+        CHECK_EQ(warning.location.begin.line, 7);
+    }
+    CHECK_EQ(count, 1);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "ErrorStringsOnlyInLuwuModules")
 {
     ScopedFastFlag sffs[] = {
@@ -6628,6 +7136,58 @@ return parse, nested, sibling
     );
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "TodoSilencesUnusedParametersAndLoopVariables")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+    };
+
+    LintResult result = lint(R"(
+local function count(xs: { number }, by: string): number
+    todo("count")
+end
+
+local function each(xs: { number })
+    for _, x in xs do
+        todo()
+    end
+end
+
+local function later(ys: { number })
+    for _, y in ys do
+        print("not yet")
+    end
+    todo()
+end
+
+local function inner(zs: { number })
+    return function()
+        todo()
+    end
+end
+
+return count, each, later, inner
+)");
+
+    std::vector<std::string> unused;
+    for (const LintWarning& warning : warningsWithCode(result, LintWarning::Code_LocalUnused))
+        unused.push_back(warning.text.substr(0, warning.text.find(';')));
+
+    // the loop's body ends before `later`'s todo, and `inner`'s todo is in a nested function
+    std::sort(unused.begin(), unused.end());
+    CHECK_EQ(
+        unused,
+        std::vector<std::string>{
+            "Loop variable 'y' is never used",
+            "Parameter 'zs' is never used",
+        }
+    );
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "TodoListsEveryTodoWhenAskedFor")
 {
     ScopedFastFlag sffs[] = {
@@ -6678,6 +7238,74 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_a_todo_stub")
     const char* after = "\nend\nreport({ 1 })\n";
     checkTypewriting(*this, before, "todo(\"report\")", after);
 }
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsBatchedBufferInLuauFiles")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuBufferBatched, true};
+
+    fileResolver.source["game/a"] = R"(
+local b = buffer.create(8)
+buffer.packu8(b, 0, 1, 2)
+return buffer.unpacku8(b, 0, 2)
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            found.push_back(warning);
+
+    REQUIRE_EQ(found.size(), 2);
+    CHECK_EQ(found[0].text, "'buffer.packu8' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
+    CHECK_EQ(found[1].text, "'buffer.unpacku8' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
+}
+
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsBufferComparisonInLuauFiles")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuBufferComparison, true};
+
+    fileResolver.source["game/a"] = R"(
+return buffer.equals(buffer.create(1), buffer.create(1))
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            found.push_back(warning);
+
+    REQUIRE_EQ(found.size(), 1);
+    CHECK_EQ(found[0].text, "'buffer.equals' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
+}
+
+// Luwu Math Extensions (rfcs/math-extensions.md)
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsMathExtensionsInLuauFiles")
+{
+    ScopedFastFlag mathExtensions{FFlag::LuwuMathExtensions, true};
+
+    fileResolver.source["game/a"] = R"(
+local limits = { math.inf, math.epsilon, math.exactlimit }
+local close = math.isclose(0.1 + 0.2, 0.3)
+local gap = math.ulp(1)
+local gaps = vector.ulp(vector.one)
+math.ulp(2)
+return limits, close, gap, gaps, math.huge
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    LintResult result = lintModule("game/a");
+    std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_LuwuOnlyApi);
+    REQUIRE_EQ(found.size(), 7);
+    CHECK_EQ(found[0].text, "'math.inf' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
+    CHECK_EQ(found[6].text, "'math.ulp' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
+
+    // `math.ulp` only computes a result
+    std::vector<LintWarning> discarded = warningsWithCode(result, LintWarning::Code_DiscardedResult);
+    REQUIRE_EQ(discarded.size(), 1);
+    CHECK_EQ(discarded[0].location.begin.line, 5);
+}
+
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsLuwuFunctionsInLuauFiles")
 {
@@ -6766,6 +7394,36 @@ return a, b, c, d, e
 
     CHECK_EQ(luwuOnly("game/b", Language::Lua).size(), 3);
     CHECK(luwuOnly("game/c", Language::Luwu).empty());
+}
+
+// Luwu Text: `s:text()` gives a `collections.Text`, which only Luwu has
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsStringText")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuauIntegerType2, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuUnicodeText, true},
+    };
+
+    fileResolver.source["game/a"] = R"(
+local text = ("x"):text()
+return text
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<std::string> names;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            names.push_back(warning.text.substr(0, warning.text.find(' ')));
+
+    CHECK_EQ(names, std::vector<std::string>{"'string.text'"});
 }
 
 // Luwu Integers (rfcs/integers.md): Lua 5.3's integer functions are a lint where nothing type checks them
@@ -8078,6 +8736,82 @@ return n, m, kept
     CHECK_EQ(found[4].location.begin.line, 16);
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is Ok` is how to test the result when `?` is off, and a
+// pattern inside the `try` moves out of it
+TEST_CASE_FIXTURE(BuiltinsFixture, "TryTruthinessWithPatterns")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    struct Case
+    {
+        const char* source;
+        // what the message suggests, or null when the condition isn't reported
+        const char* suggested;
+        // the message says why the condition is wrong too
+        bool explained = false;
+    };
+    const Case cases[] = {
+        {"if try foo() then end", "if (try foo()) is Ok then", true},
+        {"if not try foo() then end", "if (try foo()) is not Ok then", true},
+        {"while true do break if try foo() end", "break if (try foo()) is Ok", true},
+        {"while true do continue if not try foo() end", "continue if (try foo()) is not Ok", true},
+        {"do return if try foo() end", "return if (try foo()) is Ok", true},
+        {"do return 1, 2 if try foo() end", "return ... if (try foo()) is Ok", true},
+
+        {"if try foo() is Ok then end", "if (try foo()) is Ok then"},
+        {"if try foo() is not Ok then end", "if (try foo()) is not Ok then"},
+        {"if not try foo() is Ok then end", "if (try foo()) is not Ok then"},
+        {"if not try foo() is not Err then end", "if (try foo()) is Err then"},
+        {"if try foo() is Ok | Err then end", "if (try foo()) is Ok | Err then"},
+        {"if try foo() is Ok and x then end", "if (try foo()) is Ok and x then"},
+        {"while true do break if try foo() is Err end", "break if (try foo()) is Err"},
+        {"repeat until try foo() is Err", "until (try foo()) is Err"},
+        {"local y = if try foo() is Ok then 1 else 2", "if (try foo()) is Ok then"},
+
+        {"if (try foo()) is Ok then end", nullptr},
+        {"if (try foo()) is Ok(v) then foo(v) end", nullptr},
+        {"while true do break if (try foo()) is Err end", nullptr},
+        {"if const r = try foo() when r is Ok then end", nullptr},
+        {"while const r = try foo() when r is Ok do end", nullptr},
+        {"local y = if const r = try foo() when r is Ok then 1 else 2", nullptr},
+        {"for i = 1, 3 when try foo() do end", nullptr},
+        {"local y = try foo() case is Ok(v) then v else nil", nullptr},
+    };
+
+    for (const Case& c : cases)
+    {
+        INFO(c.source);
+        LintResult result = lint(std::string("local function foo(...: unknown): string\n    return 'a'\nend\nlocal x = foo()\n") + c.source);
+
+        std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_TryTruthiness);
+        REQUIRE_EQ(found.size(), c.suggested ? 1 : 0);
+        if (!c.suggested)
+            continue;
+
+        CHECK_NE(found[0].text.find("'" + std::string(c.suggested) + "'"), std::string::npos);
+        CHECK_EQ(found[0].text.find("always") != std::string::npos, c.explained);
+    }
+
+    // A pattern for what the call returned has no result to move to
+    LintResult result = lint("local function foo(): unknown\n    return 1\nend\nif try foo() is string then end");
+    std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_TryTruthiness);
+    REQUIRE_EQ(found.size(), 1);
+    CHECK_NE(found[0].text.find("'try foo() is string' is always truthy"), std::string::npos);
+    CHECK_EQ(found[0].text.find("Did you mean"), std::string::npos);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "DiscardedResult")
 {
     LintResult result = lint(R"(
@@ -9167,4 +9901,48 @@ return always, asserted, guarded, split, upvalue, boxed, unproven, rewritten, fi
     LintResult off = lint("--!nolint OptimizationHint\nlocal function f(x)\n    return x:bxor(x:lshift(1u8))\nend\nreturn f\n");
     for (const LintWarning& warning : off.warnings)
         CHECK(warning.code != LintWarning::Code_UnprovenInteger);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x is integer` proves an integer, and the hint asks for it
+TEST_CASE_FIXTURE(BuiltinsFixture, "UnprovenIntegerTakesIntegerPatterns")
+{
+    ScopedFastFlag sff[] = {
+        {FFlag::LuauIntegerType2, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    LintResult result = lint(R"(
+local function asserted(x)
+    assert(x is integer)
+    return x:bxor(x:lshift(13u8))
+end
+
+local function guarded(x)
+    if x is integer.u32 then
+        return x:bxor(x:lshift(13u8))
+    end
+    return x
+end
+
+local function negated(x)
+    if x is not integer then
+        return x
+    end
+    return x:bxor(x:lshift(13u8))
+end
+
+return asserted, guarded, negated
+)");
+
+    std::vector<LintWarning> hints;
+    for (const LintWarning& warning : result.warnings)
+    {
+        if (warning.code == LintWarning::Code_UnprovenInteger)
+            hints.push_back(warning);
+    }
+
+    REQUIRE_EQ(hints.size(), 1);
+    CHECK_EQ(hints[0].location.begin.line, 17);
+    CHECK(hints[0].text.find("assert(x is integer)") != std::string::npos);
 }

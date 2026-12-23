@@ -130,6 +130,9 @@ struct LintWarning
         Code_UnprovenInteger = 93,         // Luwu: a nested bit method call on a receiver the compiler can't prove is an integer (part of OptimizationHint)
         Code_RecursiveTag = 94,            // Luwu Tags: a recursive function returning or storing a tag it declares, which is new in each call
         Code_TryTruthiness = 95,           // Luwu: `if try f() then`, which is always true since `Ok` and `Err` are both truthy
+        Code_ArmPositionRead = 96,         // Luwu: `case err is NotFound then err.1`, a position the pattern could bind
+        Code_MatchTry = 97,                // Luwu: `match try e case ...`, where `try e case ...` matches already
+        Code_MatchTryField = 98,           // Luwu: `match (try e).value`, which can match on the `try` instead
 
         Code__Count
     };
@@ -278,6 +281,9 @@ inline constexpr const char* kWarningNames[] = {
     "UnprovenInteger",
     "RecursiveTag",
     "TryTruthiness",
+    "ArmPositionRead",
+    "MatchTry",
+    "MatchTryField",
 };
 // clang-format on
 
