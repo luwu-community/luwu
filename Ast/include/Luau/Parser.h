@@ -311,6 +311,7 @@ private:
 
     // Luwu Traits (rfcs/classes/traits.md): `inherit(own & classes)`, from `inherit`, which a `(` follows
     AstClassInheritPattern* parseClassInheritPattern(bool isTrait);
+    void addListTraitFix(const Lexeme& name, const Location& start, bool parenthesized, const char* listKeyword);
     // Luwu Traits (rfcs/classes/traits.md): a pattern no keyword spells, which the runtime and Analysis can't run yet
 
     // Luwu Classes (rfcs/classes): parse a class's primary constructor parameter list, e.g. the
@@ -814,6 +815,17 @@ private:
     std::vector<ParseError> parseErrors;
     // Luwu: whether the last report was left out because the error before it is at the same location
     bool skippedReport = false;
+
+    // Luwu Traits (rfcs/classes/traits.md): the class or trait whose body is being parsed, for errors about its members
+    struct ClassBody
+    {
+        AstName name;
+        // where its header ends: the name, the primary constructor, and the trait list
+        Position headerEnd;
+        // whether the header lists traits with `implements` or `needs`
+        bool listsTraits = false;
+    };
+    std::optional<ClassBody> classBody;
 
     std::vector<unsigned int> matchRecoveryStopOnToken;
 
