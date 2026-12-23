@@ -5323,8 +5323,8 @@ TEST_CASE("CallStackInlining")
         {FFlag::LuauPromoteProto, true},
     };
 
-    bool wasJitInliner = jitInliner;
-    jitInliner = true;
+    bool wasEnabled = runtimeInlining;
+    runtimeInlining = true;
 
     for (int optimizationLevel : {1, 2})
     {
@@ -5335,7 +5335,7 @@ TEST_CASE("CallStackInlining")
         runConformance("call_stack_inlining.luwu", nullptr, nullptr, nullptr, &copts);
     }
 
-    jitInliner = wasJitInliner;
+    runtimeInlining = wasEnabled;
 }
 
 TEST_CASE("ClassesFixesVm")
