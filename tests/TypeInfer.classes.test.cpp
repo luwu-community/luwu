@@ -11149,7 +11149,8 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_get_what_classes_give_objects")
 }
 
 // Luwu Tags (rfcs/tags.md): a bodyless tag is a value of the traits it implements, as an enum's variant or with `implements`
-// Luwu Tags (rfcs/tags.md): a tag class gets a trait's `tags` members, and a class whose values are objects its `objects` ones
+// Luwu Tags (rfcs/tags.md): a trait's `inherit(tags)` members go to tag classes only. Its `inherit(objects)` members go to
+// the other classes only.
 TEST_CASE_FIXTURE(ClassesFixture, "trait_members_for_tags_or_objects")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};

@@ -2227,7 +2227,7 @@ void ConstraintGenerator::prototypeClass(
                     if (readableAsMember && !readableThroughClass && classDecl->isTrait && (placementBits & AstClassInherit_Classes))
                         classesOnlyProps[method.functionName.value] = prop;
                     // Luwu Traits (rfcs/classes/traits.md): a method is shared, and a function without `self` static, unless
-                    // it says otherwise. Objects can't read a static, trait-only or scoped one.
+                    // it says otherwise. Objects can't read a static, trait-only, or scoped one.
                     // Luwu Tags (rfcs/tags.md): a trait's member that only tags read is still the trait's (TraitInfo::notOnObjects)
                     const uint8_t valueReaders = AstClassInherit_Objects | (classDecl->isTrait ? AstClassInherit_Tags : 0);
                     const bool readableThroughObjects = !scoped && (placementBits & valueReaders) != 0;
