@@ -766,8 +766,8 @@ enum LuwuBytecodeTag
 // - CLASSES: implementing classes' values (`Cat.x`). In a class, OWN and CLASSES both mean the class value.
 // - OBJECTS: objects (`cat.x`).
 // - TRAITS: each trait that needs the declaring one gets a copy.
-// `static` is OWN | CLASSES, `shared` and a method are OWN | CLASSES | OBJECTS, `own` is OWN, and an object
-// field is OBJECTS. Members with OWN or CLASSES and no OBJECTS are read through the class value only. An object's slot
+// The placements map to these bits: `static` is OWN | CLASSES, `shared` is OWN | CLASSES | OBJECTS, `own` is OWN, and
+// an object field is OBJECTS. A method is placed like `shared`. Members with OWN or CLASSES and no OBJECTS are read through the class value only. An object's slot
 // check stops at LuauClass::numberofobjectmembers, before the static slots these members take. A member with none of
 // the four (`__init`, `__defaults`) is the VM's.
 #define LBC_CLASSMEMBER_OWN (1 << 8)
