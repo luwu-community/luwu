@@ -190,9 +190,15 @@ static int classmember_get(lua_State* L)
 
     uint32_t offset = uint32_t(nvalue(&fields[kMemberOffset]));
     if (offset < owner->numberofinstancemembers)
+    {
+        // an `Err` writes its module and traceback when they are first read
+        luaR_writeerrorigin(L, objectvalue(object));
         luaA_pushvalue(L, &luaR_members(objectvalue(object))[offset]);
+    }
     else
+    {
         luaA_pushvalue(L, &owner->staticmembers[offset - owner->numberofinstancemembers]);
+    }
     return 1;
 }
 
@@ -420,7 +426,7 @@ static void pushnewmember(lua_State* L, LuauClass* cls, const MemberInfo& info)
 
 // Pushes a new class.Member for the member at `offset` of `cls`. Through an object its value is `Some(value)`; a field
 // read through the class has none.
-static void pushnewclassmember(lua_State* L, LuauClass* cls, uint32_t offset, const LuauObject* object)
+static void pushnewclassmember(lua_State* L, LuauClass* cls, uint32_t offset, LuauObject* object)
 {
     uint32_t flags = cls->memberflags[offset];
     bool isfield = offset < cls->numberofinstancemembers;
@@ -438,7 +444,11 @@ static void pushnewclassmember(lua_State* L, LuauClass* cls, uint32_t offset, co
     if (!isfield)
         info.value = &cls->staticmembers[offset - cls->numberofinstancemembers];
     else if (object)
+    {
+        // an `Err` writes its module and traceback when they are first read
+        luaR_writeerrorigin(L, object);
         info.value = &luaR_members(object)[offset];
+    }
 
     pushnewmember(L, cls, info);
 }
@@ -496,7 +506,7 @@ static void pushcachedmember(lua_State* L, LuauClass* cls, int key, PushNew push
 
 // Pushes the class.Member of the member at `offset` of `cls`: through the class it's created once and kept, unless it's a
 // field on the class value that can be reassigned. That one is created each time so its value is the current one.
-static void pushclassmember(lua_State* L, LuauClass* cls, uint32_t offset, const LuauObject* object)
+static void pushclassmember(lua_State* L, LuauClass* cls, uint32_t offset, LuauObject* object)
 {
     uint32_t flags = cls->memberflags[offset];
     bool reassignable = offset >= cls->numberofinstancemembers && (flags & LBC_CLASSMEMBER_FIELD) && !(flags & LBC_CLASSMEMBER_CONST);
@@ -536,7 +546,7 @@ static int parseposition(const char* name, int size)
 }
 
 // The class and object at argument 1, a class or an object of it
-static LuauClass* checkclassorobject(lua_State* L, const LuauObject** object)
+static LuauClass* checkclassorobject(lua_State* L, LuauObject** object)
 {
     const TValue* value = luaA_toobject(L, 1);
     *object = NULL;
@@ -564,7 +574,7 @@ static bool callerreadsprivate(lua_State* L, const LuauClass* cls)
 // member, or it's private and the caller isn't the class's code. A bundle's positions are members `"1"` to `"n"`.
 static int class_member(lua_State* L)
 {
-    const LuauObject* object = NULL;
+    LuauObject* object = NULL;
     LuauClass* cls = checkclassorobject(L, &object);
     const char* name = luaL_checkstring(L, 2);
     checkreflectable(L, cls, "read the members");
@@ -590,7 +600,7 @@ static int class_member(lua_State* L)
 
 // Pushes a new frozen list of the fields of `cls` as ClassMembers: a primary constructor's parameters in the order it takes
 // them, then the others in declaration order. Private ones only with `withprivate`. A bundle lists its positions.
-static void pushfieldlist(lua_State* L, LuauClass* cls, const LuauObject* object, bool withprivate)
+static void pushfieldlist(lua_State* L, LuauClass* cls, LuauObject* object, bool withprivate)
 {
     int positions = bundlepositions(L, cls, object);
     if (positions >= 0)
@@ -649,7 +659,7 @@ static bool checkincludeprivate(lua_State* L, const LuauClass* cls, int arg, con
 // only with include_private (checkincludeprivate). Through the class, the list and its members are the same every call.
 static int class_memberfields(lua_State* L)
 {
-    const LuauObject* object = NULL;
+    LuauObject* object = NULL;
     LuauClass* cls = checkclassorobject(L, &object);
     checkreflectable(L, cls, "list the fields");
     bool withprivate = checkincludeprivate(L, cls, 2, "fields");
@@ -692,7 +702,7 @@ static bool listsstaticmember(const LuauClass* cls, uint32_t offset, bool throug
 // Pushes a new frozen list of the members of `cls` as ClassMembers: its fields as pushfieldlist orders them, then its
 // functions and the fields on the class value (nested classes and traits among them) by offset. Private ones only with
 // `withprivate`.
-static void pushmemberlist(lua_State* L, LuauClass* cls, const LuauObject* object, bool withprivate)
+static void pushmemberlist(lua_State* L, LuauClass* cls, LuauObject* object, bool withprivate)
 {
     pushfieldlist(L, cls, object, withprivate);
     int list = lua_gettop(L);
@@ -716,7 +726,7 @@ static void pushmemberlist(lua_State* L, LuauClass* cls, const LuauObject* objec
 // every call.
 static int class_members(lua_State* L)
 {
-    const LuauObject* object = NULL;
+    LuauObject* object = NULL;
     LuauClass* cls = checkclassorobject(L, &object);
     checkreflectable(L, cls, "list the members");
     bool withprivate = checkincludeprivate(L, cls, 2, "members");
