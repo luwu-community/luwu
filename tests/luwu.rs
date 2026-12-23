@@ -1,9 +1,9 @@
 // `cargo test` entry point for Luwu's test suites (the doctest binaries built from tests/*.cpp).
 //
-// This uses a custom harness (`harness = false` in Cargo.toml) rather than libtest so that the runs happen
-// one at a time, in the order listed in `runs()`: every suite with no fflags first, then every suite with
-// all fflags, then the extra conformance configurations CI runs (.github/workflows/build.yml). libtest
-// would run them in parallel and in alphabetical order, which puts "all fflags" before "no fflags".
+// This uses a custom harness (`harness = false` in Cargo.toml) because libtest would run the suites in parallel and
+// put "all fflags" before "no fflags" by sorting them by name. The harness runs one suite at a time: every suite with
+// no fflags, then every suite with all fflags, then the extra conformance configurations CI runs
+// (.github/actions/test-unix/action.yml). `runs()` holds that list.
 //
 // Suites mirror the CMake test targets: `unit` (Luwu.UnitTest), `conformance` (Luwu.Conformance, the VM
 // tests) and `cli` (Luwu.CLI.Test). On Linux/macOS the Makefile links all of them into one `luwu-tests`

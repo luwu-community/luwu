@@ -1,0 +1,28 @@
+name: install seal
+description: Downloads seal and adds it to PATH. Conformance's ClassesFuzz runs tests/classes_fuzz with seal 0.8.x (>= 0.8.1) and fails without it.
+
+runs:
+  using: composite
+  steps:
+  - name: install seal
+    shell: bash
+    env:
+      SEAL_VERSION: 0.8.1
+    run: |
+      case "${{runner.os}}-${{runner.arch}}" in
+        Linux-X64) asset=linux-x64.tar.gz ;;
+        Linux-ARM64) asset=linux-arm64.tar.gz ;;
+        macOS-ARM64) asset=macos-darwin-arm64.tar.gz ;;
+        Windows-X64) asset=windows-x64.zip ;;
+        Windows-ARM64) asset=windows-arm64.zip ;;
+        *) echo "::error::seal $SEAL_VERSION has no build for ${{runner.os}}-${{runner.arch}}; set LUWU_SKIP_CLASSES_FUZZ=1 for this job"; exit 1 ;;
+      esac
+      dir="$RUNNER_TEMP/seal"
+      mkdir -p "$dir"
+      curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$dir/$asset" "https://github.com/seal-runtime/seal/releases/download/v$SEAL_VERSION/seal-v$SEAL_VERSION-$asset"
+      case "$asset" in
+        *.zip) 7z x -y -o"$dir" "$dir/$asset" >/dev/null ;;
+        *) tar -xzf "$dir/$asset" -C "$dir" ;;
+      esac
+      echo "$dir" >> "$GITHUB_PATH"
+      "$dir/seal" --version
