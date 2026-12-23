@@ -2351,7 +2351,7 @@ TEST_CASE("RuntimeInliningOtherEnvironment")
     CHECK(status == 0);
 }
 
-TEST_CASE("JitInlinerEndlessLoop")
+TEST_CASE("RuntimeInliningEndlessLoop")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuauBytecodeFold, true},
@@ -2359,10 +2359,10 @@ TEST_CASE("JitInlinerEndlessLoop")
         {FFlag::LuauPromoteProto, true},
     };
 
-    bool wasJitInliner = jitInliner;
-    jitInliner = true;
+    bool wasEnabled = runtimeInlining;
+    runtimeInlining = true;
     runConformance("jit_inliner_endless_loop.luau", nullptr, nullptr, nullptr, nullptr, /*skipCodegen=*/true);
-    jitInliner = wasJitInliner;
+    runtimeInlining = wasEnabled;
 }
 
 static bool blockableReallocAllowed = true;
