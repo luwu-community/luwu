@@ -379,4 +379,44 @@ do
     assert(callers[7](7, -math.huge) == math.huge)
 end
 
+-- values kept in registers across inlined calls survive loops, joins and calls that reuse registers
+do
+    local function spread(a)
+        return a, a + 1, a + 2
+    end
+    local function total(rows, start)
+        local sum = start
+        for _, row in rows do
+            for _, value in row do
+                if value % 2 == 0 then
+                    sum += value
+                else
+                    sum -= 1
+                end
+            end
+        end
+        return sum
+    end
+    local function caller(rows, seed)
+        local kept = seed * 10
+        local label = "kept"
+        for round = 1, 3 do
+            local x, y, z = spread(round)
+            kept += x + y + z
+            local only = spread(kept)
+            if round == 2 then
+                label = "changed"
+            end
+            kept += total(rows, only) - only
+        end
+        return kept, label
+    end
+
+    const rows = { { 1, 2, 3 }, { 4, 5 } }
+    for i = 1, INLINING_THRESHOLD do
+        const kept, label = caller(rows, i)
+        assert(kept == i * 10 + 36 and label == "changed")
+    end
+end
+
 return 'OK'

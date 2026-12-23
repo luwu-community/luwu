@@ -163,7 +163,7 @@ std::optional<std::pair<RuntimeBcFunction, BcOp>> buildGraphFromProto(
         LUAU_ASSERT(fn.inst(callOp)->op == LOP_CALLFB);
     }
 
-    return {{fn, callOp}};
+    return {{std::move(fn), callOp}};
 }
 
 std::optional<CodeData> emitCode(
