@@ -1534,6 +1534,13 @@ struct ErrorConverter
         return message;
     }
 
+    std::string operator()(const ClassTypeofSpelling& e) const
+    {
+        const std::string spelling =
+            e.nameable ? "'class<" + e.className + ">'" : "'class<T>', where T is the type of '" + e.className + "' objects,";
+        return "Use " + spelling + " instead of '" + e.written + "' to get the class of '" + e.className + "'";
+    }
+
     std::string operator()(const LoopVariableMistake& e) const
     {
         return e.message;
@@ -1997,6 +2004,11 @@ bool Typo::operator==(const Typo& rhs) const
 bool UnreachableCodeUse::operator==(const UnreachableCodeUse& rhs) const
 {
     return use == rhs.use && name == rhs.name && reason == rhs.reason && showHelp == rhs.showHelp;
+}
+
+bool ClassTypeofSpelling::operator==(const ClassTypeofSpelling& rhs) const
+{
+    return className == rhs.className && written == rhs.written && nameable == rhs.nameable;
 }
 
 bool LoopVariableMistake::Fix::operator==(const Fix& rhs) const
@@ -2608,7 +2620,7 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     else if constexpr (std::is_same_v<T, Typo> || std::is_same_v<T, UnreachableCodeUse> || std::is_same_v<T, NoTypeUse>)
     {
     }
-    else if constexpr (std::is_same_v<T, LoopVariableMistake>)
+    else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, ClassTypeofSpelling>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)
