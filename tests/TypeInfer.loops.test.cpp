@@ -2106,7 +2106,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_loop_over_a_self_referential_metatabl
     )"));
 }
 
-// Luwu: a table filled with `table.insert` is iterated once the inserts are solved, with its element type settled on what
+// Luwu: a table filled with `table.insert` is iterated once the inserts are solved. Its element type is then what
 // was inserted. Upstream iterates it before the call is solved (the call waits for its table argument's expected type)
 // and binds the loop's variables to the error type.
 TEST_CASE_FIXTURE(BuiltinsFixture, "iterating_a_table_filled_by_table_insert")
@@ -2154,7 +2154,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "iterating_a_table_filled_by_table_insert_rep
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "iterating_a_table_that_the_loop_inserts_into")
 {
-    // The insert depends on the loop's variable, so the iteration can't wait for it; this must still check
+    // The insert depends on the loop's variable. The iteration can't wait for that insert. The code must still check.
     CheckResult result = check(R"(
         --!strict
         local t = {}
