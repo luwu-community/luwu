@@ -691,7 +691,7 @@ AstStat* Parser::parseStat()
     // rest of the file still sees its names.
     if (destructurePatternFollows())
     {
-        report(start, "%s", kDestructuringNeedsKeywordError);
+        reportDestructuringNeedsKeyword(start);
         return parseDestructuring(start, start, /* isConst= */ false);
     }
 
@@ -710,7 +710,7 @@ AstStat* Parser::parseStat()
     bool destructuringWithoutKeyword = destructurePatternFollows() && leading != "const" && leading != "type";
     if (destructuringWithoutKeyword)
     {
-        report(expr->location, "%s", kDestructuringNeedsKeywordError);
+        reportDestructuringNeedsKeyword(expr->location);
         return parseDestructuring(start, start, /* isConst= */ false, Name(getIdentifier(expr), expr->location));
     }
 
@@ -2104,7 +2104,11 @@ AstStat* Parser::parseDestructuring(const Location& start, const Location& keywo
 
     // JavaScript's `local {x, y} = t`
     if (lexer.current().type == '{')
-        report(lexer.current().location, "Destructuring needs a '.' before '{': 'local .{x, y} = t'");
+    {
+        Location brace = lexer.current().location;
+        report(brace, "Destructuring needs a '.' before '{': 'local .{x, y} = t'");
+        addEditToReported(brace, Location(brace.begin, brace.begin), ".");
+    }
 
     parseDestructurePattern(target);
 
@@ -2303,11 +2307,13 @@ void Parser::parseDestructureElements(DestructureTarget& target)
             // `.(a as b)`: an element is a binding already and has nothing to rename
             Location as = lexer.current().location;
             skipDestructureField();
+            Location renaming(as, lexer.previousLocation());
             report(
-                Location(as, lexer.previousLocation()),
+                renaming,
                 "Remove 'as': %s elements take the name written in their place, and 'as' only renames fields of '.{...}'",
                 kind
             );
+            addEditToReported(renaming, renaming, "");
         }
         else if (lexer.current().type == '=')
         {
@@ -2390,8 +2396,9 @@ Parser::DestructureField Parser::parseDestructureField()
     {
         // `key.inner`: a path, which a pattern doesn't have
         const char* inner = lexer.lookahead().name;
+        Location path(field.key.location, lexer.lookahead().location);
         report(
-            Location(field.key.location, lexer.lookahead().location),
+            path,
             "To take '%s' out of '%s', write '%s.{%s}' to bind both, or '%s as .{%s}' to bind only '%s'",
             inner,
             key,
@@ -2401,6 +2408,14 @@ Parser::DestructureField Parser::parseDestructureField()
             inner,
             inner
         );
+
+        bool renamed = field.asLocation && field.target.name;
+        bool wholePath = lexer.lookaheadSecond().type != '.' && sourceAt(field.key.location) == key;
+        if (wholePath && !renamed)
+        {
+            addEditToReported(path, path, format("%s.{%s}", key, inner));
+            addEditToReported(path, path, format("%s as .{%s}", key, inner));
+        }
         skipDestructureField();
 
         // `key as .inner` reaches here with nothing to bind the field to
@@ -2425,14 +2440,22 @@ Parser::DestructureField Parser::parseDestructureField()
             Location as = lexer.current().location;
             nextLexeme();
             std::optional<Name> renamed = parseNameOpt("variable name");
+            Location renaming(as, lexer.previousLocation());
             report(
-                Location(as, lexer.previousLocation()),
+                renaming,
                 "An annotation goes after the name it types: '%s as %s: T'",
                 key,
                 renamed ? renamed->name.value : "name"
             );
             if (renamed)
+            {
                 field.target.name = renamed;
+
+                // everything between the field and its new name is the annotation
+                Location annotation(field.key.location.end, field.target.annotation->location.end);
+                std::string reordered = format(" as %s", renamed->name.value) + sourceAt(annotation);
+                addEditToReported(renaming, Location(field.key.location.end, renamed->location.end), std::move(reordered));
+            }
         }
     }
 
@@ -2532,6 +2555,9 @@ unsigned Parser::parsePositionNumber(const Location& location, const std::string
     if (written[0] == '0')
     {
         report(location, "Write the position without leading zeros");
+        size_t firstDigit = written.find_first_not_of('0');
+        if (firstDigit != std::string::npos && sourceAt(location) == written)
+            addEditToReported(location, location, written.substr(firstDigit));
         return 0;
     }
     if (written.size() > 3 || std::stoul(written) > kMaxPosition)
@@ -2555,7 +2581,12 @@ void Parser::reportDestructureKeyError()
     else if (nestedWithoutField)
         report(current.location, "A nested pattern needs the field it destructures: 'field.{...}' or 'field as .{...}'");
     else if (stringKey)
+    {
         report(current.location, "A string key goes in brackets: '[\"key\"] as name'");
+        const Lexeme& next = lexer.lookahead();
+        if (next.type == Lexeme::Name && AstName(next.name) == "as")
+            addEditToReported(current.location, current.location, "[" + sourceAt(current.location) + "]");
+    }
     else
         report(current.location, "Expected a field name in the destructuring pattern, got %s", current.toString().c_str());
 }
@@ -2719,6 +2750,7 @@ AstStat* Parser::parseTypeAlias(const Location& start, bool exported, Position t
     {
         Lexeme name = lexer.current();
         report(name.location, "A type destructuring declares only the types; drop '%s' before '.{'", name.name);
+        addEditToReported(name.location, name.location, "");
         nextLexeme();
         return parseTypeDestructuring(start, exported, typeKeywordLocation);
     }
@@ -6755,14 +6787,17 @@ AstExpr* Parser::parseDotTableConstructor()
             {
                 nextLexeme(); // as
                 Name target = parseName("table field");
+                Location renamed(name.location, target.location);
                 report(
-                    Location(name.location, target.location),
+                    renamed,
                     "'as' renames only when destructuring; to build the field '%s' from '%s', write '%s = %s'",
                     target.name.value,
                     name.name.value,
                     target.name.value,
                     name.name.value
                 );
+                if (target.name != nameError)
+                    addEditToReported(renamed, renamed, format("%s = %s", target.name.value, name.name.value));
                 value = allocator.alloc<AstExprError>(name.location, AstArray<AstExpr*>{}, unsigned(parseErrors.size() - 1));
             }
 
@@ -8056,6 +8091,15 @@ void Parser::addConfusableFix()
     }
 
     addEditToReported(location, location, intended);
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): reports a destructuring statement that starts at `location` with no `local` or `const`
+void Parser::reportDestructuringNeedsKeyword(const Location& location)
+{
+    Location before(location.begin, location.begin);
+    report(location, "%s", kDestructuringNeedsKeywordError);
+    addEditToReported(location, before, "local ");
+    addEditToReported(location, before, "const ");
 }
 
 static std::string_view trimmedCode(std::string_view code)

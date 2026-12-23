@@ -580,6 +580,7 @@ private:
     // Luwu: the source code at `location`. It counts lines, so call it only for errors.
     std::string sourceAt(const Location& location) const;
     void addConfusableFix();
+    void reportDestructuringNeedsKeyword(const Location& location);
 
     void reportNameError(const char* context);
 
