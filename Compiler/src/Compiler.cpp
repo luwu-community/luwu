@@ -438,9 +438,9 @@ struct Compiler
     // Luwu Classes (rfcs/classes): the shape flags of the field a primary constructor's parameter declares. The parameter
     // gives its field a value (LBC_CLASSMEMBER_HASDEFAULT), through the synthesized `__init` rather than a default in the
     // class shape.
-    static uint16_t parameterFieldFlags(const AstClassPrimaryConstructorParamQualifiers& qualifiers)
+    static uint32_t parameterFieldFlags(const AstClassPrimaryConstructorParamQualifiers& qualifiers)
     {
-        uint16_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_HASDEFAULT;
+        uint32_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_HASDEFAULT;
         if (qualifiers.visibility == AstClassMemberVisibility::Private)
             flags |= LBC_CLASSMEMBER_PRIVATE;
         if (qualifiers.isConst)
