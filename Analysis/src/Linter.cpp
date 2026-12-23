@@ -9015,6 +9015,141 @@ private:
     }
 };
 
+// Luwu try expressions: a `try` that is a whole condition. An `Ok` and an `Err` are both truthy, so `if try f() then`
+// always runs its body and `if not try f() then` never does.
+class LintTryTruthiness : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        LintTryTruthiness pass;
+        pass.context = &context;
+
+        context.root->visit(&pass);
+    }
+
+private:
+    // Longer code is cut to `...` in the message
+    static constexpr size_t kMaxShownCode = 40;
+
+    LintContext* context;
+
+    // What the user should have written instead of a condition
+    struct Rewrite
+    {
+        std::string condition;
+        // the test was written, but inside the `try`
+        bool movesTest = false;
+    };
+
+    // The source of `(try f())` followed by a test that it worked, or nullopt when no syntax for that test is on
+    static std::optional<std::string> withOkTest(const std::string& tried, bool negated)
+    {
+        return std::nullopt;
+    }
+
+    // The source of `expr` when it's short, or nullopt. The message puts it in single quotes, so its strings get double
+    // ones.
+    static std::optional<std::string> shortCode(AstExpr* expr)
+    {
+        std::string code = toString(expr);
+        bool onlySingleQuotes = code.find_first_of("\"`") == std::string::npos;
+        if (onlySingleQuotes)
+            std::replace(code.begin(), code.end(), '\'', '"');
+
+        bool fits = code.size() <= kMaxShownCode && code.find_first_of("'\n") == std::string::npos;
+        return fits ? std::optional<std::string>(code) : std::nullopt;
+    }
+
+    // `expr` on one line, with a long call's arguments cut (`read(...)`)
+    static std::string shown(AstExpr* expr)
+    {
+        if (std::optional<std::string> code = shortCode(expr))
+            return *code;
+
+        AstExprCall* call = expr->as<AstExprCall>();
+        std::optional<std::string> callee = call ? shortCode(call->func) : std::nullopt;
+        return callee ? *callee + "(...)" : "...";
+    }
+
+    // Moves the `try` over the first call of `operand`, the whole expression `try` takes, and tests the result. `try f() and x`
+    // becomes `(try f())? and x`. Returns nullopt when `operand` doesn't start with a call: `try` may not be what the
+    // condition needs there.
+    static std::optional<Rewrite> rewrite(AstExpr* operand, bool negated)
+    {
+        AstExprBinary* binary = operand->as<AstExprBinary>();
+        bool joins = binary && (binary->op == AstExprBinary::And || binary->op == AstExprBinary::Or);
+        if (joins)
+        {
+            std::optional<Rewrite> left = rewrite(binary->left, negated);
+            if (left)
+                left->condition += " " + toString(binary->op) + " " + shown(binary->right);
+            return left;
+        }
+
+        if (!operand->is<AstExprCall>())
+            return std::nullopt;
+
+        std::optional<std::string> tested = withOkTest("(try " + shown(operand) + ")", negated);
+        return tested ? std::optional<Rewrite>(Rewrite{*tested}) : std::nullopt;
+    }
+
+    // `opening` and `closing` are the words around the condition: `if` and ` then`
+    void check(AstExpr* condition, const std::string& opening, const char* closing)
+    {
+        condition = unwrapGroup(condition);
+        AstExprUnary* negation = condition->as<AstExprUnary>();
+        bool negated = negation && negation->op == AstExprUnary::Op::Not;
+        AstExprTry* tried = (negated ? unwrapGroup(negation->expr) : condition)->as<AstExprTry>();
+        if (!tried)
+            return;
+
+        std::optional<Rewrite> fixed = rewrite(tried->expr, negated);
+        std::string message;
+        if (fixed)
+            message = "Did you mean '" + opening + " " + fixed->condition + closing + "'?";
+
+        bool explains = !fixed || !fixed->movesTest;
+        if (explains)
+        {
+            message += message.empty() ? "" : " ";
+            message += std::string("'") + (negated ? "not " : "") + "try " + shown(tried->expr) + "' is always " + (negated ? "false." : "truthy.");
+        }
+        emitWarning(*context, LintWarning::Code_TryTruthiness, condition->location, "%s", message.c_str());
+    }
+
+    // `if`, or `elseif` for a clause of the `if` around it
+    static const char* ifKeyword(const Location& location)
+    {
+        bool elseif = location.end.column - location.begin.column == strlen("elseif");
+        return elseif ? "elseif" : "if";
+    }
+
+    bool visit(AstStatIf* node) override
+    {
+        check(node->condition, ifKeyword(node->ifLocation), " then");
+        return true;
+    }
+
+    bool visit(AstExprIfElse* node) override
+    {
+        check(node->condition, ifKeyword(node->ifLocation), " then");
+        return true;
+    }
+
+    bool visit(AstStatWhile* node) override
+    {
+        check(node->condition, "while", " do");
+        return true;
+    }
+
+    bool visit(AstStatRepeat* node) override
+    {
+        check(node->condition, "until", "");
+        return true;
+    }
+};
+
 // Luwu structured runtime errors: every `todo()` call, so `--!lint Todo` lists the code a module still needs
 class LintTodo : AstVisitor
 {
@@ -10144,6 +10279,9 @@ std::vector<LintWarning> lint(
 
     if (context.warningEnabled(LintWarning::Code_ErrorStrings))
         LintErrorStrings::process(context);
+
+    if (context.warningEnabled(LintWarning::Code_TryTruthiness))
+        LintTryTruthiness::process(context);
 
     if (context.warningEnabled(LintWarning::Code_Todo))
         LintTodo::process(context);
