@@ -718,7 +718,8 @@ std::vector<FactsFallback> getFactsFallbacks();
 void clearFactsFallbacks();
 void recordFactsFallback(const char* fact, AstNode* node);
 
-namespace detail
+// Compilation fails under MSVC when this namespace shares the name of `Luau::detail` in DenseHash.h.
+namespace factsdetail
 {
 
 enum class Classified : uint8_t
@@ -903,18 +904,18 @@ void fallbackExit(void* fact, AstNode* node, WalkContext& context)
     static_cast<Fact*>(fact)->fallback(node, context, false);
 }
 
-} // namespace detail
+} // namespace factsdetail
 
 // Whether `Fact` says whether it handles or ignores every node kind
 template<typename Fact>
 bool classifiesEveryNodeKind(std::vector<const char*>* missing = nullptr)
 {
-    const detail::FactTable<Fact>& table = detail::FactTable<Fact>::get();
+    const factsdetail::FactTable<Fact>& table = factsdetail::FactTable<Fact>::get();
     bool every = true;
     for (int index = 1; index <= gAstRttiIndex; ++index)
     {
-        bool reaches = detail::SeesTypes<Fact>::value || !detail::typeNodeKinds()[index];
-        if (!reaches || table.classified[index] != detail::Classified::Unknown)
+        bool reaches = factsdetail::SeesTypes<Fact>::value || !factsdetail::typeNodeKinds()[index];
+        if (!reaches || table.classified[index] != factsdetail::Classified::Unknown)
             continue;
 
         every = false;
@@ -949,32 +950,32 @@ public:
     // The handlers of one node kind, in the order their facts were added
     struct Handlers
     {
-        const detail::Handler* begin;
-        const detail::Handler* end;
+        const factsdetail::Handler* begin;
+        const factsdetail::Handler* end;
     };
 
     template<typename Fact>
     void add(Fact& fact)
     {
-        const detail::FactTable<Fact>& table = detail::FactTable<Fact>::get();
-        bool factSeesTypes = detail::SeesTypes<Fact>::value;
+        const factsdetail::FactTable<Fact>& table = factsdetail::FactTable<Fact>::get();
+        bool factSeesTypes = factsdetail::SeesTypes<Fact>::value;
         seesTypes |= factSeesTypes;
 
         for (int index = 1; index <= gAstRttiIndex; ++index)
         {
             switch (table.classified[index])
             {
-            case detail::Classified::Handled:
+            case factsdetail::Classified::Handled:
                 if (table.enter[index])
                     added.push_back({enterEvent(index), {&fact, table.enter[index], factSeesTypes}});
                 if (table.exit[index])
                     added.push_back({exitEvent(index), {&fact, table.exit[index], factSeesTypes}});
                 break;
-            case detail::Classified::Ignored:
+            case factsdetail::Classified::Ignored:
                 break;
-            case detail::Classified::Unknown:
-                added.push_back({enterEvent(index), {&fact, &detail::fallbackEnter<Fact>, factSeesTypes}});
-                added.push_back({exitEvent(index), {&fact, &detail::fallbackExit<Fact>, factSeesTypes}});
+            case factsdetail::Classified::Unknown:
+                added.push_back({enterEvent(index), {&fact, &factsdetail::fallbackEnter<Fact>, factSeesTypes}});
+                added.push_back({exitEvent(index), {&fact, &factsdetail::fallbackExit<Fact>, factSeesTypes}});
                 break;
             }
         }
@@ -1001,7 +1002,7 @@ private:
     struct Added
     {
         size_t event;
-        detail::Handler handler;
+        factsdetail::Handler handler;
     };
 
     // Entering and leaving a node kind are separate events, numbered next to each other
@@ -1021,7 +1022,7 @@ private:
     }
 
     std::vector<Added> added;
-    std::vector<detail::Handler> handlers;
+    std::vector<factsdetail::Handler> handlers;
     // An event's handlers start at starts[event] and end where the next event's start
     std::vector<uint32_t> starts;
 };
@@ -1059,7 +1060,7 @@ struct ErasedFacts
     std::vector<std::unique_ptr<ErasedFact>> facts;
 };
 
-namespace detail
+namespace factsdetail
 {
 
 template<typename Fact>
@@ -1074,7 +1075,7 @@ inline void addToTable(DispatchTable& table, ErasedFacts& erased)
         fact->addTo(table);
 }
 
-} // namespace detail
+} // namespace factsdetail
 
 // Walks a tree once and calls the facts' handlers for the node kinds they handle. Children come from each node's `visit`,
 // so the walk reaches what `AstVisitor` reaches; type annotations only when a fact looks at them. It's iterative, so no
@@ -1086,9 +1087,9 @@ public:
     FactsWalk(NodeIndex& index, Facts&... facts)
         : index(index)
         , context(index)
-        , typeKinds(detail::typeNodeKinds())
+        , typeKinds(factsdetail::typeNodeKinds())
     {
-        (detail::addToTable(table, facts), ...);
+        (factsdetail::addToTable(table, facts), ...);
         table.finish();
     }
 
@@ -1106,7 +1107,7 @@ public:
         std::vector<Pending> pending;
         pending.push_back({root, nullptr, kNoNode, kNoNode});
 
-        detail::ChildCollector collector;
+        factsdetail::ChildCollector collector;
         if (!table.seesTypes)
             collector.skippedKinds = &typeKinds;
 
@@ -1142,7 +1143,7 @@ public:
 private:
     void call(DispatchTable::Handlers handlers, AstNode* node)
     {
-        for (const detail::Handler* handler = handlers.begin; handler != handlers.end; ++handler)
+        for (const factsdetail::Handler* handler = handlers.begin; handler != handlers.end; ++handler)
         {
             if (handler->seesTypes || !context.inType())
                 handler->call(handler->fact, node, context);
