@@ -124,8 +124,9 @@ static Constant ctypeof(const Constant& c)
     case Constant::Type_Number:
         return cstring("number");
 
+    // Luwu Integers (rfcs/integers.md): `typeof` gives the mode
     case Constant::Type_Integer:
-        return cstring("integer");
+        return cstring(integerModeSuffix(IntegerMode(c.mode)));
 
     case Constant::Type_Vectorf:
     case Constant::Type_Vectord:
