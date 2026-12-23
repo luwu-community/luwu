@@ -4986,6 +4986,26 @@ TEST_CASE_FIXTURE(ClassesFixture, "generic_trait_needs_must_agree_with_the_imple
     CHECK_EQ(result.errors[1].location.begin.line, 8);
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "generic_trait_needs_chain_shares_its_instantiations")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+    ScopedFastFlag generics{FFlag::LuwuGenericNominals, true};
+
+    // Each trait wraps its argument in another table. Every pair of traits then has different type arguments.
+    constexpr int kTraits = 40;
+    std::string source = "trait T0<X> expect public value: X end\n";
+    for (int i = 1; i < kTraits; ++i)
+        source += format("trait T%d<X> needs T%d<{X}> end\n", i, i - 1);
+    source += "local function near(v: T2<number>) return v.value end\n";
+
+    CheckResult result = check(source);
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("(T2<number>) -> {{number}}", toString(requireType("near")));
+
+    // Copying the rest of the chain for every pair of traits makes over 25,000 types
+    CHECK_LE(getMainModule()->internalTypes->types.size(), 10000);
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "generic_trait_needs_across_modules")
 {
     ScopedFastFlag sffs[] = {

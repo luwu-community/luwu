@@ -1744,7 +1744,8 @@ static Proto* luaR_copyproto(lua_State* L, Proto* p)
     c->linegaplog2 = p->linegaplog2;
     c->linedefined = p->linedefined;
     c->bytecodeid = p->bytecodeid;
-    c->funid = p->funid;
+    // The runtime inliner tells functions apart by funid, and this copy belongs to another class than `p` does
+    c->funid = L->global->lastprotoid == 0 ? 0 : L->global->lastprotoid++;
     c->cost = p->cost;
 
     // Each size is set right after its array exists, so a failed allocation leaves a proto luaF_freeproto can free. An

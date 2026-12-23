@@ -820,8 +820,7 @@ struct UnsharedTagComparison
     bool operator==(const UnsharedTagComparison& rhs) const;
 };
 
-// Luwu Classes (rfcs/classes): a class's or trait's value typed as `typeof(Cat)`, which has its own spelling:
-// `class<Cat>` or `trait<Cat>`.
+// Luwu Classes (rfcs/classes): a class's or trait's value annotated as `typeof(Cat)` instead of `class<Cat>` or `trait<Cat>`
 struct ClassTypeofSpelling
 {
     std::string className;

@@ -853,9 +853,9 @@ enum LuwuBytecodeTag
 // - TRAITS: each trait that needs the declaring one gets a copy.
 // - TAGS (Luwu Tags, rfcs/tags.md, bit 17 below): the tags of implementing tag classes and of tags implementing the trait.
 // `static` is OWN | CLASSES, `shared` and a method are OWN | CLASSES | OBJECTS, `own` is OWN, and an object
-// field is OBJECTS. A member with OWN or CLASSES and no OBJECTS is read through the class value only: those take the
-// last static slots, from LuauClass::numberofobjectmembers on, so an object's slot check leaves them out. A member
-// with none of the four (`__init`, `__defaults`) is the VM's.
+// field is OBJECTS. Members with OWN or CLASSES and no OBJECTS are read through the class value only. An object's slot
+// check stops at LuauClass::numberofobjectmembers, before the static slots these members take. A member with none of
+// the four (`__init`, `__defaults`) is the VM's.
 #define LBC_CLASSMEMBER_OWN (1 << 8)
 #define LBC_CLASSMEMBER_CLASSES (1 << 9)
 #define LBC_CLASSMEMBER_OBJECTS (1 << 10)
