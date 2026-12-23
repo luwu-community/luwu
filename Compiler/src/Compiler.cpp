@@ -6072,7 +6072,7 @@ struct Compiler
             checkConstant(nameCid, nested.decl->name->location);
             nestedClassNames.push_back(nameCid);
 
-            uint16_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_HASDEFAULT | LBC_CLASSMEMBER_NESTED;
+            uint32_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_HASDEFAULT | LBC_CLASSMEMBER_NESTED;
             if (nested.declaration->isConst)
                 flags |= LBC_CLASSMEMBER_CONST;
             flags |= placementFlags(decl, classPlacementBits(*nested.declaration));
