@@ -11865,7 +11865,7 @@ TEST_CASE_FIXTURE(Fixture, "inherit_tags_word")
     matchParseError("trait T inherit(own & bogus) x = 1 end", "Expected 'own', 'classes', 'objects', 'traits' or 'tags' in 'inherit(...)', got 'bogus'");
 
     // a tag's metamethod is passed the tag first, as an object's is
-    matchParseError("trait T inherit(tags) function __lt(a, b) end end", "'__lt' is a metamethod of objects, so its first parameter must be 'self'");
+    matchParseError("trait T inherit(tags) function __lt(a, b) end end", "'__lt' takes the object first: name its first parameter 'self'");
 }
 
 TEST_CASE_FIXTURE(Fixture, "tag_declaration_errors")
