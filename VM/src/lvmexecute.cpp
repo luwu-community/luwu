@@ -4336,8 +4336,15 @@ reentry:
                 else
                     VM_PROTECT(matches = luaV_equalval(L, ra, rb));
 
-                pc += (matches == 1) != (LUAU_INSN_AUX_NOT(aux) != 0) ? LUAU_INSN_D(insn) : 1;
-                VM_ASSERT_PC(pc);
+                // two branches for branch prediction
+                if ((matches == 1) != (LUAU_INSN_AUX_NOT(aux) != 0))
+                {
+                    pc += LUAU_INSN_D(insn);
+                    VM_ASSERT_PC(pc);
+                    VM_NEXT();
+                }
+
+                pc++;
                 VM_NEXT();
             }
 
