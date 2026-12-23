@@ -31,6 +31,7 @@ LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAGVARIABLE(LuwuTableRemoveFootgunLint)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuOkOperators)
 // Defined by the VM, which introduces `none`; without it there is nothing to mix up with `nil`.
 LUAU_FASTFLAG(LuwuNonePrimitive)
 
@@ -8617,6 +8618,9 @@ private:
     // The source of `(try f())` followed by a test that it worked, or nullopt when no syntax for that test is on
     static std::optional<std::string> withOkTest(const std::string& tried, bool negated)
     {
+        // Luwu ok operators: `(try f())?`
+        if (FFlag::DebugLuwuOkOperators)
+            return (negated ? "not " : "") + tried + "?";
         return std::nullopt;
     }
 
@@ -8659,11 +8663,16 @@ private:
             return left;
         }
 
+        // Luwu ok operators: `try f()?` tests what `f()` returned, inside the `try`
+        AstExprOkTest* test = operand->as<AstExprOkTest>();
+        if (test)
+            operand = test->expr;
+
         if (!operand->is<AstExprCall>())
             return std::nullopt;
 
         std::optional<std::string> tested = withOkTest("(try " + shown(operand) + ")", negated);
-        return tested ? std::optional<Rewrite>(Rewrite{*tested}) : std::nullopt;
+        return tested ? std::optional<Rewrite>(Rewrite{*tested, test != nullptr}) : std::nullopt;
     }
 
     // `opening` and `closing` are the words around the condition: `if` and ` then`

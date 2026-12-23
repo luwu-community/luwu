@@ -17,6 +17,7 @@ LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuDeclareStatements)
+LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTINT(LuauRecursionLimit)
@@ -477,6 +478,99 @@ TEST_CASE_FIXTURE(Fixture, "ok_assignment_initializes_a_local")
     )");
 
     CHECK(result.warnings.empty());
+}
+
+// Luwu ok operators: a condition that is only a `try` gets the `?` it's missing, or has the one inside the `try` moved out
+TEST_CASE_FIXTURE(BuiltinsFixture, "try_conditions_need_an_ok_test")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuOkOperators, true},
+    };
+
+    struct Case
+    {
+        const char* source;
+        // what the message suggests, or null when the condition isn't reported
+        const char* suggested;
+        // the message says why the condition is wrong too
+        bool explained = false;
+    };
+    const Case cases[] = {
+        {"if try foo() then end", "if (try foo())? then", true},
+        {"if (try foo()) then end", "if (try foo())? then", true},
+        {"if not try foo() then end", "if not (try foo())? then", true},
+        {"if x then elseif try foo() then end", "elseif (try foo())? then", true},
+        {"while try foo() do end", "while (try foo())? do", true},
+        {"repeat until try foo()", "until (try foo())?", true},
+        {"local y = if try foo() then 1 else 2", "if (try foo())? then", true},
+        {"local y = if x then 1 elseif try foo() then 2 else 3", "elseif (try foo())? then", true},
+        {"if try foo() and x then end", "if (try foo())? and x then", true},
+        {"if not try foo() or x == 'a' then end", "if not (try foo())? or x == \"a\" then", true},
+
+        {"if try foo()? then end", "if (try foo())? then"},
+        {"if (try foo()?) then end", "if (try foo())? then"},
+        {"if not try foo()? then end", "if not (try foo())? then"},
+        {"while try foo()? do end", "while (try foo())? do"},
+        {"if try foo()? and x then end", "if (try foo())? and x then"},
+
+        {"if (try foo())? then end", nullptr},
+        {"if not (try foo())? then end", nullptr},
+        {"if (try foo())? and x then end", nullptr},
+        {"local y = try foo()?", nullptr},
+        {"foo(try foo())", nullptr},
+    };
+
+    for (const Case& c : cases)
+    {
+        INFO(c.source);
+        LintResult result = lint(std::string("local function foo(...: unknown): string\n    return 'a'\nend\nlocal x = foo()\n") + c.source);
+
+        std::vector<std::string> found;
+        for (const LintWarning& warning : result.warnings)
+        {
+            if (warning.code == LintWarning::Code_TryTruthiness)
+                found.push_back(warning.text);
+        }
+        REQUIRE_EQ(found.size(), c.suggested ? 1 : 0);
+        if (!c.suggested)
+            continue;
+
+        CHECK_NE(found[0].find("'" + std::string(c.suggested) + "'"), std::string::npos);
+        CHECK_EQ(found[0].find("always") != std::string::npos, c.explained);
+    }
+}
+
+// `try` may not be what these conditions need, so there's nothing to suggest
+TEST_CASE_FIXTURE(BuiltinsFixture, "try_conditions_without_a_call_get_no_suggestion")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuOkOperators, true},
+    };
+
+    for (const char* condition : {"try x", "try x?", "try foo() == x", "try not foo()"})
+    {
+        INFO(condition);
+        LintResult result = lint(std::string("local function foo()\n    return 1\nend\nlocal x = foo()\nif ") + condition + " then end");
+
+        const LintWarning* found = nullptr;
+        for (const LintWarning& warning : result.warnings)
+        {
+            if (warning.code == LintWarning::Code_TryTruthiness)
+                found = &warning;
+        }
+        REQUIRE(found);
+        CHECK_NE(found->text.find("'" + std::string(condition) + "' is always truthy"), std::string::npos);
+        CHECK_EQ(found->text.find("Did you mean"), std::string::npos);
+    }
 }
 
 // `?` and chains give one value, so a call keeping only its first where the last value of a list would keep them all is
