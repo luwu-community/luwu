@@ -6692,7 +6692,7 @@ TEST_CASE_FIXTURE(Fixture, "inherit_pattern_errors")
 
     // `inherit(...)` mistaken for inheritance or a parameter list, joined wrongly, or written without its parentheses
     const std::string notTrait = "'inherit(...)' takes placement words like 'own' and 'objects', not a trait: ";
-    matchParseError("trait T inherit(Animal) x = 1 end", notTrait + "a trait lists the traits it needs after 'needs'");
+    matchParseError("trait T inherit(Animal) x = 1 end", notTrait + "a trait lists its needed traits after 'needs'");
     matchParseError("class Cat inherit(Animal)\n x = 1\n end", notTrait + "a class lists its traits after 'implements'");
     matchParseError("class Cat\n inherit Animal\n x = 1\n end", notTrait + "a class lists its traits after 'implements'");
     const std::string notParams = "'inherit(...)' takes placement patterns, not parameters: write 'own', 'classes', 'objects' or 'traits'";
