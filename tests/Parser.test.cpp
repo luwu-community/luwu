@@ -4,6 +4,7 @@
 #include "AstQueryDsl.h"
 #include "Typewriter.h"
 #include "Fixture.h"
+#include "ParseFix.h"
 #include "Luau/Ast.h"
 #include "Luau/Common.h"
 #include "ScopedFlags.h"
@@ -5163,6 +5164,26 @@ TEST_CASE_FIXTURE(Fixture, "class_const_function_is_rejected")
     CHECK(b->members.data[0].get_if<AstClassMethod>());
 }
 
+TEST_CASE("parse_error_fixes_classes")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
+    checkParseFix("Replace 'const public' with 'public const'", "class A(const public x: number)\nend", "class A(public const x: number)\nend");
+    checkParseFix(
+        "Remove 'const'",
+        R"(
+        class A
+            const function f() end
+        end
+    )",
+        R"(
+        class A
+            function f() end
+        end
+    )"
+    );
+}
+
 TEST_CASE_FIXTURE(Fixture, "all_disallowed_metamethods")
 {
     ScopedFastFlag _{FFlag::LuwuClasses, true};
@@ -6280,6 +6301,64 @@ type Fn = (
     {
         CHECK_EQ("Expected '->' when parsing function type, got ')'", e.getErrors().front().getMessage());
     }
+}
+
+TEST_CASE("parse_error_fixes")
+{
+    ScopedFastFlag luauExportValueSyntax{FFlag::LuauExportValueSyntax, true};
+
+    checkParseFix("Replace '->' with ':'", "local function f() -> number return 1 end", "local function f(): number return 1 end");
+    checkParseFix("Replace ':' with '->'", "type F = (number): string", "type F = (number) -> string");
+    checkParseFix("Replace '()' with 'nil'", "type F = (())", "type F = (nil)");
+    checkParseFix("Replace 'function' with '((...any) -> ...any)'", "local x: function = nil", "local x: ((...any) -> ...any) = nil");
+    checkParseFix("Replace '!' with 'not'", "local x = !y", "local x = not y");
+    checkParseFix("Replace '&&' with 'and'", "local x = a && b", "local x = a and b");
+    checkParseFix("Replace '||' with 'or'", "local x = a || b", "local x = a or b");
+    checkParseFix("Replace '!=' with '~='", "local x = a != b", "local x = a ~= b");
+    checkParseFix("Replace '{{' with '\\{'", "local x = `{{a}}`", "local x = `\\{a}}`");
+    checkParseFix(
+        "Insert ';'",
+        R"(
+        local f = print
+        f()
+        (f or print)()
+    )",
+        R"(
+        local f = print
+        f()
+        ;(f or print)()
+    )"
+    );
+    checkParseFix("Replace '–' with '-'", "local x = a – b", "local x = a - b");
+    checkParseFix("Replace '“hello”' with '\"hello\"'", "local x = “hello”", "local x = \"hello\"");
+    checkParseFix("Remove 'local'", "export local function f() end", "export function f() end");
+    checkParseFix(
+        "Remove 'end'",
+        R"(
+        local function a()
+            if x then
+                f()
+            end
+            end
+            g()
+        end
+        local function b()
+            h()
+        end
+    )",
+        R"(
+        local function a()
+            if x then
+                f()
+            end
+            g()
+        end
+        local function b()
+            h()
+        end
+    )"
+    );
+    checkParseFix("Replace '‘hello’' with ''hello''", "local x = ‘hello’ .. y", "local x = 'hello' .. y");
 }
 
 TEST_CASE_FIXTURE(Fixture, "AstName_comparison")
@@ -8796,6 +8875,123 @@ TEST_CASE_FIXTURE(Fixture, "declare_export_is_written_export_declare")
     CHECK_EQ(result.root->body.data[0]->location.begin, Position{0, 0});
 }
 
+TEST_CASE("parse_error_fixes_declare")
+{
+    ScopedFastFlag luwuDeclareStatements{FFlag::LuwuDeclareStatements, true};
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ParseOptions declarations;
+    declarations.allowDeclarationSyntax = true;
+
+    checkParseFix(
+        "Replace 'declare export class X' with 'export class type X'",
+        R"(
+        declare export class X
+            y: number
+        end
+    )",
+        R"(
+        export class type X
+            y: number
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Remove 'declare'",
+        R"(
+        export declare class type X
+            y: number
+        end
+    )",
+        R"(
+        export class type X
+            y: number
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Remove 'declare'",
+        R"(
+        declare class type X
+            y: number
+        end
+    )",
+        R"(
+        class type X
+            y: number
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Replace '=' with ':'",
+        R"(
+        declare extern type X with
+            y = number
+        end
+    )",
+        R"(
+        declare extern type X with
+            y: number
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Replace 'const' with 'read'",
+        R"(
+        declare extern type X with
+            const y: number
+        end
+    )",
+        R"(
+        declare extern type X with
+            read y: number
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Remove 'public'",
+        R"(
+        declare extern type X with
+            public y: number
+        end
+    )",
+        R"(
+        declare extern type X with
+            y: number
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Remove 'export'",
+        R"(
+        export declare export extern type X with
+        end
+    )",
+        R"(
+        export declare extern type X with
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Replace 'declare export' with 'export declare'",
+        R"(
+        declare export extern type X with
+        end
+    )",
+        R"(
+        export declare extern type X with
+        end
+    )",
+        declarations
+    );
+}
+
 TEST_CASE_FIXTURE(Fixture, "declared_types_are_written_out_and_never_shadowed")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuDeclareStatements, true}, {FFlag::LuwuClasses, true}};
@@ -9015,6 +9211,30 @@ local function f() end
     CHECK_EQ(
         result.errors[1].getMessage(),
         "Attributes on a local variable are Luwu-only; in a Luau file, write it as the comment '--@[deprecated]' on the line above"
+    );
+}
+
+TEST_CASE("parse_error_fixes_allow_attributes")
+{
+    ScopedFastFlag luwuAttributesEverywhere{FFlag::LuwuAttributesEverywhere, true};
+    ParseOptions luau;
+    luau.language = Language::Luau;
+
+    checkParseFix("Replace '@[deprecated]' with '--@[deprecated]'", "@[deprecated] local x = 1", "--@[deprecated]\nlocal x = 1", luau);
+    checkParseFix(
+        "Replace '@[deprecated { use = \"y\" }]' with '--@[deprecated { use = \"y\" }]'",
+        R"(
+        type T = {
+            @[deprecated { use = "y" }] x: number,
+        }
+    )",
+        R"(
+        type T = {
+            --@[deprecated { use = "y" }]
+            x: number,
+        }
+    )",
+        luau
     );
 }
 
