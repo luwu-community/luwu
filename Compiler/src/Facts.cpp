@@ -35,7 +35,7 @@ std::vector<FactsFallback> fallbacks;
 
 } // namespace
 
-namespace detail
+namespace factsdetail
 {
 
 template<typename... T>
@@ -55,7 +55,7 @@ const std::vector<bool>& typeNodeKinds()
     return kinds;
 }
 
-} // namespace detail
+} // namespace factsdetail
 
 const std::vector<bool>& expressionNodeKinds()
 {
