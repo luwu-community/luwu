@@ -493,7 +493,7 @@ struct luaR_NativeMember
 {
     const char* name;
     lua_CFunction method;
-    uint16_t flags;
+    uint32_t flags;
     // A method's frameless version for the interpreter, or NULL
     luaR_FastMethod fast;
     // Set for a function without a `method`: a trait's expected function (LBC_CLASSMEMBER_EXPECTED), or one the
