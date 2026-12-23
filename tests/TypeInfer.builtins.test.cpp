@@ -11,6 +11,7 @@
 using namespace Luau;
 
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
+LUAU_FASTFLAG(LuwuStringExtensions)
 
 TEST_SUITE_BEGIN("BuiltinTests");
 
@@ -973,6 +974,70 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "string_lib_self_noself")
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_string_extensions")
+{
+    ScopedFastFlag stringExtensions{FFlag::LuwuStringExtensions, true};
+
+    CheckResult result = check(R"(
+        local s = "  key=value  "
+        local trimmed = s:trim()
+        local stripped = string.trimstart(s, " ", "\t")
+        local ended = s:trimend()
+        local starts = s:startswith("key", "  key")
+        local headless = s:cutstart("  ", "\t")
+        local tailless = string.cutend(s, "  ")
+        local ends = string.endswith(s, "  ")
+        local has = s:contains("=")
+        local replaced = s:replace("=", ": ", 1)
+        local pieces = s:split("=", 2)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("string", toString(requireType("trimmed")));
+    CHECK_EQ("string", toString(requireType("stripped")));
+    CHECK_EQ("string", toString(requireType("ended")));
+    CHECK_EQ("string", toString(requireType("headless")));
+    CHECK_EQ("string", toString(requireType("tailless")));
+    CHECK_EQ("boolean", toString(requireType("starts")));
+    CHECK_EQ("boolean", toString(requireType("ends")));
+    CHECK_EQ("boolean", toString(requireType("has")));
+    CHECK_EQ("string", toString(requireType("replaced")));
+    CHECK_EQ("{string}", toString(requireType("pieces")));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_string_extensions_need_a_needle")
+{
+    ScopedFastFlag stringExtensions{FFlag::LuwuStringExtensions, true};
+
+    CheckResult result = check(R"(
+        local a = ("hello"):startswith()
+        local b = string.contains("hello")
+        local c = ("hello"):trim(1)
+        local d = ("hello"):cutend()
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(4, result);
+    CHECK(get<CountMismatch>(result.errors[0]));
+    CHECK(get<CountMismatch>(result.errors[1]));
+    CHECK(get<TypeMismatch>(result.errors[2]));
+    CHECK(get<CountMismatch>(result.errors[3]));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_string_extensions_flag_off")
+{
+    ScopedFastFlag stringExtensions{FFlag::LuwuStringExtensions, false};
+
+    CheckResult result = check(R"(
+        local a = ("hello"):trim()
+        local b = ("a,b"):split(",", 2)
+    )");
+
+    // trim doesn't exist, and split takes no maxpieces
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK(toString(result.errors[0]).find("trim") != std::string::npos);
+    CHECK(get<CountMismatch>(result.errors[1]));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "gmatch_definition")
@@ -2066,6 +2131,136 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "table_freeze_function")
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     CHECK_EQ("Argument count mismatch. Function 'table.freeze' expects 1 argument, but none are specified", toString(result.errors[0]));
+}
+
+// Luwu: upstream reports errors on this correct code. The sort is solved before the insert has a value to add. The loop's
+// uses of `name` then decide what `names` holds.
+TEST_CASE_FIXTURE(BuiltinsFixture, "table_sort_of_a_table_filled_by_table_insert")
+{
+    ScopedFastFlag _{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local function complete(commands: { [string]: number }, partial: string): { string }
+            local names = {}
+            for name in commands do
+                table.insert(names, name)
+            end
+            table.sort(names)
+            local out: { string } = {}
+            for _, name in names do
+                if name:sub(1, #partial) == partial then
+                    table.insert(out, name)
+                end
+            end
+            return out
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "table_sort_gives_the_comparator_the_elements")
+{
+    ScopedFastFlag _{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local annotated: { string } = {}
+        table.sort(annotated, function(a, b) return a < b end)
+
+        local literal = { "a" }
+        table.sort(literal, function(a, b) return a < b end)
+
+        local filled = {}
+        table.insert(filled, "a")
+        table.sort(filled, function(a, b) return a < b end)
+        local first: string = filled[1]
+
+        local records = {}
+        for i = 1, 3 do
+            table.insert(records, { key = i, name = "a" })
+        end
+        table.sort(records, function(a, b)
+            if a.key == b.key then
+                return a.name < b.name
+            end
+            return a.key < b.key
+        end)
+
+        local later = {}
+        table.sort(later, function(a, b) return a < b end)
+        table.insert(later, 1)
+        local n: number = later[1]
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "table_sort_reports_a_comparator_that_takes_the_wrong_type")
+{
+    ScopedFastFlag _{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local names = {}
+        table.insert(names, "a")
+        table.sort(names, function(a: number, b: number) return a < b end)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 4);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "table_sort_of_mixed_elements_cannot_compare_them")
+{
+    ScopedFastFlag _{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local mixed = { 1, "two" }
+        table.sort(mixed)
+        table.sort(mixed, function(a, b) return a < b end)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 4);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "table_sort_of_elements_nothing_is_known_about_reports_the_array")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local rows = table.create(3)
+        for i = 1, 3 do
+            rows[i] = { n = i }
+        end
+        table.sort(rows, function(a: { n: number }, b: { n: number }): boolean
+            return a.n < b.n
+        end)
+    )");
+
+    // the array is at fault here, the comparator's annotations are right
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin, Position(6, 19));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "table_sort_still_reports_arguments_it_cannot_take")
+{
+    ScopedFastFlag _{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        table.sort(5)
+        table.sort({ 1 }, "x")
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 2);
+    CHECK_EQ(result.errors[1].location.begin.line, 3);
 }
 
 TEST_SUITE_END();

@@ -3,12 +3,14 @@
 
 #include "Luau/Ast.h"
 #include "Luau/Common.h"
+#include "Luau/Confusables.h"
 #include "Luau/StringUtils.h"
 #include "Luau/TimeTrace.h"
 
 #include <algorithm>
 #include <unordered_set>
 
+#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -220,6 +222,21 @@ const Location& ParseError::getLocation() const
 const std::string& ParseError::getMessage() const
 {
     return message;
+}
+
+bool ParseError::Fix::operator==(const Fix& rhs) const
+{
+    return title == rhs.title && range == rhs.range && replacement == rhs.replacement;
+}
+
+const std::vector<ParseError::Fix>& ParseError::getFixes() const
+{
+    return fixes;
+}
+
+void ParseError::addFix(Fix fix)
+{
+    fixes.push_back(std::move(fix));
 }
 
 // LUAU_NOINLINE is used to limit the stack cost of this function due to std::string object / exception plumbing
@@ -545,7 +562,8 @@ void Parser::skipExtraEnd()
     if (!atExtraEnd)
         return;
 
-    report(lexer.current().location, "This extra 'end' doesn't close a function or statement; remove it and see if syntax errors persist");
+    report(*extraEnd, "This extra 'end' doesn't close a function or statement; remove it and see if syntax errors persist");
+    addEditToReported(*extraEnd, *extraEnd, "");
     nextLexeme();
 }
 
@@ -1904,9 +1922,10 @@ LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
             if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "const" && lexer.lookahead().type == Lexeme::Name &&
                 (AstName(lexer.lookahead().name) == "public" || AstName(lexer.lookahead().name) == "private"))
             {
-                report(
-                    lexer.current().location, "The 'const' modifier must come after the access specifier, e.g. '%s const'", lexer.lookahead().name
-                );
+                Location misplacedConst = lexer.current().location;
+                const Lexeme& specifier = lexer.lookahead();
+                report(misplacedConst, "The 'const' modifier must come after the access specifier, e.g. '%s const'", specifier.name);
+                addEditToReported(misplacedConst, Location(misplacedConst, specifier.location), format("%s const", specifier.name));
                 nextLexeme(); // skip the misplaced 'const' and let the access specifier parse normally
             }
 
@@ -2253,7 +2272,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(const Location& start, bool export
             if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "const" &&
                 lexer.lookahead().type == Lexeme::ReservedFunction)
             {
-                report(lexer.current().location, "Functions in a class are always const; remove 'const' here");
+                Location constLocation = lexer.current().location;
+                report(constLocation, "Functions in a class are always const; remove 'const' here");
+                addEditToReported(constLocation, constLocation, "");
                 nextLexeme();
             }
         };
@@ -3183,6 +3204,7 @@ AstStat* Parser::parseExportValue(
         if (lexer.lookahead().type == Lexeme::ReservedFunction)
         {
             report(start, "'export' must be followed by an identifier or 'function'; try removing 'local'");
+            addEditToReported(start, localKeywordLocation, "");
             // still parse the function for error recovery
             return parseLocal(start, localKeywordLocation.begin, {nullptr, 0}, true);
         }
@@ -3633,7 +3655,11 @@ AstTypePack* Parser::parseOptionalReturnType(Position* returnSpecifierPosition)
     if (lexer.current().type == ':' || lexer.current().type == Lexeme::SkinnyArrow)
     {
         if (lexer.current().type == Lexeme::SkinnyArrow)
-            report(lexer.current().location, "Function return type annotations are written after ':' instead of '->'");
+        {
+            Location arrow = lexer.current().location;
+            report(arrow, "Function return type annotations are written after ':' instead of '->'");
+            addEditToReported(arrow, Location(lexer.previousLocation().end, arrow.end), ":");
+        }
 
         if (returnSpecifierPosition)
             *returnSpecifierPosition = lexer.current().location.begin;
@@ -4127,7 +4153,9 @@ AstType* Parser::parseFunctionTypeTail(
     bool returnTypeFollows = true;
     if (lexer.current().type == ':')
     {
-        report(lexer.current().location, "Return types in function type annotations are written after '->' instead of ':'");
+        Location colon = lexer.current().location;
+        report(colon, "Return types in function type annotations are written after '->' instead of ':'");
+        addEditToReported(colon, Location(lexer.previousLocation().end, colon.end), " ->");
         lexer.next();
     }
     else if (lexer.current().type == '-')
@@ -4141,7 +4169,9 @@ AstType* Parser::parseFunctionTypeTail(
     // Users occasionally write '()' as the 'unit' type when they actually want to use 'nil', here we'll try to give a more specific error
     else if (lexer.current().type != Lexeme::SkinnyArrow && generics.size == 0 && genericPacks.size == 0 && params.size == 0)
     {
-        report(Location(begin.location, lexer.previousLocation()), "Expected '->' after '()' when parsing function type; did you mean 'nil'?");
+        Location unit(begin.location, lexer.previousLocation());
+        report(unit, "Expected '->' after '()' when parsing function type; did you mean 'nil'?");
+        addEditToReported(unit, unit, "nil");
 
         return allocator.alloc<AstTypeReference>(begin.location, std::nullopt, nameNil, std::nullopt, begin.location);
     }
@@ -4491,15 +4521,12 @@ AstTypeOrPack Parser::parseSimpleType(bool allowPack, bool inDeclarationContext)
     {
         nextLexeme();
 
-        return {
-            reportTypeError(
-                start,
-                {},
-                "Using 'function' as a type annotation is not supported, consider replacing with a function type annotation e.g. '(...any) -> "
-                "...any'"
-            ),
-            {}
-        };
+        AstTypeError* error = reportTypeError(
+            start, {}, "Using 'function' as a type annotation is not supported, consider replacing with a function type annotation e.g. '(...any) -> ...any'"
+        );
+        // `(...any) -> ...any?` would make only the results optional
+        addEditToReported(start, start, "((...any) -> ...any)");
+        return {error, {}};
     }
     else
     {
@@ -4650,6 +4677,7 @@ std::optional<AstExprUnary::Op> Parser::checkUnaryConfusables()
     if (curr.type == '!')
     {
         report(start, "Unexpected '!'; did you mean 'not'?");
+        addEditToReported(start, start, "not");
         return AstExprUnary::Op::Not;
     }
 
@@ -4671,20 +4699,26 @@ std::optional<AstExprBinary::Op> Parser::checkBinaryConfusables(const BinaryOpPr
     if (curr.type == '&' && next.type == '&' && curr.location.end == next.location.begin && binaryPriority[AstExprBinary::And].left > limit)
     {
         nextLexeme();
-        report(Location(start, next.location), "Unexpected '&&'; did you mean 'and'?");
+        Location written(start, next.location);
+        report(written, "Unexpected '&&'; did you mean 'and'?");
+        addEditToReported(written, written, "and");
         return AstExprBinary::And;
     }
     else if (curr.type == '|' && next.type == '|' && curr.location.end == next.location.begin && binaryPriority[AstExprBinary::Or].left > limit)
     {
         nextLexeme();
-        report(Location(start, next.location), "Unexpected '||'; did you mean 'or'?");
+        Location written(start, next.location);
+        report(written, "Unexpected '||'; did you mean 'or'?");
+        addEditToReported(written, written, "or");
         return AstExprBinary::Or;
     }
     else if (curr.type == '!' && next.type == '=' && curr.location.end == next.location.begin &&
              binaryPriority[AstExprBinary::CompareNe].left > limit)
     {
         nextLexeme();
-        report(Location(start, next.location), "Unexpected '!='; did you mean '~='?");
+        Location written(start, next.location);
+        report(written, "Unexpected '!='; did you mean '~='?");
+        addEditToReported(written, written, "~=");
         return AstExprBinary::CompareNe;
     }
 
@@ -5187,8 +5221,7 @@ AstExpr* Parser::parseSimpleExpr()
     }
     else if (lexer.current().type == Lexeme::BrokenInterpDoubleBrace)
     {
-        nextLexeme();
-        return reportExprError(start, {}, "Double braces are not permitted within interpolated strings; did you mean '\\{'?");
+        return parseInterpDoubleBrace(start);
     }
     else if (lexer.current().type == Lexeme::Dot3)
     {
@@ -5361,11 +5394,13 @@ LUAU_NOINLINE AstExpr* Parser::reportFunctionArgsError(AstExpr* func, bool self)
 
 LUAU_NOINLINE void Parser::reportAmbiguousCallError()
 {
+    Location paren = lexer.current().location;
     report(
-        lexer.current().location,
+        paren,
         "Ambiguous syntax: this looks like an argument list for a function call, but could also be a start of "
         "new statement; use ';' to separate statements"
     );
+    addEditToReported(paren, Location(paren.begin, paren.begin), ";");
 }
 
 CstExprTable::Separator Parser::tableSeparator()
@@ -5965,6 +6000,18 @@ AstExpr* Parser::parseString()
         return reportExprError(location, {}, "String literal contains malformed escape sequence");
 }
 
+// Luwu: reports `{{` in an interpolated string. The lexer's token ends right before the braces.
+AstExpr* Parser::parseInterpDoubleBrace(const Location& location)
+{
+    Position braces = lexer.current().location.end;
+    nextLexeme();
+
+    AstExprError* error =
+        reportExprError(location, {}, "Double braces are not permitted within interpolated strings; did you mean '\\{'?");
+    addEditToReported(location, Location(braces, 2), "\\{");
+    return error;
+}
+
 AstExpr* Parser::parseInterpString()
 {
     TempVector<AstArray<char>> strings(scratchString);
@@ -6045,8 +6092,7 @@ AstExpr* Parser::parseInterpString()
         case Lexeme::InterpStringEnd:
             break;
         case Lexeme::BrokenInterpDoubleBrace:
-            nextLexeme();
-            return reportExprError(endLocation, {}, "Double braces are not permitted within interpolated strings; did you mean '\\{'?");
+            return parseInterpDoubleBrace(endLocation);
         case Lexeme::BrokenString:
             nextLexeme();
             LUAU_FALLTHROUGH;
@@ -6588,7 +6634,8 @@ void Parser::report(const Location& location, const char* format, va_list args)
 {
     // To reduce number of errors reported to user for incomplete statements, we skip multiple errors at the same location
     // For example, consider 'local a = (((b + ' where multiple tokens haven't been written yet
-    if (!parseErrors.empty() && location == parseErrors.back().getLocation())
+    skippedReport = !parseErrors.empty() && location == parseErrors.back().getLocation();
+    if (skippedReport)
         return;
 
     std::string message = vformat(format, args);
@@ -6598,6 +6645,8 @@ void Parser::report(const Location& location, const char* format, va_list args)
         throw ParseError(location, message);
 
     parseErrors.emplace_back(location, message);
+    if (lexer.current().type == Lexeme::BrokenUnicode && location == lexer.current().location)
+        addConfusableFix();
 
     if (parseErrors.size() >= unsigned(FInt::LuauParseErrorLimit) && !options.noErrorLimit)
         ParseError::raise(location, "Reached error limit (%d)", int(FInt::LuauParseErrorLimit));
@@ -6609,6 +6658,146 @@ void Parser::report(const Location& location, const char* format, ...)
     va_start(args, format);
     report(location, format, args);
     va_end(args);
+}
+
+// Luwu: attaches `fix` to the error just reported at `location`. An error at the same location as the one before it isn't
+// reported (see report), and then the fix belongs to nothing.
+void Parser::addFixToReported(const Location& location, ParseError::Fix fix)
+{
+    if (!skippedReport && !parseErrors.empty() && parseErrors.back().getLocation() == location)
+        parseErrors.back().addFix(std::move(fix));
+}
+
+// Luwu: the fix for the error just reported at a character that looks like one Luwu uses (`–` for `-`). Curly quotes are
+// replaced in pairs.
+void Parser::addConfusableFix()
+{
+    const char* intended = lexer.current().codepoint ? findConfusable(lexer.current().codepoint) : nullptr;
+    if (!intended)
+        return;
+
+    Location location = lexer.current().location;
+    std::string written = sourceAt(location);
+    const char* closing = nullptr;
+    if (written == "\xE2\x80\x9C") // left double quote
+        closing = "\xE2\x80\x9D";
+    else if (written == "\xE2\x80\x98") // left single quote
+        closing = "\xE2\x80\x99";
+    else if (written == "\xE2\x80\x9D" || written == "\xE2\x80\x99") // the opening quote's fix replaces both
+        return;
+
+    size_t begin = lexer.offsetOf(location.end);
+    size_t end = begin;
+    while (closing && !lexer.source(end, end + 1).empty() && lexer.source(end, end + 1) != "\n" && lexer.source(end, end + 3) != closing)
+        end++;
+
+    if (closing && lexer.source(end, end + 3) == closing)
+    {
+        std::string inside(lexer.source(begin, end));
+        Location quoted(location.begin, Position(location.end.line, location.end.column + unsigned(end - begin) + 3));
+        addEditToReported(location, quoted, intended + inside + intended);
+        return;
+    }
+
+    addEditToReported(location, location, intended);
+}
+
+static std::string_view trimmedCode(std::string_view code)
+{
+    size_t first = code.find_first_not_of(" \t\r\n");
+    size_t last = code.find_last_not_of(" \t\r\n");
+    return first == std::string_view::npos ? std::string_view() : code.substr(first, last - first + 1);
+}
+
+// Luwu: `code` in quotes for a fix's title, cut after its first line or 40 bytes
+static std::string quotedCode(std::string_view code)
+{
+    code = trimmedCode(code);
+
+    constexpr size_t kMaxLength = 40;
+    size_t length = std::min(code.find_first_of("\r\n"), kMaxLength);
+    if (length >= code.size())
+        return "'" + std::string(code) + "'";
+
+    // a cut inside a UTF-8 character moves to its start
+    while (length > 0 && (static_cast<unsigned char>(code[length]) & 0xC0) == 0x80)
+        length--;
+    return "'" + std::string(code.substr(0, length)) + "...'";
+}
+
+void Parser::addEditToReported(const Location& location, const Location& range, std::string replacement)
+{
+    auto isWord = [](std::string_view text)
+    {
+        return !text.empty() && (isalnum(static_cast<unsigned char>(text[0])) || text[0] == '_');
+    };
+    auto isBlank = [](std::string_view text)
+    {
+        return text == " " || text == "\t";
+    };
+
+    size_t begin = lexer.offsetOf(range.begin);
+    size_t end = lexer.offsetOf(range.end);
+    auto charAt = [&](size_t offset)
+    {
+        return lexer.source(offset, offset + 1);
+    };
+    auto charBefore = [&](size_t offset)
+    {
+        return offset > 0 ? charAt(offset - 1) : std::string_view();
+    };
+
+    std::string_view replaced = lexer.source(begin, end);
+    std::string title;
+    Location edited = range;
+
+    if (replacement.empty())
+    {
+        title = "Remove " + quotedCode(replaced);
+
+        while (isBlank(charAt(end)))
+        {
+            end++;
+            edited.end.column++;
+        }
+
+        std::string_view next = charAt(end);
+        bool endsPhrase = next.empty() || next == "\n" || next == "\r" || next == "," || next == ")";
+        while (endsPhrase && isBlank(charBefore(begin)) && edited.begin.column > 0)
+        {
+            begin--;
+            edited.begin.column--;
+        }
+
+        // nothing else is on the line, so the line goes too
+        if (charAt(end) == "\n" && edited.begin.column == 0)
+            edited.end = Position(edited.end.line + 1, 0);
+        else if (isWord(charBefore(begin)) && isWord(charAt(end)))
+            replacement = " ";
+    }
+    else
+    {
+        if (replaced.empty())
+            title = "Insert " + quotedCode(replacement);
+        else if (trimmedCode(replaced) == trimmedCode(replacement))
+            title = "Fix the spaces around " + quotedCode(replaced);
+        else if (replacement == "(" + std::string(replaced) + ")")
+            title = "Put " + quotedCode(replaced) + " in parentheses";
+        else
+            title = "Replace " + quotedCode(replaced) + " with " + quotedCode(replacement);
+
+        if (isWord(charBefore(begin)) && isWord(replacement))
+            replacement.insert(0, " ");
+        if (isWord(std::string_view(replacement).substr(replacement.size() - 1)) && isWord(charAt(end)))
+            replacement += " ";
+    }
+
+    addFixToReported(location, {std::move(title), edited, std::move(replacement)});
+}
+
+std::string Parser::sourceAt(const Location& location) const
+{
+    return std::string(lexer.source(lexer.offsetOf(location.begin), lexer.offsetOf(location.end)));
 }
 
 LUAU_NOINLINE void Parser::reportNameError(const char* context)

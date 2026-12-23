@@ -8,6 +8,11 @@
 // whose format can still change.
 LUAU_FASTFLAGVARIABLE(LuwuClasses)
 
+// Luwu String Extensions (rfcs/string-extensions.md): trim, trimstart, trimend, cutstart, cutend, startswith, endswith,
+// contains, replace, and split's maxpieces argument. With the flag off, you get exactly upstream's string library. The
+// compiler also reads the flag to emit the startswith, endswith, and contains fastcalls.
+LUAU_FASTFLAGVARIABLE(LuwuStringExtensions)
+
 // Luwu: the `@[inline(reason)]` attribute. The compiler weighs a marked function by a third of its size at its call sites,
 // and a call it still can't inline is a compile error at the call. In progress, so a Debug flag.
 LUAU_FASTFLAGVARIABLE(DebugLuwuEncourageInline)
