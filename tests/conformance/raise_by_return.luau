@@ -315,7 +315,7 @@ if callwithlocal then
     assert(not ok and err == value)
     assert(destroyedcount() == before + 1)
 
-    -- a destructor calls a function that catches errors of its own while the C function leaves
+    -- raisewithcleanup has a C++ destructor that calls cleanup after lua_raise. The errors cleanup catches must not replace `value`
     local cleaned = 0
     function cleanup()
         cleaned += 1
