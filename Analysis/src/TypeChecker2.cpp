@@ -4589,15 +4589,11 @@ void TypeChecker2::checkImpossiblePattern(AstExprCall* call)
 
     std::string value = patternOperandName(bindingName(call->args.data[0]), "This value");
     std::string type = patternOperandName(bindingName(call->args.data[1]), "this class");
-    std::string message = value + " can never be " + type + ": it's '" + toString(valueTy) + "'";
 
-    // `x is ok` on a value that isn't a result is usually a call missing its `try`
+    // `x is Ok` on a value that isn't a result is usually a call missing its `try`
     const ExternType* objectClass = get<ExternType>(follow(*objectTy));
-    bool resultVariant = objectClass && (objectClass->name == "ok" || objectClass->name == "err");
-    if (resultVariant)
-        message += ". Write 'try' before the call to test its result";
-
-    reportError(GenericError{std::move(message)}, call->location);
+    bool resultVariant = objectClass && (objectClass->name == "Ok" || objectClass->name == "Err");
+    reportError(ImpossiblePattern{std::move(value), std::move(type), valueTy, resultVariant}, call->location);
 
     if (const AstExprLocal* tested = call->args.data[0]->as<AstExprLocal>())
         improperlyUsedLocals.insert(tested->local);

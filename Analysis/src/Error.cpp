@@ -230,6 +230,39 @@ static std::string describeLuauOnlyMember(const LuauOnlyMember& member, bool inL
     return message + "; diagnostics for it may be limited.";
 }
 
+static std::string readThroughAny(const std::string& library, const std::string& key)
+{
+    return "(" + library + " :: any)." + key;
+}
+
+static bool isEnvironmentLibraryMember(const std::string& qualified)
+{
+    for (const char* member : kEnvironmentLibraryMembers)
+    {
+        if (qualified == member)
+            return true;
+    }
+    return false;
+}
+
+std::optional<std::string> UnknownProperty::suggestedExpression() const
+{
+    std::optional<std::string> library = standardLibraryName(follow(table));
+    if (!library)
+        return std::nullopt;
+
+    const std::string qualified = *library + "." + key;
+    for (const LuauOnlyMember& member : kLuauOnlyLibraryMembers)
+    {
+        if (qualified == member.name)
+            return language == Language::Luwu ? std::optional<std::string>{member.luwuEquivalent} : std::nullopt;
+    }
+
+    if (isEnvironmentLibraryMember(qualified))
+        return readThroughAny(*library, key);
+    return std::nullopt;
+}
+
 static std::string describeMissingLibraryMember(const std::string& library, const std::string& key, bool inLuwuFile)
 {
     const std::string qualified = library + "." + key;
@@ -239,15 +272,12 @@ static std::string describeMissingLibraryMember(const std::string& library, cons
             return describeLuauOnlyMember(member, inLuwuFile);
     }
 
-    for (const char* member : kEnvironmentLibraryMembers)
+    if (isEnvironmentLibraryMember(qualified))
     {
-        if (qualified == member)
-        {
-            return "This environment doesn't support '" + qualified + "'.\n\n" +
-                   "Help (environment-specific API):\n"
-                   "  - Some environments add '" + key + "' to the '" + library + "' library; this one doesn't\n"
-                   "  - To use it where it exists, read it through 'any': '(" + library + " :: any)." + key + "'";
-        }
+        return "This environment doesn't support '" + qualified + "'.\n\n" +
+               "Help (environment-specific API):\n"
+               "  - Some environments add '" + key + "' to the '" + library + "' library; this one doesn't\n"
+               "  - To use it where it exists, read it through 'any': '" + readThroughAny(library, key) + "'";
     }
     return "The '" + library + "' library has no member '" + key + "'";
 }
@@ -2061,6 +2091,19 @@ struct ErrorConverter
                (modifier ? std::string(modifier) + " " : "") + member + " = value'";
     }
 
+    std::string operator()(const MetamethodMissingSelf& e) const
+    {
+        return "Add 'self' before '" + e.parameter + "': '" + e.metamethod + "' gets the table as its first argument";
+    }
+
+    std::string operator()(const ImpossiblePattern& e) const
+    {
+        std::string message = e.value + " can never be " + e.className + ": it's '" + toString(e.valueType) + "'";
+        if (e.missingTry)
+            message += ". Write 'try' before the call to test its result";
+        return message;
+    }
+
     std::string operator()(const LoopVariableMistake& e) const
     {
         return e.message;
@@ -2564,6 +2607,16 @@ bool ClassTypeofSpelling::operator==(const ClassTypeofSpelling& rhs) const
 bool ScopedFieldPlacement::operator==(const ScopedFieldPlacement& rhs) const
 {
     return traitName == rhs.traitName && field == rhs.field && className == rhs.className && placement == rhs.placement;
+}
+
+bool MetamethodMissingSelf::operator==(const MetamethodMissingSelf& rhs) const
+{
+    return metamethod == rhs.metamethod && parameter == rhs.parameter;
+}
+
+bool ImpossiblePattern::operator==(const ImpossiblePattern& rhs) const
+{
+    return value == rhs.value && className == rhs.className && *valueType == *rhs.valueType && missingTry == rhs.missingTry;
 }
 
 bool LoopVariableMistake::Fix::operator==(const Fix& rhs) const
@@ -3176,8 +3229,10 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     else if constexpr (std::is_same_v<T, Typo> || std::is_same_v<T, UnreachableCodeUse> || std::is_same_v<T, NoTypeUse>)
     {
     }
+    else if constexpr (std::is_same_v<T, ImpossiblePattern>)
+        e.valueType = clone(e.valueType);
     else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, ClassTypeofSpelling> ||
-                       std::is_same_v<T, ScopedFieldPlacement>)
+                       std::is_same_v<T, ScopedFieldPlacement> || std::is_same_v<T, MetamethodMissingSelf>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)

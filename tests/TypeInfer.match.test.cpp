@@ -214,9 +214,10 @@ TEST_CASE_FIXTURE(ClassesFixture, "a_pattern_that_never_matches_is_one_error")
     for (const TypeError& error : result.errors)
     {
         INFO(toString(error));
-        const GenericError* never = get<GenericError>(error);
+        const ImpossiblePattern* never = get<ImpossiblePattern>(error);
         REQUIRE(never);
-        CHECK(never->message.find("can never be 'Point'") != std::string::npos);
+        CHECK_EQ(never->className, "'Point'");
+        CHECK_FALSE(never->missingTry);
     }
     CHECK_EQ(result.errors[0].location.begin.line, 7);
     CHECK_EQ(result.errors[1].location.begin.line, 11);

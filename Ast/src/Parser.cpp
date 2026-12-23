@@ -1555,7 +1555,10 @@ AstStatError* Parser::reportIncompleteStatement(AstExpr* expr, size_t errorsBefo
         return allocator.alloc<AstStatError>(expr->location, copy({expr}), AstArray<AstStat*>{}, unsigned(parseErrors.size() - 1));
 
     incompleteStatementLine = expr->location.begin.line;
-    return reportStatError(expr->location, copy({expr}), {}, "%s", message);
+    AstStatError* node = reportStatError(expr->location, copy({expr}), {}, "%s", message);
+    if (message == kGiveIncompleteStatement)
+        addEditToReported(expr->location, Location(expr->location.begin, expr->location.begin), "give ");
+    return node;
 }
 
 // Luwu: the token an "Expected 'end' (to close ...)" error names: the `then` or `do`, or the statement's keyword when
@@ -1837,6 +1840,7 @@ void Parser::reportAndBeforeBinding()
         report(andLocation, "Use 'when' instead of 'and' to bind '%s' in a condition", name.name);
     else
         report(andLocation, "Use 'when' instead of 'and' to bind a name in a condition");
+    addEditToReported(andLocation, andLocation, "when");
 
     andBeforeBinding = andLocation;
 }
@@ -8622,7 +8626,10 @@ AstExpr* Parser::parseBinaryTail(AstExpr* expr, const Location& start, unsigned 
             else if (AstExprGlobal* global = expr->as<AstExprGlobal>())
                 subject = global->name.value;
 
-            report(lexer.current().location, "Did you mean '%s is/implements %s'?", subject, lexer.lookahead().name);
+            Location inherits = lexer.current().location;
+            report(inherits, "Did you mean '%s is/implements %s'?", subject, lexer.lookahead().name);
+            addEditToReported(inherits, inherits, "is");
+            addEditToReported(inherits, inherits, "implements");
             nextLexeme(); // `inherits`
             parsePrimaryExpr(/* asStatement= */ false);
             op = parseBinaryOp(lexer.current());
@@ -11133,7 +11140,9 @@ AstExpr* Parser::parseCaseAlternative(AstLocal* subject, bool reportMissingIs)
     if (!reportMissingIs)
         return allocator.alloc<AstExprError>(location, copy({bad}), unsigned(parseErrors.size() - 1));
 
-    return reportExprError(location, copy({bad}), "Write 'is' before a 'case' pattern: 'case is <pattern>'");
+    AstExpr* node = reportExprError(location, copy({bad}), "Write 'is' before a 'case' pattern: 'case is <pattern>'");
+    addEditToReported(location, Location(start.begin, start.begin), "is ");
+    return node;
 }
 
 AstExpr* Parser::parseIfElseExpr(AstExpr** guardCondition)
@@ -11292,6 +11301,7 @@ void Parser::noteStrayEnd(const char* message, bool reported)
     if (skippedStrayEnd && end == *skippedStrayEnd)
     {
         report(end, "%s", message);
+        addEditToReported(end, end, "");
         nextLexeme();
         return;
     }
@@ -11400,6 +11410,8 @@ AstExpr* Parser::parseDoExpr()
                 "A 'do' expression must end with 'give <value>', 'return', 'break' or 'continue'%s",
                 endsInError ? "; to raise an error there, write 'give error(...)'" : ""
             );
+            if (endsInError)
+                addEditToReported(start, Location(lastExpr->location.begin, lastExpr->location.begin), "give ");
         }
 
         // It is still being written: it reaches to where its block stopped, which is where the cursor is
@@ -11410,11 +11422,15 @@ AstExpr* Parser::parseDoExpr()
         bool parenthesized = directlyParenthesized && lexer.current().type == ')';
 
         if (!parenthesized)
+        {
+            Location written(start, ret->location);
             report(
                 ret->location,
                 "A 'do' expression that ends in a bare 'return' must be parenthesized, '(do return)', so a value on the next line "
                 "isn't read as the value to return"
             );
+            addEditToReported(ret->location, written, "(" + sourceAt(written) + ")");
+        }
     }
 
     if (terminated)
@@ -11614,6 +11630,8 @@ AstExpr* Parser::parseOrLeave(const char* introducer)
                     "Write '%s (return)' or end the statement with ';': otherwise the next line is read as the value to return",
                     introducer
                 );
+                addEditToReported(start, start, "(return)");
+                addEditToReported(start, Location(start.end, start.end), ";");
             }
         }
         else

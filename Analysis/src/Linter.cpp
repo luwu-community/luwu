@@ -11007,13 +11007,41 @@ private:
             if (!pattern || pattern->bits == 0)
                 continue;
 
-            check(node, *pattern, prop != nullptr, method && method->function->args.size > 0 && method->function->args.data[0]->name == "self");
+            const bool takesSelf = method && method->function->args.size > 0 && method->function->args.data[0]->name == "self";
+            check(node, *pattern, prop != nullptr, takesSelf, prop ? wordAfter(*prop, *pattern) : wordAfter(*method, *pattern));
         }
 
         return true;
     }
 
-    void check(const AstStatClass* decl, const AstClassInheritPattern& pattern, bool isField, bool takesSelf)
+    // where the word after `pattern` starts: another modifier, or the field's name or the `function`
+    template<typename Member>
+    static Position wordAfter(const Member& member, const AstClassInheritPattern& pattern)
+    {
+        Position next{0, 0};
+        if constexpr (std::is_same_v<Member, AstClassProperty>)
+            next = member.nameLocation.begin;
+        else
+            next = member.keywordLocation.begin;
+
+        std::vector<std::optional<Location>> modifiers = {member.expectLocation, member.finalLocation, member.scopedLocation};
+        if constexpr (std::is_same_v<Member, AstClassProperty>)
+            modifiers.push_back(member.constLocation);
+        for (const std::optional<Location>& modifier : modifiers)
+        {
+            if (modifier && modifier->begin >= pattern.location.end && modifier->begin < next)
+                next = modifier->begin;
+        }
+        return next;
+    }
+
+    void check(
+        const AstStatClass* decl,
+        const AstClassInheritPattern& pattern,
+        bool isField,
+        bool takesSelf,
+        Position nextWord
+    )
     {
         const uint8_t onValue = AstClassInherit_Own | AstClassInherit_Classes;
 
@@ -11029,7 +11057,16 @@ private:
         if (fieldDefault || methodDefault)
         {
             const char* kind = isField ? "a field" : "a method";
-            emitWarning(*context, LintWarning::Code_PlacementKeyword, pattern.location, "Remove '%s': %s has this placement without it", written.c_str(), kind);
+            LintWarning* warning = emitWarning(
+                *context, LintWarning::Code_PlacementKeyword, pattern.location, "Remove '%s': %s has this placement without it", written.c_str(), kind
+            );
+            if (warning)
+            {
+                // one column between the two is a space, and a wider gap can hold a comment
+                const Position afterSpace{pattern.location.end.line, pattern.location.end.column + 1};
+                const Position end = nextWord == afterSpace ? nextWord : pattern.location.end;
+                warning->fixes.push_back({"Remove '" + written + "'", {{Location(pattern.location.begin, end), ""}}});
+            }
             return;
         }
 
@@ -11042,9 +11079,12 @@ private:
             keyword = "own";
 
         if (keyword)
-            emitWarning(
+        {
+            LintWarning* warning = emitWarning(
                 *context, LintWarning::Code_PlacementKeyword, pattern.location, "Write '%s' here: '%s' is the same placement", keyword, written.c_str()
             );
+            suggestReplacing(warning, pattern.location, written, keyword);
+        }
     }
 
     static std::string toString(const AstClassInheritPattern& pattern)

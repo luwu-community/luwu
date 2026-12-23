@@ -11535,6 +11535,100 @@ TEST_CASE_FIXTURE(Fixture, "do_expression_without_the_flag_says_how_to_enable_it
     CHECK(result.errors.empty());
 }
 
+TEST_CASE("control_flow_error_fixes")
+{
+    ScopedFastFlag luwuIfLocal{FFlag::LuwuIfLocal, true};
+    ScopedFastFlag luwuDoExpr{FFlag::LuwuDoExpr, true};
+    ScopedFastFlag luwuMatchExpressions{FFlag::DebugLuwuMatchExpressions, true};
+
+    checkParseFix("Remove 'end'", "local x = do give 1 end", "local x = do give 1");
+    checkParseFix(
+        "Remove 'end'",
+        R"(
+        local function f()
+            local x = if a then 1 else 2 end
+            return x
+        end
+    )",
+        R"(
+        local function f()
+            local x = if a then 1 else 2
+            return x
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert 'give'",
+        R"(
+        local x = do
+            print(1)
+            1 + 2
+    )",
+        R"(
+        local x = do
+            print(1)
+            give 1 + 2
+    )"
+    );
+    checkParseFix(
+        "Replace 'and' with 'when'",
+        R"(
+        if a and const x = f() then
+        end
+    )",
+        R"(
+        if a when const x = f() then
+        end
+    )"
+    );
+    checkParseFix("Insert 'give'", "local x = do error(\"a\")", "local x = do give error(\"a\")");
+    checkParseFix("Replace 'inherits' with 'is'", "local x = a inherits B", "local x = a is B");
+    checkParseFix("Insert 'is'", "local x = match y case 5 then 1 else 2", "local x = match y case is 5 then 1 else 2");
+    checkParseFix(
+        "Put 'return' in parentheses",
+        R"(
+        local function f(x)
+            local y = x or return
+
+        end
+    )",
+        R"(
+        local function f(x)
+            local y = x or (return)
+
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert ';'",
+        R"(
+        local function f(x)
+            local y = x or return
+
+        end
+    )",
+        R"(
+        local function f(x)
+            local y = x or return;
+
+        end
+    )"
+    );
+    checkParseFix(
+        "Put 'do return' in parentheses",
+        R"(
+        local function f(x)
+            local y = x or do return
+        end
+    )",
+        R"(
+        local function f(x)
+            local y = x or (do return)
+        end
+    )"
+    );
+}
+
 TEST_CASE_FIXTURE(Fixture, "expressive_control_flow_is_an_error_in_a_luau_module")
 {
     ScopedFastFlag sffs[] = {

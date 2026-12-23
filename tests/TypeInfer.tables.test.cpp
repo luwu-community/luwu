@@ -597,9 +597,10 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_metamethod_whose_first_parameter_cannot_ho
     )");
 
     REQUIRE_EQ(result.errors.size(), 2);
-    CHECK(get<GenericError>(result.errors[0]));
+    const MetamethodMissingSelf* missingSelf = get<MetamethodMissingSelf>(result.errors[0]);
+    REQUIRE(missingSelf);
+    CHECK_EQ(missingSelf->parameter, "path");
     CHECK_EQ(result.errors[0].location.begin.line, 2);
-    CHECK_NE(toString(result.errors[0]).find("Add 'self' before 'path'"), std::string::npos);
     CHECK(get<GenericError>(result.errors[1]));
     CHECK_EQ(result.errors[1].location.begin.line, 5);
 }
@@ -8005,7 +8006,13 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "names_only_some_environments_have_say_so")
         "  - To use it where it exists, read it through 'any': '(debug :: any).profilebegin'",
         toString(result.errors[0])
     );
+    const UnknownProperty* beginProp = get<UnknownProperty>(result.errors[0]);
+    REQUIRE(beginProp);
+    CHECK_EQ(beginProp->suggestedExpression(), "(debug :: any).profilebegin");
     CHECK_EQ("The 'string' library has no member 'nosuch'", toString(result.errors[1]));
+    const UnknownProperty* nosuch = get<UnknownProperty>(result.errors[1]);
+    REQUIRE(nosuch);
+    CHECK_FALSE(nosuch->suggestedExpression());
     CHECK_EQ(
         "This environment doesn't support 'utf8.graphemes'.\n\n"
         "Help (environment-specific API):\n"
@@ -8034,10 +8041,16 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "luau_only_class_classof_depends_on_the_file"
     CheckResult inLuau = getFrontend().check("game/a");
     LUAU_REQUIRE_ERROR_COUNT(1, inLuau);
     CHECK_EQ("'class.classof' is a Luau-only API and doesn't exist in Luwu; diagnostics for it may be limited.", toString(inLuau.errors[0]));
+    const UnknownProperty* luauUse = get<UnknownProperty>(inLuau.errors[0]);
+    REQUIRE(luauUse);
+    CHECK_FALSE(luauUse->suggestedExpression());
 
     CheckResult inLuwu = getFrontend().check("game/b");
     LUAU_REQUIRE_ERROR_COUNT(1, inLuwu);
     CHECK_EQ("'class.classof' is a Luau-only API and doesn't exist in Luwu. Did you mean 'class.of'?", toString(inLuwu.errors[0]));
+    const UnknownProperty* luwuUse = get<UnknownProperty>(inLuwu.errors[0]);
+    REQUIRE(luwuUse);
+    CHECK_EQ(luwuUse->suggestedExpression(), "class.of");
 }
 
 // Luwu: a union's members can't be told apart by a field some of them lack, since a table type is a shape a class

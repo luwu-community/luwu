@@ -4550,6 +4550,18 @@ static std::optional<std::string> applyLintFix(const std::string& source, const 
     return fixed;
 }
 
+TEST_CASE_FIXTURE(Fixture, "placement_keyword_fixes")
+{
+    ScopedFastFlag sff[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    auto fixed = [&](const std::string& source)
+    {
+        return applyLintFix(source, lint(source));
+    };
+    CHECK_EQ(fixed("trait Counter\n    inherit(objects) total = 0\nend\nreturn Counter\n"), "trait Counter\n    total = 0\nend\nreturn Counter\n");
+    CHECK_EQ(fixed("trait Counter\n    inherit(own) hooks = 1\nend\nreturn Counter\n"), "trait Counter\n    own hooks = 1\nend\nreturn Counter\n");
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "lint_fixes_write_the_suggested_name")
 {
     auto fixed = [this](const std::string& source)
