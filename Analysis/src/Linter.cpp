@@ -2624,7 +2624,7 @@ private:
         if (!left || !right)
             return true;
 
-        emitWarning(
+        LintWarning* warning = emitWarning(
             *context,
             LintWarning::Code_DeprecatedApi,
             node->location,
@@ -2632,6 +2632,8 @@ private:
             left->index.value,
             left->index == "lower" ? "A to Z" : "a to z"
         );
+        if (warning)
+            warning->fixes.push_back({"Compare with 'casefold'", {{left->indexLocation, "casefold"}, {right->indexLocation, "casefold"}}});
         comparedCaseCalls.insert(left);
         comparedCaseCalls.insert(right);
         return true;
@@ -2647,10 +2649,37 @@ private:
         if (!deprecation)
             return false;
 
-        if (!comparedCaseCalls.contains(node))
-            emitWarning(*context, LintWarning::Code_DeprecatedApi, node->indexLocation, "%s", deprecation->message);
+        if (comparedCaseCalls.contains(node))
+            return true;
+
+        LintWarning* warning = emitWarning(*context, LintWarning::Code_DeprecatedApi, node->indexLocation, "%s", deprecation->message);
+        if (node->index == "reverse")
+            suggestUtf8Reverse(warning, node);
+        else
+        {
+            suggestReplacing(warning, node->indexLocation, node->index.value, node->index == "lower" ? "lowercase" : "uppercase");
+            suggestReplacing(warning, node->indexLocation, node->index.value, "casefold");
+        }
         return true;
     }
+
+    // `string.reverse` and `s:reverse()` both become `utf8.reverse(s)`, which isn't a method on strings
+    void suggestUtf8Reverse(LintWarning* warning, AstExprIndexName* node)
+    {
+        if (node->op == '.')
+            return suggestReplacing(warning, node->location, "string.reverse", "utf8.reverse");
+
+        const bool isCallee = warning && visitedCall && visitedCall->func == node && visitedCall->args.size == 0;
+        if (!isCallee)
+            return;
+
+        const Location beforeText{node->location.begin, node->location.begin};
+        const Location method{node->expr->location.end, visitedCall->location.end};
+        warning->fixes.push_back({"Call 'utf8.reverse' instead", {{beforeText, "utf8.reverse("}, {method, ")"}}});
+    }
+
+    // The call whose function is visited next
+    AstExprCall* visitedCall = nullptr;
 
     bool visit(AstExprLocal* node) override
     {
@@ -2719,6 +2748,8 @@ private:
 
     bool visit(AstExprCall* node) override
     {
+        visitedCall = node;
+
         // getfenv/setfenv are deprecated, however they are still used in some test frameworks and don't have a great general replacement
         // for now we warn about the deprecation only when they are used with a numeric first argument; this produces fewer warnings and makes use
         // of getfenv/setfenv a little more localized

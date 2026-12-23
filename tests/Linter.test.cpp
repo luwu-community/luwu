@@ -2706,6 +2706,29 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "lint_fixes_write_the_suggested_name")
     CHECK(fixed("print(table.getn({}))") == std::nullopt);
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_string_function_fixes_call_the_unicode_function")
+{
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, true};
+
+    auto checkFix = [this](const std::string& call, const std::string& expected)
+    {
+        const std::string before = "local s, t = 'a', 'b'\nprint(t, ";
+        const std::string source = before + call + ")";
+        LintResult result = lint(source);
+        REQUIRE_EQ(result.warnings.size(), 1);
+
+        const std::string fixed = before + expected + ")";
+        CHECK_EQ(applyLintFix(source, result).value_or("no fix"), fixed);
+        CHECK(lint(fixed).warnings.empty());
+    };
+
+    checkFix("s:lower()", "s:lowercase()");
+    checkFix("string.upper(s)", "string.uppercase(s)");
+    checkFix("s:lower() == t:lower()", "s:casefold() == t:casefold()");
+    checkFix("string.reverse(s)", "utf8.reverse(s)");
+    checkFix("s:reverse()", "utf8.reverse(s)");
+}
+
 TEST_CASE_FIXTURE(Fixture, "TrustDirectiveWithoutTheFlag")
 {
     // The flag only permits `--!trust`, so without it the directive does nothing, and says so.
