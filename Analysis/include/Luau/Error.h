@@ -776,6 +776,18 @@ struct ClassTypeofSpelling
     bool operator==(const ClassTypeofSpelling& rhs) const;
 };
 
+// Luwu Traits (rfcs/classes/traits.md): a scoped field given a value in a class or trait with the wrong modifier.
+struct ScopedFieldPlacement
+{
+    std::string traitName;
+    std::string field;
+    std::string className;
+    // the placement the trait declares it with
+    AstClassMemberPlacement placement = AstClassMemberPlacement::Default;
+
+    bool operator==(const ScopedFieldPlacement& rhs) const;
+};
+
 // Luwu: a remark on code that an error elsewhere explains. It isn't an error (it changes no error count), so it is kept
 // in `Module::notes`; editors show it less prominently.
 struct DiagnosticNote
@@ -1086,7 +1098,8 @@ using TypeErrorData = Variant<
     UnreachableCodeUse,
     NoTypeUse,
     LoopVariableMistake,
-    ClassTypeofSpelling>;
+    ClassTypeofSpelling,
+    ScopedFieldPlacement>;
 
 struct TypeErrorSummary
 {

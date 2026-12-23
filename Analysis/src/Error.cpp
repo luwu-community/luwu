@@ -1910,6 +1910,20 @@ struct ErrorConverter
         return "Use " + spelling + " instead of '" + e.written + "' to get " + target;
     }
 
+    std::string operator()(const ScopedFieldPlacement& e) const
+    {
+        const char* modifier = toString(e.placement);
+        const std::string member = e.traitName + "." + e.field;
+        std::string requirement = "shared";
+        if (e.placement == AstClassMemberPlacement::Default)
+            requirement = "a field of each object";
+        else if (e.placement == AstClassMemberPlacement::Static)
+            requirement = "static";
+
+        return "'" + member + "' must be " + requirement + " for '" + e.className + "' to implement '" + e.traitName + "': write '" +
+               (modifier ? std::string(modifier) + " " : "") + member + " = value'";
+    }
+
     std::string operator()(const LoopVariableMistake& e) const
     {
         return e.message;
@@ -2408,6 +2422,11 @@ bool UnreachableCodeUse::operator==(const UnreachableCodeUse& rhs) const
 bool ClassTypeofSpelling::operator==(const ClassTypeofSpelling& rhs) const
 {
     return className == rhs.className && isTrait == rhs.isTrait && written == rhs.written && nameable == rhs.nameable;
+}
+
+bool ScopedFieldPlacement::operator==(const ScopedFieldPlacement& rhs) const
+{
+    return traitName == rhs.traitName && field == rhs.field && className == rhs.className && placement == rhs.placement;
 }
 
 bool LoopVariableMistake::Fix::operator==(const Fix& rhs) const
@@ -3020,7 +3039,8 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     else if constexpr (std::is_same_v<T, Typo> || std::is_same_v<T, UnreachableCodeUse> || std::is_same_v<T, NoTypeUse>)
     {
     }
-    else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, ClassTypeofSpelling>)
+    else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, ClassTypeofSpelling> ||
+                       std::is_same_v<T, ScopedFieldPlacement>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)

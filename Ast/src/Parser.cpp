@@ -242,6 +242,21 @@ std::string classInheritPatternText(const AstClassInheritPattern& pattern)
     return text + ")";
 }
 
+// Luwu Traits (rfcs/classes/traits.md): the pattern without one of its words, or an empty string when it has no other
+std::string classInheritPatternWithout(const AstClassInheritPattern& pattern, AstClassInheritWord removed)
+{
+    std::string words;
+    for (const AstClassInheritWordAt& word : pattern.words)
+    {
+        if (word.word == removed)
+            continue;
+        if (!words.empty())
+            words += " & ";
+        words += toString(word.word);
+    }
+    return words.empty() ? std::string() : "inherit(" + words + ")";
+}
+
 // Luwu Traits (rfcs/classes/traits.md): the placement a modifier word gives a member, or nullopt for any other word
 std::optional<AstClassMemberPlacement> classMemberPlacementOf(AstName word)
 {
@@ -3180,7 +3195,10 @@ AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
         }
 
         if (bits & *word)
+        {
             report(current.location, "Remove the second '%s'", toString(*word));
+            addEditToReported(current.location, Location(words.back().location.end, current.location.end), "");
+        }
 
         bits |= *word;
         words.push_back({*word, current.location, ampersand});
@@ -3206,6 +3224,7 @@ AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
         if (onLine && wrongJoiner && wordAfter)
         {
             report(separator.location, "Write '&' instead of %s between the words of 'inherit(...)'", separator.toString().c_str());
+            addEditToReported(separator.location, Location(end.end, separator.location.end), " &");
             ampersand = separator.location;
             end = separator.location;
             nextLexeme();
@@ -3220,7 +3239,11 @@ AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
         if (next)
         {
             if (!(bits & *next))
-                report(Location(end, separator.location), "Write '&' between the words: '%s & %s'", toString(*word), toString(*next));
+            {
+                Location both(end, separator.location);
+                report(both, "Write '&' between the words: '%s & %s'", toString(*word), toString(*next));
+                addEditToReported(both, Location(end.end, end.end), " &");
+            }
             continue;
         }
 
@@ -3245,7 +3268,11 @@ AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
         if (suggestion.empty())
             report(Location(start, end), "This 'inherit' modifier is missing its placement patterns");
         else
-            report(Location(start, end), "This 'inherit' modifier is missing its placement patterns; did you mean '%s'", suggestion.c_str());
+        {
+            Location written(start, end);
+            report(written, "This 'inherit' modifier is missing its placement patterns; did you mean '%s'", suggestion.c_str());
+            addEditToReported(written, written, suggestion);
+        }
     }
 
     std::optional<Location> closeParenLocation;
@@ -3282,6 +3309,7 @@ void Parser::reportClassModifierOrder(const std::vector<WrittenClassModifier>& w
                 report(written[i].location, "Remove the second '%s'", written[i].text);
             else
                 report(written[i].location, "Remove '%s': this member is already '%s'", written[i].text, written[j].text);
+            addEditToReported(written[i].location, written[i].location, "");
             break;
         }
     }
@@ -3298,15 +3326,22 @@ void Parser::reportClassModifierOrder(const std::vector<WrittenClassModifier>& w
     std::stable_sort(ordered.begin(), ordered.end(), byRank);
 
     std::string text;
+    std::string replacement;
     for (const WrittenClassModifier& modifier : ordered)
     {
         if (!text.empty())
+        {
             text += " ";
+            replacement += " ";
+        }
         text += modifier.text;
+        // `inherit(own)` and `position(2)`, whose `text` leaves out what's in the parentheses
+        replacement += sourceAt(modifier.location);
     }
 
     Location location(written.front().location, written.back().location);
     report(location, "Write '%s' instead: modifiers go in the order %s", text.c_str(), kClassModifierOrder);
+    addEditToReported(location, location, std::move(replacement));
 }
 
 // Luwu Classes (rfcs/classes): the grammar is also in the RFC's "Class definition syntax" section.
@@ -3428,7 +3463,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         Location location(*extendsLocation, extendsBase->location);
         std::optional<std::string> baseName = classRefName(extendsBase);
         if (isTrait)
+        {
             report(location, "Traits can't extend traits; did you mean 'needs'?");
+            addEditToReported(location, *extendsLocation, "needs");
+        }
         else if (baseName)
             report(
                 location,
@@ -3522,6 +3560,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         if (isTrait)
         {
             report(implementsLocation, "Traits can't implement traits; did you mean 'needs'?");
+            addEditToReported(implementsLocation, implementsLocation, "needs");
             needsKeywordLocation = implementsLocation;
             needs = parseClassTraitRefs(/* allowArgs= */ false, primaryConstructor);
         }
@@ -3539,6 +3578,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         if (!isTrait)
         {
             report(needsLocation, "Classes can't need traits; did you mean 'implements'?");
+            addEditToReported(needsLocation, needsLocation, "implements");
             implementsKeywordLocation = needsLocation;
             implements = parseClassTraitRefs(/* allowArgs= */ true, primaryConstructor);
         }
@@ -3833,6 +3873,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 name.value + 2,
                 params.c_str()
             );
+            addEditToReported(*qualifierLocation, *qualifierLocation, "public");
         }
         else if (special.access == ClassMemberNameAccess::Private && !isPrivate)
         {
@@ -3852,6 +3893,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 name.value,
                 changes
             );
+            if (qualifierLocation)
+                addEditToReported(where, where, "private");
         }
     };
 
@@ -3955,6 +3998,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (word == "const" && lexer.lookahead().type == Lexeme::ReservedFunction)
             {
                 report(location, kConstFunctionError, kind);
+                addEditToReported(location, location, "");
                 nextLexeme();
                 continue;
             }
@@ -3966,6 +4010,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (writtenTraitOnly)
             {
                 report(location, "Write 'own' here: 'traitonly' isn't a modifier");
+                addEditToReported(location, location, "own");
                 placementWord = AstClassMemberPlacement::TraitOnly;
             }
             // `class to implement` or `trait to implement`. Right after `expect`, `class` or `trait` followed by another
@@ -4014,6 +4059,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "override")
                     {
                         report(lexer.current().location, "Write 'implement' here: '%s to implement'", word.value);
+                        addEditToReported(lexer.current().location, lexer.current().location, "implement");
                         nextLexeme();
                     }
                     else
@@ -4056,7 +4102,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 size_t errorsBefore = parseErrors.size();
 
                 if (misspelled)
+                {
                     report(location, "Write 'inherit' here: '%s' isn't a modifier", word.value);
+                    addEditToReported(location, location, "inherit");
+                }
 
                 AstClassInheritPattern* pattern = parseClassInheritPattern(isTrait);
                 written.push_back({WrittenClassModifier::Placement, "inherit", pattern->location});
@@ -4190,7 +4239,11 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         else if (expectTargetLocation && !isTrait)
             report(*expectTargetLocation, "Only traits can 'expect' members");
         else if (expectTargetLocation && !expectLocation)
-            report(*expectTargetLocation, "Write 'expect' before '%s': it says who provides an expected member", classExpectTargetText(expectTarget));
+        {
+            Location target = *expectTargetLocation;
+            report(target, "Write 'expect' before '%s': it says who provides an expected member", classExpectTargetText(expectTarget));
+            addEditToReported(target, Location(target.begin, target.begin), "expect ");
+        }
 
         // Luwu Traits (rfcs/classes/traits.md): a class that writes `scoped` on a member of a trait it implements most likely
         // means to give the trait's scoped member its value. That error names the qualified spelling once the name is known.
@@ -4200,7 +4253,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         else if (scopedLocation && !isTrait)
             report(*scopedLocation, "Only traits can have 'scoped' members");
         else if (scopedLocation && placement == AstClassMemberPlacement::TraitOnly)
+        {
             report(*placementLocation, "Remove '%s': a scoped member is on each implementing class", placementText().c_str());
+            addEditToReported(*placementLocation, *placementLocation, "");
+        }
 
         auto reportScopedInClass = [&](const Name& memberName, bool isFunction)
         {
@@ -4215,18 +4271,35 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 isFunction ? "implement a trait's scoped function" : "give a trait's scoped field its value",
                 leaveOut
             );
+
+            // with one trait in the list, `scoped shared x` becomes `shared Trait.x`
+            Position kept = constLocation && !isFunction ? constLocation->begin : memberName.location.begin;
+            if (implements.size == 1 && scopedInClass->end < kept)
+            {
+                std::string between = sourceAt(Location(scopedInClass->end, kept));
+                between.erase(0, between.find_first_not_of(" \t"));
+                std::string replacement = between + trait + "." + memberName.name.value;
+                addEditToReported(*scopedInClass, Location(*scopedInClass, memberName.location), std::move(replacement));
+            }
         };
 
         // Luwu Traits (rfcs/classes/traits.md): only traits are needed by other traits
         if (traitsPattern && !isTrait)
+        {
             report(inheritPattern->location, "Remove 'traits': a class has no traits that need it, only a trait does");
+            if (std::string without = classInheritPatternWithout(*inheritPattern, AstClassInherit_Traits); !without.empty())
+                addEditToReported(inheritPattern->location, inheritPattern->location, std::move(without));
+        }
 
         if (finalLocation && !isTrait)
             report(*finalLocation, "Only trait members can be 'final'");
         else if (finalLocation && expectLocation)
             report(*finalLocation, "Expected members can't be 'final'");
         else if (finalLocation && placement == AstClassMemberPlacement::TraitOnly)
+        {
             report(*finalLocation, "Remove 'final': nothing can override an 'own' member");
+            addEditToReported(*finalLocation, *finalLocation, "");
+        }
 
         // Attributes are parsed before the member kind is known, and both members can carry them, so
         // the only shapes rejected here are the ones that are no member at all -- the class's own
@@ -4294,9 +4367,15 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 // means `static`.
                 const char* modifierMessage = "Remove '%s': the trait declares '%s', and a class only gives it a value";
                 if (scopedLocation)
+                {
                     report(*scopedLocation, modifierMessage, "scoped", qualifiedName.c_str());
+                    addEditToReported(*scopedLocation, *scopedLocation, "");
+                }
                 if (constLocation)
+                {
                     report(*constLocation, modifierMessage, "const", qualifiedName.c_str());
+                    addEditToReported(*constLocation, *constLocation, "");
+                }
 
                 scopedLocation = std::nullopt;
                 isConst = false;
@@ -4377,6 +4456,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             // Luwu Traits (rfcs/classes/traits.md): a trait provides a needed trait's scoped field for its classes as one
             // value, not a value in each object
             if (isTrait && qualifiedTrait && placement == AstClassMemberPlacement::Default)
+            {
                 report(
                     propName->location,
                     "A trait can only give '%s' a value on its classes: write 'shared %s = value' or 'static %s = value'",
@@ -4384,6 +4464,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     qualifiedName.c_str(),
                     qualifiedName.c_str()
                 );
+                Position before = qualifiedTrait->location.begin;
+                addEditToReported(propName->location, Location(before, before), "shared ");
+                addEditToReported(propName->location, Location(before, before), "static ");
+            }
 
             std::optional<Location> equalsLocation;
             AstExpr* defaultValue = nullptr;
@@ -4480,9 +4564,13 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             // would be nil in every implementing class, whatever its type says.
             bool traitFieldHasNoValue = isTrait && !declared && !expectLocation && !finalLocation && !defaultValue && paramIndex < 0;
             if (traitFieldHasNoValue)
+            {
                 report(
                     propName->location, "Trait field '%s' needs a default value; did you mean 'expect %s'?", propName->name.value, propName->name.value
                 );
+                Position before = written.empty() ? propName->location.begin : written.front().location.begin;
+                addEditToReported(propName->location, Location(before, before), "expect ");
+            }
 
             // Luwu Declare Statements (rfcs/declare-statements.md): a declaration writes every type out
             if (declared && !propType)
@@ -4561,8 +4649,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
             // `const shared function`, where the `const` came before another modifier
             if (constLocation)
+            {
                 report(*constLocation, kConstFunctionError, kind);
-
+                addEditToReported(*constLocation, *constLocation, "");
+            }
 
             auto matchFunction = lexer.current();
             nextLexeme();
@@ -4674,17 +4764,32 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             bool takesClass = firstParam && strcmp(firstParam, "Self") == 0;
             bool checkPlacement = !specialName && placementLocation && !inheritPattern;
             if (checkPlacement && takesSelf && placement == AstClassMemberPlacement::Static)
+            {
+                const AstLocal* self = body->args.data[0];
                 report(
-                    body->args.data[0]->location,
+                    self->location,
                     "A static function can't take 'self': write 'function %s(Self)' for a class method, or remove 'self' for a static function",
                     name.name.value
                 );
+
+                Location parameter(self->location, self->annotation ? self->annotation->location : self->location);
+                if (body->args.size > 1)
+                    parameter.end = body->args.data[1]->location.begin;
+                else if (body->vararg)
+                    parameter.end = body->varargLocation.begin;
+
+                addEditToReported(self->location, self->location, "Self");
+                addEditToReported(self->location, parameter, "");
+            }
             else if (checkPlacement && takesClass && placement == AstClassMemberPlacement::Shared)
+            {
                 report(
                     *placementLocation,
                     "Remove '%s': an object calling a class method would be passed as 'Self' in place of the class",
                     placementText().c_str()
                 );
+                addEditToReported(*placementLocation, *placementLocation, "");
+            }
 
             // Luwu Traits (rfcs/classes/traits.md): a pattern's readers pass the first parameter. Objects pass `self`, and a
             // class value `Self`, so a class value can't call a method, and an object can't call a class method.
@@ -4696,18 +4801,26 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 std::string text = classInheritPatternText(*inheritPattern);
 
                 if (!specialName && takesSelf && classes && !objects)
+                {
+                    Location self = body->args.data[0]->location;
                     report(
-                        body->args.data[0]->location,
+                        self,
                         "'%s' can't take 'self': objects can't call it. Write 'function %s(Self)' for a class method, or add 'objects'",
                         text.c_str(),
                         name.name.value
                     );
+                    addEditToReported(self, self, "Self");
+                    addEditToReported(self, inheritPattern->location, text.substr(0, text.size() - 1) + " & objects)");
+                }
                 else if (!specialName && takesClass && objects)
+                {
                     report(
                         inheritPattern->location,
                         "Remove 'objects': an object calling a class method would be passed as 'Self' in place of the class"
                     );
-
+                    if (std::string without = classInheritPatternWithout(*inheritPattern, AstClassInherit_Objects); !without.empty())
+                        addEditToReported(inheritPattern->location, inheritPattern->location, std::move(without));
+                }
             }
 
             // Luwu Traits (rfcs/classes/traits.md): a class value's own metamethod takes the class as `Self`, and a trait value's
@@ -4783,7 +4896,11 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     if (expectLocation)
                         report(name.location, "'__implemented' can't be expected");
                     else if (!finalLocation)
+                    {
                         report(name.location, "'__implemented' must be final: write 'final function __implemented'");
+                        Position before = matchFunction.location.begin;
+                        addEditToReported(name.location, Location(before, before), "final ");
+                    }
                     else if (hasSelfParameter(*body))
                         report(name.location, "'__implemented' can't take 'self'; it's given the implementing class");
                 }
@@ -4836,7 +4953,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (scopedInClass && !qualifiedTrait)
                 reportScopedInClass(name, /* isFunction= */ true);
             else if (scopedInClass)
+            {
                 report(*scopedInClass, "Remove 'scoped': the trait declares '%s', and a class only implements it", qualifiedName.c_str());
+                addEditToReported(*scopedInClass, *scopedInClass, "");
+            }
 
             AstClassMemberPlacement effective = effectivePlacement(placement, name.name, *body);
             bool placementWritten = placement != AstClassMemberPlacement::Default || inheritPattern;
@@ -8013,12 +8133,16 @@ AstExpr* Parser::selfClassExpr(const Location& location)
         return reportExprError(location, {}, "'Self' can't be used in a trait's parameters");
 
     if (selfClass->isTrait && selfClass->inFunction && !selfClass->self)
-        return reportExprError(
+    {
+        AstExprError* error = reportExprError(
             location,
             {},
             "Write '%s' here: 'Self' is the class of 'self', and this trait function doesn't take 'self'",
             selfClass->name.value
         );
+        addEditToReported(location, location, selfClass->name.value);
+        return error;
+    }
 
     // A trait's field defaults initialize an object, which isn't a parameter of anything the parser sees
     if (selfClass->isTrait && !selfClass->inFunction && !selfClass->initSelf)

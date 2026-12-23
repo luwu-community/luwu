@@ -10547,6 +10547,415 @@ TEST_CASE("parse_error_fixes_declare")
     );
 }
 
+TEST_CASE("trait_error_fixes")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+    ScopedFastFlag declareStatements{FFlag::LuwuDeclareStatements, true};
+    ParseOptions declarations;
+    declarations.allowDeclarationSyntax = true;
+
+    checkParseFix(
+        "Remove '& own'",
+        R"(
+        trait T
+        end
+        class A implements T
+            inherit(own & own) function f() end
+        end
+    )",
+        R"(
+        trait T
+        end
+        class A implements T
+            inherit(own) function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace ',' with '&'",
+        R"(
+        trait T
+            inherit(own, traits) function f() end
+        end
+    )",
+        R"(
+        trait T
+            inherit(own & traits) function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert '&'",
+        R"(
+        trait T
+            inherit(own traits) function f() end
+        end
+    )",
+        R"(
+        trait T
+            inherit(own & traits) function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'inherit' with 'inherit(traits)'",
+        R"(
+        trait T
+            inherit function f() end
+        end
+    )",
+        R"(
+        trait T
+            inherit(traits) function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'static public' with 'public static'",
+        R"(
+        class A
+            static public x: number = 1
+        end
+    )",
+        R"(
+        class A
+            public static x: number = 1
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'extends' with 'needs'",
+        R"(
+        trait A
+        end
+        trait B extends A
+        end
+    )",
+        R"(
+        trait A
+        end
+        trait B needs A
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'needs' with 'implements'",
+        R"(
+        trait A
+        end
+        class B needs A
+        end
+    )",
+        R"(
+        trait A
+        end
+        class B implements A
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'private' with 'public'",
+        R"(
+        class A
+            private function __add(self, b) return self end
+        end
+    )",
+        R"(
+        class A
+            public function __add(self, b) return self end
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'const'",
+        R"(
+        class A
+            const function f() end
+        end
+    )",
+        R"(
+        class A
+            function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'traitonly' with 'own'",
+        R"(
+        trait A
+            traitonly function f() end
+        end
+    )",
+        R"(
+        trait A
+            own function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'override' with 'implement'",
+        R"(
+        trait A
+            expect class to override function f()
+        end
+    )",
+        R"(
+        trait A
+            expect class to implement function f()
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'inherit(own & traits)' with 'inherit(own)'",
+        R"(
+        class A
+            inherit(own & traits) function f() end
+        end
+    )",
+        R"(
+        class A
+            inherit(own) function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert 'expect'",
+        R"(
+        trait A
+            trait to implement function f()
+        end
+    )",
+        R"(
+        trait A
+            expect trait to implement function f()
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'scoped function f' with 'function A.f'",
+        R"(
+        trait A
+            scoped function f(self) end
+        end
+        class B implements A
+            scoped function f(self) end
+        end
+    )",
+        R"(
+        trait A
+            scoped function f(self) end
+        end
+        class B implements A
+            function A.f(self) end
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'final'",
+        R"(
+        trait A
+            own final function f() end
+        end
+    )",
+        R"(
+        trait A
+            own function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'scoped'",
+        R"(
+        trait A
+            scoped const x: number = 1
+        end
+        class B implements A
+            scoped A.x = 2
+        end
+    )",
+        R"(
+        trait A
+            scoped const x: number = 1
+        end
+        class B implements A
+            A.x = 2
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'scoped'",
+        R"(
+        trait A
+            x: number = 1
+        end
+        class B implements A
+            scoped function A.f(self) end
+        end
+    )",
+        R"(
+        trait A
+            x: number = 1
+        end
+        class B implements A
+            function A.f(self) end
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert 'expect'",
+        R"(
+        trait A
+            x: number
+        end
+    )",
+        R"(
+        trait A
+            expect x: number
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'self' with 'Self'",
+        R"(
+        trait A
+            static function f(self) end
+        end
+    )",
+        R"(
+        trait A
+            static function f(Self) end
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'self'",
+        R"(
+        trait A
+            static function f(self) end
+        end
+    )",
+        R"(
+        trait A
+            static function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'self' with 'Self'",
+        R"(
+        trait A
+            inherit(own & classes) function f(self) end
+        end
+    )",
+        R"(
+        trait A
+            inherit(own & classes) function f(Self) end
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'shared'",
+        R"(
+        trait A
+            shared function f(Self) end
+        end
+    )",
+        R"(
+        trait A
+            function f(Self) end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'inherit(classes & objects)' with 'inherit(classes)'",
+        R"(
+        trait A
+            inherit(classes & objects) function f(Self) end
+        end
+    )",
+        R"(
+        trait A
+            inherit(classes) function f(Self) end
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert 'final'",
+        R"(
+        trait A
+            function __implemented(cls) end
+        end
+    )",
+        R"(
+        trait A
+            final function __implemented(cls) end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'Self' with 'A'",
+        R"(
+        trait A
+            x: number = 1
+            static function f() return Self.x end
+        end
+    )",
+        R"(
+        trait A
+            x: number = 1
+            static function f() return A.x end
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'own'",
+        R"(
+        trait A
+            scoped own x: number = 1
+        end
+    )",
+        R"(
+        trait A
+            scoped x: number = 1
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'scoped x' with 'A.x'",
+        R"(
+        trait A
+            scoped x: number = 1
+        end
+        class B implements A
+            scoped x: number = 2
+        end
+    )",
+        R"(
+        trait A
+            scoped x: number = 1
+        end
+        class B implements A
+            A.x: number = 2
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'declare'",
+        R"(
+        declare export trait type X
+            y: number
+        end
+    )",
+        R"(
+        export trait type X
+            y: number
+        end
+    )",
+        declarations
+    );
+}
+
 TEST_CASE_FIXTURE(Fixture, "declared_types_are_written_out_and_never_shadowed")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuDeclareStatements, true}, {FFlag::LuwuClasses, true}};
