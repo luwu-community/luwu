@@ -7898,8 +7898,9 @@ void Parser::addEditToReported(const Location& location, const Location& range, 
             edited.end.column++;
         }
 
-        bool endsLine = charAt(end).empty() || charAt(end) == "\n" || charAt(end) == "\r";
-        while (endsLine && isBlank(charBefore(begin)) && edited.begin.column > 0)
+        std::string_view next = charAt(end);
+        bool endsPhrase = next.empty() || next == "\n" || next == "\r" || next == "," || next == ")";
+        while (endsPhrase && isBlank(charBefore(begin)) && edited.begin.column > 0)
         {
             begin--;
             edited.begin.column--;
