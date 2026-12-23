@@ -1465,59 +1465,59 @@ static size_t append(char* buf, size_t bufsize, size_t offset, const char* data)
     return offset + copy;
 }
 
-// Luwu try expressions: lua_debugtrace's lines for the top `levels` frames, so a `try` expression's traceback stops at
-// the frame that caught the error
-static size_t appendtrace(lua_State* L, char* buf, size_t bufsize, int levels)
+// A trace of more frames than these shows the first ones and the last ones
+static const int kTraceFirst = 10;
+static const int kTraceLast = 10;
+
+// One line of a trace, such as "main.luau:4 function f"
+static size_t appendframe(char* buf, size_t bufsize, size_t offset, const char* source, int line, const char* name)
 {
-    const int limit1 = 10;
-    const int limit2 = 10;
+    if (source)
+        offset = append(buf, bufsize, offset, source);
 
-    int depth = int(L->ci - L->base_ci);
-    if (depth > levels)
-        depth = levels;
-    size_t offset = 0;
-
-    lua_Debug ar;
-    for (int level = 0; level < levels && lua_getinfo(L, level, "sln", &ar); ++level)
+    if (line > 0)
     {
-        if (ar.source)
-            offset = append(buf, bufsize, offset, ar.short_src);
+        char text[32];
+        snprintf(text, sizeof(text), ":%d", line);
 
-        if (ar.currentline > 0)
-        {
-            char line[32];
-            snprintf(line, sizeof(line), ":%d", ar.currentline);
-
-            offset = append(buf, bufsize, offset, line);
-        }
-
-        if (ar.name)
-        {
-            offset = append(buf, bufsize, offset, " function ");
-            offset = append(buf, bufsize, offset, ar.name);
-        }
-
-        offset = append(buf, bufsize, offset, "\n");
-
-        if (depth > limit1 + limit2 && level == limit1 - 1)
-        {
-            char skip[32];
-            snprintf(skip, sizeof(skip), "... (+%d frames)\n", int(depth - limit1 - limit2));
-
-            offset = append(buf, bufsize, offset, skip);
-
-            level = depth - limit2 - 1;
-        }
+        offset = append(buf, bufsize, offset, text);
     }
 
-    return offset;
+    if (name)
+    {
+        offset = append(buf, bufsize, offset, " function ");
+        offset = append(buf, bufsize, offset, name);
+    }
+
+    return append(buf, bufsize, offset, "\n");
+}
+
+static size_t appendskipped(char* buf, size_t bufsize, size_t offset, int depth)
+{
+    char skip[32];
+    snprintf(skip, sizeof(skip), "... (+%d frames)\n", depth - kTraceFirst - kTraceLast);
+
+    return append(buf, bufsize, offset, skip);
 }
 
 const char* lua_debugtrace(lua_State* L)
 {
     static char buf[4096];
 
-    size_t offset = appendtrace(L, buf, sizeof(buf), INT_MAX);
+    int depth = int(L->ci - L->base_ci);
+    size_t offset = 0;
+
+    lua_Debug ar;
+    for (int level = 0; lua_getinfo(L, level, "sln", &ar); ++level)
+    {
+        offset = appendframe(buf, sizeof(buf), offset, ar.source ? ar.short_src : NULL, ar.currentline, ar.name);
+
+        if (depth > kTraceFirst + kTraceLast && level == kTraceFirst - 1)
+        {
+            offset = appendskipped(buf, sizeof(buf), offset, depth);
+            level = depth - kTraceLast - 1;
+        }
+    }
 
     LUAU_ASSERT(offset < sizeof(buf));
     buf[offset] = '\0';
@@ -1525,10 +1525,89 @@ const char* lua_debugtrace(lua_State* L)
     return buf;
 }
 
-TString* luaG_traceback(lua_State* L, int levels)
+int luaG_savedframecount(int levels)
+{
+    return levels > kTraceFirst + kTraceLast ? kTraceFirst + kTraceLast : levels;
+}
+
+// Gives the frame's line, or 0
+static int saveframe(lua_State* L, CallInfo* ci, TValue* frame)
+{
+    if (!isLua(ci))
+    {
+        setclvalue(L, frame, ci_func(ci));
+        frame->extra[0] = 0;
+        return 0;
+    }
+
+    Proto* p = getluaproto(ci);
+    int line = luaG_getline(p, currentpc(L, ci));
+    frame->value.gc = obj2gco(p);
+    frame->extra[0] = line;
+    frame->tt = LUA_TPROTO;
+    return line;
+}
+
+void luaG_saveframes(lua_State* L, int levels, TValue* frames)
+{
+    LUAU_ASSERT(levels <= int(L->ci - L->base_ci));
+
+    int count = luaG_savedframecount(levels);
+    int skipped = levels - count;
+    for (int i = 0; i < count; i++)
+    {
+        int level = i < kTraceFirst ? i : i + skipped;
+        saveframe(L, L->ci - level, &frames[i]);
+    }
+}
+
+int luaG_saveraisingframe(lua_State* L, TValue* frame)
+{
+    for (CallInfo* ci = L->ci; ci > L->base_ci; ci--)
+    {
+        if (isLua(ci))
+            return saveframe(L, ci, frame);
+    }
+
+    setnilvalue(frame);
+    return 0;
+}
+
+TString* luaG_savedmodule(lua_State* L, const TValue* frame)
+{
+    if (ttype(frame) != LUA_TPROTO)
+        return NULL;
+
+    TString* source = gco2p(gcvalue(frame))->source;
+    char buf[LUA_IDSIZE];
+    return luaS_new(L, luaO_chunkid(buf, sizeof(buf), getstr(source), source->len));
+}
+
+TString* luaG_savedtraceback(lua_State* L, const TValue* frames, int levels)
 {
     char buf[4096];
-    size_t offset = appendtrace(L, buf, sizeof(buf), levels);
+    size_t offset = 0;
+
+    int count = luaG_savedframecount(levels);
+    for (int i = 0; i < count; i++)
+    {
+        const TValue* frame = &frames[i];
+        if (ttisfunction(frame))
+        {
+            offset = appendframe(buf, sizeof(buf), offset, "[C]", 0, getfuncname(clvalue(frame)));
+        }
+        else
+        {
+            Proto* p = gco2p(gcvalue(frame));
+            char sourcebuf[LUA_IDSIZE];
+            const char* name = p->debugname ? getstr(p->debugname) : NULL;
+            const char* source = luaO_chunkid(sourcebuf, sizeof(sourcebuf), getstr(p->source), p->source->len);
+            offset = appendframe(buf, sizeof(buf), offset, source, frame->extra[0], name);
+        }
+
+        if (levels > count && i == kTraceFirst - 1)
+            offset = appendskipped(buf, sizeof(buf), offset, levels);
+    }
 
     // without the last line's newline
     if (offset > 0 && buf[offset - 1] == '\n')

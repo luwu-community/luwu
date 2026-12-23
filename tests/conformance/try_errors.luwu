@@ -471,4 +471,22 @@ do
     local fn = debug.info(co, 1, "f")
     assert(fn == nil or type(fn) == "function")
 end
+
+-- a frame that catches many errors stays the same size
+do
+    local function catch_many(count: number)
+        local missing: any = nil
+        for _ = 1, count do
+            const result = try missing.field
+            assert(class.isinstance(result, Err))
+        end
+        collectgarbage("collect")
+        return collectgarbage("count")
+    end
+    catch_many(10)
+    const before = collectgarbage("count")
+    const after = catch_many(20000)
+    assert(after - before < 100, `catching errors kept {after - before} KB`)
+end
+
 return "OK"
