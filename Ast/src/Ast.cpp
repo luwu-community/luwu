@@ -7,6 +7,7 @@
 
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuTags)
 
 namespace Luau
 {
@@ -1438,6 +1439,8 @@ const char* toString(AstClassInheritWord word)
         return "objects";
     case AstClassInherit_Traits:
         return "traits";
+    case AstClassInherit_Tags:
+        return "tags";
     }
 
     return nullptr;
@@ -1550,6 +1553,8 @@ uint8_t classPlacementBits(AstClassMemberPlacement placement, const AstClassInhe
         return pattern->bits;
 
     const uint8_t onValue = AstClassInherit_Own | AstClassInherit_Classes;
+    // Luwu Tags (rfcs/tags.md): `shared` is `inherit(own & classes & objects & tags)`
+    const uint8_t values = AstClassInherit_Objects | (FFlag::DebugLuwuTags ? AstClassInherit_Tags : 0);
 
     switch (placement)
     {
@@ -1558,12 +1563,12 @@ uint8_t classPlacementBits(AstClassMemberPlacement placement, const AstClassInhe
     case AstClassMemberPlacement::TraitOnly:
         return AstClassInherit_Own;
     case AstClassMemberPlacement::Shared:
-        return onValue | AstClassInherit_Objects;
+        return onValue | values;
     case AstClassMemberPlacement::Default:
         break;
     }
 
-    return isField ? AstClassInherit_Objects : onValue | AstClassInherit_Objects;
+    return isField ? AstClassInherit_Objects : onValue | values;
 }
 
 uint8_t classPlacementBits(const AstClassProperty& prop)
@@ -1605,7 +1610,7 @@ uint8_t valueMetamethodBits(const AstClassMethod& method)
 bool isValueMetamethod(const AstClassMethod& method, bool inTrait)
 {
     uint8_t valueBits = valueMetamethodBits(method);
-    if (valueBits == 0 || (classPlacementBits(method) & (AstClassInherit_Objects | AstClassInherit_Traits)) != 0)
+    if (valueBits == 0 || (classPlacementBits(method) & (AstClassInherit_Objects | AstClassInherit_Traits | AstClassInherit_Tags)) != 0)
         return false;
 
     // in a class, `own` and `classes` both mean the class value

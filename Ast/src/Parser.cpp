@@ -178,13 +178,25 @@ const std::unordered_set<std::string> CLASS_AND_TRAIT_KEYWORDS{
     "inherit",
 };
 
-const AstClassInheritWord kClassInheritWords[] = {AstClassInherit_Own, AstClassInherit_Classes, AstClassInherit_Objects, AstClassInherit_Traits};
+const AstClassInheritWord kClassInheritWords[] = {
+    AstClassInherit_Own,
+    AstClassInherit_Classes,
+    AstClassInherit_Objects,
+    AstClassInherit_Traits,
+    AstClassInherit_Tags,
+};
+
+// Luwu Tags (rfcs/tags.md): `tags` is a word only with tags on
+bool isClassInheritWordEnabled(AstClassInheritWord word)
+{
+    return word != AstClassInherit_Tags || FFlag::DebugLuwuTags;
+}
 
 // Luwu Traits (rfcs/classes/traits.md): the word of an `inherit(...)` pattern a name is, or nullopt for any other name
 std::optional<AstClassInheritWord> classInheritWordOf(AstName name)
 {
     for (AstClassInheritWord word : kClassInheritWords)
-        if (name == toString(word))
+        if (isClassInheritWordEnabled(word) && name == toString(word))
             return word;
 
     return std::nullopt;
@@ -203,7 +215,7 @@ bool isInheritMisspelling(const char* name)
 bool isClassInheritWordPrefix(const char* name)
 {
     for (AstClassInheritWord word : kClassInheritWords)
-        if (strncmp(toString(word), name, strlen(name)) == 0)
+        if (isClassInheritWordEnabled(word) && strncmp(toString(word), name, strlen(name)) == 0)
             return true;
 
     return false;
@@ -226,6 +238,11 @@ uint8_t classInheritBits(const AstClassInheritPattern& pattern, bool isTrait)
 // `inherit(objects)`, or nullopt for a pattern no keyword spells
 std::optional<AstClassMemberPlacement> classPlacementOfPattern(uint8_t bits)
 {
+    // Luwu Tags (rfcs/tags.md): `shared` is `inherit(own & classes & objects & tags)`
+    const uint8_t shared = AstClassInherit_Own | AstClassInherit_Classes | AstClassInherit_Objects | (FFlag::DebugLuwuTags ? AstClassInherit_Tags : 0);
+    if (bits == shared)
+        return AstClassMemberPlacement::Shared;
+
     switch (bits)
     {
     case AstClassInherit_Objects:
@@ -234,8 +251,6 @@ std::optional<AstClassMemberPlacement> classPlacementOfPattern(uint8_t bits)
         return AstClassMemberPlacement::TraitOnly;
     case AstClassInherit_Own | AstClassInherit_Classes:
         return AstClassMemberPlacement::Static;
-    case AstClassInherit_Own | AstClassInherit_Classes | AstClassInherit_Objects:
-        return AstClassMemberPlacement::Shared;
     default:
         return std::nullopt;
     }
@@ -3407,10 +3422,13 @@ AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
             if (!sameLine || (!open && !namesType))
                 break;
 
+            // Luwu Tags (rfcs/tags.md): `tags` is a word only with tags on
+            const char* wordList = FFlag::DebugLuwuTags ? "'own', 'classes', 'objects', 'traits' or 'tags'" : "'own', 'classes', 'objects' or 'traits'";
+
             if (current.type == ')' && words.empty())
-                report(Location(start, current.location), "Write at least one of 'own', 'classes', 'objects' or 'traits' in 'inherit()'");
+                report(Location(start, current.location), "Write at least one of %s in 'inherit()'", wordList);
             else if (current.type == ')' && ampersand)
-                report(current.location, "Expected 'own', 'classes', 'objects' or 'traits' after '&', got ')'");
+                report(current.location, "Expected %s after '&', got ')'", wordList);
             else if (current.type == ')')
                 break;
             else if (namesType)
@@ -3418,15 +3436,16 @@ AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
                 namedType = true;
                 report(
                     current.location,
-                    "Did you mean '%s %s'? 'inherit(...)' takes placement patterns: 'own', 'classes', 'objects' or 'traits'",
+                    "Did you mean '%s %s'? 'inherit(...)' takes placement patterns: %s",
                     isTrait ? "needs" : "implements",
-                    current.name
+                    current.name,
+                    wordList
                 );
             }
             else if (looksLikeParam)
-                report(current.location, "'inherit(...)' takes placement patterns, not parameters: write 'own', 'classes', 'objects' or 'traits'");
+                report(current.location, "'inherit(...)' takes placement patterns, not parameters: write %s", wordList);
             else if (!beingTyped)
-                report(current.location, "Expected 'own', 'classes', 'objects' or 'traits' in 'inherit(...)', got %s", current.toString().c_str());
+                report(current.location, "Expected %s in 'inherit(...)', got %s", wordList, current.toString().c_str());
 
             if (open)
             {
@@ -5715,7 +5734,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             // Luwu Traits (rfcs/classes/traits.md): objects pass themselves first to their metamethods, `__lt(self, other)`.
             // A placement without `objects` gives a metamethod to values only, which take any name. A function still being
             // typed has no `end` yet, and its parameters may be half written.
-            bool onObjects = inheritPattern ? (classInheritBits(*inheritPattern, isTrait) & AstClassInherit_Objects) != 0
+            const uint8_t objectsOrTags = AstClassInherit_Objects | AstClassInherit_Tags;
+            bool onObjects = inheritPattern ? (classInheritBits(*inheritPattern, isTrait) & objectsOrTags) != 0
                                             : placement == AstClassMemberPlacement::Shared || (placement == AstClassMemberPlacement::Default && !takesClass);
             if (metamethod && onObjects && !takesSelf && body->body->hasEnd)
             {

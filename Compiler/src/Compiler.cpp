@@ -6277,6 +6277,13 @@ struct Compiler
         if (bits & AstClassInherit_Traits)
             flags |= LBC_CLASSMEMBER_TRAITS;
 
+        // Luwu Tags (rfcs/tags.md): a trait keeps `tags` for its tag classes; a tag class's own values are tags, which it
+        // reads as other classes read objects
+        if ((bits & AstClassInherit_Tags) && decl->isTrait)
+            flags |= LBC_CLASSMEMBER_TAGS;
+        else if ((bits & AstClassInherit_Tags) && decl->tagKind != AstTagKind::None)
+            flags |= LBC_CLASSMEMBER_OBJECTS;
+
         if (!decl->isTrait && (flags & LBC_CLASSMEMBER_ONVALUE) != 0)
             flags |= LBC_CLASSMEMBER_ONVALUE;
 

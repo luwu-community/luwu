@@ -11188,6 +11188,40 @@ TEST_CASE_FIXTURE(Fixture, "tag_declarations_parse")
     CHECK(tryParse("local tag = 1\ntag = tag + 1\nprint(tag)").errors.empty());
 }
 
+// Luwu Tags (rfcs/tags.md): `tags` is a placement word, which `shared` includes
+TEST_CASE_FIXTURE(Fixture, "inherit_tags_word")
+{
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    AstStatBlock* block = parse(R"(
+        trait Moody
+            inherit(objects & tags) function a(self) end
+            inherit(own & classes & objects & tags) function b(self) end
+            shared function c(self) end
+            function d(self) end
+        end
+    )");
+    REQUIRE(block);
+    AstStatClass* moody = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(moody);
+    REQUIRE(moody->members.size == 4);
+
+    const uint8_t values = AstClassInherit_Objects | AstClassInherit_Tags;
+    const uint8_t shared = AstClassInherit_Own | AstClassInherit_Classes | values;
+    const uint8_t expected[] = {values, shared, shared, shared};
+    for (size_t i = 0; i < moody->members.size; ++i)
+    {
+        const AstClassMethod* method = moody->members.data[i].get_if<AstClassMethod>();
+        REQUIRE(method);
+        CHECK_EQ(classPlacementBits(*method), expected[i]);
+    }
+
+    matchParseError("trait T inherit(own & bogus) x = 1 end", "Expected 'own', 'classes', 'objects', 'traits' or 'tags' in 'inherit(...)', got 'bogus'");
+
+    // a tag's metamethod is passed the tag first, as an object's is
+    matchParseError("trait T inherit(tags) function __lt(a, b) end end", "'__lt' is a metamethod of objects, so its first parameter must be 'self'");
+}
+
 TEST_CASE_FIXTURE(Fixture, "tag_declaration_errors")
 {
     ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
