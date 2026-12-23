@@ -2128,9 +2128,11 @@ local c: typeof(Cat) = Cat
 )");
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
-    auto err = get<GenericError>(result.errors[0]);
+    auto err = get<ClassTypeofSpelling>(result.errors[0]);
     REQUIRE(err);
-    CHECK_EQ("Use 'class<Cat>' instead of 'typeof(Cat)' to get the class of 'Cat'", err->message);
+    CHECK_EQ("Cat", err->className);
+    CHECK_EQ("typeof(Cat)", err->written);
+    CHECK(err->nameable);
 }
 
 TEST_CASE_FIXTURE(ClassesFixture, "typeof_of_an_object_is_still_allowed")
