@@ -6861,6 +6861,42 @@ RETURN R1 1
     );
 }
 
+TEST_CASE("InlineRefusesCallStackReads")
+{
+    // every way of naming debug.info and debug.traceback keeps the function called
+    for (const char* body : {
+             "local function foo() return (debug.info(1, 'n')) end",
+             "local info = debug.info\nlocal function foo() return (info(1, 'n')) end",
+             "local d = debug\nlocal function foo() return (d.info(1, 'n')) end",
+             "local d = debug\nlocal info = d.info\nlocal function foo() return (info(1, 'n')) end",
+             "local function foo() return (debug.traceback()) end",
+             "local traceback = debug.traceback\nlocal function foo() return (traceback()) end",
+         })
+    {
+        CAPTURE(body);
+        std::string source = std::string(body) + "\nlocal function bar()\n    local x = foo()\n    return x\nend\n";
+        std::string remarks = compileWithRemarks(source.c_str());
+
+        CHECK(remarks.find("remark: inlining failed: function calls debug.info or debug.traceback") != std::string::npos);
+        CHECK(remarks.find("remark: inlining succeeded") == std::string::npos);
+    }
+
+    // neither another table's `info` nor a replaced `debug` global reads the call stack
+    for (const char* body : {
+             "local function foo() other.info(1) return 1 end",
+             "debug = {}\nlocal function foo() return (debug.info(1, 'n')) end",
+         })
+    {
+        CAPTURE(body);
+        std::string source = std::string(body) + "\nlocal function bar()\n    local x = foo()\n    return x\nend\n";
+        std::string remarks = compileWithRemarks(source.c_str());
+
+        CHECK(remarks.find("remark: inlining succeeded") != std::string::npos);
+    }
+
+    // the CallStackInlining conformance test covers the runtime inliner
+}
+
 TEST_CASE("InlineProhibited")
 {
     // we can't inline variadic functions
