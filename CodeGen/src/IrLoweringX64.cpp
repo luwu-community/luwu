@@ -142,19 +142,19 @@ static void emitClassMemberAuthX64(
     ScopedRegX64 flag{regs, SizeX64::qword};
     ScopedRegX64 owner{regs, SizeX64::qword};
 
-    // flag = the low byte of classReg->memberflags[slot], whose entries are 16 bits
+    // flag = the low byte of classReg->memberflags[slot], whose entries are 32 bits
     build.mov(owner.reg, qword[classReg + offsetof(LuauClass, memberflags)]);
 
     // Luwu Traits (rfcs/classes/traits.md): a read through the class value needs a placement with `own` or `classes`. A member
     // without one is read only by objects (`inherit(objects)`), or it's the VM's and private or unreadable anyway.
     if (classValueRead)
     {
-        build.movzx(dwordReg(flag.reg), word[owner.reg + slotReg * 2]);
+        build.mov(dwordReg(flag.reg), dword[owner.reg + slotReg * 4]);
         build.test(dwordReg(flag.reg), LBC_CLASSMEMBER_ONVALUE);
         build.jcc(ConditionX64::Zero, mismatch);
     }
 
-    build.movzx(dwordReg(flag.reg), byte[owner.reg + slotReg * 2]);
+    build.movzx(dwordReg(flag.reg), byte[owner.reg + slotReg * 4]);
 
     build.test(byteReg(flag.reg), restrictBits);
     build.jcc(ConditionX64::Zero, authorized); // unrestricted member: no check needed
@@ -3117,10 +3117,10 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.cmp(byte[classReg + offsetof(LuauClass, hascustominit)], 0);
         build.jcc(ConditionX64::Equal, constructible);
 
-        // the low byte of memberflags[initoffset], whose entries are 16 bits
+        // the low byte of memberflags[initoffset], whose entries are 32 bits
         build.mov(flags.reg, qword[classReg + offsetof(LuauClass, memberflags)]);
         build.mov(dwordReg(offset.reg), dword[classReg + offsetof(LuauClass, initoffset)]);
-        build.test(byte[flags.reg + offset.reg * 2], int8_t(LBC_CLASSMEMBER_PRIVATE));
+        build.test(byte[flags.reg + offset.reg * 4], int8_t(LBC_CLASSMEMBER_PRIVATE));
         build.jcc(ConditionX64::Zero, constructible);
 
         // private: only from one of the class's own methods (or a closure nested in one)

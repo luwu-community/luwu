@@ -776,7 +776,7 @@ enum LuwuBytecodeTag
 // Luwu Classes (rfcs/classes): per-member attribute bits serialized as part of
 // LBC_CONSTANT_CLASS_SHAPE, as a varint. The single source of truth for these bits; both the compiler
 // (Compiler/src/Compiler.cpp) and the VM (VM/src/lclass.h/.cpp) use these directly. The VM keeps them in
-// 16 bits; native code only tests bits in the low byte (PRIVATE, CONST, FINAL and UNREADABLE).
+// 32 bits; native code only tests bits in the low byte (PRIVATE, CONST, FINAL and UNREADABLE).
 #define LBC_CLASSMEMBER_PRIVATE (1 << 0)
 #define LBC_CLASSMEMBER_CONST (1 << 1)
 // Luwu Traits (rfcs/classes/traits.md): set on a trait's `final` members, which implementing classes can't define.
@@ -852,7 +852,7 @@ enum LuwuBytecodeTag
 // Luwu Traits (rfcs/classes/traits.md): a metamethod that the values its OWN and CLASSES bits name use as their own too:
 // the trait value for OWN, and each implementing class's value for CLASSES (`static function __lt(a, b)` in a trait). A
 // metamethod without it is only its objects'.
-#define LBC_CLASSMEMBER_VALUEMETAMETHOD (1 << 14)
+#define LBC_CLASSMEMBER_VALUEMETAMETHOD (1 << 16)
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a const field in a static slot, placed as written, that holds a class or trait
 // declared in the class's body. Giving it its value (LBC_NEWCLASSMEMBER_FIELD) makes the class the nested one's outer
 // class (`class.parent`). Only with LBC_CLASSMEMBER_FIELD, LBC_CLASSMEMBER_CONST and LBC_CLASSMEMBER_HASDEFAULT.
