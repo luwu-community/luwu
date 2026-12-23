@@ -90,6 +90,8 @@ LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(LuauDirectFieldGet)
 LUAU_FASTFLAG(LuwuPcallMulti)
+LUAU_FASTFLAG(LuauCIProto)
+LUAU_FASTFLAG(LuauPromoteProto)
 
 #ifndef LUAU_CONFORMANCE_SOURCE_DIR
 // Walks up from the current directory looking for the Client folder,
@@ -4863,6 +4865,32 @@ TEST_CASE("JitInlinerClassMethods")
     bool wasJitInliner = jitInliner;
     jitInliner = true;
     runClassesFixesConformance("jit_inliner_classes.luwu");
+    jitInliner = wasJitInliner;
+}
+
+// A function that calls debug.info or debug.traceback stays in a separate frame under both the compiler's inliner (O2)
+// and the runtime inliner
+TEST_CASE("CallStackInlining")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        // the VM only switches a call to the caller's inlined copy with both of these on
+        {FFlag::LuauCIProto, true},
+        {FFlag::LuauPromoteProto, true},
+    };
+
+    bool wasJitInliner = jitInliner;
+    jitInliner = true;
+
+    for (int optimizationLevel : {1, 2})
+    {
+        CAPTURE(optimizationLevel);
+        luwu_CompileOptions copts = defaultOptions();
+        copts.optimizationLevel = optimizationLevel;
+
+        runConformance("call_stack_inlining.luwu", nullptr, nullptr, nullptr, &copts);
+    }
+
     jitInliner = wasJitInliner;
 }
 
