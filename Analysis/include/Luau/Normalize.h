@@ -422,6 +422,12 @@ private:
     );
     NormalizationResult intersectNormals(NormalizedType& here, const NormalizedType& there, int ignoreSmallerTyvars = -1);
     NormalizationResult intersectNormalWithTy(NormalizedType& here, TypeId there, SeenTablePropPairs& seenTablePropPairs, Set<TypeId>& seenSetTypes);
+    NormalizationResult intersectNormalWithParts(
+        NormalizedType& here,
+        const std::vector<TypeId>& parts,
+        SeenTablePropPairs& seenTablePropPairs,
+        Set<TypeId>& seenSetTypes
+    );
     NormalizationResult normalizeIntersections(
         const std::vector<TypeId>& intersections,
         NormalizedType& outType,
