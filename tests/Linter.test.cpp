@@ -4357,7 +4357,7 @@ return removed, frozen, shadowed, owner, check
 
     // A local named `table` isn't the library, and upstream's `class` library has `isinstance` too
     std::vector<LintWarning> inLuau = luwuOnly("game/a", Language::Luau);
-    REQUIRE_EQ(inLuau.size(), 3);
+    REQUIRE_EQ(inLuau.size(), 5);
     CHECK_EQ(inLuau[0].text, "'table.discard' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
     CHECK_EQ(inLuau[1].location, Location({3, 15}, {3, 30}));
     CHECK_EQ(inLuau[2].text, "'class.of' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
@@ -4382,7 +4382,9 @@ local c = ("x"):contains("x")
 local str = { trim = function(x: string) return x end }
 local d = str.trim(s)
 local e = s:upper()
-return a, b, c, d, e
+local f = s:cutstart("a")
+local g = string.cutend(s, "u")
+return a, b, c, d, e, f, g
 )";
 
     auto luwuOnly = [&](const ModuleName& name, Language language)
@@ -4402,8 +4404,10 @@ return a, b, c, d, e
     CHECK_EQ(inLuau[0].text, "'string.startswith' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
     CHECK_EQ(inLuau[1].text, "'string.trim' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
     CHECK_EQ(inLuau[2].location.begin.line, 4);
+    CHECK_EQ(inLuau[3].location.begin.line, 8);
+    CHECK_EQ(inLuau[4].location.begin.line, 9);
 
-    CHECK_EQ(luwuOnly("game/b", Language::Lua).size(), 3);
+    CHECK_EQ(luwuOnly("game/b", Language::Lua).size(), 5);
     CHECK(luwuOnly("game/c", Language::Luwu).empty());
 }
 
