@@ -3099,6 +3099,30 @@ bool Parser::classBodyLooksLikeStatement()
     return ident == "class" || ident == "export" || ident == "type" || (ident == "trait" && traitsEnabled());
 }
 
+// Luwu Traits (rfcs/classes/traits.md): the fix for `inherit(Animal)` or `inherit Animal` (`name`, after the `inherit` at
+// `start`) written first in a body whose header lists no traits: the trait moves into the header as `implements Animal`
+// (or `needs Animal`). Anything else between the header and the pattern would be lost, so then there's no fix.
+void Parser::addListTraitFix(const Lexeme& name, const Location& start, bool parenthesized, const char* listKeyword)
+{
+    if (!classBody || classBody->listsTraits)
+        return;
+
+    const Lexeme& after = lexer.lookahead();
+    bool aloneInParens = !parenthesized || after.type == ')';
+    if (!aloneInParens)
+        return;
+
+    size_t headerEnd = lexer.offsetOf(classBody->headerEnd);
+    std::string_view between = lexer.source(headerEnd, lexer.offsetOf(start.begin));
+    bool onlySpace = between.find_first_not_of(" \t\r\n") == std::string_view::npos;
+    if (!onlySpace)
+        return;
+
+    Position patternEnd = parenthesized ? after.location.end : name.location.end;
+    std::string written = std::string(listKeyword) + " " + name.name;
+    addFixToReported(name.location, {"Write '" + written + "' after the name", Location(classBody->headerEnd, patternEnd), " " + written});
+}
+
 AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
 {
     Location start = lexer.current().location;
@@ -3169,15 +3193,18 @@ AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
             else if (namesType)
             {
                 namedType = true;
+                const char* listKeyword = isTrait ? "needs" : "implements";
+                const char* declarationName = classBody ? classBody->name.value : (isTrait ? "Trait" : "Class");
+                // prose: user's wording
                 report(
                     current.location,
-                    "To %s '%s', write '%s %s' after the %s name: 'inherit(...)' only takes placement words like 'own' and 'objects'",
-                    isTrait ? "need" : "implement",
-                    current.name,
-                    isTrait ? "needs" : "implements",
-                    current.name,
-                    isTrait ? "trait" : "class"
+                    "Did you mean '%s %s %s'? The 'inherit' modifier only accepts one or more placement words 'own', 'classes', 'objects' or "
+                    "'traits' separated by '&'",
+                    declarationName,
+                    listKeyword,
+                    current.name
                 );
+                addListTraitFix(current, start, open.has_value(), listKeyword);
             }
             else if (looksLikeParam)
                 report(current.location, "'inherit(...)' takes placement patterns, not parameters: write 'own', 'classes', 'objects' or 'traits'");
@@ -3635,6 +3662,19 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
         return -1;
     };
+
+    // Luwu Traits (rfcs/classes/traits.md): Parser::classBody, put back when the body ends, since a body can declare more
+    // classes
+    struct RestoreClassBody
+    {
+        std::optional<ClassBody>& slot;
+        std::optional<ClassBody> saved;
+        ~RestoreClassBody()
+        {
+            slot = saved;
+        }
+    } restoreClassBody{classBody, classBody};
+    classBody = ClassBody{name->name, lexer.previousLocation().end, implements.size > 0 || needs.size > 0};
 
     // Not pushed as a local: this is what makes hoisted classes work.
     AstLocal* nameLocal =

@@ -6480,10 +6480,27 @@ TEST_CASE_FIXTURE(Fixture, "inherit_pattern_errors")
     CHECK_EQ(parse("trait T inherit(own) function f(self) end end")->body.size, 1);
 
     // `inherit(...)` mistaken for inheritance or a parameter list, joined wrongly, or written without its parentheses
-    const std::string onlyPlacements = ": 'inherit(...)' only takes placement words like 'own' and 'objects'";
-    matchParseError("trait T inherit(Animal) x = 1 end", "To need 'Animal', write 'needs Animal' after the trait name" + onlyPlacements);
-    matchParseError("class Cat inherit(Animal)\n x = 1\n end", "To implement 'Animal', write 'implements Animal' after the class name" + onlyPlacements);
-    matchParseError("class Cat\n inherit Animal\n x = 1\n end", "To implement 'Animal', write 'implements Animal' after the class name" + onlyPlacements);
+    const std::string onlyPlacements = " The 'inherit' modifier only accepts one or more placement words 'own', 'classes', 'objects' or 'traits' "
+                                       "separated by '&'";
+    matchParseError("trait T inherit(Animal) x = 1 end", "Did you mean 'T needs Animal'?" + onlyPlacements);
+    matchParseError("class Cat inherit(Animal)\n x = 1\n end", "Did you mean 'Cat implements Animal'?" + onlyPlacements);
+    matchParseError("class Cat\n inherit Animal\n x = 1\n end", "Did you mean 'Cat implements Animal'?" + onlyPlacements);
+
+    // the fix moves the trait into the header when nothing else is between them
+    checkParseFix(
+        "Write 'implements Animal' after the name",
+        "trait Animal end\nclass Cat\n    inherit(Animal)\n    x = 1\nend",
+        "trait Animal end\nclass Cat implements Animal\n    x = 1\nend"
+    );
+    checkParseFix("Write 'needs Animal' after the name", "trait Animal end\ntrait Pet inherit Animal end", "trait Animal end\ntrait Pet needs Animal end");
+    checkParseFix(
+        "Write 'implements Animal' after the name",
+        "trait Animal end\nclass Cat(name: string)\n    inherit(Animal)\nend",
+        "trait Animal end\nclass Cat(name: string) implements Animal\nend"
+    );
+    // a header listing traits, or a member before the pattern, would lose code to a one-edit fix
+    CHECK_FALSE(applyParseFix("trait Animal end\ntrait Pet end\nclass Cat implements Pet\n    inherit(Animal)\nend", "Write 'implements Animal' after the name"));
+    CHECK_FALSE(applyParseFix("trait Animal end\nclass Cat\n    x = 1\n    inherit(Animal)\nend", "Write 'implements Animal' after the name"));
     const std::string notParams = "'inherit(...)' takes placement patterns, not parameters: write 'own', 'classes', 'objects' or 'traits'";
     matchParseError("trait T inherit(name: string) x = 1 end", notParams);
     matchParseError("trait T inherit(name, age) x = 1 end", notParams);
