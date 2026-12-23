@@ -377,12 +377,12 @@ bool luaY_istype(global_State* g, const TValue* type)
 
 bool luaY_isinstance(global_State* g, const TValue* value, const TValue* type)
 {
+    if (ttisclass(type))
+        return luaY_istagof(value, classvalue(type));
+
     // `Some` only makes tags: it isn't an instance
     if (!ttistag(value) || ttistagconstructor(value))
         return false;
-
-    if (ttisclass(type))
-        return classvalue(type)->tagid == tagid(value);
 
     LUAU_ASSERT(luaY_istype(g, type));
     return tagid(type) == tagid(value);

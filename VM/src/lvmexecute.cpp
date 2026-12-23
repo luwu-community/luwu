@@ -4486,8 +4486,11 @@ reentry:
                     LUAU_ASSERT(ttisclass(classReg));
                 }
 
-                bool isInstance = ttisobject(ra) ? ttisclass(classReg) && objectvalue(ra)->lclass == classvalue(classReg)
-                                                 : luaY_isinstance(L->global, ra, classReg);
+                bool isInstance;
+                if (LUAU_LIKELY(ttisclass(classReg)))
+                    isInstance = ttisobject(ra) ? objectvalue(ra)->lclass == classvalue(classReg) : luaY_istagof(ra, classvalue(classReg));
+                else
+                    isInstance = luaY_isinstance(L->global, ra, classReg);
                 bool jumpIfInstance = (aux & LBC_JUMPXISA_JUMPIFINSTANCE) != 0;
 
                 pc += isInstance == jumpIfInstance ? LUAU_INSN_D(insn) : 1;

@@ -900,23 +900,30 @@ void IrBuilder::loadAndCheckTag(IrOp loc, uint8_t tag, IrOp fallback)
     inst(IrCmd::CHECK_TAG, inst(IrCmd::LOAD_TAG, loc), constTag(tag), fallback);
 }
 
-void IrBuilder::exitIfTagValue(IrOp tag, int pcpos)
+void IrBuilder::jumpIfTagValue(IrOp valueTag, IrOp value, IrOp classLoc, IrOp matched, IrOp unmatched, int pcpos)
 {
     if (!FFlag::DebugLuwuTags)
         return;
 
-    IrOp tagExit = fallbackBlock(pcpos);
+    IrOp tagValue = block(IrBlockKind::Internal);
+    IrOp notPlainTag = block(IrBlockKind::Internal);
     IrOp notTag = block(IrBlockKind::Internal);
-    IrOp notGcTag = block(IrBlockKind::Internal);
+    IrOp otherClass = fallbackBlock(pcpos);
 
-    inst(IrCmd::JUMP_EQ_TAG, tag, constTag(LUA_TTAG), tagExit, notTag);
+    inst(IrCmd::JUMP_EQ_TAG, valueTag, constTag(LUA_TTAG), tagValue, notPlainTag);
+    beginBlock(notPlainTag);
+    inst(IrCmd::JUMP_EQ_TAG, valueTag, constTag(LUA_TGCTAG), tagValue, notTag);
+
+    // A constructor's id is never a class value's: its hidden class isn't given to code (luaY_declaration)
+    beginBlock(tagValue);
+    IrOp extra = inst(IrCmd::LOAD_EXTRA, value);
+    inst(IrCmd::CHECK_TAG_CLASS, extra, inst(IrCmd::LOAD_POINTER, classLoc), otherClass);
+    inst(IrCmd::JUMP, matched);
+
+    beginBlock(otherClass);
+    inst(IrCmd::JUMP, unmatched);
+
     beginBlock(notTag);
-    inst(IrCmd::JUMP_EQ_TAG, tag, constTag(LUA_TGCTAG), tagExit, notGcTag);
-
-    beginBlock(tagExit);
-    inst(IrCmd::JUMP, vmExit(pcpos));
-
-    beginBlock(notGcTag);
 }
 
 void IrBuilder::checkSafeEnv(int pcpos)

@@ -1323,7 +1323,10 @@ static int luauF_payloadconstruct(lua_State* L, StkId res, TValue* arg0, int nre
     // Luwu Tags (rfcs/tags.md): a tag class's value is a tag holding the first argument
     if (classdef->tagid >= 0)
     {
-        luaY_settag(L, res, classdef->tagid, arg0);
+        if (LUAU_LIKELY(!luaY_needsbox(ttype(arg0))))
+            luaY_settagdirect(res, classdef->tagid, arg0);
+        else
+            luaY_settag(L, res, classdef->tagid, arg0);
         return 1;
     }
 

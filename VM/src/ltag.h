@@ -60,6 +60,12 @@ inline struct LuauClass* luaY_instanceclass(global_State* g, const TValue* o)
     return ttistag(o) ? luaY_classof(g, o) : NULL;
 }
 
+// Whether `value` is a tag of the tag class `classdef`. A constructor (`Some`) isn't one of the tags it makes.
+LUAU_FORCEINLINE bool luaY_istagof(const TValue* value, const LuauClass* classdef)
+{
+    return ttistag(value) && !ttistagconstructor(value) && tagid(value) == classdef->tagid;
+}
+
 // Registers a declaration and returns its id, reusing a freed one first. Raises when every id is taken. A pinned
 // declaration is never freed; any other lasts while the GC reaches a value of it, its class or a constant holding it.
 LUAI_FUNC int luaY_register(lua_State* L, TString* name, TString* field, struct LuauClass* lclass, bool pinned);

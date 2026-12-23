@@ -241,6 +241,28 @@ for _ = 1, 3 do
     assert(isWins(Wins(1)) and not isWins(Continue) and not isWins(Meters(1)))
 end
 
+-- A tag holding a string has a different type in the VM than a tag holding a number. class.isinstance accepts both.
+tag class Label(value: unknown) end
+
+local function countLabels(...: unknown): number
+    local labels = 0
+    for _, value in { ... } do
+        if class.isinstance(value, Label) then
+            labels += 1
+        end
+        if not class.isinstance(value, Label) then
+            labels += 100
+        end
+    end
+    return labels
+end
+
+for _ = 1, 3 do
+    assert(class.isinstance(Label("many"), Label) and not isWins(Label("many")))
+    assert(countLabels(Label(1), Label("many")) == 2)
+    assert(countLabels(Meters(1), Wins(2), Continue, {}, "text") == 500)
+end
+
 -- A tag declared in a function or block is new each time the declaration runs, like a table made there
 local function ready()
     tag Ready
