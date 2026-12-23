@@ -712,7 +712,7 @@ struct LoopVariableMistake
     bool operator==(const LoopVariableMistake& rhs) const;
 };
 
-// Luwu Classes (rfcs/classes): a class's value typed as `typeof(Cat)`, which has its own spelling: `class<Cat>`.
+// Luwu Classes (rfcs/classes): a class's value annotated as `typeof(Cat)` instead of `class<Cat>`
 struct ClassTypeofSpelling
 {
     std::string className;
