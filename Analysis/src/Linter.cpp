@@ -42,6 +42,9 @@ struct LintContext
     AstStat* root;
 
     AstName placeholder;
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): `@deprecated` and `@[deprecated]`
+    // both intern this name, so when it's absent the module has no deprecation attributes to collect.
+    AstName deprecatedAttribute;
     DenseHashMap<AstName, Global> builtinGlobals;
     ScopePtr scope;
     const Module* module;
@@ -106,11 +109,12 @@ struct WarningComparator
     }
 };
 
+// Luwu: returns the warning so a fix can be added to it, or null when the lint is off
 LUAU_PRINTF_ATTR(4, 5)
-static void emitWarning(LintContext& context, LintWarning::Code code, const Location& location, const char* format, ...)
+static LintWarning* emitWarning(LintContext& context, LintWarning::Code code, const Location& location, const char* format, ...)
 {
     if (!context.warningEnabled(code))
-        return;
+        return nullptr;
 
     va_list args;
     va_start(args, format);
@@ -119,6 +123,36 @@ static void emitWarning(LintContext& context, LintWarning::Code code, const Loca
 
     LintWarning warning = {code, location, std::move(message)};
     context.result.push_back(warning);
+    return &context.result.back();
+}
+
+// Luwu: offers `replacement` for the code at `range`, which reads `written`, as a quick fix for `warning`
+static void suggestReplacing(LintWarning* warning, const Location& range, const std::string& written, const std::string& replacement)
+{
+    if (warning)
+        warning->fixes.push_back({"Replace '" + written + "' with '" + replacement + "'", {{range, replacement}}});
+}
+
+// Luwu: whether `text` is a name or names joined by dots (`task.wait`), which can stand in for a name in code
+static bool isNamePath(const std::string& text)
+{
+    bool startsName = true;
+    for (char c : text)
+    {
+        const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+        const bool digit = c >= '0' && c <= '9';
+        const bool allowed = letter || (!startsName && (digit || c == '.'));
+        if (!allowed)
+            return false;
+        startsName = c == '.';
+    }
+    return !startsName;
+}
+
+// Luwu: the location of `text` in a name's or expression's location that starts with it
+static Location startOf(const Location& location, size_t length)
+{
+    return Location{location.begin, Position{location.begin.line, location.begin.column + unsigned(length)}};
 }
 
 static bool similar(AstExpr* lhs, AstExpr* rhs)
@@ -310,7 +344,8 @@ private:
             else if (g->deprecated)
             {
                 if (const char* replacement = *g->deprecated; replacement && strlen(replacement))
-                    emitWarning(
+                {
+                    LintWarning* warning = emitWarning(
                         *context,
                         LintWarning::Code_DeprecatedGlobal,
                         gv->location,
@@ -318,6 +353,9 @@ private:
                         gv->name.value,
                         replacement
                     );
+                    if (isNamePath(replacement))
+                        suggestReplacing(warning, gv->location, gv->name.value, replacement);
+                }
                 else
                     emitWarning(*context, LintWarning::Code_DeprecatedGlobal, gv->location, "Global '%s' is deprecated", gv->name.value);
             }
@@ -1105,7 +1143,7 @@ private:
         return true;
     }
 
-    bool visit(AstType* node) override
+    bool visit(AstType*) override
     {
         return true;
     }
@@ -2199,7 +2237,7 @@ private:
         return true;
     }
 
-    bool visit(AstType* node) override
+    bool visit(AstType*) override
     {
         return true;
     }
@@ -2511,6 +2549,15 @@ public:
     LUAU_NOINLINE static void process(LintContext& context)
     {
         LintDeprecatedApi pass{&context};
+
+        // Variables and classes are collected first because a class can be used above the line that
+        // declares it. Type names are scoped per block instead; see visit(AstStatBlock*).
+        if (context.deprecatedAttribute.value)
+        {
+            AttributeCollector collector{&pass};
+            context.root->visit(&collector);
+        }
+
         context.root->visit(&pass);
     }
 
@@ -2522,8 +2569,210 @@ private:
     {
     }
 
+    // A deprecation declared by an attribute rather than inferred from a type. `noun` is what the
+    // warning calls the thing, so one report path serves variables, classes and types.
+    struct AttributeDeprecation
+    {
+        AstAttr::DeprecatedInfo info;
+        const char* noun = "Variable";
+    };
+
+    // Keyed by the binding itself, so shadowing is handled for free.
+    DenseHashMap<AstLocal*, AttributeDeprecation> deprecatedLocals{nullptr};
+    // A class's name is deliberately not pushed as a local (that is what makes classes hoist), so a
+    // use of it resolves as a global and has to be matched by name.
+    DenseHashMap<const char*, AttributeDeprecation> deprecatedGlobals{nullptr};
+
+    // A type name in scope. A type reference names an alias rather than pointing at it, so type names
+    // are resolved against this stack, innermost last: an alias is visible throughout its block, and
+    // a generic parameter or a nearer alias with the same name shadows it.
+    struct TypeName
+    {
+        AstName name;
+        // Empty for a name that is not deprecated.
+        std::optional<AttributeDeprecation> deprecation;
+    };
+    std::vector<TypeName> typeNames;
+    // No type name is tracked at all unless the file deprecates one.
+    bool anyDeprecatedTypeName = false;
+    // The node whose children visitWithTypeNames is currently visiting; see there.
+    AstNode* expandingNode = nullptr;
+
+    // A deprecated class still refers to itself inside its own body, the same way a deprecated
+    // function recurses; those uses are not what the warning is for.
+    std::vector<AstStatClass*> classScopeStack;
+
+    struct AttributeCollector : AstVisitor
+    {
+        LintDeprecatedApi* outer;
+
+        explicit AttributeCollector(LintDeprecatedApi* outer)
+            : outer(outer)
+        {
+        }
+
+        bool visit(AstStatLocal* node) override
+        {
+            if (std::optional<AstAttr::DeprecatedInfo> info = findDeprecatedInfo(node->attributes))
+            {
+                for (AstLocal* var : node->vars)
+                    outer->deprecatedLocals[var] = AttributeDeprecation{*info, "Variable"};
+            }
+
+            return true;
+        }
+
+        bool visit(AstStatTypeAlias* node) override
+        {
+            if (findDeprecatedInfo(node->attributes))
+                outer->anyDeprecatedTypeName = true;
+
+            return true;
+        }
+
+        bool visit(AstStatClass* node) override
+        {
+            // A class is a value and a type under the same name, and its value use resolves as a
+            // global rather than a local. Its type name is scoped like an alias's.
+            if (std::optional<AstAttr::DeprecatedInfo> info = findDeprecatedInfo(node->attributes))
+            {
+                outer->deprecatedGlobals[node->name->name.value] = AttributeDeprecation{*info, "Class"};
+                outer->anyDeprecatedTypeName = true;
+            }
+
+            return true;
+        }
+    };
+
+    static std::optional<AttributeDeprecation> declaredDeprecation(const AstArray<AstAttr*>& attributes, const char* noun)
+    {
+        if (std::optional<AstAttr::DeprecatedInfo> info = findDeprecatedInfo(attributes))
+            return AttributeDeprecation{*info, noun};
+
+        return std::nullopt;
+    }
+
+    const AttributeDeprecation* lookupTypeName(AstName name) const
+    {
+        for (auto it = typeNames.rbegin(); it != typeNames.rend(); ++it)
+        {
+            if (it->name == name)
+                return it->deprecation ? &*it->deprecation : nullptr;
+        }
+
+        return nullptr;
+    }
+
+    // Visits `node`'s children with `generics` (and `self`, a name that must not report inside its
+    // own definition) in scope as type names. The AST has no post-visit hook to pop them at, so this
+    // visits `node` again itself: that re-entrant visit sees `expandingNode` and lets the default
+    // traversal walk the children.
+    template<typename Node>
+    bool visitWithTypeNames(Node* node, const AstArray<AstGenericType*>& generics, std::optional<AstName> self = std::nullopt)
+    {
+        const bool nothingToScope = !anyDeprecatedTypeName || (generics.size == 0 && !self);
+        if (nothingToScope || node == expandingNode)
+            return true;
+
+        size_t mark = typeNames.size();
+        if (self)
+            typeNames.push_back(TypeName{*self, std::nullopt});
+        for (AstGenericType* generic : generics)
+            typeNames.push_back(TypeName{generic->name, std::nullopt});
+
+        AstNode* outer = expandingNode;
+        expandingNode = node;
+        node->visit(this);
+        expandingNode = outer;
+
+        typeNames.resize(mark);
+        return false;
+    }
+
+    // Type aliases and classes are visible throughout the block that declares them, above the
+    // declaration included.
+    bool visit(AstStatBlock* node) override
+    {
+        if (!anyDeprecatedTypeName)
+            return true;
+
+        size_t mark = typeNames.size();
+        for (AstStat* stat : node->body)
+        {
+            if (AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>())
+                typeNames.push_back(TypeName{alias->name, declaredDeprecation(alias->attributes, "Type")});
+            else if (AstStatTypeFunction* function = stat->as<AstStatTypeFunction>())
+                typeNames.push_back(TypeName{function->name, std::nullopt});
+            else if (AstStatClass* cls = stat->as<AstStatClass>())
+                typeNames.push_back(TypeName{cls->name->name, declaredDeprecation(cls->attributes, "Class")});
+        }
+
+        if (typeNames.size() == mark)
+            return true;
+
+        for (AstStat* stat : node->body)
+            stat->visit(this);
+
+        typeNames.resize(mark);
+        return false;
+    }
+
+    bool visit(AstStatTypeAlias* node) override
+    {
+        return visitWithTypeNames(node, node->generics, node->name);
+    }
+
+    bool visit(AstExprFunction* node) override
+    {
+        return visitWithTypeNames(node, node->generics);
+    }
+
+    bool visit(AstTypeFunction* node) override
+    {
+        return visitWithTypeNames(node, node->generics);
+    }
+
+    bool visit(AstStatDeclareFunction* node) override
+    {
+        return visitWithTypeNames(node, node->generics);
+    }
+
+    // Types are not walked by default; a deprecated type can be nested anywhere inside one.
+    bool visit(AstType*) override
+    {
+        return true;
+    }
+
+    bool visit(AstTypePack*) override
+    {
+        return true;
+    }
+
+    // A field that is itself `@deprecated` already says it is only kept for compatibility, so the
+    // deprecated type it is declared with is not reported again.
+    bool visit(AstTypeTable* node) override
+    {
+        for (const AstTableProp& prop : node->props)
+        {
+            if (!findDeprecatedInfo(prop.attributes))
+                prop.type->visit(this);
+        }
+
+        if (node->indexer)
+        {
+            node->indexer->indexType->visit(this);
+            if (!findDeprecatedInfo(node->indexer->attributes))
+                node->indexer->resultType->visit(this);
+        }
+
+        return false;
+    }
+
     bool visit(AstExprLocal* node) override
     {
+        if (const AttributeDeprecation* deprecation = deprecatedLocals.find(node->local))
+            reportAttributeDeprecation(node->location, deprecation->noun, node->local->name.value, deprecation->info);
+
         const FunctionType* fty = getFunctionType(node);
         bool shouldReport = fty && fty->isDeprecatedFunction && !inScope(fty);
 
@@ -2544,6 +2793,10 @@ private:
 
     bool visit(AstExprGlobal* node) override
     {
+        if (const AttributeDeprecation* deprecation = deprecatedGlobals.find(node->name.value);
+            deprecation && !inClassScopeNamed(node->name.value))
+            reportAttributeDeprecation(node->location, deprecation->noun, node->name.value, deprecation->info);
+
         const FunctionType* fty = getFunctionType(node);
         bool shouldReport = fty && fty->isDeprecatedFunction && !inScope(fty);
 
@@ -2560,6 +2813,114 @@ private:
         }
 
         return true;
+    }
+
+    bool visit(AstTypeReference* node) override
+    {
+        // A prefixed reference names another module's type; the attribute there is that module's.
+        if (!node->prefix)
+        {
+            if (const AttributeDeprecation* deprecation = lookupTypeName(node->name); deprecation && !inClassScopeNamed(node->name.value))
+                reportAttributeDeprecation(node->location, deprecation->noun, node->name.value, deprecation->info);
+        }
+
+        return true;
+    }
+
+    bool visit(AstExprTable* node) override
+    {
+        for (const AstExprTable::Item& item : node->items)
+        {
+            if (item.key)
+                item.key->visit(this);
+
+            // An attribute on the entry replaces whatever the value carries, so binding an
+            // already-deprecated value into a deprecated entry is not reported. Only a bare
+            // reference is skipped; anything larger is still walked.
+            const bool valueIsBareReference = item.value->is<AstExprLocal>() || item.value->is<AstExprGlobal>();
+            if (valueIsBareReference && findDeprecatedInfo(item.attributes))
+                continue;
+
+            item.value->visit(this);
+        }
+
+        return false;
+    }
+
+    bool visit(AstStatClass* node) override
+    {
+        classScopeStack.push_back(node);
+
+        size_t mark = typeNames.size();
+        if (anyDeprecatedTypeName)
+        {
+            for (AstGenericType* generic : node->generics)
+                typeNames.push_back(TypeName{generic->name, std::nullopt});
+        }
+
+        // A deprecated field's own type is not reported, as in a table type.
+        auto visitField = [&](const AstArray<AstAttr*>& attributes, AstType* type, AstExpr* defaultValue)
+        {
+            if (type && !findDeprecatedInfo(attributes))
+                type->visit(this);
+            if (defaultValue)
+                defaultValue->visit(this);
+        };
+
+        if (const AstClassPrimaryConstructor* primaryConstructor = node->primaryConstructor)
+        {
+            for (size_t i = 0; i < primaryConstructor->args.size; ++i)
+            {
+                AstLocal* arg = primaryConstructor->args.data[i];
+                AstExpr* defaultValue = i < primaryConstructor->argsDefaults.size ? primaryConstructor->argsDefaults.data[i] : nullptr;
+                visitField(arg->attributes, arg->annotation, defaultValue);
+            }
+        }
+
+        for (const AstClassMember& member : node->members)
+        {
+            if (const AstClassMethod* method = member.get_if<AstClassMethod>())
+                check(method->function);
+            else if (const AstClassProperty* prop = member.get_if<AstClassProperty>())
+                visitField(prop->attributes, prop->ty, prop->defaultValue);
+        }
+
+        typeNames.resize(mark);
+        classScopeStack.pop_back();
+        return false;
+    }
+
+    // A class that still uses its own deprecated member internally is the normal state of affairs
+    // during a deprecation, the same way a deprecated function's recursive calls are.
+    bool inClassScopeNamed(const char* name) const
+    {
+        if (!name)
+            return false;
+
+        for (AstStatClass* cls : classScopeStack)
+        {
+            if (strcmp(cls->name->name.value, name) == 0)
+                return true;
+        }
+
+        return false;
+    }
+
+    // Whether `object` is the instance type of a class whose body is being visited. Matched by where
+    // the type was declared, so another type that happens to share the class's name is still reported.
+    bool inOwnClass(const ExternType* object) const
+    {
+        const bool declaredHere = !context->module || object->definitionModuleName == context->module->name;
+        if (!declaredHere || !object->definitionLocation)
+            return false;
+
+        for (AstStatClass* cls : classScopeStack)
+        {
+            if (cls->location == *object->definitionLocation)
+                return true;
+        }
+
+        return false;
     }
 
     bool visit(AstStatLocalFunction* node) override
@@ -2611,15 +2972,39 @@ private:
         return true;
     }
 
-    void check(AstExprIndexName* node, TypeId ty)
+    // Luwu: offers what a deprecated member's message says to use. A bare name is another member of the same table or
+    // class; a path (`task.wait`) replaces the whole read.
+    static void suggestMember(LintWarning* warning, AstExprIndexName* node, TypeId receiver, const std::string& use)
     {
+        if (!isNamePath(use))
+            return;
+
+        if (use.find('.') != std::string::npos)
+        {
+            if (node->op == '.')
+                suggestReplacing(warning, node->location, node->index.value, use);
+            return;
+        }
+
+        const ExternType* object = get<ExternType>(receiver);
+        const TableType* table = get<TableType>(receiver);
+        if ((object && lookupExternTypeProp(object, use)) || (table && table->props.count(use)))
+            suggestReplacing(warning, node->indexLocation, node->index.value, use);
+    }
+
+    void check(AstExprIndexName* node, TypeId receiver)
+    {
+        const TypeId ty = receiver;
         if (const ExternType* cty = get<ExternType>(ty))
         {
             if (const Property* prop = lookupExternTypeProp(cty, node->index.value))
             {
                 if (prop->deprecated)
                 {
-                    report(node->location, *prop, cty->name.c_str(), node->index.value);
+                    LintWarning* warning = nullptr;
+                    if (!inOwnClass(cty))
+                        warning = report(node->location, *prop, cty->name.c_str(), node->index.value);
+                    suggestMember(warning, node, receiver, prop->deprecatedSuggestion);
                 }
                 else if (std::optional<TypeId> ty = prop->readTy)
                 {
@@ -2635,7 +3020,8 @@ private:
                         const char* functionName = node->index.value;
                         if (fty->deprecatedInfo != nullptr)
                         {
-                            report(node->location, className, functionName, *fty->deprecatedInfo);
+                            LintWarning* warning = report(node->location, className, functionName, *fty->deprecatedInfo);
+                            suggestMember(warning, node, receiver, fty->deprecatedInfo->use.value_or(""));
                         }
                         else
                         {
@@ -2654,10 +3040,12 @@ private:
                 if (prop->second.deprecated)
                 {
                     // strip synthetic typeof() for builtin tables
+                    LintWarning* warning;
                     if (tty->name && tty->name->compare(0, 7, "typeof(") == 0 && tty->name->back() == ')')
-                        report(node->location, prop->second, tty->name->substr(7, tty->name->length() - 8).c_str(), node->index.value);
+                        warning = report(node->location, prop->second, tty->name->substr(7, tty->name->length() - 8).c_str(), node->index.value);
                     else
-                        report(node->location, prop->second, tty->name ? tty->name->c_str() : nullptr, node->index.value);
+                        warning = report(node->location, prop->second, tty->name ? tty->name->c_str() : nullptr, node->index.value);
+                    suggestMember(warning, node, receiver, prop->second.deprecatedSuggestion);
                 }
                 else
                 {
@@ -2676,7 +3064,8 @@ private:
 
                             if (fty->deprecatedInfo != nullptr)
                             {
-                                report(node->location, className, functionName, *fty->deprecatedInfo);
+                                LintWarning* warning = report(node->location, className, functionName, *fty->deprecatedInfo);
+                                suggestMember(warning, node, receiver, fty->deprecatedInfo->use.value_or(""));
                             }
                             else
                             {
@@ -2721,14 +3110,15 @@ private:
             popScope(fty);
     }
 
-    void report(const Location& location, const Property& prop, const char* container, const char* field)
+    LintWarning* report(const Location& location, const Property& prop, const char* container, const char* field)
     {
         std::string suggestion = prop.deprecatedSuggestion.empty() ? "" : format(", use '%s' instead", prop.deprecatedSuggestion.c_str());
 
         if (container)
-            emitWarning(*context, LintWarning::Code_DeprecatedApi, location, "Member '%s.%s' is deprecated%s", container, field, suggestion.c_str());
-        else
-            emitWarning(*context, LintWarning::Code_DeprecatedApi, location, "Member '%s' is deprecated%s", field, suggestion.c_str());
+            return emitWarning(
+                *context, LintWarning::Code_DeprecatedApi, location, "Member '%s.%s' is deprecated%s", container, field, suggestion.c_str()
+            );
+        return emitWarning(*context, LintWarning::Code_DeprecatedApi, location, "Member '%s' is deprecated%s", field, suggestion.c_str());
     }
 
     void report(const Location& location, const char* tableName, const char* functionName)
@@ -2739,12 +3129,12 @@ private:
             emitWarning(*context, LintWarning::Code_DeprecatedApi, location, "Member '%s' is deprecated", functionName);
     }
 
-    void report(const Location& location, const char* tableName, const char* functionName, const AstAttr::DeprecatedInfo& info)
+    LintWarning* report(const Location& location, const char* tableName, const char* functionName, const AstAttr::DeprecatedInfo& info)
     {
         std::string usePart = info.use ? format(", use '%s' instead", info.use->c_str()) : "";
         std::string reasonPart = info.reason ? format(". %s", info.reason->c_str()) : "";
         if (tableName)
-            emitWarning(
+            return emitWarning(
                 *context,
                 LintWarning::Code_DeprecatedApi,
                 location,
@@ -2754,16 +3144,15 @@ private:
                 usePart.c_str(),
                 reasonPart.c_str()
             );
-        else
-            emitWarning(
-                *context,
-                LintWarning::Code_DeprecatedApi,
-                location,
-                "Member '%s' is deprecated%s%s",
-                functionName,
-                usePart.c_str(),
-                reasonPart.c_str()
-            );
+        return emitWarning(
+            *context,
+            LintWarning::Code_DeprecatedApi,
+            location,
+            "Member '%s' is deprecated%s%s",
+            functionName,
+            usePart.c_str(),
+            reasonPart.c_str()
+        );
     }
 
     void report(const Location& location, const char* functionName)
@@ -2771,13 +3160,21 @@ private:
         emitWarning(*context, LintWarning::Code_DeprecatedApi, location, "Function '%s' is deprecated", functionName);
     }
 
-    void report(const Location& location, const char* functionName, const AstAttr::DeprecatedInfo& info)
+    void reportAttributeDeprecation(const Location& location, const char* noun, const char* name, const AstAttr::DeprecatedInfo& info)
     {
         std::string usePart = info.use ? format(", use '%s' instead", info.use->c_str()) : "";
         std::string reasonPart = info.reason ? format(". %s", info.reason->c_str()) : "";
-        emitWarning(
-            *context, LintWarning::Code_DeprecatedApi, location, "Function '%s' is deprecated%s%s", functionName, usePart.c_str(), reasonPart.c_str()
+        LintWarning* warning = emitWarning(
+            *context, LintWarning::Code_DeprecatedApi, location, "%s '%s' is deprecated%s%s", noun, name, usePart.c_str(), reasonPart.c_str()
         );
+        // the location of a generic type's reference goes past its name
+        if (info.use && isNamePath(*info.use))
+            suggestReplacing(warning, startOf(location, strlen(name)), name, *info.use);
+    }
+
+    void report(const Location& location, const char* functionName, const AstAttr::DeprecatedInfo& info)
+    {
+        reportAttributeDeprecation(location, "Function", functionName, info);
     }
 
     std::vector<const FunctionType*> functionTypeScopeStack;
@@ -3671,6 +4068,14 @@ static const char* fuzzyMatch(std::string_view str, const char* const* array, si
     return bestMatch < size ? array[bestMatch] : nullptr;
 }
 
+// Luwu: where a `--!` comment's content from `offset` to its end is in the file. The content starts after the `--!`.
+static Location directiveWord(const HotComment& hc, size_t offset)
+{
+    const Position content{hc.location.begin.line, hc.location.begin.column + 3};
+    const Position word{content.line, content.column + unsigned(offset)};
+    return Location{word, Position{content.line, content.column + unsigned(hc.content.size())}};
+}
+
 static void lintComments(LintContext& context, const std::vector<HotComment>& hotcomments)
 {
     bool seenMode = false;
@@ -3709,7 +4114,8 @@ static void lintComments(LintContext& context, const std::vector<HotComment>& ho
 
                     // skip Unknown
                     if (const char* suggestion = fuzzyMatch(rule, kWarningNames + 1, LintWarning::Code__Count - 1))
-                        emitWarning(
+                    {
+                        LintWarning* warning = emitWarning(
                             context,
                             LintWarning::Code_CommentDirective,
                             hc.location,
@@ -3717,6 +4123,8 @@ static void lintComments(LintContext& context, const std::vector<HotComment>& ho
                             rule,
                             suggestion
                         );
+                        suggestReplacing(warning, directiveWord(hc, notspace), rule, suggestion);
+                    }
                     else
                         emitWarning(
                             context, LintWarning::Code_CommentDirective, hc.location, "nolint directive refers to unknown lint rule '%s'", rule
@@ -3798,7 +4206,8 @@ static void lintComments(LintContext& context, const std::vector<HotComment>& ho
                 };
 
                 if (const char* suggestion = fuzzyMatch(first, kHotComments, std::size(kHotComments)))
-                    emitWarning(
+                {
+                    LintWarning* warning = emitWarning(
                         context,
                         LintWarning::Code_CommentDirective,
                         hc.location,
@@ -3807,6 +4216,8 @@ static void lintComments(LintContext& context, const std::vector<HotComment>& ho
                         first.data(),
                         suggestion
                     );
+                    suggestReplacing(warning, startOf(directiveWord(hc, 0), first.size()), std::string(first), suggestion);
+                }
                 else
                     emitWarning(
                         context, LintWarning::Code_CommentDirective, hc.location, "Unknown comment directive '%.*s'", int(first.size()), first.data()
@@ -4180,6 +4591,7 @@ std::vector<LintWarning> lint(
     context.options = options;
     context.root = root;
     context.placeholder = names.get("_");
+    context.deprecatedAttribute = names.get("deprecated");
     context.scope = env;
     context.module = module;
 

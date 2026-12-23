@@ -1451,12 +1451,9 @@ local a = {{x=4}, {x=7}, {x=1}}
 table.sort(a, function(x, y) return x.x < y.x end)
     )");
 
-    // FIXME CLI-161355: We *should* be able to bidirectionally push the type
-    // of `a` into the lambda, but for now we claim that the inner lambda has
-    // type ({ read x: unknown }, { read x: unknown }) -> bool, and then
-    // error because you canont compare `unknown`s.
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK(get<GenericError>(result.errors[0]));
+    // Luwu: `table.sort`'s comparator takes the table's elements. Upstream types `x` as `{ read x: unknown }` and reports
+    // that two `unknown`s can't be compared (CLI-161355).
+    LUAU_REQUIRE_NO_ERRORS(result);
 }
 
 TEST_CASE_FIXTURE(Fixture, "variadic_any_is_compatible_with_a_generic_TypePack")
