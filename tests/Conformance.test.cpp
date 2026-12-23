@@ -141,10 +141,10 @@ LUAU_FASTFLAG(LuauDirectFieldGet)
 LUAU_FASTFLAG(LuwuPcallMulti)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
-LUAU_FASTFLAG(LuwuNoFenv)
-LUAU_FASTFLAG(DebugLuwuProperTailCalls)
 LUAU_FASTFLAG(LuauCIProto)
 LUAU_FASTFLAG(LuauPromoteProto)
+LUAU_FASTFLAG(LuwuNoFenv)
+LUAU_FASTFLAG(DebugLuwuProperTailCalls)
 
 #ifndef LUAU_CONFORMANCE_SOURCE_DIR
 // Walks up from the current directory looking for the Client folder,
@@ -11920,6 +11920,316 @@ TEST_CASE("ClassDataShape")
     }
 }
 
+static void pushZeroVector(lua_State* L)
+{
+#if LUA_VECTOR_SIZE == 4
+    lua_pushvector(L, 0.0f, 0.0f, 0.0f, 0.0f);
+#else
+    lua_pushvector(L, 0.0f, 0.0f, 0.0f);
+#endif
+}
+
+TEST_CASE("SandboxFreezesVectorMetatable")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    pushZeroVector(L);
+
+    luaL_newmetatable(L, "Vector7");
+    lua_pushboolean(L, true);
+    lua_setfield(L, -2, "Supported");
+
+    lua_setmetatable(L, -2);
+
+    luaL_sandbox(L);
+
+    pushZeroVector(L);
+
+    CHECK(lua_getmetatable(L, -1));
+    CHECK(lua_getreadonly(L, -1));
+}
+
+// A weak ref whose value was collected still owns its slot until lua_weakunref, so a new weak ref must not take it
+TEST_CASE("WeakRefSlotsOutliveCollectedValues")
+{
+    ScopedFastFlag gcTraceUdata{FFlag::LuauGcTraceUdata, true};
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    lua_newtable(L);
+    int first = lua_weakref(L, -1);
+    lua_newtable(L);
+    int second = lua_weakref(L, -1);
+
+    // the third table is only weakly referenced, so a full collection clears its slot
+    lua_newtable(L);
+    int third = lua_weakref(L, -1);
+    lua_pop(L, 1);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    CHECK_EQ(lua_getweakref(L, third), LUA_TNIL);
+    lua_pop(L, 1);
+
+    lua_newtable(L);
+    int fourth = lua_weakref(L, -1);
+    CHECK_NE(fourth, third);
+
+    lua_weakunref(L, third);
+
+    CHECK_EQ(lua_getweakref(L, fourth), LUA_TTABLE);
+    CHECK(lua_rawequal(L, -1, -2));
+    lua_pop(L, 1);
+
+    CHECK_EQ(lua_getweakref(L, first), LUA_TTABLE);
+    CHECK_EQ(lua_getweakref(L, second), LUA_TTABLE);
+}
+
+// Luwu unified AST walk: turns on every Luau and Luwu flag, and with `debugLuwu` every DebugLuwu flag too, until the
+// scope ends. Syntax behind a DebugLuwu flag only parses with `debugLuwu`.
+struct ScopedLanguageFlags
+{
+    explicit ScopedLanguageFlags(bool debugLuwu)
+    {
+        for (Luau::FValue<bool>* flag = Luau::FValue<bool>::list; flag; flag = flag->next)
+        {
+            bool languageFlag = strncmp(flag->name, "Luau", 4) == 0 || strncmp(flag->name, "Luwu", 4) == 0;
+            bool debugLuwuFlag = debugLuwu && strncmp(flag->name, "DebugLuwu", 9) == 0;
+            if (!languageFlag && !debugLuwuFlag)
+                continue;
+
+            saved.push_back({flag, flag->value});
+            flag->value = true;
+        }
+    }
+
+    ~ScopedLanguageFlags()
+    {
+        for (const auto& [flag, value] : saved)
+            flag->value = value;
+    }
+
+    std::vector<std::pair<Luau::FValue<bool>*, bool>> saved;
+};
+
+// The first file each fact and node kind fell back in
+using FactsFallbacksByFile = std::vector<std::pair<Luau::Compile::FactsFallback, std::string>>;
+
+static void checkNoFactsFallbacks(const FactsFallbacksByFile& fallbacks)
+{
+    for (const auto& [fallback, file] : fallbacks)
+    {
+        // INFO captures by reference, which C++17 doesn't allow for structured bindings
+        const Luau::Compile::FactsFallback& logged = fallback;
+        const std::string& loggedFile = file;
+        INFO(
+            std::string(logged.fact) << " fell back on " << std::string(Luau::Compile::nodeKindName(logged.classIndex)) << " in " << loggedFile
+                                     << ", line " << logged.location.begin.line + 1
+        );
+        CHECK(false);
+    }
+}
+
+// Luwu unified AST walk: every compiler fact classifies every node kind the conformance suite has, at every optimization
+// level with every flag on. A fact that meets a kind it doesn't classify treats it conservatively, which can hide a missed
+// optimization or, for a new kind, a missed write.
+TEST_CASE("CompilerFactsNeverFallBack")
+{
+    ScopedLanguageFlags flags{/* debugLuwu= */ false};
+
+    std::string dir = conformanceSourceDir();
+    std::vector<std::string> files;
+    bool listed = traverseDirectory(
+        dir,
+        [&](const std::string& name)
+        {
+            if (hasFileExtension(name, {".luau", ".lua", ".luwu"}))
+                files.push_back(name);
+        }
+    );
+    REQUIRE(listed);
+    REQUIRE(!files.empty());
+
+    FactsFallbacksByFile fallbacks;
+
+    for (const std::string& file : files)
+    {
+        std::optional<std::string> source = readFile(file);
+        REQUIRE(source);
+
+        Luau::Compile::clearFactsFallbacks();
+        for (int level = 0; level <= 2; ++level)
+        {
+            luwu_CompileOptions options = defaultOptions();
+            options.optimizationLevel = level;
+
+            size_t bytecodeSize = 0;
+            char* bytecode = luwu_compile(source->data(), source->size(), &options, &bytecodeSize);
+            free(bytecode);
+        }
+
+        for (const Luau::Compile::FactsFallback& fallback : Luau::Compile::getFactsFallbacks())
+            fallbacks.push_back({fallback, file});
+    }
+
+    checkNoFactsFallbacks(fallbacks);
+}
+
+// Visits every node, type annotations included, and attributes without their arguments as the compiler's facts do
+struct EveryNodeVisitor : Luau::AstVisitor
+{
+    std::vector<Luau::AstNode*> nodes;
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the walk reaches the clauses a pattern makes, so this
+    // visitor does too
+    bool visitsPatternClauses() const override
+    {
+        return true;
+    }
+
+    bool visit(Luau::AstAttr* node) override
+    {
+        nodes.push_back(node);
+        return false;
+    }
+
+    bool visit(Luau::AstNode* node) override
+    {
+        nodes.push_back(node);
+        return true;
+    }
+
+    bool visit(Luau::AstType* node) override
+    {
+        return visit(static_cast<Luau::AstNode*>(node));
+    }
+
+    bool visit(Luau::AstTypePack* node) override
+    {
+        return visit(static_cast<Luau::AstNode*>(node));
+    }
+};
+
+// A fact that sees every node, type annotations included, and handles none
+struct EveryNodeFact
+{
+    static constexpr const char* kName = "EveryNodeFact";
+    static constexpr bool kSeesTypes = true;
+
+    using Handles = Luau::Compile::NodeKinds<>;
+    using Ignores = Luau::Compile::AllNodeKinds;
+
+    void fallback(Luau::AstNode*, Luau::Compile::WalkContext&, bool) {}
+};
+
+// The parse of one corpus file. Each compile gets a fresh parse, because compiling numbers and synthesizes nodes.
+struct CorpusParse
+{
+    CorpusParse(const std::string& source, bool definitions)
+        : names(allocator)
+    {
+        Luau::ParseOptions options;
+        options.allowDeclarationSyntax = definitions;
+        options.language = Luau::Language::Luwu;
+        result = Luau::Parser::parse(source.data(), source.size(), names, allocator, options);
+    }
+
+    Luau::Allocator allocator;
+    Luau::AstNameTable names;
+    Luau::ParseResult result;
+};
+
+// Luwu unified AST walk: the files in tests/ast-coverage hold every AST node kind that parsing builds from code without
+// errors. On each file, the facts walk must reach the nodes a plain AstVisitor reaches in the same order, and compiling
+// must not fall back in any fact. Declarations go in `.d.luwu` files, which aren't compiled. A branch that adds a node kind adds a file named after the branch with code that
+// builds it, so every walk over the AST is checked against the new kind.
+TEST_CASE("AstWalkCoverage")
+{
+    ScopedLanguageFlags flags{/* debugLuwu= */ true};
+
+    std::string dir = conformanceSourceDir() + "/../ast-coverage";
+    std::vector<std::string> files;
+    bool listed = traverseDirectory(
+        dir,
+        [&](const std::string& name)
+        {
+            if (hasFileExtension(name, {".luwu"}))
+                files.push_back(name);
+        }
+    );
+    REQUIRE(listed);
+    REQUIRE(!files.empty());
+
+    std::vector<bool> seen(size_t(Luau::gAstRttiIndex) + 1, false);
+    FactsFallbacksByFile fallbacks;
+
+    for (const std::string& file : files)
+    {
+        std::optional<std::string> source = readFile(file);
+        REQUIRE(source);
+
+        bool definitions = hasFileExtension(file, {".d.luwu"});
+        CorpusParse walked{*source, definitions};
+        for (const Luau::ParseError& error : walked.result.errors)
+        {
+            INFO(file << ":" << error.getLocation().begin.line + 1 << ": " << error.getMessage());
+            CHECK(false);
+        }
+        REQUIRE(walked.result.errors.empty());
+
+        EveryNodeVisitor visitor;
+        walked.result.root->visit(&visitor);
+        for (Luau::AstNode* node : visitor.nodes)
+            seen[node->classIndex] = true;
+
+        Luau::Compile::NodeIndex index;
+        EveryNodeFact fact;
+        Luau::Compile::FactsWalk<EveryNodeFact> walk{index, fact};
+        walk.run(walked.result.root);
+
+        INFO(file);
+        REQUIRE(index.nodes().size() == visitor.nodes.size());
+        for (size_t i = 0; i < visitor.nodes.size(); ++i)
+            CHECK(index.nodes()[i].node == visitor.nodes[i]);
+
+        if (definitions)
+            continue;
+
+        Luau::Compile::clearFactsFallbacks();
+        for (int level = 0; level <= 2; ++level)
+        {
+            CorpusParse compiled{*source, definitions};
+            Luau::CompileOptions options;
+            options.optimizationLevel = level;
+
+            Luau::BytecodeBuilder bytecode;
+            Luau::compileOrThrow(bytecode, compiled.result, compiled.names, options);
+        }
+
+        for (const Luau::Compile::FactsFallback& fallback : Luau::Compile::getFactsFallbacks())
+            fallbacks.push_back({fallback, file});
+    }
+
+    std::vector<int> unseenKinds = {
+        // Parsing builds these only for code with errors
+        Luau::AstExprError::ClassIndex(),
+        Luau::AstStatError::ClassIndex(),
+        Luau::AstTypeError::ClassIndex(),
+    };
+
+    std::string missing;
+#define LUWU_NOTE_MISSING_KIND(Class) \
+    if (!seen[Luau::Class::ClassIndex()] && std::find(unseenKinds.begin(), unseenKinds.end(), Luau::Class::ClassIndex()) == unseenKinds.end()) \
+        missing += std::string(missing.empty() ? "" : ", ") + #Class;
+    LUWU_AST_NODE_KINDS(LUWU_NOTE_MISSING_KIND)
+#undef LUWU_NOTE_MISSING_KIND
+
+    INFO("no file in tests/ast-coverage has: " << missing);
+    CHECK(missing.empty());
+
+    checkNoFactsFallbacks(fallbacks);
+}
+
 TEST_CASE("LuwuNoFenv")
 {
     StateRef globalState(luaL_newstate(), lua_close);
@@ -12712,316 +13022,6 @@ return run()
             lua_pop(NL, 14);
         }
     }
-}
-
-static void pushZeroVector(lua_State* L)
-{
-#if LUA_VECTOR_SIZE == 4
-    lua_pushvector(L, 0.0f, 0.0f, 0.0f, 0.0f);
-#else
-    lua_pushvector(L, 0.0f, 0.0f, 0.0f);
-#endif
-}
-
-TEST_CASE("SandboxFreezesVectorMetatable")
-{
-    StateRef globalState(luaL_newstate(), lua_close);
-    lua_State* L = globalState.get();
-
-    pushZeroVector(L);
-
-    luaL_newmetatable(L, "Vector7");
-    lua_pushboolean(L, true);
-    lua_setfield(L, -2, "Supported");
-
-    lua_setmetatable(L, -2);
-
-    luaL_sandbox(L);
-
-    pushZeroVector(L);
-
-    CHECK(lua_getmetatable(L, -1));
-    CHECK(lua_getreadonly(L, -1));
-}
-
-// A weak ref whose value was collected still owns its slot until lua_weakunref, so a new weak ref must not take it
-TEST_CASE("WeakRefSlotsOutliveCollectedValues")
-{
-    ScopedFastFlag gcTraceUdata{FFlag::LuauGcTraceUdata, true};
-
-    StateRef globalState(luaL_newstate(), lua_close);
-    lua_State* L = globalState.get();
-
-    lua_newtable(L);
-    int first = lua_weakref(L, -1);
-    lua_newtable(L);
-    int second = lua_weakref(L, -1);
-
-    // the third table is only weakly referenced, so a full collection clears its slot
-    lua_newtable(L);
-    int third = lua_weakref(L, -1);
-    lua_pop(L, 1);
-    lua_gc(L, LUA_GCCOLLECT, 0);
-    CHECK_EQ(lua_getweakref(L, third), LUA_TNIL);
-    lua_pop(L, 1);
-
-    lua_newtable(L);
-    int fourth = lua_weakref(L, -1);
-    CHECK_NE(fourth, third);
-
-    lua_weakunref(L, third);
-
-    CHECK_EQ(lua_getweakref(L, fourth), LUA_TTABLE);
-    CHECK(lua_rawequal(L, -1, -2));
-    lua_pop(L, 1);
-
-    CHECK_EQ(lua_getweakref(L, first), LUA_TTABLE);
-    CHECK_EQ(lua_getweakref(L, second), LUA_TTABLE);
-}
-
-// Luwu unified AST walk: turns on every Luau and Luwu flag, and with `debugLuwu` every DebugLuwu flag too, until the
-// scope ends. Syntax behind a DebugLuwu flag only parses with `debugLuwu`.
-struct ScopedLanguageFlags
-{
-    explicit ScopedLanguageFlags(bool debugLuwu)
-    {
-        for (Luau::FValue<bool>* flag = Luau::FValue<bool>::list; flag; flag = flag->next)
-        {
-            bool languageFlag = strncmp(flag->name, "Luau", 4) == 0 || strncmp(flag->name, "Luwu", 4) == 0;
-            bool debugLuwuFlag = debugLuwu && strncmp(flag->name, "DebugLuwu", 9) == 0;
-            if (!languageFlag && !debugLuwuFlag)
-                continue;
-
-            saved.push_back({flag, flag->value});
-            flag->value = true;
-        }
-    }
-
-    ~ScopedLanguageFlags()
-    {
-        for (const auto& [flag, value] : saved)
-            flag->value = value;
-    }
-
-    std::vector<std::pair<Luau::FValue<bool>*, bool>> saved;
-};
-
-// The first file each fact and node kind fell back in
-using FactsFallbacksByFile = std::vector<std::pair<Luau::Compile::FactsFallback, std::string>>;
-
-static void checkNoFactsFallbacks(const FactsFallbacksByFile& fallbacks)
-{
-    for (const auto& [fallback, file] : fallbacks)
-    {
-        // INFO captures by reference, which C++17 doesn't allow for structured bindings
-        const Luau::Compile::FactsFallback& logged = fallback;
-        const std::string& loggedFile = file;
-        INFO(
-            std::string(logged.fact) << " fell back on " << std::string(Luau::Compile::nodeKindName(logged.classIndex)) << " in " << loggedFile
-                                     << ", line " << logged.location.begin.line + 1
-        );
-        CHECK(false);
-    }
-}
-
-// Luwu unified AST walk: every compiler fact classifies every node kind the conformance suite has, at every optimization
-// level with every flag on. A fact that meets a kind it doesn't classify treats it conservatively, which can hide a missed
-// optimization or, for a new kind, a missed write.
-TEST_CASE("CompilerFactsNeverFallBack")
-{
-    ScopedLanguageFlags flags{/* debugLuwu= */ false};
-
-    std::string dir = conformanceSourceDir();
-    std::vector<std::string> files;
-    bool listed = traverseDirectory(
-        dir,
-        [&](const std::string& name)
-        {
-            if (hasFileExtension(name, {".luau", ".lua", ".luwu"}))
-                files.push_back(name);
-        }
-    );
-    REQUIRE(listed);
-    REQUIRE(!files.empty());
-
-    FactsFallbacksByFile fallbacks;
-
-    for (const std::string& file : files)
-    {
-        std::optional<std::string> source = readFile(file);
-        REQUIRE(source);
-
-        Luau::Compile::clearFactsFallbacks();
-        for (int level = 0; level <= 2; ++level)
-        {
-            luwu_CompileOptions options = defaultOptions();
-            options.optimizationLevel = level;
-
-            size_t bytecodeSize = 0;
-            char* bytecode = luwu_compile(source->data(), source->size(), &options, &bytecodeSize);
-            free(bytecode);
-        }
-
-        for (const Luau::Compile::FactsFallback& fallback : Luau::Compile::getFactsFallbacks())
-            fallbacks.push_back({fallback, file});
-    }
-
-    checkNoFactsFallbacks(fallbacks);
-}
-
-// Visits every node, type annotations included, and attributes without their arguments as the compiler's facts do
-struct EveryNodeVisitor : Luau::AstVisitor
-{
-    std::vector<Luau::AstNode*> nodes;
-
-    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the walk reaches the clauses a pattern makes, so this
-    // visitor does too
-    bool visitsPatternClauses() const override
-    {
-        return true;
-    }
-
-    bool visit(Luau::AstAttr* node) override
-    {
-        nodes.push_back(node);
-        return false;
-    }
-
-    bool visit(Luau::AstNode* node) override
-    {
-        nodes.push_back(node);
-        return true;
-    }
-
-    bool visit(Luau::AstType* node) override
-    {
-        return visit(static_cast<Luau::AstNode*>(node));
-    }
-
-    bool visit(Luau::AstTypePack* node) override
-    {
-        return visit(static_cast<Luau::AstNode*>(node));
-    }
-};
-
-// A fact that sees every node, type annotations included, and handles none
-struct EveryNodeFact
-{
-    static constexpr const char* kName = "EveryNodeFact";
-    static constexpr bool kSeesTypes = true;
-
-    using Handles = Luau::Compile::NodeKinds<>;
-    using Ignores = Luau::Compile::AllNodeKinds;
-
-    void fallback(Luau::AstNode*, Luau::Compile::WalkContext&, bool) {}
-};
-
-// The parse of one corpus file. Each compile gets a fresh parse, because compiling numbers and synthesizes nodes.
-struct CorpusParse
-{
-    CorpusParse(const std::string& source, bool definitions)
-        : names(allocator)
-    {
-        Luau::ParseOptions options;
-        options.allowDeclarationSyntax = definitions;
-        options.language = Luau::Language::Luwu;
-        result = Luau::Parser::parse(source.data(), source.size(), names, allocator, options);
-    }
-
-    Luau::Allocator allocator;
-    Luau::AstNameTable names;
-    Luau::ParseResult result;
-};
-
-// Luwu unified AST walk: the files in tests/ast-coverage hold every AST node kind that parsing builds from code without
-// errors. On each file, the facts walk must reach the nodes a plain AstVisitor reaches in the same order, and compiling
-// must not fall back in any fact. Declarations go in `.d.luwu` files, which aren't compiled. A branch that adds a node kind adds a file named after the branch with code that
-// builds it, so every walk over the AST is checked against the new kind.
-TEST_CASE("AstWalkCoverage")
-{
-    ScopedLanguageFlags flags{/* debugLuwu= */ true};
-
-    std::string dir = conformanceSourceDir() + "/../ast-coverage";
-    std::vector<std::string> files;
-    bool listed = traverseDirectory(
-        dir,
-        [&](const std::string& name)
-        {
-            if (hasFileExtension(name, {".luwu"}))
-                files.push_back(name);
-        }
-    );
-    REQUIRE(listed);
-    REQUIRE(!files.empty());
-
-    std::vector<bool> seen(size_t(Luau::gAstRttiIndex) + 1, false);
-    FactsFallbacksByFile fallbacks;
-
-    for (const std::string& file : files)
-    {
-        std::optional<std::string> source = readFile(file);
-        REQUIRE(source);
-
-        bool definitions = hasFileExtension(file, {".d.luwu"});
-        CorpusParse walked{*source, definitions};
-        for (const Luau::ParseError& error : walked.result.errors)
-        {
-            INFO(file << ":" << error.getLocation().begin.line + 1 << ": " << error.getMessage());
-            CHECK(false);
-        }
-        REQUIRE(walked.result.errors.empty());
-
-        EveryNodeVisitor visitor;
-        walked.result.root->visit(&visitor);
-        for (Luau::AstNode* node : visitor.nodes)
-            seen[node->classIndex] = true;
-
-        Luau::Compile::NodeIndex index;
-        EveryNodeFact fact;
-        Luau::Compile::FactsWalk<EveryNodeFact> walk{index, fact};
-        walk.run(walked.result.root);
-
-        INFO(file);
-        REQUIRE(index.nodes().size() == visitor.nodes.size());
-        for (size_t i = 0; i < visitor.nodes.size(); ++i)
-            CHECK(index.nodes()[i].node == visitor.nodes[i]);
-
-        if (definitions)
-            continue;
-
-        Luau::Compile::clearFactsFallbacks();
-        for (int level = 0; level <= 2; ++level)
-        {
-            CorpusParse compiled{*source, definitions};
-            Luau::CompileOptions options;
-            options.optimizationLevel = level;
-
-            Luau::BytecodeBuilder bytecode;
-            Luau::compileOrThrow(bytecode, compiled.result, compiled.names, options);
-        }
-
-        for (const Luau::Compile::FactsFallback& fallback : Luau::Compile::getFactsFallbacks())
-            fallbacks.push_back({fallback, file});
-    }
-
-    std::vector<int> unseenKinds = {
-        // Parsing builds these only for code with errors
-        Luau::AstExprError::ClassIndex(),
-        Luau::AstStatError::ClassIndex(),
-        Luau::AstTypeError::ClassIndex(),
-    };
-
-    std::string missing;
-#define LUWU_NOTE_MISSING_KIND(Class) \
-    if (!seen[Luau::Class::ClassIndex()] && std::find(unseenKinds.begin(), unseenKinds.end(), Luau::Class::ClassIndex()) == unseenKinds.end()) \
-        missing += std::string(missing.empty() ? "" : ", ") + #Class;
-    LUWU_AST_NODE_KINDS(LUWU_NOTE_MISSING_KIND)
-#undef LUWU_NOTE_MISSING_KIND
-
-    INFO("no file in tests/ast-coverage has: " << missing);
-    CHECK(missing.empty());
-
-    checkNoFactsFallbacks(fallbacks);
 }
 
 TEST_SUITE_END();

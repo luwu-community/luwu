@@ -977,7 +977,7 @@ struct Compiler
         // A function that calls require can't be inlined: require resolves paths from the chunk of the function that calls it.
         // debug.info and debug.traceback read the call stack. An inlined function has no frame on it.
         // Luwu: runtime inlining skips global functions. Upstream inlines a global function like any other.
-        bool isInlinable = !hasMultiRet && !hasRequire && !getfenvUsed && !setfenvUsed && !isNoinline && !readsCallStack &&
+        bool isInlinable = !hasMultiRet && !hasRequire && !readsCallStack && !getfenvUsed && !setfenvUsed && !isNoinline &&
                            !globalFunctions.contains(func);
         uint64_t costModel = 0;
         if (isInlinable && upvals.empty())
@@ -1006,7 +1006,7 @@ struct Compiler
         // record information for inlining
         if (options.optimizationLevel >= 2 && !func->vararg && !func->self && !getfenvUsed && !setfenvUsed)
         {
-            f.canInline = !isNoinline && !readsCallStack;
+            f.canInline = !readsCallStack && !isNoinline;
             f.stackSize = stackSize;
             f.costModel = costModel == 0 ? modelCost(moduleIndex, func->body, func->args.data, func->args.size, builtins, constants) : costModel;
 
@@ -5223,6 +5223,9 @@ struct Compiler
                 hasRequire = true;
         }
 
+        if (isCallStackRead(expr))
+            readsCallStack = true;
+
         // Luwu String Extensions (rfcs/string-extensions.md): a method call on a proven string compiles exactly as its
         // function form
         if (FFlag::LuwuStringExtensions && expr->self && options.optimizationLevel >= 1)
@@ -5264,9 +5267,6 @@ struct Compiler
             compileTagCall(expr, target, targetCount);
             return;
         }
-
-        if (isCallStackRead(expr))
-            readsCallStack = true;
 
         // try inlining the function
         if (options.optimizationLevel >= 2 && !expr->self && !tailCall)

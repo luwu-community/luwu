@@ -4986,7 +4986,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatFunction* f
         visitLValue(scope, localName, generalizedType);
 
         scope->bindings[localName->local] = Binding{sig.signature, localName->location};
-        scope->lvalueTypes[def] = sig.signature;
+        setAssignedType(scope, def, sig.signature);
     }
     else if (AstExprGlobal* globalName = function->name->as<AstExprGlobal>())
     {
@@ -5002,7 +5002,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatFunction* f
 
 
         scope->bindings[globalName->name] = Binding{sig.signature, globalName->location};
-        scope->lvalueTypes[def] = sig.signature;
+        setAssignedType(scope, def, sig.signature);
     }
     else if (AstExprIndexName* indexName = function->name->as<AstExprIndexName>())
     {
@@ -8338,7 +8338,11 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprInterpString*
 // error hints when expr is a call.
 Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprTry* tryExpr)
 {
+    Scope* enclosingTryScope = tryScope;
+    if (!tryScope)
+        tryScope = scope.get();
     TypeId valueTy = check(scope, tryExpr->expr).ty;
+    tryScope = enclosingTryScope;
 
     TypeId errorTy = builtinTypes->weakUnknownType;
     if (AstExprCall* call = tryExpr->expr->as<AstExprCall>())
@@ -8359,6 +8363,15 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprTry* tryExpr)
     TypeId resultTy = arena->addType(PendingExpansionType{std::nullopt, result, {valueTy, errorTy}, {}});
     addConstraint(globalScope, tryExpr->location, TypeAliasExpansionConstraint{/* target */ resultTy});
     return Inference{resultTy};
+}
+
+// Luwu try expressions: sets the type of a def an assignment made. After a `try` every def assigned in it can be read, even
+// one on a path that raised, so the scope around the `try` gets its type too.
+void ConstraintGenerator::setAssignedType(const ScopePtr& scope, DefId def, TypeId ty)
+{
+    scope->lvalueTypes[def] = ty;
+    if (tryScope)
+        tryScope->lvalueTypes[def] = ty;
 }
 
 TypeId ConstraintGenerator::refineOk(const ScopePtr& scope, const Location& location, TypeId ty, bool ok)
@@ -8753,7 +8766,7 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprLocal* local
             }
         }
 
-        scope->lvalueTypes[defId] = *ty;
+        setAssignedType(scope, defId, *ty);
     }
 
     recordInferredBinding(local->local, *ty);

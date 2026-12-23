@@ -144,6 +144,9 @@ struct ConstraintGenerator final : TraitConstraints
     };
     std::vector<GiveContext> giveContexts;
 
+    // Luwu try expressions: the scope around the outermost `try` being checked, or null
+    Scope* tryScope = nullptr;
+
     // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): for `x or return` and `x and return`, keyed by the right operand, what
     // holds when the expression completes: `x`'s truthiness refinement, or its negation after `and`. A statement whose
     // whole value (or a declaration's or assignment's value) is such an expression applies it to the code after it
@@ -755,6 +758,7 @@ private:
     Inference check(const ScopePtr& scope, AstExprInterpString* interpString);
     Inference check(const ScopePtr& scope, AstExprInstantiate* explicitTypeInstantiation);
     Inference check(const ScopePtr& scope, AstExprTry* tryExpr);
+    void setAssignedType(const ScopePtr& scope, DefId def, TypeId ty);
     Inference check(const ScopePtr& scope, AstExprOkStep* step);
     Inference check(const ScopePtr& scope, AstExprOkTest* test);
     Inference check(const ScopePtr& scope, AstExprOkChain* chain);

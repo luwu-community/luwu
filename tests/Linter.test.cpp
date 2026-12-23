@@ -8614,6 +8614,204 @@ return load, outside
     CHECK_EQ(found[2].location.begin.line, 23);
 }
 
+// Luwu try expressions: `Ok` and `Err` are both truthy, so a condition that is only a `try` never fails
+TEST_CASE_FIXTURE(BuiltinsFixture, "TryTruthiness")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    LintResult result = lint(R"(
+local function read(path: string): boolean
+    return #path > 0
+end
+local n = 0
+if try read("a") then
+    n += 1
+elseif not try read("a very long path that does not fit in a short message") then
+    n += 2
+end
+while (try read("b")) do
+    n += 3
+end
+repeat
+    n += 4
+until try read("c") and n > 2
+local m = if n > 1 then 1 elseif try read("d") then 2 else 3
+
+local kept = try read("e")
+if n > 1 and try read("f") then
+    n += 5
+end
+if read("g") then
+    n += 6
+end
+if (try read("h")).ok then
+    n += 7
+end
+return n, m, kept
+)");
+
+    std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_TryTruthiness);
+    REQUIRE_EQ(found.size(), 5);
+
+    CHECK_EQ(found[0].location, Location{{5, 3}, {5, 16}});
+    CHECK_NE(found[0].text.find("'try read(\"a\")' is always truthy"), std::string::npos);
+
+    // a long call is shortened, and `not` makes the condition always false
+    CHECK_EQ(found[1].location.begin, Position{7, 7});
+    CHECK_NE(found[1].text.find("'not try read(...)' is always false"), std::string::npos);
+
+    CHECK_EQ(found[2].location.begin, Position{10, 7});
+    // `try` takes the whole `and`
+    CHECK_NE(found[3].text.find("'try read(\"c\") and n > 2' is always truthy"), std::string::npos);
+    CHECK_EQ(found[4].location.begin.line, 16);
+}
+
+// Luwu try expressions: `Ok` and `Err` are both truthy, so a condition that is only a `try` never fails
+TEST_CASE_FIXTURE(BuiltinsFixture, "TryTruthiness")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    LintResult result = lint(R"(
+local function read(path: string): boolean
+    return #path > 0
+end
+local n = 0
+if try read("a") then
+    n += 1
+elseif not try read("a very long path that does not fit in a short message") then
+    n += 2
+end
+while (try read("b")) do
+    n += 3
+end
+repeat
+    n += 4
+until try read("c") and n > 2
+local m = if n > 1 then 1 elseif try read("d") then 2 else 3
+
+local kept = try read("e")
+if n > 1 and try read("f") then
+    n += 5
+end
+if read("g") then
+    n += 6
+end
+if (try read("h")).ok then
+    n += 7
+end
+return n, m, kept
+)");
+
+    std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_TryTruthiness);
+    REQUIRE_EQ(found.size(), 5);
+
+    CHECK_EQ(found[0].location, Location{{5, 3}, {5, 16}});
+    CHECK_NE(found[0].text.find("'try read(\"a\")' is always truthy"), std::string::npos);
+
+    // a long call is shortened, and `not` makes the condition always false
+    CHECK_EQ(found[1].location.begin, Position{7, 7});
+    CHECK_NE(found[1].text.find("'not try read(...)' is always false"), std::string::npos);
+
+    CHECK_EQ(found[2].location.begin, Position{10, 7});
+    // `try` takes the whole `and`
+    CHECK_NE(found[3].text.find("'try read(\"c\") and n > 2' is always truthy"), std::string::npos);
+    CHECK_EQ(found[4].location.begin.line, 16);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is Ok` is how to test the result when `?` is off, and a
+// pattern inside the `try` moves out of it
+TEST_CASE_FIXTURE(BuiltinsFixture, "TryTruthinessWithPatterns")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    struct Case
+    {
+        const char* source;
+        // what the message suggests, or null when the condition isn't reported
+        const char* suggested;
+        // the message says why the condition is wrong too
+        bool explained = false;
+    };
+    const Case cases[] = {
+        {"if try foo() then end", "if (try foo()) is Ok then", true},
+        {"if not try foo() then end", "if (try foo()) is not Ok then", true},
+        {"while true do break if try foo() end", "break if (try foo()) is Ok", true},
+        {"while true do continue if not try foo() end", "continue if (try foo()) is not Ok", true},
+        {"do return if try foo() end", "return if (try foo()) is Ok", true},
+        {"do return 1, 2 if try foo() end", "return ... if (try foo()) is Ok", true},
+
+        {"if try foo() is Ok then end", "if (try foo()) is Ok then"},
+        {"if try foo() is not Ok then end", "if (try foo()) is not Ok then"},
+        {"if not try foo() is Ok then end", "if (try foo()) is not Ok then"},
+        {"if not try foo() is not Err then end", "if (try foo()) is Err then"},
+        {"if try foo() is Ok | Err then end", "if (try foo()) is Ok | Err then"},
+        {"if try foo() is Ok and x then end", "if (try foo()) is Ok and x then"},
+        {"while true do break if try foo() is Err end", "break if (try foo()) is Err"},
+        {"repeat until try foo() is Err", "until (try foo()) is Err"},
+        {"local y = if try foo() is Ok then 1 else 2", "if (try foo()) is Ok then"},
+
+        {"if (try foo()) is Ok then end", nullptr},
+        {"if (try foo()) is Ok(v) then foo(v) end", nullptr},
+        {"while true do break if (try foo()) is Err end", nullptr},
+        {"if const r = try foo() when r is Ok then end", nullptr},
+        {"while const r = try foo() when r is Ok do end", nullptr},
+        {"local y = if const r = try foo() when r is Ok then 1 else 2", nullptr},
+        {"for i = 1, 3 when try foo() do end", nullptr},
+        {"local y = try foo() case is Ok(v) then v else nil", nullptr},
+    };
+
+    for (const Case& c : cases)
+    {
+        INFO(c.source);
+        LintResult result = lint(std::string("local function foo(...: unknown): string\n    return 'a'\nend\nlocal x = foo()\n") + c.source);
+
+        std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_TryTruthiness);
+        REQUIRE_EQ(found.size(), c.suggested ? 1 : 0);
+        if (!c.suggested)
+            continue;
+
+        CHECK_NE(found[0].text.find("'" + std::string(c.suggested) + "'"), std::string::npos);
+        CHECK_EQ(found[0].text.find("always") != std::string::npos, c.explained);
+    }
+
+    // A pattern for what the call returned has no result to move to
+    LintResult result = lint("local function foo(): unknown\n    return 1\nend\nif try foo() is string then end");
+    std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_TryTruthiness);
+    REQUIRE_EQ(found.size(), 1);
+    CHECK_NE(found[0].text.find("'try foo() is string' is always truthy"), std::string::npos);
+    CHECK_EQ(found[0].text.find("Did you mean"), std::string::npos);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "DiscardedResult")
 {
     LintResult result = lint(R"(
