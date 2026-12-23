@@ -536,6 +536,8 @@ const char* getCmdName(IrCmd cmd)
         return "FALLBACK_GETQUALIFIED";
     case IrCmd::OK_TEST:
         return "OK_TEST";
+    case IrCmd::FALLBACK_SETPOSITIONAL:
+        return "FALLBACK_SETPOSITIONAL";
     case IrCmd::SUBSTITUTE:
         return "SUBSTITUTE";
     case IrCmd::MARK_USED:
