@@ -1746,7 +1746,7 @@ TEST_CASE("StringExtensionsFlagDisabled")
     luaL_openlibs(L);
 
     lua_getglobal(L, "string");
-    for (const char* name : {"trim", "trimstart", "trimend", "startswith", "endswith", "contains", "replace"})
+    for (const char* name : {"trim", "trimstart", "trimend", "cutstart", "cutend", "startswith", "endswith", "contains", "replace"})
     {
         lua_getfield(L, -1, name);
         CHECK_MESSAGE(lua_isnil(L, -1), name);
@@ -8132,6 +8132,26 @@ TEST_CASE("OptionAndResultCApi")
     StateRef globalState(luaL_newstate(), lua_close);
     lua_State* L = globalState.get();
     luaL_openlibs(L);
+
+    SUBCASE("an Err caught before the library is opened again still reads as text")
+    {
+        const char* source = "local function f() error('x') end  return try f()";
+        size_t bytecodeSize = 0;
+        char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+        int loadResult = luau_load(L, "=ReopenedResult", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loadResult == 0);
+        REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+
+        lua_pushcfunction(L, luaopen_result, "luaopen_result");
+        lua_call(L, 0, 0);
+
+        lua_getfield(L, -1, "module");
+        CHECK(lua_type(L, -1) == LUA_TSTRING);
+        lua_pop(L, 1);
+        lua_getfield(L, -1, "traceback");
+        CHECK(lua_type(L, -1) == LUA_TSTRING);
+    }
 
     SUBCASE("built values are the library's own and work from Luwu code")
     {

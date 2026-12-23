@@ -62,8 +62,8 @@ inline bool isLuwuOnlyMember(std::string_view library, std::string_view member)
         return member == "isfrozen" || member == "order" || member == "equals";
     // Luwu String Extensions (rfcs/string-extensions.md)
     if (library == "string")
-        return member == "trim" || member == "trimstart" || member == "trimend" || member == "startswith" || member == "endswith" ||
-               member == "contains" || member == "replace" || member == "text";
+        return member == "trim" || member == "trimstart" || member == "trimend" || member == "cutstart" || member == "cutend" ||
+               member == "startswith" || member == "endswith" || member == "contains" || member == "replace" || member == "text";
     // Luwu runtime types library: the runtime `types` library's members that type functions' `types` lacks, and
     // `debug.fflags`
     if (library == "types" && isRuntimeTypesName(std::string(member).c_str()))

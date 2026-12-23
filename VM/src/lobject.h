@@ -1103,9 +1103,12 @@ enum LuwuStorageKind
     // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): no storage block. A LuauNativeData header follows the members in the
     // same allocation, and the embedder's bytes follow it (luaR_objectdata).
     LUAR_STORAGE_NATIVE = 8,
+    // Luwu try expressions: no storage block. An `Err` whose saved frames aren't text yet (luaR_writeerrorigin). The mark is
+    // on the object because opening the result library again replaces the `Err` class.
+    LUAR_STORAGE_SAVEDFRAMES = 16,
     // Luwu Text: a block of UTF-8 bytes like a `Vec<u8>`'s. It isn't in LUAR_STORAGE_CONTAINER: Vec's fast paths must
     // not write bytes that break the UTF-8.
-    LUAR_STORAGE_TEXT = 16,
+    LUAR_STORAGE_TEXT = 32,
 };
 
 // Luwu collections: the kinds that Vec and VecDeque methods and their fast paths take

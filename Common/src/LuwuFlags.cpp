@@ -53,9 +53,9 @@ bool luauClassCompat()
 
 } // namespace Luau
 
-// Luwu String Extensions (rfcs/string-extensions.md): trim, trimstart, trimend, startswith, endswith, contains, replace
-// and split's maxpieces argument. Off, the string library is exactly upstream's. The compiler reads it to emit the
-// startswith, endswith and contains fastcalls.
+// Luwu String Extensions (rfcs/string-extensions.md): trim, trimstart, trimend, cutstart, cutend, startswith, endswith,
+// contains, replace, and split's maxpieces argument. With the flag off, you get exactly upstream's string library. The
+// compiler also reads the flag to emit the startswith, endswith, and contains fastcalls.
 LUAU_FASTFLAGVARIABLE(LuwuStringExtensions)
 
 // Luwu builtin classes: standard library classes written in C++, in the VM and in Analysis's builtin definitions. So far
