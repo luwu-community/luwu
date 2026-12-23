@@ -942,8 +942,8 @@ const function generate(seed: number): (string, string)
             elseif kind == "hot_caller" then
                 -- After a few calls, runtime inlining builds a version of `caller` that contains the method's body.
                 -- A call with an object of another class must still run that class's method or raise.
-                local m = rng.pick(instanceMethods(c, true))
-                local call = if rng.chance(0.7) then `o:{m.name}({callArgs(m)})` else `{r}.{m.name}(o)`
+                local m = rng.pick(instance_methods(c, true))
+                local call = if rng.chance(0.7) then `o:{m.name}({call_args(m)})` else `{r}.{m.name}(o)`
                 op(kind, {
                     "local function caller(o)",
                     `    local result = {call}`,
@@ -958,7 +958,7 @@ const function generate(seed: number): (string, string)
                     "end",
                     "local reached, result = pcall(callers[1], other)",
                     "return last, if reached then result else 'raised'",
-                }, isSketchy(c, m.name))
+                }, is_sketchy(c, m.name))
             elseif kind == "call_dot" then
                 const m = rng.pick(instance_methods(c, true))
                 const args = call_args(m)
