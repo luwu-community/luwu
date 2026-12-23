@@ -20,8 +20,8 @@ end
 
 envChangeInMetamethod()
 
--- a function that replaces a builtin gets the arguments that the builtin ignores
-local function replacedBuiltinArguments(x, extra)
+--- a function that replaces a builtin gets the arguments that the builtin ignores
+local function replaced_builtin_arguments(x, extra)
 	local result
 	for i = 1, 1 do
 		result = math.sqrt(x, "argument " .. i, extra or missingglobal)
@@ -29,7 +29,7 @@ local function replacedBuiltinArguments(x, extra)
 	return result
 end
 
-setfenv(replacedBuiltinArguments, { math = { sqrt = function(x, second) return second end } })
-assert(replacedBuiltinArguments(4) == "argument 1")
+setfenv(replaced_builtin_arguments, { math = { sqrt = function(x, second) return second end } })
+assert(replaced_builtin_arguments(4) == "argument 1")
 
 return"OK"
