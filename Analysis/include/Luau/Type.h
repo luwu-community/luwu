@@ -823,6 +823,10 @@ struct ExternType
         // The trait's members that objects of implementing classes read and their class values don't
         // (`inherit(objects)`, `inherit(own & objects)`)
         std::set<Name> notOnClassValues;
+        // Luwu Tags (rfcs/tags.md): the trait's members that only tags read (`inherit(tags)`), which classes whose values
+        // are objects don't get, and the ones only objects read (`inherit(objects)`), which tag classes don't get
+        std::set<Name> notOnObjects;
+        std::set<Name> notOnTags;
         // The trait's members that implementing classes' values have and the trait's value doesn't (`inherit(classes)`
         // without `own`), which `props` of the trait's value type leaves out
         Props classesOnlyProps;

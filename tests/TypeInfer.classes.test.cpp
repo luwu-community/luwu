@@ -11149,6 +11149,50 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_get_what_classes_give_objects")
 }
 
 // Luwu Tags (rfcs/tags.md): a bodyless tag is a value of the traits it implements, as an enum's variant or with `implements`
+// Luwu Tags (rfcs/tags.md): a tag class gets a trait's `tags` members, and a class whose values are objects its `objects` ones
+TEST_CASE_FIXTURE(ClassesFixture, "trait_members_for_tags_or_objects")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    CheckResult result = check(R"(
+        trait Signs
+            inherit(tags) function __unm(self): number
+                return 1
+            end
+            inherit(objects) function __len(self): number
+                return 1
+            end
+            inherit(tags) function tagonly(self): number
+                return 1
+            end
+            inherit(objects) function objectonly(self): number
+                return 1
+            end
+        end
+        tag class Meters(value: number) implements Signs end
+        class Box(size: number) implements Signs end
+        local negated = -Meters(1)
+        local length = #Box(1)
+        local onTags = Meters(1):tagonly()
+        local onObjects = Box(1):objectonly()
+        local _unnegated = -Box(1)
+        local _unmeasured = #Meters(1)
+        local _missingOnObjects = Box(1):tagonly()
+        local _missingOnTags = Meters(1):objectonly()
+    )");
+
+    CHECK_EQ(toString(requireType("negated")), "number");
+    CHECK_EQ(toString(requireType("length")), "number");
+    CHECK_EQ(toString(requireType("onTags")), "number");
+    CHECK_EQ(toString(requireType("onObjects")), "number");
+
+    // each of the last four lines reports, and nothing before them does
+    std::set<int> lines;
+    for (const TypeError& error : result.errors)
+        lines.insert(int(error.location.begin.line));
+    CHECK_EQ(lines, std::set<int>{21, 22, 23, 24});
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "bodyless_tags_implement_traits")
 {
     ScopedFastFlag flags[] = {

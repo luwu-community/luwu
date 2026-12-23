@@ -188,6 +188,9 @@ static bool needsOtherThan(uint8_t bits, bool takesSelf, uint8_t readers, uint8_
 static void recordTraitMemberReaders(const AstStatClass* trait, ExternType::TraitInfo& info)
 {
     const uint8_t classesAndObjects = AstClassInherit_Classes | AstClassInherit_Objects;
+    const uint8_t objectsAndTags = AstClassInherit_Objects | AstClassInherit_Tags;
+    // Luwu Tags (rfcs/tags.md): which of objects and tags read each name, over every member that has it
+    std::map<Name, uint8_t> valueReaders;
 
     for (const AstClassMember& member : trait->members)
     {
@@ -200,6 +203,18 @@ static void recordTraitMemberReaders(const AstStatClass* trait, ExternType::Trai
         bool takesSelf = method && hasSelfParameter(*method->function);
         info.needsObject |= needsOtherThan(bits, takesSelf, classesAndObjects, AstClassInherit_Classes);
         info.notOnTraitValues |= needsOtherThan(bits, takesSelf, classesAndObjects | AstClassInherit_Traits, AstClassInherit_Traits);
+
+        bool separate = method ? method->qualifiedTrait || method->scopedLocation : prop->qualifiedTrait || prop->scopedLocation;
+        if (FFlag::DebugLuwuTags && !separate && (bits & objectsAndTags))
+            valueReaders[method ? method->functionName.value : prop->name.value] |= bits & objectsAndTags;
+    }
+
+    for (const auto& [name, readers] : valueReaders)
+    {
+        if (!(readers & AstClassInherit_Objects))
+            info.notOnObjects.insert(name);
+        if (!(readers & AstClassInherit_Tags))
+            info.notOnTags.insert(name);
     }
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class or trait is a member too
@@ -269,7 +284,8 @@ private:
     {
         if (bits & AstClassInherit_Classes)
             onClassValues.insert(name);
-        if (bits & (AstClassInherit_Classes | AstClassInherit_Objects))
+        // Luwu Tags (rfcs/tags.md): tags read a trait's members as objects do
+        if (bits & (AstClassInherit_Classes | AstClassInherit_Objects | AstClassInherit_Tags))
             onClassValuesOrObjects.insert(name);
     }
 };
@@ -279,7 +295,8 @@ private:
 // it to them.
 static void recordTraitPlacement(ExternType::TraitInfo& info, const TraitMemberNames& names, const char* name, uint8_t bits)
 {
-    if (!(bits & (AstClassInherit_Classes | AstClassInherit_Objects)))
+    // Luwu Tags (rfcs/tags.md): tags read a trait's members as objects do
+    if (!(bits & (AstClassInherit_Classes | AstClassInherit_Objects | AstClassInherit_Tags)))
     {
         if (!names.onClassValuesOrObjects.count(name))
             info.traitOnly.insert(name);
@@ -2111,7 +2128,10 @@ void ConstraintGenerator::prototypeClass(
                         else if (!scoped && classDecl->isTrait && (bits & AstClassInherit_Classes))
                             classesOnlyProps[classProp.name.value] = classValueProp;
 
-                        if ((bits & AstClassInherit_Objects) && !classProp.scopedLocation)
+                        // Luwu Tags (rfcs/tags.md): a trait's member that only tags read is still the trait's
+                        // (TraitInfo::notOnObjects keeps it from classes whose values are objects)
+                        const uint8_t valueReaders = AstClassInherit_Objects | (classDecl->isTrait ? AstClassInherit_Tags : 0);
+                        if ((bits & valueReaders) && !classProp.scopedLocation)
                         {
                             Property objectProp = classValueProp;
                             objectProp.isSharedField = true;
@@ -2208,7 +2228,9 @@ void ConstraintGenerator::prototypeClass(
                         classesOnlyProps[method.functionName.value] = prop;
                     // Luwu Traits (rfcs/classes/traits.md): a method is shared, and a function without `self` static, unless
                     // it says otherwise. Objects can't read a static, trait-only or scoped one.
-                    const bool readableThroughObjects = !scoped && (placementBits & AstClassInherit_Objects) != 0;
+                    // Luwu Tags (rfcs/tags.md): a trait's member that only tags read is still the trait's (TraitInfo::notOnObjects)
+                    const uint8_t valueReaders = AstClassInherit_Objects | (classDecl->isTrait ? AstClassInherit_Tags : 0);
+                    const bool readableThroughObjects = !scoped && (placementBits & valueReaders) != 0;
                     // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): nothing instantiates a generic class's generics
                     // when a method is read through the class value, so it gets a type of its own that is generic over them
                     // (quantifyOverClassGenerics). A static (`function make(v: T): Box<T>`) needs it as much as a method does.
@@ -2238,7 +2260,7 @@ void ConstraintGenerator::prototypeClass(
 
                     if (isMetamethod)
                     {
-                        if (valueBits == 0 || (placementBits & AstClassInherit_Objects))
+                        if (valueBits == 0 || (placementBits & valueReaders))
                             instanceMetatableProps[method.functionName.value] = prop;
                     }
                     else if (readableThroughObjects)
