@@ -614,7 +614,8 @@ static void dumpbigint(FILE* f, HeapInteger* h)
 static void dumpproto(FILE* f, Proto* p)
 {
     size_t size = sizeof(Proto) + sizeof(Instruction) * p->sizecode + sizeof(Proto*) * p->sizep + sizeof(TValue) * p->sizek + p->sizelineinfo +
-                  sizeof(LocVar) * p->sizelocvars + sizeof(TString*) * p->sizeupvalues;
+                  sizeof(LocVar) * p->sizelocvars + sizeof(TString*) * p->sizeupvalues + sizeof(InlineSite) * p->sizeinlinesites +
+                  sizeof(InlineRange) * p->sizeinlineranges;
 
     fprintf(f, "{\"type\":\"proto\",\"cat\":%d,\"size\":%d", p->memcat, int(size));
 
@@ -1047,7 +1048,8 @@ static void enumbuffer(EnumContext* ctx, Buffer* b)
 static void enumproto(EnumContext* ctx, Proto* p)
 {
     size_t size = sizeof(Proto) + sizeof(Instruction) * p->sizecode + sizeof(Proto*) * p->sizep + sizeof(TValue) * p->sizek + p->sizelineinfo +
-                  sizeof(LocVar) * p->sizelocvars + sizeof(TString*) * p->sizeupvalues;
+                  sizeof(LocVar) * p->sizelocvars + sizeof(TString*) * p->sizeupvalues + sizeof(InlineSite) * p->sizeinlinesites +
+                  sizeof(InlineRange) * p->sizeinlineranges;
 
     if (p->execdata && ctx->L->global->ecb.getmemorysize)
     {
@@ -1071,6 +1073,9 @@ static void enumproto(EnumContext* ctx, Proto* p)
 
     for (int i = 0; i < p->sizep; ++i)
         enumedge(ctx, obj2gco(p), obj2gco(p->p[i]), "protos");
+
+    for (int i = 0; i < p->sizeinlinesites; ++i)
+        enumedge(ctx, obj2gco(p), obj2gco(p->inlinesites[i].p), "inlined");
 
     if (p->ownerclass)
         enumedge(ctx, obj2gco(p), obj2gco(p->ownerclass), "ownerclass");
