@@ -71,6 +71,16 @@ inline bool isLayoutBarrier(LuauOpcode op)
     case LOP_CLOSEUPVALS:
     // Luwu Classes (rfcs/classes): the field values or call frame sit right above A
     case LOP_NEWOBJECT:
+    // the arguments sit right above A
+    case LOP_TAILCALL:
+    // the pushed values sit next to each other from B
+    case LOP_PUSH:
+    // C is read and written
+    case LOP_APPENDTABLE:
+    // B and the two slots after it belong to the loop that follows
+    case LOP_PRESIZETABLE:
+    // without LBC_DECLARETAG_NEW, A is read and written
+    case LOP_DECLARETAG:
         return true;
     default:
         return false;
@@ -151,7 +161,8 @@ struct SlotAllocator
     bool isConsumer(const BcInst& instr) const
     {
         return ((instr.op == LOP_CALL || instr.op == LOP_CALLFB) && immediate(instr, 0) == -1) ||
-               (instr.op == LOP_RETURN && immediate(instr, 0) == -1) || (instr.op == LOP_SETLIST && immediate(instr, 1) == -1);
+               (instr.op == LOP_RETURN && immediate(instr, 0) == -1) || (instr.op == LOP_SETLIST && immediate(instr, 1) == -1) ||
+               ((instr.op == LOP_TAILCALL || instr.op == LOP_PUSH) && immediate(instr, 0) == -1);
     }
 
     // resolves a value through the inherited serializer slot mapping
