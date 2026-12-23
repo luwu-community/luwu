@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Luau/Ast.h"
+#include "Luau/Config.h"
 #include "Luau/Helpifier.h"
 #include "Luau/Location.h"
 #include "Luau/NotNull.h"
@@ -204,6 +205,9 @@ struct UnknownProperty
 {
     TypeId table;
     Name key;
+    // Luwu: the language of the module the key is read in, for keys that exist in only one of the languages
+    // (`class.classof` is upstream's). Set when the error is reported, from the module's config.
+    Language language = Language::Luwu;
     // Luwu Classes (rfcs/classes): `table` is a class value and `key` is a field of its objects (`Paint.gloss`)
     bool fieldOfItsObjects = false;
     // Luwu Traits (rfcs/classes/traits.md): that member of its objects is a function only objects call (`inherit(objects)`)
@@ -213,6 +217,10 @@ struct UnknownProperty
     bool traitScoped = false;
     // Luwu: whether the message carries help (see Helpifier)
     bool showHelp = true;
+
+    // Luwu: what the message says to write in place of a missing standard library member: `class.of` for `class.classof`,
+    // `(debug :: any).profilebegin` for one only some environments have
+    std::optional<std::string> suggestedExpression() const;
 
     bool operator==(const UnknownProperty& rhs) const;
 };
@@ -777,6 +785,29 @@ struct ClassTypeofSpelling
     bool operator==(const ClassTypeofSpelling& rhs) const;
 };
 
+// Luwu Push and Pop Operators (rfcs/push-pop-operators.md): a metamethod written without `self`, whose first parameter's
+// type can't hold the table it gets. Reported at that parameter.
+struct MetamethodMissingSelf
+{
+    std::string metamethod;
+    std::string parameter;
+
+    bool operator==(const MetamethodMissingSelf& rhs) const;
+};
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x is C` where no value of x's type can be a C.
+struct ImpossiblePattern
+{
+    // the value and the class as the message calls them, quoted when they have a name
+    std::string value;
+    std::string className;
+    TypeId valueType = nullptr;
+    // `Ok` or `Err` tested on a value that isn't a result: the call it comes from is probably missing its `try`
+    bool missingTry = false;
+
+    bool operator==(const ImpossiblePattern& rhs) const;
+};
+
 // Luwu Traits (rfcs/classes/traits.md): a scoped field given a value in a class or trait with the wrong modifier.
 struct ScopedFieldPlacement
 {
@@ -1145,7 +1176,9 @@ using TypeErrorData = Variant<
     PositionalDestructuring,
     LoopVariableMistake,
     ClassTypeofSpelling,
-    ScopedFieldPlacement>;
+    ScopedFieldPlacement,
+    MetamethodMissingSelf,
+    ImpossiblePattern>;
 
 struct TypeErrorSummary
 {
