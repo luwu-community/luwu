@@ -5742,7 +5742,7 @@ return load, outside
     CHECK_EQ(found[2].location.begin.line, 23);
 }
 
-// Luwu try expressions: `Ok` and `Err` are both truthy, so a condition that is only a `try` never fails
+// Luwu try expressions: a condition that is only a `try` never fails because `Ok` and `Err` are both truthy
 TEST_CASE_FIXTURE(BuiltinsFixture, "TryTruthiness")
 {
     ScopedFastFlag sffs[] = {
@@ -5793,7 +5793,7 @@ return n, m, kept
     CHECK_EQ(found[0].location, Location{{5, 3}, {5, 16}});
     CHECK_NE(found[0].text.find("'try read(\"a\")' is always truthy"), std::string::npos);
 
-    // a long call is shortened, and `not` makes the condition always false
+    // the message shortens a long call and says that `not` makes the condition always false
     CHECK_EQ(found[1].location.begin, Position{7, 7});
     CHECK_NE(found[1].text.find("'not try read(...)' is always false"), std::string::npos);
 

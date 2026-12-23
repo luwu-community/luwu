@@ -1539,14 +1539,28 @@ bool isClassOnlyPlacement(uint8_t bits)
     return (bits & (AstClassInherit_Own | AstClassInherit_Classes)) != 0 && (bits & AstClassInherit_Objects) == 0;
 }
 
-bool isValueMetamethod(const AstClassMethod& method)
+uint8_t valueMetamethodBits(const AstClassMethod& method)
 {
     const ClassMemberName* special = findClassMemberName(method.functionName.value);
     if (!special || !special->onValues || method.qualifiedTrait || method.scopedLocation)
+        return 0;
+
+    const uint8_t onValue = AstClassInherit_Own | AstClassInherit_Classes;
+    bool placementWritten = method.placement != AstClassMemberPlacement::Default || method.inheritPattern;
+    if (!placementWritten)
+        return hasClassParameter(*method.function) ? onValue : 0;
+
+    return classPlacementBits(method) & onValue;
+}
+
+bool isValueMetamethod(const AstClassMethod& method, bool inTrait)
+{
+    uint8_t valueBits = valueMetamethodBits(method);
+    if (valueBits == 0 || (classPlacementBits(method) & (AstClassInherit_Objects | AstClassInherit_Traits)) != 0)
         return false;
 
-    AstClassMemberPlacement placement = effectivePlacement(method);
-    return placement == AstClassMemberPlacement::Static || placement == AstClassMemberPlacement::TraitOnly;
+    // in a class, `own` and `classes` both mean the class value
+    return !inTrait || valueBits == AstClassInherit_Own;
 }
 
 // The name and location of the name of `member`
