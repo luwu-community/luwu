@@ -8,6 +8,7 @@
 #include "Luau/NotNull.h"
 #include "Luau/ParseOptions.h"
 #include "Luau/ParseResult.h"
+#include "Luau/TagIdentity.h"
 #include "Luau/Type.h"
 #include "Luau/TypeFunctionError.h"
 #include "Luau/TypeIds.h"
@@ -819,6 +820,15 @@ struct SealedTraitImplemented
     bool operator==(const SealedTraitImplemented& rhs) const;
 };
 
+// Luwu Tags (rfcs/tags.md): a comparison that can't match. The tag is new each time its function or loop body runs and the
+// other value was made by another run. The compiler refuses it too.
+struct UnsharedTagComparison
+{
+    TagIdentityProblem problem;
+
+    bool operator==(const UnsharedTagComparison& rhs) const;
+};
+
 // Luwu Classes (rfcs/classes): a class's or trait's value annotated as `typeof(Cat)` instead of `class<Cat>` or `trait<Cat>`
 struct ClassTypeofSpelling
 {
@@ -1225,6 +1235,7 @@ using TypeErrorData = Variant<
     LuaIntegerUse,
     LoopVariableMistake,
     SealedTraitImplemented,
+    UnsharedTagComparison,
     ClassTypeofSpelling,
     ScopedFieldPlacement,
     MetamethodMissingSelf,
