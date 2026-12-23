@@ -1,0 +1,99 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+print("testing try with errors that C functions raise with lua_raise")
+
+const value = {}
+
+const function check(name: string, case: () -> ())
+    case()
+    const co = coroutine.create(case)
+    const ok, message = coroutine.resume(co)
+    assert(ok, `{name}: {message}`)
+    assert(coroutine.status(co) == "dead", name)
+end
+
+check("the C function itself", function()
+    const result = try raisevalue(value)
+    assert(result:err() == value)
+end)
+
+check("module, line and traceback", function()
+    local function fail()
+        error("message", 0)
+    end
+    local function outer()
+        fail()
+        return 1
+    end
+    const result = try outer()
+    assert(result.error == "message")
+    assert(string.find(result.module, "try_raise_by_return", 1, true))
+    assert(result.line > 0)
+    assert(string.find(result.traceback, "function fail", 1, true))
+end)
+
+check("a try in a try", function()
+    local function inner()
+        const result = try raisevalue(1)
+        assert(result:err() == 1)
+        raisevalue(2)
+    end
+    for _ = 1, 100 do
+        const result = try inner()
+        assert(result:err() == 2)
+    end
+end)
+
+check("an error that expect raises", function()
+    const failed = try raisevalue(value)
+    const result = try failed:expect()
+    assert(result:err() == value)
+end)
+
+check("between a pcall and a sort", function()
+    const result = try table.sort({ 3, 2, 1 }, function()
+        raisevalue(value)
+        return true
+    end)
+    assert(result:err() == value)
+
+    const ok, err = pcall(function()
+        const inner = try pcall(raisevalue, 1)
+        assert(inner:ok() == false)
+        raisevalue(value)
+    end)
+    assert(not ok and err == value)
+end)
+
+check("after a yield", function()
+    const co = coroutine.wrap(function()
+        local function body()
+            coroutine.yield("yielded")
+            raisevalue(value)
+        end
+        const result = try body()
+        coroutine.yield(result:err())
+        raisevalue(value)
+    end)
+    assert(co() == "yielded")
+    assert(co() == value)
+    const result = try co()
+    assert(result:err() == value)
+end)
+
+check("captured locals are closed", function()
+    local read
+    local function body()
+        local captured = 1
+        read = function()
+            captured += 1
+            return captured
+        end
+        raisevalue(value)
+    end
+    const result = try body()
+    assert(result:err() == value)
+    local a, b, c = 10, 20, 30
+    assert(read() == 2 and read() == 3 and a + b + c == 60)
+end)
+
+return "OK"

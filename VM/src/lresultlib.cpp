@@ -200,7 +200,7 @@ static int errexpect(lua_State* L)
     const char* message = luaL_optstring(L, 2, NULL);
     luaA_pushvalue(L, &luaR_members(failed)[kPayload]);
     if (!message)
-        lua_error(L);
+        return lua_raise(L);
 
     luaL_error(L, "%s: %s", message, luaL_tolstring(L, -1, NULL));
 }
