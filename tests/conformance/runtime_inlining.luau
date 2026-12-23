@@ -379,7 +379,7 @@ do
     assert(callers[7](7, -math.huge) == math.huge)
 end
 
--- values kept in registers across inlined calls survive loops, joins and calls that reuse registers
+-- values kept in registers across inlined calls survive loops, joins, and calls that reuse registers
 do
     local function spread(a)
         return a, a + 1, a + 2

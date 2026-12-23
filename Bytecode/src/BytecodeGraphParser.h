@@ -20,7 +20,7 @@ namespace Luau
 namespace Bytecode
 {
 
-// Luwu: the value each register holds. A block reads or writes few registers, so a list is cheaper to build than upstream's hash table.
+// Luwu: the value each register holds, as a list. Upstream uses a hash table, which costs more to build for the few registers a block touches.
 struct RegValues
 {
     std::vector<std::pair<Reg, BcOp>> values;

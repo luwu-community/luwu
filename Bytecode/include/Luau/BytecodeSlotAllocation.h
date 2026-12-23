@@ -113,8 +113,8 @@ struct SlotAllocator
     BcFunction<VmConst>& function;
     // frame size before allocation
     uint8_t inheritedFrame;
-    // Luwu: upstream keys what it knows about each instruction by BcOp in hash tables. Runtime inlining builds these for every call it
-    // inlines, so `locations`, `uses`, `projections` and `fixed` are indexed by instruction.
+    // Luwu: `locations`, `uses`, `projections`, and `fixed` are indexed by instruction number because runtime inlining builds them for
+    // every call it inlines. Upstream keys the same tables by BcOp in hash tables, which are slower to build.
     std::vector<Location> locations;                             // block-local location of each instruction
     std::vector<std::vector<uint32_t>> barriers;                 // layout barrier positions in each block
     std::vector<std::vector<Use>> uses;                          // uses of each instruction result
@@ -202,7 +202,7 @@ struct SlotAllocator
     // resolves a value through the inherited serializer slot mapping
     std::optional<uint16_t> inheritedSlot(BcOp op) const
     {
-        // the search allocates, and almost every value has a slot of its own
+        // only a phi without a register needs the search, which allocates
         if (!slotNeedsSearch(op))
             return ownSlot(op);
 
@@ -229,7 +229,7 @@ struct SlotAllocator
                 continue;
             }
 
-            // the first value with a register, a projection or a slot decides, even when its slot is outside the frame
+            // the first value that is a register, a projection, or an instruction or phi result decides, even when its slot is outside the frame
             const bool holdsSlot = current.kind == BcOpKind::VmReg || current.kind == BcOpKind::Proj || current.kind == BcOpKind::Inst ||
                                    current.kind == BcOpKind::Phi;
             if (holdsSlot)
