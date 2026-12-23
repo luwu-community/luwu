@@ -1185,6 +1185,19 @@ IrOp translateFastCallN(IrBuilder& build, const Instruction* pc, int pcpos, bool
 
     IrOp fallback = build.fallbackBlock(pcpos);
 
+    // Luwu: from upstream's LuauCodegenFastcallArgumentLiveness (0.751). The VM exit reads
+    // every argument, including those the inline builtin doesn't.
+    if (nparams > 0)
+    {
+        build.inst(IrCmd::MARK_USED, build.vmReg(arg), build.constInt(customParams ? 1 : nparams));
+
+        if (customParams && nparams >= 2 && args.kind == IrOpKind::VmReg)
+            build.inst(IrCmd::MARK_USED, args, build.constInt(1));
+
+        if (customParams && nparams >= 3 && customArg3.kind == IrOpKind::VmReg)
+            build.inst(IrCmd::MARK_USED, customArg3, build.constInt(1));
+    }
+
     // In unsafe environment, instead of retrying fastcall at 'pcpos' we side-exit directly to fallback sequence
     build.checkSafeEnv(pcpos + getOpLength(opcode));
 
