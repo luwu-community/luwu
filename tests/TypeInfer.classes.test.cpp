@@ -2609,7 +2609,7 @@ local a: A<number> = A { v = 1 }
 local n = a
 )");
 
-    CHECK_MESSAGE(annotated.find("local n:A<number>=") != std::string::npos, annotated);
+    CHECK_MESSAGE(annotated.find("local n:A<number> =") != std::string::npos, annotated);
 }
 
 TEST_CASE_FIXTURE(ClassesFixture, "instance_method_through_the_class_value")

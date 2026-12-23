@@ -167,6 +167,10 @@ struct StringWriter : Writer
 
     void symbol(std::string_view s) override
     {
+        // `local x: Box<number>=5` doesn't parse because `>=` is one token.
+        if (lastChar == '>' && !s.empty() && s[0] == '=')
+            space();
+
         write(s);
     }
 
