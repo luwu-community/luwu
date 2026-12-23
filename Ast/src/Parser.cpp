@@ -5161,35 +5161,36 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             }
 
             // Luwu Traits (rfcs/classes/traits.md): a class value's own metamethod takes the class as `Self`, and a trait value's
-            // own is `own` and is given the trait. Only the names the registry allows can be one (ClassMemberName::onValues).
+            // is passed the trait. A trait's other placements give it to every value they name. Only the names the registry
+            // allows can be one (ClassMemberName::onValues).
             bool metamethod = special && special->kind == ClassMemberNameKind::Metamethod && !scopedOrQualified;
             bool placedOnValue = placement == AstClassMemberPlacement::Static || placement == AstClassMemberPlacement::TraitOnly;
             bool valueForm = metamethod && (takesClass || placedOnValue);
             bool valueMetamethod = valueForm && special->onValues;
             // every metamethod but `__call` can be a value's, which reports above (callOnValue)
-            if (valueMetamethod && isTrait && placement != AstClassMemberPlacement::TraitOnly)
-            {
-                report(
-                    name.location,
-                    "Write 'own function %s(trait)' to give the trait value a '%s'; each class writes 'function %s(Self)' for its class value",
-                    name.name.value,
-                    name.name.value,
-                    name.name.value
-                );
-            }
-            else if (valueMetamethod && isTrait && (takesSelf || takesClass))
+            if (valueMetamethod && isTrait && placement == AstClassMemberPlacement::TraitOnly && (takesSelf || takesClass))
             {
                 report(
                     body->args.data[0]->location,
-                    "Rename '%s': a trait value's '%s' is passed the trait, as in 'own function %s(trait)'",
+                    "Rename '%s': an 'own' metamethod is passed the trait, not %s",
                     firstParam,
-                    name.name.value,
-                    name.name.value
+                    takesSelf ? "an object" : "a class"
                 );
             }
             else if (valueMetamethod && !isTrait && !takesClass)
             {
                 report(name.location, "A class value's '%s' takes the class as 'Self': write 'function %s(Self)'", name.name.value, name.name.value);
+            }
+
+            // Luwu Traits (rfcs/classes/traits.md): objects pass themselves first to their metamethods, `__lt(self, other)`.
+            // A placement without `objects` gives a metamethod to values only, which take any name. A function still being
+            // typed has no `end` yet, and its parameters may be half written.
+            bool onObjects = inheritPattern ? (classInheritBits(*inheritPattern, isTrait) & AstClassInherit_Objects) != 0
+                                            : placement == AstClassMemberPlacement::Shared || (placement == AstClassMemberPlacement::Default && !takesClass);
+            if (metamethod && onObjects && !takesSelf && body->body->hasEnd)
+            {
+                Location at = firstParam ? body->args.data[0]->location : name.location;
+                report(at, "'%s' is a metamethod of objects, so its first parameter must be 'self'", name.name.value);
             }
 
             // Luwu Traits (rfcs/classes/traits.md): a scoped or qualified function is only reached through its trait, so

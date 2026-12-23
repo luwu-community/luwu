@@ -5832,9 +5832,22 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
 
     NormalizationResult typesHaveIntersection = normalizer.isIntersectionInhabited(leftType, rightType);
 
+    // Luwu Traits (rfcs/classes/traits.md): two classes a trait gives one `__lt` or `__le` share it, so their values compare
+    // through it although neither is the other's type
+    bool sharedTraitOrder = false;
+    if (isComparison)
+    {
+        auto it = kBinaryOpMetamethods.find(expr->op);
+        ErrorVec ignored;
+        std::optional<TypeId> leftMm = findMetatableEntry(builtinTypes, ignored, leftType, it->second, expr->left->location);
+        std::optional<TypeId> rightMm = findMetatableEntry(builtinTypes, ignored, rightType, it->second, expr->right->location);
+        sharedTraitOrder = leftMm && rightMm && follow(*leftMm) == follow(*rightMm) && get<ExternType>(leftType) &&
+                           get<ExternType>(follow(rightType));
+    }
+
     if (isEquality || isComparison)
     {
-        if (!isOkToCompare(normalizer, typesHaveIntersection, normLeft, normRight))
+        if (!sharedTraitOrder && !isOkToCompare(normalizer, typesHaveIntersection, normLeft, normRight))
         {
             CannotCompareUnrelatedTypes error{leftType, rightType, expr->op, bindingName(expr->left), bindingName(expr->right)};
             reportError(std::move(error), expr->location);
@@ -5859,7 +5872,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
 
         std::optional<TypeId> leftMt = metatableOf(leftType);
         std::optional<TypeId> rightMt = metatableOf(rightType);
-        bool matches = leftMt == rightMt;
+        bool matches = leftMt == rightMt || sharedTraitOrder;
 
 
         if (isEquality && !matches)

@@ -1636,10 +1636,16 @@ bool hasClassParameter(const AstExprFunction& fn);
 // `classes` and no `objects`. Such a member may share its name with a member only objects read.
 bool isClassOnlyPlacement(uint8_t bits);
 
-// Luwu Traits (rfcs/classes/traits.md): whether a metamethod is the class or trait value's own rather than its objects':
-// `function __tostring(Self)` (or `static function __tostring(Self)`) in a class, `own function __tostring(trait)`
-// in a trait. ClassMemberName::onValues says which names can be.
-bool isValueMetamethod(const AstClassMethod& method);
+// Luwu Traits (rfcs/classes/traits.md): the AstClassInherit_Own and AstClassInherit_Classes bits of the values that
+// use a metamethod as their own. A written placement gives a metamethod to every value it names (`static function
+// __lt(a, b)` in a trait gives it to the trait value and each implementing class's value), and so does a first parameter
+// `Self`. Without either, a metamethod is only its objects'. ClassMemberName::onValues says which names can be.
+uint8_t valueMetamethodBits(const AstClassMethod& method);
+
+// Luwu Traits (rfcs/classes/traits.md): whether a metamethod is the declaring value's alone, which the compiler puts in
+// that value's metatable without a member slot: `function __tostring(Self)` or `static function __tostring(Self)` in a
+// class, `own function __tostring(trait)` in a trait.
+bool isValueMetamethod(const AstClassMethod& method, bool inTrait);
 
 // Luwu Classes (rfcs/classes): the access specifier and modifiers written directly on a primary
 // constructor parameter, Kotlin-style: `class SshKey(public const public_key: string)`. A parameter
