@@ -2,7 +2,7 @@
 //
 // This uses a custom harness (`harness = false` in Cargo.toml) rather than libtest so that the runs happen
 // one at a time, in the order listed in `runs()`: every suite with no fflags first, then every suite with
-// all fflags, then the extra conformance configurations CI runs (.github/workflows/build.yml). libtest
+// all fflags, then the extra conformance configurations CI runs (.github/actions/test-unix/action.yml). libtest
 // would run them in parallel and in alphabetical order, which puts "all fflags" before "no fflags".
 //
 // Suites mirror the CMake test targets: `unit` (Luwu.UnitTest), `conformance` (Luwu.Conformance, the VM
