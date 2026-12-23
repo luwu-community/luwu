@@ -1790,6 +1790,19 @@ static void patchUnconstrainedGenericsFromExpectedType(TypeId overloadFn, TypeId
 
 static std::optional<TypeId> selectExpectedNominal(const FunctionType* ftv, TypeId expectedType);
 
+bool ConstraintSolver::mustWaitForArgument(const FunctionType& callee, TypePackId arguments, bool force) const
+{
+    return !force && callee.magic && callee.magic->unfilledArgument(arguments);
+}
+
+std::optional<TypeId> ConstraintSolver::magicSignature(const FunctionType& callee, TypePackId arguments)
+{
+    if (!callee.magic)
+        return std::nullopt;
+
+    return callee.magic->signatureFor(NotNull{this}, arguments);
+}
+
 bool ConstraintSolver::tryDispatch(const FunctionCallConstraint& c, NotNull<const Constraint> constraint, bool force)
 {
     TypeId fn = follow(c.fn);
@@ -1880,6 +1893,16 @@ bool ConstraintSolver::tryDispatch(const FunctionCallConstraint& c, NotNull<cons
     const FunctionType* ftv = get<FunctionType>(fn);
     if (ftv)
     {
+        // Luwu: the solver retries an unblocked constraint on every pass. A write to a table never unblocks a blocked one.
+        if (mustWaitForArgument(*ftv, argsPack, force))
+            return false;
+
+        if (std::optional<TypeId> signature = magicSignature(*ftv, argsPack))
+        {
+            fn = *signature;
+            ftv = get<FunctionType>(fn);
+        }
+
         if (ftv->magic && c.callSite)
         {
             usedMagic = ftv->magic->infer(MagicFunctionCallContext{NotNull{this}, constraint, NotNull{c.callSite}, c.argsPack, result});
@@ -2231,6 +2254,13 @@ bool ConstraintSolver::tryDispatch(const FunctionCheckConstraint& c, NotNull<con
 
     if (!ftv)
         return true;
+
+    // Luwu: a comparator's parameters get their types here. This constraint has to wait for the same argument as the call.
+    if (mustWaitForArgument(*ftv, argsPack, force))
+        return false;
+
+    if (std::optional<TypeId> signature = magicSignature(*ftv, argsPack))
+        ftv = get<FunctionType>(*signature);
 
     DenseHashMap<TypeId, TypeId> replacements{nullptr};
     DenseHashMap<TypePackId, TypePackId> replacementPacks{nullptr};
@@ -3610,12 +3640,35 @@ bool ConstraintSolver::tryDispatchIterableTable(TypeId iteratorTy, const Iterabl
         if (iteratorTable->state == TableState::Free && !force)
             return block(iteratorTy, constraint);
 
+        // Luwu: the same goes for an unsealed table that another unsolved constraint can still change. `t = {}` then
+        // `table.insert(t, { ... })` gives `t` its indexer only when that call is solved, and the call waits for its
+        // argument's expected type first. Upstream iterates `t` before that and binds the loop's variables to the error
+        // type, which then hides every mistake made with them.
+        if (iteratorTable->state == TableState::Unsealed && !force && hasUnresolvedConstraints(iteratorTy))
+            return block(iteratorTy, constraint);
+
+        // Luwu: once nothing else can change it, an unsealed table whose element type is still free holds exactly what
+        // was put in it: the free type's lower bound. Settle the element type there, as `t[#t + 1] = v` does. Left free,
+        // the uses of the loop's variables become its upper bounds instead, so `for _, e in t do e.x end` decided what
+        // `t` held and reported the mismatch at the `table.insert` that put the real value in.
+        if (iteratorTable->state == TableState::Unsealed && !force && iteratorTable->indexer)
+        {
+            TypeId element = follow(iteratorTable->indexer->indexResultType);
+            const FreeType* freeElement = get<FreeType>(element);
+
+            if (freeElement && !get<NeverType>(follow(freeElement->lowerBound)))
+                bind(constraint, element, freeElement->lowerBound);
+        }
+
         if (iteratorTable->indexer)
         {
             std::vector<TypeId> expectedVariables;
             // Add an intersection ReduceConstraint for the indexer result type to denote it can't be nil
+            // Luwu: `refine`, not `intersect`, from upstream 0.734 (`LuauIterableConstraintMutatesIterator`). `intersect` can't
+            // reduce over a generic, so iterating a `{ T }` left the value as an unreduced `intersect<T, ~nil>`, and
+            // `table.insert(t, value)` reported a generic bounds mismatch with an empty lower bound.
             const TypeId intersectionWithNotNil = arena->addTypeFunction(
-                builtinTypes->typeFunctions->intersectFunc, {iteratorTable->indexer->indexResultType, builtinTypes->notNilType}
+                builtinTypes->typeFunctions->refineFunc, {iteratorTable->indexer->indexResultType, builtinTypes->notNilType}
             );
 
             pushConstraint(constraint->scope, constraint->location, ReduceConstraint{intersectionWithNotNil});

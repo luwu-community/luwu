@@ -2127,4 +2127,114 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "table_freeze_function")
     CHECK_EQ("Argument count mismatch. Function 'table.freeze' expects 1 argument, but none are specified", toString(result.errors[0]));
 }
 
+// Luwu: upstream reports errors on this correct code. The sort is solved before the insert has a value to add. The loop's
+// uses of `name` then decide what `names` holds.
+TEST_CASE_FIXTURE(BuiltinsFixture, "table_sort_of_a_table_filled_by_table_insert")
+{
+    ScopedFastFlag _{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local function complete(commands: { [string]: number }, partial: string): { string }
+            local names = {}
+            for name in commands do
+                table.insert(names, name)
+            end
+            table.sort(names)
+            local out: { string } = {}
+            for _, name in names do
+                if name:sub(1, #partial) == partial then
+                    table.insert(out, name)
+                end
+            end
+            return out
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "table_sort_gives_the_comparator_the_elements")
+{
+    ScopedFastFlag _{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local annotated: { string } = {}
+        table.sort(annotated, function(a, b) return a < b end)
+
+        local literal = { "a" }
+        table.sort(literal, function(a, b) return a < b end)
+
+        local filled = {}
+        table.insert(filled, "a")
+        table.sort(filled, function(a, b) return a < b end)
+        local first: string = filled[1]
+
+        local records = {}
+        for i = 1, 3 do
+            table.insert(records, { key = i, name = "a" })
+        end
+        table.sort(records, function(a, b)
+            if a.key == b.key then
+                return a.name < b.name
+            end
+            return a.key < b.key
+        end)
+
+        local later = {}
+        table.sort(later, function(a, b) return a < b end)
+        table.insert(later, 1)
+        local n: number = later[1]
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "table_sort_reports_a_comparator_that_takes_the_wrong_type")
+{
+    ScopedFastFlag _{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local names = {}
+        table.insert(names, "a")
+        table.sort(names, function(a: number, b: number) return a < b end)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 4);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "table_sort_of_mixed_elements_cannot_compare_them")
+{
+    ScopedFastFlag _{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local mixed = { 1, "two" }
+        table.sort(mixed)
+        table.sort(mixed, function(a, b) return a < b end)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 4);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "table_sort_still_reports_arguments_it_cannot_take")
+{
+    ScopedFastFlag _{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        table.sort(5)
+        table.sort({ 1 }, "x")
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 2);
+    CHECK_EQ(result.errors[1].location.begin.line, 3);
+}
+
 TEST_SUITE_END();
