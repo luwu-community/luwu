@@ -26,16 +26,22 @@ local function fzm_n(x)
 end
 
 class FzmV(v: number)
-    function __add(a, b) return FzmV((fzm_n(a) + fzm_n(b)) % 9973) end
-    function __sub(a, b) return FzmV((fzm_n(a) - fzm_n(tick("s") and b)) % 9973) end
-    function __mul(a, b) return FzmV((fzm_n(a) * fzm_n(GC(b))) % 9973) end
-    function __mod(a, b) return FzmV(fzm_n(a) % (fzm_n(b) % 97 + 1)) end
-    function __idiv(a, b) return FzmV(fzm_n(a) // (fzm_n(b) % 97 + 1)) end
-    function __concat(a, b) return FzmV((fzm_n(a) * 31 + fzm_n(b)) % 9973) end
-    function __unm(a) return FzmV((9973 - a.v) % 9973) end
-    function __eq(a, b) return a.v == b.v end
-    function __lt(a, b) return a.v < b.v end
-    function __le(a, b) return a.v <= b.v end
+    function __add(self, b) return FzmV((fzm_n(self) + fzm_n(b)) % 9973) end
+    function __sub(self, b) return FzmV((fzm_n(self) - fzm_n(tick("s") and b)) % 9973) end
+    function __mul(self, b) return FzmV((fzm_n(self) * fzm_n(GC(b))) % 9973) end
+    function __mod(self, b) return FzmV(fzm_n(self) % (fzm_n(b) % 97 + 1)) end
+    function __idiv(self, b) return FzmV(fzm_n(self) // (fzm_n(b) % 97 + 1)) end
+    function __concat(self, b) return FzmV((fzm_n(self) * 31 + fzm_n(b)) % 9973) end
+    function __radd(self, a) return FzmV((fzm_n(a) + self.v) % 9973) end
+    function __rsub(self, a) return FzmV((fzm_n(a) - fzm_n(tick("s") and self)) % 9973) end
+    function __rmul(self, a) return FzmV((fzm_n(a) * fzm_n(GC(self))) % 9973) end
+    function __rmod(self, a) return FzmV(fzm_n(a) % (self.v % 97 + 1)) end
+    function __ridiv(self, a) return FzmV(fzm_n(a) // (self.v % 97 + 1)) end
+    function __rconcat(self, a) return FzmV((fzm_n(a) * 31 + self.v) % 9973) end
+    function __unm(self) return FzmV((9973 - self.v) % 9973) end
+    function __eq(self, b) return self.v == b.v end
+    function __lt(self, b) return self.v < b.v end
+    function __le(self, b) return self.v <= b.v end
     function __len(self) return self.v end
     function __call(self, x) return (self.v + x) % 9973 end
     function __iter(self)
@@ -54,7 +60,7 @@ end
 trait FzmArith
     expect v: number
 
-    function __add(a, b) return FzmV((fzm_n(a) + fzm_n(b)) % 9973) end
+    function __add(self, b) return FzmV((fzm_n(self) + fzm_n(b)) % 9973) end
     function __radd(self, other) return FzmV((fzm_n(other) + self.v) % 9973) end
     function __len(self) return (self.v * 2) % 9973 end
 end
