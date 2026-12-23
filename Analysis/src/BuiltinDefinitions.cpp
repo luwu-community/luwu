@@ -1131,6 +1131,13 @@ std::optional<TypeId> MagicSort::signatureFor(NotNull<ConstraintSolver> solver, 
     TypeArena& arena = *solver->arena;
     const TypeId element = writtenElementType(arena, follow(table->indexer->indexResultType));
 
+    // With nothing known about the elements, a comparator is checked against the generic signature
+    const TypeId known = follow(element);
+    const FreeType* free_element = get<FreeType>(known);
+    const bool nothing_known = get<UnknownType>(known) || (free_element && get<NeverType>(follow(free_element->lowerBound)));
+    if (nothing_known)
+        return std::nullopt;
+
     // The first parameter is the argument's type. This call then adds nothing to what the table holds.
     const TypeId comparator = makeFunction(arena, std::nullopt, {element, element}, {solver->builtinTypes->booleanType});
     const TypeId optional_comparator = makeOption(solver->builtinTypes, arena, comparator);

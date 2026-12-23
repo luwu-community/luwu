@@ -2222,6 +2222,26 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "table_sort_of_mixed_elements_cannot_compare_
     CHECK_EQ(result.errors[0].location.begin.line, 4);
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "table_sort_of_elements_nothing_is_known_about_reports_the_array")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local rows = table.create(3)
+        for i = 1, 3 do
+            rows[i] = { n = i }
+        end
+        table.sort(rows, function(a: { n: number }, b: { n: number }): boolean
+            return a.n < b.n
+        end)
+    )");
+
+    // the array is at fault here, the comparator's annotations are right
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin, Position(6, 19));
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "table_sort_still_reports_arguments_it_cannot_take")
 {
     ScopedFastFlag _{FFlag::DebugLuauForceOldSolver, false};
