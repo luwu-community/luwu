@@ -6472,7 +6472,15 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             // written `static`, since nothing applies the registry's placement for it
             bool classField = fieldName && !qualifiedTrait && special->placement == ClassMemberNamePlacement::Static;
             if (classField && placement != AstClassMemberPlacement::Static)
+            {
                 report(propName->location, "Write 'static %s': it belongs to the class, not to each object", propName->name.value);
+                Position before = constLocation ? constLocation->begin : propName->location.begin;
+                std::optional<Location> placedAt = inheritPattern ? inheritPattern->location : placementLocation;
+                if (placedAt)
+                    addEditToReported(propName->location, *placedAt, "static");
+                else
+                    addEditToReported(propName->location, Location(before, before), "static ");
+            }
 
             if (expectLocation && equalsLocation)
                 report(*equalsLocation, "Expected fields can't have default values");

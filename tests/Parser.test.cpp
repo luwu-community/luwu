@@ -6217,6 +6217,43 @@ TEST_CASE_FIXTURE(Fixture, "trait_metamethods_follow_their_placement")
     }
 }
 
+TEST_CASE("tag_field_error_fixes")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+
+    checkParseFix(
+        "Insert 'static'",
+        R"(
+        class A
+            __tag = "x"
+            x: number
+        end
+    )",
+        R"(
+        class A
+            static __tag = "x"
+            x: number
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'shared' with 'static'",
+        R"(
+        class A
+            shared const __tag = "x"
+            x: number
+        end
+    )",
+        R"(
+        class A
+            static const __tag = "x"
+            x: number
+        end
+    )"
+    );
+}
+
 TEST_CASE_FIXTURE(Fixture, "class_method_Self_parameter_rules")
 {
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
