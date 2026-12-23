@@ -766,7 +766,7 @@ bb_bytecode_1:
   STORE_TVALUE R9, %16
   CHECK_TAG R3, tobject, bb_fallback_4
   %24 = LOAD_POINTER R3
-  CHECK_STORAGE %24, 16i, bb_fallback_4
+  CHECK_STORAGE %24, 32i, bb_fallback_4
   TEXT_PUSH %24, R9, 1i, bb_fallback_4
   STORE_SPLIT_TVALUE R7, tobject, %24
   JUMP bb_5
@@ -8788,7 +8788,7 @@ bb_fallback_13:
   JUMP bb_4
 bb_fallback_8:
   %90 = LOAD_POINTER R0
-  CHECK_STORAGE %90, 16i, bb_fallback_14
+  CHECK_STORAGE %90, 32i, bb_fallback_14
   TEXT_PUSH %90, R4, 1i, bb_fallback_14
   JUMP bb_4
 bb_fallback_14:
