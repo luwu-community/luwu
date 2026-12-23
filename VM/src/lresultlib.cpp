@@ -110,7 +110,7 @@ LuauObject* luaR_newcaughterr(lua_State* L, const TValue* error, int levels)
     uint32_t nummembers = uint32_t(kErrFields + luaG_savedframecount(levels));
     LuauObject* object = luaM_newgco(L, LuauObject, luaR_objectsize(nummembers), L->activememcat);
     luaC_init(L, object, LUA_TOBJECT);
-    object->storagekind = LUAR_STORAGE_NONE;
+    object->storagekind = LUAR_STORAGE_SAVEDFRAMES;
     object->lclass = classdef;
     object->numberofmembers = nummembers;
 
@@ -129,9 +129,7 @@ LuauObject* luaR_newcaughterr(lua_State* L, const TValue* error, int levels)
 void luaR_writeerrorigin(lua_State* L, LuauObject* object)
 {
     TValue* members = luaR_members(object);
-    bool isErr = object->lclass == builtinclass(L, LUWU_BUILTIN_ERR);
-    bool unwritten = isErr && object->numberofmembers > uint32_t(kErrFields) && ttisnumber(&members[kErrTraceback]);
-    if (!unwritten)
+    if (object->storagekind != LUAR_STORAGE_SAVEDFRAMES)
         return;
 
     TString* traceback = luaG_savedtraceback(L, &members[kErrFields], int(nvalue(&members[kErrTraceback])));
@@ -145,6 +143,9 @@ void luaR_writeerrorigin(lua_State* L, LuauObject* object)
         setsvalue(L, &members[kErrModule], module);
         luaC_barrier(L, object, &members[kErrModule]);
     }
+
+    // Last: an allocation above can raise, and the next read then writes the fields
+    object->storagekind = LUAR_STORAGE_NONE;
 }
 
 void luaR_wrapresult(lua_State* L, StkId ra, bool caught)
