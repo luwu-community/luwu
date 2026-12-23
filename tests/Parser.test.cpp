@@ -11880,6 +11880,11 @@ TEST_CASE_FIXTURE(Fixture, "inherit_tags_word")
     }
 
     matchParseError("trait T inherit(own & bogus) x = 1 end", "Expected 'own', 'classes', 'objects', 'traits' or 'tags' in 'inherit(...)', got 'bogus'");
+    matchParseError(
+        "tag class Meters(value: number)\n    inherit(Animal)\nend",
+        "Did you mean 'Meters implements Animal'? The 'inherit' modifier is only for traits and enums and accepts one or more placement words "
+        "'own', 'classes', 'objects', 'traits' or 'tags' separated by '&'"
+    );
 
     // a tag's metamethod is passed the tag first, as an object's is
     matchParseError("trait T inherit(tags) function __lt(a, b) end end", "'__lt' takes the object first: name its first parameter 'self'");
