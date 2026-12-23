@@ -388,6 +388,11 @@ private:
         std::vector<TypePackId> genericPacks
     );
     void recordNeededTypeArguments(AstStatClass* trait, const AstClassTraitRef& ref, TypeId needed, ExternType* traitType) override;
+    // Luwu Traits (rfcs/classes/traits.md): reports the `implements`/`needs` entries of a block whose type arguments grow
+    // without end, and records them in `expandingTraitRefs`
+    void reportExpandingTraitRefs(const AstArray<AstStat*>& statements);
+    // the reported entries: their type arguments stand for the error type
+    DenseHashSet<const AstClassTraitRef*> expandingTraitRefs{nullptr};
     // Luwu Traits (rfcs/classes/traits.md): the trait an `implements`/`needs` entry names, as its object type, or nullptr.
     std::optional<TypeFun> lookupTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref) override;
     TypeId resolveTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref) override;
