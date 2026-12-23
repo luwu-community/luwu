@@ -5989,6 +5989,57 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "class_values_use_their_reflected_operators")
     CHECK(toString(result.errors[0]).find("'__radd'") != std::string::npos);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a trait's metamethod goes to every value its placement names, and objects of two
+// classes it gives one `__lt` compare through it
+TEST_CASE_FIXTURE(BuiltinsFixture, "trait_metamethods_follow_their_placement")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    CheckResult result = check(R"(
+        trait Ranked
+            expect rank: number
+            function __lt(self, other: Ranked): boolean
+                return self.rank < other.rank
+            end
+            static function __le(a, b): boolean
+                return true
+            end
+            inherit(classes) function __len(cls): number
+                return 1
+            end
+        end
+        class Low(rank: number) implements Ranked end
+        class High(rank: number) implements Ranked end
+        class Other(rank: number)
+            function __lt(self, other: Other): boolean
+                return true
+            end
+        end
+        local objects = Low(1) < High(2)
+        local classes = Low <= High
+        local trait = Ranked <= Ranked
+        local length = #Low
+        local _unrelated = Low(1) < Other(2)
+        local _objectLength = #Low(1)
+        local _traitLength = #Ranked
+    )");
+
+    CHECK_EQ(toString(requireType("objects")), "boolean");
+    CHECK_EQ(toString(requireType("classes")), "boolean");
+    CHECK_EQ(toString(requireType("trait")), "boolean");
+    CHECK_EQ(toString(requireType("length")), "number");
+
+    // `Other` has its own `__lt`, and `inherit(classes)` gives `__len` to neither objects nor the trait value
+    std::vector<int> lines;
+    for (const TypeError& error : result.errors)
+        lines.push_back(error.location.begin.line);
+    CHECK(std::find(lines.begin(), lines.end(), 24) != lines.end());
+    CHECK(std::find(lines.begin(), lines.end(), 25) != lines.end());
+    CHECK(std::find(lines.begin(), lines.end(), 26) != lines.end());
+    for (int line : lines)
+        CHECK(line >= 24);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "iterating_an_object_without_iter_names_the_missing_metamethod")
 {
     ScopedFastFlag classes{FFlag::LuwuClasses, true};

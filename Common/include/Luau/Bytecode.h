@@ -811,6 +811,10 @@ enum LuwuBytecodeTag
 // Luwu Traits (rfcs/classes/traits.md): the member is a field, of each object or on the class value. A static slot
 // holds either a field (`static count = 0`) or a function, and their placements can be the same.
 #define LBC_CLASSMEMBER_FIELD (1 << 13)
+// Luwu Traits (rfcs/classes/traits.md): a metamethod that the values its OWN and CLASSES bits name use as their own too:
+// the trait value for OWN, and each implementing class's value for CLASSES (`static function __lt(a, b)` in a trait). A
+// metamethod without it is only its objects'.
+#define LBC_CLASSMEMBER_VALUEMETAMETHOD (1 << 14)
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a const field in a static slot, placed as written, that holds a class or trait
 // declared in the class's body. Giving it its value (LBC_NEWCLASSMEMBER_FIELD) makes the class the nested one's outer
 // class (`class.parent`). Only with LBC_CLASSMEMBER_FIELD, LBC_CLASSMEMBER_CONST and LBC_CLASSMEMBER_HASDEFAULT.

@@ -810,6 +810,9 @@ struct ExternType
         // The trait's members that implementing classes' values have and the trait's value doesn't (`inherit(classes)`
         // without `own`), which `props` of the trait's value type leaves out
         Props classesOnlyProps;
+        // The trait's metamethods that implementing classes' values use as their own (`static function __lt(a, b)`,
+        // `inherit(classes) function __len(cls)`), which go in each class value's metatable
+        Props classValueMetamethods;
         // The trait's members that each trait needing it gets (`inherit(traits)`), as those traits' values read them
         Props forTraitsProps;
         // The members the trait expects of the traits needing it (`expect inherit(traits)`). A trait a class implements has

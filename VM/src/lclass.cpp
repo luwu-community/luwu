@@ -880,6 +880,24 @@ static void luaR_stamptraitcopy(lua_State* L, Closure* copy, LuauClass* classdef
         luaR_stampownerclass(L, copy->l.p, classdef);
 }
 
+// The metamethod `name` of `classdef`'s objects
+static void luaR_addobjectmetamethod(lua_State* L, LuauClass* classdef, TString* name, const TValue* value)
+{
+    if (!classdef->instancemetatable)
+    {
+        classdef->instancemetatable = luaH_new(L, 0, 1);
+        luaC_objbarrier(L, classdef, classdef->instancemetatable);
+    }
+    TValue* dest = luaH_setstr(L, classdef->instancemetatable, name);
+    setobj2t(L, dest, value);
+    luaC_barrier(L, classdef->instancemetatable, value);
+
+    // Nothing outside the VM can reach this table (getmetatable returns nil for objects), but it
+    // is the operator path's source of truth, so keep it locked like the class's own metatable.
+    // luaH_setstr above ignores `readonly`, so later metamethods of this class still land.
+    classdef->instancemetatable->readonly = true;
+}
+
 void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValue* value, LuauNewMemberLookup lookup)
 {
     LUAU_ASSERT(classdef->staticmembers != nullptr);
@@ -906,6 +924,22 @@ void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValu
     // Runtime copies of a trait's `__traitinit` copy the proto's flags, so they are internal too (luaR_copyproto)
     if (!mcl->isC && luaR_isvminternalname(name))
         mcl->l.p->flags |= LPF_VM_INTERNAL;
+
+    // Only the metamethods the parser allows reach here (Luau::ClassMemberNameKind::Metamethod). A class's objects use one
+    // unless its placement leaves them out. With LBC_CLASSMEMBER_VALUEMETAMETHOD, the trait value (OWN) or the class value
+    // (OWN or CLASSES) uses it too.
+    const Luau::ClassMemberName* special = luaR_hasreservedprefix(name) ? Luau::findClassMemberName(getstr(name)) : NULL;
+    if (special && special->kind == Luau::ClassMemberNameKind::Metamethod)
+    {
+        uint16_t flags = classdef->memberflags[offsetint];
+        bool onvalues = (flags & LBC_CLASSMEMBER_VALUEMETAMETHOD) != 0;
+        if (!classdef->istrait && (!onvalues || (flags & LBC_CLASSMEMBER_OBJECTS)))
+            luaR_addobjectmetamethod(L, classdef, name, value);
+
+        uint16_t valuebits = classdef->istrait ? LBC_CLASSMEMBER_OWN : LBC_CLASSMEMBER_ONVALUE;
+        if (onvalues && (flags & valuebits))
+            luaR_addvaluemetamethod(L, classdef, name, value, (flags & LBC_CLASSMEMBER_PRIVATE) != 0);
+    }
 
     // Luwu Traits (rfcs/classes/traits.md): a trait's method is read through the trait (a scoped one as `Trait:Self.name`) as a
     // dispatcher to the receiver's class, which keeps the trait's own closure for luaR_implementtraits to copy. A static is
@@ -947,26 +981,6 @@ void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValu
         classdef->podimplementsoffset = offsetint;
     }
 
-    // Only the metamethods the parser allows reach here (Luau::ClassMemberNameKind::Metamethod)
-    const Luau::ClassMemberName* special = luaR_hasreservedprefix(name) ? Luau::findClassMemberName(getstr(name)) : NULL;
-    bool isMetamethod = special && special->kind == Luau::ClassMemberNameKind::Metamethod;
-
-    if (isMetamethod)
-    {
-        if (!classdef->instancemetatable)
-        {
-            classdef->instancemetatable = luaH_new(L, 0, 1);
-            luaC_objbarrier(L, classdef, classdef->instancemetatable);
-        }
-        TValue* dest = luaH_setstr(L, classdef->instancemetatable, name);
-        setobj2t(L, dest, value);
-        luaC_barrier(L, classdef->instancemetatable, value);
-
-        // Nothing outside the VM can reach this table (getmetatable returns nil for objects), but it
-        // is the operator path's source of truth, so keep it locked like the class's own metatable.
-        // luaH_setstr above ignores `readonly`, so later metamethods of this class still land.
-        classdef->instancemetatable->readonly = true;
-    }
 }
 
 void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TString* name, const TValue* fn, bool isprivate)
@@ -1769,6 +1783,7 @@ static Closure* luaR_copytraitfunction(lua_State* L, const Closure* cl)
     LUAU_ASSERT(!cl->isC);
 
     Proto* p = luaR_copyproto(L, cl->l.p);
+    p->traitorigin = cl->l.p->traitorigin ? cl->l.p->traitorigin : cl->l.p;
     Closure* copy = luaF_newLclosure(L, cl->nupvalues, cl->env, p);
     for (int i = 0; i < cl->nupvalues; i++)
         setobj(L, &copy->l.uprefs[i], &cl->l.uprefs[i]);
@@ -3051,6 +3066,9 @@ void luaR_addcompiledtraitcopy(lua_State* L, LuauClass* classdef, const LuauClas
     if (luaR_isvminternalname(name))
         clvalue(copy)->l.p->flags |= LPF_VM_INTERNAL;
 
+    Proto* original = clvalue(fn)->l.p;
+    clvalue(copy)->l.p->traitorigin = original->traitorigin ? original->traitorigin : original;
+
     if (!classdef->compiledtraitcopies)
     {
         classdef->compiledtraitcopies = luaH_new(L, 0, 4);
@@ -3724,10 +3742,11 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
             uint32_t target = isfield ? nextfield++ : classonly ? nextclassonly++ : nextstatic++;
 
             newnames[target] = name;
-            // access and constness carry over, and the placement is the class's side of the trait's; the other bits describe
-            // the member's role in the trait (and a field's finality)
+            // access, constness and whether a metamethod is the class value's too carry over, and the placement is the class's
+            // side of the trait's; the other bits describe the member's role in the trait (and a field's finality)
             bool anyfield = isfield || (flags & LBC_CLASSMEMBER_FIELD);
-            uint16_t carried = LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_FIELD | (anyfield ? LBC_CLASSMEMBER_FINAL : 0);
+            uint16_t carried = LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_VALUEMETAMETHOD |
+                               (anyfield ? LBC_CLASSMEMBER_FINAL : 0);
             newflags[target] = (flags & carried) | luaR_classcopyplacement(flags);
             luaC_objbarrier(L, classdef, name);
 

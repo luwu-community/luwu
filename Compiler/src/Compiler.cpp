@@ -6202,7 +6202,7 @@ struct Compiler
 
                         // Luwu Traits (rfcs/classes/traits.md): the class or trait value's own metamethod has no member slot; it
                         // goes in the value's metatable
-                        if (isValueMetamethod(method))
+                        if (isValueMetamethod(method, decl->isTrait))
                         {
                             compileExprFunction(method.function, temp);
                             int nameCid = bytecode.addConstantString(sref(method.functionName));
@@ -6233,6 +6233,8 @@ struct Compiler
                             flags |= LBC_CLASSMEMBER_PRIVATE;
                         if (method.finalLocation)
                             flags |= LBC_CLASSMEMBER_FINAL;
+                        if (valueMetamethodBits(method))
+                            flags |= LBC_CLASSMEMBER_VALUEMETAMETHOD;
 
                         bool takesSelf = method.function->args.size > 0 && method.function->args.data[0]->name == "self";
                         if (decl->isTrait && takesSelf)
