@@ -1395,7 +1395,7 @@ const ExternType* findNominalSupertype(const ExternType* cls, const ExternType* 
         }
     };
 
-    // breadth first, so a type `cls` lists itself is found before one reached through `needs`
+    // Breadth first: a type `cls` lists itself is found before one reached through `needs`.
     for (size_t i = 0; i < pending.size(); ++i)
     {
         const ExternType* current = pending[i];
