@@ -5,6 +5,7 @@
 #include "Luau/ClassMemberNames.h"
 #include "Luau/Common.h"
 #include "Luau/Confusables.h"
+#include "Luau/Helpifier.h"
 #include "Luau/IntegerParsing.h"
 #include "Luau/StringUtils.h"
 #include "Luau/TimeTrace.h"
@@ -3495,15 +3496,24 @@ AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
                 const char* declarationName = classBody ? classBody->name.value : (isTrait ? "Trait" : "Class");
                 // prose: user's wording
                 // prose: quick fix added
-                report(
-                    current.location,
+                std::string message = format(
                     "Did you mean '%s %s %s'? The 'inherit' modifier %s one or more placement words 'own', 'classes', 'objects' or 'traits' "
                     "separated by '&'",
                     declarationName,
                     listKeyword,
                     current.name,
-                    isTrait ? "only accepts" : "is only for traits and enums and accepts"
+                    isTrait ? "only accepts" : "is mostly for traits and enums and accepts"
                 );
+                Helpifier{options.analysisErrors}.appendTo(
+                    message,
+                    "Placement words",
+                    {"Join placement words with '&' to say who reads a member, as in 'inherit(own & classes)'",
+                     "'own' is the declaring class or trait, 'classes' are the classes implementing it, 'objects' are their objects, and "
+                     "'traits' are the traits that need it",
+                     isTrait ? "A trait names the traits it needs after 'needs' in its header"
+                             : "A class names the traits it implements after 'implements' in its header"}
+                );
+                report(current.location, "%s", message.c_str());
                 addListTraitFix(current, start, open.has_value(), listKeyword);
             }
             else if (looksLikeParam)
