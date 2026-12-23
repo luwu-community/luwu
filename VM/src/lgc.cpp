@@ -476,6 +476,9 @@ static void traverseproto(global_State* g, Proto* f)
     if (f->ownerclass)
         markobject(g, f->ownerclass);
 
+    if (f->traitorigin)
+        markobject(g, f->traitorigin);
+
     // Luwu table presizing: a site's last table is weak. cleartablesites clears the ones that died, after marking.
     if (f->sizetablesites > 0 && !f->tablesiteslisted)
     {

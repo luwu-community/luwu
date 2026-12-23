@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 // Luwu ok operators: `a ? b`, `x ?= v` and the `?.`, `?:` and `?[` chain steps
 #include "Fixture.h"
+#include "ParseFix.h"
 #include "Typewriter.h"
 
 #include "Luau/BytecodeBuilder.h"
@@ -147,6 +148,49 @@ TEST_CASE_FIXTURE(Fixture, "a_question_mark_spaced_on_one_side_is_an_error")
     matchParseError("local a = x ?.y", "Remove the space before '?': a chain step is written 'x?.'");
     matchParseError("local a = x ? .y", "Remove the spaces around '?': a chain step is written 'x?.'");
     matchParseError("local a = x ? [1]", "Remove the spaces around '?': a chain step is written 'x?['");
+}
+
+TEST_CASE("ok_operator_spacing_fixes")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuOkOperators{FFlag::DebugLuwuOkOperators, true};
+
+    checkParseFix("Replace '? .' with '?.'", "local x = a? .b", "local x = a?.b");
+    checkParseFix("Fix the spaces around '?'", "local x = a?b", "local x = a ? b");
+    checkParseFix("Fix the spaces around '?'", "local x = a ?b", "local x = a ? b");
+    checkParseFix("Fix the spaces around '?.'", "local x = a ?.b", "local x = a?.b");
+    checkParseFix("Replace '? .' with '?.'", "local x = a ? .b", "local x = a?.b");
+}
+
+TEST_CASE("ok_match_and_else_fixes")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuMatchExpressions{FFlag::DebugLuwuMatchExpressions, true};
+    ScopedFastFlag luwuOkOperators{FFlag::DebugLuwuOkOperators, true};
+
+    checkParseFix("Fix the spaces around '?'", "local x = a? case is Err then 1 else 2", "local x = a ? case is Err then 1 else 2");
+    checkParseFix("Remove 'else'", "local x = a ? else 5", "local x = a ? 5");
+}
+
+TEST_CASE("private_ok_field_fix")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+    ScopedFastFlag luwuOkOperators{FFlag::DebugLuwuOkOperators, true};
+
+    checkParseFix(
+        "Replace 'public' with 'private'",
+        R"(
+        class A
+            public const __ok = false
+        end
+    )",
+        R"(
+        class A
+            private const __ok = false
+        end
+    )"
+    );
 }
 
 TEST_CASE_FIXTURE(Fixture, "ok_assignments_and_chain_calls_are_statements")
@@ -779,7 +823,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "try_conditions_need_an_ok_test")
     }
 }
 
-// `try` may not be what these conditions need, so there's nothing to suggest
+// The lint reports these conditions without a suggestion because removing the `try` may be the right fix
 TEST_CASE_FIXTURE(BuiltinsFixture, "try_conditions_without_a_call_get_no_suggestion")
 {
     ScopedFastFlag sffs[] = {

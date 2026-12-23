@@ -606,6 +606,28 @@ static int call_binTM(lua_State* L, const TValue* p1, const TValue* p2, StkId re
     return 1;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): whether two metamethods are one function, or two classes' copies of one trait
+// function. Each implementing class runs its own copy, so `a < b` between objects of two classes of a trait
+// still finds the one `__lt` the trait gives them.
+static bool samemetamethod(const TValue* tm1, const TValue* tm2)
+{
+    if (luaO_rawequalObj(tm1, tm2))
+        return true;
+
+    if (!ttisfunction(tm1) || !ttisfunction(tm2) || clvalue(tm1)->isC || clvalue(tm2)->isC)
+        return false;
+
+    // two closures of one ordinary function stay different metamethods, as in Luau
+    const Proto* p1 = clvalue(tm1)->l.p;
+    const Proto* p2 = clvalue(tm2)->l.p;
+    if (!p1->traitorigin && !p2->traitorigin)
+        return false;
+
+    const Proto* origin1 = p1->traitorigin ? p1->traitorigin : p1;
+    const Proto* origin2 = p2->traitorigin ? p2->traitorigin : p2;
+    return origin1 == origin2;
+}
+
 static const TValue* get_compTM(lua_State* L, LuaTable* mt1, LuaTable* mt2, TMS event)
 {
     const TValue* tm1 = fasttm(L, mt1, event);
@@ -616,8 +638,8 @@ static const TValue* get_compTM(lua_State* L, LuaTable* mt1, LuaTable* mt2, TMS 
         return tm1; // same metatables => same metamethods
     tm2 = fasttm(L, mt2, event);
     if (tm2 == NULL)
-        return NULL;                // no metamethod
-    if (luaO_rawequalObj(tm1, tm2)) // same metamethods?
+        return NULL;                       // no metamethod
+    if (samemetamethod(tm1, tm2)) // same metamethods?
         return tm1;
     return NULL;
 }
@@ -633,7 +655,7 @@ static int call_orderTM(lua_State* L, const TValue* p1, const TValue* p2, TMS ev
         return -1; // no metamethod?
     }
     tm2 = luaT_gettmbyobj(L, p2, event);
-    if (!luaO_rawequalObj(tm1, tm2)) // different metamethods?
+    if (!samemetamethod(tm1, tm2)) // different metamethods?
     {
         if (error)
             luaG_ordererror(L, p1, p2, event);
@@ -1330,7 +1352,7 @@ void luaV_pop(lua_State* L, StkId ra, StkId container)
 // Luwu ok operators: whether a class or trait value tests its `__ok` with these member flags. A field counts when its
 // placement puts it on the value (`onvalue`). A function counts only when objects can't read it: one they can tests
 // objects, and gets an object as `self`.
-static bool valuereadsok(uint16_t flags, uint16_t onvalue)
+static bool valuereadsok(uint32_t flags, uint32_t onvalue)
 {
     if (flags & LBC_CLASSMEMBER_FIELD)
         return (flags & onvalue) != 0;
@@ -1378,8 +1400,8 @@ static const TValue* findclassok(lua_State* L, const TValue* v)
         return classdef->istrait ? findtraitcopyok(L, classdef, name) : luaO_nilobject;
 
     uint32_t memberoffset = uint32_t(nvalue(offset));
-    uint16_t flags = classdef->memberflags[memberoffset];
-    uint16_t onvalue = classdef->istrait ? LBC_CLASSMEMBER_OWN : LBC_CLASSMEMBER_ONVALUE;
+    uint32_t flags = classdef->memberflags[memberoffset];
+    uint32_t onvalue = classdef->istrait ? LBC_CLASSMEMBER_OWN : LBC_CLASSMEMBER_ONVALUE;
     bool readsvalue = memberoffset >= classdef->numberofinstancemembers && valuereadsok(flags, onvalue);
     if (!readsvalue)
         return luaO_nilobject;

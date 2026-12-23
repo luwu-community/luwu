@@ -4,6 +4,7 @@
 #include "AstQueryDsl.h"
 #include "Typewriter.h"
 #include "Fixture.h"
+#include "ParseFix.h"
 #include "Luau/Ast.h"
 #include "Luau/Common.h"
 #include "ScopedFlags.h"
@@ -42,7 +43,6 @@ LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDestructuring)
-LUAU_FASTFLAG(DebugLuwuPoperators)
 LUAU_FASTFLAG(DebugLuwuNamelessFields)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(LuwuDefaultArguments)
@@ -50,6 +50,7 @@ LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuExternTypeGenericMethods)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuwuOctalLiterals)
 LUAU_FASTFLAG(LuwuDecimalsNeedLeadingZero)
 
@@ -667,33 +668,6 @@ TEST_CASE_FIXTURE(Fixture, "prefixed_type_reference_shadowing")
     CHECK(innerRef->prefixLocal != outerRef->prefixLocal);
 }
 
-TEST_CASE_FIXTURE(Fixture, "parenthesized_value_list_is_one_error")
-{
-    ParseResult result = tryParse(R"(
-local function foo(): (boolean, string)
-    if true then
-        return (false, "")
-    end
-    local pair = (1, 2)
-    return true, ""
-end
-return foo
-)");
-
-    REQUIRE_EQ(result.errors.size(), 2);
-    CHECK_EQ(result.errors[0].getMessage(), "Remove the parentheses to return several values");
-    CHECK_EQ(result.errors[0].getLocation(), Location(Position(3, 15), Position(3, 26)));
-    CHECK_EQ(result.errors[1].getMessage(), "Remove the parentheses to use several values, or write '{ ... }' to make a table");
-    CHECK_EQ(result.errors[1].getLocation(), Location(Position(5, 17), Position(5, 23)));
-}
-
-TEST_CASE_FIXTURE(BuiltinsFixture, "typing_a_parenthesized_return_list")
-{
-    const char* before = "local function foo(): (boolean, string)\n    if math.random() > 0.5 then\n        ";
-    const char* after = "\n    end\n    return true, \"\"\nend\nprint(foo())\n";
-    checkTypewriting(*this, before, "return (false, \"\")", after);
-}
-
 TEST_CASE_FIXTURE(Fixture, "parse_error_messages")
 {
     matchParseError(
@@ -1095,6 +1069,14 @@ TEST_CASE_FIXTURE(Fixture, "integer_literal_negated_unsigned")
     // A minus that isn't right before the literal is a runtime negation, not a negative literal
     result = tryParse("return -(5u8), 1u8 - 5u8");
     CHECK(result.errors.empty());
+}
+
+TEST_CASE("negated_unsigned_literal_fix")
+{
+    ScopedFastFlag luwuIntegers{FFlag::DebugLuwuIntegers, true};
+    ScopedFastFlag luauIntegerType2{FFlag::LuauIntegerType2, true};
+
+    checkParseFix("Replace '-5u8' with '-5i8'", "local x = -5u8", "local x = -5i8");
 }
 
 // Luwu Integers (rfcs/integers.md): a sized literal must fit its mode, and the literal still parses
@@ -3023,6 +3005,27 @@ TEST_CASE_FIXTURE(Fixture, "try_around_a_pattern_suggests_parentheses")
     }
 }
 
+TEST_CASE("try_around_a_pattern_fix")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuIfLocal{FFlag::LuwuIfLocal, true};
+    ScopedFastFlag luwuTryExpressions{FFlag::DebugLuwuTryExpressions, true};
+    ScopedFastFlag luwuMatchExpressions{FFlag::DebugLuwuMatchExpressions, true};
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    checkParseFix(
+        "Put 'try f()' in parentheses",
+        R"(
+        if try f() is Err(e) then
+        end
+    )",
+        R"(
+        if (try f()) is Err(e) then
+        end
+    )"
+    );
+}
+
 // Luwu try expressions: putting `try` in front of a `match` reports that one error while the arms are typed. The finished
 // code keeps the error, so this calls typewrite instead of checkTypewriting, which wants it clean.
 TEST_CASE_FIXTURE(Fixture, "typing_try_before_match")
@@ -3115,6 +3118,45 @@ TEST_CASE_FIXTURE(Fixture, "typing_try_statement_with_arms")
             )
         );
     }
+}
+
+TEST_CASE("parse_error_fixes_try")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTryExpressions{FFlag::DebugLuwuTryExpressions, true};
+    ScopedFastFlag luwuMatchExpressions{FFlag::DebugLuwuMatchExpressions, true};
+
+    checkParseFix(
+        "Replace 'try match' with 'match try'",
+        R"(
+        try match f()
+        case is Err then
+            print(1)
+        end
+    )",
+        R"(
+        match try f()
+        case is Err then
+            print(1)
+        end
+    )"
+    );
+    checkParseFix("Replace 'try match' with 'try'", "local x = try match f() case is Err then 1 else 2", "local x = try f() case is Err then 1 else 2");
+    checkParseFix(
+        "Insert 'match'",
+        R"(
+        try f()
+        case is Err then
+            print(1)
+        end
+    )",
+        R"(
+        match try f()
+        case is Err then
+            print(1)
+        end
+    )"
+    );
 }
 
 TEST_CASE_FIXTURE(Fixture, "try_expressions_are_gated_and_luwu_only")
@@ -6369,6 +6411,26 @@ TEST_CASE_FIXTURE(Fixture, "class_const_function_is_rejected")
     CHECK(b->members.data[0].get_if<AstClassMethod>());
 }
 
+TEST_CASE("parse_error_fixes_classes")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
+    checkParseFix("Replace 'const public' with 'public const'", "class A(const public x: number)\nend", "class A(public const x: number)\nend");
+    checkParseFix(
+        "Remove 'const'",
+        R"(
+        class A
+            const function f() end
+        end
+    )",
+        R"(
+        class A
+            function f() end
+        end
+    )"
+    );
+}
+
 TEST_CASE_FIXTURE(Fixture, "all_disallowed_metamethods")
 {
     ScopedFastFlag _{FFlag::LuwuClasses, true};
@@ -6868,30 +6930,102 @@ TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
     const AstClassMethod* objects = cat->members.data[1].get_if<AstClassMethod>();
     REQUIRE(classValue);
     REQUIRE(objects);
-    CHECK(isValueMetamethod(*classValue));
-    CHECK(!isValueMetamethod(*objects));
+    CHECK(isValueMetamethod(*classValue, /* inTrait */ false));
+    CHECK(!isValueMetamethod(*objects, /* inTrait */ false));
 
     AstStatClass* json = block->body.data[2]->as<AstStatClass>();
     REQUIRE(json);
     const AstClassMethod* traitValue = json->members.data[0].get_if<AstClassMethod>();
     REQUIRE(traitValue);
-    CHECK(isValueMetamethod(*traitValue));
+    CHECK(isValueMetamethod(*traitValue, /* inTrait */ true));
 
     // every metamethod but `__call` can be the class value's (value_metamethods_and_call)
     matchParseError(
         "class C function __call(Self) end end", "'__call' can't take 'Self': calling a class value constructs an object; write '__init' instead"
     );
-    matchParseError(
-        "trait T function __tostring(Self) end end",
-        "Write 'own function __tostring(trait)' to give the trait value a '__tostring'; each class writes "
-        "'function __tostring(Self)' for its class value"
-    );
-    matchParseError(
-        "trait T own function __tostring(self) end end",
-        "Rename 'self': a trait value's '__tostring' is passed the trait, as in 'own function __tostring(trait)'"
-    );
+    matchParseError("trait T own function __lt(self, other) end end", "Rename 'self': an 'own' metamethod is passed the trait, not an object");
+    // objects pass themselves first, so their metamethods take `self`; values' metamethods take any name
+    matchParseError("class C function __lt(cls) end end", "'__lt' is a metamethod of objects, so its first parameter must be 'self'");
+    matchParseError("trait T inherit(objects) function __concat(a, b) end end", "'__concat' is a metamethod of objects, so its first parameter must be 'self'");
+    matchParseError("class C function __len() end end", "'__len' is a metamethod of objects, so its first parameter must be 'self'");
+    CHECK_EQ(parse("trait T inherit(classes) function __len(cls) return 0 end end")->body.size, 1);
+    matchParseError("trait T own function __lt(Self, other) end end", "Rename 'Self': an 'own' metamethod is passed the trait, not a class");
     matchParseError(
         "class C function __tostring(Self) end static function __tostring(Self) end end", "Duplicate class member 'Self.__tostring'"
+    );
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a trait's metamethod goes to every value its placement names, whatever its first
+// parameter is called, and without a placement it's its objects'
+TEST_CASE_FIXTURE(Fixture, "trait_metamethods_follow_their_placement")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    AstStatBlock* block = parse(R"(
+        trait Ord
+            function __lt(self, other) return true end
+            static function __le(a, b) return true end
+            own function __tostring(trait) return "Ord" end
+            inherit(classes) function __len(cls) return 0 end
+            shared function __unm(self) return self end
+            inherit(objects) function __concat(self, other) return "" end
+            function __add(Self, other) return Self end
+        end
+    )");
+    REQUIRE(block);
+    REQUIRE(block->body.size == 1);
+
+    AstStatClass* ord = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(ord);
+    REQUIRE(ord->members.size == 7);
+
+    const uint8_t own = AstClassInherit_Own;
+    const uint8_t classes = AstClassInherit_Classes;
+    const uint8_t expected[] = {0, own | classes, own, classes, own | classes, 0, own | classes};
+    for (size_t i = 0; i < ord->members.size; ++i)
+    {
+        const AstClassMethod* method = ord->members.data[i].get_if<AstClassMethod>();
+        REQUIRE(method);
+        CHECK_EQ(valueMetamethodBits(*method), expected[i]);
+        // only `own` keeps it off implementing classes, so only it needs no member slot
+        CHECK_EQ(isValueMetamethod(*method, /* inTrait */ true), i == 2);
+    }
+}
+
+TEST_CASE("tag_field_error_fixes")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+
+    checkParseFix(
+        "Insert 'static'",
+        R"(
+        class A
+            __tag = "x"
+            x: number
+        end
+    )",
+        R"(
+        class A
+            static __tag = "x"
+            x: number
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'shared' with 'static'",
+        R"(
+        class A
+            shared const __tag = "x"
+            x: number
+        end
+    )",
+        R"(
+        class A
+            static const __tag = "x"
+            x: number
+        end
+    )"
     );
 }
 
@@ -8958,6 +9092,64 @@ type Fn = (
     {
         CHECK_EQ("Expected '->' when parsing function type, got ')'", e.getErrors().front().getMessage());
     }
+}
+
+TEST_CASE("parse_error_fixes")
+{
+    ScopedFastFlag luauExportValueSyntax{FFlag::LuauExportValueSyntax, true};
+
+    checkParseFix("Replace '->' with ':'", "local function f() -> number return 1 end", "local function f(): number return 1 end");
+    checkParseFix("Replace ':' with '->'", "type F = (number): string", "type F = (number) -> string");
+    checkParseFix("Replace '()' with 'nil'", "type F = (())", "type F = (nil)");
+    checkParseFix("Replace 'function' with '((...any) -> ...any)'", "local x: function = nil", "local x: ((...any) -> ...any) = nil");
+    checkParseFix("Replace '!' with 'not'", "local x = !y", "local x = not y");
+    checkParseFix("Replace '&&' with 'and'", "local x = a && b", "local x = a and b");
+    checkParseFix("Replace '||' with 'or'", "local x = a || b", "local x = a or b");
+    checkParseFix("Replace '!=' with '~='", "local x = a != b", "local x = a ~= b");
+    checkParseFix("Replace '{{' with '\\{'", "local x = `{{a}}`", "local x = `\\{a}}`");
+    checkParseFix(
+        "Insert ';'",
+        R"(
+        local f = print
+        f()
+        (f or print)()
+    )",
+        R"(
+        local f = print
+        f()
+        ;(f or print)()
+    )"
+    );
+    checkParseFix("Replace '–' with '-'", "local x = a – b", "local x = a - b");
+    checkParseFix("Replace '“hello”' with '\"hello\"'", "local x = “hello”", "local x = \"hello\"");
+    checkParseFix("Remove 'local'", "export local function f() end", "export function f() end");
+    checkParseFix(
+        "Remove 'end'",
+        R"(
+        local function a()
+            if x then
+                f()
+            end
+            end
+            g()
+        end
+        local function b()
+            h()
+        end
+    )",
+        R"(
+        local function a()
+            if x then
+                f()
+            end
+            g()
+        end
+        local function b()
+            h()
+        end
+    )"
+    );
+    checkParseFix("Replace '‘hello’' with ''hello''", "local x = ‘hello’ .. y", "local x = 'hello' .. y");
 }
 
 TEST_CASE_FIXTURE(Fixture, "AstName_comparison")
@@ -11037,6 +11229,14 @@ export z = x + y
     CHECK(typeInLuau.errors.empty());
 }
 
+TEST_CASE("export_const_fix_removes_the_const")
+{
+    ScopedFastFlag luauExportValueSyntax{FFlag::LuauExportValueSyntax, true};
+
+    checkParseFix("Remove 'const'", "export const x = 1", "export x = 1");
+    checkParseFix("Remove 'local'", "export local function f() end", "export function f() end");
+}
+
 TEST_CASE_FIXTURE(Fixture, "extern_read_write_attributes")
 {
     ScopedFastFlag _[] = {{FFlag::DebugLuauForceOldSolver, false}};
@@ -12672,6 +12872,158 @@ TEST_CASE_FIXTURE(Fixture, "do_expression_without_the_flag_says_how_to_enable_it
     CHECK(result.errors.empty());
 }
 
+TEST_CASE("control_flow_error_fixes")
+{
+    ScopedFastFlag luwuIfLocal{FFlag::LuwuIfLocal, true};
+    ScopedFastFlag luwuDoExpr{FFlag::LuwuDoExpr, true};
+    ScopedFastFlag luwuMatchExpressions{FFlag::DebugLuwuMatchExpressions, true};
+
+    checkParseFix("Remove 'end'", "local x = do give 1 end", "local x = do give 1");
+    checkParseFix(
+        "Remove 'end'",
+        R"(
+        local function f()
+            local x = if a then 1 else 2 end
+            return x
+        end
+    )",
+        R"(
+        local function f()
+            local x = if a then 1 else 2
+            return x
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert 'give'",
+        R"(
+        local x = do
+            print(1)
+            1 + 2
+    )",
+        R"(
+        local x = do
+            print(1)
+            give 1 + 2
+    )"
+    );
+    checkParseFix(
+        "Replace 'and' with 'when'",
+        R"(
+        if a and const x = f() then
+        end
+    )",
+        R"(
+        if a when const x = f() then
+        end
+    )"
+    );
+    checkParseFix("Insert 'give'", "local x = do error(\"a\")", "local x = do give error(\"a\")");
+    checkParseFix("Replace 'inherits' with 'is'", "local x = a inherits B", "local x = a is B");
+    checkParseFix("Insert 'is'", "local x = match y case 5 then 1 else 2", "local x = match y case is 5 then 1 else 2");
+    checkParseFix(
+        "Put 'return' in parentheses",
+        R"(
+        local function f(x)
+            local y = x or return
+
+        end
+    )",
+        R"(
+        local function f(x)
+            local y = x or (return)
+
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert ';'",
+        R"(
+        local function f(x)
+            local y = x or return
+
+        end
+    )",
+        R"(
+        local function f(x)
+            local y = x or return;
+
+        end
+    )"
+    );
+    checkParseFix(
+        "Put 'do return' in parentheses",
+        R"(
+        local function f(x)
+            local y = x or do return
+        end
+    )",
+        R"(
+        local function f(x)
+            local y = x or (do return)
+        end
+    )"
+    );
+}
+
+TEST_CASE("fixes_in_class_patterns")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuGenericNominals{FFlag::LuwuGenericNominals, true};
+    ScopedFastFlag luwuIfLocal{FFlag::LuwuIfLocal, true};
+    ScopedFastFlag luwuMatchExpressions{FFlag::DebugLuwuMatchExpressions, true};
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    checkParseFix(
+        "Replace 'Box<string>' with 'Box(inner is string)'",
+        R"(
+        class Box<T>(public inner: T)
+        end
+        if x is Box<string> then
+        end
+    )",
+        R"(
+        class Box<T>(public inner: T)
+        end
+        if x is Box(inner is string) then
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove '.'",
+        R"(
+        if x is Cat.(name) then
+        end
+    )",
+        R"(
+        if x is Cat(name) then
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove '(name)'",
+        R"(
+        if x is not Cat(name) then
+        end
+    )",
+        R"(
+        if x is not Cat then
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove '{name}'",
+        R"(
+        if x is not Cat {name} then
+        end
+    )",
+        R"(
+        if x is not Cat then
+        end
+    )"
+    );
+}
+
 TEST_CASE_FIXTURE(Fixture, "expressive_control_flow_is_an_error_in_a_luau_module")
 {
     ScopedFastFlag sffs[] = {
@@ -13226,6 +13578,532 @@ TEST_CASE_FIXTURE(Fixture, "declare_export_is_written_export_declare")
     CHECK_EQ(result.root->body.data[0]->location.begin, Position{0, 0});
 }
 
+TEST_CASE("parse_error_fixes_declare")
+{
+    ScopedFastFlag luwuDeclareStatements{FFlag::LuwuDeclareStatements, true};
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ParseOptions declarations;
+    declarations.allowDeclarationSyntax = true;
+
+    checkParseFix(
+        "Replace 'declare export class X' with 'export class type X'",
+        R"(
+        declare export class X
+            y: number
+        end
+    )",
+        R"(
+        export class type X
+            y: number
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Remove 'declare'",
+        R"(
+        export declare class type X
+            y: number
+        end
+    )",
+        R"(
+        export class type X
+            y: number
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Remove 'declare'",
+        R"(
+        declare class type X
+            y: number
+        end
+    )",
+        R"(
+        class type X
+            y: number
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Replace '=' with ':'",
+        R"(
+        declare extern type X with
+            y = number
+        end
+    )",
+        R"(
+        declare extern type X with
+            y: number
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Replace 'const' with 'read'",
+        R"(
+        declare extern type X with
+            const y: number
+        end
+    )",
+        R"(
+        declare extern type X with
+            read y: number
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Remove 'public'",
+        R"(
+        declare extern type X with
+            public y: number
+        end
+    )",
+        R"(
+        declare extern type X with
+            y: number
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Remove 'export'",
+        R"(
+        export declare export extern type X with
+        end
+    )",
+        R"(
+        export declare extern type X with
+        end
+    )",
+        declarations
+    );
+    checkParseFix(
+        "Replace 'declare export' with 'export declare'",
+        R"(
+        declare export extern type X with
+        end
+    )",
+        R"(
+        export declare extern type X with
+        end
+    )",
+        declarations
+    );
+}
+
+TEST_CASE("trait_error_fixes")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+    ScopedFastFlag declareStatements{FFlag::LuwuDeclareStatements, true};
+    ParseOptions declarations;
+    declarations.allowDeclarationSyntax = true;
+
+    checkParseFix(
+        "Remove '& own'",
+        R"(
+        trait T
+        end
+        class A implements T
+            inherit(own & own) function f() end
+        end
+    )",
+        R"(
+        trait T
+        end
+        class A implements T
+            inherit(own) function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace ',' with '&'",
+        R"(
+        trait T
+            inherit(own, traits) function f() end
+        end
+    )",
+        R"(
+        trait T
+            inherit(own & traits) function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert '&'",
+        R"(
+        trait T
+            inherit(own traits) function f() end
+        end
+    )",
+        R"(
+        trait T
+            inherit(own & traits) function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'inherit' with 'inherit(traits)'",
+        R"(
+        trait T
+            inherit function f() end
+        end
+    )",
+        R"(
+        trait T
+            inherit(traits) function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'static public' with 'public static'",
+        R"(
+        class A
+            static public x: number = 1
+        end
+    )",
+        R"(
+        class A
+            public static x: number = 1
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'extends' with 'needs'",
+        R"(
+        trait A
+        end
+        trait B extends A
+        end
+    )",
+        R"(
+        trait A
+        end
+        trait B needs A
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'needs' with 'implements'",
+        R"(
+        trait A
+        end
+        class B needs A
+        end
+    )",
+        R"(
+        trait A
+        end
+        class B implements A
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'private' with 'public'",
+        R"(
+        class A
+            private function __add(self, b) return self end
+        end
+    )",
+        R"(
+        class A
+            public function __add(self, b) return self end
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'const'",
+        R"(
+        class A
+            const function f() end
+        end
+    )",
+        R"(
+        class A
+            function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'traitonly' with 'own'",
+        R"(
+        trait A
+            traitonly function f() end
+        end
+    )",
+        R"(
+        trait A
+            own function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'override' with 'implement'",
+        R"(
+        trait A
+            expect class to override function f()
+        end
+    )",
+        R"(
+        trait A
+            expect class to implement function f()
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'inherit(own & traits)' with 'inherit(own)'",
+        R"(
+        class A
+            inherit(own & traits) function f() end
+        end
+    )",
+        R"(
+        class A
+            inherit(own) function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert 'expect'",
+        R"(
+        trait A
+            trait to implement function f()
+        end
+    )",
+        R"(
+        trait A
+            expect trait to implement function f()
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'scoped function f' with 'function A.f'",
+        R"(
+        trait A
+            scoped function f(self) end
+        end
+        class B implements A
+            scoped function f(self) end
+        end
+    )",
+        R"(
+        trait A
+            scoped function f(self) end
+        end
+        class B implements A
+            function A.f(self) end
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'final'",
+        R"(
+        trait A
+            own final function f() end
+        end
+    )",
+        R"(
+        trait A
+            own function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'scoped'",
+        R"(
+        trait A
+            scoped const x: number = 1
+        end
+        class B implements A
+            scoped A.x = 2
+        end
+    )",
+        R"(
+        trait A
+            scoped const x: number = 1
+        end
+        class B implements A
+            A.x = 2
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'scoped'",
+        R"(
+        trait A
+            x: number = 1
+        end
+        class B implements A
+            scoped function A.f(self) end
+        end
+    )",
+        R"(
+        trait A
+            x: number = 1
+        end
+        class B implements A
+            function A.f(self) end
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert 'expect'",
+        R"(
+        trait A
+            x: number
+        end
+    )",
+        R"(
+        trait A
+            expect x: number
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'self' with 'Self'",
+        R"(
+        trait A
+            static function f(self) end
+        end
+    )",
+        R"(
+        trait A
+            static function f(Self) end
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'self'",
+        R"(
+        trait A
+            static function f(self) end
+        end
+    )",
+        R"(
+        trait A
+            static function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'self' with 'Self'",
+        R"(
+        trait A
+            inherit(own & classes) function f(self) end
+        end
+    )",
+        R"(
+        trait A
+            inherit(own & classes) function f(Self) end
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'shared'",
+        R"(
+        trait A
+            shared function f(Self) end
+        end
+    )",
+        R"(
+        trait A
+            function f(Self) end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'inherit(classes & objects)' with 'inherit(classes)'",
+        R"(
+        trait A
+            inherit(classes & objects) function f(Self) end
+        end
+    )",
+        R"(
+        trait A
+            inherit(classes) function f(Self) end
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert 'final'",
+        R"(
+        trait A
+            function __implemented(cls) end
+        end
+    )",
+        R"(
+        trait A
+            final function __implemented(cls) end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'Self' with 'A'",
+        R"(
+        trait A
+            x: number = 1
+            static function f() return Self.x end
+        end
+    )",
+        R"(
+        trait A
+            x: number = 1
+            static function f() return A.x end
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'own'",
+        R"(
+        trait A
+            scoped own x: number = 1
+        end
+    )",
+        R"(
+        trait A
+            scoped x: number = 1
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'scoped x' with 'A.x'",
+        R"(
+        trait A
+            scoped x: number = 1
+        end
+        class B implements A
+            scoped x: number = 2
+        end
+    )",
+        R"(
+        trait A
+            scoped x: number = 1
+        end
+        class B implements A
+            A.x: number = 2
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'declare'",
+        R"(
+        declare export trait type X
+            y: number
+        end
+    )",
+        R"(
+        export trait type X
+            y: number
+        end
+    )",
+        declarations
+    );
+}
+
 TEST_CASE_FIXTURE(Fixture, "declared_types_are_written_out_and_never_shadowed")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuDeclareStatements, true}, {FFlag::LuwuClasses, true}};
@@ -13445,6 +14323,30 @@ local function f() end
     CHECK_EQ(
         result.errors[1].getMessage(),
         "Attributes on a local variable are Luwu-only; in a Luau file, write it as the comment '--@[deprecated]' on the line above"
+    );
+}
+
+TEST_CASE("parse_error_fixes_allow_attributes")
+{
+    ScopedFastFlag luwuAttributesEverywhere{FFlag::LuwuAttributesEverywhere, true};
+    ParseOptions luau;
+    luau.language = Language::Luau;
+
+    checkParseFix("Replace '@[deprecated]' with '--@[deprecated]'", "@[deprecated] local x = 1", "--@[deprecated]\nlocal x = 1", luau);
+    checkParseFix(
+        "Replace '@[deprecated { use = \"y\" }]' with '--@[deprecated { use = \"y\" }]'",
+        R"(
+        type T = {
+            @[deprecated { use = "y" }] x: number,
+        }
+    )",
+        R"(
+        type T = {
+            --@[deprecated { use = "y" }]
+            x: number,
+        }
+    )",
+        luau
     );
 }
 
@@ -13677,6 +14579,13 @@ TEST_CASE_FIXTURE(Fixture, "an_arrow_statement_suggests_push_or_pop")
     matchParseError("t.items <- y", "Did you mean '<+' to push, or '= <-' to pop? A pop's '<-' goes before its container");
 }
 
+TEST_CASE("mistaken_push_arrow_fixes")
+{
+    ScopedFastFlag luwuPoperators{FFlag::DebugLuwuPoperators, true};
+
+    checkParseFix("Replace 'x <- y' with 'x <+ y'", "x <- y", "x <+ y");
+}
+
 TEST_CASE_FIXTURE(Fixture, "push_target_must_be_a_variable_or_a_field")
 {
     ScopedFastFlag poperators{FFlag::DebugLuwuPoperators, true};
@@ -13712,7 +14621,6 @@ TEST_CASE_FIXTURE(Fixture, "push_and_pop_are_errors_in_a_luau_module")
     CHECK_EQ(pop.errors[0].getMessage(), "attempt to use a Luwu-only feature in a Luau module: pop operator '<-'");
 }
 
-
 // Luwu Tags (rfcs/tags.md)
 TEST_CASE_FIXTURE(Fixture, "tag_declarations_parse")
 {
@@ -13724,8 +14632,8 @@ TEST_CASE_FIXTURE(Fixture, "tag_declarations_parse")
         tag Cats, Dogs
         export tag Shared
         tag class Meters(value: number)
-            function __add(a: Meters, b: Meters): Meters
-                return Meters(a.value + b.value)
+            function __add(self, other: Meters): Meters
+                return Meters(self.value + other.value)
             end
         end
         tag class Celsius
@@ -13777,6 +14685,40 @@ TEST_CASE_FIXTURE(Fixture, "tag_declarations_parse")
     CHECK(tryParse("local tag = 1\ntag = tag + 1\nprint(tag)").errors.empty());
 }
 
+// Luwu Tags (rfcs/tags.md): `tags` is a placement word, which `shared` includes
+TEST_CASE_FIXTURE(Fixture, "inherit_tags_word")
+{
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    AstStatBlock* block = parse(R"(
+        trait Moody
+            inherit(objects & tags) function a(self) end
+            inherit(own & classes & objects & tags) function b(self) end
+            shared function c(self) end
+            function d(self) end
+        end
+    )");
+    REQUIRE(block);
+    AstStatClass* moody = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(moody);
+    REQUIRE(moody->members.size == 4);
+
+    const uint8_t values = AstClassInherit_Objects | AstClassInherit_Tags;
+    const uint8_t shared = AstClassInherit_Own | AstClassInherit_Classes | values;
+    const uint8_t expected[] = {values, shared, shared, shared};
+    for (size_t i = 0; i < moody->members.size; ++i)
+    {
+        const AstClassMethod* method = moody->members.data[i].get_if<AstClassMethod>();
+        REQUIRE(method);
+        CHECK_EQ(classPlacementBits(*method), expected[i]);
+    }
+
+    matchParseError("trait T inherit(own & bogus) x = 1 end", "Expected 'own', 'classes', 'objects', 'traits' or 'tags' in 'inherit(...)', got 'bogus'");
+
+    // a tag's metamethod is passed the tag first, as an object's is
+    matchParseError("trait T inherit(tags) function __lt(a, b) end end", "'__lt' is a metamethod of objects, so its first parameter must be 'self'");
+}
+
 TEST_CASE_FIXTURE(Fixture, "tag_declaration_errors")
 {
     ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
@@ -13790,7 +14732,7 @@ TEST_CASE_FIXTURE(Fixture, "tag_declaration_errors")
 
     CHECK(onlyError("tag class Point(x: number, y: number) end").find("A tag holds at most one field") == 0);
     CHECK(onlyError("tag class Point(x: number)\n    y: number\nend").find("A tag holds at most one field") == 0);
-    CHECK(onlyError("tag class Weird(x: number)\n    function __eq(a, b) return true end\nend").find("Tag classes can't define '__eq'") == 0);
+    CHECK(onlyError("tag class Weird(x: number)\n    function __eq(self, other) return true end\nend").find("Tag classes can't define '__eq'") == 0);
     CHECK(tryParse("tag Wins implements Thing, Other").errors.empty());
     CHECK(onlyError("tag Wins implements Thing(1)").find("Tags can't pass trait arguments") == 0);
     CHECK(onlyError("do\n    tag Wins implements Thing\nend").find("Move tag 'Wins' to the top level of the file") == 0);
@@ -13815,6 +14757,59 @@ TEST_CASE_FIXTURE(Fixture, "tag_declaration_errors")
 
     // Static members and restated parameters aren't fields
     CHECK(tryParse("tag class Meters(value: number)\n    value: number\n    static unit = \"m\"\nend").errors.empty());
+}
+
+TEST_CASE("tag_error_fixes")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTags{FFlag::DebugLuwuTags, true};
+
+    checkParseFix("Remove 'end'", "tag A end", "tag A");
+    checkParseFix("Remove '()'", "tag A()", "tag A");
+    checkParseFix(
+        "Insert 'class'",
+        R"(
+        tag A(x: number)
+            function f(self) end
+        end
+    )",
+        R"(
+        tag class A(x: number)
+            function f(self) end
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert 'class'",
+        R"(
+        tag A(private x: number)
+        end
+    )",
+        R"(
+        tag class A(private x: number)
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'end'",
+        R"(
+        tag A(const x: number)
+        end
+    )",
+        R"(
+        tag A(const x: number)
+    )"
+    );
+    checkParseFix(
+        "Replace 'tag class A...' with 'tag A'",
+        R"(
+        tag class A
+        end
+    )",
+        R"(
+        tag A
+    )"
+    );
 }
 
 TEST_CASE_FIXTURE(Fixture, "bodyless_tags_implement_traits")
@@ -14643,6 +15638,198 @@ end
     CHECK_EQ(collector.names, std::vector<std::string>{"K.Inner", "K.Outer", "local Inner", "local Param"});
 }
 
+TEST_CASE("nested_declaration_error_fixes")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+    ScopedFastFlag luwuNestedDeclarations{FFlag::DebugLuwuNestedDeclarations, true};
+
+    checkParseFix(
+        "Remove 'const'",
+        R"(
+        class A
+            const type T = number
+        end
+    )",
+        R"(
+        class A
+            type T = number
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'variant'",
+        R"(
+        class A
+            variant type T = number
+        end
+    )",
+        R"(
+        class A
+            type T = number
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'variant'",
+        R"(
+        class A
+            variant class B
+            end
+        end
+    )",
+        R"(
+        class A
+            class B
+            end
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert 'own const'",
+        R"(
+        class B
+        end
+        class A
+            C = class B2
+            end
+        end
+    )",
+        R"(
+        class B
+        end
+        class A
+            own const C = class B2
+            end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'own const variant' with 'variant own const'",
+        R"(
+        trait A
+            own const variant class B
+            end
+        end
+    )",
+        R"(
+        trait A
+            variant own const class B
+            end
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'own'",
+        R"(
+        trait A
+            own variant class B
+            end
+        end
+    )",
+        R"(
+        trait A
+            variant class B
+            end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'A.T' with 'T'",
+        R"(
+        class A
+            type A.T = number
+        end
+    )",
+        R"(
+        class A
+            type T = number
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'implements A'",
+        R"(
+        trait A
+            variant class B implements A
+            end
+        end
+    )",
+        R"(
+        trait A
+            variant class B
+            end
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'T.X' with 'X'",
+        R"(
+        type T = {
+            type T.X = number,
+        }
+    )",
+        R"(
+        type T = {
+            type X = number,
+        }
+    )"
+    );
+    checkParseFix(
+        "Remove 'Self.'",
+        R"(
+        trait A
+        end
+        class B implements Self.A
+        end
+    )",
+        R"(
+        trait A
+        end
+        class B implements A
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert 'variant'",
+        R"(
+        trait A
+            variant class B
+            end
+            own const C = class D
+            end
+        end
+    )",
+        R"(
+        trait A
+            variant class B
+            end
+            variant own const C = class D
+            end
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert 'associated'",
+        R"(
+        trait A
+            variant class B
+            end
+            own const C = class D
+            end
+        end
+    )",
+        R"(
+        trait A
+            variant class B
+            end
+            associated own const C = class D
+            end
+        end
+    )"
+    );
+}
+
 // A search through every local in scope for each name would take several seconds here
 TEST_CASE_FIXTURE(Fixture, "names_in_a_class_body_parse_in_linear_time" * doctest::timeout(4))
 {
@@ -14723,6 +15910,13 @@ end
     CHECK(result.errors.empty());
 }
 
+TEST_CASE("leading_dot_number_fix_adds_the_zero")
+{
+    ScopedFastFlag luwuDecimalsNeedLeadingZero{FFlag::LuwuDecimalsNeedLeadingZero, true};
+
+    checkParseFix("Replace '.5' with '0.5'", "local x = .5", "local x = 0.5");
+}
+
 TEST_CASE_FIXTURE(Fixture, "luau_and_lua_modules_accept_decimals_without_a_leading_zero")
 {
     ScopedFastFlag sff{FFlag::LuwuDecimalsNeedLeadingZero, true};
@@ -14763,6 +15957,40 @@ print(unrelated + 1)
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     CHECK(get<SyntaxError>(result.errors[0]));
     CHECK(lint(source).warnings.empty());
+}
+
+TEST_CASE_FIXTURE(Fixture, "parenthesized_value_list_is_one_error")
+{
+    ParseResult result = tryParse(R"(
+local function foo(): (boolean, string)
+    if true then
+        return (false, "")
+    end
+    local pair = (1, 2)
+    return true, ""
+end
+return foo
+)");
+
+    REQUIRE_EQ(result.errors.size(), 2);
+    CHECK_EQ(result.errors[0].getMessage(), "Remove the parentheses to return several values");
+    CHECK_EQ(result.errors[0].getLocation(), Location(Position(3, 15), Position(3, 26)));
+    CHECK_EQ(result.errors[1].getMessage(), "Remove the parentheses to use several values, or write '{ ... }' to make a table");
+    CHECK_EQ(result.errors[1].getLocation(), Location(Position(5, 17), Position(5, 23)));
+}
+
+TEST_CASE("parenthesized_value_list_fixes")
+{
+    checkParseFix("Replace '(1, 2)' with '1, 2'", "local function f() return (1, 2) end", "local function f() return 1, 2 end");
+    checkParseFix("Replace '(1, 2)' with '1, 2'", "local a, b = (1, 2)", "local a, b = 1, 2");
+    checkParseFix("Replace '(1, 2)' with '{1, 2}'", "local pair = (1, 2)", "local pair = {1, 2}");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_a_parenthesized_return_list")
+{
+    const char* before = "local function foo(): (boolean, string)\n    if math.random() > 0.5 then\n        ";
+    const char* after = "\n    end\n    return true, \"\"\nend\nprint(foo())\n";
+    checkTypewriting(*this, before, "return (false, \"\")", after);
 }
 
 // Luwu Destructuring (rfcs/destructuring.md)
@@ -15073,6 +16301,94 @@ TEST_CASE_FIXTURE(Fixture, "positional_fields_parse_errors")
         std::vector<std::string>{"Give the numerical field '1' an access specifier, 'public 1' or 'private 1', to make it a parameter"}
     );
     CHECK(errorsOf("const 1 = 2").size() > 0);
+}
+
+TEST_CASE("positional_field_error_fixes")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+    ScopedFastFlag luwuNestedDeclarations{FFlag::DebugLuwuNestedDeclarations, true};
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+    ScopedFastFlag luwuNamelessFields{FFlag::DebugLuwuNamelessFields, true};
+
+    checkParseFix(
+        "Remove 'position(1)'",
+        R"(
+        trait A(position(1) x: number)
+        end
+    )",
+        R"(
+        trait A(x: number)
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'position(1)'",
+        R"(
+        class A
+            position(1) 1: number
+        end
+    )",
+        R"(
+        class A
+            1: number
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'position(1)'",
+        R"(
+        class A
+            position(1) type T = number
+        end
+    )",
+        R"(
+        class A
+            type T = number
+        end
+    )"
+    );
+    checkParseFix(
+        "Remove 'position(1)'",
+        R"(
+        class A
+            position(1) function f() end
+        end
+    )",
+        R"(
+        class A
+            function f() end
+        end
+    )"
+    );
+    checkParseFix(
+        "Insert 'expect'",
+        R"(
+        trait A
+            position(1) x: number
+        end
+    )",
+        R"(
+        trait A
+            expect position(1) x: number
+        end
+    )"
+    );
+    checkParseFix(
+        "Replace 'position(1)' with '1'",
+        R"(
+        class A
+            position(1): string
+            b: number
+        end
+    )",
+        R"(
+        class A
+            1: string
+            b: number
+        end
+    )"
+    );
 }
 
 TEST_CASE_FIXTURE(Fixture, "numerical_fields_need_their_flag")
@@ -15669,6 +16985,9 @@ TEST_CASE_FIXTURE(Fixture, "parenthesized_value_list_suggests_a_bundle")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuDestructuring, true}, {FFlag::DebugLuwuBundles, true}};
 
+    checkParseFix("Insert '.'", "local pair = (1, 2)", "local pair = .(1, 2)");
+    checkParseFix("Replace '(1, 2)' with '1, 2'", "local a, b = (1, 2)", "local a, b = 1, 2");
+
     ParseResult result = tryParse(R"(
 local pair = (1, 2)
 local function f(): (number, number)
@@ -15910,6 +17229,21 @@ TEST_CASE_FIXTURE(Fixture, "positional_destructuring_mistakes_get_one_error_that
     matchOnlyDestructuringError(
         *this, "local function f(.(x)) end", "Destructuring isn't supported in function parameters; destructure the parameter in the body"
     );
+}
+
+TEST_CASE("destructuring_error_fixes")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    checkParseFix("Insert 'local'", ".{x, y} = t", "local .{x, y} = t");
+    checkParseFix("Insert '.'", "local {x, y} = t", "local .{x, y} = t");
+    checkParseFix("Remove 'as b'", "local .(a as b, c) = f()", "local .(a, c) = f()");
+    checkParseFix("Replace 'key.inner' with 'key.{inner}'", "local .{key.inner} = t", "local .{key.{inner}} = t");
+    checkParseFix("Replace ': number as name' with 'as name: number'", "local .{key: number as name} = t", "local .{key as name: number} = t");
+    checkParseFix("Replace '01' with '1'", "local .{01 as x} = t", "local .{1 as x} = t");
+    checkParseFix("Replace '\"key\"' with '[\"key\"]'", "local .{\"key\" as k} = t", "local .{[\"key\"] as k} = t");
+    checkParseFix("Replace ''my key'' with '['my key']'", "local .{'my key' as k, b} = t", "local .{['my key'] as k, b} = t");
+    checkParseFix("Replace 'a as b' with 'b = a'", "local t = .{a as b, c}", "local t = .{b = a, c}");
 }
 
 TEST_CASE_FIXTURE(Fixture, "destructuring_is_luwu_only")

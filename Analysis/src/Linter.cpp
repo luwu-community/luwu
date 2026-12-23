@@ -160,11 +160,12 @@ struct WarningComparator
     }
 };
 
+// Luwu: returns the warning so a fix can be added to it, or null when the lint is off
 LUAU_PRINTF_ATTR(4, 5)
-static void emitWarning(LintContext& context, LintWarning::Code code, const Location& location, const char* format, ...)
+static LintWarning* emitWarning(LintContext& context, LintWarning::Code code, const Location& location, const char* format, ...)
 {
     if (!context.warningEnabled(code))
-        return;
+        return nullptr;
 
     va_list args;
     va_start(args, format);
@@ -173,6 +174,36 @@ static void emitWarning(LintContext& context, LintWarning::Code code, const Loca
 
     LintWarning warning = {code, location, std::move(message)};
     context.result.push_back(warning);
+    return &context.result.back();
+}
+
+// Luwu: offers `replacement` for the code at `range`, which reads `written`, as a quick fix for `warning`
+static void suggestReplacing(LintWarning* warning, const Location& range, const std::string& written, const std::string& replacement)
+{
+    if (warning)
+        warning->fixes.push_back({"Replace '" + written + "' with '" + replacement + "'", {{range, replacement}}});
+}
+
+// Luwu: whether `text` is a name or names joined by dots (`task.wait`), which can stand in for a name in code
+static bool isNamePath(const std::string& text)
+{
+    bool startsName = true;
+    for (char c : text)
+    {
+        const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+        const bool digit = c >= '0' && c <= '9';
+        const bool allowed = letter || (!startsName && (digit || c == '.'));
+        if (!allowed)
+            return false;
+        startsName = c == '.';
+    }
+    return !startsName;
+}
+
+// Luwu: the location of `text` in a name's or expression's location that starts with it
+static Location startOf(const Location& location, size_t length)
+{
+    return Location{location.begin, Position{location.begin.line, location.begin.column + unsigned(length)}};
 }
 
 // Luwu: a warning that also points at `noteLocation`, with `noteText` there
@@ -405,7 +436,8 @@ private:
             else if (g->deprecated)
             {
                 if (const char* replacement = *g->deprecated; replacement && strlen(replacement))
-                    emitWarning(
+                {
+                    LintWarning* warning = emitWarning(
                         *context,
                         LintWarning::Code_DeprecatedGlobal,
                         gv->location,
@@ -413,6 +445,9 @@ private:
                         gv->name.value,
                         replacement
                     );
+                    if (isNamePath(replacement))
+                        suggestReplacing(warning, gv->location, gv->name.value, replacement);
+                }
                 else
                     emitWarning(*context, LintWarning::Code_DeprecatedGlobal, gv->location, "Global '%s' is deprecated", gv->name.value);
             }
@@ -4048,7 +4083,7 @@ private:
         if (!left || !right)
             return true;
 
-        emitWarning(
+        LintWarning* warning = emitWarning(
             *context,
             LintWarning::Code_DeprecatedApi,
             node->location,
@@ -4056,6 +4091,8 @@ private:
             left->index.value,
             left->index == "lower" ? "A to Z" : "a to z"
         );
+        if (warning)
+            warning->fixes.push_back({"Compare with 'casefold'", {{left->indexLocation, "casefold"}, {right->indexLocation, "casefold"}}});
         comparedCaseCalls.insert(left);
         comparedCaseCalls.insert(right);
         return true;
@@ -4071,10 +4108,37 @@ private:
         if (!deprecation)
             return false;
 
-        if (!comparedCaseCalls.contains(node))
-            emitWarning(*context, LintWarning::Code_DeprecatedApi, node->indexLocation, "%s", deprecation->message);
+        if (comparedCaseCalls.contains(node))
+            return true;
+
+        LintWarning* warning = emitWarning(*context, LintWarning::Code_DeprecatedApi, node->indexLocation, "%s", deprecation->message);
+        if (node->index == "reverse")
+            suggestUtf8Reverse(warning, node);
+        else
+        {
+            suggestReplacing(warning, node->indexLocation, node->index.value, node->index == "lower" ? "lowercase" : "uppercase");
+            suggestReplacing(warning, node->indexLocation, node->index.value, "casefold");
+        }
         return true;
     }
+
+    // `string.reverse` and `s:reverse()` both become `utf8.reverse(s)`, which isn't a method on strings
+    void suggestUtf8Reverse(LintWarning* warning, AstExprIndexName* node)
+    {
+        if (node->op == '.')
+            return suggestReplacing(warning, node->location, "string.reverse", "utf8.reverse");
+
+        const bool isCallee = warning && visitedCall && visitedCall->func == node && visitedCall->args.size == 0;
+        if (!isCallee)
+            return;
+
+        const Location beforeText{node->location.begin, node->location.begin};
+        const Location method{node->expr->location.end, visitedCall->location.end};
+        warning->fixes.push_back({"Call 'utf8.reverse' instead", {{beforeText, "utf8.reverse("}, {method, ")"}}});
+    }
+
+    // The call whose function is visited next
+    AstExprCall* visitedCall = nullptr;
 
     bool visit(AstExprLocal* node) override
     {
@@ -4258,6 +4322,8 @@ private:
 
     bool visit(AstExprCall* node) override
     {
+        visitedCall = node;
+
         // getfenv/setfenv are deprecated, however they are still used in some test frameworks and don't have a great general replacement
         // for now we warn about the deprecation only when they are used with a numeric first argument; this produces fewer warnings and makes use
         // of getfenv/setfenv a little more localized
@@ -4283,16 +4349,39 @@ private:
         return true;
     }
 
-    void check(AstExprIndexName* node, TypeId ty)
+    // Luwu: offers what a deprecated member's message says to use. A bare name is another member of the same table or
+    // class; a path (`task.wait`) replaces the whole read.
+    static void suggestMember(LintWarning* warning, AstExprIndexName* node, TypeId receiver, const std::string& use)
     {
+        if (!isNamePath(use))
+            return;
+
+        if (use.find('.') != std::string::npos)
+        {
+            if (node->op == '.')
+                suggestReplacing(warning, node->location, node->index.value, use);
+            return;
+        }
+
+        const ExternType* object = get<ExternType>(receiver);
+        const TableType* table = get<TableType>(receiver);
+        if ((object && lookupExternTypeProp(object, use)) || (table && table->props.count(use)))
+            suggestReplacing(warning, node->indexLocation, node->index.value, use);
+    }
+
+    void check(AstExprIndexName* node, TypeId receiver)
+    {
+        const TypeId ty = receiver;
         if (const ExternType* cty = get<ExternType>(ty))
         {
             if (const Property* prop = lookupExternTypeProp(cty, node->index.value))
             {
                 if (prop->deprecated)
                 {
+                    LintWarning* warning = nullptr;
                     if (!inOwnClass(cty))
-                        report(node->location, *prop, cty->name.c_str(), node->index.value);
+                        warning = report(node->location, *prop, cty->name.c_str(), node->index.value);
+                    suggestMember(warning, node, receiver, prop->deprecatedSuggestion);
                 }
                 else if (std::optional<TypeId> ty = prop->readTy)
                 {
@@ -4308,7 +4397,8 @@ private:
                         const char* functionName = node->index.value;
                         if (fty->deprecatedInfo != nullptr)
                         {
-                            report(node->location, className, functionName, *fty->deprecatedInfo);
+                            LintWarning* warning = report(node->location, className, functionName, *fty->deprecatedInfo);
+                            suggestMember(warning, node, receiver, fty->deprecatedInfo->use.value_or(""));
                         }
                         else
                         {
@@ -4327,10 +4417,12 @@ private:
                 if (prop->second.deprecated)
                 {
                     // strip synthetic typeof() for builtin tables
+                    LintWarning* warning;
                     if (tty->name && tty->name->compare(0, 7, "typeof(") == 0 && tty->name->back() == ')')
-                        report(node->location, prop->second, tty->name->substr(7, tty->name->length() - 8).c_str(), node->index.value);
+                        warning = report(node->location, prop->second, tty->name->substr(7, tty->name->length() - 8).c_str(), node->index.value);
                     else
-                        report(node->location, prop->second, tty->name ? tty->name->c_str() : nullptr, node->index.value);
+                        warning = report(node->location, prop->second, tty->name ? tty->name->c_str() : nullptr, node->index.value);
+                    suggestMember(warning, node, receiver, prop->second.deprecatedSuggestion);
                 }
                 else
                 {
@@ -4349,7 +4441,8 @@ private:
 
                             if (fty->deprecatedInfo != nullptr)
                             {
-                                report(node->location, className, functionName, *fty->deprecatedInfo);
+                                LintWarning* warning = report(node->location, className, functionName, *fty->deprecatedInfo);
+                                suggestMember(warning, node, receiver, fty->deprecatedInfo->use.value_or(""));
                             }
                             else
                             {
@@ -4394,14 +4487,15 @@ private:
             popScope(fty);
     }
 
-    void report(const Location& location, const Property& prop, const char* container, const char* field)
+    LintWarning* report(const Location& location, const Property& prop, const char* container, const char* field)
     {
         std::string suggestion = prop.deprecatedSuggestion.empty() ? "" : format(", use '%s' instead", prop.deprecatedSuggestion.c_str());
 
         if (container)
-            emitWarning(*context, LintWarning::Code_DeprecatedApi, location, "Member '%s.%s' is deprecated%s", container, field, suggestion.c_str());
-        else
-            emitWarning(*context, LintWarning::Code_DeprecatedApi, location, "Member '%s' is deprecated%s", field, suggestion.c_str());
+            return emitWarning(
+                *context, LintWarning::Code_DeprecatedApi, location, "Member '%s.%s' is deprecated%s", container, field, suggestion.c_str()
+            );
+        return emitWarning(*context, LintWarning::Code_DeprecatedApi, location, "Member '%s' is deprecated%s", field, suggestion.c_str());
     }
 
     void report(const Location& location, const char* tableName, const char* functionName)
@@ -4412,12 +4506,12 @@ private:
             emitWarning(*context, LintWarning::Code_DeprecatedApi, location, "Member '%s' is deprecated", functionName);
     }
 
-    void report(const Location& location, const char* tableName, const char* functionName, const AstAttr::DeprecatedInfo& info)
+    LintWarning* report(const Location& location, const char* tableName, const char* functionName, const AstAttr::DeprecatedInfo& info)
     {
         std::string usePart = info.use ? format(", use '%s' instead", info.use->c_str()) : "";
         std::string reasonPart = info.reason ? format(". %s", info.reason->c_str()) : "";
         if (tableName)
-            emitWarning(
+            return emitWarning(
                 *context,
                 LintWarning::Code_DeprecatedApi,
                 location,
@@ -4427,16 +4521,15 @@ private:
                 usePart.c_str(),
                 reasonPart.c_str()
             );
-        else
-            emitWarning(
-                *context,
-                LintWarning::Code_DeprecatedApi,
-                location,
-                "Member '%s' is deprecated%s%s",
-                functionName,
-                usePart.c_str(),
-                reasonPart.c_str()
-            );
+        return emitWarning(
+            *context,
+            LintWarning::Code_DeprecatedApi,
+            location,
+            "Member '%s' is deprecated%s%s",
+            functionName,
+            usePart.c_str(),
+            reasonPart.c_str()
+        );
     }
 
     void report(const Location& location, const char* functionName)
@@ -4448,9 +4541,12 @@ private:
     {
         std::string usePart = info.use ? format(", use '%s' instead", info.use->c_str()) : "";
         std::string reasonPart = info.reason ? format(". %s", info.reason->c_str()) : "";
-        emitWarning(
+        LintWarning* warning = emitWarning(
             *context, LintWarning::Code_DeprecatedApi, location, "%s '%s' is deprecated%s%s", noun, name, usePart.c_str(), reasonPart.c_str()
         );
+        // the location of a generic type's reference goes past its name
+        if (info.use && isNamePath(*info.use))
+            suggestReplacing(warning, startOf(location, strlen(name)), name, *info.use);
     }
 
     void report(const Location& location, const char* functionName, const AstAttr::DeprecatedInfo& info)
@@ -7091,6 +7187,14 @@ static const char* fuzzyMatch(std::string_view str, const char* const* array, si
     return bestMatch < size ? array[bestMatch] : nullptr;
 }
 
+// Luwu: where a `--!` comment's content from `offset` to its end is in the file. The content starts after the `--!`.
+static Location directiveWord(const HotComment& hc, size_t offset)
+{
+    const Position content{hc.location.begin.line, hc.location.begin.column + 3};
+    const Position word{content.line, content.column + unsigned(offset)};
+    return Location{word, Position{content.line, content.column + unsigned(hc.content.size())}};
+}
+
 static void lintComments(LintContext& context, const std::vector<HotComment>& hotcomments)
 {
     bool seenMode = false;
@@ -7135,7 +7239,8 @@ static void lintComments(LintContext& context, const std::vector<HotComment>& ho
 
                     // skip Unknown
                     if (const char* suggestion = fuzzyMatch(rule, kWarningNames + 1, LintWarning::Code__Count - 1))
-                        emitWarning(
+                    {
+                        LintWarning* warning = emitWarning(
                             context,
                             LintWarning::Code_CommentDirective,
                             hc.location,
@@ -7143,6 +7248,8 @@ static void lintComments(LintContext& context, const std::vector<HotComment>& ho
                             rule,
                             suggestion
                         );
+                        suggestReplacing(warning, directiveWord(hc, notspace), rule, suggestion);
+                    }
                     else
                         emitWarning(
                             context, LintWarning::Code_CommentDirective, hc.location, "nolint directive refers to unknown lint rule '%s'", rule
@@ -7172,7 +7279,8 @@ static void lintComments(LintContext& context, const std::vector<HotComment>& ho
                 else if (LintWarning::parseName(rule) == LintWarning::Code_Unknown)
                 {
                     if (const char* suggestion = fuzzyMatch(rule, kWarningNames + 1, LintWarning::Code__Count - 1))
-                        emitWarning(
+                    {
+                        LintWarning* warning = emitWarning(
                             context,
                             LintWarning::Code_CommentDirective,
                             hc.location,
@@ -7180,6 +7288,8 @@ static void lintComments(LintContext& context, const std::vector<HotComment>& ho
                             rule,
                             suggestion
                         );
+                        suggestReplacing(warning, directiveWord(hc, notspace), rule, suggestion);
+                    }
                     else
                         emitWarning(
                             context, LintWarning::Code_CommentDirective, hc.location, "lint directive refers to unknown lint rule '%s'", rule
@@ -7251,7 +7361,8 @@ static void lintComments(LintContext& context, const std::vector<HotComment>& ho
             else
             {
                 if (const char* suggestion = fuzzyMatch(first, kCommentDirectives, std::size(kCommentDirectives)))
-                    emitWarning(
+                {
+                    LintWarning* warning = emitWarning(
                         context,
                         LintWarning::Code_CommentDirective,
                         hc.location,
@@ -7260,6 +7371,8 @@ static void lintComments(LintContext& context, const std::vector<HotComment>& ho
                         first.data(),
                         suggestion
                     );
+                    suggestReplacing(warning, startOf(directiveWord(hc, 0), first.size()), std::string(first), suggestion);
+                }
                 else
                     emitWarning(
                         context, LintWarning::Code_CommentDirective, hc.location, "Unknown comment directive '%.*s'", int(first.size()), first.data()
@@ -9640,10 +9753,14 @@ private:
             Iterated iterated = iteratedTable(forIn);
             std::optional<std::string> tableName = iterated.table ? shortExprName(unwrapGroup(iterated.table)) : std::nullopt;
             bool namedKey = forIn->vars.size >= 2 && std::string_view(forIn->vars.data[0]->name.value) != "_";
+            std::string element;
             if (tableName && namedKey && local == forIn->vars.data[1])
-                fix = "write through the table instead ('" + *tableName + "[" + forIn->vars.data[0]->name.value + "] = ...')";
+            {
+                element = *tableName + "[" + forIn->vars.data[0]->name.value + "]";
+                fix = "write through the table instead ('" + element + " = ...')";
+            }
 
-            emitWarning(
+            LintWarning* warning = emitWarning(
                 *context,
                 LintWarning::Code_LoopVariableWrite,
                 stat->location,
@@ -9651,6 +9768,13 @@ private:
                 local->name.value,
                 fix.c_str()
             );
+            for (AstExprLocal* target : writes.writeTargets)
+            {
+                if (!element.empty() && target->local == local && stat->location.encloses(target->location))
+                    suggestReplacing(warning, target->location, local->name.value, element);
+            }
+            if (AstStatCompoundAssign* compound = stat->as<AstStatCompoundAssign>(); compound && !element.empty())
+                suggestReplacing(warning, compound->var->location, local->name.value, element);
         }
     }
 
@@ -11917,7 +12041,7 @@ private:
 
         std::string call = std::string(replacement->global) + "(" + (replacement->message.empty() ? "" : quoted(replacement->message)) + ")";
         const char* variant = strcmp(replacement->global, "unreachable") == 0 ? "Error.Unreachable" : "Error.Unimplemented";
-        emitWarning(
+        LintWarning* warning = emitWarning(
             *context,
             LintWarning::Code_ErrorStrings,
             node->location,
@@ -11925,12 +12049,14 @@ private:
             call.c_str(),
             variant
         );
+        if (warning)
+            warning->fixes.push_back({"Call '" + std::string(replacement->global) + "' instead", {{node->location, call}}});
         return true;
     }
 };
 
-// Luwu try expressions: a `try` that is a whole condition. An `Ok` and an `Err` are both truthy, so `if try f() then`
-// always runs its body and `if not try f() then` never does.
+// Luwu try expressions: reports a condition that is only a `try`. `if try f() then` always runs its
+// body because `Ok` and `Err` are both truthy.
 class LintTryTruthiness : AstVisitor
 {
 public:
@@ -12004,8 +12130,8 @@ private:
         return Rewrite{"(try " + shown(call) + ")" + test + *alternatives, /* movesTest= */ true};
     }
 
-    // The source of `expr` when it's short, or nullopt. The message puts it in single quotes, so its strings get double
-    // ones.
+    // The source of `expr` when it's short, or nullopt. Its strings are written in double quotes because the message puts
+    // the code in single quotes.
     static std::optional<std::string> shortCode(AstExpr* expr)
     {
         return shortCode(toString(expr));
@@ -12021,7 +12147,7 @@ private:
         return fits ? std::optional<std::string>(code) : std::nullopt;
     }
 
-    // `expr` on one line, with a long call's arguments cut (`read(...)`)
+    // `expr` on one line. The arguments of a long call become `...`, as in `read(...)`
     static std::string shown(AstExpr* expr)
     {
         if (std::optional<std::string> code = shortCode(expr))
@@ -12611,13 +12737,41 @@ private:
             if (!pattern || pattern->bits == 0)
                 continue;
 
-            check(node, *pattern, prop != nullptr, method && method->function->args.size > 0 && method->function->args.data[0]->name == "self");
+            const bool takesSelf = method && method->function->args.size > 0 && method->function->args.data[0]->name == "self";
+            check(node, *pattern, prop != nullptr, takesSelf, prop ? wordAfter(*prop, *pattern) : wordAfter(*method, *pattern));
         }
 
         return true;
     }
 
-    void check(const AstStatClass* decl, const AstClassInheritPattern& pattern, bool isField, bool takesSelf)
+    // where the word after `pattern` starts: another modifier, or the field's name or the `function`
+    template<typename Member>
+    static Position wordAfter(const Member& member, const AstClassInheritPattern& pattern)
+    {
+        Position next{0, 0};
+        if constexpr (std::is_same_v<Member, AstClassProperty>)
+            next = member.nameLocation.begin;
+        else
+            next = member.keywordLocation.begin;
+
+        std::vector<std::optional<Location>> modifiers = {member.expectLocation, member.finalLocation, member.scopedLocation};
+        if constexpr (std::is_same_v<Member, AstClassProperty>)
+            modifiers.push_back(member.constLocation);
+        for (const std::optional<Location>& modifier : modifiers)
+        {
+            if (modifier && modifier->begin >= pattern.location.end && modifier->begin < next)
+                next = modifier->begin;
+        }
+        return next;
+    }
+
+    void check(
+        const AstStatClass* decl,
+        const AstClassInheritPattern& pattern,
+        bool isField,
+        bool takesSelf,
+        Position nextWord
+    )
     {
         const uint8_t onValue = AstClassInherit_Own | AstClassInherit_Classes;
 
@@ -12633,7 +12787,16 @@ private:
         if (fieldDefault || methodDefault)
         {
             const char* kind = isField ? "a field" : "a method";
-            emitWarning(*context, LintWarning::Code_PlacementKeyword, pattern.location, "Remove '%s': %s has this placement without it", written.c_str(), kind);
+            LintWarning* warning = emitWarning(
+                *context, LintWarning::Code_PlacementKeyword, pattern.location, "Remove '%s': %s has this placement without it", written.c_str(), kind
+            );
+            if (warning)
+            {
+                // one column between the two is a space, and a wider gap can hold a comment
+                const Position afterSpace{pattern.location.end.line, pattern.location.end.column + 1};
+                const Position end = nextWord == afterSpace ? nextWord : pattern.location.end;
+                warning->fixes.push_back({"Remove '" + written + "'", {{Location(pattern.location.begin, end), ""}}});
+            }
             return;
         }
 
@@ -12646,9 +12809,12 @@ private:
             keyword = "own";
 
         if (keyword)
-            emitWarning(
+        {
+            LintWarning* warning = emitWarning(
                 *context, LintWarning::Code_PlacementKeyword, pattern.location, "Write '%s' here: '%s' is the same placement", keyword, written.c_str()
             );
+            suggestReplacing(warning, pattern.location, written, keyword);
+        }
     }
 
     static std::string toString(const AstClassInheritPattern& pattern)
@@ -14284,7 +14450,8 @@ private:
                 continue;
 
             if (const char* suggestion = fuzzyMatch(name, kWarningNames + 1, LintWarning::Code__Count - 1))
-                emitWarning(
+            {
+                LintWarning* warning = emitWarning(
                     *context,
                     LintWarning::Code_CommentDirective,
                     nameLocation,
@@ -14293,6 +14460,8 @@ private:
                     name.c_str(),
                     suggestion
                 );
+                suggestReplacing(warning, nameLocation, name, suggestion);
+            }
             else
                 emitWarning(
                     *context,

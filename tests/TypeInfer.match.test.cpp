@@ -224,9 +224,10 @@ TEST_CASE_FIXTURE(ClassesFixture, "a_pattern_that_never_matches_is_one_error")
     for (const TypeError& error : result.errors)
     {
         INFO(toString(error));
-        const GenericError* never = get<GenericError>(error);
+        const ImpossiblePattern* never = get<ImpossiblePattern>(error);
         REQUIRE(never);
-        CHECK(never->message.find("can never be 'Point'") != std::string::npos);
+        CHECK_EQ(never->className, "'Point'");
+        CHECK_FALSE(never->missingTry);
     }
     CHECK_EQ(result.errors[0].location.begin.line, 7);
     CHECK_EQ(result.errors[1].location.begin.line, 11);
@@ -1824,6 +1825,40 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "try_around_a_type_test_asks_for_parentheses"
         }
     }
     CHECK_EQ(syntaxErrors, 2);
+}
+
+TEST_CASE("testing_a_result_without_try_suggests_it")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+    };
+
+    BuiltinsFixture fixture;
+    CheckResult result = fixture.check(R"(
+        local function read(path: string): string
+            return path
+        end
+        local content = read("x")
+        print(content is Err)
+    )");
+
+    REQUIRE_EQ(result.errors.size(), 1);
+    const ImpossiblePattern* never = get<ImpossiblePattern>(result.errors[0]);
+    REQUIRE(never);
+    CHECK_EQ(never->className, "'Err'");
+    CHECK(never->missingTry);
 }
 
 // Luwu try expressions: `try e case ...` types like `match try e case ...`, its arms narrowing the result

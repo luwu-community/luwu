@@ -2829,10 +2829,7 @@ static void reportMetamethodsMissingSelf(const MagicFunctionTypeCheckContext& co
                 GenericError{format("'self' here is the table, which isn't a '%s'", toString(parameterTypes[0]).c_str())}, parameter->location
             );
         else
-            context.typechecker->reportError(
-                GenericError{format("Add 'self' before '%s': '%s' gets the table as its first argument", parameter->name.value, name.c_str())},
-                parameter->location
-            );
+            context.typechecker->reportError(MetamethodMissingSelf{name, parameter->name.value}, parameter->location);
     }
 }
 

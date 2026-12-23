@@ -6,8 +6,8 @@
 #include "Luau/Helpifier.h"
 #include "Luau/Location.h"
 #include "Luau/NotNull.h"
-#include "Luau/ParseResult.h"
 #include "Luau/ParseOptions.h"
+#include "Luau/ParseResult.h"
 #include "Luau/TagIdentity.h"
 #include "Luau/Type.h"
 #include "Luau/TypeFunctionError.h"
@@ -127,6 +127,9 @@ struct TypeMismatch
         // `MismatchNotation` bits used by `reason`.
         uint8_t notation = 0;
 
+        // What the message says to put around the value, like `{ ` and ` }`, with one entry per choice it gives
+        std::vector<std::pair<std::string, std::string>> wraps;
+
         bool operator==(const Explained& rhs) const;
     };
 
@@ -237,6 +240,10 @@ struct UnknownProperty
     Name library;
     // Luwu: whether the message carries help (see Helpifier)
     bool showHelp = true;
+
+    // Luwu: what the message says to write in place of a missing standard library member: `class.of` for `class.classof`,
+    // `(debug :: any).profilebegin` for one only some environments have
+    std::optional<std::string> suggestedExpression() const;
 
     bool operator==(const UnknownProperty& rhs) const;
 };
@@ -822,6 +829,55 @@ struct UnsharedTagComparison
     bool operator==(const UnsharedTagComparison& rhs) const;
 };
 
+// Luwu Classes (rfcs/classes): a class's or trait's value typed as `typeof(Cat)`, which has its own spelling:
+// `class<Cat>` or `trait<Cat>`.
+struct ClassTypeofSpelling
+{
+    std::string className;
+    bool isTrait = false;
+    // the `typeof` as written
+    std::string written;
+    // whether `className` names the type here: an imported class or a shadowed name has no bare spelling
+    bool nameable = false;
+
+    bool operator==(const ClassTypeofSpelling& rhs) const;
+};
+
+// Luwu Push and Pop Operators (rfcs/push-pop-operators.md): a metamethod written without `self`, whose first parameter's
+// type can't hold the table it gets. Reported at that parameter.
+struct MetamethodMissingSelf
+{
+    std::string metamethod;
+    std::string parameter;
+
+    bool operator==(const MetamethodMissingSelf& rhs) const;
+};
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x is C` where no value of x's type can be a C.
+struct ImpossiblePattern
+{
+    // the value and the class as the message calls them, quoted when they have a name
+    std::string value;
+    std::string className;
+    TypeId valueType = nullptr;
+    // `Ok` or `Err` tested on a value that isn't a result: the call it comes from is probably missing its `try`
+    bool missingTry = false;
+
+    bool operator==(const ImpossiblePattern& rhs) const;
+};
+
+// Luwu Traits (rfcs/classes/traits.md): a scoped field given a value in a class or trait with the wrong modifier.
+struct ScopedFieldPlacement
+{
+    std::string traitName;
+    std::string field;
+    std::string className;
+    // the placement the trait declares it with
+    AstClassMemberPlacement placement = AstClassMemberPlacement::Default;
+
+    bool operator==(const ScopedFieldPlacement& rhs) const;
+};
+
 // Luwu: a remark on code that an error elsewhere explains. It isn't an error (it changes no error count), so it is kept
 // in `Module::notes`; editors show it less prominently.
 struct DiagnosticNote
@@ -1186,7 +1242,11 @@ using TypeErrorData = Variant<
     LuaIntegerUse,
     LoopVariableMistake,
     SealedTraitImplemented,
-    UnsharedTagComparison>;
+    UnsharedTagComparison,
+    ClassTypeofSpelling,
+    ScopedFieldPlacement,
+    MetamethodMissingSelf,
+    ImpossiblePattern>;
 
 struct TypeErrorSummary
 {

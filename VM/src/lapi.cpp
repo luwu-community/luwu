@@ -2684,7 +2684,7 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
 }
 
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the LBC_CLASSMEMBER_* bits for a member's LUA_CLASSMEMBER_* flags
-static uint16_t nativememberflags(const lua_ClassMember& member)
+static uint32_t nativememberflags(const lua_ClassMember& member)
 {
     int flags = member.flags;
     int placement = memberplacement(member);
@@ -3090,7 +3090,7 @@ int lua_getfieldinfo(lua_State* L, int idx, int slot)
     setsvalue(L, L->top, name);
     api_incr_top(L);
 
-    uint16_t bits = classdef->memberflags[slot - 1];
+    uint32_t bits = classdef->memberflags[slot - 1];
     int flags = LUA_CLASSMEMBER_FIELD;
     if (bits & LBC_CLASSMEMBER_PRIVATE)
         flags |= LUA_CLASSMEMBER_PRIVATE;

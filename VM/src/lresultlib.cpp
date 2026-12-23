@@ -42,7 +42,7 @@ static LuauClass* builtinclass(lua_State* L, LuwuBuiltinClass kind)
 
 // The value of a `Some`, `Ok` or `Err`, readable as `value` (`error` for `Err`). Luwu Destructuring
 // (rfcs/destructuring.md): `.(a, b)` reads it, and the rest of an `Err`'s fields, by position.
-static const uint16_t kPayloadField = LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_POSITIONAL;
+static const uint32_t kPayloadField = LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_POSITIONAL;
 
 // The first field of a `Some`, `Ok` or `Err`
 static const int kPayload = 0;
@@ -1722,7 +1722,7 @@ int luaopen_result(lua_State* L)
 
     // `Error` is a trait whose `own const` members are its variants and `Context`
     constexpr int variantcount = int(sizeof(kErrorVariants) / sizeof(kErrorVariants[0]));
-    const uint16_t nestedflags = LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_NESTED;
+    const uint32_t nestedflags = LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_NESTED;
     luaR_NativeMember errormembers[variantcount + 1];
     for (int i = 0; i < variantcount; i++)
         errormembers[i] = {kErrorVariants[i].name, NULL, nestedflags, NULL};

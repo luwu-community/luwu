@@ -323,4 +323,43 @@ for _ = 1, 300 do
 end
 collectgarbage()
 
+-- a trait's metamethod reaches tags through `tags`, which `shared` and an unplaced metamethod include, and each variant's
+-- copy of `__lt` counts as the enum's one `__lt`
+enum Mood
+    tag Great
+    tag Depressed
+
+    function __lt(self, other)
+        return self == Mood.Great and other ~= Mood.Great
+    end
+    inherit(objects) function __len(self)
+        return 1
+    end
+    inherit(tags) function __unm(self)
+        return self
+    end
+end
+
+assert(Mood.Great < Mood.Depressed and not (Mood.Depressed < Mood.Great))
+assert(-Mood.Depressed == Mood.Depressed)
+raises(function()
+    local mood: any = Mood.Great
+    local _ = #mood
+end, "attempt to get length")
+
+-- `inherit(classes)` reaches a tag class's value, and `shared` its tags
+trait Measured
+    inherit(classes) function __len(cls)
+        return 7
+    end
+    shared function __unm(self)
+        return self
+    end
+end
+
+tag class Meters(value: number) implements Measured end
+
+assert(#Meters == 7)
+assert(-Meters(3) == Meters(3))
+
 return "OK"

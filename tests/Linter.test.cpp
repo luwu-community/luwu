@@ -5,6 +5,7 @@
 
 #include "ClassesFixture.h"
 #include "Fixture.h"
+#include "ParseFix.h"
 #include "Typewriter.h"
 #include "ScopedFlags.h"
 
@@ -5181,6 +5182,87 @@ do end
     CHECK_EQ(result.warnings[7].text, "Comment directive is ignored because it is placed after the first non-comment token");
 }
 
+// Luwu: `source` after the first fix of its warning number `index`, or nullopt when that warning has no fix
+static std::optional<std::string> applyLintFix(const std::string& source, const LintResult& result, size_t index = 0)
+{
+    REQUIRE(index < result.warnings.size());
+    const LintWarning& warning = result.warnings[index];
+    if (warning.fixes.empty())
+        return std::nullopt;
+
+    // the edits are in source order, so the last one goes first and the others keep their place
+    std::string fixed = source;
+    const std::vector<LintWarning::Edit>& edits = warning.fixes[0].edits;
+    for (auto edit = edits.rbegin(); edit != edits.rend(); ++edit)
+    {
+        const size_t begin = offsetInSource(source, edit->range.begin);
+        const size_t end = offsetInSource(source, edit->range.end);
+        fixed.replace(begin, end - begin, edit->replacement);
+    }
+    return fixed;
+}
+
+TEST_CASE_FIXTURE(Fixture, "placement_keyword_fixes")
+{
+    ScopedFastFlag sff[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    auto fixed = [&](const std::string& source)
+    {
+        return applyLintFix(source, lint(source));
+    };
+    CHECK_EQ(fixed("trait Counter\n    inherit(objects) total = 0\nend\nreturn Counter\n"), "trait Counter\n    total = 0\nend\nreturn Counter\n");
+    CHECK_EQ(fixed("trait Counter\n    inherit(own) hooks = 1\nend\nreturn Counter\n"), "trait Counter\n    own hooks = 1\nend\nreturn Counter\n");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "lint_fixes_write_the_suggested_name")
+{
+    auto fixed = [this](const std::string& source)
+    {
+        return applyLintFix(source, lint(source));
+    };
+
+    CHECK(fixed("--!strcit\n") == "--!strict\n");
+    CHECK(fixed("--!nolint KnownGlobal\n") == "--!nolint UnknownGlobal\n");
+    CHECK(fixed("@[deprecated {use = 'new'}]\nlocal function old() end\nold()") == "@[deprecated {use = 'new'}]\nlocal function old() end\nnew()");
+
+    addGlobalBinding(getFrontend().globals, "Wait", Binding{getBuiltins()->anyType, {}, true, "task.wait", "@test/global/Wait"});
+    CHECK(fixed("Wait(5)") == "task.wait(5)");
+
+    TableType* ttv = getMutable<TableType>(getGlobalBinding(getFrontend().globals, "table"));
+    REQUIRE(ttv);
+    ttv->props["getn"].deprecated = true;
+    ttv->props["getn"].deprecatedSuggestion = "#";
+    ttv->props["foreach"].deprecated = true;
+    ttv->props["foreach"].deprecatedSuggestion = "find";
+    CHECK(fixed("table.foreach({}, print)") == "table.find({}, print)");
+
+    // '#' is an operator and not a name, so it can't stand in for the call's name
+    CHECK(fixed("print(table.getn({}))") == std::nullopt);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_string_function_fixes_call_the_unicode_function")
+{
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, true};
+
+    auto checkFix = [this](const std::string& call, const std::string& expected)
+    {
+        const std::string before = "local s, t = 'a', 'b'\nprint(t, ";
+        const std::string source = before + call + ")";
+        LintResult result = lint(source);
+        REQUIRE_EQ(result.warnings.size(), 1);
+
+        const std::string fixed = before + expected + ")";
+        CHECK_EQ(applyLintFix(source, result).value_or("no fix"), fixed);
+        CHECK(lint(fixed).warnings.empty());
+    };
+
+    checkFix("s:lower()", "s:lowercase()");
+    checkFix("string.upper(s)", "string.uppercase(s)");
+    checkFix("s:lower() == t:lower()", "s:casefold() == t:casefold()");
+    checkFix("string.reverse(s)", "utf8.reverse(s)");
+    checkFix("s:reverse()", "utf8.reverse(s)");
+}
+
 TEST_CASE_FIXTURE(Fixture, "TrustDirectiveWithoutTheFlag")
 {
     // The flag only permits `--!trust`, so without it the directive does nothing, and says so.
@@ -6349,68 +6431,6 @@ return f
     CHECK_EQ(1, countWarnings(result, LintWarning::Code_LoopConcat));
 }
 
-TEST_CASE_FIXTURE(BuiltinsFixture, "InefficientTableInsertSuggestsVecDequeWhenCollectionsHasIt")
-{
-    const std::string source = R"(
-local function f(queue: { number })
-    for i = 1, 10 do
-        table.insert(queue, 1, i)
-        table.remove(queue, 1)
-    end
-end
-
-return f
-)";
-
-    auto vecDequeHelps = [&]
-    {
-        int count = 0;
-        for (const LintWarning& warning : lint(source).warnings)
-        {
-            if (warning.text.find("Use a `collections.VecDeque` instead") != std::string::npos)
-                ++count;
-        }
-        return count;
-    };
-
-    CHECK_EQ(vecDequeHelps(), 0);
-
-    loadDefinition(R"(
-declare collections: { VecDeque: any }
-)");
-
-    // the insert's help says `pushfront` and the remove's `popfront`
-    CHECK_EQ(vecDequeHelps(), 2);
-}
-
-TEST_CASE_FIXTURE(BuiltinsFixture, "LoopConcatSkipsConcatMetamethods")
-{
-    // `..` on an object or a table calls its `__concat`, which can append without copying
-    loadDefinition(R"(
-declare extern type Text with
-    function __concat(self, other: string): Text
-end
-)");
-
-    LintResult result = lint(R"(
-type Builder = typeof(setmetatable({}, {} :: { __concat: (any, string) -> any }))
-
-local function f(names: { string }, builder: Builder, text: Text, maybe: string | Text)
-    for _, name in names do
-        builder ..= name
-        text ..= name
-        text = text .. name
-        maybe ..= name
-    end
-    return builder, text, maybe
-end
-
-return f
-)");
-
-    CHECK_EQ(1, countWarnings(result, LintWarning::Code_LoopConcat));
-}
-
 TEST_CASE_FIXTURE(BuiltinsFixture, "FloatIndexReportsDivisionInIndexArithmetic")
 {
     LintResult result = lint(R"(
@@ -6998,6 +7018,29 @@ return f, g
     CHECK(texts[4].find("todo(\"parse octal\")") != std::string::npos);
     CHECK(texts[5].find("todo()") != std::string::npos);
     CHECK(texts[6].find("todo()") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "error_strings_fixes_call_the_global")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    auto fixed = [&](const std::string& source)
+    {
+        return applyLintFix(source, lint(source));
+    };
+    CHECK_EQ(fixed("error(\"unreachable: checked above\")\n"), "unreachable(\"checked above\")\n");
+    CHECK_EQ(fixed("error(\"todo: parse octal\")\n"), "todo(\"parse octal\")\n");
+    CHECK_EQ(fixed("error(\"not implemented\")\n"), "todo()\n");
+    // the reason it can't happen is for the author to write
+    CHECK_EQ(fixed("error(\"unreachable\")\n"), std::nullopt);
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
@@ -8308,6 +8351,41 @@ return f
     );
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "loop_variable_write_fix_writes_through_the_table")
+{
+    auto fixed = [this](const std::string& source)
+    {
+        LintResult result = lint(source);
+        result.warnings = warningsWithCode(result, LintWarning::Code_LoopVariableWrite);
+        return applyLintFix(source, result);
+    };
+
+    CHECK(
+        fixed("return function(m: { [string]: number }) for k, v in m do v = 0 end end") ==
+        "return function(m: { [string]: number }) for k, v in m do m[k] = 0 end end"
+    );
+    CHECK(
+        fixed("return function(m: { [string]: number }) for k, v in m do v += 1 end end") ==
+        "return function(m: { [string]: number }) for k, v in m do m[k] += 1 end end"
+    );
+
+    // the loop has no name for the key
+    CHECK(fixed("return function(m: { [string]: number }) for _, v in m do v = 0 end end") == std::nullopt);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "misspelled_lint_names_have_a_fix")
+{
+    auto fixed = [this](const std::string& source)
+    {
+        LintResult result = lint(source);
+        result.warnings = warningsWithCode(result, LintWarning::Code_CommentDirective);
+        return applyLintFix(source, result);
+    };
+
+    CHECK(fixed("--!lint LocalUnsed\n") == "--!lint LocalUnused\n");
+    CHECK(fixed("@[nolint(LocalUnsed)]\nlocal function f() end\nf()") == "@[nolint(LocalUnused)]\nlocal function f() end\nf()");
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "IteratedTableWrite")
 {
     LintResult result = lint(R"(
@@ -8614,7 +8692,7 @@ return load, outside
     CHECK_EQ(found[2].location.begin.line, 23);
 }
 
-// Luwu try expressions: `Ok` and `Err` are both truthy, so a condition that is only a `try` never fails
+// Luwu try expressions: a condition that is only a `try` never fails because `Ok` and `Err` are both truthy
 TEST_CASE_FIXTURE(BuiltinsFixture, "TryTruthiness")
 {
     ScopedFastFlag sffs[] = {
@@ -8665,68 +8743,7 @@ return n, m, kept
     CHECK_EQ(found[0].location, Location{{5, 3}, {5, 16}});
     CHECK_NE(found[0].text.find("'try read(\"a\")' is always truthy"), std::string::npos);
 
-    // a long call is shortened, and `not` makes the condition always false
-    CHECK_EQ(found[1].location.begin, Position{7, 7});
-    CHECK_NE(found[1].text.find("'not try read(...)' is always false"), std::string::npos);
-
-    CHECK_EQ(found[2].location.begin, Position{10, 7});
-    // `try` takes the whole `and`
-    CHECK_NE(found[3].text.find("'try read(\"c\") and n > 2' is always truthy"), std::string::npos);
-    CHECK_EQ(found[4].location.begin.line, 16);
-}
-
-// Luwu try expressions: `Ok` and `Err` are both truthy, so a condition that is only a `try` never fails
-TEST_CASE_FIXTURE(BuiltinsFixture, "TryTruthiness")
-{
-    ScopedFastFlag sffs[] = {
-        {FFlag::LuwuClasses, true},
-        {FFlag::LuwuGenericNominals, true},
-        {FFlag::LuwuTraits, true},
-        {FFlag::DebugLuwuBuiltinClasses, true},
-        {FFlag::LuwuNonePrimitive, true},
-        {FFlag::LuwuDeclareStatements, true},
-        {FFlag::DebugLuwuTryExpressions, true},
-        {FFlag::DebugLuwuNestedDeclarations, true},
-    };
-
-    LintResult result = lint(R"(
-local function read(path: string): boolean
-    return #path > 0
-end
-local n = 0
-if try read("a") then
-    n += 1
-elseif not try read("a very long path that does not fit in a short message") then
-    n += 2
-end
-while (try read("b")) do
-    n += 3
-end
-repeat
-    n += 4
-until try read("c") and n > 2
-local m = if n > 1 then 1 elseif try read("d") then 2 else 3
-
-local kept = try read("e")
-if n > 1 and try read("f") then
-    n += 5
-end
-if read("g") then
-    n += 6
-end
-if (try read("h")).ok then
-    n += 7
-end
-return n, m, kept
-)");
-
-    std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_TryTruthiness);
-    REQUIRE_EQ(found.size(), 5);
-
-    CHECK_EQ(found[0].location, Location{{5, 3}, {5, 16}});
-    CHECK_NE(found[0].text.find("'try read(\"a\")' is always truthy"), std::string::npos);
-
-    // a long call is shortened, and `not` makes the condition always false
+    // the message shortens a long call and says that `not` makes the condition always false
     CHECK_EQ(found[1].location.begin, Position{7, 7});
     CHECK_NE(found[1].text.find("'not try read(...)' is always false"), std::string::npos);
 

@@ -875,7 +875,7 @@ static int loadsafe(
                     uint32_t mid = readVarInt(data, size, offset);
                     TValue* memberName = &p->k[mid];
                     LUAU_ASSERT(ttisstring(memberName));
-                    uint16_t flags = uint16_t(readVarInt(data, size, offset));
+                    uint32_t flags = uint32_t(readVarInt(data, size, offset));
 
                     if (!initPlaced && luaR_isclassonly(flags))
                     {
