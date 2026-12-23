@@ -828,7 +828,7 @@ struct ExpandingTraitEntry
     // the class or trait that has the entry
     std::string name;
     bool isTrait = false;
-    // the entry as written, without trait arguments
+    // the text of the entry, minus its trait arguments
     std::string entry;
     // the type parameter that is wrapped deeper each time around
     std::string param;
