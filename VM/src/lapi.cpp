@@ -811,6 +811,16 @@ const char* lua_pushfstringL(lua_State* L, const char* fmt, ...)
     return ret;
 }
 
+// Luwu Classes (rfcs/classes): whether a C function pushed now is a builtin (Closure::isbuiltin). A function a standard
+// library opens is one, and so is a function a builtin makes while it runs (coroutine.wrap's wrapper). Any other comes
+// from the embedder.
+static bool pushingbuiltin(lua_State* L)
+{
+    const TValue* running = L->ci->func;
+    bool inbuiltin = ttisfunction(running) && clvalue(running)->isC && clvalue(running)->isbuiltin;
+    return L->global->openingbuiltins > 0 || inbuiltin;
+}
+
 void lua_pushcclosurek(lua_State* L, lua_CFunction fn, const char* debugname, int nup, lua_Continuation cont)
 {
     api_check(L, fn != nullptr);
@@ -820,6 +830,7 @@ void lua_pushcclosurek(lua_State* L, lua_CFunction fn, const char* debugname, in
     ensure_stack(L, 1);
     api_checknelems(L, nup);
     Closure* cl = luaF_newCclosure(L, nup, getcurrenv(L));
+    cl->isbuiltin = pushingbuiltin(L);
     cl->c.f = fn;
     cl->c.cont = cont;
     cl->c.debugname = debugname;
@@ -840,6 +851,7 @@ void* lua_pushcclosurewithdatak(lua_State* L, lua_CFunction fn, const char* debu
     luaC_threadbarrier(L);
     ensure_stack(L, 1);
     Closure* cl = luaF_newFatCclosure(L, size, getcurrenv(L));
+    cl->isbuiltin = pushingbuiltin(L);
     cl->fatc.f = fn;
     cl->fatc.cont = cont;
     cl->fatc.debugname = debugname;
