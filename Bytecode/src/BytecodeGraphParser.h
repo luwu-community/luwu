@@ -4,12 +4,14 @@
 #include "Luau/BytecodeGraph.h"
 #include "Luau/BytecodeUtils.h"
 #include "Luau/Common.h"
+#include "Luau/DenseHash2.h"
 #include "Luau/InsertionOrderedMap.h"
 
 #include <algorithm>
 #include <optional>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 LUAU_FASTFLAG(LuwuClasses)
 
@@ -18,13 +20,59 @@ namespace Luau
 namespace Bytecode
 {
 
+// Luwu: the value each register holds. A block reads or writes few registers, so a list is cheaper to build than upstream's hash table.
+struct RegValues
+{
+    std::vector<std::pair<Reg, BcOp>> values;
+
+    const BcOp* find(Reg reg) const
+    {
+        for (const auto& [key, value] : values)
+        {
+            if (key == reg)
+                return &value;
+        }
+
+        return nullptr;
+    }
+
+    BcOp* find(Reg reg)
+    {
+        return const_cast<BcOp*>(std::as_const(*this).find(reg));
+    }
+
+    BcOp& operator[](Reg reg)
+    {
+        if (BcOp* value = find(reg))
+            return *value;
+
+        values.push_back({reg, BcOp{}});
+        return values.back().second;
+    }
+
+    void eraseFrom(Reg first)
+    {
+        values.erase(
+            std::remove_if(
+                values.begin(),
+                values.end(),
+                [first](const std::pair<Reg, BcOp>& entry)
+                {
+                    return entry.first >= first;
+                }
+            ),
+            values.end()
+        );
+    }
+};
+
 template<typename VmConst>
 struct BytecodeGraphParser
 {
     struct BlockProducers
     {
-        std::unordered_map<Reg, BcOp> own;
-        std::unordered_map<Reg, BcOp> cached;
+        RegValues own;
+        RegValues cached;
         BcOp multiReturn;
         Reg multiReturnStart;
         int invalidAfter = 255;
@@ -43,11 +91,12 @@ struct BytecodeGraphParser
     using Producers = std::vector<BlockProducers>;
 
     BcFunction<VmConst>& func;
-    std::unordered_map<uint32_t, BcOp> blockByPC;
+    DenseHashMap2<uint32_t, BcOp> blockByPC;
     Producers producers;
     BcOp currentBlock;
-    std::unordered_map<BcOp, BcOp, BcOpHash> phiBlock;
-    std::unordered_map<BcOp, BcOp, BcOpHash> removedPhiValue;
+    // both are indexed by phi, and hold BcOp{} for a phi that has no entry
+    std::vector<BcOp> phiBlock;
+    std::vector<BcOp> removedPhiValue;
 
     BytecodeGraphParser(BcFunction<VmConst>& func)
         : func(func)
@@ -99,7 +148,7 @@ struct BytecodeGraphParser
             {
                 // Execution falls through JUMP +1 into the trampolined op, but JUMPX is not a fallthrough, so add that edge here
                 i += getOpLength(LOP_JUMP) + getOpLength(LOP_JUMPX);
-                if (blockByPC.count(i) != 0)
+                if (blockByPC.contains(i))
                 {
                     addSuccessor(currentBlock, blockByPC[i], BcBlockEdgeKind::Fallthrough);
                     currentBlock = blockByPC[i];
@@ -116,7 +165,7 @@ struct BytecodeGraphParser
             bool needsBlock = target >= 0 && !isFastCall(op) && op != LOP_JUMPX && !isJumpTrampoline(i, code, codesize);
             if (needsBlock)
             {
-                if (blockByPC.count(target) == 0)
+                if (!blockByPC.contains(target))
                 {
                     BcOp newBlockOp = makeBlock(target);
                     if (target < static_cast<int>(i)) // We are jumping back.
@@ -124,9 +173,9 @@ struct BytecodeGraphParser
                         // The new block was created in the middle of the existing one.
                         // We need to maintain predecessor/successor relations.
                         uint32_t blockStartPc = target - 1;
-                        while (blockByPC.count(blockStartPc) == 0 && blockStartPc-- != 0)
+                        while (!blockByPC.contains(blockStartPc) && blockStartPc-- != 0)
                             ;
-                        LUAU_ASSERT(blockByPC.count(blockStartPc) > 0);
+                        LUAU_ASSERT(blockByPC.contains(blockStartPc));
                         BcOp prevBlockOp = blockByPC[blockStartPc];
                         BcBlock& prevBlock = func.blockOp(prevBlockOp);
                         BcBlock& newBlock = func.blockOp(newBlockOp);
@@ -150,10 +199,10 @@ struct BytecodeGraphParser
             if (op == LOP_RETURN)
                 addSuccessor(currentBlock, exitBlock, BcBlockEdgeKind::Fallthrough);
             i += getOpLength(op);
-            if ((needsBlock || (op == LOP_RETURN && i < codesize)) && blockByPC.count(i) == 0)
+            if ((needsBlock || (op == LOP_RETURN && i < codesize)) && !blockByPC.contains(i))
                 makeBlock(i);
 
-            if (blockByPC.count(i) != 0)
+            if (blockByPC.contains(i))
             {
                 if (isFallthrough(op, LUAU_INSN_C(insn)))
                     addSuccessor(currentBlock, blockByPC[i], BcBlockEdgeKind::Fallthrough);
@@ -169,8 +218,21 @@ struct BytecodeGraphParser
         BcOp phiOp = func.addPhi();
         func.regs[phiOp] = reg;
         func.blockOp(block).phis.push_back(phiOp);
-        phiBlock[phiOp] = block;
+        setPhiEntry(phiBlock, phiOp, block);
         return phiOp;
+    }
+
+    static BcOp phiEntry(const std::vector<BcOp>& entries, BcOp phiOp)
+    {
+        return phiOp.index < entries.size() ? entries[phiOp.index] : BcOp{};
+    }
+
+    static void setPhiEntry(std::vector<BcOp>& entries, BcOp phiOp, BcOp value)
+    {
+        if (phiOp.index >= entries.size())
+            entries.resize(phiOp.index + 1);
+
+        entries[phiOp.index] = value;
     }
 
     std::optional<BcOp> readVariable(BcOp block, Reg reg)
@@ -178,10 +240,10 @@ struct BytecodeGraphParser
         BlockProducers& bp = producers.at(block.index);
         if (static_cast<int>(reg) > bp.invalidAfter)
             return {};
-        if (auto it = bp.own.find(reg); it != bp.own.end())
-            return it->second;
-        if (auto it = bp.cached.find(reg); it != bp.cached.end())
-            return it->second;
+        if (const BcOp* value = bp.own.find(reg))
+            return *value;
+        if (const BcOp* value = bp.cached.find(reg))
+            return *value;
         if (bp.multiReturn.kind != BcOpKind::None && reg >= bp.multiReturnStart)
         {
             // cache the projection so repeated reads (and phi operands across edges) share identity,
@@ -250,10 +312,10 @@ struct BytecodeGraphParser
     {
         while (op.kind == BcOpKind::Phi)
         {
-            auto it = removedPhiValue.find(op);
-            if (it == removedPhiValue.end())
+            BcOp value = phiEntry(removedPhiValue, op);
+            if (value.kind == BcOpKind::None)
                 break;
-            op = it->second;
+            op = value;
         }
         return op;
     }
@@ -278,7 +340,7 @@ struct BytecodeGraphParser
         if (!trivialValue.has_value())
             trivialValue = BcOp{BcOpKind::VmReg, reg}; // unreachable or undefined, so we collapse to an VmReg read
 
-        removedPhiValue[phiOp] = *trivialValue;
+        setPhiEntry(removedPhiValue, phiOp, *trivialValue);
 
         BcRef<BcPhi> phiRef = func.phi(phiOp);
         std::vector<BcOp> users = std::move(phiRef->uses);
@@ -301,13 +363,13 @@ struct BytecodeGraphParser
         }
 
         // remove the collapsed phi from its block
-        if (auto bit = phiBlock.find(phiOp); bit != phiBlock.end())
+        if (BcOp block = phiEntry(phiBlock, phiOp); block.kind != BcOpKind::None)
         {
-            func.blockOp(bit->second).phis.remove(phiOp);
-            BlockProducers& bp = producers.at(bit->second.index);
-            if (auto cit = bp.cached.find(reg); cit != bp.cached.end() && cit->second == phiOp)
-                cit->second = *trivialValue;
-            phiBlock.erase(bit);
+            func.blockOp(block).phis.remove(phiOp);
+            BlockProducers& bp = producers.at(block.index);
+            if (BcOp* cached = bp.cached.find(reg); cached && *cached == phiOp)
+                *cached = *trivialValue;
+            setPhiEntry(phiBlock, phiOp, BcOp{});
         }
 
         for (BcOp user : users)
@@ -332,8 +394,8 @@ struct BytecodeGraphParser
         {
             BcOp val = addPhiOperands(reg, phiOp, block);
             BlockProducers& cur = producers.at(block.index);
-            if (auto cit = cur.cached.find(reg); cit != cur.cached.end() && cit->second == phiOp)
-                cit->second = val;
+            if (BcOp* cached = cur.cached.find(reg); cached && *cached == phiOp)
+                *cached = val;
         }
     }
 
@@ -405,28 +467,8 @@ struct BytecodeGraphParser
 
     void applyCall(BlockProducers& producers, BcOp callOp, Reg targetReg, int nresults)
     {
-        for (auto it = producers.own.begin(); it != producers.own.end();)
-        {
-            if (it->first >= targetReg)
-            {
-                it = producers.own.erase(it);
-            }
-            else
-            {
-                ++it;
-            }
-        }
-        for (auto it = producers.cached.begin(); it != producers.cached.end();)
-        {
-            if (it->first >= targetReg)
-            {
-                it = producers.cached.erase(it);
-            }
-            else
-            {
-                ++it;
-            }
-        }
+        producers.own.eraseFrom(targetReg);
+        producers.cached.eraseFrom(targetReg);
         if (nresults < 0)
         {
             producers.multiReturn = callOp;
@@ -503,9 +545,9 @@ struct BytecodeGraphParser
             LUAU_ASSERT(inst->op == LOP_LOADB);
             return;
         }
-        auto it = blockByPC.find(target);
-        LUAU_ASSERT(it != blockByPC.end());
-        func.addUse(inst, it->second);
+        const BcOp* block = blockByPC.find(target);
+        LUAU_ASSERT(block);
+        func.addUse(inst, *block);
     }
 
     void addEmptyInput(BcRef<BcInst> inst)
@@ -547,7 +589,7 @@ struct BytecodeGraphParser
             if (isJumpTrampoline(i, code, codesize))
             {
                 i += getOpLength(LOP_JUMP) + getOpLength(LOP_JUMPX);
-                if (blockByPC.count(i) > 0)
+                if (blockByPC.contains(i))
                 {
                     finalizeBlock(currentBlock);
                     currentBlock = blockByPC[i];
@@ -1148,7 +1190,7 @@ struct BytecodeGraphParser
             }
 
             i += opLength;
-            if (blockByPC.count(i) > 0)
+            if (blockByPC.contains(i))
             {
                 // currentBlock is fully emitted: release it so its successors can seal once all their
                 // predecessors are emitted (a loop header seals here, after its back-edge source)

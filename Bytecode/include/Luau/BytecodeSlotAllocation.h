@@ -9,6 +9,7 @@
 #include <array>
 #include <bitset>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -106,15 +107,19 @@ struct SlotAllocator
         uint32_t position;
     };
 
+    // the block of an instruction that no live block holds
+    static constexpr uint32_t kNoBlock = std::numeric_limits<uint32_t>::max();
+
     BcFunction<VmConst>& function;
     // frame size before allocation
     uint8_t inheritedFrame;
-    DenseHashSet2<BcOp, BcOpHash> reachable;
-    DenseHashMap2<BcOp, Location, BcOpHash> locations;            // block-local location of each instruction
+    // Luwu: upstream keys what it knows about each instruction by BcOp in hash tables. Runtime inlining builds these for every call it
+    // inlines, so `locations`, `uses`, `projections` and `fixed` are indexed by instruction.
+    std::vector<Location> locations;                             // block-local location of each instruction
     std::vector<std::vector<uint32_t>> barriers;                 // layout barrier positions in each block
-    DenseHashMap2<BcOp, std::vector<Use>, BcOpHash> uses;         // uses of each instruction result
-    DenseHashMap2<BcOp, std::vector<BcOp>, BcOpHash> projections; // projections produced by each instruction
-    DenseHashSet2<BcOp, BcOpHash> fixed;                          // instructions retaining their inherited slots
+    std::vector<std::vector<Use>> uses;                          // uses of each instruction result
+    std::vector<std::vector<BcOp>> projections;                  // projections produced by each instruction
+    std::vector<bool> fixed;                                     // instructions retaining their inherited slots
     std::bitset<256> identitySlots;                              // slots referenced directly by vm register operands
     std::bitset<256> reservedSlots;                              // inherited slots excluded from reassignment
     std::vector<Interval> intervals;                             // movable single-block live intervals
@@ -125,7 +130,11 @@ struct SlotAllocator
     explicit SlotAllocator(BcFunction<VmConst>& function)
         : function(function)
         , inheritedFrame(function.maxstacksize)
+        , locations(function.instructions.size(), Location{kNoBlock, 0})
         , barriers(function.blocks.size())
+        , uses(function.instructions.size())
+        , projections(function.instructions.size())
+        , fixed(function.instructions.size())
         , assignedSlots(function.instructions.size(), kUnassignedSlot)
     {
     }
@@ -154,9 +163,49 @@ struct SlotAllocator
                (instr.op == LOP_RETURN && immediate(instr, 0) == -1) || (instr.op == LOP_SETLIST && immediate(instr, 1) == -1);
     }
 
+    // whether finding the slot of this value means looking at the operands of a phi
+    bool slotNeedsSearch(BcOp op) const
+    {
+        return op.kind == BcOpKind::Phi && function.regs.find(op) == function.regs.end();
+    }
+
+    // the slot of a value that doesn't need a search
+    std::optional<uint16_t> ownSlot(BcOp op) const
+    {
+        if (op.kind == BcOpKind::VmReg)
+            return op.index < inheritedFrame ? std::optional<uint16_t>(uint16_t(op.index)) : std::nullopt;
+
+        if (op.kind == BcOpKind::Proj)
+        {
+            // projections are encoded as offsets from their producer's base slot
+            const BcProj& projection = function.projOp(op);
+            if (projection.op.kind != BcOpKind::Inst)
+                return std::nullopt;
+
+            auto it = function.regs.find(projection.op);
+            if (it == function.regs.end() || it->second + projection.index >= inheritedFrame)
+                return std::nullopt;
+
+            return uint16_t(it->second + projection.index);
+        }
+
+        if (op.kind != BcOpKind::Inst && op.kind != BcOpKind::Phi)
+            return std::nullopt;
+
+        auto it = function.regs.find(op);
+        if (it == function.regs.end())
+            return std::nullopt;
+
+        return it->second < inheritedFrame ? std::optional<uint16_t>(it->second) : std::nullopt;
+    }
+
     // resolves a value through the inherited serializer slot mapping
     std::optional<uint16_t> inheritedSlot(BcOp op) const
     {
+        // the search allocates, and almost every value has a slot of its own
+        if (!slotNeedsSearch(op))
+            return ownSlot(op);
+
         std::vector<BcOp> pending{op};
         DenseHashSet2<BcOp, BcOpHash> visited;
 
@@ -171,37 +220,20 @@ struct SlotAllocator
                 continue;
             visited.insert(current);
 
-            if (current.kind == BcOpKind::VmReg)
-                return current.index < inheritedFrame ? std::optional<uint16_t>(uint16_t(current.index)) : std::nullopt;
-
-            if (current.kind == BcOpKind::Proj)
+            if (slotNeedsSearch(current))
             {
-                // projections are encoded as offsets from their producer's base slot
-                const BcProj& projection = function.projOp(current);
-                if (projection.op.kind != BcOpKind::Inst)
-                    return std::nullopt;
-
-                auto it = function.regs.find(projection.op);
-                if (it == function.regs.end() || it->second + projection.index >= inheritedFrame)
-                    return std::nullopt;
-
-                return uint16_t(it->second + projection.index);
+                // reverse insertion preserves the recursive implementation's first-resolvable-operand order
+                const BcOps& operands = function.phiOp(current).ops;
+                for (size_t operandIndex = operands.size(); operandIndex > 0; --operandIndex)
+                    pending.push_back(operands[operandIndex - 1]);
+                continue;
             }
 
-            if (current.kind != BcOpKind::Inst && current.kind != BcOpKind::Phi)
-                continue;
-
-            auto it = function.regs.find(current);
-            if (it != function.regs.end())
-                return it->second < inheritedFrame ? std::optional<uint16_t>(it->second) : std::nullopt;
-
-            if (current.kind != BcOpKind::Phi)
-                return std::nullopt;
-
-            // reverse insertion preserves the recursive implementation's first-resolvable-operand order
-            const BcOps& operands = function.phiOp(current).ops;
-            for (size_t operandIndex = operands.size(); operandIndex > 0; --operandIndex)
-                pending.push_back(operands[operandIndex - 1]);
+            // the first value with a register, a projection or a slot decides, even when its slot is outside the frame
+            const bool holdsSlot = current.kind == BcOpKind::VmReg || current.kind == BcOpKind::Proj || current.kind == BcOpKind::Inst ||
+                                   current.kind == BcOpKind::Phi;
+            if (holdsSlot)
+                return ownSlot(current);
         }
 
         return std::nullopt;
@@ -225,12 +257,12 @@ struct SlotAllocator
     void makeFixed(BcOp value)
     {
         if (value.kind == BcOpKind::Inst)
-            fixed.insert(value);
+            fixed[value.index] = true;
         else if (value.kind == BcOpKind::Proj)
         {
             BcOp producer = function.projOp(value).op;
             if (producer.kind == BcOpKind::Inst)
-                fixed.insert(producer);
+                fixed[producer.index] = true;
         }
     }
 
@@ -240,9 +272,8 @@ struct SlotAllocator
         // layout-sensitive instructions keep their results, projections, and operands in place
         makeFixed(instructionOp);
         reserve(instructionOp);
-        if (const std::vector<BcOp>* instructionProjections = projections.find(instructionOp))
-            for (BcOp projection : *instructionProjections)
-                reserve(projection);
+        for (BcOp projection : projections[instructionOp.index])
+            reserve(projection);
         for (BcOp operand : instruction.ops)
         {
             makeFixed(operand);
@@ -328,8 +359,8 @@ struct SlotAllocator
                 return false;
 
             BcOp projectionOp{BcOpKind::Proj, projectionIndex};
-            projections[projection.op].push_back(projectionOp);
-            fixed.insert(projection.op);
+            projections[projection.op.index].push_back(projectionOp);
+            fixed[projection.op.index] = true;
         }
 
         return true;
@@ -370,12 +401,11 @@ struct SlotAllocator
                 if (instructionOp.kind != BcOpKind::Inst)
                     return false;
 
-                reachable.insert(instructionOp);
-                locations[instructionOp] = {blockIndex, position++};
+                locations[instructionOp.index] = {blockIndex, position++};
 
                 // positions are doubled later so definitions sort after uses at one instruction
                 if (isLayoutBarrier(function.instOp(instructionOp).op))
-                    barriers[blockIndex].push_back(locations[instructionOp].position * 2);
+                    barriers[blockIndex].push_back(locations[instructionOp.index].position * 2);
             }
         }
 
@@ -394,8 +424,8 @@ struct SlotAllocator
             for (BcOp instructionOp : block.ops)
             {
                 const BcInst& instruction = function.instOp(instructionOp);
-                const Location* location = locations.find(instructionOp);
-                LUAU_ASSERT(location);
+                const Location& location = locations[instructionOp.index];
+                LUAU_ASSERT(location.block != kNoBlock);
 
                 bool barrier = isLayoutBarrier(instruction.op);
                 if (barrier)
@@ -412,14 +442,14 @@ struct SlotAllocator
                 {
                     if (operand.kind == BcOpKind::Inst)
                     {
-                        uses[operand].push_back({blockIndex, location->position, barrier || openSequence});
+                        uses[operand.index].push_back({blockIndex, location.position, barrier || openSequence});
                     }
                     else if (operand.kind == BcOpKind::Proj)
                     {
                         BcOp producer = function.projOp(operand).op;
 
                         if (producer.kind == BcOpKind::Inst)
-                            uses[producer].push_back({blockIndex, location->position, true});
+                            uses[producer.index].push_back({blockIndex, location.position, true});
                     }
                     else if (operand.kind == BcOpKind::VmReg)
                     {
@@ -460,7 +490,8 @@ struct SlotAllocator
         for (uint32_t instructionIndex = 0; instructionIndex < function.instructions.size(); ++instructionIndex)
         {
             BcOp instructionOp{BcOpKind::Inst, instructionIndex};
-            if (!reachable.contains(instructionOp))
+            const Location& location = locations[instructionIndex];
+            if (location.block == kNoBlock)
                 continue;
 
             std::optional<uint16_t> slot = inheritedSlot(instructionOp);
@@ -468,33 +499,28 @@ struct SlotAllocator
                 continue;
 
             if (identitySlots[*slot])
-                fixed.insert(instructionOp);
+                fixed[instructionIndex] = true;
 
-            const Location* location = locations.find(instructionOp);
-            LUAU_ASSERT(location);
-            uint32_t block = location->block;
+            uint32_t block = location.block;
 
             // uses occupy even positions and definitions occupy the following odd positions
-            uint32_t start = location->position * 2 + 1;
+            uint32_t start = location.position * 2 + 1;
             uint32_t finish = start;
-            if (const std::vector<Use>* instructionUses = uses.find(instructionOp))
+            for (const Use& use : uses[instructionIndex])
             {
-                for (const Use& use : *instructionUses)
-                {
-                    uint32_t usePosition = use.position * 2;
-                    // only complete, forward, barrier-free single-block lifetimes can move
-                    if (use.block != block || usePosition < start || use.barrier)
-                        fixed.insert(instructionOp);
+                uint32_t usePosition = use.position * 2;
+                // only complete, forward, barrier-free single-block lifetimes can move
+                if (use.block != block || usePosition < start || use.barrier)
+                    fixed[instructionIndex] = true;
 
-                    finish = std::max(finish, usePosition);
-                }
+                finish = std::max(finish, usePosition);
             }
             const std::vector<uint32_t>& blockBarriers = barriers[block];
             auto nextBarrier = std::upper_bound(blockBarriers.begin(), blockBarriers.end(), start);
             if (nextBarrier != blockBarriers.end() && *nextBarrier < finish)
-                fixed.insert(instructionOp);
+                fixed[instructionIndex] = true;
 
-            if (fixed.contains(instructionOp))
+            if (fixed[instructionIndex])
                 reserve(*slot);
             else
                 intervals.push_back({instructionOp, block, start, finish, *slot});
@@ -556,7 +582,7 @@ struct SlotAllocator
         {
             BcOp instructionOp{BcOpKind::Inst, instructionIndex};
             const BcInst& instruction = function.instructions[instructionIndex];
-            if (reachable.contains(instructionOp) && isFastCall(instruction.op))
+            if (locations[instructionIndex].block != kNoBlock && isFastCall(instruction.op))
                 fastCallBlocks.insert(instruction.block);
         }
 
@@ -566,7 +592,7 @@ struct SlotAllocator
             BcOp instructionOp{BcOpKind::Inst, instructionIndex};
             const BcInst& instruction = function.instructions[instructionIndex];
             // fastcall skips encode bytecode distances, so moves in those blocks remain until offset patching is supported
-            if (!reachable.contains(instructionOp) || fastCallBlocks.contains(instruction.block) || instruction.op != LOP_MOVE ||
+            if (locations[instructionIndex].block == kNoBlock || fastCallBlocks.contains(instruction.block) || instruction.op != LOP_MOVE ||
                 instruction.ops.empty())
                 continue;
 
@@ -618,8 +644,8 @@ struct SlotAllocator
 
         BcOp moveOp = producer.uses[0];
         const BcInst& move = function.instOp(moveOp);
-        const Location* moveLocation = locations.find(moveOp);
-        if (move.op != LOP_MOVE || !moveLocation || moveLocation->block != interval.block || moveLocation->position * 2 != interval.start + 1)
+        const Location& moveLocation = locations[moveOp.index];
+        if (move.op != LOP_MOVE || moveLocation.block != interval.block || moveLocation.position * 2 != interval.start + 1)
             return std::nullopt;
 
         return inheritedSlot(moveOp);
