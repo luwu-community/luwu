@@ -2023,6 +2023,8 @@ void ConstraintGenerator::prototypeClass(
     DenseHashMap<AstName, TypeId> valueMetamethodTypes{AstName{""}};
     // Luwu Traits (rfcs/classes/traits.md): a trait's members only implementing classes' values read (TraitInfo::classesOnlyProps)
     ExternType::Props classesOnlyProps;
+    // Luwu Traits (rfcs/classes/traits.md): a trait's metamethods implementing classes' values use (TraitInfo::classValueMetamethods)
+    TableType::Props classValueMetamethods;
     // Luwu Traits (rfcs/classes/traits.md): a trait's members the traits needing it get (TraitInfo::forTraitsProps). A copy
     // is the needing trait's value's, read but not written through it.
     ExternType::Props forTraitsProps;
@@ -2156,7 +2158,7 @@ void ConstraintGenerator::prototypeClass(
                 [&](const AstClassMethod& method)
                 {
                     // Luwu Traits (rfcs/classes/traits.md): the value's own metamethod is in the class value's metatable
-                    if (isValueMetamethod(method))
+                    if (isValueMetamethod(method, classDecl->isTrait))
                     {
                         if (!method.qualifiedTrait)
                             valueMetamethodTypes.try_insert(method.functionName, arena->addType(BlockedType{}));
@@ -2225,8 +2227,20 @@ void ConstraintGenerator::prototypeClass(
                     // The RFC also requires that it is a syntax error for methods to have __ in their name whos name is not in the
                     // validClassMetamethod set.
                     // Luwu Traits (rfcs/classes/traits.md): a scoped function is on the trait's value only
+                    // Luwu Traits (rfcs/classes/traits.md): a metamethod is its objects' unless its placement leaves them out,
+                    // and also every value its placement names (valueMetamethodBits)
+                    const uint8_t valueBits = valueMetamethodBits(method);
+                    const uint8_t declaringValueBits = classDecl->isTrait ? AstClassInherit_Own : AstClassInherit_Own | AstClassInherit_Classes;
+                    if (valueBits & declaringValueBits)
+                        valueMetamethodTypes.try_insert(method.functionName, propertyType);
+                    if (classDecl->isTrait && (valueBits & AstClassInherit_Classes))
+                        classValueMetamethods[method.functionName.value] = Property::readonly(propertyType);
+
                     if (isMetamethod)
-                        instanceMetatableProps[method.functionName.value] = prop;
+                    {
+                        if (valueBits == 0 || (placementBits & AstClassInherit_Objects))
+                            instanceMetatableProps[method.functionName.value] = prop;
+                    }
                     else if (readableThroughObjects)
                         props[method.functionName.value] = prop;
                 }
@@ -2367,6 +2381,7 @@ void ConstraintGenerator::prototypeClass(
         }
 
         info.classesOnlyProps = std::move(classesOnlyProps);
+        info.classValueMetamethods = std::move(classValueMetamethods);
         info.forTraitsProps = std::move(forTraitsProps);
         recordTraitMemberReaders(classDecl, info);
         getMutable<ExternType>(classInstanceTy)->traitInfo = std::move(info);
@@ -2812,17 +2827,10 @@ void ConstraintGenerator::checkQualifiedField(const ScopePtr& scope, AstStatClas
     // Luwu Traits (rfcs/classes/traits.md): the class spells the field's placement: `Animal.x = v` for one in each object,
     // `shared Animal.x = v` and `static Animal.x = v` for one on the class
     AstClassMemberPlacement placement = AstClassMemberPlacement::Shared;
-    const char* requirement = "shared";
     if (info && info->scopedObjectFields.count(name))
-    {
         placement = AstClassMemberPlacement::Default;
-        requirement = "a field of each object";
-    }
     else if (info && info->scopedStatics.count(name))
-    {
         placement = AstClassMemberPlacement::Static;
-        requirement = "static";
-    }
 
     if (info && !info->scopedFields.count(name))
     {
@@ -2833,23 +2841,10 @@ void ConstraintGenerator::checkQualifiedField(const ScopePtr& scope, AstStatClas
         reportError(prop.nameLocation, GenericError{format("'%s' is final in trait '%s' and can't be overridden", name, traitType->name.c_str())});
     }
     else if (info && classMemberPlacementIn(cls->isTrait, prop.placement) != placement)
-    {
-        const char* traitName = traitType->name.c_str();
-        const char* modifier = toString(placement);
-        std::string message = format(
-            "'%s.%s' must be %s for '%s' to implement '%s': write '%s%s%s.%s = value'",
-            traitName,
-            name,
-            requirement,
-            cls->declaredName(),
-            traitName,
-            modifier ? modifier : "",
-            modifier ? " " : "",
-            traitName,
-            name
+        reportError(
+            prop.placementLocation ? *prop.placementLocation : prop.nameLocation,
+            ScopedFieldPlacement{traitType->name, name, cls->declaredName(), placement}
         );
-        reportError(prop.placementLocation ? *prop.placementLocation : prop.nameLocation, GenericError{message});
-    }
 
     std::optional<TypeId> annotated = prop.ty ? std::optional<TypeId>{resolveType(scope, prop.ty, false)} : std::nullopt;
     std::optional<TypeId> target = annotated ? annotated : expected;
@@ -5150,7 +5145,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     }
 
                     DenseHashMap<AstName, TypeId>* types = &classDeclRecord->valueMetamethodTypes;
-                    if (!isValueMetamethod(method))
+                    if (!isValueMetamethod(method, statClass->isTrait))
                         types = &memberTypesFor(
                             isClassOnlyPlacement(classPlacementBits(method)),
                             method.scopedLocation.has_value(),

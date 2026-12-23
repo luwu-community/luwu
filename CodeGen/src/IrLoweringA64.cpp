@@ -327,16 +327,16 @@ static void emitClassMemberAuthA64(
     RegisterA64 owner = regs.allocTemp(KindA64::x);
     RegisterA64 flagw = regs.allocTemp(KindA64::w);
 
-    // flag = the low byte of classReg->memberflags[slot], whose entries are 16 bits
+    // flag = the low byte of classReg->memberflags[slot], whose entries are 32 bits
     build.ldr(owner, mem(classReg, offsetof(LuauClass, memberflags)));
-    build.add(owner, owner, slotReg, 1);
+    build.add(owner, owner, slotReg, 2);
 
     RegisterA64 maskw = regs.allocTemp(KindA64::w);
 
     // a read through the class value needs a placement with `own` or `classes` (bits 8 and 9, a valid logical immediate)
     if (classValueRead)
     {
-        build.ldrh(flagw, mem(owner, 0));
+        build.ldr(flagw, mem(owner, 0));
         build.tst(flagw, uint32_t(LBC_CLASSMEMBER_ONVALUE));
         build.b(ConditionA64::Equal, mismatch);
     }
@@ -3177,10 +3177,10 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.ldrb(tempw, mem(classReg, offsetof(LuauClass, hascustominit)));
         build.cbz(tempw, constructible);
 
-        // the low byte of memberflags[initoffset], whose entries are 16 bits
+        // the low byte of memberflags[initoffset], whose entries are 32 bits
         build.ldr(tempx, mem(classReg, offsetof(LuauClass, memberflags)));
         build.ldr(tempw, mem(classReg, offsetof(LuauClass, initoffset)));
-        build.add(tempx, tempx, castReg(KindA64::x, tempw), 1);
+        build.add(tempx, tempx, castReg(KindA64::x, tempw), 2);
         build.ldrb(tempw, mem(tempx, 0));
         build.tst(tempw, uint32_t(LBC_CLASSMEMBER_PRIVATE));
         build.b(ConditionA64::Equal, constructible);

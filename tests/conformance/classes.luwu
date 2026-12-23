@@ -246,10 +246,10 @@ class Secret
         return Secret { cb = function() return s end }
     end
 
-    function __concat(lhs, rhs)
+    function __concat(self, rhs)
         return Secret {
             cb = function ()
-                return lhs:render() .. rhs:render()
+                return self:render() .. rhs:render()
             end
         }
     end
