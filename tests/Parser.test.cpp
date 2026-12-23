@@ -7915,6 +7915,13 @@ return foo
     CHECK_EQ(result.errors[1].getLocation(), Location(Position(5, 17), Position(5, 23)));
 }
 
+TEST_CASE("parenthesized_value_list_fixes")
+{
+    checkParseFix("Replace '(1, 2)' with '1, 2'", "local function f() return (1, 2) end", "local function f() return 1, 2 end");
+    checkParseFix("Replace '(1, 2)' with '1, 2'", "local a, b = (1, 2)", "local a, b = 1, 2");
+    checkParseFix("Replace '(1, 2)' with '{1, 2}'", "local pair = (1, 2)", "local pair = {1, 2}");
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "typing_a_parenthesized_return_list")
 {
     const char* before = "local function foo(): (boolean, string)\n    if math.random() > 0.5 then\n        ";

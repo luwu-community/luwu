@@ -4904,14 +4904,28 @@ AstExpr* Parser::parseParenthesizedValueList(Position start, AstExpr* first)
         values.push_back(parseExpr());
     }
 
-    if (lexer.current().type == ')')
+    bool closed = lexer.current().type == ')';
+    if (closed)
         nextLexeme();
 
     Location location(start, lexer.previousLocation().end);
-    if (start == returnValueParen)
-        return reportExprError(location, copy(values), "Remove the parentheses to return several values");
+    std::string list = closed ? sourceAt(Location(Position(start.line, start.column + 1), lexer.previousLocation().begin)) : "";
 
-    return reportExprError(location, copy(values), "Remove the parentheses to use several values, or write '{ ... }' to make a table");
+    if (start == returnValueParen)
+    {
+        AstExpr* node = reportExprError(location, copy(values), "Remove the parentheses to return several values");
+        if (closed)
+            addEditToReported(location, location, list);
+        return node;
+    }
+
+    AstExpr* node = reportExprError(location, copy(values), "Remove the parentheses to use several values, or write '{ ... }' to make a table");
+    if (closed)
+    {
+        addEditToReported(location, location, list);
+        addEditToReported(location, location, "{" + list + "}");
+    }
+    return node;
 }
 
 // primaryexp -> prefixexp { `.' NAME | `[' exp `]' | `:' NAME funcargs | funcargs }
