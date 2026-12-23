@@ -211,7 +211,7 @@ static int classmember_get(lua_State* L)
     uint32_t offset = uint32_t(nvalue(&fields[kMemberOffset]));
     if (offset < owner->numberofinstancemembers)
     {
-        // an `Err` writes its module and traceback when they are first read
+        // The `module` and `traceback` of an `Err` hold raw stack frames until this call turns them into text.
         luaR_writeerrorigin(L, objectvalue(object));
         luaA_pushvalue(L, &luaR_members(objectvalue(object))[offset]);
     }
@@ -461,7 +461,7 @@ static void pushnewclassmember(lua_State* L, LuauClass* cls, uint32_t offset, Lu
         info.value = &cls->staticmembers[offset - cls->numberofinstancemembers];
     else if (object)
     {
-        // an `Err` writes its module and traceback when they are first read
+        // The `module` and `traceback` of an `Err` hold raw stack frames until this call turns them into text.
         luaR_writeerrorigin(L, object);
         info.value = &luaR_members(object)[offset];
     }
