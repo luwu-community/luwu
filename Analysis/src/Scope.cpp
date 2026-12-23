@@ -109,12 +109,16 @@ std::optional<TypeId> Scope::lookupRValueRefinementType(DefId def) const
     return std::nullopt;
 }
 
-const Scope::PropertyTests* Scope::lookupPropertyTests(DefId def) const
+std::shared_ptr<const Scope::PropertyTest> Scope::lookupPropertyTest(DefId def, const std::string& path) const
 {
     for (const Scope* current = this; current; current = current->parent.get())
     {
-        if (const PropertyTests* tests = current->propertyTests.find(def))
-            return tests;
+        const PropertyTests* tests = current->propertyTests.find(def);
+        if (!tests)
+            continue;
+
+        if (auto test = tests->find(path); test != tests->end())
+            return test->second;
     }
     return nullptr;
 }
@@ -428,8 +432,12 @@ void Scope::inheritRefinements(const ScopePtr& childScope)
     }
 
     // Luwu: refinements a guard leaves behind (`if not h.enc then return end`) keep what their property tests were
-    for (const auto& [k, tests] : childScope->propertyTests)
-        propertyTests[k] = tests;
+    for (const auto& [k, childTests] : childScope->propertyTests)
+    {
+        PropertyTests& tests = propertyTests[k];
+        for (const auto& [path, test] : childTests)
+            tests[path] = test;
+    }
     for (const auto& [k, base] : childScope->propertyRefinementBases)
         propertyRefinementBases[k] = base;
 }
