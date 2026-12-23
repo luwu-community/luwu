@@ -21,6 +21,8 @@ LUAU_FASTFLAG(LuauHigherOrderGenericInference)
 LUAU_FASTFLAG(LuauSubtypingMissingPropertiesAsNil)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuDestructuring)
+LUAU_FASTFLAG(DebugLuwuTags)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuauBidirectionalInferenceVariadics)
@@ -11284,6 +11286,602 @@ TEST_CASE_FIXTURE(ClassesFixture, "reflected_operators_are_typed_without_cascade
 {
     const char* before = "class V(public x: number)\n    public function __rmul(self, other: number): V\n        return V(other * self.x)\n    end\nend\n";
     checkTypewriting(*this, before, "local scaled = 3 * V(2)", "\nlocal unrelated = 1\nprint(unrelated)\n");
+}
+
+// Luwu Tags (rfcs/tags.md): a tag is a class type, and a tag without a field names its one value
+TEST_CASE_FIXTURE(ClassesFixture, "tags_are_class_types")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+        tag Continue
+        tag class Wins(count: number) end
+        tag class Meters(value: number)
+            function add(self, other: Meters): Meters
+                return Meters(self.value + other.value)
+            end
+        end
+
+        local c: Continue = Continue
+        local w = Wins(4)
+        local n: number = w.count
+        local m = Meters(1):add(Meters(2))
+        local same: boolean = c == Continue and w == Wins(4) and m == Meters(3)
+        print(c, n, same)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Wins", toString(requireType("w")));
+    CHECK_EQ("Meters", toString(requireType("m")));
+}
+
+// Luwu Tags (rfcs/tags.md): calling a tag class with `__wrap` takes `__wrap`'s arguments, and `__wrap` returns the field
+TEST_CASE_FIXTURE(ClassesFixture, "tag_classes_construct_through_wrap")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+        tag class Celsius
+            value: number
+
+            function __wrap(degrees: number): number
+                return degrees
+            end
+        end
+
+        local c = Celsius(21.47)
+        local v: number = c.value
+        local bad = Celsius("hot")
+
+        tag class Named
+            value: number
+
+            function __wrap(text: string): string
+                return text
+            end
+        end
+        print(c, v, bad, Named)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ("Celsius", toString(requireType("c")));
+    // the argument `__wrap` doesn't take
+    CHECK_EQ(result.errors[0].location.begin.line, 11);
+    // the value `__wrap` returns doesn't fit the field
+    CHECK_EQ(result.errors[1].location.begin.line, 16);
+}
+
+// Luwu Tags (rfcs/tags.md): a singleton tag declared in a function is a const local whose type is the tag
+TEST_CASE_FIXTURE(ClassesFixture, "tags_declared_in_functions")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+        local function pick(flag: boolean)
+            tag Yes, No
+            local answer: Yes | No = if flag then Yes else No
+            return answer
+        end
+
+        local picked = pick(true)
+        local bad: number = picked
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 8);
+}
+
+// Luwu Tags (rfcs/tags.md): the `Some` of `tag Some(value: T)` makes tags. It's a tag itself instead of a class.
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_tag_with_one_value_is_not_a_class")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true}, {FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuTraits, true}, {FFlag::LuwuGenericNominals, true}};
+
+    CheckResult result = check(R"(
+        tag Some<T>(value: T)
+        local constructor: tag = Some
+        local made = Some(1)
+        local back = class.of(made)
+
+        local function pick(value: unknown)
+            if class.isinstance(value, Some) then
+                local some = value
+            end
+        end
+
+        local bad: class = Some
+        local swapped: Some<number> = Some
+        local field = Some.value
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK_EQ("Some<number>", toString(requireType("made")));
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 12);
+    CHECK(get<TypeMismatch>(result.errors[1]));
+    CHECK_EQ(result.errors[1].location.begin.line, 13);
+    CHECK(get<UnknownProperty>(result.errors[2]));
+    CHECK_EQ(result.errors[2].location.begin.line, 14);
+}
+
+// Luwu Tags (rfcs/tags.md): a tag declared in a function is new in each call. A value that isn't this call's tag can
+// still be another call's.
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_failed_check_rules_out_only_tags_made_once")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true}, {FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuTraits, true}};
+
+    CheckResult result = check(R"(
+        tag Top(v: number)
+        tag Other
+        local function outside(value: Top | Other)
+            if class.isinstance(value, Top) then
+                local yes = value
+            else
+                local no = value
+            end
+        end
+        local function inside()
+            tag In(v: number)
+            tag Rest
+            return function(value: In | Rest)
+                if class.isinstance(value, In) then
+                    local yes = value
+                else
+                    local no = value
+                end
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Top", toString(requireTypeAtPosition({5, 28})));
+    CHECK_EQ("Other", toString(requireTypeAtPosition({7, 27})));
+    CHECK_EQ("In", toString(requireTypeAtPosition({15, 32})));
+    CHECK_EQ("In | Rest", toString(requireTypeAtPosition({17, 31})));
+}
+
+// Luwu Tags (rfcs/tags.md): a `tag` can be any declaration. A value that fails the check can still have any of its types.
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_failed_check_for_an_unknown_tag_rules_out_nothing")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true}, {FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuTraits, true}};
+
+    CheckResult result = check(R"(
+        tag Top(v: number)
+        tag Other
+        local function f(value: Top | Other, kind: tag)
+            if class.isinstance(value, Other) then
+                return
+            end
+            local top = value
+            if class.isinstance(value, kind) then
+                return
+            end
+            local still = value
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Top", toString(requireTypeAtPosition({7, 26})));
+    CHECK_EQ("Top", toString(requireTypeAtPosition({11, 28})));
+}
+
+// Luwu Tags (rfcs/tags.md): what a tag class makes is a tag, and no error or help calls it an object
+TEST_CASE_FIXTURE(BuiltinsFixture, "errors_call_what_a_tag_class_makes_a_tag")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true}, {FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuTraits, true}};
+
+    CheckResult result = check(R"(
+        tag class Wins(count: number)
+            shared label = "l"
+        end
+        local wins = Wins(3)
+        local field = Wins.count
+        local swapped: Wins = Wins
+        local function take(c: class<Wins>) end
+        take(wins)
+        local same = wins == Wins
+        wins.label = "z"
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(5, result);
+    for (const TypeError& error : result.errors)
+    {
+        std::string message = toString(error, TypeErrorToStringOptions{getFrontend().fileResolver});
+        CHECK_MESSAGE(message.find("tag") != std::string::npos, message);
+        CHECK_MESSAGE(message.find("object") == std::string::npos, message);
+    }
+
+    CheckResult comparison = check(R"(
+        tag class Wins(count: number) end
+        local wins = Wins(3)
+        local never = type(wins) == "object"
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, comparison);
+    CHECK(toString(comparison.errors[0]).find("a tag made by 'Wins'") != std::string::npos);
+}
+
+// Luwu Tags (rfcs/tags.md): a default is typed where the tag is declared. It can read the parameters and the tag itself.
+TEST_CASE_FIXTURE(ClassesFixture, "tag_defaults_see_the_function_around_them")
+{
+    ScopedFastFlag flags[] = {{FFlag::DebugLuwuTags, true}, {FFlag::LuwuDefaultArguments, true}};
+
+    CheckResult result = check(R"(
+        local function f(limit: number, name: string)
+            tag Fits(value: number = limit + 1)
+            tag Next(value: unknown = Next)
+            tag Bad(value: number = name)
+            return Fits(), Next(), Bad()
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 4);
+}
+
+// Luwu Tags (rfcs/tags.md): the error the compiler raises, in every mode that checks the module
+TEST_CASE_FIXTURE(ClassesFixture, "comparing_with_another_calls_tag_is_an_error")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    const std::string source = R"(
+        local function walk(n: number): unknown
+            tag Done
+            if n == 0 then
+                return Done
+            end
+            return walk(n - 1) == Done
+        end
+    )";
+
+    for (Mode mode : {Mode::Strict, Mode::Nonstrict})
+    {
+        CheckResult result = check(mode, source);
+        LUAU_REQUIRE_ERROR_COUNT(1, result);
+        const UnsharedTagComparison* comparison = get<UnsharedTagComparison>(result.errors[0]);
+        REQUIRE(comparison);
+        CHECK_EQ(comparison->problem.tag, "Done");
+        CHECK_EQ(comparison->problem.function, "walk");
+        CHECK_EQ(result.errors[0].location.begin.line, 6);
+    }
+}
+
+// Luwu Tags (rfcs/tags.md): `tag Wins(count: number)` types its one field, in a function too
+TEST_CASE_FIXTURE(ClassesFixture, "tags_with_one_value_type_their_field")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuDefaultArguments, true},
+    };
+
+    CheckResult result = check(R"(
+        tag Wins(count: number)
+        class Status
+            tag Start(date: number)
+        end
+        local w = Wins(4)
+        local n: number = w.count
+        local d: number = Status.Start(1).date
+
+        local function pick(flag: boolean)
+            tag Found(at: number = 0)
+            tag Missing(why: string)
+            local answer: Found | Missing = if flag then Found(1) else Missing("x")
+            local again = Found()
+            local at: number = again.at
+            return answer, Found, at
+        end
+
+        local picked, Found = pick(true)
+        local other = Found(2)
+        local bad: number = picked
+        local worse = Found("x")
+        local worst = Wins("x")
+        print(n, d, other, bad, worse, worst)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK_EQ("Wins", toString(requireType("w")));
+    CHECK_EQ("Found", toString(requireType("other")));
+    for (size_t i = 0; i < 3; i++)
+    {
+        CHECK(get<TypeMismatch>(result.errors[i]));
+        CHECK_EQ(result.errors[i].location.begin.line, 20 + i);
+    }
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "tag_shorthand_is_typed_without_cascades")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuDefaultArguments, true},
+    };
+
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+
+    const char* after = "\nlocal unrelated = 1\nprint(unrelated)\n";
+    checkTypewriting(*this, "", "tag Wins(count: number)\nprint(Wins(4).count)", after);
+    checkTypewriting(
+        *this, "local function f()\n", "    tag Step(n: number = 1)\n    return Step(2)", "\nend\nprint(f())\nlocal unrelated = 1\nprint(unrelated)\n"
+    );
+    checkTypewriting(
+        *this,
+        "enum Status\n    tag Idle\n",
+        "    tag Start(date: number)",
+        "\n    tag Stop(date: number)\n    function show(self) return 1 end\nend\nprint(Status.Stop(1), Status.Idle)\n"
+    );
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "tags_nest_in_class_bodies")
+{
+    ScopedFastFlag flags[] = {{FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuNestedDeclarations, true}, {FFlag::LuwuGenericNominals, true}};
+
+    CheckResult result = check(R"(
+        class Status
+            tag class Start(date: number) end
+            tag InProgress
+        end
+
+        local s: Status.Start = Status.Start(1)
+        local p: Status.InProgress = Status.InProgress
+        local d: number = s.date
+        local bad: string = Status.Start(2).date
+        print(s, p, d, bad)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 9);
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "tags_are_constant_and_field_less_ones_are_not_callable")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+        tag Continue
+        tag class Wins(count: number) end
+        tag class Meters(value: number)
+            function grow(self)
+                self.value += 1
+            end
+        end
+
+        local bad = Continue()
+        local w = Wins(4)
+        w.count = 5
+        print(bad)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK(get<ConstPropertyAssignment>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 5);
+    CHECK(get<CannotCallNonFunction>(result.errors[1]));
+    CHECK_EQ(result.errors[1].location.begin.line, 9);
+    CHECK(get<ConstPropertyAssignment>(result.errors[2]));
+    CHECK_EQ(result.errors[2].location.begin.line, 11);
+}
+
+// Luwu Tags (rfcs/tags.md): every tag has the type `tag`, and `typeof` tells tags and objects apart
+TEST_CASE_FIXTURE(ClassesFixture, "tags_have_the_tag_type")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+        tag Continue
+        tag class Wins(count: number) end
+        class Cat(public name: string) end
+
+        local function describe(value: tag): string
+            return tostring(value)
+        end
+        describe(Continue)
+        describe(Wins(4))
+        describe(Cat("Nanuk"))
+
+        local function split(value: Wins | Cat | string)
+            if typeof(value) == "tag" then
+                local symbolic = value
+            elseif typeof(value) == "object" then
+                local cat = value
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 10);
+    CHECK_EQ("Wins", toString(requireTypeAtPosition({14, 34})));
+    CHECK_EQ("Cat", toString(requireTypeAtPosition({16, 29})));
+
+    const char* before = "tag class Wins(count: number) end\n";
+    checkTypewriting(*this, before, "local value: tag = Wins(4)\nprint(value)", "\nlocal unrelated = 1\nprint(unrelated)\n");
+}
+
+// Luwu Tags (rfcs/tags.md): tags and objects are both made by classes, so a tag class implements traits, and
+// `class.isinstance` and `class.of` narrow tags as they do objects
+TEST_CASE_FIXTURE(ClassesFixture, "tags_get_what_classes_give_objects")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    CheckResult result = check(R"(
+        trait Scored
+            expect function score(self): number
+        end
+        tag class Wins(count: number) implements Scored
+            function score(self): number
+                return self.count
+            end
+        end
+        class Cat(public name: string) end
+
+        local function total(value: Scored): number
+            return value:score()
+        end
+        local points = total(Wins(3))
+
+        local function pick(value: Wins | Cat)
+            if class.isinstance(value, Wins) then
+                local wins = value
+            end
+        end
+        local made = class.of(Wins(1))
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("number", toString(requireType("points")));
+    CHECK_EQ("Wins", toString(requireTypeAtPosition({18, 29})));
+}
+
+// Luwu Tags (rfcs/tags.md): a bodyless tag is a value of the traits it implements, as an enum's variant or with `implements`
+TEST_CASE_FIXTURE(ClassesFixture, "bodyless_tags_implement_traits")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    CheckResult result = check(R"(
+        trait Named
+            function label(self): string
+                return class.name(self)
+            end
+        end
+        enum Status
+            tag Working
+            tag Done
+            function finished(self): boolean
+                return self == Status.Done
+            end
+        end
+        tag Idle implements Named
+
+        local status: Status = Status.Working
+        local finished = Status.Working:finished()
+        local named: Named = Idle
+        local label = Idle:label()
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("boolean", toString(requireType("finished")));
+    CHECK_EQ("string", toString(requireType("label")));
+    // a value typed as a trait can be equal to any object or tag implementing it, and never to another one
+    CheckResult compared = check(R"(
+        trait Shape end
+        class Square() implements Shape end
+        class Unrelated() end
+        local function same(shape: Shape, square: Square): boolean
+            return shape == square
+        end
+        local function different(square: Square, unrelated: Unrelated): boolean
+            return square == unrelated
+        end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, compared);
+    CHECK_EQ(compared.errors[0].location.begin.line, 8);
+
+    // a tag has no body to define what a trait expects, or to hold a trait's field
+    CheckResult expects = check(R"(
+        trait Scored
+            expect function score(self): number
+        end
+        tag Idle implements Scored
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, expects);
+
+    CheckResult unrelated = check(R"(
+        enum Status
+            variant tag Working
+            associated tag Note
+        end
+        local status: Status = Status.Note
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, unrelated);
+
+    const char* before = "trait Named\n    function label(self): string return \"\" end\nend\n";
+    checkTypewriting(*this, before, "tag Idle implements Named\nprint(Idle:label())", "\nlocal unrelated = 1\nprint(unrelated)\n");
+}
+
+// Luwu Tags (rfcs/tags.md): a container's `type` is an option of what describes its elements at runtime: the class
+// that makes them, a `types` value, or `class | trait | tag` when the element type isn't known
+TEST_CASE_FIXTURE(BuiltinsFixture, "collections_type_is_typed_from_the_elements")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        class Cat(public name: string) end
+        local cats = collections.Vec(Cat("Nanuk"))
+        local cattype = cats.type
+        local numbers = collections.Vec(1, 2)
+        local numbertype = numbers.type
+        local options = collections.Vec(Some(1), none)
+        local optiontype = options.type
+        local pushed = collections.VecDeque()
+        pushed:pushback("a")
+        local pushedtype = pushed.type
+        local function unknownElements<T>(items: collections.Vec<T>)
+            return items.type
+        end
+        local made = if cats.type ~= none then cats.type.value("Taz") else nil
+        local anything = collections.Vec<<unknown>>()
+        local anythingtype = anything.type
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("cattype")), "Some<Cat> | none");
+    // `types.number` and the rest are typed by whichever `types` library is declared, the same type for every one
+    std::string numberType = toString(requireType("numbertype"));
+    CHECK(numberType.rfind("Some<", 0) == 0);
+    CHECK_EQ(toString(requireType("optiontype")), numberType);
+    CHECK_EQ(toString(requireType("pushedtype")), numberType);
+    CHECK_EQ(toString(requireType("made")), "Cat?");
+    CHECK_EQ(toString(requireType("anythingtype")), "Some<class | tag | trait> | none");
+}
+
+// Luwu Tags (rfcs/tags.md): `Some` and `Ok` values are tags, and `Err` values are objects
+TEST_CASE_FIXTURE(BuiltinsFixture, "some_and_ok_are_tags")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        local some: tag = Some(1)
+        local ok: tag = Ok("yes")
+        local err: tag = Err("no")
+        local option: Option<number> = Some(3)
+        local throughAlias: tag? = if option ~= none then option else nil
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 3);
 }
 
 TEST_SUITE_END();
