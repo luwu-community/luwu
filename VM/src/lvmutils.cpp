@@ -1027,7 +1027,7 @@ LUAU_NOINLINE int luaV_tryfuncTM(lua_State* L, StkId func, StkId argtop)
 // Luwu ok operators: whether a class or trait value tests its `__ok` with these member flags. A field counts when its
 // placement puts it on the value (`onvalue`). A function counts only when objects can't read it: one they can tests
 // objects, and gets an object as `self`.
-static bool valuereadsok(uint16_t flags, uint16_t onvalue)
+static bool valuereadsok(uint32_t flags, uint32_t onvalue)
 {
     if (flags & LBC_CLASSMEMBER_FIELD)
         return (flags & onvalue) != 0;
@@ -1075,8 +1075,8 @@ static const TValue* findclassok(lua_State* L, const TValue* v)
         return classdef->istrait ? findtraitcopyok(L, classdef, name) : luaO_nilobject;
 
     uint32_t memberoffset = uint32_t(nvalue(offset));
-    uint16_t flags = classdef->memberflags[memberoffset];
-    uint16_t onvalue = classdef->istrait ? LBC_CLASSMEMBER_OWN : LBC_CLASSMEMBER_ONVALUE;
+    uint32_t flags = classdef->memberflags[memberoffset];
+    uint32_t onvalue = classdef->istrait ? LBC_CLASSMEMBER_OWN : LBC_CLASSMEMBER_ONVALUE;
     bool readsvalue = memberoffset >= classdef->numberofinstancemembers && valuereadsok(flags, onvalue);
     if (!readsvalue)
         return luaO_nilobject;
