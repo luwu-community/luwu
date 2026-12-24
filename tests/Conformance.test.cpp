@@ -12606,6 +12606,7 @@ TEST_CASE("AstWalkCoverage")
     checkNoFactsFallbacks(fallbacks);
 }
 
+
 TEST_CASE("LuwuNoFenv")
 {
     StateRef globalState(luaL_newstate(), lua_close);
@@ -12748,37 +12749,6 @@ return loop(1000000, "inlined"), loop(1000000, "builtin"), (loop(1000000, "captu
             CHECK(lua_tonumber(L, -2) == 7);
             CHECK(lua_tonumber(L, -1) == 6);
         }
-    }
-}
-
-// Luwu proper tail calls: runs `source` at every optimization level, natively too when codegen is on, and checks that it
-// returns "OK"
-static void checkTailCallsAtEveryLevel(const char* chunkname, const std::string& source)
-{
-    for (int level = 0; level <= 2; level++)
-    {
-        INFO("optimization level " << level);
-
-        StateRef globalState(luaL_newstate(), lua_close);
-        lua_State* L = globalState.get();
-        if (codegen && luau_codegen_supported())
-            luau_codegen_create(L);
-        luaL_openlibs(L);
-
-        luwu_CompileOptions options = defaultOptions();
-        options.optimizationLevel = level;
-        size_t bytecodeSize = 0;
-        char* bytecode = luwu_compile(source.data(), source.size(), &options, &bytecodeSize);
-        int loaded = luau_load(L, chunkname, bytecode, bytecodeSize, 0);
-        free(bytecode);
-        REQUIRE(loaded == 0);
-
-        if (codegen && luau_codegen_supported())
-            luau_codegen_compile(L, -1);
-
-        int status = lua_pcall(L, 0, 1, 0);
-        REQUIRE_MESSAGE(status == LUA_OK, lua_tostring(L, -1));
-        CHECK_EQ(std::string(lua_tostring(L, -1)), "OK");
     }
 }
 
@@ -12945,6 +12915,96 @@ return caller, small, large
     CHECK(lua_tonumber(co, -1) == 7);
     CHECK(static_cast<const Closure*>(lua_topointer(L, 2))->l.p == large);
     CHECK(co->stacksize > large->maxstacksize);
+}
+
+// Luwu proper tail calls: a return of a method call on userdata with direct access runs the host's namecall handler and
+// returns its results
+TEST_CASE("ProperTailCallsToUserdataMethods")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+    };
+
+    const std::string source = R"(
+local function dot(a, b)
+    return a:Dot(b)
+end
+for i = 1, 20 do
+    assert(dot(vec2(i, 2), vec2(3, 4)) == i * 3 + 8)
+    assert(select("#", dot(vec2(i, 2), vec2(3, 4))) == 1)
+end
+return "OK"
+)";
+
+    for (bool native : {false, true})
+    {
+        if (native && !(codegen && luau_codegen_supported()))
+            continue;
+
+        INFO("native " << native);
+
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+        if (native)
+            luau_codegen_create(L);
+        luaL_openlibs(L);
+
+        nameToAtom.clear();
+        nextAtomId = 1;
+        atomToDirectSlot.clear();
+        lua_callbacks(L)->useratom = [](lua_State* L, const char* s, size_t l) -> int16_t
+        {
+            return getOrCreateAtom(std::string(s, l));
+        };
+        setupVectorHelpers(L);
+        setupUserdataHelpers(L);
+        REQUIRE(lua_registeruserdatadirectaccess(L, kTagVec2, vec2DirectIndex, vec2DirectNewindex, vec2DirectNamecall) == 1);
+
+        size_t bytecodeSize = 0;
+        char* bytecode = luau_compile(source.data(), source.size(), nullptr, &bytecodeSize);
+        int loaded = luau_load(L, "=tail_call_userdata", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loaded == 0);
+
+        if (native)
+            luau_codegen_compile(L, -1);
+
+        int status = lua_pcall(L, 0, 1, 0);
+        REQUIRE_MESSAGE(status == LUA_OK, lua_tostring(L, -1));
+        CHECK_EQ(std::string(lua_tostring(L, -1)), "OK");
+    }
+}
+
+// Luwu proper tail calls: runs `source` at every optimization level, natively too when codegen is on, and checks that it
+// returns "OK"
+static void checkTailCallsAtEveryLevel(const char* chunkname, const std::string& source)
+{
+    for (int level = 0; level <= 2; level++)
+    {
+        INFO("optimization level " << level);
+
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+        if (codegen && luau_codegen_supported())
+            luau_codegen_create(L);
+        luaL_openlibs(L);
+
+        luwu_CompileOptions options = defaultOptions();
+        options.optimizationLevel = level;
+        size_t bytecodeSize = 0;
+        char* bytecode = luwu_compile(source.data(), source.size(), &options, &bytecodeSize);
+        int loaded = luau_load(L, chunkname, bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loaded == 0);
+
+        if (codegen && luau_codegen_supported())
+            luau_codegen_compile(L, -1);
+
+        int status = lua_pcall(L, 0, 1, 0);
+        REQUIRE_MESSAGE(status == LUA_OK, lua_tostring(L, -1));
+        CHECK_EQ(std::string(lua_tostring(L, -1)), "OK");
+    }
 }
 
 // Luwu proper tail calls: a return of a fast method's call (a collection's `get`, or any method named like one) runs
@@ -13246,65 +13306,6 @@ TEST_CASE("ProperTailCallsInTryRanges")
         REQUIRE(loaded == 0);
 
         if (codegen && luau_codegen_supported())
-            luau_codegen_compile(L, -1);
-
-        int status = lua_pcall(L, 0, 1, 0);
-        REQUIRE_MESSAGE(status == LUA_OK, lua_tostring(L, -1));
-        CHECK_EQ(std::string(lua_tostring(L, -1)), "OK");
-    }
-}
-
-// Luwu proper tail calls: a return of a method call on userdata with direct access runs the host's namecall handler and
-// returns its results
-TEST_CASE("ProperTailCallsToUserdataMethods")
-{
-    ScopedFastFlag sffs[] = {
-        {FFlag::LuwuNoFenv, true},
-        {FFlag::DebugLuwuProperTailCalls, true},
-    };
-
-    const std::string source = R"(
-local function dot(a, b)
-    return a:Dot(b)
-end
-for i = 1, 20 do
-    assert(dot(vec2(i, 2), vec2(3, 4)) == i * 3 + 8)
-    assert(select("#", dot(vec2(i, 2), vec2(3, 4))) == 1)
-end
-return "OK"
-)";
-
-    for (bool native : {false, true})
-    {
-        if (native && !(codegen && luau_codegen_supported()))
-            continue;
-
-        INFO("native " << native);
-
-        StateRef globalState(luaL_newstate(), lua_close);
-        lua_State* L = globalState.get();
-        if (native)
-            luau_codegen_create(L);
-        luaL_openlibs(L);
-
-        nameToAtom.clear();
-        nextAtomId = 1;
-        atomToDirectSlot.clear();
-        lua_callbacks(L)->useratom = [](lua_State* L, const char* s, size_t l) -> int16_t
-        {
-            return getOrCreateAtom(std::string(s, l));
-        };
-        setupVectorHelpers(L);
-        setupUserdataHelpers(L);
-        REQUIRE(lua_registeruserdatadirectaccess(L, kTagVec2, vec2DirectIndex, vec2DirectNewindex, vec2DirectNamecall) == 1);
-
-        size_t bytecodeSize = 0;
-        char* bytecode = luau_compile(source.data(), source.size(), nullptr, &bytecodeSize);
-        int loaded = luau_load(L, "=tail_call_userdata", bytecode, bytecodeSize, 0);
-        free(bytecode);
-        REQUIRE(loaded == 0);
-
-        if (native)
             luau_codegen_compile(L, -1);
 
         int status = lua_pcall(L, 0, 1, 0);
