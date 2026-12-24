@@ -2186,4 +2186,24 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "oss_2634_negation_of_nontestable_type_doesnt
     CHECK(get<NormalizationTooComplex>(result.errors[0]));
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "index_type_function_reduced_after_its_error_was_reported")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        local P = {}
+        type Keys = index<typeof(P), true>
+        local function f(key: Keys, value)
+            P[key] = value
+        end
+    )");
+
+    for (const TypeError& error : result.errors)
+    {
+        if (const UninhabitedTypeFunction* uninhabited = get<UninhabitedTypeFunction>(error))
+            CHECK(get<TypeFunctionInstanceType>(follow(uninhabited->ty)));
+    }
+}
+
 TEST_SUITE_END();

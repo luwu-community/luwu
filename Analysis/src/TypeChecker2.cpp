@@ -469,6 +469,18 @@ struct InternalTypeFunctionFinder : TypeOnceVisitor
     }
 };
 
+// Luwu: a type function that couldn't be reduced can be reduced later in the check, once the types it refers to are known. Its
+// error no longer applies then, and describing it needs a type function that is gone.
+static void dropErrorsAboutReducedTypeFunctions(ErrorVec& errors)
+{
+    auto isReduced = [](const TypeError& error)
+    {
+        const UninhabitedTypeFunction* uninhabited = get<UninhabitedTypeFunction>(error);
+        return uninhabited && !get<TypeFunctionInstanceType>(follow(uninhabited->ty));
+    };
+    errors.erase(std::remove_if(errors.begin(), errors.end(), isReduced), errors.end());
+}
+
 void check(
     NotNull<BuiltinTypes> builtinTypes,
     NotNull<TypeFunctionRuntime> typeFunctionRuntime,
@@ -487,6 +499,7 @@ void check(
 
     typeChecker.visit(sourceModule.root);
     typeChecker.reportNoTypeNotes();
+    dropErrorsAboutReducedTypeFunctions(module->errors);
 
     unfreeze(module->interfaceTypes);
     copyErrors(module->errors, module->interfaceTypes, builtinTypes);
