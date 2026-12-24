@@ -12773,14 +12773,6 @@ struct Compiler
         inlineFrames.back().returnJumps.push_back(jumpLabel);
     }
 
-    // Luwu proper tail calls: whether `call` calls the global `require`. A `require` written in Luau, like mluau's, finds
-    // the requiring module by looking at the frame that called it. A tail call would replace that frame.
-    bool isRequireCall(AstExprCall* call)
-    {
-        AstExprGlobal* global = call->self ? nullptr : call->func->as<AstExprGlobal>();
-        return global && global->name == "require";
-    }
-
     void compileStatReturn(AstStatReturn* stat)
     {
         // LOP_RETURN encoding uses 255 to signal a multret
@@ -12789,7 +12781,7 @@ struct Compiler
 
         AstExprCall* tailCallExpr = stat->list.size == 1 ? stat->list.data[0]->as<AstExprCall>() : nullptr;
         if (FFlag::LuwuNoFenv && FFlag::DebugLuwuProperTailCalls && tailCallExpr && !isConstant(tailCallExpr) && !isTryResultCall(tailCallExpr) &&
-            !isRequireCall(tailCallExpr) && !valueTags.direct.contains(tailCallExpr) && inlineFrames.empty() && tryRangeDepth == 0)
+            !valueTags.direct.contains(tailCallExpr) && inlineFrames.empty() && tryRangeDepth == 0)
         {
             RegScope rs(this);
 
