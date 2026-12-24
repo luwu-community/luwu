@@ -550,4 +550,22 @@ do
   assert(clampstale(noinline(-5), 1) == 1)
 end
 
+-- a constant exponent of 0.5 gives the same results as pow
+do
+    local function powhalf(x)
+        return x ^ 0.5
+    end
+
+    for _, x in { -inf, -0, 0, inf, -4, 0.25, 2, 1e-310, nan } do
+        local expected = math.pow(x, noinline(0.5))
+        local actual = powhalf(noinline(x))
+
+        if expected ~= expected then
+            assert(actual ~= actual)
+        else
+            assert(actual == expected and 1 / actual == 1 / expected)
+        end
+    end
+end
+
 return('OK')
