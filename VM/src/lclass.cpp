@@ -304,12 +304,15 @@ void luaR_mapmembername(
         return;
     }
 
-#if defined(LUAU_ASSERTENABLED)
+    // the one of the two that objects don't read is the shadow, whichever was mapped first
     uint32_t existing = uint32_t(nvalue(slot));
-    bool existingobjectsonly = existing < numberofinstancemembers || (flags[existing] & LBC_CLASSMEMBER_ONVALUE) == 0;
-    LUAU_ASSERT(luaR_isclassonly(flags[offset]) && existingobjectsonly);
-#endif
-    luaR_mapshadow(L, staticshadows, name, offset);
+    bool objectsread = offset < numberofinstancemembers || (flags[offset] & LBC_CLASSMEMBER_OBJECTS) != 0;
+    uint32_t shadow = objectsread ? existing : offset;
+    LUAU_ASSERT(shadow >= numberofinstancemembers && (flags[shadow] & LBC_CLASSMEMBER_OBJECTS) == 0);
+
+    if (objectsread)
+        setnvalue(slot, double(offset));
+    luaR_mapshadow(L, staticshadows, name, shadow);
 }
 
 size_t luaR_classsize(const LuauClass* classdef)
@@ -3738,7 +3741,8 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
             const TValue* provider = luaH_getstr(addedhere, name);
             uint32_t flags = trait->memberflags[off];
             bool isexpected = (flags & LBC_CLASSMEMBER_EXPECTED) != 0;
-            bool providedhere = ttisclass(provider) && classvalue(provider) == trait && !isexpected;
+            // a member implementing classes don't get can share its name with an object member they do (`own x`)
+            bool providedhere = ttisclass(provider) && classvalue(provider) == trait && !isexpected && !luaR_istraitonly(flags);
             // pass 2 marks an optional function nobody defines with `false`
             bool placeholderhere = ttisboolean(provider) && isexpected && (flags & LBC_CLASSMEMBER_OPTIONAL);
             if (!providedhere && !placeholderhere)
@@ -3885,7 +3889,8 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
         {
             // a scoped member is luaR_implementqualified's
             TString* name = trait->offsettomember[off];
-            if (!name || (trait->memberflags[off] & LBC_CLASSMEMBER_EXPECTED) || luaR_isscoped(trait, off))
+            uint32_t flags = trait->memberflags[off];
+            if (!name || (flags & LBC_CLASSMEMBER_EXPECTED) || luaR_istraitonly(flags) || luaR_isscoped(trait, off))
                 continue;
 
             const TValue* provider = luaH_getstr(added[luaR_isstaticat(trait, off)], name);
