@@ -10821,8 +10821,9 @@ AstMatchArm Parser::parseMatchArmHead(AstLocal* subject)
 
     LUAU_ASSERT(!chain.empty());
     arm.condition = chain.front().expr;
-    // A `case` head's made-up clauses are only skipped by visitors in a chain (AstIfClause::fromPattern)
-    if (chain.size() > 1 || chain.front().fromPattern)
+    // A lone plain condition is `arm.condition` alone. A binding needs its clause, which holds the local's declaration.
+    // Visitors only skip a `case` head's made-up clauses in a chain (AstIfClause::fromPattern).
+    if (chain.size() > 1 || chain.front().fromPattern || chain.front().declaration)
         arm.clauses = copy(chain.data(), chain.size());
     for (const AstIfClause& clause : chain)
     {

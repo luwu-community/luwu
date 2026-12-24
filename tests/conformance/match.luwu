@@ -50,6 +50,23 @@ assert(describe(Circle(0.5)) == "other")
 assert(describe(nil) == "nil")
 assert(describe(true) == "other")
 
+-- an arm whose only clause is a `when` binding declares its local, in statement and expression arms
+local function lone_binding(v: number): string
+    match v
+    when const x = v * 2 then return `got {x}`
+    end
+    return "none"
+end
+assert(lone_binding(2) == "got 4")
+local truthy = match lone_binding(1)
+    when local x = 4 then x
+    else 0
+assert(truthy == 4)
+local falsy = match lone_binding(1)
+    when const x = false then 1
+    else 2
+assert(falsy == 2)
+
 -- an unnamed subject is evaluated once
 local calls = 0
 local function next_value()
