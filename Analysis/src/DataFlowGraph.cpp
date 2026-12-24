@@ -119,6 +119,11 @@ std::optional<Symbol> DataFlowGraph::getSymbolFromDef(const Def* def) const
     return std::nullopt;
 }
 
+bool DataFlowGraph::isAssigningRightSide(const AstExpr* right) const
+{
+    return assigningRightSides.contains(right);
+}
+
 bool DataFlowGraph::callNeverReturns(const AstExprCall* call) const
 {
     return Luau::callNeverReturns(call, neverReturningCalls);
@@ -1518,11 +1523,34 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprUnary* u)
 DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprBinary* b)
 {
     auto left = visitExpr(b->left);
-    auto right = visitExpr(b->right);
+
+    std::optional<DataFlowResult> right;
+    if (b->op == AstExprBinary::And || b->op == AstExprBinary::Or)
+    {
+        // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): the right side may not run, and a `do` in it can assign
+        const size_t doCountBefore = doCount;
+        DfgScope* rightScope = makeChildScope();
+        {
+            PushScope ps{scopeStack, rightScope};
+            right = visitExpr(b->right);
+        }
+
+        // Without a `do`, this keeps upstream's defs, where the right side's bindings (`table.freeze(t)`) always apply
+        if (doCount == doCountBefore || rightScope->bindings.empty())
+            currentScope()->inherit(rightScope);
+        else
+        {
+            join(currentScope(), rightScope, makeChildScope());
+            graph.assigningRightSides.insert(b->right);
+        }
+    }
+    else
+        right = visitExpr(b->right);
+
     // I think there's some subtlety here. There are probably cases where
     // X or Y / X and Y can _never_ "be subscripted."
     auto subscripted = (b->op == AstExprBinary::And || b->op == AstExprBinary::Or) &&
-                       (containsSubscriptedDefinition(left.def) || containsSubscriptedDefinition(right.def));
+                       (containsSubscriptedDefinition(left.def) || containsSubscriptedDefinition(right->def));
     return {defArena->freshCell(Symbol{}, b->location, subscripted), nullptr};
 }
 
@@ -1647,6 +1675,7 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprDo* d)
         return {defArena->freshCell(Symbol{}, d->location), nullptr};
     }
 
+    ++doCount;
     giveExits.push_back({outer, nullptr});
     {
         PushScope ps{scopeStack, body};

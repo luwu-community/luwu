@@ -448,4 +448,35 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_guards")
     checkTypewriting(*this, kTypewriterBefore, "for _, v in nums do\n    local n = maybe()\n    continue if n\n    break\nend", kTypewriterAfter);
 }
 
+// Luwu Do Expressions (rfcs/control-flow/do-expressions.md): a `do` can assign wherever it sits, and later code reads that
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_do_expression_assigns_in_a_condition_or_beside_and_or_or")
+{
+    ScopedFastFlag doExpr{FFlag::LuwuDoExpr, true};
+
+    CheckResult result = check(R"(
+        --!strict
+        local ready: boolean = true
+        local a: number | string = 1
+        local x = if do a = "a" give true then 1 else 2
+        local b: number | string = 1
+        local y = ready and do b = "b" give true
+        local c: number | string = 1
+        local z = ready or do c = "c" give true
+        local seen_a: nil = a
+        local seen_b: nil = b
+        local seen_c: nil = c
+    )");
+
+    // `a` was always assigned, and `b` and `c` only when the right side ran
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    const char* const expected[] = {"string", "number | string", "number | string"};
+
+    for (size_t i = 0; i < 3; ++i)
+    {
+        const TypeMismatch* mismatch = get<TypeMismatch>(result.errors[i]);
+        REQUIRE(mismatch);
+        CHECK_EQ(expected[i], toString(mismatch->givenType));
+    }
+}
+
 TEST_SUITE_END();
