@@ -840,11 +840,11 @@ static int getComponents(lua_State* L)
     luaL_error(L, "type.components: cannot call components of `%s` type", getTag(L, self).c_str());
 }
 
-// The table or function type that `ty` is, or holds through unions, intersections and negations.
+// The first table or function type found in `ty` itself or inside its unions, intersections, and negations.
 // Those types can't be tested at runtime, and type checking a negation of one is an internal compiler error.
 static std::optional<TypeFunctionTypeId> findNonNegatableType(TypeFunctionTypeId ty)
 {
-    // a script can nest unions as deep as it likes, so this walk doesn't recurse
+    // walks with a queue because a script can nest unions deep enough to overflow the C++ stack
     std::vector<TypeFunctionTypeId> queue{ty};
     DenseHashSet<TypeFunctionTypeId> seen{nullptr};
 
