@@ -376,7 +376,7 @@ private:
     bool classFollowsOpen(const Location& openLocation);
     AstStat* reportOpenClass(const Location& openLocation, AstStat* stat);
     AstExpr* parseClassRefExpr();
-    AstStat* parseClassType(const Location& start, const Location& classKeywordLocation, bool exported, bool isTrait = false);
+    AstStat* parseClassType(const Location& start, const Location& classKeywordLocation, bool exported, bool isTrait = false, bool isEnum = false);
     bool legacyDeclareClass();
     void skipClassOnlyExternTypeKeywords();
     AstType* untypedDeclarationType(const Location& location);
