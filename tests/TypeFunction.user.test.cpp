@@ -3498,4 +3498,14 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "types_singleton_error_message")
     );
 }
 
+// Luwu: only the first incomplete statement on a line is reported. A type function that holds a later one still has a
+// broken body, which must not be compiled.
+TEST_CASE_FIXTURE(BuiltinsFixture, "type_function_after_an_incomplete_statement_on_its_line")
+{
+    CheckResult result = check("x type function bar() y end");
+
+    REQUIRE(!result.errors.empty());
+    CHECK(get<SyntaxError>(result.errors[0]));
+}
+
 TEST_SUITE_END();

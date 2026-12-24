@@ -750,7 +750,10 @@ AstStat* Parser::parseStat()
     // Upstream reports "Incomplete statement" for each.
     bool alreadyReported = parseErrors.size() > errorsBeforeExpr || incompleteStatementLine == expr->location.begin.line;
     if (alreadyReported)
+    {
+        unreportedIncompleteStatements++;
         return allocator.alloc<AstStatError>(expr->location, copy({expr}), AstArray<AstStat*>{}, unsigned(parseErrors.size() - 1));
+    }
 
     incompleteStatementLine = expr->location.begin.line;
     return reportStatError(expr->location, copy({expr}), {}, "Incomplete statement: expected assignment or a function call");
@@ -2691,6 +2694,7 @@ AstStat* Parser::parseTypeFunction(const Location& start, bool exported, Positio
     nextLexeme();
 
     size_t errorsAtStart = parseErrors.size();
+    size_t unreportedAtStart = unreportedIncompleteStatements;
 
     // parse the name of the type function
     std::optional<Name> fnName = parseNameOpt("type function name");
@@ -2708,7 +2712,9 @@ AstStat* Parser::parseTypeFunction(const Location& start, bool exported, Positio
 
     matchRecoveryStopOnToken[Lexeme::ReservedEnd]--;
 
-    bool hasErrors = parseErrors.size() > errorsAtStart;
+    // Luwu: a body with an incomplete statement doesn't compile, whether or not the statement was reported. Upstream reports
+    // every one, so it only counts `parseErrors`.
+    bool hasErrors = parseErrors.size() > errorsAtStart || unreportedIncompleteStatements > unreportedAtStart;
 
     AstStatTypeFunction* node =
         allocator.alloc<AstStatTypeFunction>(Location(start, body->location), fnName->name, fnName->location, body, exported, hasErrors);

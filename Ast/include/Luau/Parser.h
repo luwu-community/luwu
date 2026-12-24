@@ -643,6 +643,8 @@ private:
     // Luwu: the line of the last "Incomplete statement" error. A word still being typed (`n o` on the way to `n or`)
     // splits into several statements on one line, and only the first is reported.
     std::optional<unsigned> incompleteStatementLine;
+    // Luwu: how many incomplete statements became an AstStatError without an error in `parseErrors`
+    size_t unreportedIncompleteStatements = 0;
 
     DenseHashMap<AstName, Location> declaredExportBindings;
     bool hasModuleReturn = false;
