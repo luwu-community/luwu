@@ -23,6 +23,9 @@ LUAU_FASTFLAG(LuwuTraits)
 using namespace Luau;
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
+LUAU_FASTFLAG(LuauIndexingIntoErrorGivesError)
+LUAU_FASTINT(LuauSolverConstraintLimit)
+
 TEST_SUITE_BEGIN("TypeInferMatch");
 
 // The arms after an `else` are checked too
@@ -1106,5 +1109,23 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "many_match_arms_dont_overflow_the_stack")
     LUAU_REQUIRE_NO_ERRORS(job.result);
 }
 #endif
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "code_too_complex_to_solve_reports_that_once")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+    // With this flag off, the unsolved types of this source are never used as operands
+    ScopedFastFlag indexingErrors{FFlag::LuauIndexingIntoErrorGivesError, true};
+    ScopedFastInt constraintLimit{FInt::LuauSolverConstraintLimit, 100};
+
+    std::string source = "local x: any = nil\n";
+    for (int i = 0; i < 1500; ++i)
+        source += "if not x.a" + std::to_string(i) + " then return end\n";
+
+    CheckResult result = check(source);
+
+    // The solver gives up, so the later uses of the types it left unsolved aren't reported
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK(get<CodeTooComplex>(result.errors[0]));
+}
 
 TEST_SUITE_END();

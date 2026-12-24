@@ -1748,14 +1748,22 @@ ModulePtr check(
             printf("%s\n", output.c_str());
     }
 
+    // Luwu: when the solver gives up with this much left, checking the module would report every later use of an unsolved
+    // type, and can run out of memory doing it
+    constexpr size_t kMostUnsolvedToCheck = 1000;
+    bool hitComplexityLimit = false;
     for (TypeError& e : cs.errors)
+    {
+        hitComplexityLimit = hitComplexityLimit || get<CodeTooComplex>(e);
         module->errors.emplace_back(std::move(e));
+    }
+    const bool tooComplexToCheck = hitComplexityLimit && cs.unsolvedConstraints.size() > kMostUnsolvedToCheck;
 
     module->scopes = std::move(cg.scopes);
     module->type = sourceModule.type;
     module->upperBoundContributors = std::move(cs.upperBoundContributors);
 
-    if (module->timeout || module->cancelled)
+    if (module->timeout || module->cancelled || tooComplexToCheck)
     {
         // If solver was interrupted, skip typechecking and replace all module results with error-supressing types to avoid leaking blocked/pending
         // types
