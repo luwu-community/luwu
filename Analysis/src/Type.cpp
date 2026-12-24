@@ -1090,7 +1090,7 @@ static std::optional<TypeId> findEqualInstantiation(const std::vector<TypeId>& i
 }
 
 // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): how many different instantiations of one template `persist`
-// builds. A method of `H<T>` that returns `H<{T}>` leads to `H<{{T}}>` and so on, so the walk would never end without a limit.
+// builds. Without a limit the walk never ends for a method of `H<T>` that returns `H<{T}>`: that leads to `H<{{T}}>` and on.
 constexpr size_t kMaxPersistedInstantiations = 64;
 
 static bool hasTooManyInstantiations(const std::vector<TypeId>& instantiations, const ExternType& etv)
