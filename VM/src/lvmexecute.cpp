@@ -4113,6 +4113,18 @@ reentry:
                 }
 
                 // Lua tailcall: reuse current stack frame
+                // Switch to the runtime-inlined version before reading stacksize: that version can need a larger frame.
+                Proto* p = FFlag::LuauCIProto ? getproto(ccl) : ccl->l.p;
+
+                // Grow the stack before the frame changes: running out of memory here must leave the caller's frame whole.
+                // The shift below only moves values down: room past argtop is also room past the callee's top.
+                VM_PROTECT_PC();
+                ptrdiff_t raOffset = savestack(L, ra);
+                ptrdiff_t argtopOffset = savestack(L, argtop);
+                luaD_checkstack(L, ccl->stacksize);
+                ra = restorestack(L, raOffset);
+                argtop = restorestack(L, argtopOffset);
+
                 // Close open upvalues in current frame before overwriting stack
                 if (L->openupval && L->openupval->v >= L->base)
                     luaF_close(L, L->base);
@@ -4128,24 +4140,15 @@ reentry:
                 while (vali < argtop)
                     setobj2s(L, res++, vali++);
 
-                L->base = ci->base = pfunc + 1;
-                L->top = res;
-
-                // Check stack space for the callee's stacksize
-                luaD_checkstack(L, ccl->stacksize);
-
-                // Stack may have been reallocated; reload pointers
-                pfunc = ci->func;
-                ccl = clvalue(pfunc);
                 base = L->base = ci->base = pfunc + 1;
+                L->top = res;
                 ci->top = L->top + ccl->stacksize;
+                LUAU_ASSERT(ci->top <= L->stack_last);
 
                 if (FFlag::LuauCIProto)
-                    ci->p = getproto(ccl);
+                    ci->p = p;
 
                 ci->flags = (ci->flags & ~LUA_CALLINFO_NATIVE) | LUA_CALLINFO_TAIL;
-
-                Proto* p = ccl->l.p;
 
                 // fill unused parameters with nil
                 StkId argi = L->top;

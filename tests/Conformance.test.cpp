@@ -4,6 +4,7 @@
 #include "lua.h"
 #include "lapix.h"
 #include "lobject.h"
+#include "lstate.h"
 #include "lualib.h"
 #include "luacode.h"
 #include "luacodegen.h"
@@ -100,6 +101,8 @@ LUAU_FASTFLAG(LuauDirectFieldGet)
 LUAU_FASTFLAG(LuwuPcallMulti)
 LUAU_FASTFLAG(LuwuNoFenv)
 LUAU_FASTFLAG(DebugLuwuProperTailCalls)
+LUAU_FASTFLAG(LuauCIProto)
+LUAU_FASTFLAG(LuauPromoteProto)
 
 #ifndef LUAU_CONFORMANCE_SOURCE_DIR
 // Walks up from the current directory looking for the Client folder,
@@ -6778,6 +6781,171 @@ return loop(1000000, "inlined"), loop(1000000, "builtin"), (loop(1000000, "captu
             CHECK(lua_tonumber(L, -1) == 6);
         }
     }
+}
+
+// Luwu proper tail calls: a TAILCALL that runs out of memory growing the stack leaves the caller's frame whole. An
+// xpcall handler then reads the caller's line, not the callee's line table at the caller's pc
+static long tailCallAllocationsLeft = -1;
+
+static void* tailCallRealloc(void* ud, void* ptr, size_t osize, size_t nsize)
+{
+    if (nsize == 0)
+    {
+        free(ptr);
+        return nullptr;
+    }
+
+    // fails one allocation and allocates normally after it
+    if (nsize > osize && tailCallAllocationsLeft >= 0 && tailCallAllocationsLeft-- == 0)
+        return nullptr;
+
+    return realloc(ptr, nsize);
+}
+
+TEST_CASE("ProperTailCallsOutOfMemory")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+        {FFlag::LuauCIProto, false},
+    };
+
+    std::string locals;
+    for (int i = 1; i <= 200; i++)
+        locals += (i > 1 ? ", a" : "a") + std::to_string(i);
+
+    // the TAILCALL grows the stack: the callee's frame needs far more of it than a new coroutine has
+    std::string source = "local function big(...)\n    local " + locals + R"( = ...
+    return a1
+end
+
+local function g(x)
+    local pad = x + 1
+    return big(pad)
+end
+
+local failures = 0
+for n = 0, 40 do
+    local co = coroutine.create(function()
+        failallocationsafter(n)
+        local ok, info = xpcall(g, function(e)
+            failallocationsafter(-1)
+            return { name = debug.info(2, "n"), line = debug.info(2, "l") }
+        end, 1)
+        failallocationsafter(-1)
+        return ok, info
+    end)
+    local resumed, ok, info = coroutine.resume(co)
+    failallocationsafter(-1)
+    if resumed and not ok and type(info) == "table" and info.name == "g" then
+        assert(info.line == 8, `line {info.line}`)
+        failures += 1
+    end
+end
+assert(failures > 0)
+return "OK"
+)";
+
+    for (bool native : {false, true})
+    {
+        if (native && !(codegen && luau_codegen_supported()))
+            continue;
+
+        INFO("native " << native);
+
+        StateRef globalState(lua_newstate(tailCallRealloc, nullptr), lua_close);
+        lua_State* L = globalState.get();
+        if (native)
+            luau_codegen_create(L);
+        luaL_openlibs(L);
+
+        lua_pushcfunction(
+            L,
+            [](lua_State* L)
+            {
+                tailCallAllocationsLeft = long(luaL_checkinteger(L, 1));
+                return 0;
+            },
+            "failallocationsafter"
+        );
+        lua_setglobal(L, "failallocationsafter");
+
+        size_t bytecodeSize = 0;
+        char* bytecode = luau_compile(source.data(), source.size(), nullptr, &bytecodeSize);
+        int loaded = luau_load(L, "=tail_call_oom", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loaded == 0);
+
+        if (native)
+            luau_codegen_compile(L, -1);
+
+        int status = lua_pcall(L, 0, 1, 0);
+        tailCallAllocationsLeft = -1;
+        REQUIRE_MESSAGE(status == LUA_OK, lua_tostring(L, -1));
+        CHECK_EQ(std::string(lua_tostring(L, -1)), "OK");
+    }
+}
+
+// Luwu proper tail calls: a TAILCALL to a function with a runtime-inlined version makes room for that version, whose
+// frame can be larger
+TEST_CASE("ProperTailCallsToOptimizedProto")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+        {FFlag::LuauCIProto, true},
+        {FFlag::LuauPromoteProto, true},
+    };
+
+    std::string locals;
+    for (int i = 1; i <= 180; i++)
+        locals += (i > 1 ? ", a" : "a") + std::to_string(i);
+
+    std::string source = R"(
+local function caller(f, x)
+    return f(x)
+end
+local function small(x)
+    return x
+end
+local function large(x)
+    local )" + locals + R"( = x
+    a180 = a1
+    return a180
+end
+return caller, small, large
+)";
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luau_compile(source.data(), source.size(), nullptr, &bytecodeSize);
+    int loaded = luau_load(L, "=tail_call_optimized", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(loaded == 0);
+    REQUIRE(lua_pcall(L, 0, 3, 0) == LUA_OK);
+
+    // Link the two protos the way the runtime inliner links a function to its inlined version. The collector stays off
+    // because these links have no GC barrier.
+    lua_gc(L, LUA_GCSTOP, 0);
+    Proto* small = static_cast<const Closure*>(lua_topointer(L, 2))->l.p;
+    Proto* large = static_cast<const Closure*>(lua_topointer(L, 3))->l.p;
+    small->optimized = large;
+    large->deoptimized = small;
+
+    // a new coroutine's stack is too small for `large`
+    lua_State* co = lua_newthread(L);
+    REQUIRE(co->stacksize < large->maxstacksize);
+    lua_pushvalue(L, 1);
+    lua_pushvalue(L, 2);
+    lua_pushnumber(L, 7);
+    lua_xmove(L, co, 3);
+
+    REQUIRE(lua_resume(co, nullptr, 2) == LUA_OK);
+    CHECK(lua_tonumber(co, -1) == 7);
+    CHECK(static_cast<const Closure*>(lua_topointer(L, 2))->l.p == large);
+    CHECK(co->stacksize > large->maxstacksize);
 }
 
 TEST_CASE("ProperTailCallsRuntime")
