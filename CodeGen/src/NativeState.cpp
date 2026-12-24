@@ -26,6 +26,7 @@ void initFunctions(NativeContext& context)
     memcpy(context.luauF_table, luauF_table, sizeof(luauF_table));
 
     context.luaV_lessthan = luaV_lessthan;
+    context.luaV_isok = luaV_isok;
     context.luaV_lessequal = luaV_lessequal;
     context.luaV_equalval = luaV_equalval;
 
