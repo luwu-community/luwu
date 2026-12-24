@@ -81,23 +81,25 @@ static int registerlike(lua_State* L, int source)
     return luaY_register(L, info.name, info.field, NULL, /* pinned= */ false);
 }
 
+void luaY_reserveid(lua_State* L)
+{
+    global_State* g = L->global;
+    bool outofids = g->tagfree < 0 && g->tagcount >= LUAY_MAX_ID;
+    if (outofids && g->GCthreshold != SIZE_MAX)
+        luaC_fullgc(L);
+}
+
 void luaY_declare(lua_State* L, StkId ra, const TValue* like, const TValue* fielddefault)
 {
     global_State* g = L->global;
 
     if (like)
     {
-        // garbage declarations are freed first when the ids run out
-        bool outofids = g->tagfree < 0 && g->tagcount >= LUAY_MAX_ID;
-        if (outofids && g->GCthreshold != SIZE_MAX)
-        {
-            // collecting can move the stack
-            ptrdiff_t slot = savestack(L, ra);
-            ptrdiff_t defaultslot = fielddefault ? savestack(L, fielddefault) : 0;
-            luaC_fullgc(L);
-            ra = restorestack(L, slot);
-            fielddefault = fielddefault ? restorestack(L, defaultslot) : NULL;
-        }
+        ptrdiff_t slot = savestack(L, ra);
+        ptrdiff_t defaultslot = fielddefault ? savestack(L, fielddefault) : 0;
+        luaY_reserveid(L);
+        ra = restorestack(L, slot);
+        fielddefault = fielddefault ? restorestack(L, defaultslot) : NULL;
 
         luaY_settag(L, ra, registerlike(L, tagid(like)), NULL);
     }

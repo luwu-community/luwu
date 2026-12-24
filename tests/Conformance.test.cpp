@@ -3426,6 +3426,82 @@ TEST_CASE("ApiConstructsLocalTags")
     CHECK(strcmp(luaL_tolstring(L, -1, NULL), "Step(5)") == 0);
 }
 
+TEST_CASE("ApiClassOfTag")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = R"(
+        trait Named
+            function label(self): string
+                return "named"
+            end
+        end
+        tag Plain
+        tag Labeled implements Named
+        tag class Score(count: number) end
+        return Score, Score(3), Plain, Labeled
+    )";
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    REQUIRE(luau_load(L, "=classof", bytecode, bytecodeSize, 0) == 0);
+    free(bytecode);
+    REQUIRE(lua_pcall(L, 0, 4, 0) == LUA_OK);
+
+    CHECK(lua_classof(L, 2) == 1);
+    CHECK(lua_rawequal(L, 1, -1));
+    lua_settop(L, 4);
+
+    CHECK(lua_classof(L, 1) == 0); // a class
+    CHECK(lua_classof(L, 3) == 0);
+    CHECK(lua_classof(L, 4) == 0);
+    CHECK(lua_gettop(L) == 4);
+}
+
+TEST_CASE("ApiPushNewTag")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    lua_pushnewtag(L, "Common", nullptr); // 1
+    lua_pushnewtag(L, "Score", "count");  // 2: the constructor
+    CHECK(lua_gettop(L) == 2);
+    CHECK(strcmp(lua_gettagname(L, 1), "Common") == 0);
+    CHECK(lua_gettagfield(L, 1) == nullptr);
+    CHECK(strcmp(lua_gettagfield(L, 2), "count") == 0);
+
+    lua_pushvalue(L, 2);
+    lua_pushnumber(L, 3);
+    lua_call(L, 1, 1); // 3: Score(3)
+    CHECK(strcmp(luaL_tolstring(L, 3, NULL), "Score(3)") == 0);
+    CHECK(strcmp(lua_gettagfield(L, 3), "count") == 0);
+    lua_settop(L, 3);
+
+    // two declarations with one name are different tags
+    lua_pushnewtag(L, "Common", nullptr);
+    CHECK(!lua_rawequal(L, 1, 4));
+    lua_settop(L, 3);
+
+    // the GC reuses the ids of declarations nothing holds, and keeps the ones on the stack
+    int highest = 0;
+    for (int i = 0; i < 2000; i++)
+    {
+        lua_pushnewtag(L, "Temporary", "value");
+        highest = lua_tagid(L, -1) > highest ? lua_tagid(L, -1) : highest;
+        lua_pop(L, 1);
+        if (i % 100 == 0)
+            lua_gc(L, LUA_GCCOLLECT, 0);
+    }
+    CHECK(highest < 1000);
+    CHECK(strcmp(luaL_tolstring(L, 3, NULL), "Score(3)") == 0);
+    CHECK(strcmp(lua_gettagname(L, 1), "Common") == 0);
+
+    lua_pushnumber(L, 1);
+    CHECK(lua_gettagfield(L, -1) == nullptr);
+}
+
 TEST_CASE("ApiTags")
 {
     StateRef globalState(luaL_newstate(), lua_close);

@@ -2005,11 +2005,14 @@ int lua_classof(lua_State* L, int idx)
     // growing the stack moves it, so this goes before `o` points into it
     ensure_stack(L, 1);
     const TValue* o = index2addr(L, idx);
-    if (!ttisobject(o))
+    LuauClass* classdef = luaY_instanceclass(L->global, o);
+    // Luwu Tags (rfcs/tags.md): code can't name the hidden class of a plain tag that implements a trait
+    bool plaintag = ttistag(o) && luaY_namedbytag(luaY_info(L->global, tagid(o)));
+    if (!classdef || plaintag)
         return 0;
 
     luaC_threadbarrier(L);
-    setclassvalue(L, L->top, objectvalue(o)->lclass);
+    setclassvalue(L, L->top, classdef);
     api_incr_top(L);
     return 1;
 }
@@ -2157,6 +2160,40 @@ const char* lua_gettagname(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
     return ttistag(o) ? getstr(luaY_info(L->global, tagid(o))->name) : NULL;
+}
+
+const char* lua_gettagfield(lua_State* L, int idx)
+{
+    const TValue* o = index2addr(L, idx);
+    int id = ttistag(o) ? tagid(o) : ttisclass(o) ? classvalue(o)->tagid : -1;
+    if (id < 0)
+        return NULL;
+
+    const TString* field = luaY_info(L->global, id)->field;
+    return field ? getstr(field) : NULL;
+}
+
+void lua_pushnewtag(lua_State* L, const char* name, const char* field)
+{
+    ensure_stack(L, 2);
+    luaC_checkGC(L);
+    luaC_threadbarrier(L);
+    luaY_reserveid(L);
+
+    // both strings stay on the stack while the other allocations run
+    setsvalue(L, L->top, luaS_new(L, name));
+    api_incr_top(L);
+    TString* tfield = NULL;
+    if (field)
+    {
+        tfield = luaS_new(L, field);
+        setsvalue(L, L->top, tfield);
+        api_incr_top(L);
+    }
+    StkId slot = L->top - (field ? 2 : 1);
+    int id = luaY_register(L, tsvalue(slot), tfield, NULL, /* pinned= */ false);
+    luaY_settag(L, slot, id, NULL);
+    L->top = slot + 1;
 }
 
 

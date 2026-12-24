@@ -70,6 +70,9 @@ LUAU_FORCEINLINE bool luaY_istagof(const TValue* value, const LuauClass* classde
 // declaration is never freed; any other lasts while the GC reaches a value of it, its class or a constant holding it.
 LUAI_FUNC int luaY_register(lua_State* L, TString* name, TString* field, struct LuauClass* lclass, bool pinned);
 LUAI_FUNC const LuwuTagInfo* luaY_info(global_State* g, int id);
+// Frees the ids of unreachable declarations with a full collection when every id is taken. The collection can move
+// the stack.
+LUAI_FUNC void luaY_reserveid(lua_State* L);
 // DECLARETAG. With `like`, declares a new tag that has its name and field and writes the tag to `ra`. Without it, `ra`
 // already holds the tag. `fielddefault` is the function that computes the tag's default. Can run the collector.
 LUAI_FUNC void luaY_declare(lua_State* L, StkId ra, const TValue* like, const TValue* fielddefault);

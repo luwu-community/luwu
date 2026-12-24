@@ -585,8 +585,8 @@ LUA_API const char* lua_getclassname(lua_State* L, int idx);
 // at `idx`, when it isn't the class's name: a builtin class's (`vec`) or a native class's (`seal.FileSize`). NULL for
 // a class written in Luwu, whose objects' `typeof` is `object`, and for any other value.
 LUA_API const char* lua_getclasstypeof(lua_State* L, int idx);
-// Luwu Classes (rfcs/classes): `class.of` for embedders. Pushes the class of the object at `idx` and returns 1. Returns 0
-// and pushes nothing for any other value, a class included.
+// Luwu Classes (rfcs/classes): `class.of` for embedders. Pushes the class of the object at `idx`, or of the tag at
+// `idx` when a tag class made it, and returns 1. Returns 0 and pushes nothing for any other value, a class included.
 LUA_API int lua_classof(lua_State* L, int idx);
 // Luwu Classes (rfcs/classes): `class.is` for embedders. Returns 1 if the value at `idx` is an object of exactly the class
 // at `classidx`, 0 otherwise. Raises if the value at `classidx` isn't a class.
@@ -627,6 +627,12 @@ LUA_API int lua_tagid(lua_State* L, int idx);
 LUA_API int lua_gettagpayload(lua_State* L, int idx);
 // The name of the tag's declaration, or NULL for any other value
 LUA_API const char* lua_gettagname(lua_State* L, int idx);
+// The name of the field that tags of the declaration at `idx` hold. `idx` is a tag, a constructor, or a tag class. NULL for a
+// declaration without a field and for any other value.
+LUA_API const char* lua_gettagfield(lua_State* L, int idx);
+// Declares a tag like lua_newtag, or like lua_newtagtype when `field` isn't NULL, and pushes the same value. The GC
+// frees the declaration once no value of it is left.
+LUA_API void lua_pushnewtag(lua_State* L, const char* name, const char* field);
 
 // Luwu collections: element types the host reads and writes directly in a `Vec` or `VecDeque`. Each entry is a C value
 // of the type in the comment, with no tag.
