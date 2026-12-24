@@ -158,6 +158,10 @@ struct Difference
     // site is the table the property is missing from.
     std::optional<PropertySite> givenSite;
     std::optional<PropertySite> expectedSite;
+    // Said in place of the quoted `sub` and `super` when the two would print the same
+    // (describeShadowedBuiltin)
+    std::optional<std::string> subPhrase;
+    std::optional<std::string> superPhrase;
 };
 
 // The names paths hang off, and what the text rendered so far needs a legend for. Every piece of text
@@ -282,7 +286,7 @@ std::string misspelledValueHelp(const Difference& d, Rendering& rendering);
 // Notes at the two declarations of a mismatched property: `Expected 'count: number' because of this` at the expected
 // one, `'count' is 'string' here, but should be 'number'` at the given one.
 std::string expectedPropertyNote(const std::string& name, const std::string& expected);
-std::string givenPropertyNote(const std::string& name, const std::string& given, const std::string& expected);
+std::string givenPropertyNote(const std::string& name, const Difference& d);
 // At the table a required property is missing from: `'colors.background' is missing 'b: number'`. Inside a function
 // the table is named from its parameter, as the bullet does (`'self' is missing ...`).
 std::string missingPropertyNote(const Difference& d, Rendering& rendering);

@@ -522,6 +522,8 @@ static std::optional<std::string> missingUnionPropertyHelp(const MissingUnionPro
 struct ErrorConverter
 {
     FileResolver* fileResolver = nullptr;
+    // the module the error is in
+    ModuleName moduleName;
 
     std::string operator()(const Luau::TypeMismatch& tm) const
     {
@@ -568,21 +570,25 @@ struct ErrorConverter
 
         // A qualifier is rendered already formatted (" from 'a.luau'", " defined on line 3") because
         // the two kinds of qualifier don't read the same way after the type name.
-        auto constructErrorMessage = [&](std::string givenType,
-                                         std::string wantedType,
-                                         std::optional<std::string> givenQualifier,
-                                         std::optional<std::string> wantedQualifier) -> std::string
+        // Luwu (helpful subtyping errors): a value with a name is called by it, `Expected 'totals' to be`, so the two
+        // types under it are only types and can be compared. Not when the name is one of the two types (`Expected 'Item'
+        // to be 'Item'`), including one spelled out in place as `'Config: { port: number }'`.
+        auto subjectFor = [&](const std::string& givenType, const std::string& wantedType) -> std::string
         {
-            // Luwu (helpful subtyping errors): a value with a name is called by it, `Expected 'totals' to be`, so the
-            // two types under it are only types and can be compared. Not when the name is one of the two types
-            // (`Expected 'Item' to be 'Item'` about a class and its object), including one spelled out in place as
-            // `'Config: { port: number }'`.
             auto printsAs = [&](const std::string& type)
             {
                 return type == *tm.givenVariable || type.rfind(*tm.givenVariable + ": ", 0) == 0;
             };
             bool nameIsAType = tm.givenVariable && (printsAs(givenType) || printsAs(wantedType));
-            std::string subject = tm.givenVariable && !nameIsAType ? quote(*tm.givenVariable) : "this";
+            return tm.givenVariable && !nameIsAType ? quote(*tm.givenVariable) : "this";
+        };
+
+        auto constructErrorMessage = [&](std::string givenType,
+                                         std::string wantedType,
+                                         std::optional<std::string> givenQualifier,
+                                         std::optional<std::string> wantedQualifier) -> std::string
+        {
+            std::string subject = subjectFor(givenType, wantedType);
             // Normally this preamble just reads "Expected this to be"; when the mismatch reasoning
             // was entirely about one specific, recognizable aspect of the type (e.g. a function's
             // return type, or its arguments), a more specific phrase reads a lot more naturally,
@@ -662,6 +668,17 @@ struct ErrorConverter
             std::optional<std::string> wantedDisplay = nominalDisplayName(tm.wantedType);
             result =
                 constructErrorMessage(givenDisplay.value_or(givenTypeName), wantedDisplay.value_or(wantedTypeName), std::nullopt, std::nullopt);
+        }
+
+        // Luwu (helpful subtyping errors): a declared `string` or `buffer` and the builtin of that name print the same
+        if (result.empty() && !hasContextDisplay)
+        {
+            if (std::optional<ShadowedBuiltinWording> wording = describeShadowedBuiltin(tm.givenType, tm.wantedType, moduleName))
+            {
+                const std::string subject = subjectFor(givenTypeName, wantedTypeName);
+                result = (tm.contextVerb ? "Expected " + *tm.contextVerb : "Expected " + subject + " to be") + " " + wording->wanted +
+                         ", but got " + wording->given;
+            }
         }
 
         const bool disambiguateByModule = result.empty() && !hasContextDisplay && givenTypeName == wantedTypeName;
@@ -2423,7 +2440,7 @@ std::string toString(const TypeError& error)
 
 std::string toString(const TypeError& error, TypeErrorToStringOptions options)
 {
-    ErrorConverter converter{options.fileResolver};
+    ErrorConverter converter{options.fileResolver, error.moduleName};
     return Luau::visit(converter, error.data);
 }
 
