@@ -231,21 +231,31 @@ static void recordTraitMemberReaders(const AstStatClass* trait, ExternType::Trai
     }
 }
 
-// Luwu Traits (rfcs/classes/traits.md): the map of a class's member types that has the members of this placement. A static
-// member may share its name with an object field, and a trait's scoped member with an unscoped one, so those have
-// separate maps.
+// Luwu Traits (rfcs/classes/traits.md): whether only the traits needing this one get a member (`inherit(traits)`)
+static bool isTraitsOnlyPlacement(uint8_t bits)
+{
+    return bits == AstClassInherit_Traits;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): the map of a class's member types that has the members of this placement. An
+// object field may share its name with a static member or an `inherit(traits)` one, and a trait's scoped member with an
+// unscoped one, so those have separate maps.
 static DenseHashMap<AstName, TypeId>& memberTypesFor(
-    bool classOnly,
+    uint8_t bits,
     bool scoped,
     DenseHashMap<AstName, TypeId>& memberTypes,
     DenseHashMap<AstName, TypeId>& staticMemberTypes,
+    DenseHashMap<AstName, TypeId>& traitsMemberTypes,
     DenseHashMap<AstName, TypeId>& scopedMemberTypes
 )
 {
     if (scoped)
         return scopedMemberTypes;
 
-    return classOnly ? staticMemberTypes : memberTypes;
+    if (isTraitsOnlyPlacement(bits))
+        return traitsMemberTypes;
+
+    return isClassOnlyPlacement(bits) ? staticMemberTypes : memberTypes;
 }
 
 // Luwu Traits (rfcs/classes/traits.md): whether the declaring value reads a member: a trait's when its placement has `own`,
@@ -2037,6 +2047,7 @@ void ConstraintGenerator::prototypeClass(
 
 
     DenseHashMap<AstName, TypeId> staticMemberTypes{AstName{""}};
+    DenseHashMap<AstName, TypeId> traitsMemberTypes{AstName{""}};
     DenseHashMap<AstName, TypeId> scopedMemberTypes{AstName{""}};
     DenseHashMap<const AstExprFunction*, TypeId> classValueMethodTypes{nullptr};
     DenseHashMap<AstName, TypeId> valueMetamethodTypes{AstName{""}};
@@ -2100,8 +2111,8 @@ void ConstraintGenerator::prototypeClass(
                         return;
 
                     bool scoped = classProp.scopedLocation.has_value();
-                    bool classOnly = isClassOnlyPlacement(classPlacementBits(classProp));
-                    DenseHashMap<AstName, TypeId>& types = memberTypesFor(classOnly, scoped, memberTypes, staticMemberTypes, scopedMemberTypes);
+                    DenseHashMap<AstName, TypeId>& types =
+                        memberTypesFor(classPlacementBits(classProp), scoped, memberTypes, staticMemberTypes, traitsMemberTypes, scopedMemberTypes);
                     if (types.contains(classProp.name))
                         return;
 
@@ -2190,8 +2201,8 @@ void ConstraintGenerator::prototypeClass(
                     // Luwu Traits (rfcs/classes/traits.md): a qualified implementation isn't a member of the class
                     // (checkQualifiedImplementation)
                     bool scoped = method.scopedLocation.has_value();
-                    bool classOnly = isClassOnlyPlacement(classPlacementBits(method));
-                    DenseHashMap<AstName, TypeId>& types = memberTypesFor(classOnly, scoped, memberTypes, staticMemberTypes, scopedMemberTypes);
+                    DenseHashMap<AstName, TypeId>& types =
+                        memberTypesFor(classPlacementBits(method), scoped, memberTypes, staticMemberTypes, traitsMemberTypes, scopedMemberTypes);
                     if (method.qualifiedTrait || types.contains(method.functionName))
                         return;
 
@@ -2574,8 +2585,9 @@ void ConstraintGenerator::prototypeClass(
                 continue;
 
             bool scoped = method->scopedLocation.has_value();
-            bool classOnly = isClassOnlyPlacement(classPlacementBits(*method));
-            if (TypeId* methodTy = memberTypesFor(classOnly, scoped, memberTypes, staticMemberTypes, scopedMemberTypes).find(method->functionName))
+            DenseHashMap<AstName, TypeId>& types =
+                memberTypesFor(classPlacementBits(*method), scoped, memberTypes, staticMemberTypes, traitsMemberTypes, scopedMemberTypes);
+            if (TypeId* methodTy = types.find(method->functionName))
             {
                 Property prop = Property::readonly(*methodTy);
                 prop.location = method->nameLocation;
@@ -2648,6 +2660,7 @@ void ConstraintGenerator::prototypeClass(
             std::move(classValueMethodTypes),
             std::move(staticMemberTypes),
             std::move(scopedMemberTypes),
+            std::move(traitsMemberTypes),
             std::move(valueMetamethodTypes),
             std::move(memberIndex),
             declared
@@ -4589,6 +4602,12 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatDeclareExte
     if (bindingIt == bindings.end())
         return ControlFlow::None;
 
+    // Luwu: a duplicate definition has no scope and nothing to fill in. The binding with its name belongs to the first
+    // definition. That can be a type alias with other type parameters. Upstream replaces the first definition's type.
+    bool externTypesHaveScopes = FFlag::LuwuExternTypeUseDefinitionScope || FFlag::LuwuGenericNominals;
+    if (externTypesHaveScopes && !astExternTypeDefiningScopes.contains(declaredExternType))
+        return ControlFlow::None;
+
     std::optional<TypeId> superTy = std::make_optional(builtinTypes->externType);
     if (declaredExternType->superName)
     {
@@ -5121,10 +5140,11 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     }
 
                     auto entry = memberTypesFor(
-                                     isClassOnlyPlacement(classPlacementBits(classProp)),
+                                     classPlacementBits(classProp),
                                      classProp.scopedLocation.has_value(),
                                      classDeclRecord->memberTypes,
                                      classDeclRecord->staticMemberTypes,
+                                     classDeclRecord->traitsMemberTypes,
                                      classDeclRecord->scopedMemberTypes
                     )
                                      .find(classProp.name);
@@ -5134,9 +5154,11 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                         return;
                     }
 
-                    auto blockedTy = follow(*entry);
-                    if (!is<BlockedType>(blockedTy))
-                        return;
+                    // An earlier field of the same name may have set the type already. This field must not follow that type
+                    // and fill in the placeholder of another declaration, such as a type alias further down. The type checker
+                    // still looks up the annotation and default value of this field.
+                    TypeId placeholder = *entry;
+                    bool alreadyTyped = follow(placeholder) != placeholder || !is<BlockedType>(placeholder);
 
                     // Luwu Traits (rfcs/classes/traits.md): a field on the class value gets its value as the class statement
                     // runs, where no constructor parameter is in scope
@@ -5151,7 +5173,8 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     TypeId target;
                     if (classProp.ty)
                     {
-                        if (FFlag::LuwuTraits && statClass->isTrait && typeNamesSelf(classProp.ty) && isOwnSelf(*bodyScope, classDeclRecord))
+                        bool mayNameSelf = FFlag::LuwuTraits && statClass->isTrait && !alreadyTyped;
+                        if (mayNameSelf && typeNamesSelf(classProp.ty) && isOwnSelf(*bodyScope, classDeclRecord))
                             resolveSelfFieldTemplate(bodyScope, classDeclRecord, classProp);
 
                         target = resolveType(bodyScope, classProp.ty, false);
@@ -5173,10 +5196,12 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     else if (classProp.defaultValue)
                     {
                         // Luwu Traits (rfcs/classes/traits.md): a field a trait expects is inferred against the trait's type
-                        // a static field is never one of a trait's object fields, even when it shares a name with one
+                        // a static or `inherit(traits)` field is never one of a trait's object fields, even when it shares a name
+                        // with one
                         auto traitFieldType = traitFieldTypes.find(classProp.name.value);
                         std::optional<TypeId> expectedType;
-                        if (traitFieldType != traitFieldTypes.end() && !isClassOnlyPlacement(classPlacementBits(classProp)))
+                        uint8_t bits = classPlacementBits(classProp);
+                        if (traitFieldType != traitFieldTypes.end() && !isClassOnlyPlacement(bits) && !isTraitsOnlyPlacement(bits))
                             expectedType = traitFieldType->second;
 
                         target = check(fieldScope, classProp.defaultValue, expectedType).ty;
@@ -5192,7 +5217,9 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                         target = primaryCtorParamTypes[*paramIndex];
                     else
                         target = builtinTypes->anyType;
-                    emplaceType<BoundType>(asMutable(blockedTy), target);
+
+                    if (!alreadyTyped)
+                        emplaceType<BoundType>(asMutable(placeholder), target);
                 },
                 [&](const AstClassMethod& method)
                 {
@@ -5205,10 +5232,11 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     DenseHashMap<AstName, TypeId>* types = &classDeclRecord->valueMetamethodTypes;
                     if (!isValueMetamethod(method, statClass->isTrait))
                         types = &memberTypesFor(
-                            isClassOnlyPlacement(classPlacementBits(method)),
+                            classPlacementBits(method),
                             method.scopedLocation.has_value(),
                             classDeclRecord->memberTypes,
                             classDeclRecord->staticMemberTypes,
+                            classDeclRecord->traitsMemberTypes,
                             classDeclRecord->scopedMemberTypes
                         );
                     auto entry = types->find(method.functionName);
@@ -5276,12 +5304,14 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     // the trait (TypeChecker2 checks the body against that)
                     bool isTraitCreate = statClass->isTrait && method.functionName == "__create" && !method.expectLocation;
                     const FunctionType* createSig = isTraitCreate ? get<FunctionType>(follow(sig.signature)) : nullptr;
+                    std::optional<TypeId> traitCallType;
                     if (createSig && classDeclRecord->ctorTy && is<BlockedType>(follow(classDeclRecord->ctorTy)))
                     {
                         TypePackId ctorRets = method.function->returnAnnotation ? createSig->retTypes : arena->addTypePack({classDeclRecord->ty});
                         TypeId ctor = constructorFromSignature(
                             *arena, builtinTypes, *createSig, /* replacesObject */ false, ctorRets, createSig->generics, createSig->genericPacks
                         );
+                        traitCallType = ctor;
                         emplaceType<BoundType>(asMutable(follow(classDeclRecord->ctorTy)), ctor);
                     }
 
@@ -5335,6 +5365,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     ConstraintV generalizationV{GeneralizationConstraint{functionType, sig.signature}};
                     propagateDeprecatedAttributeToConstraint(generalizationV, method.function);
                     GeneralizationConstraint gc = *get_if<GeneralizationConstraint>(&generalizationV);
+                    gc.traitCallType = traitCallType;
 
                     TypeId* classValueMethodTy = classDeclRecord->classValueMethodTypes.find(method.function);
                     if (classValueMethodTy)
@@ -5382,12 +5413,14 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
             // resolves the member type itself, above)
             if (TypeId* memberTy = classDeclRecord->memberTypes.find(param->name))
             {
-                // A restated field can still be blocked on the constraint that infers it from its default. That type has an
-                // owner, and the placeholder of a field nothing declares doesn't.
-                TypeId blockedTy = follow(*memberTy);
-                const BlockedType* placeholder = get<BlockedType>(blockedTy);
-                if (placeholder && !placeholder->getOwner())
-                    emplaceType<BoundType>(asMutable(blockedTy), paramTy);
+                // A restatement or a repeated parameter may have set the type already. This parameter must not follow that
+                // type and fill in the placeholder of another declaration. A restated field can also still be blocked on the
+                // constraint that infers it from its default. That type has an owner, and the placeholder of a field nothing
+                // declares doesn't.
+                TypeId placeholder = *memberTy;
+                const BlockedType* blocked = follow(placeholder) == placeholder ? get<BlockedType>(placeholder) : nullptr;
+                if (blocked && !blocked->getOwner())
+                    emplaceType<BoundType>(asMutable(placeholder), paramTy);
             }
         }
 
