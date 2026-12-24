@@ -997,7 +997,7 @@ static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, c
     setobj(L, &error, L->top - 1);
 
     // made while the frames that raised the error are still there
-    LuauObject* err = range.needserr ? luaR_newcaughterr(L, &error, int(L->ci - ci) + 1) : NULL;
+    LuauObject* err = range.needserr ? luaR_newcaughterr(L, &error, luaG_levelsdownto(L, ci)) : NULL;
 
     StkId target = ci->base + range.target;
     luaF_close(L, target);
