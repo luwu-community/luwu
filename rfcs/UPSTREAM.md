@@ -143,7 +143,7 @@ Rows without notes are marked `**Status**: Implemented` in luau-lang/rfcs as of 
 | [Type ascriptions](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-type-ascription.md) | 2021-05-03 | |
 | [Typed variadics](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-typed-variadics.md) | 2021-05-03 | |
 
-## Backported from upstream (44)
+## Backported from upstream (45)
 
 Upstream changes from after 0.730 that Luwu ported ahead of a sync, mostly performance fixes with no RFC. "Luwu FFlag" is
 the flag that gates the port here: upstream's name where it was kept, or none where the port is always on. Ports Luwu
@@ -184,6 +184,7 @@ runs without a flag still name upstream's flag, so a later sync can find what it
 | Operands of metamethod operators escape constant table folding | 0.742 | `LuauCompileTableFoldFix` | none | The compiler folded reads of a table that `__add`, `__concat`, `__index` or `__newindex` could change. |
 | A scale of 0 is never folded | 0.742 | `LuauCodegenNoZeroScale` | none | `x * 4 * 0` is NaN when `x * 4` overflows, but was folded to `x * 0`, so two buffer indices shared one bounds check. |
 | Dead store elimination tracks tag invalidation | 0.744 | `LuauCodegenDseTrackTagInvalidation` | none | A tag guard on a load from before a store told dead store elimination the register's tag, which the store had changed. |
+| Native code unwind info registers on older macOS | 0.744 | none | none | Luwu registered native code's unwind info in the format of GCC's unwinder when `__unw_add_dynamic_fde` was missing. Older macOS versions use LLVM's unwinder without exposing that function. A C++ exception thrown through native code there could fail to unwind. |
 | `MARK_USED` and `MARK_DEAD` liveness | 0.745 | `LuauCodegenMarkUsed` | none | Dead store elimination removed a store a VM exit needed after a register was marked dead, and cloned blocks dropped the marks. |
 | `CMP_ANY` has side effects | 0.745 | `LuauCodegenCmpAnySideEffecting` | none | A comparison whose result nothing used was removed, so its `__eq` or `__lt` never ran and its error was never raised. |
 | X64 memory operands check for writes in between | 0.746 | `LuauCodegenX64ConflictCheck` | none | A load folded into a later instruction read the register after another instruction had written it. |
