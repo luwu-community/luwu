@@ -471,6 +471,11 @@ std::optional<std::string> describeOptionalOperands(TypeId left, std::optional<T
  */
 bool isInsideClassDeclaration(const ExternType* cls, const ModuleName& moduleName, const Location& location);
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): whether code at `location` may read `prop`, a private member of
+// `cls`. Only the class's code may, except that a private nested class is for all code in the body it's declared in, the
+// classes nested there included.
+bool canReadPrivateMember(const ExternType* cls, const Property& prop, const ModuleName& moduleName, const Location& location);
+
 /**
  * Luwu Classes (rfcs/classes): "object", "class" or "trait" when `ty` is an object, a class value or a trait value
  * (or one of those roots itself), and nullptr for anything else. These are the words `type` and `typeof` answer at
@@ -485,10 +490,16 @@ const char* luwuNominalKind(TypeId ty);
 std::string describeLuwuNominalValue(TypeId ty);
 
 /**
+ * Luwu Nested Declarations (rfcs/nested-declarations.md): how code refers to a class or trait: its name, or its path when
+ * it's nested (`List.Node`).
+ */
+std::string nominalPath(const ExternType& etv);
+
+/**
  * Luwu Classes (rfcs/classes): the check to use instead of comparing with a class or trait (`obj == Cat`,
  * `typeof(obj) == "Cat"`): `class.isinstance(value, Cat)`, or `class.implements(value, Named)` for a trait.
  */
-std::string luwuNominalCheckSuggestion(const std::string& declarationName, bool isTrait);
+std::string luwuNominalCheckSuggestion(const ExternType& declaration, bool isTrait);
 
 /**
  * Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): marks `prop` deprecated when the
@@ -518,6 +529,12 @@ ExternType* declaringValueOf(ExternType* objectType);
  * object of a class gives the class's value. Nothing for any other type, a union included.
  */
 std::optional<TypeId> classValueOfObjectType(NotNull<BuiltinTypes> builtinTypes, TypeId objectType);
+
+/**
+ * Luwu Enums (rfcs/nested-declarations.md): the type a field or parameter without an annotation gets from its default's
+ * type. A variant gives the enum or trait it's declared in, so `status = Status.NotStarted` can hold every Status.
+ */
+TypeId typeOfDefaultValue(NotNull<TypeArena> arena, NotNull<BuiltinTypes> builtinTypes, TypeId defaultType);
 
 /**
  * Luwu Classes (rfcs/classes): what calling the class or trait value `ty` calls -- the class's constructor, or a trait's
