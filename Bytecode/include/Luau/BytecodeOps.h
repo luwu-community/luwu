@@ -61,6 +61,15 @@ struct BcInstHelper
         block->ops.insert(it, inst.op);
     }
 
+    void detach()
+    {
+        if (inst->block.kind != BcOpKind::Block)
+            return;
+        BcRef<BcBlock> block = graph.block(inst->block);
+        block->ops.remove(inst.op);
+        inst->block = BcOp{};
+    }
+
     void setOutReg(Reg out)
     {
         graph.regs[inst.op] = out;
@@ -270,6 +279,25 @@ struct BcLoadNil : public BcInstHelper<VmConst, BcLoadNil<VmConst>>
 };
 
 template<typename VmConst = BcVmConst>
+struct BcLoadKX : public BcInstHelper<VmConst, BcLoadKX<VmConst>>
+{
+    static const LuauOpcode opcode = LOP_LOADKX;
+    BC_OP(Constant, 0)
+};
+
+// Luwu Classes (rfcs/classes)
+template<typename VmConst = BcVmConst>
+struct BcCheckSelfClass : public BcInstHelper<VmConst, BcCheckSelfClass<VmConst>>
+{
+    static const LuauOpcode opcode = LOP_CHECKSELFCLASS;
+    BC_OP(Self, 0)
+    // the instruction that loads the class. It is an unused immediate when UsesOwner is 1
+    BC_OP(Class, 1)
+    // 1 to take the class from the running function's Proto::ownerclass
+    INT_IMM(UsesOwner, 2)
+};
+
+template<typename VmConst = BcVmConst>
 struct BcNamecall : public BcInstHelper<VmConst, BcNamecall<VmConst>>
 {
     static const LuauOpcode opcode = LOP_NAMECALL;
@@ -318,12 +346,22 @@ struct BcCmpProto : public BcInstHelper<VmConst, BcCmpProto<VmConst>>
 };
 
 template<typename VmConst = BcVmConst>
+struct BcGetClosureUpval : public BcInstHelper<VmConst, BcGetClosureUpval<VmConst>>
+{
+    static const LuauOpcode opcode = LOP_GETCLOSUREUPVAL;
+
+    BC_OP(Closure, 0)
+    INT_IMM(Index, 1)
+};
+
+template<typename VmConst = BcVmConst>
 struct BcSetList : public BcInstHelper<VmConst, BcSetList<VmConst>>
 {
     static const LuauOpcode opcode = LOP_SETLIST;
     INT_IMM(StartIndex, 0)
     INT_IMM(Count, 1)
-    static const uint32_t kParamStartInput = 2;
+    BC_OP(Target, 2)
+    static const uint32_t kParamStartInput = 3;
     std::vector<BcOp> params()
     {
         return this->sliceInputs(kParamStartInput);
