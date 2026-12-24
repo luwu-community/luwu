@@ -1231,7 +1231,7 @@ std::optional<TypeId> ConstraintGenerator::lookup(const ScopePtr& scope, Locatio
             if (!ty)
             {
                 ty = arena->addType(BlockedType{});
-                localTypes.try_insert(*ty, {});
+                localTypes.insert(*ty, {});
                 rootScope->lvalueTypes[operand] = *ty;
             }
 
@@ -1444,33 +1444,59 @@ namespace
  */
 struct FindSimplificationBlockers : IterativeTypeVisitor
 {
-    bool found = false;
+    // The unsolved type that blocks the simplification, or null if there is none
+    TypeId blocker = nullptr;
 
-    FindSimplificationBlockers()
+    // Luwu: the results of earlier searches (see mustDeferIntersection)
+    const DenseHashMap<TypeId, TypeId>& knownBlockers;
+
+    explicit FindSimplificationBlockers(const DenseHashMap<TypeId, TypeId>& knownBlockers)
         : IterativeTypeVisitor("FindSimplificationBlockers", /* skipBoundTypes */ true)
+        , knownBlockers(knownBlockers)
     {
     }
 
-    bool visit(TypeId) override
+    static bool isBlocker(TypeId ty)
     {
-        return !found;
+        ty = follow(ty);
+        return is<BlockedType>(ty) || is<FreeType>(ty) || is<PendingExpansionType>(ty);
     }
 
-    bool visit(TypeId, const BlockedType&) override
+    bool visit(TypeId ty) override
     {
-        found = true;
+        if (blocker)
+            return false;
+
+        const TypeId* known = knownBlockers.find(ty);
+        if (!known)
+            return true;
+
+        if (!*known)
+            return false;
+
+        // A blocker found earlier can be solved by now, and then the type has to be searched again for another one
+        if (!isBlocker(*known))
+            return true;
+
+        blocker = *known;
         return false;
     }
 
-    bool visit(TypeId, const FreeType&) override
+    bool visit(TypeId ty, const BlockedType&) override
     {
-        found = true;
+        blocker = ty;
         return false;
     }
 
-    bool visit(TypeId, const PendingExpansionType&) override
+    bool visit(TypeId ty, const FreeType&) override
     {
-        found = true;
+        blocker = ty;
+        return false;
+    }
+
+    bool visit(TypeId ty, const PendingExpansionType&) override
+    {
+        blocker = ty;
         return false;
     }
 
@@ -1487,11 +1513,21 @@ struct FindSimplificationBlockers : IterativeTypeVisitor
     }
 };
 
-bool mustDeferIntersection(TypeId ty)
+// Luwu: refining a value again wraps the type from its previous refinement: a type function instance or a union.
+// `knownBlockers` maps each of those types to the blocker found in it, or to null. A search stops at the previous
+// refinement instead of searching the whole type. Upstream searches the whole type for every refinement and takes cubic
+// time when a value is refined many times.
+bool mustDeferIntersection(TypeId ty, DenseHashMap<TypeId, TypeId>& knownBlockers)
 {
-    FindSimplificationBlockers bts;
+    ty = follow(ty);
+
+    FindSimplificationBlockers bts{knownBlockers};
     bts.run(ty);
-    return bts.found;
+
+    if (is<TypeFunctionInstanceType>(ty) || is<UnionType>(ty))
+        knownBlockers[ty] = bts.blocker;
+
+    return bts.blocker != nullptr;
 }
 } // namespace
 
@@ -1553,10 +1589,10 @@ void ConstraintGenerator::applyRefinements(const ScopePtr& scope, Location locat
             // the potentially expensive check on mustDeferIntersection
             std::vector<TypeId> discriminants;
             RefinementsOpKind kind = RefinementsOpKind::None;
-            bool mustDefer = mustDeferIntersection(ty);
+            bool mustDefer = mustDeferIntersection(ty, simplificationBlockers);
             for (TypeId dt : partition.discriminantTypes)
             {
-                mustDefer = mustDefer || mustDeferIntersection(dt);
+                mustDefer = mustDefer || mustDeferIntersection(dt, simplificationBlockers);
                 if (mustDefer)
                 {
                     if (kind == RefinementsOpKind::Intersect)
@@ -1602,15 +1638,12 @@ void ConstraintGenerator::applyRefinements(const ScopePtr& scope, Location locat
     {
         if (partition.propertyTests.empty())
             continue;
-        Scope::PropertyTests tests;
-        if (const Scope::PropertyTests* earlier = scope->lookupPropertyTests(def))
-            tests = *earlier;
         for (const auto& [path, discriminant] : partition.propertyTests)
         {
-            std::shared_ptr<const Scope::PropertyTest>& last = tests[path];
-            last = std::make_shared<const Scope::PropertyTest>(Scope::PropertyTest{discriminant, last, std::nullopt});
+            std::shared_ptr<const Scope::PropertyTest> previous = scope->lookupPropertyTest(def, path);
+            scope->propertyTests[def][path] =
+                std::make_shared<const Scope::PropertyTest>(Scope::PropertyTest{discriminant, std::move(previous), std::nullopt});
         }
-        scope->propertyTests[def] = std::move(tests);
     }
 
     for (auto& c : constraints)
@@ -1633,8 +1666,7 @@ TypeId ConstraintGenerator::refineUnlessContradicted(
 )
 {
     std::optional<TypeId> base = scope->lookupPropertyRefinementBase(def);
-    const Scope::PropertyTests* earlier = scope->lookupPropertyTests(def);
-    if (!base || !earlier)
+    if (!base)
     {
         scope->propertyRefinementBases[def] = unrefined;
         return refined;
@@ -1644,10 +1676,10 @@ TypeId ConstraintGenerator::refineUnlessContradicted(
     std::vector<TypeId> args{refined, refined};
     for (const auto& [path, discriminant] : partition.propertyTests)
     {
-        auto it = earlier->find(path);
-        if (it == earlier->end() || !it->second)
+        std::shared_ptr<const Scope::PropertyTest> earlier = scope->lookupPropertyTest(def, path);
+        if (!earlier)
             continue;
-        TypeId before = intersectPropertyTests(scope, location, *it->second);
+        TypeId before = intersectPropertyTests(scope, location, *earlier);
         args.push_back(createTypeFunctionInstance(builtinTypes->typeFunctions->intersectFunc, {before, discriminant}, {}, scope, location));
     }
     if (args.size() == 2)
@@ -4085,7 +4117,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* stat
             assignee = arena->addType(BlockedType{});
         }
 
-        localTypes.try_insert(assignee, {});
+        localTypes.insert(assignee, {});
         assignees.push_back(assignee);
 
         if (!firstValueType)
@@ -4164,7 +4196,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* stat
     for (size_t i = 0; i < statLocal->vars.size; ++i)
     {
         LUAU_ASSERT(get<BlockedType>(assignees[i]));
-        TypeIds* localDomain = localTypes.find(assignees[i]);
+        TypeIds* localDomain = localTypes.get(assignees[i]);
         LUAU_ASSERT(localDomain);
 
         if (statLocal->vars.data[i]->annotation && !literalLocals[i])
@@ -4865,9 +4897,11 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatFunction* f
         if (!existingFunctionTy)
             ice->ice("prepopulateGlobalScope did not populate a global name", globalName->location);
 
-        if (auto bt = get<BlockedType>(*existingFunctionTy); bt && uninitializedGlobals.contains(globalName->name))
+        // Luwu: a global must not fill in a placeholder with an owner. That one is the type of a type function of the same name.
+        const BlockedType* bt = get<BlockedType>(*existingFunctionTy);
+        bool isPlaceholder = bt && !bt->getOwner();
+        if (isPlaceholder && uninitializedGlobals.contains(globalName->name))
         {
-            LUAU_ASSERT(bt->getOwner() == nullptr);
             uninitializedGlobals.erase(globalName->name);
             emplaceType<BoundType>(asMutable(*existingFunctionTy), generalizedType);
         }
@@ -5827,11 +5861,14 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatDeclareExte
             Luau::Property& prop = props[propName];
             bool addedWriteTypeByOverload = false;
 
-            if (auto readTy = prop.readTy)
+            if (prop.readTy)
             {
+                // Luwu: a property typed as the extern type being declared holds a bound type here. Follow it.
+                const TypeId readTy = follow(*prop.readTy);
+
                 // We special-case this logic to keep the intersection flat; otherwise we
                 // would create a ton of nested intersection typeArguments.
-                if (const IntersectionType* itv = get<IntersectionType>(*readTy))
+                if (const IntersectionType* itv = get<IntersectionType>(readTy))
                 {
                     std::vector<TypeId> options = itv->parts;
                     options.push_back(propTy);
@@ -5839,9 +5876,9 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatDeclareExte
 
                     prop.readTy = newItv;
                 }
-                else if (get<FunctionType>(*readTy))
+                else if (get<FunctionType>(readTy))
                 {
-                    TypeId intersection = arena->addType(IntersectionType{{*readTy, propTy}});
+                    TypeId intersection = arena->addType(IntersectionType{{readTy, propTy}});
 
                     prop.readTy = intersection;
                 }
@@ -5857,11 +5894,13 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatDeclareExte
                     );
             }
 
-            if (auto writeTy = prop.writeTy; writeTy && !addedWriteTypeByOverload)
+            if (prop.writeTy && !addedWriteTypeByOverload)
             {
+                const TypeId writeTy = follow(*prop.writeTy);
+
                 // We special-case this logic to keep the intersection flat; otherwise we
                 // would create a ton of nested intersection typeArguments.
-                if (const IntersectionType* itv = get<IntersectionType>(*writeTy))
+                if (const IntersectionType* itv = get<IntersectionType>(writeTy))
                 {
                     std::vector<TypeId> options = itv->parts;
                     options.push_back(propTy);
@@ -5869,9 +5908,9 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatDeclareExte
 
                     prop.writeTy = newItv;
                 }
-                else if (get<FunctionType>(*writeTy))
+                else if (get<FunctionType>(writeTy))
                 {
-                    TypeId intersection = arena->addType(IntersectionType{{*writeTy, propTy}});
+                    TypeId intersection = arena->addType(IntersectionType{{writeTy, propTy}});
 
                     prop.writeTy = intersection;
                 }
@@ -7443,7 +7482,7 @@ Inference ConstraintGenerator::checkIndexName(
     // the current lexical position within the script.
     if (!tt)
     {
-        if (TypeIds* localDomain = localTypes.find(obj); localDomain && 1 == localDomain->size())
+        if (TypeIds* localDomain = localTypes.get(obj); localDomain && 1 == localDomain->size())
             tt = getTableType(*localDomain->begin());
     }
 
@@ -8519,7 +8558,7 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprLocal* local
     if (FFlag::DebugLuauCFG)
     {
         TypeId assignTy = resolveLHSType(scope, local->location, CFG::LValue{static_cast<AstExpr*>(local)});
-        localTypes.try_insert(assignTy, {});
+        localTypes.insert(assignTy, {});
         localTypes[assignTy].insert(rhsType);
 
         std::optional<TypeId> annotatedTy = scope->lookup(local->local);
@@ -8537,7 +8576,7 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprLocal* local
 
     if (ty)
     {
-        TypeIds* localDomain = localTypes.find(*ty);
+        TypeIds* localDomain = localTypes.get(*ty);
         if (localDomain && !local->upvalue)
             localDomain->insert(rhsType);
     }
@@ -8583,9 +8622,11 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprGlobal* glob
             return;
 
         auto followedAnnotation = follow(*annotatedTy);
-        if (auto bt = get<BlockedType>(followedAnnotation); bt && uninitializedGlobals.contains(global->name))
+        // Luwu: a global must not fill in a placeholder with an owner. That one is the type of a type function of the same name.
+        const BlockedType* bt = get<BlockedType>(followedAnnotation);
+        bool isPlaceholder = bt && !bt->getOwner();
+        if (isPlaceholder && uninitializedGlobals.contains(global->name))
         {
-            LUAU_ASSERT(bt->getOwner() == nullptr);
             uninitializedGlobals.erase(global->name);
             emplaceType<BoundType>(asMutable(followedAnnotation), rhsType);
         }
@@ -8628,9 +8669,8 @@ void ConstraintGenerator::forgetPropertyTests(const ScopePtr& scope, AstExpr* as
     if (!tableDef || !propertyDef)
         return;
 
-    const Scope::PropertyTests* tests = scope->lookupPropertyTests(*tableDef);
     std::optional<TypeId> base = scope->lookupPropertyRefinementBase(*tableDef);
-    if (!tests || !base || !tests->count(name))
+    if (!base || !scope->lookupPropertyTest(*tableDef, name))
         return;
 
     TypeId declared = arena->addType(BlockedType{});
@@ -10800,7 +10840,7 @@ bool ConstraintGenerator::recordPropertyAssignment(TypeId ty)
         }
         else if (auto mt = get<MetatableType>(t))
             queue.push_back(mt->table);
-        else if (TypeIds* localDomain = localTypes.find(t))
+        else if (TypeIds* localDomain = localTypes.get(t))
         {
             for (TypeId domainTy : *localDomain)
                 queue.push_back(domainTy);
