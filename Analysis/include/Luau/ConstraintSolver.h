@@ -377,6 +377,10 @@ public:
      */
     bool hasUnresolvedConstraints(TypeId ty);
 
+    // Luwu: see MagicFunction::unfilledArgument and MagicFunction::signatureFor
+    bool mustWaitForArgument(const FunctionType& callee, TypePackId arguments, bool force) const;
+    std::optional<TypeId> magicSignature(const FunctionType& callee, TypePackId arguments);
+
     /** Attempts to unify subTy with superTy.  If doing so would require unifying
      * BlockedTypes, fail and block the constraint on those BlockedTypes.
      *
