@@ -524,6 +524,33 @@ void BytecodeBuilder::emitAux(uint32_t aux)
     lines.push_back(debugLine);
 }
 
+// Luwu: removes the instruction before `pc` from the locals' live ranges. Upstream checks every local each time, which takes
+// quadratic time in a function with many inlined calls. The compiler records a local when its scope closes, so `endpc` never
+// decreases along the list and only the last locals can reach `pc`.
+template<typename T>
+static void shortenLocalRanges(std::vector<T>& locals, size_t pc)
+{
+    size_t first = locals.size();
+    while (first > 0 && locals[first - 1].endpc >= pc)
+        first--;
+
+    for (size_t i = first; i < locals.size();)
+    {
+        T& l = locals[i];
+
+        // If live range start has been removed, the local never existed
+        if (l.startpc == pc)
+        {
+            locals.erase(locals.begin() + i);
+            continue;
+        }
+
+        if (l.endpc == pc)
+            l.endpc--;
+        i++;
+    }
+}
+
 void BytecodeBuilder::undoEmit(LuauOpcode op)
 {
     LUAU_ASSERT(!insns.empty());
@@ -531,37 +558,8 @@ void BytecodeBuilder::undoEmit(LuauOpcode op)
 
     // Luwu: ported from upstream 0.738 with LuauCompileMoveElision, which undoes MOVEs after locals may have been
     // recorded around them. Adjust local ranges referencing this instruction
-    for (size_t i = 0; i < debugLocals.size();)
-    {
-        DebugLocal& l = debugLocals[i];
-
-        // If live range start has been removed, the local never existed
-        if (l.startpc == insns.size())
-        {
-            debugLocals.erase(debugLocals.begin() + i);
-            continue;
-        }
-
-        if (l.endpc == insns.size())
-            l.endpc--;
-        i++;
-    }
-
-    for (size_t i = 0; i < typedLocals.size();)
-    {
-        TypedLocal& l = typedLocals[i];
-
-        // If live range start has been removed, the local never existed
-        if (l.startpc == insns.size())
-        {
-            typedLocals.erase(typedLocals.begin() + i);
-            continue;
-        }
-
-        if (l.endpc == insns.size())
-            l.endpc--;
-        i++;
-    }
+    shortenLocalRanges(debugLocals, insns.size());
+    shortenLocalRanges(typedLocals, insns.size());
 
     // Remove the instruction
     insns.pop_back();
