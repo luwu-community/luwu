@@ -2848,11 +2848,14 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatDeclareExte
             Luau::Property& prop = props[propName];
             bool addedWriteTypeByOverload = false;
 
-            if (auto readTy = prop.readTy)
+            if (prop.readTy)
             {
+                // Luwu: follow the type, which is bound when it names the extern type being declared.
+                const TypeId readTy = follow(*prop.readTy);
+
                 // We special-case this logic to keep the intersection flat; otherwise we
                 // would create a ton of nested intersection typeArguments.
-                if (const IntersectionType* itv = get<IntersectionType>(*readTy))
+                if (const IntersectionType* itv = get<IntersectionType>(readTy))
                 {
                     std::vector<TypeId> options = itv->parts;
                     options.push_back(propTy);
@@ -2860,9 +2863,9 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatDeclareExte
 
                     prop.readTy = newItv;
                 }
-                else if (get<FunctionType>(*readTy))
+                else if (get<FunctionType>(readTy))
                 {
-                    TypeId intersection = arena->addType(IntersectionType{{*readTy, propTy}});
+                    TypeId intersection = arena->addType(IntersectionType{{readTy, propTy}});
 
                     prop.readTy = intersection;
                 }
@@ -2878,11 +2881,13 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatDeclareExte
                     );
             }
 
-            if (auto writeTy = prop.writeTy; writeTy && !addedWriteTypeByOverload)
+            if (prop.writeTy && !addedWriteTypeByOverload)
             {
+                const TypeId writeTy = follow(*prop.writeTy);
+
                 // We special-case this logic to keep the intersection flat; otherwise we
                 // would create a ton of nested intersection typeArguments.
-                if (const IntersectionType* itv = get<IntersectionType>(*writeTy))
+                if (const IntersectionType* itv = get<IntersectionType>(writeTy))
                 {
                     std::vector<TypeId> options = itv->parts;
                     options.push_back(propTy);
@@ -2890,9 +2895,9 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatDeclareExte
 
                     prop.writeTy = newItv;
                 }
-                else if (get<FunctionType>(*writeTy))
+                else if (get<FunctionType>(writeTy))
                 {
-                    TypeId intersection = arena->addType(IntersectionType{{*writeTy, propTy}});
+                    TypeId intersection = arena->addType(IntersectionType{{writeTy, propTy}});
 
                     prop.writeTy = intersection;
                 }

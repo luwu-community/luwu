@@ -706,6 +706,29 @@ end
     CHECK_EQ(result.errors[2].location.begin.line, 9);
 }
 
+TEST_CASE_FIXTURE(Fixture, "repeated_extern_property_of_its_own_type_is_an_error")
+{
+    for (bool oldSolver : {false, true})
+    {
+        ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, oldSolver};
+
+        for (const char* member : {"y: X", "write y: X"})
+        {
+            unfreeze(getFrontend().globals.globalTypes);
+            LoadDefinitionFileResult result = getFrontend().loadDefinitionFile(
+                getFrontend().globals,
+                getFrontend().globals.globalScope,
+                std::string{"declare extern type X with\n    "} + member + "\n    " + member + "\nend\n",
+                "@test",
+                /* captureComments */ false
+            );
+            freeze(getFrontend().globals.globalTypes);
+
+            CHECK(!result.success);
+        }
+    }
+}
+
 TEST_CASE_FIXTURE(Fixture, "extern_read_write_dual_attribute")
 {
     ScopedFastFlag _[] = {{FFlag::DebugLuauForceOldSolver, false}};
