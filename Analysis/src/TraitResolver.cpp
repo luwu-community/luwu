@@ -478,7 +478,8 @@ void TraitResolver::linkTraitNeeds(const ScopePtr& scope, const std::vector<AstS
                             )}
                         );
 
-                    if (traitValueType->props().count(name))
+                    // the trait's own member of the name wins, an object field included
+                    if (traitValueType->props().count(name) || traitMembers.providedLocation(name))
                         continue;
 
                     // the copy is this trait's own: implementing classes don't get it

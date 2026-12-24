@@ -1372,6 +1372,31 @@ do
     assert(other.kind == Other)
 end
 assert(string.find(select(2, loadstring("trait T(a = Self) end")), "'Self' can't be used in a trait's parameters", 1, true))
+-- neither can a trait function's parameter defaults or the values of `shared` and `static` fields
+assert(string.find(select(2, loadstring("trait T shared function f(y = Self) end end")), "'Self' can't be used in a trait function's parameter defaults", 1, true))
+assert(string.find(select(2, loadstring("trait T static x = tostring(Self) end")), "'Self' can't be used in this field's value", 1, true))
+
+-- a trait whose first `Self` is inside a function that is a field's default
+chunk([[
+trait MakesOwnClass
+    own_class = function() return Self end
+end
+trait NestsOwnClass
+    own_class = function() return function(from_default = Self) return Self, from_default end end
+end
+trait ScopesOwnClass
+    scoped own_class = function() return Self end
+end
+class OwnClassA implements MakesOwnClass end
+class OwnClassB implements MakesOwnClass end
+class OwnClassC implements NestsOwnClass, ScopesOwnClass end
+assert(OwnClassA().own_class() == OwnClassA and OwnClassB().own_class() == OwnClassB)
+do
+    local body, default = OwnClassC().own_class()()
+    assert(body == OwnClassC and default == OwnClassC)
+end
+assert(OwnClassC():ScopesOwnClass.own_class() == OwnClassC)
+]])
 
 -- placement modifiers: `shared` lives on the class and objects read it, `static` lives on the class value alone, and a
 -- trait's `own` members stay on the trait
@@ -2695,5 +2720,40 @@ assert(Purr:sound() == "class" and Purr():sound() == "object")
 assert(Purr.parse() == "class" and Purr().parse() == "object")
 assert(Purr:count() == "class" and Purr().count == 5)
 assert(Barker:speak() == "class" and Barker():speak() == "object")
+
+-- an `inherit(traits)` member and an object member share a name, in either order
+chunk([[
+    trait Homonym
+        inherit(traits) label = "trait"
+        label = "object"
+        title = "object"
+        inherit(traits) title = "trait"
+        inherit(traits) function describe() return "trait" end
+        inherit(objects) function describe(self) return "object" end
+        inherit(objects) function kind(self) return "object" end
+        inherit(traits) function kind() return "trait" end
+        own size = "value"
+        size = "object"
+    end
+
+    trait NeedsHomonym needs Homonym end
+    -- its own object member of the name wins over the needed trait's copy
+    trait Rehomonym needs Homonym
+        label = "own object"
+    end
+
+    class HomonymThing implements Homonym end
+    class RehomonymThing implements Rehomonym end
+
+    for _ = 1, 3 do
+        local thing = HomonymThing()
+        assert(RehomonymThing().label == "own object")
+        assert(thing.label == "object" and thing.title == "object")
+        assert(thing.size == "object" and Homonym.size == "value")
+        assert(thing:describe() == "object" and thing:kind() == "object")
+        assert(NeedsHomonym.label == "trait" and NeedsHomonym.title == "trait")
+        assert(NeedsHomonym.describe() == "trait" and NeedsHomonym.kind() == "trait")
+    end
+]])
 
 return 'OK'

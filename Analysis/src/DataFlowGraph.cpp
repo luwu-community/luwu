@@ -897,6 +897,11 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatDeclareClass* d)
 
 void DataFlowGraphBuilder::visitClassShape(AstStatClass* d)
 {
+    // Luwu Classes (rfcs/classes): the base of `class A extends Base` is a syntax error, but other passes still visit it and
+    // ask for its defs
+    if (d->extendsBase)
+        visitExpr(d->extendsBase);
+
     // Luwu Traits (rfcs/classes/traits.md): the object `Self` in a trait's defaults is the class of
     if (AstLocal* initSelf = d->initSelf)
     {
