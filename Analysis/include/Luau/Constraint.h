@@ -7,7 +7,7 @@
 #include "Luau/Variant.h"
 #include "Luau/TypeFwd.h"
 #include "Luau/TypeIds.h"
-#include "Luau/VisitType.h"
+#include "Luau/IterativeTypeVisitor.h"
 
 #include <string>
 #include <memory>
@@ -460,7 +460,8 @@ const T* get(const Constraint& c)
     return getMutable<T>(asMutable(c));
 }
 
-struct ReferenceCountInitializer : TypeOnceVisitor
+// Luwu: iterative, because each arm of a long `match` adds a level to the subject's `refine` type, past the recursion limit
+struct ReferenceCountInitializer : IterativeTypeVisitor
 {
     // Types owned by another arena are skipped. Every type is walked when this is null.
     const TypeArena* currentArena;
