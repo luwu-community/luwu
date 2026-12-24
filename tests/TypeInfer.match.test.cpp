@@ -1021,6 +1021,24 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "syntax_errors_carry_their_quick_fixes")
     CHECK_EQ(error->fixes[0].replacement, "foo ");
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "code_too_complex_to_solve_reports_that_once")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+    // With this flag off, the unsolved types of this source are never used as operands
+    ScopedFastFlag indexingErrors{FFlag::LuauIndexingIntoErrorGivesError, true};
+    ScopedFastInt constraintLimit{FInt::LuauSolverConstraintLimit, 100};
+
+    std::string source = "local x: any = nil\n";
+    for (int i = 0; i < 1500; ++i)
+        source += "if not x.a" + std::to_string(i) + " then return end\n";
+
+    CheckResult result = check(source);
+
+    // The solver gives up, so the later uses of the types it left unsolved aren't reported
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK(get<CodeTooComplex>(result.errors[0]));
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): every arm that tests a field of the subject adds a level to the
 // subject's type in the arms after it
 TEST_CASE_FIXTURE(ClassesFixture, "many_match_arms_that_test_a_field_of_the_subject")
@@ -1109,23 +1127,5 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "many_match_arms_dont_overflow_the_stack")
     LUAU_REQUIRE_NO_ERRORS(job.result);
 }
 #endif
-
-TEST_CASE_FIXTURE(BuiltinsFixture, "code_too_complex_to_solve_reports_that_once")
-{
-    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
-    // With this flag off, the unsolved types of this source are never used as operands
-    ScopedFastFlag indexingErrors{FFlag::LuauIndexingIntoErrorGivesError, true};
-    ScopedFastInt constraintLimit{FInt::LuauSolverConstraintLimit, 100};
-
-    std::string source = "local x: any = nil\n";
-    for (int i = 0; i < 1500; ++i)
-        source += "if not x.a" + std::to_string(i) + " then return end\n";
-
-    CheckResult result = check(source);
-
-    // The solver gives up, so the later uses of the types it left unsolved aren't reported
-    LUAU_REQUIRE_ERROR_COUNT(2, result);
-    CHECK(get<CodeTooComplex>(result.errors[0]));
-}
 
 TEST_SUITE_END();
