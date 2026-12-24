@@ -312,7 +312,7 @@ static BytecodeFeatures getLuwuFeatures(uint8_t version)
     features.feedbackVector = true;
     features.protoSizePrefix = true;
     features.inlineCost = true;
-    features.inlineSites = version >= 2;
+    features.inlineSites = version == LWBC_VERSION_WIP;
     return features;
 }
 

@@ -147,6 +147,8 @@ public:
     // Luwu: the instructions emitted until popInlineSite are the body of function fid, inlined at a call on line callLine
     void pushInlineSite(uint32_t fid, int callLine);
     void popInlineSite();
+    // Luwu: makes the bytecode list inlined calls. Call it before building the first function.
+    void setListsInlineSites();
 
     void finalize();
 
@@ -212,7 +214,7 @@ public:
 
     static std::string getError(const std::string& message);
 
-    static uint8_t getVersion();
+    uint8_t getVersion() const;
     static uint8_t getTypeEncodingVersion();
 
 protected:
@@ -403,6 +405,7 @@ protected:
         int parent; // the site this call was inlined into, or -1 for the function itself
     };
 
+    bool listsInlineSites = false;
     std::vector<InlineSite> inlineSites;
     int currentInlineSite = -1;
     // the instruction each run of code from one site starts at, and that site

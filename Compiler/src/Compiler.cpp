@@ -9352,6 +9352,10 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     if (functionVisitor.hasNativeFunction)
         setCompileOptionsForNativeCompilation(options);
 
+    // Luwu: the debug API reads the calls inlined at -O2
+    if (options.optimizationLevel >= 2)
+        bytecode.setListsInlineSites();
+
     Compiler compiler(bytecode, options, names);
     compiler.globalFunctions = std::move(globalFunctions);
     compiler.trustTypeAnnotations = trustTypeAnnotations;

@@ -7176,6 +7176,14 @@ TEST_CASE("LuwuBytecodeHeader")
         CHECK(uint8_t(bytecode[0]) == LWBC_MAGIC);
         CHECK(uint8_t(bytecode[1]) == LWBC_VERSION_TARGET);
         CHECK(getLoadError(bytecode) == "");
+
+        // -O2 code is WIP bytecode because it lists the calls the compiler inlined
+        Luau::CompileOptions options;
+        options.optimizationLevel = 2;
+        std::string optimized = Luau::compile("local function f() return 1 end return (f())", options);
+        REQUIRE(optimized.size() > LWBC_HEADER_SIZE);
+        CHECK(uint8_t(optimized[1]) == LWBC_VERSION_WIP);
+        CHECK(getLoadError(optimized) == "");
     }
 
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
