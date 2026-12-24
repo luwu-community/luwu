@@ -112,4 +112,72 @@ do
     assert(has_inlined_version(caller))
 end
 
+-- the closure of an inlined function isn't kept, and debug.info gives nil for it instead of the function it was inlined into
+do
+    local function pause(value)
+        coroutine.yield(value)
+        return value
+    end
+
+    local function caller(value)
+        const result = pause(value)
+        return result
+    end
+
+    local function functions_of()
+        const thread = coroutine.create(caller)
+        coroutine.resume(thread, 1)
+        const inner, inner_name = debug.info(thread, 1, "fn")
+        const outer, outer_name = debug.info(thread, 2, "fn")
+        coroutine.close(thread)
+        assert(inner_name == "pause" and outer_name == "caller")
+        return inner, outer
+    end
+
+    const called, called_from = functions_of()
+    assert(called == pause and called_from == caller)
+    for _ = 1, 100 do
+        functions_of()
+    end
+    assert(has_inlined_version(caller))
+
+    const inlined, inlined_into = functions_of()
+    assert(inlined == nil and inlined_into == caller)
+end
+
+-- getfenv(level) still finds an environment when an inlined function runs at that level. The call is in another module
+-- because a file that names getfenv is never inlined.
+do
+    const caller_env = load_module("getfenv_module", [[
+local function caller_env()
+    if not getfenv then
+        return nil
+    end
+    local env = getfenv(2)
+    return env
+end
+return caller_env
+]])
+
+    local function env_of(read_env)
+        local env = nil
+        if read_env then
+            env = caller_env()
+        end
+        return env
+    end
+
+    local function caller(read_env)
+        const env = env_of(read_env)
+        return env
+    end
+
+    -- calling getfenv stops inlining: the first calls leave it out until env_of is inlined
+    for _ = 1, 100 do
+        caller(false)
+    end
+    assert(has_inlined_version(caller))
+    assert(caller(true) == caller_env())
+end
+
 return 'OK'

@@ -291,7 +291,6 @@ static Closure* auxgetinfo(lua_State* L, const char* what, lua_Debug* ar, Closur
         }
         case 'f':
         {
-            // the closure of an inlined function isn't known: this is the function it was inlined into
             cl = f;
             break;
         }
@@ -330,7 +329,13 @@ void luaG_getframeinfo(lua_State* L, const StackFrame* frame, const char* what, 
     if (Closure* f = auxgetinfo(L, what, ar, ci_func(frame->ci), frame))
     {
         luaC_threadbarrier(L);
-        setclvalue(L, L->top, f);
+
+        // the closure of an inlined function isn't kept: f is the function it was inlined into
+        if (frame->site != -1)
+            setnilvalue(L->top);
+        else
+            setclvalue(L, L->top, f);
+
         incr_top(L);
     }
 }
