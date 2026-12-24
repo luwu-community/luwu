@@ -182,6 +182,15 @@ static ParseResult parseSourceForModule(std::string_view source, Luau::SourceMod
     return parseResult;
 }
 
+SourceModule parseDefinitionSource(const ModuleName& name, std::string_view source)
+{
+    SourceModule sourceModule;
+    sourceModule.name = name;
+    sourceModule.humanReadableName = name;
+    parseSourceForModule(source, sourceModule, /* captureComments */ true);
+    return sourceModule;
+}
+
 static void persistCheckedTypes(ModulePtr checkedModule, GlobalTypes& globals, ScopePtr targetScope, const std::string& packageName)
 {
     CloneState cloneState{globals.builtinTypes};
