@@ -7089,6 +7089,40 @@ TEST_CASE_FIXTURE(ClassesFixture, "class_that_extends_an_assigned_global")
     }
 }
 
+// Luwu Traits (rfcs/classes/traits.md): one field implementing classes' values read and one objects read can share a name
+TEST_CASE_FIXTURE(ClassesFixture, "two_annotated_trait_fields_of_one_name")
+{
+    ScopedFastFlag sff{FFlag::LuwuTraits, true};
+
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+        trait A
+            inherit(traits) x: number = 1
+            x: string = "a"
+        end
+    )"));
+
+    CheckResult unfinished = check("trait A\n    inherit(traits) x\n    x: =\nend");
+    REQUIRE(!unfinished.errors.empty());
+    CHECK(get<SyntaxError>(unfinished.errors[0]));
+}
+
+// Luwu Classes (rfcs/classes): a syntax error can leave a class with two fields of one name. The second must not fill in the
+// type alias that the first one's annotation names.
+TEST_CASE_FIXTURE(ClassesFixture, "unfinished_class_with_a_repeated_field_before_a_type_alias")
+{
+    CheckResult result = check("class Agrees(inner inner:Shape\ntype Shape");
+
+    REQUIRE(!result.errors.empty());
+    CHECK(get<SyntaxError>(result.errors[0]));
+
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+        class Agrees(inner: Shape)
+            public inner: Shape
+        end
+        type Shape = { sides: number }
+    )"));
+}
+
 // Luwu Declare Statements (rfcs/declare-statements.md): the extern type is a duplicate, and the alias keeps its type
 TEST_CASE_FIXTURE(ClassesFixture, "generic_extern_type_named_like_a_type_alias")
 {

@@ -4202,9 +4202,11 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                         return;
                     }
 
-                    auto blockedTy = follow(*entry);
-                    if (!is<BlockedType>(blockedTy))
-                        return;
+                    // An earlier field of the same name has set the type already. Following it can lead to another
+                    // declaration's placeholder, like that of a type alias further down, which this field must not fill in.
+                    // The field is still checked, since the type checker looks up its annotation and default value.
+                    TypeId placeholder = *entry;
+                    bool alreadyTyped = follow(placeholder) != placeholder || !is<BlockedType>(placeholder);
 
                     // Luwu Traits (rfcs/classes/traits.md): a field on the class value gets its value as the class statement
                     // runs, where no constructor parameter is in scope
@@ -4219,7 +4221,8 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     TypeId target;
                     if (classProp.ty)
                     {
-                        if (FFlag::LuwuTraits && statClass->isTrait && typeNamesSelf(classProp.ty) && isOwnSelf(*bodyScope, classDeclRecord))
+                        bool mayNameSelf = FFlag::LuwuTraits && statClass->isTrait && !alreadyTyped;
+                        if (mayNameSelf && typeNamesSelf(classProp.ty) && isOwnSelf(*bodyScope, classDeclRecord))
                             resolveSelfFieldTemplate(bodyScope, classDeclRecord, classProp);
 
                         target = resolveType(bodyScope, classProp.ty, false);
@@ -4255,7 +4258,9 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                         target = primaryCtorParamTypes[*paramIndex];
                     else
                         target = builtinTypes->anyType;
-                    emplaceType<BoundType>(asMutable(blockedTy), target);
+
+                    if (!alreadyTyped)
+                        emplaceType<BoundType>(asMutable(placeholder), target);
                 },
                 [&](const AstClassMethod& method)
                 {
@@ -4430,9 +4435,11 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
             // resolves the member type itself, above)
             if (TypeId* memberTy = classDeclRecord->memberTypes.find(param->name))
             {
-                TypeId blockedTy = follow(*memberTy);
-                if (is<BlockedType>(blockedTy))
-                    emplaceType<BoundType>(asMutable(blockedTy), paramTy);
+                // A restatement or a repeated parameter has set the type already. Following it can lead to another
+                // declaration's placeholder, which this parameter must not fill in.
+                TypeId placeholder = *memberTy;
+                if (follow(placeholder) == placeholder && is<BlockedType>(placeholder))
+                    emplaceType<BoundType>(asMutable(placeholder), paramTy);
             }
         }
 
