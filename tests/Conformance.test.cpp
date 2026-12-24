@@ -13015,6 +13015,54 @@ return "OK"
 )");
 }
 
+// Luwu proper tail calls: a tail call to a C function that raises an error raises it. A build with LUWU_RAISE_BY_RETURN
+// reports the error in the function's return value, where a yield is reported too.
+TEST_CASE("ProperTailCallsThatRaise")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+    };
+
+    checkTailCallsAtEveryLevel("=raising_tail_calls", R"(
+local function fail(value)
+    return error(value)
+end
+
+local function fail_argument()
+    return string.rep()
+end
+
+local function check(f, expected, ...)
+    local ok, message = pcall(f, ...)
+    assert(not ok and string.find(tostring(message), expected, 1, true), tostring(message))
+end
+
+for i = 1, 20 do
+    check(fail, "boom", "boom")
+    check(fail_argument, "missing argument")
+
+    local value = {}
+    local ok, raised = pcall(fail, value)
+    assert(not ok and raised == value)
+
+    local handled
+    assert(not xpcall(fail, function(message) handled = message end, "handled"))
+    assert(string.find(handled, "handled", 1, true))
+
+    local thread = coroutine.create(fail)
+    local resumed, message = coroutine.resume(thread, "in a coroutine")
+    assert(not resumed and string.find(message, "in a coroutine", 1, true))
+    assert(coroutine.status(thread) == "dead")
+
+    check(coroutine.wrap(fail), "wrapped", "wrapped")
+    check(function() local ok = fail("nested") return ok end, "nested")
+end
+
+return "OK"
+)");
+}
+
 // Luwu proper tail calls: `return Step(1)` on a tag returns the new tag. Making a tag calls no function that could take
 // over the frame.
 TEST_CASE("ProperTailCallsThatMakeTags")

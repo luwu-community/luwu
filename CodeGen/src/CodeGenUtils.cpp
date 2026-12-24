@@ -537,9 +537,12 @@ Closure* tailcallFallback(lua_State* L, StkId ra, StkId argtop)
         lua_CFunction func = ccl->c.f;
         int n = func(L);
 
-        // yield
+        // yield or error
         if (n < 0)
+        {
+            luaD_checkraised(L, n);
             return (Closure*)CALL_FALLBACK_YIELD;
+        }
 
         // ci is our callinfo, cip is our parent
         CallInfo* cci = L->ci;

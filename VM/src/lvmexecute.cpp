@@ -4847,9 +4847,12 @@ reentry:
                     lua_CFunction func = ccl->c.f;
                     int n = func(L);
 
-                    // yield
+                    // yield or error
                     if (n < 0)
+                    {
+                        luaD_checkraised(L, n);
                         goto exit;
+                    }
 
                     // ci is our C callinfo, cip is our Lua parent
                     ci = L->ci;
