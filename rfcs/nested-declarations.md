@@ -330,6 +330,21 @@ Writing the enum there too is an error. For a nested enum the entry is the enum'
 reads a path naming an enclosing class from that class's binding. The member holding the class only gets its value once
 the enclosing class is built, after its variants.
 
+You can use `declare enum Shape` for an enum your environment provides as a global. It declares the enum and its type. Use
+`enum type Shape` when you only need the type. You can put `export` before `enum type` to export that type. Declare the variants
+in the body and leave out the function bodies:
+
+```luwu
+declare enum Shape
+    function area(self): number
+
+    class Circle(radius: number) end
+    class Square(side: number) end
+end
+
+const shape: Shape = Shape.Circle(2)
+```
+
 A field or parameter without a type annotation can hold every variant when its default is one. In
 `class Task(status = Status.Idle())`, `status` has type `Status`, so you can write `Task(Status.Failed("offline"))`. A variant of
 a nested enum gives the nested enum's type. A class's `shared const` field always holds its default, and its type is the
