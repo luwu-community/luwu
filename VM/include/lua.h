@@ -391,7 +391,7 @@ LUA_API l_noret lua_error(lua_State* L);
 
 // Raises the value on top of the stack from a C function or a continuation. Return the result right away:
 // `return lua_raise(L);`. Builds with LUA_USE_RAISE_BY_RETURN raise it without a C++ exception.
-LUA_API int lua_raise(lua_State* L);
+LUA_API int lua_raise(lua_State* L) LUA_NODISCARD;
 
 LUA_API int lua_next(lua_State* L, int idx);
 LUA_API int lua_rawiter(lua_State* L, int idx, int iter);

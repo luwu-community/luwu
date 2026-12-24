@@ -1289,9 +1289,12 @@ reentry:
                 {
                     int n = luaD_callcfunction(L, ccl);
 
-                    // yield
+                    // yield or error
                     if (n < 0)
+                    {
+                        luaD_checkraised(L, n);
                         goto exit;
+                    }
 
                     // ci is our callinfo, cip is our parent
                     CallInfo* ci = L->ci;
@@ -1400,9 +1403,12 @@ reentry:
 
                     int n = luaD_callcfunction(L, ccl);
 
-                    // yield
+                    // yield or error
                     if (n < 0)
+                    {
+                        luaD_checkraised(L, n);
                         goto exit;
+                    }
 
                     // ci is our callinfo, cip is our parent
                     CallInfo* ci = L->ci;
@@ -4606,9 +4612,12 @@ int luau_precall(lua_State* L, StkId func, int nresults)
     {
         int n = luaD_callcfunction(L, ccl);
 
-        // yield
+        // yield or error
         if (n < 0)
+        {
+            luaD_checkraised(L, n);
             return PCRYIELD;
+        }
 
         // ci is our callinfo, cip is our parent
         CallInfo* ci = L->ci;

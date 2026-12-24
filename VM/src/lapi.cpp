@@ -1556,9 +1556,7 @@ int lua_raise(lua_State* L)
     api_checknelems(L, 1);
 
 #if LUA_USE_RAISE_BY_RETURN
-    api_check(L, L->status == LUA_OK);
-    L->status = SCHEDULED_RAISE;
-    return C_CALL_YIELD;
+    return C_CALL_RAISE;
 #else
     luaD_throw(L, LUA_ERRRUN);
 #endif
