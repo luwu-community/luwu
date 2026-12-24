@@ -465,12 +465,30 @@ public:
     // to the same type, so the arguments of a type whose arguments are being written are left out.
     AstType* externTypeReference(const ExternType& etv, char* name)
     {
+        if (std::optional<BundleShape> bundle = bundleShape(&etv); bundle && writingArgumentsOf.count(&etv) == 0)
+            return bundleReference(etv, *bundle);
+
         const bool hasArguments = !etv.instantiatedTypeParams.empty() || !etv.instantiatedTypePackParams.empty();
         if (!hasArguments || writingArgumentsOf.count(&etv))
             return allocator->alloc<AstTypeReference>(Location(), std::nullopt, AstName{name}, std::nullopt, Location());
 
         AstArray<AstTypeOrPack> parameters = writeArguments(&etv, etv.instantiatedTypeParams, etv.instantiatedTypePackParams);
         return allocator->alloc<AstTypeReference>(Location(), std::nullopt, AstName{name}, std::nullopt, Location(), true, parameters);
+    }
+
+    // Luwu bundles: a bundle is written the way its type is, `.(A, B)` or `.(A, T...)`
+    AstType* bundleReference(const ExternType& etv, const BundleShape& bundle)
+    {
+        std::vector<TypePackId> rest;
+        if (bundle.rest)
+            rest.push_back(*bundle.rest);
+        AstArray<AstTypeOrPack> parameters = writeArguments(&etv, bundle.head, rest);
+
+        char* name = allocateString(*allocator, etv.name);
+        AstTypeReference* reference =
+            allocator->alloc<AstTypeReference>(Location(), AstName{"bundle"}, AstName{name}, std::nullopt, Location(), true, parameters);
+        reference->fromDotPositional = true;
+        return reference;
     }
 
     AstType* operator()(const ExternType& etv)
