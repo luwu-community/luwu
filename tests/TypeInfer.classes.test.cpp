@@ -7077,7 +7077,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "class_named_like_a_type_alias")
     CHECK_EQ(2, duplicates);
 }
 
-// Luwu Classes (rfcs/classes): the refused base stays in the syntax tree, so every pass that visits it has to know its defs
+// Luwu Classes (rfcs/classes): the refused base stays in the syntax tree. Every pass that visits it has to know its defs.
 TEST_CASE_FIXTURE(ClassesFixture, "class_that_extends_an_assigned_global")
 {
     for (const char* base : {"m", "m.Base", "m[1]"})
@@ -7123,7 +7123,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "unfinished_class_with_a_repeated_field_before
     )"));
 }
 
-// Luwu Declare Statements (rfcs/declare-statements.md): the extern type is a duplicate, and the alias keeps its type
+// Luwu Declare Statements (rfcs/declare-statements.md): the duplicate extern type must not replace the type of the alias
 TEST_CASE_FIXTURE(ClassesFixture, "generic_extern_type_named_like_a_type_alias")
 {
     ScopedFastFlag sffs[] = {

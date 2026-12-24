@@ -3707,9 +3707,8 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatDeclareExte
     if (bindingIt == bindings.end())
         return ControlFlow::None;
 
-    // Luwu: a duplicate definition was given no scope. The binding with its name belongs to the first definition, which can be
-    // a type alias with other type parameters, so there is nothing for this one to fill in. Upstream replaces the first
-    // definition's type.
+    // Luwu: a duplicate definition has no scope and nothing to fill in. The binding with its name belongs to the first
+    // definition. That can be a type alias with other type parameters. Upstream replaces the first definition's type.
     bool externTypesHaveScopes = FFlag::LuwuExternTypeUseDefinitionScope || FFlag::LuwuGenericNominals;
     if (externTypesHaveScopes && !astExternTypeDefiningScopes.contains(declaredExternType))
         return ControlFlow::None;
@@ -4202,9 +4201,9 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                         return;
                     }
 
-                    // An earlier field of the same name has set the type already. Following it can lead to another
-                    // declaration's placeholder, like that of a type alias further down, which this field must not fill in.
-                    // The field is still checked, since the type checker looks up its annotation and default value.
+                    // An earlier field of the same name may have set the type already. This field must not follow that type
+                    // and fill in the placeholder of another declaration, such as a type alias further down. The type checker
+                    // still looks up the annotation and default value of this field.
                     TypeId placeholder = *entry;
                     bool alreadyTyped = follow(placeholder) != placeholder || !is<BlockedType>(placeholder);
 
@@ -4435,8 +4434,8 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
             // resolves the member type itself, above)
             if (TypeId* memberTy = classDeclRecord->memberTypes.find(param->name))
             {
-                // A restatement or a repeated parameter has set the type already. Following it can lead to another
-                // declaration's placeholder, which this parameter must not fill in.
+                // A restatement or a repeated parameter may have set the type already. This parameter must not follow that
+                // type and fill in the placeholder of another declaration.
                 TypeId placeholder = *memberTy;
                 if (follow(placeholder) == placeholder && is<BlockedType>(placeholder))
                     emplaceType<BoundType>(asMutable(placeholder), paramTy);
