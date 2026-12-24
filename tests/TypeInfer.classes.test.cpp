@@ -7106,6 +7106,39 @@ TEST_CASE_FIXTURE(ClassesFixture, "two_annotated_trait_fields_of_one_name")
     CHECK(get<SyntaxError>(unfinished.errors[0]));
 }
 
+// Luwu Traits (rfcs/classes/traits.md): an `inherit(traits)` member and an object member of one name each keep their type
+TEST_CASE_FIXTURE(ClassesFixture, "inherit_traits_member_shares_a_name_with_an_object_member")
+{
+    ScopedFastFlag sff{FFlag::LuwuTraits, true};
+
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+        --!strict
+        trait Named
+            inherit(traits) label: number = 1
+            label: string = "object"
+            title: string = "object"
+            inherit(traits) title: number = 1
+            inherit(traits) function describe(): number return 1 end
+            inherit(objects) function describe(self): string return "object" end
+            inherit(objects) function kind(self): string return "object" end
+            inherit(traits) function kind(): number return 1 end
+        end
+
+        trait NeedsNamed needs Named end
+        trait Renamed needs Named
+            label: string = "own object"
+        end
+
+        class Thing implements Named end
+        class RenamedThing implements Renamed end
+        const own: string = RenamedThing().label
+
+        const thing = Thing()
+        const strings: { string } = { thing.label, thing.title, thing:describe(), thing:kind() }
+        const numbers: { number } = { NeedsNamed.label, NeedsNamed.title, NeedsNamed.describe(), NeedsNamed.kind() }
+    )"));
+}
+
 // Luwu Classes (rfcs/classes): a syntax error can leave a class with two fields of one name. The second must not fill in the
 // type alias that the first one's annotation names.
 TEST_CASE_FIXTURE(ClassesFixture, "unfinished_class_with_a_repeated_field_before_a_type_alias")

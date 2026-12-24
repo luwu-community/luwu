@@ -2708,4 +2708,39 @@ assert(Purr.parse() == "class" and Purr().parse() == "object")
 assert(Purr:count() == "class" and Purr().count == 5)
 assert(Barker:speak() == "class" and Barker():speak() == "object")
 
+-- an `inherit(traits)` member and an object member share a name, in either order
+chunk([[
+    trait Homonym
+        inherit(traits) label = "trait"
+        label = "object"
+        title = "object"
+        inherit(traits) title = "trait"
+        inherit(traits) function describe() return "trait" end
+        inherit(objects) function describe(self) return "object" end
+        inherit(objects) function kind(self) return "object" end
+        inherit(traits) function kind() return "trait" end
+        own size = "value"
+        size = "object"
+    end
+
+    trait NeedsHomonym needs Homonym end
+    -- its own object member of the name wins over the needed trait's copy
+    trait Rehomonym needs Homonym
+        label = "own object"
+    end
+
+    class HomonymThing implements Homonym end
+    class RehomonymThing implements Rehomonym end
+
+    for _ = 1, 3 do
+        local thing = HomonymThing()
+        assert(RehomonymThing().label == "own object")
+        assert(thing.label == "object" and thing.title == "object")
+        assert(thing.size == "object" and Homonym.size == "value")
+        assert(thing:describe() == "object" and thing:kind() == "object")
+        assert(NeedsHomonym.label == "trait" and NeedsHomonym.title == "trait")
+        assert(NeedsHomonym.describe() == "trait" and NeedsHomonym.kind() == "trait")
+    end
+]])
+
 return 'OK'

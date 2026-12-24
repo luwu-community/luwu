@@ -184,21 +184,31 @@ static void recordTraitMemberReaders(const AstStatClass* trait, ExternType::Trai
     }
 }
 
-// Luwu Traits (rfcs/classes/traits.md): the map of a class's member types that has the members of this placement. A static
-// member may share its name with an object field, and a trait's scoped member with an unscoped one, so those have
-// separate maps.
+// Luwu Traits (rfcs/classes/traits.md): whether only the traits needing this one get a member (`inherit(traits)`)
+static bool isTraitsOnlyPlacement(uint8_t bits)
+{
+    return bits == AstClassInherit_Traits;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): the map of a class's member types that has the members of this placement. An
+// object field may share its name with a static member or an `inherit(traits)` one, and a trait's scoped member with an
+// unscoped one, so those have separate maps.
 static DenseHashMap<AstName, TypeId>& memberTypesFor(
-    bool classOnly,
+    uint8_t bits,
     bool scoped,
     DenseHashMap<AstName, TypeId>& memberTypes,
     DenseHashMap<AstName, TypeId>& staticMemberTypes,
+    DenseHashMap<AstName, TypeId>& traitsMemberTypes,
     DenseHashMap<AstName, TypeId>& scopedMemberTypes
 )
 {
     if (scoped)
         return scopedMemberTypes;
 
-    return classOnly ? staticMemberTypes : memberTypes;
+    if (isTraitsOnlyPlacement(bits))
+        return traitsMemberTypes;
+
+    return isClassOnlyPlacement(bits) ? staticMemberTypes : memberTypes;
 }
 
 // Luwu Traits (rfcs/classes/traits.md): whether the declaring value reads a member: a trait's when its placement has `own`,
@@ -1410,6 +1420,7 @@ void ConstraintGenerator::prototypeClass(
     TableType::Props instanceMetatableProps;
     DenseHashMap<AstName, TypeId> memberTypes{AstName{""}};
     DenseHashMap<AstName, TypeId> staticMemberTypes{AstName{""}};
+    DenseHashMap<AstName, TypeId> traitsMemberTypes{AstName{""}};
     DenseHashMap<AstName, TypeId> scopedMemberTypes{AstName{""}};
     DenseHashMap<const AstExprFunction*, TypeId> classValueMethodTypes{nullptr};
     DenseHashMap<AstName, TypeId> valueMetamethodTypes{AstName{""}};
@@ -1473,8 +1484,8 @@ void ConstraintGenerator::prototypeClass(
                         return;
 
                     bool scoped = classProp.scopedLocation.has_value();
-                    bool classOnly = isClassOnlyPlacement(classPlacementBits(classProp));
-                    DenseHashMap<AstName, TypeId>& types = memberTypesFor(classOnly, scoped, memberTypes, staticMemberTypes, scopedMemberTypes);
+                    DenseHashMap<AstName, TypeId>& types =
+                        memberTypesFor(classPlacementBits(classProp), scoped, memberTypes, staticMemberTypes, traitsMemberTypes, scopedMemberTypes);
                     if (types.contains(classProp.name))
                         return;
 
@@ -1560,8 +1571,8 @@ void ConstraintGenerator::prototypeClass(
                     // Luwu Traits (rfcs/classes/traits.md): a qualified implementation isn't a member of the class
                     // (checkQualifiedImplementation)
                     bool scoped = method.scopedLocation.has_value();
-                    bool classOnly = isClassOnlyPlacement(classPlacementBits(method));
-                    DenseHashMap<AstName, TypeId>& types = memberTypesFor(classOnly, scoped, memberTypes, staticMemberTypes, scopedMemberTypes);
+                    DenseHashMap<AstName, TypeId>& types =
+                        memberTypesFor(classPlacementBits(method), scoped, memberTypes, staticMemberTypes, traitsMemberTypes, scopedMemberTypes);
                     if (method.qualifiedTrait || types.contains(method.functionName))
                         return;
 
@@ -1921,8 +1932,9 @@ void ConstraintGenerator::prototypeClass(
                 continue;
 
             bool scoped = method->scopedLocation.has_value();
-            bool classOnly = isClassOnlyPlacement(classPlacementBits(*method));
-            if (TypeId* methodTy = memberTypesFor(classOnly, scoped, memberTypes, staticMemberTypes, scopedMemberTypes).find(method->functionName))
+            DenseHashMap<AstName, TypeId>& types =
+                memberTypesFor(classPlacementBits(*method), scoped, memberTypes, staticMemberTypes, traitsMemberTypes, scopedMemberTypes);
+            if (TypeId* methodTy = types.find(method->functionName))
             {
                 Property prop = Property::readonly(*methodTy);
                 prop.location = method->nameLocation;
@@ -1993,6 +2005,7 @@ void ConstraintGenerator::prototypeClass(
             std::move(classValueMethodTypes),
             std::move(staticMemberTypes),
             std::move(scopedMemberTypes),
+            std::move(traitsMemberTypes),
             std::move(valueMetamethodTypes),
             std::move(memberIndex)
         }
@@ -4188,10 +4201,11 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     }
 
                     auto entry = memberTypesFor(
-                                     isClassOnlyPlacement(classPlacementBits(classProp)),
+                                     classPlacementBits(classProp),
                                      classProp.scopedLocation.has_value(),
                                      classDeclRecord->memberTypes,
                                      classDeclRecord->staticMemberTypes,
+                                     classDeclRecord->traitsMemberTypes,
                                      classDeclRecord->scopedMemberTypes
                     )
                                      .find(classProp.name);
@@ -4243,10 +4257,12 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     else if (classProp.defaultValue)
                     {
                         // Luwu Traits (rfcs/classes/traits.md): a field a trait expects is inferred against the trait's type
-                        // a static field is never one of a trait's object fields, even when it shares a name with one
+                        // a static or `inherit(traits)` field is never one of a trait's object fields, even when it shares a name
+                        // with one
                         auto traitFieldType = traitFieldTypes.find(classProp.name.value);
                         std::optional<TypeId> expectedType;
-                        if (traitFieldType != traitFieldTypes.end() && !isClassOnlyPlacement(classPlacementBits(classProp)))
+                        uint8_t bits = classPlacementBits(classProp);
+                        if (traitFieldType != traitFieldTypes.end() && !isClassOnlyPlacement(bits) && !isTraitsOnlyPlacement(bits))
                             expectedType = traitFieldType->second;
 
                         target = check(fieldScope, classProp.defaultValue, expectedType).ty;
@@ -4272,10 +4288,11 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     DenseHashMap<AstName, TypeId>* types = &classDeclRecord->valueMetamethodTypes;
                     if (!isValueMetamethod(method, statClass->isTrait))
                         types = &memberTypesFor(
-                            isClassOnlyPlacement(classPlacementBits(method)),
+                            classPlacementBits(method),
                             method.scopedLocation.has_value(),
                             classDeclRecord->memberTypes,
                             classDeclRecord->staticMemberTypes,
+                            classDeclRecord->traitsMemberTypes,
                             classDeclRecord->scopedMemberTypes
                         );
                     auto entry = types->find(method.functionName);
