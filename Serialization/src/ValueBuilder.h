@@ -41,6 +41,8 @@ inline constexpr int kStackBudget = 6000;
 inline constexpr int kRoomChunk = 64;
 inline constexpr int kRoomSlack = 8;
 
+inline constexpr const char* kNoRoomForInteger = "The stack has no room for an integer";
+
 // Replaces the `count` arguments above `base` with `Tagged(tag, { args... })`, for the Tagged class at `tagged`
 inline void pushTagged(lua_State* L, int tagged, int base, int count, const std::string& tag)
 {
@@ -82,6 +84,10 @@ inline void pushScalar(lua_State* L, const LuwonScalar& value)
         lua_pushvector(L, value.vector[0], value.vector[1], value.vector[2]);
 #endif
         return;
+    case LuwonScalar::Kind::Integer:
+        // the reader's literals come from lua_pushintegerliteral, so they always read back
+        lua_pushparsedinteger(L, value.text().data(), value.text().size());
+        return;
     }
 }
 
@@ -120,8 +126,8 @@ public:
     // Says where in the text the reader is, for where each container starts
     std::function<const char*()> position;
 
-    // Luwon: makes the tables that hold the file's consts, what encoding needs and the key strings. They take three slots
-    // below the value.
+    // Luwon: makes the tables that hold the file's consts, what encoding needs, the key strings and the tags. They take four
+    // slots below the value.
     void startLuwon()
     {
         lua_newtable(L);
@@ -130,6 +136,8 @@ public:
         fileConsts = lua_gettop(L);
         lua_newtable(L);
         keyStrings = lua_gettop(L);
+        lua_newtable(L);
+        fileTags = lua_gettop(L);
     }
 
     // Luwon: puts what encoding needs on the root value's metatable when it's a table, and takes the slots startLuwon made
@@ -354,6 +362,8 @@ public:
         if (!roomForValue())
             return false;
         startValue();
+        if (pushTag(name))
+            return valueDone();
         std::string problem;
         if (!pushTypeNamed(name, problem))
             return failAt(at, problem);
@@ -436,6 +446,16 @@ public:
         Frame& frame = frames.back();
         int base = frame.base;
         int count = lua_gettop(L) - base;
+
+        if (!lua_checkstack(L, LUA_MINSTACK))
+            return failAt(at, "the text nests too deeply to read");
+        if (pushTag(name))
+        {
+            if (!buildTag(name, base, count, at))
+                return false;
+            frames.pop_back();
+            return valueDone();
+        }
 
         auto declared = classTags.find(name);
         std::string tag = declared == classTags.end() ? name : declared->second;
@@ -614,6 +634,86 @@ public:
         return true;
     }
 
+    // Luwu Tags (rfcs/tags.md): a `tag` statement's `name`, whose field is `field` or "". It's the tag the decode was given
+    // under that name, or else a new one that lasts as long as its values.
+    bool declareTag(const std::string& name, const std::string& field, const char* at)
+    {
+        if (!lua_checkstack(L, LUA_MINSTACK))
+            return failAt(at, "the text nests too deeply to read");
+        if (lua_rawgetfield(L, fileTags, name.c_str()) != LUA_TNIL)
+            return failAt(at, "This file already declares a tag named '" + name + "'");
+        lua_pop(L, 1);
+
+        declaredClasses.push_back(name);
+        if (recognizer && recognizer->findClass(name))
+            return failAt(at, "This file declares '" + name + "' as a tag, but it's a class in 'options.classes'");
+        int given = recognizer ? recognizer->findTag(name) : LUA_NOREF;
+        if (given != LUA_NOREF)
+            lua_getref(L, given);
+        else
+            lua_pushnewtag(L, name.c_str(), field.empty() ? nullptr : field.c_str());
+
+        const char* givenField = lua_gettagfield(L, -1);
+        if (field != (givenField ? givenField : ""))
+        {
+            std::string holds = givenField ? "has the field '" + std::string(givenField) + "'" : "has no field";
+            return failAt(at, "This file's declaration of '" + name + "' doesn't match the tag in 'options.classes', which " + holds);
+        }
+
+        lua_rawsetfield(L, fileTags, name.c_str());
+        return true;
+    }
+
+    // Luwu Integers (rfcs/integers.md): reads an integer literal as the VM does, and gives the literal that writes it
+    bool integer(std::string_view written, const char* at, std::string& literal)
+    {
+        if (!lua_checkstack(L, LUA_MINSTACK))
+            return failAt(at, kNoRoomForInteger);
+
+        auto parse = [](lua_State* L, void* ud)
+        {
+            std::string_view* text = static_cast<std::string_view*>(ud);
+            lua_pushparsedinteger(L, text->data(), text->size());
+        };
+        if (lua_rawpcall(L, 0, parse, &written) != LUA_OK)
+            return failWithError(at);
+        return takeIntegerResult(at, nullptr, literal);
+    }
+
+    // Luwu Integers (rfcs/integers.md): `a op b` where `a` or `b` is an integer, computed as the VM computes it
+    bool arithmetic(LuwonArithmetic op, const LuwonScalar& a, const LuwonScalar& b, const char* at, LuwonScalar& result, std::string& literal)
+    {
+        if (!lua_checkstack(L, LUA_MINSTACK))
+            return failAt(at, kNoRoomForInteger);
+
+        int luaOp = arithOpOf(op);
+        bool unary = op == LuwonArithmetic::Negate;
+        pushScalar(L, a);
+        if (!unary)
+            pushScalar(L, b);
+        auto compute = [](lua_State* L, void* ud)
+        {
+            lua_arith(L, *static_cast<int*>(ud));
+        };
+        if (lua_rawpcall(L, unary ? 1 : 2, compute, &luaOp) != LUA_OK)
+            return failWithError(at);
+        return takeIntegerResult(at, &result, literal);
+    }
+
+    // Luwu Integers (rfcs/integers.md): an integer as `tostring` gives it, for `..` and interpolation
+    bool integerText(const LuwonScalar& value, std::string& text)
+    {
+        if (!lua_checkstack(L, LUA_MINSTACK))
+            return fail(kNoRoomForInteger);
+
+        pushScalar(L, value);
+        size_t length = 0;
+        const char* written = luaL_tolstring(L, -1, &length);
+        text.assign(written, length);
+        lua_pop(L, 2);
+        return true;
+    }
+
 private:
     enum class Kind
     {
@@ -633,8 +733,10 @@ private:
             String,
             Number,
             Boolean,
+            Integer,
         };
         Kind kind = Kind::Index;
+        // a string key, or an integer key's literal
         std::string string;
         double number = 0.0;
         bool boolean = false;
@@ -732,7 +834,11 @@ private:
     static constexpr size_t kNameStrings = 256;
     NameString nameStrings[kNameStrings];
     int keyStrings = 0;
+    // Luwu Tags (rfcs/tags.md): the stack index of the tags the file declares, by name
+    int fileTags = 0;
     int keyStringCount = 0;
+    // the literal of the last integer takeRead read, which the reader copies
+    std::string readLiteral;
     // the metatable the last table with const names but no comments got, and those names
     int sharedRefs = LUA_NOREF;
     std::vector<std::pair<ItemKey, std::string>> lastRefs;
@@ -749,6 +855,71 @@ private:
         stoppedText = std::move(message);
         stopped = stoppedText.c_str();
         return false;
+    }
+
+    static int arithOpOf(LuwonArithmetic op)
+    {
+        switch (op)
+        {
+        case LuwonArithmetic::Add:
+            return LUA_OPADD;
+        case LuwonArithmetic::Sub:
+            return LUA_OPSUB;
+        case LuwonArithmetic::Mul:
+            return LUA_OPMUL;
+        case LuwonArithmetic::Div:
+            return LUA_OPDIV;
+        case LuwonArithmetic::FloorDiv:
+            return LUA_OPIDIV;
+        case LuwonArithmetic::Mod:
+            return LUA_OPMOD;
+        case LuwonArithmetic::Pow:
+            return LUA_OPPOW;
+        case LuwonArithmetic::Negate:
+            return LUA_OPUNM;
+        }
+        LUAU_UNREACHABLE();
+    }
+
+    // Stops with the error on top, which a lua_rawpcall pushed, as the problem at `at`. A library error starts with the
+    // line of the script that decodes, which `at` replaces.
+    bool failWithError(const char* at)
+    {
+        std::string message = luaL_tolstring(L, -1, nullptr);
+        luaL_where(L, 1);
+        std::string_view where = lua_tostring(L, -1);
+        bool located = !where.empty() && std::string_view(message).substr(0, where.size()) == where;
+        if (located)
+            message.erase(0, where.size());
+        lua_pop(L, 3);
+        return failAt(at, std::move(message));
+    }
+
+    // Pops the value an integer operation gave. An integer gives its literal; with `result`, a number is a scalar too.
+    bool takeIntegerResult(const char* at, LuwonScalar* result, std::string& literal)
+    {
+        if (lua_pushintegerliteral(L, -1))
+        {
+            size_t length = 0;
+            const char* written = lua_tolstring(L, -1, &length);
+            literal.assign(written, length);
+            lua_pop(L, 2);
+            if (result)
+                result->kind = LuwonScalar::Kind::Integer;
+            return true;
+        }
+
+        bool number = result && lua_type(L, -1) == LUA_TNUMBER;
+        if (!number)
+        {
+            std::string kind = kindOf(-1);
+            lua_pop(L, 1);
+            return failAt(at, "Integer arithmetic gave a " + kind + ", which a data file can't hold");
+        }
+        result->kind = LuwonScalar::Kind::Number;
+        result->number = lua_tonumber(L, -1);
+        lua_pop(L, 1);
+        return true;
     }
 
     const char* kindOf(int idx)
@@ -817,6 +988,17 @@ private:
             scalar.kind = LuwonScalar::Kind::String;
             // only valid until the next GC step: the reader copies it
             scalar.view = std::string_view(text, length);
+            break;
+        }
+        case LUA_TINTEGER:
+        case LUA_THEAPINTEGER:
+        {
+            // valid until the next read: the reader copies it
+            lua_pushintegerliteral(L, -1);
+            readLiteral = lua_tostring(L, -1);
+            lua_pop(L, 1);
+            scalar.kind = LuwonScalar::Kind::Integer;
+            scalar.view = readLiteral;
             break;
         }
         case LUA_TVECTOR:
@@ -920,6 +1102,38 @@ private:
         lua_replace(L, frame.table);
         lua_settop(L, top);
         built = true;
+        return true;
+    }
+
+    // Luwu Tags (rfcs/tags.md): pushes the tag or constructor called `name` that the file declares or the decode was given.
+    // Returns false and pushes nothing when there's none.
+    bool pushTag(const std::string& name)
+    {
+        if (fileTags == 0)
+            return false;
+        if (lua_rawgetfield(L, fileTags, name.c_str()) != LUA_TNIL)
+            return true;
+        lua_pop(L, 1);
+
+        int given = recognizer ? recognizer->findTag(name) : LUA_NOREF;
+        if (given == LUA_NOREF)
+            return false;
+        lua_getref(L, given);
+        return true;
+    }
+
+    // Replaces the `count` arguments above `base` and the constructor on top of them with the tag it makes
+    bool buildTag(const std::string& name, int base, int count, const char* at)
+    {
+        if (!lua_gettagfield(L, -1))
+            return failAt(at, "Remove the parentheses: the tag '" + name + "' has no field");
+        if (count != 1)
+            return failAt(at, "'" + name + "' takes 1 value, but got " + std::to_string(count));
+
+        lua_insert(L, base + 1);
+        // a nil value runs the default of the tag's field
+        if (lua_pcall(L, 1, 1, 0) != LUA_OK)
+            return failWithError(at);
         return true;
     }
 
@@ -1091,6 +1305,13 @@ private:
             key.kind = ItemKey::Kind::Number;
             key.number = lua_tonumber(L, frame.lastKeySlot);
             break;
+        case LUA_TINTEGER:
+        case LUA_THEAPINTEGER:
+            key.kind = ItemKey::Kind::Integer;
+            lua_pushintegerliteral(L, frame.lastKeySlot);
+            key.string = lua_tostring(L, -1);
+            lua_pop(L, 1);
+            break;
         default:
             key.kind = ItemKey::Kind::Boolean;
             key.boolean = lua_toboolean(L, frame.lastKeySlot);
@@ -1119,6 +1340,9 @@ private:
             return;
         case ItemKey::Kind::Boolean:
             lua_pushboolean(L, key.boolean);
+            return;
+        case ItemKey::Kind::Integer:
+            lua_pushparsedinteger(L, key.string.data(), key.string.size());
             return;
         }
     }
