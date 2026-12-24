@@ -572,6 +572,11 @@ struct CostModel
             // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): one instruction, which can call __pop
             return model(expr->expr) + 1;
         }
+        else if (AstExprTry* expr = node->as<AstExprTry>())
+        {
+            // Luwu try expressions: wrapping the value and jumping over the handler
+            return model(index, children.take(expr->expr)) + 3;
+        }
         else
         {
             // An expression kind this model doesn't know costs one for each node in it
