@@ -6372,26 +6372,34 @@ struct Compiler
         inlineFrames.back().returnJumps.push_back(jumpLabel);
     }
 
+    // Luwu proper tail calls: `require` resolves a path from the frame that called it, so a call to it never replaces
+    // that frame. A `require` written in Luau, like mluau's, would otherwise see the wrong caller.
+    bool isRequireCall(AstExprCall* call)
+    {
+        AstExprGlobal* global = call->self ? nullptr : call->func->as<AstExprGlobal>();
+        return global && global->name == "require";
+    }
+
     void compileStatReturn(AstStatReturn* stat)
     {
         // LOP_RETURN encoding uses 255 to signal a multret
         if (stat->list.size >= 255)
             CompileError::raise(stat->location, "Exceeded return count limit; simplify the code to compile");
 
-        if (FFlag::LuwuNoFenv && FFlag::DebugLuwuProperTailCalls && stat->list.size == 1 && stat->list.data[0]->is<AstExprCall>() &&
-            !isConstant(stat->list.data[0]) && inlineFrames.empty())
+        AstExprCall* tailCallExpr = stat->list.size == 1 ? stat->list.data[0]->as<AstExprCall>() : nullptr;
+        if (FFlag::LuwuNoFenv && FFlag::DebugLuwuProperTailCalls && tailCallExpr && !isConstant(tailCallExpr) &&
+            !isRequireCall(tailCallExpr) && inlineFrames.empty())
         {
-            AstExprCall* call = stat->list.data[0]->as<AstExprCall>();
             RegScope rs(this);
 
             // Asking for exactly one result lets the call be inlined. That never makes a recursive tail call grow the stack:
             // a function known to return one value only tail calls functions compiled before it.
-            bool multRet = isExprMultRet(call);
+            bool multRet = isExprMultRet(tailCallExpr);
             uint8_t targetCount = multRet ? 0 : 1;
             uint8_t target = multRet ? regTop : allocReg(stat, 1u);
 
             tailCallEmitted = false;
-            compileExprCall(call, target, targetCount, /* targetTop= */ true, multRet, /* tailCall= */ true);
+            compileExprCall(tailCallExpr, target, targetCount, /* targetTop= */ true, multRet, /* tailCall= */ true);
 
             if (multRet || tailCallEmitted)
                 hasMultiRet = true;
