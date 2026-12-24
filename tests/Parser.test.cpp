@@ -5111,7 +5111,7 @@ TEST_CASE_FIXTURE(Fixture, "self_class_value_without_a_concrete_class")
     ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::LuwuDefaultArguments, true}};
 
     const std::string inDefault = "'Self' can't be used in a trait function's parameter defaults";
-    const std::string inField = "'Self' can't be used in this field's value: the trait computes it once, not for each class";
+    const std::string inField = "'Self' can't be used in this field's value: the trait computes the value once, not for each class";
 
     const std::pair<const char*, std::string> cases[] = {
         {"shared function f(y = Self) end", inDefault},

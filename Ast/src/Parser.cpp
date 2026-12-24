@@ -8227,7 +8227,7 @@ AstExpr* Parser::selfClassExpr(const Location& location)
         case SelfClassContext::NoClass::ParameterDefault:
             return reportExprError(location, {}, "'Self' can't be used in a trait function's parameter defaults");
         case SelfClassContext::NoClass::ClassLevelField:
-            return reportExprError(location, {}, "'Self' can't be used in this field's value: the trait computes it once, not for each class");
+            return reportExprError(location, {}, "'Self' can't be used in this field's value: the trait computes the value once, not for each class");
         }
     }
 

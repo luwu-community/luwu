@@ -798,7 +798,7 @@ private:
     // Luwu Traits (rfcs/classes/traits.md): the class or trait whose body is being parsed, which `Self` refers to
     struct SelfClassContext
     {
-        // The parts of a trait that have no concrete class. `Self` is an error in them.
+        // The parts of a trait where `Self` is an error because no concrete class is known
         enum class NoClass
         {
             None,
