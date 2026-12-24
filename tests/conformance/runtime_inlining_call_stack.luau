@@ -124,6 +124,10 @@ do
         return result
     end
 
+    local function caller_only()
+        coroutine.resume(coroutine.create(caller), 1)
+    end
+
     local function functions_of()
         const thread = coroutine.create(caller)
         coroutine.resume(thread, 1)
@@ -134,15 +138,40 @@ do
         return inner, outer
     end
 
-    const called, called_from = functions_of()
-    assert(called == pause and called_from == caller)
     for _ = 1, 100 do
-        functions_of()
+        caller_only()
     end
     assert(has_inlined_version(caller))
 
     const inlined, inlined_into = functions_of()
     assert(inlined == nil and inlined_into == caller)
+end
+
+-- a function that debug.info was asked for is never inlined afterwards, so asking again gives the same function
+do
+    const seen = {}
+
+    local function who()
+        const asked = debug.info(2, "f")
+        seen[asked or "none"] = true
+        return nil
+    end
+
+    local function asker()
+        const result = who()
+        return result
+    end
+
+    local function caller()
+        const result = asker()
+        return result
+    end
+
+    for _ = 1, 100 do
+        caller()
+    end
+    assert(not has_inlined_version(caller))
+    assert(seen[asker] and next(seen, asker) == nil)
 end
 
 -- getfenv(level) still finds an environment when an inlined function runs at that level. The call is in another module

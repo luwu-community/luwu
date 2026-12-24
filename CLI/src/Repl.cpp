@@ -51,7 +51,7 @@ constexpr int MaxTraversalLimit = 50;
 
 static bool codegen = false;
 static bool codegenCold = false;
-static bool runtimeInlining = false;
+static bool runtimeInlining = true;
 static int program_argc = 0;
 char** program_argv = nullptr;
 
@@ -208,11 +208,8 @@ void setupState(lua_State* L)
     if (codegen)
         Luau::CodeGen::create(L);
 
-    if (runtimeInlining)
-        Luau::RuntimeInliner::setup(L);
-
-    if (codegen && runtimeInlining)
-        Luau::CodeGen::enableRuntimeCompilation(L, Luau::CodeGen::CompilationOptions{});
+    if (!runtimeInlining)
+        Luau::RuntimeInliner::disable(L);
 
     luaL_openlibs(L);
 
@@ -694,7 +691,7 @@ static void displayHelp(const char* argv0)
     printf("  --codegen-perf: execute code using native code generation and profile using perf (only on Linux)\n");
     printf("  --program-args,-a: declare start of arguments to be passed to the Luau program\n");
     printf("  --fflags=<flags>: comma-separated list of fast flags to enable/disable (--fflags=true,false,LuauFlag1=true,LuauFlag2=false).\n");
-    printf("  --runtime-inlining: inline functions into the callers that run them often, while the program runs\n");
+    printf("  --no-runtime-inlining: with -O2, don't inline functions into the callers that run them often while the program runs\n");
 }
 
 static int assertionHandler(const char* expr, const char* file, int line, const char* function)
@@ -783,9 +780,9 @@ int replMain(int argc, char** argv)
         {
             FFlag::DebugLuauTimeTracing.value = true;
         }
-        else if (strcmp(argv[i], "--runtime-inlining") == 0)
+        else if (strcmp(argv[i], "--no-runtime-inlining") == 0)
         {
-            runtimeInlining = true;
+            runtimeInlining = false;
         }
         else if (strncmp(argv[i], "--fflags=", 9) == 0)
         {

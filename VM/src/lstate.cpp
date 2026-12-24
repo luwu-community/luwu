@@ -11,6 +11,8 @@
 #include "ldebug.h"
 #include "ludata.h"
 
+#include "Luau/RuntimeInliner.h"
+
 #include <string.h>
 
 LUAU_FASTFLAG(LuauDirectFieldGet)
@@ -295,6 +297,7 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
     g->cb = lua_Callbacks();
 
     g->ecb = lua_ExecutionCallbacks();
+    Luau::RuntimeInliner::setup(L);
 
     memset(g->ecbdata, 0, LUA_EXECUTION_CALLBACK_STORAGE * sizeof(g->ecbdata[0]));
 

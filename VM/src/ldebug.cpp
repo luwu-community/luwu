@@ -324,11 +324,25 @@ int lua_stackdepth(lua_State* L)
     return depth;
 }
 
+// Stops runtime inlining of p. Copies that were already inlined stay.
+static void neverinline(Proto* p)
+{
+    while (p->deoptimized)
+        p = p->deoptimized;
+
+    for (; p; p = p->optimized)
+        p->flags &= ~(LPF_INLINABLE | LPF_INLINABLE_WITH_UPVALUES);
+}
+
 void luaG_getframeinfo(lua_State* L, const StackFrame* frame, const char* what, lua_Debug* ar)
 {
     if (Closure* f = auxgetinfo(L, what, ar, ci_func(frame->ci), frame))
     {
         luaC_threadbarrier(L);
+
+        // code that asks for the function at a level usually asks again, and gets nil once that function is inlined
+        if (Proto* p = getframeproto(frame))
+            neverinline(p);
 
         // the closure of an inlined function isn't kept: f is the function it was inlined into
         if (frame->site != -1)
@@ -783,13 +797,14 @@ static int getownline(Proto* p, int pc)
     return p->inlinesites[site].callline;
 }
 
+// The last line any instruction has, including the lines of inlined functions
 static int getmaxline(Proto* p)
 {
     int result = -1;
 
     for (int i = 0; i < p->sizecode; ++i)
     {
-        int line = getownline(p, i);
+        int line = luaG_getline(p, i);
         result = result < line ? line : result;
     }
 

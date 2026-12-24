@@ -5,8 +5,8 @@
         seal tests/classes_fuzz/run.luau --luau build-assert/luwu [--start 1] [--count 100] [--jobs 16] [--work DIR] [--keep] [--no-codegen]
 
     For every seed, gen.luau writes a random class program (a main module plus a required module) and this script
-    runs it with the given `luau` CLI at -O0/-O1/-O2, each interpreted, with --runtime-inlining,
-    with --codegen, with both, and with --codegen-cold. Use an assert-enabled build (build-assert/) so internal invariants are checked too.
+    runs it with the given `luau` CLI at -O0/-O1/-O2, each interpreted, with --codegen and with --codegen-cold.
+    The -O2 runs are repeated with and without --no-runtime-inlining: lower levels never inline at runtime. Use an assert-enabled build (build-assert/) so internal invariants are checked too.
     Pass --no-codegen on a platform without native code generation (e.g. 32-bit Windows) to run only the interpreted
     configs.
 
@@ -56,17 +56,19 @@ type DateTime = typeof(time.datetime.now())
 
 type ProblemKind = "CRASH" | "TIMEOUT" | "EXIT" | "INVALID" | "INCOMPLETE" | "VACUOUS" | "DIVERGE"
 
-type Mode = "" | "--runtime-inlining" | "--codegen" | "--codegen --runtime-inlining" | "--codegen-cold"
+type Mode = "" | "--no-runtime-inlining" | "--codegen" | "--codegen --no-runtime-inlining" | "--codegen-cold --no-runtime-inlining"
 
 --- A way to run every program. `suffix` ends the tag that names it in reports.
 type RunMode = {
     mode: Mode,
     suffix: string,
+    runtime_inlining: boolean,
 }
 
 type Config = {
     opt: number,
     mode: Mode,
+    runtime_inlining: boolean,
     trust_annotations: boolean,
     tag: string,
 }
@@ -119,35 +121,45 @@ const configs: { Config } = {}
 --- The interpreter comes first because its `-O0` run is the reference for all the others.
 const run_modes: { RunMode } = {
     {
-        mode = "",
+        mode = "--no-runtime-inlining",
         suffix = "",
+        runtime_inlining = false,
     },
     {
-        mode = "--runtime-inlining",
+        mode = "",
         suffix = "ri",
+        runtime_inlining = true,
     },
 }
 if withCodegen then
     table.insert(run_modes, {
-        mode = "--codegen",
+        mode = "--codegen --no-runtime-inlining",
         suffix = "cg",
+        runtime_inlining = false,
     })
     table.insert(run_modes, {
-        mode = "--codegen --runtime-inlining",
+        mode = "--codegen",
         suffix = "cgri",
+        runtime_inlining = true,
     })
     table.insert(run_modes, {
-        mode = "--codegen-cold",
+        mode = "--codegen-cold --no-runtime-inlining",
         suffix = "cgcold",
+        runtime_inlining = false,
     })
 end
 
---- Adds a config for each run mode at `-O<opt>`. Their tags start with `prefix`.
+--- Adds a config at `-O<opt>` for each run mode that makes a difference there. Their tags start with `prefix`.
 local function add_configs(opt: number, trust_annotations: boolean, prefix: string)
     for _, run_mode in run_modes do
+        if run_mode.runtime_inlining and opt < 2 then
+            continue
+        end
+
         table.insert(configs, {
             opt = opt,
             mode = run_mode.mode,
+            runtime_inlining = run_mode.runtime_inlining,
             trust_annotations = trust_annotations,
             tag = prefix .. run_mode.suffix,
         })
@@ -181,7 +193,7 @@ local function luauArgs(config: Config): { string }
     if config.trust_annotations then
         flags ..= TRUST_ANNOTATIONS_FLAG
     end
-    if string.find(config.mode, "--runtime-inlining", 1, true) then
+    if config.runtime_inlining then
         flags ..= RUNTIME_INLINING_FLAGS
     end
 

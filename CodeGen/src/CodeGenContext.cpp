@@ -444,6 +444,8 @@ static char* getCounterData(lua_State* L, Proto* proto, size_t* count)
     return reinterpret_cast<char*>(static_cast<uint32_t*>(proto->execdata) + proto->sizecode);
 }
 
+static bool onCompileInlined(lua_State* L, Proto* inlined);
+
 static void initializeExecutionCallbacks(lua_State* L, BaseCodeGenContext* codeGenContext) noexcept
 {
     CODEGEN_ASSERT(codeGenContext != nullptr);
@@ -457,6 +459,7 @@ static void initializeExecutionCallbacks(lua_State* L, BaseCodeGenContext* codeG
     ecb->disable = onDisable;
     ecb->getmemorysize = getMemorySize;
     ecb->getcounterdata = getCounterData;
+    ecb->compileinlined = onCompileInlined;
 }
 
 void create(lua_State* L)
@@ -760,13 +763,10 @@ static bool onCompileInlined(lua_State* L, Proto* inlined)
     return inlined->execdata != nullptr;
 }
 
-void enableRuntimeCompilation(lua_State* L, const CompilationOptions& options)
+void setRuntimeCompilationOptions(lua_State* L, const CompilationOptions& options)
 {
     if (BaseCodeGenContext* codeGenContext = getCodeGenContext(L))
-    {
         codeGenContext->getVmData(L->global->mainthread).options = options;
-        L->global->ecb.compileinlined = onCompileInlined;
-    }
 }
 
 [[nodiscard]] bool isNativeExecutionEnabled(lua_State* L)

@@ -412,7 +412,7 @@ TEST_CASE_FIXTURE(BytecodeCompilerFixture, "for_loop_and_backward_input")
         // Block 3 (loopCond)
         GETGLOBAL R4 K4 ['print']
         MOVE R5 R3
-        CALLFB R4 1 0
+        CALL R4 1 0
         // Block 4 (loopEpllog)
         L1: LOADK R4 K1 [1]
         SUB R0 R0 R4
@@ -465,7 +465,7 @@ TEST_CASE_FIXTURE(BytecodeCompilerFixture, "for_loop_and_backward_input")
         REQUIRE(isPhiOf(*fn, subVar.ops[0], varInitOp, subVarOp));
         REQUIRE_EQ(subVar.ops[1], *loopEpllog.ops.begin());
     }
-    REQUIRE(checkOps(*fn, loopCond.ops, {LOP_GETGLOBAL, LOP_MOVE, LOP_CALLFB}));
+    REQUIRE(checkOps(*fn, loopCond.ops, {LOP_GETGLOBAL, LOP_MOVE, LOP_CALL}));
     REQUIRE(checkOps(*fn, loopEpllog.ops, {LOP_LOADK, LOP_SUB, LOP_FORNLOOP}));
     REQUIRE(checkOps(*fn, ret.ops, {LOP_RETURN}));
 }
@@ -571,7 +571,7 @@ TEST_CASE_FIXTURE(BytecodeCompilerFixture, "multi_call_fixed")
 
     /*
         GETGLOBAL R0 K0 ['f']
-        CALLFB R0 0 2
+        CALL R0 0 2
         MOVE R2 R1
         MOVE R3 R0
         RETURN R2 2
@@ -583,7 +583,7 @@ TEST_CASE_FIXTURE(BytecodeCompilerFixture, "multi_call_fixed")
     REQUIRE_EQ(verifyUseConsistency(*fn), true);
 
     // Instructions
-    REQUIRE(checkOps(*fn, entry.ops, {LOP_GETGLOBAL, LOP_CALLFB, LOP_MOVE, LOP_MOVE, LOP_RETURN}));
+    REQUIRE(checkOps(*fn, entry.ops, {LOP_GETGLOBAL, LOP_CALL, LOP_MOVE, LOP_MOVE, LOP_RETURN}));
     {
         BcOp callOp = getOp(entry, 1);
         BcOp move1op = getOp(entry, 2);
@@ -637,7 +637,7 @@ TEST_CASE_FIXTURE(BytecodeCompilerFixture, "multi_call_variadic")
         L0: GETUPVAL R1 0
         LOADK R3 K1 [1]
         SUB R2 R0 R3
-        CALLFB R1 1 2
+        CALL R1 1 2
         ADD R3 R1 R2
         GETUPVAL R4 0
         MOVE R5 R0
@@ -660,7 +660,7 @@ TEST_CASE_FIXTURE(BytecodeCompilerFixture, "multi_call_variadic")
     // Instructions
     REQUIRE(checkOps(*fn, entry.ops, {LOP_LOADK, LOP_JUMPIFNOTLT}));
     REQUIRE(checkOps(*fn, ifTrue.ops, {LOP_LOADK, LOP_LOADK, LOP_RETURN}));
-    REQUIRE(checkOps(*fn, ifFalse.ops, {LOP_GETUPVAL, LOP_LOADK, LOP_SUB, LOP_CALLFB, LOP_ADD, LOP_GETUPVAL, LOP_MOVE, LOP_CALL, LOP_RETURN}));
+    REQUIRE(checkOps(*fn, ifFalse.ops, {LOP_GETUPVAL, LOP_LOADK, LOP_SUB, LOP_CALL, LOP_ADD, LOP_GETUPVAL, LOP_MOVE, LOP_CALL, LOP_RETURN}));
     {
         BcInst& ret = fn->instOp(getOp(ifFalse, 8));
         REQUIRE_EQ(ret.ops.size(), 3);
@@ -1233,7 +1233,7 @@ TEST_CASE_FIXTURE(BytecodeCompilerFixture, "call_feedback_slots")
             local b = g()
             return a, b
         end
-    )");
+    )", 2);
     REQUIRE(fn);
     REQUIRE_EQ(fn->feedbackSlots.size(), 2);
 

@@ -206,6 +206,10 @@ uint32_t BytecodeBuilder::beginFunction(uint8_t numparams, bool isvararg)
     currentInlinedDumpScope = 0;
     inlinedDumpScopeChanges.clear();
 
+    inlineSites.clear();
+    inlineRanges.clear();
+    currentInlineSite = -1;
+
     return id;
 }
 
@@ -560,6 +564,13 @@ void BytecodeBuilder::undoEmit(LuauOpcode op)
     // Remove the instruction
     insns.pop_back();
     lines.pop_back();
+
+    if (!inlineRanges.empty() && inlineRanges.back().first > insns.size())
+    {
+        int site = inlineRanges.back().second;
+        inlineRanges.pop_back();
+        startInlineRange(site);
+    }
 }
 
 unsigned BytecodeBuilder::lastInstruction()
@@ -679,6 +690,7 @@ void BytecodeBuilder::stubFunction(uint32_t fid)
     writeByte(ss, 0); // debug info
 
     writeVarInt(ss, 0); // feedback slots
+    writeVarInt(ss, 0); // inline sites
 }
 
 void BytecodeBuilder::setFunctionTypeInfo(std::string value)
@@ -796,6 +808,33 @@ void BytecodeBuilder::addDebugRemark(const char* format, ...)
     debugRemarks.emplace_back(uint32_t(insns.size()), uint32_t(offset));
     dumpRemarks.emplace_back(debugLine, debugRemarkBuffer.c_str() + offset);
     debugRemarkScopes.push_back(currentInlinedDumpScope);
+}
+
+void BytecodeBuilder::pushInlineSite(uint32_t fid, int callLine)
+{
+    inlineSites.push_back({fid, callLine, currentInlineSite});
+    currentInlineSite = int(inlineSites.size()) - 1;
+    startInlineRange(currentInlineSite);
+}
+
+void BytecodeBuilder::popInlineSite()
+{
+    LUAU_ASSERT(currentInlineSite != -1);
+    currentInlineSite = inlineSites[currentInlineSite].parent;
+    startInlineRange(currentInlineSite);
+}
+
+void BytecodeBuilder::startInlineRange(int site)
+{
+    uint32_t pc = uint32_t(insns.size());
+
+    // a range that got no instructions is replaced
+    while (!inlineRanges.empty() && inlineRanges.back().first >= pc)
+        inlineRanges.pop_back();
+
+    int previous = inlineRanges.empty() ? -1 : inlineRanges.back().second;
+    if (previous != site)
+        inlineRanges.emplace_back(pc, site);
 }
 
 void BytecodeBuilder::pushInlinedDumpScope(int firstLine, int lastLine)
@@ -1105,6 +1144,30 @@ void BytecodeBuilder::writeFunction(std::string& ss, uint32_t id, uint8_t flags,
 
     if ((flags & LPF_INLINABLE) != 0)
         writeVarInt(ss, cost);
+
+    writeInlineSites(ss);
+}
+
+void BytecodeBuilder::writeInlineSites(std::string& ss) const
+{
+    writeVarInt(ss, inlineSites.size());
+    if (inlineSites.empty())
+        return;
+
+    // parents and range sites are written plus one, so that -1 becomes 0
+    for (const InlineSite& site : inlineSites)
+    {
+        writeVarInt(ss, site.function);
+        writeVarInt(ss, site.callLine);
+        writeVarInt(ss, site.parent + 1);
+    }
+
+    writeVarInt(ss, inlineRanges.size());
+    for (const std::pair<uint32_t, int>& range : inlineRanges)
+    {
+        writeVarInt(ss, range.first);
+        writeVarInt(ss, range.second + 1);
+    }
 }
 
 void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) const
@@ -1507,6 +1570,10 @@ std::vector<uint32_t> BytecodeBuilder::expandJumps(bool& hasLongJumpError)
 
     for (uint32_t& pc : fbSlots)
         pc = remap[pc];
+
+    // the last range can start after the last instruction
+    for (std::pair<uint32_t, int>& range : inlineRanges)
+        range.first = range.first < remap.size() ? remap[range.first] : uint32_t(insns.size());
 
     // Luwu pretty bytecode dumps: a scope can start or end after the last instruction
     for (std::pair<uint32_t, uint32_t>& change : inlinedDumpScopeChanges)

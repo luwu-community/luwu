@@ -66,8 +66,8 @@ target_sources(Luwu.Bytecode PRIVATE
     Bytecode/src/Sccp.cpp
 )
 
-# Luwu.Inliner Sources
-target_sources(Luwu.Inliner PRIVATE
+# Runtime inliner sources, part of the VM library
+target_sources(Luwu.VM PRIVATE
     Inliner/include/Luau/RuntimeInliner.h
     Inliner/include/luaruntimeinliner.h
 

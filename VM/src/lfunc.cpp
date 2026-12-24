@@ -7,6 +7,7 @@
 #include "lgc.h"
 
 LUAU_FASTFLAG(LuauCIProto)
+LUAU_FASTFLAG(LuauPromoteProto)
 LUAU_FASTINTVARIABLE(LuauInlineHitsThreshold, 32)
 
 Proto* luaF_newproto(lua_State* L)
@@ -266,7 +267,8 @@ const LocVar* luaF_findlocal(const Proto* f, int local_reg, int pc)
 
 bool luaF_recordhit(lua_State* L, Closure* caller, Closure* target, uint32_t slotid)
 {
-    if (L->global->ecb.inlinefunction == nullptr)
+    // code with inlined calls only runs with both flags on
+    if (L->global->ecb.inlinefunction == nullptr || !FFlag::LuauCIProto || !FFlag::LuauPromoteProto)
         return false;
 
     LUAU_ASSERT(!caller->isC);

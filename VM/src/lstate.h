@@ -267,7 +267,7 @@ typedef struct global_State
 
     GCStats gcstats;
     uint32_t lastprotoid;
-    bool hasinlinedcode; // set once runtime inlining made a proto: one CallInfo can then stand for several stack levels
+    bool hasinlinedcode; // set once a proto has inlined calls: one CallInfo can then stand for several stack levels
 
 #ifdef LUAI_GCMETRICS
     GCMetrics gcmetrics;

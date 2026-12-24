@@ -65,6 +65,7 @@
 // then the version 12 layout above (per-proto size prefix, feedback vector, inlining cost).
 //
 // Version 1: Baseline. Everything legacy version 12 has.
+// Version 2: Adds the calls the compiler inlined and which instructions came from each, after the inlining cost of a proto.
 //
 // Version 200 (WIP, like upstream's 100): in-progress format changes, emitted while their feature flags are on.
 // Moves into the next released version when the feature ships.
@@ -648,8 +649,8 @@ enum LuwuBytecodeTag
     LWBC_MAGIC = 0xff,
     // Released Luwu versions the runtime loads; the compiler emits TARGET
     LWBC_VERSION_MIN = 1,
-    LWBC_VERSION_MAX = 1,
-    LWBC_VERSION_TARGET = 1,
+    LWBC_VERSION_MAX = 2,
+    LWBC_VERSION_TARGET = 2,
     // In-progress format changes, emitted while their feature flags are on
     LWBC_VERSION_WIP = 200,
     // LWBC_MAGIC, the Luwu version and the type encoding version

@@ -13,6 +13,9 @@
 
 #include <cstdlib>
 
+LUAU_FASTFLAG(LuauCIProto)
+LUAU_FASTFLAG(LuauPromoteProto)
+LUAU_FASTINT(LuauCompileInlineDepth)
 LUAU_FASTINT(LuauInlineHitsThreshold)
 
 using namespace Luau;
@@ -32,6 +35,10 @@ void* alloc(void* ud, void* ptr, size_t osize, size_t nsize)
 
 struct FeedbackVectorFixture
 {
+    ScopedFastFlag ciProto{FFlag::LuauCIProto, true};
+    ScopedFastFlag promoteProto{FFlag::LuauPromoteProto, true};
+    // leaves the calls for the runtime inliner
+    ScopedFastInt noCompilerInlining{FInt::LuauCompileInlineDepth, 0};
     BytecodeBuilder bcb;
     std::unique_ptr<lua_State, void (*)(lua_State*)> L;
     Proto* (*onInline)(lua_State*, Closure*, Closure*, uint32_t) = nullptr;
@@ -45,7 +52,7 @@ struct FeedbackVectorFixture
     {
         bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code);
         CompileOptions opts;
-        opts.optimizationLevel = 0;
+        opts.optimizationLevel = 2; // lower levels never count calls
         compileOrThrow(bcb, source, opts);
     }
 
@@ -110,8 +117,7 @@ TEST_CASE_FIXTURE(FeedbackVectorFixture, "simple_call")
     CHECK_EQ("\n" + bcb.dumpFunction(1), R"(
 GETUPVAL R1 0
 CALLFB R1 0 1 [0]
-LOADK R2 K0 [1]
-ADD R0 R1 R2
+ADDK R0 R1 K0 [1]
 RETURN R0 1
 )");
 
@@ -208,8 +214,7 @@ TEST_CASE_FIXTURE(FeedbackVectorFixture, "high_order_call")
     CHECK_EQ("\n" + bcb.dumpFunction(1), R"(
 MOVE R2 R0
 CALLFB R2 0 1 [0]
-LOADK R3 K0 [1]
-ADD R1 R2 R3
+ADDK R1 R2 K0 [1]
 RETURN R1 1
 )");
 
@@ -334,10 +339,9 @@ TEST_CASE_FIXTURE(FeedbackVectorFixture, "namecall")
     )");
 
     CHECK_EQ("\n" + bcb.dumpFunction(1), R"(
-NAMECALL R2 R0 K0 ['g']
+NAMECALL R2 R0 K1 ['g']
 CALLFB R2 1 1 [0]
-LOADK R3 K1 [1]
-ADD R1 R2 R3
+ADDK R1 R2 K0 [1]
 RETURN R1 1
 )");
 
