@@ -785,6 +785,59 @@ local task = Task(1)
     CHECK_EQ(wrong.errors[1].location.begin.line, 11);
 }
 
+// Luwu Enums (rfcs/nested-declarations.md): `declare enum` gives the enum and its type, `enum type` the type alone
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "declared_enums_have_variants")
+{
+    ScopedFastFlag declareStatements{FFlag::LuwuDeclareStatements, true};
+
+    CheckResult result = check(R"(
+declare enum Shape
+    function area(self): number
+    class Circle(radius: number) end
+    class Square(side: number) end
+end
+local shape: Shape = Shape.Circle(2)
+local area: number = shape:area()
+local value: trait<Shape> = Shape
+    )");
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    // a name that isn't a variant, a wrong argument, and a class outside the enum
+    CheckResult mistakes = check(R"(
+declare enum Shape
+    class Circle(radius: number) end
+end
+local missing = Shape.Circel(2)
+local wrong = Shape.Circle("2")
+class Blob implements Shape end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(3, mistakes);
+    CHECK_EQ(mistakes.errors[0].location.begin.line, 4);
+    CHECK_EQ(mistakes.errors[1].location.begin.line, 5);
+    CHECK_EQ(mistakes.errors[2].location.begin.line, 6);
+
+    CheckResult typeAlone = check(R"(
+enum type Door
+    class Open end
+end
+local function close(door: Door): Door.Open? return nil end
+local door = Door
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, typeAlone);
+    CHECK(get<UnknownSymbol>(typeAlone.errors[0]));
+    CHECK_EQ(typeAlone.errors[0].location.begin.line, 5);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "typing_declared_enums")
+{
+    ScopedFastFlag declareStatements{FFlag::LuwuDeclareStatements, true};
+
+    checkTypewriting(*this, "", "declare enum Shape\n    class Circle(radius: number)\n        label: string\n    end\nend", kTypewriterAfter);
+    checkTypewriting(*this, "", "enum type Shape\n    class Circle(radius: number)\n        label: string\n    end\nend", kTypewriterAfter);
+    checkTypewriting(*this, "", "export enum type Shape\n    class Circle(radius: number)\n        label: string\n    end\nend", kTypewriterAfter);
+    checkTypewriting(*this, "", "declare enum type Shape\n    name: string\nend", kTypewriterAfter, {"the type alone"});
+}
+
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "typing_enums")
 {
     checkTypewriting(*this, "", "enum Shape\n    class Circle(radius: number)\n        label = \"\"\n    end\nend", kTypewriterAfter);
