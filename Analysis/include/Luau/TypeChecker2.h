@@ -289,6 +289,9 @@ private:
     void visit(AstExprTable* expr);
     void visit(AstExprUnary* expr);
     TypeId visit(AstExprBinary* expr, AstNode* overrideKey = nullptr);
+    void visit(AstExprCompareChain* chain);
+    // Checks the operator of `expr` against the types of its operands, which have already been visited
+    TypeId checkBinaryOperation(AstExprBinary* expr, AstNode* overrideKey);
     void visit(AstExprTypeAssertion* expr);
     void visit(AstExprIfElse* expr);
     void visit(AstExprInterpString* interpString);

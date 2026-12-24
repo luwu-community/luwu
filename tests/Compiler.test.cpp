@@ -35,6 +35,7 @@ LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
 LUAU_FASTFLAG(DebugLuauNoInline)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(LuwuDefaultArguments)
+LUAU_FASTFLAG(LuwuComparisonChaining)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
@@ -1196,6 +1197,60 @@ JUMPIF R0 L0
 LOADN R1 5
 RETURN R1 1
 L0: RETURN R0 0
+)");
+}
+
+TEST_CASE("ComparisonChaining")
+{
+    ScopedFastFlag sff{FFlag::LuwuComparisonChaining, true};
+
+    // As a condition, every comparison jumps past the body when it's false
+    CHECK_EQ("\n" + compileFunction0("local a, v, b = ... if a <= v <= b then return 5 end"), R"(
+GETVARARGS R0 3
+JUMPIFNOTLE R0 R1 L0
+JUMPIFNOTLE R1 R2 L0
+LOADN R3 5
+RETURN R3 1
+L0: RETURN R0 0
+)");
+
+    // `>` and `>=` swap their operands, as they do outside a chain
+    CHECK_EQ("\n" + compileFunction0("local a, v, b = ... if a > v >= b then return 5 end"), R"(
+GETVARARGS R0 3
+JUMPIFNOTLT R1 R0 L0
+JUMPIFNOTLE R2 R1 L0
+LOADN R3 5
+RETURN R3 1
+L0: RETURN R0 0
+)");
+
+    // As a value
+    CHECK_EQ("\n" + compileFunction0("local a, v, b = ... return a < v < b"), R"(
+GETVARARGS R0 3
+JUMPIFNOTLT R0 R1 L0
+JUMPIFNOTLT R1 R2 L0
+LOADB R3 1 +1
+L0: LOADB R3 0
+L1: RETURN R3 1
+)");
+
+    // A local in the middle is copied when the operand after it could change it
+    CHECK_EQ("\n" + compileFunction0("local a, v, t = ... return a < v < t.y"), R"(
+GETVARARGS R0 3
+MOVE R4 R1
+JUMPIFNOTLT R0 R4 L0
+GETTABLEKS R5 R2 K0 ['y']
+JUMPIFNOTLT R4 R5 L0
+LOADB R3 1 +1
+L0: LOADB R3 0
+L1: RETURN R3 1
+)");
+
+    // Constant chains fold
+    CHECK_EQ("\n" + compileFunction0("return 1 < 2 <= 3, 3 > 2 > 2"), R"(
+LOADB R0 1
+LOADB R1 0
+RETURN R0 2
 )");
 }
 

@@ -93,6 +93,12 @@ CstExprOp::CstExprOp(Position opPosition)
 {
 }
 
+CstExprCompareChain::CstExprCompareChain(const AstArray<Position>& opPositions)
+    : CstNode(CstClassIndex())
+    , opPositions(opPositions)
+{
+}
+
 CstExprTypeAssertion::CstExprTypeAssertion(Position opPosition)
     : CstNode(CstClassIndex())
     , opPosition(opPosition)

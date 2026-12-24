@@ -658,6 +658,26 @@ public:
 
 std::string toString(AstExprBinary::Op op);
 
+// Luwu: a chain of two or more relational comparisons in one direction, such as `a < b <= c` (LuwuComparisonChaining).
+// Operands are evaluated once each, left to right, and evaluation stops at the first comparison that is false.
+// `ops.data[i]` compares `operands.data[i]` with `operands.data[i + 1]`, so there is one more operand than op.
+// Every op is CompareLt/CompareLe, or every op is CompareGt/CompareGe.
+class AstExprCompareChain : public AstExpr
+{
+public:
+    LUAU_RTTI(AstExprCompareChain)
+
+    AstExprCompareChain(const Location& location, const AstArray<AstExpr*>& operands, const AstArray<AstExprBinary::Op>& ops);
+
+    void visit(AstVisitor* visitor) override;
+
+    // The location of the comparison `operands.data[i] ops.data[i] operands.data[i + 1]`.
+    Location comparisonLocation(size_t i) const;
+
+    AstArray<AstExpr*> operands;
+    AstArray<AstExprBinary::Op> ops;
+};
+
 class AstExprTypeAssertion : public AstExpr
 {
 public:
@@ -1721,6 +1741,10 @@ public:
         return visit(static_cast<AstExpr*>(node));
     }
     virtual bool visit(class AstExprBinary* node)
+    {
+        return visit(static_cast<AstExpr*>(node));
+    }
+    virtual bool visit(class AstExprCompareChain* node)
     {
         return visit(static_cast<AstExpr*>(node));
     }

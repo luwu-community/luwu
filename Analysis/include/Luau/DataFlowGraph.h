@@ -203,6 +203,7 @@ private:
     DataFlowResult visitExpr(AstExprTable* t);
     DataFlowResult visitExpr(AstExprUnary* u);
     DataFlowResult visitExpr(AstExprBinary* b);
+    DataFlowResult visitExpr(AstExprCompareChain* c);
     DataFlowResult visitExpr(AstExprTypeAssertion* t);
     DataFlowResult visitExpr(AstExprIfElse* i);
     DataFlowResult visitExpr(AstExprInterpString* i);

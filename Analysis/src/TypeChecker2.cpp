@@ -2455,6 +2455,8 @@ void TypeChecker2::visit(AstExpr* expr, ValueContext context)
         visit(e);
         return;
     }
+    else if (auto e = expr->as<AstExprCompareChain>())
+        return visit(e);
     else if (auto e = expr->as<AstExprTypeAssertion>())
         return visit(e);
     else if (auto e = expr->as<AstExprIfElse>())
@@ -3956,6 +3958,26 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
     visit(expr->left, ValueContext::RValue);
     visit(expr->right, ValueContext::RValue);
 
+    return checkBinaryOperation(expr, overrideKey);
+}
+
+void TypeChecker2::visit(AstExprCompareChain* chain)
+{
+    InConditionalContext inContext(&typeContext, TypeContext::Default);
+
+    for (AstExpr* operand : chain->operands)
+        visit(operand, ValueContext::RValue);
+
+    // Each comparison is checked as `a op b` would be, without visiting its operands a second time.
+    for (size_t i = 0; i < chain->ops.size; ++i)
+    {
+        AstExprBinary comparison{chain->comparisonLocation(i), chain->ops.data[i], chain->operands.data[i], chain->operands.data[i + 1]};
+        checkBinaryOperation(&comparison, /* overrideKey= */ nullptr);
+    }
+}
+
+TypeId TypeChecker2::checkBinaryOperation(AstExprBinary* expr, AstNode* overrideKey)
+{
     NotNull<Scope> scope = stack.back();
 
     bool isEquality = expr->op == AstExprBinary::Op::CompareEq || expr->op == AstExprBinary::Op::CompareNe;

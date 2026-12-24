@@ -225,6 +225,17 @@ public:
     Position opPosition;
 };
 
+// Luwu: the position of each operator in an AstExprCompareChain, in order
+class CstExprCompareChain : public CstNode
+{
+public:
+    LUAU_CST_RTTI(CstExprCompareChain)
+
+    explicit CstExprCompareChain(const AstArray<Position>& opPositions);
+
+    AstArray<Position> opPositions;
+};
+
 class CstExprTypeAssertion : public CstNode
 {
 public:

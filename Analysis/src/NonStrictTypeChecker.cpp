@@ -579,6 +579,8 @@ struct NonStrictTypeChecker
             return visit(e);
         else if (auto e = expr->as<AstExprBinary>())
             return visit(e);
+        else if (auto e = expr->as<AstExprCompareChain>())
+            return visit(e);
         else if (auto e = expr->as<AstExprTypeAssertion>())
             return visit(e);
         else if (auto e = expr->as<AstExprIfElse>())
@@ -856,6 +858,19 @@ struct NonStrictTypeChecker
         NonStrictContext lhs = visit(binary->left, ValueContext::RValue);
         NonStrictContext rhs = visit(binary->right, ValueContext::RValue);
         return NonStrictContext::disjunction(builtinTypes, arena, lhs, rhs);
+    }
+
+    NonStrictContext visit(AstExprCompareChain* chain)
+    {
+        NonStrictContext result = visit(chain->operands.data[0], ValueContext::RValue);
+
+        for (size_t i = 1; i < chain->operands.size; ++i)
+        {
+            NonStrictContext operand = visit(chain->operands.data[i], ValueContext::RValue);
+            result = NonStrictContext::disjunction(builtinTypes, arena, result, operand);
+        }
+
+        return result;
     }
 
     NonStrictContext visit(AstExprTypeAssertion* typeAssertion)

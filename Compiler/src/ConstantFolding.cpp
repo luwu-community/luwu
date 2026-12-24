@@ -1096,6 +1096,40 @@ struct ConstantVisitor : AstVisitor
             if (la.type != Constant::Type_Unknown)
                 foldBinary(result, expr->op, la, ra, stringTable);
         }
+        else if (AstExprCompareChain* expr = node->as<AstExprCompareChain>())
+        {
+            // Every operand is analyzed, so its own constant is recorded
+            Constant la = analyze(expr->operands.data[0]);
+
+            bool known = true;
+            bool value = true;
+
+            for (size_t i = 0; i < expr->ops.size; ++i)
+            {
+                Constant ra = analyze(expr->operands.data[i + 1]);
+
+                // Once a comparison is known to be false, the chain is false: the operands after it are never evaluated
+                if (known && value)
+                {
+                    Constant comparison;
+                    if (la.type != Constant::Type_Unknown && ra.type != Constant::Type_Unknown)
+                        foldBinary(comparison, expr->ops.data[i], la, ra, stringTable);
+
+                    if (comparison.type == Constant::Type_Boolean)
+                        value = comparison.valueBoolean;
+                    else
+                        known = false;
+                }
+
+                la = ra;
+            }
+
+            if (known)
+            {
+                result.type = Constant::Type_Boolean;
+                result.valueBoolean = value;
+            }
+        }
         else if (AstExprTypeAssertion* expr = node->as<AstExprTypeAssertion>())
         {
             Constant arg = analyze(expr->expr);

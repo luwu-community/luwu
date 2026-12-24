@@ -1,6 +1,6 @@
 # Fast flags
 
-Luwu has 193 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
+Luwu has 194 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
 Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest are
 Luwu's own.
 
@@ -36,7 +36,7 @@ type solver flags, or the features still under heavy work: integers, builtin cla
 buffer comparison, batched buffer reads and writes, and luwon. Each branch puts the flags it defines in their preset, so
 a build of `integration` has every preset flag of every branch.
 
-## Luwu's flags (62)
+## Luwu's flags (63)
 
 Flags upstream Luau never had. A few have `Luau` names because they started as upstream pull requests or fixes that
 upstream hasn't taken.
@@ -68,6 +68,7 @@ upstream hasn't taken.
 | `LuwuAttributesEverywhere` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-09-28 | New | `allow-attributes-above-identifiers` | Allows attributes on variables, type aliases, table fields, classes, class fields, parameters and assignments, instead of only on functions. |
 | `LuwuBufferIsFrozen` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-09-13 | Recommended | master | Adds `buffer.isfrozen` (with a fastcall and type definition), which reports whether a buffer is read-only, such as an external read-only buffer. |
 | `LuwuClasses` | FFlag | Common | Feature | Dev Chrysalis Dalal | 2026-09-27 | New | master | Enables Luwu classes everywhere: class syntax, typing, and objects and class values in the VM and native code, with WIP bytecode version 200. |
+| `LuwuComparisonChaining` | FFlag | Parser | Feature | InfraredGodYT | 2026-12-20 | New | master | Makes `a < b <= c` in Luwu modules compare each pair of adjacent operands, evaluating each once and stopping at the first false comparison. Chains must compare in one direction and can't sit next to `==` or `~=` without parentheses. |
 | `LuwuCompileEncouragedInlineLimit` | FInt = 256 | Compiler | Limit | Dev Chrysalis Dalal | 2026-11-23 |  | `adjust-inlining-model` | Most instructions a function marked `@[inline(reason)]` may weigh at its call sites, in place of the cost model's threshold (default 256). |
 | `LuwuCompileInlineBudget` | FInt = 4096 | Compiler | Limit | Dev Chrysalis Dalal | 2026-10-28 |  | `adjust-inlining-model` | Most instructions inlining may add to one function, regardless of thresholds, to keep bytecode size bounded (default 4096). |
 | `LuwuCompileInlineCallCost` | FInt = 3 | Compiler | Limit | Dev Chrysalis Dalal | 2026-10-28 |  | `adjust-inlining-model` | Cost the inliner's model gives a call, which is the saving an inline weighs against the body's cost (default 3, as upstream). |

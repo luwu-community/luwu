@@ -1928,6 +1928,8 @@ WithPredicate<TypeId> TypeChecker::checkExpr(const ScopePtr& scope, const AstExp
         result = checkExpr(scope, *a);
     else if (auto a = expr.as<AstExprBinary>())
         result = checkExpr(scope, *a, expectedType);
+    else if (auto a = expr.as<AstExprCompareChain>())
+        result = checkExpr(scope, *a);
     else if (auto a = expr.as<AstExprTypeAssertion>())
         result = checkExpr(scope, *a);
     else if (auto a = expr.as<AstExprError>())
@@ -3227,6 +3229,26 @@ WithPredicate<TypeId> TypeChecker::checkExpr(const ScopePtr& scope, const AstExp
         // Intentionally discarding predicates with other operators.
         return WithPredicate{checkBinaryOperation(scope, expr, lhs.type, rhs.type, lhs.predicates)};
     }
+}
+
+WithPredicate<TypeId> TypeChecker::checkExpr(const ScopePtr& scope, const AstExprCompareChain& expr)
+{
+    TypeId lhsTy = checkExpr(scope, *expr.operands.data[0]).type;
+
+    // Each comparison is checked as `a op b` would be, with every operand checked once. A relational comparison
+    // has no predicates, and its result is always a boolean.
+    for (size_t i = 0; i < expr.ops.size; ++i)
+    {
+        AstExpr* rhs = expr.operands.data[i + 1];
+        TypeId rhsTy = checkExpr(scope, *rhs).type;
+
+        AstExprBinary comparison{expr.comparisonLocation(i), expr.ops.data[i], expr.operands.data[i], rhs};
+        checkBinaryOperation(scope, comparison, lhsTy, rhsTy);
+
+        lhsTy = rhsTy;
+    }
+
+    return WithPredicate{booleanType};
 }
 
 WithPredicate<TypeId> TypeChecker::checkExpr(const ScopePtr& scope, const AstExprTypeAssertion& expr)
