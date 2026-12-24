@@ -1112,6 +1112,22 @@ static std::optional<TypeId> findEqualInstantiation(const std::vector<TypeId>& i
     return std::nullopt;
 }
 
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): how many different instantiations of one template `persist`
+// builds. Without a limit the walk never ends for a method of `H<T>` that returns `H<{T}>`: that leads to `H<{{T}}>` and on.
+constexpr size_t kMaxPersistedInstantiations = 64;
+
+static bool hasTooManyInstantiations(const std::vector<TypeId>& instantiations, const ExternType& etv)
+{
+    size_t count = 0;
+    for (TypeId candidate : instantiations)
+    {
+        const ExternType* other = get<ExternType>(candidate);
+        if (other && follow(*other->genericTemplate) == follow(*etv.genericTemplate))
+            count++;
+    }
+    return count >= kMaxPersistedInstantiations;
+}
+
 static void persistPack(TypePackId tp, std::vector<TypeId>& instantiations);
 
 // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): `instantiations` are the instantiations seen so far in the
@@ -1166,6 +1182,11 @@ static void persistType(TypeId ty, std::vector<TypeId>& instantiations)
                 if (std::optional<TypeId> same = findEqualInstantiation(instantiations, *etv))
                 {
                     emplaceType<BoundType>(asMutable(t), *same);
+                    continue;
+                }
+                if (hasTooManyInstantiations(instantiations, *etv))
+                {
+                    emplaceType<AnyType>(asMutable(t));
                     continue;
                 }
                 instantiations.push_back(t);

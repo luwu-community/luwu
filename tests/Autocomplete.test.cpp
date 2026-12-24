@@ -7002,6 +7002,20 @@ TEST_CASE_FIXTURE(ACFixture, "positional_patterns_complete_only_nested_keys")
     CHECK(!ac.entryMap.count("points"));
 }
 
+TEST_CASE_FIXTURE(ACFixture, "destructuring_keys_complete_next_to_a_field_without_a_name")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    check(R"(
+        local value = { alpha = 1, beta = "b" }
+        local .{@1alpha, ["beta"] as first} = value
+        local .{@2alpha, 1 as second} = value
+    )");
+
+    CHECK(autocomplete('1').entryMap.count("alpha"));
+    CHECK(autocomplete('2').entryMap.count("alpha"));
+}
+
 TEST_CASE_FIXTURE(ACFixture, "destructuring_keys_in_loop_bindings_complete_the_elements_properties")
 {
     ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};

@@ -1814,6 +1814,8 @@ namespace
  */
 bool computeKeysOf(TypeId ty, Set<std::optional<std::string>>& result, DenseHashSet<TypeId>& seen, bool isRaw, NotNull<TypeFunctionContext> ctx)
 {
+    // an `__index` reaches here unfollowed
+    ty = follow(ty);
 
     // if the type is the top table type, the answer is just "all strings"
     if (get<PrimitiveType>(ty))
@@ -1883,8 +1885,8 @@ bool computeKeysOf(TypeId ty, Set<std::optional<std::string>>& result, DenseHash
         return res;
     }
 
-    // this should not be reachable since the type should be a valid tables or extern types part from normalization.
-    LUAU_ASSERT(false);
+    // Normalization only vouches for the outer type. An `__index` can hold anything, like a function or `any`, which can
+    // answer any key.
     return false;
 }
 

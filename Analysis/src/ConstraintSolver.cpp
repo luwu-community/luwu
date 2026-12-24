@@ -1304,6 +1304,14 @@ bool ConstraintSolver::tryDispatch(const GeneralizationConstraint& c, NotNull<co
 
         if (c.classValueMethodType)
             bind(constraint, *c.classValueMethodType, quantifyOverClassGenerics(follow(generalizedType), c));
+
+        const FunctionType* create = c.traitCallType ? get<FunctionType>(follow(generalizedType)) : nullptr;
+        FunctionType* traitCall = create ? getMutable<FunctionType>(follow(*c.traitCallType)) : nullptr;
+        if (traitCall)
+        {
+            traitCall->generics = create->generics;
+            traitCall->genericPacks = create->genericPacks;
+        }
     }
     else
     {
@@ -4054,12 +4062,32 @@ TypeId ConstraintSolver::instantiateFunctionType(
         return functionTypeId;
     }
 
+    // Luwu: a function that isn't generalized yet lists every unannotated parameter and its return as generics, and some of
+    // them are already bound to a type or to each other. Those take no type argument.
+    std::vector<TypeId> generics;
+    for (TypeId generic : ft->generics)
+    {
+        generic = follow(generic);
+        bool unbound = get<GenericType>(generic) || get<FreeType>(generic);
+        if (unbound && std::find(generics.begin(), generics.end(), generic) == generics.end())
+            generics.push_back(generic);
+    }
+
+    std::vector<TypePackId> genericPacks;
+    for (TypePackId genericPack : ft->genericPacks)
+    {
+        genericPack = follow(genericPack);
+        bool unbound = get<GenericTypePack>(genericPack) || get<FreeTypePack>(genericPack);
+        if (unbound && std::find(genericPacks.begin(), genericPacks.end(), genericPack) == genericPacks.end())
+            genericPacks.push_back(genericPack);
+    }
+
     DenseHashMap<TypeId, TypeId> replacements{nullptr};
-    auto typeParametersIter = ft->generics.begin();
+    auto typeParametersIter = generics.begin();
 
     for (const TypeId typeArgument : typeArguments)
     {
-        if (typeParametersIter == ft->generics.end())
+        if (typeParametersIter == generics.end())
         {
             break;
         }
@@ -4085,7 +4113,7 @@ TypeId ConstraintSolver::instantiateFunctionType(
     };
 
     std::vector<TypeId> remainingGenerics;
-    while (typeParametersIter != ft->generics.end())
+    while (typeParametersIter != generics.end())
     {
         TypeId generic = *typeParametersIter++;
         if (usedByParameter(generic))
@@ -4095,11 +4123,11 @@ TypeId ConstraintSolver::instantiateFunctionType(
     }
 
     DenseHashMap<TypePackId, TypePackId> replacementPacks{nullptr};
-    auto typePackParametersIter = ft->genericPacks.begin();
+    auto typePackParametersIter = genericPacks.begin();
 
     for (const TypePackId typePackArgument : typePackArguments)
     {
-        if (typePackParametersIter == ft->genericPacks.end())
+        if (typePackParametersIter == genericPacks.end())
         {
             break;
         }
@@ -4119,6 +4147,7 @@ TypeId ConstraintSolver::instantiateFunctionType(
 
     // The generics given, and the ones only the return type uses, are instantiated; the rest are left for the call.
     ft2->generics = std::move(remainingGenerics);
+    ft2->genericPacks = std::move(genericPacks);
 
     // However, we only instantiate as many type pack arguments as are given.
     if (!ft2->genericPacks.empty() && typePackArguments.size() < ft2->genericPacks.size())

@@ -1859,7 +1859,10 @@ AstStatError* Parser::reportIncompleteStatement(AstExpr* expr, size_t errorsBefo
 {
     bool alreadyReported = parseErrors.size() > errorsBeforeStatement || incompleteStatementLine == expr->location.begin.line;
     if (alreadyReported)
+    {
+        unreportedIncompleteStatements++;
         return allocator.alloc<AstStatError>(expr->location, copy({expr}), AstArray<AstStat*>{}, unsigned(parseErrors.size() - 1));
+    }
 
     incompleteStatementLine = expr->location.begin.line;
     AstStatError* node = reportStatError(expr->location, copy({expr}), {}, "%s", message);
@@ -6431,13 +6434,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
     if (lexer.current().type == '(')
     {
-        if (selfClass)
-            selfClass->inParameters = isTrait;
-
+        SelfClassContext::NoClass enclosingNoClass = setNoClass(SelfClassContext::NoClass::TraitParameters);
         primaryConstructor = parseClassPrimaryConstructor(ctorQualifierLocation, ctorVisibility, declared, isTrait);
-
-        if (selfClass)
-            selfClass->inParameters = false;
+        setNoClass(enclosingNoClass);
     }
 
     if (primaryConstructor)
@@ -6831,8 +6830,16 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     auto claimMemberName = [&](const Name& name, const ClaimedMember& member)
     {
         ClaimedName& claimed = claimedMemberNames[name.name];
-        bool onValue = readByValue(member.bits);
-        bool onObjects = (member.bits & AstClassInherit_Objects) != 0;
+
+        // An `inherit()` without words was reported and names no reader. It clashes with every member of the same name, and
+        // the second of the two is left out without another error.
+        bool namesNoReader = member.bits == 0;
+        bool clashesWithNoReader = claimed.onValue && claimed.onValue->bits == 0;
+        if (clashesWithNoReader || (namesNoReader && (claimed.onValue || claimed.onObjects)))
+            return false;
+
+        bool onValue = readByValue(member.bits) || namesNoReader;
+        bool onObjects = (member.bits & AstClassInherit_Objects) != 0 || namesNoReader;
 
         const ClaimedMember* other = nullptr;
         if (onValue && claimed.onValue)
@@ -7999,7 +8006,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 // statement runs, so its expression is part of the enclosing function and sees no constructor parameters
                 equalsLocation = lexer.current().location;
                 nextLexeme();
+
+                SelfClassContext::NoClass enclosingNoClass = setNoClass(SelfClassContext::NoClass::ClassLevelField);
                 defaultValue = parseExpr();
+                setNoClass(enclosingNoClass);
             }
             else if (lexer.current().type == '=')
             {
@@ -8844,6 +8854,7 @@ AstStat* Parser::parseTypeFunction(const Location& start, bool exported, Positio
     nextLexeme();
 
     size_t errorsAtStart = parseErrors.size();
+    size_t unreportedAtStart = unreportedIncompleteStatements;
 
     // parse the name of the type function
     std::optional<Name> fnName = parseNameOpt("type function name");
@@ -8861,7 +8872,9 @@ AstStat* Parser::parseTypeFunction(const Location& start, bool exported, Positio
 
     matchRecoveryStopOnToken[Lexeme::ReservedEnd]--;
 
-    bool hasErrors = parseErrors.size() > errorsAtStart;
+    // Luwu: a body with an incomplete statement never compiles, even when the statement was not reported. Upstream reports
+    // all of them and only counts `parseErrors`.
+    bool hasErrors = parseErrors.size() > errorsAtStart || unreportedIncompleteStatements > unreportedAtStart;
 
     // After hasErrors: a name clash doesn't make the function body unusable
     checkTypeName(*fnName, /* declared= */ false);
@@ -10326,6 +10339,11 @@ std::pair<AstExprFunction*, AstLocal*> Parser::parseFunctionBody(
         if (signatureOnly)
             declaredParameters.emplace(*this);
 
+        // Luwu Traits (rfcs/classes/traits.md): a default can't read the function's `self` or any other parameter
+        SelfClassContext::NoClass enclosingNoClass = selfClass ? selfClass->noClass : SelfClassContext::NoClass::None;
+        if (isClassFunction)
+            setNoClass(SelfClassContext::NoClass::ParameterDefault);
+
         if (cstNode)
             std::tie(vararg, varargLocation, varargAnnotation) = parseBindingList(
                 args,
@@ -10348,6 +10366,8 @@ std::pair<AstExprFunction*, AstLocal*> Parser::parseFunctionBody(
                 /* isConst= */ false,
                 /* allowAttributes= */ true
             );
+
+        setNoClass(enclosingNoClass);
     }
 
     std::optional<Location> argLocation;
@@ -10390,12 +10410,25 @@ std::pair<AstExprFunction*, AstLocal*> Parser::parseFunctionBody(
         vars.data[0]->isConst = true;
 
     // Luwu Traits (rfcs/classes/traits.md): `Self` in this function's body depends on whether it takes `self`
-    std::optional<SelfClassContext> enclosingSelfClass = selfClass;
+    bool enclosingInFunction = selfClass && selfClass->inFunction;
+    AstLocal* enclosingSelf = selfClass ? selfClass->self : nullptr;
     if (isClassFunction && selfClass)
     {
         selfClass->inFunction = true;
         selfClass->self = vars.size > 0 && vars.data[0]->name == "self" ? vars.data[0] : nullptr;
     }
+
+    // Keeps initSelf: a function in a trait's field default can be the first code to name `Self`
+    auto leaveFunction = [&]()
+    {
+        functionStack.pop_back();
+
+        if (selfClass)
+        {
+            selfClass->inFunction = enclosingInFunction;
+            selfClass->self = enclosingSelf;
+        }
+    };
 
     AstStatBlock* body = nullptr;
     Location end;
@@ -10409,16 +10442,14 @@ std::pair<AstExprFunction*, AstLocal*> Parser::parseFunctionBody(
         body = allocator.alloc<AstStatBlock>(Location(end.end, end.end), AstArray<AstStat*>{nullptr, 0});
         body->hasEnd = signatureOnly;
 
-        functionStack.pop_back();
-        selfClass = enclosingSelfClass;
+        leaveFunction();
         restoreLocals(localsBegin);
     }
     else
     {
         body = parseBlock();
 
-        functionStack.pop_back();
-        selfClass = enclosingSelfClass;
+        leaveFunction();
 
         restoreLocals(localsBegin);
 
@@ -11726,7 +11757,13 @@ AstTypeOrPack Parser::parseSimpleType(bool allowPack, bool inDeclarationContext)
             Lexeme typeofBegin = lexer.current();
             bool openParenFound = expectAndConsume('(', "typeof type");
 
+            // Luwu Traits (rfcs/classes/traits.md): `typeof(Self)` names a type and never runs
+            SelfClassContext::NoClass enclosingNoClass = selfClass ? selfClass->noClass : SelfClassContext::NoClass::None;
+            if (enclosingNoClass != SelfClassContext::NoClass::TraitParameters)
+                setNoClass(SelfClassContext::NoClass::None);
+
             AstExpr* expr = parseExpr();
+            setNoClass(enclosingNoClass);
 
             Location end = lexer.current().location;
 
@@ -12374,13 +12411,26 @@ void Parser::resolveBodyNames(const AstArray<AstClassNestedDeclaration>& declara
 
 // Luwu Traits (rfcs/classes/traits.md): `Self`, the class the running code was reached through. In a class it's the
 // class. In a trait method it's `class.of(self)`, the class the method is called on, and in a trait's field defaults it's
-// the class of the object they initialize. A trait function without `self` has no class to give.
+// the class of the object they initialize. A trait function without `self` has no class to give. Neither do the trait's
+// parameters, the parameter defaults of a trait function, or the value of a class-level field.
 AstExpr* Parser::selfClassExpr(const Location& location)
 {
     LUAU_ASSERT(selfClass);
 
-    if (selfClass->isTrait && selfClass->inParameters)
-        return reportExprError(location, {}, "'Self' can't be used in a trait's parameters");
+    if (selfClass->isTrait)
+    {
+        switch (selfClass->noClass)
+        {
+        case SelfClassContext::NoClass::None:
+            break;
+        case SelfClassContext::NoClass::TraitParameters:
+            return reportExprError(location, {}, "'Self' can't be used in a trait's parameters");
+        case SelfClassContext::NoClass::ParameterDefault:
+            return reportExprError(location, {}, "'Self' can't be used in a trait function's parameter defaults");
+        case SelfClassContext::NoClass::ClassLevelField:
+            return reportExprError(location, {}, "'Self' can't be used in this field's value: the trait computes the value once, not for each class");
+        }
+    }
 
     if (selfClass->isTrait && selfClass->inFunction && !selfClass->self)
     {
@@ -12413,6 +12463,18 @@ AstExpr* Parser::selfClassExpr(const Location& location)
     AstExprGlobal* expr = allocator.alloc<AstExprGlobal>(location, selfClass->name);
     expr->writtenAsSelf = true;
     return expr;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): marks the code parsed next as a part where a trait has no concrete class, and
+// returns the enclosing part, to set again after it
+Parser::SelfClassContext::NoClass Parser::setNoClass(SelfClassContext::NoClass part)
+{
+    if (!selfClass)
+        return SelfClassContext::NoClass::None;
+
+    SelfClassContext::NoClass enclosing = selfClass->noClass;
+    selfClass->noClass = part;
+    return enclosing;
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a qualifier as written, `Json` or `mod.Json`, for messages
@@ -13815,10 +13877,10 @@ AstExpr* Parser::parseTableConstructor()
             }
         }
 
-        // Luwu: a new line declaring a constant or a type ends an unclosed table, so the statement loop parses the
-        // declaration. Read as the next element, it would loop forever: parseExpr reports it without consuming it.
-        // Upstream has no such recovery and reads `const` as a global.
-        bool declarationFollows = startsConstDeclaration() || startsTypeAliasDeclaration();
+        // Luwu: a new line declaring a constant or a type, or updating a variable (`count += 1`), ends an unclosed table,
+        // so the statement loop parses it. Read as the next element, it would loop forever: parseExpr reports it without
+        // consuming it. Upstream has no such recovery and reads `const` as a global.
+        bool statementFollows = startsConstDeclaration() || startsTypeAliasDeclaration() || nextLineStartsStatement(isCompoundAssignment);
         bool elementFollows = lexer.current().type == '[' || lexer.current().type == Lexeme::Name ||
                               (lexer.current().type == Lexeme::ReservedFunction && lexer.lookahead().type == Lexeme::Name);
 
@@ -13826,7 +13888,7 @@ AstExpr* Parser::parseTableConstructor()
         {
             nextLexeme();
         }
-        else if (elementFollows && !declarationFollows)
+        else if (elementFollows && !statementFollows)
         {
             report(lexer.current().location, "Expected ',' after table constructor element");
         }
@@ -14753,6 +14815,10 @@ bool Parser::patternAlternativeFollows(const char* expected)
         return false;
 
     nextLexeme(); // |
+
+    // each alternative nests the pattern's test one level deeper, as a binary operator does. The expression the pattern
+    // is part of restores the counter
+    incrementRecursionCounter("expression");
 
     // `n is 1 |` with nothing after it yet: the next line's statement isn't an alternative
     if (valueEnds(lexer.current()) || nextLineStartsStatement(cantFollowValueName))
@@ -16310,8 +16376,9 @@ AstMatchArm Parser::parseMatchArmHead(AstLocal* subject)
 
     LUAU_ASSERT(!chain.empty());
     arm.condition = chain.front().expr;
-    // A `case` head's made-up clauses are only skipped by visitors in a chain (AstIfClause::fromPattern)
-    if (chain.size() > 1 || chain.front().fromPattern)
+    // A lone plain condition is `arm.condition` alone. A binding needs its clause, which holds the local's declaration.
+    // Visitors only skip a `case` head's made-up clauses in a chain (AstIfClause::fromPattern).
+    if (chain.size() > 1 || chain.front().fromPattern || chain.front().declaration)
         arm.clauses = copy(chain.data(), chain.size());
     for (const AstIfClause& clause : chain)
     {
@@ -16536,8 +16603,10 @@ AstStat* Parser::parseMatchStat(AstExprTry* tried)
             break;
 
         // Later passes stop at an `else` arm. One with arms after it becomes `when true` to keep them reading the rest.
-        if (AstMatchArm& last = arms.back(); last.kind == AstMatchArm::Else)
+        // A `match` with no arms before its `end` has none to change.
+        if (!arms.empty() && arms.back().kind == AstMatchArm::Else)
         {
+            AstMatchArm& last = arms.back();
             last.kind = AstMatchArm::When;
             last.condition = allocator.alloc<AstExprConstantBool>(last.keywordLocation, true);
         }
@@ -16675,14 +16744,17 @@ AstExpr* Parser::parseCasePattern(AstLocal* subject)
 {
     // a pattern written without `is` gets one error, however many alternatives it has
     size_t errorsBefore = parseErrors.size();
+    unsigned int oldRecursionCount = recursionCounter;
     AstExpr* test = parseCaseAlternative(subject, /* reportMissingIs= */ true);
     while (lexer.current().type == '|')
     {
         nextLexeme();
+        incrementRecursionCounter("expression");
         AstExpr* next = parseCaseAlternative(subject, parseErrors.size() == errorsBefore);
         test = allocator.alloc<AstExprBinary>(Location(test->location, next->location), AstExprBinary::Or, test, next);
     }
 
+    recursionCounter = oldRecursionCount;
     return test;
 }
 

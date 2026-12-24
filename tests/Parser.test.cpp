@@ -6074,6 +6074,68 @@ TEST_CASE_FIXTURE(Fixture, "self_class_value_in_trait_defaults")
     CHECK_EQ(inParameters.errors[0].getMessage(), "'Self' can't be used in a trait's parameters");
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a function in a trait's field default can be the first code to name `Self`, and the
+// trait still gets the initSelf that `Self` reads
+TEST_CASE_FIXTURE(Fixture, "self_class_value_first_named_in_a_function")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::LuwuDefaultArguments, true}};
+
+    for (const char* field : {"y = function() return Self end", "scoped y = function() return Self end", "y = function() return function() return Self end end"})
+    {
+        CAPTURE(field);
+        AstStatBlock* block = parse(std::string("trait T\n    ") + field + "\nend");
+        REQUIRE(block);
+        REQUIRE(block->body.size == 1);
+        AstStatClass* trait = block->body.data[0]->as<AstStatClass>();
+        REQUIRE(trait);
+        CHECK(trait->initSelf);
+    }
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a trait function's parameter defaults and a trait's class-level fields have no
+// concrete class for `Self`. A class's do: the class.
+TEST_CASE_FIXTURE(Fixture, "self_class_value_without_a_concrete_class")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::LuwuDefaultArguments, true}};
+
+    const std::string inDefault = "'Self' can't be used in a trait function's parameter defaults";
+    const std::string inField = "'Self' can't be used in this field's value: the trait computes the value once, not for each class";
+
+    const std::pair<const char*, std::string> cases[] = {
+        {"shared function f(y = Self) end", inDefault},
+        {"function f(self, y = Self) end", inDefault},
+        {"function f(Self, y = Self) end", inDefault},
+        {"function f(self, y = function() return Self end) end", inDefault},
+        {"static sound = tostring(Self)", inField},
+        {"shared sound = tostring(Self)", inField},
+        {"own sound = tostring(Self)", inField},
+        {"scoped shared sound = tostring(Self)", inField},
+        {"shared sound = function() return Self end", inField},
+        {"x = Self\n    shared sound = Self", inField},
+    };
+
+    for (const auto& testCase : cases)
+    {
+        const char* member = testCase.first;
+        CAPTURE(member);
+        ParseResult result = tryParse(std::string("trait T\n    ") + member + "\nend");
+        REQUIRE(result.errors.size() == 1);
+        CHECK_EQ(result.errors[0].getMessage(), testCase.second);
+    }
+
+    for (const char* allowed : {
+             "class C\n    function f(self, y = Self) end\n    static sound = tostring(Self)\nend",
+             "trait T\n    function f(self, y = 1)\n        return function(z = Self) return Self end\n    end\nend",
+             "trait T\n    function f(self, y: typeof(Self)) end\n    shared g = function(y: typeof(Self)) end\nend",
+             "trait T\n    shared a = 1\n    b = Self\nend",
+         })
+    {
+        CAPTURE(allowed);
+        CHECK(tryParse(allowed).errors.empty());
+    }
+
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a trait can't take a class or trait keyword as its name
 TEST_CASE_FIXTURE(Fixture, "trait_names_are_not_class_keywords")
 {
@@ -8832,6 +8894,28 @@ TEST_CASE_FIXTURE(Fixture, "a_declaration_below_an_unclosed_table_ends_it")
         AstStat* declaration = result.root->body.data[1];
         bool declares = declaration->is<AstStatLocal>() || declaration->is<AstStatTypeAlias>();
         CHECK(declares);
+    }
+}
+
+// A compound assignment on the line after an unclosed table's `{` or element ends the table too. Parsed without an error
+// limit, as `ast.parse` does, an element that consumes nothing would repeat until the parser ran out of memory.
+TEST_CASE_FIXTURE(Fixture, "a_compound_assignment_below_an_unclosed_table_ends_it")
+{
+    ParseOptions options;
+    options.noErrorLimit = true;
+
+    for (const char* source : {
+             "local t = {\ncount += 1\n",
+             "local t = {\n    1,\ncount ..= 'a'\n",
+             "local t = {\n    a =\ncount -= 1\n",
+             "local t = {\n    [1] = 1\ncount += 1\n",
+         })
+    {
+        INFO(source);
+        ParseResult result = tryParse(source, options);
+        CHECK(result.errors.size() <= 3);
+        REQUIRE_EQ(2, result.root->body.size);
+        CHECK(result.root->body.data[1]->is<AstStatCompoundAssign>());
     }
 }
 
@@ -11615,6 +11699,27 @@ end
     REQUIRE_EQ(result.errors.size(), 2);
     CHECK_EQ(result.errors[0].getLocation().begin, Position(9, 8));
     CHECK_EQ(result.errors[1].getLocation().begin, Position(18, 4));
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match` with no arms has no last arm to take a `case`
+// written after its `end`
+TEST_CASE_FIXTURE(Fixture, "a_case_after_the_end_of_a_match_with_no_arms")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    ParseResult result = tryParse(R"(
+match x
+end
+case is 1 then
+end
+)");
+    REQUIRE(result.root);
+    REQUIRE_EQ(result.errors.size(), 2);
+    CHECK(result.errors[1].getMessage().find("Put this 'case' before the preceding 'end'") != std::string::npos);
 }
 
 TEST_CASE_FIXTURE(Fixture, "match_without_the_flag_says_how_to_enable_it")
@@ -17680,3 +17785,25 @@ TEST_CASE_FIXTURE(Fixture, "declarations_inside_control_flow_expressions_are_err
     );
 }
 
+TEST_CASE_FIXTURE(Fixture, "parse_error_with_too_many_pattern_alternatives")
+{
+    ScopedFastFlag patterns{FFlag::DebugLuwuMatchExpressions, true};
+
+    auto alternatives = [](int count, const char* first)
+    {
+        std::string pattern = first;
+        for (int i = 1; i < count; ++i)
+            pattern += std::string(" | ") + first;
+        return pattern;
+    };
+
+    const char* error = "Exceeded allowed recursion depth; simplify your expression to make the code compile";
+    matchParseError("local r = v is " + alternatives(100000, "\"a\""), error);
+    matchParseError("local r = v is not " + alternatives(1001, "\"a\""), error);
+    matchParseError("local r = match v\ncase " + alternatives(1001, "is 1") + " then 1\nelse 0", error);
+
+    // the limit applies to each expression separately
+    std::string wide = alternatives(900, "\"a\"");
+    parse("local r = v is " + wide + "\nlocal s = v is " + wide + "\nlocal t = match v\ncase is " + wide + " then 1\ncase is " + wide +
+          " then 2\nelse 0");
+}
