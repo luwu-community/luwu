@@ -3508,4 +3508,33 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "type_function_after_an_incomplete_statement_
     CHECK(get<SyntaxError>(result.errors[0]));
 }
 
+// Luwu: a global inside a type function can have the name of another type function, whose type the global must not fill in
+TEST_CASE_FIXTURE(BuiltinsFixture, "global_named_like_a_type_function_inside_a_type_function")
+{
+    DOES_NOT_PASS_OLD_SOLVER_GUARD();
+
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+        type function first(t: type): type
+            return t
+        end
+        type function second(t: type): type
+            function first() end
+            return t
+        end
+    )"));
+
+    CheckResult assigned = check(R"(
+        type function first(t: type): type
+            return t
+        end
+        type function second(t: type): type
+            first = 1
+            return t
+        end
+    )");
+    REQUIRE(!assigned.errors.empty());
+    for (const TypeError& error : assigned.errors)
+        CHECK((get<UnknownSymbol>(error) || get<TypeMismatch>(error)));
+}
+
 TEST_SUITE_END();

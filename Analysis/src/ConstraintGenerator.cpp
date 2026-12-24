@@ -2282,9 +2282,11 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatFunction* f
         if (!existingFunctionTy)
             ice->ice("prepopulateGlobalScope did not populate a global name", globalName->location);
 
-        if (auto bt = get<BlockedType>(*existingFunctionTy); bt && uninitializedGlobals.contains(globalName->name))
+        // Luwu: a placeholder with an owner is the type of a type function of this name, which this global must not fill in
+        const BlockedType* bt = get<BlockedType>(*existingFunctionTy);
+        bool isPlaceholder = bt && !bt->getOwner();
+        if (isPlaceholder && uninitializedGlobals.contains(globalName->name))
         {
-            LUAU_ASSERT(bt->getOwner() == nullptr);
             uninitializedGlobals.erase(globalName->name);
             emplaceType<BoundType>(asMutable(*existingFunctionTy), generalizedType);
         }
@@ -4624,9 +4626,11 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprGlobal* glob
             return;
 
         auto followedAnnotation = follow(*annotatedTy);
-        if (auto bt = get<BlockedType>(followedAnnotation); bt && uninitializedGlobals.contains(global->name))
+        // Luwu: a placeholder with an owner is the type of a type function of this name, which this global must not fill in
+        const BlockedType* bt = get<BlockedType>(followedAnnotation);
+        bool isPlaceholder = bt && !bt->getOwner();
+        if (isPlaceholder && uninitializedGlobals.contains(global->name))
         {
-            LUAU_ASSERT(bt->getOwner() == nullptr);
             uninitializedGlobals.erase(global->name);
             emplaceType<BoundType>(asMutable(followedAnnotation), rhsType);
         }
