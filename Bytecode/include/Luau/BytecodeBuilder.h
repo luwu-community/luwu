@@ -64,6 +64,8 @@ public:
         // Luwu Traits (rfcs/classes/traits.md): the shape is a trait's (LBC_CLASSSHAPE_TRAIT), or a class's with an
         // `implements` list (LBC_CLASSSHAPE_IMPLEMENTS)
         bool isTrait = false;
+        bool isTag = false; // Luwu Tags (rfcs/tags.md): LBC_CLASSSHAPE_TAG
+        bool isHiddenTag = false; // LBC_CLASSSHAPE_HIDDENTAG
         bool implementsTraits = false;
         // Luwu Enums (rfcs/nested-declarations.md): LBC_CLASSSHAPE_ENUM, LBC_CLASSSHAPE_SEALED and LBC_CLASSSHAPE_VARIANT
         bool isEnum = false;
@@ -103,6 +105,9 @@ public:
     int32_t addConstantNumber(double value);
     int32_t addConstantInteger(int64_t value, uint8_t mode = 0);
     int32_t addConstantIntegerHeap(StringRef value, uint8_t mode = 0);
+    // Luwu Tags (rfcs/tags.md): a tag without a class. It holds the field `field` when that has a name. `declaration` tells
+    // the function's tag statements apart: the constants of one statement are one constant.
+    int32_t addConstantTag(StringRef name, StringRef field, uint32_t declaration);
     int32_t addConstantVectorf(float x, float y, float z, float w);
     int32_t addConstantVectord(double x, double y, double z, double w);
     int32_t addConstantString(StringRef value);
@@ -250,6 +255,7 @@ protected:
             Type_Closure,
             Type_ClassShape,
             Type_IntegerHeap,
+            Type_Tag,
         };
 
         Type type;
@@ -266,6 +272,11 @@ protected:
             uint32_t valueTable;      // index into tableShapes[]
             uint32_t valueClosure;    // index of function in global list
             uint32_t valueClassShape; // index into classShapes[]
+            struct
+            {
+                uint32_t name;  // index into string table
+                uint32_t field; // index into string table, or 0
+            } valueTag;
         };
     };
 
