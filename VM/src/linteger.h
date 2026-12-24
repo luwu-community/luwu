@@ -92,6 +92,12 @@ LUAI_FUNC void luaZ_bitwise(lua_State* L, TValue* res, const TValue* a, const TV
 
 // Pushes `o` in decimal, without its suffix. The limits of `int` are "-inf" and "inf".
 LUAI_FUNC void luaZ_pushstring(lua_State* L, const TValue* o);
+// Pushes the literal that reads back as `o`, which `%q` writes: its digits and suffix (`300u16`, `-5int`), or
+// `integer.dynamic.max` and `integer.dynamic.min` for the limits
+LUAI_FUNC void luaZ_pushliteral(lua_State* L, const TValue* o);
+// Pushes the integer the string at stack `idx` writes: any string `integer.cast` reads, or the name of a limit. Raises
+// what `integer.cast` raises for any other string.
+LUAI_FUNC void luaZ_pushparsedliteral(lua_State* L, int idx);
 // Writes an inline `o` in decimal to `buf`, which holds at least LUAI_MAXINT2STR characters, and returns the end
 LUAI_FUNC char* luaZ_formatinline(const TValue* o, char* buf);
 // Pushes the digits of `o` in base 2^`bitsperdigit` (1, 3 or 4). A sized integer writes the bits of its width; a
