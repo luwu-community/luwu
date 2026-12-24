@@ -407,9 +407,12 @@ Closure* callFallback(lua_State* L, StkId ra, StkId argtop, int nresults)
     {
         int n = luaD_callcfunction(L, ccl);
 
-        // yield
+        // yield or error
         if (n < 0)
+        {
+            luaD_checkraised(L, n);
             return (Closure*)CALL_FALLBACK_YIELD;
+        }
 
         // ci is our callinfo, cip is our parent
         CallInfo* ci = L->ci;
