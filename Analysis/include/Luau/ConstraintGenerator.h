@@ -105,6 +105,10 @@ struct ClassDeclRecord
     // unscoped ones
     DenseHashMap<AstName, TypeId> scopedMemberTypes{AstName{""}};
 
+    // Luwu Traits (rfcs/classes/traits.md): the types of a trait's `inherit(traits)` members, which may share their names
+    // with object fields
+    DenseHashMap<AstName, TypeId> traitsMemberTypes{AstName{""}};
+
     // Luwu Traits (rfcs/classes/traits.md): the types of the class or trait value's own metamethods (`function
     // __tostring(Self)`), which are in the value's metatable rather than members
     DenseHashMap<AstName, TypeId> valueMetamethodTypes{AstName{""}};

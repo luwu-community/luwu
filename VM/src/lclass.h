@@ -360,7 +360,7 @@ LUAU_FORCEINLINE const TValue* luaR_qualifiedoffset(const LuauClass* trait, Key 
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): maps the member `name` to `offset` in `map`, a members-to-offset table being
- * filled, with `flags` the members' flags. A static member whose name a member only objects read already has goes in
+ * filled, with `flags` the members' flags. When a member objects read and one they don't share a name, the one they don't goes in
  * `*staticshadows` instead (LuauClass::staticshadows), and a trait's scoped member goes in `*scopedtooffset`
  * (LuauClass::scopedtooffset). Each is created when it's first needed.
  */
