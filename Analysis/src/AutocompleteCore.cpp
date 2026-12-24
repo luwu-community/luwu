@@ -2964,10 +2964,10 @@ AutocompleteResult autocomplete_(
         if (std::optional<TypeId> valueType = destructuredValueType(*module, *cursor, scopeAtPosition))
             props = autocompleteProps(*module, typeArena, builtinTypes, *valueType, PropIndexType::Point, ancestry);
 
-        // Keys already in the pattern, except the one being written
+        // Keys already in the pattern, except the one being written. A field read by position or a computed key has no name.
         for (const AstDestructureField& field : cursor->level->fields)
         {
-            if (!field.keyLocation.containsClosed(position))
+            if (field.key.value && !field.keyLocation.containsClosed(position))
                 props.erase(field.key.value);
         }
 
