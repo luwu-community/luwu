@@ -56,12 +56,15 @@
 // return value for a yielded C call
 #define C_CALL_YIELD -1
 
+// return value for a C call that raises the value on top of the stack (lua_raise)
+#define C_CALL_RAISE -2
+
 // luaD_call can 'yield' into an immediate reentry
 // reentry will remove extra call frames from C call stack and continue execution
 // this lua_State::status code is internal and should not be used by users
 #define SCHEDULED_REENTRY 0x7f
 
-// the lua_State::status between lua_raise and the code that handles the error on top of the stack
+// the lua_State::status from when a C function has returned C_CALL_RAISE to when the error on top of the stack is handled
 // the frames in between return as they do for a yield. No user code runs while this is the status
 #define SCHEDULED_RAISE 0x7e
 
@@ -108,4 +111,11 @@ LUAU_FORCEINLINE int luaD_callcfunction(lua_State* L, Closure* ccl)
     if (ccl->c.f == luaF_calldatacfunction)
         return ccl->fatc.df(L, ccl->fatc.data, int(L->top - L->base));
     return ccl->c.f(L);
+}
+
+// Records an error that a C function or a continuation returned. `n` is its result.
+LUAU_FORCEINLINE void luaD_checkraised(lua_State* L, int n)
+{
+    if (n == C_CALL_RAISE)
+        L->status = SCHEDULED_RAISE;
 }

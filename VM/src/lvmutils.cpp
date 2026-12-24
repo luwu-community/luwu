@@ -1053,6 +1053,11 @@ LUAU_NOINLINE void luaV_callTM(lua_State* L, int nparams, int res)
 
     lua_CFunction func = clvalue(fun)->c.f;
     int n = func(L);
+
+    // the instruction can't stop halfway
+    if (LUAU_UNLIKELY(n == C_CALL_RAISE))
+        luaD_throw(L, LUA_ERRRUN);
+
     LUAU_ASSERT(n >= 0); // yields should have been blocked by nCcalls
 
     // ci is our callinfo, cip is our parent
