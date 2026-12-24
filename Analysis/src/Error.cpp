@@ -1067,6 +1067,8 @@ static std::optional<std::string> missingReflectedOperator(TypeId lhsTy, TypeId 
 struct ErrorConverter
 {
     FileResolver* fileResolver = nullptr;
+    // the module the error is in
+    ModuleName moduleName;
 
     std::string operator()(const Luau::TypeMismatch& tm) const
     {
@@ -1222,6 +1224,17 @@ struct ErrorConverter
             result = "Expected " + subjectFor(givenTypeName, wantedTypeName) + " to be " +
                      valueOrObjectInWords(tm.wantedType, kind, /* endsMessage */ false) + ", " + butGot + " " +
                      valueOrObjectInWords(tm.givenType, kind, /* endsMessage */ true);
+        }
+
+        // Luwu (helpful subtyping errors): a declared `string` or `buffer` and the builtin of that name print the same
+        if (result.empty() && !hasContextDisplay)
+        {
+            if (std::optional<ShadowedBuiltinWording> wording = describeShadowedBuiltin(tm.givenType, tm.wantedType, moduleName))
+            {
+                const std::string subject = subjectFor(givenTypeName, wantedTypeName);
+                result = (tm.contextVerb ? "Expected " + *tm.contextVerb : "Expected " + subject + " to be") + " " + wording->wanted +
+                         ", but got " + wording->given;
+            }
         }
 
         const bool disambiguateByModule = result.empty() && !hasContextDisplay && givenTypeName == wantedTypeName;
@@ -3306,7 +3319,7 @@ std::string toString(const TypeError& error)
 
 std::string toString(const TypeError& error, TypeErrorToStringOptions options)
 {
-    ErrorConverter converter{options.fileResolver};
+    ErrorConverter converter{options.fileResolver, error.moduleName};
     return Luau::visit(converter, error.data);
 }
 
