@@ -50,7 +50,7 @@ assert(describe(Circle(0.5)) == "other")
 assert(describe(nil) == "nil")
 assert(describe(true) == "other")
 
--- an arm whose only clause is a `when` binding declares its local, in statement and expression arms
+--- Returns twice `v` from an arm that starts with `when const`. The expression matches below start that way too.
 local function lone_binding(v: number): string
     match v
     when const x = v * 2 then return `got {x}`
