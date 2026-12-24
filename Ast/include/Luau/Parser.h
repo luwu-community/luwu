@@ -798,6 +798,15 @@ private:
     // Luwu Traits (rfcs/classes/traits.md): the class or trait whose body is being parsed, which `Self` refers to
     struct SelfClassContext
     {
+        // The parts of a trait where `Self` is an error because no concrete class is known
+        enum class NoClass
+        {
+            None,
+            TraitParameters,
+            ParameterDefault,
+            ClassLevelField,
+        };
+
         AstName name;
         bool isTrait = false;
         // The class statement's function depth. A local named `Self` declared deeper, inside the body, shadows `Self`.
@@ -807,10 +816,11 @@ private:
         AstLocal* self = nullptr;
         // A trait's AstStatClass::initSelf, made by the first `Self` in a field default
         AstLocal* initSelf = nullptr;
-        // Set while parsing a trait's parameters, where `Self` is an error
-        bool inParameters = false;
+        // The part being parsed. Only a trait's `Self` depends on it.
+        NoClass noClass = NoClass::None;
     };
     std::optional<SelfClassContext> selfClass;
+    SelfClassContext::NoClass setNoClass(SelfClassContext::NoClass part);
 
     std::vector<ParseError> parseErrors;
     // Luwu: whether the last report was left out because the error before it is at the same location
