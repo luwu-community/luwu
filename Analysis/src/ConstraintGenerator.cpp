@@ -2850,7 +2850,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatDeclareExte
 
             if (prop.readTy)
             {
-                // Luwu: follow the type, which is bound when it names the extern type being declared.
+                // Luwu: a property typed as the extern type being declared holds a bound type here. Follow it.
                 const TypeId readTy = follow(*prop.readTy);
 
                 // We special-case this logic to keep the intersection flat; otherwise we
