@@ -407,7 +407,7 @@ void ConstraintGraph::shiftReferences(T source, T target)
     TypeIds mutatedTypes;
     TypePackIds mutatedTypePacks;
     ReferenceCountInitializer rci{source->owningArena, NotNull{&mutatedTypes}, NotNull{&mutatedTypePacks}};
-    rci.traverse(target);
+    rci.run(target);
     copyDependenciesToReachableTypes(source, NotNull{sourceDependencies}, std::move(mutatedTypes), std::move(mutatedTypePacks));
 
     // Types in the constraint graph are always dynamically discovered, so
@@ -467,7 +467,7 @@ void ConstraintGraph::copyDependenciesOf(T source, T target)
     TypeIds mutatedTypes;
     TypePackIds mutatedTypePacks;
     ReferenceCountInitializer rci{source->owningArena, NotNull{&mutatedTypes}, NotNull{&mutatedTypePacks}};
-    rci.traverse(target);
+    rci.run(target);
     // We do not want to _delete_ the original vertex, so we pass nullopt here.
     copyDependenciesToReachableTypes(std::nullopt, NotNull{sourceDependencies}, std::move(mutatedTypes), std::move(mutatedTypePacks));
 }

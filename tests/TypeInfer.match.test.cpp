@@ -1018,6 +1018,39 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "syntax_errors_carry_their_quick_fixes")
     CHECK_EQ(error->fixes[0].replacement, "foo ");
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): every arm that tests a field of the subject adds a level to the
+// subject's type in the arms after it
+TEST_CASE_FIXTURE(ClassesFixture, "many_match_arms_that_test_a_field_of_the_subject")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuClasses, true},
+    };
+
+    constexpr int kArmCount = 600;
+
+    std::string source = "class C(public x: any) end\nlocal function f(v: C)\n";
+
+    source += "local label = match v\n";
+    for (int i = 0; i < kArmCount; ++i)
+        source += "    case is C when v.x == " + std::to_string(i) + " then v.x\n";
+    source += "    else 0\n";
+
+    source += "match v\n";
+    for (int i = 0; i < kArmCount; ++i)
+        source += "case is C when v.x == " + std::to_string(i) + " then print(v.x)\n";
+    source += "else\n    local wrong: nil = v\nend\nend\n";
+
+    CheckResult result = check(source);
+
+    // The one error shows that `v` is still a `C` after every arm
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    const TypeMismatch* mismatch = get<TypeMismatch>(result.errors[0]);
+    REQUIRE(mismatch);
+    CHECK_EQ("C", toString(mismatch->givenType));
+}
+
 #if !defined(_WIN32)
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match` can have more arms than the type checker could
 // visit by recursing once per arm. The small stack makes a few thousand arms enough to show it.
