@@ -1535,7 +1535,7 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprBinary* b)
             right = visitExpr(b->right);
         }
 
-        // Without a `do`, this keeps upstream's defs, where the right side's bindings (`table.freeze(t)`) always apply
+        // Without a `do`, this keeps upstream's defs: the right side's bindings (`table.freeze(t)`) always apply
         if (doCount == doCountBefore || rightScope->bindings.empty())
             currentScope()->inherit(rightScope);
         else

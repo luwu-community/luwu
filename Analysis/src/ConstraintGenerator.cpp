@@ -5918,7 +5918,7 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIfElse* ifEls
             return check(condScope, ifElse->condition).refinement;
         }();
 
-        // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): a `do` in the condition can assign, and it always runs
+        // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): the condition always runs, and a `do` in it can assign
         scope->inheritAssignments(condScope);
 
         thenScope = childScope(ifElse->trueExpr, scope);

@@ -189,7 +189,7 @@ Relation relateTableToExternType(const TableType* table, const ExternType* cls, 
             LUAU_ASSERT(prop.readTy && propInExternType->readTy);
 
             // Luwu: every value can be read as `unknown`, an `any` field's included. Upstream calls `{ read x: unknown }`
-            // and a type with `x: any` overlapping, so a long `if` chain or `match` piles up one such part per test of `x`.
+            // and a type with `x: any` overlapping. A long `if` chain or `match` then piles up one such part per test of `x`.
             if (!prop.writeTy && get<UnknownType>(follow(*prop.readTy)))
                 continue;
 
