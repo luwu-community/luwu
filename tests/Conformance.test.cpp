@@ -6948,8 +6948,8 @@ return caller, small, large
     CHECK(co->stacksize > large->maxstacksize);
 }
 
-// Luwu proper tail calls: a return of a method call on userdata with direct access runs the host's namecall handler and
-// returns its results
+// Luwu proper tail calls: `return obj:Method()` on userdata with direct access returns what the host's namecall handler
+// returned
 TEST_CASE("ProperTailCallsToUserdataMethods")
 {
     ScopedFastFlag sffs[] = {

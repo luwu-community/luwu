@@ -6372,8 +6372,8 @@ struct Compiler
         inlineFrames.back().returnJumps.push_back(jumpLabel);
     }
 
-    // Luwu proper tail calls: `require` resolves a path from the frame that called it, so a call to it never replaces
-    // that frame. A `require` written in Luau, like mluau's, would otherwise see the wrong caller.
+    // Luwu proper tail calls: whether `call` calls the global `require`. A `require` written in Luau, like mluau's, finds
+    // the requiring module by looking at the frame that called it. A tail call would replace that frame.
     bool isRequireCall(AstExprCall* call)
     {
         AstExprGlobal* global = call->self ? nullptr : call->func->as<AstExprGlobal>();
