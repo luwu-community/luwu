@@ -57,7 +57,7 @@ struct DataFlowGraph
     bool callNeverReturns(const AstExprCall* call) const;
 
     // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): whether `right` is the right side of an `and` or `or` and holds a
-    // `do` that assigns, so the code after it reads the join of running it and not
+    // `do` that assigns. The code after such a right side reads the join of running it and not running it
     bool isAssigningRightSide(const AstExpr* right) const;
 
 private:
@@ -221,7 +221,7 @@ private:
 
     void recordTryAssignment(Symbol symbol, DefId assigned);
 
-    // How many `do` expressions have been visited, which says whether an expression held one
+    // How many `do` expressions have been visited. An expression held one if visiting it raised the count
     size_t doCount = 0;
 
     void join(DfgScope* p, DfgScope* a, DfgScope* b, OuterDefCache* outerDefs = nullptr);

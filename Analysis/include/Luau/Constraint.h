@@ -483,7 +483,8 @@ const T* get(const Constraint& c)
     return getMutable<T>(asMutable(c));
 }
 
-// Luwu: iterative, because each arm of a long `match` adds a level to the subject's `refine` type, past the recursion limit
+// Luwu: iterative. Each arm of a long `match` adds a level to the subject's `refine` type, and a recursive walk of that
+// type passes the recursion limit
 struct ReferenceCountInitializer : IterativeTypeVisitor
 {
     // Types owned by another arena are skipped. Every type is walked when this is null.
@@ -511,7 +512,7 @@ struct ReferenceCountInitializer : IterativeTypeVisitor
     bool visit(TypePackId tp, const BlockedTypePack&) override;
     bool visit(TypePackId tp, const FreeTypePack&) override;
 
-    // Luwu: other constraints' cases call `traverse`, which has to walk the whole type
+    // Luwu: a walk of the whole type, under the name other constraints' cases call
     void traverse(TypeId ty)
     {
         run(ty);

@@ -16152,8 +16152,8 @@ static bool caseStartsArm(const Lexeme& next, const Lexeme& second)
 // The look-ahead scans to the first token at bracket depth 0 that starts a line after the subject's first token. A
 // `case` there (or on the subject's lines), or a `when` there, is an arm, as is a `when` on the subject's lines after a
 // subject that can't be an argument of a call to `match` (`match three when`, not `match(s) when`, which is a call and
-// a `when` chain's condition). So is a lone `c`, `ca`, `cas`, `w`, `wh` or
-// `whe` on its line, which is the first arm still being typed and can't be a Luau statement.
+// a `when` chain's condition). A lone `c`, `ca`, `cas`, `w`, `wh`, or `whe` on its line is also an arm: it is the first
+// arm still being typed, and can't be a Luau statement.
 bool Parser::matchExpressionFollows()
 {
     const Lexeme& current = lexer.current();
@@ -16169,7 +16169,7 @@ bool Parser::matchExpressionFollows()
         return false;
 
     // Whether `match` can only be followed by this as the keyword: `match x` is neither a call nor an operation on `match`.
-    // `when`, `is` and `implements` can follow a value named `match`.
+    // `when`, `is`, and `implements` can follow a value named `match`.
     bool subjectIsNoArgument = dotValue || afterMatch == Lexeme::Number || afterMatch == Lexeme::ReservedTrue || afterMatch == Lexeme::ReservedFalse ||
                                afterMatch == Lexeme::ReservedNil || afterMatch == Lexeme::ReservedLocal || afterMatch == '#';
     if (afterMatch == Lexeme::Name)
