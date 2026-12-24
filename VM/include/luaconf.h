@@ -79,6 +79,13 @@
 #define LUA_USE_RAISE_BY_RETURN 0
 #endif
 
+// Warns when the caller drops the function's result
+#if defined(__GNUC__)
+#define LUA_NODISCARD __attribute__((warn_unused_result))
+#else
+#define LUA_NODISCARD
+#endif
+
 // LUA_IDSIZE gives the maximum size for the description of the source
 #ifndef LUA_IDSIZE
 #define LUA_IDSIZE 256
