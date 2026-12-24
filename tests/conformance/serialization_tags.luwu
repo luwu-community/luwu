@@ -123,4 +123,82 @@ do
     expect_fail("tag", serialization.Json.encode, Common)
 end
 
+--- An enum in options.classes, whose variants a data file reaches by path.
+-- allow(naming): `c` is the name used for C types in the C API manifest
+enum c needs Luwon
+    static limit = 4
+    tag int, char
+    tag class ConstPtr(to: unknown) end
+end
+--- An enum whose variants are two classes and another enum. Its trait isn't a variant.
+enum Shape needs Luwon
+    variant class Circle(radius: number) end
+    variant class Square
+        side: number
+    end
+    variant enum Flat
+        tag Line
+        class Point(x: number) end
+    end
+    associated trait Helper end
+end
+--- An enum with a variant named like one of Shape's.
+enum Hole
+    class Circle(depth: number) implements Luwon end
+    class Sealed(depth: number) end
+end
+class Outer implements Luwon
+    public class Inner(value: number) implements Luwon end
+    private class Hidden(value: number) implements Luwon end
+    public size: number
+end
+
+do
+    const enums = { classes = { c, Shape, Hole, Outer } }
+    const data = Luwon.decode(
+        [[
+            declare enum c
+                tag int, char
+                tag class ConstPtr(to: unknown)
+                    function format(self): string
+                end
+            end
+            const pointer = c.ConstPtr(c.char)
+            return {
+                c.int, pointer, c.ConstPtr(c.ConstPtr(c.int)),
+                Shape.Circle(2), Hole.Circle(3), Shape.Square { side = 4 },
+                Shape.Flat.Line, Shape.Flat.Point(5), Outer.Inner(6), Shape.Circle(7),
+            }
+        ]],
+        enums
+    )
+    assert(data[1] == c.int and data[2] == c.ConstPtr(c.char) and data[3].to.to == c.int)
+    assert(class.of(data[4]) == Shape.Circle and data[4].radius == 2)
+    assert(class.of(data[5]) == Hole.Circle and data[5].depth == 3)
+    assert(class.of(data[6]) == Shape.Square and data[6].side == 4)
+    assert(data[7] == Shape.Flat.Line and data[8].x == 5 and data[9].value == 6 and data[10].radius == 7)
+
+    for _ = 1, 200 do
+        Luwon.decode("return { c.int, Shape.Circle(1) }", enums)
+    end
+    collectgarbage()
+    assert(Luwon.decode("return c.int", enums) == c.int)
+
+    for _, case in {
+        { "return c.itn", "'c' has no class or tag called 'itn'" },
+        { "return c.limit", "'c' has no class or tag called 'limit'" },
+        { "return c.int.more", "'c.int' has no class or tag called 'more'" },
+        { "return c.int(1)", "the tag 'c.int' has no field" },
+        { "return c.ConstPtr()", "but got 0" },
+        { "return Shape.Circle(1, 2)", "but got 2" },
+        { "return Shape.Flat(1)", "Data files can't build 'Shape.Flat'" },
+        { "return Outer.Hidden(1)", "'Hidden' is private in 'Outer'" },
+        { "return Hole.Sealed(1)", "doesn't implement 'Luwon'" },
+        { "return other.int", "Unknown name 'other'" },
+        { "enum E\n    tag A\nend\nreturn 1", "Data files can't define enums" },
+    } do
+        expect_fail(case[2], Luwon.decode, case[1], enums)
+    end
+end
+
 return "OK"

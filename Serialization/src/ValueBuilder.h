@@ -126,7 +126,7 @@ public:
     // Says where in the text the reader is, for where each container starts
     std::function<const char*()> position;
 
-    // Luwon: makes the tables that hold the file's consts, what encoding needs, the key strings and the tags. They take four
+    // Luwon: makes the tables that hold the file's consts, what encoding needs, the key strings, and the tags. They take four
     // slots below the value.
     void startLuwon()
     {
@@ -364,10 +364,30 @@ public:
         startValue();
         if (pushTag(name))
             return valueDone();
+        if (isNested(name))
+        {
+            const NestedDeclaration* declaration = recognizer->findNested(name);
+            if (!declaration)
+                return failAt(at, recognizer->problem);
+            lua_getref(L, declaration->ref);
+            return valueDone();
+        }
         std::string problem;
         if (!pushTypeNamed(name, problem))
             return failAt(at, problem);
         return valueDone();
+    }
+
+    bool hasNested(const std::string& name)
+    {
+        return recognizer && recognizer->findOuter(name) != LUA_NOREF;
+    }
+
+    // Whether `name` is a path that starts at something the decode was given, like `Shape.Circle`
+    bool isNested(const std::string& name)
+    {
+        size_t dot = name.find('.');
+        return dot != std::string::npos && hasNested(name.substr(0, dot));
     }
 
     bool buffer(std::string_view bytes)
@@ -452,6 +472,14 @@ public:
         if (pushTag(name))
         {
             if (!buildTag(name, base, count, at))
+                return false;
+            frames.pop_back();
+            return valueDone();
+        }
+
+        if (isNested(name))
+        {
+            if (!buildNested(name, base, count, at))
                 return false;
             frames.pop_back();
             return valueDone();
@@ -1135,6 +1163,21 @@ private:
         if (lua_pcall(L, 1, 1, 0) != LUA_OK)
             return failWithError(at);
         return true;
+    }
+
+    // Replaces the `count` arguments above `base` with the object or tag that the declaration at `path` makes
+    bool buildNested(const std::string& path, int base, int count, const char* at)
+    {
+        const NestedDeclaration* declaration = recognizer->findNested(path);
+        if (!declaration)
+            return failAt(at, recognizer->problem);
+        if (declaration->buildable)
+            return recognizer->buildCall(declaration->candidate, base, count, at) || failAt(at, recognizer->problem);
+
+        lua_getref(L, declaration->ref);
+        if (lua_isclass(L, -1))
+            return failAt(at, "Data files can't build '" + path + "': it's a trait or an enum");
+        return buildTag(path, base, count, at);
     }
 
     // Pushes the type `name` names: a value of `types` or `integer`, or a class the decode was given, by its tag or name

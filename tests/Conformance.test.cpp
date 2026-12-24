@@ -21,6 +21,7 @@
 #include "Luau/ModuleResolver.h"
 #include "Luau/TypeInfer.h"
 #include "Luau/BytecodeBuilder.h"
+#include "Luau/BytecodeUtils.h"
 #include "Luau/Frontend.h"
 #include "Luau/Compiler.h"
 #include "Luau/Parser.h"
@@ -7285,6 +7286,61 @@ TEST_CASE("SerializationLuwon")
             lua_pop(L, luaopen_serialization(L));
         }
     );
+}
+
+// Luwu Serialization (rfcs/serialization.md) and Luwu Nested Declarations (rfcs/nested-declarations.md): runtime inlining and
+// decoded objects whose classes share a name
+TEST_CASE("SerializationInlining")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCIProto, true},
+        {FFlag::LuauPromoteProto, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuSerialization, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuNamelessFields, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+    bool trustsAnnotations = false;
+    SUBCASE("ChecksAnnotations") {}
+    SUBCASE("TrustsAnnotations")
+    {
+        trustsAnnotations = true;
+    }
+    ScopedFastFlag trust{FFlag::DebugLuwuCompilerTrustsTypeAnnotations, trustsAnnotations};
+
+    bool wasEnabled = runtimeInlining;
+    runtimeInlining = true;
+    runConformance(
+        "serialization_inlining.luwu",
+        [](lua_State* L)
+        {
+            lua_pop(L, luaopen_serialization(L));
+            lua_pushcfunction(
+                L,
+                [](lua_State* L)
+                {
+                    const Proto* proto = static_cast<const Closure*>(lua_topointer(L, 1))->l.p;
+                    bool inlined = proto->deoptimized != nullptr;
+                    // the compiler starts a method it inlined with a check of the object's class
+                    for (int pc = 0; pc < proto->sizecode; pc += Luau::getOpLength(LuauOpcode(LUAU_INSN_OP(proto->code[pc]))))
+                        inlined |= LUAU_INSN_OP(proto->code[pc]) == LOP_CHECKSELFCLASS;
+                    lua_pushboolean(L, inlined);
+                    return 1;
+                },
+                "was_inlined"
+            );
+            lua_setglobal(L, "was_inlined");
+        }
+    );
+    runtimeInlining = wasEnabled;
 }
 
 // Luwu Serialization (rfcs/serialization.md) and Luwu Tags (rfcs/tags.md): tags in Luwon data files

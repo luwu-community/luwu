@@ -21,6 +21,7 @@ LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(DebugLuwuTags)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
@@ -179,6 +180,35 @@ TEST_CASE_FIXTURE(LuwonTagsFixture, "luwon_tag_typewriting")
     fileResolver.luwonModules.insert("MainModule");
     checkTypewriting(*this, "", "tag Common, Library\ntag Score(count: number)\n", "\nreturn { value = 1 }\n");
     checkTypewriting(*this, "tag Common\ntag Score(count: number)\n\nreturn {\n    value = ", "Score(3)", ",\n    other = Common,\n}\n");
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): enums a data file declares for the editor
+TEST_CASE_FIXTURE(LuwonTagsFixture, "luwon_data_files_use_declared_enums")
+{
+    ScopedFastFlag nested{FFlag::DebugLuwuNestedDeclarations, true};
+    const std::string declared = R"(
+declare enum c
+    tag size, char
+    tag class ConstPtr(to: unknown) end
+end
+)";
+    fileResolver.source["game/types.luwon"] = declared + "return { c.size, c.ConstPtr(c.char) }\n";
+    CheckResult result = getFrontend().check("game/types.luwon");
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    const char* refused[] = {"return { c.itn }\n", "return { other.int }\n", "return { c:size() }\n", "enum E\n    tag A\nend\nreturn 1\n"};
+    for (const char* source : refused)
+    {
+        fileResolver.source["game/wrong.luwon"] = declared + source;
+        getFrontend().markDirty("game/wrong.luwon");
+        CheckResult wrong = getFrontend().check("game/wrong.luwon");
+        CAPTURE(source);
+        CHECK(!wrong.errors.empty());
+    }
+
+    fileResolver.luwonModules.insert("MainModule");
+    checkTypewriting(*this, "", declared.c_str(), "\nreturn { value = 1 }\n");
+    checkTypewriting(*this, (declared + "\nreturn {\n    value = ").c_str(), "c.ConstPtr(c.size)", ",\n    other = c.char,\n}\n");
 }
 
 // Luwu Integers (rfcs/integers.md): the `integer` library's types need declarations and generic nominals

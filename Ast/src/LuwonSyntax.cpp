@@ -118,6 +118,21 @@ struct LuwonSyntaxChecker
     std::vector<ParseError>& errors;
     // Luwu Tags (rfcs/tags.md): the interned names of the tags declared so far. The parser reads a tag's name as a global.
     std::unordered_set<const char*> tags;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the interned names of the enums, classes, and traits
+    // that `declare` statements declared so far. A path such as `Shape.Circle` starts with one of these names.
+    std::unordered_set<const char*> outers;
+
+    // Whether `expr` is a path such as `Shape.Circle` that starts at a declared enum, class, or trait
+    bool isNestedPath(const AstExpr* expr)
+    {
+        const AstExprIndexName* index = expr->as<AstExprIndexName>();
+        if (!index)
+            return false;
+        while (const AstExprIndexName* outer = index->expr->as<AstExprIndexName>())
+            index = outer;
+        const AstExprGlobal* global = index->expr->as<AstExprGlobal>();
+        return global && outers.count(global->name.value) > 0;
+    }
 
     void report(const Location& location, std::string message)
     {
@@ -193,7 +208,7 @@ struct LuwonSyntaxChecker
             return;
 
         LuwonConstructor constructor = luwonConstructorOf(call);
-        if (constructor == LuwonConstructor::None)
+        if (constructor == LuwonConstructor::None && (call->self || !isNestedPath(call->func)))
         {
             report(call->location, kOnlyConstructorsMessage);
             return;
@@ -227,7 +242,8 @@ struct LuwonSyntaxChecker
             return;
         }
 
-        checkExpr(index->expr);
+        if (!isNestedPath(index))
+            checkExpr(index->expr);
     }
 
     void checkUnary(AstExprUnary* unary)
@@ -330,6 +346,9 @@ struct LuwonSyntaxChecker
 
     void checkStat(AstStat* stat)
     {
+        if (AstStatDeclareClass* declared = stat->as<AstStatDeclareClass>(); declared && declared->declareLocation)
+            outers.insert(declared->shape->name->name.value);
+
         // Types and declarations are only analysis, and the reader skips them
         // Luwu Declare Statements (rfcs/declare-statements.md): `declare class`, `class type` and their trait forms too
         bool typesOnly = stat->is<AstStatTypeAlias>() || stat->is<AstStatTypeFunction>() || stat->is<AstStatDeclareGlobal>() ||

@@ -56,6 +56,7 @@ LUAU_FASTFLAG(DebugLuwuTags)
 //     bool declaration(std::string_view text, const std::string& declaredClass); // a type or declaration, as written
 //     bool tag(const std::string& name, const std::string& tag);
 //     bool declareTag(const std::string& name, const std::string& field, const char* at); // `tag Score(count: number)`, or no field
+//     bool hasNested(const std::string& name); // whether the decode was given a class, trait or enum called `name`
 //     bool integer(std::string_view written, const char* at, std::string& literal); // `0xffu8` gives "255u8"
 //     bool arithmetic(LuwonArithmetic op, const LuwonScalar& a, const LuwonScalar& b, const char* at,
 //                     LuwonScalar& result, std::string& literal); // `a op b` with an integer; `literal` holds an integer result
@@ -486,7 +487,7 @@ private:
             return;
         }
 
-        bool definesType = (isName("class") || isName("trait")) && lexer.lookahead().type == Lexeme::Name &&
+        bool definesType = (isName("class") || isName("trait") || isName("enum")) && lexer.lookahead().type == Lexeme::Name &&
                            strcmp(lexer.lookahead().name, "type") == 0;
         if (definesType)
         {
@@ -501,6 +502,8 @@ private:
             readTags();
             return;
         }
+        if (isName("enum") && lexer.lookahead().type == Lexeme::Name)
+            fail(start, "Data files can't define enums: define the enum in a module and pass the enum to Luwon.decode in 'options.classes'");
         if (isName("class") || isName("trait"))
             fail(start, "Data files can't define classes: define the class in a module and pass the class to Luwon.decode in 'options.classes'");
 
@@ -750,7 +753,7 @@ private:
         if (declares)
         {
             next();
-            if ((isName("class") || isName("trait")) && lexer.lookahead().type == Lexeme::Name)
+            if ((isName("class") || isName("trait") || isName("enum")) && lexer.lookahead().type == Lexeme::Name)
             {
                 next();
                 declaredClass = current().name;
@@ -772,7 +775,7 @@ private:
             else
                 fail(here(), format("Expected a declaration after 'declare', got %s", current().toString().c_str()));
         }
-        else if (isName("class") || isName("trait"))
+        else if (isName("class") || isName("trait") || isName("enum"))
         {
             // `class type Name`
             next();
@@ -870,7 +873,7 @@ private:
     }
 
     // The declaration that starts at `start` and ends before the current lexeme, as written. The comments inside it are part
-    // of its text, and the ones after it wait.
+    // of its text. Comments after it are read later.
     std::string_view declarationText(const char* start)
     {
         const char* end = at(previousEnd);
@@ -915,12 +918,20 @@ private:
 
         bool tagged = false;
         bool others = false;
-        while (current().type != Lexeme::ReservedEnd)
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): how many nested bodies are open
+        size_t nested = 0;
+        while (current().type != Lexeme::ReservedEnd || nested > 0)
         {
             if (current().type == Lexeme::Eof)
                 fail(here(), "Expected 'end' to close the class declaration");
 
-            bool tagMember = isName("static") && lexer.lookahead().type == Lexeme::Name && strcmp(lexer.lookahead().name, "__tag") == 0;
+            bool opensBody = (isName("class") || isName("trait") || isName("enum")) && lexer.lookahead().type == Lexeme::Name;
+            if (opensBody)
+                nested++;
+            else if (current().type == Lexeme::ReservedEnd)
+                nested--;
+
+            bool tagMember = nested == 0 && isName("static") && lexer.lookahead().type == Lexeme::Name && strcmp(lexer.lookahead().name, "__tag") == 0;
             if (tagMember && !name.empty())
             {
                 next();
@@ -1043,6 +1054,7 @@ private:
             return true;
         case Lexeme::Name:
             return isName("const") || isName("type") || isName("export") || isName("declare") || isName("class") || isName("trait") ||
+                   isName("enum") ||
                    (FFlag::DebugLuwuTags && isName("tag"));
         default:
             return false;
@@ -1577,6 +1589,20 @@ private:
             bool callFollows = current().type == '(' || current().type == '{';
             if (named && callFollows)
                 return readSuffixes(readCall(library + "." + function, start));
+        }
+
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): `Shape.Circle(2)` and `Status.Working`
+        if (handler.hasNested(library))
+        {
+            std::string path = library + "." + function;
+            while (current().type == '.' && lexer.lookahead().type == Lexeme::Name)
+            {
+                next();
+                path += std::string(".") + current().name;
+                next();
+            }
+            bool callFollows = current().type == '(' || current().type == '{';
+            return callFollows ? readSuffixes(readCall(path, start)) : readTypeValue(path, start);
         }
 
         if (library == "vector" || library == "buffer" || calls)

@@ -1668,8 +1668,8 @@ private:
     // The names of the values of `types` and the integer modes of `integer`, by address, found the first time a value
     // might be one
     std::unordered_map<const void*, std::string> typeNames;
-    // Luwu Tags (rfcs/tags.md): the names of the values of `types` that are tags, which have no address, by
-    // declaration id
+    // Luwu Tags (rfcs/tags.md): the name of each tag in the `types` library by its declaration id.
+    // A tag has no address to look it up by.
     std::unordered_map<int, std::string> tagTypeNames;
     bool typeNamesFound = false;
 
