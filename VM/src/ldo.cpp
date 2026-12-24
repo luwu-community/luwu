@@ -507,6 +507,7 @@ static void resume_continue(lua_State* L)
 
             // C continuation; we expect this to be followed by Lua continuations
             int n = cl->c.cont(L, 0);
+            luaD_checkraised(L, n);
 
             // continuation can break or yield again
             if (L->status == LUA_BREAK || L->status == LUA_YIELD || L->status == SCHEDULED_RAISE)
@@ -706,6 +707,7 @@ static void resume_handle(lua_State* L, void* ud)
     restore_stack_limit(L);
 
     int n = cl->c.cont(L, status);
+    luaD_checkraised(L, n);
 
     // the continuation started a yieldable protected call (upstream 0.742, LuauPcallErrorContinuationReentry)
     if (L->status == SCHEDULED_REENTRY)

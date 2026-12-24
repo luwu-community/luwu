@@ -467,7 +467,8 @@ inline std::string defaultDeserializeProblem(lua_State* L, int cls, const FieldP
     }
 
     std::string name = lua_getclassname(L, cls);
-    return "Implement " + plans.member("deserialize") + name + "': the default one can't call the class's __init";
+    const char* constructor = lua_gettagfield(L, cls) ? "__wrap" : "__init";
+    return "Implement " + plans.member("deserialize") + name + "': the default one can't call the class's " + constructor;
 }
 
 // Frees a candidate's references however the scope ends
@@ -601,6 +602,8 @@ public:
             releaseCandidate(L, candidate);
         for (const auto& [name, ref] : traits)
             lua_unref(L, ref);
+        for (const auto& [name, ref] : tags)
+            lua_unref(L, ref);
         lua_unref(L, optionsRef);
         lua_unref(L, cursorClassRef);
         lua_unref(L, errorRef);
@@ -620,6 +623,15 @@ public:
         {
             lua_rawgeti(L, classes, i);
             int cls = lua_gettop(L);
+            // Luwu Tags (rfcs/tags.md): a tag, or the constructor of a tag with a field
+            bool declaresTag = lua_istag(L, cls) && lua_gettagpayload(L, cls) == LUA_TNONE;
+            lua_settop(L, cls);
+            if (declaresTag)
+            {
+                tags.emplace_back(lua_gettagname(L, cls), lua_ref(L, cls));
+                lua_settop(L, cls - 1);
+                continue;
+            }
             if (!lua_isclass(L, cls))
                 return fail("options.classes holds a " + std::string(lua_typename(L, lua_type(L, cls))) + " where a class or trait goes");
             // a trait builds nothing, but a container's element type can name it
@@ -667,7 +679,7 @@ public:
 
     bool empty() const
     {
-        return candidates.empty() && traits.empty();
+        return candidates.empty() && traits.empty() && tags.empty();
     }
 
     // Whether a class runs code of its own while it's recognized or built: a `detect` or a `deserialize`
@@ -760,6 +772,17 @@ public:
         return LUA_NOREF;
     }
 
+    // The reference to the tag in options.classes called `name`, or LUA_NOREF
+    int findTag(std::string_view name) const
+    {
+        for (const auto& [tagName, ref] : tags)
+        {
+            if (tagName == name)
+                return ref;
+        }
+        return LUA_NOREF;
+    }
+
     // The class a lossless encode names `tag`: its `__tag`, or its name when it has none
     const DecodeCandidate* findClass(std::string_view tag) const
     {
@@ -799,7 +822,12 @@ public:
         if (!lua_checkstack(L, kRecognizeSlots))
             return fail("the text nests too deeply to read");
 
-        bool map = count == 1 && lua_istable(L, base + 1) && !candidate.hasDeserialize;
+        lua_getref(L, candidate.classRef);
+        bool holdsValue = lua_gettagfield(L, -1) != nullptr;
+        lua_pop(L, 1);
+
+        // a table given to a tag class is the value of its one field
+        bool map = count == 1 && lua_istable(L, base + 1) && !candidate.hasDeserialize && !holdsValue;
         if (map)
             return buildInto(candidate, base + 1, base + 1, base + 1, start);
 
@@ -860,6 +888,8 @@ private:
     std::vector<DecodeCandidate> candidates;
     // the traits in options.classes by name, which only a container's element type reads
     std::vector<std::pair<std::string, int>> traits;
+    // the tags in options.classes by name. Only Luwon reads them, and a tag class is one of the candidates.
+    std::vector<std::pair<std::string, int>> tags;
 
     bool fail(std::string message)
     {

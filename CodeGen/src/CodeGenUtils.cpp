@@ -417,9 +417,12 @@ Closure* callFallback(lua_State* L, StkId ra, StkId argtop, int nresults)
     {
         int n = luaD_callcfunction(L, ccl);
 
-        // yield
+        // yield or error
         if (n < 0)
+        {
+            luaD_checkraised(L, n);
             return (Closure*)CALL_FALLBACK_YIELD;
+        }
 
         // ci is our callinfo, cip is our parent
         CallInfo* ci = L->ci;
@@ -1506,7 +1509,13 @@ const Instruction* executeGETPOSITIONAL(lua_State* L, const Instruction* pc, Stk
     StkId ra = VM_REG(LUAU_INSN_A(insn));
     StkId rb = VM_REG(LUAU_INSN_B(insn));
 
-    VM_PROTECT(luaV_getpositional(L, rb, LUAU_INSN_C(insn), ra));
+    int c = LUAU_INSN_C(insn);
+
+    // Luwu Tags (rfcs/tags.md): see VM_CASE(LOP_GETPOSITIONAL)
+    if (ttistag(rb) && (c == 0 || c == LBC_POSITION_ZERO) && luaY_readpublicposition(L->global, rb, ra))
+        return pc;
+
+    VM_PROTECT(luaV_getpositional(L, rb, c, ra));
     return pc;
 }
 

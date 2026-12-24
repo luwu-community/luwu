@@ -199,10 +199,10 @@ const char* const kLegacyDeclareClassError = "In Luwu, 'declare class' does not 
 const char* const kDeclareClassTypeError =
     "Write 'class type %s' for the type alone, or 'declare class %s' for the class and its type: 'declare' declares a value";
 const char* const kDeclareTraitTypeError =
-    "Write 'trait type %s' for the type alone, or 'declare trait %s' for the trait and its type: 'declare' declares a value";
+    "Write '%s type %s' for the type alone, or 'declare %s %s' for the %s and its type: 'declare' declares a value";
 // `export class type Name` is how an exported type alone is written, so only `declare` is in the way
 const char* const kExportDeclareClassTypeError = "Remove 'declare' to export the type alone: write 'export class type %s'";
-const char* const kExportDeclareTraitTypeError = "Remove 'declare' to export the type alone: write 'export trait type %s'";
+const char* const kExportDeclareTraitTypeError = "Remove 'declare' to export the type alone: write 'export %s type %s'";
 const char* const kDeclareExportOrderError = "'export' goes before 'declare': write 'export declare'";
 const char* const kOpenClassError = "Remove 'open' here: 'open class' is an upstream Luau feature for inheritance, not a Luwu feature";
 
@@ -1687,6 +1687,9 @@ AstStat* Parser::parseStat()
         return parseClassType(start, expr->location, /* exported= */ false, /* isTrait= */ true);
     if (ident == "trait" && traitsEnabled() && lexer.current().type == Lexeme::Name)
         return parseClassStat(start, /* exported= */ false, start, {nullptr, 0}, /* declared= */ false, /* isTrait= */ true);
+    // Luwu Enums (rfcs/nested-declarations.md): `enum type Name`
+    if (ident == "enum" && traitsEnabled() && startsClassType())
+        return parseClassType(start, expr->location, /* exported= */ false, /* isTrait= */ true, /* isEnum= */ true);
     // Luwu Enums (rfcs/nested-declarations.md): `enum Name`. No statement starts with a name followed by another, so a
     // variable named `enum` keeps working.
     if (ident == "enum" && traitsEnabled() && lexer.current().type == Lexeme::Name)
@@ -1733,16 +1736,29 @@ AstStat* Parser::parseStat()
             return parseClassStat(start, /*exported*/ true, classKeywordLocation);
         }
 
-        // Luwu Traits (rfcs/classes/traits.md): `export trait type Name`
-        bool exportsTraitType = traitsEnabled() && lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "trait" &&
+        // Luwu Traits (rfcs/classes/traits.md): `export trait type Name`. Luwu Enums (rfcs/nested-declarations.md): `export enum type Name`
+        bool exportsEnumType = lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "enum";
+        bool exportsTraitType = traitsEnabled() && lexer.current().type == Lexeme::Name &&
+                                (AstName(lexer.current().name) == "trait" || exportsEnumType) &&
                                 lexer.lookahead().type == Lexeme::Name && AstName(lexer.lookahead().name) == "type";
         if (exportsTraitType)
         {
             Location traitKeywordLocation = lexer.current().location;
             nextLexeme();
             if (startsClassType())
-                return parseClassType(start, traitKeywordLocation, /* exported= */ true, /* isTrait= */ true);
-            return parseClassStat(start, /* exported= */ true, traitKeywordLocation, {nullptr, 0}, /* declared= */ false, /* isTrait= */ true);
+                return parseClassType(start, traitKeywordLocation, /* exported= */ true, /* isTrait= */ true, exportsEnumType);
+            return parseClassStat(
+                start,
+                /* exported= */ true,
+                traitKeywordLocation,
+                {nullptr, 0},
+                /* declared= */ false,
+                /* isTrait= */ true,
+                AstTagKind::None,
+                nullptr,
+                std::nullopt,
+                exportsEnumType
+            );
         }
 
         if (FFlag::LuauExportValueSyntax)
@@ -9012,8 +9028,10 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
     }
 
     // Luwu Traits (rfcs/classes/traits.md): `declare trait Name` declares a trait the way `declare class Name` declares a
-    // class, as the same shape, and the global holding it.
+    // class, as the same shape, and the global holding it. Luwu Enums (rfcs/nested-declarations.md): so does `declare enum Name`.
     bool isTrait = declaresTrait();
+    bool isEnum = isTrait && AstName(lexer.current().name) == "enum";
+    const char* traitKeyword = isEnum ? "enum" : "trait";
     if (isTrait || declaresClass())
     {
         Location classKeywordLocation = lexer.current().location;
@@ -9024,22 +9042,37 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
         bool typeKeyword = lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "type" && lexer.lookahead().type == Lexeme::Name;
         if (typeKeyword && exportKeywordLocation)
         {
-            report(start, isTrait ? kExportDeclareTraitTypeError : kExportDeclareClassTypeError, lexer.lookahead().name);
+            if (isTrait)
+                report(start, kExportDeclareTraitTypeError, traitKeyword, lexer.lookahead().name);
+            else
+                report(start, kExportDeclareClassTypeError, lexer.lookahead().name);
             addEditToReported(start, start, "");
             nextLexeme();
         }
         else if (typeKeyword)
         {
-            const char* message = isTrait ? kDeclareTraitTypeError : kDeclareClassTypeError;
             Location keywords(classKeywordLocation, lexer.current().location);
-            report(keywords, message, lexer.lookahead().name, lexer.lookahead().name);
+            const char* typeName = lexer.lookahead().name;
+            if (isTrait)
+                report(keywords, kDeclareTraitTypeError, traitKeyword, typeName, traitKeyword, typeName, traitKeyword);
+            else
+                report(keywords, kDeclareClassTypeError, typeName, typeName);
             addEditToReported(keywords, start, "");
             addEditToReported(keywords, lexer.current().location, "");
             nextLexeme();
         }
 
         AstStat* stat = parseClassStat(
-            start, /* exported= */ exportLocation.has_value(), classKeywordLocation, {nullptr, 0}, /* declared= */ true, isTrait
+            start,
+            /* exported= */ exportLocation.has_value(),
+            classKeywordLocation,
+            {nullptr, 0},
+            /* declared= */ true,
+            isTrait,
+            AstTagKind::None,
+            nullptr,
+            std::nullopt,
+            isEnum
         );
         AstStatClass* shape = stat->as<AstStatClass>();
         if (!shape)
@@ -9502,13 +9535,13 @@ AstExpr* Parser::parseClassRefExpr()
     }
 }
 
-// Luwu Declare Statements (rfcs/declare-statements.md): `class type Name ... end` (or `trait type`), a class's type with no
+// Luwu Declare Statements (rfcs/declare-statements.md): `class type Name ... end` (or `trait type`, `enum type`), a class's type with no
 // value, for objects that come from elsewhere. `declare class Name` declares the class value too. `class` is already parsed.
-AstStat* Parser::parseClassType(const Location& start, const Location& classKeywordLocation, bool exported, bool isTrait)
+AstStat* Parser::parseClassType(const Location& start, const Location& classKeywordLocation, bool exported, bool isTrait, bool isEnum)
 {
     nextLexeme(); // type
 
-    AstStat* stat = parseClassStat(start, exported, classKeywordLocation, {nullptr, 0}, /* declared= */ true, isTrait);
+    AstStat* stat = parseClassStat(start, exported, classKeywordLocation, {nullptr, 0}, /* declared= */ true, isTrait, AstTagKind::None, nullptr, std::nullopt, isEnum);
     AstStatClass* shape = stat->as<AstStatClass>();
     if (!shape)
         return stat;
@@ -9543,11 +9576,12 @@ bool Parser::declaresClass()
            lexer.lookahead().type == Lexeme::Name;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): `declare trait type Name`. `declare trait: T` is still a global named `trait`.
+// Luwu Traits (rfcs/classes/traits.md): `declare trait Name`. Luwu Enums (rfcs/nested-declarations.md): `declare enum Name`.
+// `declare trait: T` is still a global named `trait`.
 bool Parser::declaresTrait()
 {
-    return FFlag::LuwuDeclareStatements && traitsEnabled() && lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "trait" &&
-           lexer.lookahead().type == Lexeme::Name;
+    return FFlag::LuwuDeclareStatements && traitsEnabled() && lexer.current().type == Lexeme::Name &&
+           (AstName(lexer.current().name) == "trait" || AstName(lexer.current().name) == "enum") && lexer.lookahead().type == Lexeme::Name;
 }
 
 Parser::DeclaredParameters::DeclaredParameters(Parser& parser)

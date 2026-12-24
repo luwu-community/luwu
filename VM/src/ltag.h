@@ -60,10 +60,19 @@ inline struct LuauClass* luaY_instanceclass(global_State* g, const TValue* o)
     return ttistag(o) ? luaY_classof(g, o) : NULL;
 }
 
+// Whether `value` is a tag of the tag class `classdef`. A constructor (`Some`) isn't one of the tags it makes.
+LUAU_FORCEINLINE bool luaY_istagof(const TValue* value, const LuauClass* classdef)
+{
+    return ttistag(value) && !ttistagconstructor(value) && tagid(value) == classdef->tagid;
+}
+
 // Registers a declaration and returns its id, reusing a freed one first. Raises when every id is taken. A pinned
 // declaration is never freed; any other lasts while the GC reaches a value of it, its class or a constant holding it.
 LUAI_FUNC int luaY_register(lua_State* L, TString* name, TString* field, struct LuauClass* lclass, bool pinned);
 LUAI_FUNC const LuwuTagInfo* luaY_info(global_State* g, int id);
+// Frees the ids of unreachable declarations with a full collection when every id is taken. The collection can move
+// the stack.
+LUAI_FUNC void luaY_reserveid(lua_State* L);
 // DECLARETAG. With `like`, declares a new tag that has its name and field and writes the tag to `ra`. Without it, `ra`
 // already holds the tag. `fielddefault` is the function that computes the tag's default. Can run the collector.
 LUAI_FUNC void luaY_declare(lua_State* L, StkId ra, const TValue* like, const TValue* fielddefault);
@@ -123,6 +132,17 @@ inline void luaY_unboxedpayload(const TValue* sym, TValue* out)
 LUAU_FORCEINLINE bool luaY_readpublicfield(global_State* g, const TValue* sym, const TString* key, TValue* out)
 {
     if (tagpayloadtt(sym) >= LUAY_PAYLOAD_BOXED || key != g->tags[tagid(sym)].readablefield)
+        return false;
+
+    luaY_unboxedpayload(sym, out);
+    return true;
+}
+
+// Reads the one field of `sym` into `out`, which may be `sym`. Gives false when the field is private, or the payload is
+// absent or boxed.
+LUAU_FORCEINLINE bool luaY_readpublicposition(global_State* g, const TValue* sym, TValue* out)
+{
+    if (tagpayloadtt(sym) >= LUAY_PAYLOAD_BOXED || !g->tags[tagid(sym)].readablefield)
         return false;
 
     luaY_unboxedpayload(sym, out);

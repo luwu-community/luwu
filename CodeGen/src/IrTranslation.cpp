@@ -3674,8 +3674,8 @@ void translateInstJumpXMatch(IrBuilder& build, const Instruction* pc, int pcpos)
     build.beginBlock(isClass);
     IrOp valueTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(ra));
 
-    // Luwu Tags (rfcs/tags.md): CLASS_ISINSTANCE reads an object's class, so a tag is tested by the interpreter
-    build.exitIfTagValue(valueTag, pcpos);
+    // Luwu Tags (rfcs/tags.md): CLASS_ISINSTANCE only reads an object's class
+    build.jumpIfTagValue(valueTag, build.vmReg(ra), build.vmReg(rb), matched, unmatched, pcpos);
 
     IrOp valuePtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(ra));
     IrOp classPtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
@@ -3754,8 +3754,8 @@ void translateInstJumpXIsa(IrBuilder& build, const Instruction* pc, int pcpos)
 
     IrOp valueTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(ra));
 
-    // Luwu Tags (rfcs/tags.md): CLASS_ISINSTANCE reads an object's class, so a tag is tested by the interpreter
-    build.exitIfTagValue(valueTag, pcpos);
+    // Luwu Tags (rfcs/tags.md): CLASS_ISINSTANCE only reads an object's class
+    build.jumpIfTagValue(valueTag, build.vmReg(ra), build.vmReg(classReg), jumpIfInstance ? target : next, jumpIfInstance ? next : target, pcpos);
 
     IrOp valuePtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(ra));
     IrOp classPtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(classReg));

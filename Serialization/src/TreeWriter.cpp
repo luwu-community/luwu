@@ -224,7 +224,8 @@ public:
     // Writes the value at `idx`, an absolute index, or sets `problem` and returns false
     bool writeValue(int idx)
     {
-        if (!sharedConsts.empty())
+        // a tag's address is its payload's
+        if (!sharedConsts.empty() && !lua_istag(L, idx))
         {
             auto shared = sharedConsts.find(lua_topointer(L, idx));
             if (shared != sharedConsts.end() && !consts[shared->second].writing)
@@ -443,6 +444,16 @@ private:
         const void* object;
     };
 
+    // Luwu Tags (rfcs/tags.md): the declaration of a tag the text uses
+    struct WrittenTag
+    {
+        int id;
+        // the name of the declared field, or ""
+        std::string field;
+        // false for a tag class because a data file can't declare one
+        bool declarable;
+    };
+
     std::vector<StreamFrame> stream;
     std::vector<Call> calls;
 
@@ -450,6 +461,8 @@ private:
     int itemComments = 0;
     // Luwon: the tags with a namespace written so far, by class name
     std::map<std::string, std::string> declaredTags;
+    // Luwu Tags (rfcs/tags.md): the tags written so far, by name
+    std::map<std::string, WrittenTag> writtenTags;
 
     // Sets `itemComments` to 0 for a scope, and back to what it was when the scope ends
     struct CommentsOff
@@ -879,7 +892,7 @@ private:
     // otherwise, with a number after it when it's taken
     std::vector<std::string> nameConsts()
     {
-        for (const char* name : {"vector", "buffer", "none", "const", "continue", "export", "type", "declare", "class", "trait", "collections"})
+        for (const char* name : {"vector", "buffer", "none", "const", "continue", "export", "type", "declare", "class", "trait", "tag", "collections"})
             takenNames.insert(name);
         for (const LuwonBuiltinClass& builtin : luwonBuiltinClasses())
             takenNames.insert(builtin.library);
@@ -1330,6 +1343,8 @@ private:
             return writeCollection(idx, collection);
         if (type == LUA_TOBJECT && implementsFormat(idx))
             return writeSerialized(idx);
+        if (luwon && lua_istag(L, idx))
+            return writeLuwuTag(idx);
         if (luwon && isTagged(idx))
             return writeTagged(idx);
         if (isTagged(idx))
@@ -1560,6 +1575,65 @@ private:
         }
         lua_settop(L, top);
         return true;
+    }
+
+    // Luwu Tags (rfcs/tags.md): writes a tag the way Luwu code makes one: `Common`, or `Score(3)` with a value. The file
+    // declares every tag in the text except the ones from a tag class. A decode gets a tag class from `options.classes`.
+    bool writeLuwuTag(int idx)
+    {
+        const char* name = lua_gettagname(L, idx);
+        if (!isLuwonName(name))
+            return fail(std::string("can't write the tag '") + name + "' as Luwon: its name isn't a name a data file can declare");
+
+        const char* field = lua_gettagfield(L, idx);
+        bool hasClass = lua_classof(L, idx) != 0;
+        if (hasClass)
+            lua_pop(L, 1);
+        WrittenTag tag = {lua_tagid(L, idx), field ? field : "", /* declarable= */ !hasClass};
+        auto [found, added] = writtenTags.try_emplace(name, tag);
+        if (!added && found->second.id != tag.id)
+            return fail(std::string("two tags in this value are named '") + name + "'; rename one of them");
+        takenNames.insert(name);
+        out += name;
+
+        int top = lua_gettop(L);
+        if (lua_gettagpayload(L, idx) == LUA_TNONE)
+            return true;
+        if (depth() >= size_t(kJsonMaxDepth))
+        {
+            lua_settop(L, top);
+            return fail("tables nest too deeply to write");
+        }
+
+        openBundles++;
+        out.push_back('(');
+        bool written = writeValue(top + 1);
+        out.push_back(')');
+        openBundles--;
+        lua_settop(L, top);
+        if (!written)
+            problemPath = "." + std::string(tag.field) + problemPath;
+        return written;
+    }
+
+    // The `tag` statements for the tags the text uses, ahead of a Luwon file's `return`: `tag Common, Library`, then
+    // `tag Score(count: unknown)` for each tag with a field
+    std::string tagStatements() const
+    {
+        std::string plain;
+        std::string holders;
+        for (const auto& [name, tag] : writtenTags)
+        {
+            if (!tag.declarable || fileDeclaredClasses.count(name) != 0)
+                continue;
+            if (tag.field.empty())
+                plain += (plain.empty() ? "tag " : ", ") + name;
+            else
+                holders += "tag " + name + "(" + tag.field + ": unknown)\n";
+        }
+
+        std::string text = plain.empty() ? holders : plain + "\n" + holders;
+        return text.empty() ? text : text + "\n";
     }
 
     // Writes a bundle's `count` values, which lua_unpackbundle pushed above `base`, as an array on one line
@@ -2862,6 +2936,7 @@ public:
             , pendingAfter(writer.pendingAfter)
             , afterItem(writer.afterItem)
             , declaredTags(writer.declaredTags)
+            , writtenTags(writer.writtenTags)
             , constOrder(writer.constOrder.size())
         {
         }
@@ -2902,6 +2977,7 @@ public:
             writer.pendingAfter = pendingAfter;
             writer.afterItem = afterItem;
             writer.declaredTags = declaredTags;
+            writer.writtenTags = writtenTags;
             for (size_t i = constOrder; i < writer.constOrder.size(); i++)
             {
                 writer.consts[writer.constOrder[i]].defined = false;
@@ -2927,6 +3003,7 @@ public:
         std::string pendingAfter;
         std::string afterItem;
         std::map<std::string, std::string> declaredTags;
+        std::map<std::string, WrittenTag> writtenTags;
         size_t constOrder;
     };
 };
@@ -3126,6 +3203,8 @@ TreeWriteResult writeTree(lua_State* L, int valueidx, int optionsidx, const Writ
         std::map<std::string, std::string> undeclared = writer.declaredTags;
         for (const std::string& name : writer.fileDeclaredClasses)
             undeclared.erase(name);
+        if (options.statement)
+            writer.out.insert(0, writer.tagStatements());
         if (options.statement && !undeclared.empty())
             writer.out.insert(0, luwonTagDeclarations(undeclared));
         writer.out.insert(0, headerText);

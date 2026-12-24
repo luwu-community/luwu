@@ -126,8 +126,8 @@ public:
     // Says where in the text the reader is, for where each container starts
     std::function<const char*()> position;
 
-    // Luwon: makes the tables that hold the file's consts, what encoding needs and the key strings. They take three slots
-    // below the value.
+    // Luwon: makes the tables that hold the file's consts, what encoding needs, the key strings and the tags. They take four
+    // slots below the value.
     void startLuwon()
     {
         lua_newtable(L);
@@ -136,6 +136,8 @@ public:
         fileConsts = lua_gettop(L);
         lua_newtable(L);
         keyStrings = lua_gettop(L);
+        lua_newtable(L);
+        fileTags = lua_gettop(L);
     }
 
     // Luwon: puts what encoding needs on the root value's metatable when it's a table, and takes the slots startLuwon made
@@ -360,6 +362,8 @@ public:
         if (!roomForValue())
             return false;
         startValue();
+        if (pushTag(name))
+            return valueDone();
         std::string problem;
         if (!pushTypeNamed(name, problem))
             return failAt(at, problem);
@@ -442,6 +446,16 @@ public:
         Frame& frame = frames.back();
         int base = frame.base;
         int count = lua_gettop(L) - base;
+
+        if (!lua_checkstack(L, LUA_MINSTACK))
+            return failAt(at, "the text nests too deeply to read");
+        if (pushTag(name))
+        {
+            if (!buildTag(name, base, count, at))
+                return false;
+            frames.pop_back();
+            return valueDone();
+        }
 
         auto declared = classTags.find(name);
         std::string tag = declared == classTags.end() ? name : declared->second;
@@ -620,6 +634,36 @@ public:
         return true;
     }
 
+    // Luwu Tags (rfcs/tags.md): a `tag` statement's `name`, whose field is `field` or "". It's the tag the decode was given
+    // under that name, or else a new one that lasts as long as its values.
+    bool declareTag(const std::string& name, const std::string& field, const char* at)
+    {
+        if (!lua_checkstack(L, LUA_MINSTACK))
+            return failAt(at, "the text nests too deeply to read");
+        if (lua_rawgetfield(L, fileTags, name.c_str()) != LUA_TNIL)
+            return failAt(at, "This file already declares a tag named '" + name + "'");
+        lua_pop(L, 1);
+
+        declaredClasses.push_back(name);
+        if (recognizer && recognizer->findClass(name))
+            return failAt(at, "This file declares '" + name + "' as a tag, but it's a class in 'options.classes'");
+        int given = recognizer ? recognizer->findTag(name) : LUA_NOREF;
+        if (given != LUA_NOREF)
+            lua_getref(L, given);
+        else
+            lua_pushnewtag(L, name.c_str(), field.empty() ? nullptr : field.c_str());
+
+        const char* givenField = lua_gettagfield(L, -1);
+        if (field != (givenField ? givenField : ""))
+        {
+            std::string holds = givenField ? "has the field '" + std::string(givenField) + "'" : "has no field";
+            return failAt(at, "This file's declaration of '" + name + "' doesn't match the tag in 'options.classes', which " + holds);
+        }
+
+        lua_rawsetfield(L, fileTags, name.c_str());
+        return true;
+    }
+
     // Luwu Integers (rfcs/integers.md): reads an integer literal as the VM does, and gives the literal that writes it
     bool integer(std::string_view written, const char* at, std::string& literal)
     {
@@ -790,6 +834,8 @@ private:
     static constexpr size_t kNameStrings = 256;
     NameString nameStrings[kNameStrings];
     int keyStrings = 0;
+    // Luwu Tags (rfcs/tags.md): the stack index of the tags the file declares, by name
+    int fileTags = 0;
     int keyStringCount = 0;
     // the literal of the last integer takeRead read, which the reader copies
     std::string readLiteral;
@@ -1056,6 +1102,38 @@ private:
         lua_replace(L, frame.table);
         lua_settop(L, top);
         built = true;
+        return true;
+    }
+
+    // Luwu Tags (rfcs/tags.md): pushes the tag or constructor called `name` that the file declares or the decode was given.
+    // Returns false and pushes nothing when there's none.
+    bool pushTag(const std::string& name)
+    {
+        if (fileTags == 0)
+            return false;
+        if (lua_rawgetfield(L, fileTags, name.c_str()) != LUA_TNIL)
+            return true;
+        lua_pop(L, 1);
+
+        int given = recognizer ? recognizer->findTag(name) : LUA_NOREF;
+        if (given == LUA_NOREF)
+            return false;
+        lua_getref(L, given);
+        return true;
+    }
+
+    // Replaces the `count` arguments above `base` and the constructor on top of them with the tag it makes
+    bool buildTag(const std::string& name, int base, int count, const char* at)
+    {
+        if (!lua_gettagfield(L, -1))
+            return failAt(at, "Remove the parentheses: the tag '" + name + "' has no field");
+        if (count != 1)
+            return failAt(at, "'" + name + "' takes 1 value, but got " + std::to_string(count));
+
+        lua_insert(L, base + 1);
+        // a nil value runs the default of the tag's field
+        if (lua_pcall(L, 1, 1, 0) != LUA_OK)
+            return failWithError(at);
         return true;
     }
 

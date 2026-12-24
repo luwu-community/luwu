@@ -1327,9 +1327,12 @@ reentry:
                 {
                     int n = luaD_callcfunction(L, ccl);
 
-                    // yield
+                    // yield or error
                     if (n < 0)
+                    {
+                        luaD_checkraised(L, n);
                         goto exit;
+                    }
 
                     // ci is our callinfo, cip is our parent
                     CallInfo* ci = L->ci;
@@ -1438,9 +1441,12 @@ reentry:
 
                     int n = luaD_callcfunction(L, ccl);
 
-                    // yield
+                    // yield or error
                     if (n < 0)
+                    {
+                        luaD_checkraised(L, n);
                         goto exit;
+                    }
 
                     // ci is our callinfo, cip is our parent
                     CallInfo* ci = L->ci;
@@ -4489,6 +4495,12 @@ reentry:
                 StkId rb = VM_REG(LUAU_INSN_B(insn));
                 int c = LUAU_INSN_C(insn);
 
+                // Luwu Tags (rfcs/tags.md): `x.0`, and the `v` of `x is Ok(v)`
+                if (ttistag(rb) && (c == 0 || c == LBC_POSITION_ZERO) && luaY_readpublicposition(L->global, rb, ra))
+                {
+                    VM_NEXT();
+                }
+
                 VM_PROTECT(luaV_getpositional(L, rb, c, ra));
                 VM_NEXT();
             }
@@ -4703,8 +4715,11 @@ reentry:
                     LUAU_ASSERT(ttisclass(classReg));
                 }
 
-                bool isInstance = ttisobject(ra) ? ttisclass(classReg) && objectvalue(ra)->lclass == classvalue(classReg)
-                                                 : luaY_isinstance(L->global, ra, classReg);
+                bool isInstance;
+                if (LUAU_LIKELY(ttisclass(classReg)))
+                    isInstance = ttisobject(ra) ? objectvalue(ra)->lclass == classvalue(classReg) : luaY_istagof(ra, classvalue(classReg));
+                else
+                    isInstance = luaY_isinstance(L->global, ra, classReg);
                 bool jumpIfInstance = (aux & LBC_JUMPXISA_JUMPIFINSTANCE) != 0;
 
                 pc += isInstance == jumpIfInstance ? LUAU_INSN_D(insn) : 1;
@@ -4738,7 +4753,7 @@ reentry:
                 if (ttisclass(rb))
                 {
                     // Luwu Tags (rfcs/tags.md): a tag class's values are tags
-                    matches = ttisobject(ra) ? objectvalue(ra)->lclass == classvalue(rb) : luaY_isinstance(L->global, ra, rb);
+                    matches = ttisobject(ra) ? objectvalue(ra)->lclass == classvalue(rb) : luaY_istagof(ra, classvalue(rb));
                 }
                 else if (ttistagconstructor(rb))
                 {
@@ -4768,8 +4783,15 @@ reentry:
                     VM_PROTECT(matches = luaV_equalval(L, ra, rb));
                 }
 
-                pc += (matches == 1) != (LUAU_INSN_AUX_NOT(aux) != 0) ? LUAU_INSN_D(insn) : 1;
-                VM_ASSERT_PC(pc);
+                // two branches for branch prediction
+                if ((matches == 1) != (LUAU_INSN_AUX_NOT(aux) != 0))
+                {
+                    pc += LUAU_INSN_D(insn);
+                    VM_ASSERT_PC(pc);
+                    VM_NEXT();
+                }
+
+                pc++;
                 VM_NEXT();
             }
 
@@ -5014,9 +5036,12 @@ int luau_precall(lua_State* L, StkId func, int nresults)
     {
         int n = luaD_callcfunction(L, ccl);
 
-        // yield
+        // yield or error
         if (n < 0)
+        {
+            luaD_checkraised(L, n);
             return PCRYIELD;
+        }
 
         // ci is our callinfo, cip is our parent
         CallInfo* ci = L->ci;

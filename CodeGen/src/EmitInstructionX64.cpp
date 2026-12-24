@@ -138,7 +138,7 @@ void emitInstCall(
         RegisterX64 results = eax;
 
         build.test(results, results);                            // test here will set SF=1 for a negative number and it always sets OF to 0
-        build.jcc(ConditionX64::Less, helpers.exitNoContinueVm); // jl jumps if SF != OF
+        build.jcc(ConditionX64::Less, helpers.exitCFunction);    // jl jumps if SF != OF
 
         // We have special handling for small number of expected results below
         if (nresults != 0 && nresults != 1)

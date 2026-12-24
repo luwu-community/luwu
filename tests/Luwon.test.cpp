@@ -20,6 +20,7 @@ LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
@@ -121,6 +122,63 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_typewriting")
     checkTypewriting(*this, before, "{ cache = `{root}/.cache`, logs = root .. \"/logs\" }", after);
     checkTypewriting(*this, before, "vector.create(size, size * 2, 0)", after);
     checkTypewriting(*this, before, "buffer.fromstring(root)", after);
+}
+
+// Luwu Tags (rfcs/tags.md)
+struct LuwonTagsFixture : BuiltinsFixture
+{
+    ScopedFastFlag sffs[4] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+};
+
+TEST_CASE_FIXTURE(LuwonTagsFixture, "luwon_data_files_declare_tags")
+{
+    fileResolver.source["game/api.luwon"] = R"(
+tag Common, Library
+tag Score(count: number)
+
+return { category = Common, other = Library, wins = Score(3) }
+)";
+    CheckResult result = getFrontend().check("game/api.luwon");
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    fileResolver.source["game/wrong.luwon"] = R"(
+tag Score(count: number)
+
+return { wins = Score("three") }
+)";
+    CheckResult wrong = getFrontend().check("game/wrong.luwon");
+    LUAU_REQUIRE_ERROR_COUNT(1, wrong);
+    CHECK(wrong.errors[0].location.begin.line == 3);
+}
+
+TEST_CASE_FIXTURE(LuwonTagsFixture, "luwon_data_files_refuse_tags_with_code")
+{
+    const char* refused[] = {
+        "tag class Score(count: number) end\nreturn 1\n",
+        "tag Score(count: number = 3)\nreturn 1\n",
+        "class Score(count: number) end\nreturn 1\n",
+    };
+    for (const char* source : refused)
+    {
+        fileResolver.source["game/refused.luwon"] = source;
+        getFrontend().markDirty("game/refused.luwon");
+        CheckResult result = getFrontend().check("game/refused.luwon");
+        CAPTURE(source);
+        REQUIRE(!result.errors.empty());
+        CHECK(get<SyntaxError>(result.errors[0]));
+    }
+}
+
+TEST_CASE_FIXTURE(LuwonTagsFixture, "luwon_tag_typewriting")
+{
+    fileResolver.luwonModules.insert("MainModule");
+    checkTypewriting(*this, "", "tag Common, Library\ntag Score(count: number)\n", "\nreturn { value = 1 }\n");
+    checkTypewriting(*this, "tag Common\ntag Score(count: number)\n\nreturn {\n    value = ", "Score(3)", ",\n    other = Common,\n}\n");
 }
 
 // Luwu Integers (rfcs/integers.md): the `integer` library's types need declarations and generic nominals

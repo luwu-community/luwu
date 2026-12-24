@@ -25,6 +25,7 @@
 LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuIntegers)
+LUAU_FASTFLAG(DebugLuwuTags)
 
 // Luwu Serialization (rfcs/serialization.md): the Luwon reader. It reads a data file's tokens once, evaluates its consts
 // and expressions, and reports the values and comments it reads to a handler, with no VM. It's the only reader of the
@@ -37,7 +38,7 @@ LUAU_FASTFLAG(DebugLuwuIntegers)
 // stop reading, with `problem()` saying why:
 //
 //     bool comment(std::string_view text, bool ownLine);
-//     bool beginStatement(bool returns);     // a const, a declaration or the return starts
+//     bool beginStatement(bool returns);     // a const, a declaration, or the return starts
 //     bool scalar(const LuwonScalar& value); // a value of the item being read
 //     bool buffer(std::string_view bytes);
 //     bool typeValue(const std::string& name, const char* at); // `types.number`, `integer.u8`, or a name no const has
@@ -54,6 +55,7 @@ LUAU_FASTFLAG(DebugLuwuIntegers)
 //     bool itemConst(const std::string& name);  // the item being read is the const's name
 //     bool declaration(std::string_view text, const std::string& declaredClass); // a type or declaration, as written
 //     bool tag(const std::string& name, const std::string& tag);
+//     bool declareTag(const std::string& name, const std::string& field, const char* at); // `tag Score(count: number)`, or no field
 //     bool integer(std::string_view written, const char* at, std::string& literal); // `0xffu8` gives "255u8"
 //     bool arithmetic(LuwonArithmetic op, const LuwonScalar& a, const LuwonScalar& b, const char* at,
 //                     LuwonScalar& result, std::string& literal); // `a op b` with an integer; `literal` holds an integer result
@@ -492,8 +494,15 @@ private:
             readDeclaration();
             return;
         }
+        bool declaresTag = isName("tag") && lexer.lookahead().type == Lexeme::Name;
+        if (declaresTag)
+        {
+            check(handler.beginStatement(/* returns= */ false));
+            readTags();
+            return;
+        }
         if (isName("class") || isName("trait"))
-            fail(start, "Data files can't define classes: define the class in a module and pass it to Luwon.decode in 'options.classes'");
+            fail(start, "Data files can't define classes: define the class in a module and pass the class to Luwon.decode in 'options.classes'");
 
         // An expression statement: an assignment or a call
         Lexeme after = lexer.lookahead();
@@ -783,7 +792,87 @@ private:
                 skipTypeAlias();
         }
 
-        // the comments inside the declaration are part of its text, and the ones after it wait
+        std::string_view text = declarationText(start);
+        if (!onlyTag)
+            check(handler.declaration(text, declaredClass));
+    }
+
+    // Luwu Tags (rfcs/tags.md): `tag Common, Library` or `tag Score(count: number)`
+    void readTags()
+    {
+        const char* start = here();
+        if (!FFlag::DebugLuwuTags)
+            fail(start, "Tags aren't available in this runtime (FFlag DebugLuwuTags)");
+
+        size_t declared = 0;
+        do
+        {
+            next();
+            const char* where = here();
+            if (current().type != Lexeme::Name)
+                fail(where, format("Expected a tag's name, got %s", current().toString().c_str()));
+            if (isName("class") && lexer.lookahead().type == Lexeme::Name)
+                fail(
+                    start,
+                    "Data files can't define tag classes: define the tag class in a module and pass the tag class to Luwon.decode in 'options.classes'"
+                );
+
+            std::string name = current().name;
+            if (consts.count(current().name))
+                fail(where, format("'%s' is already the name of a const", name.c_str()));
+            next();
+
+            std::string field;
+            if (current().type == '(')
+            {
+                if (declared > 0)
+                    fail(here(), format("Declare 'tag %s(...)' on a separate line: a comma list only declares tags without a field", name.c_str()));
+                field = readTagField();
+            }
+            if (isName("implements"))
+                fail(
+                    here(),
+                    format(
+                        "Data files can't implement traits: declare '%s' in a module and pass the tag to Luwon.decode in 'options.classes'", name.c_str()
+                    )
+                );
+            check(handler.declareTag(name, field, where));
+            declared++;
+
+            if (current().type == ',' && !field.empty())
+                fail(here(), format("Declare 'tag %s(...)' on a separate line: a comma list only declares tags without a field", name.c_str()));
+        } while (current().type == ',');
+
+        check(handler.declaration(declarationText(start), ""));
+    }
+
+    // `(count: number)` after a tag's name. Returns the field's name.
+    std::string readTagField()
+    {
+        next();
+        if (current().type != Lexeme::Name)
+            fail(here(), format("Expected the name of the tag's field, got %s", current().toString().c_str()));
+        std::string field = current().name;
+        next();
+        if (current().type == ':')
+        {
+            next();
+            skipType();
+        }
+        if (current().type == '=')
+            fail(here(), "Remove the default: a data file has to write the value of every tag");
+        if (current().type == ',')
+            fail(here(), "A tag holds one field: define a class in a module for more");
+        if (current().type != ')')
+            fail(here(), format("Expected ')' after the tag's field, got %s", current().toString().c_str()));
+        next();
+        return field;
+    }
+
+    // The declaration that starts at `start` and ends before the current lexeme, as written. The comments inside it are part
+    // of its text, and the ones after it wait.
+    std::string_view declarationText(const char* start)
+    {
         const char* end = at(previousEnd);
         comments.erase(
             std::remove_if(
@@ -796,10 +885,7 @@ private:
             ),
             comments.end()
         );
-        if (!onlyTag)
-        {
-            check(handler.declaration(std::string_view(start, end - start), declaredClass));
-        }
+        return std::string_view(start, end - start);
     }
 
     // From a class's name to its `end`. Reads `static __tag = "..."` into the class's tag and returns whether that was its
@@ -956,7 +1042,8 @@ private:
         case Lexeme::Eof:
             return true;
         case Lexeme::Name:
-            return isName("const") || isName("type") || isName("export") || isName("declare") || isName("class") || isName("trait");
+            return isName("const") || isName("type") || isName("export") || isName("declare") || isName("class") || isName("trait") ||
+                   (FFlag::DebugLuwuTags && isName("tag"));
         default:
             return false;
         }

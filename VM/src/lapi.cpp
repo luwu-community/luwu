@@ -1624,9 +1624,7 @@ int lua_raise(lua_State* L)
     api_checknelems(L, 1);
 
 #if LUA_USE_RAISE_BY_RETURN
-    api_check(L, L->status == LUA_OK);
-    L->status = SCHEDULED_RAISE;
-    return C_CALL_YIELD;
+    return C_CALL_RAISE;
 #else
     luaD_throw(L, LUA_ERRRUN);
 #endif
@@ -2236,6 +2234,14 @@ static uint32_t namedobjectfields(const LuauClass* classdef)
     return count;
 }
 
+// Luwu Tags (rfcs/tags.md): the field that a call on the tag class `classdef` fills with its one argument. NULL for any other
+// class, and for a tag class whose `__wrap` computes the field.
+static TString* tagconstructorfield(lua_State* L, const LuauClass* classdef)
+{
+    bool fillsfield = classdef->tagid >= 0 && !classdef->haswrap;
+    return fillsfield ? luaY_info(L->global, classdef->tagid)->field : NULL;
+}
+
 int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
 {
     const TValue* o = index2addr(L, idx);
@@ -2244,6 +2250,16 @@ int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
         luaG_runerror(L, "expected a class or object, got %s", luaT_objtypename(L, o));
 
     *hasmethods = classhasmethods(classdef);
+
+    if (TString* field = tagconstructorfield(L, classdef))
+    {
+        lua_createtable(L, 1, 0);
+        ensure_stack(L, 1);
+        setsvalue(L, L->top, field);
+        api_incr_top(L);
+        lua_rawseti(L, -2, 1);
+        return LUA_CLASSDATA_POSITIONAL;
+    }
 
     // A data file writes a primary constructor's arguments in parameter order (LuauClass::parametermembers). Luwu
     // Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class's positions are for
@@ -2254,7 +2270,7 @@ int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
         bool coversfields = uint32_t(classdef->numberofparameters) == namedobjectfields(classdef);
         shape = coversfields ? LUA_CLASSDATA_POSITIONAL : LUA_CLASSDATA_NONE;
     }
-    else if (classdef->hascustominit)
+    else if (classdef->hascustominit || classdef->haswrap)
         shape = LUA_CLASSDATA_NONE;
 
     if (shape == LUA_CLASSDATA_NONE)
@@ -2291,11 +2307,14 @@ int lua_classof(lua_State* L, int idx)
     // growing the stack moves it, so this goes before `o` points into it
     ensure_stack(L, 1);
     const TValue* o = index2addr(L, idx);
-    if (!ttisobject(o))
+    LuauClass* classdef = luaY_instanceclass(L->global, o);
+    // Luwu Tags (rfcs/tags.md): code can't name the hidden class of a plain tag that implements a trait
+    bool plaintag = ttistag(o) && luaY_namedbytag(luaY_info(L->global, tagid(o)));
+    if (!classdef || plaintag)
         return 0;
 
     luaC_threadbarrier(L);
-    setclassvalue(L, L->top, objectvalue(o)->lclass);
+    setclassvalue(L, L->top, classdef);
     api_incr_top(L);
     return 1;
 }
@@ -2391,18 +2410,22 @@ int lua_getposition(lua_State* L, int idx, int position)
 int lua_getconstructorcount(lua_State* L, int idx)
 {
     const LuauClass* classdef = positionalclass(L, idx);
+    if (classdef && tagconstructorfield(L, classdef))
+        return 1;
     return classdef ? classdef->numberofparameters : -1;
 }
 
 int lua_getconstructorname(lua_State* L, int idx, int param)
 {
     const LuauClass* classdef = positionalclass(L, idx);
-    bool inrange = classdef && param >= 1 && param <= classdef->numberofparameters;
-    if (!inrange)
+    TString* name = classdef && param == 1 ? tagconstructorfield(L, classdef) : NULL;
+    if (!name && classdef && param >= 1 && param <= classdef->numberofparameters)
+        name = classdef->offsettomember[classdef->parametermembers[param - 1]];
+    if (!name)
         return 0;
 
     luaC_threadbarrier(L);
-    setsvalue(L, L->top, classdef->offsettomember[classdef->parametermembers[param - 1]]);
+    setsvalue(L, L->top, name);
     api_incr_top(L);
     return 1;
 }
@@ -2550,6 +2573,40 @@ const char* lua_gettagname(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
     return ttistag(o) ? getstr(luaY_info(L->global, tagid(o))->name) : NULL;
+}
+
+const char* lua_gettagfield(lua_State* L, int idx)
+{
+    const TValue* o = index2addr(L, idx);
+    int id = ttistag(o) ? tagid(o) : ttisclass(o) ? classvalue(o)->tagid : -1;
+    if (id < 0)
+        return NULL;
+
+    const TString* field = luaY_info(L->global, id)->field;
+    return field ? getstr(field) : NULL;
+}
+
+void lua_pushnewtag(lua_State* L, const char* name, const char* field)
+{
+    ensure_stack(L, 2);
+    luaC_checkGC(L);
+    luaC_threadbarrier(L);
+    luaY_reserveid(L);
+
+    // both strings stay on the stack while the other allocations run
+    setsvalue(L, L->top, luaS_new(L, name));
+    api_incr_top(L);
+    TString* tfield = NULL;
+    if (field)
+    {
+        tfield = luaS_new(L, field);
+        setsvalue(L, L->top, tfield);
+        api_incr_top(L);
+    }
+    StkId slot = L->top - (field ? 2 : 1);
+    int id = luaY_register(L, tsvalue(slot), tfield, NULL, /* pinned= */ false);
+    luaY_settag(L, slot, id, NULL);
+    L->top = slot + 1;
 }
 
 

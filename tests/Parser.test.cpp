@@ -15565,6 +15565,81 @@ TEST_CASE_FIXTURE(Fixture, "a_tag_class_needs_a_name")
     }
 }
 
+// Luwu Enums (rfcs/nested-declarations.md): `declare enum Name` declares the enum and its type, `enum type Name` the type alone
+TEST_CASE_FIXTURE(Fixture, "declared_enums_parse")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    AstStatBlock* block = parse(R"(
+declare enum Shape
+    variant class Circle(radius: number)
+        function area(self): number
+    end
+    associated class Helper end
+end
+enum type Door
+    class Open end
+end
+export enum type Lock
+    class Shut end
+end
+declare enum: number
+)");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 5);
+
+    AstStatDeclareClass* shape = block->body.data[0]->as<AstStatDeclareClass>();
+    REQUIRE(shape);
+    CHECK(shape->declareLocation);
+    CHECK(shape->shape->isEnum);
+    CHECK(shape->shape->isSealed());
+    REQUIRE_EQ(shape->shape->nestedDeclarations.size, 2);
+    CHECK_EQ(shape->shape->nestedDeclarations.data[0].classDecl->variantOf, shape->shape);
+    CHECK_EQ(shape->shape->nestedDeclarations.data[1].classDecl->variantOf, nullptr);
+
+    AstStatDeclareGlobal* value = block->body.data[1]->as<AstStatDeclareGlobal>();
+    REQUIRE(value);
+    CHECK_EQ(value->name, "Shape");
+
+    AstStatDeclareClass* door = block->body.data[2]->as<AstStatDeclareClass>();
+    REQUIRE(door);
+    CHECK(!door->declareLocation);
+    CHECK(door->shape->isEnum);
+    CHECK(!door->shape->exported);
+
+    AstStatDeclareClass* lock = block->body.data[3]->as<AstStatDeclareClass>();
+    REQUIRE(lock);
+    CHECK(lock->shape->isEnum);
+    CHECK(lock->shape->exported);
+
+    // `enum` followed by `:` is the name of a global
+    CHECK(block->body.data[4]->is<AstStatDeclareGlobal>());
+}
+
+TEST_CASE_FIXTURE(Fixture, "declared_enum_mistakes")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    matchParseError(
+        "declare enum type Door\nend",
+        "Write 'enum type Door' for the type alone, or 'declare enum Door' for the enum and its type: 'declare' declares a value"
+    );
+    matchParseError("export declare enum type Door\nend", "Remove 'declare' to export the type alone: write 'export enum type Door'");
+    matchParseError("export declare enum Door\nend", "Globals can't be exported; to export the type, write 'export enum type Door'");
+    matchParseError("declare export enum Door\nend", "Globals can't be exported; to export the type, write 'export enum type Door'");
+    matchParseError("enum type Door\n    class Locked(key: string = \"\") end\nend", "In a declaration, a default is written as its type: 'name = T'");
+}
+
 TEST_CASE_FIXTURE(Fixture, "a_variable_named_enum_is_not_an_enum")
 {
     ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};

@@ -45,6 +45,44 @@ end
 assert(not (Wins(1) is Losses))
 assert(not (Continue is Wins))
 
+-- A tag class's pattern matches and gives the field whatever the tag holds: a plain value, a GC object, nil, or a tag,
+-- which is kept in a table
+tag class Holder(value: unknown) end
+tag class Hidden private (private value: unknown)
+    public static function make(value: unknown): Hidden
+        return Hidden(value)
+    end
+end
+
+local function held(value: unknown): (boolean, unknown)
+    if value is Holder(inner) then
+        return true, inner
+    end
+    return false, nil
+end
+
+const table_payload = { 1 }
+for _ = 1, 3 do
+    for _, expected in { 1, false, "text", table_payload, vector.create(1, 2, 3), Wins(3), Holder("deep") } do
+        const matched, inner = held(Holder(expected))
+        assert(matched and inner == expected)
+        assert(not held(expected) or expected == Holder("deep"))
+        assert(not (Holder(expected) is Wins))
+    end
+
+    const matched, inner = held(Holder(nil))
+    assert(matched and inner == nil)
+    assert(not held(nil) and not held(Hidden.make(1)) and not held(Holder))
+
+    -- the field is private, so the pattern can test the tag but not read it here
+    const hidden: unknown = Hidden.make("secret")
+    assert(hidden is Hidden)
+    const read, problem = pcall(function()
+        return (hidden :: any).0
+    end)
+    assert(not read and string.find(tostring(problem), "private", 1, true))
+end
+
 -- `tag Some(value: T)` has no class: its constructor matches the tags it makes
 tag Some(value: unknown)
 tag Other(value: unknown)
