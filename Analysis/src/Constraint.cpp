@@ -111,74 +111,74 @@ std::pair<TypeIds, TypePackIds> Constraint::getMaybeMutatedTypes(const TypeArena
 
     if (auto ec = get<EqualityConstraint>(*this))
     {
-        rci.run(ec->resultType);
-        rci.run(ec->assignmentType);
+        rci.traverse(ec->resultType);
+        rci.traverse(ec->assignmentType);
     }
     else if (auto sc = get<SubtypeConstraint>(*this))
     {
-        rci.run(sc->subType);
-        rci.run(sc->superType);
+        rci.traverse(sc->subType);
+        rci.traverse(sc->superType);
     }
     else if (auto psc = get<PackSubtypeConstraint>(*this))
     {
-        rci.run(psc->subPack);
-        rci.run(psc->superPack);
+        rci.traverse(psc->subPack);
+        rci.traverse(psc->superPack);
     }
     else if (auto itc = get<IterableConstraint>(*this))
     {
         for (TypeId ty : itc->variables)
-            rci.run(ty);
+            rci.traverse(ty);
         // `IterableConstraints` should not mutate `iterator`.
     }
     else if (auto nc = get<NameConstraint>(*this))
     {
-        rci.run(nc->namedType);
+        rci.traverse(nc->namedType);
     }
     else if (auto taec = get<TypeAliasExpansionConstraint>(*this))
     {
-        rci.run(taec->target);
+        rci.traverse(taec->target);
     }
     else if (auto fchc = get<FunctionCheckConstraint>(*this))
     {
-        rci.run(fchc->argsPack);
+        rci.traverse(fchc->argsPack);
     }
     else if (auto fcc = get<FunctionCallConstraint>(*this))
     {
         rci.traverseIntoTypeFunctions = false;
-        rci.run(fcc->fn);
-        rci.run(fcc->argsPack);
+        rci.traverse(fcc->fn);
+        rci.traverse(fcc->argsPack);
         rci.traverseIntoTypeFunctions = true;
     }
     else if (auto ptc = get<DEPRECATED_PrimitiveTypeConstraint>(*this); !FFlag::LuauRemovePrimitiveTypeConstraintAndSubtypingUnifier && ptc)
     {
-        rci.run(ptc->freeType);
+        rci.traverse(ptc->freeType);
     }
     else if (auto hpc = get<HasPropConstraint>(*this))
     {
-        rci.run(hpc->resultType);
-        rci.run(hpc->subjectType);
+        rci.traverse(hpc->resultType);
+        rci.traverse(hpc->subjectType);
     }
     else if (auto hic = get<HasIndexerConstraint>(*this))
     {
-        rci.run(hic->subjectType);
-        rci.run(hic->resultType);
+        rci.traverse(hic->subjectType);
+        rci.traverse(hic->resultType);
         // `HasIndexerConstraint` should not mutate `indexType`.
     }
     else if (auto apc = get<AssignPropConstraint>(*this))
     {
-        rci.run(apc->lhsType);
-        rci.run(apc->rhsType);
+        rci.traverse(apc->lhsType);
+        rci.traverse(apc->rhsType);
     }
     else if (auto aic = get<AssignIndexConstraint>(*this))
     {
-        rci.run(aic->lhsType);
-        rci.run(aic->indexType);
-        rci.run(aic->rhsType);
+        rci.traverse(aic->lhsType);
+        rci.traverse(aic->indexType);
+        rci.traverse(aic->rhsType);
     }
     else if (auto uc = get<UnpackConstraint>(*this))
     {
         for (TypeId ty : uc->resultPack)
-            rci.run(ty);
+            rci.traverse(ty);
         // Consider:
         //
         //  function set(dictionary, key, value)
@@ -196,23 +196,23 @@ std::pair<TypeIds, TypePackIds> Constraint::getMaybeMutatedTypes(const TypeArena
         //
         // ... this implies that `UnpackConstraint` can mutate both
         // it's LHS and RHS operands. LHS directly, and RHS by proxy.
-        rci.run(uc->sourcePack);
+        rci.traverse(uc->sourcePack);
     }
     else if (auto rpc = get<ReducePackConstraint>(*this))
     {
-        rci.run(rpc->tp);
+        rci.traverse(rpc->tp);
     }
     else if (auto pftc = get<PushFunctionTypeConstraint>(*this))
     {
-        rci.run(pftc->functionType);
+        rci.traverse(pftc->functionType);
     }
     else if (auto ptc = get<PushTypeConstraint>(*this))
     {
-        rci.run(ptc->targetType);
+        rci.traverse(ptc->targetType);
     }
     else if (auto inpc = get<InstantiateNominalPropConstraint>(*this))
     {
-        rci.run(inpc->target);
+        rci.traverse(inpc->target);
     }
 
     return {std::move(types), std::move(typePacks)};

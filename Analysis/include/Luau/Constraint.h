@@ -485,6 +485,16 @@ struct ReferenceCountInitializer : IterativeTypeVisitor
 
     bool visit(TypePackId tp, const BlockedTypePack&) override;
     bool visit(TypePackId tp, const FreeTypePack&) override;
+
+    // Luwu: other constraints' cases call `traverse`, which has to walk the whole type
+    void traverse(TypeId ty)
+    {
+        run(ty);
+    }
+    void traverse(TypePackId tp)
+    {
+        run(tp);
+    }
 };
 
 } // namespace Luau
