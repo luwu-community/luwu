@@ -1154,7 +1154,7 @@ void BytecodeBuilder::writeInlineSites(std::string& ss) const
     if (inlineSites.empty())
         return;
 
-    // parents and range sites are written plus one, so that -1 becomes 0
+    // parents and range sites can be -1 and are written plus one because writeVarInt takes unsigned values
     for (const InlineSite& site : inlineSites)
     {
         writeVarInt(ss, site.function);

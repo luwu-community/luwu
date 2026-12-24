@@ -1,9 +1,9 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 print("testing that calls inlined by the compiler stay on the call stack")
 
--- The test runs at -O1 and -O2. The global `inlined` is true at -O2, where the compiler inlines these calls.
+-- The test runs at -O1 and -O2. The compiler inlines these calls only at -O2. The global `inlined` is true there.
 
--- an error the VM raises, and the levels between it and the caller
+-- an error raised by the VM lists every level between the failing line and the caller
 do
     local function read_field(value)
         const field = value.field
@@ -84,7 +84,7 @@ do
     end
 end
 
--- code after an inlined call belongs to the caller again, and arguments always do
+-- the arguments of an inlined call and the code after the call belong to the caller
 do
     local function add(a, b)
         return a + b
@@ -110,7 +110,7 @@ do
     assert(string.find(added, "function add\n[^\n]*function argument\n"), added)
 end
 
--- each copy of a function inlined twice, and of a loop body the compiler unrolled, has the line of its own call
+-- a function inlined at two calls or in an unrolled loop reports the line of the call that each copy replaced
 do
     local function check(value)
         if value == 0 then

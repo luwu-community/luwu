@@ -147,7 +147,7 @@ do
     assert(inlined == nil and inlined_into == caller)
 end
 
--- a function that debug.info was asked for is never inlined afterwards, so asking again gives the same function
+-- asking debug.info for a function stops later inlining of that function: asking again gives the same function
 do
     const seen = {}
 

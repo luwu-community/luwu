@@ -5348,7 +5348,7 @@ TEST_CASE("RuntimeInliningClassMethods")
 
 static bool optimizedCallStack = false;
 
-// The compiler records the calls it inlined at -O2, so the debug API reports the same stack as at -O1
+// The debug API reports the same stack at -O1 and -O2 because the compiler records the calls it inlined
 TEST_CASE("CompilerInliningCallStack")
 {
     for (int level : {1, 2})

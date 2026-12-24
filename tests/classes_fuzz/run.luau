@@ -4,9 +4,11 @@
 
         seal tests/classes_fuzz/run.luau --luau build-assert/luwu [--start 1] [--count 100] [--jobs 16] [--work DIR] [--keep] [--no-codegen]
 
-    For every seed, gen.luau writes a random class program (a main module plus a required module) and this script
-    runs it with the given `luau` CLI at -O0/-O1/-O2, each interpreted, with --codegen and with --codegen-cold.
-    The -O2 runs are repeated with and without --no-runtime-inlining: lower levels never inline at runtime. Use an assert-enabled build (build-assert/) so internal invariants are checked too.
+    For every seed, gen.luau writes a random class program made of a main module and a required module. This script
+    runs the program with the given `luau` CLI at -O0, -O1, and -O2. Each level runs interpreted, natively compiled
+    (--codegen), and natively compiled with cold functions included (--codegen-cold). The -O2 runs are repeated with
+    --no-runtime-inlining because only -O2 code is inlined at runtime. Use an assert-enabled build (build-assert/) to
+    check internal invariants too.
     Pass --no-codegen on a platform without native code generation (e.g. 32-bit Windows) to run only the interpreted
     configs.
 
