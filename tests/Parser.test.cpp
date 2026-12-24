@@ -10398,6 +10398,33 @@ end
     CHECK(result.errors[1].getMessage().find("Put this 'case' before the preceding 'end'") != std::string::npos);
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a first arm with no `case` can sit on the subject's line
+TEST_CASE_FIXTURE(Fixture, "a_when_arm_on_the_subjects_line")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    ParseResult result = tryParse(R"(
+local three = 3
+local a = match three when const x = 4 then x else 0
+local b = match 4 when three == 3 then 1 else 0
+match three when three == 3 then print(a, b) else print(0) end
+)");
+    CHECK_EQ(result.errors.size(), 0);
+
+    // A call to a function named `match` still starts a `when` chain
+    ParseResult call = tryParse(R"(
+local function match(s: string) return s end
+if const found = match("a") when found ~= "" then
+    print(found)
+end
+)");
+    CHECK_EQ(call.errors.size(), 0);
+}
+
 TEST_CASE_FIXTURE(Fixture, "match_without_the_flag_says_how_to_enable_it")
 {
     ScopedFastFlag sffs[] = {

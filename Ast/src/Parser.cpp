@@ -10669,7 +10669,9 @@ static bool caseStartsArm(const Lexeme& next)
 // an arm.
 //
 // The look-ahead scans to the first token at bracket depth 0 that starts a line after the subject's first token. A
-// `case` there (or on the subject's lines), or a `when` there, is an arm. So is a lone `c`, `ca`, `cas`, `w`, `wh` or
+// `case` there (or on the subject's lines), or a `when` there, is an arm, as is a `when` on the subject's lines after a
+// subject that can't be an argument of a call to `match` (`match three when`, not `match(s) when`, which is a call and
+// a `when` chain's condition). So is a lone `c`, `ca`, `cas`, `w`, `wh` or
 // `whe` on its line, which is the first arm still being typed and can't be a Luau statement.
 bool Parser::matchExpressionFollows()
 {
@@ -10681,6 +10683,16 @@ bool Parser::matchExpressionFollows()
     Lexeme::Type afterMatch = lexer.lookahead().type;
     if (afterMatch == '.' || afterMatch == ':' || afterMatch == '=')
         return false;
+
+    // Whether `match` can only be followed by this as the keyword: `match x` is neither a call nor an operation on `match`.
+    // `when`, `is` and `implements` can follow a value named `match`.
+    bool subjectIsNoArgument = afterMatch == Lexeme::Number || afterMatch == Lexeme::ReservedTrue || afterMatch == Lexeme::ReservedFalse ||
+                               afterMatch == Lexeme::ReservedNil || afterMatch == Lexeme::ReservedLocal || afterMatch == '#';
+    if (afterMatch == Lexeme::Name)
+    {
+        AstName subjectName = AstName(lexer.lookahead().name);
+        subjectIsNoArgument = subjectName != "when" && subjectName != "is" && subjectName != "implements";
+    }
 
     // Lexer can't be assigned, so jumping to a recorded bracket close constructs the probe again
     std::optional<Lexer> probe(lexer);
@@ -10701,6 +10713,10 @@ bool Parser::matchExpressionFollows()
     {
         bool isCase = token->type == Lexeme::Name && AstName(token->name) == "case";
         if (depth == 0 && subjectStarted && isCase)
+            return caseStartsArm(probe->lookahead());
+
+        bool isWhen = token->type == Lexeme::Name && AstName(token->name) == "when";
+        if (depth == 0 && subjectStarted && isWhen && subjectIsNoArgument && token->location.begin.line == previousLine)
             return caseStartsArm(probe->lookahead());
 
         if (depth == 0 && subjectStarted && token->location.begin.line > previousLine)
