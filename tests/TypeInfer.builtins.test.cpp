@@ -137,6 +137,18 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "sort_with_predicate")
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+// Luwu: checking the list pushes the type of its elements into each one, so this function meets its own type
+TEST_CASE_FIXTURE(BuiltinsFixture, "sort_a_list_of_function_literals")
+{
+    CheckResult result = check(R"(
+        --!strict
+        table.sort({ function() end })
+        table.sort({ function(a) return a end, function(b) return b end })
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "sort_with_bad_predicate")
 {
     DOES_NOT_PASS_NEW_SOLVER_GUARD();
