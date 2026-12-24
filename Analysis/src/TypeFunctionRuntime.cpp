@@ -788,6 +788,37 @@ static int getComponents(lua_State* L)
     luaL_error(L, "type.components: cannot call components of `%s` type", getTag(L, self).c_str());
 }
 
+// The table or function type that `ty` is, or holds through unions, intersections and negations.
+// Those types can't be tested at runtime, and type checking a negation of one is an internal compiler error.
+static std::optional<TypeFunctionTypeId> findNonNegatableType(TypeFunctionTypeId ty)
+{
+    // a script can nest unions as deep as it likes, so this walk doesn't recurse
+    std::vector<TypeFunctionTypeId> queue{ty};
+    DenseHashSet<TypeFunctionTypeId> seen{nullptr};
+
+    while (!queue.empty())
+    {
+        TypeFunctionTypeId current = queue.back();
+        queue.pop_back();
+
+        if (seen.contains(current))
+            continue;
+        seen.insert(current);
+
+        if (get<TypeFunctionTableType>(current) || get<TypeFunctionFunctionType>(current))
+            return current;
+
+        if (auto u = get<TypeFunctionUnionType>(current))
+            queue.insert(queue.end(), u->components.begin(), u->components.end());
+        else if (auto i = get<TypeFunctionIntersectionType>(current))
+            queue.insert(queue.end(), i->components.begin(), i->components.end());
+        else if (auto n = get<TypeFunctionNegationType>(current))
+            queue.push_back(n->type);
+    }
+
+    return std::nullopt;
+}
+
 // Luau: `types.negationof(arg: type) -> type`
 // Returns the type instance representing negation
 static int createNegation(lua_State* L)
@@ -797,8 +828,19 @@ static int createNegation(lua_State* L)
         luaL_error(L, "types.negationof: expected 1 argument, but got %d", argumentCount);
 
     TypeFunctionTypeId arg = getTypeUserData(L, 1);
-    if (get<TypeFunctionTableType>(arg) || get<TypeFunctionFunctionType>(arg))
-        luaL_error(L, "types.negationof: cannot perform negation on `%s` type", getTag(L, arg).c_str());
+    if (std::optional<TypeFunctionTypeId> found = findNonNegatableType(arg))
+    {
+        if (*found == arg)
+            luaL_error(L, "types.negationof: cannot perform negation on `%s` type", getTag(L, arg).c_str());
+
+        // TODO: replace with Error.CannotNegateType in try-expressions
+        luaL_error(
+            L,
+            "types.negationof: cannot perform negation on `%s` type that holds `%s` type",
+            getTag(L, arg).c_str(),
+            getTag(L, *found).c_str()
+        );
+    }
 
     allocTypeUserData(L, TypeFunctionNegationType{arg});
 
