@@ -14,6 +14,7 @@
 #include "lnumutils.h"
 #include "lstate.h"
 #include "lstring.h"
+#include "ltag.h"
 #include "ltable.h"
 #include "ludata.h"
 #include "lvector.h"
@@ -75,6 +76,15 @@ namespace Luau
 {
 namespace CodeGen
 {
+
+void barrierTag(lua_State* L, uint64_t value, int extra, int tag)
+{
+    TValue v;
+    memcpy(&v.value, &value, sizeof(value));
+    v.extra[0] = extra;
+    v.tt = tag;
+    luaC_barriertag(L, &v);
+}
 
 bool forgLoopTableIter(lua_State* L, LuaTable* h, int index, TValue* ra)
 {
@@ -1082,6 +1092,13 @@ const Instruction* executeNEWOBJECT(lua_State* L, const Instruction* pc, StkId b
 
     LuauClass* classdef = classvalue(classReg);
 
+    // Luwu Tags (rfcs/tags.md): see VM_CASE(LOP_NEWOBJECT)
+    if (form == LBC_NEWOBJECT_TAG)
+    {
+        VM_PROTECT(luaY_newclasstag(L, classdef, ra, form, aux));
+        return pc;
+    }
+
     // See VM_CASE(LOP_NEWOBJECT): the APPLY form finishes a POD object the ALLOC form started
     if (applyform)
     {
@@ -1097,7 +1114,8 @@ const Instruction* executeNEWOBJECT(lua_State* L, const Instruction* pc, StkId b
     LUAU_ASSERT((fieldsform || allocform) ? onlyprimaryinit : classdef->hascustominit == custominit);
     LUAU_ASSERT(custominit || allocform || !classdef->haspoddefaultsfn);
     LUAU_ASSERT(!classdef->istrait);
-    LUAU_ASSERT(custominit || allocform || classdef->numtraits == 0);
+    // Luwu Tags (rfcs/tags.md): a tag class builds its values without the ALLOC form, traits or not
+    LUAU_ASSERT(custominit || allocform || classdef->numtraits == 0 || classdef->tagid >= 0);
     LUAU_ASSERT(!fieldsform || classdef->numberofinstancemembers == aux);
     LUAU_ASSERT(!allocform || aux == 0);
     // the POD form takes at most one argument; more compile to a call, which raises
@@ -1120,6 +1138,13 @@ const Instruction* executeNEWOBJECT(lua_State* L, const Instruction* pc, StkId b
     }
 
     VM_PROTECT_PC(); // the allocation below may fail due to OOM
+
+    // Luwu Tags (rfcs/tags.md): see VM_CASE(LOP_NEWOBJECT)
+    if (LUAU_UNLIKELY(classdef->tagid >= 0 && !custominit))
+    {
+        luaY_newclasstag(L, classdef, ra, form, aux);
+        return pc;
+    }
 
     // When the construction site supplies every member and the class has no constant defaults to
     // preserve, the members are written here from registers, so the nil-fill luaR_newobject would do
@@ -1277,6 +1302,24 @@ const Instruction* executeGETQUALIFIED(lua_State* L, const Instruction* pc, StkI
     LUAU_ASSERT(ttisstring(name));
 
     VM_PROTECT(luaR_getqualified(L, ra, rb, rc, tsvalue(name)));
+    return pc;
+}
+
+// Luwu Tags (rfcs/tags.md): LOP_DECLARETAG for native code (see FALLBACK_DECLARETAG)
+const Instruction* executeDECLARETAG(lua_State* L, const Instruction* pc, StkId base, TValue* k)
+{
+    [[maybe_unused]] Closure* cl = clvalue(L->ci->func);
+    Instruction insn = *pc++;
+    uint32_t aux = *pc++;
+    StkId ra = VM_REG(LUAU_INSN_A(insn));
+    uint8_t flags = LUAU_INSN_B(insn);
+
+    VM_PROTECT(luaY_declare(
+        L,
+        ra,
+        flags & LBC_DECLARETAG_NEW ? VM_KV(aux) : NULL,
+        flags & LBC_DECLARETAG_DEFAULT ? VM_REG(LUAU_INSN_C(insn)) : NULL
+    ));
     return pc;
 }
 
