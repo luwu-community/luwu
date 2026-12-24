@@ -8969,6 +8969,8 @@ bb_2:
 TEST_CASE_FIXTURE(LoweringFixture, "CollectionsFastMethodsRunWithoutACall")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    // `return m:get(k)` lowers to a TAILCALL with proper tail calls on
+    ScopedFastFlag noTailCalls{FFlag::DebugLuwuProperTailCalls, false};
 
     // Luwu collections: a method with an interpreter fast method, like `OrderedMap:get`, runs it through INVOKE_FAST_METHOD
     // in the untyped receiver's object path. When there's none for the receiver, or it bails, the generic object path and
