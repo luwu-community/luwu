@@ -513,6 +513,13 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "whole_value_is_an_array_of_the_expected_type
         "\n"
         "'cat' is a single value where an array is expected: pass '{ cat }' instead."
     );
+
+    const TypeMismatch* asArray = get<TypeMismatch>(result.errors[1]);
+    REQUIRE(asArray);
+    REQUIRE(asArray->explained);
+    REQUIRE_EQ(asArray->explained->wraps.size(), 1);
+    CHECK_EQ("{ ", asArray->explained->wraps[0].first);
+    CHECK_EQ(" }", asArray->explained->wraps[0].second);
 }
 
 // An array of arrays is nested right even when its elements only fit read-only ones: wrapping it would make
