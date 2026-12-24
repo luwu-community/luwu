@@ -5471,17 +5471,17 @@ AstExpr* Parser::parseTableConstructor()
             }
         }
 
-        // Luwu: a new line declaring a constant or a type ends an unclosed table, so the statement loop parses the
-        // declaration. Read as the next element, it would loop forever: parseExpr reports it without consuming it.
-        // Upstream has no such recovery and reads `const` as a global.
-        bool declarationFollows = startsConstDeclaration() || startsTypeAliasDeclaration();
+        // Luwu: a new line declaring a constant or a type, or updating a variable (`count += 1`), ends an unclosed table,
+        // so the statement loop parses it. Read as the next element, it would loop forever: parseExpr reports it without
+        // consuming it. Upstream has no such recovery and reads `const` as a global.
+        bool statementFollows = startsConstDeclaration() || startsTypeAliasDeclaration() || nextLineStartsStatement(isCompoundAssignment);
         bool elementFollows = lexer.current().type == '[' || lexer.current().type == Lexeme::Name;
 
         if (lexer.current().type == ',' || lexer.current().type == ';')
         {
             nextLexeme();
         }
-        else if (elementFollows && !declarationFollows)
+        else if (elementFollows && !statementFollows)
         {
             report(lexer.current().location, "Expected ',' after table constructor element");
         }

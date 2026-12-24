@@ -5921,6 +5921,28 @@ TEST_CASE_FIXTURE(Fixture, "a_declaration_below_an_unclosed_table_ends_it")
     }
 }
 
+// A compound assignment on the line after an unclosed table's `{` or element ends the table too. Parsed without an error
+// limit, as `ast.parse` does, an element that consumes nothing would repeat until the parser ran out of memory.
+TEST_CASE_FIXTURE(Fixture, "a_compound_assignment_below_an_unclosed_table_ends_it")
+{
+    ParseOptions options;
+    options.noErrorLimit = true;
+
+    for (const char* source : {
+             "local t = {\ncount += 1\n",
+             "local t = {\n    1,\ncount ..= 'a'\n",
+             "local t = {\n    a =\ncount -= 1\n",
+             "local t = {\n    [1] = 1\ncount += 1\n",
+         })
+    {
+        INFO(source);
+        ParseResult result = tryParse(source, options);
+        CHECK(result.errors.size() <= 3);
+        REQUIRE_EQ(2, result.root->body.size);
+        CHECK(result.root->body.data[1]->is<AstStatCompoundAssign>());
+    }
+}
+
 TEST_CASE_FIXTURE(Fixture, "a_global_named_const_is_still_a_value")
 {
     // Valid Luau <= 0.730: `const` read as a global wherever a name doesn't follow it on its own line
