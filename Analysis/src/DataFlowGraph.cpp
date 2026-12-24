@@ -149,11 +149,11 @@ std::optional<DefId> DfgScope::lookup(DefId def, const std::string& key) const
     return std::nullopt;
 }
 
-void DfgScope::inherit(const DfgScope* childScope)
+void DfgScope::inherit(const DfgScope* childScope, OuterDefCache* outerDefs)
 {
     for (const auto& [k, a] : childScope->bindings)
     {
-        if (lookup(k))
+        if (outerDefs ? outerDefs->lookup(this, k) : lookup(k))
             bindings[k] = a;
     }
 
@@ -162,6 +162,66 @@ void DfgScope::inherit(const DfgScope* childScope)
         for (const auto& [k2, a2] : a1)
             props[k1][k2] = a2;
     }
+}
+
+template<typename Find>
+void OuterDefCache::search(Entry& entry, const DfgScope* from, Find find)
+{
+    entry = Entry{};
+    for (const DfgScope* current = from; current; current = current->parent)
+    {
+        if (const Def* def = find(current))
+        {
+            entry = Entry{current, def};
+            return;
+        }
+    }
+}
+
+std::optional<DefId> OuterDefCache::lookup(const DfgScope* scope, Symbol symbol)
+{
+    // Joins write to `scope` itself. Only the results from the scopes around it are remembered.
+    if (auto def = scope->bindings.find(symbol))
+        return NotNull{*def};
+
+    auto find = [&](const DfgScope* current) -> const Def*
+    {
+        auto def = current->bindings.find(symbol);
+        return def ? *def : nullptr;
+    };
+
+    auto [entry, fresh] = bindings.try_insert(symbol, Entry{});
+    if (fresh || (entry.scope && entry.scope->depth >= scope->depth))
+        search(entry, scope->parent, find);
+
+    if (!entry.def)
+        return std::nullopt;
+    return NotNull{entry.def};
+}
+
+std::optional<DefId> OuterDefCache::lookup(const DfgScope* scope, DefId def, const std::string& key)
+{
+    auto find = [&](const DfgScope* current) -> const Def*
+    {
+        auto found = current->props.find(def);
+        if (!found)
+            return nullptr;
+
+        auto it = found->find(key);
+        return it != found->end() ? it->second : nullptr;
+    };
+
+    if (const Def* found = find(scope))
+        return NotNull{found};
+
+    auto [it, fresh] = props[def].try_emplace(key);
+    Entry& entry = it->second;
+    if (fresh || (entry.scope && entry.scope->depth >= scope->depth))
+        search(entry, scope->parent, find);
+
+    if (!entry.def)
+        return std::nullopt;
+    return NotNull{entry.def};
 }
 
 DataFlowGraphBuilder::DataFlowGraphBuilder(NotNull<DefArena> defArena, NotNull<RefinementKeyArena> keyArena)
@@ -209,8 +269,8 @@ void DataFlowGraphBuilder::resolveCaptures()
     for (const auto& [_, capture] : captures)
     {
         std::vector<DefId> operands;
-        for (size_t i = capture.versionOffset; i < capture.allVersions.size(); ++i)
-            collectOperands(capture.allVersions[i], &operands);
+        LUAU_ASSERT(capture.versionOffset <= capture.allVersions.size());
+        collectOperands({capture.allVersions.begin() + capture.versionOffset, capture.allVersions.end()}, &operands);
 
         for (DefId captureDef : capture.captureDefs)
         {
@@ -233,14 +293,19 @@ DfgScope* DataFlowGraphBuilder::makeChildScope(DfgScope::ScopeType scopeType)
     return scopes.emplace_back(new DfgScope{currentScope(), scopeType}).get();
 }
 
-void DataFlowGraphBuilder::join(DfgScope* p, DfgScope* a, DfgScope* b)
+void DataFlowGraphBuilder::join(DfgScope* p, DfgScope* a, DfgScope* b, OuterDefCache* outerDefs)
 {
-    joinBindings(p, *a, *b);
-    joinProps(p, *a, *b);
+    joinBindings(p, *a, *b, outerDefs);
+    joinProps(p, *a, *b, outerDefs);
 }
 
-void DataFlowGraphBuilder::joinBindings(DfgScope* p, const DfgScope& a, const DfgScope& b)
+void DataFlowGraphBuilder::joinBindings(DfgScope* p, const DfgScope& a, const DfgScope& b, OuterDefCache* outerDefs)
 {
+    auto lookup = [&](Symbol sym)
+    {
+        return outerDefs ? outerDefs->lookup(p, sym) : p->lookup(sym);
+    };
+
     auto join = [&](auto sym, auto def1, auto def2)
     {
         // Refinements are keyed on `DefId`s, meaning that allocating
@@ -255,20 +320,25 @@ void DataFlowGraphBuilder::joinBindings(DfgScope* p, const DfgScope& a, const Df
     {
         if (auto def2 = b.bindings.find(sym))
             join(sym, def1, *def2);
-        else if (auto def2 = p->lookup(sym))
+        else if (auto def2 = lookup(sym))
             join(sym, def1, *def2);
     }
 
     for (const auto& [sym, def1] : b.bindings)
     {
-        if (auto def2 = p->lookup(sym))
+        if (auto def2 = lookup(sym))
             join(sym, def1, *def2);
     }
 }
 
-void DataFlowGraphBuilder::joinProps(DfgScope* result, const DfgScope& a, const DfgScope& b)
+void DataFlowGraphBuilder::joinProps(DfgScope* result, const DfgScope& a, const DfgScope& b, OuterDefCache* outerDefs)
 {
-    auto phinodify = [this](DfgScope* scope, const auto& a, const auto& b, DefId parent) mutable
+    auto lookup = [&](DefId parent, const std::string& key)
+    {
+        return outerDefs ? outerDefs->lookup(result, parent, key) : result->lookup(parent, key);
+    };
+
+    auto phinodify = [&](DfgScope* scope, const auto& a, const auto& b, DefId parent) mutable
     {
         auto& p = scope->props[parent];
         for (const auto& [k, defA] : a)
@@ -277,7 +347,7 @@ void DataFlowGraphBuilder::joinProps(DfgScope* result, const DfgScope& a, const 
                 p[k] = defArena->phi(NotNull{it->second}, NotNull{defA});
             else if (auto it = p.find(k); it != p.end())
                 p[k] = defArena->phi(NotNull{it->second}, NotNull{defA});
-            else if (auto def2 = scope->lookup(parent, k))
+            else if (auto def2 = lookup(parent, k))
                 p[k] = defArena->phi(*def2, NotNull{defA});
             else
                 p[k] = defA;
@@ -289,7 +359,7 @@ void DataFlowGraphBuilder::joinProps(DfgScope* result, const DfgScope& a, const 
                 continue;
             else if (auto it = p.find(k); it != p.end())
                 p[k] = defArena->phi(NotNull{it->second}, NotNull{defB});
-            else if (auto def2 = scope->lookup(parent, k))
+            else if (auto def2 = lookup(parent, k))
                 p[k] = defArena->phi(*def2, NotNull{defB});
             else
                 p[k] = defB;
@@ -520,17 +590,23 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatIf* i)
 }
 
 // What the code after a two-way branch sees, and how the whole statement leaves
-ControlFlow DataFlowGraphBuilder::joinBranches(DfgScope* thenScope, DfgScope* elseScope, ControlFlow thencf, ControlFlow elsecf)
+ControlFlow DataFlowGraphBuilder::joinBranches(
+    DfgScope* thenScope,
+    DfgScope* elseScope,
+    ControlFlow thencf,
+    ControlFlow elsecf,
+    OuterDefCache* outerDefs
+)
 {
     DfgScope* scope = currentScope();
     // If the control flow from the `if` or `else` block is non-linear,
     // then we should assume that the _other_ branch is the one taken.
     if (thencf != ControlFlow::None && elsecf == ControlFlow::None)
-        scope->inherit(elseScope);
+        scope->inherit(elseScope, outerDefs);
     else if (thencf == ControlFlow::None && elsecf != ControlFlow::None)
-        scope->inherit(thenScope);
+        scope->inherit(thenScope, outerDefs);
     else if ((thencf | elsecf) == ControlFlow::None)
-        join(scope, thenScope, elseScope);
+        join(scope, thenScope, elseScope, outerDefs);
 
     if (thencf == elsecf)
         return thencf;
@@ -608,10 +684,11 @@ ControlFlow DataFlowGraphBuilder::visitMatchArmBlocks(const AstArray<AstMatchArm
         scopeStack.push_back(restScope);
     }
 
+    OuterDefCache outerDefs;
     for (auto branch = branches.rbegin(); branch != branches.rend(); ++branch)
     {
         scopeStack.pop_back();
-        cf = joinBranches(branch->thenScope, branch->restScope, branch->thencf, cf);
+        cf = joinBranches(branch->thenScope, branch->restScope, branch->thencf, cf, &outerDefs);
     }
 
     return cf;
@@ -1541,10 +1618,11 @@ void DataFlowGraphBuilder::visitMatchArmValues(const AstArray<AstMatchArm>& arms
         scopeStack.push_back(restScope);
     }
 
+    OuterDefCache outerDefs;
     for (auto branch = branches.rbegin(); branch != branches.rend(); ++branch)
     {
         scopeStack.pop_back();
-        join(currentScope(), branch->thenScope, branch->restScope);
+        join(currentScope(), branch->thenScope, branch->restScope, &outerDefs);
     }
 }
 

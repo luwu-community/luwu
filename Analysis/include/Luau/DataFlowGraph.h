@@ -85,6 +85,8 @@ private:
     friend struct DataFlowGraphBuilder;
 };
 
+struct OuterDefCache;
+
 struct DfgScope
 {
     enum ScopeType
@@ -96,6 +98,8 @@ struct DfgScope
 
     DfgScope* parent;
     ScopeType scopeType;
+    // How many scopes enclose this one
+    size_t depth = parent ? parent->depth + 1 : 0;
 
     using Bindings = DenseHashMap<Symbol, const Def*>;
     using Props = DenseHashMap<const Def*, std::unordered_map<std::string, const Def*>>;
@@ -106,7 +110,34 @@ struct DfgScope
     std::optional<DefId> lookup(Symbol symbol) const;
     std::optional<DefId> lookup(DefId def, const std::string& key) const;
 
-    void inherit(const DfgScope* childScope);
+    void inherit(const DfgScope* childScope, OuterDefCache* outerDefs = nullptr);
+};
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): remembers what the scopes around a `match` arm hold. Each arm
+// of a `match` is visited in a scope nested inside the scope of the arm before it. The arms are then joined from the innermost
+// scope to the outermost. Searching every enclosing scope at each join would take cubic time in the number of arms.
+//
+// A lookup reuses the last result for the same symbol or property. The caller has to follow two rules
+// for that result to be right. Each lookup is for the same scope as the last one or for a scope around it. The scopes around
+// the one being looked up don't change between lookups.
+struct OuterDefCache
+{
+    std::optional<DefId> lookup(const DfgScope* scope, Symbol symbol);
+    std::optional<DefId> lookup(const DfgScope* scope, DefId def, const std::string& key);
+
+private:
+    // The nearest enclosing scope that holds a def. A null `scope` means that no enclosing scope does.
+    struct Entry
+    {
+        const DfgScope* scope = nullptr;
+        const Def* def = nullptr;
+    };
+
+    template<typename Find>
+    static void search(Entry& entry, const DfgScope* from, Find find);
+
+    DenseHashMap<Symbol, Entry> bindings{Symbol{}};
+    DenseHashMap<const Def*, std::unordered_map<std::string, Entry>> props{nullptr};
 };
 
 struct DataFlowResult
@@ -169,9 +200,9 @@ private:
     };
     std::vector<GiveExit> giveExits;
 
-    void join(DfgScope* p, DfgScope* a, DfgScope* b);
-    void joinBindings(DfgScope* p, const DfgScope& a, const DfgScope& b);
-    void joinProps(DfgScope* result, const DfgScope& a, const DfgScope& b);
+    void join(DfgScope* p, DfgScope* a, DfgScope* b, OuterDefCache* outerDefs = nullptr);
+    void joinBindings(DfgScope* p, const DfgScope& a, const DfgScope& b, OuterDefCache* outerDefs);
+    void joinProps(DfgScope* result, const DfgScope& a, const DfgScope& b, OuterDefCache* outerDefs);
 
     DefId lookup(Symbol symbol, Location location);
     DefId lookup(DefId def, const std::string& key, Location location);
@@ -181,7 +212,13 @@ private:
 
     ControlFlow visit(AstStat* s);
     ControlFlow visit(AstStatIf* i);
-    ControlFlow joinBranches(DfgScope* thenScope, DfgScope* elseScope, ControlFlow thencf, ControlFlow elsecf);
+    ControlFlow joinBranches(
+        DfgScope* thenScope,
+        DfgScope* elseScope,
+        ControlFlow thencf,
+        ControlFlow elsecf,
+        OuterDefCache* outerDefs = nullptr
+    );
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
     ControlFlow visit(AstStatMatch* m);
     void visitMatchSubject(const AstMatchSubject& subject);
