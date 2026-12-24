@@ -5,9 +5,10 @@
         seal tests/classes_fuzz/run.luau --luau build-assert/luwu [--start 1] [--count 2000] [--jobs 16] [--work DIR] [--keep] [--no-codegen]
 
     For every seed, gen.luau writes a random class program (a main module plus a required module, both .luwu) and this script
-    runs it with the given `luau` CLI at -O0/-O1/-O2, each interpreted, with --codegen and with --codegen-cold. Use an
-    assert-enabled build (build-assert/) so internal invariants are checked too. Pass --no-codegen on a platform
-    without native code generation (e.g. 32-bit Windows) to run only the interpreted configs.
+    runs it with the given `luau` CLI at -O0/-O1/-O2, each interpreted, with --runtime-inlining,
+    with --codegen, with both, and with --codegen-cold. Use an assert-enabled build (build-assert/) so internal invariants are checked too.
+    Pass --no-codegen on a platform without native code generation (e.g. 32-bit Windows) to run only the interpreted
+    configs.
 
     Reported problems:
       CRASH        the process died from a signal or dumped core (asserts land here)
@@ -48,6 +49,8 @@ const FLAGS = "--fflags="
 -- and this flag decides whether that directive counts. It only changes O2, where inlining runs, so it is a
 -- variant of the O2 configs rather than a second copy of the whole matrix.
 const TRUST_ANNOTATIONS_FLAG = ",DebugLuwuCompilerTrustsTypeAnnotations=true"
+-- Inlining a call the second time it runs, instead of the 32nd, reaches runtime inlining in short programs.
+const RUNTIME_INLINING_FLAGS = ",LuauInlineHitsThreshold=2,LuauBytecodeFold=true,LuauBytecodeSlotAlloc=true"
 const RUN_TIMEOUT_SECONDS = 60
 -- how long to wait for the output of a program that already exited: reads return as soon as the reader threads reach the
 -- end of the pipes, so this only bounds a pipe something else still holds open
@@ -58,9 +61,17 @@ type DateTime = typeof(time.datetime.now())
 
 type ProblemKind = "CRASH" | "TIMEOUT" | "EXIT" | "INVALID" | "INCOMPLETE" | "VACUOUS" | "DIVERGE" | "WRONG"
 
+type Mode = "" | "--runtime-inlining" | "--codegen" | "--codegen --runtime-inlining" | "--codegen-cold"
+
+--- A way to run every program. `suffix` ends the tag that names it in reports.
+type RunMode = {
+    mode: Mode,
+    suffix: string,
+}
+
 type Config = {
     opt: number,
-    mode: "" | "--codegen" | "--codegen-cold",
+    mode: Mode,
     trust_annotations: boolean,
     tag: string,
 }
@@ -109,19 +120,50 @@ const keep_all = parsed.flags["--keep"] == true
 const with_codegen = parsed.flags["--no-codegen"] ~= true
 
 const configs: { Config } = {}
-for opt = 0, 2 do
-    table.insert(configs, { opt = opt, mode = "", trust_annotations = false, tag = `O{opt}` })
-    if with_codegen then
-        table.insert(configs, { opt = opt, mode = "--codegen", trust_annotations = false, tag = `O{opt}cg` })
-        table.insert(configs, { opt = opt, mode = "--codegen-cold", trust_annotations = false, tag = `O{opt}cgcold` })
+
+--- The interpreter comes first because its `-O0` run is the reference for all the others.
+const run_modes: { RunMode } = {
+    {
+        mode = "",
+        suffix = "",
+    },
+    {
+        mode = "--runtime-inlining",
+        suffix = "ri",
+    },
+}
+if with_codegen then
+    table.insert(run_modes, {
+        mode = "--codegen",
+        suffix = "cg",
+    })
+    table.insert(run_modes, {
+        mode = "--codegen --runtime-inlining",
+        suffix = "cgri",
+    })
+    table.insert(run_modes, {
+        mode = "--codegen-cold",
+        suffix = "cgcold",
+    })
+end
+
+--- Adds a config for each run mode at `-O<opt>`. Their tags start with `prefix`.
+const function add_configs(opt: number, trust_annotations: boolean, prefix: string)
+    for _, run_mode in run_modes do
+        table.insert(configs, {
+            opt = opt,
+            mode = run_mode.mode,
+            trust_annotations = trust_annotations,
+            tag = prefix .. run_mode.suffix,
+        })
     end
 end
--- annotation-driven inlining only exists at O2
-table.insert(configs, { opt = 2, mode = "", trust_annotations = true, tag = "O2trust" })
-if with_codegen then
-    table.insert(configs, { opt = 2, mode = "--codegen", trust_annotations = true, tag = "O2trustcg" })
-    table.insert(configs, { opt = 2, mode = "--codegen-cold", trust_annotations = true, tag = "O2trustcgcold" })
+
+for opt = 0, 2 do
+    add_configs(opt, false, `O{opt}`)
 end
+-- annotation-driven inlining only exists at O2
+add_configs(2, true, "O2trust")
 
 const function contains(haystack: string, needle: string): boolean
     return string.find(haystack, needle, 1, true) ~= nil
@@ -140,9 +182,19 @@ const function main_file(config: Config): string
 end
 
 const function luau_args(config: Config): { string }
-    const list = { `-O{config.opt}`, if config.trust_annotations then FLAGS .. TRUST_ANNOTATIONS_FLAG else FLAGS }
+    local flags = FLAGS
+    if config.trust_annotations then
+        flags ..= TRUST_ANNOTATIONS_FLAG
+    end
+    if string.find(config.mode, "--runtime-inlining", 1, true) then
+        flags ..= RUNTIME_INLINING_FLAGS
+    end
+
+    const list = { `-O{config.opt}`, flags }
     if config.mode ~= "" then
-        table.insert(list, config.mode)
+        for _, option in string.split(config.mode, " ") do
+            table.insert(list, option)
+        end
     end
     table.insert(list, main_file(config))
     return list
