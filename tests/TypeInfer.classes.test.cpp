@@ -6996,6 +6996,54 @@ TEST_CASE_FIXTURE(ClassesFixture, "empty_inherit_shares_a_name_with_another_memb
     }
 }
 
+// Luwu Traits (rfcs/classes/traits.md): calling a trait has the generics `__create` ends up with. An unannotated parameter only
+// adds a generic when something else depends on its type.
+TEST_CASE_FIXTURE(ClassesFixture, "type_arguments_on_a_trait_with_create")
+{
+    ScopedFastFlag sff{FFlag::LuwuTraits, true};
+
+    CheckResult unannotated = check(R"(
+        trait Shape
+            function __create(size): nil
+                return nil
+            end
+        end
+        local x = Shape<<number>>
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, unannotated);
+    const TypeInstantiationCountMismatch* mismatch = get<TypeInstantiationCountMismatch>(unannotated.errors[0]);
+    REQUIRE(mismatch);
+    CHECK_EQ(mismatch->maximumTypes, 0);
+
+    CheckResult generic = check(R"(
+        trait Pick
+            function __create<T>(value: T, other): T
+                return value
+            end
+        end
+        local picked = Pick<<number>>(1, 2)
+        local tooMany = Pick<<number, string>>
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, generic);
+    mismatch = get<TypeInstantiationCountMismatch>(generic.errors[0]);
+    REQUIRE(mismatch);
+    CHECK_EQ(mismatch->maximumTypes, 1);
+    CHECK_EQ("number", toString(requireType("picked")));
+
+    // inside `__create`, while its type is still being inferred
+    CheckResult inside = check(R"(
+        trait Nested
+            function __create(first, second): nil
+                local nested = Nested<<number, string, ...number, ...string>>
+                first = second
+                return nil
+            end
+        end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, inside);
+    CHECK(get<TypeInstantiationCountMismatch>(inside.errors[0]));
+}
+
 // Luwu Classes (rfcs/classes): checking a class whose name a type alias already has must not crash on its body's annotations
 TEST_CASE_FIXTURE(ClassesFixture, "class_named_like_a_type_alias")
 {

@@ -68,6 +68,10 @@ struct GeneralizationConstraint
     std::optional<TypeId> classValueMethodType;
     std::vector<TypeId> classGenerics;
     std::vector<TypePackId> classGenericPacks;
+
+    // Luwu Traits (rfcs/classes/traits.md): in the constraint for a trait's `__create`, the type of calling the
+    // trait. Generalizing `__create` decides the generics of both types.
+    std::optional<TypeId> traitCallType;
 };
 
 // variables ~ iterate iterator

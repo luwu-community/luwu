@@ -4332,12 +4332,14 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     // the trait (TypeChecker2 checks the body against that)
                     bool isTraitCreate = statClass->isTrait && method.functionName == "__create" && !method.expectLocation;
                     const FunctionType* createSig = isTraitCreate ? get<FunctionType>(follow(sig.signature)) : nullptr;
+                    std::optional<TypeId> traitCallType;
                     if (createSig && classDeclRecord->ctorTy && is<BlockedType>(follow(classDeclRecord->ctorTy)))
                     {
                         TypePackId ctorRets = method.function->returnAnnotation ? createSig->retTypes : arena->addTypePack({classDeclRecord->ty});
                         TypeId ctor = constructorFromSignature(
                             *arena, builtinTypes, *createSig, /* replacesObject */ false, ctorRets, createSig->generics, createSig->genericPacks
                         );
+                        traitCallType = ctor;
                         emplaceType<BoundType>(asMutable(follow(classDeclRecord->ctorTy)), ctor);
                     }
 
@@ -4373,6 +4375,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     ConstraintV generalizationV{GeneralizationConstraint{functionType, sig.signature}};
                     propagateDeprecatedAttributeToConstraint(generalizationV, method.function);
                     GeneralizationConstraint gc = *get_if<GeneralizationConstraint>(&generalizationV);
+                    gc.traitCallType = traitCallType;
 
                     TypeId* classValueMethodTy = classDeclRecord->classValueMethodTypes.find(method.function);
                     if (classValueMethodTy)
