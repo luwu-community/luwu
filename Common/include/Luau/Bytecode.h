@@ -674,7 +674,8 @@ enum LuauOpcode
 
     // JUMPXMATCH: Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): jumps when R(A) matches a name in a
     // pattern (`x is Foo`) the compiler can't resolve. When the name holds a class, R(A) matches an instance of it as
-    // JUMPXISA tests. Otherwise R(A) matches a value equal to it as JUMPIFEQ compares.
+    // JUMPXISA tests. When it holds an integer mode (`integer.u8`), R(A) matches an integer of that mode. Otherwise R(A)
+    // matches a value equal to it as JUMPIFEQ compares.
     // A: value register
     // D: jump offset (-32768..32767)
     // AUX: the register holding the name's value in bits 0..7. Bit 31 is the NOT flag (LUAU_INSN_AUX_NOT): when set,
@@ -709,7 +710,7 @@ enum LuauOpcode
     // last parameter, raises. For any other value, B[C + 1], like GETTABLEN.
     // A: target register
     // B: register holding the value
-    // C: position - 1 (0..255)
+    // C: position - 1 (0..254), or LBC_POSITION_ZERO for `.0`
     LOP_GETPOSITIONAL,
 
     // PUSH: Luwu Push and Pop Operators (rfcs/push-pop-operators.md): `A <+ values`. Calls A's `__push` once with every
@@ -1001,6 +1002,8 @@ enum LuwuBytecodeTag
 // Its position, 0 for the first parameter, follows the flags (after the constant default's index, when it has one). A
 // positional pattern `.(a, b)` reads members in that order (LOP_GETPOSITIONAL).
 #define LBC_CLASSMEMBER_POSITIONAL (1 << 14)
+// Luwu Tags (rfcs/tags.md): operand C of LOP_GETPOSITIONAL for `x.0`, which reads a tag's field
+#define LBC_POSITION_ZERO 255
 // Luwu Traits (rfcs/classes/traits.md): a metamethod that the values its OWN and CLASSES bits name use as their own too:
 // the trait value for OWN, and each implementing class's value for CLASSES (`static function __lt(a, b)` in a trait). A
 // metamethod without it is only its objects'.
