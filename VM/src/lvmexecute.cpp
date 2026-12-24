@@ -143,8 +143,8 @@ LUAU_FASTFLAGVARIABLE(LuauPromoteProto)
         VM_DISPATCH_OP(LOP_JUMPXISA), VM_DISPATCH_OP(LOP_NEWOBJECT), \
         VM_DISPATCH_OP(LOP_GETOBJECTMEMBER), VM_DISPATCH_OP(LOP_SETOBJECTMEMBER), VM_DISPATCH_OP(LOP_INITTRAITS), VM_DISPATCH_OP(LOP_PRESIZETABLE), \
         VM_DISPATCH_OP(LOP_APPENDTABLE), VM_DISPATCH_OP(LOP_WRAPRESULT), VM_DISPATCH_OP(LOP_RESULTGET), VM_DISPATCH_OP(LOP_GETQUALIFIED), \
-        VM_DISPATCH_OP(LOP_GETPOSITIONAL), VM_DISPATCH_OP(LOP_GETTABLEBUNDLE), VM_DISPATCH_OP(LOP_SETTABLEBUNDLE), VM_DISPATCH_OP(LOP_JUMPXTYPE), \
-        VM_DISPATCH_OP(LOP_JUMPXMATCH), VM_DISPATCH_OP(LOP_SETQUALIFIED), VM_DISPATCH_OP(LOP_PUSH), VM_DISPATCH_OP(LOP_POP), \
+        VM_DISPATCH_OP(LOP_JUMPXTYPE), VM_DISPATCH_OP(LOP_JUMPXMATCH), VM_DISPATCH_OP(LOP_GETTABLEBUNDLE), VM_DISPATCH_OP(LOP_SETTABLEBUNDLE), \
+        VM_DISPATCH_OP(LOP_SETQUALIFIED), VM_DISPATCH_OP(LOP_GETPOSITIONAL), VM_DISPATCH_OP(LOP_PUSH), VM_DISPATCH_OP(LOP_POP), \
         VM_DISPATCH_OP(LOP_OKTEST), VM_DISPATCH_OP(LOP_TAILCALL), VM_DISPATCH_OP(LOP_SETPOSITIONAL), \
         VM_DISPATCH_OP(LOP_NEWTAG), VM_DISPATCH_OP(LOP_DECLARETAG), VM_DISPATCH_OP(LOP_MAKETAG), VM_DISPATCH_OP(LOP_GETCLOSUREUPVAL),
 
@@ -1163,7 +1163,7 @@ reentry:
                         if (LUAU_UNLIKELY(inst->lclass->fastmethods != NULL) && inst->lclass->fastmethods[slot])
                         {
                             Instruction call = *pc;
-                            LUAU_ASSERT(LUAU_INSN_OP(call) == LOP_CALL || LUAU_INSN_OP(call) == LOP_CALLFB);
+                            LUAU_ASSERT(LUAU_INSN_OP(call) == LOP_CALL || LUAU_INSN_OP(call) == LOP_CALLFB || LUAU_INSN_OP(call) == LOP_TAILCALL);
                             // B counts `self` and is 0 when the arguments end in a multret call
                             int nargs = LUAU_INSN_B(call) - 2;
                             int nresults = LUAU_INSN_C(call) - 1;
@@ -3885,7 +3885,8 @@ reentry:
                         setobj2s(L, ra, tm);
                         const Instruction* ncslot = pc - 1;
 
-                        LUAU_ASSERT(LUAU_INSN_OP(*pc) == LOP_CALL || LUAU_INSN_OP(*pc) == LOP_CALLFB);
+                        // a TAILCALL here acts as a CALL for every result: the RETURN after it returns the results
+                        LUAU_ASSERT(LUAU_INSN_OP(*pc) == LOP_CALL || LUAU_INSN_OP(*pc) == LOP_CALLFB || LUAU_INSN_OP(*pc) == LOP_TAILCALL);
                         insn = *pc++;
                         if (LUAU_INSN_OP(insn) == LOP_CALLFB)
                             pc++;
@@ -4211,8 +4212,8 @@ reentry:
                 // would be a hole in `private`.
                 //
                 // `cl` is the closure to ask: this instruction *is* the constructing code, running in
-                // the frame that wrote it. A call on the class has to walk for the nearest Lua frame
-                // instead (luaR_callinglua), because its immediate caller is `pcall` for
+                // the frame that wrote it. A call on the class has to ask luaR_accessor
+                // instead, because its immediate caller is `pcall` for
                 // `pcall(SomeClass, ...)`. Inside the class's constructor, `cl` belongs to the class,
                 // so this always passes there: the call that ran the constructor checked its caller.
                 //
@@ -4494,6 +4495,12 @@ reentry:
                 StkId rb = VM_REG(LUAU_INSN_B(insn));
                 int c = LUAU_INSN_C(insn);
 
+                // Luwu Tags (rfcs/tags.md): `x.0`, and the `v` of `x is Ok(v)`
+                if (ttistag(rb) && (c == 0 || c == LBC_POSITION_ZERO) && luaY_readpublicposition(L->global, rb, ra))
+                {
+                    VM_NEXT();
+                }
+
                 VM_PROTECT(luaV_getpositional(L, rb, c, ra));
                 VM_NEXT();
             }
@@ -4543,10 +4550,6 @@ reentry:
                 LUAU_ASSERT(ttisstring(name));
 
                 VM_PROTECT(luaR_setqualified(L, rb, rc, tsvalue(name), ra));
-                VM_NEXT();
-            }
-
-                VM_PROTECT(luaV_getpositional(L, rb, c, ra));
                 VM_NEXT();
             }
 
@@ -4748,15 +4751,37 @@ reentry:
 
                 int matches = 0;
                 if (ttisclass(rb))
-                    matches = ttisobject(ra) && objectvalue(ra)->lclass == classvalue(rb);
+                {
+                    // Luwu Tags (rfcs/tags.md): a tag class's values are tags
+                    matches = ttisobject(ra) ? objectvalue(ra)->lclass == classvalue(rb) : luaY_istagof(ra, classvalue(rb));
+                }
+                else if (ttistagconstructor(rb))
+                {
+                    // Luwu Tags (rfcs/tags.md): `Some` of `tag Some(value: T)` matches the tags it makes
+                    matches = luaY_isinstance(L->global, ra, rb);
+                }
+                else if (ttisinteger(ra) && ttisobject(rb))
+                {
+                    // Luwu Integers (rfcs/integers.md): a mode (`integer.u8`) matches its integers
+                    int mode = luaZ_modeof(L, rb);
+                    matches = mode >= 0 && integermode(ra) == mode;
+                }
                 else if (ttype(ra) != ttype(rb))
+                {
                     matches = 0;
+                }
                 else if (ttisnumber(ra))
+                {
                     matches = nvalue(ra) == nvalue(rb);
+                }
                 else if (ttisstring(ra))
+                {
                     matches = tsvalue(ra) == tsvalue(rb);
+                }
                 else
+                {
                     VM_PROTECT(matches = luaV_equalval(L, ra, rb));
+                }
 
                 // two branches for branch prediction
                 if ((matches == 1) != (LUAU_INSN_AUX_NOT(aux) != 0))
@@ -4851,6 +4876,18 @@ reentry:
                 }
 
                 // Lua tailcall: reuse current stack frame
+                // Switch to the runtime-inlined version before reading stacksize: that version can need a larger frame.
+                Proto* p = FFlag::LuauCIProto ? getproto(ccl) : ccl->l.p;
+
+                // Grow the stack before the frame changes: running out of memory here must leave the caller's frame whole.
+                // The shift below only moves values down: room past argtop is also room past the callee's top.
+                VM_PROTECT_PC();
+                ptrdiff_t raOffset = savestack(L, ra);
+                ptrdiff_t argtopOffset = savestack(L, argtop);
+                luaD_checkstack(L, ccl->stacksize);
+                ra = restorestack(L, raOffset);
+                argtop = restorestack(L, argtopOffset);
+
                 // Close open upvalues in current frame before overwriting stack
                 if (L->openupval && L->openupval->v >= L->base)
                     luaF_close(L, L->base);
@@ -4866,24 +4903,15 @@ reentry:
                 while (vali < argtop)
                     setobj2s(L, res++, vali++);
 
-                L->base = ci->base = pfunc + 1;
-                L->top = res;
-
-                // Check stack space for the callee's stacksize
-                luaD_checkstack(L, ccl->stacksize);
-
-                // Stack may have been reallocated; reload pointers
-                pfunc = ci->func;
-                ccl = clvalue(pfunc);
                 base = L->base = ci->base = pfunc + 1;
+                L->top = res;
                 ci->top = L->top + ccl->stacksize;
+                LUAU_ASSERT(ci->top <= L->stack_last);
 
                 if (FFlag::LuauCIProto)
-                    ci->p = getproto(ccl);
+                    ci->p = p;
 
                 ci->flags = (ci->flags & ~LUA_CALLINFO_NATIVE) | LUA_CALLINFO_TAIL;
-
-                Proto* p = ccl->l.p;
 
                 // fill unused parameters with nil
                 StkId argi = L->top;
