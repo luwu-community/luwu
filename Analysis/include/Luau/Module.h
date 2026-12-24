@@ -215,6 +215,16 @@ struct Module
     // the type checker and the linter read them, so they end the same code paths.
     NeverReturningCalls neverReturningCalls;
 
+    // Luwu exhaustive fallthrough: an `if` without an `else` that can end a function's body runs none of its branches
+    // only when every condition in its chain is false. The constraint generator records the types that the locals those
+    // conditions test have on that path, keyed by the `if` that has no `else`.
+    DenseHashMap<const AstStat*, std::vector<TypeId>> skipPathTypes{nullptr};
+
+    // Luwu exhaustive fallthrough: the statements in skipPathTypes where one of the types is uninhabited. The path that
+    // skips every branch can't run, so the statement doesn't fall through. Filled once solving is done and read by both
+    // getFallthroughs. Upstream treats every `if` without an `else` as falling through.
+    DenseHashSet<const AstStat*> exhaustiveStatements{nullptr};
+
     // Arenas related to the DFG must persist after the DFG no longer exists, as
     // Module objects maintain raw pointers to objects in these arenas.
     DefArena defArena;
