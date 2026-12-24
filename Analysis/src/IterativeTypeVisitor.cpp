@@ -595,14 +595,14 @@ void IterativeTypeVisitor::processWorkQueue()
 
         if (const TypeId* ty = item.asType())
         {
-            if (isCyclic(*ty))
+            if (reportsCycles && isCyclic(*ty))
                 cycle(*ty);
             else
                 process(*ty);
         }
         else if (const TypePackId* tp = item.asTypePack())
         {
-            if (isCyclic(*tp))
+            if (reportsCycles && isCyclic(*tp))
                 cycle(*tp);
             else
                 process(*tp);
