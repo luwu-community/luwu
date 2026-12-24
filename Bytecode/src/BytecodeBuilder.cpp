@@ -733,7 +733,8 @@ void BytecodeBuilder::stubFunction(uint32_t fid)
     if (getVersion() == LWBC_VERSION_WIP)
         writeVarInt(ss, 0);
 
-    writeVarInt(ss, 0); // inline sites
+    if (getVersion() == LWBC_VERSION_WIP)
+        writeVarInt(ss, 0); // inline sites
 }
 
 void BytecodeBuilder::setFunctionTypeInfo(std::string value)
@@ -880,6 +881,12 @@ void BytecodeBuilder::addDebugRemark(const char* format, ...)
     debugRemarks.emplace_back(uint32_t(insns.size()), uint32_t(offset));
     dumpRemarks.emplace_back(debugLine, debugRemarkBuffer.c_str() + offset);
     debugRemarkScopes.push_back(currentInlinedDumpScope);
+}
+
+void BytecodeBuilder::setListsInlineSites()
+{
+    LUAU_ASSERT(functions.empty());
+    listsInlineSites = true;
 }
 
 void BytecodeBuilder::pushInlineSite(uint32_t fid, int callLine)
@@ -1252,6 +1259,12 @@ void BytecodeBuilder::writeFunction(std::string& ss, uint32_t id, uint8_t flags,
 
 void BytecodeBuilder::writeInlineSites(std::string& ss) const
 {
+    if (getVersion() != LWBC_VERSION_WIP)
+    {
+        LUAU_ASSERT(inlineSites.empty());
+        return;
+    }
+
     writeVarInt(ss, inlineSites.size());
     if (inlineSites.empty())
         return;
@@ -1760,8 +1773,12 @@ std::string BytecodeBuilder::getError(const std::string& message)
     return result;
 }
 
-uint8_t BytecodeBuilder::getVersion()
+uint8_t BytecodeBuilder::getVersion() const
 {
+    // Luwu: only WIP bytecode lists inlined calls
+    if (listsInlineSites)
+        return LWBC_VERSION_WIP;
+
     // Luwu Classes (rfcs/classes), Luwu try expressions, Luwu Integers (rfcs/integers.md) and the string.format fastcall:
     // work-in-progress formats
     if (FFlag::LuwuClasses || FFlag::DebugLuwuTryExpressions || FFlag::DebugLuwuIntegers || FFlag::LuwuStringFormatFastcall)

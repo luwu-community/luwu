@@ -291,7 +291,7 @@ static BytecodeFeatures getLuwuFeatures(uint8_t luwuVersion)
     features.protoSizePrefix = true;
     features.inlineCost = true;
     features.tryRanges = luwuVersion == LWBC_VERSION_WIP;
-    features.inlineSites = luwuVersion >= 2;
+    features.inlineSites = luwuVersion == LWBC_VERSION_WIP;
     return features;
 }
 

@@ -16036,6 +16036,10 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     std::vector<AstExprFunction*> functions;
     bool hasNativeFunction = false;
 
+    // Luwu: the debug API reads the calls inlined at -O2
+    if (options.optimizationLevel >= 2)
+        bytecode.setListsInlineSites();
+
     Compiler compiler(bytecode, options, names);
     compiler.trustTypeAnnotations = trustTypeAnnotations;
     compiler.nestedClassMembers = std::move(nestedClassMembers);
