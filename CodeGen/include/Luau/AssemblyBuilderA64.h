@@ -20,7 +20,9 @@ namespace A64
 enum FeaturesA64
 {
     Feature_JSCVT = 1 << 0,
-    Feature_AdvSIMD = 1 << 1
+    Feature_AdvSIMD = 1 << 1,
+    Feature_PtrAuthRet = 1 << 2,  // Sign/authenticate return addresses (pacibsp/retab)
+    Feature_PtrAuthCall = 1 << 3, // Sign/authenticate C function pointers (blraaz)
 };
 
 class AssemblyBuilderA64
@@ -132,6 +134,10 @@ public:
     void br(RegisterA64 src);
     void blr(RegisterA64 src);
     void ret();
+
+    // Pointer Authentication (PAC)
+    void pacibsp();
+    void retab();
 
     // Conditional control flow
     void b(ConditionA64 cond, Label& label);
@@ -257,7 +263,7 @@ private:
     void placeB(const char* name, Label& label, uint8_t op);
     void placeBC(const char* name, Label& label, uint8_t op, uint8_t cond);
     void placeBCR(const char* name, Label& label, uint8_t op, RegisterA64 cond);
-    void placeBR(const char* name, RegisterA64 src, uint32_t op);
+    void placeBR(const char* name, RegisterA64 src, uint32_t op, uint32_t op4 = 0);
     void placeBTR(const char* name, Label& label, uint8_t op, RegisterA64 cond, uint8_t bit);
     void placeADR(const char* name, RegisterA64 dst, uint8_t op);
     void placeADR(const char* name, RegisterA64 dst, uint8_t op, Label& label);

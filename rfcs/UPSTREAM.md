@@ -143,7 +143,7 @@ Rows without notes are marked `**Status**: Implemented` in luau-lang/rfcs as of 
 | [Type ascriptions](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-type-ascription.md) | 2021-05-03 | |
 | [Typed variadics](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-typed-variadics.md) | 2021-05-03 | |
 
-## Backported from upstream (45)
+## Backported from upstream (46)
 
 Upstream changes from after 0.730 that Luwu ported ahead of a sync, mostly performance fixes with no RFC. "Luwu FFlag" is
 the flag that gates the port here: upstream's name where it was kept, or none where the port is always on. Ports Luwu
@@ -175,6 +175,7 @@ runs without a flag still name upstream's flag, so a later sync can find what it
 | Register versions stop at their limit | 0.741, 0.742 | `LuauCodegenLimitVersions`, `LuauCodegenLimitVersionsExtra` | none | Constant propagation packs a register's version into 20 bits of an IR operand. Past 2^20 versions it wrapped, and a load could be forwarded from an older value of the same register. It now stops learning about values once a register reaches the limit, and still applies substitutions and folds. |
 | Load forwarding checks the register link | 0.732 | `LuauCodegenOriginVerifyMatch` | none | Constant propagation reused an earlier load linked to another register, which read a value that had changed since. |
 | Builtin value checked with extra arguments | 0.733 | `LuauCodegenStoreTagCheck` | none | A buffer write builtin skipped the type check of its value when the call passed more arguments than it uses. |
+| Pointer authentication in native code | 0.735 | none | none | Native code called C function pointers without authenticating them and returned through an unsigned address. Function pointers are signed in an `arm64e` process. Native code there jumped to an address with the signature still in it. |
 | `continue` closes locals declared before it | 0.737 | `LuauCompileContinueEagerClose` | none | A second `continue` moved the point locals are closed from, so it left open a captured local declared after the first `continue`. |
 | Jumps too long to encode are an error | 0.737 | `LuauCompileExpandLimit` | none | A jump still too long after its trampoline had its offset truncated, and the VM jumped somewhere else. |
 | Trampolines at exactly the conservative distance | 0.738 | `LuauCompileExpandShortLimit` | none | A jump of exactly the conservative distance got no trampoline and could overflow once others were added. |

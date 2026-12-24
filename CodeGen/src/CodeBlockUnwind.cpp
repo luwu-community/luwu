@@ -64,7 +64,7 @@ namespace Luau
 namespace CodeGen
 {
 
-#if defined(__APPLE__) && defined(CODEGEN_TARGET_A64)
+#if defined(__APPLE__) && defined(CODEGEN_TARGET_A64) && !defined(CODEGEN_TARGET_A64_PTRAUTH_RETURNS)
 static int findDynamicUnwindSections(uintptr_t addr, unw_dynamic_unwind_sections_t* info)
 {
     // Define a minimal mach header for JIT'd code.
@@ -145,7 +145,7 @@ void* createBlockUnwindInfo(void* context, uint8_t* block, size_t blockSize, siz
     visitFdeEntries(unwindData, __register_frame);
 #endif
 
-#if defined(__APPLE__) && defined(CODEGEN_TARGET_A64)
+#if defined(__APPLE__) && defined(CODEGEN_TARGET_A64) && !defined(CODEGEN_TARGET_A64_PTRAUTH_RETURNS)
     // Starting from macOS 14, we need to register unwind section callback to state that our ABI doesn't require pointer authentication
     // This might conflict with other JITs that do the same; unfortunately this is the best we can do for now.
     static unw_add_find_dynamic_unwind_sections_t unw_add_find_dynamic_unwind_sections =

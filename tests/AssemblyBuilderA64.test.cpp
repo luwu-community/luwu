@@ -342,6 +342,34 @@ TEST_CASE_FIXTURE(AssemblyBuilderA64Fixture, "ControlFlow")
     SINGLE_COMPARE(ret(), 0xD65F03C0);
 }
 
+TEST_CASE_FIXTURE(AssemblyBuilderA64Fixture, "PointerAuthentication")
+{
+    CHECK(check(
+        [](AssemblyBuilderA64& build)
+        {
+            build.pacibsp();
+            build.blr(x0);
+            build.blr(x3);
+            build.retab();
+        },
+        {0xD503237F, 0xD63F081F, 0xD63F087F, 0xD65F0FFF},
+        {},
+        Feature_PtrAuthRet | Feature_PtrAuthCall
+    ));
+
+    // Jumps between native code and signed returns alone leave these instructions plain
+    CHECK(check(
+        [](AssemblyBuilderA64& build)
+        {
+            build.br(x3);
+            build.blr(x3);
+        },
+        {0xD61F0060, 0xD63F0060},
+        {},
+        Feature_PtrAuthRet
+    ));
+}
+
 TEST_CASE_FIXTURE(AssemblyBuilderA64Fixture, "StackOps")
 {
     SINGLE_COMPARE(mov(x0, sp), 0x910003E0);
