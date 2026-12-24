@@ -3499,7 +3499,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "types_singleton_error_message")
 }
 
 // Luwu: only the first incomplete statement on a line is reported. A type function that holds a later one still has a
-// broken body, which must not be compiled.
+// broken body and must not be compiled.
 TEST_CASE_FIXTURE(BuiltinsFixture, "type_function_after_an_incomplete_statement_on_its_line")
 {
     CheckResult result = check("x type function bar() y end");
@@ -3508,7 +3508,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "type_function_after_an_incomplete_statement_
     CHECK(get<SyntaxError>(result.errors[0]));
 }
 
-// Luwu: a global inside a type function can have the name of another type function, whose type the global must not fill in
+// Luwu: a global inside a type function must not fill in the type of another type function with the same name
 TEST_CASE_FIXTURE(BuiltinsFixture, "global_named_like_a_type_function_inside_a_type_function")
 {
     DOES_NOT_PASS_OLD_SOLVER_GUARD();

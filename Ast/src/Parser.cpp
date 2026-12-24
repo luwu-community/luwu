@@ -2712,8 +2712,8 @@ AstStat* Parser::parseTypeFunction(const Location& start, bool exported, Positio
 
     matchRecoveryStopOnToken[Lexeme::ReservedEnd]--;
 
-    // Luwu: a body with an incomplete statement doesn't compile, whether or not the statement was reported. Upstream reports
-    // every one, so it only counts `parseErrors`.
+    // Luwu: a body with an incomplete statement never compiles, even when the statement was not reported. Upstream reports
+    // all of them and only counts `parseErrors`.
     bool hasErrors = parseErrors.size() > errorsAtStart || unreportedIncompleteStatements > unreportedAtStart;
 
     AstStatTypeFunction* node =

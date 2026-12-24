@@ -2282,7 +2282,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatFunction* f
         if (!existingFunctionTy)
             ice->ice("prepopulateGlobalScope did not populate a global name", globalName->location);
 
-        // Luwu: a placeholder with an owner is the type of a type function of this name, which this global must not fill in
+        // Luwu: a global must not fill in a placeholder with an owner. That one is the type of a type function of the same name.
         const BlockedType* bt = get<BlockedType>(*existingFunctionTy);
         bool isPlaceholder = bt && !bt->getOwner();
         if (isPlaceholder && uninitializedGlobals.contains(globalName->name))
@@ -4626,7 +4626,7 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprGlobal* glob
             return;
 
         auto followedAnnotation = follow(*annotatedTy);
-        // Luwu: a placeholder with an owner is the type of a type function of this name, which this global must not fill in
+        // Luwu: a global must not fill in a placeholder with an owner. That one is the type of a type function of the same name.
         const BlockedType* bt = get<BlockedType>(followedAnnotation);
         bool isPlaceholder = bt && !bt->getOwner();
         if (isPlaceholder && uninitializedGlobals.contains(global->name))

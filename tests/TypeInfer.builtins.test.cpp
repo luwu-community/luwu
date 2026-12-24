@@ -137,7 +137,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "sort_with_predicate")
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
-// Luwu: checking the list pushes the type of its elements into each one, so this function meets its own type
+// Luwu: checking the list pushes the type of its elements into each function in it
 TEST_CASE_FIXTURE(BuiltinsFixture, "sort_a_list_of_function_literals")
 {
     CheckResult result = check(R"(

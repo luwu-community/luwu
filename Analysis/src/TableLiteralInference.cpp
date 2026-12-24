@@ -295,8 +295,8 @@ struct BidirectionalTypePusher
                 // When multiple union arms have the same arg count, it's
                 // ambiguous. Don't bind the return type so the solver can infer
                 // it from the body.
-                // Luwu: the expected type can come from the lambda itself, like the element type of a list that holds it.
-                // The two then share a return pack, which can't be bound to itself.
+                // Luwu: the expected type can be the lambda's actual type when it comes from a list that holds the lambda.
+                // The return pack they share can't be bound to itself.
                 if (!ffti.ambiguous && !exprLambda->returnAnnotation && get<FreeTypePack>(follow(lambdaTy->retTypes)) &&
                     follow(lambdaTy->retTypes) != follow(expectedLambdaTy->retTypes) &&
                     !containsGeneric(expectedLambdaTy->retTypes, NotNull{genericTypesAndPacks}))
