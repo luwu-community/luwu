@@ -383,6 +383,25 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "keyof_type_function_works_with_metatables")
     CHECK_EQ("\"w\" | \"x\" | \"y\" | \"z\"", toString(tm->givenType));
 }
 
+// An `__index` that isn't a table can answer any key, so `keyof` is `string`
+TEST_CASE_FIXTURE(BuiltinsFixture, "keyof_a_metatable_whose_index_is_not_a_table")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    for (const char* index : {"function(t, k) return 1 end", "(nil :: any)", "\"abc\""})
+    {
+        INFO(index);
+        CheckResult result = check(
+            std::string("local obj = setmetatable({x = 1}, { __index = ") + index +
+            " })\n"
+            "local function f(k: keyof<typeof(obj)>): string return k end\n"
+            "f(\"anything\")\n"
+        );
+        LUAU_REQUIRE_NO_ERRORS(result);
+    }
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "keyof_single_entry_no_uniontype")
 {
     if (FFlag::DebugLuauForceOldSolver)
