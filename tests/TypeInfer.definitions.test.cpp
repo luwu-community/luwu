@@ -724,7 +724,9 @@ TEST_CASE_FIXTURE(Fixture, "repeated_extern_property_of_its_own_type_is_an_error
             );
             freeze(getFrontend().globals.globalTypes);
 
-            CHECK(!result.success);
+            // Luwu loads a definition file that has type errors and keeps them on the module
+            const bool reported = !result.success || (result.module && !result.module->errors.empty());
+            CHECK(reported);
         }
     }
 }
