@@ -21,6 +21,9 @@ using namespace Luau::Bytecode;
 
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTINT(LuauCompileInlineDepth)
+LUAU_FASTINT(LuauCompileLoopUnrollThreshold)
+
 
 namespace
 {
@@ -34,6 +37,10 @@ struct BytecodeRes
 
 struct BytecodeInlinerFixture
 {
+    // Only -O2 code has calls to inline at runtime. The compiler neither inlines them itself nor unrolls loops here.
+    ScopedFastInt noCompilerInlining{FInt::LuauCompileInlineDepth, 0};
+    ScopedFastInt noUnrolling{FInt::LuauCompileLoopUnrollThreshold, 0};
+
     std::string printFunction(CompTimeBcFunction& function)
     {
         BytecodeBuilder bcb;
@@ -91,7 +98,7 @@ struct BytecodeInlinerFixture
     std::optional<std::pair<Bytecode::CompTimeBcFunction, Bytecode::CompTimeBcFunction>> compileAndInline(
         std::string_view src,
         uint32_t callIdx = 0,
-        int optimizationLevel = 0
+        int optimizationLevel = 2
     )
     {
         auto res = buildBytecode(src, optimizationLevel);
@@ -113,7 +120,7 @@ struct BytecodeInlinerFixture
         return res;
     }
 
-    std::string inlineAndPrint(std::string_view src, uint32_t callIdx = 0, bool foldConstants = false, int optimizationLevel = 0)
+    std::string inlineAndPrint(std::string_view src, uint32_t callIdx = 0, bool foldConstants = false, int optimizationLevel = 2)
     {
         auto res = compileAndInline(src, callIdx, optimizationLevel);
 
@@ -132,7 +139,7 @@ struct BytecodeInlinerFixture
 
     std::optional<std::pair<Bytecode::CompTimeBcFunction, Bytecode::CompTimeBcFunction>> buildBytecode(
         std::string_view src,
-        int optimizationLevel = 0
+        int optimizationLevel = 2
     )
     {
         auto bytecode = getFunctionBytecode(src, optimizationLevel);
@@ -151,7 +158,7 @@ struct BytecodeInlinerFixture
         return {};
     }
 
-    std::vector<CompTimeBcFunction> buildGraphs(std::string_view src, int optimizationLevel = 1)
+    std::vector<CompTimeBcFunction> buildGraphs(std::string_view src, int optimizationLevel = 2)
     {
         Allocator allocator;
         AstNameTable names(allocator);
@@ -180,7 +187,7 @@ struct BytecodeInlinerFixture
         return graphs;
     }
 
-    std::optional<BytecodeRes> getFunctionBytecode(std::string_view src, int optimizationLevel = 0)
+    std::optional<BytecodeRes> getFunctionBytecode(std::string_view src, int optimizationLevel = 2)
     {
         Allocator allocator;
         AstNameTable names(allocator);
@@ -314,14 +321,13 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "simple_inlining")
         R"(
 GETUPVAL R1 0
 MOVE R2 R0
-LOADK R3 K0 [42]
+LOADN R3 42
 CMPPROTO R1 #0 L0
 ADD R4 R2 R3
 MOVE R1 R4
 JUMP L1
 L0: CALLFB R1 2 1 [-1]
-L1: LOADK R3 K1 [2]
-ADD R2 R1 R3
+L1: ADDK R2 R1 K0 [2]
 RETURN R2 1
 )"
     );
@@ -359,17 +365,14 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "simple_inlining_undercall")
         R"(
 GETUPVAL R1 0
 MOVE R2 R0
-CMPPROTO R1 #0 L1
+CMPPROTO R1 #0 L0
 LOADNIL R3
-MOVE R5 R3
-JUMPIF R5 L0
-LOADK R5 K1 [42]
-L0: ADD R4 R2 R5
+ORK R5 R3 K1 [42]
+ADD R4 R2 R5
 MOVE R1 R4
-JUMP L2
-L1: CALLFB R1 1 1 [-1]
-L2: LOADK R3 K0 [2]
-ADD R2 R1 R3
+JUMP L1
+L0: CALLFB R1 1 1 [-1]
+L1: ADDK R2 R1 K0 [2]
 RETURN R2 1
 )"
     );
@@ -401,7 +404,7 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "simple_inlining_under_return")
     )"),
         R"(
 GETUPVAL R0 0
-LOADK R1 K0 [10]
+LOADN R1 10
 CMPPROTO R0 #0 L0
 MOVE R0 R1
 LOADNIL R1
@@ -449,23 +452,18 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "namecall_inlining")
         end
     )"),
         R"(
-DUPTABLE R1 2
-LOADK R2 K0 ['v']
-LOADK R3 K3 [7]
-SETTABLE R3 R1 R2
-LOADK R2 K1 ['inlinee']
-GETUPVAL R3 0
-SETTABLE R3 R1 R2
-LOADK R4 K4 [42]
-NAMECALL R2 R1 K1 ['inlinee']
+DUPTABLE R1 3
+GETUPVAL R2 0
+SETTABLEKS R2 R1 K2 ['inlinee']
+LOADN R4 42
+NAMECALL R2 R1 K2 ['inlinee']
 CMPPROTO R2 #0 L0
 GETTABLEKS R6 R3 K0 ['v']
 ADD R5 R6 R4
 MOVE R2 R5
 JUMP L1
 L0: CALLFB R2 2 1 [-1]
-L1: LOADK R4 K5 [2]
-ADD R3 R2 R4
+L1: ADDK R3 R2 K4 [2]
 RETURN R3 1
 )"
     );
@@ -507,9 +505,9 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "early_return_inlining")
         R"(
 GETUPVAL R1 0
 MOVE R2 R0
-LOADK R3 K0 [42]
+LOADN R3 42
 CMPPROTO R1 #0 L1
-LOADK R4 K2 [0]
+LOADN R4 0
 JUMPIFNOTLT R3 R4 L0
 SUB R4 R2 R3
 MOVE R1 R4
@@ -518,8 +516,7 @@ L0: ADD R4 R2 R3
 MOVE R1 R4
 JUMP L2
 L1: CALLFB R1 2 1 [-1]
-L2: LOADK R3 K1 [2]
-ADD R2 R1 R3
+L2: ADDK R2 R1 K0 [2]
 RETURN R2 1
 )"
     );
@@ -562,21 +559,20 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "multi_return_inlining")
         R"(
 GETUPVAL R1 0
 MOVE R2 R0
-LOADK R3 K0 [42]
+LOADN R3 42
 CMPPROTO R1 #0 L1
-LOADK R4 K2 [0]
+LOADN R4 0
 JUMPIFNOTLT R3 R4 L0
 SUB R4 R2 R3
 MOVE R1 R4
 JUMP L2
 L0: ADD R4 R2 R3
-LOADK R5 K3 [12]
+LOADN R5 12
 MOVE R1 R4
 MOVE R2 R5
 JUMP L2
 L1: CALLFB R1 2 1 [-1]
-L2: LOADK R3 K1 [2]
-ADD R2 R1 R3
+L2: ADDK R2 R1 K0 [2]
 RETURN R2 1
 )"
     );
@@ -637,22 +633,20 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "vararg_func_inlining")
         R"(
 GETUPVAL R1 0
 MOVE R2 R0
-LOADK R3 K0 [42]
+LOADN R3 42
 CMPPROTO R1 #0 L1
-LOADK R4 K2 [12]
-MOVE R5 R2
-MOVE R6 R3
-LOADK R7 K3 [0]
-JUMPIFNOTLT R6 R7 L0
-SUB R7 R5 R6
-MOVE R1 R7
+MOVE R4 R2
+MOVE R5 R3
+LOADN R6 0
+JUMPIFNOTLT R5 R6 L0
+SUB R6 R4 R5
+MOVE R1 R6
 JUMP L2
-L0: ADD R7 R5 R6
-MOVE R1 R7
+L0: ADD R6 R4 R5
+MOVE R1 R6
 JUMP L2
 L1: CALLFB R1 2 1 [-1]
-L2: LOADK R3 K1 [2]
-ADD R2 R1 R3
+L2: ADDK R2 R1 K0 [2]
 RETURN R2 1
 )"
     );
@@ -690,7 +684,7 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "mixed_vararg_func_inlining")
         R"(
 GETUPVAL R1 0
 MOVE R2 R0
-LOADK R3 K0 [100]
+LOADN R3 100
 CMPPROTO R1 #0 L0
 MOVE R4 R2
 MOVE R5 R3
@@ -698,8 +692,7 @@ ADD R6 R4 R5
 MOVE R1 R6
 JUMP L1
 L0: CALLFB R1 2 1 [-1]
-L1: LOADK R3 K1 [2]
-ADD R2 R1 R3
+L1: ADDK R2 R1 K0 [2]
 RETURN R2 1
 )"
     );
@@ -740,7 +733,7 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "mixed_vararg_func_inlining_nil_factor
         R"(
 GETUPVAL R1 0
 MOVE R2 R0
-LOADK R3 K0 [100]
+LOADN R3 100
 CMPPROTO R1 #0 L0
 MOVE R4 R2
 MOVE R5 R3
@@ -752,8 +745,7 @@ ADD R8 R9 R7
 MOVE R1 R8
 JUMP L1
 L0: CALLFB R1 2 1 [-1]
-L1: LOADK R3 K1 [2]
-ADD R2 R1 R3
+L1: ADDK R2 R1 K0 [2]
 RETURN R2 1
 )"
     );
@@ -795,19 +787,18 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "vararg_func_vararg_multi_usage")
     )"),
         R"(
 GETUPVAL R0 0
-LOADK R1 K0 [10]
-LOADK R2 K1 [20]
-LOADK R3 K2 [30]
+LOADN R1 10
+LOADN R2 20
+LOADN R3 30
 CMPPROTO R0 #0 L0
 NEWTABLE R4 0 2
-LOADK R5 K3 [1]
-LOADK R6 K4 [2]
+LOADN R5 1
+LOADN R6 2
 MOVE R7 R1
 MOVE R8 R2
 MOVE R9 R3
 SETLIST R4 R5 5 [1]
-LOADK R6 K5 [3]
-GETTABLE R5 R4 R6
+GETTABLEN R5 R4 3
 MOVE R0 R5
 RETURN R0 1
 L0: CALLFB R0 3 1 [-1]
@@ -852,19 +843,18 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "vararg_func_vararg_multi_usage_2")
     )"),
         R"(
 GETUPVAL R0 0
-LOADK R1 K0 [10]
-LOADK R2 K1 [20]
-LOADK R3 K2 [30]
+LOADN R1 10
+LOADN R2 20
+LOADN R3 30
 CMPPROTO R0 #0 L0
 MOVE R4 R1
 NEWTABLE R5 0 2
-LOADK R6 K3 [1]
+LOADN R6 1
 MOVE R7 R4
 MOVE R8 R2
 MOVE R9 R3
 SETLIST R5 R6 4 [1]
-LOADK R7 K4 [3]
-GETTABLE R6 R5 R7
+GETTABLEN R6 R5 3
 MOVE R0 R6
 RETURN R0 1
 L0: CALLFB R0 3 1 [-1]
@@ -919,12 +909,12 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "loop_phis")
 GETUPVAL R1 0
 MOVE R2 R0
 CMPPROTO R1 #0 L4
-LOADK R3 K0 [0]
-LOADK R6 K1 [1]
+LOADN R3 0
+LOADN R6 1
 MOVE R4 R2
 LOADN R5 1
 FORNPREP R4 L3
-L0: LOADK R9 K1 [1]
+L0: LOADN R9 1
 MOVE R7 R6
 LOADN R8 1
 FORNPREP R7 L2
@@ -1020,16 +1010,15 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "retain_target_on_block_split")
         end
     )"),
         R"(
-LOADK R1 K0 [0]
-LOADK R4 K1 [1]
+LOADN R1 0
+LOADN R4 1
 MOVE R2 R0
 LOADN R3 1
 FORNPREP R2 L3
 L0: GETUPVAL R5 0
 MOVE R6 R4
 CMPPROTO R5 #0 L1
-LOADK R8 K1 [1]
-ADD R7 R6 R8
+ADDK R7 R6 K0 [1]
 MOVE R5 R7
 JUMP L2
 L1: CALLFB R5 1 1 [-1]
@@ -1063,14 +1052,14 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants")
         "\n" + result,
         R"(
 GETUPVAL R1 0
-LOADK R2 K0 [5]
-LOADK R3 K1 [42]
+LOADN R2 5
+LOADN R3 42
 CMPPROTO R1 #0 L0
-LOADK R4 K3 [47]
-LOADK R1 K3 [47]
+LOADK R4 K1 [47]
+LOADK R1 K1 [47]
 JUMP L1
 L0: CALLFB R1 2 1 [-1]
-L1: ADDK R2 R1 K2 [2]
+L1: ADDK R2 R1 K0 [2]
 RETURN R2 1
 )"
     );
@@ -1082,7 +1071,7 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_chained")
     std::string result = inlineAndPrint(
         R"(
         local function inlinee(a, b)
-            return (a + b) * 2
+            return (a + b) * a
         end
 
         local function caller(x)
@@ -1098,13 +1087,12 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_chained")
         "\n" + result,
         R"(
 GETUPVAL R1 0
-LOADK R2 K0 [10]
-LOADK R3 K1 [11]
+LOADN R2 10
+LOADN R3 11
 CMPPROTO R1 #0 L0
-LOADK R5 K3 [21]
-LOADK R6 K2 [2]
-LOADK R4 K4 [42]
-LOADK R1 K4 [42]
+LOADK R5 K0 [21]
+LOADK R4 K1 [210]
+LOADK R1 K1 [210]
 JUMP L1
 L0: CALLFB R1 2 1 [-1]
 L1: ADD R2 R1 R0
@@ -1135,11 +1123,11 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_div_by_zero")
         "\n" + result,
         R"(
 GETUPVAL R1 0
-LOADK R2 K0 [10]
-LOADK R3 K1 [0]
+LOADN R2 10
+LOADN R3 0
 CMPPROTO R1 #0 L0
-LOADK R4 K2 [inf]
-LOADK R1 K2 [inf]
+LOADK R4 K0 [inf]
+LOADK R1 K0 [inf]
 JUMP L1
 L0: CALLFB R1 2 1 [-1]
 L1: ADD R2 R1 R0
@@ -1173,15 +1161,14 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_with_branch")
     REQUIRE_EQ(
         "\n" + result,
         R"(
-LOADB R0 1
-GETUPVAL R1 0
-LOADB R2 1
-CMPPROTO R1 #0 L0
-LOADK R3 K0 [1]
-LOADK R1 K0 [1]
-RETURN R1 1
-L0: CALLFB R1 1 1 [-1]
-RETURN R1 1
+GETUPVAL R0 0
+LOADB R1 1
+CMPPROTO R0 #0 L0
+LOADN R2 1
+LOADN R0 1
+RETURN R0 1
+L0: CALLFB R0 1 1 [-1]
+RETURN R0 1
 )"
     );
 }
@@ -1213,11 +1200,11 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_with_branches")
 
     REQUIRE_EQ("\n" + result, R"(
 GETUPVAL R0 0
-LOADK R1 K0 [5]
+LOADN R1 5
 CMPPROTO R0 #0 L0
-LOADK R2 K1 [1]
-LOADK R2 K2 [3]
-LOADK R0 K2 [3]
+LOADN R2 1
+LOADN R2 3
+LOADN R0 3
 RETURN R0 1
 L0: CALLFB R0 1 1 [-1]
 RETURN R0 1
@@ -1249,21 +1236,20 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_with_for_loop")
     REQUIRE_EQ(
         "\n" + result,
         R"(
-LOADK R0 K0 [10]
-GETUPVAL R1 0
-LOADK R2 K0 [10]
-CMPPROTO R1 #0 L2
-LOADK R3 K1 [0]
-LOADK R6 K2 [1]
-LOADK R4 K0 [10]
+GETUPVAL R0 0
+LOADN R1 10
+CMPPROTO R0 #0 L2
+LOADN R2 0
 LOADN R5 1
-FORNPREP R4 L1
-L0: ADD R3 R3 R6
-FORNLOOP R4 L0
-L1: MOVE R1 R3
-RETURN R1 1
-L2: CALLFB R1 1 1 [-1]
-RETURN R1 1
+LOADN R3 10
+LOADN R4 1
+FORNPREP R3 L1
+L0: ADD R2 R2 R5
+FORNLOOP R3 L0
+L1: MOVE R0 R2
+RETURN R0 1
+L2: CALLFB R0 1 1 [-1]
+RETURN R0 1
 )"
     );
 }
@@ -1293,10 +1279,10 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_prunes_ordering_branch
         "\n" + result,
         R"(
 GETUPVAL R0 0
-LOADK R1 K0 [3]
-LOADK R2 K1 [10]
+LOADN R1 3
+LOADN R2 10
 CMPPROTO R0 #0 L0
-LOADK R0 K0 [3]
+LOADN R0 3
 RETURN R0 1
 L0: CALLFB R0 2 1 [-1]
 RETURN R0 1
@@ -1329,11 +1315,11 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_prunes_equality_branch
         "\n" + result,
         R"(
 GETUPVAL R0 0
-LOADK R1 K0 [7]
-LOADK R2 K0 [7]
+LOADN R1 7
+LOADN R2 7
 CMPPROTO R0 #0 L0
-LOADK R3 K1 [1]
-LOADK R0 K1 [1]
+LOADN R3 1
+LOADN R0 1
 RETURN R0 1
 L0: CALLFB R0 2 1 [-1]
 RETURN R0 1
@@ -1368,9 +1354,8 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_string_equality")
 GETUPVAL R0 0
 LOADK R1 K0 ['yes']
 CMPPROTO R0 #0 L0
-LOADK R2 K0 ['yes']
-LOADK R2 K1 [1]
-LOADK R0 K1 [1]
+LOADN R2 1
+LOADN R0 1
 RETURN R0 1
 L0: CALLFB R0 1 1 [-1]
 RETURN R0 1
@@ -1405,9 +1390,8 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_nil_argument")
 GETUPVAL R0 0
 CMPPROTO R0 #0 L0
 LOADNIL R1
-LOADNIL R2
-LOADK R2 K0 [0]
-LOADK R0 K0 [0]
+LOADN R2 0
+LOADN R0 0
 RETURN R0 1
 L0: CALLFB R0 0 1 [-1]
 RETURN R0 1
@@ -1790,10 +1774,42 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_sub_constant_lhs_is_negation_not
                ),
         R"(
 GETUPVAL R1 0
-LOADK R2 K0 [0]
+LOADN R2 0
 MOVE R3 R0
 CMPPROTO R1 #0 L0
-SUBRK R4 K0 [0] R3
+SUB R4 R2 R3
+MOVE R1 R4
+JUMP L1
+L0: CALLFB R1 2 1 [-1]
+L1: ADD R2 R1 R0
+RETURN R2 1
+)"
+    );
+}
+
+TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constant_lhs_uses_constant_operand")
+{
+    // 0.5 is loaded from the constant table, so the subtraction can read it from there
+    REQUIRE_EQ(
+        "\n" + inlineAndPrint(
+                   R"(
+        local function inlinee(a, x)
+            return a - x
+        end
+        local function caller(x)
+            local r = inlinee(0.5, x)
+            return r + x
+        end
+    )",
+                   0,
+                   true
+               ),
+        R"(
+GETUPVAL R1 0
+LOADK R2 K0 [0.5]
+MOVE R3 R0
+CMPPROTO R1 #0 L0
+SUBRK R4 K0 [0.5] R3
 MOVE R1 R4
 JUMP L1
 L0: CALLFB R1 2 1 [-1]
@@ -1821,10 +1837,10 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_div_constant_lhs_one_is_reciproc
                ),
         R"(
 GETUPVAL R1 0
-LOADK R2 K0 [1]
+LOADN R2 1
 MOVE R3 R0
 CMPPROTO R1 #0 L0
-DIVRK R4 K0 [1] R3
+DIV R4 R2 R3
 MOVE R1 R4
 JUMP L1
 L0: CALLFB R1 2 1 [-1]
@@ -1848,8 +1864,7 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_jumpxeqkb_bool_immediate_value")
         end
     )",
                    0,
-                   true,
-                   1
+                   true
                ),
         R"(
 GETUPVAL R1 0
@@ -1878,13 +1893,11 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "slot_allocation_removes_inlined_moves
         end
     )";
 
-    // the copies left by inlining fold into their producer or consumer:
+    // the copy left by inlining folds into its producer:
     //
     //   before slot allocation  |  after slot allocation
     //   ------------------------+-------------------------
-    //   LOADNIL R3              |  LOADNIL R5
-    //   MOVE R5 R3              |
-    //   L0: ADD R4 R2 R5        |  L0: ADD R1 R2 R5
+    //   ADD R4 R2 R5            |  ADD R1 R2 R3
     //   MOVE R1 R4              |
     {
         std::optional<std::pair<CompTimeBcFunction, CompTimeBcFunction>> result = compileAndInline(src);
@@ -1893,17 +1906,14 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "slot_allocation_removes_inlined_moves
         CHECK_EQ("\n" + printFunction(result->second), R"(
 GETUPVAL R1 0
 MOVE R2 R0
-CMPPROTO R1 #0 L1
+CMPPROTO R1 #0 L0
 LOADNIL R3
-MOVE R5 R3
-JUMPIF R5 L0
-LOADK R5 K1 [42]
-L0: ADD R4 R2 R5
+ORK R5 R3 K1 [42]
+ADD R4 R2 R5
 MOVE R1 R4
-JUMP L2
-L1: CALLFB R1 1 1 [-1]
-L2: LOADK R3 K0 [2]
-ADD R2 R1 R3
+JUMP L1
+L0: CALLFB R1 1 1 [-1]
+L1: ADDK R2 R1 K0 [2]
 RETURN R2 1
 )");
     }
@@ -1915,22 +1925,20 @@ RETURN R2 1
     size_t movesBefore = countOpcode(caller, LOP_MOVE);
     SlotAllocationResult allocation = allocateSlots(caller);
     REQUIRE(allocation);
-    CHECK_EQ(allocation.movesRemoved, 2);
+    CHECK_EQ(allocation.movesRemoved, 1);
     CHECK_EQ(allocation.frameSizeAfter, caller.maxstacksize);
     CHECK_EQ(countOpcode(caller, LOP_MOVE) + allocation.movesRemoved, movesBefore);
 
     CHECK_EQ("\n" + printFunction(caller), R"(
 GETUPVAL R1 0
 MOVE R2 R0
-CMPPROTO R1 #0 L1
-LOADNIL R5
-JUMPIF R5 L0
-LOADK R5 K1 [42]
-L0: ADD R1 R2 R5
-JUMP L2
-L1: CALLFB R1 1 1 [-1]
-L2: LOADK R3 K0 [2]
-ADD R2 R1 R3
+CMPPROTO R1 #0 L0
+LOADNIL R3
+ORK R3 R3 K1 [42]
+ADD R1 R2 R3
+JUMP L1
+L0: CALLFB R1 1 1 [-1]
+L1: ADDK R2 R1 K0 [2]
 RETURN R2 1
 )");
 }
@@ -1963,7 +1971,7 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "slot_allocation_preserves_required_pa
         CHECK_EQ("\n" + printFunction(result->second), R"(
 GETUPVAL R1 0
 MOVE R2 R0
-LOADK R3 K0 [42]
+LOADN R3 42
 CMPPROTO R1 #0 L0
 MOVE R4 R2
 MOVE R2 R3
@@ -1972,8 +1980,7 @@ ADD R5 R2 R3
 MOVE R1 R5
 JUMP L1
 L0: CALLFB R1 2 1 [-1]
-L1: LOADK R3 K1 [2]
-ADD R2 R1 R3
+L1: ADDK R2 R1 K0 [2]
 RETURN R2 1
 )");
     }
@@ -1989,7 +1996,7 @@ RETURN R2 1
     CHECK_EQ("\n" + printFunction(caller), R"(
 GETUPVAL R1 0
 MOVE R2 R0
-LOADK R3 K0 [42]
+LOADN R3 42
 CMPPROTO R1 #0 L0
 MOVE R4 R2
 MOVE R2 R3
@@ -1997,8 +2004,7 @@ MOVE R3 R4
 ADD R1 R2 R3
 JUMP L1
 L0: CALLFB R1 2 1 [-1]
-L1: LOADK R3 K1 [2]
-ADD R2 R1 R3
+L1: ADDK R2 R1 K0 [2]
 RETURN R2 1
 )");
 }
@@ -2033,7 +2039,7 @@ FORGPREP R3 L0
 L0: FORGLOOP R3 L0 1
 JUMP L2
 L1: CALLFB R1 1 0 [-1]
-L2: LOADK R1 K0 [1]
+L2: LOADN R1 1
 RETURN R1 1
 )");
 }
@@ -2100,22 +2106,17 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "slot_allocation_keeps_inlined_namecal
     CompTimeBcFunction& caller = result->second;
     REQUIRE(allocateSlots(caller));
     CHECK_EQ("\n" + printFunction(caller), R"(
-DUPTABLE R1 2
-LOADK R2 K0 ['v']
-LOADK R3 K3 [7]
-SETTABLE R3 R1 R2
-LOADK R2 K1 ['inlinee']
-GETUPVAL R3 0
-SETTABLE R3 R1 R2
-LOADK R4 K4 [42]
-NAMECALL R2 R1 K1 ['inlinee']
+DUPTABLE R1 3
+GETUPVAL R2 0
+SETTABLEKS R2 R1 K2 ['inlinee']
+LOADN R4 42
+NAMECALL R2 R1 K2 ['inlinee']
 CMPPROTO R2 #0 L0
 GETTABLEKS R5 R3 K0 ['v']
 ADD R2 R5 R4
 JUMP L1
 L0: CALLFB R2 2 1 [-1]
-L1: LOADK R4 K5 [2]
-ADD R3 R2 R4
+L1: ADDK R3 R2 K4 [2]
 RETURN R3 1
 )");
 }

@@ -54,7 +54,7 @@ constexpr int MaxTraversalLimit = 50;
 
 static bool codegen = false;
 static bool codegenCold = false;
-static bool runtimeInlining = false;
+static bool runtimeInlining = true;
 static int program_argc = 0;
 char** program_argv = nullptr;
 
@@ -211,11 +211,8 @@ void setupState(lua_State* L)
     if (codegen)
         Luau::CodeGen::create(L);
 
-    if (runtimeInlining)
-        Luau::RuntimeInliner::setup(L);
-
-    if (codegen && runtimeInlining)
-        Luau::CodeGen::enableRuntimeCompilation(L, Luau::CodeGen::CompilationOptions{});
+    if (!runtimeInlining)
+        Luau::RuntimeInliner::disable(L);
 
     luaL_openlibs(L);
     // Luwu ast library: parsing source into syntax tree nodes
@@ -711,7 +708,7 @@ static void displayHelp(const char* argv0)
     printf("    A preset's name (fixes, recommended, new, workinprogress) turns on its flags.\n");
     printf("  --fflag-preset=<name>: turn on a fast flag preset the way embedders do (fixes, recommended, new, workinprogress).\n");
     printf("    --fflags after it can change single flags.\n");
-    printf("  --runtime-inlining: inline functions into the callers that run them often, while the program runs\n");
+    printf("  --no-runtime-inlining: with -O2, don't inline functions into the callers that run them often while the program runs\n");
     printf("  --json <file>: write a .luwon data file as JSON (or --luwon-to-json)\n");
     printf("  --luwon <file>: write a JSON or JSONC file as a .luwon data file (or --json-to-luwon; '-' reads stdin for both)\n");
 }
@@ -805,9 +802,9 @@ int replMain(int argc, char** argv)
         {
             FFlag::DebugLuauTimeTracing.value = true;
         }
-        else if (strcmp(argv[i], "--runtime-inlining") == 0)
+        else if (strcmp(argv[i], "--no-runtime-inlining") == 0)
         {
-            runtimeInlining = true;
+            runtimeInlining = false;
         }
         else if (strncmp(argv[i], "--fflags=", 9) == 0)
         {
