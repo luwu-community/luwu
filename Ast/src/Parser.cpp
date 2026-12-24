@@ -3740,8 +3740,16 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     auto claimMemberName = [&](const Name& name, const ClaimedMember& member)
     {
         ClaimedName& claimed = claimedMemberNames[name.name];
-        bool onValue = readByValue(member.bits);
-        bool onObjects = (member.bits & AstClassInherit_Objects) != 0;
+
+        // An `inherit()` without words was reported and names no reader. It clashes with every member of the same name, and
+        // the second of the two is left out without another error.
+        bool namesNoReader = member.bits == 0;
+        bool clashesWithNoReader = claimed.onValue && claimed.onValue->bits == 0;
+        if (clashesWithNoReader || (namesNoReader && (claimed.onValue || claimed.onObjects)))
+            return false;
+
+        bool onValue = readByValue(member.bits) || namesNoReader;
+        bool onObjects = (member.bits & AstClassInherit_Objects) != 0 || namesNoReader;
 
         const ClaimedMember* other = nullptr;
         if (onValue && claimed.onValue)

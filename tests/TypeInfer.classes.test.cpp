@@ -6967,6 +6967,35 @@ TEST_CASE_FIXTURE(ClassesFixture, "generic_class_objects_only_and_class_only_fun
     CHECK_EQ("string", toString(requireType("b")));
 }
 
+// Luwu Traits (rfcs/classes/traits.md): the member of an `inherit()` without words clashes with any other member of the
+// same name. The type checker still sees one function per name.
+TEST_CASE_FIXTURE(ClassesFixture, "empty_inherit_shares_a_name_with_another_member")
+{
+    ScopedFastFlag sff{FFlag::LuwuTraits, true};
+
+    for (const char* members : {
+             "function a(self) end\n    inherit() function a(self) end",
+             "inherit() function a(self) end\n    function a(self) end",
+             "inherit(objects) function a(self) end\n    inherit() function a(Self) end",
+             "inherit() function a(self) end\n    inherit() function a(self) end",
+             "a = 1\n    inherit() function a(self) end",
+         })
+    {
+        for (const char* kind : {"trait", "class"})
+        {
+            CAPTURE(members);
+            CAPTURE(kind);
+            CheckResult result = check(std::string(kind) + " Moody\n    " + members + "\nend");
+            REQUIRE(!result.errors.empty());
+            for (const TypeError& error : result.errors)
+            {
+                CHECK(get<SyntaxError>(error));
+                CHECK(toString(error).find("Duplicate") == std::string::npos);
+            }
+        }
+    }
+}
+
 // Luwu Classes (rfcs/classes): checking a class whose name a type alias already has must not crash on its body's annotations
 TEST_CASE_FIXTURE(ClassesFixture, "class_named_like_a_type_alias")
 {
