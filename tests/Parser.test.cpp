@@ -14648,6 +14648,16 @@ TEST_CASE_FIXTURE(Fixture, "push_and_pop_are_errors_in_a_luau_module")
 }
 
 // Luwu Tags (rfcs/tags.md)
+TEST_CASE_FIXTURE(Fixture, "typing_the_end_of_a_declared_tag_class_reports_no_second_field")
+{
+    ScopedFastFlag _[4]{
+        {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuDeclareStatements, true}
+    };
+
+    checkTypewriting(*this, "", "declare tag class Ptr(to: unknown) end", "\nreturn 1\n");
+}
+
+// Luwu Tags (rfcs/tags.md)
 TEST_CASE_FIXTURE(Fixture, "tag_declarations_parse")
 {
     ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuauExportValueSyntax, true}};

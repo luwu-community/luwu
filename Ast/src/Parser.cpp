@@ -8683,6 +8683,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         {
             const AstClassProperty* prop = member.get_if<AstClassProperty>();
             bool perValue = prop && prop->placement == AstClassMemberPlacement::Default && !prop->inheritPattern;
+            // A declared field without a type has been reported. It may be the start of `end`.
+            if (declared && prop && !prop->ty)
+                continue;
             if (perValue && findPrimaryConstructorParam(prop->name) < 0)
                 fields.push_back({prop->name, prop->nameLocation});
         }
