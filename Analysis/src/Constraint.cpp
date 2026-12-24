@@ -2,7 +2,6 @@
 
 #include "Luau/Constraint.h"
 #include "Luau/TypeFunction.h"
-#include "Luau/VisitType.h"
 
 LUAU_FASTFLAG(LuauRemovePrimitiveTypeConstraintAndSubtypingUnifier)
 
@@ -21,11 +20,12 @@ ReferenceCountInitializer::ReferenceCountInitializer(
     NotNull<TypeIds> mutatedTypes,
     NotNull<TypePackIds> mutatedTypePacks
 )
-    : TypeOnceVisitor("ReferenceCountInitializer", /* skipBoundTypes */ true)
+    : IterativeTypeVisitor("ReferenceCountInitializer", /* skipBoundTypes */ true)
     , currentArena(currentArena)
     , mutatedTypes(mutatedTypes)
     , mutatedTypePacks(mutatedTypePacks.get())
 {
+    reportsCycles = false;
 }
 
 bool ReferenceCountInitializer::visit(TypeId ty)
