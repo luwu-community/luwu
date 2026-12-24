@@ -5212,6 +5212,8 @@ struct Compiler
         }
     }
 
+    // Luwu: with `tailCall`, a call that isn't inlined or answered by a builtin compiles to a TAILCALL and its RETURN, and
+    // sets `tailCallEmitted`. After any other call the caller has to return the results at `target`.
     void compileExprCall(AstExprCall* expr, uint8_t target, uint8_t targetCount, bool targetTop = false, bool multRet = false, bool tailCall = false)
     {
         LUAU_ASSERT(targetCount < 255);
@@ -5271,7 +5273,7 @@ struct Compiler
         }
 
         // try inlining the function
-        if (options.optimizationLevel >= 2 && !expr->self && !tailCall)
+        if (options.optimizationLevel >= 2 && !expr->self)
         {
             AstExprFunction* func = getFunctionExpr(expr->func);
             Function* fi = func ? functions.find(func) : nullptr;
@@ -5346,7 +5348,7 @@ struct Compiler
 
         // Luwu Classes (rfcs/classes): inline `obj:method()` calls whose receiver class is
         // statically known and whose body can be inlined here (see tryResolveMethodCall).
-        if (options.optimizationLevel >= 2 && expr->self && FFlag::LuwuClasses && !tailCall)
+        if (options.optimizationLevel >= 2 && expr->self && FFlag::LuwuClasses)
         {
             bool trusted = false;
             if (AstExprFunction* mfunc = tryResolveMethodCall(expr, trusted))
@@ -5413,8 +5415,12 @@ struct Compiler
             if (int methodBfid = collectionMethodBuiltin(expr); methodBfid >= 0)
                 return compileMethodFastcall(expr, target, targetCount, targetTop, multRet, tailCall, regs, methodBfid);
             if (int methodBfid = integerMethodBuiltin(expr); methodBfid >= 0)
-                return compileMethodFastcall(expr, target, targetCount, targetTop, multRet, tailCall, regs, methodBfid);
+                return compileMethodFastcall(expr, target, targetCount, targetTop, multRet, tailCall && multRet, regs, methodBfid);
         }
+
+        // A tail call to a builtin saves no stack frame. An ordinary call tells native code how many results to expect.
+        if (bfid >= 0 && !multRet)
+            tailCall = false;
 
         if (bfid >= 0 && bytecode.needsDebugRemarks())
         {
@@ -12785,22 +12791,29 @@ struct Compiler
         if (FFlag::LuwuNoFenv && FFlag::DebugLuwuProperTailCalls && tailCallExpr && !isConstant(tailCallExpr) && !isTryResultCall(tailCallExpr) &&
             !isRequireCall(tailCallExpr) && !valueTags.direct.contains(tailCallExpr) && inlineFrames.empty() && tryRangeDepth == 0)
         {
-            hasMultiRet = true;
             RegScope rs(this);
-            uint8_t target = regTop;
+
+            // Asking for exactly one result lets the call be inlined. That never makes a recursive tail call grow the stack:
+            // a function known to return one value only tail calls functions compiled before it.
+            bool multRet = isExprMultRet(tailCallExpr);
+            uint8_t targetCount = multRet ? 0 : 1;
+            uint8_t target = multRet ? regTop : allocReg(stat, 1u);
+
             // A return inside the call's arguments (in a do expression or a match arm) compiles a tail call of its own and
             // sets the flag. Restoring it on the way out keeps that return from answering for this one.
             bool outerTailCallEmitted = tailCallEmitted;
             tailCallEmitted = false;
-            compileExprCall(tailCallExpr, target, /* targetCount= */ 0, /* targetTop= */ true, /* multRet= */ true, /* tailCall= */ true);
+            compileExprCall(tailCallExpr, target, targetCount, /* targetTop= */ true, multRet, /* tailCall= */ true);
             bool emitted = tailCallEmitted;
             tailCallEmitted = outerTailCallEmitted;
 
-            // Luwu: a call compiled without a CALL (a method fastcall, a string method's function form) leaves its results at `target`
+            if (multRet || emitted)
+                hasMultiRet = true;
+
             if (!emitted)
             {
                 closeLocals(0);
-                bytecode.emitABC(LOP_RETURN, target, 0, 0);
+                bytecode.emitABC(LOP_RETURN, target, multRet ? 0 : 2, 0);
             }
             return;
         }
@@ -15774,11 +15787,11 @@ struct Compiler
     size_t argCount = 0;
     bool hasLoops = false;
     bool hasMultiRet = false;
+    // Luwu: whether the last call compiled with `tailCall` became a TAILCALL (DebugLuwuProperTailCalls)
+    bool tailCallEmitted = false;
     bool hasRequire = false;
     // Luwu: the function being compiled calls debug.info or debug.traceback
     bool readsCallStack = false;
-    // Luwu: whether compileStatReturn's call compiled to a TAILCALL (DebugLuwuProperTailCalls)
-    bool tailCallEmitted = false;
     // Luwu proper tail calls: how many try ranges enclose the code being compiled. A tail call there would replace the
     // frame whose range catches the callee's errors.
     unsigned int tryRangeDepth = 0;

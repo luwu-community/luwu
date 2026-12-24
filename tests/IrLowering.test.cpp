@@ -29,6 +29,7 @@ LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(DebugLuwuProperTailCalls)
 
 #define ensureVectorSize3() \
     if constexpr (LUA_VECTOR_SIZE != 3) \
@@ -1415,6 +1416,8 @@ bb_bytecode_1:
 
 TEST_CASE_FIXTURE(LoweringFixture, "VectorNamecall")
 {
+    // `return a:Abs()` lowers to a TAILCALL with proper tail calls on
+    ScopedFastFlag noTailCalls{FFlag::DebugLuwuProperTailCalls, false};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
