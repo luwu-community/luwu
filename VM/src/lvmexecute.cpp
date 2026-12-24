@@ -3694,7 +3694,8 @@ reentry:
                         setobj2s(L, ra, tm);
                         const Instruction* ncslot = pc - 1;
 
-                        LUAU_ASSERT(LUAU_INSN_OP(*pc) == LOP_CALL || LUAU_INSN_OP(*pc) == LOP_CALLFB);
+                        // a TAILCALL here acts as a CALL for every result: the RETURN after it returns the results
+                        LUAU_ASSERT(LUAU_INSN_OP(*pc) == LOP_CALL || LUAU_INSN_OP(*pc) == LOP_CALLFB || LUAU_INSN_OP(*pc) == LOP_TAILCALL);
                         insn = *pc++;
                         if (FFlag::LuauCallFeedback && LUAU_INSN_OP(insn) == LOP_CALLFB)
                             pc++;
