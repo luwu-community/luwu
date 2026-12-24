@@ -1,0 +1,127 @@
+--!trust
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Serialization (rfcs/serialization.md): two enums and the file each have a class named `Circle`. A call must run the
+-- method of the class that made the object. That holds for calls inlined by the compiler and for calls inlined by the VM.
+const Luwon = serialization.Luwon
+
+enum Shape needs Luwon
+    class Circle(size: number)
+        function area(self): number
+            return self.size * 10
+        end
+    end
+    class Box(size: number)
+        function area(self): number
+            return self.size * 1000
+        end
+    end
+
+    static function make(size: number): number
+        const circle = Circle(size)
+        return circle:area()
+    end
+end
+
+enum Hole needs Luwon
+    class Circle(size: number)
+        function area(self): number
+            return self.size + 1
+        end
+    end
+
+    static function make(size: number): number
+        const circle = Circle(size)
+        return circle:area()
+    end
+end
+
+class Circle(size: number)
+    function area(self): number
+        return self.size - 1
+    end
+end
+
+-- Assigned to fields so the compiler doesn't inline the calls. Each result goes through a local because the VM never inlines
+-- a tail call like `return value:area()`.
+const calls = {}
+function calls.any(value): number
+    const area = value:area()
+    return area
+end
+function calls.shape(value: Shape.Circle): number
+    const area = value:area()
+    return area
+end
+function calls.hole(value: Hole.Circle): number
+    const area = value:area()
+    return area
+end
+function calls.outer(value: Circle): number
+    const area = value:area()
+    return area
+end
+function calls.refined(value): number
+    if class.isinstance(value, Shape.Circle) then
+        const area = value:area()
+        return area
+    elseif class.isinstance(value, Hole.Circle) then
+        const area = value:area()
+        return area
+    elseif class.isinstance(value, Circle) then
+        const area = value:area()
+        return area
+    end
+    return 0
+end
+
+const options = { classes = { Shape, Hole } }
+const data = Luwon.decode("return { Shape.Circle(2), Hole.Circle(2), Shape.Box(2) }", options)
+const outer = Circle(2)
+
+--- Calls each function with one class until the VM inlines the method.
+const function call_with_one_class()
+    for _ = 1, 2000 do
+        assert(calls.any(data[1]) == 20)
+        assert(calls.shape(data[1]) == 20 and calls.hole(data[2]) == 3 and calls.outer(outer) == 1)
+    end
+end
+
+--- Sends every class through the same calls.
+const function call_with_every_class()
+    for _ = 1, 2000 do
+        assert(calls.any(data[2]) == 3 and calls.any(data[3]) == 2000 and calls.any(outer) == 1 and calls.any(data[1]) == 20)
+        assert(calls.refined(data[1]) == 20 and calls.refined(data[2]) == 3 and calls.refined(outer) == 1)
+    end
+end
+
+for _ = 1, 3 do
+    call_with_one_class()
+    for _, name in { "any", "shape", "hole", "outer" } do
+        assert(was_inlined(calls[name]), `the call in calls.{name} wasn't inlined`)
+    end
+
+    call_with_every_class()
+
+    -- This object doesn't match the annotation. The call fails when the compiler trusts annotations. Otherwise it must run
+    -- `Hole.Circle.area`.
+    const ran, area = pcall(calls.shape, data[2])
+    assert(not ran or area == 3)
+end
+
+-- the same calls with objects decoded each time
+for index = 1, 1000 do
+    const pair = Luwon.decode(`return \{ Hole.Circle({index}), Shape.Circle({index}) }`, options)
+    assert(calls.any(pair[1]) == index + 1 and calls.any(pair[2]) == index * 10)
+    assert(calls.hole(pair[1]) == index + 1 and calls.shape(pair[2]) == index * 10)
+end
+
+-- objects whose class the compiler knows from the construction
+for index = 1, 1000 do
+    const shape = Shape.Circle(index)
+    const hole = Hole.Circle(index)
+    const own = Circle(index)
+    assert(shape:area() == index * 10 and hole:area() == index + 1 and own:area() == index - 1)
+    assert(Shape.make(index) == index * 10 and Hole.make(index) == index + 1)
+end
+
+return "OK"
