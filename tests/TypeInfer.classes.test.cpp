@@ -8796,6 +8796,26 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "builtin_instantiations_build_their_members_a
     }
 }
 
+// Loading definitions builds the members of every instantiation they reach, and each `H<{T}>` leads to a larger one
+TEST_CASE_FIXTURE(BuiltinsFixture, "definitions_load_with_a_class_that_grows_its_type_argument")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    LoadDefinitionFileResult loaded = loadDefinition(R"(
+        class H<T>()
+            function f(self): H<{T}>
+                return self
+            end
+        end
+        return { H = H }
+    )");
+    CHECK(loaded.success);
+}
+
 // A declaration can annotate `self` to limit a method to some instantiations of a generic class
 TEST_CASE_FIXTURE(BuiltinsFixture, "declared_methods_can_limit_self_to_some_instantiations")
 {
