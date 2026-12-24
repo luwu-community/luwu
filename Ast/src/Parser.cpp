@@ -10328,6 +10328,10 @@ bool Parser::patternAlternativeFollows(const char* expected)
 
     nextLexeme(); // |
 
+    // each alternative nests the pattern's test one level deeper, as a binary operator does. The expression the pattern
+    // is part of restores the counter
+    incrementRecursionCounter("expression");
+
     // `n is 1 |` with nothing after it yet: the next line's statement isn't an alternative
     if (valueEnds(lexer.current()) || nextLineStartsStatement(cantFollowValueName))
     {
@@ -11170,14 +11174,17 @@ AstExpr* Parser::parseCasePattern(AstLocal* subject)
 {
     // a pattern written without `is` gets one error, however many alternatives it has
     size_t errorsBefore = parseErrors.size();
+    unsigned int oldRecursionCount = recursionCounter;
     AstExpr* test = parseCaseAlternative(subject, /* reportMissingIs= */ true);
     while (lexer.current().type == '|')
     {
         nextLexeme();
+        incrementRecursionCounter("expression");
         AstExpr* next = parseCaseAlternative(subject, parseErrors.size() == errorsBefore);
         test = allocator.alloc<AstExprBinary>(Location(test->location, next->location), AstExprBinary::Or, test, next);
     }
 
+    recursionCounter = oldRecursionCount;
     return test;
 }
 

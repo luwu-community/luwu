@@ -13191,3 +13191,25 @@ TEST_CASE_FIXTURE(Fixture, "declarations_inside_control_flow_expressions_are_err
     );
 }
 
+TEST_CASE_FIXTURE(Fixture, "parse_error_with_too_many_pattern_alternatives")
+{
+    ScopedFastFlag patterns{FFlag::DebugLuwuMatchExpressions, true};
+
+    auto alternatives = [](int count, const char* first)
+    {
+        std::string pattern = first;
+        for (int i = 1; i < count; ++i)
+            pattern += std::string(" | ") + first;
+        return pattern;
+    };
+
+    const char* error = "Exceeded allowed recursion depth; simplify your expression to make the code compile";
+    matchParseError("local r = v is " + alternatives(100000, "\"a\""), error);
+    matchParseError("local r = v is not " + alternatives(1001, "\"a\""), error);
+    matchParseError("local r = match v\ncase " + alternatives(1001, "is 1") + " then 1\nelse 0", error);
+
+    // the limit applies to each expression separately
+    std::string wide = alternatives(900, "\"a\"");
+    parse("local r = v is " + wide + "\nlocal s = v is " + wide + "\nlocal t = match v\ncase is " + wide + " then 1\ncase is " + wide +
+          " then 2\nelse 0");
+}
