@@ -49,12 +49,12 @@ RefinementId RefinementArena::equivalence(RefinementId lhs, RefinementId rhs)
     return NotNull{allocator.allocate(Equivalence{lhs, rhs})};
 }
 
-RefinementId RefinementArena::proposition(const RefinementKey* key, TypeId discriminantTy)
+RefinementId RefinementArena::proposition(const RefinementKey* key, TypeId discriminantTy, TypeId negativeDiscriminantTy)
 {
     if (!key)
         return nullptr;
 
-    return NotNull{allocator.allocate(Proposition{key, discriminantTy, false})};
+    return NotNull{allocator.allocate(Proposition{key, discriminantTy, false, negativeDiscriminantTy})};
 }
 
 RefinementId RefinementArena::implicitProposition(const RefinementKey* key, TypeId discriminantTy, TypeId negativeDiscriminantTy)
