@@ -6896,6 +6896,83 @@ TEST_CASE_FIXTURE(ClassesFixture, "generic_class_objects_only_and_class_only_fun
     CHECK_EQ("string", toString(requireType("b")));
 }
 
+// Luwu Traits (rfcs/classes/traits.md): the member of an `inherit()` without words clashes with any other member of the
+// same name. The type checker still sees one function per name.
+TEST_CASE_FIXTURE(ClassesFixture, "empty_inherit_shares_a_name_with_another_member")
+{
+    ScopedFastFlag sff{FFlag::LuwuTraits, true};
+
+    for (const char* members : {
+             "function a(self) end\n    inherit() function a(self) end",
+             "inherit() function a(self) end\n    function a(self) end",
+             "inherit(objects) function a(self) end\n    inherit() function a(Self) end",
+             "inherit() function a(self) end\n    inherit() function a(self) end",
+             "a = 1\n    inherit() function a(self) end",
+         })
+    {
+        for (const char* kind : {"trait", "class"})
+        {
+            CAPTURE(members);
+            CAPTURE(kind);
+            CheckResult result = check(std::string(kind) + " Moody\n    " + members + "\nend");
+            REQUIRE(!result.errors.empty());
+            for (const TypeError& error : result.errors)
+            {
+                CHECK(get<SyntaxError>(error));
+                CHECK(toString(error).find("Duplicate") == std::string::npos);
+            }
+        }
+    }
+}
+
+// Luwu Traits (rfcs/classes/traits.md): calling a trait has the generics `__create` ends up with. An unannotated parameter only
+// adds a generic when something else depends on its type.
+TEST_CASE_FIXTURE(ClassesFixture, "type_arguments_on_a_trait_with_create")
+{
+    ScopedFastFlag sff{FFlag::LuwuTraits, true};
+
+    CheckResult unannotated = check(R"(
+        trait Shape
+            function __create(size): nil
+                return nil
+            end
+        end
+        local x = Shape<<number>>
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, unannotated);
+    const TypeInstantiationCountMismatch* mismatch = get<TypeInstantiationCountMismatch>(unannotated.errors[0]);
+    REQUIRE(mismatch);
+    CHECK_EQ(mismatch->maximumTypes, 0);
+
+    CheckResult generic = check(R"(
+        trait Pick
+            function __create<T>(value: T, other): T
+                return value
+            end
+        end
+        local picked = Pick<<number>>(1, 2)
+        local tooMany = Pick<<number, string>>
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, generic);
+    mismatch = get<TypeInstantiationCountMismatch>(generic.errors[0]);
+    REQUIRE(mismatch);
+    CHECK_EQ(mismatch->maximumTypes, 1);
+    CHECK_EQ("number", toString(requireType("picked")));
+
+    // inside `__create`, while its type is still being inferred
+    CheckResult inside = check(R"(
+        trait Nested
+            function __create(first, second): nil
+                local nested = Nested<<number, string, ...number, ...string>>
+                first = second
+                return nil
+            end
+        end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, inside);
+    CHECK(get<TypeInstantiationCountMismatch>(inside.errors[0]));
+}
+
 // Luwu Classes (rfcs/classes): checking a class whose name a type alias already has must not crash on its body's annotations
 TEST_CASE_FIXTURE(ClassesFixture, "class_named_like_a_type_alias")
 {
@@ -6927,6 +7004,111 @@ TEST_CASE_FIXTURE(ClassesFixture, "class_named_like_a_type_alias")
     }
 
     CHECK_EQ(2, duplicates);
+}
+
+// Luwu Classes (rfcs/classes): the refused base stays in the syntax tree. Every pass that visits it has to know its defs.
+TEST_CASE_FIXTURE(ClassesFixture, "class_that_extends_an_assigned_global")
+{
+    for (const char* base : {"m", "m.Base", "m[1]"})
+    {
+        CAPTURE(base);
+        CheckResult result = check(std::string("m = {}\nclass A extends ") + base + "\nend");
+        REQUIRE(!result.errors.empty());
+        CHECK(get<SyntaxError>(result.errors[0]));
+    }
+}
+
+// Luwu Traits (rfcs/classes/traits.md): one field implementing classes' values read and one objects read can share a name
+TEST_CASE_FIXTURE(ClassesFixture, "two_annotated_trait_fields_of_one_name")
+{
+    ScopedFastFlag sff{FFlag::LuwuTraits, true};
+
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+        trait A
+            inherit(traits) x: number = 1
+            x: string = "a"
+        end
+    )"));
+
+    CheckResult unfinished = check("trait A\n    inherit(traits) x\n    x: =\nend");
+    REQUIRE(!unfinished.errors.empty());
+    CHECK(get<SyntaxError>(unfinished.errors[0]));
+}
+
+// Luwu Traits (rfcs/classes/traits.md): an `inherit(traits)` member and an object member of one name each keep their type
+TEST_CASE_FIXTURE(ClassesFixture, "inherit_traits_member_shares_a_name_with_an_object_member")
+{
+    ScopedFastFlag sff{FFlag::LuwuTraits, true};
+
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+        --!strict
+        trait Named
+            inherit(traits) label: number = 1
+            label: string = "object"
+            title: string = "object"
+            inherit(traits) title: number = 1
+            inherit(traits) function describe(): number return 1 end
+            inherit(objects) function describe(self): string return "object" end
+            inherit(objects) function kind(self): string return "object" end
+            inherit(traits) function kind(): number return 1 end
+        end
+
+        trait NeedsNamed needs Named end
+        trait Renamed needs Named
+            label: string = "own object"
+        end
+
+        class Thing implements Named end
+        class RenamedThing implements Renamed end
+        const own: string = RenamedThing().label
+
+        const thing = Thing()
+        const strings: { string } = { thing.label, thing.title, thing:describe(), thing:kind() }
+        const numbers: { number } = { NeedsNamed.label, NeedsNamed.title, NeedsNamed.describe(), NeedsNamed.kind() }
+    )"));
+}
+
+// Luwu Classes (rfcs/classes): a syntax error can leave a class with two fields of one name. The second must not fill in the
+// type alias that the first one's annotation names.
+TEST_CASE_FIXTURE(ClassesFixture, "unfinished_class_with_a_repeated_field_before_a_type_alias")
+{
+    CheckResult result = check("class Agrees(inner inner:Shape\ntype Shape");
+
+    REQUIRE(!result.errors.empty());
+    CHECK(get<SyntaxError>(result.errors[0]));
+
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+        class Agrees(inner: Shape)
+            public inner: Shape
+        end
+        type Shape = { sides: number }
+    )"));
+}
+
+// Luwu Declare Statements (rfcs/declare-statements.md): the duplicate extern type must not replace the type of the alias
+TEST_CASE_FIXTURE(ClassesFixture, "generic_extern_type_named_like_a_type_alias")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        type List = number
+        declare extern type List<T> with
+            first: T
+        end
+        local size: List = 1
+    )");
+
+    size_t duplicates = 0;
+    for (const TypeError& error : result.errors)
+    {
+        CHECK(!get<TypeMismatch>(error));
+        if (get<DuplicateTypeDefinition>(error))
+            duplicates++;
+    }
+    CHECK_EQ(1, duplicates);
 }
 
 // Luwu Classes (rfcs/classes): a private `__tostring` can't be read by name outside its class, like any private member
