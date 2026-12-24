@@ -570,9 +570,9 @@ struct ErrorConverter
 
         // A qualifier is rendered already formatted (" from 'a.luau'", " defined on line 3") because
         // the two kinds of qualifier don't read the same way after the type name.
-        // Luwu (helpful subtyping errors): a value with a name is called by it, `Expected 'totals' to be`, so the two
-        // types under it are only types and can be compared. Not when the name is one of the two types (`Expected 'Item'
-        // to be 'Item'`), including one spelled out in place as `'Config: { port: number }'`.
+        // Luwu (helpful subtyping errors): a message calls a value by its name, as in `Expected 'totals' to be`. The two
+        // types printed under that line are then easy to compare. The message says `this` instead when the name is one of
+        // the two types (`Expected 'Item' to be 'Item'`), including a type spelled out as `'Config: { port: number }'`.
         auto subjectFor = [&](const std::string& givenType, const std::string& wantedType) -> std::string
         {
             auto printsAs = [&](const std::string& type)
