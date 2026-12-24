@@ -190,7 +190,8 @@ declare coroutine: {
     wrap: <A..., R...>(f: (A...) -> R...) -> ((A...) -> R...),
     yield: <A..., R...>(A...) -> R...,
     isyieldable: () -> boolean,
-    close: @checked (co: thread) -> (boolean, any)
+    close: @checked (co: thread) -> (boolean, any),
+    finally: (co: thread, callback: (status: "finished" | "error" | "cancelled", ...any) -> ()) -> ()
 }
 
 )BUILTIN_SRC";

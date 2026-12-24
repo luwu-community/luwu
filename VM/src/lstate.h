@@ -312,6 +312,8 @@ struct lua_State
 
     void* userdata;
     lua_ThreadStateChangeCb statechangecb; // when lua_resume finishes, this cb will be called if defined
+
+    LuaTable* finalizers; // optional table of the callbacks to run when this thread completes (see coroutine.finally)
 };
 // clang-format on
 
