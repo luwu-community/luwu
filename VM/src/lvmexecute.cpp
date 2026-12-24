@@ -145,7 +145,7 @@ LUAU_FASTFLAGVARIABLE(LuauPromoteProto)
         VM_DISPATCH_OP(LOP_APPENDTABLE), VM_DISPATCH_OP(LOP_WRAPRESULT), VM_DISPATCH_OP(LOP_RESULTGET), VM_DISPATCH_OP(LOP_GETQUALIFIED), \
         VM_DISPATCH_OP(LOP_GETPOSITIONAL), VM_DISPATCH_OP(LOP_GETTABLEBUNDLE), VM_DISPATCH_OP(LOP_SETTABLEBUNDLE), VM_DISPATCH_OP(LOP_JUMPXTYPE), \
         VM_DISPATCH_OP(LOP_JUMPXMATCH), VM_DISPATCH_OP(LOP_SETQUALIFIED), VM_DISPATCH_OP(LOP_PUSH), VM_DISPATCH_OP(LOP_POP), \
-        VM_DISPATCH_OP(LOP_OKTEST), VM_DISPATCH_OP(LOP_SETPOSITIONAL), \
+        VM_DISPATCH_OP(LOP_OKTEST), VM_DISPATCH_OP(LOP_TAILCALL), VM_DISPATCH_OP(LOP_SETPOSITIONAL), \
         VM_DISPATCH_OP(LOP_NEWTAG), VM_DISPATCH_OP(LOP_DECLARETAG), VM_DISPATCH_OP(LOP_MAKETAG),
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -3156,7 +3156,7 @@ reentry:
                 LUAU_ASSERT(p->execdata);
 
                 CallInfo* ci = L->ci;
-                ci->flags = LUA_CALLINFO_NATIVE;
+                ci->flags |= LUA_CALLINFO_NATIVE;
                 ci->savedpc = p->code;
 
 #if VM_HAS_NATIVE
@@ -3327,12 +3327,12 @@ reentry:
                 VM_ASSERT_PC(pc + skip);
 
                 Instruction call = pc[skip];
-                LUAU_ASSERT(LUAU_INSN_OP(call) == LOP_CALL);
+                LUAU_ASSERT(LUAU_INSN_OP(call) == LOP_CALL || LUAU_INSN_OP(call) == LOP_TAILCALL);
 
                 VM_CASE_STKID ra = VM_REG(LUAU_INSN_A(call));
 
                 int nparams = LUAU_INSN_B(call) - 1;
-                int nresults = LUAU_INSN_C(call) - 1;
+                int nresults = LUAU_INSN_OP(call) == LOP_TAILCALL ? LUA_MULTRET : (LUAU_INSN_C(call) - 1);
 
                 nparams = (nparams == LUA_MULTRET) ? int(L->top - ra - 1) : nparams;
 
@@ -3444,12 +3444,12 @@ reentry:
                 VM_ASSERT_PC(pc + skip);
 
                 Instruction call = pc[skip];
-                LUAU_ASSERT(LUAU_INSN_OP(call) == LOP_CALL);
+                LUAU_ASSERT(LUAU_INSN_OP(call) == LOP_CALL || LUAU_INSN_OP(call) == LOP_TAILCALL);
 
                 VM_CASE_STKID ra = VM_REG(LUAU_INSN_A(call));
 
                 int nparams = 1;
-                int nresults = LUAU_INSN_C(call) - 1;
+                int nresults = LUAU_INSN_OP(call) == LOP_TAILCALL ? LUA_MULTRET : (LUAU_INSN_C(call) - 1);
 
                 luau_FastFunction f = luauF_table[bfid];
                 LUAU_ASSERT(f);
@@ -3494,12 +3494,12 @@ reentry:
                 VM_ASSERT_PC(pc + skip);
 
                 Instruction call = pc[skip];
-                LUAU_ASSERT(LUAU_INSN_OP(call) == LOP_CALL);
+                LUAU_ASSERT(LUAU_INSN_OP(call) == LOP_CALL || LUAU_INSN_OP(call) == LOP_TAILCALL);
 
                 VM_CASE_STKID ra = VM_REG(LUAU_INSN_A(call));
 
                 int nparams = 2;
-                int nresults = LUAU_INSN_C(call) - 1;
+                int nresults = LUAU_INSN_OP(call) == LOP_TAILCALL ? LUA_MULTRET : (LUAU_INSN_C(call) - 1);
 
                 luau_FastFunction f = luauF_table[bfid];
                 LUAU_ASSERT(f);
@@ -3544,12 +3544,12 @@ reentry:
                 VM_ASSERT_PC(pc + skip);
 
                 Instruction call = pc[skip];
-                LUAU_ASSERT(LUAU_INSN_OP(call) == LOP_CALL);
+                LUAU_ASSERT(LUAU_INSN_OP(call) == LOP_CALL || LUAU_INSN_OP(call) == LOP_TAILCALL);
 
                 VM_CASE_STKID ra = VM_REG(LUAU_INSN_A(call));
 
                 int nparams = 2;
-                int nresults = LUAU_INSN_C(call) - 1;
+                int nresults = LUAU_INSN_OP(call) == LOP_TAILCALL ? LUA_MULTRET : (LUAU_INSN_C(call) - 1);
 
                 luau_FastFunction f = luauF_table[bfid];
                 LUAU_ASSERT(f);
@@ -3595,12 +3595,12 @@ reentry:
                 VM_ASSERT_PC(pc + skip);
 
                 Instruction call = pc[skip];
-                LUAU_ASSERT(LUAU_INSN_OP(call) == LOP_CALL);
+                LUAU_ASSERT(LUAU_INSN_OP(call) == LOP_CALL || LUAU_INSN_OP(call) == LOP_TAILCALL);
 
                 VM_CASE_STKID ra = VM_REG(LUAU_INSN_A(call));
 
                 int nparams = 3;
-                int nresults = LUAU_INSN_C(call) - 1;
+                int nresults = LUAU_INSN_OP(call) == LOP_TAILCALL ? LUA_MULTRET : (LUAU_INSN_C(call) - 1);
 
                 luau_FastFunction f = luauF_table[bfid];
                 LUAU_ASSERT(f);
@@ -3885,7 +3885,8 @@ reentry:
                         setobj2s(L, ra, tm);
                         const Instruction* ncslot = pc - 1;
 
-                        LUAU_ASSERT(LUAU_INSN_OP(*pc) == LOP_CALL || LUAU_INSN_OP(*pc) == LOP_CALLFB);
+                        // a TAILCALL here acts as a CALL for every result: the RETURN after it returns the results
+                        LUAU_ASSERT(LUAU_INSN_OP(*pc) == LOP_CALL || LUAU_INSN_OP(*pc) == LOP_CALLFB || LUAU_INSN_OP(*pc) == LOP_TAILCALL);
                         insn = *pc++;
                         if (LUAU_INSN_OP(insn) == LOP_CALLFB)
                             pc++;
@@ -4754,6 +4755,139 @@ reentry:
                 pc++;
                 VM_NEXT();
             }
+
+            VM_CASE(LOP_TAILCALL)
+            {
+                VM_INTERRUPT();
+                VM_CASE_INSTRUCTION insn = *pc++;
+                VM_CASE_STKID ra = VM_REG(LUAU_INSN_A(insn));
+
+                int nparams = LUAU_INSN_B(insn) - 1;
+
+                StkId argtop = L->top;
+                argtop = (nparams == LUA_MULTRET) ? argtop : ra + 1 + nparams;
+                L->top = argtop;
+
+                if (LUAU_UNLIKELY(!ttisfunction(ra)))
+                {
+                    // slow-path: not a function call
+                    VM_PROTECT_PC(); // luaV_tryfuncTM may fail
+
+                    ptrdiff_t raOffset = savestack(L, ra);
+                    ptrdiff_t baseOffset = savestack(L, base);
+                    luaV_tryfuncTM(L, ra, argtop);
+                    ra = restorestack(L, raOffset);
+                    base = restorestack(L, baseOffset);
+                    argtop = L->top;
+                }
+
+                Closure* ccl = clvalue(ra);
+
+                if (ccl->isC)
+                {
+                    // For tailcalls into C functions, preserve the Lua caller's CallInfo so
+                    // stack-inspecting functions (require, error, debug.info) can inspect the caller.
+                    // savedpc is set to pc, which points directly to the landing LOP_RETURN instruction.
+                    L->ci->savedpc = pc;
+
+                    CallInfo* ci = incr_ci(L);
+                    ci->func = ra;
+                    if (FFlag::LuauCIProto)
+                        ci->p = nullptr;
+                    ci->base = ra + 1;
+                    ci->top = argtop + ccl->stacksize;
+                    ci->savedpc = NULL;
+                    ci->flags = 0;
+                    ci->nresults = LUA_MULTRET;
+
+                    L->base = ci->base;
+                    L->top = argtop;
+
+                    luaD_checkstackfornewci(L, ccl->stacksize);
+
+                    lua_CFunction func = ccl->c.f;
+                    int n = func(L);
+
+                    // yield
+                    if (n < 0)
+                        goto exit;
+
+                    // ci is our C callinfo, cip is our Lua parent
+                    ci = L->ci;
+                    CallInfo* cip = ci - 1;
+
+                    // copy return values into parent stack at ra (since nresults is MULTRET)
+                    StkId res = ci->func;
+                    StkId vali = L->top - n;
+                    StkId valend = L->top;
+
+                    int i;
+                    for (i = LUA_MULTRET; i != 0 && vali < valend; i--)
+                        setobj2s(L, res++, vali++);
+
+                    // pop the C stack frame
+                    L->ci = cip;
+                    L->base = cip->base;
+                    L->top = res;
+
+                    base = L->base;
+
+                    // Advance naturally to the landing RETURN instruction (pc points to it)
+                    VM_NEXT();
+                }
+
+                // Lua tailcall: reuse current stack frame
+                // Switch to the runtime-inlined version before reading stacksize: that version can need a larger frame.
+                Proto* p = FFlag::LuauCIProto ? getproto(ccl) : ccl->l.p;
+
+                // Grow the stack before the frame changes: running out of memory here must leave the caller's frame whole.
+                // The shift below only moves values down: room past argtop is also room past the callee's top.
+                VM_PROTECT_PC();
+                ptrdiff_t raOffset = savestack(L, ra);
+                ptrdiff_t argtopOffset = savestack(L, argtop);
+                luaD_checkstack(L, ccl->stacksize);
+                ra = restorestack(L, raOffset);
+                argtop = restorestack(L, argtopOffset);
+
+                // Close open upvalues in current frame before overwriting stack
+                if (L->openupval && L->openupval->v >= L->base)
+                    luaF_close(L, L->base);
+
+                CallInfo* ci = L->ci;
+                ci->tailp = FFlag::LuauCIProto ? ci->p : cl->l.p;
+                ci->tailsavedpc = pc;
+                StkId pfunc = ci->func;
+
+                // Shift function and arguments down to ci->func
+                StkId vali = ra;
+                StkId res = pfunc;
+                while (vali < argtop)
+                    setobj2s(L, res++, vali++);
+
+                base = L->base = ci->base = pfunc + 1;
+                L->top = res;
+                ci->top = L->top + ccl->stacksize;
+                LUAU_ASSERT(ci->top <= L->stack_last);
+
+                if (FFlag::LuauCIProto)
+                    ci->p = p;
+
+                ci->flags = (ci->flags & ~LUA_CALLINFO_NATIVE) | LUA_CALLINFO_TAIL;
+
+                // fill unused parameters with nil
+                StkId argi = L->top;
+                StkId argend = L->base + p->numparams;
+                while (argi < argend)
+                    setnilvalue(argi++); // complete missing arguments
+                L->top = p->is_vararg ? argi : ci->top;
+
+                pc = SingleStep ? p->code : p->codeentry;
+                cl = ccl;
+                k = p->k;
+                VM_NEXT();
+            }
+
+
 
 #if !VM_USE_CGOTO
         default:
