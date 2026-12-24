@@ -5086,6 +5086,68 @@ TEST_CASE_FIXTURE(Fixture, "self_class_value_in_trait_defaults")
     CHECK_EQ(inParameters.errors[0].getMessage(), "'Self' can't be used in a trait's parameters");
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a function in a trait's field default can be the first code to name `Self`, and the
+// trait still gets the initSelf that `Self` reads
+TEST_CASE_FIXTURE(Fixture, "self_class_value_first_named_in_a_function")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::LuwuDefaultArguments, true}};
+
+    for (const char* field : {"y = function() return Self end", "scoped y = function() return Self end", "y = function() return function() return Self end end"})
+    {
+        CAPTURE(field);
+        AstStatBlock* block = parse(std::string("trait T\n    ") + field + "\nend");
+        REQUIRE(block);
+        REQUIRE(block->body.size == 1);
+        AstStatClass* trait = block->body.data[0]->as<AstStatClass>();
+        REQUIRE(trait);
+        CHECK(trait->initSelf);
+    }
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a trait function's parameter defaults and a trait's class-level fields have no
+// concrete class for `Self`. A class's do: the class.
+TEST_CASE_FIXTURE(Fixture, "self_class_value_without_a_concrete_class")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::LuwuDefaultArguments, true}};
+
+    const std::string inDefault = "'Self' can't be used in a trait function's parameter defaults";
+    const std::string inField = "'Self' can't be used in this field's value: the trait computes it once, not for each class";
+
+    const std::pair<const char*, std::string> cases[] = {
+        {"shared function f(y = Self) end", inDefault},
+        {"function f(self, y = Self) end", inDefault},
+        {"function f(Self, y = Self) end", inDefault},
+        {"function f(self, y = function() return Self end) end", inDefault},
+        {"static sound = tostring(Self)", inField},
+        {"shared sound = tostring(Self)", inField},
+        {"own sound = tostring(Self)", inField},
+        {"scoped shared sound = tostring(Self)", inField},
+        {"shared sound = function() return Self end", inField},
+        {"x = Self\n    shared sound = Self", inField},
+    };
+
+    for (const auto& testCase : cases)
+    {
+        const char* member = testCase.first;
+        CAPTURE(member);
+        ParseResult result = tryParse(std::string("trait T\n    ") + member + "\nend");
+        REQUIRE(result.errors.size() == 1);
+        CHECK_EQ(result.errors[0].getMessage(), testCase.second);
+    }
+
+    for (const char* allowed : {
+             "class C\n    function f(self, y = Self) end\n    static sound = tostring(Self)\nend",
+             "trait T\n    function f(self, y = 1)\n        return function(z = Self) return Self end\n    end\nend",
+             "trait T\n    function f(self, y: typeof(Self)) end\n    shared g = function(y: typeof(Self)) end\nend",
+             "trait T\n    shared a = 1\n    b = Self\nend",
+         })
+    {
+        CAPTURE(allowed);
+        CHECK(tryParse(allowed).errors.empty());
+    }
+
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a trait can't take a class or trait keyword as its name
 TEST_CASE_FIXTURE(Fixture, "trait_names_are_not_class_keywords")
 {

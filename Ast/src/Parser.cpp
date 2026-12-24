@@ -3561,13 +3561,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
     if (lexer.current().type == '(')
     {
-        if (selfClass)
-            selfClass->inParameters = isTrait;
-
+        SelfClassContext::NoClass enclosingNoClass = setNoClass(SelfClassContext::NoClass::TraitParameters);
         primaryConstructor = parseClassPrimaryConstructor(ctorQualifierLocation, ctorVisibility, declared, isTrait);
-
-        if (selfClass)
-            selfClass->inParameters = false;
+        setNoClass(enclosingNoClass);
     }
 
     if (primaryConstructor)
@@ -4560,7 +4556,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 // statement runs, so its expression is part of the enclosing function and sees no constructor parameters
                 equalsLocation = lexer.current().location;
                 nextLexeme();
+
+                SelfClassContext::NoClass enclosingNoClass = setNoClass(SelfClassContext::NoClass::ClassLevelField);
                 defaultValue = parseExpr();
+                setNoClass(enclosingNoClass);
             }
             else if (lexer.current().type == '=')
             {
@@ -6611,6 +6610,11 @@ std::pair<AstExprFunction*, AstLocal*> Parser::parseFunctionBody(
         if (signatureOnly)
             declaredParameters.emplace(*this);
 
+        // Luwu Traits (rfcs/classes/traits.md): a default can't read the function's `self` or any other parameter
+        SelfClassContext::NoClass enclosingNoClass = selfClass ? selfClass->noClass : SelfClassContext::NoClass::None;
+        if (isClassFunction)
+            setNoClass(SelfClassContext::NoClass::ParameterDefault);
+
         if (cstNode)
             std::tie(vararg, varargLocation, varargAnnotation) = parseBindingList(
                 args,
@@ -6633,6 +6637,8 @@ std::pair<AstExprFunction*, AstLocal*> Parser::parseFunctionBody(
                 /* isConst= */ false,
                 /* allowAttributes= */ true
             );
+
+        setNoClass(enclosingNoClass);
     }
 
     std::optional<Location> argLocation;
@@ -6674,12 +6680,25 @@ std::pair<AstExprFunction*, AstLocal*> Parser::parseFunctionBody(
         vars.data[0]->isConst = true;
 
     // Luwu Traits (rfcs/classes/traits.md): `Self` in this function's body depends on whether it takes `self`
-    std::optional<SelfClassContext> enclosingSelfClass = selfClass;
+    bool enclosingInFunction = selfClass && selfClass->inFunction;
+    AstLocal* enclosingSelf = selfClass ? selfClass->self : nullptr;
     if (isClassFunction && selfClass)
     {
         selfClass->inFunction = true;
         selfClass->self = vars.size > 0 && vars.data[0]->name == "self" ? vars.data[0] : nullptr;
     }
+
+    // Keeps initSelf: a function in a trait's field default can be the first code to name `Self`
+    auto leaveFunction = [&]()
+    {
+        functionStack.pop_back();
+
+        if (selfClass)
+        {
+            selfClass->inFunction = enclosingInFunction;
+            selfClass->self = enclosingSelf;
+        }
+    };
 
     AstStatBlock* body = nullptr;
     Location end;
@@ -6693,16 +6712,14 @@ std::pair<AstExprFunction*, AstLocal*> Parser::parseFunctionBody(
         body = allocator.alloc<AstStatBlock>(Location(end.end, end.end), AstArray<AstStat*>{nullptr, 0});
         body->hasEnd = true;
 
-        functionStack.pop_back();
-        selfClass = enclosingSelfClass;
+        leaveFunction();
         restoreLocals(localsBegin);
     }
     else
     {
         body = parseBlock();
 
-        functionStack.pop_back();
-        selfClass = enclosingSelfClass;
+        leaveFunction();
 
         restoreLocals(localsBegin);
 
@@ -7796,7 +7813,13 @@ AstTypeOrPack Parser::parseSimpleType(bool allowPack, bool inDeclarationContext)
             Lexeme typeofBegin = lexer.current();
             bool openParenFound = expectAndConsume('(', "typeof type");
 
+            // Luwu Traits (rfcs/classes/traits.md): `typeof(Self)` names a type and never runs
+            SelfClassContext::NoClass enclosingNoClass = selfClass ? selfClass->noClass : SelfClassContext::NoClass::None;
+            if (enclosingNoClass != SelfClassContext::NoClass::TraitParameters)
+                setNoClass(SelfClassContext::NoClass::None);
+
             AstExpr* expr = parseExpr();
+            setNoClass(enclosingNoClass);
 
             Location end = lexer.current().location;
 
@@ -8179,13 +8202,26 @@ AstExpr* Parser::nameExpr(const Name& name)
 
 // Luwu Traits (rfcs/classes/traits.md): `Self`, the class the running code was reached through. In a class it's the
 // class. In a trait method it's `class.of(self)`, the class the method is called on, and in a trait's field defaults it's
-// the class of the object they initialize. A trait function without `self` has no class to give.
+// the class of the object they initialize. A trait function without `self` has no class to give. Neither do the trait's
+// parameters, the parameter defaults of a trait function, or the value of a class-level field.
 AstExpr* Parser::selfClassExpr(const Location& location)
 {
     LUAU_ASSERT(selfClass);
 
-    if (selfClass->isTrait && selfClass->inParameters)
-        return reportExprError(location, {}, "'Self' can't be used in a trait's parameters");
+    if (selfClass->isTrait)
+    {
+        switch (selfClass->noClass)
+        {
+        case SelfClassContext::NoClass::None:
+            break;
+        case SelfClassContext::NoClass::TraitParameters:
+            return reportExprError(location, {}, "'Self' can't be used in a trait's parameters");
+        case SelfClassContext::NoClass::ParameterDefault:
+            return reportExprError(location, {}, "'Self' can't be used in a trait function's parameter defaults");
+        case SelfClassContext::NoClass::ClassLevelField:
+            return reportExprError(location, {}, "'Self' can't be used in this field's value: the trait computes it once, not for each class");
+        }
+    }
 
     if (selfClass->isTrait && selfClass->inFunction && !selfClass->self)
     {
@@ -8218,6 +8254,18 @@ AstExpr* Parser::selfClassExpr(const Location& location)
     AstExprGlobal* expr = allocator.alloc<AstExprGlobal>(location, selfClass->name);
     expr->writtenAsSelf = true;
     return expr;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): marks the code parsed next as a part where a trait has no concrete class, and
+// returns the enclosing part, to set again after it
+Parser::SelfClassContext::NoClass Parser::setNoClass(SelfClassContext::NoClass part)
+{
+    if (!selfClass)
+        return SelfClassContext::NoClass::None;
+
+    SelfClassContext::NoClass enclosing = selfClass->noClass;
+    selfClass->noClass = part;
+    return enclosing;
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a qualifier as written, `Json` or `mod.Json`, for messages

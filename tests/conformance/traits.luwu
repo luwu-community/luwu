@@ -1372,6 +1372,31 @@ do
     assert(other.kind == Other)
 end
 assert(string.find(select(2, loadstring("trait T(a = Self) end")), "'Self' can't be used in a trait's parameters", 1, true))
+-- neither can a trait function's parameter defaults or the values of `shared` and `static` fields
+assert(string.find(select(2, loadstring("trait T shared function f(y = Self) end end")), "'Self' can't be used in a trait function's parameter defaults", 1, true))
+assert(string.find(select(2, loadstring("trait T static x = tostring(Self) end")), "'Self' can't be used in this field's value", 1, true))
+
+-- `Self` in a function that is a field's default, with no `Self` written before it in the trait
+chunk([[
+trait MakesOwnClass
+    own_class = function() return Self end
+end
+trait NestsOwnClass
+    own_class = function() return function(from_default = Self) return Self, from_default end end
+end
+trait ScopesOwnClass
+    scoped own_class = function() return Self end
+end
+class OwnClassA implements MakesOwnClass end
+class OwnClassB implements MakesOwnClass end
+class OwnClassC implements NestsOwnClass, ScopesOwnClass end
+assert(OwnClassA().own_class() == OwnClassA and OwnClassB().own_class() == OwnClassB)
+do
+    local body, default = OwnClassC().own_class()()
+    assert(body == OwnClassC and default == OwnClassC)
+end
+assert(OwnClassC():ScopesOwnClass.own_class() == OwnClassC)
+]])
 
 -- placement modifiers: `shared` lives on the class and objects read it, `static` lives on the class value alone, and a
 -- trait's `own` members stay on the trait
