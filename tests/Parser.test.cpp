@@ -10315,6 +10315,27 @@ end
     CHECK_EQ(result.errors[1].getLocation().begin, Position(18, 4));
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match` with no arms has no last arm to take a `case`
+// written after its `end`
+TEST_CASE_FIXTURE(Fixture, "a_case_after_the_end_of_a_match_with_no_arms")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    ParseResult result = tryParse(R"(
+match x
+end
+case is 1 then
+end
+)");
+    REQUIRE(result.root);
+    REQUIRE_EQ(result.errors.size(), 2);
+    CHECK(result.errors[1].getMessage().find("Put this 'case' before the preceding 'end'") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(Fixture, "match_without_the_flag_says_how_to_enable_it")
 {
     ScopedFastFlag sffs[] = {

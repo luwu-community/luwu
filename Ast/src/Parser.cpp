@@ -11039,8 +11039,10 @@ AstStat* Parser::parseMatchStat()
             break;
 
         // Later passes stop at an `else` arm. One with arms after it becomes `when true` to keep them reading the rest.
-        if (AstMatchArm& last = arms.back(); last.kind == AstMatchArm::Else)
+        // A `match` with no arms before its `end` has none to change.
+        if (!arms.empty() && arms.back().kind == AstMatchArm::Else)
         {
+            AstMatchArm& last = arms.back();
             last.kind = AstMatchArm::When;
             last.condition = allocator.alloc<AstExprConstantBool>(last.keywordLocation, true);
         }
