@@ -209,7 +209,7 @@ static void luaR_noteaccessflags(LuauClass* classdef, uint32_t off)
     bool objectsonly = (flags & (LBC_CLASSMEMBER_ONVALUE | LBC_CLASSMEMBER_OBJECTS)) == LBC_CLASSMEMBER_OBJECTS;
     bool notonvalue = off >= classdef->numberofinstancemembers && objectsonly;
 
-    classdef->hasprivatemembers |= (flags & LBC_CLASSMEMBER_PRIVATE) != 0 || notonvalue;
+    classdef->hasprivatemembers |= (flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0 || notonvalue;
     classdef->hasconstmembers |= (flags & LBC_CLASSMEMBER_CONST) != 0;
 }
 
@@ -423,7 +423,9 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* c
 {
     // deviaze: unlike upstream, we reject all user code calls to __init. We may relax this if a usecase appears later.
     // (.__init reinits open huge cans of soundness holes around const and private ownership laundering)
-    if (LUAU_UNLIKELY((classdef->memberflags[offset] & LBC_CLASSMEMBER_UNREADABLE) != 0))
+    // The fields of an `Err` have the bit too, and anything may read them (luaR_checkobjectread).
+    bool unreadable = (classdef->memberflags[offset] & LBC_CLASSMEMBER_UNREADABLE) != 0;
+    if (LUAU_UNLIKELY(unreadable && (classdef->istrait || offset == classdef->initoffset)))
     {
         // Luwu Traits (rfcs/classes/traits.md): the members of a trait that can't be read through it (see luaR_sealclassshape)
         if (classdef->istrait)
@@ -471,6 +473,12 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* c
     }
 
     luaR_checkprivatemember(L, key, classdef, cl, offset);
+}
+
+void luaR_checkobjectread(lua_State* L, const TValue* key, LuauObject* object, const Closure* cl, uint32_t offset)
+{
+    luaR_checkprivateaccess(L, key, object->lclass, cl, offset);
+    luaR_writeerrorigin(L, object);
 }
 
 static bool luaR_isdeclaredin(const LuauClass* classdef, const LuauClass* outer);
@@ -629,8 +637,10 @@ void luaR_checkconstassign(lua_State* L, const TValue* key, const LuauObject* ob
     // deviaze: embedder code isn't allowed to bypass `const` access (unlike private access) because
     // allowing such could lead to UB in future const optimizations.
     // also if you're using `const` just to have embedder-only-assignable fields please just use userdata
+    TValue target;
+    setobjectvalue(L, &target, const_cast<LuauObject*>(object));
     if (!cl || (!isfinal && !luaR_closureisinit(classdef, cl)))
-        luaG_constassignerror(L, key, classdef->name);
+        luaG_constassignerror(L, &target, key);
 
     // `__init` constructs the object in its `self` parameter, which is register 0 of its frame. This
     // holds for a vararg `__init` too: its fixed parameters are moved up, and its frame base moves with
@@ -640,7 +650,7 @@ void luaR_checkconstassign(lua_State* L, const TValue* key, const LuauObject* ob
     bool writesownself = ttisobject(self) && objectvalue(self) == object;
 
     if (!writesownself)
-        luaG_constassignnotselferror(L, key, classdef->name);
+        luaG_constassignnotselferror(L, &target, key);
 }
 
 // Stamps `ownerclass` recursively on function proto `p` and every function proto lexically nested
@@ -4506,11 +4516,31 @@ static void luaR_addnativemethod(lua_State* L, LuauClass* classdef, const char* 
     luaR_addclassmember(L, classdef, luaS_new(L, name), &value, LUAR_NEWMEMBER_CLASSVALUE);
 }
 
+// Adds how code reaches `classdef` to `b`: its outer classes' names, then its member name (`Error.NotFound`)
+static void luaR_addclasspath(luaL_Strbuf* b, const LuauClass* classdef)
+{
+    if (!classdef->outerclass)
+    {
+        luaL_addstring(b, getstr(classdef->name));
+        return;
+    }
+
+    // a class's outer class is set once, by the class it's declared in, so the chain has no cycles
+    luaR_addclasspath(b, classdef->outerclass);
+    luaL_addchar(b, '.');
+    luaL_addstring(b, getstr(classdef->membername));
+}
+
 int luaR_builtinclasstostring(lua_State* L)
 {
     // the class value's metatable only calls it with that class
     LUAU_ASSERT(L->top > L->base && ttisclass(L->base));
-    lua_pushfstring(L, "builtin class %s", getstr(classvalue(L->base)->name));
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a builtin class nested in another prints with its path
+    luaL_Strbuf b;
+    luaL_buffinit(L, &b);
+    luaL_addstring(&b, "builtin class ");
+    luaR_addclasspath(&b, classvalue(L->base));
+    luaL_pushresult(&b);
     return 1;
 }
 
