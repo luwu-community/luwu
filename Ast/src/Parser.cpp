@@ -1448,6 +1448,7 @@ AstStat* Parser::parseStat()
                 {nullptr, 0},
                 /* declared= */ false,
                 /* isTrait= */ true,
+                AstTagKind::None,
                 nullptr,
                 std::nullopt,
                 exportsEnumType
@@ -6720,6 +6721,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
             {nullptr, 0},
             /* declared= */ true,
             isTrait,
+            AstTagKind::None,
             nullptr,
             std::nullopt,
             isEnum
@@ -7191,7 +7193,7 @@ AstStat* Parser::parseClassType(const Location& start, const Location& classKeyw
 {
     nextLexeme(); // type
 
-    AstStat* stat = parseClassStat(start, exported, classKeywordLocation, {nullptr, 0}, /* declared= */ true, isTrait, nullptr, std::nullopt, isEnum);
+    AstStat* stat = parseClassStat(start, exported, classKeywordLocation, {nullptr, 0}, /* declared= */ true, isTrait, AstTagKind::None, nullptr, std::nullopt, isEnum);
     AstStatClass* shape = stat->as<AstStatClass>();
     if (!shape)
         return stat;
