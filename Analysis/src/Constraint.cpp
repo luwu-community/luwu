@@ -219,6 +219,10 @@ std::pair<TypeIds, TypePackIds> Constraint::getMaybeMutatedTypes(const TypeArena
     {
         rci.run(inpc->target);
     }
+    else if (auto dvc = get<DefaultValueConstraint>(*this))
+    {
+        rci.traverse(dvc->resultType);
+    }
 
     return {std::move(types), std::move(typePacks)};
 }
