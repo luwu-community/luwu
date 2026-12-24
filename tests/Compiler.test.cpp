@@ -33,6 +33,7 @@ LUAU_FASTFLAG(LuauIntegerFastcalls)
 LUAU_FASTFLAG(LuauIntegerBufferFastcalls)
 LUAU_FASTFLAG(LuauCompileStringInterpTargetTop)
 LUAU_FASTFLAG(LuwuDeclareStatements)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
 LUAU_FASTFLAG(LuwuNoinlineAttribute)
@@ -14542,6 +14543,26 @@ print(Greeter)
 
 
 print(Greeter)
+)", 2));
+}
+
+TEST_CASE("DeclaredEnumsCompileToNothing")
+{
+    ScopedFastFlag luwuDeclareStatements{FFlag::LuwuDeclareStatements, true};
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+    ScopedFastFlag luwuNestedDeclarations{FFlag::DebugLuwuNestedDeclarations, true};
+
+    CHECK_EQ("\n" + compileFunction0Coverage(R"(
+declare enum Shape
+    class Circle(radius: number) end
+end
+print(Shape.Circle)
+)", 2), "\n" + compileFunction0Coverage(R"(
+
+
+
+print(Shape.Circle)
 )", 2));
 }
 
