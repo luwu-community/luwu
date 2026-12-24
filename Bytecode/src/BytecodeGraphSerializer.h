@@ -596,6 +596,20 @@ struct BytecodeGraphSerializer
             bcb.emitAux(getVmConstInputAux(insn, 3));
             break;
 
+        case LOP_NEWTAG:
+        case LOP_MAKETAG:
+            bcb.emitABC(insn.op, getRegister(insnOp), getRegInput(insn, 0), getRegInput(insn, 1));
+            break;
+
+        case LOP_DECLARETAG:
+        {
+            uint8_t flags = uint8_t(getImmInt(insn, 0));
+            uint8_t fielddefault = flags & LBC_DECLARETAG_DEFAULT ? getRegInput(insn, 2) : 0;
+            bcb.emitABC(LOP_DECLARETAG, getRegister(insnOp), flags, fielddefault);
+            bcb.emitAux(flags & LBC_DECLARETAG_NEW ? getVmConstInputAux(insn, 1) : 0);
+            break;
+        }
+
         case LOP_GETOBJECTMEMBER:
             bcb.emitABC(LOP_GETOBJECTMEMBER, getRegister(insnOp), getRegInput(insn, 0), 0);
             bcb.emitAux(getImmInt(insn, 1));
