@@ -77,6 +77,8 @@ struct MismatchExplanation
     std::vector<std::string> typoProperties;
     // Where the bullets' mismatched properties are declared, said there.
     std::vector<MismatchNote> notes;
+    // What the message says to put around the given value, one entry per choice (`TypeMismatch::Explained::wraps`)
+    std::vector<std::pair<std::string, std::string>> wraps;
 
 
 };
@@ -87,6 +89,18 @@ struct MismatchExplanation
 // reasonings.
 // Luwu (helpful subtyping errors): the name the reader wrote for a type (`type Arg = Flag | Named`), if it has one
 std::optional<std::string> aliasName(TypeId ty);
+
+// The words for the two sides of a mismatch between a builtin type and a declared type of the same name, such as
+// `class string` or `class buffer`. The two would otherwise print the same.
+struct ShadowedBuiltinWording
+{
+    std::string given;
+    std::string wanted;
+};
+
+// nullopt unless one of `given` and `wanted` is declared with the other's builtin name. A declared type from a module
+// other than `currentModule`, the module of the error, is named with its module.
+std::optional<ShadowedBuiltinWording> describeShadowedBuiltin(TypeId given, TypeId wanted, const std::string& currentModule);
 
 std::optional<MismatchExplanation> explainMismatch(
     TypeId given,
