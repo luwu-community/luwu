@@ -126,6 +126,7 @@ inline bool canInvalidateSafeEnv(IrCmd cmd)
     case IrCmd::FALLBACK_PUSH:
     case IrCmd::FALLBACK_POP:
     case IrCmd::OK_TEST:
+    case IrCmd::FALLBACK_SETPOSITIONAL:
         return true;
     default:
         break;
