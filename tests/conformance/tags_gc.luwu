@@ -39,19 +39,22 @@ do
     assert(kept_local.n[1] == "payload" and tostring(class.of(kept_local)) ~= "nil")
 end
 
--- The bytes one call of `fn` allocates, averaged over 1000
-const function allocated_by(fn: (n: number) -> ...unknown): number
-    const calls = 1000
-    for i = 1, 10 do
+const function call_repeatedly(fn: (n: number) -> ...unknown, calls: number)
+    for i = 1, calls do
         fn(i)
     end
+end
+
+-- The bytes one call of `fn` allocates, averaged over 1000. The calls before the measurement let runtime
+-- inlining make its copies first because each copy allocates.
+const function allocated_by(fn: (n: number) -> ...unknown): number
+    const calls = 1000
+    call_repeatedly(fn, 100)
 
     collectgarbage()
     collectgarbage("stop")
     const start = collectgarbage("count")
-    for i = 1, calls do
-        fn(i)
-    end
+    call_repeatedly(fn, calls)
     const kilobytes = collectgarbage("count") - start
     collectgarbage("restart")
     return kilobytes * 1024 / calls

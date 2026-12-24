@@ -7349,6 +7349,7 @@ TEST_CASE("SerializationInlining")
     }
     ScopedFastFlag trust{FFlag::DebugLuwuCompilerTrustsTypeAnnotations, trustsAnnotations};
 
+    luwu_CompileOptions copts = runtimeInliningOptions();
     bool wasEnabled = runtimeInlining;
     runtimeInlining = true;
     runConformance(
@@ -7371,7 +7372,10 @@ TEST_CASE("SerializationInlining")
                 "was_inlined"
             );
             lua_setglobal(L, "was_inlined");
-        }
+        },
+        nullptr,
+        nullptr,
+        &copts
     );
     runtimeInlining = wasEnabled;
 }
