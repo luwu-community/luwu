@@ -31,6 +31,7 @@ LUAU_FASTFLAG(LuauBackedgeHeapCheck)
 LUAU_FASTFLAG(LuauCodegenConstVectorBufferRead)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
+LUAU_FASTFLAG(DebugLuwuProperTailCalls)
 
 #define ensureVectorSize3() \
     if constexpr (LUA_VECTOR_SIZE != 3) \
@@ -1227,6 +1228,8 @@ TEST_CASE_FIXTURE(LoweringFixture, "VectorNamecall")
 {
     ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
     ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
+    // `return a:Abs()` lowers to a TAILCALL with proper tail calls on
+    ScopedFastFlag noTailCalls{FFlag::DebugLuwuProperTailCalls, false};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(

@@ -14208,6 +14208,56 @@ R1: class [argument]
 
 // Compiler B (classes review) end
 
+TEST_CASE("ProperTailCallsInlined")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+    };
+
+    // a callee known to return one value is inlined, like it is without tail calls
+    CHECK_EQ(
+        "\n" + compileFunction(R"(
+local function double(x) return x * 2 end
+local function tail(a) return double(a) end
+)", 1, 2),
+        R"(
+MULK R1 R0 K0 [2]
+RETURN R1 1
+)"
+    );
+
+    // a builtin with one result returns exactly one
+    CHECK_EQ(
+        "\n" + compileFunction("local function tail(a) return math.abs(a) end", 0, 2),
+        R"(
+FASTCALL1 2 R0 L0
+MOVE R2 R0
+GETIMPORT R1 2 [math.abs]
+CALL R1 1 1
+L0: RETURN R1 1
+)"
+    );
+
+    // a callee that returns one value but can't be inlined is still a tail call
+    std::string refused = compileFunction(R"(
+local function pick(...) return (...) end
+local function tail(a) return pick(a) end
+)", 1, 2);
+    CHECK(refused.find("TAILCALL") != std::string::npos);
+
+    // a callee that ends in an unknown tail call isn't inlined
+    std::string forwards = compileFunction(R"(
+local function forward(f) return f() end
+local function tail(f) return forward(f) end
+)", 1, 2);
+    CHECK(forwards.find("TAILCALL") != std::string::npos);
+
+    // a recursive call is still a tail call
+    std::string recursive = compileFunction("local function loop(n) if n == 0 then return 0 end return loop(n - 1) end", 0, 2);
+    CHECK(recursive.find("TAILCALL") != std::string::npos);
+}
+
 TEST_CASE("ProperTailCallsBytecode")
 {
     // Both flags must be true to emit LOP_TAILCALL

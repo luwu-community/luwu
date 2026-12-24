@@ -6417,6 +6417,8 @@ TEST_CASE("LegacyBytecodeLoadsWithMluauAdditions")
     // The mluau-vendored Luau that preceded Luwu emitted LBF_BUFFER_ISFROZEN and LBC_TYPE_SYMNONE under legacy
     // version numbers, so legacy bytecode containing them keeps loading
     ScopedFastFlag isfrozen{FFlag::LuwuBufferIsFrozen, true};
+    // legacy bytecode has no TAILCALL
+    ScopedFastFlag noTailCalls{FFlag::DebugLuwuProperTailCalls, false};
 
     Luau::CompileOptions options;
     options.optimizationLevel = 1;
@@ -6703,6 +6705,78 @@ TEST_CASE("LuwuNoFenv")
         CHECK(lua_pcall(L, 0, 1, 0) == LUA_OK);
         CHECK(lua_istable(L, -1));
         lua_pop(L, 1);
+    }
+}
+
+TEST_CASE("ProperTailCallsInlined")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+    };
+
+    // -O2 compiles the returned calls to `double`, `math.abs`, and `read` without a TAILCALL. `loop` still needs one.
+    std::string source = R"(
+local function double(n)
+    return n * 2
+end
+local function read(get)
+    local value = get()
+    return value
+end
+local function loop(n, kind)
+    if n > 0 then
+        return loop(n - 1, kind)
+    end
+    if kind == "inlined" then
+        return double(21)
+    elseif kind == "builtin" then
+        return math.abs(-7)
+    end
+    local captured = 5
+    local function get()
+        captured += 1
+        return captured
+    end
+    return read(get)
+end
+assert(select("#", loop(0, "inlined")) == 1)
+assert(select("#", loop(0, "builtin")) == 1)
+return loop(1000000, "inlined"), loop(1000000, "builtin"), (loop(1000000, "captured"))
+)";
+
+    for (bool native : {false, true})
+    {
+        if (native && !luau_codegen_supported())
+            continue;
+
+        for (int optimizationLevel : {0, 1, 2})
+        {
+            CAPTURE(native);
+            CAPTURE(optimizationLevel);
+
+            StateRef globalState(luaL_newstate(), lua_close);
+            lua_State* L = globalState.get();
+            if (native)
+                luau_codegen_create(L);
+            luaL_openlibs(L);
+
+            lua_CompileOptions options = {};
+            options.optimizationLevel = optimizationLevel;
+            size_t bytecodeSize = 0;
+            char* bytecode = luau_compile(source.data(), source.size(), &options, &bytecodeSize);
+            REQUIRE(bytecode);
+            int loadResult = luau_load(L, "=tail_inline", bytecode, bytecodeSize, 0);
+            free(bytecode);
+            REQUIRE(loadResult == 0);
+            if (native)
+                luau_codegen_compile(L, -1);
+
+            REQUIRE(lua_pcall(L, 0, 3, 0) == LUA_OK);
+            CHECK(lua_tonumber(L, -3) == 42);
+            CHECK(lua_tonumber(L, -2) == 7);
+            CHECK(lua_tonumber(L, -1) == 6);
+        }
     }
 }
 

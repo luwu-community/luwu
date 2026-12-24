@@ -974,6 +974,7 @@ struct Compiler
         {
             bytecode.emitABC(LOP_TAILCALL, regs, uint8_t(expr->args.size + 1), 0);
             bytecode.emitABC(LOP_RETURN, regs, 0, 0);
+            tailCallEmitted = true;
         }
         else
         {
@@ -3291,6 +3292,8 @@ struct Compiler
         return true;
     }
 
+    // Luwu: with `tailCall`, a call that isn't inlined or answered by a builtin compiles to a TAILCALL and its RETURN, and
+    // sets `tailCallEmitted`. After any other call the caller has to return the results at `target`.
     void compileExprCall(AstExprCall* expr, uint8_t target, uint8_t targetCount, bool targetTop = false, bool multRet = false, bool tailCall = false)
     {
         LUAU_ASSERT(targetCount < 255);
@@ -3299,7 +3302,7 @@ struct Compiler
         setDebugLine(expr); // normally compileExpr sets up line info, but compileExprCall can be called directly
 
         // try inlining the function
-        if (options.optimizationLevel >= 2 && !expr->self && !tailCall)
+        if (options.optimizationLevel >= 2 && !expr->self)
         {
             AstExprFunction* func = getFunctionExpr(expr->func);
             Function* fi = func ? functions.find(func) : nullptr;
@@ -3338,7 +3341,7 @@ struct Compiler
 
         // Luwu Classes (rfcs/classes): inline `obj:method()` calls whose receiver class is
         // statically known and whose body can be inlined here (see tryResolveMethodCall).
-        if (options.optimizationLevel >= 2 && expr->self && FFlag::LuwuClasses && !tailCall)
+        if (options.optimizationLevel >= 2 && expr->self && FFlag::LuwuClasses)
         {
             if (AstExprFunction* mfunc = tryResolveMethodCall(expr))
             {
@@ -3377,6 +3380,10 @@ struct Compiler
             if (const int* id = builtins.find(expr); id && *id != LBF_NONE)
                 bfid = *id;
         }
+
+        // A tail call to a builtin saves no stack frame. An ordinary call tells native code how many results to expect.
+        if (bfid >= 0 && !multRet)
+            tailCall = false;
 
         if (bfid >= 0 && bytecode.needsDebugRemarks())
         {
@@ -3527,6 +3534,7 @@ struct Compiler
         {
             bytecode.emitABC(LOP_TAILCALL, regs, multCall ? 0 : uint8_t(expr->self + expr->args.size + 1), 0);
             bytecode.emitABC(LOP_RETURN, regs, 0, 0);
+            tailCallEmitted = true;
         }
         else
         {
@@ -6373,10 +6381,26 @@ struct Compiler
         if (FFlag::LuwuNoFenv && FFlag::DebugLuwuProperTailCalls && stat->list.size == 1 && stat->list.data[0]->is<AstExprCall>() &&
             !isConstant(stat->list.data[0]) && inlineFrames.empty())
         {
-            hasMultiRet = true;
+            AstExprCall* call = stat->list.data[0]->as<AstExprCall>();
             RegScope rs(this);
-            uint8_t target = regTop;
-            compileExprCall(stat->list.data[0]->as<AstExprCall>(), target, /* targetCount= */ 0, /* targetTop= */ true, /* multRet= */ true, /* tailCall= */ true);
+
+            // Asking for exactly one result lets the call be inlined. That never makes a recursive tail call grow the stack:
+            // a function known to return one value only tail calls functions compiled before it.
+            bool multRet = isExprMultRet(call);
+            uint8_t targetCount = multRet ? 0 : 1;
+            uint8_t target = multRet ? regTop : allocReg(stat, 1u);
+
+            tailCallEmitted = false;
+            compileExprCall(call, target, targetCount, /* targetTop= */ true, multRet, /* tailCall= */ true);
+
+            if (multRet || tailCallEmitted)
+                hasMultiRet = true;
+
+            if (!tailCallEmitted)
+            {
+                closeLocals(0);
+                bytecode.emitABC(LOP_RETURN, target, multRet ? 0 : 2, 0);
+            }
             return;
         }
 
@@ -8399,6 +8423,8 @@ struct Compiler
     size_t argCount = 0;
     bool hasLoops = false;
     bool hasMultiRet = false;
+    // Luwu: whether the last call compiled with `tailCall` became a TAILCALL (DebugLuwuProperTailCalls)
+    bool tailCallEmitted = false;
     AstExprFunction* currentFunction = nullptr;
 
     size_t blockDepth = 0;
