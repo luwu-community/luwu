@@ -652,6 +652,32 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "udtf_negation_methods_work")
     CHECK(toString(tm->givenType) == "~string");
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "udtf_negation_of_a_union_holding_a_function_or_table")
+{
+    ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        type function tf()
+            return types.intersectionof(types.negationof(types.unionof(types.newfunction(), types.string)))
+        end
+
+        type function nested()
+            local inner = types.intersectionof(types.newtable(), types.string)
+            return types.negationof(types.unionof(inner, types.number))
+        end
+
+        local x: tf<> = nil :: any
+        local y: nested<> = nil :: any
+    )");
+
+    std::string errors;
+    for (const TypeError& error : result.errors)
+        errors += toString(error) + "\n";
+
+    CHECK(errors.find("cannot perform negation on `union` type that holds `function` type") != std::string::npos);
+    CHECK(errors.find("cannot perform negation on `union` type that holds `table` type") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(ExternTypeFixture, "udtf_negation_inner")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
