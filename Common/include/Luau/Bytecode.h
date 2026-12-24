@@ -65,6 +65,7 @@
 // then the version 12 layout above (per-proto size prefix, feedback vector, inlining cost).
 //
 // Version 1: Baseline. Everything legacy version 12 has.
+// Version 2: Adds the calls the compiler inlined and which instructions came from each, after the inlining cost of a proto.
 //
 // Version 200 (WIP, like upstream's 100): in-progress format changes, emitted while their feature flags are on.
 // Moves into the next released version when the feature ships.
@@ -770,6 +771,13 @@ enum LuauOpcode
     // C: register holding the value
     LOP_MAKETAG,
 
+    // GETCLOSUREUPVAL: load an upvalue of the closure in a register. Runtime inlining replaces an inlined function's GETUPVAL with it.
+    // The compiler never emits it. The VM asserts that B holds a closure with an upvalue at C. A CMPPROTO before it checked the closure.
+    // A: target register
+    // B: register holding the closure
+    // C: upvalue index
+    LOP_GETCLOSUREUPVAL,
+
     // Enum entry for number of opcodes, not a valid opcode by itself!
     LOP__COUNT
 };
@@ -896,8 +904,8 @@ enum LuwuBytecodeTag
     LWBC_MAGIC = 0xff,
     // Released Luwu versions the runtime loads; the compiler emits TARGET
     LWBC_VERSION_MIN = 1,
-    LWBC_VERSION_MAX = 1,
-    LWBC_VERSION_TARGET = 1,
+    LWBC_VERSION_MAX = 2,
+    LWBC_VERSION_TARGET = 2,
     // In-progress format changes, emitted while their feature flags are on
     LWBC_VERSION_WIP = 200,
     // LWBC_MAGIC, the Luwu version and the type encoding version
@@ -1403,6 +1411,10 @@ enum LuauProtoFlag
     LPF_NATIVE_FUNCTION = 1 << 2,
     // function can be inlined
     LPF_INLINABLE = 1 << 3,
+    // function that reads upvalues and can be inlined only by runtime inlining
+    LPF_INLINABLE_WITH_UPVALUES = 1 << 5,
+    // inlinable function marked `@[inline(reason)]`: runtime inlining allows it a larger size
+    LPF_INLINE_ENCOURAGED = 1 << 6,
     // Luwu Classes (rfcs/classes): a function only the VM calls, such as a class's `__defaults` or `__implements`. The
     // debug library never hands it out (lua_getinfo), since its code trusts what construction passes it. Set by the
     // VM when the class registers it; never serialized.
