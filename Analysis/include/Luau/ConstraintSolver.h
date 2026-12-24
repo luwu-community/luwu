@@ -7,6 +7,7 @@
 #include "Luau/ConstraintSet.h"
 #include "Luau/DataFlowGraph.h"
 #include "Luau/DenseHash.h"
+#include "Luau/InsertionOrderedMap.h"
 #include "Luau/Error.h"
 #include "Luau/Location.h"
 #include "Luau/Module.h"
@@ -144,7 +145,8 @@ struct ConstraintSolver
     DcrLogger* logger;
     TypeCheckLimits limits;
 
-    DenseHashMap<TypeId, const Constraint*> typeFunctionsToFinalize{nullptr};
+    // Luwu: keeps insertion order. Upstream finalizes them in an order that depends on the addresses of the types.
+    InsertionOrderedMap<TypeId, const Constraint*> typeFunctionsToFinalize;
 
     // Luwu: a return pack dispatchInferredReturn made, by the pack.
     struct InferredReturn
