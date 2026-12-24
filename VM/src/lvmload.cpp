@@ -837,6 +837,10 @@ static int loadsafe(
                 // Luwu Traits (rfcs/classes/traits.md): read by luaR_sealclassshape below
                 lco->istrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
                 lco->traitspending = (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS) != 0;
+                // Luwu Enums (rfcs/nested-declarations.md): read by luaR_collecttraits
+                lco->isenum = (shapeFlags & LBC_CLASSSHAPE_ENUM) != 0;
+                lco->issealed = (shapeFlags & LBC_CLASSSHAPE_SEALED) != 0;
+                lco->isvariant = (shapeFlags & LBC_CLASSSHAPE_VARIANT) != 0;
 
                 // Luwu Destructuring (rfcs/destructuring.md): only a primary constructor's parameters have positions
                 LUAU_ASSERT(hasPrimaryInit || numPositional == 0);
