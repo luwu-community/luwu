@@ -8054,12 +8054,15 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIfElse* ifEls
     }
     else
     {
+        ScopePtr condScope = childScope(ifElse->condition, scope);
         refinement = [&]()
         {
             InConditionalContext flipper{&typeContext};
-            ScopePtr condScope = childScope(ifElse->condition, scope);
             return check(condScope, ifElse->condition).refinement;
         }();
+
+        // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): a `do` in the condition can assign, and it always runs
+        scope->inheritAssignments(condScope);
 
         thenScope = childScope(ifElse->trueExpr, scope);
         applyRefinements(thenScope, ifElse->trueExpr->location, refinement);
@@ -8635,6 +8638,9 @@ std::tuple<TypeId, TypeId, RefinementId> ConstraintGenerator::checkBinary(
         ScopePtr rightScope = childScope(right, scope);
         applyRefinements(rightScope, right->location, leftRefinement);
         auto [rightType, rightRefinement] = check(rightScope, right, expectedType);
+        // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): the code after reads what a `do` in the right side assigned
+        if (dfg->isAssigningRightSide(right))
+            scope->inheritAssignments(rightScope);
 
         // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): `x and break` only completes when `x` is falsy
         if (asLeave(right))
@@ -8654,6 +8660,9 @@ std::tuple<TypeId, TypeId, RefinementId> ConstraintGenerator::checkBinary(
         ScopePtr rightScope = childScope(right, scope);
         applyRefinements(rightScope, right->location, refinementArena.negation(leftRefinement));
         auto [rightType, rightRefinement] = check(rightScope, right, expectedType);
+        // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): the code after reads what a `do` in the right side assigned
+        if (dfg->isAssigningRightSide(right))
+            scope->inheritAssignments(rightScope);
 
         // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): `x or return` only has a value when `x` is truthy
         if (asLeave(right))

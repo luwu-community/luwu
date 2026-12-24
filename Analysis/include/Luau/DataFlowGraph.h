@@ -56,6 +56,10 @@ struct DataFlowGraph
     // instead of `callNeverReturns` so that it decides every call the way the graph did.
     bool callNeverReturns(const AstExprCall* call) const;
 
+    // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): whether `right` is the right side of an `and` or `or` and holds a
+    // `do` that assigns, so the code after it reads the join of running it and not
+    bool isAssigningRightSide(const AstExpr* right) const;
+
 private:
     DataFlowGraph(NotNull<DefArena> defArena, NotNull<RefinementKeyArena> keyArena);
 
@@ -77,6 +81,9 @@ private:
 
     DenseHashMap<const AstExpr*, const RefinementKey*> astRefinementKeys{nullptr};
     DenseHashMap<const AstLocal*, const RefinementKey*> ifBindingRefinementKeys{nullptr};
+
+    // The expressions `isAssigningRightSide` is true for
+    DenseHashSet<const AstExpr*> assigningRightSides{nullptr};
 
     // Luwu never-returning calls: the calls found from declared types, owned by the module. Null when the graph was
     // built without them, which leaves only `error` and `assert(false)`.
@@ -213,6 +220,9 @@ private:
     std::vector<OpenTry> openTries;
 
     void recordTryAssignment(Symbol symbol, DefId assigned);
+
+    // How many `do` expressions have been visited, which says whether an expression held one
+    size_t doCount = 0;
 
     void join(DfgScope* p, DfgScope* a, DfgScope* b, OuterDefCache* outerDefs = nullptr);
     void joinBindings(DfgScope* p, const DfgScope& a, const DfgScope& b, OuterDefCache* outerDefs);

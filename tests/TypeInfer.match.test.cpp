@@ -1211,6 +1211,95 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "syntax_errors_carry_their_quick_fixes")
     CHECK_EQ(error->fixes[0].replacement, "foo ");
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): every arm that tests a field of the subject adds a level to the
+// subject's type in the arms after it
+TEST_CASE_FIXTURE(ClassesFixture, "many_match_arms_that_test_a_field_of_the_subject")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuClasses, true},
+    };
+
+    constexpr int kArmCount = 600;
+
+    std::string source = "class C(public x: any) end\nlocal function f(v: C)\n";
+
+    source += "local label = match v\n";
+    for (int i = 0; i < kArmCount; ++i)
+        source += "    case is C when v.x == " + std::to_string(i) + " then v.x\n";
+    source += "    else 0\n";
+
+    source += "match v\n";
+    for (int i = 0; i < kArmCount; ++i)
+        source += "case is C when v.x == " + std::to_string(i) + " then print(v.x)\n";
+    source += "else\n    local wrong: nil = v\nend\nend\n";
+
+    CheckResult result = check(source);
+
+    // The one error shows that `v` is still a `C` after every arm
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    const TypeMismatch* mismatch = get<TypeMismatch>(result.errors[0]);
+    REQUIRE(mismatch);
+    CHECK_EQ("C", toString(mismatch->givenType));
+}
+
+#if !defined(_WIN32)
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match` can have more arms than the type checker could
+// visit by recursing once per arm. The small stack makes a few thousand arms enough to show it.
+TEST_CASE_FIXTURE(BuiltinsFixture, "many_match_arms_dont_overflow_the_stack")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+    };
+
+    constexpr int kArmCount = 8000;
+    constexpr size_t kStackSize = 512 * 1024;
+
+    std::string source = "local function g() return false end\nlocal function f() return 1 end\n";
+
+    source += "local label = match f()\n";
+    for (int i = 0; i < kArmCount; ++i)
+        source += "    when g() then 1\n";
+    source += "    else 0\n";
+
+    source += "match f()\n";
+    for (int i = 0; i < kArmCount; ++i)
+        source += "when g() then g()\n";
+    source += "else g()\nend\n";
+
+    // Built here so that the thread only checks
+    getFrontend();
+
+    struct Job
+    {
+        BuiltinsFixture* fixture;
+        const std::string* source;
+        CheckResult result;
+    };
+    Job job{this, &source, {}};
+
+    pthread_attr_t attributes;
+    REQUIRE_EQ(pthread_attr_init(&attributes), 0);
+    REQUIRE_EQ(pthread_attr_setstacksize(&attributes, kStackSize), 0);
+
+    auto run = [](void* data) -> void*
+    {
+        Job* job = static_cast<Job*>(data);
+        job->result = job->fixture->check(*job->source);
+        return nullptr;
+    };
+
+    pthread_t thread;
+    REQUIRE_EQ(pthread_create(&thread, &attributes, run, &job), 0);
+    REQUIRE_EQ(pthread_join(thread, nullptr), 0);
+    pthread_attr_destroy(&attributes);
+
+    LUAU_REQUIRE_NO_ERRORS(job.result);
+}
+#endif
+
 TEST_CASE_FIXTURE(ClassesFixture, "typing_type_test_patterns")
 {
     ScopedFastFlag sffs[] = {
@@ -1780,6 +1869,82 @@ TEST_CASE_FIXTURE(ClassesFixture, "typing_tested_bindings")
     checkTypewriting(*this, before, "local v = get()\nif v is Cat { name is \"Taz\" | \"Nanuk\" } then\n    print(name)\nend", kTypewriterAfter);
 }
 
+
+// Luwu Tags (rfcs/tags.md): `is` narrows to the tags a declaration makes. A failed one rules them out, unless the tag is
+// declared in a function: the value can be another call's tag.
+TEST_CASE_FIXTURE(BuiltinsFixture, "patterns_narrow_tags")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    CheckResult result = check(R"(
+        tag Top(v: number)
+        tag Other
+        local function outside(value: Top | Other)
+            if value is Top then
+                local yes = value
+            else
+                local no = value
+            end
+            if value is Other then
+                return
+            end
+            local rest = value
+        end
+        local function inside()
+            tag In(v: number)
+            tag Rest
+            return function(value: In | Rest)
+                if value is In then
+                    local yes = value
+                else
+                    local no = value
+                end
+                if value is Rest then
+                    return
+                end
+                local rest = value
+            end
+        end
+        local five = Top(5)
+        local function values(value: Top | Other, kind: tag)
+            if value is five then
+                local yes = value
+            else
+                local no = value
+            end
+            if value is not kind then
+                local no = value
+            end
+            return match value
+                case is Top(inner) then inner
+                else "other"
+        end
+        local given = values(five, Top)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Top", toString(requireTypeAtPosition({5, 28})));
+    CHECK_EQ("Other", toString(requireTypeAtPosition({7, 27})));
+    CHECK_EQ("Top", toString(requireTypeAtPosition({12, 25})));
+    CHECK_EQ("In", toString(requireTypeAtPosition({19, 32})));
+    CHECK_EQ("In | Rest", toString(requireTypeAtPosition({21, 31})));
+    CHECK_EQ("In | Rest", toString(requireTypeAtPosition({26, 29})));
+    CHECK_EQ("Top", toString(requireTypeAtPosition({32, 28})));
+    CHECK_EQ("Other | Top", toString(requireTypeAtPosition({34, 27})));
+    CHECK_EQ("Other | Top", toString(requireTypeAtPosition({37, 27})));
+    CHECK_EQ("number | string", toString(requireType("given")));
+}
+
+
 // Luwu try expressions: `try` takes the whole type test after it, so its pattern can't bind; the one error says to put
 // the `try` in parentheses, and the names it would have bound report nothing more
 TEST_CASE_FIXTURE(BuiltinsFixture, "try_around_a_type_test_asks_for_parentheses")
@@ -1969,134 +2134,5 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "options_and_results_destructure_by_position"
     CHECK_EQ(toString(requireType("failure")), "string");
 }
 
-#if !defined(_WIN32)
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match` can have more arms than the type checker could
-// visit by recursing once per arm. The small stack makes a few thousand arms enough to show it.
-TEST_CASE_FIXTURE(BuiltinsFixture, "many_match_arms_dont_overflow_the_stack")
-{
-    ScopedFastFlag sffs[] = {
-        {FFlag::DebugLuwuMatchExpressions, true},
-        {FFlag::LuwuIfLocal, true},
-    };
-
-    constexpr int kArmCount = 8000;
-    constexpr size_t kStackSize = 512 * 1024;
-
-    std::string source = "local function g() return false end\nlocal function f() return 1 end\n";
-
-    source += "local label = match f()\n";
-    for (int i = 0; i < kArmCount; ++i)
-        source += "    when g() then 1\n";
-    source += "    else 0\n";
-
-    source += "match f()\n";
-    for (int i = 0; i < kArmCount; ++i)
-        source += "when g() then g()\n";
-    source += "else g()\nend\n";
-
-    // Built here so that the thread only checks
-    getFrontend();
-
-    struct Job
-    {
-        BuiltinsFixture* fixture;
-        const std::string* source;
-        CheckResult result;
-    };
-    Job job{this, &source, {}};
-
-    pthread_attr_t attributes;
-    REQUIRE_EQ(pthread_attr_init(&attributes), 0);
-    REQUIRE_EQ(pthread_attr_setstacksize(&attributes, kStackSize), 0);
-
-    auto run = [](void* data) -> void*
-    {
-        Job* job = static_cast<Job*>(data);
-        job->result = job->fixture->check(*job->source);
-        return nullptr;
-    };
-
-    pthread_t thread;
-    REQUIRE_EQ(pthread_create(&thread, &attributes, run, &job), 0);
-    REQUIRE_EQ(pthread_join(thread, nullptr), 0);
-    pthread_attr_destroy(&attributes);
-
-    LUAU_REQUIRE_NO_ERRORS(job.result);
-}
-#endif
-
-// Luwu Tags (rfcs/tags.md): `is` narrows to the tags a declaration makes. A failed one rules them out, unless the tag is
-// declared in a function: the value can be another call's tag.
-TEST_CASE_FIXTURE(BuiltinsFixture, "patterns_narrow_tags")
-{
-    ScopedFastFlag sffs[] = {
-        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
-        {FFlag::DebugLuwuMatchExpressions, true},
-        {FFlag::LuwuIfLocal, true},
-        {FFlag::LuwuDoExpr, true},
-        {FFlag::LuwuClasses, true},
-        {FFlag::LuwuTraits, true},
-        {FFlag::LuwuDestructuring, true},
-        {FFlag::DebugLuwuTags, true},
-    };
-
-    CheckResult result = check(R"(
-        tag Top(v: number)
-        tag Other
-        local function outside(value: Top | Other)
-            if value is Top then
-                local yes = value
-            else
-                local no = value
-            end
-            if value is Other then
-                return
-            end
-            local rest = value
-        end
-        local function inside()
-            tag In(v: number)
-            tag Rest
-            return function(value: In | Rest)
-                if value is In then
-                    local yes = value
-                else
-                    local no = value
-                end
-                if value is Rest then
-                    return
-                end
-                local rest = value
-            end
-        end
-        local five = Top(5)
-        local function values(value: Top | Other, kind: tag)
-            if value is five then
-                local yes = value
-            else
-                local no = value
-            end
-            if value is not kind then
-                local no = value
-            end
-            return match value
-                case is Top(inner) then inner
-                else "other"
-        end
-        local given = values(five, Top)
-    )");
-
-    LUAU_REQUIRE_NO_ERRORS(result);
-    CHECK_EQ("Top", toString(requireTypeAtPosition({5, 28})));
-    CHECK_EQ("Other", toString(requireTypeAtPosition({7, 27})));
-    CHECK_EQ("Top", toString(requireTypeAtPosition({12, 25})));
-    CHECK_EQ("In", toString(requireTypeAtPosition({19, 32})));
-    CHECK_EQ("In | Rest", toString(requireTypeAtPosition({21, 31})));
-    CHECK_EQ("In | Rest", toString(requireTypeAtPosition({26, 29})));
-    CHECK_EQ("Top", toString(requireTypeAtPosition({32, 28})));
-    CHECK_EQ("Other | Top", toString(requireTypeAtPosition({34, 27})));
-    CHECK_EQ("Other | Top", toString(requireTypeAtPosition({37, 27})));
-    CHECK_EQ("number | string", toString(requireType("given")));
-}
 
 TEST_SUITE_END();
