@@ -143,7 +143,7 @@ Rows without notes are marked `**Status**: Implemented` in luau-lang/rfcs as of 
 | [Type ascriptions](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-type-ascription.md) | 2021-05-03 | |
 | [Typed variadics](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-typed-variadics.md) | 2021-05-03 | |
 
-## Backported from upstream (47)
+## Backported from upstream (48)
 
 Upstream changes from after 0.730 that Luwu ported ahead of a sync, mostly performance fixes with no RFC. "Luwu FFlag" is
 the flag that gates the port here: upstream's name where it was kept, or none where the port is always on. Ports Luwu
@@ -187,6 +187,7 @@ runs without a flag still name upstream's flag, so a later sync can find what it
 | Dead store elimination tracks tag invalidation | 0.744 | `LuauCodegenDseTrackTagInvalidation` | none | A tag guard on a load from before a store told dead store elimination the register's tag, which the store had changed. |
 | Native code unwind info registers on older macOS | 0.744 | none | none | Luwu registered native code's unwind info in the format of GCC's unwinder when `__unw_add_dynamic_fde` was missing. Older macOS versions use LLVM's unwinder without exposing that function. A C++ exception thrown through native code there could fail to unwind. |
 | A64 left rotates by their own value | 0.744 | `LuauCodegenA64BitlrotateSelf` | none | Native code for `bit32.lrotate(y, y)` negated the rotation amount in the register that also held the value to rotate. It rotated the negated number. |
+| A64 reloads of far constants | 0.744 | `LuauCodegenA64ReloadLargeConstOffset` | none | Native code that reloaded a constant far into a function's constant table had no address for it. It read the native stack instead, or failed an assert in builds with asserts. |
 | `MARK_USED` and `MARK_DEAD` liveness | 0.745 | `LuauCodegenMarkUsed` | none | Dead store elimination removed a store a VM exit needed after a register was marked dead, and cloned blocks dropped the marks. |
 | `CMP_ANY` has side effects | 0.745 | `LuauCodegenCmpAnySideEffecting` | none | A comparison whose result nothing used was removed, so its `__eq` or `__lt` never ran and its error was never raised. |
 | X64 memory operands check for writes in between | 0.746 | `LuauCodegenX64ConflictCheck` | none | A load folded into a later instruction read the register after another instruction had written it. |
