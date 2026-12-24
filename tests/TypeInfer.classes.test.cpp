@@ -7077,6 +7077,18 @@ TEST_CASE_FIXTURE(ClassesFixture, "class_named_like_a_type_alias")
     CHECK_EQ(2, duplicates);
 }
 
+// Luwu Classes (rfcs/classes): the refused base stays in the syntax tree, so every pass that visits it has to know its defs
+TEST_CASE_FIXTURE(ClassesFixture, "class_that_extends_an_assigned_global")
+{
+    for (const char* base : {"m", "m.Base", "m[1]"})
+    {
+        CAPTURE(base);
+        CheckResult result = check(std::string("m = {}\nclass A extends ") + base + "\nend");
+        REQUIRE(!result.errors.empty());
+        CHECK(get<SyntaxError>(result.errors[0]));
+    }
+}
+
 // Luwu Classes (rfcs/classes): a private `__tostring` can't be read by name outside its class, like any private member
 TEST_CASE_FIXTURE(ClassesFixture, "private_metamethods_are_private_members")
 {
