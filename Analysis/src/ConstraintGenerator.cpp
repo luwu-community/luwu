@@ -3707,6 +3707,13 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatDeclareExte
     if (bindingIt == bindings.end())
         return ControlFlow::None;
 
+    // Luwu: a duplicate definition was given no scope. The binding with its name belongs to the first definition, which can be
+    // a type alias with other type parameters, so there is nothing for this one to fill in. Upstream replaces the first
+    // definition's type.
+    bool externTypesHaveScopes = FFlag::LuwuExternTypeUseDefinitionScope || FFlag::LuwuGenericNominals;
+    if (externTypesHaveScopes && !astExternTypeDefiningScopes.contains(declaredExternType))
+        return ControlFlow::None;
+
     std::optional<TypeId> superTy = std::make_optional(builtinTypes->externType);
     if (declaredExternType->superName)
     {

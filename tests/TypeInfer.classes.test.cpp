@@ -7089,6 +7089,32 @@ TEST_CASE_FIXTURE(ClassesFixture, "class_that_extends_an_assigned_global")
     }
 }
 
+// Luwu Declare Statements (rfcs/declare-statements.md): the extern type is a duplicate, and the alias keeps its type
+TEST_CASE_FIXTURE(ClassesFixture, "generic_extern_type_named_like_a_type_alias")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        type List = number
+        declare extern type List<T> with
+            first: T
+        end
+        local size: List = 1
+    )");
+
+    size_t duplicates = 0;
+    for (const TypeError& error : result.errors)
+    {
+        CHECK(!get<TypeMismatch>(error));
+        if (get<DuplicateTypeDefinition>(error))
+            duplicates++;
+    }
+    CHECK_EQ(1, duplicates);
+}
+
 // Luwu Classes (rfcs/classes): a private `__tostring` can't be read by name outside its class, like any private member
 TEST_CASE_FIXTURE(ClassesFixture, "private_metamethods_are_private_members")
 {
