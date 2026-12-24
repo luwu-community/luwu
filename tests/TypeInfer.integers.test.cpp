@@ -768,4 +768,23 @@ TEST_CASE_FIXTURE(IntegersFixture, "typing_integer_patterns")
     checkTypewriting(*this, before, "local c = n is not integer.dynamic", after);
 }
 
+TEST_CASE_FIXTURE(IntegersFixture, "a_declared_type_named_after_a_mode_is_told_apart_from_it")
+{
+    CheckResult result = check(R"(
+        --!strict
+        class i32 end
+        const n: i32 = 5i32
+        const m: integer.i32 = i32()
+        const record: { a: i32 } = { a = 5i32 }
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    for (const TypeError& error : result.errors)
+    {
+        const std::string message = toString(error);
+        CHECK_MESSAGE(message.find("the 'i32' defined on line 3") != std::string::npos, message);
+        CHECK_MESSAGE(message.find("an integer of mode 'i32'") != std::string::npos, message);
+    }
+}
+
 TEST_SUITE_END();
