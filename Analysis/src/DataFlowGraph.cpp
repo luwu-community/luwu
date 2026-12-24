@@ -1026,6 +1026,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatTypeAlias* t)
     visitGenerics(t->generics);
     visitGenericPacks(t->genericPacks);
     visitType(t->type);
+    visitErrorHint(t->errorHint);
 
     return ControlFlow::None;
 }
@@ -1067,6 +1068,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatDeclareFunction* d)
     visitGenericPacks(d->genericPacks);
     visitTypeList(d->params);
     visitTypePack(d->retTypes);
+    visitErrorHint(d->errorHint);
 
     return ControlFlow::None;
 }
@@ -1312,6 +1314,8 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExpr* e)
             return visitExpr(p->checked);
         else if (auto c = e->as<AstExprTableComprehension>())
             return visitExpr(c);
+        else if (auto t = e->as<AstExprTry>())
+            return visitExpr(t);
         else if (auto error = e->as<AstExprError>())
             return visitExpr(error);
         else
@@ -1517,6 +1521,7 @@ DataFlowResult DataFlowGraphBuilder::visitFunction(AstExprFunction* f, NotNull<D
 
     if (f->returnAnnotation)
         visitTypePack(f->returnAnnotation);
+    visitErrorHint(f->errorHint);
 
     // Luwu user-defined refinements: `@[truthy(param, Type)]`'s type is resolved in the signature like the return
     // annotation, and an expression in it (a `typeof(...)`) needs a def like one there
@@ -1818,6 +1823,13 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatGive* g)
     return ControlFlow::Returns;
 }
 
+DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprTry* t)
+{
+    visitExpr(t->expr);
+
+    return {defArena->freshCell(Symbol{}, t->location), nullptr};
+}
+
 DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprInterpString* i)
 {
     for (AstExpr* e : i->expressions)
@@ -2008,6 +2020,15 @@ void DataFlowGraphBuilder::visitType(AstTypeFunction* f)
     visitGenericPacks(f->genericPacks);
     visitTypeList(f->argTypes);
     visitTypePack(f->returnTypes);
+    visitErrorHint(f->errorHint);
+}
+
+// Luwu try expressions: the `! E` after a return type is resolved like the return type, and a `typeof(...)` in it needs
+// a def like one there
+void DataFlowGraphBuilder::visitErrorHint(AstType* errorHint)
+{
+    if (errorHint)
+        visitType(errorHint);
 }
 
 void DataFlowGraphBuilder::visitType(AstTypeTypeof* t)
