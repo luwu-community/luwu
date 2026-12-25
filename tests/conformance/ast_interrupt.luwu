@@ -68,7 +68,7 @@ end
 -- a node in two places is printed in both
 do
     const sums = shared(3)
-    -- the sum on the right of each `+` keeps its own parentheses
+    -- each `+` prints the sum on its right in parentheses
     assert(sums[1]:source() == "4 + 1 + (4 + 1) + (4 + 1 + (4 + 1)) + (4 + 1 + (4 + 1) + (4 + 1 + (4 + 1)))")
 end
 

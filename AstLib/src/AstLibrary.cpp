@@ -2772,7 +2772,7 @@ struct Printer
 
     // The edits for the operands of `chain`, a CompareChain, whose separators are its read-only operators. Operands
     // replaced one for one are written where they were. Returns false when operands were only removed from the ends,
-    // which the edits for any list do.
+    // for the edits that any list gets to apply.
     bool chainedits(
         LuauObject* chain,
         const std::vector<TValue>& original,
@@ -4417,7 +4417,7 @@ struct Rebinder
         }
     }
 
-    // The new parse's Group around the object `old`, where printing added parentheses to keep an operand whole, or NULL
+    // The Group that the new parse has around the object `old` because printing added parentheses there, or NULL
     LuauObject* addedgroup(const TValue* old, const TValue* parsed)
     {
         LuauClass* groupclass = classof(library, kClass_Group);
@@ -4425,7 +4425,7 @@ struct Rebinder
         return added ? objectvalue(parsed) : nullptr;
     }
 
-    // Moves `operand` onto the new parse inside `group`, which takes its place in `holder`, and returns the Group
+    // Moves `operand` onto the new parse inside `group`, puts the Group in `holder` in place of `operand` and returns it
     TValue wrap(
         const TValue operand,
         LuauObject* group,

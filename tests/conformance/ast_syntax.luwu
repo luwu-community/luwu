@@ -1298,7 +1298,7 @@ do
     assert(nested_at(block.body:at(1).declaration, 1).name == "Inner")
 end
 
--- replacing a comparison chain's operands keeps its operators
+-- an operand of a comparison chain can be replaced without changing the operators
 do
     const function chained(): (ast.Document, ast.CompareChain)
         const doc = ast.parse("local r = a < b <= c\n"):expect("parses")
@@ -1334,7 +1334,7 @@ do
     assert(ended:source() == "local r = a < b\n")
 end
 
--- removing a declared function takes its attributes along
+-- the node of a declared function can be removed together with the attributes
 do
     const doc = ast.parse("@deprecated\ndeclare function f(a: number)\nlocal x = 1\n"):expect("parses")
     const declared = doc.root.body:at(1)
@@ -1344,7 +1344,7 @@ do
     doc:update()
 end
 
--- a new operand gets parentheses when its place needs them
+-- a replaced operand is printed in parentheses where the precedence around it calls for a pair
 do
     const function replaced(source: string, field: string, value: string): string
         const doc = ast.parse(`local r = {source}`):expect("parses")
