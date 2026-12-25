@@ -396,22 +396,42 @@ static int pushLoadError(lua_State* L, const char* chunkname, const char* fmt, .
     return 1;
 }
 
-// Luwu table presizing: gives `p` one TableSite per NEWTABLE instruction, in code order, so luaH_newatsite can size each
-// one's tables from what the last of them grew to. Fills `sites` with their pcs when it isn't NULL, and returns how many.
+// Luwu table presizing: lists the NEWTABLE instructions of `p` that make an empty table, in code order, for
+// luaH_newatsite. Fills `sites` when it isn't NULL, and returns how many there are.
+// Spare array slots change the length `#` finds in a table with a nil in the middle. `{ 1, x, 3 }` and `{ ... }` start at
+// the size of their list for that reason.
 static int findtablesites(Proto* p, TableSite* sites)
 {
     int count = 0;
+    int lastsite[256]; // the last site that wrote each register, or -1
+    memset(lastsite, -1, sizeof(lastsite));
+
     for (int pc = 0; pc < p->sizecode; pc += Luau::getOpLength(LuauOpcode(LUAU_INSN_OP(p->code[pc]))))
     {
-        if (LUAU_INSN_OP(p->code[pc]) != LOP_NEWTABLE)
-            continue;
-        if (sites)
+        Instruction insn = p->code[pc];
+        int reg = LUAU_INSN_A(insn);
+
+        if (LUAU_INSN_OP(insn) == LOP_NEWTABLE)
         {
-            sites[count].pc = uint32_t(pc);
-            sites[count].arrayhint = 0;
-            sites[count].last = NULL;
+            lastsite[reg] = -1;
+
+            // the compiler already knows how long this table gets
+            if (p->code[pc + 1] != 0)
+                continue;
+
+            if (sites)
+            {
+                sites[count].pc = uint32_t(pc);
+                sites[count].arrayhint = 0;
+                sites[count].last = NULL;
+            }
+            lastsite[reg] = count++;
         }
-        count++;
+        else if (LUAU_INSN_OP(insn) == LOP_SETLIST && sites && lastsite[reg] >= 0)
+        {
+            // `{ ... }` has no size in its NEWTABLE: SETLIST gives it one
+            sites[lastsite[reg]].arrayhint = kTableSiteNeverPresized;
+        }
     }
     return count;
 }
