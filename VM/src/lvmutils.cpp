@@ -132,9 +132,12 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
             const TValue* offsettval = luaH_get(inst->lclass->memberstooffset, key);
 
             // Objects throw if you try to access a member that is not
-            // present.
-            if (ttisnil(offsettval))
-                luaG_missingmembererror(L, t, key);
+            // present. Luwu Traits (rfcs/classes/traits.md): a member only the class value reads is missing too.
+            if (ttisnil(offsettval) || uint32_t(nvalue(offsettval)) >= inst->lclass->numberofobjectmembers)
+            {
+                setobj2s(L, val, luaR_objectmiss(L, t, key, accessor));
+                return;
+            }
 
             const uint32_t offset = uint32_t(nvalue(offsettval));
             luaR_checkprivateaccessfast(L, key, inst->lclass, accessor, offset);
@@ -144,7 +147,17 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
         else if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisclass(t)))
         {
             LuauClass* lco = classvalue(t);
-            const TValue* res = luaH_get(lco->memberstooffset, key);
+            const TValue* res = luaR_classvalueoffset(lco, key);
+
+            // Luwu Traits (rfcs/classes/traits.md): a trait's copies of the `inherit(traits)` members of the traits it needs.
+            // Resolving them may run code, which may move the stack.
+            if (ttisnil(res) && lco->istrait)
+            {
+                ptrdiff_t valslot = savestack(L, val);
+                const TValue* copy = luaR_traitcopy(L, lco, key, accessor);
+                setobj2s(L, restorestack(L, valslot), copy);
+                return;
+            }
 
             // Class objects throw if you try to access a member that is not
             // present.
@@ -167,7 +180,7 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
             if (offset < lco->numberofinstancemembers)
                 luaG_instancefieldonclasserror(L, t, key);
 
-            luaR_checkprivateaccessfast(L, key, lco, accessor, offset);
+            luaR_checkclassvalueaccessfast(L, key, lco, accessor, offset);
 
             setobj2s(L, val, &lco->staticmembers[offset - lco->numberofinstancemembers]);
             return;
@@ -219,10 +232,12 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
         {
             LuauObject* inst = objectvalue(t);
             const TValue* offset = luaH_get(inst->lclass->memberstooffset, key);
-            if (ttisnil(offset))
+            if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->numberofobjectmembers)
                 luaG_missingmembererror(L, t, key);
             const uint32_t offsetnum = uint32_t(nvalue(offset));
             LUAU_ASSERT(offsetnum < inst->lclass->numberofallmembers);
+            if (offsetnum >= inst->lclass->numberofinstancemembers && (inst->lclass->memberflags[offsetnum] & LBC_CLASSMEMBER_FIELD))
+                luaR_sharedfieldwriteerror(L, inst, key);
             if (offsetnum >= inst->lclass->numberofinstancemembers)
                 luaG_indexerror(L, t, key);
             if (LUAU_UNLIKELY((inst->lclass->hasprivatemembers || inst->lclass->hasconstmembers)))
@@ -235,9 +250,26 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
                 if (inst->lclass->hasconstmembers)
                     luaR_checkconstassignfast(L, key, inst, cl, offsetnum);
             }
-            setobj2class(L, &inst->members[offsetnum], val);
+            setobj2class(L, &luaR_members(inst)[offsetnum], val);
             luaC_barrier(L, inst, val);
             return;
+        }
+        else if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisclass(t)))
+        {
+            // Luwu Traits (rfcs/classes/traits.md): `Cat.species = v` writes a field on the class value. Writing any other
+            // member, or a name the class doesn't have, raises as it always has.
+            LuauClass* lco = classvalue(t);
+            const TValue* offset = luaR_classvalueoffset(lco, key);
+            bool onvalue = !ttisnil(offset) && uint32_t(nvalue(offset)) >= lco->numberofinstancemembers;
+            bool classfield = onvalue && (lco->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FIELD);
+            if (classfield)
+            {
+                Closure* cl = isLua(L->ci) ? clvalue(L->ci->func) : nullptr;
+                luaR_setclassfield(L, lco, key, cl, uint32_t(nvalue(offset)), val);
+                return;
+            }
+
+            luaG_indexerror(L, t, key);
         }
         else if (ttisnil(tm = luaT_gettmbyobj(L, t, TM_NEWINDEX)))
             luaG_indexerror(L, t, key);
@@ -265,6 +297,28 @@ static int call_binTM(lua_State* L, const TValue* p1, const TValue* p2, StkId re
     return 1;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): whether two metamethods are one function, or two classes' copies of one trait
+// function. Each implementing class runs its own copy, so `a < b` between objects of two classes of a trait
+// still finds the one `__lt` the trait gives them.
+static bool samemetamethod(const TValue* tm1, const TValue* tm2)
+{
+    if (luaO_rawequalObj(tm1, tm2))
+        return true;
+
+    if (!ttisfunction(tm1) || !ttisfunction(tm2) || clvalue(tm1)->isC || clvalue(tm2)->isC)
+        return false;
+
+    // two closures of one ordinary function stay different metamethods, as in Luau
+    const Proto* p1 = clvalue(tm1)->l.p;
+    const Proto* p2 = clvalue(tm2)->l.p;
+    if (!p1->traitorigin && !p2->traitorigin)
+        return false;
+
+    const Proto* origin1 = p1->traitorigin ? p1->traitorigin : p1;
+    const Proto* origin2 = p2->traitorigin ? p2->traitorigin : p2;
+    return origin1 == origin2;
+}
+
 static const TValue* get_compTM(lua_State* L, LuaTable* mt1, LuaTable* mt2, TMS event)
 {
     const TValue* tm1 = fasttm(L, mt1, event);
@@ -275,8 +329,8 @@ static const TValue* get_compTM(lua_State* L, LuaTable* mt1, LuaTable* mt2, TMS 
         return tm1; // same metatables => same metamethods
     tm2 = fasttm(L, mt2, event);
     if (tm2 == NULL)
-        return NULL;                // no metamethod
-    if (luaO_rawequalObj(tm1, tm2)) // same metamethods?
+        return NULL;                       // no metamethod
+    if (samemetamethod(tm1, tm2)) // same metamethods?
         return tm1;
     return NULL;
 }
@@ -292,7 +346,7 @@ static int call_orderTM(lua_State* L, const TValue* p1, const TValue* p2, TMS ev
         return -1; // no metamethod?
     }
     tm2 = luaT_gettmbyobj(L, p2, event);
-    if (!luaO_rawequalObj(tm1, tm2)) // different metamethods?
+    if (!samemetamethod(tm1, tm2)) // different metamethods?
     {
         if (error)
             luaG_ordererror(L, p1, p2, event);
@@ -380,7 +434,16 @@ int luaV_equalval(lua_State* L, const TValue* t1, const TValue* t2)
         break; // will try TM
     }
     case LUA_TCLASS:
-        return classvalue(t1) == classvalue(t2);
+    {
+        // Luwu Traits (rfcs/classes/traits.md): two class or trait values compare with an `__eq` both share
+        // (`static function __eq(Self, other)`), like two tables
+        if (classvalue(t1) == classvalue(t2))
+            return 1;
+        tm = get_compTM(L, classvalue(t1)->metatable, classvalue(t2)->metatable, TM_EQ);
+        if (!tm)
+            return 0;
+        break; // will try TM
+    }
     case LUA_TOBJECT:
     {
         // We follow roughly the same rules as metatables, except we require
@@ -740,8 +803,13 @@ LUAU_NOINLINE void luaV_callTM(lua_State* L, int nparams, int res)
     --L->nCcalls;
 }
 
-LUAU_NOINLINE void luaV_tryfuncTM(lua_State* L, StkId func)
+LUAU_NOINLINE int luaV_tryfuncTM(lua_State* L, StkId func, StkId argtop)
 {
+    // Luwu Classes (rfcs/classes): a call on a class runs its constructor in the class's place, with the arguments where
+    // they are
+    if (ttisclass(func) && luaR_prepareclasscall(L, func, argtop))
+        return 0;
+
     const TValue* tm = luaT_gettmbyobj(L, func, TM_CALL);
     if (!ttisfunction(tm))
         luaG_typeerror(L, func, "call");
@@ -749,4 +817,5 @@ LUAU_NOINLINE void luaV_tryfuncTM(lua_State* L, StkId func)
         setobj2s(L, p, p - 1);
     L->top++;              // stack space pre-allocated by the caller
     setobj2s(L, func, tm); // tag method is the new function to be called
+    return 1;
 }
