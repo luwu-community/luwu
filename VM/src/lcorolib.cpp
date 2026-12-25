@@ -9,6 +9,7 @@
 
 #define CO_STATUS_ERROR -1
 #define CO_STATUS_BREAK -2
+#define CO_STATUS_FINALIZE -3
 
 static const char* const statnames[] = {"running", "suspended", "normal", "dead", "dead"}; // dead appears twice for LUA_COERR and LUA_COFIN
 
@@ -59,6 +60,17 @@ static int auxresume(lua_State* L, lua_State* co, int narg, bool keeprecord)
     co->singlestep = L->singlestep;
 
     int status = keeprecord ? luaD_resumerecorded(co, L, narg) : lua_resume(co, L, narg);
+
+    // the statuses differ when the resume failed before the coroutine ran: the callbacks wait until it ends
+    if (status != LUA_YIELD && status != LUA_BREAK && status == co->status && co->finalizers)
+    {
+        // Luwu structured runtime errors: coroutine.wrap raises a new error instead of running the callbacks. The old
+        // error's sentinel is removed here to keep coroutine.close from returning it.
+        if (lua_gettop(co) && luaG_iserrorrecord(co, co->top - 1))
+            setnilvalue(co->top - 1);
+        return CO_STATUS_FINALIZE;
+    }
+
     if (status == 0 || status == LUA_YIELD)
     {
         int nres = cast_int(co->top - co->base);
@@ -100,6 +112,9 @@ static int interruptThread(lua_State* L, lua_State* co)
 
 static int auxresumecont(lua_State* L, lua_State* co)
 {
+    if (co->status != LUA_YIELD && co->finalizers)
+        return CO_STATUS_FINALIZE;
+
     if (co->status == 0 || co->status == LUA_YIELD)
     {
         int nres = cast_int(co->top - co->base);
@@ -116,8 +131,14 @@ static int auxresumecont(lua_State* L, lua_State* co)
     }
 }
 
-static int coresumefinish(lua_State* L, int r)
+static int coresumefinish(lua_State* L, lua_State* co, int r)
 {
+    if (r == CO_STATUS_FINALIZE)
+    {
+        luaD_preparefinalize(L, co, co->status == LUA_OK ? FinallyResult::Finished : FinallyResult::Error);
+        return luaD_runfinalizers(L, /* returnstatus */ true);
+    }
+
     if (r < 0)
     {
         lua_pushboolean(L, 0);
@@ -142,11 +163,28 @@ static int coresumey(lua_State* L)
     if (r == CO_STATUS_BREAK)
         return interruptThread(L, co);
 
-    return coresumefinish(L, r);
+    return coresumefinish(L, co, r);
+}
+
+// Continues coroutine.resume and coroutine.close after a coroutine.finally callback that yielded
+static int finalizecont(lua_State* L, int status)
+{
+    if (status != LUA_OK)
+    {
+        lua_pushboolean(L, 0);
+        lua_insert(L, -2);
+        return 2; // return false + the callback's error
+    }
+
+    return luaD_runfinalizers(L, /* returnstatus */ true);
 }
 
 static int coresumecont(lua_State* L, int status)
 {
+    // only the thread is on the stack until the callbacks start
+    if (status != LUA_OK || lua_gettop(L) != 1)
+        return finalizecont(L, status);
+
     lua_State* co = lua_tothread(L, 1);
     luaL_argexpected(L, co, 1, "thread");
 
@@ -156,11 +194,21 @@ static int coresumecont(lua_State* L, int status)
 
     int r = auxresumecont(L, co);
 
-    return coresumefinish(L, r);
+    return coresumefinish(L, co, r);
 }
 
-static int auxwrapfinish(lua_State* L, int r)
+static int auxwrapfinish(lua_State* L, lua_State* co, int r)
 {
+    if (r == CO_STATUS_FINALIZE)
+    {
+        co->finalizers = NULL;
+        // drop the results of a finished coroutine: resuming it again would call the last one
+        if (co->status == LUA_OK)
+            lua_settop(co, 0);
+        // TODO: replace with Error.InvalidOperation in try-expressions
+        luaL_error(L, "cannot run finalizers from a wrapped coroutine");
+    }
+
     if (r < 0)
     {
         if (lua_isstring(L, -1))
@@ -188,7 +236,7 @@ static int auxwrapy(lua_State* L)
     if (r == CO_STATUS_BREAK)
         return interruptThread(L, co);
 
-    return auxwrapfinish(L, r);
+    return auxwrapfinish(L, co, r);
 }
 
 static int auxwrapcont(lua_State* L, int status)
@@ -201,7 +249,7 @@ static int auxwrapcont(lua_State* L, int status)
 
     int r = auxresumecont(L, co);
 
-    return auxwrapfinish(L, r);
+    return auxwrapfinish(L, co, r);
 }
 
 static int cocreate(lua_State* L)
@@ -250,6 +298,14 @@ static int coclose(lua_State* L)
 
     if (co->status == LUA_OK || co->status == LUA_YIELD)
     {
+        if (co->finalizers)
+        {
+            lua_settop(L, 1);
+            luaD_preparefinalizestate(L, co, FinallyResult::Cancelled);
+            lua_resetthread(co); // can be reused immediately
+            return luaD_runfinalizers(L, /* returnstatus */ true);
+        }
+
         lua_pushboolean(L, true);
         lua_resetthread(co);
         return 1;
@@ -270,6 +326,23 @@ static int coclose(lua_State* L)
     }
 }
 
+// coroutine.finally(co, callback)
+static int cofinally(lua_State* L)
+{
+    lua_State* co = lua_tothread(L, 1);
+    luaL_argexpected(L, co, 1, "thread");
+
+    // callback can be any callable object
+    if (lua_isnoneornil(L, 2))
+    {
+        // TODO: replace with Error.InvalidArgument in try-expressions
+        luaL_error(L, "missing argument #%d", 2);
+    }
+
+    lua_addfinalizer(L, co, 2);
+    return 0;
+}
+
 static const luaL_Reg co_funcs[] = {
     {"create", cocreate},
     {"running", corunning},
@@ -277,7 +350,7 @@ static const luaL_Reg co_funcs[] = {
     {"wrap", cowrap},
     {"yield", coyield},
     {"isyieldable", coyieldable},
-    {"close", coclose},
+    {"finally", cofinally},
     {NULL, NULL},
 };
 
@@ -289,6 +362,9 @@ int luaopen_coroutine(lua_State* L)
 
     lua_pushcclosurek(L, coresumey, "resume", 0, coresumecont);
     lua_setfield(L, -2, "resume");
+
+    lua_pushcclosurek(L, coclose, "close", 0, finalizecont);
+    lua_setfield(L, -2, "close");
 
     return 1;
 }
