@@ -1374,7 +1374,7 @@ end
 assert(string.find(select(2, loadstring("trait T(a = Self) end")), "'Self' can't be used in a trait's parameters", 1, true))
 -- neither can a trait function's parameter defaults or the values of `shared` and `static` fields
 assert(string.find(select(2, loadstring("trait T shared function f(y = Self) end end")), "'Self' can't be used in a trait function's parameter defaults", 1, true))
-assert(string.find(select(2, loadstring("trait T static x = tostring(Self) end")), "'Self' can't be used in this field's value", 1, true))
+assert(string.find(select(2, loadstring("trait T static x = tostring(Self) end")), "'x' is set when trait 'T' is declared", 1, true))
 
 -- a trait whose first `Self` is inside a function that is a field's default
 chunk([[
