@@ -487,6 +487,8 @@ struct TypeMapper
             exitIndexName(indexName);
         else if (AstExprBinary* binary = node->as<AstExprBinary>())
             exitBinary(binary);
+        else if (AstExprCompareChain* chain = node->as<AstExprCompareChain>())
+            exitCompareChain(chain);
         else if (AstExprIndexExpr* indexExpr = node->as<AstExprIndexExpr>())
             exitIndexExpr(indexExpr);
         else if (AstExprGroup* group = node->as<AstExprGroup>())
@@ -855,6 +857,11 @@ struct TypeMapper
             recordResolvedType(node, *rightTypePtr);
         else if (*leftBcTypePtr == LBC_TYPE_NUMBER && *rightBcTypePtr == LBC_TYPE_NUMBER)
             recordResolvedType(node, *leftTypePtr);
+    }
+
+    void exitCompareChain(AstExprCompareChain* node)
+    {
+        recordResolvedType(node, &builtinTypes.booleanType);
     }
 
     void exitGroup(AstExprGroup* node)

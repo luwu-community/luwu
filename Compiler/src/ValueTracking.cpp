@@ -34,6 +34,7 @@ struct ValueFacts
         AstExprTable,
         AstExprUnary,
         AstExprBinary,
+        AstExprCompareChain,
         AstExprTypeAssertion,
         AstExprIfElse,
         AstExprInterpString,

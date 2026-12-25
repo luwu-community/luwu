@@ -28,6 +28,7 @@ using ClassFactIgnores = NodeKinds<
     AstExprTable,
     AstExprUnary,
     AstExprBinary,
+    AstExprCompareChain,
     AstExprTypeAssertion,
     AstExprIfElse,
     AstExprInterpString,
