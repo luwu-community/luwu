@@ -33,6 +33,10 @@ using ClassFactIgnores = NodeKinds<
     AstExprInterpString,
     AstExprInstantiate,
     AstExprSelfClass,
+    AstExprDo,
+    AstExprMatchPattern,
+    AstExprMatch,
+    AstExprTableComprehension,
     AstExprError,
     AstStatBlock,
     AstStatIf,
@@ -53,6 +57,9 @@ using ClassFactIgnores = NodeKinds<
     AstStatDeclareFunction,
     AstStatDeclareExternType,
     AstStatDeclareClass,
+    AstStatGive,
+    AstStatComprehensionItem,
+    AstStatMatch,
     AstStatError>;
 
 // The innermost class each function is lexically inside
