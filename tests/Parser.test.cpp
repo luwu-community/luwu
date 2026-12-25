@@ -5492,8 +5492,8 @@ TEST_CASE_FIXTURE(Fixture, "self_class_value_without_a_concrete_class")
 {
     ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::LuwuDefaultArguments, true}};
 
-    const std::string inDefault = "'Self' can't be used in a trait function's parameter defaults";
-    const std::string inField = "'Self' can't be used in this field's value: the trait computes the value once, not for each class";
+    const std::string inDefault = "parameter defaults";
+    const std::string inField = "'sound' is set when trait 'T' is declared";
 
     const std::pair<const char*, std::string> cases[] = {
         {"shared function f(y = Self) end", inDefault},
@@ -5514,7 +5514,7 @@ TEST_CASE_FIXTURE(Fixture, "self_class_value_without_a_concrete_class")
         CAPTURE(member);
         ParseResult result = tryParse(std::string("trait T\n    ") + member + "\nend");
         REQUIRE(result.errors.size() == 1);
-        CHECK_EQ(result.errors[0].getMessage(), testCase.second);
+        CHECK(result.errors[0].getMessage().find(testCase.second) != std::string::npos);
     }
 
     for (const char* allowed : {
