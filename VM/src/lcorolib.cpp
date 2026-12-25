@@ -181,6 +181,9 @@ static int auxwrapfinish(lua_State* L, lua_State* co, int r)
     if (r == CO_STATUS_FINALIZE)
     {
         co->finalizers = NULL;
+        // drop the results of a finished coroutine: resuming it again would call the last one
+        if (co->status == LUA_OK)
+            lua_settop(co, 0);
         // TODO: replace with Error.InvalidOperation in try-expressions
         luaL_error(L, "cannot run finalizers from a wrapped coroutine");
     }

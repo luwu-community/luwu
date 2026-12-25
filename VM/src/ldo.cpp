@@ -492,11 +492,17 @@ void luaD_preparefinalize(lua_State* L, lua_State* co, FinallyResult finresult)
 {
     int nres = finresult == FinallyResult::Finished ? cast_int(co->top - co->base) : 1;
 
-    if (!lua_checkstack(L, nres + 3))
+    // more results than coroutine.resume can return: the callbacks are told the resume failed
+    if (finresult == FinallyResult::Finished && nres > LUAI_MAXCSTACK - 2)
     {
-        // TODO: replace with Error.StackOverflow in try-expressions
-        luaG_runerror(L, "too many results to invoke finalizer");
+        lua_settop(co, 0);
+        lua_pushstring(co, "too many results to resume");
+        finresult = FinallyResult::Error;
+        nres = 1;
     }
+
+    // lua_checkstack stops at LUAI_MAXCSTACK, which the results and the callbacks' copy of them can pass together
+    lua_rawcheckstack(L, nres + 3);
 
     luaD_preparefinalizestate(L, co, finresult);
     lua_xmove(co, L, nres);
@@ -518,11 +524,7 @@ int luaD_runfinalizers(lua_State* L, bool returnstatus)
 
     for (; position != 0; position--)
     {
-        if (!lua_checkstack(L, results + 2))
-        {
-            // TODO: replace with Error.StackOverflow in try-expressions
-            luaG_runerror(L, "too many results to invoke finalizer");
-        }
+        lua_rawcheckstack(L, results + 2);
 
         // a callback that yields continues from the next position
         lua_pushinteger(L, position - 1);

@@ -596,6 +596,67 @@ do
     assert(string.find(r, "wrap error"))
 end
 
+-- coroutine.finally (a wrapped coroutine that finished stays dead)
+do
+    local co
+    local calls = 0
+    local wrapped = coroutine.wrap(function()
+        co = coroutine.running()
+        coroutine.finally(co, function() end)
+        return function()
+            calls += 1
+        end
+    end)
+
+    local s, r = pcall(wrapped)
+    assert(not s)
+    assert(r == "cannot run finalizers from a wrapped coroutine")
+    assert(coroutine.status(co) == "dead")
+
+    local s, r = pcall(wrapped)
+    assert(not s)
+    assert(string.find(r, "cannot resume dead coroutine"))
+    assert(calls == 0)
+end
+
+-- coroutine.finally (callbacks run however many results the coroutine returns)
+do
+    for _, count in { 3998, 7995, 7997, 7998 } do
+        local seen
+        local co = coroutine.create(function()
+            coroutine.finally(coroutine.running(), function(status, ...)
+                seen = { status, select("#", ...) }
+            end)
+            return table.unpack(table.create(count, 1))
+        end)
+
+        local results = table.pack(coroutine.resume(co))
+        assert(results[1] == true and results.n == count + 1)
+        assert(seen[1] == "finished" and seen[2] == count)
+        assert(coroutine.status(co) == "dead")
+    end
+
+    -- one result more than coroutine.resume can return
+    local seen
+    local function many(n, ...)
+        if n == 0 then
+            return ...
+        end
+        return many(n - 1, 1, ...)
+    end
+    local co = coroutine.create(function()
+        coroutine.finally(coroutine.running(), function(status, message)
+            seen = { status, message }
+        end)
+        return many(7999)
+    end)
+
+    local s, r = coroutine.resume(co)
+    assert(not s and r == "too many results to resume")
+    assert(seen[1] == "error" and seen[2] == "too many results to resume")
+    assert(coroutine.status(co) == "dead")
+end
+
 -- coroutine.finally (cannot register on completed coroutine during dispatch)
 do
     local co = coroutine.create(function() end)
