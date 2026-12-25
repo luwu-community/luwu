@@ -249,6 +249,8 @@ static void errorToString(std::ostream& stream, const T& err)
     else if constexpr (std::is_same_v<T, InconsistentReturn>)
         stream << "InconsistentReturn { otherReturns = " << err.otherReturns << ", othersReturn = " << toString(err.othersReturn)
                << ", returned = " << toString(err.returned) << " }";
+    else if constexpr (std::is_same_v<T, PositionalDestructuring>)
+        stream << "PositionalDestructuring { className = " << err.className << ", position = " << err.position << " }";
     else if constexpr (std::is_same_v<T, ClassTypeofSpelling>)
         stream << "ClassTypeofSpelling { className = " << err.className << ", written = " << err.written << " }";
     else if constexpr (std::is_same_v<T, ScopedFieldPlacement>)
