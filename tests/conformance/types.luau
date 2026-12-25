@@ -5,6 +5,7 @@ local ignore =
 {
 	-- these are permanently ignored, as they are only exposed in tests
 	"_G.limitedstack",
+	"_G.maxcstack",
 	"_G.RTTI",
 	"_G.collectgarbage",
 
