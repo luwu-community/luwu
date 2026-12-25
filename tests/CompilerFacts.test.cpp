@@ -10,6 +10,8 @@
 
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 
+LUAU_FASTFLAG(DebugLuwuOkOperators)
+
 using namespace Luau;
 using namespace Luau::Compile;
 
@@ -562,6 +564,22 @@ TEST_CASE_FIXTURE(Fixture, "FactsWalkReachesPatternClauses")
     REQUIRE(index.nodes().size() == withClauses.nodes.size());
     for (size_t i = 0; i < withClauses.nodes.size(); ++i)
         CHECK(index.nodes()[i].node == withClauses.nodes[i]);
+}
+
+// Luwu ok operators: `x ?= v` writes x, so every fact that asks for writes (isWriteTarget) sees it
+TEST_CASE_FIXTURE(Fixture, "OkAssignWritesItsTarget")
+{
+    ScopedFastFlag okOperators{FFlag::DebugLuwuOkOperators, true};
+
+    AstStatBlock* block = parse(R"(
+        local x = nil
+        x ?= 1
+    )");
+
+    AstStatOkAssign* okAssign = block->body.data[1]->as<AstStatOkAssign>();
+    REQUIRE(okAssign);
+    CHECK(isWriteTarget(okAssign, okAssign->var));
+    CHECK(!isWriteTarget(okAssign, okAssign->value));
 }
 
 TEST_SUITE_END();
