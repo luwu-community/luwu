@@ -1738,7 +1738,7 @@ TEST_CASE("RuntimeInliningEncouraged")
     CHECK(!isInlinedAfter(mark + target(400) + caller, 100));
 }
 
-// Every VM starts with runtime inlining on, and only code compiled at -O2 is inlined
+// Runtime inlining needs no setup and only happens in code compiled at -O2
 TEST_CASE("RuntimeInliningLevels")
 {
     ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
