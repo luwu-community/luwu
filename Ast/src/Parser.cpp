@@ -5122,6 +5122,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 nextLexeme();
 
                 SelfClassContext::NoClass enclosingNoClass = setNoClass(SelfClassContext::NoClass::ClassLevelField);
+                if (selfClass)
+                    selfClass->classLevelField = propName->name;
                 defaultValue = parseExpr();
                 setNoClass(enclosingNoClass);
             }
@@ -9187,7 +9189,14 @@ AstExpr* Parser::selfClassExpr(const Location& location)
         case SelfClassContext::NoClass::ParameterDefault:
             return reportExprError(location, {}, "'Self' can't be used in a trait function's parameter defaults");
         case SelfClassContext::NoClass::ClassLevelField:
-            return reportExprError(location, {}, "'Self' can't be used in this field's value: the trait computes the value once, not for each class");
+            return reportExprError(
+                location,
+                {},
+                "'Self' has no class here: '%s' is set when trait '%s' is declared, before any class implements '%s'",
+                selfClass->classLevelField.value,
+                selfClass->name.value,
+                selfClass->name.value
+            );
         }
     }
 
