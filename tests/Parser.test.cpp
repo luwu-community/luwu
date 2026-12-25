@@ -2996,12 +2996,13 @@ TEST_CASE_FIXTURE(Fixture, "try_around_a_pattern_suggests_parentheses")
         {"if try may_fail(n) is 1 | Cat(name) then end", suggestion("may_fail(...)", "... | Cat(name)")},
     };
 
-    for (const auto& [source, message] : cases)
+    for (const auto& entry : cases)
     {
+        const char* source = entry.first;
         INFO(source);
         ParseResult result = tryParse(source);
         REQUIRE_EQ(result.errors.size(), 1);
-        CHECK_EQ(result.errors[0].getMessage(), message);
+        CHECK_EQ(result.errors[0].getMessage(), entry.second);
     }
 }
 
