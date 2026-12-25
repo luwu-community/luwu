@@ -1375,6 +1375,8 @@ private:
         AstLocal* initSelf = nullptr;
         // The part being parsed. Only a trait's `Self` depends on it.
         NoClass noClass = NoClass::None;
+        // The field whose value is being parsed when noClass is ClassLevelField, for messages
+        AstName classLevelField;
     };
     std::optional<SelfClassContext> selfClass;
     SelfClassContext::NoClass setNoClass(SelfClassContext::NoClass part);
