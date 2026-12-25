@@ -67,6 +67,7 @@ struct NodeKinds
     X(AstExprMatchPattern) \
     X(AstExprMatch) \
     X(AstExprTableComprehension) \
+    X(AstExprTry) \
     X(AstExprError) \
     X(AstStatBlock) \
     X(AstStatIf) \
@@ -172,6 +173,7 @@ using OrdinaryNodeKinds = NodeKinds<
     AstExprMatchPattern,
     AstExprMatch,
     AstExprTableComprehension,
+    AstExprTry,
     AstExprError,
     AstStatBlock,
     AstStatIf,

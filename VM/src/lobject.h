@@ -379,6 +379,18 @@ struct FeedbackVectorSlot
     };
 };
 
+// Luwu try expressions: when the function raises an error while it runs [startpc, endpc), the VM resumes it at handlerpc.
+// Register target holds the error. The register after it holds the `Err` if needserr is set, and nil otherwise (see
+// LOP_WRAPRESULT).
+struct LuauTryRange
+{
+    uint32_t startpc;
+    uint32_t endpc;
+    uint32_t handlerpc;
+    uint8_t target;
+    bool needserr;
+};
+
 /*
 ** Function Prototypes
 */
@@ -469,6 +481,10 @@ typedef struct Proto
     Proto* optimized;
     Proto* deoptimized;
     uint64_t cost;
+
+    // Luwu try expressions: the protected ranges, innermost first where they nest; NULL when there are none
+    LuauTryRange* tryranges;
+    int sizetryranges;
 } Proto;
 // clang-format on
 
@@ -941,6 +957,9 @@ enum LuwuStorageKind
     // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): no storage block. A LuauNativeData header follows the members in the
     // same allocation, and the embedder's bytes follow it (luaR_objectdata).
     LUAR_STORAGE_NATIVE = 8,
+    // Luwu try expressions: no storage block. An `Err` whose saved frames aren't text yet (luaR_writeerrorigin). The mark is
+    // on the object because opening the result library again replaces the `Err` class.
+    LUAR_STORAGE_SAVEDFRAMES = 16,
 };
 
 // Luwu collections: the kinds that own a storage block
@@ -979,10 +998,10 @@ typedef struct LuauStorage
     // is the `value` of a TValue whose tag is `elementtag` (luaR_slotshiftfor). Native code reads it with `elementtag`
     // and `elementenum` as one uint32.
     uint8_t slotshift;
-    // The type the first value fixed (see lcollectionslib.cpp): the tag every entry has. Entries tagged LUA_TOBJECT are
-    // objects of `elementclass`.
+    // The type the first value fixed (see lcollectionslib.cpp): the tag every entry has, or LUAR_STORAGE_ENUM when the
+    // entries are the values of a builtin enum. Entries tagged LUA_TOBJECT are objects of `elementclass`.
     uint8_t elementtag;
-    // What the tag doesn't say about the element type, for element types that need it; 0 otherwise
+    // The builtin enum when `elementtag` is LUAR_STORAGE_ENUM; 0 otherwise
     uint8_t elementenum;
     // Always 0: native code reads it with `elementenum`
     uint8_t padding;
@@ -997,6 +1016,9 @@ typedef struct LuauStorage
     // `capacity` TValues, or `capacity` payloads of 1 << slotshift bytes each
     TValue items[1];
 } LuauStorage;
+
+// Luwu try expressions: LuauStorage::elementtag for a builtin enum, which no value's tag matches
+#define LUAR_STORAGE_ENUM 0xff
 
 // Luwu collections: LuauStorage::slotshift when every slot is a TValue
 #define LUAR_SLOT_TVALUE 4
