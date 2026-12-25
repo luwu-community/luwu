@@ -15,6 +15,7 @@ LUAU_FASTFLAG(LuauCstAttr)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuDeclareStatements)
+LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 
@@ -1664,6 +1665,39 @@ TEST_CASE_FIXTURE(Fixture, "prettyPrint_declarations_in_source")
     CHECK_EQ("", typed.parseError);
     CHECK_EQ(code, typed.code);
     CHECK_EQ(code, prettyPrint(code).code);
+}
+
+TEST_CASE_FIXTURE(Fixture, "prettyPrint_declared_traits_in_source")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuDefaultArguments, true},
+    };
+
+    const std::string code = R"(
+        export trait type Container<T>
+            expect public function size(self): number
+            expect public function front?(self): T?
+        end
+        trait type Handler(public name = string) needs Container<string>
+            public final tag: string
+            public function describe(self): string
+        end
+        declare trait Pet
+            expect public name: string
+            public function speak(self): string
+        end
+        declare class Dog implements Pet
+            public name: string
+        end
+    )";
+
+    const PrettyPrintResult typed = prettyPrint(code, {}, /* withTypes */ true);
+    CHECK_EQ("", typed.parseError);
+    CHECK_EQ(code, typed.code);
 }
 
 TEST_CASE_FIXTURE(Fixture, "prettyPrint_to_string")
