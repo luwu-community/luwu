@@ -4970,8 +4970,13 @@ local _ = 0x80000000000000
     CHECK_EQ(result.warnings[1].location.begin.line, 4);
 }
 
+LUAU_FASTFLAG(LuwuComparisonChaining)
+
 TEST_CASE_FIXTURE(Fixture, "ComparisonPrecedence")
 {
+    // `a <= b <= 0` is a comparison chain with LuwuComparisonChaining; see ComparisonPrecedenceChains
+    ScopedFastFlag sff{FFlag::LuwuComparisonChaining, false};
+
     LintResult result = lint(R"(
 local a, b = ...
 
@@ -5000,6 +5005,27 @@ local _ = a <= (b == 0)
     CHECK_EQ(result.warnings[2].text, "not X <= Y is equivalent to (not X) <= Y; add parentheses to silence");
     CHECK_EQ(result.warnings[3].text, "X <= Y == Z is equivalent to (X <= Y) == Z; add parentheses to silence");
     CHECK_EQ(result.warnings[4].text, "X <= Y <= Z is equivalent to (X <= Y) <= Z; did you mean X <= Y and Y <= Z?");
+}
+
+TEST_CASE_FIXTURE(Fixture, "ComparisonPrecedenceChains")
+{
+    ScopedFastFlag sff{FFlag::LuwuComparisonChaining, true};
+
+    LintResult result = lint(R"(
+local a, b = ...
+
+local _ = a <= b <= 0 -- a chain, so it means what it says
+local _ = not a < b < 0
+
+-- silence tests for all of the above
+local _ = (not a) < b < 0
+local _ = not (a < b < 0)
+local _ = not a < not b < 0
+)");
+
+    REQUIRE(1 == result.warnings.size());
+    CHECK_EQ(result.warnings[0].text, "not X < Y is equivalent to (not X) < Y; add parentheses to silence");
+    CHECK_EQ(result.warnings[0].location, Location{{4, 10}, {4, 19}});
 }
 
 TEST_CASE_FIXTURE(Fixture, "RedundantNativeAttribute")

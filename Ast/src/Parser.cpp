@@ -86,6 +86,7 @@ namespace FFlag
 Luau::FValue<bool> LuwuDecimalsNeedLeadingZero("LuwuDecimalsNeedLeadingZero", true, false);
 }
 LUAU_FASTFLAG(DebugLuwuNamelessFields)
+LUAU_FASTFLAGVARIABLE(LuwuComparisonChaining)
 
 // Clip with DebugLuauReportReturnTypeVariadicWithTypeSuffix
 bool luau_telemetry_parsed_return_type_variadic_with_type_suffix = false;
@@ -100,6 +101,23 @@ void appendMatchCatchAllHelp(std::string& message, const Helpifier& helpifier)
         "unmatched cases",
         {"Add 'else' to handle every case no arm matches", "Or end with 'case other then' to also bind the unmatched value to 'other'"}
     );
+}
+
+// Luwu Comparison Chaining: the operators that can be chained
+static bool isRelationalOp(AstExprBinary::Op op)
+{
+    return op == AstExprBinary::CompareLt || op == AstExprBinary::CompareLe || op == AstExprBinary::CompareGt || op == AstExprBinary::CompareGe;
+}
+
+// Luwu Comparison Chaining: whether a relational operator compares in the `<` direction rather than the `>` one
+static bool isAscendingOp(AstExprBinary::Op op)
+{
+    return op == AstExprBinary::CompareLt || op == AstExprBinary::CompareLe;
+}
+
+static bool isEqualityOp(AstExprBinary::Op op)
+{
+    return op == AstExprBinary::CompareEq || op == AstExprBinary::CompareNe;
 }
 
 static bool isCompoundAssignment(const Lexeme& l)
@@ -11859,6 +11877,13 @@ AstExpr* Parser::parseBinaryTail(AstExpr* expr, const Location& start, unsigned 
 {
     unsigned int oldRecursionCount = recursionCounter;
 
+    // Luwu Comparison Chaining (rfcs/comparison-chaining.md): `a < b <= c` compares each pair of adjacent operands,
+    // where upstream Luau compares `a < b` with `c`. Luau modules keep the upstream grouping.
+    const bool comparisonChaining = FFlag::LuwuComparisonChaining && options.language == Language::Luwu;
+
+    // Luwu: the operator of the `==` or `~=` comparison that the loop below last folded into `expr`, while `expr` is it
+    std::optional<Location> equalityOpLocation;
+
     // expand while operators have priorities higher than `limit'
     std::optional<AstExprBinary::Op> op = parseBinaryOp(lexer.current());
 
@@ -11907,32 +11932,46 @@ AstExpr* Parser::parseBinaryTail(AstExpr* expr, const Location& start, unsigned 
             break;
         }
 
-        Position opPosition = lexer.current().location.begin;
-        nextLexeme();
-
-        // read sub-expression with higher priority
         AstExpr* next = nullptr;
 
-        // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): `x or return v`, `x or break`, `done and continue`
-        bool isAndOr = *op == AstExprBinary::Or || *op == AstExprBinary::And;
-        const char* introducer = *op == AstExprBinary::And ? "and" : "or";
-        bool orContinue = isAndOr && orContinueFollows();
-        if (isAndOr && (orLeaveFollows() || orContinue))
-            next = parseOrLeave(introducer);
+        if (comparisonChaining && isRelationalOp(*op))
+        {
+            expr = parseComparisonChain(start.begin, expr, *op, equalityOpLocation, binaryPriority[*op].right);
+            equalityOpLocation.reset();
+        }
         else
-            next = parseExpr(binaryPriority[*op].right);
+        {
+            Location opLocation = lexer.current().location;
+            nextLexeme();
 
-        expr = allocator.alloc<AstExprBinary>(Location(start, next->location), *op, expr, next);
-        if (orContinue)
-            recordOrContinue(&static_cast<AstExprBinary*>(expr)->right, introducer);
-        if (options.storeCstData)
-            cstNodeMap[expr] = allocator.alloc<CstExprOp>(opPosition);
+            // read sub-expression with higher priority
+            // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): `x or return v`, `x or break`, `done and continue`
+            bool isAndOr = *op == AstExprBinary::Or || *op == AstExprBinary::And;
+            const char* introducer = *op == AstExprBinary::And ? "and" : "or";
+            bool orContinue = isAndOr && orContinueFollows();
+            if (isAndOr && (orLeaveFollows() || orContinue))
+                next = parseOrLeave(introducer);
+            else
+                next = parseExpr(binaryPriority[*op].right);
+
+            expr = allocator.alloc<AstExprBinary>(Location(start, next->location), *op, expr, next);
+            if (orContinue)
+                recordOrContinue(&static_cast<AstExprBinary*>(expr)->right, introducer);
+            if (options.storeCstData)
+                cstNodeMap[expr] = allocator.alloc<CstExprOp>(opLocation.begin);
+
+            if (isEqualityOp(*op))
+                equalityOpLocation = opLocation;
+            else
+                equalityOpLocation.reset();
+        }
+
         op = parseBinaryOp(lexer.current());
 
         // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): a bare `break` or `continue` has no value for arithmetic or a
         // comparison to use, so after `x or continue` a line starting `-n < 0 or break` is a new statement
         bool valueOperator = op && *op != AstExprBinary::Or && *op != AstExprBinary::And;
-        if (valueOperator && endsInBareLeave(next))
+        if (valueOperator && next && endsInBareLeave(next))
             break;
 
         if (!op)
@@ -11951,6 +11990,95 @@ AstExpr* Parser::parseBinaryTail(AstExpr* expr, const Location& start, unsigned 
     recursionCounter = oldRecursionCount;
 
     return expr;
+}
+
+AstExpr* Parser::parseComparisonChain(
+    const Position& start,
+    AstExpr* first,
+    AstExprBinary::Op firstOp,
+    const std::optional<Location>& equalityOpLocation,
+    unsigned int operandLimit
+)
+{
+    TempVector<AstExpr*> operands(scratchExpr);
+    TempVector<AstExprBinary::Op> ops(scratchBinaryOp);
+    TempVector<Position> opPositions(scratchPosition);
+
+    operands.push_back(first);
+
+    // The first operator that compares in the other direction from the first one
+    std::optional<Location> mismatchLocation;
+    AstExprBinary::Op mismatchOp = firstOp;
+
+    std::optional<AstExprBinary::Op> op = firstOp;
+
+    while (op && isRelationalOp(*op))
+    {
+        Location opLocation = lexer.current().location;
+
+        if (!mismatchLocation && isAscendingOp(*op) != isAscendingOp(firstOp))
+        {
+            mismatchLocation = opLocation;
+            mismatchOp = *op;
+        }
+
+        nextLexeme();
+
+        // `operandLimit` is the relational operators' right priority, so the operand stops at the next comparison
+        operands.push_back(parseExpr(operandLimit));
+        ops.push_back(*op);
+        opPositions.push_back(opLocation.begin);
+
+        op = parseBinaryOp(lexer.current());
+
+        incrementRecursionCounter("expression");
+    }
+
+    Location location(start, operands.back()->location.end);
+
+    if (ops.size() == 1)
+    {
+        AstExpr* binary = allocator.alloc<AstExprBinary>(location, ops[0], operands[0], operands[1]);
+        if (options.storeCstData)
+            cstNodeMap[binary] = allocator.alloc<CstExprOp>(opPositions[0]);
+        return binary;
+    }
+
+    // A chain can't be next to an `==` or `~=` comparison, on either side, without parentheses
+    std::optional<Location> equalityLocation = equalityOpLocation;
+    AstExprBinary::Op equalityOp = AstExprBinary::CompareEq;
+
+    if (equalityLocation)
+    {
+        if (AstExprBinary* binary = first->as<AstExprBinary>())
+            equalityOp = binary->op;
+    }
+    else if (op && isEqualityOp(*op))
+    {
+        equalityLocation = lexer.current().location;
+        equalityOp = *op;
+    }
+
+    if (mismatchLocation || equalityLocation)
+    {
+        if (mismatchLocation)
+            report(
+                *mismatchLocation,
+                "Comparison chains must compare in one direction; '%s' cannot be chained with '%s'",
+                toString(mismatchOp).c_str(),
+                toString(firstOp).c_str()
+            );
+        else
+            report(*equalityLocation, "Comparison chains cannot be combined with '%s' without parentheses", toString(equalityOp).c_str());
+
+        return allocator.alloc<AstExprError>(location, copy(operands), unsigned(parseErrors.size() - 1));
+    }
+
+    AstExprCompareChain* chain = allocator.alloc<AstExprCompareChain>(location, copy(operands), copy(ops));
+    if (options.storeCstData)
+        cstNodeMap[chain] = allocator.alloc<CstExprCompareChain>(copy(opPositions));
+
+    return chain;
 }
 
 // NAME
