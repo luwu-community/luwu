@@ -1243,7 +1243,7 @@ struct CallS
 static void f_call(lua_State* L, void* ud)
 {
     struct CallS* c = cast_to(struct CallS*, ud);
-    luaD_call(L, c->func, c->nresults);
+    luaD_callint(L, c->func, c->nresults, /* preparereentry */ false);
 }
 
 int lua_pcall(lua_State* L, int nargs, int nresults, int errfunc)
@@ -1546,6 +1546,17 @@ l_noret lua_error(lua_State* L)
     api_checknelems(L, 1);
 
     luaD_throw(L, LUA_ERRRUN);
+}
+
+int lua_raise(lua_State* L)
+{
+    api_checknelems(L, 1);
+
+#if LUA_USE_RAISE_BY_RETURN
+    return C_CALL_RAISE;
+#else
+    luaD_throw(L, LUA_ERRRUN);
+#endif
 }
 
 int lua_next(lua_State* L, int idx)
