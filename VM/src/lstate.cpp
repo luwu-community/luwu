@@ -226,10 +226,9 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
     g->errorjmp = NULL;
 #endif
     g->rngstate = 0;
-    g->ptrenckey[0] = 1;
-    g->ptrenckey[1] = 0;
-    g->ptrenckey[2] = 0;
-    g->ptrenckey[3] = 0;
+    for (int i = 0; i < 8; i++)
+        g->ptrenckey[i] = 0;
+    g->ptrencactive = false;
     g->strt.size = 0;
     g->strt.nuse = 0;
     g->strt.hash = NULL;
