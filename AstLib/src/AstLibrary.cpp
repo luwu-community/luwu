@@ -1799,6 +1799,25 @@ static std::vector<long> keptentries(const std::vector<TValue>& original, const 
     return keptat;
 }
 
+static std::string stringof(const TValue* value);
+
+// How tightly an expression holds the operators around it, on the scale of Parser.cpp's binary priorities
+struct Grip
+{
+    // An operator to its left takes part of it apart unless that operator's right priority is lower than this
+    int left;
+    // An operator after it goes inside it when that operator's left priority is higher than this. 0 when the expression
+    // takes everything after it, as the `else` branch of an `if` expression does.
+    int right;
+    bool comparison;
+};
+
+// Names, calls, literals and anything else no operator can split
+constexpr int kAtomGrip = 100;
+constexpr Grip kAtom = {kAtomGrip, kAtomGrip, false};
+// The priority `-`, `not`, `#` and `<-` parse their operand with (Parser.cpp, unaryPriority)
+constexpr int kUnaryGrip = 8;
+
 struct Printer
 {
     lua_State* L;
@@ -2142,14 +2161,16 @@ struct Printer
 
             const TValue* now = member(node, int(slot));
             const TValue* then = originalof(originals, int(slot));
-            if (luaO_rawequalObj(now, then) && isclean(now))
+            // a new operator can need parentheses around an operand that didn't change
+            bool recheck = isnode(library, now) && (reshaped(node) || reshaped(objectvalue(now)));
+            if (luaO_rawequalObj(now, then) && isclean(now) && !recheck)
                 continue;
 
             std::string fieldpath = path + "." + fieldname(node, slot);
             if (isnodelist(library, then) || isnodelist(library, now))
                 listedits(then, now, state, edits, fieldpath);
             else if (isnode(library, then))
-                childedit(node, then, now, state, edits, fieldpath);
+                childedit(node, fieldname(node, slot), then, now, state, edits, fieldpath);
             else if (isnode(library, now))
                 fail(fieldpath, "adding a node where the source had none isn't supported yet");
             else
@@ -2162,6 +2183,7 @@ struct Printer
     // (the binding `x` that is also the key in `.{ x }`), the speller writes both.
     void childedit(
         LuauObject* node,
+        const std::string& slotname,
         const TValue* then,
         const TValue* now,
         DocumentState& state,
@@ -2179,9 +2201,153 @@ struct Printer
             fail(path, "the node it replaced isn't from this document");
 
         if (const FieldWrite* write = spellerat(node, state, childbegin, childend))
+        {
             edits.push_back({childbegin, childend, write->speller(*this, node, path), true});
-        else
-            edits.push_back({childbegin, childend, text(now, path)});
+            return;
+        }
+
+        std::string written = text(now, path);
+        LuauObject* child = objectvalue(now);
+        bool regrouped = !luaO_rawequalObj(then, now) || reshaped(node) || reshaped(child);
+        if (regrouped && needsparentheses(node, slotname, child))
+            written = "(" + written + ")";
+        edits.push_back({childbegin, childend, glued(state, childbegin, childend, written)});
+    }
+
+    bool isa(LuauObject* node, ClassId id)
+    {
+        return node->lclass == classof(library, id);
+    }
+
+    // Whether `node`'s own operator changed, which changes how tightly it binds
+    bool reshaped(LuauObject* node)
+    {
+        if (!parseof(library, node))
+            return false;
+        if (isa(node, kClass_Number))
+            return haschanged(node, "value");
+        return fieldslot(L, node->lclass, "op") >= 0 && haschanged(node, "op");
+    }
+
+    // The priorities of `node`, a Binary, from the operator it has now
+    std::optional<Parser::BinaryOpPriority> prioritiesof(LuauObject* node)
+    {
+        DocumentState* state = parseof(library, node);
+        int slot = fieldslot(L, node->lclass, "op");
+        const FieldWrite* write = state && slot >= 0 ? fieldwrite(originrecord(node, *state), slot) : nullptr;
+        const std::string op = stringof(field(node, "op"));
+        for (int i = 0; write && i < write->wordcount; ++i)
+        {
+            if (op != write->words[2 * i])
+                continue;
+
+            for (int candidate = 0; candidate < AstExprBinary::Op__Count; ++candidate)
+            {
+                if (toString(AstExprBinary::Op(candidate)) == write->words[2 * i + 1])
+                    return Parser::binaryOpPriority(AstExprBinary::Op(candidate));
+            }
+        }
+        return std::nullopt;
+    }
+
+    // The right grip of an expression ending in the operand `value`, which binds it no tighter than `own`
+    int rightgrip(int own, const TValue* value)
+    {
+        return isnode(library, value) ? std::min(own, gripof(objectvalue(value)).right) : own;
+    }
+
+    Grip gripof(LuauObject* node)
+    {
+        DepthGuard guard(*this);
+        const int comparison = Parser::binaryOpPriority(AstExprBinary::CompareEq).left;
+
+        if (isa(node, kClass_Binary))
+        {
+            std::optional<Parser::BinaryOpPriority> priority = prioritiesof(node);
+            if (!priority)
+                return kAtom;
+
+            bool compares = priority->left == comparison && priority->right == comparison;
+            return {priority->left, rightgrip(priority->right, field(node, "right")), compares};
+        }
+        if (isa(node, kClass_CompareChain))
+        {
+            const TValue* operands = field(node, "operands");
+            std::vector<TValue> entries = isnodelist(library, operands) ? entriesof(objectvalue(operands)) : std::vector<TValue>{};
+            return {comparison, entries.empty() ? comparison : rightgrip(comparison, &entries.back()), true};
+        }
+        if (isa(node, kClass_Is) || isa(node, kClass_Implements))
+            return {comparison, comparison, true};
+        if (isa(node, kClass_Unary))
+            return {kAtomGrip, rightgrip(kUnaryGrip, field(node, "operand")), false};
+        if (isa(node, kClass_Pop))
+            return {kAtomGrip, rightgrip(kUnaryGrip, field(node, "container")), false};
+        if (isa(node, kClass_Number))
+        {
+            const TValue* value = field(node, "value");
+            bool negative = ttisnumber(value) && std::signbit(nvalue(value));
+            return negative ? Grip{kAtomGrip, kUnaryGrip, false} : kAtom;
+        }
+        bool open = isa(node, kClass_IfExpr) || isa(node, kClass_MatchExpr) || isa(node, kClass_DoExpr) || isa(node, kClass_Try)
+            || isa(node, kClass_OkCoalesce);
+        return open ? Grip{0, 0, false} : kAtom;
+    }
+
+    // Whether `child`, written as the operand on the left of the operator `op`, needs parentheses
+    bool splitsleft(LuauObject* child, const Grip& grip, const Parser::BinaryOpPriority& priority, bool lessthan)
+    {
+        // after a type, `<` starts its generic arguments
+        bool readsgenerics = lessthan && isa(child, kClass_Cast);
+        return grip.right < priority.left || readsgenerics;
+    }
+
+    static bool splitsright(const Grip& grip, const Parser::BinaryOpPriority& priority)
+    {
+        return grip.left <= priority.right || grip.right == 0;
+    }
+
+    // Whether `child` needs parentheses to stay one operand as field `slot` of `parent`
+    bool needsparentheses(LuauObject* parent, const std::string& slot, LuauObject* child)
+    {
+        const Grip grip = gripof(child);
+
+        if (isa(parent, kClass_Binary))
+        {
+            std::optional<Parser::BinaryOpPriority> priority = prioritiesof(parent);
+            if (!priority)
+                return false;
+            // `a < b < c` is a chain, which compares `b` twice and `a` with `b`
+            if (grip.comparison && gripof(parent).comparison)
+                return true;
+            if (slot == "left")
+                return splitsleft(child, grip, *priority, stringof(field(parent, "op")) == "lt");
+            return splitsright(grip, *priority);
+        }
+
+        bool unary = (isa(parent, kClass_Unary) && slot == "operand") || (isa(parent, kClass_Pop) && slot == "container");
+        if (unary)
+            return grip.left <= kUnaryGrip || grip.right == 0;
+
+        if (isa(parent, kClass_Cast) && slot == "expr")
+            return grip.left < kAtomGrip || grip.right < kAtomGrip || isa(child, kClass_Cast);
+
+        bool matched = (isa(parent, kClass_Is) || isa(parent, kClass_Implements)) && slot == "value";
+        if (matched)
+            return grip.comparison || grip.right < Parser::binaryOpPriority(AstExprBinary::CompareEq).left;
+
+        if (isa(parent, kClass_OkCoalesce) && slot == "left")
+            return grip.right == 0;
+
+        // what a call, `.`, `[` or `?` can follow without parentheses
+        bool prefixslot = (isa(parent, kClass_Call) && slot == "callee") || (isa(parent, kClass_MethodCall) && slot == "object")
+            || (isa(parent, kClass_Property) && slot == "object") || (isa(parent, kClass_Index) && slot == "object")
+            || (isa(parent, kClass_Instantiate) && slot == "expr") || (isa(parent, kClass_OkTest) && slot == "expr");
+        if (!prefixslot)
+            return false;
+
+        bool prefix = isa(child, kClass_Identifier) || isa(child, kClass_Property) || isa(child, kClass_Index) || isa(child, kClass_Call)
+            || isa(child, kClass_MethodCall) || isa(child, kClass_Group) || isa(child, kClass_Instantiate) || isa(child, kClass_OkTest);
+        return !prefix;
     }
 
     // What `state` recorded when it built `node`, which placeof has checked it did
@@ -2512,6 +2678,13 @@ struct Printer
                 kept[size_t(i)] = true;
         }
 
+        const TValue* owner = member(objectvalue(then), kListOwnerSlot);
+        if (ttisobject(owner) && isa(objectvalue(owner), kClass_CompareChain))
+        {
+            if (chainedits(objectvalue(owner), original, current, begins, ends, state, edits, path))
+                return;
+        }
+
         auto entrytext = [&](size_t j)
         {
             std::string entry = text(&current[j], path + "[" + std::to_string(j + 1) + "]");
@@ -2595,6 +2768,62 @@ struct Printer
                 edits.push_back({begins[size_t(after)], begins[size_t(after)], entrytext(j) + separator});
             }
         }
+    }
+
+    // The edits for the operands of `chain`, a CompareChain, whose separators are its read-only operators. Operands
+    // replaced one for one are written where they were. Returns false when operands were only removed from the ends,
+    // which the edits for any list do.
+    bool chainedits(
+        LuauObject* chain,
+        const std::vector<TValue>& original,
+        const std::vector<TValue>& current,
+        const std::vector<size_t>& begins,
+        const std::vector<size_t>& ends,
+        DocumentState& state,
+        std::vector<Edit>& edits,
+        const std::string& path
+    )
+    {
+        if (current.size() != original.size())
+        {
+            auto same = [](const TValue& a, const TValue& b)
+            {
+                return luaO_rawequalObj(&a, &b) != 0;
+            };
+            auto run = std::search(original.begin(), original.end(), current.begin(), current.end(), same);
+            bool trimmed = current.size() >= 2 && run != original.end();
+            if (!trimmed)
+                fail(
+                    path,
+                    "a comparison chain's read-only operators only allow replacing its operands, or removing them from either end while two "
+                    "are left"
+                );
+            return false;
+        }
+
+        const TValue* ops = field(chain, "ops");
+        const Parser::BinaryOpPriority priority = Parser::binaryOpPriority(AstExprBinary::CompareEq);
+
+        for (size_t i = 0; i < current.size(); ++i)
+        {
+            bool replaced = !luaO_rawequalObj(&original[i], &current[i]);
+            if (!replaced && isclean(&current[i]))
+                continue;
+
+            std::string written = text(&current[i], path + "[" + std::to_string(i + 1) + "]");
+            LuauObject* child = objectvalue(&current[i]);
+            if (replaced || reshaped(child))
+            {
+                const Grip grip = gripof(child);
+                bool lessthan = i + 1 < current.size() && ttistable(ops) && stringof(luaH_getnum(hvalue(ops), int(i + 1))) == "lt";
+                bool splits = grip.comparison || (i > 0 && splitsright(grip, priority))
+                    || (i + 1 < current.size() && splitsleft(child, grip, priority, lessthan));
+                if (splits)
+                    written = "(" + written + ")";
+            }
+            edits.push_back({begins[i], ends[i], glued(state, begins[i], ends[i], written)});
+        }
+        return true;
     }
 
     // Whether the entries of `list` go on separate lines. A block's statements and a class's members do. The calls in
@@ -4156,7 +4385,18 @@ struct Rebinder
             }
             else if (isnode(library, now) && isnode(library, parsed))
             {
-                node(objectvalue(now), objectvalue(parsed), fieldpath, depth + 1);
+                if (LuauObject* group = addedgroup(now, parsed))
+                {
+                    TValue holder;
+                    setobjectvalue(L, &holder, old);
+                    TValue grouped = wrap(*now, group, holder, fieldpath, depth);
+                    if (write)
+                        setmember(L, old, int(slot), &grouped);
+                }
+                else
+                {
+                    node(objectvalue(now), objectvalue(parsed), fieldpath, depth + 1);
+                }
             }
             else if (isnodelist(library, now) && isnodelist(library, parsed))
             {
@@ -4175,6 +4415,41 @@ struct Rebinder
             if (write)
                 record(values, int(slot), member(old, int(slot)));
         }
+    }
+
+    // The new parse's Group around the object `old`, where printing added parentheses to keep an operand whole, or NULL
+    LuauObject* addedgroup(const TValue* old, const TValue* parsed)
+    {
+        LuauClass* groupclass = classof(library, kClass_Group);
+        bool added = objectvalue(parsed)->lclass == groupclass && objectvalue(old)->lclass != groupclass;
+        return added ? objectvalue(parsed) : nullptr;
+    }
+
+    // Moves `operand` onto the new parse inside `group`, which takes its place in `holder`, and returns the Group
+    TValue wrap(
+        const TValue operand,
+        LuauObject* group,
+        const TValue holder,
+        const std::string& path,
+        int depth
+    )
+    {
+        const TValue* inner = member(group, kSlot_Group_expr);
+        if (!isnode(library, inner))
+            fail(path);
+        node(objectvalue(&operand), objectvalue(inner), path + ".expr", depth + 1);
+
+        TValue grouped;
+        setobjectvalue(L, &grouped, group);
+        if (write)
+        {
+            put(nodes, member(group, kOriginSlot), &grouped);
+            setmember(L, group, kParentSlot, &holder);
+            setmember(L, group, kSlot_Group_expr, &operand);
+            setmember(L, objectvalue(&operand), kParentSlot, &grouped);
+            record(snapshot(group), kSlot_Group_expr, &operand);
+        }
+        return grouped;
     }
 
     // Points each reference at what the new parse resolved it to, which changes when a declaration was added or removed
@@ -4215,6 +4490,20 @@ struct Rebinder
             std::string entrypath = path + "[" + std::to_string(i + 1) + "]";
             if (!isnode(library, &now[i]) || !isnode(library, &parsed[i]))
                 fail(entrypath);
+
+            if (LuauObject* group = addedgroup(&now[i], &parsed[i]))
+            {
+                TValue grouped = wrap(now[i], group, *member(old, kListOwnerSlot), entrypath, depth);
+                if (write)
+                {
+                    LuauStorage* storage = luaR_storage(old);
+                    luaR_storagewrite(storage, luaR_storageslot(storage, uint32_t(i)), &grouped);
+                    luaC_barrier(L, old, &grouped);
+                    record(values, int(i + 1), &grouped);
+                }
+                continue;
+            }
+
             node(objectvalue(&now[i]), objectvalue(&parsed[i]), entrypath, depth + 1);
             if (write)
                 record(values, int(i + 1), &now[i]);

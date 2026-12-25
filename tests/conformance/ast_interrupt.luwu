@@ -68,7 +68,8 @@ end
 -- a node in two places is printed in both
 do
     const sums = shared(3)
-    assert(sums[1]:source() == "4 + 1 + 4 + 1 + 4 + 1 + 4 + 1 + 4 + 1 + 4 + 1 + 4 + 1 + 4 + 1")
+    -- the sum on the right of each `+` keeps its own parentheses
+    assert(sums[1]:source() == "4 + 1 + (4 + 1) + (4 + 1 + (4 + 1)) + (4 + 1 + (4 + 1) + (4 + 1 + (4 + 1)))")
 end
 
 -- printing raises an error at the memory limit when the text doubles with every level

@@ -7421,6 +7421,7 @@ TEST_CASE("AstLibrarySyntax")
         {FFlag::LuwuDefaultArguments, true},
         {FFlag::LuwuAttributesEverywhere, true},
         {FFlag::LuwuTableFunctionFields, true},
+        {FFlag::LuwuComparisonChaining, true},
         {FFlag::DebugLuwuAstLibrary, true},
     };
 

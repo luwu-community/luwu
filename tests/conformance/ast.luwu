@@ -867,12 +867,14 @@ do
     const doc = ast.parse("local y = x * 1\n"):expect("parses")
     const product = doc.root.body:at(1).values:at(1)
     const one = product.right
-    product.right = ast.expr("a + b"):expect("parses")
+    assert(one is ast.Number)
+    -- `-1` parses as `-` applied to `1`, not as a number
+    one.value = -1
     const printed = doc:source()
     assert(not pcall(doc.update, doc))
     assert(doc:source() == printed)
 
-    product.right = one
+    one.value = 1
     doc:update()
     assert(doc.original == "local y = x * 1\n" and product:location().line == 1)
 end

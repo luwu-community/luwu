@@ -1298,4 +1298,101 @@ do
     assert(nested_at(block.body:at(1).declaration, 1).name == "Inner")
 end
 
+-- replacing a comparison chain's operands keeps its operators
+do
+    const function chained(): (ast.Document, ast.CompareChain)
+        const doc = ast.parse("local r = a < b <= c\n"):expect("parses")
+        const chain = doc.root.body:at(1).values:at(1)
+        assert(chain is ast.CompareChain)
+        return doc, chain
+    end
+
+    const doc, chain = chained()
+    chain.operands:set(3, ast.expr("p"):expect("parses"))
+    assert(doc:source() == "local r = a < b <= p\n")
+    chain.operands:set(1, ast.expr("x or y"):expect("parses"))
+    chain.operands:set(2, ast.expr("q == 1"):expect("parses"))
+    assert(doc:source() == "local r = (x or y) < (q == 1) <= p\n")
+    doc:update()
+    -- the objects now show the parentheses, as parsing that code does
+    const wrapped = chain.operands:at(1)
+    assert(wrapped is ast.Group and wrapped.expr is ast.Binary and wrapped.expr:parent() == wrapped)
+    assert(wrapped:parent() == chain and doc:source() == "local r = (x or y) < (q == 1) <= p\n")
+
+    -- no operator says how a new operand joins the chain, or how the neighbors of a removed middle one compare
+    const longer, grown = chained()
+    grown.operands:pushback(ast.expr("d"):expect("parses"))
+    const ok, problem = pcall(function() return longer:source() end)
+    assert(not ok and string.find(tostring(problem), "read-only operators", 1, true))
+
+    const middle, cut = chained()
+    cut.operands:remove(2)
+    assert(not pcall(function() return middle:source() end))
+
+    const ended, shortened = chained()
+    shortened.operands:remove(3)
+    assert(ended:source() == "local r = a < b\n")
+end
+
+-- removing a declared function takes its attributes along
+do
+    const doc = ast.parse("@deprecated\ndeclare function f(a: number)\nlocal x = 1\n"):expect("parses")
+    const declared = doc.root.body:at(1)
+    assert(declared is ast.DeclareFunction and declared:location().line == 1)
+    doc.root.body:remove(1)
+    assert(doc:source() == "local x = 1\n")
+    doc:update()
+end
+
+-- a new operand gets parentheses when its place needs them
+do
+    const function replaced(source: string, field: string, value: string): string
+        const doc = ast.parse(`local r = {source}`):expect("parses")
+        -- allow(cast, any): each case writes a field of a different node class by its name
+        const node = doc.root.body:at(1).values:at(1) :: any
+        node[field] = ast.expr(value):expect("parses")
+        const printed = doc:source()
+        doc:update()
+        return string.sub(printed, #"local r = " + 1)
+    end
+
+    assert(replaced("a * b", "left", "p + q") == "(p + q) * b")
+    assert(replaced("a * b", "right", "p + q") == "a * (p + q)")
+    assert(replaced("a + b", "left", "p * q") == "p * q + b")
+    assert(replaced("a - b", "right", "p - q") == "a - (p - q)")
+    assert(replaced("a - b", "right", "-q") == "a - -q")
+    assert(replaced("a-b", "right", "-q") == "a- -q")
+    assert(replaced("a ^ b", "left", "-q") == "(-q) ^ b")
+    assert(replaced("a ^ b", "right", "-q") == "a ^ -q")
+    assert(replaced("a ^ b", "left", "p ^ q") == "(p ^ q) ^ b")
+    assert(replaced("a ^ b", "right", "p ^ q") == "a ^ p ^ q")
+    assert(replaced("a .. b", "left", "p .. q") == "(p .. q) .. b")
+    assert(replaced("a + b", "left", "if p then 1 else 2") == "(if p then 1 else 2) + b")
+    assert(replaced("a + b + c", "left", "x + if p then 1 else 2") == "(x + if p then 1 else 2) + c")
+    assert(replaced("a < b", "left", "p < q") == "(p < q) < b")
+    assert(replaced("a < b", "left", "p :: number") == "(p :: number) < b")
+    assert(replaced("-a", "operand", "p + q") == "-(p + q)")
+    assert(replaced("-a", "operand", "p ^ q") == "-p ^ q")
+    assert(replaced("not a", "operand", "p and q") == "not (p and q)")
+    assert(replaced("a :: number", "expr", "p + q") == "(p + q) :: number")
+    assert(replaced("a.name", "object", "p or q") == "(p or q).name")
+    assert(replaced("a.name", "object", "p.q") == "p.q.name")
+    assert(replaced("a[1]", "object", "{}") == "({})[1]")
+    assert(replaced("a()", "callee", "p or q") == "(p or q)()")
+    assert(replaced("a:go()", "object", "'s'") == "('s'):go()")
+
+    -- a new operator regroups the operands around it
+    const doc = ast.parse("local r = a * b * c\nlocal s = x + y * z\n"):expect("parses")
+    const product = doc.root.body:at(1).values:at(1)
+    const sum = doc.root.body:at(2).values:at(1)
+    assert(product is ast.Binary and sum is ast.Binary)
+    const inner = product.left
+    assert(inner is ast.Binary)
+    inner.op = "add"
+    sum.op = "mul"
+    assert(doc:source() == "local r = (a + b) * c\nlocal s = x * (y * z)\n")
+    doc:update()
+    assert(product.left is ast.Group and product.left.expr == inner)
+end
+
 return "OK"
