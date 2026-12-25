@@ -71,6 +71,8 @@
 //   Luwu Classes: CHECKSELFCLASS, JUMPXISA, NEWOBJECT, GETOBJECTMEMBER and SETOBJECTMEMBER, per-member flags
 //   and constant field defaults in LBC_CONSTANT_CLASS_SHAPE, LBC_TYPE_CLASS/LBC_TYPE_OBJECT and
 //   LBF_CLASS_ISINSTANCE.
+//   Inlined calls: code compiled at -O2 lists the calls the compiler inlined and the instructions that came from each call.
+//   The list follows the inlining cost of a proto. No flag turns the list off.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -552,6 +554,13 @@ enum LuauOpcode
     // AUX: member offset
     LOP_SETOBJECTMEMBER,
 
+    // GETCLOSUREUPVAL: load an upvalue of the closure in a register. Runtime inlining replaces an inlined function's GETUPVAL with it.
+    // The compiler never emits it. The VM asserts that B holds a closure with an upvalue at C. A CMPPROTO before it checked the closure.
+    // A: target register
+    // B: register holding the closure
+    // C: upvalue index
+    LOP_GETCLOSUREUPVAL,
+
     // Enum entry for number of opcodes, not a valid opcode by itself!
     LOP__COUNT
 };
@@ -936,6 +945,10 @@ enum LuauProtoFlag
     LPF_NATIVE_FUNCTION = 1 << 2,
     // function can be inlined
     LPF_INLINABLE = 1 << 3,
+    // function that reads upvalues and can be inlined only by runtime inlining
+    LPF_INLINABLE_WITH_UPVALUES = 1 << 5,
+    // inlinable function marked `@[inline(reason)]`: runtime inlining allows it a larger size
+    LPF_INLINE_ENCOURAGED = 1 << 6,
 };
 
 enum LuauFeedbackType

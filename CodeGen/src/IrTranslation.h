@@ -47,6 +47,7 @@ void translateInstLength(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstNewTable(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstDupTable(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstGetUpval(IrBuilder& build, const Instruction* pc, int pcpos);
+void translateInstGetClosureUpval(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstSetUpval(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstCloseUpvals(IrBuilder& build, const Instruction* pc);
 IrOp translateFastCallN(

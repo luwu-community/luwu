@@ -232,7 +232,12 @@ StandaloneCodeGenContext::StandaloneCodeGenContext(
     return {CodeGenCompilationResult::Success, protosBound};
 }
 
-void StandaloneCodeGenContext::onCloseState() noexcept
+VmCodeGenData& StandaloneCodeGenContext::getVmData(lua_State*)
+{
+    return vmData;
+}
+
+void StandaloneCodeGenContext::onCloseState(lua_State*) noexcept
 {
     // The StandaloneCodeGenContext is owned by the one VM that owns it, so when
     // that VM is destroyed, we destroy *this as well:
@@ -311,11 +316,23 @@ SharedCodeGenContext::SharedCodeGenContext(
     return {CodeGenCompilationResult::Success, protosBound};
 }
 
-void SharedCodeGenContext::onCloseState() noexcept
+VmCodeGenData& SharedCodeGenContext::getVmData(lua_State* mainThread)
 {
-    // The lifetime of the SharedCodeGenContext is managed separately from the
-    // VMs that use it.  When a VM is destroyed, we don't need to do anything
-    // here.
+    std::unique_lock lock{vmDataMutex};
+
+    std::unique_ptr<VmCodeGenData>& data = vmData[mainThread];
+    if (!data)
+        data = std::make_unique<VmCodeGenData>();
+
+    return *data;
+}
+
+void SharedCodeGenContext::onCloseState(lua_State* mainThread) noexcept
+{
+    // The SharedCodeGenContext outlives the VMs that use it. Only the data of the closing VM is destroyed.
+    std::unique_lock lock{vmDataMutex};
+
+    vmData.erase(mainThread);
 }
 
 void SharedCodeGenContext::onDestroyFunction(void* execdata) noexcept
@@ -369,7 +386,7 @@ void SharedCodeGenContextDeleter::operator()(const SharedCodeGenContext* codeGen
 
 static void onCloseState(lua_State* L)
 {
-    getCodeGenContext(L)->onCloseState();
+    getCodeGenContext(L)->onCloseState(L->global->mainthread);
     L->global->ecb = lua_ExecutionCallbacks{};
 }
 
@@ -427,6 +444,8 @@ static char* getCounterData(lua_State* L, Proto* proto, size_t* count)
     return reinterpret_cast<char*>(static_cast<uint32_t*>(proto->execdata) + proto->sizecode);
 }
 
+static bool onCompileInlined(lua_State* L, Proto* inlined);
+
 static void initializeExecutionCallbacks(lua_State* L, BaseCodeGenContext* codeGenContext) noexcept
 {
     CODEGEN_ASSERT(codeGenContext != nullptr);
@@ -440,6 +459,7 @@ static void initializeExecutionCallbacks(lua_State* L, BaseCodeGenContext* codeG
     ecb->disable = onDisable;
     ecb->getmemorysize = getMemorySize;
     ecb->getcounterdata = getCounterData;
+    ecb->compileinlined = onCompileInlined;
 }
 
 void create(lua_State* L)
@@ -514,10 +534,12 @@ template<typename AssemblyBuilder>
     Proto* proto,
     uint32_t& totalIrInstCount,
     const CompilationOptions& options,
+    bool recordCallHits,
     CodeGenCompilationResult& result
 )
 {
     IrBuilder ir(options.hooks);
+    ir.function.recordCallHits = recordCallHits;
     ir.buildFunctionIr(proto);
 
     unsigned instCount = unsigned(ir.function.instructions.size());
@@ -541,45 +563,16 @@ template<typename AssemblyBuilder>
     return createNativeProtoExecData(proto, ir);
 }
 
-[[nodiscard]] static CompilationResult compileInternal(
+// Compiles 'protos' into one native module and binds it to them
+[[nodiscard]] static CompilationResult compileProtos(
     const std::optional<ModuleId>& moduleId,
     lua_State* L,
-    int idx,
+    BaseCodeGenContext* codeGenContext,
+    const std::vector<Proto*>& protos,
     const CompilationOptions& options,
     CompilationStats* stats
 )
 {
-    CODEGEN_ASSERT(lua_isLfunction(L, idx));
-    const TValue* func = luaA_toobject(L, idx);
-
-    Proto* root = clvalue(func)->l.p;
-
-    if ((options.flags & CodeGen_OnlyNativeModules) != 0 && (root->flags & LPF_NATIVE_MODULE) == 0 && (root->flags & LPF_NATIVE_FUNCTION) == 0)
-        return CompilationResult{CodeGenCompilationResult::NotNativeModule};
-
-    BaseCodeGenContext* codeGenContext = getCodeGenContext(L);
-    if (codeGenContext == nullptr)
-        return CompilationResult{CodeGenCompilationResult::CodeGenNotInitialized};
-
-    std::vector<Proto*> protos;
-    gatherFunctions(protos, root, options.flags, root->flags & LPF_NATIVE_FUNCTION);
-
-    // Skip protos that have been compiled during previous invocations of CodeGen::compile
-    protos.erase(
-        std::remove_if(
-            protos.begin(),
-            protos.end(),
-            [](Proto* p)
-            {
-                return p == nullptr || p->execdata != nullptr;
-            }
-        ),
-        protos.end()
-    );
-
-    if (protos.empty())
-        return CompilationResult{CodeGenCompilationResult::NothingToCompile};
-
     if (stats != nullptr)
         stats->functionsTotal = uint32_t(protos.size());
 
@@ -616,11 +609,15 @@ template<typename AssemblyBuilder>
 
     uint32_t totalIrInstCount = 0;
 
+    const lua_ExecutionCallbacks& ecb = L->global->ecb;
+    bool recordCallHits = ecb.inlinefunction != nullptr && ecb.compileinlined != nullptr;
+
     for (size_t i = 0; i != protos.size(); ++i)
     {
         CodeGenCompilationResult protoResult = CodeGenCompilationResult::Success;
 
-        NativeProtoExecDataPtr nativeExecData = createNativeFunction(nullptr, build, helpers, protos[i], totalIrInstCount, options, protoResult);
+        NativeProtoExecDataPtr nativeExecData =
+            createNativeFunction(nullptr, build, helpers, protos[i], totalIrInstCount, options, recordCallHits, protoResult);
         if (nativeExecData != nullptr)
         {
             nativeProtos.push_back(std::move(nativeExecData));
@@ -694,6 +691,48 @@ template<typename AssemblyBuilder>
     return compilationResult;
 }
 
+[[nodiscard]] static CompilationResult compileInternal(
+    const std::optional<ModuleId>& moduleId,
+    lua_State* L,
+    int idx,
+    const CompilationOptions& options,
+    CompilationStats* stats
+)
+{
+    CODEGEN_ASSERT(lua_isLfunction(L, idx));
+    const TValue* func = luaA_toobject(L, idx);
+
+    Proto* root = clvalue(func)->l.p;
+
+    if ((options.flags & CodeGen_OnlyNativeModules) != 0 && (root->flags & LPF_NATIVE_MODULE) == 0 && (root->flags & LPF_NATIVE_FUNCTION) == 0)
+        return CompilationResult{CodeGenCompilationResult::NotNativeModule};
+
+    BaseCodeGenContext* codeGenContext = getCodeGenContext(L);
+    if (codeGenContext == nullptr)
+        return CompilationResult{CodeGenCompilationResult::CodeGenNotInitialized};
+
+    std::vector<Proto*> protos;
+    gatherFunctions(protos, root, options.flags, root->flags & LPF_NATIVE_FUNCTION);
+
+    // Skip protos that have been compiled during previous invocations of CodeGen::compile
+    protos.erase(
+        std::remove_if(
+            protos.begin(),
+            protos.end(),
+            [](Proto* p)
+            {
+                return p == nullptr || p->execdata != nullptr;
+            }
+        ),
+        protos.end()
+    );
+
+    if (protos.empty())
+        return CompilationResult{CodeGenCompilationResult::NothingToCompile};
+
+    return compileProtos(moduleId, L, codeGenContext, protos, options, stats);
+}
+
 CompilationResult compile(const ModuleId& moduleId, lua_State* L, int idx, const CompilationOptions& options, CompilationStats* stats)
 {
     return compileInternal(moduleId, L, idx, options, stats);
@@ -712,6 +751,22 @@ CompilationResult compile(lua_State* L, int idx, unsigned int flags, Compilation
 CompilationResult compile(const ModuleId& moduleId, lua_State* L, int idx, unsigned int flags, CompilationStats* stats)
 {
     return compileInternal(moduleId, L, idx, CompilationOptions{flags}, stats);
+}
+
+static bool onCompileInlined(lua_State* L, Proto* inlined)
+{
+    BaseCodeGenContext* codeGenContext = getCodeGenContext(L);
+    const CompilationOptions& options = codeGenContext->getVmData(L->global->mainthread).options;
+
+    (void)compileProtos({}, L, codeGenContext, {inlined}, options, nullptr);
+
+    return inlined->execdata != nullptr;
+}
+
+void setRuntimeCompilationOptions(lua_State* L, const CompilationOptions& options)
+{
+    if (BaseCodeGenContext* codeGenContext = getCodeGenContext(L))
+        codeGenContext->getVmData(L->global->mainthread).options = options;
 }
 
 [[nodiscard]] bool isNativeExecutionEnabled(lua_State* L)

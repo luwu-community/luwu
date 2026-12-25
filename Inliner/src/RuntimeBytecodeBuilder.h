@@ -12,8 +12,18 @@
 
 namespace Luau
 {
-namespace JitInliner
+namespace RuntimeInliner
 {
+
+// Where an instruction came from. In the inliner's graphs, BcInst::line is an index into a list of these.
+struct CodeLocation
+{
+    int line = 0;
+    int site = -1; // index in Proto::inlinesites
+};
+
+// BcInst::line of an instruction that inlining adds. Such an instruction gets the location of the previous instruction.
+constexpr uint32_t kNoLocation = 0;
 
 struct CodeData
 {
@@ -22,6 +32,7 @@ struct CodeData
     uint8_t* lineinfo = nullptr;
     int* abslineinfo = nullptr;
     uint32_t sizelineinfo = 0;
+    std::vector<InlineRange> inlineRanges;
     std::vector<uint32_t> fbSlotPCs;
 };
 
@@ -185,7 +196,27 @@ struct RuntimeBytecodeBuilder : public BytecodeBuilder
         }
     }
 
-    CodeData finishAndDumpCode(uint8_t maxstacksize, uint8_t numupvalues)
+    // Replaces the location index of every instruction with its line, and returns the ranges that came from inlined functions.
+    std::vector<InlineRange> resolveLocations(const std::vector<CodeLocation>& locations)
+    {
+        std::vector<InlineRange> ranges;
+        CodeLocation current;
+
+        for (size_t i = 0; i < lines.size(); ++i)
+        {
+            if (lines[i] != int(kNoLocation))
+                current = locations[lines[i]];
+
+            lines[i] = current.line;
+
+            if (current.site != (ranges.empty() ? -1 : ranges.back().site))
+                ranges.push_back({int(i), current.site});
+        }
+
+        return ranges;
+    }
+
+    CodeData finishAndDumpCode(uint8_t maxstacksize, uint8_t numupvalues, const std::vector<CodeLocation>& locations)
     {
         LUAU_ASSERT(currentFunction != ~0u);
 
@@ -204,6 +235,7 @@ struct RuntimeBytecodeBuilder : public BytecodeBuilder
 
         CodeData result;
         result.code = insns;
+        result.inlineRanges = resolveLocations(locations);
 
         if (encoder)
             encoder->encode(result.code.data(), result.code.size());
@@ -230,5 +262,5 @@ struct RuntimeBytecodeBuilder : public BytecodeBuilder
     }
 };
 
-} // namespace JitInliner
+} // namespace RuntimeInliner
 } // namespace Luau

@@ -4,10 +4,13 @@
 
         seal tests/classes_fuzz/run.luau --luau build-assert/luwu [--start 1] [--count 100] [--jobs 16] [--work DIR] [--keep] [--no-codegen]
 
-    For every seed, gen.luau writes a random class program (a main module plus a required module) and this script
-    runs it with the given `luau` CLI at -O0/-O1/-O2, each interpreted, with --codegen and with --codegen-cold. Use an
-    assert-enabled build (build-assert/) so internal invariants are checked too. Pass --no-codegen on a platform
-    without native code generation (e.g. 32-bit Windows) to run only the interpreted configs.
+    For every seed, gen.luau writes a random class program made of a main module and a required module. This script
+    runs the program with the given `luau` CLI at -O0, -O1, and -O2. Each level runs interpreted, natively compiled
+    (--codegen), and natively compiled with cold functions included (--codegen-cold). The -O2 runs are repeated with
+    --no-runtime-inlining because only -O2 code is inlined at runtime. Use an assert-enabled build (build-assert/) to
+    check internal invariants too.
+    Pass --no-codegen on a platform without native code generation (e.g. 32-bit Windows) to run only the interpreted
+    configs.
 
     Reported problems:
       CRASH        the process died from a signal or dumped core (asserts land here)
@@ -43,6 +46,8 @@ const FLAGS = "--fflags="
 -- and this flag decides whether that directive counts. It only changes O2, where inlining runs, so it is a
 -- variant of the O2 configs rather than a second copy of the whole matrix.
 const TRUST_ANNOTATIONS_FLAG = ",DebugLuwuCompilerTrustsTypeAnnotations=true"
+-- Inlining a call the second time it runs, instead of the 32nd, reaches runtime inlining in short programs.
+const RUNTIME_INLINING_FLAGS = ",LuauInlineHitsThreshold=2,LuauBytecodeFold=true,LuauBytecodeSlotAlloc=true"
 const RUN_TIMEOUT_SECONDS = 60
 -- how long to wait for the output of a program that already exited: reads return as soon as the reader threads reach the
 -- end of the pipes, so this only bounds a pipe something else still holds open
@@ -53,10 +58,20 @@ type DateTime = typeof(time.datetime.now())
 
 type ProblemKind = "CRASH" | "TIMEOUT" | "EXIT" | "INVALID" | "INCOMPLETE" | "VACUOUS" | "DIVERGE"
 
+type Mode = "" | "--no-runtime-inlining" | "--codegen" | "--codegen --no-runtime-inlining" | "--codegen-cold --no-runtime-inlining"
+
+--- A way to run every program. `suffix` ends the tag that names it in reports.
+type RunMode = {
+    mode: Mode,
+    suffix: string,
+    runtime_inlining: boolean,
+}
+
 type Config = {
     opt: number,
-    mode: "" | "--codegen" | "--codegen-cold",
-    trustAnnotations: boolean,
+    mode: Mode,
+    runtime_inlining: boolean,
+    trust_annotations: boolean,
     tag: string,
 }
 
@@ -104,19 +119,60 @@ const keepAll = parsed.flags["--keep"] == true
 const withCodegen = parsed.flags["--no-codegen"] ~= true
 
 const configs: { Config } = {}
-for opt = 0, 2 do
-    table.insert(configs, { opt = opt, mode = "", trustAnnotations = false, tag = `O{opt}` })
-    if withCodegen then
-        table.insert(configs, { opt = opt, mode = "--codegen", trustAnnotations = false, tag = `O{opt}cg` })
-        table.insert(configs, { opt = opt, mode = "--codegen-cold", trustAnnotations = false, tag = `O{opt}cgcold` })
+
+--- The interpreter comes first because its `-O0` run is the reference for all the others.
+const run_modes: { RunMode } = {
+    {
+        mode = "--no-runtime-inlining",
+        suffix = "",
+        runtime_inlining = false,
+    },
+    {
+        mode = "",
+        suffix = "ri",
+        runtime_inlining = true,
+    },
+}
+if withCodegen then
+    table.insert(run_modes, {
+        mode = "--codegen --no-runtime-inlining",
+        suffix = "cg",
+        runtime_inlining = false,
+    })
+    table.insert(run_modes, {
+        mode = "--codegen",
+        suffix = "cgri",
+        runtime_inlining = true,
+    })
+    table.insert(run_modes, {
+        mode = "--codegen-cold --no-runtime-inlining",
+        suffix = "cgcold",
+        runtime_inlining = false,
+    })
+end
+
+--- Adds a config at `-O<opt>` for each run mode that makes a difference there. Their tags start with `prefix`.
+local function add_configs(opt: number, trust_annotations: boolean, prefix: string)
+    for _, run_mode in run_modes do
+        if run_mode.runtime_inlining and opt < 2 then
+            continue
+        end
+
+        table.insert(configs, {
+            opt = opt,
+            mode = run_mode.mode,
+            runtime_inlining = run_mode.runtime_inlining,
+            trust_annotations = trust_annotations,
+            tag = prefix .. run_mode.suffix,
+        })
     end
 end
--- annotation-driven inlining only exists at O2
-table.insert(configs, { opt = 2, mode = "", trustAnnotations = true, tag = "O2trust" })
-if withCodegen then
-    table.insert(configs, { opt = 2, mode = "--codegen", trustAnnotations = true, tag = "O2trustcg" })
-    table.insert(configs, { opt = 2, mode = "--codegen-cold", trustAnnotations = true, tag = "O2trustcgcold" })
+
+for opt = 0, 2 do
+    add_configs(opt, false, `O{opt}`)
 end
+-- annotation-driven inlining only exists at O2
+add_configs(2, true, "O2trust")
 
 local function contains(haystack: string, needle: string): boolean
     return string.find(haystack, needle, 1, true) ~= nil
@@ -135,9 +191,19 @@ local function mainFile(config: Config): string
 end
 
 local function luauArgs(config: Config): { string }
-    local list = { `-O{config.opt}`, if config.trustAnnotations then FLAGS .. TRUST_ANNOTATIONS_FLAG else FLAGS }
+    local flags = FLAGS
+    if config.trust_annotations then
+        flags ..= TRUST_ANNOTATIONS_FLAG
+    end
+    if config.runtime_inlining then
+        flags ..= RUNTIME_INLINING_FLAGS
+    end
+
+    local list = { `-O{config.opt}`, flags }
     if config.mode ~= "" then
-        table.insert(list, config.mode)
+        for _, option in string.split(config.mode, " ") do
+            table.insert(list, option)
+        end
     end
     table.insert(list, mainFile(config))
     return list

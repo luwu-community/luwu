@@ -48,8 +48,8 @@ bool codegen = false;
 // Something to seed a pseudorandom number generator with
 std::optional<unsigned> randomSeed;
 
-// Run conformance tests with JIT bytecode inliner
-bool jitInliner = false;
+// Runtime inlining of code compiled at -O2; can be turned off via --no-runtime-inlining
+bool runtimeInlining = true;
 
 static bool skipFastFlag(const char* flagName)
 {
@@ -403,9 +403,9 @@ int main(int argc, char** argv)
         codegen = true;
     }
 
-    if (doctest::parseFlag(argc, argv, "--jit-inliner"))
+    if (doctest::parseFlag(argc, argv, "--no-runtime-inlining"))
     {
-        jitInliner = true;
+        runtimeInlining = false;
     }
 
     doctest::String optlevel;

@@ -90,13 +90,6 @@ namespace Luau
 
 using namespace Luau::Compile;
 
-static const uint32_t kMaxRegisterCount = 255;
-static const uint32_t kMaxUpvalueCount = 200;
-static const uint32_t kMaxLocalCount = 200;
-static const uint32_t kMaxInstructionCount = 1'000'000'000;
-
-static const uint8_t kInvalidReg = 255;
-
 static const uint32_t kDefaultAllocPc = ~0u;
 static const size_t kNoClosureEdge = ~size_t(0);
 
@@ -726,13 +719,22 @@ struct Compiler
 
         // A function that calls require can't be inlined: require resolves paths from the chunk of the function that calls it.
         // debug.info and debug.traceback read the call stack. An inlined function has no frame on it.
-        bool isInlinable = !hasMultiRet && !hasRequire && !readsCallStack && !getfenvUsed && !setfenvUsed;
+        // Luwu: runtime inlining skips global functions and code compiled below -O2. Upstream inlines both.
+        bool isInlinable = options.optimizationLevel >= 2 && !hasMultiRet && !hasRequire && !readsCallStack && !getfenvUsed && !setfenvUsed &&
+                           !globalFunctions.contains(func);
         uint64_t costModel = 0;
         if (isInlinable && upvals.empty())
         {
             protoflags |= LPF_INLINABLE;
             costModel = modelCost(func->body, func->args.data, func->args.size, builtins, constants);
         }
+        else if (isInlinable)
+        {
+            protoflags |= LPF_INLINABLE_WITH_UPVALUES;
+        }
+
+        if (isInlinable && encouragesInline(func))
+            protoflags |= LPF_INLINE_ENCOURAGED;
 
         uint32_t instructionCount = uint32_t(bytecode.getInstructionCount());
         bytecode.endFunction(uint8_t(stackSize), uint8_t(upvals.size()), protoflags, costModel);
@@ -2709,6 +2711,7 @@ struct Compiler
         // the inline frame will be used to compile return statements as well as to reject recursive inlining attempts
         inlineFrames.push_back({func, oldLocals, target, targetCount, resultLocal});
         inlineFrames.back().onlyCallSite = onlyCallSite;
+        bytecode.pushInlineSite(fi->id, getCallLine(expr));
 
         if (selfProvenClass)
         {
@@ -2824,6 +2827,7 @@ struct Compiler
         patchJumps(expr, inlineFrames.back().returnJumps, returnLabel);
 
         inlineFrames.pop_back();
+        bytecode.popInlineSite();
 
         for (size_t i = 0; target != originalTarget && i < targetCount; ++i)
             bytecode.emitABC(LOP_MOVE, uint8_t(originalTarget + i), uint8_t(target + i), 0);
@@ -4156,10 +4160,11 @@ struct Compiler
 
         // Without deoptimization we cannot break VARARG sequences.
         // So VARARG producer or consumer cannot be inlined, because it creates a diamond(with slow path).
-        bool canInline = currentFunction->functionDepth != 0 && !multCall && !multRet;
+        // Luwu: calls are inlined at runtime only in code compiled at -O2. Upstream does it at every level.
+        bool canInline = options.optimizationLevel >= 2 && currentFunction->functionDepth != 0 && !multCall && !multRet;
         if (bfid < 0 && canInline)
         {
-            uint32_t fbSlot = bytecode.addFbSlot(LuauFeedbackType::LFT_CALLTARGET);
+            uint32_t fbSlot = bytecode.addCallTargetSlot(uint32_t(bytecode.getInstructionCount()));
             bytecode.emitABC(LOP_CALLFB, regs, multCall ? 0 : uint8_t(expr->self + expr->args.size + 1), multRet ? 0 : uint8_t(targetCount + 1));
             bytecode.emitAux(fbSlot);
         }
@@ -8246,6 +8251,16 @@ struct Compiler
             bytecode.setDebugLine(node->location.end.line + 1);
     }
 
+    // The line a call instruction for expr gets, or 0 without line info
+    int getCallLine(AstExprCall* expr)
+    {
+        if (options.debugLevel < 1)
+            return 0;
+
+        AstExprIndexName* method = expr->self ? expr->func->as<AstExprIndexName>() : nullptr;
+        return (method ? method->indexLocation.begin.line : expr->func->location.end.line) + 1;
+    }
+
     bool needsCoverage(AstNode* node)
     {
         return !node->is<AstStatBlock>() && !node->is<AstStatTypeAlias>();
@@ -8293,11 +8308,13 @@ struct Compiler
     struct FunctionVisitor : AstVisitor
     {
         std::vector<AstExprFunction*>& functions;
+        DenseHashSet<AstExprFunction*>& globalFunctions;
         bool hasTypes = false;
         bool hasNativeFunction = false;
 
-        FunctionVisitor(std::vector<AstExprFunction*>& functions)
+        FunctionVisitor(std::vector<AstExprFunction*>& functions, DenseHashSet<AstExprFunction*>& globalFunctions)
             : functions(functions)
+            , globalFunctions(globalFunctions)
         {
             // preallocate the result; this works around std::vector's inefficient growth policy for small arrays
             functions.reserve(16);
@@ -8324,6 +8341,14 @@ struct Compiler
                 hasNativeFunction = true;
 
             return false;
+        }
+
+        bool visit(AstStatFunction* node) override
+        {
+            if (node->name->is<AstExprGlobal>())
+                globalFunctions.insert(node->func);
+
+            return true;
         }
 
         bool visit(AstStatTypeFunction* node) override
@@ -9226,6 +9251,9 @@ struct Compiler
     bool readsCallStack = false;
     AstExprFunction* currentFunction = nullptr;
 
+    // functions declared as `function name()`
+    DenseHashSet<AstExprFunction*> globalFunctions{nullptr};
+
     size_t blockDepth = 0;
 
     bool getfenvUsed = false;
@@ -9317,13 +9345,19 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     // gathers all functions with the invariant that all function references are to functions earlier in the list
     // for example, function foo() return function() end end will result in two vector entries, [0] = anonymous and [1] = foo
     std::vector<AstExprFunction*> functions;
-    Compiler::FunctionVisitor functionVisitor(functions);
+    DenseHashSet<AstExprFunction*> globalFunctions{nullptr};
+    Compiler::FunctionVisitor functionVisitor(functions, globalFunctions);
     root->visit(&functionVisitor);
 
     if (functionVisitor.hasNativeFunction)
         setCompileOptionsForNativeCompilation(options);
 
+    // Luwu: the debug API reads the calls inlined at -O2
+    if (options.optimizationLevel >= 2)
+        bytecode.setListsInlineSites();
+
     Compiler compiler(bytecode, options, names);
+    compiler.globalFunctions = std::move(globalFunctions);
     compiler.trustTypeAnnotations = trustTypeAnnotations;
     compiler.nativeModule = (mainFlags & LPF_NATIVE_MODULE) != 0;
 

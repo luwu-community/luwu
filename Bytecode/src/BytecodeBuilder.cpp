@@ -17,11 +17,6 @@ namespace Luau
 static_assert(LWBC_VERSION_TARGET >= LWBC_VERSION_MIN && LWBC_VERSION_TARGET <= LWBC_VERSION_MAX, "Invalid bytecode version setup");
 static_assert(LWBC_VERSION_WIP > LWBC_VERSION_MAX && LWBC_VERSION_WIP < LWBC_MAGIC, "Invalid bytecode version setup");
 
-static const uint32_t kMaxConstantCount = 1 << 23;
-static const uint32_t kMaxClosureCount = 1 << 15;
-
-static const int kMaxJumpDistance = 1 << 23;
-
 static int log2(int v)
 {
     LUAU_ASSERT(v);
@@ -210,6 +205,10 @@ uint32_t BytecodeBuilder::beginFunction(uint8_t numparams, bool isvararg)
     inlinedDumpScopes.assign(1, InlinedDumpScope{});
     currentInlinedDumpScope = 0;
     inlinedDumpScopeChanges.clear();
+
+    inlineSites.clear();
+    inlineRanges.clear();
+    currentInlineSite = -1;
 
     return id;
 }
@@ -453,10 +452,9 @@ int32_t BytecodeBuilder::addConstantClosure(uint32_t fid)
     return addConstant(k, c);
 }
 
-uint32_t BytecodeBuilder::addFbSlot(LuauFeedbackType t)
+uint32_t BytecodeBuilder::addCallTargetSlot(uint32_t pc)
 {
-    LUAU_ASSERT(t == LuauFeedbackType::LFT_CALLTARGET);
-    fbSlots.push_back(uint32_t(getInstructionCount()));
+    fbSlots.push_back(pc);
     return uint32_t(fbSlots.size() - 1);
 }
 
@@ -566,6 +564,13 @@ void BytecodeBuilder::undoEmit(LuauOpcode op)
     // Remove the instruction
     insns.pop_back();
     lines.pop_back();
+
+    if (!inlineRanges.empty() && inlineRanges.back().first > insns.size())
+    {
+        int site = inlineRanges.back().second;
+        inlineRanges.pop_back();
+        startInlineRange(site);
+    }
 }
 
 unsigned BytecodeBuilder::lastInstruction()
@@ -685,6 +690,8 @@ void BytecodeBuilder::stubFunction(uint32_t fid)
     writeByte(ss, 0); // debug info
 
     writeVarInt(ss, 0); // feedback slots
+    if (getVersion() == LWBC_VERSION_WIP)
+        writeVarInt(ss, 0); // inline sites
 }
 
 void BytecodeBuilder::setFunctionTypeInfo(std::string value)
@@ -802,6 +809,39 @@ void BytecodeBuilder::addDebugRemark(const char* format, ...)
     debugRemarks.emplace_back(uint32_t(insns.size()), uint32_t(offset));
     dumpRemarks.emplace_back(debugLine, debugRemarkBuffer.c_str() + offset);
     debugRemarkScopes.push_back(currentInlinedDumpScope);
+}
+
+void BytecodeBuilder::setListsInlineSites()
+{
+    LUAU_ASSERT(functions.empty());
+    listsInlineSites = true;
+}
+
+void BytecodeBuilder::pushInlineSite(uint32_t fid, int callLine)
+{
+    inlineSites.push_back({fid, callLine, currentInlineSite});
+    currentInlineSite = int(inlineSites.size()) - 1;
+    startInlineRange(currentInlineSite);
+}
+
+void BytecodeBuilder::popInlineSite()
+{
+    LUAU_ASSERT(currentInlineSite != -1);
+    currentInlineSite = inlineSites[currentInlineSite].parent;
+    startInlineRange(currentInlineSite);
+}
+
+void BytecodeBuilder::startInlineRange(int site)
+{
+    uint32_t pc = uint32_t(insns.size());
+
+    // a range that got no instructions is replaced
+    while (!inlineRanges.empty() && inlineRanges.back().first >= pc)
+        inlineRanges.pop_back();
+
+    int previous = inlineRanges.empty() ? -1 : inlineRanges.back().second;
+    if (previous != site)
+        inlineRanges.emplace_back(pc, site);
 }
 
 void BytecodeBuilder::pushInlinedDumpScope(int firstLine, int lastLine)
@@ -1111,6 +1151,36 @@ void BytecodeBuilder::writeFunction(std::string& ss, uint32_t id, uint8_t flags,
 
     if ((flags & LPF_INLINABLE) != 0)
         writeVarInt(ss, cost);
+
+    writeInlineSites(ss);
+}
+
+void BytecodeBuilder::writeInlineSites(std::string& ss) const
+{
+    if (getVersion() != LWBC_VERSION_WIP)
+    {
+        LUAU_ASSERT(inlineSites.empty());
+        return;
+    }
+
+    writeVarInt(ss, inlineSites.size());
+    if (inlineSites.empty())
+        return;
+
+    // parents and range sites can be -1 and are written plus one because writeVarInt takes unsigned values
+    for (const InlineSite& site : inlineSites)
+    {
+        writeVarInt(ss, site.function);
+        writeVarInt(ss, site.callLine);
+        writeVarInt(ss, site.parent + 1);
+    }
+
+    writeVarInt(ss, inlineRanges.size());
+    for (const std::pair<uint32_t, int>& range : inlineRanges)
+    {
+        writeVarInt(ss, range.first);
+        writeVarInt(ss, range.second + 1);
+    }
 }
 
 void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) const
@@ -1514,6 +1584,10 @@ std::vector<uint32_t> BytecodeBuilder::expandJumps(bool& hasLongJumpError)
     for (uint32_t& pc : fbSlots)
         pc = remap[pc];
 
+    // the last range can start after the last instruction
+    for (std::pair<uint32_t, int>& range : inlineRanges)
+        range.first = range.first < remap.size() ? remap[range.first] : uint32_t(insns.size());
+
     // Luwu pretty bytecode dumps: a scope can start or end after the last instruction
     for (std::pair<uint32_t, uint32_t>& change : inlinedDumpScopeChanges)
         change.first = change.first < remap.size() ? remap[change.first] : uint32_t(insns.size());
@@ -1531,8 +1605,12 @@ std::string BytecodeBuilder::getError(const std::string& message)
     return result;
 }
 
-uint8_t BytecodeBuilder::getVersion()
+uint8_t BytecodeBuilder::getVersion() const
 {
+    // Luwu: only WIP bytecode lists inlined calls
+    if (listsInlineSites)
+        return LWBC_VERSION_WIP;
+
     // Luwu Classes (rfcs/classes): class bytecode is still a work-in-progress format
     if (FFlag::LuwuClasses)
         return LWBC_VERSION_WIP;
@@ -1706,7 +1784,9 @@ void BytecodeBuilder::validateInstructions() const
             VREG(LUAU_INSN_A(insn));
             VREG(LUAU_INSN_B(insn));
             VCONST(insns[i + 1], String);
-            LUAU_ASSERT(LUAU_INSN_OP(insns[i + 2]) == LOP_CALLFB || LUAU_INSN_OP(insns[i + 2]) == LOP_CALL);
+            LUAU_ASSERT(
+                LUAU_INSN_OP(insns[i + 2]) == LOP_CALLFB || LUAU_INSN_OP(insns[i + 2]) == LOP_CALL || LUAU_INSN_OP(insns[i + 2]) == LOP_CMPPROTO
+            );
             break;
 
         case LOP_CALL:
@@ -2010,6 +2090,7 @@ void BytecodeBuilder::validateInstructions() const
             LUAU_ASSERT((insns[i + 1] & ~(0xffu | LBC_JUMPXISA_JUMPIFINSTANCE | LBC_JUMPXISA_CHECKCLASS)) == 0);
             break;
 
+        case LOP_GETCLOSUREUPVAL:
         case LOP_GETOBJECTMEMBER:
         case LOP_SETOBJECTMEMBER:
             VREG(LUAU_INSN_A(insn));
@@ -2147,7 +2228,8 @@ void BytecodeBuilder::validateVariadic() const
             // variadic sequence since they are never executed if FASTCALL does anything, so it's okay to skip their validation until CALL
             // (we can't simply start a variadic sequence here because that would trigger assertions during linked CALL validation)
         }
-        else if (op == LOP_CLOSEUPVALS || op == LOP_NAMECALL || op == LOP_GETIMPORT || op == LOP_MOVE || op == LOP_GETUPVAL || op == LOP_GETGLOBAL ||
+        else if (op == LOP_CLOSEUPVALS || op == LOP_NAMECALL || op == LOP_GETIMPORT || op == LOP_MOVE || op == LOP_GETUPVAL || op == LOP_GETCLOSUREUPVAL ||
+                 op == LOP_GETGLOBAL ||
                  op == LOP_GETTABLEKS || op == LOP_COVERAGE)
         {
             // instructions inside a variadic sequence must be neutral (can't change L->top)
@@ -2812,6 +2894,10 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
             (*code & LBC_JUMPXISA_JUMPIFINSTANCE) ? "" : " NOT",
             (*code & LBC_JUMPXISA_CHECKCLASS) ? " CHECKCLASS" : ""
         );
+        break;
+
+    case LOP_GETCLOSUREUPVAL:
+        formatAppend(result, "GETCLOSUREUPVAL R%d R%d %d\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), LUAU_INSN_C(insn));
         break;
 
     case LOP_GETOBJECTMEMBER:

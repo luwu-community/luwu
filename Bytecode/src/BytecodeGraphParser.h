@@ -4,10 +4,14 @@
 #include "Luau/BytecodeGraph.h"
 #include "Luau/BytecodeUtils.h"
 #include "Luau/Common.h"
+#include "Luau/DenseHash2.h"
+#include "Luau/InsertionOrderedMap.h"
 
 #include <algorithm>
 #include <optional>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 LUAU_FASTFLAG(LuwuClasses)
 
@@ -16,13 +20,59 @@ namespace Luau
 namespace Bytecode
 {
 
+// Luwu: the value each register holds, as a list. Upstream uses a hash table, which costs more to build for the few registers a block touches.
+struct RegValues
+{
+    std::vector<std::pair<Reg, BcOp>> values;
+
+    const BcOp* find(Reg reg) const
+    {
+        for (const auto& [key, value] : values)
+        {
+            if (key == reg)
+                return &value;
+        }
+
+        return nullptr;
+    }
+
+    BcOp* find(Reg reg)
+    {
+        return const_cast<BcOp*>(std::as_const(*this).find(reg));
+    }
+
+    BcOp& operator[](Reg reg)
+    {
+        if (BcOp* value = find(reg))
+            return *value;
+
+        values.push_back({reg, BcOp{}});
+        return values.back().second;
+    }
+
+    void eraseFrom(Reg first)
+    {
+        values.erase(
+            std::remove_if(
+                values.begin(),
+                values.end(),
+                [first](const std::pair<Reg, BcOp>& entry)
+                {
+                    return entry.first >= first;
+                }
+            ),
+            values.end()
+        );
+    }
+};
+
 template<typename VmConst>
 struct BytecodeGraphParser
 {
     struct BlockProducers
     {
-        std::unordered_map<Reg, BcOp> own;
-        std::unordered_map<Reg, BcOp> cached;
+        RegValues own;
+        RegValues cached;
         BcOp multiReturn;
         Reg multiReturnStart;
         int invalidAfter = 255;
@@ -35,16 +85,18 @@ struct BytecodeGraphParser
         // this enables loop phis to be created without a separate pass (Braun "Simple and Efficient Construction of Static Single Assignment Form")
         bool sealed = false;
         uint32_t unsealedPreds = 0;
-        std::unordered_map<Reg, BcOp> incompletePhis;
+        InsertionOrderedMap<Reg, BcOp> incompletePhis;
     };
 
     using Producers = std::vector<BlockProducers>;
 
     BcFunction<VmConst>& func;
-    std::unordered_map<uint32_t, BcOp> blockByPC;
+    DenseHashMap2<uint32_t, BcOp> blockByPC;
     Producers producers;
     BcOp currentBlock;
-    std::unordered_map<BcOp, BcOp, BcOpHash> phiBlock;
+    // both are indexed by phi, and hold BcOp{} for a phi that has no entry
+    std::vector<BcOp> phiBlock;
+    std::vector<BcOp> removedPhiValue;
 
     BytecodeGraphParser(BcFunction<VmConst>& func)
         : func(func)
@@ -70,8 +122,17 @@ struct BytecodeGraphParser
 
     bool isJumpTrampoline(uint32_t pc, const Instruction* code, uint32_t codesize)
     {
-        return LuauOpcode(LUAU_INSN_OP(code[pc])) == LOP_JUMP && pc + 1 < codesize && LuauOpcode(LUAU_INSN_OP(code[pc + 1])) == LOP_JUMPX &&
+        uint32_t lastPc = pc + 2;
+        return LuauOpcode(LUAU_INSN_OP(code[pc])) == LOP_JUMP && lastPc < codesize && LuauOpcode(LUAU_INSN_OP(code[pc + 1])) == LOP_JUMPX &&
                static_cast<uint32_t>(getJumpTarget(code[pc + 2], pc + 2)) == pc + 1;
+    }
+
+    int resolveJumpTarget(const Instruction* code, uint32_t pc)
+    {
+        int target = getJumpTarget(code[pc], pc);
+        if (target >= 0 && LuauOpcode(LUAU_INSN_OP(code[target])) == LOP_JUMPX)
+            target = getJumpTarget(code[target], target);
+        return target;
     }
 
     size_t rebuildBlocks(const Instruction code[], uint32_t codesize)
@@ -83,6 +144,18 @@ struct BytecodeGraphParser
         size_t instructionCount = 0;
         while (i < codesize)
         {
+            if (isJumpTrampoline(i, code, codesize))
+            {
+                // Execution falls through JUMP +1 into the trampolined op, but JUMPX is not a fallthrough, so add that edge here
+                i += getOpLength(LOP_JUMP) + getOpLength(LOP_JUMPX);
+                if (blockByPC.contains(i))
+                {
+                    addSuccessor(currentBlock, blockByPC[i], BcBlockEdgeKind::Fallthrough);
+                    currentBlock = blockByPC[i];
+                }
+                continue;
+            }
+
             Instruction insn = code[i];
             LuauOpcode op = LuauOpcode(LUAU_INSN_OP(insn));
             int target = getJumpTarget(insn, i);
@@ -92,7 +165,7 @@ struct BytecodeGraphParser
             bool needsBlock = target >= 0 && !isFastCall(op) && op != LOP_JUMPX && !isJumpTrampoline(i, code, codesize);
             if (needsBlock)
             {
-                if (blockByPC.count(target) == 0)
+                if (!blockByPC.contains(target))
                 {
                     BcOp newBlockOp = makeBlock(target);
                     if (target < static_cast<int>(i)) // We are jumping back.
@@ -100,9 +173,9 @@ struct BytecodeGraphParser
                         // The new block was created in the middle of the existing one.
                         // We need to maintain predecessor/successor relations.
                         uint32_t blockStartPc = target - 1;
-                        while (blockByPC.count(blockStartPc) == 0 && blockStartPc-- != 0)
+                        while (!blockByPC.contains(blockStartPc) && blockStartPc-- != 0)
                             ;
-                        LUAU_ASSERT(blockByPC.count(blockStartPc) > 0);
+                        LUAU_ASSERT(blockByPC.contains(blockStartPc));
                         BcOp prevBlockOp = blockByPC[blockStartPc];
                         BcBlock& prevBlock = func.blockOp(prevBlockOp);
                         BcBlock& newBlock = func.blockOp(newBlockOp);
@@ -116,6 +189,9 @@ struct BytecodeGraphParser
                             for (auto& backEdge : func.blockOp(edge.target).predecessors)
                                 if (backEdge.target == prevBlockOp)
                                     backEdge.target = newBlockOp;
+                        // A jump back into the block being scanned belongs to the second half of it.
+                        if (currentBlock == prevBlockOp)
+                            currentBlock = newBlockOp;
                     }
                 }
                 addSuccessor(currentBlock, blockByPC[target], isLoopJump(op) ? BcBlockEdgeKind::Loop : BcBlockEdgeKind::Branch);
@@ -123,12 +199,12 @@ struct BytecodeGraphParser
             if (op == LOP_RETURN)
                 addSuccessor(currentBlock, exitBlock, BcBlockEdgeKind::Fallthrough);
             i += getOpLength(op);
-            if ((needsBlock || (op == LOP_RETURN && i < codesize)) && blockByPC.count(i) == 0)
+            if ((needsBlock || (op == LOP_RETURN && i < codesize)) && !blockByPC.contains(i))
                 makeBlock(i);
 
-            if (blockByPC.count(i) != 0)
+            if (blockByPC.contains(i))
             {
-                if (isFallthrough(op))
+                if (isFallthrough(op, LUAU_INSN_C(insn)))
                     addSuccessor(currentBlock, blockByPC[i], BcBlockEdgeKind::Fallthrough);
                 currentBlock = blockByPC[i];
             }
@@ -142,8 +218,21 @@ struct BytecodeGraphParser
         BcOp phiOp = func.addPhi();
         func.regs[phiOp] = reg;
         func.blockOp(block).phis.push_back(phiOp);
-        phiBlock[phiOp] = block;
+        setPhiEntry(phiBlock, phiOp, block);
         return phiOp;
+    }
+
+    static BcOp phiEntry(const std::vector<BcOp>& entries, BcOp phiOp)
+    {
+        return phiOp.index < entries.size() ? entries[phiOp.index] : BcOp{};
+    }
+
+    static void setPhiEntry(std::vector<BcOp>& entries, BcOp phiOp, BcOp value)
+    {
+        if (phiOp.index >= entries.size())
+            entries.resize(phiOp.index + 1);
+
+        entries[phiOp.index] = value;
     }
 
     std::optional<BcOp> readVariable(BcOp block, Reg reg)
@@ -151,10 +240,10 @@ struct BytecodeGraphParser
         BlockProducers& bp = producers.at(block.index);
         if (static_cast<int>(reg) > bp.invalidAfter)
             return {};
-        if (auto it = bp.own.find(reg); it != bp.own.end())
-            return it->second;
-        if (auto it = bp.cached.find(reg); it != bp.cached.end())
-            return it->second;
+        if (const BcOp* value = bp.own.find(reg))
+            return *value;
+        if (const BcOp* value = bp.cached.find(reg))
+            return *value;
         if (bp.multiReturn.kind != BcOpKind::None && reg >= bp.multiReturnStart)
         {
             // cache the projection so repeated reads (and phi operands across edges) share identity,
@@ -213,10 +302,22 @@ struct BytecodeGraphParser
         {
             if (std::optional<BcOp> v = readVariable(pred, reg))
             {
-                func.addUse(phi, *v);
+                func.addUse(phi, resolveRemovedPhi(*v));
             }
         }
         return tryRemoveTrivialPhi(phiOp);
+    }
+
+    BcOp resolveRemovedPhi(BcOp op)
+    {
+        while (op.kind == BcOpKind::Phi)
+        {
+            BcOp value = phiEntry(removedPhiValue, op);
+            if (value.kind == BcOpKind::None)
+                break;
+            op = value;
+        }
+        return op;
     }
 
     // collapse a phi whose operands (ignoring self-references) are a single distinct value
@@ -239,6 +340,8 @@ struct BytecodeGraphParser
         if (!trivialValue.has_value())
             trivialValue = BcOp{BcOpKind::VmReg, reg}; // unreachable or undefined, so we collapse to an VmReg read
 
+        setPhiEntry(removedPhiValue, phiOp, *trivialValue);
+
         BcRef<BcPhi> phiRef = func.phi(phiOp);
         std::vector<BcOp> users = std::move(phiRef->uses);
 
@@ -260,13 +363,13 @@ struct BytecodeGraphParser
         }
 
         // remove the collapsed phi from its block
-        if (auto bit = phiBlock.find(phiOp); bit != phiBlock.end())
+        if (BcOp block = phiEntry(phiBlock, phiOp); block.kind != BcOpKind::None)
         {
-            func.blockOp(bit->second).phis.remove(phiOp);
-            BlockProducers& bp = producers.at(bit->second.index);
-            if (auto cit = bp.cached.find(reg); cit != bp.cached.end() && cit->second == phiOp)
-                cit->second = *trivialValue;
-            phiBlock.erase(bit);
+            func.blockOp(block).phis.remove(phiOp);
+            BlockProducers& bp = producers.at(block.index);
+            if (BcOp* cached = bp.cached.find(reg); cached && *cached == phiOp)
+                *cached = *trivialValue;
+            setPhiEntry(phiBlock, phiOp, BcOp{});
         }
 
         for (BcOp user : users)
@@ -283,14 +386,16 @@ struct BytecodeGraphParser
             return;
         // mark sealed first so reads triggered while filling use the normal (non-incomplete) path
         bp.sealed = true;
-        std::vector<std::pair<Reg, BcOp>> pending(bp.incompletePhis.begin(), bp.incompletePhis.end());
+
+        InsertionOrderedMap<Reg, BcOp> pending = std::move(bp.incompletePhis);
         bp.incompletePhis.clear();
-        for (auto& [reg, phiOp] : pending)
+
+        for (const auto& [reg, phiOp] : pending)
         {
             BcOp val = addPhiOperands(reg, phiOp, block);
             BlockProducers& cur = producers.at(block.index);
-            if (auto cit = cur.cached.find(reg); cit != cur.cached.end() && cit->second == phiOp)
-                cit->second = val;
+            if (BcOp* cached = cur.cached.find(reg); cached && *cached == phiOp)
+                *cached = val;
         }
     }
 
@@ -328,7 +433,7 @@ struct BytecodeGraphParser
         {
             auto staticRegOp = readVariable(block, reg);
             LUAU_ASSERT(staticRegOp);
-            res.push_back(*staticRegOp);
+            res.push_back(resolveRemovedPhi(*staticRegOp));
         }
         res.push_back(blockProducers.multiReturn);
         // multireturn is consumed, clean it up
@@ -362,28 +467,8 @@ struct BytecodeGraphParser
 
     void applyCall(BlockProducers& producers, BcOp callOp, Reg targetReg, int nresults)
     {
-        for (auto it = producers.own.begin(); it != producers.own.end();)
-        {
-            if (it->first >= targetReg)
-            {
-                it = producers.own.erase(it);
-            }
-            else
-            {
-                ++it;
-            }
-        }
-        for (auto it = producers.cached.begin(); it != producers.cached.end();)
-        {
-            if (it->first >= targetReg)
-            {
-                it = producers.cached.erase(it);
-            }
-            else
-            {
-                ++it;
-            }
-        }
+        producers.own.eraseFrom(targetReg);
+        producers.cached.eraseFrom(targetReg);
         if (nresults < 0)
         {
             producers.multiReturn = callOp;
@@ -449,7 +534,7 @@ struct BytecodeGraphParser
             return;
         }
         LUAU_ASSERT(source);
-        func.addUse(inst, *source);
+        func.addUse(inst, resolveRemovedPhi(*source));
     }
 
     void addJumpInput(BcRef<BcInst> inst, int target)
@@ -460,9 +545,14 @@ struct BytecodeGraphParser
             LUAU_ASSERT(inst->op == LOP_LOADB);
             return;
         }
-        auto it = blockByPC.find(target);
-        LUAU_ASSERT(it != blockByPC.end());
-        func.addUse(inst, it->second);
+        const BcOp* block = blockByPC.find(target);
+        LUAU_ASSERT(block);
+        func.addUse(inst, *block);
+    }
+
+    void addEmptyInput(BcRef<BcInst> inst)
+    {
+        func.addUse(inst, BcOp{BcOpKind::None, 0});
     }
 
     static const uint32_t kMaxCFGBlocks = 1000;
@@ -495,6 +585,17 @@ struct BytecodeGraphParser
 
         for (uint32_t i = 0; i < codesize;)
         {
+            // Unwrap the trampoline before decoding so the trampolined op is parsed from its own instruction word
+            if (isJumpTrampoline(i, code, codesize))
+            {
+                i += getOpLength(LOP_JUMP) + getOpLength(LOP_JUMPX);
+                if (blockByPC.contains(i))
+                {
+                    finalizeBlock(currentBlock);
+                    currentBlock = blockByPC[i];
+                }
+            }
+
             Instruction insn = code[i];
             LuauOpcode op = LuauOpcode(LUAU_INSN_OP(insn));
             int opLength = getOpLength(op);
@@ -508,6 +609,11 @@ struct BytecodeGraphParser
             node->op = op;
 
             pcs[i] = nodeOp.index;
+
+            auto jumpTarget = [&]() -> int
+            {
+                return resolveJumpTarget(code, i);
+            };
 
             auto parseJump = [&](LuauOpcode op, int jumpTarget) -> void
             {
@@ -561,15 +667,17 @@ struct BytecodeGraphParser
                     break;
 
                 case LOP_FORNPREP:
-                    // forg loop protocol: A, A+1, A+2 are used for iteration protocol; A+3, ... are loop variables
+                case LOP_FORGPREP:
+                case LOP_FORGPREP_NEXT:
+                case LOP_FORGPREP_INEXT:
+                    // for loop prep: A..A+2 carry iterator state for both numeric loops and generalized
                     addVmRegInput(node, LUAU_INSN_A(insn));
                     addVmRegInput(node, LUAU_INSN_A(insn) + 1);
                     addVmRegInput(node, LUAU_INSN_A(insn) + 2);
                     addJumpInput(node, jumpTarget);
                     func.regs[nodeOp] = LUAU_INSN_A(insn);
-                    addProducer(LUAU_INSN_A(insn), func.addProj(nodeOp, 0));
-                    addProducer(LUAU_INSN_A(insn) + 1, func.addProj(nodeOp, 1));
-                    addProducer(LUAU_INSN_A(insn) + 2, func.addProj(nodeOp, 2));
+                    for (int offset = 0; offset < 3; ++offset)
+                        addProducer(LUAU_INSN_A(insn) + offset, func.addProj(nodeOp, offset));
                     break;
 
                 case LOP_FORNLOOP:
@@ -577,7 +685,25 @@ struct BytecodeGraphParser
                     addVmRegInput(node, LUAU_INSN_A(insn) + 1);
                     addVmRegInput(node, LUAU_INSN_A(insn) + 2);
                     addJumpInput(node, jumpTarget);
+                    func.regs[nodeOp] = LUAU_INSN_A(insn);
+                    addProducer(LUAU_INSN_A(insn) + 2, func.addProj(nodeOp, 2));
                     break;
+
+                // FORGLOOP updates A+2 for the iterator register and A+3..A+vars for loop variables
+                case LOP_FORGLOOP:
+                {
+                    addVmRegInput(node, LUAU_INSN_A(insn));
+                    addVmRegInput(node, LUAU_INSN_A(insn) + 1);
+                    addVmRegInput(node, LUAU_INSN_A(insn) + 2);
+                    addImmInput(node, static_cast<bool>(aux >> 31));
+                    int32_t vars = aux & 0xFF;
+                    addImmInput(node, vars);
+                    addJumpInput(node, jumpTarget);
+                    func.regs[nodeOp] = LUAU_INSN_A(insn);
+                    for (int offset = 2; offset <= 2 + std::max(vars, 2); ++offset)
+                        addProducer(LUAU_INSN_A(insn) + offset, func.addProj(nodeOp, offset));
+                    break;
+                }
 
                 default:
                     LUAU_UNREACHABLE();
@@ -668,7 +794,13 @@ struct BytecodeGraphParser
             case LOP_GETTABLEKS:
                 addVmRegInput(node, LUAU_INSN_B(insn));
                 addImmInput(node, static_cast<int32_t>(LUAU_INSN_C(insn)));
-                addVmConstInput(node, aux);
+                if (op == LOP_GETUDATAKS)
+                {
+                    addVmConstInput(node, LUAU_INSN_AUX_KV16(aux));
+                    addImmInput(node, static_cast<int32_t>(LUAU_INSN_AUX_SLOT(aux)));
+                }
+                else
+                    addVmConstInput(node, aux);
                 addProducer(LUAU_INSN_A(insn), nodeOp);
                 break;
 
@@ -677,7 +809,13 @@ struct BytecodeGraphParser
                 addVmRegInput(node, LUAU_INSN_A(insn));
                 addVmRegInput(node, LUAU_INSN_B(insn));
                 addImmInput(node, static_cast<int32_t>(LUAU_INSN_C(insn)));
-                addVmConstInput(node, aux);
+                if (op == LOP_SETUDATAKS)
+                {
+                    addVmConstInput(node, LUAU_INSN_AUX_KV16(aux));
+                    addImmInput(node, static_cast<int32_t>(LUAU_INSN_AUX_SLOT(aux)));
+                }
+                else
+                    addVmConstInput(node, aux);
                 break;
 
             case LOP_GETTABLEN:
@@ -701,7 +839,13 @@ struct BytecodeGraphParser
             case LOP_NAMECALL:
                 addVmRegInput(node, LUAU_INSN_B(insn));
                 addImmInput(node, static_cast<int32_t>(LUAU_INSN_C(insn)));
-                addVmConstInput(node, aux);
+                if (op == LOP_NAMECALLUDATA)
+                {
+                    addVmConstInput(node, LUAU_INSN_AUX_KV16(aux));
+                    addImmInput(node, static_cast<int32_t>(LUAU_INSN_AUX_SLOT(aux)));
+                }
+                else
+                    addVmConstInput(node, aux);
                 func.regs[nodeOp] = LUAU_INSN_A(insn);
                 addProducer(LUAU_INSN_A(insn), func.addProj(nodeOp, 0));
                 addProducer(LUAU_INSN_A(insn) + 1, func.addProj(nodeOp, 1));
@@ -757,24 +901,13 @@ struct BytecodeGraphParser
 
             case LOP_JUMP:
             {
-                if (isJumpTrampoline(i, code, codesize))
-                {
-                    // it is long jump trampoline
-                    int longOffset = LUAU_INSN_E(code[i + 1]);
-                    i += getOpLength(LOP_JUMP) + getOpLength(LOP_JUMPX);
-                    op = LuauOpcode(LUAU_INSN_OP(code[i]));
-                    opLength = getOpLength(op);
-                    aux = (opLength > 1 && i + 1 < codesize) ? code[i + 1] : 0;
-                    parseJump(op, i + longOffset);
-                }
-                else
-                    addJumpInput(node, getJumpTarget(insn, i));
+                addJumpInput(node, jumpTarget());
                 break;
             }
 
             case LOP_JUMPBACK:
                 // repeat .. until loops use it for back edge.
-                addJumpInput(node, getJumpTarget(insn, i));
+                addJumpInput(node, jumpTarget());
                 break;
 
             case LOP_JUMPXEQKNIL:
@@ -792,7 +925,11 @@ struct BytecodeGraphParser
             case LOP_JUMPIFNOTLT:
             case LOP_FORNPREP:
             case LOP_FORNLOOP:
-                parseJump(op, getJumpTarget(insn, i));
+            case LOP_FORGPREP:
+            case LOP_FORGPREP_NEXT:
+            case LOP_FORGPREP_INEXT:
+            case LOP_FORGLOOP:
+                parseJump(op, jumpTarget());
                 break;
 
             case LOP_ADD:
@@ -859,35 +996,6 @@ struct BytecodeGraphParser
                 if (count < 0)
                     for (auto inp : findProducersUpToTop(currentBlock, LUAU_INSN_B(insn)))
                         func.addUse(node, inp);
-                break;
-            }
-
-            case LOP_FORGPREP:
-            case LOP_FORGPREP_NEXT:
-            case LOP_FORGPREP_INEXT:
-            {
-                addVmRegInput(node, LUAU_INSN_A(insn));
-                addVmRegInput(node, LUAU_INSN_A(insn) + 1);
-                addVmRegInput(node, LUAU_INSN_A(insn) + 2);
-                int loopInsnPc = getJumpTarget(insn, i);
-                addJumpInput(node, loopInsnPc);
-                LUAU_ASSERT(loopInsnPc + 1 < static_cast<int>(codesize) && LuauOpcode(LUAU_INSN_OP(code[loopInsnPc])) == LOP_FORGLOOP);
-                int32_t vars = code[loopInsnPc + 1] & 0xFF;
-                func.regs[nodeOp] = LUAU_INSN_A(insn);
-                for (int i = 0; i <= std::max(vars, 2); i++)
-                    addProducer(LUAU_INSN_A(insn) + 2 + i, func.addProj(nodeOp, 2 + i));
-                break;
-            }
-
-            case LOP_FORGLOOP:
-            {
-                addVmRegInput(node, LUAU_INSN_A(insn));
-                addVmRegInput(node, LUAU_INSN_A(insn) + 1);
-                addVmRegInput(node, LUAU_INSN_A(insn) + 2);
-                addImmInput(node, static_cast<bool>(aux >> 31));
-                int32_t vars = aux & 0xFF;
-                addImmInput(node, vars);
-                addJumpInput(node, getJumpTarget(insn, i));
                 break;
             }
 
@@ -1006,7 +1114,7 @@ struct BytecodeGraphParser
             case LOP_CMPPROTO:
                 addVmRegInput(node, LUAU_INSN_A(insn));
                 addImmInput(node, static_cast<int32_t>(aux));
-                addJumpInput(node, getJumpTarget(insn, i));
+                addJumpInput(node, jumpTarget());
                 break;
 
             case LOP_CHECKSELFCLASS:
@@ -1021,6 +1129,12 @@ struct BytecodeGraphParser
                 addImmInput(node, static_cast<int32_t>(LUAU_INSN_B(insn) == LBC_SELFCLASS_OWNER ? 1 : 0));
                 addImmInput(node, static_cast<int32_t>(LUAU_INSN_C(insn)));
                 addVmConstInput(node, aux);
+                break;
+
+            case LOP_GETCLOSUREUPVAL:
+                addVmRegInput(node, LUAU_INSN_B(insn));
+                addImmInput(node, static_cast<int32_t>(LUAU_INSN_C(insn)));
+                addProducer(LUAU_INSN_A(insn), nodeOp);
                 break;
 
             case LOP_GETOBJECTMEMBER:
@@ -1071,13 +1185,12 @@ struct BytecodeGraphParser
                 addVmConstInput(node, aux);
                 break;
 
-
             case LOP__COUNT:
                 LUAU_UNREACHABLE();
             }
 
             i += opLength;
-            if (blockByPC.count(i) > 0)
+            if (blockByPC.contains(i))
             {
                 // currentBlock is fully emitted: release it so its successors can seal once all their
                 // predecessors are emitted (a loop header seals here, after its back-edge source)
@@ -1089,6 +1202,44 @@ struct BytecodeGraphParser
         finalizeBlock(currentBlock);
         sealAllRemaining(); // seal any block whose predecessors were never all emitted
 
+        LUAU_ASSERT(noOperandReferencesRemovedPhi());
+        return true;
+    }
+
+    bool noOperandReferencesRemovedPhi()
+    {
+        std::unordered_set<BcOp, BcOpHash> livePhis;
+        for (const BcBlock& block : func.blocks)
+        {
+            if (block.flags & BcBlockFlag::Dead)
+                continue;
+            for (BcOp phiOp : block.phis)
+                livePhis.insert(phiOp);
+        }
+
+        auto operandsOk = [&](const BcOps& ops)
+        {
+            for (BcOp op : ops)
+                if (op.kind == BcOpKind::Phi && livePhis.count(op) == 0)
+                    return false;
+            return true;
+        };
+
+        for (const BcBlock& block : func.blocks)
+        {
+            if (block.flags & BcBlockFlag::Dead)
+                continue;
+            for (BcOp phiOp : block.phis)
+            {
+                if (!operandsOk(func.phiOp(phiOp).ops))
+                    return false;
+            }
+            for (BcOp instOp : block.ops)
+            {
+                if (!operandsOk(func.instOp(instOp).ops))
+                    return false;
+            }
+        }
         return true;
     }
 };

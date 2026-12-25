@@ -2379,13 +2379,20 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         break;
     }
     case IrCmd::GET_UPVALUE:
+    case IrCmd::GET_CLOSURE_UPVALUE:
     {
         inst.regX64 = regs.allocReg(SizeX64::xmmword, index);
 
         ScopedRegX64 tmp1{regs, SizeX64::qword};
 
-        build.mov(tmp1.reg, sClosure);
-        build.add(tmp1.reg, offsetof(Closure, l.uprefs) + sizeof(TValue) * vmUpvalueOp(OP_A(inst)));
+        bool ownUpvalue = inst.cmd == IrCmd::GET_UPVALUE;
+        unsigned upvalueIndex = ownUpvalue ? vmUpvalueOp(OP_A(inst)) : uintOp(OP_B(inst));
+
+        if (ownUpvalue)
+            build.mov(tmp1.reg, sClosure);
+        else
+            build.mov(tmp1.reg, regOp(OP_A(inst)));
+        build.add(tmp1.reg, offsetof(Closure, l.uprefs) + sizeof(TValue) * upvalueIndex);
 
         // uprefs[] is either an actual value, or it points to UpVal object which has a pointer to value
         Label skip;
@@ -3088,7 +3095,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
     case IrCmd::CALL:
         regs.assertAllFree();
         regs.assertNoSpills();
-        emitInstCall(regs, build, helpers, vmRegOp(OP_A(inst)), intOp(OP_B(inst)), intOp(OP_C(inst)));
+        emitInstCall(regs, build, helpers, vmRegOp(OP_A(inst)), intOp(OP_B(inst)), intOp(OP_C(inst)), HAS_OP_D(inst));
         break;
     case IrCmd::RETURN:
         regs.assertAllFree();
@@ -4547,7 +4554,8 @@ RegisterX64 IrLoweringX64::vecOp(IrOp op, ScopedRegX64& tmp)
     // source that comes from memory or from tag instruction has .w = TVECTOR, which is denormal
     // to avoid performance degradation on some CPUs we mask this component to produce zero
     // otherwise we conservatively assume the vector is a result of a well formed math op so .w is a normal number or zero
-    if (source.cmd != IrCmd::LOAD_TVALUE && source.cmd != IrCmd::GET_UPVALUE && source.cmd != IrCmd::TAG_VECTOR)
+    if (source.cmd != IrCmd::LOAD_TVALUE && source.cmd != IrCmd::GET_UPVALUE && source.cmd != IrCmd::GET_CLOSURE_UPVALUE &&
+        source.cmd != IrCmd::TAG_VECTOR)
         return regOp(op);
 
     tmp.alloc(SizeX64::xmmword);

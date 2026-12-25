@@ -1131,6 +1131,17 @@ void translateInstGetUpval(IrBuilder& build, const Instruction* pc, int pcpos)
     build.inst(IrCmd::STORE_TVALUE, build.vmReg(ra), value);
 }
 
+void translateInstGetClosureUpval(IrBuilder& build, const Instruction* pc, int pcpos)
+{
+    int ra = LUAU_INSN_A(*pc);
+    int rb = LUAU_INSN_B(*pc);
+    int up = LUAU_INSN_C(*pc);
+
+    IrOp closure = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
+    IrOp value = build.inst(IrCmd::GET_CLOSURE_UPVALUE, closure, build.constUint(up));
+    build.inst(IrCmd::STORE_TVALUE, build.vmReg(ra), value);
+}
+
 void translateInstSetUpval(IrBuilder& build, const Instruction* pc, int pcpos)
 {
     int ra = LUAU_INSN_A(*pc);
@@ -1258,13 +1269,25 @@ void beforeInstForNPrep(IrBuilder& build, const Instruction* pc, int pcpos)
     int ra = LUAU_INSN_A(*pc);
 
     IrOp stepK = getLoopStepK(build, ra);
-    build.numericLoopStack.push_back({stepK, pcpos + 1});
+    build.numericLoopStack.push_back({stepK, pcpos + 1, ra});
+}
+
+// Finds the numericLoopStack entry that the FORNPREP of this loop pushed. It is the last entry with the same register because nested loops
+// use different registers. Entries above it belong to loops that never repeat: runtime inlining removed the FORNLOOP that pops such an entry.
+static size_t findLoopInfo(IrBuilder& build, int ra)
+{
+    size_t i = build.numericLoopStack.size();
+
+    while (i > 0 && build.numericLoopStack[i - 1].ra != ra)
+        i--;
+
+    CODEGEN_ASSERT(i > 0);
+    return i - 1;
 }
 
 void afterInstForNLoop(IrBuilder& build, const Instruction* pc)
 {
-    CODEGEN_ASSERT(!build.numericLoopStack.empty());
-    build.numericLoopStack.pop_back();
+    build.numericLoopStack.resize(findLoopInfo(build, LUAU_INSN_A(*pc)));
 }
 
 void translateInstForNPrep(IrBuilder& build, const Instruction* pc, int pcpos)
@@ -1327,8 +1350,7 @@ void translateInstForNLoop(IrBuilder& build, const Instruction* pc, int pcpos)
     IrOp loopRepeat = build.blockAtInst(repeatJumpTarget);
     IrOp loopExit = build.blockAtInst(pcpos + getOpLength(LuauOpcode(LUAU_INSN_OP(*pc))));
 
-    CODEGEN_ASSERT(!build.numericLoopStack.empty());
-    IrBuilder::LoopInfo loopInfo = build.numericLoopStack.back();
+    IrBuilder::LoopInfo loopInfo = build.numericLoopStack[findLoopInfo(build, ra)];
 
     // normally, the interrupt is placed at the beginning of the loop body by FORNPREP translation
     // however, there are rare cases where FORNLOOP might not jump directly to the first loop instruction
@@ -2178,14 +2200,18 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
 
     BytecodeTypes bcTypes = build.function.getBytecodeTypesAt(pcpos);
 
+    // Host hooks replace the method lookup and its call together. After runtime inlining a CMPPROTO guard sits between the two.
+    LuauOpcode nextOp = LuauOpcode(LUAU_INSN_OP(pc[2]));
+    bool isCallNext = nextOp == LOP_CALL || nextOp == LOP_CALLFB;
+    CODEGEN_ASSERT(isCallNext || nextOp == LOP_CMPPROTO);
+
     if (bcTypes.a == LBC_TYPE_VECTOR)
     {
         build.loadAndCheckTag(build.vmReg(rb), LUA_TVECTOR, build.vmExit(pcpos));
 
-        if (build.hostHooks.vectorNamecall)
+        if (build.hostHooks.vectorNamecall && isCallNext)
         {
             Instruction call = pc[2];
-            CODEGEN_ASSERT(LUAU_INSN_OP(call) == LOP_CALLFB || LUAU_INSN_OP(call) == LOP_CALL);
 
             int callra = LUAU_INSN_A(call);
             int nparams = LUAU_INSN_B(call) - 1;
@@ -2206,10 +2232,9 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
     {
         build.loadAndCheckTag(build.vmReg(rb), LUA_TUSERDATA, build.vmExit(pcpos));
 
-        if (build.hostHooks.userdataNamecall)
+        if (build.hostHooks.userdataNamecall && isCallNext)
         {
             Instruction call = pc[2];
-            CODEGEN_ASSERT(LUAU_INSN_OP(call) == LOP_CALLFB || LUAU_INSN_OP(call) == LOP_CALL);
 
             int callra = LUAU_INSN_A(call);
             int nparams = LUAU_INSN_B(call) - 1;

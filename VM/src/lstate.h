@@ -170,6 +170,8 @@ struct lua_ExecutionCallbacks
         size_t* count
     ); // called to get the execution counter data and count {uint32_t, uint32_t, uint64_t}
     Proto* (*inlinefunction)(lua_State* L, Closure* caller, Closure* target, uint32_t pc); // called when inlining threshold is reached
+    // called to compile the inlined version of a function that has native code, before it replaces the function; returns false on failure
+    bool (*compileinlined)(lua_State* L, Proto* inlined);
 };
 
 struct lua_UdataDirectAccessData
@@ -265,6 +267,7 @@ typedef struct global_State
 
     GCStats gcstats;
     uint32_t lastprotoid;
+    bool hasinlinedcode; // set once a proto has inlined calls: one CallInfo can then stand for several stack levels
 
 #ifdef LUAI_GCMETRICS
     GCMetrics gcmetrics;

@@ -10,6 +10,18 @@
 namespace Luau
 {
 
+static const uint32_t kMaxRegisterCount = 255;
+static const uint32_t kMaxUpvalueCount = 200;
+static const uint32_t kMaxLocalCount = 200;
+static const uint32_t kMaxInstructionCount = 1'000'000'000;
+
+static const uint8_t kInvalidReg = 255;
+
+static const uint32_t kMaxConstantCount = 1 << 23;
+static const uint32_t kMaxClosureCount = 1 << 15;
+
+static const int kMaxJumpDistance = 1 << 23;
+
 class BytecodeEncoder
 {
 public:
@@ -81,7 +93,7 @@ public:
     int32_t addConstantTable(const TableShape& shape);
     int32_t addConstantClosure(uint32_t fid);
 
-    uint32_t addFbSlot(LuauFeedbackType t);
+    uint32_t addCallTargetSlot(uint32_t pc);
 
     int16_t addChildFunction(uint32_t fid);
     int32_t addClassShape(ClassShape shape);
@@ -131,6 +143,12 @@ public:
     // on source lines firstLine to lastLine. A pretty dump (Dump_Pretty) indents them under the call.
     void pushInlinedDumpScope(int firstLine, int lastLine);
     void popInlinedDumpScope();
+
+    // Luwu: the instructions emitted until popInlineSite are the body of function fid, inlined at a call on line callLine
+    void pushInlineSite(uint32_t fid, int callLine);
+    void popInlineSite();
+    // Luwu: makes the bytecode list inlined calls. Call it before building the first function.
+    void setListsInlineSites();
 
     void finalize();
 
@@ -196,7 +214,7 @@ public:
 
     static std::string getError(const std::string& message);
 
-    static uint8_t getVersion();
+    uint8_t getVersion() const;
     static uint8_t getTypeEncodingVersion();
 
 protected:
@@ -378,6 +396,23 @@ protected:
     std::vector<std::pair<uint32_t, uint32_t>> inlinedDumpScopeChanges;
     // the scope each of debugRemarks was added in
     std::vector<uint32_t> debugRemarkScopes;
+
+    // Luwu: an inlined call in the function being built, written for the debug API
+    struct InlineSite
+    {
+        uint32_t function;
+        int callLine;
+        int parent; // the site this call was inlined into, or -1 for the function itself
+    };
+
+    bool listsInlineSites = false;
+    std::vector<InlineSite> inlineSites;
+    int currentInlineSite = -1;
+    // the instruction each run of code from one site starts at, and that site
+    std::vector<std::pair<uint32_t, int>> inlineRanges;
+
+    void startInlineRange(int site);
+    void writeInlineSites(std::string& ss) const;
 
     BytecodeEncoder* encoder = nullptr;
     std::string bytecode;

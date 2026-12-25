@@ -51,27 +51,30 @@ target_sources(Luwu.Ast PRIVATE
 target_sources(Luwu.Bytecode PRIVATE
     Bytecode/include/Luau/BytecodeBuilder.h
     Bytecode/include/Luau/BytecodeCallInliner.h
+    Bytecode/include/Luau/BytecodeDump.h
     Bytecode/include/Luau/BytecodeGraph.h
     Bytecode/include/Luau/BytecodeOps.h
     Bytecode/include/Luau/BytecodeValidation.h
+    Bytecode/include/Luau/BytecodeSlotAllocation.h
     Bytecode/include/Luau/Sccp.h
 
     Bytecode/src/BytecodeBuilder.cpp
+    Bytecode/src/BytecodeDump.cpp
     Bytecode/src/BytecodeGraph.cpp
     Bytecode/src/BytecodeGraphParser.h
     Bytecode/src/BytecodeGraphSerializer.h
     Bytecode/src/Sccp.cpp
 )
 
-# Luwu.Inliner Sources
-target_sources(Luwu.Inliner PRIVATE
-    Inliner/include/Luau/JitInliner.h
-    Inliner/include/luajitinliner.h
+# Runtime inliner sources, part of the VM library
+target_sources(Luwu.VM PRIVATE
+    Inliner/include/Luau/RuntimeInliner.h
+    Inliner/include/luaruntimeinliner.h
 
-    Inliner/src/JitInliner.cpp
+    Inliner/src/RuntimeInliner.cpp
     Inliner/src/TValueVmConstImpl.cpp
     Inliner/src/TValueVmConstImpl.h
-    Inliner/src/luajitinliner.cpp
+    Inliner/src/luaruntimeinliner.cpp
     Inliner/src/RuntimeBytecodeBuilder.h
 )
 

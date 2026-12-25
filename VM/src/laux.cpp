@@ -7,6 +7,7 @@
 #include "lstring.h"
 #include "ltable.h"
 #include "lapi.h"
+#include "ldebug.h"
 #include "lgc.h"
 #include "lnumutils.h"
 
@@ -470,8 +471,11 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
     }
 
     lua_Debug ar;
-    for (int i = level; lua_getinfo(L1, i, "sln", &ar); ++i)
+    StackFrame frame;
+    for (bool found = luaG_getframe(L1, level, &frame); found; found = luaG_callerframe(L1, &frame))
     {
+        luaG_getframeinfo(L1, &frame, "sln", &ar);
+
         if (strcmp(ar.what, "C") == 0)
             continue;
 

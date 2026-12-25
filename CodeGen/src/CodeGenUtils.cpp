@@ -393,6 +393,33 @@ Closure* callFallback(lua_State* L, StkId ra, StkId argtop, int nresults)
     }
 }
 
+// Counts a native call towards runtime inlining, like LOP_CALLFB does in the interpreter. Native code has already moved savedpc past
+// the call. The word before savedpc is the call's feedback slot.
+static void recordCallHit(lua_State* L, const TValue* callee)
+{
+    Instruction* slot = const_cast<Instruction*>(L->ci->savedpc) - 1;
+    LUAU_ASSERT(LUAU_INSN_OP(slot[-1]) == LOP_CALLFB);
+
+    if (LUAU_LIKELY(*slot == LUAU_INSN_FBSLOT_SEALED))
+        return;
+
+    bool countsMore = ttisfunction(callee) && luaF_recordhit(L, clvalue(L->ci->func), clvalue(callee), *slot);
+    if (!countsMore)
+        *slot = LUAU_INSN_FBSLOT_SEALED;
+}
+
+Closure* callPrologRecordHit(lua_State* L, TValue* ra, StkId argtop, int nresults)
+{
+    recordCallHit(L, ra);
+    return callProlog(L, ra, argtop, nresults);
+}
+
+Closure* callFallbackRecordHit(lua_State* L, StkId ra, StkId argtop, int nresults)
+{
+    recordCallHit(L, ra);
+    return callFallback(L, ra, argtop, nresults);
+}
+
 const Instruction* executeGETGLOBAL(lua_State* L, const Instruction* pc, StkId base, TValue* k)
 {
     [[maybe_unused]] Closure* cl = clvalue(L->ci->func);
@@ -862,8 +889,8 @@ const Instruction* executeNAMECALL(lua_State* L, const Instruction* pc, StkId ba
         }
     }
 
-    // intentional fallthrough to CALL
-    LUAU_ASSERT(LUAU_INSN_OP(*pc) == LOP_CALL || LUAU_INSN_OP(*pc) == LOP_CALLFB);
+    // intentional fallthrough to CALL, or to the guard that runtime inlining puts before it
+    LUAU_ASSERT(LUAU_INSN_OP(*pc) == LOP_CALL || LUAU_INSN_OP(*pc) == LOP_CALLFB || LUAU_INSN_OP(*pc) == LOP_CMPPROTO);
     return pc;
 }
 
