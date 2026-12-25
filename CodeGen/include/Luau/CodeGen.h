@@ -130,6 +130,10 @@ using UserdataRemapperCallback = uint8_t(void* context, const char* name, size_t
 
 void setUserdataRemapper(lua_State* L, void* context, UserdataRemapperCallback cb);
 
+// Sets the options for functions compiled while the program runs: the versions of native functions that runtime inlining makes.
+// Without this call they are compiled with default options. 'userdataTypes' in options has to outlive the VM.
+LUACODEGEN_API void setRuntimeCompilationOptions(lua_State* L, const CompilationOptions& options);
+
 using ModuleId = std::array<uint8_t, 16>;
 
 // Builds target function and all inner functions
