@@ -369,6 +369,27 @@ static void pushparsed(lua_State* L, int text, int mode)
         converttomode(L, -1, IntegerMode(mode));
 }
 
+void luaZ_pushparsedliteral(lua_State* L, int idx)
+{
+    // the limits exist once the integer library is open
+    size_t len = 0;
+    const char* s = lua_tolstring(L, idx, &len);
+    bool limits = L->global->integermodes[IntegerMode_Dynamic] != nullptr;
+    for (int sign = 0; sign < 2; sign++)
+    {
+        bool negative = sign == 1;
+        const char* name = negative ? "integer.dynamic.min" : "integer.dynamic.max";
+        bool named = limits && s && len == strlen(name) && memcmp(s, name, len) == 0;
+        if (named)
+        {
+            pushinteger(L, luaZ_limit(L, negative));
+            return;
+        }
+    }
+
+    pushparsed(L, idx, -1);
+}
+
 // Pushes the whole number at stack `idx` as an integer in `mode`, raising the error variant for anything else
 static void pushfromnumber(lua_State* L, int idx, IntegerMode mode)
 {
@@ -1209,6 +1230,8 @@ static void openmethods(lua_State* L)
 
 LUALIB_API int luaopen_integer(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     luaL_register(L, LUA_INTEGERLIBNAME, integerlib);
     openmodes(L);
     opensuffixes(L);
