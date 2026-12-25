@@ -706,7 +706,7 @@ do
     for count = 7988, 7998 do
         check(count, false)
 
-        -- a comparator can't yield, so the callback's error is caught by coroutine.resume itself
+        -- coroutine.resume catches the callback's error itself inside a comparator that can't yield
         table.sort({ 2, 1 }, function(a, b)
             check(count, false)
             return a < b
