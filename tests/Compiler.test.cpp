@@ -10933,8 +10933,12 @@ TEST_CASE("StringMethodsProvenByOrLeave")
          R"(local s, ok = ... ok = type(s) == "string" or return 0 return string.upper(s))"},
     };
 
-    for (const auto& [method, function] : kSameAsFunctionForm)
+    for (const auto& entry : kSameAsFunctionForm)
+    {
+        const char* method = entry.first;
+        const char* function = entry.second;
         CHECK_MESSAGE(compileFunction0(method) == compileFunction0(function), method);
+    }
 
     // a write to `s` in the proving statement happens after the check and ends the proof
     const char* kStaysMethodCall[] = {
