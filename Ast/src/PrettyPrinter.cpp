@@ -305,6 +305,10 @@ struct Printer
     }
 
     bool writeTypes = false;
+    // Luwu Declare Statements (rfcs/declare-statements.md): set while printing a declared class, whose methods have no body
+    bool declaringClass = false;
+    // The name of the declared class printed last, to skip the global the parser added for it
+    std::optional<Location> declaredClassName;
     Writer& writer;
     CstNodeMap cstNodeMap;
 
@@ -917,7 +921,12 @@ struct Printer
 
     void visualize(AstStat& program)
     {
-        advance(program.location.begin);
+        // Luwu Declare Statements (rfcs/declare-statements.md): a declared function's location starts at `declare`, after its attributes
+        const AstStatDeclareFunction* declared = program.as<AstStatDeclareFunction>();
+        if (declared && declared->attributes.size > 0)
+            advance(declared->attributes.data[0]->location.begin);
+        else
+            advance(program.location.begin);
 
         if (const auto& block = program.as<AstStatBlock>())
         {
@@ -1393,6 +1402,10 @@ struct Printer
 
             writer.symbol(")");
         }
+        else if (const auto& a = program.as<AstStatDeclareGlobal>(); a && declaredClassName == a->nameLocation)
+        {
+            // `declare class Name` already declared this global
+        }
         else if (const auto& a = program.as<AstStatDeclareGlobal>())
         {
             writer.keyword("declare");
@@ -1405,6 +1418,18 @@ struct Printer
                 visualizeTypeAnnotation(*a->type);
             }
         }
+        else if (const auto& a = program.as<AstStatDeclareFunction>())
+        {
+            visualizeDeclareFunction(*a);
+        }
+        else if (const auto& a = program.as<AstStatDeclareExternType>())
+        {
+            visualizeDeclareExternType(*a);
+        }
+        else if (const auto& a = program.as<AstStatDeclareClass>())
+        {
+            visualizeDeclareClass(*a);
+        }
         else if (const auto& c = program.as<AstStatClass>(); c && FFlag::LuwuClasses)
         {
             visualizeAttributesOf(c->attributes, nullptr);
@@ -1416,6 +1441,9 @@ struct Printer
             // keyword instead of assuming we are already sitting on it.
             writer.advance(c->keywordLocation.begin);
             writer.keyword("class");
+            // Luwu Declare Statements (rfcs/declare-statements.md): `class type Name` declares no value
+            if (declaringClass && declaredClassName != c->name->location)
+                writer.keyword("type");
             writer.advance(c->name->location.begin);
             writer.identifier(c->name->name.value);
 
@@ -1452,7 +1480,14 @@ struct Printer
 
                     if (writeTypes && arg->annotation)
                     {
-                        writer.symbol(":");
+                        // `name = T` in a declared class: a parameter of type T that has a default
+                        if (qualifiers.declaredDefaultLocation)
+                        {
+                            writer.advance(qualifiers.declaredDefaultLocation->begin);
+                            writer.symbol("=");
+                        }
+                        else
+                            writer.symbol(":");
                         visualizeTypeAnnotation(*arg->annotation);
                     }
 
@@ -1478,9 +1513,12 @@ struct Printer
                             writer.identifier(prop.name.value);
                             if (writeTypes && prop.ty)
                             {
-                                LUAU_ASSERT(prop.typeColonLocation.has_value());
-                                writer.advance(prop.typeColonLocation->begin);
-                                writer.symbol(":");
+                                // `name = T` in a declared class has no colon
+                                const bool typedByDefault = !prop.typeColonLocation;
+                                LUAU_ASSERT(!typedByDefault || (declaringClass && prop.equalsLocation));
+                                const Location separator = typedByDefault ? *prop.equalsLocation : *prop.typeColonLocation;
+                                writer.advance(separator.begin);
+                                writer.symbol(typedByDefault ? "=" : ":");
                                 visualizeTypeAnnotation(*prop.ty);
                             }
                             if (prop.defaultValue)
@@ -1530,9 +1568,15 @@ struct Printer
                 );
             }
 
-            writer.newline();
-            writer.keyword("end");
-            writer.newline();
+            // Luwu Declare Statements (rfcs/declare-statements.md): a declared class's methods have no `end`, so its own keeps its column
+            if (declaringClass)
+                writeEnd(c->location);
+            else
+            {
+                writer.newline();
+                writer.keyword("end");
+                writer.newline();
+            }
         }
         else
         {
@@ -1613,13 +1657,19 @@ struct Printer
     // its own location.
     void visualizeClassGenerics(const AstStatClass& c)
     {
-        if (c.generics.size == 0 && c.genericPacks.size == 0)
+        visualizeGenericsWithDefaults(c.generics, c.genericPacks);
+    }
+
+    // The generic parameter list of a class, an extern type or a declared function
+    void visualizeGenericsWithDefaults(const AstArray<AstGenericType*>& generics, const AstArray<AstGenericTypePack*>& genericPacks)
+    {
+        if (generics.size == 0 && genericPacks.size == 0)
             return;
 
         writer.symbol("<");
         CommaSeparatorInserter comma(writer);
 
-        for (AstGenericType* generic : c.generics)
+        for (AstGenericType* generic : generics)
         {
             comma();
 
@@ -1639,7 +1689,7 @@ struct Printer
             }
         }
 
-        for (AstGenericTypePack* genericPack : c.genericPacks)
+        for (AstGenericTypePack* genericPack : genericPacks)
         {
             comma();
 
@@ -1778,9 +1828,231 @@ struct Printer
             visualizeTypePackAnnotation(*func.returnAnnotation, false, false, true);
         }
 
+        // a declared class's method is a signature
+        if (declaringClass)
+            return;
+
         visualizeBlock(*func.body);
         advance(func.body->location.end);
         writer.keyword("end");
+    }
+
+    // Luwu Declare Statements (rfcs/declare-statements.md): a declaration's types are its source, so they are written
+    // whether or not the caller asked for types
+
+    // The `(a: T, ...: U): R` of a declared function or extern type method. `end` is where the declaration ends.
+    void visualizeDeclaredSignature(
+        const AstTypeList& params,
+        const AstArray<AstArgumentName>& paramNames,
+        AstTypePack& retTypes,
+        const Position& end,
+        bool isMethod
+    )
+    {
+        writer.symbol("(");
+        CommaSeparatorInserter comma(writer);
+
+        // the parser leaves `self` out of a method's parameters
+        if (isMethod)
+        {
+            comma();
+            writer.identifier("self");
+        }
+
+        LUAU_ASSERT(params.types.size == paramNames.size);
+        for (size_t i = 0; i < params.types.size; ++i)
+        {
+            comma();
+            writer.advance(paramNames.data[i].second.begin);
+            writer.identifier(paramNames.data[i].first.value);
+            writer.symbol(":");
+            visualizeTypeAnnotation(*params.types.data[i]);
+        }
+
+        if (params.tailType)
+        {
+            comma();
+            // the type starts five columns after the `...` of `...: T`
+            advanceBefore(params.tailType->location.begin, 5);
+            writer.symbol("...");
+            writer.symbol(":");
+            visualizeTypePackAnnotation(*params.tailType, true);
+        }
+
+        writer.symbol(")");
+
+        // an omitted return type is an empty pack placed at the token after the declaration
+        if (retTypes.location.begin < end)
+        {
+            writer.symbol(":");
+            writer.space();
+            visualizeTypePackAnnotation(retTypes, false, false, true);
+        }
+    }
+
+    void visualizeDeclareFunction(AstStatDeclareFunction& declaration)
+    {
+        const bool outerWriteTypes = std::exchange(writeTypes, true);
+
+        visualizeAttributesOf(declaration.attributes, nullptr);
+        writer.advance(declaration.declareLocation.begin);
+        writer.keyword("declare");
+        writer.advance(declaration.functionLocation.begin);
+        writer.keyword("function");
+        writer.advance(declaration.nameLocation.begin);
+        writer.identifier(declaration.name.value);
+        visualizeGenericsWithDefaults(declaration.generics, declaration.genericPacks);
+
+        // `AstStatDeclareFunction` keeps the names apart from the types
+        visualizeDeclaredSignature(declaration.params, declaration.paramNames, *declaration.retTypes, declaration.location.end, false);
+
+        writeTypes = outerWriteTypes;
+    }
+
+    void visualizeDeclaredMethod(const AstDeclaredExternTypeProperty& method)
+    {
+        // a method the parser rejected has an error type in place of its signature
+        const AstTypeFunction* signature = method.ty->as<AstTypeFunction>();
+        if (!signature)
+            return;
+
+        visualizeAttributesOf(signature->attributes, nullptr);
+        writer.advance(method.location.begin);
+        writer.keyword("function");
+        writer.advance(method.nameLocation.begin);
+        writer.identifier(method.name.value);
+        visualizeGenericsWithDefaults(signature->generics, signature->genericPacks);
+
+        std::vector<AstArgumentName> names;
+        for (const std::optional<AstArgumentName>& name : signature->argNames)
+        {
+            LUAU_ASSERT(name);
+            names.push_back(*name);
+        }
+
+        visualizeDeclaredSignature(
+            signature->argTypes, AstArray<AstArgumentName>{names.data(), names.size()}, *signature->returnTypes, method.location.end, true
+        );
+    }
+
+    void visualizeDeclaredProperty(const AstDeclaredExternTypeProperty& prop)
+    {
+        // a name the lexer can't read back was written `["name"]`
+        const bool quoted = prop.location.begin != prop.nameLocation.begin;
+
+        if (prop.access != AstTableAccess::ReadWrite)
+        {
+            advanceBefore(prop.location.begin, prop.access == AstTableAccess::Read ? 5 : 6);
+            writer.keyword(prop.access == AstTableAccess::Read ? "read" : "write");
+        }
+
+        writer.advance(prop.location.begin);
+
+        if (quoted)
+        {
+            writer.symbol("[");
+            writer.string(prop.name.value);
+            writer.symbol("]");
+        }
+        else
+            writer.identifier(prop.name.value);
+
+        writer.symbol(":");
+        visualizeTypeAnnotation(*prop.ty);
+    }
+
+    void visualizeDeclaredIndexer(const AstTableIndexer& indexer)
+    {
+        visualizeAttributesOf(indexer.attributes, nullptr);
+
+        if (indexer.accessLocation)
+        {
+            writer.advance(indexer.accessLocation->begin);
+            writer.keyword(indexer.access == AstTableAccess::Read ? "read" : "write");
+        }
+
+        writer.advance(indexer.location.begin);
+        writer.symbol("[");
+        visualizeTypeAnnotation(*indexer.indexType);
+        writer.symbol("]");
+        writer.symbol(":");
+        visualizeTypeAnnotation(*indexer.resultType);
+    }
+
+    void visualizeDeclareExternType(AstStatDeclareExternType& declaration)
+    {
+        const bool outerWriteTypes = std::exchange(writeTypes, true);
+
+        if (declaration.exportLocation)
+        {
+            writer.advance(declaration.exportLocation->begin);
+            writer.keyword("export");
+        }
+
+        writer.advance(declaration.declareLocation.begin);
+        writer.keyword("declare");
+        writer.keyword("extern");
+        writer.advance(declaration.classLocation.begin);
+        writer.keyword("type");
+        writer.advance(declaration.nameLocation.begin);
+        writer.identifier(declaration.name.value);
+        visualizeGenericsWithDefaults(declaration.generics, declaration.genericPacks);
+
+        if (declaration.extendsLocation)
+        {
+            writer.advance(declaration.extendsLocation->begin);
+            writer.keyword("extends");
+            if (declaration.superNameLocation)
+                writer.advance(declaration.superNameLocation->begin);
+            writer.identifier(declaration.superName->value);
+        }
+
+        if (declaration.withLocation)
+        {
+            writer.advance(declaration.withLocation->begin);
+            writer.keyword("with");
+        }
+
+        const AstTableIndexer* indexer = declaration.indexer;
+
+        for (const AstDeclaredExternTypeProperty& prop : declaration.props)
+        {
+            if (indexer && indexer->location.begin < prop.location.begin)
+            {
+                visualizeDeclaredIndexer(*indexer);
+                indexer = nullptr;
+            }
+
+            if (prop.isMethod)
+                visualizeDeclaredMethod(prop);
+            else
+                visualizeDeclaredProperty(prop);
+        }
+
+        if (indexer)
+            visualizeDeclaredIndexer(*indexer);
+
+        writeEnd(declaration.location);
+
+        writeTypes = outerWriteTypes;
+    }
+
+    void visualizeDeclareClass(AstStatDeclareClass& declaration)
+    {
+        const bool outerWriteTypes = std::exchange(writeTypes, true);
+        const bool outerDeclaringClass = std::exchange(declaringClass, true);
+
+        if (declaration.declareLocation)
+        {
+            writer.advance(declaration.declareLocation->begin);
+            writer.keyword("declare");
+            declaredClassName = declaration.shape->name->location;
+        }
+
+        visualize(*declaration.shape);
+
+        declaringClass = outerDeclaringClass;
+        writeTypes = outerWriteTypes;
     }
 
     void visualizeBlock(AstStatBlock& block)
