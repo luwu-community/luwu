@@ -4161,6 +4161,8 @@ void TypeChecker2::visit(AstExpr* expr, ValueContext context)
         visit(e);
         return;
     }
+    else if (auto e = expr->as<AstExprCompareChain>())
+        return visit(e);
     else if (auto e = expr->as<AstExprTypeAssertion>())
         return visit(e);
     else if (auto e = expr->as<AstExprIfElse>())
@@ -7222,6 +7224,22 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
     visit(expr->right, ValueContext::RValue);
 
     return checkBinaryOperator(expr, overrideKey);
+}
+
+
+void TypeChecker2::visit(AstExprCompareChain* chain)
+{
+    InConditionalContext inContext(&typeContext, TypeContext::Default);
+
+    for (AstExpr* operand : chain->operands)
+        visit(operand, ValueContext::RValue);
+
+    // Each comparison is checked as `a op b` would be, without visiting its operands a second time.
+    for (size_t i = 0; i < chain->ops.size; ++i)
+    {
+        AstExprBinary comparison{chain->comparisonLocation(i), chain->ops.data[i], chain->operands.data[i], chain->operands.data[i + 1]};
+        checkBinaryOperator(&comparison, /* overrideKey= */ nullptr);
+    }
 }
 
 // Luwu: upstream checks the operator inside `visit`. `visit` recurses once per chained operator. This function's frame
