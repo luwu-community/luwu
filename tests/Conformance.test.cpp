@@ -328,7 +328,7 @@ static StateRef runConformance(
         luau_codegen_create(L);
 
     if (!runtimeInlining)
-        luau_disable_runtime_inlining(L);
+        luwu_disable_runtime_inlining(L);
 
     if (codegen && !skipCodegen && luau_codegen_supported())
         Luau::CodeGen::setRuntimeCompilationOptions(L, codegenOptions ? *codegenOptions : defaultCodegenOptions());
