@@ -1869,7 +1869,7 @@ struct Printer
                 );
             }
 
-            // Luwu Declare Statements (rfcs/declare-statements.md): a declared class's methods have no `end`, so its own keeps its column
+            // Luwu Declare Statements (rfcs/declare-statements.md): write a declared class's `end` at its source column
             if (declaringClass)
                 writeEnd(c->location);
             else
