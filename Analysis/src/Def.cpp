@@ -2,6 +2,7 @@
 #include "Luau/Def.h"
 
 #include "Luau/Common.h"
+#include "Luau/DenseHash.h"
 
 #include <algorithm>
 
@@ -18,22 +19,66 @@ bool containsSubscriptedDefinition(DefId def)
         return false;
 }
 
+// Luwu: a long `match` gives a phi node one operand per arm. Upstream searches the whole list before adding each operand.
+// This searches a short list the same way and switches to a hash set once the list is long.
+struct OperandCollector
+{
+    static constexpr size_t kMaxSearchedOperands = 32;
+
+    std::vector<DefId>* operands;
+    DenseHashSet<const Def*> seen{nullptr};
+
+    bool contains(DefId def)
+    {
+        if (operands->size() <= kMaxSearchedOperands)
+            return std::find(operands->begin(), operands->end(), def) != operands->end();
+
+        if (seen.empty())
+        {
+            for (DefId operand : *operands)
+                seen.insert(operand);
+        }
+
+        return seen.contains(def);
+    }
+
+    void add(DefId def)
+    {
+        operands->push_back(def);
+        if (!seen.empty())
+            seen.insert(def);
+    }
+
+    void collect(DefId def)
+    {
+        if (contains(def))
+            return;
+        else if (get<Cell>(def))
+            add(def);
+        else if (auto phi = get<Phi>(def))
+        {
+            // A trivial phi node has no operands to populate, so we push this definition in directly.
+            if (phi->operands.empty())
+                return add(def);
+
+            for (const Def* operand : phi->operands)
+                collect(NotNull{operand});
+        }
+    }
+};
+
 void collectOperands(DefId def, std::vector<DefId>* operands)
 {
     LUAU_ASSERT(operands);
-    if (std::find(operands->begin(), operands->end(), def) != operands->end())
-        return;
-    else if (get<Cell>(def))
-        operands->push_back(def);
-    else if (auto phi = get<Phi>(def))
-    {
-        // A trivial phi node has no operands to populate, so we push this definition in directly.
-        if (phi->operands.empty())
-            return operands->push_back(def);
+    OperandCollector{operands}.collect(def);
+}
 
-        for (const Def* operand : phi->operands)
-            collectOperands(NotNull{operand}, operands);
-    }
+void collectOperands(const std::vector<DefId>& defs, std::vector<DefId>* operands)
+{
+    LUAU_ASSERT(operands);
+    OperandCollector collector{operands};
+    for (DefId def : defs)
+        collector.collect(def);
 }
 
 DefId DefArena::freshCell(Symbol sym, Location location, bool subscripted)
@@ -49,8 +94,7 @@ DefId DefArena::phi(DefId a, DefId b)
 DefId DefArena::phi(const std::vector<DefId>& defs)
 {
     std::vector<DefId> operands;
-    for (DefId operand : defs)
-        collectOperands(operand, &operands);
+    collectOperands(defs, &operands);
 
     // There's no need to allocate a Phi node for a singleton set.
     if (operands.size() == 1)
