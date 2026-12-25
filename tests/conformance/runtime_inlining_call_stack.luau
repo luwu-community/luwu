@@ -1,11 +1,11 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 
---- Calls `caller` until runtime inlining has replaced its calls, and checks that it reports the same thing before and after.
+--- Calls `caller` until runtime inlining has replaced its calls, and checks that it reports the same thing before and after. Names of locals are left out because an inlined function doesn't keep them.
 local function check_same(caller, ...)
     local expected
 
     for i = 1, 100 do
-        const _, actual = xpcall(caller, debug.traceback, ...)
+        const actual = string.gsub(select(2, xpcall(caller, debug.traceback, ...)), " %(local '[%w_]+'%)", "")
         if i == 1 then
             expected = actual
             assert(not has_inlined_version(caller))

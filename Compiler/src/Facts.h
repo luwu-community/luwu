@@ -58,6 +58,7 @@ struct NodeKinds
     X(AstExprTable) \
     X(AstExprUnary) \
     X(AstExprBinary) \
+    X(AstExprCompareChain) \
     X(AstExprTypeAssertion) \
     X(AstExprIfElse) \
     X(AstExprInterpString) \
@@ -68,6 +69,8 @@ struct NodeKinds
     X(AstExprMatch) \
     X(AstExprTableComprehension) \
     X(AstExprTry) \
+    X(AstExprPop) \
+    X(AstStatPush) \
     X(AstExprOkStep) \
     X(AstExprOkTest) \
     X(AstExprOkChain) \
@@ -169,6 +172,7 @@ using OrdinaryNodeKinds = NodeKinds<
     AstExprTable,
     AstExprUnary,
     AstExprBinary,
+    AstExprCompareChain,
     AstExprTypeAssertion,
     AstExprIfElse,
     AstExprInterpString,
@@ -179,6 +183,8 @@ using OrdinaryNodeKinds = NodeKinds<
     AstExprMatch,
     AstExprTableComprehension,
     AstExprTry,
+    AstExprPop,
+    AstStatPush,
     AstExprOkStep,
     AstExprOkTest,
     AstExprOkChain,
