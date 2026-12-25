@@ -86,6 +86,8 @@
 //   Luwu Integers (rfcs/integers.md): LBF_INTEGER_MODE, LBF_INTEGER_CAST, and LBF_INTEGER_BAND to LBF_INTEGER_BSWAP.
 //   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
 //   Luwu Enums (rfcs/nested-declarations.md): the ENUM, SEALED and VARIANT shape flags.
+//   Inlined calls: code compiled at -O2 lists the calls the compiler inlined and the instructions that came from each call.
+//   The list follows a proto's protected ranges. No flag turns the list off.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -770,6 +772,13 @@ enum LuauOpcode
     // C: register holding the value
     LOP_MAKETAG,
 
+    // GETCLOSUREUPVAL: load an upvalue of the closure in a register. Runtime inlining replaces an inlined function's GETUPVAL with it.
+    // The compiler never emits it. The VM asserts that B holds a closure with an upvalue at C. A CMPPROTO before it checked the closure.
+    // A: target register
+    // B: register holding the closure
+    // C: upvalue index
+    LOP_GETCLOSUREUPVAL,
+
     // Enum entry for number of opcodes, not a valid opcode by itself!
     LOP__COUNT
 };
@@ -1403,6 +1412,10 @@ enum LuauProtoFlag
     LPF_NATIVE_FUNCTION = 1 << 2,
     // function can be inlined
     LPF_INLINABLE = 1 << 3,
+    // function that reads upvalues and can be inlined only by runtime inlining
+    LPF_INLINABLE_WITH_UPVALUES = 1 << 5,
+    // inlinable function marked `@[inline(reason)]`: runtime inlining allows it a larger size
+    LPF_INLINE_ENCOURAGED = 1 << 6,
     // Luwu Classes (rfcs/classes): a function only the VM calls, such as a class's `__defaults` or `__implements`. The
     // debug library never hands it out (lua_getinfo), since its code trusts what construction passes it. Set by the
     // VM when the class registers it; never serialized.
