@@ -2044,7 +2044,12 @@ AstStat* Parser::parseAttributeStat()
             validateAttributeContexts(attributes, AstAttr::Context::Function);
 
             AstExpr* expr = parsePrimaryExpr(/* asStatement= */ true);
-            return parseDeclaration(expr->location, attributes);
+            AstStat* declaration = parseDeclaration(expr->location, attributes);
+            // Luwu: upstream starts a declared function at `declare`, so removing or moving the statement leaves its
+            // attributes behind. It starts at the first one, as a function with a body does.
+            if (AstStatDeclareFunction* declared = declaration->as<AstStatDeclareFunction>())
+                declared->location.begin = attributeStart.begin;
+            return declaration;
         }
 
         // `type`, `class` and an assignment target all begin with a Name, so they are told apart the
