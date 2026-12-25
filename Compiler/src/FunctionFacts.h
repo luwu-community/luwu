@@ -19,6 +19,9 @@ class ErasedFact;
 // `hasNativeFunction` when one of them has the `@native` attribute.
 std::unique_ptr<ErasedFact> makeFunctionOrderFact(std::vector<AstExprFunction*>& functions, bool& hasNativeFunction);
 
+// The functions declared as `function name()`, whose name is a global
+std::unique_ptr<ErasedFact> makeGlobalFunctionsFact(DenseHashSet<AstExprFunction*>& globalFunctions);
+
 // The functions in `root`'s subtree, `root` included, in the order makeFunctionOrderFact's fact gives
 void gatherFunctionsIn(AstNode* root, std::vector<AstExprFunction*>& functions);
 
