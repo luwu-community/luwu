@@ -515,14 +515,36 @@ bool accessesMembersByName(Proto* proto)
         case LOP_SETUDATAKS:
         case LOP_NAMECALL:
         case LOP_NAMECALLUDATA:
+        case LOP_GETQUALIFIED:
+        case LOP_SETQUALIFIED:
+        case LOP_GETPOSITIONAL:
+        case LOP_SETPOSITIONAL:
+        // a container's push and pop methods can be private
+        case LOP_PUSH:
+        case LOP_POP:
         // constructing an object from another one reads the other one's fields by name
         case LOP_CALL:
         case LOP_CALLFB:
+        case LOP_TAILCALL:
         case LOP_NEWOBJECT:
+        case LOP_NEWTAG:
             return true;
         default:
             break;
         }
+        pc += Luau::getOpLength(static_cast<LuauOpcode>(LUAU_INSN_OP(*pc)));
+    }
+    return false;
+}
+
+// Luwu proper tail calls: whether `proto` lets a call replace its frame. Inlined code has no frame to replace.
+bool makesTailCalls(Proto* proto)
+{
+    Instruction* codeend = proto->code + proto->sizecode;
+    for (Instruction* pc = proto->code; pc < codeend;)
+    {
+        if (LUAU_INSN_OP(*pc) == LOP_TAILCALL)
+            return true;
         pc += Luau::getOpLength(static_cast<LuauOpcode>(LUAU_INSN_OP(*pc)));
     }
     return false;
@@ -542,17 +564,22 @@ bool hasSameClassAccessWhenInlined(Closure* caller, Proto* targetProto)
     if (callerClass == targetClass)
         return true;
 
-    for (LuauClass* classdef : {callerClass, targetClass})
+    for (LuauClass* owner : {callerClass, targetClass})
     {
-        if (!classdef)
-            continue;
-
-        // a private constructor checks which class the constructing function belongs to
-        if (luaR_hasprivateconstructor(classdef))
+        // Luwu Traits (rfcs/classes/traits.md): a trait's code can use private members of every class that implements it
+        if (owner && owner->istrait && accessesMembersByName(targetProto))
             return false;
 
-        if (classdef->hasprivatemembers && accessesMembersByName(targetProto))
-            return false;
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): code can use the private classes nested in every class around it
+        for (LuauClass* classdef = owner; classdef; classdef = classdef->outerclass)
+        {
+            // a private constructor checks which class the constructing function belongs to
+            if (luaR_hasprivateconstructor(classdef))
+                return false;
+
+            if (classdef->hasprivatemembers && accessesMembersByName(targetProto))
+                return false;
+        }
     }
 
     return true;
@@ -609,6 +636,14 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
     if ((targetProto->flags & (LPF_INLINABLE | LPF_INLINABLE_WITH_UPVALUES)) == 0)
         return nullptr;
 
+    // Luwu try expressions: rebuilding either function's bytecode would lose its protected ranges
+    if (callerProto->tryranges || targetProto->tryranges)
+        return nullptr;
+
+    // Luwu Classes (rfcs/classes): only the VM calls a class's constructor. Its frame isn't shown.
+    if (targetProto->flags & LPF_VM_INTERNAL)
+        return nullptr;
+
     // recursive inlining is not supported yet.
     if (targetProto->funid == callerProto->funid)
         return nullptr;
@@ -632,6 +667,9 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
 
     // Luwu: lua_getcoverage reads the counts from the original code and would miss what a copy counts. Upstream inlines these functions.
     if (recordsCoverage(callerProto) || recordsCoverage(targetProto))
+        return nullptr;
+
+    if (makesTailCalls(callerProto) || makesTailCalls(targetProto))
         return nullptr;
 
     if (!hasSameClassAccessWhenInlined(caller, targetProto))
