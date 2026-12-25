@@ -8,10 +8,10 @@
 
 typedef struct lua_State lua_State;
 
-// Turns off runtime inlining, which replaces hot calls of small functions with their code. Every VM starts with it on. Call this before
-// running anything: calls that were already inlined stay inlined.
+// Turns off runtime inlining. Runtime inlining replaces hot calls of small functions with their code. It only happens in code
+// compiled at optimization level 2. Call this before running anything: calls that were already inlined stay inlined.
 //
-// Only code compiled at optimization level 2 is inlined. Functions declared as globals never are.
+// Functions declared as globals are never inlined.
 //
 // Errors, tracebacks, and breakpoints treat an inlined function like a called one. Three things differ:
 // - lua_getinfo with "f" gives nil for an inlined function. Asking for a function that way stops later inlining of it.
