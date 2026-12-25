@@ -472,7 +472,7 @@ class Progress(
                 argument = "f",
                 value = other
             }
-            error(Error.UnexpectedType(ctx, "returned invalid result of invalid type"))
+            error(Error.InvalidType(ctx, "returned invalid result of invalid type"))
         end
     end
 end
