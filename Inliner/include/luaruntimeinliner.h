@@ -18,4 +18,4 @@ typedef struct lua_State lua_State;
 // - lua_getlocal and lua_setlocal find nothing in an inlined function or in the function it was inlined into. lua_getargument finds
 //   nothing in an inlined function.
 // - A caller keeps using the environment an inlined function had: a later setfenv on that function has no effect there.
-LUARUNTIMEINLINER_API void luau_disable_runtime_inlining(lua_State* L);
+LUARUNTIMEINLINER_API void luwu_disable_runtime_inlining(lua_State* L);

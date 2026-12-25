@@ -3,7 +3,7 @@
 
 #include "Luau/RuntimeInliner.h"
 
-void luau_disable_runtime_inlining(lua_State* L)
+void luwu_disable_runtime_inlining(lua_State* L)
 {
     Luau::RuntimeInliner::disable(L);
 }
