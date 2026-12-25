@@ -558,10 +558,11 @@ bb_bytecode_1:
   %22 = FLOAT_TO_VEC %21
   %23 = FLOAT_TO_VEC 1
   %24 = SUB_VEC %19, %18
-  %25 = MULADD_VEC %24, %22, %18
-  %26 = SELECT_VEC %25, %19, %22, %23
-  %27 = TAG_VECTOR %26
-  STORE_TVALUE R3, %27
+  %25 = MUL_VEC %24, %22
+  %26 = ADD_VEC %25, %18
+  %27 = SELECT_VEC %26, %19, %22, %23
+  %28 = TAG_VECTOR %27
+  STORE_TVALUE R3, %28
   INTERRUPT 8u
   RETURN R3, 1i
 )"
