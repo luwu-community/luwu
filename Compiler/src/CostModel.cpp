@@ -314,6 +314,19 @@ struct CostModel
                 lists.back() += ac.model == 0 ? Cost(1) : ac;
             }
         }
+        else if (AstStatPush* push = node->as<AstStatPush>())
+        {
+            // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): one instruction after the operands, which can call
+            // __push
+            ChildCursor children{index, number};
+            lists.back() += model(index, children.take(push->target));
+
+            for (AstExpr* value : push->values)
+                lists.back() += model(index, children.take(value));
+
+            lists.back() += 1;
+            return ReplayStep::Skip;
+        }
         else if (AstStatOkAssign* okAssign = node->as<AstStatOkAssign>())
         {
             assign(okAssign->var);
@@ -515,10 +528,10 @@ struct CostModel
         else if (AstExprCompareChain* expr = node->as<AstExprCompareChain>())
         {
             // costs as much as its comparisons, each of which folds if both of its operands are constant
-            Cost cost = Cost::fold(model(expr->operands.data[0]), model(expr->operands.data[1]));
+            Cost cost = model(index, children.take(expr->operands.data[0]));
 
-            for (size_t i = 2; i < expr->operands.size; ++i)
-                cost = Cost::fold(cost, model(expr->operands.data[i]));
+            for (size_t i = 1; i < expr->operands.size; ++i)
+                cost = Cost::fold(cost, model(index, children.take(expr->operands.data[i])));
 
             return cost;
         }
@@ -591,7 +604,7 @@ struct CostModel
         else if (AstExprPop* expr = node->as<AstExprPop>())
         {
             // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): one instruction, which can call __pop
-            return model(expr->expr) + 1;
+            return model(index, children.take(expr->expr)) + 1;
         }
         else if (AstExprTry* expr = node->as<AstExprTry>())
         {
