@@ -138,6 +138,17 @@ LUAU_FORCEINLINE bool luaY_readpublicfield(global_State* g, const TValue* sym, c
     return true;
 }
 
+// Reads the one field of `sym` into `out`, which may be `sym`. Gives false when the field is private, or the payload is
+// absent or boxed.
+LUAU_FORCEINLINE bool luaY_readpublicposition(global_State* g, const TValue* sym, TValue* out)
+{
+    if (tagpayloadtt(sym) >= LUAY_PAYLOAD_BOXED || !g->tags[tagid(sym)].readablefield)
+        return false;
+
+    luaY_unboxedpayload(sym, out);
+    return true;
+}
+
 // Writes the tag with declaration `id` and `payload` to `out`. A NULL payload builds the value naming the declaration: the
 // tag `Continue` itself, or the constructor `Wins` when it has a field.
 LUAI_FUNC void luaY_settag(lua_State* L, TValue* out, int id, const TValue* payload);
