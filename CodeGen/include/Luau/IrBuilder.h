@@ -32,6 +32,9 @@ struct IrBuilder
     void beginBlock(IrOp block);
 
     void loadAndCheckTag(IrOp loc, uint8_t tag, IrOp fallback);
+    // Luwu Tags (rfcs/tags.md): when `value`, whose type tag is `valueTag`, is a tag, jumps to `matched` if the class at
+    // `classLoc` made it and to `unmatched` if not. The active block after this one handles every other value.
+    void jumpIfTagValue(IrOp valueTag, IrOp value, IrOp classLoc, IrOp matched, IrOp unmatched, int pcpos);
     void checkSafeEnv(int pcpos);
 
     // Clones all instructions into the current block
