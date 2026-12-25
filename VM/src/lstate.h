@@ -409,7 +409,8 @@ typedef struct global_State
 #endif
 
     uint64_t rngstate; // PCG random number generator state
-    uint64_t ptrenckey[4]; // pointer encoding key for display
+    uint64_t ptrenckey[8]; // pointer encoding key for display
+    bool ptrencactive;     // false until lua_setpointerencodekey sets a key, while pointers are shown as they are
 
     lua_Callbacks cb;
 
