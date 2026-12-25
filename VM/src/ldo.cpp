@@ -501,7 +501,7 @@ void luaD_preparefinalize(lua_State* L, lua_State* co, FinallyResult finresult)
         nres = 1;
     }
 
-    // lua_checkstack stops at LUAI_MAXCSTACK, which the results and the callbacks' copy of them can pass together
+    // the results and the callbacks' copy of them can pass the LUAI_MAXCSTACK limit of lua_checkstack
     lua_rawcheckstack(L, nres + 3);
 
     luaD_preparefinalizestate(L, co, finresult);
