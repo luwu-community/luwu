@@ -31,4 +31,88 @@ end
 
 assert(has_inlined_version(outer))
 
+-- the error about a value read from an upvalue names it after the function that reads it was inlined
+-- a call's result isn't folded into a constant, so the functions below capture an upvalue
+const missing: any = tonumber("x")
+const present: any = { field = true }
+const names = {}
+
+function names.index(x: number)
+    if x > 100 then
+        return missing.field
+    end
+    return x
+end
+
+function names.call(x: number)
+    if x > 100 then
+        missing()
+    end
+    return x
+end
+
+-- an assignment reads two upvalues before the error
+function names.store(x: number)
+    if x > 100 then
+        missing.field = present
+    end
+    return x
+end
+
+function names.give(x: number)
+    if x > 100 then
+        return missing
+    end
+    return x
+end
+
+function names.index_caller(x: number)
+    return (names.index(x))
+end
+
+function names.call_caller(x: number)
+    return (names.call(x))
+end
+
+function names.store_caller(x: number)
+    return (names.store(x))
+end
+
+function names.nested_caller(x: number)
+    return (names.index_caller(x))
+end
+
+-- the value indexed is a call's result, which has no name
+function names.result_caller(x: number)
+    if x > 100 then
+        return (names.give(x) :: any).field
+    end
+    return (names.give(x))
+end
+
+const function check_name(caller: (number) -> ...unknown, message: string)
+    const function fail(): string
+        const ok, err = pcall(caller, 101)
+        assert(not ok)
+        return tostring(err)
+    end
+
+    const expected = fail()
+    assert(string.find(expected, message, 1, true), expected)
+
+    for i = 1, 100 do
+        caller(i)
+    end
+
+    assert(has_inlined_version(caller))
+    const actual = fail()
+    assert(actual == expected, `expected:\n{expected}\ngot:\n{actual}`)
+end
+
+check_name(names.index_caller, "attempt to index nil (upvalue 'missing') with 'field'")
+check_name(names.call_caller, "attempt to call a nil value (upvalue 'missing')")
+check_name(names.store_caller, "attempt to index nil (upvalue 'missing') with 'field'")
+check_name(names.nested_caller, "attempt to index nil (upvalue 'missing') with 'field'")
+check_name(names.result_caller, "attempt to index nil with 'field'")
+
 return "OK"

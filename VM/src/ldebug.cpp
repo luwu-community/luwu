@@ -65,7 +65,7 @@ static int getownprotocount(Proto* p)
 }
 
 // Returns the site whose code is at pc, or -1 when it wasn't inlined.
-static int getinlinesite(Proto* p, int pc)
+static int getinlinesite(const Proto* p, int pc)
 {
     int lo = 0;
     int hi = p->sizeinlineranges;
@@ -781,6 +781,7 @@ static bool writesregister(const Proto* p, int pc, int reg)
     case LOP_MOVE:
     case LOP_GETGLOBAL:
     case LOP_GETUPVAL:
+    case LOP_GETCLOSUREUPVAL:
     case LOP_GETIMPORT:
     case LOP_GETTABLE:
     case LOP_GETTABLEKS:
@@ -917,6 +918,19 @@ static TString* getobjname(const Proto* p, int pc, int reg, LuwuNameKind* kind)
             return NULL;
         *kind = LUWU_NAME_UPVALUE;
         return p->upvalues[upvalue];
+    }
+    case LOP_GETCLOSUREUPVAL:
+    {
+        // runtime inlining's GETUPVAL: the upvalue belongs to the inlined function
+        int site = getinlinesite(p, setpc);
+        LUAU_ASSERT(site != -1);
+
+        const Proto* inlined = p->inlinesites[site].p;
+        int upvalue = LUAU_INSN_C(insn);
+        if (!inlined->upvalues || upvalue >= inlined->sizeupvalues)
+            return NULL;
+        *kind = LUWU_NAME_UPVALUE;
+        return inlined->upvalues[upvalue];
     }
     default:
         return NULL;
