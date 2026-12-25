@@ -38,3 +38,4 @@ __pycache__
 *ignore.*
 # programs that tests/try_fuzz/run.luau writes
 /try_fuzz_failures/
+/fuzz_failures/
