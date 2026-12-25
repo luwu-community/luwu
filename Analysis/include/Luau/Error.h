@@ -174,6 +174,26 @@ struct UnknownSymbol
     Name meant;
     std::optional<Location> definition;
 
+    // Luwu Traits (rfcs/classes/traits.md): the unknown name qualifies a trait-scoped access, `Json` in `cat:Json:encode()`
+    struct TraitQualifier
+    {
+        // `cat` as written, or the class's name when the receiver isn't a name
+        Name receiver;
+        bool receiverIsClass = false;
+        // What follows the qualifier: `:encode()` or `.species`
+        Name access;
+        // `mod.Json` when a local in scope holds the trait the receiver implements under that name
+        Name path;
+
+        bool operator==(const TraitQualifier& rhs) const
+        {
+            return receiver == rhs.receiver && receiverIsClass == rhs.receiverIsClass && access == rhs.access && path == rhs.path;
+        }
+    };
+    std::optional<TraitQualifier> traitQualifier;
+    // Luwu: whether the message carries help (see Helpifier)
+    bool showHelp = true;
+
     bool operator==(const UnknownSymbol& rhs) const;
 };
 
@@ -184,6 +204,15 @@ struct UnknownProperty
 {
     TypeId table;
     Name key;
+    // Luwu Classes (rfcs/classes): `table` is a class value and `key` is a field of its objects (`Paint.gloss`)
+    bool fieldOfItsObjects = false;
+    // Luwu Traits (rfcs/classes/traits.md): that member of its objects is a function only objects call (`inherit(objects)`)
+    bool functionOfItsObjects = false;
+    // Luwu Traits (rfcs/classes/traits.md): `key` names a trait the object's class implements (`cat.Animal`), so the help
+    // suggests a trait-scoped read (`cat:Animal.species`)
+    bool traitScoped = false;
+    // Luwu: whether the message carries help (see Helpifier)
+    bool showHelp = true;
 
     bool operator==(const UnknownProperty& rhs) const;
 };
@@ -215,6 +244,11 @@ struct CannotCompareUnrelatedTypes
     TypeId left;
     TypeId right;
     AstExprBinary::Op op;
+
+    // Luwu Classes (rfcs/classes): how the source spells each operand (`o`, `a.pet`) when it is a name, for the help on
+    // comparing a class with an object
+    std::optional<std::string> leftName = std::nullopt;
+    std::optional<std::string> rightName = std::nullopt;
 
     bool operator==(const CannotCompareUnrelatedTypes& rhs) const;
 };
@@ -378,6 +412,18 @@ struct IllegalRequire
     std::string moduleName;
     std::string reason;
 
+    // Luwu: a module whose returns can't be required gets its own message and help, which `reason` isn't used for
+    enum class Returns
+    {
+        Other,
+        Nothing,
+        TooMany,
+    };
+    Returns returns = Returns::Other;
+    // with TooMany: how many values the module returns, a minimum when the last one is a call or `...`
+    size_t returnCount = 0;
+    bool returnCountIsMinimum = false;
+
     bool operator==(const IllegalRequire& rhs) const;
 };
 
@@ -501,6 +547,10 @@ struct TypePackMismatch
 struct DynamicPropertyLookupOnExternTypesUnsafe
 {
     TypeId ty;
+    // Luwu Traits (rfcs/classes/traits.md): the key is a trait the object's class implements (`cat[Animal]`), so the help
+    // suggests a trait-scoped read (`cat:Animal.species`)
+    bool traitScoped = false;
+    bool showHelp = true;
 
     bool operator==(const DynamicPropertyLookupOnExternTypesUnsafe& rhs) const;
 };
@@ -712,16 +762,44 @@ struct LoopVariableMistake
     bool operator==(const LoopVariableMistake& rhs) const;
 };
 
-// Luwu Classes (rfcs/classes): a class's value annotated as `typeof(Cat)` instead of `class<Cat>`
+// Luwu Classes (rfcs/classes): a class's or trait's value annotated as `typeof(Cat)` instead of `class<Cat>` or `trait<Cat>`
 struct ClassTypeofSpelling
 {
     std::string className;
+    bool isTrait = false;
     // the `typeof` as written
     std::string written;
     // whether `className` names the type here: an imported class or a shadowed name has no bare spelling
     bool nameable = false;
 
     bool operator==(const ClassTypeofSpelling& rhs) const;
+};
+
+// Luwu Traits (rfcs/classes/traits.md): a scoped field given a value in a class or trait with the wrong modifier.
+struct ScopedFieldPlacement
+{
+    std::string traitName;
+    std::string field;
+    std::string className;
+    // the placement the trait declares it with
+    AstClassMemberPlacement placement = AstClassMemberPlacement::Default;
+
+    bool operator==(const ScopedFieldPlacement& rhs) const;
+};
+
+// Luwu Traits (rfcs/classes/traits.md): an `implements`/`needs` entry whose type arguments grow without end
+// (`trait T<X> needs U<T<{X}>>`).
+struct ExpandingTraitEntry
+{
+    // the class or trait that has the entry
+    std::string name;
+    bool isTrait = false;
+    // the text of the entry, minus its trait arguments
+    std::string entry;
+    // the type parameter that is wrapped deeper each time around
+    std::string param;
+
+    bool operator==(const ExpandingTraitEntry& rhs) const;
 };
 
 // Luwu: a remark on code that an error elsewhere explains. It isn't an error (it changes no error count), so it is kept
@@ -1034,7 +1112,9 @@ using TypeErrorData = Variant<
     UnreachableCodeUse,
     NoTypeUse,
     LoopVariableMistake,
-    ClassTypeofSpelling>;
+    ClassTypeofSpelling,
+    ScopedFieldPlacement,
+    ExpandingTraitEntry>;
 
 struct TypeErrorSummary
 {
