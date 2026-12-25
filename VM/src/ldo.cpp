@@ -508,6 +508,17 @@ void luaD_preparefinalize(lua_State* L, lua_State* co, FinallyResult finresult)
     lua_xmove(co, L, nres);
 }
 
+// Returns false and the callback error on top of the stack, as coroutine.resume and coroutine.close do
+int luaD_finalizererror(lua_State* L)
+{
+    // the coroutine's results are still on the stack, and can fill it past the LUAI_MAXCSTACK limit of lua_pushboolean
+    lua_rawcheckstack(L, 1);
+
+    lua_pushboolean(L, 0);
+    lua_insert(L, -2);
+    return 2;
+}
+
 /*
 ** Calls the callbacks of a coroutine that ended, last registered first, from a C function with a continuation.
 ** The continuation calls this again after a callback that yielded.
@@ -547,9 +558,7 @@ int luaD_runfinalizers(lua_State* L, bool returnstatus)
             if (!returnstatus)
                 luaD_throw(L, status);
 
-            lua_pushboolean(L, 0);
-            lua_insert(L, -2);
-            return 2;
+            return luaD_finalizererror(L);
         }
     }
 

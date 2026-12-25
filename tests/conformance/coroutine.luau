@@ -657,6 +657,43 @@ do
     assert(coroutine.status(co) == "dead")
 end
 
+-- coroutine.finally (a failing callback is returned however many results the coroutine returned)
+do
+    local function check(count, yields)
+        local co = coroutine.create(function()
+            coroutine.finally(coroutine.running(), function()
+                if yields then
+                    coroutine.yield()
+                end
+                error("boom")
+            end)
+            return table.unpack(table.create(count, 1))
+        end)
+
+        local results = table.pack(coroutine.resume(co))
+        assert(results.n == 2 and results[1] == false and string.find(results[2], "boom"))
+        assert(coroutine.status(co) == "dead")
+    end
+
+    for count = 7988, 7998 do
+        check(count, false)
+
+        -- a comparator can't yield, so the callback's error is caught by coroutine.resume itself
+        table.sort({ 2, 1 }, function(a, b)
+            check(count, false)
+            return a < b
+        end)
+
+        -- the callback yields through coroutine.resume and fails once resumed
+        local outer = coroutine.wrap(function()
+            check(count, true)
+            return "done"
+        end)
+        outer()
+        assert(outer() == "done")
+    end
+end
+
 -- coroutine.finally (cannot register on completed coroutine during dispatch)
 do
     local co = coroutine.create(function() end)

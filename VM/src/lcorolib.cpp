@@ -149,11 +149,7 @@ static int coresumey(lua_State* L)
 static int finalizecont(lua_State* L, int status)
 {
     if (status != LUA_OK)
-    {
-        lua_pushboolean(L, 0);
-        lua_insert(L, -2);
-        return 2; // return false + the callback's error
-    }
+        return luaD_finalizererror(L);
 
     return luaD_runfinalizers(L, /* returnstatus */ true);
 }
