@@ -487,6 +487,8 @@ struct TypeMapper
             exitIndexName(indexName);
         else if (AstExprBinary* binary = node->as<AstExprBinary>())
             exitBinary(binary);
+        else if (AstExprCompareChain* chain = node->as<AstExprCompareChain>())
+            exitCompareChain(chain);
         else if (AstExprIndexExpr* indexExpr = node->as<AstExprIndexExpr>())
             exitIndexExpr(indexExpr);
         else if (AstExprGroup* group = node->as<AstExprGroup>())
