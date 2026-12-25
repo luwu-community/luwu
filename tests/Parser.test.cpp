@@ -17899,6 +17899,23 @@ TEST_CASE_FIXTURE(Fixture, "push_and_pop_are_errors_in_a_luau_module")
     CHECK_EQ(pop.errors[0].getMessage(), "attempt to use a Luwu-only feature in a Luau module: pop operator '<-'");
 }
 
+// Luwu: the statement covers its attributes, so tools that move or remove it take them along
+TEST_CASE_FIXTURE(Fixture, "declared_function_with_attributes_starts_at_the_first_one")
+{
+    // only the CST keeps where the `@[` of a bracketed attribute is
+    ScopedFastFlag cstAttr{FFlag::LuauCstAttr, true};
+
+    ParseOptions options;
+    options.allowDeclarationSyntax = true;
+    options.storeCstData = true;
+    ParseResult result = tryParse("@deprecated\ndeclare function f()\n@[deprecated] declare function g()", options);
+    REQUIRE(result.errors.empty());
+    REQUIRE_EQ(result.root->body.size, 2);
+
+    CHECK_EQ(result.root->body.data[0]->location.begin, Position(0, 0));
+    CHECK_EQ(result.root->body.data[1]->location.begin, Position(2, 0));
+}
+
 // TODO unit tests for various parse errors.
 TEST_SUITE_END();
 
