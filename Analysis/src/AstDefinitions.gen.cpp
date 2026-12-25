@@ -407,6 +407,13 @@ trait type Signature needs Rule<Signature>, Expectation
     public attributes: NodeList<Attribute>?
 end
 
+--- `a < b <= c`, which compares each neighbouring pair
+class type CompareChain implements Rule<CompareChain>, Expr
+    public operands: NodeList<Expr>
+    --- `ops[i]` compares `operands[i]` and the next one
+    public ops: { BinaryOp }
+end
+
 --- The statements of a chunk, a function's body, or the body of a loop or branch.
 class type Block implements Rule<Block>, Node
     public body: NodeList<Stat>
@@ -1325,6 +1332,7 @@ declare ast: {
     MemberNode: trait<MemberNode>,
     Expectation: trait<Expectation>,
     Signature: trait<Signature>,
+    CompareChain: class<CompareChain>,
     Block: class<Block>,
     DoStat: class<DoStat>,
     Binding: class<Binding>,

@@ -14,6 +14,7 @@
 return {
     snippets = {
         AstExprBinary = "a + b",
+        AstExprCompareChain = "a < b <= c",
         AstExprCall = "f(a)",
         AstExprConstantBool = "true",
         AstExprConstantInteger = "7int",
@@ -101,6 +102,7 @@ return {
 
         ["AstExprBinary::left"] = "local _ = $ + 1",
         ["AstExprBinary::right"] = "local _ = 1 + $",
+        ["AstExprCompareChain::operands"] = "local _ = 1 < $ < 2",
         ["AstExprCall::func"] = "local _ = $(1)",
         ["AstExprCall::typeArguments.type"] = "local _ = f<<$>>(1)",
         ["AstExprCall::typeArguments.typePack"] = "local _ = f<<$>>(1)",

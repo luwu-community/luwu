@@ -993,6 +993,16 @@ static bool isbuiltinglobal(const char* name)
     return name && kBuiltinGlobals.count(name) != 0;
 }
 
+void compareops(Builder& b, const AstArray<AstExprBinary::Op>& ops)
+{
+    lua_createtable(b.L, int(ops.size), 0);
+    for (size_t i = 0; i < ops.size; ++i)
+    {
+        pushValue(b, ops.data[i]);
+        lua_rawseti(b.L, -2, int(i + 1));
+    }
+}
+
 void builtinglobal(Builder& b, AstExprGlobal* node)
 {
     lua_pushboolean(b.L, isbuiltinglobal(node->name.value));

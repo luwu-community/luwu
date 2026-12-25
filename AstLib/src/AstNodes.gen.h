@@ -11,6 +11,7 @@ namespace AstLib
 
 enum : ClassId
 {
+    kClass_CompareChain,
     kClass_Block,
     kClass_DoStat,
     kClass_Binding,
@@ -147,6 +148,8 @@ enum : ClassId
 
 enum : int
 {
+    kSlot_CompareChain_operands = kFirstFieldSlot + 0,
+    kSlot_CompareChain_ops = kFirstFieldSlot + 1,
     kSlot_Block_body = kFirstFieldSlot + 0,
     kSlot_DoStat_body = kFirstFieldSlot + 0,
     kSlot_Binding_name = kFirstFieldSlot + 0,
@@ -528,6 +531,7 @@ enum : int
 
 enum : int
 {
+    kSource_CompareChain_AstExprCompareChain,
     kSource_Block_AstStatBlock,
     kSource_Binding_AstLocal,
     kSource_Identifier_AstExprLocal,
@@ -701,6 +705,7 @@ inline void pushValue(Builder& b, const AstClassTraitRef& node)
     pushValue(b, &node);
 }
 
+void build_CompareChain_AstExprCompareChain(Builder& b, AstExprCompareChain* node, const void* key);
 void build_Block_AstStatBlock(Builder& b, AstStatBlock* node, const void* key);
 void build_Binding_AstLocal(Builder& b, AstLocal* node, const void* key);
 void build_Identifier_AstExprLocal(Builder& b, AstExprLocal* node, const void* key);

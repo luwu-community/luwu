@@ -465,6 +465,7 @@ AstNode* trustednode(const DocumentState* state, const void* origin);
 const AstLocal* trustedlocal(lua_State* L, const TValue* binding);
 
 // Helpers a schema field names with `@`
+void compareops(Builder& b, const AstArray<AstExprBinary::Op>& ops);
 void builtinglobal(Builder& b, AstExprGlobal* node);
 void builtinproperty(Builder& b, AstExprIndexName* node);
 

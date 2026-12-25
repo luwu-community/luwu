@@ -1,0 +1,19 @@
+--[=[
+    The `ast` library's node for chained comparisons (branch `comparison-chaining`). See core.luwon for the format.
+]=]
+return {
+    classes = {
+        {
+            name = "CompareChain",
+            implements = { "Expr" },
+            doc = "`a < b <= c`, which compares each neighbouring pair",
+            fields = {
+                { name = "operands", type = "NodeList<Expr>" },
+                { name = "ops", type = "{ BinaryOp }", readonly = true, doc = "`ops[i]` compares `operands[i]` and the next one" },
+            },
+            sources = {
+                { cpp = "AstExprCompareChain", set = { operands = "node->operands", ops = "@compareops(node->ops)" } },
+            },
+        },
+    },
+}

@@ -142,6 +142,16 @@ do
     end
 end
 
+-- AstExprBinary::left: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = a < b <= c + 1
+        end
+    end
+end
+
 -- AstExprBinary::left: AstExprConstantBool
 do
     local function _(...)
@@ -428,6 +438,16 @@ do
         local l = {}
         while true do
             local _ = 1 + f(a)
+        end
+    end
+end
+
+-- AstExprBinary::right: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 + a < b <= c
         end
     end
 end
@@ -722,6 +742,16 @@ do
     end
 end
 
+-- AstExprCall::func: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = a < b <= c(1)
+        end
+    end
+end
+
 -- AstExprCall::func: AstExprDo
 do
     local function _(...)
@@ -1012,6 +1042,16 @@ do
     end
 end
 
+-- AstExprCall::args: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = f(a < b <= c)
+        end
+    end
+end
+
 -- AstExprCall::args: AstExprConstantBool
 do
     local function _(...)
@@ -1282,6 +1322,296 @@ do
     end
 end
 
+-- AstExprCompareChain::operands: AstExprBinary
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < a + b < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprCall
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < f(a) < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < a < b <= c < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprConstantBool
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < true < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprConstantInteger
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < 7int < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprConstantNil
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < nil < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprConstantNumber
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < 1 < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprConstantString
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < "s" < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprDo
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < do give a < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprFunction
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < function() end < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprGlobal
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < a < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprGroup
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < (a) < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprIfElse
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < if a then b else c < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprIndexExpr
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < t[a] < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprIndexName
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < t.x < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprInstantiate
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < f<<number>> < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprInterpString
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < `x{a}` < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprLocal
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < l < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprMatch
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < match a case is 1 then b else c < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprMatchPattern
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < a is number < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprOkChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < a?.b < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprOkCoalesce
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < a ? b < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprOkTest
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < a? < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprPop
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < <-t < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprTable
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < { a } < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprTableComprehension
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < { for i = 1, 2 give i } < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprTry
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < try f() < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprUnary
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < -a < 2
+        end
+    end
+end
+
+-- AstExprCompareChain::operands: AstExprVarargs
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = 1 < ... < 2
+        end
+    end
+end
+
 -- AstExprFunction::args.annotation: AstTypeFunction
 do
     local function _(...)
@@ -1398,6 +1728,16 @@ do
         local l = {}
         while true do
             local _ = function(x = f(a)) end
+        end
+    end
+end
+
+-- AstExprFunction::argsDefaults: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = function(x = a < b <= c) end
         end
     end
 end
@@ -1822,6 +2162,16 @@ do
     end
 end
 
+-- AstExprGroup::expr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = (a < b <= c)
+        end
+    end
+end
+
 -- AstExprGroup::expr: AstExprConstantBool
 do
     local function _(...)
@@ -2108,6 +2458,16 @@ do
         local l = {}
         while true do
             local _ = if f(a) then 1 else 2
+        end
+    end
+end
+
+-- AstExprIfElse::condition: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = if a < b <= c then 1 else 2
         end
     end
 end
@@ -2402,6 +2762,16 @@ do
     end
 end
 
+-- AstExprIfElse::trueExpr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = if a then a < b <= c else 2
+        end
+    end
+end
+
 -- AstExprIfElse::trueExpr: AstExprConstantBool
 do
     local function _(...)
@@ -2688,6 +3058,16 @@ do
         local l = {}
         while true do
             local _ = if a then 1 else f(a)
+        end
+    end
+end
+
+-- AstExprIfElse::falseExpr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = if a then 1 else a < b <= c
         end
     end
 end
@@ -2982,6 +3362,16 @@ do
     end
 end
 
+-- AstExprIfElse::clauses.expr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = if const v = a when a < b <= c then v else 2
+        end
+    end
+end
+
 -- AstExprIfElse::clauses.expr: AstExprConstantBool
 do
     local function _(...)
@@ -3272,6 +3662,16 @@ do
     end
 end
 
+-- AstExprIndexExpr::expr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = a < b <= c[1]
+        end
+    end
+end
+
 -- AstExprIndexExpr::expr: AstExprDo
 do
     local function _(...)
@@ -3438,6 +3838,16 @@ do
         local l = {}
         while true do
             local _ = t[f(a)]
+        end
+    end
+end
+
+-- AstExprIndexExpr::index: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = t[a < b <= c]
         end
     end
 end
@@ -3732,6 +4142,16 @@ do
     end
 end
 
+-- AstExprIndexName::expr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = a < b <= c.x
+        end
+    end
+end
+
 -- AstExprIndexName::expr: AstExprDo
 do
     local function _(...)
@@ -3948,6 +4368,16 @@ do
         local l = {}
         while true do
             local _ = f(a)<<number>>
+        end
+    end
+end
+
+-- AstExprInstantiate::expr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = a < b <= c<<number>>
         end
     end
 end
@@ -4252,6 +4682,16 @@ do
     end
 end
 
+-- AstExprInterpString::expressions: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = `x{a < b <= c}`
+        end
+    end
+end
+
 -- AstExprInterpString::expressions: AstExprConstantBool
 do
     local function _(...)
@@ -4518,6 +4958,16 @@ do
         local l = {}
         while true do
             local _ = match f(a) case is 1 then 1 else 2
+        end
+    end
+end
+
+-- AstExprMatch::subject.value: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = match a < b <= c case is 1 then 1 else 2
         end
     end
 end
@@ -4812,6 +5262,16 @@ do
     end
 end
 
+-- AstExprMatch::arms.condition: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = match a when a < b <= c then 1 else 2
+        end
+    end
+end
+
 -- AstExprMatch::arms.condition: AstExprConstantBool
 do
     local function _(...)
@@ -5068,6 +5528,16 @@ do
         local l = {}
         while true do
             local _ = match a case is 1 when f(a) then 1 else 2
+        end
+    end
+end
+
+-- AstExprMatch::arms.clauses.expr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = match a case is 1 when a < b <= c then 1 else 2
         end
     end
 end
@@ -5362,6 +5832,16 @@ do
     end
 end
 
+-- AstExprMatch::arms.value: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = match a case is 1 then a < b <= c else 2
+        end
+    end
+end
+
 -- AstExprMatch::arms.value: AstExprConstantBool
 do
     local function _(...)
@@ -5648,6 +6128,16 @@ do
         local l = {}
         while true do
             local _ = f(a) is number
+        end
+    end
+end
+
+-- AstExprMatchPattern::value: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = a < b <= c is number
         end
     end
 end
@@ -6096,6 +6586,18 @@ do
     end
 end
 
+-- AstExprMatchPattern::alternatives.fields.fields.keyExpr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            if a is P { [a < b <= c] as v } then
+                print(v)
+            end
+        end
+    end
+end
+
 -- AstExprMatchPattern::alternatives.fields.fields.keyExpr: AstExprConstantBool
 do
     local function _(...)
@@ -6440,6 +6942,16 @@ do
     end
 end
 
+-- AstExprOkCoalesce::left: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = a < b <= c ? 1
+        end
+    end
+end
+
 -- AstExprOkCoalesce::left: AstExprConstantBool
 do
     local function _(...)
@@ -6716,6 +7228,16 @@ do
         local l = {}
         while true do
             local _ = a ? f(a)
+        end
+    end
+end
+
+-- AstExprOkCoalesce::right: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = a ? a < b <= c
         end
     end
 end
@@ -7010,6 +7532,16 @@ do
     end
 end
 
+-- AstExprOkStep::expr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = a < b <= c?.x
+        end
+    end
+end
+
 -- AstExprOkStep::expr: AstExprDo
 do
     local function _(...)
@@ -7176,6 +7708,16 @@ do
         local l = {}
         while true do
             local _ = f(a)?
+        end
+    end
+end
+
+-- AstExprOkTest::expr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = a < b <= c?
         end
     end
 end
@@ -7460,6 +8002,16 @@ do
     end
 end
 
+-- AstExprPop::expr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = <-a < b <= c
+        end
+    end
+end
+
 -- AstExprPop::expr: AstExprConstantBool
 do
     local function _(...)
@@ -7740,6 +8292,16 @@ do
     end
 end
 
+-- AstExprTry::expr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = try a < b <= c
+        end
+    end
+end
+
 -- AstExprTry::expr: AstExprConstantBool
 do
     local function _(...)
@@ -8016,6 +8578,16 @@ do
         local l = {}
         while true do
             local _ = f(a) :: number
+        end
+    end
+end
+
+-- AstExprTypeAssertion::expr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = a < b <= c :: number
         end
     end
 end
@@ -8390,6 +8962,16 @@ do
     end
 end
 
+-- AstExprUnary::expr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = -a < b <= c
+        end
+    end
+end
+
 -- AstExprUnary::expr: AstExprConstantBool
 do
     local function _(...)
@@ -8655,7 +9237,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type G859<T = (number) -> number> = T
+            type G917<T = (number) -> number> = T
         end
     end
 end
@@ -8665,7 +9247,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type G860<T = (number)> = T
+            type G918<T = (number)> = T
         end
     end
 end
@@ -8675,7 +9257,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type G861<T = A & B> = T
+            type G919<T = A & B> = T
         end
     end
 end
@@ -8685,7 +9267,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type G862<T = number?> = T
+            type G920<T = number?> = T
         end
     end
 end
@@ -8695,7 +9277,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type G863<T = number> = T
+            type G921<T = number> = T
         end
     end
 end
@@ -8705,7 +9287,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type G864<T = true> = T
+            type G922<T = true> = T
         end
     end
 end
@@ -8715,7 +9297,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type G865<T = "s"> = T
+            type G923<T = "s"> = T
         end
     end
 end
@@ -8725,7 +9307,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type G866<T = { x: number }> = T
+            type G924<T = { x: number }> = T
         end
     end
 end
@@ -8735,7 +9317,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type G867<T = typeof(a)> = T
+            type G925<T = typeof(a)> = T
         end
     end
 end
@@ -8745,7 +9327,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type G868<T = A | B> = T
+            type G926<T = A | B> = T
         end
     end
 end
@@ -8755,7 +9337,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type G869<T... = (number, string)> = (T...) -> ()
+            type G927<T... = (number, string)> = (T...) -> ()
         end
     end
 end
@@ -8765,7 +9347,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type G870<T... = P...> = (T...) -> ()
+            type G928<T... = P...> = (T...) -> ()
         end
     end
 end
@@ -8775,7 +9357,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type G871<T... = ...number> = (T...) -> ()
+            type G929<T... = ...number> = (T...) -> ()
         end
     end
 end
@@ -8836,6 +9418,16 @@ do
         local l = {}
         while true do
             a = f(a)
+        end
+    end
+end
+
+-- AstStatAssign::values: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            a = a < b <= c
         end
     end
 end
@@ -9288,7 +9880,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T922 = number
+            type T981 = number
         end
     end
 end
@@ -9298,7 +9890,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type function tf923() return types.number end
+            type function tf982() return types.number end
         end
     end
 end
@@ -9314,497 +9906,508 @@ do
 end
 
 -- AstStatClass::members.ty: AstTypeFunction
-class K925
+class K984
     x: (number) -> number
 end
 
 -- AstStatClass::members.ty: AstTypeGroup
-class K926
+class K985
     x: (number)
 end
 
 -- AstStatClass::members.ty: AstTypeIntersection
-class K927
+class K986
     x: A & B
 end
 
 -- AstStatClass::members.ty: AstTypeOptional
-class K928
+class K987
     x: number?
 end
 
 -- AstStatClass::members.ty: AstTypeReference
-class K929
+class K988
     x: number
 end
 
 -- AstStatClass::members.ty: AstTypeSingletonBool
-class K930
+class K989
     x: true
 end
 
 -- AstStatClass::members.ty: AstTypeSingletonString
-class K931
+class K990
     x: "s"
 end
 
 -- AstStatClass::members.ty: AstTypeTable
-class K932
+class K991
     x: { x: number }
 end
 
 -- AstStatClass::members.ty: AstTypeTypeof
-class K933
+class K992
     x: typeof(a)
 end
 
 -- AstStatClass::members.ty: AstTypeUnion
-class K934
+class K993
     x: A | B
 end
 
 -- AstStatClass::members.defaultValue: AstExprBinary
-class K935
+class K994
     x = a + b
 end
 
 -- AstStatClass::members.defaultValue: AstExprCall
-class K936
+class K995
     x = f(a)
 end
 
+-- AstStatClass::members.defaultValue: AstExprCompareChain
+class K996
+    x = a < b <= c
+end
+
 -- AstStatClass::members.defaultValue: AstExprConstantBool
-class K937
+class K997
     x = true
 end
 
 -- AstStatClass::members.defaultValue: AstExprConstantInteger
-class K938
+class K998
     x = 7int
 end
 
 -- AstStatClass::members.defaultValue: AstExprConstantNil
-class K939
+class K999
     x = nil
 end
 
 -- AstStatClass::members.defaultValue: AstExprConstantNumber
-class K940
+class K1000
     x = 1
 end
 
 -- AstStatClass::members.defaultValue: AstExprConstantString
-class K941
+class K1001
     x = "s"
 end
 
 -- AstStatClass::members.defaultValue: AstExprDo
-class K942
+class K1002
     x = do give a
 end
 
 -- AstStatClass::members.defaultValue: AstExprFunction
-class K943
+class K1003
     x = function() end
 end
 
 -- AstStatClass::members.defaultValue: AstExprGlobal
-class K944
+class K1004
     x = a
 end
 
 -- AstStatClass::members.defaultValue: AstExprGroup
-class K945
+class K1005
     x = (a)
 end
 
 -- AstStatClass::members.defaultValue: AstExprIfElse
-class K946
+class K1006
     x = if a then b else c
 end
 
 -- AstStatClass::members.defaultValue: AstExprIndexExpr
-class K947
+class K1007
     x = t[a]
 end
 
 -- AstStatClass::members.defaultValue: AstExprIndexName
-class K948
+class K1008
     x = t.x
 end
 
 -- AstStatClass::members.defaultValue: AstExprInstantiate
-class K949
+class K1009
     x = f<<number>>
 end
 
 -- AstStatClass::members.defaultValue: AstExprInterpString
-class K950
+class K1010
     x = `x{a}`
 end
 
 -- AstStatClass::members.defaultValue: AstExprLocal
-class K951
+class K1011
     x = l
 end
 
 -- AstStatClass::members.defaultValue: AstExprMatch
-class K952
+class K1012
     x = match a case is 1 then b else c
 end
 
 -- AstStatClass::members.defaultValue: AstExprMatchPattern
-class K953
+class K1013
     x = a is number
 end
 
 -- AstStatClass::members.defaultValue: AstExprOkChain
-class K954
+class K1014
     x = a?.b
 end
 
 -- AstStatClass::members.defaultValue: AstExprOkCoalesce
-class K955
+class K1015
     x = a ? b
 end
 
 -- AstStatClass::members.defaultValue: AstExprOkTest
-class K956
+class K1016
     x = a?
 end
 
 -- AstStatClass::members.defaultValue: AstExprPop
-class K957
+class K1017
     x = <-t
 end
 
 -- AstStatClass::members.defaultValue: AstExprTable
-class K958
+class K1018
     x = { a }
 end
 
 -- AstStatClass::members.defaultValue: AstExprTableComprehension
-class K959
+class K1019
     x = { for i = 1, 2 give i }
 end
 
 -- AstStatClass::members.defaultValue: AstExprTry
-class K960
+class K1020
     x = try f()
 end
 
 -- AstStatClass::members.defaultValue: AstExprTypeAssertion
-class K961
+class K1021
     x = a :: number
 end
 
 -- AstStatClass::members.defaultValue: AstExprUnary
-class K962
+class K1022
     x = -a
 end
 
 -- AstStatClass::members.qualifiedTrait: AstExprGlobal
-class K963 implements Tr
+class K1023 implements Tr
     function a.name(self) end
 end
 
 -- AstStatClass::members.qualifiedTrait: AstExprIndexName
-class K964 implements Tr
+class K1024 implements Tr
     function t.x.name(self) end
 end
 
 -- AstStatClass::members.qualifiedTrait: AstExprLocal
-class K965 implements Tr
+class K1025 implements Tr
     function l.name(self) end
 end
 
 -- AstStatClass::primaryConstructor.args.annotation: AstTypeFunction
-class K966(public x: (number) -> number) end
+class K1026(public x: (number) -> number) end
 
 -- AstStatClass::primaryConstructor.args.annotation: AstTypeGroup
-class K967(public x: (number)) end
+class K1027(public x: (number)) end
 
 -- AstStatClass::primaryConstructor.args.annotation: AstTypeIntersection
-class K968(public x: A & B) end
+class K1028(public x: A & B) end
 
 -- AstStatClass::primaryConstructor.args.annotation: AstTypeOptional
-class K969(public x: number?) end
+class K1029(public x: number?) end
 
 -- AstStatClass::primaryConstructor.args.annotation: AstTypeReference
-class K970(public x: number) end
+class K1030(public x: number) end
 
 -- AstStatClass::primaryConstructor.args.annotation: AstTypeSingletonBool
-class K971(public x: true) end
+class K1031(public x: true) end
 
 -- AstStatClass::primaryConstructor.args.annotation: AstTypeSingletonString
-class K972(public x: "s") end
+class K1032(public x: "s") end
 
 -- AstStatClass::primaryConstructor.args.annotation: AstTypeTable
-class K973(public x: { x: number }) end
+class K1033(public x: { x: number }) end
 
 -- AstStatClass::primaryConstructor.args.annotation: AstTypeTypeof
-class K974(public x: typeof(a)) end
+class K1034(public x: typeof(a)) end
 
 -- AstStatClass::primaryConstructor.args.annotation: AstTypeUnion
-class K975(public x: A | B) end
+class K1035(public x: A | B) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprBinary
-class K976(public x: number = a + b) end
+class K1036(public x: number = a + b) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprCall
-class K977(public x: number = f(a)) end
+class K1037(public x: number = f(a)) end
+
+-- AstStatClass::primaryConstructor.argsDefaults: AstExprCompareChain
+class K1038(public x: number = a < b <= c) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprConstantBool
-class K978(public x: number = true) end
+class K1039(public x: number = true) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprConstantInteger
-class K979(public x: number = 7int) end
+class K1040(public x: number = 7int) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprConstantNil
-class K980(public x: number = nil) end
+class K1041(public x: number = nil) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprConstantNumber
-class K981(public x: number = 1) end
+class K1042(public x: number = 1) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprConstantString
-class K982(public x: number = "s") end
+class K1043(public x: number = "s") end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprDo
-class K983(public x: number = do give a) end
+class K1044(public x: number = do give a) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprFunction
-class K984(public x: number = function() end) end
+class K1045(public x: number = function() end) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprGlobal
-class K985(public x: number = a) end
+class K1046(public x: number = a) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprGroup
-class K986(public x: number = (a)) end
+class K1047(public x: number = (a)) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprIfElse
-class K987(public x: number = if a then b else c) end
+class K1048(public x: number = if a then b else c) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprIndexExpr
-class K988(public x: number = t[a]) end
+class K1049(public x: number = t[a]) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprIndexName
-class K989(public x: number = t.x) end
+class K1050(public x: number = t.x) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprInstantiate
-class K990(public x: number = f<<number>>) end
+class K1051(public x: number = f<<number>>) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprInterpString
-class K991(public x: number = `x{a}`) end
+class K1052(public x: number = `x{a}`) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprLocal
-class K992(public x: number = l) end
+class K1053(public x: number = l) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprMatch
-class K993(public x: number = match a case is 1 then b else c) end
+class K1054(public x: number = match a case is 1 then b else c) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprMatchPattern
-class K994(public x: number = a is number) end
+class K1055(public x: number = a is number) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprOkChain
-class K995(public x: number = a?.b) end
+class K1056(public x: number = a?.b) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprOkCoalesce
-class K996(public x: number = a ? b) end
+class K1057(public x: number = a ? b) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprOkTest
-class K997(public x: number = a?) end
+class K1058(public x: number = a?) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprPop
-class K998(public x: number = <-t) end
+class K1059(public x: number = <-t) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprTable
-class K999(public x: number = { a }) end
+class K1060(public x: number = { a }) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprTableComprehension
-class K1000(public x: number = { for i = 1, 2 give i }) end
+class K1061(public x: number = { for i = 1, 2 give i }) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprTry
-class K1001(public x: number = try f()) end
+class K1062(public x: number = try f()) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprTypeAssertion
-class K1002(public x: number = a :: number) end
+class K1063(public x: number = a :: number) end
 
 -- AstStatClass::primaryConstructor.argsDefaults: AstExprUnary
-class K1003(public x: number = -a) end
+class K1064(public x: number = -a) end
 
 -- AstStatClass::implements.trait: AstExprCall
-class K1004 implements f(a) end
+class K1065 implements f(a) end
 
 -- AstStatClass::implements.trait: AstExprGlobal
-class K1005 implements a end
+class K1066 implements a end
 
 -- AstStatClass::implements.trait: AstExprGroup
-class K1006 implements (a) end
+class K1067 implements (a) end
 
 -- AstStatClass::implements.trait: AstExprIndexName
-class K1007 implements t.x end
+class K1068 implements t.x end
 
 -- AstStatClass::implements.trait: AstExprLocal
-class K1008 implements l end
+class K1069 implements l end
 
 -- AstStatClass::implements.trait: AstExprMatchPattern
-class K1009 implements a is number end
+class K1070 implements a is number end
 
 -- AstStatClass::implements.typeArguments.type: AstTypeIntersection
-class K1010 implements Tr<A & B> end
+class K1071 implements Tr<A & B> end
 
 -- AstStatClass::implements.typeArguments.type: AstTypeOptional
-class K1011 implements Tr<number?> end
+class K1072 implements Tr<number?> end
 
 -- AstStatClass::implements.typeArguments.type: AstTypeReference
-class K1012 implements Tr<number> end
+class K1073 implements Tr<number> end
 
 -- AstStatClass::implements.typeArguments.type: AstTypeSingletonBool
-class K1013 implements Tr<true> end
+class K1074 implements Tr<true> end
 
 -- AstStatClass::implements.typeArguments.type: AstTypeSingletonString
-class K1014 implements Tr<"s"> end
+class K1075 implements Tr<"s"> end
 
 -- AstStatClass::implements.typeArguments.type: AstTypeTable
-class K1015 implements Tr<{ x: number }> end
+class K1076 implements Tr<{ x: number }> end
 
 -- AstStatClass::implements.typeArguments.type: AstTypeTypeof
-class K1016 implements Tr<typeof(a)> end
+class K1077 implements Tr<typeof(a)> end
 
 -- AstStatClass::implements.typeArguments.type: AstTypeUnion
-class K1017 implements Tr<A | B> end
+class K1078 implements Tr<A | B> end
 
 -- AstStatClass::implements.typeArguments.typePack: AstTypePackGeneric
-class K1018 implements Tr<P...> end
+class K1079 implements Tr<P...> end
 
 -- AstStatClass::implements.typeArguments.typePack: AstTypePackVariadic
-class K1019 implements Tr<...number> end
+class K1080 implements Tr<...number> end
 
 -- AstStatClass::implements.args: AstExprBinary
-class K1020 implements Tr(a + b) end
+class K1081 implements Tr(a + b) end
 
 -- AstStatClass::implements.args: AstExprCall
-class K1021 implements Tr(f(a)) end
+class K1082 implements Tr(f(a)) end
+
+-- AstStatClass::implements.args: AstExprCompareChain
+class K1083 implements Tr(a < b <= c) end
 
 -- AstStatClass::implements.args: AstExprConstantBool
-class K1022 implements Tr(true) end
+class K1084 implements Tr(true) end
 
 -- AstStatClass::implements.args: AstExprConstantInteger
-class K1023 implements Tr(7int) end
+class K1085 implements Tr(7int) end
 
 -- AstStatClass::implements.args: AstExprConstantNil
-class K1024 implements Tr(nil) end
+class K1086 implements Tr(nil) end
 
 -- AstStatClass::implements.args: AstExprConstantNumber
-class K1025 implements Tr(1) end
+class K1087 implements Tr(1) end
 
 -- AstStatClass::implements.args: AstExprConstantString
-class K1026 implements Tr("s") end
+class K1088 implements Tr("s") end
 
 -- AstStatClass::implements.args: AstExprDo
-class K1027 implements Tr(do give a) end
+class K1089 implements Tr(do give a) end
 
 -- AstStatClass::implements.args: AstExprFunction
-class K1028 implements Tr(function() end) end
+class K1090 implements Tr(function() end) end
 
 -- AstStatClass::implements.args: AstExprGlobal
-class K1029 implements Tr(a) end
+class K1091 implements Tr(a) end
 
 -- AstStatClass::implements.args: AstExprGroup
-class K1030 implements Tr((a)) end
+class K1092 implements Tr((a)) end
 
 -- AstStatClass::implements.args: AstExprIfElse
-class K1031 implements Tr(if a then b else c) end
+class K1093 implements Tr(if a then b else c) end
 
 -- AstStatClass::implements.args: AstExprIndexExpr
-class K1032 implements Tr(t[a]) end
+class K1094 implements Tr(t[a]) end
 
 -- AstStatClass::implements.args: AstExprIndexName
-class K1033 implements Tr(t.x) end
+class K1095 implements Tr(t.x) end
 
 -- AstStatClass::implements.args: AstExprInstantiate
-class K1034 implements Tr(f<<number>>) end
+class K1096 implements Tr(f<<number>>) end
 
 -- AstStatClass::implements.args: AstExprInterpString
-class K1035 implements Tr(`x{a}`) end
+class K1097 implements Tr(`x{a}`) end
 
 -- AstStatClass::implements.args: AstExprLocal
-class K1036 implements Tr(l) end
+class K1098 implements Tr(l) end
 
 -- AstStatClass::implements.args: AstExprMatch
-class K1037 implements Tr(match a case is 1 then b else c) end
+class K1099 implements Tr(match a case is 1 then b else c) end
 
 -- AstStatClass::implements.args: AstExprMatchPattern
-class K1038 implements Tr(a is number) end
+class K1100 implements Tr(a is number) end
 
 -- AstStatClass::implements.args: AstExprOkChain
-class K1039 implements Tr(a?.b) end
+class K1101 implements Tr(a?.b) end
 
 -- AstStatClass::implements.args: AstExprOkCoalesce
-class K1040 implements Tr(a ? b) end
+class K1102 implements Tr(a ? b) end
 
 -- AstStatClass::implements.args: AstExprOkTest
-class K1041 implements Tr(a?) end
+class K1103 implements Tr(a?) end
 
 -- AstStatClass::implements.args: AstExprPop
-class K1042 implements Tr(<-t) end
+class K1104 implements Tr(<-t) end
 
 -- AstStatClass::implements.args: AstExprTable
-class K1043 implements Tr({ a }) end
+class K1105 implements Tr({ a }) end
 
 -- AstStatClass::implements.args: AstExprTableComprehension
-class K1044 implements Tr({ for i = 1, 2 give i }) end
+class K1106 implements Tr({ for i = 1, 2 give i }) end
 
 -- AstStatClass::implements.args: AstExprTry
-class K1045 implements Tr(try f()) end
+class K1107 implements Tr(try f()) end
 
 -- AstStatClass::implements.args: AstExprTypeAssertion
-class K1046 implements Tr(a :: number) end
+class K1108 implements Tr(a :: number) end
 
 -- AstStatClass::implements.args: AstExprUnary
-class K1047 implements Tr(-a) end
+class K1109 implements Tr(-a) end
 
 -- AstStatClass::needs.trait: AstExprGlobal
-trait K1048 needs a end
+trait K1110 needs a end
 
 -- AstStatClass::needs.trait: AstExprGroup
-trait K1049 needs (a) end
+trait K1111 needs (a) end
 
 -- AstStatClass::needs.trait: AstExprIndexName
-trait K1050 needs t.x end
+trait K1112 needs t.x end
 
 -- AstStatClass::needs.trait: AstExprLocal
-trait K1051 needs l end
+trait K1113 needs l end
 
 -- AstStatClass::needs.typeArguments.type: AstTypeIntersection
-trait K1052 needs Tr<A & B> end
+trait K1114 needs Tr<A & B> end
 
 -- AstStatClass::needs.typeArguments.type: AstTypeOptional
-trait K1053 needs Tr<number?> end
+trait K1115 needs Tr<number?> end
 
 -- AstStatClass::needs.typeArguments.type: AstTypeReference
-trait K1054 needs Tr<number> end
+trait K1116 needs Tr<number> end
 
 -- AstStatClass::needs.typeArguments.type: AstTypeSingletonBool
-trait K1055 needs Tr<true> end
+trait K1117 needs Tr<true> end
 
 -- AstStatClass::needs.typeArguments.type: AstTypeSingletonString
-trait K1056 needs Tr<"s"> end
+trait K1118 needs Tr<"s"> end
 
 -- AstStatClass::needs.typeArguments.type: AstTypeTable
-trait K1057 needs Tr<{ x: number }> end
+trait K1119 needs Tr<{ x: number }> end
 
 -- AstStatClass::needs.typeArguments.type: AstTypeTypeof
-trait K1058 needs Tr<typeof(a)> end
+trait K1120 needs Tr<typeof(a)> end
 
 -- AstStatClass::needs.typeArguments.type: AstTypeUnion
-trait K1059 needs Tr<A | B> end
+trait K1121 needs Tr<A | B> end
 
 -- AstStatClass::needs.typeArguments.typePack: AstTypePackGeneric
-trait K1060 needs Tr<P...> end
+trait K1122 needs Tr<P...> end
 
 -- AstStatClass::needs.typeArguments.typePack: AstTypePackVariadic
-trait K1061 needs Tr<...number> end
+trait K1123 needs Tr<...number> end
 
 -- AstStatCompoundAssign::var: AstExprGlobal
 do
@@ -9862,6 +10465,16 @@ do
         local l = {}
         while true do
             a += f(a)
+        end
+    end
+end
+
+-- AstStatCompoundAssign::value: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            a += a < b <= c
         end
     end
 end
@@ -10156,6 +10769,16 @@ do
     end
 end
 
+-- AstStatComprehensionItem::key: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = { for i = 1, 2 give [a < b <= c] = i }
+        end
+    end
+end
+
 -- AstStatComprehensionItem::key: AstExprConstantBool
 do
     local function _(...)
@@ -10446,6 +11069,16 @@ do
     end
 end
 
+-- AstStatComprehensionItem::value: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = { for i = 1, 2 give a < b <= c }
+        end
+    end
+end
+
 -- AstStatComprehensionItem::value: AstExprConstantBool
 do
     local function _(...)
@@ -10717,256 +11350,256 @@ do
 end
 
 -- AstStatDeclareExternType::props.ty: AstTypeFunction
-declare extern type E1153 with
+declare extern type E1218 with
     x: (number) -> number
 end
 
 -- AstStatDeclareExternType::props.ty: AstTypeGroup
-declare extern type E1154 with
+declare extern type E1219 with
     x: (number)
 end
 
 -- AstStatDeclareExternType::props.ty: AstTypeIntersection
-declare extern type E1155 with
+declare extern type E1220 with
     x: A & B
 end
 
 -- AstStatDeclareExternType::props.ty: AstTypeOptional
-declare extern type E1156 with
+declare extern type E1221 with
     x: number?
 end
 
 -- AstStatDeclareExternType::props.ty: AstTypeReference
-declare extern type E1157 with
+declare extern type E1222 with
     x: number
 end
 
 -- AstStatDeclareExternType::props.ty: AstTypeSingletonBool
-declare extern type E1158 with
+declare extern type E1223 with
     x: true
 end
 
 -- AstStatDeclareExternType::props.ty: AstTypeSingletonString
-declare extern type E1159 with
+declare extern type E1224 with
     x: "s"
 end
 
 -- AstStatDeclareExternType::props.ty: AstTypeTable
-declare extern type E1160 with
+declare extern type E1225 with
     x: { x: number }
 end
 
 -- AstStatDeclareExternType::props.ty: AstTypeTypeof
-declare extern type E1161 with
+declare extern type E1226 with
     x: typeof(a)
 end
 
 -- AstStatDeclareExternType::props.ty: AstTypeUnion
-declare extern type E1162 with
+declare extern type E1227 with
     x: A | B
 end
 
 -- AstStatDeclareExternType::indexer.indexType: AstTypeFunction
-declare extern type E1163 with
+declare extern type E1228 with
     [(number) -> number]: number
 end
 
 -- AstStatDeclareExternType::indexer.indexType: AstTypeGroup
-declare extern type E1164 with
+declare extern type E1229 with
     [(number)]: number
 end
 
 -- AstStatDeclareExternType::indexer.indexType: AstTypeIntersection
-declare extern type E1165 with
+declare extern type E1230 with
     [A & B]: number
 end
 
 -- AstStatDeclareExternType::indexer.indexType: AstTypeOptional
-declare extern type E1166 with
+declare extern type E1231 with
     [number?]: number
 end
 
 -- AstStatDeclareExternType::indexer.indexType: AstTypeReference
-declare extern type E1167 with
+declare extern type E1232 with
     [number]: number
 end
 
 -- AstStatDeclareExternType::indexer.indexType: AstTypeSingletonBool
-declare extern type E1168 with
+declare extern type E1233 with
     [true]: number
 end
 
 -- AstStatDeclareExternType::indexer.indexType: AstTypeSingletonString
-declare extern type E1169 with
+declare extern type E1234 with
     ["s"]: number
 end
 
 -- AstStatDeclareExternType::indexer.indexType: AstTypeTable
-declare extern type E1170 with
+declare extern type E1235 with
     [{ x: number }]: number
 end
 
 -- AstStatDeclareExternType::indexer.indexType: AstTypeTypeof
-declare extern type E1171 with
+declare extern type E1236 with
     [typeof(a)]: number
 end
 
 -- AstStatDeclareExternType::indexer.indexType: AstTypeUnion
-declare extern type E1172 with
+declare extern type E1237 with
     [A | B]: number
 end
 
 -- AstStatDeclareExternType::indexer.resultType: AstTypeFunction
-declare extern type E1173 with
+declare extern type E1238 with
     [string]: (number) -> number
 end
 
 -- AstStatDeclareExternType::indexer.resultType: AstTypeGroup
-declare extern type E1174 with
+declare extern type E1239 with
     [string]: (number)
 end
 
 -- AstStatDeclareExternType::indexer.resultType: AstTypeIntersection
-declare extern type E1175 with
+declare extern type E1240 with
     [string]: A & B
 end
 
 -- AstStatDeclareExternType::indexer.resultType: AstTypeOptional
-declare extern type E1176 with
+declare extern type E1241 with
     [string]: number?
 end
 
 -- AstStatDeclareExternType::indexer.resultType: AstTypeReference
-declare extern type E1177 with
+declare extern type E1242 with
     [string]: number
 end
 
 -- AstStatDeclareExternType::indexer.resultType: AstTypeSingletonBool
-declare extern type E1178 with
+declare extern type E1243 with
     [string]: true
 end
 
 -- AstStatDeclareExternType::indexer.resultType: AstTypeSingletonString
-declare extern type E1179 with
+declare extern type E1244 with
     [string]: "s"
 end
 
 -- AstStatDeclareExternType::indexer.resultType: AstTypeTable
-declare extern type E1180 with
+declare extern type E1245 with
     [string]: { x: number }
 end
 
 -- AstStatDeclareExternType::indexer.resultType: AstTypeTypeof
-declare extern type E1181 with
+declare extern type E1246 with
     [string]: typeof(a)
 end
 
 -- AstStatDeclareExternType::indexer.resultType: AstTypeUnion
-declare extern type E1182 with
+declare extern type E1247 with
     [string]: A | B
 end
 
 -- AstStatDeclareFunction::params.types: AstTypeFunction
-declare function g1183(x: (number) -> number): ()
+declare function g1248(x: (number) -> number): ()
 
 -- AstStatDeclareFunction::params.types: AstTypeGroup
-declare function g1184(x: (number)): ()
+declare function g1249(x: (number)): ()
 
 -- AstStatDeclareFunction::params.types: AstTypeIntersection
-declare function g1185(x: A & B): ()
+declare function g1250(x: A & B): ()
 
 -- AstStatDeclareFunction::params.types: AstTypeOptional
-declare function g1186(x: number?): ()
+declare function g1251(x: number?): ()
 
 -- AstStatDeclareFunction::params.types: AstTypeReference
-declare function g1187(x: number): ()
+declare function g1252(x: number): ()
 
 -- AstStatDeclareFunction::params.types: AstTypeSingletonBool
-declare function g1188(x: true): ()
+declare function g1253(x: true): ()
 
 -- AstStatDeclareFunction::params.types: AstTypeSingletonString
-declare function g1189(x: "s"): ()
+declare function g1254(x: "s"): ()
 
 -- AstStatDeclareFunction::params.types: AstTypeTable
-declare function g1190(x: { x: number }): ()
+declare function g1255(x: { x: number }): ()
 
 -- AstStatDeclareFunction::params.types: AstTypeTypeof
-declare function g1191(x: typeof(a)): ()
+declare function g1256(x: typeof(a)): ()
 
 -- AstStatDeclareFunction::params.types: AstTypeUnion
-declare function g1192(x: A | B): ()
+declare function g1257(x: A | B): ()
 
 -- AstStatDeclareFunction::params.tailType: AstTypePackGeneric
-declare function g1193(...: P...): ()
+declare function g1258(...: P...): ()
 
 -- AstStatDeclareFunction::retTypes: AstTypePackExplicit
-declare function g1194(): (number, string)
+declare function g1259(): (number, string)
 
 -- AstStatDeclareFunction::retTypes: AstTypePackGeneric
-declare function g1195(): P...
+declare function g1260(): P...
 
 -- AstStatDeclareFunction::retTypes: AstTypePackVariadic
-declare function g1196(): ...number
+declare function g1261(): ...number
 
 -- AstStatDeclareFunction::errorHint: AstTypeFunction
-declare function g1197(): number ! (number) -> number
+declare function g1262(): number ! (number) -> number
 
 -- AstStatDeclareFunction::errorHint: AstTypeGroup
-declare function g1198(): number ! (number)
+declare function g1263(): number ! (number)
 
 -- AstStatDeclareFunction::errorHint: AstTypeIntersection
-declare function g1199(): number ! A & B
+declare function g1264(): number ! A & B
 
 -- AstStatDeclareFunction::errorHint: AstTypeOptional
-declare function g1200(): number ! number?
+declare function g1265(): number ! number?
 
 -- AstStatDeclareFunction::errorHint: AstTypeReference
-declare function g1201(): number ! number
+declare function g1266(): number ! number
 
 -- AstStatDeclareFunction::errorHint: AstTypeSingletonBool
-declare function g1202(): number ! true
+declare function g1267(): number ! true
 
 -- AstStatDeclareFunction::errorHint: AstTypeSingletonString
-declare function g1203(): number ! "s"
+declare function g1268(): number ! "s"
 
 -- AstStatDeclareFunction::errorHint: AstTypeTable
-declare function g1204(): number ! { x: number }
+declare function g1269(): number ! { x: number }
 
 -- AstStatDeclareFunction::errorHint: AstTypeTypeof
-declare function g1205(): number ! typeof(a)
+declare function g1270(): number ! typeof(a)
 
 -- AstStatDeclareFunction::errorHint: AstTypeUnion
-declare function g1206(): number ! A | B
+declare function g1271(): number ! A | B
 
 -- AstStatDeclareGlobal::type: AstTypeFunction
-declare g1207: (number) -> number
+declare g1272: (number) -> number
 
 -- AstStatDeclareGlobal::type: AstTypeGroup
-declare g1208: (number)
+declare g1273: (number)
 
 -- AstStatDeclareGlobal::type: AstTypeIntersection
-declare g1209: A & B
+declare g1274: A & B
 
 -- AstStatDeclareGlobal::type: AstTypeOptional
-declare g1210: number?
+declare g1275: number?
 
 -- AstStatDeclareGlobal::type: AstTypeReference
-declare g1211: number
+declare g1276: number
 
 -- AstStatDeclareGlobal::type: AstTypeSingletonBool
-declare g1212: true
+declare g1277: true
 
 -- AstStatDeclareGlobal::type: AstTypeSingletonString
-declare g1213: "s"
+declare g1278: "s"
 
 -- AstStatDeclareGlobal::type: AstTypeTable
-declare g1214: { x: number }
+declare g1279: { x: number }
 
 -- AstStatDeclareGlobal::type: AstTypeTypeof
-declare g1215: typeof(a)
+declare g1280: typeof(a)
 
 -- AstStatDeclareGlobal::type: AstTypeUnion
-declare g1216: A | B
+declare g1281: A | B
 
 -- AstStatExpr::expr: AstExprCall
 do
@@ -11094,6 +11727,16 @@ do
         local l = {}
         while true do
             for i = f(a), 2 do end
+        end
+    end
+end
+
+-- AstStatFor::from: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            for i = a < b <= c, 2 do end
         end
     end
 end
@@ -11388,6 +12031,16 @@ do
     end
 end
 
+-- AstStatFor::to: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            for i = 1, a < b <= c do end
+        end
+    end
+end
+
 -- AstStatFor::to: AstExprConstantBool
 do
     local function _(...)
@@ -11674,6 +12327,16 @@ do
         local l = {}
         while true do
             for i = 1, 2, f(a) do end
+        end
+    end
+end
+
+-- AstStatFor::step: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            for i = 1, 2, a < b <= c do end
         end
     end
 end
@@ -12068,6 +12731,16 @@ do
     end
 end
 
+-- AstStatForIn::values: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            for k in a < b <= c do end
+        end
+    end
+end
+
 -- AstStatForIn::values: AstExprConstantBool
 do
     local function _(...)
@@ -12388,6 +13061,16 @@ do
     end
 end
 
+-- AstStatGive::value: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = do give a < b <= c
+        end
+    end
+end
+
 -- AstStatGive::value: AstExprConstantBool
 do
     local function _(...)
@@ -12674,6 +13357,16 @@ do
         local l = {}
         while true do
             if f(a) then end
+        end
+    end
+end
+
+-- AstStatIf::condition: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            if a < b <= c then end
         end
     end
 end
@@ -12966,6 +13659,18 @@ do
         local l = {}
         while true do
             if const v = a when f(a) then
+                print(v)
+            end
+        end
+    end
+end
+
+-- AstStatIf::clauses.expr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            if const v = a when a < b <= c then
                 print(v)
             end
         end
@@ -13416,6 +14121,16 @@ do
     end
 end
 
+-- AstStatLocal::values: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local x = a < b <= c
+        end
+    end
+end
+
 -- AstStatLocal::values: AstExprConstantBool
 do
     local function _(...)
@@ -13704,6 +14419,18 @@ do
         local l = {}
         while true do
             match f(a)
+            case is 1 then
+            end
+        end
+    end
+end
+
+-- AstStatMatch::subject.value: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            match a < b <= c
             case is 1 then
             end
         end
@@ -14058,6 +14785,18 @@ do
     end
 end
 
+-- AstStatMatch::arms.condition: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            match a
+            when a < b <= c then
+            end
+        end
+    end
+end
+
 -- AstStatMatch::arms.condition: AstExprConstantBool
 do
     local function _(...)
@@ -14401,6 +15140,18 @@ do
         while true do
             match a
             case is 1 when f(a) then
+            end
+        end
+    end
+end
+
+-- AstStatMatch::arms.clauses.expr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            match a
+            case is 1 when a < b <= c then
             end
         end
     end
@@ -14790,6 +15541,16 @@ do
     end
 end
 
+-- AstStatOkAssign::value: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            a ?= a < b <= c
+        end
+    end
+end
+
 -- AstStatOkAssign::value: AstExprConstantBool
 do
     local function _(...)
@@ -15120,6 +15881,16 @@ do
     end
 end
 
+-- AstStatPush::values: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            t <+ a < b <= c
+        end
+    end
+end
+
 -- AstStatPush::values: AstExprConstantBool
 do
     local function _(...)
@@ -15406,6 +16177,16 @@ do
         local l = {}
         while true do
             repeat until f(a)
+        end
+    end
+end
+
+-- AstStatRepeat::condition: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            repeat until a < b <= c
         end
     end
 end
@@ -15700,6 +16481,16 @@ do
     end
 end
 
+-- AstStatReturn::list: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            return a < b <= c
+        end
+    end
+end
+
 -- AstStatReturn::list: AstExprConstantBool
 do
     local function _(...)
@@ -15975,7 +16766,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1694 = (number) -> number
+            type T1774 = (number) -> number
         end
     end
 end
@@ -15985,7 +16776,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1695 = (number)
+            type T1775 = (number)
         end
     end
 end
@@ -15995,7 +16786,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1696 = A & B
+            type T1776 = A & B
         end
     end
 end
@@ -16005,7 +16796,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1697 = number?
+            type T1777 = number?
         end
     end
 end
@@ -16015,7 +16806,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1698 = number
+            type T1778 = number
         end
     end
 end
@@ -16025,7 +16816,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1699 = true
+            type T1779 = true
         end
     end
 end
@@ -16035,7 +16826,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1700 = "s"
+            type T1780 = "s"
         end
     end
 end
@@ -16045,7 +16836,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1701 = { x: number }
+            type T1781 = { x: number }
         end
     end
 end
@@ -16055,7 +16846,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1702 = typeof(a)
+            type T1782 = typeof(a)
         end
     end
 end
@@ -16065,7 +16856,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1703 = A | B
+            type T1783 = A | B
         end
     end
 end
@@ -16075,7 +16866,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1704 = number ! (number) -> number
+            type T1784 = number ! (number) -> number
         end
     end
 end
@@ -16085,7 +16876,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1705 = number ! (number)
+            type T1785 = number ! (number)
         end
     end
 end
@@ -16095,7 +16886,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1706 = number ! A & B
+            type T1786 = number ! A & B
         end
     end
 end
@@ -16105,7 +16896,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1707 = number ! number?
+            type T1787 = number ! number?
         end
     end
 end
@@ -16115,7 +16906,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1708 = number ! number
+            type T1788 = number ! number
         end
     end
 end
@@ -16125,7 +16916,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1709 = number ! true
+            type T1789 = number ! true
         end
     end
 end
@@ -16135,7 +16926,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1710 = number ! "s"
+            type T1790 = number ! "s"
         end
     end
 end
@@ -16145,7 +16936,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1711 = number ! { x: number }
+            type T1791 = number ! { x: number }
         end
     end
 end
@@ -16155,7 +16946,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1712 = number ! typeof(a)
+            type T1792 = number ! typeof(a)
         end
     end
 end
@@ -16165,7 +16956,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1713 = number ! A | B
+            type T1793 = number ! A | B
         end
     end
 end
@@ -16186,6 +16977,16 @@ do
         local l = {}
         while true do
             while f(a) do end
+        end
+    end
+end
+
+-- AstStatWhile::condition: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            while a < b <= c do end
         end
     end
 end
@@ -16478,6 +17279,18 @@ do
         local l = {}
         while true do
             while const v = a when f(a) do
+                print(v)
+            end
+        end
+    end
+end
+
+-- AstStatWhile::clauses.expr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            while const v = a when a < b <= c do
                 print(v)
             end
         end
@@ -16813,7 +17626,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1772 = ((number) -> number) -> ()
+            type T1854 = ((number) -> number) -> ()
         end
     end
 end
@@ -16823,7 +17636,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1773 = ((number)) -> ()
+            type T1855 = ((number)) -> ()
         end
     end
 end
@@ -16833,7 +17646,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1774 = (A & B) -> ()
+            type T1856 = (A & B) -> ()
         end
     end
 end
@@ -16843,7 +17656,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1775 = (number?) -> ()
+            type T1857 = (number?) -> ()
         end
     end
 end
@@ -16853,7 +17666,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1776 = (number) -> ()
+            type T1858 = (number) -> ()
         end
     end
 end
@@ -16863,7 +17676,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1777 = (true) -> ()
+            type T1859 = (true) -> ()
         end
     end
 end
@@ -16873,7 +17686,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1778 = ("s") -> ()
+            type T1860 = ("s") -> ()
         end
     end
 end
@@ -16883,7 +17696,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1779 = ({ x: number }) -> ()
+            type T1861 = ({ x: number }) -> ()
         end
     end
 end
@@ -16893,7 +17706,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1780 = (typeof(a)) -> ()
+            type T1862 = (typeof(a)) -> ()
         end
     end
 end
@@ -16903,7 +17716,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1781 = (A | B) -> ()
+            type T1863 = (A | B) -> ()
         end
     end
 end
@@ -16913,7 +17726,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1782 = (number, P...) -> ()
+            type T1864 = (number, P...) -> ()
         end
     end
 end
@@ -16923,7 +17736,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1783 = (number, ...number) -> ()
+            type T1865 = (number, ...number) -> ()
         end
     end
 end
@@ -16933,7 +17746,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1784 = () -> (number, string)
+            type T1866 = () -> (number, string)
         end
     end
 end
@@ -16943,7 +17756,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1785 = () -> P...
+            type T1867 = () -> P...
         end
     end
 end
@@ -16953,7 +17766,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1786 = () -> ...number
+            type T1868 = () -> ...number
         end
     end
 end
@@ -16963,7 +17776,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1787 = () -> number ! (number) -> number
+            type T1869 = () -> number ! (number) -> number
         end
     end
 end
@@ -16973,7 +17786,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1788 = () -> number ! (number)
+            type T1870 = () -> number ! (number)
         end
     end
 end
@@ -16983,7 +17796,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1789 = () -> number ! A & B
+            type T1871 = () -> number ! A & B
         end
     end
 end
@@ -16993,7 +17806,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1790 = () -> number ! number?
+            type T1872 = () -> number ! number?
         end
     end
 end
@@ -17003,7 +17816,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1791 = () -> number ! number
+            type T1873 = () -> number ! number
         end
     end
 end
@@ -17013,7 +17826,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1792 = () -> number ! true
+            type T1874 = () -> number ! true
         end
     end
 end
@@ -17023,7 +17836,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1793 = () -> number ! "s"
+            type T1875 = () -> number ! "s"
         end
     end
 end
@@ -17033,7 +17846,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1794 = () -> number ! { x: number }
+            type T1876 = () -> number ! { x: number }
         end
     end
 end
@@ -17043,7 +17856,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1795 = () -> number ! typeof(a)
+            type T1877 = () -> number ! typeof(a)
         end
     end
 end
@@ -17053,7 +17866,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1796 = () -> number ! A | B
+            type T1878 = () -> number ! A | B
         end
     end
 end
@@ -17063,7 +17876,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1797 = ((number) -> number)
+            type T1879 = ((number) -> number)
         end
     end
 end
@@ -17073,7 +17886,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1798 = ((number))
+            type T1880 = ((number))
         end
     end
 end
@@ -17083,7 +17896,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1799 = (A & B)
+            type T1881 = (A & B)
         end
     end
 end
@@ -17093,7 +17906,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1800 = (number?)
+            type T1882 = (number?)
         end
     end
 end
@@ -17103,7 +17916,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1801 = (number)
+            type T1883 = (number)
         end
     end
 end
@@ -17113,7 +17926,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1802 = (true)
+            type T1884 = (true)
         end
     end
 end
@@ -17123,7 +17936,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1803 = ("s")
+            type T1885 = ("s")
         end
     end
 end
@@ -17133,7 +17946,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1804 = ({ x: number })
+            type T1886 = ({ x: number })
         end
     end
 end
@@ -17143,7 +17956,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1805 = (typeof(a))
+            type T1887 = (typeof(a))
         end
     end
 end
@@ -17153,7 +17966,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1806 = (A | B)
+            type T1888 = (A | B)
         end
     end
 end
@@ -17163,7 +17976,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1807 = A & (number) -> number
+            type T1889 = A & (number) -> number
         end
     end
 end
@@ -17173,7 +17986,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1808 = A & (number)
+            type T1890 = A & (number)
         end
     end
 end
@@ -17183,7 +17996,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1809 = A & A & B
+            type T1891 = A & A & B
         end
     end
 end
@@ -17193,7 +18006,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1810 = A & number
+            type T1892 = A & number
         end
     end
 end
@@ -17203,7 +18016,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1811 = A & true
+            type T1893 = A & true
         end
     end
 end
@@ -17213,7 +18026,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1812 = A & "s"
+            type T1894 = A & "s"
         end
     end
 end
@@ -17223,7 +18036,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1813 = A & { x: number }
+            type T1895 = A & { x: number }
         end
     end
 end
@@ -17233,7 +18046,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1814 = A & typeof(a)
+            type T1896 = A & typeof(a)
         end
     end
 end
@@ -17243,7 +18056,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1815 = () -> ((number) -> number, number)
+            type T1897 = () -> ((number) -> number, number)
         end
     end
 end
@@ -17253,7 +18066,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1816 = () -> ((number), number)
+            type T1898 = () -> ((number), number)
         end
     end
 end
@@ -17263,7 +18076,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1817 = () -> (A & B, number)
+            type T1899 = () -> (A & B, number)
         end
     end
 end
@@ -17273,7 +18086,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1818 = () -> (number?, number)
+            type T1900 = () -> (number?, number)
         end
     end
 end
@@ -17283,7 +18096,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1819 = () -> (number, number)
+            type T1901 = () -> (number, number)
         end
     end
 end
@@ -17293,7 +18106,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1820 = () -> (true, number)
+            type T1902 = () -> (true, number)
         end
     end
 end
@@ -17303,7 +18116,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1821 = () -> ("s", number)
+            type T1903 = () -> ("s", number)
         end
     end
 end
@@ -17313,7 +18126,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1822 = () -> ({ x: number }, number)
+            type T1904 = () -> ({ x: number }, number)
         end
     end
 end
@@ -17323,7 +18136,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1823 = () -> (typeof(a), number)
+            type T1905 = () -> (typeof(a), number)
         end
     end
 end
@@ -17333,7 +18146,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1824 = () -> (A | B, number)
+            type T1906 = () -> (A | B, number)
         end
     end
 end
@@ -17343,7 +18156,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1825 = () -> (number, P...)
+            type T1907 = () -> (number, P...)
         end
     end
 end
@@ -17353,7 +18166,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1826 = () -> (number, ...number)
+            type T1908 = () -> (number, ...number)
         end
     end
 end
@@ -17363,7 +18176,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1827 = (...(number) -> number) -> ()
+            type T1909 = (...(number) -> number) -> ()
         end
     end
 end
@@ -17373,7 +18186,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1828 = (...(number)) -> ()
+            type T1910 = (...(number)) -> ()
         end
     end
 end
@@ -17383,7 +18196,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1829 = (...A & B) -> ()
+            type T1911 = (...A & B) -> ()
         end
     end
 end
@@ -17393,7 +18206,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1830 = (...number?) -> ()
+            type T1912 = (...number?) -> ()
         end
     end
 end
@@ -17403,7 +18216,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1831 = (...number) -> ()
+            type T1913 = (...number) -> ()
         end
     end
 end
@@ -17413,7 +18226,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1832 = (...true) -> ()
+            type T1914 = (...true) -> ()
         end
     end
 end
@@ -17423,7 +18236,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1833 = (..."s") -> ()
+            type T1915 = (..."s") -> ()
         end
     end
 end
@@ -17433,7 +18246,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1834 = (...{ x: number }) -> ()
+            type T1916 = (...{ x: number }) -> ()
         end
     end
 end
@@ -17443,7 +18256,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1835 = (...typeof(a)) -> ()
+            type T1917 = (...typeof(a)) -> ()
         end
     end
 end
@@ -17453,7 +18266,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1836 = (...A | B) -> ()
+            type T1918 = (...A | B) -> ()
         end
     end
 end
@@ -17463,7 +18276,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1837 = A<(number) -> number>
+            type T1919 = A<(number) -> number>
         end
     end
 end
@@ -17473,7 +18286,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1838 = A<(number)>
+            type T1920 = A<(number)>
         end
     end
 end
@@ -17483,7 +18296,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1839 = A<A & B>
+            type T1921 = A<A & B>
         end
     end
 end
@@ -17493,7 +18306,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1840 = A<number?>
+            type T1922 = A<number?>
         end
     end
 end
@@ -17503,7 +18316,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1841 = A<number>
+            type T1923 = A<number>
         end
     end
 end
@@ -17513,7 +18326,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1842 = A<true>
+            type T1924 = A<true>
         end
     end
 end
@@ -17523,7 +18336,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1843 = A<"s">
+            type T1925 = A<"s">
         end
     end
 end
@@ -17533,7 +18346,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1844 = A<{ x: number }>
+            type T1926 = A<{ x: number }>
         end
     end
 end
@@ -17543,7 +18356,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1845 = A<typeof(a)>
+            type T1927 = A<typeof(a)>
         end
     end
 end
@@ -17553,7 +18366,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1846 = A<A | B>
+            type T1928 = A<A | B>
         end
     end
 end
@@ -17563,7 +18376,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1847 = A<(number, string)>
+            type T1929 = A<(number, string)>
         end
     end
 end
@@ -17573,7 +18386,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1848 = A<P...>
+            type T1930 = A<P...>
         end
     end
 end
@@ -17583,7 +18396,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1849 = A<...number>
+            type T1931 = A<...number>
         end
     end
 end
@@ -17593,7 +18406,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1850 = A<(number) -> number>.B
+            type T1932 = A<(number) -> number>.B
         end
     end
 end
@@ -17603,7 +18416,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1851 = A<(number)>.B
+            type T1933 = A<(number)>.B
         end
     end
 end
@@ -17613,7 +18426,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1852 = A<A & B>.B
+            type T1934 = A<A & B>.B
         end
     end
 end
@@ -17623,7 +18436,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1853 = A<number?>.B
+            type T1935 = A<number?>.B
         end
     end
 end
@@ -17633,7 +18446,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1854 = A<number>.B
+            type T1936 = A<number>.B
         end
     end
 end
@@ -17643,7 +18456,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1855 = A<true>.B
+            type T1937 = A<true>.B
         end
     end
 end
@@ -17653,7 +18466,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1856 = A<"s">.B
+            type T1938 = A<"s">.B
         end
     end
 end
@@ -17663,7 +18476,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1857 = A<{ x: number }>.B
+            type T1939 = A<{ x: number }>.B
         end
     end
 end
@@ -17673,7 +18486,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1858 = A<typeof(a)>.B
+            type T1940 = A<typeof(a)>.B
         end
     end
 end
@@ -17683,7 +18496,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1859 = A<A | B>.B
+            type T1941 = A<A | B>.B
         end
     end
 end
@@ -17693,7 +18506,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1860 = A<(number, string)>.B
+            type T1942 = A<(number, string)>.B
         end
     end
 end
@@ -17703,7 +18516,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1861 = A<P...>.B
+            type T1943 = A<P...>.B
         end
     end
 end
@@ -17713,7 +18526,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1862 = A<...number>.B
+            type T1944 = A<...number>.B
         end
     end
 end
@@ -17723,7 +18536,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1863 = { x: (number) -> number }
+            type T1945 = { x: (number) -> number }
         end
     end
 end
@@ -17733,7 +18546,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1864 = { x: (number) }
+            type T1946 = { x: (number) }
         end
     end
 end
@@ -17743,7 +18556,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1865 = { x: A & B }
+            type T1947 = { x: A & B }
         end
     end
 end
@@ -17753,7 +18566,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1866 = { x: number? }
+            type T1948 = { x: number? }
         end
     end
 end
@@ -17763,7 +18576,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1867 = { x: number }
+            type T1949 = { x: number }
         end
     end
 end
@@ -17773,7 +18586,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1868 = { x: true }
+            type T1950 = { x: true }
         end
     end
 end
@@ -17783,7 +18596,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1869 = { x: "s" }
+            type T1951 = { x: "s" }
         end
     end
 end
@@ -17793,7 +18606,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1870 = { x: { x: number } }
+            type T1952 = { x: { x: number } }
         end
     end
 end
@@ -17803,7 +18616,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1871 = { x: typeof(a) }
+            type T1953 = { x: typeof(a) }
         end
     end
 end
@@ -17813,7 +18626,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1872 = { x: A | B }
+            type T1954 = { x: A | B }
         end
     end
 end
@@ -17823,7 +18636,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1873 = { [(number) -> number]: number }
+            type T1955 = { [(number) -> number]: number }
         end
     end
 end
@@ -17833,7 +18646,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1874 = { [(number)]: number }
+            type T1956 = { [(number)]: number }
         end
     end
 end
@@ -17843,7 +18656,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1875 = { [A & B]: number }
+            type T1957 = { [A & B]: number }
         end
     end
 end
@@ -17853,7 +18666,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1876 = { [number?]: number }
+            type T1958 = { [number?]: number }
         end
     end
 end
@@ -17863,7 +18676,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1877 = { [number]: number }
+            type T1959 = { [number]: number }
         end
     end
 end
@@ -17873,7 +18686,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1878 = { [true]: number }
+            type T1960 = { [true]: number }
         end
     end
 end
@@ -17883,7 +18696,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1879 = { ["s"]: number }
+            type T1961 = { ["s"]: number }
         end
     end
 end
@@ -17893,7 +18706,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1880 = { [{ x: number }]: number }
+            type T1962 = { [{ x: number }]: number }
         end
     end
 end
@@ -17903,7 +18716,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1881 = { [typeof(a)]: number }
+            type T1963 = { [typeof(a)]: number }
         end
     end
 end
@@ -17913,7 +18726,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1882 = { [A | B]: number }
+            type T1964 = { [A | B]: number }
         end
     end
 end
@@ -17923,7 +18736,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1883 = { [string]: (number) -> number }
+            type T1965 = { [string]: (number) -> number }
         end
     end
 end
@@ -17933,7 +18746,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1884 = { [string]: (number) }
+            type T1966 = { [string]: (number) }
         end
     end
 end
@@ -17943,7 +18756,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1885 = { [string]: A & B }
+            type T1967 = { [string]: A & B }
         end
     end
 end
@@ -17953,7 +18766,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1886 = { [string]: number? }
+            type T1968 = { [string]: number? }
         end
     end
 end
@@ -17963,7 +18776,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1887 = { [string]: number }
+            type T1969 = { [string]: number }
         end
     end
 end
@@ -17973,7 +18786,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1888 = { [string]: true }
+            type T1970 = { [string]: true }
         end
     end
 end
@@ -17983,7 +18796,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1889 = { [string]: "s" }
+            type T1971 = { [string]: "s" }
         end
     end
 end
@@ -17993,7 +18806,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1890 = { [string]: { x: number } }
+            type T1972 = { [string]: { x: number } }
         end
     end
 end
@@ -18003,7 +18816,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1891 = { [string]: typeof(a) }
+            type T1973 = { [string]: typeof(a) }
         end
     end
 end
@@ -18013,7 +18826,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1892 = { [string]: A | B }
+            type T1974 = { [string]: A | B }
         end
     end
 end
@@ -18023,7 +18836,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1893 = typeof(a + b)
+            type T1975 = typeof(a + b)
         end
     end
 end
@@ -18033,7 +18846,17 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1894 = typeof(f(a))
+            type T1976 = typeof(f(a))
+        end
+    end
+end
+
+-- AstTypeTypeof::expr: AstExprCompareChain
+do
+    local function _(...)
+        local l = {}
+        while true do
+            type T1977 = typeof(a < b <= c)
         end
     end
 end
@@ -18043,7 +18866,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1895 = typeof(true)
+            type T1978 = typeof(true)
         end
     end
 end
@@ -18053,7 +18876,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1896 = typeof(7int)
+            type T1979 = typeof(7int)
         end
     end
 end
@@ -18063,7 +18886,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1897 = typeof(nil)
+            type T1980 = typeof(nil)
         end
     end
 end
@@ -18073,7 +18896,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1898 = typeof(1)
+            type T1981 = typeof(1)
         end
     end
 end
@@ -18083,7 +18906,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1899 = typeof("s")
+            type T1982 = typeof("s")
         end
     end
 end
@@ -18093,7 +18916,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1900 = typeof(do give a)
+            type T1983 = typeof(do give a)
         end
     end
 end
@@ -18103,7 +18926,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1901 = typeof(function() end)
+            type T1984 = typeof(function() end)
         end
     end
 end
@@ -18113,7 +18936,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1902 = typeof(a)
+            type T1985 = typeof(a)
         end
     end
 end
@@ -18123,7 +18946,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1903 = typeof((a))
+            type T1986 = typeof((a))
         end
     end
 end
@@ -18133,7 +18956,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1904 = typeof(if a then b else c)
+            type T1987 = typeof(if a then b else c)
         end
     end
 end
@@ -18143,7 +18966,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1905 = typeof(t[a])
+            type T1988 = typeof(t[a])
         end
     end
 end
@@ -18153,7 +18976,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1906 = typeof(t.x)
+            type T1989 = typeof(t.x)
         end
     end
 end
@@ -18163,7 +18986,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1907 = typeof(f<<number>>)
+            type T1990 = typeof(f<<number>>)
         end
     end
 end
@@ -18173,7 +18996,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1908 = typeof(`x{a}`)
+            type T1991 = typeof(`x{a}`)
         end
     end
 end
@@ -18183,7 +19006,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1909 = typeof(l)
+            type T1992 = typeof(l)
         end
     end
 end
@@ -18193,7 +19016,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1910 = typeof(match a case is 1 then b else c)
+            type T1993 = typeof(match a case is 1 then b else c)
         end
     end
 end
@@ -18203,7 +19026,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1911 = typeof(a is number)
+            type T1994 = typeof(a is number)
         end
     end
 end
@@ -18213,7 +19036,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1912 = typeof(a?.b)
+            type T1995 = typeof(a?.b)
         end
     end
 end
@@ -18223,7 +19046,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1913 = typeof(a ? b)
+            type T1996 = typeof(a ? b)
         end
     end
 end
@@ -18233,7 +19056,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1914 = typeof(a?)
+            type T1997 = typeof(a?)
         end
     end
 end
@@ -18243,7 +19066,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1915 = typeof(<-t)
+            type T1998 = typeof(<-t)
         end
     end
 end
@@ -18253,7 +19076,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1916 = typeof({ a })
+            type T1999 = typeof({ a })
         end
     end
 end
@@ -18263,7 +19086,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1917 = typeof({ for i = 1, 2 give i })
+            type T2000 = typeof({ for i = 1, 2 give i })
         end
     end
 end
@@ -18273,7 +19096,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1918 = typeof(try f())
+            type T2001 = typeof(try f())
         end
     end
 end
@@ -18283,7 +19106,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1919 = typeof(a :: number)
+            type T2002 = typeof(a :: number)
         end
     end
 end
@@ -18293,7 +19116,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1920 = typeof(-a)
+            type T2003 = typeof(-a)
         end
     end
 end
@@ -18303,7 +19126,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1921 = typeof(...)
+            type T2004 = typeof(...)
         end
     end
 end
@@ -18313,7 +19136,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1922 = A | (number) -> number
+            type T2005 = A | (number) -> number
         end
     end
 end
@@ -18323,7 +19146,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1923 = A | (number)
+            type T2006 = A | (number)
         end
     end
 end
@@ -18333,7 +19156,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1924 = A | number?
+            type T2007 = A | number?
         end
     end
 end
@@ -18343,7 +19166,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1925 = A | number
+            type T2008 = A | number
         end
     end
 end
@@ -18353,7 +19176,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1926 = A | true
+            type T2009 = A | true
         end
     end
 end
@@ -18363,7 +19186,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1927 = A | "s"
+            type T2010 = A | "s"
         end
     end
 end
@@ -18373,7 +19196,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1928 = A | { x: number }
+            type T2011 = A | { x: number }
         end
     end
 end
@@ -18383,7 +19206,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1929 = A | typeof(a)
+            type T2012 = A | typeof(a)
         end
     end
 end
@@ -18393,7 +19216,7 @@ do
     local function _(...)
         local l = {}
         while true do
-            type T1930 = A | A | B
+            type T2013 = A | A | B
         end
     end
 end

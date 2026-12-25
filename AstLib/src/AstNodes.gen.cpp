@@ -15,6 +15,11 @@ namespace Luau
 namespace AstLib
 {
 
+static const luaR_NativeMember kCompareChainFields[] = {
+    {"operands", NULL, 0},
+    {"ops", NULL, 0},
+};
+static const ClassId kCompareChainTraits[] = {kTrait_Expr};
 static const luaR_NativeMember kBlockFields[] = {
     {"body", NULL, 0},
 };
@@ -774,6 +779,7 @@ static const luaR_NativeMember kComprehensionItemStatics[] = {
 };
 
 const NodeClassInfo kNodeClasses[] = {
+    {"CompareChain", kCompareChainFields, 2, kCompareChainTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Block", kBlockFields, 1, kBlockTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"DoStat", kDoStatFields, 1, kDoStatTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Binding", kBindingFields, 6, kBindingTraits, 1, kBindingMethods, 5, NULL, 0, kBindingClassMethods, 1},
@@ -887,7 +893,7 @@ const NodeClassInfo kNodeClasses[] = {
     {"DeclareClass", kDeclareClassFields, 2, kDeclareClassTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Try", kTryFields, 1, kTryTraits, 1, NULL, 0, NULL, 0, NULL, 0},
 };
-const int kNodeClassCount = 112;
+const int kNodeClassCount = 113;
 
 static const ClassId kNodeNeeds[] = {kTrait_Rule};
 static const char* const kNodeMethods[] = {"location", "parent", "ancestors", "siblings", "source", "original", "inspect", "query", "__tostring"};
@@ -1049,6 +1055,15 @@ void pushValue(Builder& b, AstMatchArm::Kind value)
         lua_pushnil(b.L);
         return;
     }
+}
+
+void build_CompareChain_AstExprCompareChain(Builder& b, AstExprCompareChain* node, const void* key)
+{
+    b.begin(kClass_CompareChain, key, node->location, node, kSource_CompareChain_AstExprCompareChain);
+    b.list(node->operands, kTrait_Expr, false);
+    b.set(kFirstFieldSlot + 0);
+    compareops(b, node->ops);
+    b.set(kFirstFieldSlot + 1);
 }
 
 void build_Block_AstStatBlock(Builder& b, AstStatBlock* node, const void* key)
@@ -2074,6 +2089,11 @@ void build_Try_AstExprTry(Builder& b, AstExprTry* node, const void* key)
     b.set(kFirstFieldSlot + 0);
 }
 
+static void build_AstExprCompareChain(Builder& b, AstExprCompareChain* node)
+{
+    build_CompareChain_AstExprCompareChain(b, node, node);
+}
+
 static void build_AstStatBlock(Builder& b, AstStatBlock* node)
 {
     build_Block_AstStatBlock(b, node, node);
@@ -2717,6 +2737,10 @@ static const std::vector<BuildFunction>& builders()
                 result.resize(index + 1, nullptr);
             result[index] = function;
         };
+        add(AstExprCompareChain::ClassIndex(), [](Builder& b, AstNode* node)
+        {
+            build_AstExprCompareChain(b, static_cast<AstExprCompareChain*>(node));
+        });
         add(AstStatBlock::ClassIndex(), [](Builder& b, AstNode* node)
         {
             build_AstStatBlock(b, static_cast<AstStatBlock*>(node));
@@ -4130,6 +4154,7 @@ const FieldWrite kFieldWrites[] = {
     {kClass_ExpectedSelfMethod, kSlot_ExpectedSelfMethod_access, kSource_ExpectedSelfMethod_AstClassMethod, write_ExpectedSelfMethod_AstClassMethod_access, SpellKind::Words, kWords_ExpectedSelfMethod_access, 3, NULL, Spacing::After, NULL},
     {kClass_ExpectedSelfMethod, kSlot_ExpectedSelfMethod_isscoped, kSource_ExpectedSelfMethod_AstClassMethod, write_ExpectedSelfMethod_AstClassMethod_isscoped, SpellKind::Words, kWords_ExpectedSelfMethod_isscoped, 2, NULL, Spacing::After, NULL},
     {kClass_ExpectedSelfMethod, kSlot_ExpectedSelfMethod_isoptional, kSource_ExpectedSelfMethod_AstClassMethod, write_ExpectedSelfMethod_AstClassMethod_isoptional, SpellKind::Words, kWords_ExpectedSelfMethod_isoptional, 2, NULL, Spacing::None, NULL},
+    {kClass_CompareChain, kSlot_CompareChain_ops, -1, NULL, SpellKind::ReadOnly, NULL, 0, NULL, Spacing::None, NULL},
     {kClass_Binding, kSlot_Binding_isconst, -1, NULL, SpellKind::Unprinted, NULL, 0, NULL, Spacing::None, NULL},
     {kClass_Binding, kSlot_Binding_isexported, -1, NULL, SpellKind::Unprinted, NULL, 0, NULL, Spacing::None, NULL},
     {kClass_Condition, kSlot_Condition_iswhen, -1, NULL, SpellKind::ReadOnly, NULL, 0, NULL, Spacing::None, NULL},
@@ -4152,6 +4177,7 @@ const ReferenceSlot kReferenceSlots[] = {
 const int kReferenceSlotCount = int(sizeof(kReferenceSlots) / sizeof(kReferenceSlots[0]));
 
 const bool kQueryableClasses[] = {
+    true, // CompareChain
     true, // Block
     false, // DoStat
     false, // Binding
@@ -4272,6 +4298,7 @@ void listProducers(std::vector<Producer>& out)
     out.push_back({AstExprBinary::ClassIndex(), kClass_Binary});
     out.push_back({AstExprCall::ClassIndex(), kClass_Call});
     out.push_back({AstExprCall::ClassIndex(), kClass_MethodCall});
+    out.push_back({AstExprCompareChain::ClassIndex(), kClass_CompareChain});
     out.push_back({AstExprConstantBool::ClassIndex(), kClass_Boolean});
     out.push_back({AstExprConstantInteger::ClassIndex(), kClass_Integer});
     out.push_back({AstExprConstantNil::ClassIndex(), kClass_Nil});
