@@ -92,6 +92,7 @@ LUAI_FUNC int luaD_pcallyieldable(lua_State* L, int nargs, int nresults, int err
 LUAI_FUNC void luaD_preparefinalizestate(lua_State* L, lua_State* co, FinallyResult finresult);
 LUAI_FUNC void luaD_preparefinalize(lua_State* L, lua_State* co, FinallyResult finresult);
 LUAI_FUNC int luaD_runfinalizers(lua_State* L, bool returnstatus);
+LUAI_FUNC int luaD_finalizererror(lua_State* L);
 
 LUAI_FUNC l_noret luaD_throw(lua_State* L, int errcode);
 LUAI_FUNC int luaD_rawrunprotected(lua_State* L, Pfunc f, void* ud);
