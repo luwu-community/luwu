@@ -268,6 +268,8 @@ static void errorToString(std::ostream& stream, const T& err)
         stream << "DocSyntaxError { " << err.message << " }";
     else if constexpr (std::is_same_v<T, LoopVariableMistake>)
         stream << "LoopVariableMistake { " << err.message << " }";
+    else if constexpr (std::is_same_v<T, UnsharedTagComparison>)
+        stream << "UnsharedTagComparison { tag = " << err.problem.tag << ", function = " << err.problem.function << " }";
     else if constexpr (std::is_same_v<T, SealedTraitImplemented>)
         stream << "SealedTraitImplemented { user = " << err.user << ", trait = " << err.trait << " }";
     else if constexpr (std::is_same_v<T, UninstantiableClass>)
