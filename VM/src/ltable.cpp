@@ -676,7 +676,7 @@ static TableSite* findtablesite(Proto* p, uint32_t pc)
 LuaTable* luaH_newatsite(lua_State* L, Proto* p, uint32_t pc, int narray, int nhash)
 {
     TableSite* site = findtablesite(p, pc);
-    if (!site)
+    if (!site || site->arrayhint == kTableSiteNeverPresized)
         return luaH_new(L, narray, nhash);
 
     // How long the last table made here got, if it's still alive, is how long this one starts. Its filled length rather

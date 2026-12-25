@@ -1194,4 +1194,50 @@ do
 end
 
 
+-- Luwu table presizing: earlier tables from the same constructor don't change the length of one with a nil in the middle
+do
+  local missing = nil
+
+  local function forward(...)
+    local args = { ... }
+    return unpack(args)
+  end
+
+  local function forwardnamed(...)
+    local args = { name = "args", ... }
+    return unpack(args)
+  end
+
+  local function listed(extra)
+    local t = { 1, missing, 3 }
+    for i = 1, extra do
+      table.insert(t, i)
+    end
+    return t
+  end
+
+  local function indexed(extra)
+    local t = { [1] = 1, [2] = missing, [3] = 3 }
+    for i = 4, 3 + extra do
+      t[i] = i
+    end
+    return t
+  end
+
+  assert(select("#", forward(1, 2, 3, 4, 5, 6)) == 6)
+  assert(select("#", forward("a", nil, "c")) == 3)
+
+  assert(select("#", forwardnamed(1, 2, 3, 4, 5, 6)) == 6)
+  assert(select("#", forwardnamed("a", nil, "c")) == 3)
+
+  -- `kept` holds the last table so that no collection can make the constructor forget it
+  local kept = listed(20)
+  assert(#kept == 23)
+  assert(#listed(0) == 3)
+
+  kept = indexed(20)
+  assert(#kept == 23)
+  assert(#indexed(0) == 3)
+end
+
 return "OK"

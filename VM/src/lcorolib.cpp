@@ -21,6 +21,14 @@ static int costatus(lua_State* L)
     return 1;
 }
 
+// A finished coroutine whose results don't fit drops them: resuming it again would call the last one
+static l_noret resultserror(lua_State* L, lua_State* co)
+{
+    if (co->status == LUA_OK)
+        lua_settop(co, 0);
+    luaL_error(L, "too many results to resume");
+}
+
 // Resumes `co` with `narg` arguments. With `keeprecord` (coroutine.wrap), an error recorded in the coroutine stays
 // recorded for the caller to raise again (luaD_resumerecorded).
 static int auxresume(lua_State* L, lua_State* co, int narg, bool keeprecord)
@@ -72,7 +80,7 @@ static int auxresume(lua_State* L, lua_State* co, int narg, bool keeprecord)
             // can leave the resuming thread with fewer than LUA_MINSTACK free slots, so a few results are checked too.
             int count = nres + 1;
             if ((count > LUA_MINSTACK || stacklimitreached(L, count)) && !lua_checkstack(L, count))
-                luaL_error(L, "too many results to resume");
+                resultserror(L, co);
             lua_xmove(co, L, nres); // move yielded values
         }
         return nres;
@@ -111,7 +119,7 @@ static int auxresumecont(lua_State* L, lua_State* co)
     {
         int nres = cast_int(co->top - co->base);
         if (!lua_checkstack(L, nres + 1))
-            luaL_error(L, "too many results to resume");
+            resultserror(L, co);
         lua_xmove(co, L, nres); // move yielded values
         return nres;
     }
@@ -194,6 +202,9 @@ static int auxwrapfinish(lua_State* L, lua_State* co, int r)
     if (r == CO_STATUS_FINALIZE)
     {
         co->finalizers = NULL;
+        // drop the results of a finished coroutine: resuming it again would call the last one
+        if (co->status == LUA_OK)
+            lua_settop(co, 0);
         // TODO: replace with Error.InvalidOperation in try-expressions
         luaL_error(L, "cannot run finalizers from a wrapped coroutine");
     }

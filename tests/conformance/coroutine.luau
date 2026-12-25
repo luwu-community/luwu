@@ -411,6 +411,34 @@ do
   assert(result == "cannot resume dead coroutine")
 end
 
+-- a finished coroutine stays dead when its results are too many to resume with
+do
+  local calls = 0
+  local function last()
+    calls += 1
+  end
+  local function many(n, ...)
+    if n == 0 then
+      return ...
+    end
+    return many(n - 1, last, ...)
+  end
+
+  local co = coroutine.create(function() return many(7999) end)
+  local status, result = pcall(coroutine.resume, co)
+  assert(status == false)
+  assert(string.find(result, "too many results to resume"))
+  assert(coroutine.status(co) == "dead")
+  local resumed, message = coroutine.resume(co)
+  assert(resumed == false and message == "cannot resume dead coroutine")
+
+  local wrapped = coroutine.wrap(function() return many(8000) end)
+  assert(pcall(wrapped) == false)
+  local status, result = pcall(wrapped)
+  assert(status == false and string.find(result, "cannot resume dead coroutine"))
+  assert(calls == 0)
+end
+
 -- coroutine.close errors with no error object
 do
     local co = coroutine.create(function()
@@ -594,6 +622,67 @@ do
     local s, r = coroutine.close(co)
     assert(not s)
     assert(string.find(r, "wrap error"))
+end
+
+-- coroutine.finally (a wrapped coroutine that finished stays dead)
+do
+    local co
+    local calls = 0
+    local wrapped = coroutine.wrap(function()
+        co = coroutine.running()
+        coroutine.finally(co, function() end)
+        return function()
+            calls += 1
+        end
+    end)
+
+    local s, r = pcall(wrapped)
+    assert(not s)
+    assert(r == "cannot run finalizers from a wrapped coroutine")
+    assert(coroutine.status(co) == "dead")
+
+    local s, r = pcall(wrapped)
+    assert(not s)
+    assert(string.find(r, "cannot resume dead coroutine"))
+    assert(calls == 0)
+end
+
+-- coroutine.finally (callbacks run however many results the coroutine returns)
+do
+    for _, count in { 3998, 7995, 7997, 7998 } do
+        local seen
+        local co = coroutine.create(function()
+            coroutine.finally(coroutine.running(), function(status, ...)
+                seen = { status, select("#", ...) }
+            end)
+            return table.unpack(table.create(count, 1))
+        end)
+
+        local results = table.pack(coroutine.resume(co))
+        assert(results[1] == true and results.n == count + 1)
+        assert(seen[1] == "finished" and seen[2] == count)
+        assert(coroutine.status(co) == "dead")
+    end
+
+    -- one result more than coroutine.resume can return
+    local seen
+    local function many(n, ...)
+        if n == 0 then
+            return ...
+        end
+        return many(n - 1, 1, ...)
+    end
+    local co = coroutine.create(function()
+        coroutine.finally(coroutine.running(), function(status, message)
+            seen = { status, message }
+        end)
+        return many(7999)
+    end)
+
+    local s, r = coroutine.resume(co)
+    assert(not s and r == "too many results to resume")
+    assert(seen[1] == "error" and seen[2] == "too many results to resume")
+    assert(coroutine.status(co) == "dead")
 end
 
 -- coroutine.finally (cannot register on completed coroutine during dispatch)
