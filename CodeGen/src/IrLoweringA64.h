@@ -48,7 +48,19 @@ struct IrLoweringA64
     void allocAndIncrementCounterAt(CodeGenCounter kind, uint32_t pcpos);
     void incrementCounterAt(size_t offset);
 
-    void checkObjectBarrierConditions(RegisterA64 object, RegisterA64 temp, RegisterA64 ra, IrOp raOp, int ratag, Label& skip);
+    // Luwu Tags (rfcs/tags.md): jumps to `tag` for a tag written to a black object (callBarrierTag)
+    void checkObjectBarrierConditions(RegisterA64 object, RegisterA64 temp, RegisterA64 ra, IrOp raOp, int ratag, Label& skip, Label& tagPath);
+    // Luwu Tags (rfcs/tags.md): after the barrier call for other values, jumps over to `skip` and emits the `tag`
+    // path, which calls barrierTag with the same registers kept as `live`. Emits nothing when `ratag` can't be a tag.
+    void callBarrierTag(
+        RegisterA64 ra,
+        IrOp raOp,
+        int ratag,
+        uint32_t index,
+        std::initializer_list<RegisterA64> live,
+        Label& skip,
+        Label& tagPath
+    );
 
     // Operand data build helpers
     // May emit data/address synthesis instructions
