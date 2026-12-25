@@ -75,6 +75,9 @@ struct CompileOptions
 
     // Luwu: the language the source is written in, a Luau::Language (see luwu_CompileOptions::language)
     int language = 0;
+
+    // Luwu: stops parsing and compiling when the embedder's callback asks; see CompileBudget
+    CompileBudget* budget = nullptr;
 };
 
 class CompileError : public std::exception
@@ -96,6 +99,7 @@ private:
 };
 
 // compiles bytecode into bytecode builder using either a pre-parsed AST or parsing it from source; throws on errors
+// Luwu: compiling writes each node's walk number into the AST (AstNode::walkNumber), so two threads can't compile one AST
 void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, AstNameTable& names, const CompileOptions& options = {});
 void compileOrThrow(BytecodeBuilder& bytecode, const std::string& source, const CompileOptions& options = {}, const ParseOptions& parseOptions = {});
 
