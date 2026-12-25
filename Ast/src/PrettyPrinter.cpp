@@ -1921,16 +1921,29 @@ struct Printer
         {
             visualizeAttributesOf(c->attributes, nullptr);
 
-            if (c->exported)
+            // Luwu Tags (rfcs/tags.md): a tag after the first in `tag A, B` shares its keywords
+            bool listed = c->continuesTagList;
+
+            if (c->exported && !listed)
                 writer.keyword("export");
 
             // With attributes the statement starts at them rather than at `class`, so advance to the
             // keyword instead of assuming we are already sitting on it.
-            writer.advance(c->keywordLocation.begin);
-            writer.keyword(c->kindName());
-            // Luwu Declare Statements (rfcs/declare-statements.md): `class type Name` declares no value
-            if (declaringClass && declaredClassName != c->name->location)
-                writer.keyword("type");
+            if (listed)
+            {
+                writer.symbol(",");
+            }
+            else
+            {
+                writer.advance(c->keywordLocation.begin);
+                writer.keyword(c->tagKind != AstTagKind::None ? "tag" : c->kindName());
+                // Luwu Tags (rfcs/tags.md): `tag class Name`
+                if (c->tagKind == AstTagKind::Class)
+                    writer.keyword("class");
+                // Luwu Declare Statements (rfcs/declare-statements.md): `class type Name` declares no value
+                if (declaringClass && declaredClassName != c->name->location)
+                    writer.keyword("type");
+            }
             writer.advance(c->name->location.begin);
             writer.identifier(c->declaredName());
 
@@ -2129,8 +2142,11 @@ struct Printer
             for (; nested != c->nestedDeclarations.end(); ++nested)
                 visualizeNested(*nested);
 
+            // Luwu Tags (rfcs/tags.md): a tag without a body has no `end`
+            bool hasBody = c->tagKind == AstTagKind::None || c->tagKind == AstTagKind::Class;
+
             // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's `end` is indented with the class
-            if (c->outerClass && c->hasEnd)
+            if (hasBody && c->outerClass && c->hasEnd)
             {
                 advance(Position{c->location.end.line, c->location.end.column - 3});
                 writer.keyword("end");
@@ -2138,9 +2154,9 @@ struct Printer
             }
 
             // Luwu Declare Statements (rfcs/declare-statements.md): a declared class's methods have no `end`, so its own keeps its column
-            if (declaringClass)
+            if (hasBody && declaringClass)
                 writeEnd(c->location);
-            else
+            else if (hasBody)
             {
                 writer.newline();
                 writer.keyword("end");
