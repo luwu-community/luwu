@@ -99,4 +99,22 @@ do
     assert(string.find(tostring(caught(0)), "\n[C] function error", 1, true))
 end
 
+-- reflection reads the written fields, whichever way it reaches them first
+do
+    const fresh = caught(1)
+    for _, member in class.members(fresh) do
+        if member.name == "module" then
+            assert(string.find(tostring(member.value), "try_traceback", 1, true))
+        elseif member.name == "traceback" then
+            assert(string.find(tostring(member.value), "function boom", 1, true))
+        end
+    end
+
+    const module_member = assert(class.member(Err, "module"))
+    const traceback_member = assert(class.member(Err, "traceback"))
+    assert(string.find(module_member:get(caught(1)), "try_traceback", 1, true))
+    assert(string.find(traceback_member:get(caught(1)), "function boom", 1, true))
+    assert(string.find(tostring(assert(class.member(caught(1), "module")).value), "try_traceback", 1, true))
+end
+
 return "OK"
