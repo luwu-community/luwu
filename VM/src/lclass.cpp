@@ -5031,12 +5031,13 @@ void luaR_setclassnativedata(LuauClass* classdef, uint32_t size, lua_Destructor 
 
 bool luaR_methodchecksself(const TValue* fn)
 {
-    if (!ttisfunction(fn) || clvalue(fn)->isC)
-        return false;
+    return ttisfunction(fn) && !clvalue(fn)->isC && luaR_protochecksself(clvalue(fn)->l.p);
+}
 
+bool luaR_protochecksself(const Proto* p)
+{
     // The compiler puts the check first, after PREPVARARGS in a vararg method. A breakpoint replaces an opcode with
     // LOP_BREAK and keeps the original in `debuginsn`.
-    const Proto* p = clvalue(fn)->l.p;
     for (int pc = 0; pc < p->sizecode && pc < 2; ++pc)
     {
         uint8_t op = p->debuginsn ? p->debuginsn[pc] : uint8_t(LUAU_INSN_OP(p->code[pc]));
