@@ -956,6 +956,14 @@ static void marktaggetmt(global_State* g)
 }
 
 // Luwu structured runtime errors: the recorded error's values, which nothing else may hold until it's caught
+static void markerrorblames(global_State* g)
+{
+    if (g->errortrait)
+        markobject(g, g->errortrait);
+    for (int i = 0; i < LUWU_BLAME__COUNT; i++)
+        markvalue(g, &g->errorblames[i]);
+}
+
 static void markerrorrecord(global_State* g)
 {
     LuwuErrorRecord& record = g->errorrecord;
@@ -994,6 +1002,7 @@ static void markroot(lua_State* L)
         if (g->integermodes[i])
             markobject(g, g->integermodes[i]);
     }
+    markerrorblames(g);
     markerrorrecord(g);
     if (g->nativeclassids)
         markobject(g, g->nativeclassids);
@@ -1131,6 +1140,7 @@ static size_t atomic(lua_State* L)
         if (g->builtinclasses[i])
             markobject(g, g->builtinclasses[i]);
     }
+    markerrorblames(g);
 
     work += propagateall(g);
 
