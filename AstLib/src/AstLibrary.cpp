@@ -2188,7 +2188,7 @@ struct Printer
     }
 
     // Luwu try expressions: raises when `written`, the text of the Try `node`, can't be read back as that `try`. `try` is
-    // a contextual keyword. `try { 1 }` and `try (x)` are calls of a function with that name, which rules parentheses out.
+    // a contextual keyword. `try { 1 }` and `try (x)` call a function with that name, even when the parentheses were added.
     // The tokens accepted here are Parser::tryExpressionFollows's in a Luwu file.
     void checktryoperand(LuauObject* node, const std::string& written, const std::string& path)
     {
