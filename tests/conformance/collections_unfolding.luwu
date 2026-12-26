@@ -181,4 +181,53 @@ do
     assert(kind == "bundle")
 end
 
+-- an error names the binding that holds an element's register, and never the hidden local of an unfolded bundle
+do
+    local function message(f: () -> ()): string
+        const ok, err = pcall(f)
+        assert(not ok)
+        return tostring(err)
+    end
+
+    local function check(name: string, f: () -> ())
+        const err = message(f)
+        assert(string.find(err, `local '{name}'`, 1, true), err)
+    end
+
+    check("x", function()
+        local .(x, y) = .(nil, 1)
+        return x.v
+    end)
+    check("c", function()
+        local .(a, b, c) = .(1, 2, nil)
+        return c.v
+    end)
+    check("r", function()
+        local .{ 2 as q, 1 as r } = .(nil, 1)
+        return r.v
+    end)
+    -- writing `y` gives it a register of its own
+    check("x", function()
+        local .(x, y) = .(nil, 1)
+        y = 2
+        return x.v
+    end)
+    check("x", function()
+        local .(x, y) = do
+            give .(nil, 1)
+        return x.v
+    end)
+    check("x", function()
+        local .(.(x, y), z) = .(.(nil, 1), 2)
+        return x.v
+    end)
+
+    -- a pattern that keeps its value in a hidden local
+    const err = message(function()
+        local .{ a } = nil
+        return a
+    end)
+    assert(not string.find(err, "(destructured)", 1, true), err)
+end
+
 return "OK"
