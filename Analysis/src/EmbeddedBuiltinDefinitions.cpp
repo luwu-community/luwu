@@ -687,70 +687,70 @@ declare trait Error
     class Runtime(public const kind: string, public const message: string)
         public const context: Error.Context<unknown>?
         public function __tostring(self): string
-        public static function with(context: Error.Context<unknown>, kind: string, message: string): Error.Runtime
+        public static function with<U>(context: Error.Context<U>, kind: string, message: string): Error.Runtime
     end
 
     class NotIndexable(public const name: string?, public const kind: string?, public const indexed: unknown, public const index: unknown)
         public const context: Error.Context<unknown>?
         @nodiscard public function message(self, text: string): Error.NotIndexable
         public function __tostring(self): string
-        public static function with(context: Error.Context<unknown>, name: string?, kind: string?, indexed: unknown, index: unknown): Error.NotIndexable
+        public static function with<U>(context: Error.Context<U>, name: string?, kind: string?, indexed: unknown, index: unknown): Error.NotIndexable
     end
 
     class InvalidKey(public const indexed: unknown, public const key: unknown)
         public const context: Error.Context<unknown>?
         @nodiscard public function message(self, text: string): Error.InvalidKey
         public function __tostring(self): string
-        public static function with(context: Error.Context<unknown>, indexed: unknown, key: unknown): Error.InvalidKey
+        public static function with<U>(context: Error.Context<U>, indexed: unknown, key: unknown): Error.InvalidKey
     end
 
     class NotCallable(public const name: string?, public const kind: string?, public const called: unknown)
         public const context: Error.Context<unknown>?
         @nodiscard public function message(self, text: string): Error.NotCallable
         public function __tostring(self): string
-        public static function with(context: Error.Context<unknown>, name: string?, kind: string?, called: unknown): Error.NotCallable
+        public static function with<U>(context: Error.Context<U>, name: string?, kind: string?, called: unknown): Error.NotCallable
     end
 
     class InvalidOperation(public const operator: string, public const left: unknown, public const right: unknown)
         public const context: Error.Context<unknown>?
         @nodiscard public function message(self, text: string): Error.InvalidOperation
         public function __tostring(self): string
-        public static function with(context: Error.Context<unknown>, operator: string, left: unknown, right: unknown): Error.InvalidOperation
+        public static function with<U>(context: Error.Context<U>, operator: string, left: unknown, right: unknown): Error.InvalidOperation
     end
 
     class MissingMember(public const object: unknown, public const name: string)
         public const context: Error.Context<unknown>?
         @nodiscard public function message(self, text: string): Error.MissingMember
         public function __tostring(self): string
-        public static function with(context: Error.Context<unknown>, object: unknown, name: string): Error.MissingMember
+        public static function with<U>(context: Error.Context<U>, object: unknown, name: string): Error.MissingMember
     end
 
     class ReadOnly(public const target: unknown, public const name: string?)
         public const context: Error.Context<unknown>?
         @nodiscard public function message(self, text: string): Error.ReadOnly
         public function __tostring(self): string
-        public static function with(context: Error.Context<unknown>, target: unknown, name: string?): Error.ReadOnly
+        public static function with<U>(context: Error.Context<U>, target: unknown, name: string?): Error.ReadOnly
     end
 
     class DivisionByZero
         public const context: Error.Context<unknown>?
         @nodiscard public function message(self, text: string): Error.DivisionByZero
         public function __tostring(self): string
-        public static function with(context: Error.Context<unknown>): Error.DivisionByZero
+        public static function with<U>(context: Error.Context<U>): Error.DivisionByZero
     end
 
     class NotYieldable
         public const context: Error.Context<unknown>?
         @nodiscard public function message(self, text: string): Error.NotYieldable
         public function __tostring(self): string
-        public static function with(context: Error.Context<unknown>): Error.NotYieldable
+        public static function with<U>(context: Error.Context<U>): Error.NotYieldable
     end
 
     class StackOverflow
         public const context: Error.Context<unknown>?
         @nodiscard public function message(self, text: string): Error.StackOverflow
         public function __tostring(self): string
-        public static function with(context: Error.Context<unknown>): Error.StackOverflow
+        public static function with<U>(context: Error.Context<U>): Error.StackOverflow
     end
 
     class InvalidValue<T = unknown>(public const what: bundle.Bundle2<string, number> | string | number, public const expected: string, public const got: T, public const reason = string?)
@@ -771,7 +771,7 @@ declare trait Error
         public const context: Error.Context<unknown>?
         @nodiscard public function message(self, text: string): Error.AssertionFailed
         public function __tostring(self): string
-        public static function with(context: Error.Context<unknown>, err: unknown, reason: string?): Error.AssertionFailed
+        public static function with<U>(context: Error.Context<U>, err: unknown, reason: string?): Error.AssertionFailed
     end
 
     class Overflow<T, Info = nil>(public const value: T, public const info = Info, public const reason = string?)
@@ -834,21 +834,21 @@ declare trait Error
         public const context: Error.Context<unknown>?
         @nodiscard public function message(self, text: string): Error.Unreachable
         public function __tostring(self): string
-        public static function with(context: Error.Context<unknown>, reason: string, invariants: unknown): Error.Unreachable
+        public static function with<U>(context: Error.Context<U>, reason: string, invariants: unknown): Error.Unreachable
     end
 
     class Unimplemented(public const reason = string?)
         public const context: Error.Context<unknown>?
         @nodiscard public function message(self, text: string): Error.Unimplemented
         public function __tostring(self): string
-        public static function with(context: Error.Context<unknown>, reason: string?): Error.Unimplemented
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.Unimplemented
     end
 
     class Unsupported(public const reason = string?)
         public const context: Error.Context<unknown>?
         @nodiscard public function message(self, text: string): Error.Unsupported
         public function __tostring(self): string
-        public static function with(context: Error.Context<unknown>, reason: string?): Error.Unsupported
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.Unsupported
     end
 
     class NotFound<T = unknown>(public const what = T, public const reason = string?)
@@ -883,14 +883,14 @@ declare trait Error
         public const context: Error.Context<unknown>?
         @nodiscard public function message(self, text: string): Error.InvalidState
         public function __tostring(self): string
-        public static function with(context: Error.Context<unknown>, reason: string?): Error.InvalidState
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.InvalidState
     end
 
     class TimedOut(public const reason = string?)
         public const context: Error.Context<unknown>?
         @nodiscard public function message(self, text: string): Error.TimedOut
         public function __tostring(self): string
-        public static function with(context: Error.Context<unknown>, reason: string?): Error.TimedOut
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.TimedOut
     end
 
 end
