@@ -636,6 +636,9 @@ struct BytecodeGraphSerializer
         case LOP_INITTRAITS:
         case LOP_GETTABLEBUNDLE:
         case LOP_SETTABLEBUNDLE:
+        // Luwu try expressions: the parser refuses functions with protected ranges
+        case LOP_WRAPRESULT:
+        case LOP_RESULTGET:
         case LOP__COUNT:
             LUAU_UNREACHABLE();
         }
