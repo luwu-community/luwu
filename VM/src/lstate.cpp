@@ -220,6 +220,9 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
         g->builtinclasses[i] = NULL;
     for (int i = 0; i <= IntegerMode_U64; i++)
         g->integermodes[i] = NULL;
+    g->errortrait = NULL;
+    for (int i = 0; i < LUWU_BLAME__COUNT; i++)
+        setnilvalue(&g->errorblames[i]);
     luaG_clearerrorrecord(g);
     g->opaqueplaceholder = NULL;
     g->uvhead.u.open.prev = &g->uvhead;

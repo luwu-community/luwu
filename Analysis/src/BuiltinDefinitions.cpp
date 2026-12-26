@@ -1225,6 +1225,9 @@ static void registerBuiltinModule(
     // and its nested classes, `Error.NotFound`, which code names as the library's types
     if (exported.count(name))
     {
+        // code names the trait's type without a prefix: `function missing(): Error`
+        globals.globalScope->exportedTypeBindings[name] = exported[name];
+
         std::unordered_map<Name, TypeFun> members;
         const std::string prefix = name + ".";
         for (const auto& [typeName, fun] : exported)

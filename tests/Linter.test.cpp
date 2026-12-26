@@ -4489,14 +4489,18 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "DiscardedResultErrorMessage")
 --!strict
 local missing = Error.NotFound("a.txt")
 missing:message("no config")
-local named = missing:message("no config")
+missing:defect()
+local named = missing:message("no config"):misuse()
 return named
 )");
 
-    int discarded = 0;
+    std::vector<unsigned> discarded;
     for (const LintWarning& warning : result.warnings)
-        discarded += warning.code == LintWarning::Code_DiscardedResult && warning.location.begin.line == 3;
-    CHECK_EQ(discarded, 1);
+    {
+        if (warning.code == LintWarning::Code_DiscardedResult)
+            discarded.push_back(warning.location.begin.line);
+    }
+    CHECK_EQ(discarded, std::vector<unsigned>{3, 4});
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsErrorGlobalsInLuauFiles")
