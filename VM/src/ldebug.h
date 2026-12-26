@@ -77,10 +77,10 @@ LUAI_FUNC l_noret luaG_raiseerror(
     const TValue* own,
     int count
 );
-// Luwu structured runtime errors: pushes the name of the nearest running Luwu function, or nil when it has none. A
-// class's function has the class in front: `Account:withdraw` for a method, `Account.open` for a static function and
-// `Account` for `__init`.
-LUAI_FUNC void luaG_pushcallername(lua_State* L);
+// Luwu structured runtime errors: pushes the name of the Luwu function at call level `level` (lua_getinfo's levels), or
+// nil when it has none. A class's function has the class in front: `Account:withdraw` for a method, `Account.open` for a
+// static function, and `Account` for `__init`.
+LUAI_FUNC void luaG_pushlevelname(lua_State* L, int level);
 // Luwu structured runtime errors: whether `value` is the sentinel thrown for the recorded error
 LUAI_FUNC bool luaG_iserrorrecord(lua_State* L, const TValue* value);
 // Luwu structured runtime errors: replaces the recorded error's sentinel at `slot`, the top of the stack, with its
