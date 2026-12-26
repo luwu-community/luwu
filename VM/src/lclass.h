@@ -609,6 +609,11 @@ LUAI_FUNC void luaR_adderrorrecord(struct luaL_Strbuf* b, const LuwuErrorRecord&
 // others, or NULL when the result library (luaopen_result) isn't open. The record stays as it is.
 LUAI_FUNC LuauObject* luaR_newerrorvariant(lua_State* L);
 
+// Luwu structured runtime errors: names the function that failed in the context of the error variant at stack `idx`, for
+// `error(err, level)`. Level 1 names the function that called `error`. A higher level blames a call, and the name is the
+// function that call ran. It changes nothing when the context has a name or the value is not a variant.
+LUAI_FUNC void luaR_nameerror(lua_State* L, int idx, int level);
+
 // Luwu structured runtime errors: raises error variant `kind`, which takes an `Error.Context`, at the nearest Luwu code.
 // The context holds the argument position `argument` and the value at stack index `value` (0 for either leaves it
 // out), and the `nargs` values on top of the stack are the variant's other positions. `pcall` gets its message and
@@ -626,6 +631,9 @@ LUAI_FUNC l_noret luaR_raisevariant(
  * An operator written without `self` (`function __sub(lhs, rhs)`) doesn't check. Neither does a C function.
  */
 LUAI_FUNC bool luaR_methodchecksself(const TValue* fn);
+
+// Luwu Classes (rfcs/classes): luaR_methodchecksself for a function's proto
+LUAI_FUNC bool luaR_protochecksself(const Proto* p);
 
 /**
  * Luwu collections: sets up a generic for loop over the object at `ra` when it's a builtin container, and returns
