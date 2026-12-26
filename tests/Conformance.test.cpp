@@ -5317,6 +5317,25 @@ TEST_CASE("SerializationJson")
         "serialization_json.luwu",
         [](lua_State* L)
         {
+            // Calls a function with arguments in a new thread, like a host's `task.spawn`: `spawnthread(f, ...)`. The
+            // arguments stay on the calling thread's stack while the new thread runs. Returns whether it finished, and
+            // its error.
+            lua_CFunction spawnThread = [](lua_State* L)
+            {
+                int count = lua_gettop(L);
+                lua_State* thread = lua_newthread(L);
+                for (int i = 1; i <= count; i++)
+                    lua_xpush(L, thread, i);
+
+                int status = lua_resume(thread, L, count - 1);
+                lua_pushboolean(L, status == LUA_OK);
+                if (status == LUA_OK)
+                    return 1;
+                lua_xpush(thread, L, -1);
+                return 2;
+            };
+            lua_pushcfunction(L, spawnThread, "spawnthread");
+            lua_setglobal(L, "spawnthread");
             lua_pop(L, luaopen_serialization(L));
         }
     );

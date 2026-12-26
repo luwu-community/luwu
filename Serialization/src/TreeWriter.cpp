@@ -2812,6 +2812,37 @@ private:
     }
 
 public:
+    // Makes the writer use the stack of the thread that called one of its methods until the method ends. A serialize
+    // function can use its writer from another thread than the one encoding.
+    class ThreadScope
+    {
+    public:
+        ThreadScope(TreeWriter& writer, lua_State* thread)
+            : writer(writer)
+            , previous(writer.L)
+        {
+            use(thread);
+        }
+
+        ~ThreadScope()
+        {
+            use(previous);
+        }
+
+        ThreadScope(const ThreadScope&) = delete;
+        ThreadScope& operator=(const ThreadScope&) = delete;
+
+    private:
+        void use(lua_State* thread)
+        {
+            writer.L = thread;
+            writer.plans->setThread(thread);
+        }
+
+        TreeWriter& writer;
+        lua_State* previous;
+    };
+
     // The writer's state before one write of a serialize function. A serialize function can catch the error a write
     // raises and keep writing, so a write that fails, or raises from a nested serialize function, puts this state back
     // instead of leaving its half-written value in the output.
@@ -2936,6 +2967,7 @@ static int writerValue(lua_State* L)
 {
     TreeWriter* writer = checkWriter(L);
     luaL_checkany(L, 2);
+    TreeWriter::ThreadScope thread(*writer, L);
     TreeWriter::Checkpoint checkpoint(*writer);
     bool written = writer->streamValue(2);
     if (!written)
@@ -2950,6 +2982,7 @@ static int writerValue(lua_State* L)
 static int writerMap(lua_State* L)
 {
     TreeWriter* writer = checkWriter(L);
+    TreeWriter::ThreadScope thread(*writer, L);
     TreeWriter::Checkpoint checkpoint(*writer);
     bool written = writer->streamOpen(true);
     if (!written)
@@ -2964,6 +2997,7 @@ static int writerMap(lua_State* L)
 static int writerArray(lua_State* L)
 {
     TreeWriter* writer = checkWriter(L);
+    TreeWriter::ThreadScope thread(*writer, L);
     TreeWriter::Checkpoint checkpoint(*writer);
     bool written = writer->streamOpen(false);
     if (!written)
@@ -2979,6 +3013,7 @@ static int writerKey(lua_State* L)
 {
     TreeWriter* writer = checkWriter(L);
     luaL_checkany(L, 2);
+    TreeWriter::ThreadScope thread(*writer, L);
     TreeWriter::Checkpoint checkpoint(*writer);
     bool written = writer->streamKey(2);
     if (!written)
@@ -2994,6 +3029,7 @@ static int writerEntry(lua_State* L)
 {
     TreeWriter* writer = checkWriter(L);
     luaL_checkany(L, 2);
+    TreeWriter::ThreadScope thread(*writer, L);
     TreeWriter::Checkpoint checkpoint(*writer);
     bool written = writer->streamKey(2) && writer->streamValue(3);
     if (!written)
@@ -3008,6 +3044,7 @@ static int writerEntry(lua_State* L)
 static int writerClose(lua_State* L)
 {
     TreeWriter* writer = checkWriter(L);
+    TreeWriter::ThreadScope thread(*writer, L);
     TreeWriter::Checkpoint checkpoint(*writer);
     bool written = writer->streamClose();
     if (!written)
@@ -3026,6 +3063,7 @@ int codecSerializeFields(lua_State* L)
     // (self, options, out)
     luaL_checktype(L, 1, LUA_TOBJECT);
     TreeWriter* writer = checkWriter(L, 3);
+    TreeWriter::ThreadScope thread(*writer, L);
     TreeWriter::Checkpoint checkpoint(*writer);
     bool written = writer->streamFields(1);
     if (!written)
