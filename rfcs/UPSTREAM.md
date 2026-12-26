@@ -152,7 +152,7 @@ Rows without notes are marked `**Status**: Implemented` in luau-lang/rfcs as of 
 | [Type ascriptions](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-type-ascription.md) | 2021-05-03 | |
 | [Typed variadics](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-typed-variadics.md) | 2021-05-03 | |
 
-## Backported from upstream (55)
+## Backported from upstream (60)
 
 Upstream changes from after 0.730 that Luwu ported ahead of a sync, mostly performance fixes with no RFC. "Luwu FFlag" is
 the flag that gates the port here: upstream's name where it was kept, or none where the port is always on. Ports Luwu
@@ -209,6 +209,9 @@ runs without a flag still name upstream's flag, so a later sync can find what it
 | Coroutine resume checks the stack it pushes to | 0.750 | `LuauCoroResumeSpace` | none | `coroutine.resume` moved up to 19 results to the resuming thread without checking its free stack, which a host can leave below `LUA_MINSTACK`. |
 | A64 constants aligned for their type | 0.750 | `LuauCodegenA64AlignTValue` | none | A64 native code embedded `TValue` keys for `GET_TABLE` and `SET_TABLE` at 4-byte alignment and passed their address to C functions that read them as 8-byte aligned. |
 | Normalized type variables keep insertion order | 0.750 | none | none | `Normalizer` walked a type's variables in a `std::unordered_map`, whose order differs between standard libraries. A file could check with one and fail with "Type inference failed to complete" with another ([#2985](https://github.com/luau-lang/luau/issues/2985)). |
+| Error hook runs before error functions | 0.751 | `LuauProtectedErrorBeforeHandler` | none | An error raised by a host's `debugprotectederror` callback escaped `pcall` and coroutine error handling and could abort the process. |
+| `lua_encodepointer` with SipHash | 0.735 | `LuauNewPointerEncode` | none | `tostring` shows a function or table by a number that `lua_encodepointer` makes from its address once a host sets a key. The old linear formula let a script work out the key and real heap addresses. |
+| Salted string interning table | 0.746 | `LuauSaltedInterningTable` | none | Once a host calls `lua_setpointerencodekey`, the VM picks string table buckets with a salt made from the key. A script could otherwise craft strings that all land in one bucket and slow down string creation. |
 | Runtime inlining keeps each function's globals | 0.736 | none | none | A library function inlined into another module's function read its globals from that module's environment after 32 calls. Functions that read globals are now inlined only between functions that share an environment. |
 | Register reuse after runtime inlining | 0.743 | `LuauBytecodeSlotAlloc` | `LuauBytecodeSlotAlloc` | An inlined body copied its arguments and results through extra registers. The pass gives values new registers within a block and drops the copies. |
 | Constant folding in bytecode graphs keeps operand order | 0.732 to 0.751 | none | none | Folding `0 - x` and `1 / x` replaced both with `x`. Folding also left unreachable blocks and loops in the graph. |
@@ -216,4 +219,3 @@ runs without a flag still name upstream's flag, so a later sync can find what it
 | Long jumps in bytecode graphs | 0.751 | `LuauBytecodeLongJumpParse` | none | A jump past 32767 instructions uses a trampoline. The graph parser misread trampolines when it rebuilt a function for runtime inlining. |
 | Printer for bytecode graphs | 0.736 | none | none | `toString` and `dump` in `Luau/BytecodeDump.h` print a graph's blocks, edges, phis, and feedback slots. |
 | A64 far constants and branches | 0.732 | `LuauCodegenA64FarRefs` | none | A64 native code reaches a constant over 1 MiB away with `adrp` and `add`, and a placed label too far for a conditional branch through an unconditional one. Modules that large failed to compile natively. Luwu also grows the code buffer after the `adrp`, which upstream doesn't. |
-| `lua_encodepointer` with SipHash | 0.735 | `LuauNewPointerEncode` | none | `tostring` shows a function or table by a number that `lua_encodepointer` makes from its address once a host sets a key. The old linear formula let a script work out the key and real heap addresses. The salted string table (0.746, `LuauSaltedInterningTable`) isn't ported. |

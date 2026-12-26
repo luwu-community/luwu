@@ -662,4 +662,71 @@ end
 
 assert(Tally:Json:decode('{"x": 1}').x == 1)
 
+--- Writes itself in a new thread: `run` starts the thread and `body` writes the value there.
+class Threaded(
+    private body: (out: unknown, ...unknown) -> (),
+    private run: (f: (...unknown) -> (), ...unknown) -> ()
+) implements serialization.Json
+    public function Json.serialize(self, options, out)
+        self.run(function(...)
+            self.body(out, ...)
+        end, "wrong", "wrong", "wrong")
+    end
+end
+
+--- Raises an error after it opens a map.
+class Refuses() implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:map()
+        error("refused")
+    end
+end
+
+local function inwrap(f, ...)
+    coroutine.wrap(f)(...)
+end
+
+local function inspawn(f, ...)
+    assert(spawnthread(f, ...))
+end
+
+for _, run in { inwrap, inspawn } do
+    assert(Json.encode({ Threaded(function(out) out:value("right") end, run), 5 }) == '["right",5]')
+
+    local nested = Threaded(function(out) out:value({ 1, 2 }) end, run)
+    local whole = Threaded(function(out)
+        out:map()
+        out:key("a")
+        out:array()
+        out:value(1)
+        out:close()
+        out:entry("b", nested)
+        out:close()
+    end, run)
+    assert(Json.encode({ whole, whole }) == '[{"a":[1],"b":[1,2]},{"a":[1],"b":[1,2]}]')
+
+    -- an error inside a nested serialize function reaches the thread that wrote the value, and the write is undone
+    local caught = Threaded(function(out)
+        local ok, err = pcall(function() out:value(Refuses()) end)
+        assert(not ok and string.find(tostring(err), "refused", 1, true))
+        out:value("after")
+    end, run)
+    assert(Json.encode({ caught, 5 }) == '["after",5]')
+
+    expectfail("bad value in another thread", "can't write a function as JSON", Json.encode, {
+        Threaded(function(out) out:value(print) end, run)
+    })
+end
+
+--- Keeps writing after an error from a nested serialize function ends the thread it started.
+class Survives() implements serialization.Json
+    public function Json.serialize(self, options, out)
+        local ok, err = spawnthread(function(value) out:value(value) end, Refuses())
+        assert(not ok and string.find(tostring(err), "refused", 1, true))
+        out:value("survived")
+    end
+end
+
+assert(Json.encode({ Survives(), Survives(), 5 }) == '["survived","survived",5]')
+
 return "OK"

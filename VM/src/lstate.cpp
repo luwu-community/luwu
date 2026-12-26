@@ -256,6 +256,9 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
     g->strt.size = 0;
     g->strt.nuse = 0;
     g->strt.hash = NULL;
+    g->strt.saltmult = 0x9e3779b9u; // Fibonacci hashing until lua_setpointerencodekey sets a secret salt
+    g->strt.saltadd = 0;
+    g->strt.hashshift = 0;
     setnilvalue(&g->pseudotemp);
     setnilvalue(registry(L));
     setnilvalue(&g->weakregistry);

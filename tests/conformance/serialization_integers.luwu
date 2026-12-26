@@ -92,6 +92,12 @@ const a = 10int ^ 2000int
 const b = a * a
 return b * b
 ]])
+-- a literal past the limit is refused before the VM reads it, which would take hours at this length
+expectfail("a long literal", "Integers in a data file can't have more than 4096 digits", Luwon.decode, `return {string.rep("9", 200000)}int`)
+expectfail("a long negative literal", "Integers in a data file can't have more than 4096 digits", Luwon.decode, `return -{string.rep("9", 4097)}int`)
+assert(same(Luwon.decode(`return {string.rep("9", 4096)}int`), 10int ^ 4096int - 1int))
+assert(same(Luwon.decode(`return -{string.rep("0", 200000)}7int`), -7int))
+assert(same(Luwon.decode(`return {string.rep("0", 5000)}int`), 0int))
 expectfail("another field of a mode", "Only constant values are allowed in a data file", Luwon.decode, "return integer.dynamic.middle")
 
 -- JSON writes an integer's digits, a u64 past INT64_MAX included, and can't write the limits

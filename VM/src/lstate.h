@@ -22,6 +22,10 @@ typedef struct stringtable
     TString** hash;
     uint32_t nuse; // number of elements
     int size;
+    // a string's bucket is the top bits of hash * saltmult + saltadd
+    uint32_t saltmult;
+    uint32_t saltadd;
+    uint8_t hashshift; // 32 - log2(size)
 } stringtable;
 // clang-format on
 

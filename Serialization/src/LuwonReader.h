@@ -1897,16 +1897,27 @@ private:
                 text.push_back(c);
         }
 
+        // reading digits into an integer and writing them back takes time cubic in their count, so the limit comes first.
+        // Leading zeros don't count, and a hex, binary or octal literal has at most 64 bits.
+        std::string_view significant = text;
+        significant.remove_prefix(text.find_first_not_of("-0"));
+        checkIntegerDigits(countDigits(significant), start);
+
         std::string literal;
         check(handler.integer(text, start, literal));
         next();
         return integerScalar(std::move(literal), start);
     }
 
+    void checkIntegerDigits(size_t count, const char* where)
+    {
+        if (count > kLuwonMaxIntegerDigits)
+            fail(where, format("Integers in a data file can't have more than %zu digits", kLuwonMaxIntegerDigits));
+    }
+
     LuwonScalar integerScalar(std::string literal, const char* where)
     {
-        if (countDigits(literal) > kLuwonMaxIntegerDigits)
-            fail(where, format("Integers in a data file can't have more than %zu digits", kLuwonMaxIntegerDigits));
+        checkIntegerDigits(countDigits(literal), where);
 
         LuwonScalar value;
         value.kind = LuwonScalar::Kind::Integer;

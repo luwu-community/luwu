@@ -492,6 +492,10 @@ typedef struct InlineRange
 {
     int startpc;
     int site; // -1 when they weren't inlined
+    // Runtime inlining copied them from consecutive instructions that start at originpc. Those are in the original code of the
+    // function inlined at originsite, or of this function for -1. The compiler puts the code it inlines in the caller's code.
+    int originsite;
+    int originpc;
 } InlineRange;
 
 // clang-format off

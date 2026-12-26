@@ -75,6 +75,12 @@ public:
         lua_pop(L, 1);
     }
 
+    // Makes later calls use the stack of `thread`
+    void setThread(lua_State* thread)
+    {
+        L = thread;
+    }
+
     // Why a plan couldn't be made
     std::string problem;
     // The format trait's name, `Json`, `Jsonc` or `Luwon`, for errors

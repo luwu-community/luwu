@@ -64,8 +64,8 @@ static int getownprotocount(Proto* p)
     return p->sizep;
 }
 
-// Returns the site whose code is at pc, or -1 when it wasn't inlined.
-static int getinlinesite(const Proto* p, int pc)
+// Returns the range that holds pc, or NULL when nothing up to there was inlined.
+static const InlineRange* getinlinerange(const Proto* p, int pc)
 {
     int lo = 0;
     int hi = p->sizeinlineranges;
@@ -80,7 +80,14 @@ static int getinlinesite(const Proto* p, int pc)
             hi = mid;
     }
 
-    return lo > 0 ? p->inlineranges[lo - 1].site : -1;
+    return lo > 0 ? &p->inlineranges[lo - 1] : NULL;
+}
+
+// Returns the site whose code is at pc, or -1 when it wasn't inlined.
+static int getinlinesite(const Proto* p, int pc)
+{
+    const InlineRange* range = getinlinerange(p, pc);
+    return range ? range->site : -1;
 }
 
 // Returns the frame of the code that ci is running. That code can belong to an inlined function.
@@ -781,7 +788,6 @@ static bool writesregister(const Proto* p, int pc, int reg)
     case LOP_MOVE:
     case LOP_GETGLOBAL:
     case LOP_GETUPVAL:
-    case LOP_GETCLOSUREUPVAL:
     case LOP_GETIMPORT:
     case LOP_GETTABLE:
     case LOP_GETTABLEKS:
@@ -919,22 +925,43 @@ static TString* getobjname(const Proto* p, int pc, int reg, LuwuNameKind* kind)
         *kind = LUWU_NAME_UPVALUE;
         return p->upvalues[upvalue];
     }
-    case LOP_GETCLOSUREUPVAL:
-    {
-        // runtime inlining's GETUPVAL: the upvalue belongs to the inlined function
-        int site = getinlinesite(p, setpc);
-        LUAU_ASSERT(site != -1);
-
-        const Proto* inlined = p->inlinesites[site].p;
-        int upvalue = LUAU_INSN_C(insn);
-        if (!inlined->upvalues || upvalue >= inlined->sizeupvalues)
-            return NULL;
-        *kind = LUWU_NAME_UPVALUE;
-        return inlined->upvalues[upvalue];
-    }
     default:
         return NULL;
     }
+}
+
+// The register of the value that an instruction indexes or calls, or -1
+static int getfailingregister(const Proto* p, int pc, LuwuBuiltinClass variant)
+{
+    // this one has a constant in place of B
+    if (opcodeat(p, pc) == LOP_GETIMPORT)
+        return -1;
+
+    uint32_t insn = p->code[pc];
+    return variant == LUWU_BUILTIN_ERR_NOTCALLABLE ? LUAU_INSN_A(insn) : LUAU_INSN_B(insn);
+}
+
+// Names the value in register `reg` that the instruction at `pc` failed to index or call. In code made by runtime inlining, the
+// instruction it was copied from gives the name: the copy can keep the value in another register, and has no names of locals.
+static TString* getfailingname(const Proto* p, int pc, int reg, LuwuBuiltinClass variant, LuwuNameKind* kind)
+{
+    if (!p->deoptimized)
+        return getobjname(p, pc, reg, kind);
+
+    const InlineRange* range = getinlinerange(p, pc);
+    // a metamethod's value isn't in the instruction's register
+    if (!range || reg != getfailingregister(p, pc, variant))
+        return NULL;
+
+    const Proto* origin = range->originsite == -1 ? p : p->inlinesites[range->originsite].p;
+    while (origin->deoptimized)
+        origin = origin->deoptimized;
+
+    int originpc = range->originpc + (pc - range->startpc);
+    LUAU_ASSERT(originpc < origin->sizecode);
+
+    int originreg = getfailingregister(origin, originpc, variant);
+    return originreg == -1 ? NULL : getobjname(origin, originpc, originreg, kind);
 }
 
 // Raises a NotIndexable or NotCallable error about `value`, named when it's a register of the running Luwu code
@@ -946,7 +973,7 @@ static l_noret raisenamederror(lua_State* L, LuwuBuiltinClass variant, const TVa
     if (isLua(ci) && value >= ci->base && value < ci->top)
     {
         const Proto* p = getluaproto(ci);
-        name = getobjname(p, instructionstart(p, currentpc(L, ci)), int(value - ci->base), &kind);
+        name = getfailingname(p, instructionstart(p, currentpc(L, ci)), int(value - ci->base), variant, &kind);
     }
 
     TValue fields[4];
