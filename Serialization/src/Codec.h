@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 // Luwu Serialization (rfcs/serialization.md): what every format shares. Each class's plan says which field slots a format
@@ -383,6 +384,16 @@ struct DecodeCandidate
     std::vector<std::string> parameterKeys;
 };
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a class, trait, enum, or tag that a text names by its path, like
+// `Shape.Circle`
+struct NestedDeclaration
+{
+    int ref = LUA_NOREF;
+    // `candidate` is how the class is built
+    bool buildable = false;
+    DecodeCandidate candidate;
+};
+
 // Whether the class at `cls` has its own version of the format trait at `trait`'s scoped member `name`, rather than the
 // trait's default `fallback`
 inline bool hasOwnMember(lua_State* L, int cls, int trait, const char* name, lua_CFunction fallback)
@@ -467,7 +478,8 @@ inline std::string defaultDeserializeProblem(lua_State* L, int cls, const FieldP
     }
 
     std::string name = lua_getclassname(L, cls);
-    return "Implement " + plans.member("deserialize") + name + "': the default one can't call the class's __init";
+    const char* constructor = lua_gettagfield(L, cls) ? "__wrap" : "__init";
+    return "Implement " + plans.member("deserialize") + name + "': the default one can't call the class's " + constructor;
 }
 
 // Frees a candidate's references however the scope ends
@@ -601,6 +613,14 @@ public:
             releaseCandidate(L, candidate);
         for (const auto& [name, ref] : traits)
             lua_unref(L, ref);
+        for (const auto& [name, ref] : tags)
+            lua_unref(L, ref);
+        for (const auto& [path, declaration] : nested)
+        {
+            lua_unref(L, declaration.ref);
+            if (declaration.buildable)
+                releaseCandidate(L, declaration.candidate);
+        }
         lua_unref(L, optionsRef);
         lua_unref(L, cursorClassRef);
         lua_unref(L, errorRef);
@@ -620,6 +640,15 @@ public:
         {
             lua_rawgeti(L, classes, i);
             int cls = lua_gettop(L);
+            // Luwu Tags (rfcs/tags.md): a tag, or the constructor of a tag with a field
+            bool declaresTag = lua_istag(L, cls) && lua_gettagpayload(L, cls) == LUA_TNONE;
+            lua_settop(L, cls);
+            if (declaresTag)
+            {
+                tags.emplace_back(lua_gettagname(L, cls), lua_ref(L, cls));
+                lua_settop(L, cls - 1);
+                continue;
+            }
             if (!lua_isclass(L, cls))
                 return fail("options.classes holds a " + std::string(lua_typename(L, lua_type(L, cls))) + " where a class or trait goes");
             // a trait builds nothing, but a container's element type can name it
@@ -632,21 +661,28 @@ public:
         return true;
     }
 
-    // Adds the class at `cls`. Two classes can't share a tag, since the tag says which one a value is.
-    bool add(int cls)
+    // Makes the candidate that builds the class at `cls`, the top of the stack
+    bool makeBuildable(int cls, DecodeCandidate& candidate)
     {
         if (!plans.pushPlan(cls))
             return fail(plans.problem);
         lua_getref(L, traitRef);
-        DecodeCandidate candidate = makeCandidate(L, cls, cls + 1, cls + 2);
+        candidate = makeCandidate(L, cls, cls + 1, cls + 2);
         lua_settop(L, cls);
 
         std::string unbuildable = candidate.hasDeserialize ? std::string() : defaultDeserializeProblem(L, cls, plans);
-        if (!unbuildable.empty())
-        {
-            releaseCandidate(L, candidate);
-            return fail(unbuildable);
-        }
+        if (unbuildable.empty())
+            return true;
+        releaseCandidate(L, candidate);
+        return fail(unbuildable);
+    }
+
+    // Adds the class at `cls`. Two classes with the same tag are an error because the tag says which class a value has.
+    bool add(int cls)
+    {
+        DecodeCandidate candidate;
+        if (!makeBuildable(cls, candidate))
+            return false;
 
         const DecodeCandidate* same = candidate.tag.empty() ? nullptr : findTagged(candidate.tag);
         if (same)
@@ -667,7 +703,7 @@ public:
 
     bool empty() const
     {
-        return candidates.empty() && traits.empty();
+        return candidates.empty() && traits.empty() && tags.empty();
     }
 
     // Whether a class runs code of its own while it's recognized or built: a `detect` or a `deserialize`
@@ -760,6 +796,76 @@ public:
         return LUA_NOREF;
     }
 
+    // The reference to the tag in options.classes called `name`, or LUA_NOREF
+    int findTag(std::string_view name) const
+    {
+        for (const auto& [tagName, ref] : tags)
+        {
+            if (tagName == name)
+                return ref;
+        }
+        return LUA_NOREF;
+    }
+
+    // The reference to the class, trait, or enum in options.classes called `name`, or LUA_NOREF
+    int findOuter(std::string_view name) const
+    {
+        const DecodeCandidate* candidate = findByName(name);
+        return candidate ? candidate->classRef : findTrait(name);
+    }
+
+    // The declaration that `path` (`Shape.Circle`) reaches through a class, trait, or enum in options.classes, or null with
+    // `problem` set
+    const NestedDeclaration* findNested(const std::string& path)
+    {
+        auto known = nested.find(path);
+        if (known != nested.end())
+            return &known->second;
+        if (!lua_checkstack(L, kRecognizeSlots))
+        {
+            problem = "the text nests too deeply to read";
+            return nullptr;
+        }
+
+        int top = lua_gettop(L);
+        size_t dot = path.find('.');
+        std::string outer = path.substr(0, dot);
+        lua_getref(L, findOuter(outer));
+        int value = top + 1;
+        while (dot != std::string::npos)
+        {
+            size_t end = path.find('.', dot + 1);
+            std::string name = path.substr(dot + 1, end == std::string::npos ? end : end - dot - 1);
+            int access = lua_isclass(L, value) ? lua_getmemberaccess(L, value, name.c_str()) : LUA_MEMBERMISSING;
+            if (access == LUA_MEMBERPUBLIC)
+                lua_getfield(L, value, name.c_str());
+
+            bool declares = access == LUA_MEMBERPUBLIC && (lua_isclass(L, -1) || (lua_istag(L, -1) && lua_gettagpayload(L, -1) == LUA_TNONE));
+            if (!declares)
+            {
+                lua_settop(L, top);
+                problem = access == LUA_MEMBERPRIVATE ? "'" + name + "' is private in '" + outer + "'"
+                                                      : "'" + outer + "' has no class or tag called '" + name + "'";
+                return nullptr;
+            }
+            lua_replace(L, value);
+            lua_settop(L, value);
+            outer += "." + name;
+            dot = end;
+        }
+
+        NestedDeclaration declaration;
+        declaration.buildable = lua_isclass(L, value) && !lua_istrait(L, value);
+        if (declaration.buildable && !makeBuildable(value, declaration.candidate))
+        {
+            lua_settop(L, top);
+            return nullptr;
+        }
+        declaration.ref = lua_ref(L, value);
+        lua_settop(L, top);
+        return &nested.emplace(path, std::move(declaration)).first->second;
+    }
+
     // The class a lossless encode names `tag`: its `__tag`, or its name when it has none
     const DecodeCandidate* findClass(std::string_view tag) const
     {
@@ -799,7 +905,12 @@ public:
         if (!lua_checkstack(L, kRecognizeSlots))
             return fail("the text nests too deeply to read");
 
-        bool map = count == 1 && lua_istable(L, base + 1) && !candidate.hasDeserialize;
+        lua_getref(L, candidate.classRef);
+        bool holdsValue = lua_gettagfield(L, -1) != nullptr;
+        lua_pop(L, 1);
+
+        // a table given to a tag class is the value of its one field
+        bool map = count == 1 && lua_istable(L, base + 1) && !candidate.hasDeserialize && !holdsValue;
         if (map)
             return buildInto(candidate, base + 1, base + 1, base + 1, start);
 
@@ -860,6 +971,10 @@ private:
     std::vector<DecodeCandidate> candidates;
     // the traits in options.classes by name, which only a container's element type reads
     std::vector<std::pair<std::string, int>> traits;
+    // the tags in options.classes by name. Only Luwon reads them, and a tag class is one of the candidates.
+    std::vector<std::pair<std::string, int>> tags;
+    // the declarations findNested has reached, by path
+    std::unordered_map<std::string, NestedDeclaration> nested;
 
     bool fail(std::string message)
     {
