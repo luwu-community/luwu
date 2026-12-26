@@ -11,6 +11,7 @@
 #include <optional>
 #include <string.h>
 
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAGVARIABLE(LuauCodegenBufferInteger)
 
 // TODO: when nresults is less than our actual result count, we can skip computing/writing unused results
@@ -995,6 +996,17 @@ static BuiltinImplResult translateBuiltinClassIsinstance(IrBuilder& build, int n
     build.loadAndCheckTag(args, LUA_TCLASS, build.vmExit(pcpos));
 
     IrOp valueTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(arg));
+
+    // Luwu Tags (rfcs/tags.md): CLASS_ISINSTANCE only reads an object's class. The blocks below store the answer for a tag.
+    IrOp matched, unmatched, done;
+    if (FFlag::DebugLuwuTags)
+    {
+        matched = build.block(IrBlockKind::Internal);
+        unmatched = build.block(IrBlockKind::Internal);
+        done = build.block(IrBlockKind::Internal);
+        build.jumpIfTagValue(valueTag, build.vmReg(arg), args, matched, unmatched, pcpos);
+    }
+
     IrOp valuePtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(arg));
     IrOp classPtr = build.inst(IrCmd::LOAD_POINTER, args);
 
@@ -1002,6 +1014,21 @@ static BuiltinImplResult translateBuiltinClassIsinstance(IrBuilder& build, int n
 
     build.inst(IrCmd::STORE_INT, build.vmReg(ra), isInstance);
     build.inst(IrCmd::STORE_TAG, build.vmReg(ra), build.constTag(LUA_TBOOLEAN));
+
+    if (FFlag::DebugLuwuTags)
+    {
+        build.inst(IrCmd::JUMP, done);
+
+        for (IrOp answer : {matched, unmatched})
+        {
+            build.beginBlock(answer);
+            build.inst(IrCmd::STORE_INT, build.vmReg(ra), build.constInt(answer == matched ? 1 : 0));
+            build.inst(IrCmd::STORE_TAG, build.vmReg(ra), build.constTag(LUA_TBOOLEAN));
+            build.inst(IrCmd::JUMP, done);
+        }
+
+        build.beginBlock(done);
+    }
 
     return {BuiltinImplType::Full, 1};
 }
