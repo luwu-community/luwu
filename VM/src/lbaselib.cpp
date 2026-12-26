@@ -5,6 +5,7 @@
 #include "lstate.h"
 #include "ldebug.h"
 #include "lapi.h"
+#include "lclass.h"
 #include "ldo.h"
 #include "ludata.h"
 
@@ -80,6 +81,10 @@ static int luaB_error(lua_State* L)
         luaL_where(L, level);
         lua_pushvalue(L, 1);
         lua_concat(L, 2);
+    }
+    else if (level > 0)
+    {
+        luaR_nameerror(L, 1, level);
     }
     return lua_raise(L);
 }

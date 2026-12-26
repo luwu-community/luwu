@@ -626,13 +626,17 @@ declare function todo(reason: string?): never
 // `BuiltinClassDeclarationsMatchTheVm` checks them against the VM's classes.
 static const char* const kBuiltinDefinitionErrorSrc = R"BUILTIN_SRC(
 declare trait Error
-    -- what an error is about: the function, the argument (a name, a position or both as `.(name, position)`), its value
-    -- and a label that follows the value in messages, like "bytes"
+    -- What an error is about. Every field is optional.
     class Context<T = unknown>
-        public const functionname: string?
-        public const argument: (bundle.Bundle2<string, number> | string | number)?
-        public const value: T?
-        public const label: string?
+        -- What failed, printed at the start of the message. This is usually the name of a function, like "fs.size", but it
+        -- can be any text, like "DiskSize + DiskSize". When it's nil, `error` sets it to the name of the function that failed.
+        public operation: string?
+        -- The part of the operation that was wrong, usually an argument: a name, a position, or both as `.(name, position)`
+        public subject: (bundle.Bundle2<string, number> | string | number)?
+        -- The value that caused the error
+        public value: T?
+        -- Text printed after the value, like "bytes"
+        public label: string?
     end
 
     class Runtime(public const kind: string, public const message: string)
@@ -704,18 +708,18 @@ declare trait Error
         public static function with<U>(context: Error.Context<U>): Error.StackOverflow
     end
 
-    class InvalidValue<T = unknown>(public const what: bundle.Bundle2<string, number> | string | number, public const expected: string, public const got: T, public const reason = string?)
+    class InvalidValue<T = unknown>(public const subject: bundle.Bundle2<string, number> | string | number, public const expected: string, public const got: T, public const reason = string?)
         public const context: Error.Context<T>?
         @nodiscard public function message(self, text: string): Error.InvalidValue<T>
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, what: (bundle.Bundle2<string, number> | string | number)?, expected: string?, got: U?, reason: string?): Error.InvalidValue<U>
+        public static function with<U>(context: Error.Context<U>, expected: string, reason: string?): Error.InvalidValue<U>
     end
 
-    class InvalidType<T = unknown>(public const what: bundle.Bundle2<string, number> | string | number, public const expected: string, public const got: T, public const reason = string?)
+    class InvalidType<T = unknown>(public const subject: bundle.Bundle2<string, number> | string | number, public const expected: string, public const got: T, public const reason = string?)
         public const context: Error.Context<T>?
         @nodiscard public function message(self, text: string): Error.InvalidType<T>
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, what: (bundle.Bundle2<string, number> | string | number)?, expected: string?, got: U?, reason: string?): Error.InvalidType<U>
+        public static function with<U>(context: Error.Context<U>, expected: string, reason: string?): Error.InvalidType<U>
     end
 
     class AssertionFailed(public const err = unknown, public const reason = string?)
@@ -729,56 +733,56 @@ declare trait Error
         public const context: Error.Context<T>?
         @nodiscard public function message(self, text: string): Error.Overflow<T, Info>
         public function __tostring(self): string
-        public static function with<U, I>(context: Error.Context<U>, value: U?, info: I?, reason: string?): Error.Overflow<U, I>
+        public static function with<U, I>(context: Error.Context<U>, info: I?, reason: string?): Error.Overflow<U, I>
     end
 
     class Underflow<T, Info = nil>(public const value: T, public const info = Info, public const reason = string?)
         public const context: Error.Context<T>?
         @nodiscard public function message(self, text: string): Error.Underflow<T, Info>
         public function __tostring(self): string
-        public static function with<U, I>(context: Error.Context<U>, value: U?, info: I?, reason: string?): Error.Underflow<U, I>
+        public static function with<U, I>(context: Error.Context<U>, info: I?, reason: string?): Error.Underflow<U, I>
     end
 
     class CannotBeParsed<T = unknown>(public const text: T, public const reason = string?)
         public const context: Error.Context<T>?
         @nodiscard public function message(self, text: string): Error.CannotBeParsed<T>
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, text: U?, reason: string?): Error.CannotBeParsed<U>
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.CannotBeParsed<U>
     end
 
-    class Fractional<T = number>(public const what: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
+    class Fractional<T = number>(public const subject: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
         public const context: Error.Context<T>?
         @nodiscard public function message(self, text: string): Error.Fractional<T>
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, what: (bundle.Bundle2<string, number> | string | number)?, got: U?, reason: string?): Error.Fractional<U>
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.Fractional<U>
     end
 
-    class NaN<T = number>(public const what: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
+    class NaN<T = number>(public const subject: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
         public const context: Error.Context<T>?
         @nodiscard public function message(self, text: string): Error.NaN<T>
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, what: (bundle.Bundle2<string, number> | string | number)?, got: U?, reason: string?): Error.NaN<U>
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.NaN<U>
     end
 
-    class Infinite<T = number>(public const what: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
+    class Infinite<T = number>(public const subject: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
         public const context: Error.Context<T>?
         @nodiscard public function message(self, text: string): Error.Infinite<T>
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, what: (bundle.Bundle2<string, number> | string | number)?, got: U?, reason: string?): Error.Infinite<U>
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.Infinite<U>
     end
 
-    class Negative<T = number>(public const what: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
+    class Negative<T = number>(public const subject: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
         public const context: Error.Context<T>?
         @nodiscard public function message(self, text: string): Error.Negative<T>
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, what: (bundle.Bundle2<string, number> | string | number)?, got: U?, reason: string?): Error.Negative<U>
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.Negative<U>
     end
 
-    class Positive<T = number>(public const what: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
+    class Positive<T = number>(public const subject: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
         public const context: Error.Context<T>?
         @nodiscard public function message(self, text: string): Error.Positive<T>
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, what: (bundle.Bundle2<string, number> | string | number)?, got: U?, reason: string?): Error.Positive<U>
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.Positive<U>
     end
 
     class Unreachable(public const reason: string, public const invariants = unknown)
@@ -802,32 +806,32 @@ declare trait Error
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.Unsupported
     end
 
-    class NotFound<T = unknown>(public const what = T, public const reason = string?)
+    class NotFound<T = unknown>(public const subject = T, public const reason = string?)
         public const context: Error.Context<T>?
         @nodiscard public function message(self, text: string): Error.NotFound<T>
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, what: U?, reason: string?): Error.NotFound<U>
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.NotFound<U>
     end
 
-    class AlreadyExists<T = unknown>(public const what = T, public const reason = string?)
+    class AlreadyExists<T = unknown>(public const subject = T, public const reason = string?)
         public const context: Error.Context<T>?
         @nodiscard public function message(self, text: string): Error.AlreadyExists<T>
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, what: U?, reason: string?): Error.AlreadyExists<U>
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.AlreadyExists<U>
     end
 
-    class PermissionDenied<T = unknown>(public const what = T, public const reason = string?)
+    class PermissionDenied<T = unknown>(public const subject = T, public const reason = string?)
         public const context: Error.Context<T>?
         @nodiscard public function message(self, text: string): Error.PermissionDenied<T>
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, what: U?, reason: string?): Error.PermissionDenied<U>
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.PermissionDenied<U>
     end
 
     class OutOfRange<T>(public const value: T, public const min = T?, public const max = T?, public const reason = string?)
         public const context: Error.Context<T>?
         @nodiscard public function message(self, text: string): Error.OutOfRange<T>
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, value: U?, min: U?, max: U?, reason: string?): Error.OutOfRange<U>
+        public static function with<U>(context: Error.Context<U>, min: U?, max: U?, reason: string?): Error.OutOfRange<U>
     end
 
     class InvalidState(public const reason = string?)

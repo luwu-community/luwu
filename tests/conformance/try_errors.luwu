@@ -185,20 +185,20 @@ do
     end)
     assert(class.isinstance(e, Error.InvalidType) and e.expected == "string" and e.context.value == none)
     assert(class.isinstance(e.context, Error.Context))
-    assert(e.context.argument == 1 and e.context.functionname == "rep")
+    assert(e.context.subject == 1 and e.context.operation == "rep")
     assert(tostring(e) == "missing argument #1 to 'rep' (string expected)")
 
     e = caught(function()
         string.rep("x", {})
     end)
-    assert(type(e.context.value) == "table" and e.context.argument == 2)
+    assert(type(e.context.value) == "table" and e.context.subject == 2)
     assert(tostring(e) == "invalid argument #2 to 'rep' (number expected, got table)")
 
     e = caught(function()
         string.char(-1)
     end)
-    assert(class.isinstance(e, Error.InvalidValue) and e.context.value == -1 and e.context.argument == 1)
-    assert(e.context.functionname == "char" and e.expected == "invalid value")
+    assert(class.isinstance(e, Error.InvalidValue) and e.context.value == -1 and e.context.subject == 1)
+    assert(e.context.operation == "char" and e.expected == "invalid value")
     assert(tostring(e) == "invalid argument #1 to 'char' (invalid value)")
 
     e = caught(function()
@@ -215,7 +215,7 @@ do
         local _ = string.format("%d", "x")
     end)
     assert(class.isinstance(e, Error.InvalidType) and e.expected == "number" and e.context.value == "x")
-    assert(e.context.argument == 2)
+    assert(e.context.subject == 2)
 end
 
 -- `pcall` keeps the position, and an `xpcall` handler gets the message
@@ -382,21 +382,35 @@ do
     assert(tostring(Error.OutOfRange()) == "expected the value to be in range")
 
     const raised = try error(Error.NotFound("c"))
-    assert(class.isinstance(raised.error, Error.NotFound) and raised.error.what == "c" and raised.error.context.value == "c")
+    assert(class.isinstance(raised.error, Error.NotFound) and raised.error.subject == "c" and raised.error.context.value == "c")
 end
 
 class Account
     function withdraw(self, amount: number)
-        return Error.Negative("amount", amount)
+        error(Error.Negative("amount", amount))
     end
     function open(name: string)
-        return Error.AlreadyExists(name)
+        error(Error.AlreadyExists(name), 2)
     end
     function nested(self)
         local function helper()
-            return Error.TimedOut()
+            error(Error.TimedOut())
         end
-        return helper()
+        helper()
+    end
+    -- level 3 blames the code that called `deposit` or `refund`
+    function check(amount: number)
+        if amount < 0 then
+            error(Error.Negative("amount", amount), 3)
+        end
+    end
+    function deposit(self, amount: number)
+        Account.check(amount)
+        return amount
+    end
+    function refund(amount: number)
+        Account.check(amount)
+        return amount
     end
 end
 
@@ -410,38 +424,102 @@ class Port
     end
 end
 
--- a constructor builds the context from its arguments and names the function that called it
+-- a constructor leaves the function name out of its context until `error` fills it in from the level
 do
     local function resize(count: number)
         return Error.Negative("count", count)
     end
-    const negative = resize(-3)
-    assert(tostring(negative) == "resize: expected 'count' to be zero or positive, but got -3")
-    assert(negative.what == "count" and negative.got == -3 and negative.reason == nil)
-    const context = negative.context
-    assert(class.isinstance(context, Error.Context) and context.functionname == "resize")
-    assert(context.argument == "count" and context.value == -3 and context.label == nil)
+    const unraised = resize(-3)
+    assert(unraised.context.operation == nil)
+    assert(tostring(unraised) == "expected 'count' to be zero or positive, but got -3")
 
-    assert(string.find(tostring(Account():withdraw(-1)), "Account:withdraw: expected 'amount'", 1, true) == 1)
-    assert(tostring(Account.open("mika")) == "Account.open: \"mika\" already exists")
-    assert(tostring(Account():nested()) == "helper: timed out")
+    local function resized(count: number)
+        error(Error.Negative("count", count))
+    end
+    const negative = (try resized(-3)).error
+    assert(tostring(negative) == "resized: expected 'count' to be zero or positive, but got -3")
+    assert(negative.subject == "count" and negative.got == -3 and negative.reason == nil)
+    const context = negative.context
+    assert(class.isinstance(context, Error.Context) and context.operation == "resized")
+    assert(context.subject == "count" and context.value == -3 and context.label == nil)
+
+    const account = Account()
+    local function message_of(failing: () -> unknown): string
+        local ok, caught = pcall(failing)
+        assert(not ok)
+        return tostring(caught)
+    end
+    local function withdraw()
+        return account:withdraw(-1)
+    end
+    local function open()
+        return Account.open("mika")
+    end
+    local function nested()
+        return account:nested()
+    end
+    local function deposit()
+        return account:deposit(-1)
+    end
+    local function refund()
+        return Account.refund(-1)
+    end
+    assert(message_of(withdraw) == "Account:withdraw: expected 'amount' to be zero or positive, but got -1")
+    assert(message_of(open) == "Account.open: \"mika\" already exists")
+    assert(message_of(nested) == "helper: timed out")
+    assert(message_of(deposit) == "Account:deposit: expected 'amount' to be zero or positive, but got -1")
+    assert(message_of(refund) == "Account.refund: expected 'amount' to be zero or positive, but got -1")
+
+    -- `error` adds no function name at level 0 or at a level past the end of the stack
+    assert((try error(Error.TimedOut(), 0)).error.context.operation == nil)
+    assert((try error(Error.TimedOut(), 1000)).error.context.operation == nil)
+
+    -- raising an error again doesn't replace the function name in its context
+    local function rethrow(err: unknown)
+        error(err)
+    end
+    assert(tostring((try rethrow(negative)).error) == "resized: expected 'count' to be zero or positive, but got -3")
+
+    -- when two errors share a context, `error` names a different function in each error
+    const shared_context = Error.Context { value = "a.txt" }
+    local function load()
+        error(Error.NotFound.with(shared_context))
+    end
+    local function save()
+        error(Error.PermissionDenied.with(shared_context))
+    end
+    assert(tostring((try load()).error) == "load: \"a.txt\" was not found")
+    assert(tostring((try save()).error) == "save: permission denied for \"a.txt\"")
+    assert(shared_context.operation == nil)
+
+    -- a name the code gave stays
+    const given = Error.Context {
+        operation = "Account + Account",
+        value = 5,
+    }
+    local function add()
+        error(Error.InvalidType.with(given, "Account"))
+    end
+    const add_error = (try add()).error
+    assert(add_error.context == given)
+    assert(tostring(add_error) == "Account + Account: expected the value to be an Account, but got number")
 
     assert(tostring((try Port(-1)).error) == "Port: expected 'number' to be zero or positive, but got -1")
 end
 
--- `Error.Negative.with(context)` builds the variant from a context, and any position left out is read from its fields
+-- `Error.Negative.with(context, reason)` reads `subject` and `got` from the context
 do
     const size = Error.Context {
-        functionname = "fs.size",
-        argument = "count",
+        operation = "fs.size",
+        subject = "count",
         value = -3,
         label = "bytes",
     }
     const negative = Error.Negative.with(size)
-    assert(negative.context == size and negative.what == "count" and negative.got == -3)
+    assert(negative.context == size and negative.subject == "count" and negative.got == -3)
     assert(tostring(negative) == "fs.size: expected 'count' to be zero or positive, but got -3 bytes")
-    assert(tostring(Error.Negative.with(size, nil, nil, "sizes are counts")) == "fs.size: expected 'count' to be zero or positive, but got -3 bytes (sizes are counts)")
-    assert(tostring(Error.InvalidValue.with(size, nil, "a count")) == "fs.size: expected 'count' to be a count, but got -3 bytes")
+    assert(tostring(Error.Negative.with(size, "sizes are counts")) == "fs.size: expected 'count' to be zero or positive, but got -3 bytes (sizes are counts)")
+    assert(tostring(Error.InvalidValue.with(size, "a count")) == "fs.size: expected 'count' to be a count, but got -3 bytes")
 
     const labeled = Error.Context {
         value = "a.txt",
@@ -449,23 +527,36 @@ do
     }
     assert(tostring(Error.NotFound.with(labeled)) == "\"a.txt\" (a config file) was not found")
     const ratio = Error.Context {
-        functionname = "ratio",
+        operation = "ratio",
         value = 5,
     }
     assert(tostring(Error.DivisionByZero.with(ratio)) == "ratio: attempt to divide 5 by zero")
 
     -- a position alone with a function's name reads like Luau's argument errors
     const second = Error.Context {
-        functionname = "resize",
-        argument = 2,
+        operation = "resize",
+        subject = 2,
         value = -3,
     }
-    assert(tostring(Error.InvalidValue.with(second, nil, "invalid size")) == "invalid argument #2 to 'resize' (invalid size)")
+    assert(tostring(Error.InvalidValue.with(second, "invalid size")) == "invalid argument #2 to 'resize' (invalid size)")
 
-    -- when a position and the context's field are both given, the message uses the position
-    const other = Error.NotFound.with(labeled, "b.txt")
-    assert(other.what == "b.txt" and other.context == labeled)
-    assert(tostring(other) == "\"b.txt\" (a config file) was not found")
+    -- the arguments after the context fill the remaining positions in order
+    const range = Error.OutOfRange.with(size, 0, 10, "sizes are small")
+    assert(range.value == -3 and range.min == 0 and range.max == 10 and range.reason == "sizes are small")
+    const overflow = Error.Overflow.with(size, "a byte", "it has 8 bits")
+    assert(overflow.value == -3 and overflow.info == "a byte" and overflow.reason == "it has 8 bits")
+
+    -- a context's fields can be written before the next error is built from it
+    labeled.operation = "fs.readfile"
+    labeled.subject = "path"
+    labeled.value = "b.txt"
+    labeled.label = "(another file)"
+    const other = Error.NotFound.with(labeled, "it was moved")
+    assert(other.subject == "b.txt" and other.reason == "it was moved" and other.context == labeled)
+    assert(tostring(other) == "fs.readfile: \"b.txt\" (another file) was not found: it was moved")
+    assert(not pcall(function()
+        other.subject = "c.txt"
+    end))
 
     assert(string.find(tostring((try Error.NotFound.with("a.txt")).error), "Error.Context expected, got string", 1, true))
     assert(not pcall(Error.NotFound.with))
@@ -475,7 +566,7 @@ end
 do
     const missing = Error.NotFound("a.txt")
     assert(missing:message("no config") == missing)
-    assert(tostring(missing) == "no config" and missing.what == "a.txt")
+    assert(tostring(missing) == "no config" and missing.subject == "a.txt")
     assert(not pcall(missing.message, 5, "text"))
     assert(not pcall(missing.message, missing))
 end
