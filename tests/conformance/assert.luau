@@ -31,4 +31,15 @@ assert(ecall(function() assert(nil, "epic fail") end) == "epic fail")
 assert(select('#', assert(1, 2, 3)) == 3)
 assert(table.concat(table.pack(assert(1, 2, 3)), "") == "123")
 
+--- the message of a failing assert survives a branch in a later argument
+local function message_before_branch(cond, extra)
+  for i = 1, 2 do
+    assert(cond, "message " .. i, extra or missingglobal)
+  end
+end
+
+message_before_branch(true)
+assert(ecall(message_before_branch, false) == "message 1")
+assert(ecall(message_before_branch, false, "extra") == "message 1")
+
 return('OK')
