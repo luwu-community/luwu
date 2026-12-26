@@ -5,7 +5,7 @@
 namespace Luau {
 namespace BigInt {
 
-void DivModAbs(RWDigits* q, RWDigits* rem, Digits n, Digits d, RWDigits shift_d, Interrupter& interrupter);
+void DivModAbs(RWDigits* q, RWDigits* rem, Digits n, Digits d, RWDigits scratch, Interrupter& interrupter);
 
 } // namespace BigInt
 } // namespace Luau

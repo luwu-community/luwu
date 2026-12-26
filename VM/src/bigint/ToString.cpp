@@ -16,7 +16,7 @@ void ToString(SignedDigits d, ToStringContext ctx, Interrupter& interrupter) {
         return;
     }
 
-    size_t max_digits = d.digits.len * 20 + 2;
+    size_t max_digits = size_t(d.digits.len) * 20 + 2;
     size_t buf_limbs = (max_digits + 7) / 8;
     
     // Instead of making 5 temporary heapints (and the 2 in DivMode) = 7,
@@ -28,10 +28,10 @@ void ToString(SignedDigits d, ToStringContext ctx, Interrupter& interrupter) {
     // 3. chunk (1)
     // 4. quotient (d.digits.len)
     // 5. remainder (1)
-    // 6. shift_d for DivMod (d.digits.len + 2)
+    // 6. scratch for DivMod (d.digits.len + 2)
     // 7. temp_rem for DivMod (d.digits.len)
     uint32_t current_len = d.digits.len;
-    size_t total_scratch = buf_limbs + current_len + 1 + current_len + current_len + (current_len + 2);
+    size_t total_scratch = buf_limbs + size_t(current_len) * 4 + 3;
     
     uint64_t* scratch = ctx.allocScratch(ctx.userContext, total_scratch);
     size_t offset = 0;
@@ -56,17 +56,17 @@ void ToString(SignedDigits d, ToStringContext ctx, Interrupter& interrupter) {
     RWDigits remainder(scratch + offset, 0, current_len);
     offset += current_len;
     
-    RWDigits shift_d(scratch + offset, 0, current_len + 2);
+    RWDigits div_scratch(scratch + offset, 0, current_len + 2);
     offset += current_len + 2;
     
     
     
-    int pos = 0;
+    size_t pos = 0;
     while (current.len > 0) {
         remainder.len = current.len;
         for (uint32_t i = 0; i < current.len; i++) remainder.ptr[i] = current.ptr[i];
         
-        DivModAbs(&quotient, &remainder, current, chunk, shift_d, interrupter);
+        DivModAbs(&quotient, &remainder, current, chunk, div_scratch, interrupter);
         uint64_t rem_val = remainder.len > 0 ? remainder[0] : 0;
         
         current.len = quotient.len;
@@ -96,7 +96,7 @@ void ToString(SignedDigits d, ToStringContext ctx, Interrupter& interrupter) {
     }
     
     // Reverse string
-    for (int i = 0; i < pos / 2; i++) {
+    for (size_t i = 0; i < pos / 2; i++) {
         char tmp = buf[i];
         buf[i] = buf[pos - 1 - i];
         buf[pos - 1 - i] = tmp;

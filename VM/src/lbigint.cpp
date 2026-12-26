@@ -171,10 +171,10 @@ HeapInteger* luaZB_heapinteger_div(lua_State* L, const HeapInteger* a, const Hea
     copy_heapint(rem, a);
     RWDigits rem_d = toRWDigits(rem);
     
-    temp_heapint(shift_d, L, a->size + b->size + 1);
+    temp_heapint(scratch, L, a->size + b->size + 1);
     
     Interrupter interrupter(L);
-    DivModAbs(&q_d, &rem_d, toDigits(a), toDigits(b), toRWDigits(shift_d), interrupter);
+    DivModAbs(&q_d, &rem_d, toDigits(a), toDigits(b), toRWDigits(scratch), interrupter);
     q->size = q_d.len;
     L->top = restorestack(L, top);
     
@@ -193,10 +193,10 @@ HeapInteger* luaZB_heapinteger_mod(lua_State* L, const HeapInteger* a, const Hea
     copy_heapint(r, a);
     RWDigits r_d = toRWDigits(r);
     
-    temp_heapint(shift_d, L, a->size + b->size + 1);
+    temp_heapint(scratch, L, a->size + b->size + 1);
     
     Interrupter interrupter(L);
-    DivModAbs(nullptr, &r_d, toDigits(a), toDigits(b), toRWDigits(shift_d), interrupter);
+    DivModAbs(nullptr, &r_d, toDigits(a), toDigits(b), toRWDigits(scratch), interrupter);
     r->size = r_d.len;
     L->top = restorestack(L, top);
     
@@ -222,10 +222,10 @@ HeapInteger* luaZB_heapinteger_rem(lua_State* L, const HeapInteger* a, const Hea
     copy_heapint(r, a);
     RWDigits r_d = toRWDigits(r);
     
-    temp_heapint(shift_d, L, a->size + b->size + 1);
+    temp_heapint(scratch, L, a->size + b->size + 1);
     
     Interrupter interrupter(L);
-    DivModAbs(nullptr, &r_d, toDigits(a), toDigits(b), toRWDigits(shift_d), interrupter);
+    DivModAbs(nullptr, &r_d, toDigits(a), toDigits(b), toRWDigits(scratch), interrupter);
     r->size = r_d.len;
     L->top = restorestack(L, top);
     
