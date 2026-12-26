@@ -736,6 +736,35 @@ end]])
     assert(printed("local x = y", function(doc)
         first(doc, ast.Binding).isconst = true
     end) == "local x = y")
+
+    -- `try` is contextual, so before `{`, a string, `(` or `-` it names a function, and parentheses don't help.
+    -- `match` with arms can't follow `try` either.
+    local function refusedoperand(source, change)
+        const message = refused(source, change)
+        assert(string.find(message, "after 'try'", 1, true), `{source}: {message}`)
+    end
+
+    for _, operand in { "{ 1 }", "'a'", "[[a]]", "(b)", "-1", "-b", "('a'):upper()", "match b case is 1 then 2 else 3" } do
+        refusedoperand("local r = try a", function(doc)
+            first(doc, ast.Try).expr = ast.expr(operand):expect("parses")
+        end)
+    end
+
+    -- the operand's first token can come from deeper inside it
+    refusedoperand("local r = try a.b", function(doc)
+        first(doc, ast.Property).object = ast.expr("{}"):expect("parses")
+    end)
+    refusedoperand("local r = try a + 1", function(doc)
+        first(doc, ast.Binary).left = ast.expr("'s'"):expect("parses")
+    end)
+
+    -- operands `try` does take
+    for _, operand in { "b", "1", "not b", "#t == 0", "...", "`a{b}`", "function() end", "if b then 1 else 2", "do give 1", ".(1, 2)", "match(b)" } do
+        const doc = ast.parse("local r = try a"):expect("parses")
+        first(doc, ast.Try).expr = ast.expr(operand):expect("parses")
+        assert(doc:source() == "local r = try " .. operand, operand)
+        doc:update()
+    end
 end
 -- source() is the code as it is now and original() what was parsed; update() reparses so locations, uses and paths
 -- describe the current code, keeping the same objects

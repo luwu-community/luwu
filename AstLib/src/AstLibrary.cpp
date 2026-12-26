@@ -2181,7 +2181,61 @@ struct Printer
             else
                 writefield(node, slot, then, state, edits, fieldpath);
         }
-        return applied(state, begin, end, edits, path);
+        std::string result = applied(state, begin, end, edits, path);
+        if (isa(node, kClass_Try))
+            checktryoperand(node, result, path);
+        return result;
+    }
+
+    // Luwu try expressions: `try` is contextual, so before `{`, a string, `(` or `-` it's a use of a name, as in the call
+    // `try { 1 }`. Parentheses don't help, since `try (x)` is a call too, so an operand that starts that way can't be written.
+    // `written` is the text of `node`, a Try. The tokens accepted here are Parser::tryExpressionFollows's in a Luwu file.
+    void checktryoperand(LuauObject* node, const std::string& written, const std::string& path)
+    {
+        Allocator allocator;
+        AstNameTable names(allocator);
+        Lexer lexer(written.data(), written.size(), names);
+        lexer.setSkipComments(true);
+        if (lexer.next().type != Lexeme::Name || AstName(lexer.current().name) != "try")
+            return;
+
+        const Lexeme next = lexer.lookahead();
+        bool matcharms = false;
+        const TValue* operand = field(node, "expr");
+        if (isnode(library, operand) && isa(objectvalue(operand), kClass_MatchExpr))
+            matcharms = next.type == Lexeme::Name && AstName(next.name) == "match";
+
+        bool taken = false;
+        // an int, since '#' and '.' are characters rather than named tokens
+        switch (int(next.type))
+        {
+        case Lexeme::Number:
+        case Lexeme::ReservedNil:
+        case Lexeme::ReservedTrue:
+        case Lexeme::ReservedFalse:
+        case Lexeme::ReservedNot:
+        case '#':
+        case Lexeme::Dot3:
+        case Lexeme::InterpStringBegin:
+        case Lexeme::InterpStringSimple:
+        case Lexeme::Name:
+        case Lexeme::ReservedFunction:
+        case Lexeme::ReservedIf:
+        case Lexeme::ReservedDo:
+            taken = true;
+            break;
+        case '.':
+        {
+            const Lexeme second = lexer.lookaheadSecond();
+            taken = second.type == '(' || second.type == '{';
+            break;
+        }
+        default:
+            break;
+        }
+
+        if (!taken || matcharms)
+            fail(path + ".expr", "an expression that starts with " + next.toString() + " can't be written after 'try'");
     }
 
     // The edit for a child node that changed or was replaced. When the child is where one of `node`'s spellers writes
