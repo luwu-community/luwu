@@ -5387,7 +5387,8 @@ TEST_CASE("IntegersInterrupt")
     CHECK(calls > 10);
     CHECK(run("return tostring(integer.lrotate(1u32, 7int ^ 30000int + 5int))", disruptive) == "64");
     CHECK(calls > 10);
-
+    CHECK(run("return tostring(integer.cast(string.rep('7', 60000)) % 1000000007int)", disruptive) == "416941782");
+    CHECK(calls > 10);
 
     // a timeout stops an operation that would otherwise run for minutes
     auto timeout = [](lua_State* L, int gc)
@@ -5403,6 +5404,7 @@ TEST_CASE("IntegersInterrupt")
     CHECK(run("return 9223372036854775807int ^ 1000000int", timeout).find("timeout") != std::string::npos);
     CHECK(run("return tostring(7int ^ 100000int)", timeout).find("timeout") != std::string::npos);
     CHECK(run("local x = 7int ^ 200000int return x * x", timeout).find("timeout") != std::string::npos);
+    CHECK(run("return integer.cast(string.rep('7', 200000))", timeout).find("timeout") != std::string::npos);
 
     // a dividend 2^31 bits longer than its divisor, the size where a bit count no longer fits in an `int`
     CHECK(run("return tostring(integer.lshift(1int, 2147483648int) % 1000000007int)", nullptr) == "829787081");

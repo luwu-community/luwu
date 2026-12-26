@@ -355,9 +355,11 @@ static void pushparsed(lua_State* L, int text, int mode)
     }
     else
     {
-        bool fromDecimal = luaZ_fromdecimal(L, L->top, clean);
+        TValue value;
+        bool fromDecimal = luaZ_fromdecimal(L, &value, clean, /* interruptible= */ true);
         if (!fromDecimal)
             cannotbeparsed(L, text, kExpected);
+        setobj2s(L, L->top, &value);
         incr_top(L);
     }
     lua_remove(L, -2);
