@@ -2584,6 +2584,8 @@ static LuauClass* checknotimplemented(lua_State* L, int idx)
         luaG_runerror(L, "trait '%s' can't implement traits: give it a '__needs' instead", getstr(classdef->name));
     if (classdef->numtraits > 0)
         luaG_runerror(L, "class '%s' already implements its traits", getstr(classdef->name));
+    if (classdef->hasconstructed)
+        luaG_runerror(L, "class '%s' can't implement traits: it has already constructed an object", getstr(classdef->name));
     return classdef;
 }
 
