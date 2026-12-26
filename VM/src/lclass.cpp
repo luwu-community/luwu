@@ -109,6 +109,7 @@ LuauClass* luaR_newclass(
     classdef->notontraits = false;
     classdef->listedneeds = NULL;
     classdef->traitspending = false;
+    classdef->hasconstructed = false;
     classdef->numberofownmembers = numberofinstancemembers;
     classdef->traits = NULL;
     classdef->numtraits = 0;
@@ -1683,6 +1684,7 @@ LuauObject* luaR_newobjectuninit(lua_State* L, LuauClass* classdef)
     object->storagekind = nativesize == 0 ? LUAR_STORAGE_NONE : LUAR_STORAGE_NATIVE;
     object->lclass = classdef;
     object->numberofmembers = nummembers;
+    classdef->hasconstructed = true;
 
     // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the data is zeroed, so a destructor can tell what construction
     // never got to
@@ -3678,6 +3680,10 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
         L->top = restorestack(L, oldtop);
         return;
     }
+
+    // An allocated object has no room for the fields a trait adds. Construction refuses a class whose traits are pending.
+    // lua_implementtraits refuses a class that has constructed an object.
+    LUAU_ASSERT(!classdef->hasconstructed);
 
     auto traitat = [&](int i)
     {

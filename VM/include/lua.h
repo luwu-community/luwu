@@ -773,11 +773,12 @@ LUA_API void lua_traitneeds(lua_State* L, int idx, int n);
 LUA_API void lua_setmemberdefault(lua_State* L, int idx, const char* name);
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops `n` traits and makes the class at `idx`, which lua_newclass built,
 // implement them, as a class statement's `implements` list does. Call it once, before constructing any object. Raises
-// for a trait that takes parameters or computes a field's value.
+// for a class that has constructed an object, and for a trait that takes parameters or computes a field's value.
 LUA_API void lua_implementtraits(lua_State* L, int idx, int n);
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops a function and makes it the class at `idx`'s implementation of the
 // function `name` of the trait at `traitidx`, like `function Trait.name` in a class body. Call it before
-// lua_implementtraits, which the class then needs before it constructs anything.
+// lua_implementtraits, which the class then needs before it constructs anything. Raises for a class that has constructed an
+// object.
 LUA_API void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name);
 // Luwu Traits (rfcs/classes/traits.md): pushes the object or class at `idx`'s version of the member `name` of the trait at
 // `traitidx`, which `obj:Trait:name()` calls. Raises when it doesn't implement the trait, or the trait has no such member.
