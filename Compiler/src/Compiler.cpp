@@ -11015,8 +11015,8 @@ struct Compiler
             {
                 uint32_t debugpc = bytecode.getDebugPC();
 
-                // Luwu Destructuring: the hidden local of a pattern gets no debug name, so errors and debuggers never
-                // show a name the source doesn't have
+                // Luwu Destructuring: errors and debuggers only show names the source has. The hidden local that holds a
+                // pattern's value gets no debug name.
                 if (localStack[i]->name != kDestructuredLocalName)
                     bytecode.pushDebugLocal(sref(localStack[i]->name), l->reg, l->debugpc, debugpc);
             }
