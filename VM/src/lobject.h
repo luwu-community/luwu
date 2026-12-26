@@ -756,6 +756,11 @@ typedef struct LuauClass
     // implementing failed stays pending, so it never makes an object; one that succeeded is never implemented again.
     bool traitspending;
 
+    // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the class has constructed an object, even one collected
+    // since. Set by luaR_newobjectuninit. lua_implementtraits and lua_setqualified refuse the class from then on because an
+    // allocated object has no room for the fields a trait adds.
+    bool hasconstructed;
+
     // Luwu Traits (rfcs/classes/traits.md): the number of instance members the class itself declares. The fields of the
     // traits it implements come after them (see luaR_implementtraits); the class's `__defaults` returns only its own.
     uint32_t numberofownmembers;
