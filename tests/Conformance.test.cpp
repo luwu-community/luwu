@@ -2725,6 +2725,61 @@ TEST_CASE("InterruptInspection")
     );
 }
 
+// Luwu: a callback that pushes and pops a value leaves the running frame the size it was
+TEST_CASE("InterruptPushKeepsFrame")
+{
+    std::string source = R"(
+local function run()
+    for i = 1, 100000 do
+        math.max(i, i)
+        tostring(i)
+    end
+
+    -- a pattern match calls the callback too
+    local text = string.rep("ab", 20000)
+    local count = 0
+
+    for _ in string.gmatch(text, "(a)b") do
+        count += 1
+    end
+
+    return count
+end
+
+assert(run() == 20000)
+)";
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    if (codegen && luau_codegen_supported())
+        luau_codegen_create(L);
+
+    luaL_openlibs(L);
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source.data(), source.size(), nullptr, &bytecodeSize);
+    int result = luau_load(L, "=InterruptPushKeepsFrame", bytecode, bytecodeSize, 0);
+    free(bytecode);
+
+    REQUIRE(result == LUA_OK);
+
+    if (codegen && luau_codegen_supported())
+        luau_codegen_compile(L, -1);
+
+    lua_callbacks(L)->interrupt = [](lua_State* L, int gc)
+    {
+        if (gc >= 0)
+            return;
+
+        lua_pushstring(L, "x");
+        lua_pop(L, 1);
+    };
+
+    int status = lua_pcall(L, 0, 0, 0);
+    CHECK_MESSAGE(status == LUA_OK, (status == LUA_OK ? "" : lua_tostring(L, -1)));
+}
+
 TEST_CASE("InterruptErrorInspection")
 {
     // for easy access in no-capture lambda
