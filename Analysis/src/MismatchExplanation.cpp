@@ -475,6 +475,14 @@ struct Differ
                         (b && shouldSuppressErrors(subtyping->normalizer, *b) == ErrorSuppression::Suppress);
         if (!anchors.empty())
             d.anchor = anchors.back();
+        if (b)
+        {
+            if (std::optional<ShadowedBuiltinWording> wording = describeShadowedBuiltin(a, *b, subtyping->iceReporter->moduleName))
+            {
+                d.subPhrase = std::move(wording->given);
+                d.superPhrase = std::move(wording->wanted);
+            }
+        }
         differences.push_back(std::move(d));
     }
 
@@ -1959,6 +1967,8 @@ std::optional<MismatchExplanation> explainOnce(
         std::string subject = variable ? quoted(*variable) : "The given value";
         bool givenIsArray = nesting->first == Difference::Kind::ArrayOfExpected;
         explanation.reason = paragraph(arrayNestingSentence(subject, givenIsArray, variable));
+        if (variable && !givenIsArray)
+            explanation.wraps.push_back({"{ ", " }"});
         nameHeaderTypes(true);
         return explanation;
     }
@@ -2457,7 +2467,7 @@ std::optional<MismatchExplanation> explainOnce(
         if (d.expectedSite)
             explanation.notes.push_back(MismatchNote{d.expectedSite->location, d.expectedSite->module, expectedPropertyNote(name, d.super)});
         if (d.givenSite)
-            explanation.notes.push_back(MismatchNote{d.givenSite->location, d.givenSite->module, givenPropertyNote(name, d.sub, d.super)});
+            explanation.notes.push_back(MismatchNote{d.givenSite->location, d.givenSite->module, givenPropertyNote(name, d)});
     }
     for (const Difference& d : shownDifferences)
     {
@@ -2537,6 +2547,117 @@ std::string printedMessage(const MismatchExplanation& explanation, TypeId given,
 }
 
 } // namespace
+
+// A builtin type's name and the words a message calls the type by. A declared type can shadow the name.
+struct BuiltinInWords
+{
+    std::string name;
+    std::string words;
+};
+
+static std::optional<BuiltinInWords> builtinInWords(TypeId ty)
+{
+    auto named = [](std::string name)
+    {
+        std::string words = "the builtin " + quoted(name);
+        return BuiltinInWords{std::move(name), std::move(words)};
+    };
+
+    if (const PrimitiveType* primitive = get<PrimitiveType>(ty))
+    {
+        switch (primitive->type)
+        {
+        case PrimitiveType::Boolean:
+            return named("boolean");
+        case PrimitiveType::Number:
+            return named("number");
+        case PrimitiveType::Integer:
+            return named("integer");
+        case PrimitiveType::String:
+            return named("string");
+        case PrimitiveType::Thread:
+            return named("thread");
+        case PrimitiveType::Buffer:
+            return named("buffer");
+        default:
+            return std::nullopt;
+        }
+    }
+
+    // a literal is widened to its primitive by the time the message prints it
+    if (const SingletonType* singleton = get<SingletonType>(ty))
+        return named(get<StringSingleton>(singleton) ? "string" : "boolean");
+
+    // The builtin extern types are made in C++ and have no location. An embedder's type may also lack a location.
+    // The list of names keeps an embedder's type from being called builtin.
+    if (const ExternType* externType = get<ExternType>(ty); externType && !externType->definitionLocation)
+    {
+        static const std::unordered_set<std::string> kBuiltinExternTypes{"vector", "object", "class", "trait", "userdata"};
+        if (kBuiltinExternTypes.count(externType->name))
+            return named(externType->name);
+    }
+
+    if (get<NeverType>(ty))
+        return named("never");
+    if (get<UnknownType>(ty))
+        return named("unknown");
+    return std::nullopt;
+}
+
+// `the 'i32' defined on line 2`, when `ty` is a declared type called `name`
+static std::optional<std::string> declaredTypeNamed(TypeId ty, const std::string& name, const std::string& currentModule)
+{
+    std::optional<Location> location;
+    std::string module;
+
+    if (const ExternType* nominal = get<ExternType>(ty); nominal && nominal->name == name)
+    {
+        location = nominal->definitionLocation;
+        module = nominal->definitionModuleName;
+    }
+    else if (const TableType* table = get<TableType>(ty); table && table->name == name)
+    {
+        location = table->definitionLocation;
+        module = table->definitionModuleName;
+    }
+
+    if (!location)
+        return std::nullopt;
+
+    std::string words = "the " + quoted(name) + " defined on line " + std::to_string(location->begin.line + 1);
+    if (!module.empty() && !currentModule.empty() && module != currentModule)
+        words += " of " + quoted(module);
+    return words;
+}
+
+std::optional<ShadowedBuiltinWording> describeShadowedBuiltin(TypeId given, TypeId wanted, const std::string& currentModule)
+{
+    const TypeId givenType = withoutNil(given);
+    const TypeId wantedType = withoutNil(wanted);
+    const bool givenOptional = givenType != follow(given);
+    const bool wantedOptional = wantedType != follow(wanted);
+
+    std::optional<ShadowedBuiltinWording> wording;
+    if (std::optional<BuiltinInWords> builtin = builtinInWords(givenType))
+    {
+        if (std::optional<std::string> declared = declaredTypeNamed(wantedType, builtin->name, currentModule))
+            wording = ShadowedBuiltinWording{std::move(builtin->words), std::move(*declared)};
+    }
+    if (std::optional<BuiltinInWords> builtin = builtinInWords(wantedType); !wording && builtin)
+    {
+        if (std::optional<std::string> declared = declaredTypeNamed(givenType, builtin->name, currentModule))
+            wording = ShadowedBuiltinWording{std::move(*declared), std::move(builtin->words)};
+    }
+
+    if (!wording)
+        return std::nullopt;
+
+    if (givenOptional)
+        wording->given += " or nil";
+    if (wantedOptional)
+        wording->wanted += " or nil";
+    return wording;
+}
 
 std::optional<MismatchExplanation> explainMismatch(
     TypeId given,
