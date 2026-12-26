@@ -867,6 +867,9 @@ struct TypeMapper
             case LBF_BUFFER_WRITEF64:
             case LBF_BUFFER_WRITEINTEGER:
             case LBF_CLASS_OF:
+            case LBF_OPTION_SOME:
+            case LBF_RESULT_OK:
+            case LBF_RESULT_ERR:
             case LBF_BUNDLE_PACK:
             case LBF_BUNDLE_UNPACK:
             case LBF_VEC_PUSH:
