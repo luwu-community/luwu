@@ -94,4 +94,21 @@ assert(class.implements(Grouped, Codec))
 assert(not class.implements(Pet, Labeled))
 assert(not class.implements(Codec, Json))
 assert(not class.implements(Json, Rule))
+--- table.discard calls a class value's __eq, as == and table.find do
+trait Alike
+    static function __eq(Self, other)
+        return true
+    end
+end
+
+class First implements Alike end
+class Second implements Alike end
+
+const alike = { First, "other", Second }
+assert(First == Second)
+-- allow(set-not-list): this checks table.find itself
+assert(table.find(alike, Second) == 1)
+assert(table.discard(alike, Second, 1) == 1)
+assert(#alike == 2 and alike[1] == "other" and rawequal(alike[2], Second))
+
 return 'OK'

@@ -5055,6 +5055,7 @@ TEST_CASE("TraitsClassValues")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
         {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuTableDiscard, true},
     };
 
     runConformance("traits_class_values.luwu");
