@@ -2192,7 +2192,12 @@ TEST_CASE("RuntimeInliningNames")
     ScopedFastFlag sffs[] = {
         {FFlag::LuauCIProto, true},
         {FFlag::LuauPromoteProto, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuauBytecodeFold, optimize},
         {FFlag::LuauBytecodeSlotAlloc, optimize},
     };
