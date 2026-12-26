@@ -256,6 +256,24 @@ CallInfo* luaD_growCI(lua_State* L)
     return ++L->ci;
 }
 
+void luaD_callinterrupt(lua_State* L)
+{
+    void (*interrupt)(lua_State*, int) = L->global->cb.interrupt;
+
+    // another thread can clear the callback after the native code helpers checked for it
+    if (!interrupt)
+        return;
+
+    ptrdiff_t frameend = savestack(L, L->ci->top);
+
+    interrupt(L, -1);
+
+    // Luwu: a push from the callback moves the end of the frame up (see lua_checkstack). Upstream leaves it there, and a long loop fails with
+    // "stack overflow". Values the callback yielded stay inside the frame.
+    StkId end = restorestack(L, frameend);
+    L->ci->top = L->top > end ? L->top : end;
+}
+
 void luaD_checkCstack(lua_State* L)
 {
     // allow extra stack space to handle stack overflow in xpcall
