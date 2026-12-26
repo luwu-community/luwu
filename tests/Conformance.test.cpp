@@ -2256,6 +2256,9 @@ TEST_CASE("Debugger")
     static lua_State* interruptedthread = nullptr;
     static bool singlestep = false;
     static int stephits = 0;
+    static bool protectederror = false;
+    static int errorhits = 0;
+    static bool failnextprotectederror = false;
 
     SUBCASE("")
     {
@@ -2269,6 +2272,9 @@ TEST_CASE("Debugger")
     breakhits = 0;
     interruptedthread = nullptr;
     stephits = 0;
+    protectederror = false;
+    errorhits = 0;
+    failnextprotectederror = false;
 
     luwu_CompileOptions copts = defaultOptions();
     copts.debugLevel = 2;
@@ -2311,6 +2317,47 @@ TEST_CASE("Debugger")
                 interruptedthread = static_cast<lua_State*>(ar->userdata);
             };
 
+            cb->debugprotectederror = [](lua_State* L)
+            {
+                CHECK(lua_isyieldable(L));
+                errorhits++;
+                if (failnextprotectederror)
+                {
+                    failnextprotectederror = false;
+                    luaL_error(L, "debugger callback failed");
+                }
+                protectederror = true;
+                lua_break(L);
+            };
+
+            lua_pushcclosurek(
+                L,
+                [](lua_State* L) -> int
+                {
+                    failnextprotectederror = true;
+                    return 0;
+                },
+                "failnextdebugerror",
+                0,
+                nullptr
+            );
+            lua_setglobal(L, "failnextdebugerror");
+
+            lua_pushcclosurek(
+                L,
+                [](lua_State* L) -> int
+                {
+                    int count = luaL_checkinteger(L, 1);
+                    lua_pushinteger(L, errorhits);
+                    errorhits = count;
+                    return 1;
+                },
+                "errexchange",
+                0,
+                nullptr
+            );
+            lua_setglobal(L, "errexchange");
+
             // add breakpoint() function
             lua_pushcclosurek(
                 L,
@@ -2333,6 +2380,20 @@ TEST_CASE("Debugger")
         },
         [](lua_State* L) -> bool
         {
+            if (protectederror)
+            {
+                protectederror = false;
+
+                if (interruptedthread)
+                {
+                    CHECK(lua_resumeerror(interruptedthread, nullptr) == LUA_OK);
+                    interruptedthread = nullptr;
+                    return false;
+                }
+
+                return true;
+            }
+
             CHECK(breakhits % 2 == 1);
 
             if (breakhits == 1)
@@ -2430,7 +2491,7 @@ TEST_CASE("Debugger")
 
             return false;
         },
-        nullptr,
+        lua_newstate(limitedRealloc, nullptr),
         &copts,
         /* skipCodegen */ true
     ); // Native code doesn't support debugging yet
