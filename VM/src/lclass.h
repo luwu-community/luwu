@@ -617,6 +617,10 @@ LUAI_FUNC LuauObject* luaR_newerrorvariant(lua_State* L);
 // function that call ran. It changes nothing when the context has a name or the value is not a variant.
 LUAI_FUNC void luaR_nameerror(lua_State* L, int idx, int level);
 
+// Luwu structured runtime errors: the level that the value at stack `idx` is raised with when the code doesn't give one.
+// It's 2 for an error whose blame is Misuse, which points it at the call that misused the function. Any other value gets 1.
+LUAI_FUNC int luaR_errorlevel(lua_State* L, int idx);
+
 // Luwu structured runtime errors: raises error variant `kind`, which takes an `Error.Context`, at the nearest Luwu code.
 // The context holds the argument position `argument` and the value at stack index `value` (0 for either leaves it
 // out), and the `nargs` values on top of the stack are the variant's other positions. `pcall` gets its message and
