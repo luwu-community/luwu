@@ -258,10 +258,10 @@ function integer.tonumber(i: integer): Result<number, number>
 - If `from` is a string, parses `from` as an integer of mode `to`, raising one of `IntegerErrors` as needed.
   - If `from` ends with a suffix and `to` is `nil` or unspecified, casts into an integer of that suffix.
   - Raises underflow/overflow if `from` ends with a suffix (`"100u8"`) but the integer doesn't fit in that suffix.
-- If `from` is a number, casts it to mode `to`. If `from` has a fractional component, raises `Error.UnexpectedFloat`
+- If `from` is a number, casts it to mode `to`. If `from` has a fractional component, raises `Error.Fractional`
   with `f` as its context's value.
   A number above the mode's largest value raises `Error.Overflow` and one below its smallest value raises
-  `Error.Underflow`, which includes `math.huge` and `-math.huge`. A NaN raises `Error.InvalidArgument`.
+  `Error.Underflow`, which includes `math.huge` and `-math.huge`. A NaN raises `Error.InvalidValue`.
 - If `from` is an integer but is not an integer of mode `to`, performs a checked cast of `from` into mode `to`.
 - If `from` is value with a `__tointeger` metamethod, returns the integer returned by `from:__tointeger(to)`.
   *See [`__tointeger` metamethod](#__tointeger-metamethod).*
@@ -296,7 +296,7 @@ const res = match integer.tonumber(foo())
         give lossy
 ```
 
-We raise error variants (builtin classes), such as `Error.Overflow(context, mode)` instead of returning `nil` because there's
+We raise error variants (builtin classes), such as `Error.Overflow(value, mode)` instead of returning `nil` because there's
 multiple reasons *why* a cast could fail.
 
 We expect casts to be used with Luwu's [try operator](<link the rfc when ready>) and pattern matching syntax, which
@@ -313,15 +313,15 @@ const picked = do
         match try integer.cast(input.readline("Pick an integer"))
         case is Ok(int) then
             give int
-        case is Err(is Error.UnexpectedFloat(context)) then
+        case is Err(is Error.Fractional(what, got)) then
             retries -= 1
-            print(`Integers can't have decimal points (got {context.value})\n{try_again()}`)
+            print(`Integers can't have decimal points (got {got})\n{try_again()}`)
         case is Err(err is Error.CannotBeParsed) then
             retries -= 1
             print(`That's not a valid integer: {err}\n{try_again()}`)
-        case is Err(err is Error.Overflow(context, mode) | Error.Underflow(context, mode)) then
+        case is Err(err is Error.Overflow(value, mode) | Error.Underflow(value, mode)) then
             retries -= 1
-            print(`The integer you passed ({context.value}) is not valid for the chosen mode {mode}: {err}\n{try_again()}`)
+            print(`The integer you passed ({value}) is not valid for the chosen mode {mode}: {err}\n{try_again()}`)
         else
             unreachable("All cases should be handled here")
         end
@@ -625,8 +625,8 @@ type IntegerErrors<E = Magic> =
     | Error.CannotBeParsed
     | Error.Overflow
     | Error.Underflow
-    | Error.UnexpectedFloat
-    | Error.InvalidArgument
+    | Error.Fractional
+    | Error.InvalidValue
     | E -- inferred based on error variants of `__tointeger` on custom data structures
     | Error.Runtime -- `__tointeger` hit a regular RuntimeError
 

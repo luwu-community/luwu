@@ -45,10 +45,10 @@ do
     end, Error.Underflow))
     assert(raisesvariant(function()
         cast(1.5, integer.u8)
-    end, Error.UnexpectedFloat))
+    end, Error.Fractional))
     assert(raisesvariant(function()
         cast(0 / 0, integer.u8)
-    end, Error.InvalidArgument))
+    end, Error.InvalidValue))
 
     assert(integer.mode(5u8) == integer.u8 and integer.mode(id(5int)) == integer.dynamic)
     assert(integer.mode(100000000000000000000int) == integer.dynamic and integer.mode(id(-1i64)) == integer.i64)
@@ -84,10 +84,10 @@ do
         end, Error.Underflow))
         assert(raisesvariant(function()
             tou8(1.5)
-        end, Error.UnexpectedFloat))
+        end, Error.Fractional))
         assert(raisesvariant(function()
             tou8(0 / 0)
-        end, Error.InvalidArgument))
+        end, Error.InvalidValue))
         assert(raisesvariant(function()
             tou8(-1i8)
         end, Error.Underflow))
@@ -183,10 +183,10 @@ do
     -- the library's functions that only make sense for a finite integer raise
     assert(raisesvariant(function()
         integer.band(max, 1int)
-    end, Error.InvalidArgument))
+    end, Error.InvalidValue))
     assert(raisesvariant(function()
         integer.lshift(1int, min)
-    end, Error.InvalidArgument))
+    end, Error.InvalidValue))
     assert(not pcall(string.format, "%x", max))
 end
 
@@ -229,8 +229,8 @@ do
     local err = raised(function()
         integer.cast(1.5, integer.u8)
     end)
-    assert(class.isinstance(err, Error.UnexpectedFloat) and err.context.value == 1.5)
-    assert(tostring(err) == "expected argument #1 to be a whole number, but got a non-whole number: 1.5")
+    assert(class.isinstance(err, Error.Fractional) and err.context.value == 1.5)
+    assert(tostring(err) == "expected argument #1 to be a whole number, but got 1.5")
     assert(raisesvariant(function()
         integer.u8(256)
     end, Error.Overflow))
@@ -245,7 +245,7 @@ do
     end, Error.Underflow))
     assert(raisesvariant(function()
         integer.cast(0 / 0)
-    end, Error.InvalidArgument))
+    end, Error.InvalidValue))
 end
 
 -- casting strings
@@ -328,7 +328,7 @@ do
             end,
         }))
     end)
-    assert(class.isinstance(notinteger, Error.InvalidArgument) and notinteger.context.value == 5)
+    assert(class.isinstance(notinteger, Error.InvalidValue) and notinteger.context.value == 5)
     assert(tostring(notinteger) == "invalid argument #1 (__tointeger has to return an integer)")
     assert(not pcall(integer.cast, {}) and not pcall(integer.cast, true))
 end
@@ -419,7 +419,7 @@ do
     end, Error.Overflow))
     assert(raisesvariant(function()
         integer.pow(2int, -1int)
-    end, Error.InvalidArgument))
+    end, Error.InvalidValue))
 
     assert(integer.sqrt(1000000int) == 1000int and (1000001u32):sqrt() == 1000u32 and integer.sqrt(0u8) == 0u8)
     assert(integer.sqrt(18446744073709551615u64) == 4294967295u64)
@@ -427,13 +427,13 @@ do
     assert(integer.sqrt(integer.pow(10int, 40int) - 1int) == integer.pow(10int, 20int) - 1int)
     assert(raisesvariant(function()
         integer.sqrt(-1int)
-    end, Error.InvalidArgument))
+    end, Error.InvalidValue))
 
     assert((12345u32):log10() + 1u32 == 5u32 and integer.log10(1i8) == 0i8 and integer.log10(integer.pow(10int, 30int)) == 30int)
     assert(integer.log2(1u8) == 0u8 and integer.log2(255u8) == 7u8 and integer.log2(1267650600228229401496703205376int) == 100int)
     assert(raisesvariant(function()
         integer.log2(0u8)
-    end, Error.InvalidArgument))
+    end, Error.InvalidValue))
 end
 
 -- bitwise operations
@@ -461,14 +461,14 @@ do
     assert(integer.rshift(integer.pow(2int, 100int), 98int) == 4int and integer.rshift(-integer.pow(2int, 100int), 200int) == -1int)
     assert(raisesvariant(function()
         integer.lshift(1u8, -1i8)
-    end, Error.InvalidArgument))
+    end, Error.InvalidValue))
 
     assert(integer.lrotate(0b1000_0001_u8, 9int) == 0b0000_0011_u8 and integer.rrotate(0b0000_0011_u8, 1u8) == 0b1000_0001_u8)
     assert(integer.lrotate(-128i8, 1u8) == 1i8 and integer.rrotate(1u64, 1u64) == 9223372036854775808u64)
     assert(integer.lrotate(1u8, 100000000000000000001int) == 2u8)
     assert(raisesvariant(function()
         integer.lrotate(1int, 1int)
-    end, Error.InvalidArgument))
+    end, Error.InvalidValue))
 end
 
 -- counting bits
@@ -479,13 +479,13 @@ do
     assert(integer.popcount(255int) == 8int and integer.popcount(integer.pow(2int, 100int) - 1int) == 100int)
     assert(raisesvariant(function()
         integer.countlz(5int)
-    end, Error.InvalidArgument))
+    end, Error.InvalidValue))
     assert(raisesvariant(function()
         integer.countrz(0int)
-    end, Error.InvalidArgument))
+    end, Error.InvalidValue))
     assert(raisesvariant(function()
         integer.popcount(-1int)
-    end, Error.InvalidArgument))
+    end, Error.InvalidValue))
 end
 
 -- bit fields and byte order
@@ -500,13 +500,13 @@ do
     assert(integer.replace(-1int, 0int, 0int, 8int) == -256int)
     assert(raisesvariant(function()
         integer.extract(1u8, 4int, 5int)
-    end, Error.InvalidArgument))
+    end, Error.InvalidValue))
     assert(raisesvariant(function()
         integer.extract(1u8, 0int, 0int)
-    end, Error.InvalidArgument))
+    end, Error.InvalidValue))
     assert(raisesvariant(function()
         integer.bswap(1int)
-    end, Error.InvalidArgument))
+    end, Error.InvalidValue))
 end
 
 -- buffers read and write integers little-endian at their width

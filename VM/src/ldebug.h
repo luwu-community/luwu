@@ -65,9 +65,22 @@ LUAI_FUNC LUA_PRINTF_ATTR(2, 3) l_noret luaG_runerrorL(lua_State* L, const char*
 // Luwu structured runtime errors: raises an `Error.Runtime` of `kind` from a C function, positioned like luaL_error
 // (luaL_where(L, 1)). `fmt` takes lua_pushvfstring's specifiers.
 LUAI_FUNC l_noret luaG_runerrorcallerv(lua_State* L, LuwuRuntimeKind kind, const char* fmt, va_list args);
-// Luwu structured runtime errors: raises error variant `variant` with the `count` values at `fields` as its positions and
-// `subkind` (LuwuErrorRecord), at the position `at` picks
-LUAI_FUNC l_noret luaG_raiseerror(lua_State* L, LuwuBuiltinClass variant, uint8_t subkind, LuwuErrorAt at, const TValue* fields, int count);
+// Luwu structured runtime errors: raises error variant `variant` with `subkind` (LuwuErrorRecord), at the position `at`
+// picks. `context` points to the fields of its context, or is NULL when it has none. The `count` values at `own` are
+// the ones the variant holds besides them.
+LUAI_FUNC l_noret luaG_raiseerror(
+    lua_State* L,
+    LuwuBuiltinClass variant,
+    uint8_t subkind,
+    LuwuErrorAt at,
+    const TValue* context,
+    const TValue* own,
+    int count
+);
+// Luwu structured runtime errors: pushes the name of the nearest running Luwu function, or nil when it has none. A
+// class's function has the class in front: `Account:withdraw` for a method, `Account.open` for a static function and
+// `Account` for `__init`.
+LUAI_FUNC void luaG_pushcallername(lua_State* L);
 // Luwu structured runtime errors: whether `value` is the sentinel thrown for the recorded error
 LUAI_FUNC bool luaG_iserrorrecord(lua_State* L, const TValue* value);
 // Luwu structured runtime errors: replaces the recorded error's sentinel at `slot`, the top of the stack, with its

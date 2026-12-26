@@ -622,7 +622,7 @@ do
     -- the element type outlives a clear
     raises(function()
         list:push("x")
-    end, "Vec:push: expected 'value' to be a number, but got a string")
+    end, "Vec:push: expected 'value' to be a number, but got string")
 end
 
 -- `at` raises for a position out of range, and `get` gives nil
@@ -696,7 +696,7 @@ do
     queue:pushback("a")
     raises(function()
         queue:pushfront({})
-    end, "VecDeque:pushfront: expected 'value' to be a string, but got a table")
+    end, "VecDeque:pushfront: expected 'value' to be a string, but got table")
     raises(function()
         queue:pushback(none)
     end, "VecDeque:pushback: expected 'value' to be a string, but got nothing")
@@ -714,13 +714,13 @@ do
     end, "VecDeque: expected 'value' to be a bundle of 1 value, but got a bundle of 0 values")
     raises(function()
         collections.Vec(bundle.pack(1, 2, 3, 4, 5, 6, 7), 1)
-    end, "Vec: expected 'value' to be a bundle of more than 6 values, but got a number")
+    end, "Vec: expected 'value' to be a bundle of more than 6 values, but got number")
 
     const flags = collections.Vec()
     flags:push(true)
     raises(function()
         flags:push(1)
-    end, "Vec:push: expected 'value' to be a boolean, but got a number")
+    end, "Vec:push: expected 'value' to be a boolean, but got number")
 end
 
 -- vec and vecdeque take their values as arguments, checked value by value like `push` does, and print as that call
@@ -748,7 +748,7 @@ do
 
     raises(function()
         collections.Vec(1, "two")
-    end, "Vec: expected 'value' to be a number, but got a string")
+    end, "Vec: expected 'value' to be a number, but got string")
     raises(function()
         collections.VecDeque(1, nil, 3)
     end, "VecDeque: expected 'value' to be a number, but got nil")
@@ -767,13 +767,13 @@ do
     assert(tostring(list) == "Vec(1, 2, 3, 4)")
     raises(function()
         list:push(5, "six")
-    end, "Vec:push: expected 'value' to be a number, but got a string")
+    end, "Vec:push: expected 'value' to be a number, but got string")
     raises(function()
         list:extend(collections.Vec("six"))
-    end, "Vec:extend: expected 'value' to be a number, but got a string")
+    end, "Vec:extend: expected 'value' to be a number, but got string")
     raises(function()
         list:extend({ 5 })
-    end, "Vec:extend: expected 'items' to be a Vec, but got a table")
+    end, "Vec:extend: expected 'items' to be a Vec, but got table")
     assert(#list == 4)
 
     -- with room in the block, several values go in without a call, and a wrong one still adds none
@@ -781,7 +781,7 @@ do
     roomy:push(1, 2, 3)
     raises(function()
         roomy:push(4, "five")
-    end, "Vec:push: expected 'value' to be a number, but got a string")
+    end, "Vec:push: expected 'value' to be a number, but got string")
     assert(tostring(roomy) == "Vec(1, 2, 3)")
 
     const queue = collections.VecDeque(3)
@@ -839,13 +839,13 @@ do
 
     raises(function()
         collections.OrderedMap(1)
-    end, "OrderedMap: expected 'argument 1' to be a bundle of 2 values, but got a number")
+    end, "OrderedMap: expected argument 1 to be a bundle of 2 values, but got number")
     raises(function()
         collections.OrderedMap({ entry, bundle.pack(1, 2, 3) })
-    end, "OrderedMap: expected 'item 2' to be a bundle of 2 values, but got a bundle of 3 values")
+    end, "OrderedMap: expected item 2 to be a bundle of 2 values, but got a bundle of 3 values")
     raises(function()
         collections.OrderedMap(entries, entry)
-    end, "OrderedMap: expected 'argument 1' to be a bundle of 2 values, but got a table")
+    end, "OrderedMap: expected argument 1 to be a bundle of 2 values, but got table")
     raises(function()
         local key = nil
         collections.OrderedMap(bundle.pack(key, 1))
@@ -1029,7 +1029,7 @@ do
     assert(seen[1] == "a" and seen[2] == "xy" and #seen == 2)
     raises(function()
         words:push(1)
-    end, "Vec:push: expected 'value' to be a string, but got a number")
+    end, "Vec:push: expected 'value' to be a string, but got number")
 
     const numbers = collections.VecDeque(1.5, 2)
     numbers:pushfront(-0.25)
@@ -1180,12 +1180,12 @@ do
     assert(strings.type == types.string and #strings == 0)
     raises(function()
         strings:pushback(1)
-    end, "VecDeque:pushback: expected 'value' to be a string, but got a number")
+    end, "VecDeque:pushback: expected 'value' to be a string, but got number")
     const points = collections.Vec.of(Point, Point { x = 1 })
     assert(points.type == Point and #points == 1)
     raises(function()
         collections.Vec.of(5)
-    end, "Vec.of: expected 'type' to be a type from 'types', an integer mode, a class or a trait, but got a number")
+    end, "Vec.of: expected 'type' to be a type from 'types', an integer mode, a class or a trait, but got number")
 end
 
 -- `presized(size, initial, t)` makes room for `size` entries, filled with `initial` when there is one
@@ -1208,7 +1208,7 @@ do
     end, "Vec.presized: expected 'size' to be between 0 and 67108864, but got -1")
     raises(function()
         collections.Vec.presized(3, "x", types.number)
-    end, "Vec.presized: expected 'initial' to be a number, but got a string")
+    end, "Vec.presized: expected 'initial' to be a number, but got string")
 end
 
 -- `sub(i, j)` copies the entries from `i` to `j` into a new container with the same element type, and `clone` copies them all
@@ -1303,7 +1303,7 @@ do
     assert(numbers:concat(",") == "1,2,3,4,5,1,2,3,4,5")
     raises(function()
         numbers:extend(collections.Vec("x"))
-    end, "Vec:extend: expected 'value' to be a number, but got a string")
+    end, "Vec:extend: expected 'value' to be a number, but got string")
     raises(function()
         numbers:extend(collections.VecDeque(5))
     end, "Vec:extend: expected 'items' to be a Vec, but got a VecDeque")
@@ -1341,7 +1341,7 @@ do
     const bad = { 6, "seven" }
     raises(function()
         numbers:absorb(bad)
-    end, "Vec:absorb: expected 'value' to be a number, but got a string")
+    end, "Vec:absorb: expected 'value' to be a number, but got string")
     assert(#bad == 2 and #numbers == 8)
     const frozen = table.freeze({ 6 })
     assert(not pcall(numbers.absorb, numbers, frozen) and #frozen == 1 and #numbers == 8)
@@ -1663,7 +1663,7 @@ do
     assert(numbers:concat(",") == "9,9,9,9")
     raises(function()
         numbers:fill("x")
-    end, "Vec:fill: expected 'value' to be a number, but got a string")
+    end, "Vec:fill: expected 'value' to be a number, but got string")
 
     numbers:resize(2)
     assert(numbers:concat(",") == "9,9")
@@ -1748,17 +1748,17 @@ do
     assert(#collections.Vec.from({}) == 0 and collections.Vec.from(wrapped()):sum() == 49.5)
     raises(function()
         collections.Vec.from({ 1, "x" })
-    end, "expected 'value' to be a number, but got a string")
+    end, "expected 'value' to be a number, but got string")
 
     -- a type as the second argument is the element type, as `of` takes it, even when there are no values yet
     const typed = collections.Vec.from({}, types.string)
     raises(function()
         typed:push(1)
-    end, "expected 'value' to be a string, but got a number")
+    end, "expected 'value' to be a string, but got number")
     assert(#collections.VecDeque.from({ none, none }, types.option) == 2)
     raises(function()
         collections.Vec.from({ 1 }, types.string)
-    end, "expected 'value' to be a string, but got a number")
+    end, "expected 'value' to be a string, but got number")
     raises(function()
         collections.Vec.from({}, "string")
     end, "Vec.from: expected 'type' to be a type from 'types'")
@@ -1873,7 +1873,7 @@ do
     assert(points:find(Vec(Pair(3, 4), Pair(5, 6))) == 2 and points:startswith(Vec(Pair(1, 2))))
     raises(function()
         bytes:startswith({ 137 })
-    end, "Vec:startswith: expected 'items' to be a Vec, but got a table")
+    end, "Vec:startswith: expected 'items' to be a Vec, but got table")
     raises(function()
         ring:equals(bytes)
     end, "VecDeque:equals: expected 'items' to be a VecDeque, but got a Vec")
@@ -1961,17 +1961,17 @@ do
 
     raises(function()
         numbers:splice(collections.Vec("x"), 1)
-    end, "Vec:splice: expected 'value' to be a number, but got a string")
+    end, "Vec:splice: expected 'value' to be a number, but got string")
     raises(function()
         numbers:insert(1, { 1 })
-    end, "Vec:insert: expected 'value' to be a number, but got a table")
+    end, "Vec:insert: expected 'value' to be a number, but got table")
     assert(numbers:concat(",") == "1,2")
     raises(function()
         numbers:splice(collections.Vec(1), 2, 3)
     end, "Vec:splice: expected 'last' to be between 1 and 2, but got 3")
     raises(function()
         numbers:splice({ 1 }, 1)
-    end, "Vec:splice: expected 'items' to be a Vec, but got a table")
+    end, "Vec:splice: expected 'items' to be a Vec, but got table")
 end
 
 -- `buffer(i, j)` gives the bytes of a range of entries, with `sub`'s rules

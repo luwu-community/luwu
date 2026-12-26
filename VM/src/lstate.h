@@ -242,13 +242,13 @@ enum LuwuBuiltinClass
     LUWU_BUILTIN_ERR_DIVISIONBYZERO,
     LUWU_BUILTIN_ERR_NOTYIELDABLE,
     LUWU_BUILTIN_ERR_STACKOVERFLOW,
-    LUWU_BUILTIN_ERR_INVALIDARGUMENT,
+    LUWU_BUILTIN_ERR_INVALIDVALUE,
     LUWU_BUILTIN_ERR_INVALIDTYPE,
     LUWU_BUILTIN_ERR_ASSERTIONFAILED,
     LUWU_BUILTIN_ERR_OVERFLOW,
     LUWU_BUILTIN_ERR_UNDERFLOW,
     LUWU_BUILTIN_ERR_CANNOTBEPARSED,
-    LUWU_BUILTIN_ERR_UNEXPECTEDFLOAT,
+    LUWU_BUILTIN_ERR_FRACTIONAL,
     LUWU_BUILTIN_ERR_NAN,
     LUWU_BUILTIN_ERR_INFINITE,
     LUWU_BUILTIN_ERR_NEGATIVE,
@@ -297,9 +297,7 @@ enum LuwuNameKind
     LUWU_NAME_METHOD,
 };
 
-// Luwu structured runtime errors: the fields of an `Error.Context`. A variant that takes a context has it as its first
-// position, and the error record holds the context's fields there in this order, followed by the variant's other
-// positions.
+// Luwu structured runtime errors: the fields of an `Error.Context`, in order
 enum LuwuContextField
 {
     LUWU_CONTEXT_FUNCTIONNAME,
@@ -310,9 +308,9 @@ enum LuwuContextField
     LUWU_CONTEXT__COUNT
 };
 
-// Luwu structured runtime errors: the most positions a variant raised through the error record has, with a context's
-// fields counted one by one (OutOfRange's context, min and max)
-#define LUWU_ERROR_MAXFIELDS (LUWU_CONTEXT__COUNT + 2)
+// Luwu structured runtime errors: the most values an error record holds: a context's fields, then up to four of the
+// variant's own (NotIndexable's name, kind, indexed and index)
+#define LUWU_ERROR_MAXFIELDS (LUWU_CONTEXT__COUNT + 4)
 
 // Luwu structured runtime errors: an error the VM or a library raised, recorded instead of formatted. The raise site
 // fills it and throws a sentinel (luaG_iserrorrecord). The catch decides what the error becomes: `pcall` and the other
@@ -328,9 +326,11 @@ struct LuwuErrorRecord
     // what the variant's positions don't say (see luaR_fillerrorsubkind): a Runtime's LuwuRuntimeKind, the LuwuNameKind
     // of a NotIndexable or a NotCallable, an InvalidOperation's TMS, and which message a few others give
     uint8_t subkind;
-    // the number of positions in `fields`
+    // the number of values in `fields`
     uint8_t count;
-    // the variant's positions. Those that `subkind` gives are written from it once the error is caught.
+    // The fields of the error's context, nil when it has none, then the values the variant holds besides them: a
+    // NotFound's `what` is the context's value, so only its reason follows. The values that `subkind` gives are written
+    // from it once the error is caught.
     TValue fields[LUWU_ERROR_MAXFIELDS];
     // the type names of fields that hold opaque values, NULL for the others
     TString* opaquetypes[LUWU_ERROR_MAXFIELDS];
