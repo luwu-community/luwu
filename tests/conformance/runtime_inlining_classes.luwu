@@ -90,6 +90,69 @@ do
     end
 end
 
+--- Has a private field and a private `__tostring`, and calls a function it is given with itself.
+class Vault
+    private code: number = 0
+    public label: string = ""
+
+    private function __tostring(self)
+        return self.label
+    end
+
+    public function visit(self, f)
+        local r = f(self)
+        return r
+    end
+end
+
+-- a builtin that an inlined function calls through a `for` loop can't read private fields either.
+-- The loop calls `pcall(Vault, object)`, and constructing a `Vault` from an object copies the object's private fields.
+do
+    local vault = Vault({
+        label = "v",
+    })
+    local call, class_value = pcall, Vault
+
+    local function copy_by_loop(object)
+        local copied = nil
+        for ok in call, class_value, object do
+            copied = ok
+            break
+        end
+        return copied
+    end
+
+    for i = 1, 500 do
+        assert(vault:visit(copy_by_loop) == false, `the loop copied a private field at call {i}`)
+    end
+end
+
+-- a builtin that an inlined function calls as a metamethod sees no more of an object than it does outside the class
+do
+    local vault = Vault({
+        label = "v",
+    })
+    local operand = setmetatable({}, {
+        __concat = tostring,
+        __add = tostring,
+    })
+    local readers = {
+        function(object)
+            return object .. operand
+        end,
+        function(object)
+            return object + operand
+        end,
+    }
+
+    for _, reader in readers do
+        local expected = reader(vault)
+        for i = 1, 500 do
+            assert(vault:visit(reader) == expected, `the operator's result changed at call {i}`)
+        end
+    end
+end
+
 --- a method called with an object of another class still raises after it is inlined, from inside another class's method
 class Caller()
     public function measure(self, b)

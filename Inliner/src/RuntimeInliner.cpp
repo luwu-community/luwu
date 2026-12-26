@@ -506,6 +506,11 @@ bool accessesMembersByName(Proto* proto)
     {
         switch (LUAU_INSN_OP(*pc))
         {
+        // a `for` loop calls the iterator function without a CALL
+        case LOP_FORGPREP:
+        case LOP_FORGPREP_INEXT:
+        case LOP_FORGPREP_NEXT:
+        case LOP_FORGLOOP:
         case LOP_GETIMPORT:
         case LOP_GETTABLE:
         case LOP_SETTABLE:
@@ -528,6 +533,72 @@ bool accessesMembersByName(Proto* proto)
     return false;
 }
 
+// Whether `proto` has only instructions that never call a function and never check access to a private member.
+// Builtins check access with the rights of the function that called them, and an operator calls one when a metatable has it as
+// the metamethod (`__concat = tostring`). An instruction missing from this list counts as one that can.
+bool neverChecksAccess(Proto* proto)
+{
+    Instruction* codeend = proto->code + proto->sizecode;
+    for (Instruction* pc = proto->code; pc < codeend;)
+    {
+        switch (LUAU_INSN_OP(*pc))
+        {
+        case LOP_NOP:
+        case LOP_LOADNIL:
+        case LOP_LOADB:
+        case LOP_LOADN:
+        case LOP_LOADK:
+        case LOP_LOADKX:
+        case LOP_MOVE:
+        case LOP_GETUPVAL:
+        case LOP_SETUPVAL:
+        case LOP_GETCLOSUREUPVAL:
+        case LOP_CLOSEUPVALS:
+        case LOP_NEWCLOSURE:
+        case LOP_DUPCLOSURE:
+        case LOP_CAPTURE:
+        case LOP_RETURN:
+        case LOP_JUMP:
+        case LOP_JUMPBACK:
+        case LOP_JUMPX:
+        case LOP_JUMPIF:
+        case LOP_JUMPIFNOT:
+        case LOP_JUMPXEQKNIL:
+        case LOP_JUMPXEQKB:
+        case LOP_JUMPXEQKN:
+        case LOP_JUMPXEQKS:
+        case LOP_AND:
+        case LOP_ANDK:
+        case LOP_OR:
+        case LOP_ORK:
+        case LOP_NOT:
+        case LOP_NEWTABLE:
+        case LOP_DUPTABLE:
+        case LOP_SETLIST:
+        case LOP_FORNPREP:
+        case LOP_FORNLOOP:
+        case LOP_GETVARARGS:
+        case LOP_PREPVARARGS:
+        case LOP_CMPPROTO:
+        case LOP_CHECKSELFCLASS:
+        case LOP_JUMPXISA:
+        case LOP_GETOBJECTMEMBER:
+        case LOP_SETOBJECTMEMBER:
+            break;
+        default:
+            return false;
+        }
+        pc += Luau::getOpLength(static_cast<LuauOpcode>(LUAU_INSN_OP(*pc)));
+    }
+    return true;
+}
+
+// Whether code that `owner` owns can use private members that other code can't
+bool ownsPrivateMembers(LuauClass* owner)
+{
+    return owner && owner->hasprivatemembers;
+}
+
 // Luwu Classes (rfcs/classes): the VM allows private access and const writes based on the class that owns the running
 // function. Inlined code runs as part of the caller, so it may be inlined only when the caller's class gives it the same answers.
 bool hasSameClassAccessWhenInlined(Closure* caller, Proto* targetProto)
@@ -537,6 +608,10 @@ bool hasSameClassAccessWhenInlined(Closure* caller, Proto* targetProto)
 
     // a class's `__init` may write const fields, and the functions it calls may not
     if (callerClass && luaR_closureisinit(callerClass, caller))
+        return false;
+
+    // the inlined code would get the caller's rights
+    if (callerClass != targetClass && ownsPrivateMembers(callerClass) && !neverChecksAccess(targetProto))
         return false;
 
     if (callerClass == targetClass)
