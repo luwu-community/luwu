@@ -1,0 +1,33 @@
+-- Luwu Traits (rfcs/classes/traits.md): each class implementing a trait gets its own copy of the trait's functions, and
+-- the runtime inliner must not run one class's inlined copy for an object of another class.
+
+trait Weighs
+    function weigh(self)
+        return 1
+    end
+
+    function apply(self, weigher)
+        const weight = weigher(self)
+        return weight
+    end
+
+    variant class Small end
+    variant trait Open end
+end
+
+trait Heavy needs Weighs.Open end
+
+class Crate implements Heavy end
+
+const objects = { Crate(), Weighs.Small() }
+
+local function weigh_twice(object)
+    return object:weigh() + 1
+end
+
+for i = 1, 400 do
+    const object = objects[i % 2 + 1]
+    assert(object:apply(weigh_twice) == 2)
+end
+
+return "OK"

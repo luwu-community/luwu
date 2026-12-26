@@ -17,6 +17,7 @@
 #include "lbuffer.h"
 #include "lvector.h"
 #include "lclass.h"
+#include "linteger.h"
 #include "ltag.h"
 
 #include "Luau/ClassMemberNames.h"
@@ -739,6 +740,28 @@ void lua_pushinteger64(lua_State* L, int64_t n)
     ensure_stack(L, 1);
     setlvalue(L->top, n);
     api_incr_top(L);
+}
+
+int lua_pushintegerliteral(lua_State* L, int idx)
+{
+    const TValue* o = index2addr(L, idx);
+    if (!ttisinteger(o))
+        return 0;
+
+    luaC_threadbarrier(L);
+    ensure_stack(L, 2);
+    luaZ_pushliteral(L, o);
+    return 1;
+}
+
+void lua_pushparsedinteger(lua_State* L, const char* s, size_t len)
+{
+    luaC_threadbarrier(L);
+    // parsing pushes the cleaned digits and the integer above the text
+    ensure_stack(L, LUA_MINSTACK);
+    lua_pushlstring(L, s, len);
+    luaZ_pushparsedliteral(L, -1);
+    lua_remove(L, -2);
 }
 
 void lua_pushunsigned(lua_State* L, unsigned u)
@@ -1913,6 +1936,47 @@ void lua_concat(lua_State* L, int n)
     // else n == 1; nothing to do
 }
 
+void lua_arith(lua_State* L, int op)
+{
+    api_check(L, op >= LUA_OPADD && op <= LUA_OPUNM);
+    bool unary = op == LUA_OPUNM;
+    api_checknelems(L, unary ? 1 : 2);
+    luaC_threadbarrier(L);
+
+    // the result replaces the first operand, as the VM writes it over a register
+    StkId a = L->top - (unary ? 1 : 2);
+    StkId b = L->top - 1;
+    switch (op)
+    {
+    case LUA_OPADD:
+        luaV_doarithimpl<TM_ADD>(L, a, a, b);
+        break;
+    case LUA_OPSUB:
+        luaV_doarithimpl<TM_SUB>(L, a, a, b);
+        break;
+    case LUA_OPMUL:
+        luaV_doarithimpl<TM_MUL>(L, a, a, b);
+        break;
+    case LUA_OPDIV:
+        luaV_doarithimpl<TM_DIV>(L, a, a, b);
+        break;
+    case LUA_OPIDIV:
+        luaV_doarithimpl<TM_IDIV>(L, a, a, b);
+        break;
+    case LUA_OPMOD:
+        luaV_doarithimpl<TM_MOD>(L, a, a, b);
+        break;
+    case LUA_OPPOW:
+        luaV_doarithimpl<TM_POW>(L, a, a, b);
+        break;
+    case LUA_OPUNM:
+        luaV_doarithimpl<TM_UNM>(L, a, a, a);
+        break;
+    }
+    if (!unary)
+        L->top--;
+}
+
 void* lua_newuserdatatagged(lua_State* L, size_t sz, int tag)
 {
     api_check(L, unsigned(tag) < LUA_UTAG_LIMIT || tag == UTAG_PROXY);
@@ -2285,14 +2349,32 @@ static uint32_t namedobjectfields(const LuauClass* classdef)
     return count;
 }
 
+// Luwu Tags (rfcs/tags.md): the field that a call on the tag class `classdef` fills with its one argument. NULL for any other
+// class, and for a tag class whose `__wrap` computes the field.
+static TString* tagconstructorfield(lua_State* L, const LuauClass* classdef)
+{
+    bool fillsfield = classdef->tagid >= 0 && !classdef->haswrap;
+    return fillsfield ? luaY_info(L->global, classdef->tagid)->field : NULL;
+}
+
 int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
 {
     const TValue* o = index2addr(L, idx);
-    const LuauClass* classdef = classofvalue(o);
+    const LuauClass* classdef = classofvalue(L, o);
     if (!classdef)
         luaG_runerror(L, "expected a class or object, got %s", luaT_objtypename(L, o));
 
     *hasmethods = classhasmethods(classdef);
+
+    if (TString* field = tagconstructorfield(L, classdef))
+    {
+        lua_createtable(L, 1, 0);
+        ensure_stack(L, 1);
+        setsvalue(L, L->top, field);
+        api_incr_top(L);
+        lua_rawseti(L, -2, 1);
+        return LUA_CLASSDATA_POSITIONAL;
+    }
 
     // A data file writes a primary constructor's arguments in parameter order (LuauClass::parametermembers). Luwu
     // Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class's positions are for
@@ -2303,7 +2385,7 @@ int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
         bool coversfields = uint32_t(classdef->numberofparameters) == namedobjectfields(classdef);
         shape = coversfields ? LUA_CLASSDATA_POSITIONAL : LUA_CLASSDATA_NONE;
     }
-    else if (classdef->hascustominit)
+    else if (classdef->hascustominit || classdef->haswrap)
         shape = LUA_CLASSDATA_NONE;
 
     if (shape == LUA_CLASSDATA_NONE)
@@ -2428,6 +2510,9 @@ int lua_getposition(lua_State* L, int idx, int position)
 
     const TValue* o = index2addr(L, idx);
     const LuauClass* classdef = list.classdef;
+    if (ttisobject(o))
+        luaR_writeerrorigin(L, objectvalue(o));
+
     const TValue* value = ttisobject(o) ? luaR_lookupmemberatoffset(objectvalue(o), offset)
                                         : &classdef->staticmembers[offset - classdef->numberofinstancemembers];
 
@@ -2440,18 +2525,22 @@ int lua_getposition(lua_State* L, int idx, int position)
 int lua_getconstructorcount(lua_State* L, int idx)
 {
     const LuauClass* classdef = positionalclass(L, idx);
+    if (classdef && tagconstructorfield(L, classdef))
+        return 1;
     return classdef ? classdef->numberofparameters : -1;
 }
 
 int lua_getconstructorname(lua_State* L, int idx, int param)
 {
     const LuauClass* classdef = positionalclass(L, idx);
-    bool inrange = classdef && param >= 1 && param <= classdef->numberofparameters;
-    if (!inrange)
+    TString* name = classdef && param == 1 ? tagconstructorfield(L, classdef) : NULL;
+    if (!name && classdef && param >= 1 && param <= classdef->numberofparameters)
+        name = classdef->offsettomember[classdef->parametermembers[param - 1]];
+    if (!name)
         return 0;
 
     luaC_threadbarrier(L);
-    setsvalue(L, L->top, classdef->offsettomember[classdef->parametermembers[param - 1]]);
+    setsvalue(L, L->top, name);
     api_incr_top(L);
     return 1;
 }
