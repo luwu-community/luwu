@@ -299,4 +299,33 @@ end
 
 check_name(names.metamethod_caller, "attempt to index nil (field 'absent') with 'field'")
 
+-- `error` names the inlined function in an error variant, and level 2 blames the call that was inlined
+function names.positive(x: number)
+    if x > 100 then
+        error(Error.Positive("x", x))
+    end
+    return x
+end
+
+function names.positive_caller(x: number)
+    const result = names.positive(x)
+    return result
+end
+
+check_name(names.positive_caller, "positive: expected 'x' to be zero or negative, but got 101")
+
+function names.blames_caller(x: number)
+    if x > 100 then
+        error(Error.Positive("x", x), 2)
+    end
+    return x
+end
+
+function names.blamed_caller(x: number)
+    const result = names.blames_caller(x)
+    return result
+end
+
+check_name(names.blamed_caller, "blames_caller: expected 'x' to be zero or negative, but got 101")
+
 return "OK"

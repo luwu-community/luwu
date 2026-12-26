@@ -10195,10 +10195,13 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "error_variants_are_generic_over_their_values
         local short = Error.InvalidValue("a count of bytes")
         local given = Error.NotFound.with(Error.Context { value = "a.txt" })
         local replaced = missing:message("no config")
-        local what = missing.what
+        local subject = missing.subject
         local size: Error.Context<number> = Error.Context { value = 5 }
         local divided = Error.DivisionByZero.with(size)
         local early = Error.InvalidState.with(size, "called too early")
+        size.value = 6
+        local tooLarge = Error.Overflow.with(size, "u8")
+        local badValue = Error.InvalidValue.with(size, "a count of bytes", "too small")
     )");
 
     // the second error is `short`'s, which leaves out what it expected and what it got
@@ -10213,7 +10216,9 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "error_variants_are_generic_over_their_values
     CHECK_EQ(toString(requireType("reason")), "InvalidValue<number>");
     CHECK_EQ(toString(requireType("given")), "NotFound<string>");
     CHECK_EQ(toString(requireType("replaced")), "NotFound<string>");
-    CHECK_EQ(toString(requireType("what")), "string");
+    CHECK_EQ(toString(requireType("subject")), "string");
+    CHECK_EQ(toString(requireType("tooLarge")), "Overflow<number, string>");
+    CHECK_EQ(toString(requireType("badValue")), "InvalidValue<number>");
     CHECK_EQ(toString(requireType("divided")), "DivisionByZero");
     CHECK_EQ(toString(requireType("early")), "InvalidState");
 }

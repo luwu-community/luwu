@@ -733,10 +733,20 @@ l_noret luaG_raiseerror(
     throwerrorrecord(L);
 }
 
-void luaG_pushcallername(lua_State* L)
+// The Luwu function at call level `level`, or NULL for a C function and past the end of the stack
+static const Proto* levelproto(lua_State* L, int level)
 {
-    CallInfo* ci = nearestluaframe(L);
-    const Proto* p = isLua(ci) ? getluaproto(ci) : NULL;
+    // a function that was inlined at runtime or replaced by a tail call has a level too
+    StackFrame frame;
+    if (!luaG_getframe(L, level, &frame))
+        return NULL;
+
+    return getframeproto(&frame);
+}
+
+void luaG_pushlevelname(lua_State* L, int level)
+{
+    const Proto* p = levelproto(L, level);
     if (!p || !p->debugname)
     {
         lua_pushnil(L);
@@ -757,7 +767,7 @@ void luaG_pushcallername(lua_State* L)
     if (strcmp(name, "__init") == 0)
         lua_pushstring(L, classname);
     else
-        lua_pushfstring(L, "%s%s%s", classname, luaR_methodchecksself(ci->func) ? ":" : ".", name);
+        lua_pushfstring(L, "%s%s%s", classname, luaR_protochecksself(p) ? ":" : ".", name);
 }
 
 /*
@@ -1335,8 +1345,8 @@ l_noret luaG_notyieldableerror(lua_State* L)
 // The context of an error about argument `narg` of the function `fname`: its position and value, with no label
 static void setargumentcontext(lua_State* L, TValue* fields, int narg, const char* fname)
 {
-    setoptionalstring(L, &fields[LUWU_CONTEXT_FUNCTIONNAME], fname ? luaS_new(L, fname) : NULL);
-    setnvalue(&fields[LUWU_CONTEXT_ARGUMENT], narg);
+    setoptionalstring(L, &fields[LUWU_CONTEXT_OPERATION], fname ? luaS_new(L, fname) : NULL);
+    setnvalue(&fields[LUWU_CONTEXT_SUBJECT], narg);
     setnilvalue(&fields[LUWU_CONTEXT_LABEL]);
     // a missing argument is `none`, which tells it from a nil one
     const TValue* value = luaA_toobject(L, narg);
