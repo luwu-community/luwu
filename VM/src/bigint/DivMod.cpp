@@ -5,7 +5,7 @@
 namespace Luau {
 namespace BigInt {
 
-// Division works on 32-bit halves of the limbs, so every product and every two-digit dividend fits in 64 bits.
+// Division works on 32-bit halves of the limbs because a product of two halves fits in 64 bits.
 // Half 0 is the low half of limb 0 and half 1 is its high half.
 static uint64_t getHalf(const uint64_t* limbs, size_t index) {
     return (limbs[index / 2] >> (index % 2 * 32)) & 0xffffffff;
@@ -23,7 +23,7 @@ static size_t countHalves(Digits digits) {
     return getHalf(digits.ptr, halves - 1) == 0 ? halves - 1 : halves;
 }
 
-// Divides by a single half, which long division does without estimating a digit
+// Divides by a single half. Each quotient digit is exact here and needs no estimate.
 static void divideByHalf(RWDigits* q, RWDigits* rem, Digits n, uint64_t divisor, Interrupter& interrupter) {
     uint64_t remainder = 0;
     for (size_t i = countHalves(n); i-- > 0; ) {
@@ -120,7 +120,7 @@ void DivModAbs(RWDigits* q, RWDigits* rem, Digits n, Digits d, RWDigits scratch,
     int shift = 0;
     while (((getHalf(d.ptr, divisorHalves - 1) << shift) & 0x80000000) == 0) shift++;
 
-    // shifting a limb by 64 is undefined, so the bits from the limb below move in two steps
+    // the bits from the limb below move in two steps because shifting a limb by 64 is undefined
     for (uint32_t i = 0; i <= n.len; i++) {
         uint64_t high = i < n.len ? n[i] << shift : 0;
         uint64_t low = i > 0 ? n[i - 1] >> 1 >> (63 - shift) : 0;

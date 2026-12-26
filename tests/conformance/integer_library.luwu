@@ -402,7 +402,7 @@ do
     assert(raisesvariant(function()
         integer.cpow(-2i8, 9u8)
     end, Error.Underflow))
-    -- a u64 past 2^63 has its top bit set, which isn't a sign
+    -- the top bit of a u64 past 2^63 isn't a sign
     assert(integer.spow(18446744073709551615u64, 3u8) == 18446744073709551615u64)
     assert(integer.spow(9223372036854775808u64, 1u8) == 9223372036854775808u64)
     assert(raisesvariant(function()

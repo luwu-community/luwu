@@ -16,10 +16,10 @@ Same long addition algorithm everyone is taught in school (add column-by-column,
 
 ## DivMod
 
-Knuth's long division (The Art of Computer Programming, volume 2, 4.3.1, algorithm D), which finds the quotient one digit at a time from the
-top like division on paper. Its digits are the 32-bit halves of the limbs, so a product of two digits fits in a `uint64_t`. Each quotient
-digit is estimated from the top digits of the dividend and the divisor. Both numbers are first shifted left until the divisor's top bit is
-set, which keeps the estimate at most 2 too large.
+Division uses Knuth's long division (The Art of Computer Programming, volume 2, 4.3.1, algorithm D). Like division on paper, it finds the
+quotient one digit at a time from the top. A digit is a 32-bit half of a limb because the product of two such digits fits in a `uint64_t`.
+Each quotient digit is estimated from the top digits of the dividend and the divisor. Shifting both numbers left until the divisor's top bit
+is set keeps the estimate at most 2 too large.
 
 Dividing N limbs by M limbs takes O((N - M + 1) * M) time.
 
