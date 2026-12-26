@@ -1,0 +1,12 @@
+-- The AstWalkCoverage corpus for ok-operators: chains with `?` steps, ok tests, `?` coalescing and `?=`.
+
+local config = { port = 8080 }
+local port = config?.port ? 80
+
+if not config? then
+    return
+end
+
+local name = nil
+name ?= "default"
+print(port, name)
