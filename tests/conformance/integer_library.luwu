@@ -263,6 +263,15 @@ do
     end)
     assert(class.isinstance(err, Error.Overflow) and err.context.value == 1412int and err.info == integer.u8)
 
+    -- a zero byte doesn't end the text early
+    const with_zero_bytes = { "12\0junk", "12\0", "\0", "12\0u8", "0x1\0f", "340282366920938463463374607431768211456\0junk" }
+    for _, text in with_zero_bytes do
+        local failed = raised(function()
+            integer.cast(text)
+        end)
+        assert(class.isinstance(failed, Error.CannotBeParsed) and failed.context.value == text, text)
+    end
+
     for _, text in { "", "abc", "12abc", "1.5", "- 5", "_1", "1_", "0x", "u8", "0xfffffffffffffffff" } do
         local failed = raised(function()
             integer.cast(text)
