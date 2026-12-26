@@ -433,6 +433,10 @@ inline int sort_less(lua_State* L, LuaTable* t, int i, int j, SortPredicate pred
     if (t->sizearray != n)
         luaL_error(L, "table modified during sorting");
 
+    // Luwu: the predicate may freeze the table, and the swaps that follow must not write to it
+    if (t->readonly)
+        luaG_readonlyerror(L);
+
     return res;
 }
 
