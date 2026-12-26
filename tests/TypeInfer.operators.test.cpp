@@ -13,6 +13,10 @@
 
 #include "doctest.h"
 
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
+
 #include "ScopedFlags.h"
 
 using namespace Luau;
@@ -1852,5 +1856,41 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_refined_string_compares_with_strings")
 
     LUAU_REQUIRE_NO_ERRORS(result);
 }
+
+#if !defined(_WIN32)
+// The type checker recurses once per chained operator, so the frames it recurses through must be small
+TEST_CASE_FIXTURE(Fixture, "a_long_operator_chain_fits_a_small_stack")
+{
+    std::string source = "local v = 1\nlocal r = v";
+    for (int i = 0; i < 990; ++i)
+        source += " + v";
+
+    struct Job
+    {
+        Fixture* fixture;
+        const std::string* source;
+        CheckResult result;
+    } job{this, &source, {}};
+
+    pthread_attr_t attr;
+    REQUIRE(pthread_attr_init(&attr) == 0);
+    REQUIRE(pthread_attr_setstacksize(&attr, 4 * 1024 * 1024) == 0);
+
+    auto run = [](void* arg) -> void*
+    {
+        Job* job = static_cast<Job*>(arg);
+        job->result = job->fixture->check(*job->source);
+        return nullptr;
+    };
+
+    pthread_t thread;
+    REQUIRE(pthread_create(&thread, &attr, run, &job) == 0);
+    REQUIRE(pthread_join(thread, nullptr) == 0);
+    pthread_attr_destroy(&attr);
+
+    // the chain is past the constraint generator's limit, which reports it as too complex
+    LUAU_REQUIRE_ERRORS(job.result);
+}
+#endif
 
 TEST_SUITE_END();
