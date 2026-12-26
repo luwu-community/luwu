@@ -737,8 +737,8 @@ end]])
         first(doc, ast.Binding).isconst = true
     end) == "local x = y")
 
-    -- `try` is contextual, so before `{`, a string, `(` or `-` it names a function, and parentheses don't help.
-    -- `match` with arms can't follow `try` either.
+    -- Printing refuses a `try` operand that starts with `{`, a string, `(`, or `-`: there `try` is read as the name of a
+    -- function. It refuses a `match` with arms after `try` too.
     local function refusedoperand(source, change)
         const message = refused(source, change)
         assert(string.find(message, "after 'try'", 1, true), `{source}: {message}`)

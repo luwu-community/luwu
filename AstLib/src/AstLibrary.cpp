@@ -2187,9 +2187,9 @@ struct Printer
         return result;
     }
 
-    // Luwu try expressions: `try` is contextual, so before `{`, a string, `(` or `-` it's a use of a name, as in the call
-    // `try { 1 }`. Parentheses don't help, since `try (x)` is a call too, so an operand that starts that way can't be written.
-    // `written` is the text of `node`, a Try. The tokens accepted here are Parser::tryExpressionFollows's in a Luwu file.
+    // Luwu try expressions: raises when `written`, the text of the Try `node`, can't be read back as that `try`. `try` is
+    // a contextual keyword. `try { 1 }` and `try (x)` are calls of a function with that name, which rules parentheses out.
+    // The tokens accepted here are Parser::tryExpressionFollows's in a Luwu file.
     void checktryoperand(LuauObject* node, const std::string& written, const std::string& path)
     {
         Allocator allocator;
@@ -2206,7 +2206,7 @@ struct Printer
             matcharms = next.type == Lexeme::Name && AstName(next.name) == "match";
 
         bool taken = false;
-        // an int, since '#' and '.' are characters rather than named tokens
+        // switches on an int because the '#' and '.' tokens have no Lexeme::Type name
         switch (int(next.type))
         {
         case Lexeme::Number:
