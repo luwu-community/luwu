@@ -177,7 +177,7 @@ do
     const result = try tables:concat()
     const e = result.error
     assert(class.isinstance(e, Error.InvalidType) and e.expected == "Vec of strings, numbers or integers")
-    assert(e.context.functionname == "Vec:concat" and e.context.argument == "self" and e.context.value == tables)
+    assert(e.context.operation == "Vec:concat" and e.context.subject == "self" and e.context.value == tables)
     assert(tostring(e) == "Vec:concat: expected 'self' to be a Vec of strings, numbers or integers, but got a Vec of tables")
 end
 
@@ -186,7 +186,7 @@ do
     const numbers = collections.Vec(1, 2)
     const range = (try numbers:at(5)).error
     assert(class.isinstance(range, Error.OutOfRange) and range.context.value == 5)
-    assert(range.context.functionname == "Vec:at" and range.context.argument == "position")
+    assert(range.context.operation == "Vec:at" and range.context.subject == "position")
 
     const mistyped = (try numbers:push("x")).error
     assert(class.isinstance(mistyped, Error.InvalidType) and mistyped.expected == "number")
