@@ -250,6 +250,15 @@ static LUAU_NOINLINE void luau_setupcci(lua_State* L, int nresults, StkId fun)
     LUAU_ASSERT(ttisfunction(ci->func));
 }
 
+#if VM_HAS_NATIVE
+// Keeps the rest of a call in the interpreter once single-stepping has run part of it.
+// Native code can't resume where single-stepping paused because it expects earlier instructions to have filled CPU registers.
+static void disablenativeresume(CallInfo* ci)
+{
+    ci->flags &= ~LUA_CALLINFO_NATIVE;
+}
+#endif
+
 template<bool SingleStep>
 static void luau_execute(lua_State* L)
 {
@@ -289,7 +298,11 @@ static void luau_execute(lua_State* L)
     LUAU_ASSERT(!isblack(obj2gco(L))); // we don't use luaC_threadbarrier because active threads never turn black
 
 #if VM_HAS_NATIVE
-    if ((L->ci->flags & LUA_CALLINFO_NATIVE) && !SingleStep)
+    if (SingleStep)
+    {
+        disablenativeresume(L->ci);
+    }
+    else if (L->ci->flags & LUA_CALLINFO_NATIVE)
     {
         Proto* p = FFlag::LuauCIProto ? L->ci->p : clvalue(L->ci->func)->l.p;
         LUAU_ASSERT(p->execdata);
@@ -1427,7 +1440,11 @@ reentry:
                 Proto* nextproto = FFlag::LuauCIProto ? cip->p : nextcl->l.p;
 
 #if VM_HAS_NATIVE
-                if (LUAU_UNLIKELY((cip->flags & LUA_CALLINFO_NATIVE) && !SingleStep))
+                if (SingleStep)
+                {
+                    disablenativeresume(cip);
+                }
+                else if (LUAU_UNLIKELY(cip->flags & LUA_CALLINFO_NATIVE))
                 {
                     if (L->global->ecb.enter(L, nextproto) == 1)
                         goto reentry;

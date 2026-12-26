@@ -4722,6 +4722,139 @@ TEST_CASE("Native")
     );
 }
 
+// Single-steps `source`, pauses it once, and continues without single-stepping. Returns the script's result as a string.
+// The pause comes at the `target`th single-step hook, or at the `target`th interrupt when `pauseInInterrupt` is set.
+static std::string runWithSingleStepPause(const char* source, bool native, bool pauseInInterrupt, int target, bool& paused)
+{
+    static int remaining;
+    remaining = target;
+
+    paused = false;
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    if (native)
+        luau_codegen_create(L);
+
+    luaL_openlibs(L);
+
+    if (pauseInInterrupt)
+        lua_callbacks(L)->interrupt = [](lua_State* L, int gc)
+        {
+            if (gc < 0 && remaining > 0 && --remaining == 0)
+                lua_break(L);
+        };
+    else
+        lua_callbacks(L)->debugstep = [](lua_State* L, lua_Debug* ar)
+        {
+            if (remaining > 0 && --remaining == 0)
+                lua_break(L);
+        };
+
+    lua_State* T = lua_newthread(L);
+
+    luwu_CompileOptions copts = defaultOptions();
+    copts.optimizationLevel = 1;
+    copts.typeInfoLevel = 1;
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), &copts, &bytecodeSize);
+    int result = luau_load(T, "=SingleStepPause", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(result == LUA_OK);
+
+    if (native)
+        luau_codegen_compile(T, -1);
+
+    lua_singlestep(T, true);
+    int status = lua_resume(T, nullptr, 0);
+
+    if (status == LUA_BREAK)
+    {
+        paused = true;
+        lua_singlestep(T, false);
+        status = lua_resume(T, nullptr, 0);
+    }
+
+    REQUIRE(status == LUA_OK);
+    return luaL_tolstring(T, -1, nullptr);
+}
+
+TEST_CASE("NativeResumeAfterSingleStepPause")
+{
+    if (!codegen || !luau_codegen_supported())
+        return;
+
+    // pcall marks the function it calls to run natively even during single-stepping
+    const char* arithmetic = R"(
+        local function f(a: number, b: number, t: {number})
+            local x = a * 2 + b
+            local y = x * x - a
+            local z = t[1] + t[2] * y
+            t[3] = z + x
+            return x + y + z + t[3]
+        end
+        return select(2, pcall(f, 3, 4, {5, 6}))
+    )";
+
+    // The interpreter calls the interrupt callback at the end of a numeric loop and native code calls it at the start
+    const char* loop = R"(
+        local function f(a: number, b: number)
+            local s = 0
+            local x = a / 3
+            for i = 1, b do
+                local q = x * i
+                s = s + q * q - i
+            end
+            return s + x
+        end
+        return select(2, pcall(f, 3, 9))
+    )";
+
+    // Single-stepping can also pause after a nested call returns to the function
+    const char* nested = R"(
+        local function g(a: number, b: number): number
+            return a * b + 1
+        end
+        local function f(a: number, b: number)
+            local x = a * 2 + b
+            local y = g(x, a) * x
+            local z = y * y - x
+            return x + y + z * a
+        end
+        return select(2, pcall(f, 3, 4))
+    )";
+
+    for (const char* source : {arithmetic, loop, nested})
+    {
+        for (bool pauseInInterrupt : {false, true})
+        {
+            bool paused = false;
+            std::string expected = runWithSingleStepPause(source, /* native */ false, pauseInInterrupt, 0, paused);
+            CHECK(!paused);
+
+            int target = 1;
+
+            for (;; target++)
+            {
+                std::string actual = runWithSingleStepPause(source, /* native */ true, pauseInInterrupt, target, paused);
+
+                CAPTURE(std::string(source));
+                CAPTURE(pauseInInterrupt);
+                CAPTURE(target);
+                CHECK(actual == expected);
+
+                // A script that finishes before the pause means every pause has been tried
+                if (!paused)
+                    break;
+            }
+
+            CHECK(target > 3);
+        }
+    }
+}
+
 TEST_CASE("NativeIntegerSpills")
 {
     luwu_CompileOptions copts = defaultOptions();
