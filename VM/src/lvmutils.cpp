@@ -102,7 +102,7 @@ static void callTM(lua_State* L, const TValue* f, const TValue* p1, const TValue
 
 void luaV_gettable(lua_State* L, const TValue* t, TValue* key, StkId val)
 {
-    luaV_gettablefor(L, t, key, val, isLua(L->ci) ? clvalue(L->ci->func) : nullptr);
+    luaV_gettablefor(L, t, key, val, isLua(L->ci) ? clvalue(L->ci->func) : luaR_accessor(L));
 }
 
 void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, const Closure* accessor)
@@ -469,13 +469,12 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
                 luaG_indexerror(L, t, key);
             if (LUAU_UNLIKELY((inst->lclass->hasprivatemembers || inst->lclass->hasconstmembers)))
             {
-                Closure* cl = nullptr;
-                if (isLua(L->ci))
-                    cl = clvalue(L->ci->func);
+                // Only `__init` running in L->ci writes its object's const fields, so a builtin writing one fails
+                const Closure* running = isLua(L->ci) ? clvalue(L->ci->func) : nullptr;
                 if (inst->lclass->hasprivatemembers)
-                    luaR_checkprivateaccessfast(L, key, inst->lclass, cl, offsetnum);
+                    luaR_checkprivateaccessfast(L, key, inst->lclass, running ? running : luaR_accessor(L), offsetnum);
                 if (inst->lclass->hasconstmembers)
-                    luaR_checkconstassignfast(L, key, inst, cl, offsetnum);
+                    luaR_checkconstassignfast(L, key, inst, running, offsetnum);
             }
             setobj2class(L, &luaR_members(inst)[offsetnum], val);
             luaC_barrier(L, inst, val);
