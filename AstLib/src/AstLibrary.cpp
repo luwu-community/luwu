@@ -1801,7 +1801,8 @@ static std::vector<long> keptentries(const std::vector<TValue>& original, const 
 
 static std::string stringof(const TValue* value);
 
-// How tightly an expression holds the operators around it, on the scale of Parser.cpp's binary priorities
+// How tightly an expression holds the operators around it, on the scale of Parser.cpp's binary priorities. Each side
+// counts every expression along that edge: `t is number / y` is a `/`, but `is` is what an operator to its left meets.
 struct Grip
 {
     // An operator to its left takes part of it apart unless that operator's right priority is lower than this
@@ -1810,11 +1811,13 @@ struct Grip
     // takes everything after it, as the `else` branch of an `if` expression does.
     int right;
     bool comparison;
+    // it ends in the type of a cast: a `<` or `?` written after it would be read as part of the type
+    bool endsintype;
 };
 
 // Names, calls, literals and anything else no operator can split
 constexpr int kAtomGrip = 100;
-constexpr Grip kAtom = {kAtomGrip, kAtomGrip, false};
+constexpr Grip kAtom = {kAtomGrip, kAtomGrip, false, false};
 // The priority `-`, `not`, `#` and `<-` parse their operand with (Parser.cpp, unaryPriority)
 constexpr int kUnaryGrip = 8;
 
@@ -1844,6 +1847,8 @@ struct Printer
     std::unordered_set<LuauObject*> printed;
     // the nodes being printed, to find one that's inside itself
     std::unordered_set<LuauObject*> open;
+    // the grip of each node asked about, to work each out once
+    std::unordered_map<LuauObject*, Grip> grips;
     // how many bytes of text the unfinished calls to `text` have built
     size_t held = 0;
     TextLimit textlimit;
@@ -2207,9 +2212,7 @@ struct Printer
         }
 
         std::string written = text(now, path);
-        LuauObject* child = objectvalue(now);
-        bool regrouped = !luaO_rawequalObj(then, now) || reshaped(node) || reshaped(child);
-        if (regrouped && needsparentheses(node, slotname, child))
+        if (wraps(node, slotname, then, now))
             written = "(" + written + ")";
         edits.push_back({childbegin, childend, glued(state, childbegin, childend, written)});
     }
@@ -2250,15 +2253,58 @@ struct Printer
         return std::nullopt;
     }
 
-    // The right grip of an expression ending in the operand `value`, which binds it no tighter than `own`
-    int rightgrip(int own, const TValue* value)
+    // Whether the node `now` prints in parentheses in field `slot` of `node`, where `then` was
+    bool wraps(LuauObject* node, const std::string& slot, const TValue* then, const TValue* now)
     {
-        return isnode(library, value) ? std::min(own, gripof(objectvalue(value)).right) : own;
+        LuauObject* child = objectvalue(now);
+        bool changed = !luaO_rawequalObj(then, now) || reshaped(node) || reshaped(child);
+        return needsparentheses(node, slot, child, gripof(child), changed);
+    }
+
+    // The grip of the operand in field `slot` of `node`, as it prints: parentheses make it an atom
+    Grip operandgrip(LuauObject* node, const char* slot)
+    {
+        const TValue* now = field(node, slot);
+        if (!isnode(library, now))
+            return kAtom;
+
+        const TValue* then = originalof(originalsof(node, kParseSlot), fieldslot(L, node->lclass, slot));
+        return wraps(node, slot, then, now) ? kAtom : gripof(objectvalue(now));
+    }
+
+    // Whether `node` is a comparison: a comparison operator next to it would join it into a chain
+    bool compares(LuauObject* node)
+    {
+        if (isa(node, kClass_CompareChain) || isa(node, kClass_Is) || isa(node, kClass_Implements))
+            return true;
+        if (!isa(node, kClass_Binary))
+            return false;
+
+        const int comparison = Parser::binaryOpPriority(AstExprBinary::CompareEq).left;
+        std::optional<Parser::BinaryOpPriority> priority = prioritiesof(node);
+        return priority && priority->left == comparison && priority->right == comparison;
+    }
+
+    // `return`, `break`, or `continue` where a value goes, as after `or`
+    bool isleave(LuauObject* node)
+    {
+        return isa(node, kClass_Return) || isa(node, kClass_Break) || isa(node, kClass_Continue);
     }
 
     Grip gripof(LuauObject* node)
     {
+        auto known = grips.find(node);
+        if (known != grips.end())
+            return known->second;
+
         DepthGuard guard(*this);
+        Grip grip = workoutgrip(node);
+        grips.emplace(node, grip);
+        return grip;
+    }
+
+    Grip workoutgrip(LuauObject* node)
+    {
         const int comparison = Parser::binaryOpPriority(AstExprBinary::CompareEq).left;
 
         if (isa(node, kClass_Binary))
@@ -2267,49 +2313,75 @@ struct Printer
             if (!priority)
                 return kAtom;
 
-            bool compares = priority->left == comparison && priority->right == comparison;
-            return {priority->left, rightgrip(priority->right, field(node, "right")), compares};
+            Grip left = operandgrip(node, "left");
+            Grip right = operandgrip(node, "right");
+            return {
+                std::min<int>(priority->left, left.left),
+                std::min<int>(priority->right, right.right),
+                compares(node),
+                right.endsintype,
+            };
         }
         if (isa(node, kClass_CompareChain))
         {
             const TValue* operands = field(node, "operands");
             std::vector<TValue> entries = isnodelist(library, operands) ? entriesof(objectvalue(operands)) : std::vector<TValue>{};
-            return {comparison, entries.empty() ? comparison : rightgrip(comparison, &entries.back()), true};
+            if (entries.empty() || !isnode(library, &entries.front()) || !isnode(library, &entries.back()))
+                return {comparison, comparison, true, false};
+
+            Grip first = gripof(objectvalue(&entries.front()));
+            Grip last = gripof(objectvalue(&entries.back()));
+            return {std::min(comparison, first.left), std::min(comparison, last.right), true, last.endsintype};
         }
+        // an operator after a pattern applies to the whole `is` expression
         if (isa(node, kClass_Is) || isa(node, kClass_Implements))
-            return {comparison, comparison, true};
-        if (isa(node, kClass_Unary))
-            return {kAtomGrip, rightgrip(kUnaryGrip, field(node, "operand")), false};
-        if (isa(node, kClass_Pop))
-            return {kAtomGrip, rightgrip(kUnaryGrip, field(node, "container")), false};
+            return {std::min(comparison, operandgrip(node, "value").left), kAtomGrip, true, false};
+        if (isa(node, kClass_Unary) || isa(node, kClass_Pop))
+        {
+            Grip operand = operandgrip(node, isa(node, kClass_Unary) ? "operand" : "container");
+            return {kAtomGrip, std::min(kUnaryGrip, operand.right), false, operand.endsintype};
+        }
+        if (isa(node, kClass_Cast))
+            return {operandgrip(node, "expr").left, kAtomGrip, false, true};
         if (isa(node, kClass_Number))
         {
             const TValue* value = field(node, "value");
             bool negative = ttisnumber(value) && std::signbit(nvalue(value));
-            return negative ? Grip{kAtomGrip, kUnaryGrip, false} : kAtom;
+            return negative ? Grip{kAtomGrip, kUnaryGrip, false, false} : kAtom;
         }
-        bool open = isa(node, kClass_IfExpr) || isa(node, kClass_MatchExpr) || isa(node, kClass_DoExpr) || isa(node, kClass_Try)
-            || isa(node, kClass_OkCoalesce);
-        return open ? Grip{0, 0, false} : kAtom;
+        // `x ? v` and `x ? case ...` bind looser than every operator
+        if (isa(node, kClass_OkCoalesce))
+            return {0, 0, false, false};
+        if (isa(node, kClass_MatchExpr))
+        {
+            const TValue* skipsok = field(node, "skipsok");
+            bool startswithvalue = ttisboolean(skipsok) && bvalue(skipsok);
+            return {startswithvalue ? 0 : kAtomGrip, 0, false, false};
+        }
+        // these start with a keyword and take what follows them
+        bool open = isa(node, kClass_IfExpr) || isa(node, kClass_DoExpr) || isa(node, kClass_Try) || isleave(node);
+        return open ? Grip{kAtomGrip, 0, false, false} : kAtom;
     }
 
     // Whether `child`, written as the operand on the left of the operator `op`, needs parentheses
-    bool splitsleft(LuauObject* child, const Grip& grip, const Parser::BinaryOpPriority& priority, bool lessthan)
+    static bool splitsleft(const Grip& grip, const Parser::BinaryOpPriority& priority, bool lessthan)
     {
-        // after a type, `<` starts its generic arguments
-        bool readsgenerics = lessthan && isa(child, kClass_Cast);
+        bool readsgenerics = lessthan && grip.endsintype;
         return grip.right < priority.left || readsgenerics;
     }
 
-    static bool splitsright(const Grip& grip, const Parser::BinaryOpPriority& priority)
+    // Whether `child`, written as the operand on the right of an operator, needs parentheses. `changed` is false for an
+    // operand the source already had there: an `if` expression there takes nothing it didn't take before.
+    static bool splitsright(const Grip& grip, const Parser::BinaryOpPriority& priority, bool changed)
     {
-        return grip.left <= priority.right || grip.right == 0;
+        return grip.left <= priority.right || (changed && grip.right == 0);
     }
 
-    // Whether `child` needs parentheses to stay one operand as field `slot` of `parent`
-    bool needsparentheses(LuauObject* parent, const std::string& slot, LuauObject* child)
+    // Whether `child` needs parentheses to stay one operand as field `slot` of `parent`. `changed` is false when the
+    // source already had `child` there under the same operator, though something inside it may have changed.
+    bool needsparentheses(LuauObject* parent, const std::string& slot, LuauObject* child, const Grip& grip, bool changed)
     {
-        const Grip grip = gripof(child);
+        const int comparison = Parser::binaryOpPriority(AstExprBinary::CompareEq).left;
 
         if (isa(parent, kClass_Binary))
         {
@@ -2317,26 +2389,35 @@ struct Printer
             if (!priority)
                 return false;
             // `a < b < c` is a chain, which compares `b` twice and `a` with `b`
-            if (grip.comparison && gripof(parent).comparison)
+            if (changed && grip.comparison && compares(parent))
                 return true;
+
             if (slot == "left")
-                return splitsleft(child, grip, *priority, stringof(field(parent, "op")) == "lt");
-            return splitsright(grip, *priority);
+            {
+                // `(x is T) .. y` reads better than `x is T .. y` and means the same
+                bool pattern = changed && priority->left > comparison && (isa(child, kClass_Is) || isa(child, kClass_Implements));
+                return pattern || splitsleft(grip, *priority, stringof(field(parent, "op")) == "lt");
+            }
+
+            // `x or return v` needs no parentheses, under `and` neither
+            if (isleave(child) && priority->right < comparison)
+                return false;
+            return splitsright(grip, *priority, changed);
         }
 
         bool unary = (isa(parent, kClass_Unary) && slot == "operand") || (isa(parent, kClass_Pop) && slot == "container");
         if (unary)
-            return grip.left <= kUnaryGrip || grip.right == 0;
+            return grip.left <= kUnaryGrip || (changed && grip.right == 0);
 
         if (isa(parent, kClass_Cast) && slot == "expr")
-            return grip.left < kAtomGrip || grip.right < kAtomGrip || isa(child, kClass_Cast);
+            return grip.left < kAtomGrip || grip.right < kAtomGrip || grip.endsintype;
 
         bool matched = (isa(parent, kClass_Is) || isa(parent, kClass_Implements)) && slot == "value";
         if (matched)
-            return grip.comparison || grip.right < Parser::binaryOpPriority(AstExprBinary::CompareEq).left;
+            return (changed && grip.comparison) || grip.right < comparison;
 
         if (isa(parent, kClass_OkCoalesce) && slot == "left")
-            return grip.right == 0;
+            return grip.right == 0 || grip.endsintype;
 
         // what a call, `.`, `[` or `?` can follow without parentheses
         bool prefixslot = (isa(parent, kClass_Call) && slot == "callee") || (isa(parent, kClass_MethodCall) && slot == "object")
@@ -2346,7 +2427,13 @@ struct Printer
             return false;
 
         bool prefix = isa(child, kClass_Identifier) || isa(child, kClass_Property) || isa(child, kClass_Index) || isa(child, kClass_Call)
-            || isa(child, kClass_MethodCall) || isa(child, kClass_Group) || isa(child, kClass_Instantiate) || isa(child, kClass_OkTest);
+            || isa(child, kClass_MethodCall) || isa(child, kClass_Group) || isa(child, kClass_Instantiate);
+        // `x?.y` is one step of a chain, while the test `x?` needs `(x?).y`
+        if (isa(child, kClass_OkTest))
+        {
+            const TValue* chainstep = field(child, "ischainstep");
+            prefix = ttisboolean(chainstep) && bvalue(chainstep);
+        }
         return !prefix;
     }
 
@@ -2554,7 +2641,13 @@ struct Printer
         std::string out = text;
         if (begin > 0 && joins(source[begin - 1], text.front()))
             out = " " + out;
-        if (end < source.size() && joins(text.back(), source[end]))
+
+        // `1..b` is a malformed number
+        size_t word = text.size();
+        while (word > 0 && isnamechar(text[word - 1]))
+            --word;
+        bool number = word < text.size() && text[word] >= '0' && text[word] <= '9';
+        if (end < source.size() && (joins(text.back(), source[end]) || (number && source[end] == '.')))
             out += " ";
         return out;
     }
@@ -2812,15 +2905,13 @@ struct Printer
 
             std::string written = text(&current[i], path + "[" + std::to_string(i + 1) + "]");
             LuauObject* child = objectvalue(&current[i]);
-            if (replaced || reshaped(child))
-            {
-                const Grip grip = gripof(child);
-                bool lessthan = i + 1 < current.size() && ttistable(ops) && stringof(luaH_getnum(hvalue(ops), int(i + 1))) == "lt";
-                bool splits = grip.comparison || (i > 0 && splitsright(grip, priority))
-                    || (i + 1 < current.size() && splitsleft(child, grip, priority, lessthan));
-                if (splits)
-                    written = "(" + written + ")";
-            }
+            const bool changed = replaced || reshaped(child);
+            const Grip grip = gripof(child);
+            bool lessthan = i + 1 < current.size() && ttistable(ops) && stringof(luaH_getnum(hvalue(ops), int(i + 1))) == "lt";
+            bool splits = (changed && grip.comparison) || (i > 0 && splitsright(grip, priority, changed))
+                || (i + 1 < current.size() && splitsleft(grip, priority, lessthan));
+            if (splits)
+                written = "(" + written + ")";
             edits.push_back({begins[i], ends[i], glued(state, begins[i], ends[i], written)});
         }
         return true;

@@ -1395,4 +1395,195 @@ do
     assert(product.left is ast.Group and product.left.expr == inner)
 end
 
+-- changing an operator under another one prints the parentheses its operands need
+do
+    const doc = ast.parse("local r = x and t is number / y"):expect("parses")
+    const node = doc.root.body:at(1).values:at(1)
+    assert(node is ast.Binary)
+    node.op = "lt"
+    assert(doc:source() == "local r = x < (t is number / y)")
+    doc:update()
+    assert(node.right is ast.Group and node.right.expr is ast.Binary)
+
+    -- a change deeper in an operand can loosen its left edge too
+    const deep = ast.parse("local r = a == b * z"):expect("parses")
+    const compared = deep.root.body:at(1).values:at(1)
+    assert(compared is ast.Binary and compared.right is ast.Binary)
+    compared.right.left = ast.expr("t is number / y"):expect("parses")
+    assert(deep:source() == "local r = a == (t is number / y * z)")
+    deep:update()
+
+    -- and renaming inside an operand adds no parentheses the source didn't need
+    for _, source in { "a + if zz then 1 else 2", "a is number == zz", "t is number / zz", "x or return zz", "a .. -zz ^ b" } do
+        const renamed = ast.parse(`local r = {source}`):expect("parses")
+        for name in renamed:query(ast.Identifier) when name.name == "zz" do
+            name.name = "w"
+        end
+        assert(renamed:source() == `local r = {string.gsub(source, "zz", "w")}`)
+    end
+
+    -- the test `x?` needs parentheses before `.`, or it reads as a step of a chain
+    const tested = ast.parse("local r = a.name"):expect("parses")
+    const property = tested.root.body:at(1).values:at(1)
+    assert(property is ast.Property)
+    property.object = ast.expr("p?"):expect("parses")
+    assert(tested:source() == "local r = (p?).name")
+
+    -- a number isn't written against a `..`
+    const joined = ast.parse("local r = a..b"):expect("parses")
+    const concat = joined.root.body:at(1).values:at(1)
+    assert(concat is ast.Binary)
+    concat.left = ast.expr("5"):expect("parses")
+    assert(joined:source() == "local r = 5 ..b")
+end
+
+-- whatever replaces an operand, the printed source parses back to the edited tree
+do
+    -- `inspect` output without the Group nodes that parentheses make
+    const function ungrouped(text: string): { string }
+        -- allow(text-builder): a list of lines, spliced by index in `substituted`
+        const lines = {}
+        const groups = {}
+        local prefix: string? = nil
+        for _, raw in string.split(text, "\n") do
+            local line = string.match(raw, "^%s*(.-)$")
+            if prefix then
+                line = prefix .. string.gsub(line, "^expr = ", "")
+                prefix = nil
+            end
+
+            if const before = string.match(line, "^(.-)Group {$") then
+                prefix = before
+                table.insert(groups, true)
+                continue
+            end
+
+            if line is "}," | "}" then
+                if table.remove(groups) then
+                    continue
+                end
+            elseif string.endswith(line, "{") then
+                table.insert(groups, false)
+            end
+            table.insert(lines, line)
+        end
+        return lines
+    end
+
+    -- `lines` with the identifier `zz` replaced by the tree in `child`
+    const function substituted(lines: { string }, child: { string }): string
+        -- allow(text-builder): a list of lines, one of which replaces several of `lines`
+        const out = {}
+        local index = 1
+        while index <= #lines do
+            const before = string.match(lines[index], "^(.-)Identifier {$")
+            if not before or lines[index + 1] ~= `name = "zz",` then
+                table.insert(out, lines[index])
+                index += 1
+                continue
+            end
+
+            for position, line in child do
+                if position == 1 then
+                    line = before .. line
+                end
+                if position == #child then
+                    line = if #child == 1 then string.gsub(line, ",?$", ",") else "},"
+                end
+                table.insert(out, line)
+            end
+            while lines[index] ~= "}," do
+                index += 1
+            end
+            index += 1
+        end
+        return table.concat(out, "\n")
+    end
+
+    -- each operand slot, and the field of the node holding `zz` that names it
+    const parents = {
+        { "zz + b", "left" }, { "a + zz", "right" }, { "zz * b", "left" }, { "a * zz", "right" }, { "a - zz", "right" },
+        { "zz ^ b", "left" }, { "a ^ zz", "right" }, { "zz .. b", "left" }, { "a .. zz", "right" }, { "zz == b", "left" },
+        { "a == zz", "right" }, { "zz < b", "left" }, { "a < zz", "right" }, { "zz and b", "left" }, { "a and zz", "right" },
+        { "zz or b", "left" }, { "a or zz", "right" }, { "-zz", "operand" }, { "not zz", "operand" }, { "zz :: number", "expr" },
+        { "zz.name", "object" }, { "zz[1]", "object" }, { "zz()", "callee" }, { "zz:go()", "object" }, { "zz is number", "value" },
+        { "zz implements T", "value" }, { "zz ? b", "left" }, { "a ? zz", "right" }, { "zz < b <= c", 1 }, { "a < zz <= c", 2 },
+        { "a < b <= zz", 3 },
+    }
+    const children = {
+        "w", "p + q", "p - q", "p * q", "p ^ q", "p .. q", "p and q", "p or q", "p == q", "p < q", "p < q <= s", "-p", "not p",
+        "5", "-5", "p :: number", "-p :: number", "p + q :: number", "p.q", "p()", "{}", "'s'", "function() end", "...",
+        "if p then 1 else 2", "p + if q then 1 else 2", "do local v = 1 give v", "try f()", "match p case is number then 2 else 3",
+        "p ? q", "p ? case is number then 2 else 3", "p?", "x or return 1", "t is number", "t is number / y", "t is not nil",
+        "t implements T", "not t is number", "p and t is number", "t is number == u", "a + b == t is number", "p ^ -q", "-p ^ q",
+    }
+
+    const childtrees = {
+        for _, child in children
+        give [child] = ungrouped(
+            ast.expr(child)
+                :expect("parses")
+                :inspect()
+        )
+    }
+
+    -- with the hole one operator down, a changed operand can loosen the edge of the operand around it
+    const inners = { "zz", "zz + b", "a + zz", "a ^ zz", "zz == b", "a and zz", "a .. zz", "-zz" }
+
+    -- puts `child` in place of `zz` in `parent` with `inner` as its operand, and checks what prints
+    const function check(parent, inner: string, child: string)
+        const source = "local r = " .. string.gsub(parent[1], "zz", inner)
+        const slot = match inner
+            case is "zz" then parent[2]
+            case is "-zz" then "operand"
+            when string.startswith(inner, "zz") then "left"
+            else "right"
+
+        const parsed = ast.parse(source)
+        -- an operator and the pattern or chain under it don't always make valid code, like `zz implements T == b`
+        return if parsed is Err(_)
+
+        const doc = parsed:expect("parses")
+        local hole = nil
+        for name in doc:query(ast.Identifier) when name.name == "zz" do
+            hole = name
+        end
+        assert(hole)
+
+        -- allow(cast, any): the slot is a field of a different node class in each case
+        const holder = hole:parent() :: any
+        -- the outer operator can take `zz` for itself, as `-zz` does in `-zz + b`, and then `holder` isn't the node that
+        -- `slot` belongs to
+        local holds = false
+        pcall(function()
+            holds = if type(slot) == "number" then holder.operands:at(slot) == hole else holder[slot] == hole
+            return nil
+        end)
+        return if not holds
+
+        const expected = substituted(ungrouped(doc.root:inspect()), childtrees[child])
+        const replacement = ast.expr(child):expect("parses")
+        if type(slot) == "number" then
+            holder.operands:set(slot, replacement)
+        else
+            holder[slot] = replacement
+        end
+
+        const printed = doc:source()
+        const reparsed = ast.parse(printed):expect(printed)
+        const actual = table.concat(ungrouped(reparsed.root:inspect()), "\n")
+        assert(actual == expected, `{source} with {child} printed {printed}`)
+        doc:update()
+    end
+
+    -- allow(nested-loop): every combination of the three lists
+    for _, parent in parents do
+        for _, inner in inners do
+            for _, child in children do
+                check(parent, inner, child)
+            end
+        end
+    end
+end
+
 return "OK"
