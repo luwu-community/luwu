@@ -322,7 +322,7 @@ static void pushparsed(lua_State* L, int text, int mode)
 
     // underscores separate digits the way they do in a literal, but can't start or end them
     bool wellFormed = start < len && s[start] != '_' && s[len - 1] != '_';
-    // the digit parsers below read a C string, which ends at the first zero byte
+    // a zero byte would cut short the C string that the digit parsers below read
     bool hasZeroByte = memchr(s, '\0', len) != nullptr;
     if (!wellFormed || hasZeroByte)
         cannotbeparsed(L, text, kExpected);
