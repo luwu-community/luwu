@@ -11,14 +11,15 @@ namespace Luau
 namespace Compile
 {
 
-inline bool isConstantTrue(const DenseHashMap<AstExpr*, Constant>& constants, AstExpr* node)
+// Luwu unified AST walk: a NodeMap finds a node's constant by the node's number, where upstream hashes its address
+inline bool isConstantTrue(const NodeMap<AstExpr, Constant>& constants, AstExpr* node)
 {
     const Constant* cv = constants.find(node);
 
     return cv && cv->type != Constant::Type_Unknown && cv->isTruthful();
 }
 
-inline bool isConstantFalse(const DenseHashMap<AstExpr*, Constant>& constants, AstExpr* node)
+inline bool isConstantFalse(const NodeMap<AstExpr, Constant>& constants, AstExpr* node)
 {
     const Constant* cv = constants.find(node);
 
@@ -27,7 +28,7 @@ inline bool isConstantFalse(const DenseHashMap<AstExpr*, Constant>& constants, A
 
 // true iff all execution paths through node subtree result in return/break/continue
 // note: because this function doesn't visit loop nodes, it (correctly) only detects break/continue that refer to the outer control flow
-inline bool alwaysTerminates(const DenseHashMap<AstExpr*, Constant>& constants, AstStat* node)
+inline bool alwaysTerminates(const NodeMap<AstExpr, Constant>& constants, AstStat* node)
 {
     if (AstStatBlock* stat = node->as<AstStatBlock>())
     {
