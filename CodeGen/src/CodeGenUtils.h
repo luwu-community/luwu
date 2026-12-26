@@ -9,6 +9,8 @@ namespace CodeGen
 {
 
 bool forgLoopTableIter(lua_State* L, LuaTable* h, int index, TValue* ra);
+// Luwu Tags (rfcs/tags.md): luaC_barriertag for a tag native code holds as its parts
+void barrierTag(lua_State* L, uint64_t value, int extra, int tag);
 bool forgLoopNodeIter(lua_State* L, LuaTable* h, int index, TValue* ra);
 int forgLoopNonTableFallback(lua_State* L, int insnA, int aux);
 bool forgLoopNonTableFallback_DEPRECATED(lua_State* L, int insnA, int aux);
@@ -40,6 +42,7 @@ const Instruction* executeNEWOBJECT(lua_State* L, const Instruction* pc, StkId b
 const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, StkId base, TValue* k);
 const Instruction* executeINITTRAITS(lua_State* L, const Instruction* pc, StkId base, TValue* k);
 const Instruction* executePRESIZETABLE(lua_State* L, const Instruction* pc, StkId base, TValue* k);
+const Instruction* executeDECLARETAG(lua_State* L, const Instruction* pc, StkId base, TValue* k);
 const Instruction* executeGETQUALIFIED(lua_State* L, const Instruction* pc, StkId base, TValue* k);
 const Instruction* executeGETPOSITIONAL(lua_State* L, const Instruction* pc, StkId base, TValue* k);
 const Instruction* executeSETPOSITIONAL(lua_State* L, const Instruction* pc, StkId base, TValue* k);
