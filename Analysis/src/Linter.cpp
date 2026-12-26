@@ -43,6 +43,7 @@ LUAU_FASTFLAG(DebugLuwuOkOperators)
 // Defined by the VM, which introduces `none`; without it there is nothing to mix up with `nil`.
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 
 namespace Luau
 {
@@ -3832,6 +3833,129 @@ private:
         return false;
     }
 
+    // Luwu Unicode text handling: string functions deprecated in .luwu files only, where Unicode-aware functions replace
+    // them. Luau files keep using them without a warning.
+    struct LuwuStringDeprecation
+    {
+        const char* name;
+        const char* message;
+    };
+
+    static const LuwuStringDeprecation* findLuwuStringDeprecation(const char* name)
+    {
+        static const LuwuStringDeprecation deprecations[] = {
+            {"lower", "Consider using 'lowercase' or 'casefold' to handle all Unicode text: 'lower' only handles ASCII letters A to Z"},
+            {"upper", "Consider using 'uppercase' or 'casefold' to handle all Unicode text: 'upper' only handles ASCII letters a to z"},
+            {"reverse", "Consider 'utf8.reverse': 'string.reverse' only reverses the bytes in a string and mangles non-ASCII text"},
+        };
+        for (const LuwuStringDeprecation& deprecation : deprecations)
+        {
+            if (strcmp(deprecation.name, name) == 0)
+                return &deprecation;
+        }
+        return nullptr;
+    }
+
+    // Calls of the case functions found inside `x:lower() == y:lower()`, which get the casefold suggestion instead.
+    DenseHashSet<AstExprIndexName*> comparedCaseCalls{nullptr};
+
+    bool reportsLuwuStringDeprecations() const
+    {
+        bool luwuFile = !context->module || context->module->language == Language::Luwu;
+        return FFlag::DebugLuwuUnicodeText && luwuFile;
+    }
+
+    // Whether the expression reads a function from the string library, as `string.name` or as a method on a string.
+    bool readsStringFunction(AstExprIndexName* node)
+    {
+        AstExprGlobal* global = node->expr->as<AstExprGlobal>();
+        if (global && global->name == "string")
+            return true;
+
+        std::optional<TypeId> receiver = context->getType(node->expr);
+        return node->op == ':' && receiver && isString(*receiver);
+    }
+
+    // The `s:lower()`, `s:upper()`, `string.lower(s)` or `string.upper(s)` call the expression is, or null.
+    AstExprIndexName* asCaseMappingCall(AstExpr* expr)
+    {
+        AstExprCall* call = expr->as<AstExprCall>();
+        AstExprIndexName* function = call ? call->func->as<AstExprIndexName>() : nullptr;
+        if (!function || !readsStringFunction(function))
+            return nullptr;
+
+        bool caseMapping = function->index == "lower" || function->index == "upper";
+        return caseMapping ? function : nullptr;
+    }
+
+    bool visit(AstExprBinary* node) override
+    {
+        bool comparison = node->op == AstExprBinary::CompareEq || node->op == AstExprBinary::CompareNe;
+        if (!comparison || !reportsLuwuStringDeprecations())
+            return true;
+
+        AstExprIndexName* left = asCaseMappingCall(node->left);
+        AstExprIndexName* right = asCaseMappingCall(node->right);
+        if (!left || !right)
+            return true;
+
+        LintWarning* warning = emitWarning(
+            *context,
+            LintWarning::Code_DeprecatedApi,
+            node->location,
+            "Consider 'casefold' on both sides to compare text without case; '%s' only handles ASCII letters %s",
+            left->index.value,
+            left->index == "lower" ? "A to Z" : "a to z"
+        );
+        if (warning)
+            warning->fixes.push_back({"Compare with 'casefold'", {{left->indexLocation, "casefold"}, {right->indexLocation, "casefold"}}});
+        comparedCaseCalls.insert(left);
+        comparedCaseCalls.insert(right);
+        return true;
+    }
+
+    // Reports `string.lower` and the other functions .luwu files shouldn't use. Returns whether it reported one.
+    bool checkLuwuStringDeprecation(AstExprIndexName* node)
+    {
+        if (!reportsLuwuStringDeprecations() || !readsStringFunction(node))
+            return false;
+
+        const LuwuStringDeprecation* deprecation = findLuwuStringDeprecation(node->index.value);
+        if (!deprecation)
+            return false;
+
+        if (comparedCaseCalls.contains(node))
+            return true;
+
+        LintWarning* warning = emitWarning(*context, LintWarning::Code_DeprecatedApi, node->indexLocation, "%s", deprecation->message);
+        if (node->index == "reverse")
+            suggestUtf8Reverse(warning, node);
+        else
+        {
+            suggestReplacing(warning, node->indexLocation, node->index.value, node->index == "lower" ? "lowercase" : "uppercase");
+            suggestReplacing(warning, node->indexLocation, node->index.value, "casefold");
+        }
+        return true;
+    }
+
+    // `string.reverse` and `s:reverse()` both become `utf8.reverse(s)`, which isn't a method on strings
+    void suggestUtf8Reverse(LintWarning* warning, AstExprIndexName* node)
+    {
+        if (node->op == '.')
+            return suggestReplacing(warning, node->location, "string.reverse", "utf8.reverse");
+
+        const bool isCallee = warning && visitedCall && visitedCall->func == node && visitedCall->args.size == 0;
+        if (!isCallee)
+            return;
+
+        const Location beforeText{node->location.begin, node->location.begin};
+        const Location method{node->expr->location.end, visitedCall->location.end};
+        warning->fixes.push_back({"Call 'utf8.reverse' instead", {{beforeText, "utf8.reverse("}, {method, ")"}}});
+    }
+
+    // The call whose function is visited next
+    AstExprCall* visitedCall = nullptr;
+
     bool visit(AstExprLocal* node) override
     {
         if (const AttributeDeprecation* deprecation = deprecatedLocals.find(node->local))
@@ -4001,6 +4125,9 @@ private:
 
     bool visit(AstExprIndexName* node) override
     {
+        if (checkLuwuStringDeprecation(node))
+            return true;
+
         if (std::optional<TypeId> ty = context->getType(node->expr))
             check(node, follow(*ty));
         else if (AstExprGlobal* global = node->expr->as<AstExprGlobal>())
@@ -4011,6 +4138,8 @@ private:
 
     bool visit(AstExprCall* node) override
     {
+        visitedCall = node;
+
         // getfenv/setfenv are deprecated, however they are still used in some test frameworks and don't have a great general replacement
         // for now we warn about the deprecation only when they are used with a numeric first argument; this produces fewer warnings and makes use
         // of getfenv/setfenv a little more localized
