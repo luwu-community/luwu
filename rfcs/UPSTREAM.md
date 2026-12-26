@@ -143,7 +143,7 @@ Rows without notes are marked `**Status**: Implemented` in luau-lang/rfcs as of 
 | [Type ascriptions](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-type-ascription.md) | 2021-05-03 | |
 | [Typed variadics](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-typed-variadics.md) | 2021-05-03 | |
 
-## Backported from upstream (49)
+## Backported from upstream (52)
 
 Upstream changes from after 0.730 that Luwu ported ahead of a sync, mostly performance fixes with no RFC. "Luwu FFlag" is
 the flag that gates the port here: upstream's name where it was kept, or none where the port is always on. Ports Luwu
@@ -200,3 +200,5 @@ runs without a flag still name upstream's flag, so a later sync can find what it
 | A64 constants aligned for their type | 0.750 | `LuauCodegenA64AlignTValue` | none | A64 native code embedded `TValue` keys for `GET_TABLE` and `SET_TABLE` at 4-byte alignment and passed their address to C functions that read them as 8-byte aligned. |
 | Normalized type variables keep insertion order | 0.750 | none | none | `Normalizer` walked a type's variables in a `std::unordered_map`, whose order differs between standard libraries. A file could check with one and fail with "Type inference failed to complete" with another ([#2985](https://github.com/luau-lang/luau/issues/2985)). |
 | Error hook runs before error functions | 0.751 | `LuauProtectedErrorBeforeHandler` | none | An error raised by a host's `debugprotectederror` callback escaped `pcall` and coroutine error handling and could abort the process. |
+| `lua_encodepointer` with SipHash | 0.735 | `LuauNewPointerEncode` | none | `tostring` shows a function or table by a number that `lua_encodepointer` makes from its address once a host sets a key. The old linear formula let a script work out the key and real heap addresses. |
+| Salted string interning table | 0.746 | `LuauSaltedInterningTable` | none | Once a host calls `lua_setpointerencodekey`, the VM picks string table buckets with a salt made from the key. A script could otherwise craft strings that all land in one bucket and slow down string creation. |

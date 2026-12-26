@@ -22,6 +22,10 @@ typedef struct stringtable
     TString** hash;
     uint32_t nuse; // number of elements
     int size;
+    // a string's bucket is the top bits of hash * saltmult + saltadd
+    uint32_t saltmult;
+    uint32_t saltadd;
+    uint8_t hashshift; // 32 - log2(size)
 } stringtable;
 // clang-format on
 
@@ -236,7 +240,8 @@ typedef struct global_State
 #endif
 
     uint64_t rngstate; // PCG random number generator state
-    uint64_t ptrenckey[4]; // pointer encoding key for display
+    uint64_t ptrenckey[8]; // pointer encoding key for display
+    bool ptrencactive;     // false until lua_setpointerencodekey sets a key, while pointers are shown as they are
 
     lua_Callbacks cb;
 
