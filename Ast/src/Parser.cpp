@@ -750,7 +750,10 @@ AstStat* Parser::parseStat()
     // Upstream reports "Incomplete statement" for each.
     bool alreadyReported = parseErrors.size() > errorsBeforeExpr || incompleteStatementLine == expr->location.begin.line;
     if (alreadyReported)
+    {
+        unreportedIncompleteStatements++;
         return allocator.alloc<AstStatError>(expr->location, copy({expr}), AstArray<AstStat*>{}, unsigned(parseErrors.size() - 1));
+    }
 
     incompleteStatementLine = expr->location.begin.line;
     return reportStatError(expr->location, copy({expr}), {}, "Incomplete statement: expected assignment or a function call");
@@ -2691,6 +2694,7 @@ AstStat* Parser::parseTypeFunction(const Location& start, bool exported, Positio
     nextLexeme();
 
     size_t errorsAtStart = parseErrors.size();
+    size_t unreportedAtStart = unreportedIncompleteStatements;
 
     // parse the name of the type function
     std::optional<Name> fnName = parseNameOpt("type function name");
@@ -2708,7 +2712,9 @@ AstStat* Parser::parseTypeFunction(const Location& start, bool exported, Positio
 
     matchRecoveryStopOnToken[Lexeme::ReservedEnd]--;
 
-    bool hasErrors = parseErrors.size() > errorsAtStart;
+    // Luwu: a body with an incomplete statement never compiles, even when the statement was not reported. Upstream reports
+    // all of them and only counts `parseErrors`.
+    bool hasErrors = parseErrors.size() > errorsAtStart || unreportedIncompleteStatements > unreportedAtStart;
 
     AstStatTypeFunction* node =
         allocator.alloc<AstStatTypeFunction>(Location(start, body->location), fnName->name, fnName->location, body, exported, hasErrors);
@@ -5471,17 +5477,17 @@ AstExpr* Parser::parseTableConstructor()
             }
         }
 
-        // Luwu: a new line declaring a constant or a type ends an unclosed table, so the statement loop parses the
-        // declaration. Read as the next element, it would loop forever: parseExpr reports it without consuming it.
-        // Upstream has no such recovery and reads `const` as a global.
-        bool declarationFollows = startsConstDeclaration() || startsTypeAliasDeclaration();
+        // Luwu: a new line declaring a constant or a type, or updating a variable (`count += 1`), ends an unclosed table,
+        // so the statement loop parses it. Read as the next element, it would loop forever: parseExpr reports it without
+        // consuming it. Upstream has no such recovery and reads `const` as a global.
+        bool statementFollows = startsConstDeclaration() || startsTypeAliasDeclaration() || nextLineStartsStatement(isCompoundAssignment);
         bool elementFollows = lexer.current().type == '[' || lexer.current().type == Lexeme::Name;
 
         if (lexer.current().type == ',' || lexer.current().type == ';')
         {
             nextLexeme();
         }
-        else if (elementFollows && !declarationFollows)
+        else if (elementFollows && !statementFollows)
         {
             report(lexer.current().location, "Expected ',' after table constructor element");
         }

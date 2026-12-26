@@ -383,6 +383,25 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "keyof_type_function_works_with_metatables")
     CHECK_EQ("\"w\" | \"x\" | \"y\" | \"z\"", toString(tm->givenType));
 }
 
+// An `__index` that isn't a table can answer any key, so `keyof` is `string`
+TEST_CASE_FIXTURE(BuiltinsFixture, "keyof_a_metatable_whose_index_is_not_a_table")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    for (const char* index : {"function(t, k) return 1 end", "(nil :: any)", "\"abc\""})
+    {
+        INFO(index);
+        CheckResult result = check(
+            std::string("local obj = setmetatable({x = 1}, { __index = ") + index +
+            " })\n"
+            "local function f(k: keyof<typeof(obj)>): string return k end\n"
+            "f(\"anything\")\n"
+        );
+        LUAU_REQUIRE_NO_ERRORS(result);
+    }
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "keyof_single_entry_no_uniontype")
 {
     if (FFlag::DebugLuauForceOldSolver)
@@ -2111,6 +2130,80 @@ local x = Test.get("hello", "world")
     LUAU_REQUIRE_NO_ERRORS(bResult);
 
     CHECK(toString(requireType("x")) == "*error-type*");
+}
+
+// Ported from Luau 0.736 (luau-lang/luau#2634): a negated union holding a function type can't be normalized, and the
+// normalizer's callers dereferenced the missing result
+TEST_CASE_FIXTURE(BuiltinsFixture, "oss_negation_of_nontestable_type_doesnt_crash_1")
+{
+    DOES_NOT_PASS_OLD_SOLVER_GUARD();
+
+    CheckResult result = check(R"(
+        type function tf()
+            local dn = types.negationof(types.unionof(types.newfunction(), types.number))
+            return types.intersectionof(types.number, types.negationof(types.unionof(dn, types.string)))
+        end
+        local x: tf<> = nil :: any
+        print(x)
+    )");
+
+    LUAU_REQUIRE_ERRORS(result);
+    CHECK(get<NormalizationTooComplex>(result.errors[0]));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "oss_2634_negation_of_nontestable_type_doesnt_crash_2")
+{
+    DOES_NOT_PASS_OLD_SOLVER_GUARD();
+
+    CheckResult result = check(R"(
+        type function mknot()
+            return types.negationof(types.unionof(types.newfunction(), types.number))
+        end
+        local function f(a: mknot<>)
+            return (a == 5)
+        end
+        return f
+    )");
+
+    LUAU_REQUIRE_ERRORS(result);
+    CHECK(get<NormalizationTooComplex>(result.errors[0]));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "oss_2634_negation_of_nontestable_type_doesnt_crash_3")
+{
+    DOES_NOT_PASS_OLD_SOLVER_GUARD();
+
+    CheckResult result = check(R"(
+        type function tf()
+            local dn = types.negationof(types.unionof(types.newfunction(), types.number))
+            return types.negationof(types.unionof(dn, types.string))
+        end
+        local f: tf<> = nil :: any
+        f()
+    )");
+
+    LUAU_REQUIRE_ERRORS(result);
+    CHECK(get<NormalizationTooComplex>(result.errors[0]));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "index_type_function_reduced_after_its_error_was_reported")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        local P = {}
+        type Keys = index<typeof(P), true>
+        local function f(key: Keys, value)
+            P[key] = value
+        end
+    )");
+
+    for (const TypeError& error : result.errors)
+    {
+        if (const UninhabitedTypeFunction* uninhabited = get<UninhabitedTypeFunction>(error))
+            CHECK(get<TypeFunctionInstanceType>(follow(uninhabited->ty)));
+    }
 }
 
 TEST_SUITE_END();

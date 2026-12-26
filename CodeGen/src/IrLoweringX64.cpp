@@ -1542,7 +1542,14 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         RegisterX64 tmpa = vecOp(OP_A(inst), tmp1);
         RegisterX64 tmpb = (OP_A(inst) == OP_B(inst)) ? tmpa : vecOp(OP_B(inst), tmp2);
 
-        build.vdpps(inst.regX64, tmpa, tmpb, 0x71); // 7 = 0b0111, sum first 3 products into first float
+        // Luwu: upstream uses vdpps here. It adds +0.0 for the lane its mask leaves out and turns a -0 result into +0.
+        ScopedRegX64 products{regs, SizeX64::xmmword};
+
+        build.vmulps(products.reg, tmpa, tmpb);
+        build.vpshufps(inst.regX64, products.reg, products.reg, 1);
+        build.vaddss(inst.regX64, products.reg, inst.regX64); // x+y
+        build.vpshufps(products.reg, products.reg, products.reg, 2);
+        build.vaddss(inst.regX64, inst.regX64, products.reg); // +z
         break;
     }
     case IrCmd::EXTRACT_VEC:

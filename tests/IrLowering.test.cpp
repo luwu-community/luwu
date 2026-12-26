@@ -551,17 +551,18 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %15 = LOAD_TVALUE R0, 0i, tvector
-  %16 = LOAD_TVALUE R1, 0i, tvector
-  %17 = LOAD_DOUBLE R2
-  %18 = NUM_TO_FLOAT %17
-  %19 = FLOAT_TO_VEC %18
-  %20 = FLOAT_TO_VEC 1
-  %21 = SUB_VEC %16, %15
-  %22 = MULADD_VEC %21, %19, %15
-  %23 = SELECT_VEC %22, %16, %19, %20
-  %24 = TAG_VECTOR %23
-  STORE_TVALUE R3, %24
+  %18 = LOAD_TVALUE R0, 0i, tvector
+  %19 = LOAD_TVALUE R1, 0i, tvector
+  %20 = LOAD_DOUBLE R2
+  %21 = NUM_TO_FLOAT %20
+  %22 = FLOAT_TO_VEC %21
+  %23 = FLOAT_TO_VEC 1
+  %24 = SUB_VEC %19, %18
+  %25 = MUL_VEC %24, %22
+  %26 = ADD_VEC %25, %18
+  %27 = SELECT_VEC %26, %19, %22, %23
+  %28 = TAG_VECTOR %27
+  STORE_TVALUE R3, %28
   INTERRUPT 8u
   RETURN R3, 1i
 )"
@@ -588,14 +589,14 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %11 = LOAD_TVALUE R0, 0i, tvector
-  %12 = LOAD_TVALUE R1, 0i, tvector
-  %13 = MIN_VEC %12, %11
-  %14 = TAG_VECTOR %13
-  STORE_TVALUE R2, %14
-  %24 = MAX_VEC %12, %11
-  %25 = TAG_VECTOR %24
-  STORE_TVALUE R3, %25
+  %13 = LOAD_TVALUE R0, 0i, tvector
+  %14 = LOAD_TVALUE R1, 0i, tvector
+  %15 = MIN_VEC %14, %13
+  %16 = TAG_VECTOR %15
+  STORE_TVALUE R2, %16
+  %28 = MAX_VEC %14, %13
+  %29 = TAG_VECTOR %28
+  STORE_TVALUE R3, %29
   INTERRUPT 14u
   RETURN R2, 2i
 )"
@@ -620,16 +621,16 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %7 = LOAD_TVALUE R0, 0i, tvector
-  %8 = ABS_VEC %7
-  %9 = TAG_VECTOR %8
-  STORE_TVALUE R1, %9
-  %16 = FLOOR_VEC %7
-  %17 = TAG_VECTOR %16
-  STORE_TVALUE R2, %17
-  %24 = CEIL_VEC %7
-  %25 = TAG_VECTOR %24
-  STORE_TVALUE R3, %25
+  %8 = LOAD_TVALUE R0, 0i, tvector
+  %9 = ABS_VEC %8
+  %10 = TAG_VECTOR %9
+  STORE_TVALUE R1, %10
+  %18 = FLOOR_VEC %8
+  %19 = TAG_VECTOR %18
+  STORE_TVALUE R2, %19
+  %27 = CEIL_VEC %8
+  %28 = TAG_VECTOR %27
+  STORE_TVALUE R3, %28
   INTERRUPT 15u
   RETURN R1, 3i
 )"
@@ -657,19 +658,163 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %16 = FLOOR_NUM R0
-  %24 = CEIL_NUM R1
-  %34 = ADD_NUM %16, %24
-  %41 = ROUND_NUM R2
-  %51 = ADD_NUM %34, %41
-  %58 = SQRT_NUM R3
-  %68 = ADD_NUM %51, %58
-  %75 = ABS_NUM R4
-  %85 = ADD_NUM %68, %75
-  STORE_DOUBLE R5, %85
+  %17 = FLOOR_NUM R0
+  %26 = CEIL_NUM R1
+  %36 = ADD_NUM %17, %26
+  %44 = ROUND_NUM R2
+  %54 = ADD_NUM %36, %44
+  %62 = SQRT_NUM R3
+  %72 = ADD_NUM %54, %62
+  %80 = ABS_NUM R4
+  %90 = ADD_NUM %72, %80
+  STORE_DOUBLE R5, %90
   STORE_TAG R5, tnumber
   INTERRUPT 29u
   RETURN R5, 1i
+)"
+    );
+}
+
+TEST_CASE_FIXTURE(LoweringFixture, "MathClampFallbackArguments")
+{
+    assemblyOptions.includeOutlinedCode = true;
+
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(R"(
+local function clamp(a: number, b: number)
+    return math.clamp(0, a + 1, b - 1)
+end
+)"),
+        R"(
+; function clamp($arg0, $arg1) line 2
+bb_0:
+  CHECK_TAG R0, tnumber, exit(entry)
+  CHECK_TAG R1, tnumber, exit(entry)
+  JUMP bb_2
+bb_2:
+  JUMP bb_bytecode_1
+bb_bytecode_1:
+  implicit CHECK_SAFE_ENV exit(0)
+  STORE_DOUBLE R3, 0
+  STORE_TAG R3, tnumber
+  %10 = LOAD_DOUBLE R0
+  %11 = ADD_NUM %10, 1
+  STORE_DOUBLE R4, %11
+  STORE_TAG R4, tnumber
+  %16 = LOAD_DOUBLE R1
+  %17 = SUB_NUM %16, 1
+  STORE_DOUBLE R5, %17
+  STORE_TAG R5, tnumber
+  CHECK_CMP_NUM %11, %17, le, bb_fallback_3
+  %32 = MAX_NUM %11, 0
+  %33 = MIN_NUM %17, %32
+  STORE_DOUBLE R2, %33
+  STORE_TAG R2, tnumber
+  JUMP bb_4
+bb_4:
+  INTERRUPT 7u
+  RETURN R2, 1i
+bb_fallback_3:
+  implicit CHECK_SAFE_ENV exit(3)
+  GET_CACHED_IMPORT R2, K3 (nil), 2148534272u ('math'.'clamp'), 5u
+  INTERRUPT 6u
+  SET_SAVEDPC 7u
+  CALL R2, 3i, 1i
+  JUMP bb_4
+)"
+    );
+}
+
+TEST_CASE_FIXTURE(LoweringFixture, "AssertArgumentsLiveAtExit")
+{
+    assemblyOptions.includeOutlinedCode = true;
+    assemblyOptions.includeRegFlowInfo = Luau::CodeGen::IncludeRegFlowInfo::Yes;
+
+    // R6-R8 must stay live across argument preparation for the safeenv and assert exits
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(R"(
+--!optimize 2
+local function f(c)
+  for i = 1, 2 do
+    assert(c, i, i .. i or zz, {["x"] = assert})
+  end
+end
+)"),
+        R"(
+; function f($arg0) line 3
+bb_bytecode_0:
+; in regs: R0
+; out regs: R0, R1, R2, R3
+  STORE_DOUBLE R3, 1
+  STORE_TAG R3, tnumber
+  STORE_DOUBLE R1, 2
+  STORE_TAG R1, tnumber
+  STORE_DOUBLE R2, 1
+  STORE_TAG R2, tnumber
+  JUMP bb_bytecode_1
+bb_bytecode_1:
+; in regs: R0, R1, R2, R3
+; out regs: R0, R1, R2, R3, R5, R6, R7
+  INTERRUPT 4u
+  %14 = LOAD_TVALUE R0
+  STORE_TVALUE R5, %14
+  %16 = LOAD_TVALUE R3
+  STORE_TVALUE R6, %16
+  STORE_TVALUE R8, %16
+  STORE_TVALUE R9, %16
+  SET_SAVEDPC 9u
+  CONCAT R8, 2u
+  %24 = LOAD_TVALUE R8
+  STORE_TVALUE R7, %24
+  CHECK_GC
+  JUMP_IF_TRUTHY R7, bb_bytecode_2, bb_4
+bb_4:
+; in regs: R0, R1, R2, R3, R5, R6
+; out regs: R0, R1, R2, R3, R5, R6, R7
+  implicit CHECK_SAFE_ENV exit(10)
+  GET_CACHED_IMPORT R7, K1 (nil), 1073741824u ('zz'), 11u
+  JUMP bb_bytecode_2
+bb_bytecode_2:
+; in regs: R0, R1, R2, R3, R5, R6, R7
+; out regs: R0, R1, R2, R3, R5, R6, R7, R8
+  implicit CHECK_SAFE_ENV exit(12)
+  SET_SAVEDPC 13u
+  %32 = NEW_TABLE 0u, 1u
+  STORE_POINTER R8, %32
+  STORE_TAG R8, ttable
+  CHECK_GC
+  GET_CACHED_IMPORT R9, K3 (nil), 1075838976u ('assert'), 15u
+  %40 = LOAD_POINTER R8
+  %41 = GET_SLOT_NODE_ADDR %40, 16u, K4 ('x')
+  CHECK_SLOT_MATCH %41, K4 ('x'), bb_fallback_5
+  CHECK_READONLY %40, bb_fallback_5
+  %44 = LOAD_TVALUE R9
+  STORE_TVALUE %41, %44, 0i
+  BARRIER_TABLE_FORWARD %40, R9, undef
+  JUMP bb_6
+bb_6:
+; in regs: R0, R1, R2, R3, R5, R6, R7, R8
+; out regs: R0, R1, R2, R3
+  implicit CHECK_SAFE_ENV exit(18)
+  CHECK_TRUTHY R5, R5, exit(19)
+  JUMP bb_8
+bb_8:
+; in regs: R0, R1, R2, R3
+; out regs: R0, R1, R2, R3
+  CHECK_GC
+  %64 = LOAD_DOUBLE R1
+  %65 = LOAD_DOUBLE R3
+  %66 = ADD_NUM %65, 1
+  STORE_DOUBLE R3, %66
+  JUMP_CMP_NUM %66, %64, le, bb_bytecode_1, bb_bytecode_3
+bb_bytecode_3:
+  INTERRUPT 23u
+  RETURN R0, 0i
+bb_fallback_5:
+; in regs: R0, R1, R2, R3, R5, R6, R7, R8, R9
+; out regs: R0, R1, R2, R3, R5, R6, R7, R8
+  FALLBACK_SETTABLEKS 16u, R9, R8, K4 ('x')
+  JUMP bb_6
 )"
     );
 }
@@ -695,11 +840,11 @@ bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
   STORE_DOUBLE R5, 2
   STORE_TAG R5, tnumber
-  %15 = LOAD_DOUBLE R1
-  CHECK_CMP_NUM %15, 2, le, bb_fallback_3
-  %19 = MAX_NUM %15, R0
-  %20 = MIN_NUM 2, %19
-  STORE_DOUBLE R2, %20
+  %18 = LOAD_DOUBLE R1
+  CHECK_CMP_NUM %18, 2, le, bb_fallback_3
+  %22 = MAX_NUM %18, R0
+  %23 = MIN_NUM 2, %22
+  STORE_DOUBLE R2, %23
   STORE_TAG R2, tnumber
   JUMP bb_4
 bb_4:
@@ -1033,10 +1178,10 @@ end
 ; function foo($arg0) line 2
 bb_bytecode_0:
   implicit CHECK_SAFE_ENV exit(0)
-  %1 = LOAD_TAG R0
-  %9 = CMP_TAG %1, tnumber, eq
+  %2 = LOAD_TAG R0
+  %10 = CMP_TAG %2, tnumber, eq
   STORE_TAG R1, tboolean
-  STORE_INT R1, %9
+  STORE_INT R1, %10
   JUMP bb_bytecode_2
 bb_bytecode_2:
   INTERRUPT 9u
@@ -1059,9 +1204,9 @@ end
 ; function foo($arg0) line 2
 bb_bytecode_0:
   implicit CHECK_SAFE_ENV exit(0)
-  %8 = CMP_TAG R0, tnumber, eq
+  %9 = CMP_TAG R0, tnumber, eq
   STORE_TAG R1, tboolean
-  STORE_INT R1, %8
+  STORE_INT R1, %9
   JUMP bb_bytecode_2
 bb_bytecode_2:
   INTERRUPT 9u
@@ -1084,11 +1229,11 @@ end
 ; function foo($arg0) line 2
 bb_bytecode_0:
   implicit CHECK_SAFE_ENV exit(0)
-  %1 = GET_TYPEOF R0
-  %7 = LOAD_POINTER K2 ('User')
-  %8 = CMP_SPLIT_TVALUE tstring, tstring, %1, %7, eq
+  %2 = GET_TYPEOF R0
+  %8 = LOAD_POINTER K2 ('User')
+  %9 = CMP_SPLIT_TVALUE tstring, tstring, %2, %8, eq
   STORE_TAG R1, tboolean
-  STORE_INT R1, %8
+  STORE_INT R1, %9
   JUMP bb_bytecode_2
 bb_bytecode_2:
   INTERRUPT 9u
@@ -1121,9 +1266,9 @@ bb_4:
 bb_3:
   CHECK_TAG R0, tnumber, bb_fallback_5
   CHECK_TAG R1, tnumber, bb_fallback_5
-  %15 = LOAD_DOUBLE R0
-  %17 = ADD_NUM %15, R1
-  STORE_DOUBLE R2, %17
+  %16 = LOAD_DOUBLE R0
+  %18 = ADD_NUM %16, R1
+  STORE_DOUBLE R2, %18
   STORE_TAG R2, tnumber
   JUMP bb_6
 bb_6:
@@ -1166,9 +1311,9 @@ bb_7:
 bb_6:
   CHECK_TAG R0, tnumber, bb_fallback_8
   CHECK_TAG R1, tnumber, bb_fallback_8
-  %26 = LOAD_DOUBLE R0
-  %28 = ADD_NUM %26, R1
-  STORE_DOUBLE R2, %28
+  %28 = LOAD_DOUBLE R0
+  %30 = ADD_NUM %28, R1
+  STORE_DOUBLE R2, %30
   STORE_TAG R2, tnumber
   JUMP bb_9
 bb_9:
@@ -1198,22 +1343,22 @@ end
 ; function foo($arg0) line 2
 bb_bytecode_0:
   implicit CHECK_SAFE_ENV exit(0)
-  %1 = LOAD_TAG R0
-  %2 = GET_TYPE %1
-  STORE_POINTER R3, %2
+  %2 = LOAD_TAG R0
+  %3 = GET_TYPE %2
+  STORE_POINTER R3, %3
   STORE_TAG R3, tstring
-  %9 = CMP_TAG %1, tnumber, eq
+  %10 = CMP_TAG %2, tnumber, eq
   STORE_TAG R2, tboolean
-  STORE_INT R2, %9
+  STORE_INT R2, %10
   JUMP bb_bytecode_2
 bb_bytecode_2:
-  CHECK_TRUTHY tboolean, %9, exit(10)
+  CHECK_TRUTHY tboolean, %10, exit(10)
   JUMP bb_5
 bb_5:
-  CHECK_TAG %1, tnumber, bb_fallback_6
-  %30 = LOAD_DOUBLE R0
-  %31 = ADD_NUM %30, %30
-  STORE_DOUBLE R1, %31
+  CHECK_TAG %2, tnumber, bb_fallback_6
+  %32 = LOAD_DOUBLE R0
+  %33 = ADD_NUM %32, %32
+  STORE_DOUBLE R1, %33
   STORE_TAG R1, tnumber
   JUMP bb_7
 bb_7:
@@ -1679,24 +1824,24 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %9 = LOAD_TVALUE R0, 0i, tvector
-  %10 = DOT_VEC %9, %9
-  %11 = SQRT_FLOAT %10
-  %12 = DIV_FLOAT 1, %11
-  %13 = FLOAT_TO_VEC %12
-  %14 = MUL_VEC %9, %13
-  %21 = LOAD_TVALUE R1, 0i, tvector
-  %22 = DOT_VEC %21, %21
-  %23 = SQRT_FLOAT %22
-  %24 = FLOAT_TO_NUM %23
-  %35 = DOT_VEC %9, %21
-  %36 = FLOAT_TO_NUM %35
-  %46 = ADD_NUM %24, %36
-  %55 = NUM_TO_FLOAT %46
-  %56 = FLOAT_TO_VEC %55
-  %57 = MUL_VEC %14, %56
-  %58 = TAG_VECTOR %57
-  STORE_TVALUE R2, %58
+  %10 = LOAD_TVALUE R0, 0i, tvector
+  %11 = DOT_VEC %10, %10
+  %12 = SQRT_FLOAT %11
+  %13 = DIV_FLOAT 1, %12
+  %14 = FLOAT_TO_VEC %13
+  %15 = MUL_VEC %10, %14
+  %23 = LOAD_TVALUE R1, 0i, tvector
+  %24 = DOT_VEC %23, %23
+  %25 = SQRT_FLOAT %24
+  %26 = FLOAT_TO_NUM %25
+  %39 = DOT_VEC %10, %23
+  %40 = FLOAT_TO_NUM %39
+  %50 = ADD_NUM %26, %40
+  %59 = NUM_TO_FLOAT %50
+  %60 = FLOAT_TO_VEC %59
+  %61 = MUL_VEC %15, %60
+  %62 = TAG_VECTOR %61
+  STORE_TVALUE R2, %62
   INTERRUPT 19u
   RETURN R2, 1i
 )"
@@ -2007,12 +2152,12 @@ bb_bytecode_2:
   implicit CHECK_SAFE_ENV exit(2)
   %14 = LOAD_DOUBLE R0
   %16 = SUB_NUM %14, R1
-  %23 = ABS_NUM %16
-  STORE_DOUBLE R4, %23
+  %24 = ABS_NUM %16
+  STORE_DOUBLE R4, %24
   STORE_TAG R4, tnumber
   CHECK_TAG R2, tnumber, bb_fallback_9
-  %32 = LOAD_DOUBLE R2
-  JUMP_CMP_NUM %23, %32, le, bb_bytecode_3, bb_8
+  %33 = LOAD_DOUBLE R2
+  JUMP_CMP_NUM %24, %33, le, bb_bytecode_3, bb_8
 bb_8:
   STORE_INT R3, 0i
   STORE_TAG R3, tboolean
@@ -2885,56 +3030,56 @@ bb_bytecode_1:
   STORE_TVALUE R3, %11
   JUMP bb_linear_34
 bb_linear_34:
-  %248 = GET_SLOT_NODE_ADDR %8, 2u, K1 ('h')
-  CHECK_SLOT_MATCH %248, K1 ('h'), bb_fallback_5
-  %250 = LOAD_TVALUE %248, 0i
-  STORE_TVALUE R4, %250
+  %252 = GET_SLOT_NODE_ADDR %8, 2u, K1 ('h')
+  CHECK_SLOT_MATCH %252, K1 ('h'), bb_fallback_5
+  %254 = LOAD_TVALUE %252, 0i
+  STORE_TVALUE R4, %254
   CHECK_SAFE_ENV exit(4)
   CHECK_TAG R3, tnumber, exit(6)
   CHECK_TAG R4, tnumber, exit(6)
-  %258 = LOAD_DOUBLE R3
-  %259 = LOAD_DOUBLE R4
-  %260 = NUM_TO_FLOAT %258
-  %261 = NUM_TO_FLOAT %259
-  STORE_VECTOR R2, %260, %261, 0
+  %264 = LOAD_DOUBLE R3
+  %265 = LOAD_DOUBLE R4
+  %266 = NUM_TO_FLOAT %264
+  %267 = NUM_TO_FLOAT %265
+  STORE_VECTOR R2, %266, %267, 0
   STORE_TAG R2, tvector
-  %265 = LOAD_TVALUE R1, 0i, tvector
-  %266 = LOAD_TVALUE R2, 0i, tvector
-  %267 = MUL_VEC %265, %266
-  %270 = LOAD_TVALUE K5 (0.5, 0.5, 0), 0i, tvector
-  %272 = SUB_VEC %267, %270
-  %275 = FLOOR_VEC %272
-  %279 = CEIL_VEC %272
-  %283 = SUB_VEC %272, %275
-  %284 = TAG_VECTOR %283
-  STORE_TVALUE R4, %284
-  %286 = EXTRACT_VEC %275, 0i
-  %287 = FLOAT_TO_NUM %286
+  %271 = LOAD_TVALUE R1, 0i, tvector
+  %272 = LOAD_TVALUE R2, 0i, tvector
+  %273 = MUL_VEC %271, %272
+  %276 = LOAD_TVALUE K5 (0.5, 0.5, 0), 0i, tvector
+  %278 = SUB_VEC %273, %276
+  %282 = FLOOR_VEC %278
+  %287 = CEIL_VEC %278
+  %291 = SUB_VEC %278, %282
+  %292 = TAG_VECTOR %291
+  STORE_TVALUE R4, %292
+  %294 = EXTRACT_VEC %282, 0i
+  %295 = FLOAT_TO_NUM %294
   STORE_TVALUE R7, %11
-  %300 = MOD_NUM %287, %258
-  STORE_DOUBLE R5, %300
+  %308 = MOD_NUM %295, %264
+  STORE_DOUBLE R5, %308
   STORE_TAG R5, tnumber
-  %304 = EXTRACT_VEC %279, 0i
-  %305 = FLOAT_TO_NUM %304
-  STORE_DOUBLE R7, %305
+  %312 = EXTRACT_VEC %287, 0i
+  %313 = FLOAT_TO_NUM %312
+  STORE_DOUBLE R7, %313
   STORE_TVALUE R8, %11
-  %318 = MOD_NUM %305, %258
-  STORE_SPLIT_TVALUE R6, tnumber, %318
-  %322 = EXTRACT_VEC %275, 1i
-  %323 = FLOAT_TO_NUM %322
-  STORE_TVALUE R10, %250
-  %336 = MOD_NUM %323, %259
-  STORE_DOUBLE R8, %336
+  %326 = MOD_NUM %313, %264
+  STORE_SPLIT_TVALUE R6, tnumber, %326
+  %330 = EXTRACT_VEC %282, 1i
+  %331 = FLOAT_TO_NUM %330
+  STORE_TVALUE R10, %254
+  %344 = MOD_NUM %331, %265
+  STORE_DOUBLE R8, %344
   STORE_TVALUE R9, %11
-  %352 = MUL_NUM %336, %258
-  STORE_DOUBLE R7, %352
-  %356 = EXTRACT_VEC %279, 1i
-  %357 = FLOAT_TO_NUM %356
-  STORE_DOUBLE R10, %357
-  %370 = MOD_NUM %357, %259
-  STORE_DOUBLE R9, %370
-  %386 = MUL_NUM %370, %258
-  STORE_DOUBLE R8, %386
+  %360 = MUL_NUM %344, %264
+  STORE_DOUBLE R7, %360
+  %364 = EXTRACT_VEC %287, 1i
+  %365 = FLOAT_TO_NUM %364
+  STORE_DOUBLE R10, %365
+  %378 = MOD_NUM %365, %265
+  STORE_DOUBLE R9, %378
+  %394 = MUL_NUM %378, %264
+  STORE_DOUBLE R8, %394
   INTERRUPT 49u
   RETURN R4, 5i
 )"
@@ -3364,25 +3509,25 @@ bb_bytecode_0:
   implicit CHECK_SAFE_ENV exit(0)
   CHECK_TAG R0, tnumber, bb_exit_4
    ; exit sync: R5, R4, {}
-  %11 = LOAD_DOUBLE R0
-  %14 = NUM_TO_FLOAT %11
-  STORE_VECTOR R2, %14, 2, 3
+  %14 = LOAD_DOUBLE R0
+  %17 = NUM_TO_FLOAT %14
+  STORE_VECTOR R2, %17, 2, 3
   STORE_TAG R2, tvector
   JUMP_IF_FALSY R1, bb_bytecode_1, bb_3
 bb_3:
-  %23 = LOAD_FLOAT R2, 0i
-  %24 = FLOAT_TO_NUM %23
-  %29 = LOAD_FLOAT R2, 4i
-  %30 = FLOAT_TO_NUM %29
-  %39 = ADD_NUM %24, %30
-  STORE_DOUBLE R3, %39
+  %26 = LOAD_FLOAT R2, 0i
+  %27 = FLOAT_TO_NUM %26
+  %32 = LOAD_FLOAT R2, 4i
+  %33 = FLOAT_TO_NUM %32
+  %42 = ADD_NUM %27, %33
+  STORE_DOUBLE R3, %42
   STORE_TAG R3, tnumber
   INTERRUPT 14u
   RETURN R3, 1i
 bb_bytecode_1:
-  %46 = LOAD_FLOAT R2, 8i
-  %47 = FLOAT_TO_NUM %46
-  STORE_DOUBLE R3, %47
+  %49 = LOAD_FLOAT R2, 8i
+  %50 = FLOAT_TO_NUM %49
+  STORE_DOUBLE R3, %50
   STORE_TAG R3, tnumber
   INTERRUPT 17u
   RETURN R3, 1i
@@ -3419,34 +3564,34 @@ bb_bytecode_0:
   implicit CHECK_SAFE_ENV exit(0)
   CHECK_TAG R0, tnumber, bb_exit_4
    ; exit sync: R5, R4, {}
-  %11 = LOAD_DOUBLE R0
-  %14 = NUM_TO_FLOAT %11
-  STORE_VECTOR R2, %14, 2, 3
+  %14 = LOAD_DOUBLE R0
+  %17 = NUM_TO_FLOAT %14
+  STORE_VECTOR R2, %17, 2, 3
   STORE_TAG R2, tvector
-  %20 = LOAD_TVALUE R2, 0i, tvector
-  SET_UPVALUE U0, %20, tvector
+  %23 = LOAD_TVALUE R2, 0i, tvector
+  SET_UPVALUE U0, %23, tvector
   JUMP_IF_FALSY R1, bb_bytecode_1, bb_3
 bb_3:
-  %23 = GET_UPVALUE U0
-  STORE_TVALUE R3, %23
+  %26 = GET_UPVALUE U0
+  STORE_TVALUE R3, %26
   CHECK_TAG R3, tvector, exit(11)
-  %27 = EXTRACT_VEC %23, 0i
-  %28 = FLOAT_TO_NUM %27
-  STORE_TVALUE R4, %23
-  %35 = EXTRACT_VEC %23, 1i
-  %36 = FLOAT_TO_NUM %35
-  %45 = ADD_NUM %28, %36
-  STORE_DOUBLE R2, %45
+  %30 = EXTRACT_VEC %26, 0i
+  %31 = FLOAT_TO_NUM %30
+  STORE_TVALUE R4, %26
+  %38 = EXTRACT_VEC %26, 1i
+  %39 = FLOAT_TO_NUM %38
+  %48 = ADD_NUM %31, %39
+  STORE_DOUBLE R2, %48
   STORE_TAG R2, tnumber
   INTERRUPT 17u
   RETURN R2, 1i
 bb_bytecode_1:
-  %50 = GET_UPVALUE U0
-  STORE_TVALUE R2, %50
+  %53 = GET_UPVALUE U0
+  STORE_TVALUE R2, %53
   CHECK_TAG R2, tvector, exit(19)
-  %54 = EXTRACT_VEC %50, 2i
-  %55 = FLOAT_TO_NUM %54
-  STORE_DOUBLE R2, %55
+  %57 = EXTRACT_VEC %53, 2i
+  %58 = FLOAT_TO_NUM %57
+  STORE_DOUBLE R2, %58
   STORE_TAG R2, tnumber
   INTERRUPT 21u
   RETURN R2, 1i
@@ -3550,13 +3695,13 @@ bb_bytecode_0:
   implicit CHECK_SAFE_ENV exit(0)
   CHECK_TAG R1, tnumber, bb_exit_2
    ; exit sync: R5, R3, {}
-  %12 = LOAD_DOUBLE R1
-  %15 = NUM_TO_FLOAT %12
-  STORE_VECTOR R2, 1, %15, 3
+  %15 = LOAD_DOUBLE R1
+  %18 = NUM_TO_FLOAT %15
+  STORE_VECTOR R2, 1, %18, 3
   STORE_TAG R2, tvector
-  %25 = FLOAT_TO_NUM %15
-  %40 = ADD_NUM %25, 3
-  STORE_DOUBLE R2, %40
+  %28 = FLOAT_TO_NUM %18
+  %43 = ADD_NUM %28, 3
+  STORE_DOUBLE R2, %43
   STORE_TAG R2, tnumber
   INTERRUPT 14u
   RETURN R2, 1i
@@ -4634,9 +4779,9 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %7 = LOAD_DOUBLE R0
-  %8 = CMP_SPLIT_TVALUE tnumber, tnumber, %7, %7, not_eq
-  STORE_INT R1, %8
+  %8 = LOAD_DOUBLE R0
+  %9 = CMP_SPLIT_TVALUE tnumber, tnumber, %8, %8, not_eq
+  STORE_INT R1, %9
   STORE_TAG R1, tboolean
   INTERRUPT 5u
   RETURN R1, 1i
@@ -4661,11 +4806,11 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %7 = LOAD_DOUBLE R0
-  %8 = NUM_TO_UINT %7
-  %10 = BITAND_UINT %8, 31i
-  %11 = CMP_INT %10, 0i, not_eq
-  STORE_INT R1, %11
+  %8 = LOAD_DOUBLE R0
+  %9 = NUM_TO_UINT %8
+  %11 = BITAND_UINT %9, 31i
+  %12 = CMP_INT %11, 0i, not_eq
+  STORE_INT R1, %12
   STORE_TAG R1, tboolean
   INTERRUPT 7u
   RETURN R1, 1i
@@ -4699,28 +4844,28 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %9 = LOAD_DOUBLE R0
-  %10 = NUM_TO_UINT %9
-  %12 = BITAND_UINT %10, 4194303i
-  %20 = LOAD_DOUBLE R1
-  %21 = NUM_TO_UINT %20
-  %23 = BITAND_UINT %21, 4194303i
-  %33 = BITRSHIFT_UINT %10, 22i
-  %43 = BITRSHIFT_UINT %21, 22i
-  %79 = BITAND_UINT %33, -1047553i
-  %80 = BITAND_UINT %43, 1023i
-  %81 = BITLSHIFT_UINT %80, 10i
-  %82 = BITOR_UINT %79, %81
-  %97 = UINT_TO_FLOAT %12
-  %98 = UINT_TO_FLOAT %23
-  %99 = UINT_TO_FLOAT %82
-  STORE_VECTOR R5, %97, %98, %99, tvector
-  %103 = LOAD_TVALUE R5, 0i, tvector
-  STORE_TVALUE R6, %103
-  %108 = FLOAT_TO_NUM %97
-  %114 = FLOAT_TO_NUM %98
-  %123 = ADD_NUM %108, %114
-  STORE_SPLIT_TVALUE R7, tnumber, %123
+  %10 = LOAD_DOUBLE R0
+  %11 = NUM_TO_UINT %10
+  %13 = BITAND_UINT %11, 4194303i
+  %22 = LOAD_DOUBLE R1
+  %23 = NUM_TO_UINT %22
+  %25 = BITAND_UINT %23, 4194303i
+  %36 = BITRSHIFT_UINT %11, 22i
+  %47 = BITRSHIFT_UINT %23, 22i
+  %84 = BITAND_UINT %36, -1047553i
+  %85 = BITAND_UINT %47, 1023i
+  %86 = BITLSHIFT_UINT %85, 10i
+  %87 = BITOR_UINT %84, %86
+  %105 = UINT_TO_FLOAT %13
+  %106 = UINT_TO_FLOAT %25
+  %107 = UINT_TO_FLOAT %87
+  STORE_VECTOR R5, %105, %106, %107, tvector
+  %111 = LOAD_TVALUE R5, 0i, tvector
+  STORE_TVALUE R6, %111
+  %116 = FLOAT_TO_NUM %105
+  %122 = FLOAT_TO_NUM %106
+  %131 = ADD_NUM %116, %122
+  STORE_SPLIT_TVALUE R7, tnumber, %131
   INTERRUPT 48u
   RETURN R6, 2i
 )"
@@ -4745,19 +4890,19 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %13 = LOAD_DOUBLE R0
-  %14 = LOAD_DOUBLE R1
-  %15 = NUM_TO_UINT %13
-  %16 = NUM_TO_INT %14
-  %21 = ADD_INT %16, 4i
-  CHECK_CMP_INT %16, 32i, u_le, bb_exit_4
+  %16 = LOAD_DOUBLE R0
+  %17 = LOAD_DOUBLE R1
+  %18 = NUM_TO_UINT %16
+  %19 = NUM_TO_INT %17
+  %24 = ADD_INT %19, 4i
+  CHECK_CMP_INT %19, 32i, u_le, bb_exit_4
    ; exit sync: R5, {}
-  CHECK_CMP_INT %21, 32i, le, bb_exit_5
+  CHECK_CMP_INT %24, 32i, le, bb_exit_5
    ; exit sync: R5, {}
-  %29 = BITRSHIFT_UINT %15, %16
-  %30 = BITAND_UINT %29, 15i
-  %31 = UINT_TO_NUM %30
-  STORE_DOUBLE R2, %31
+  %32 = BITRSHIFT_UINT %18, %19
+  %33 = BITAND_UINT %32, 15i
+  %34 = UINT_TO_NUM %33
+  STORE_DOUBLE R2, %34
   STORE_TAG R2, tnumber
   INTERRUPT 8u
   RETURN R2, 1i
@@ -4784,18 +4929,18 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %11 = LOAD_DOUBLE R0
-  %12 = NUM_TO_UINT %11
-  %13 = UINT_TO_NUM %12
-  %20 = LOAD_DOUBLE R1
-  %21 = NUM_TO_UINT %20
-  %22 = UINT_TO_NUM %21
-  %32 = ADD_NUM %13, %22
-  %38 = LOAD_DOUBLE R2
-  %39 = NUM_TO_UINT %38
-  %40 = UINT_TO_NUM %39
-  %50 = ADD_NUM %32, %40
-  STORE_DOUBLE R3, %50
+  %12 = LOAD_DOUBLE R0
+  %13 = NUM_TO_UINT %12
+  %14 = UINT_TO_NUM %13
+  %22 = LOAD_DOUBLE R1
+  %23 = NUM_TO_UINT %22
+  %24 = UINT_TO_NUM %23
+  %34 = ADD_NUM %14, %24
+  %41 = LOAD_DOUBLE R2
+  %42 = NUM_TO_UINT %41
+  %43 = UINT_TO_NUM %42
+  %53 = ADD_NUM %34, %43
+  STORE_DOUBLE R3, %53
   STORE_TAG R3, tnumber
   INTERRUPT 17u
   RETURN R3, 1i
@@ -4820,10 +4965,10 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %7 = LOAD_DOUBLE R0
-  %8 = NUM_TO_UINT %7
-  %9 = CMP_INT %8, 0i, not_eq
-  STORE_INT R1, %9
+  %8 = LOAD_DOUBLE R0
+  %9 = NUM_TO_UINT %8
+  %10 = CMP_INT %9, 0i, not_eq
+  STORE_INT R1, %10
   STORE_TAG R1, tboolean
   INTERRUPT 5u
   RETURN R1, 1i
@@ -4921,8 +5066,8 @@ bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
   %8 = LOAD_FLOAT R0, 0i
   %20 = LOAD_FLOAT R0, 8i
-  %42 = LOAD_FLOAT R1, 4i
-  STORE_VECTOR R4, %20, %42, %8, tvector
+  %43 = LOAD_FLOAT R1, 4i
+  STORE_VECTOR R4, %20, %43, %8, tvector
   INTERRUPT 30u
   RETURN R4, 1i
 )"
@@ -5027,9 +5172,9 @@ bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
   %6 = LOAD_DOUBLE R0
   %7 = ADD_NUM %6, %6
-  %17 = NUM_TO_FLOAT %6
-  %18 = NUM_TO_FLOAT %7
-  STORE_VECTOR R1, %17, %18, 0
+  %19 = NUM_TO_FLOAT %6
+  %20 = NUM_TO_FLOAT %7
+  STORE_VECTOR R1, %19, %20, 0
   STORE_TAG R1, tvector
   INTERRUPT 7u
   RETURN R1, 1i
@@ -5110,26 +5255,26 @@ end
 ; function foo($arg0, $arg1) line 2
 bb_bytecode_0:
   implicit CHECK_SAFE_ENV exit(0)
-  %1 = LOAD_TAG R1
-  %2 = GET_TYPE %1
-  STORE_POINTER R2, %2
+  %2 = LOAD_TAG R1
+  %3 = GET_TYPE %2
+  STORE_POINTER R2, %3
   STORE_TAG R2, tstring
-  %6 = LOAD_TAG R0
-  %7 = LOAD_INT R0
-  %8 = NOT_ANY %6, %7
-  STORE_INT R4, %8
+  %7 = LOAD_TAG R0
+  %8 = LOAD_INT R0
+  %9 = NOT_ANY %7, %8
+  STORE_INT R4, %9
   STORE_TAG R4, tboolean
   SET_SAVEDPC 7u
-  %12 = CMP_ANY R4, R1, eq
-  %13 = SUB_INT 1i, %12
-  STORE_INT R3, %13
+  %13 = CMP_ANY R4, R1, eq
+  %14 = SUB_INT 1i, %13
+  STORE_INT R3, %14
   STORE_TAG R3, tboolean
   JUMP bb_bytecode_2
 bb_bytecode_2:
   implicit CHECK_SAFE_ENV exit(10)
-  %21 = LOAD_TAG R1
-  %22 = GET_TYPE %21
-  STORE_POINTER R4, %22
+  %23 = LOAD_TAG R1
+  %24 = GET_TYPE %23
+  STORE_POINTER R4, %24
   STORE_TAG R4, tstring
   INTERRUPT 15u
   RETURN R2, 3i
@@ -5159,15 +5304,15 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %15 = LOAD_DOUBLE R0
-  %16 = LOAD_DOUBLE R1
-  %18 = NUM_TO_FLOAT %15
-  %19 = NUM_TO_FLOAT %16
-  %27 = FLOAT_TO_NUM %18
-  %33 = FLOAT_TO_NUM %19
-  %42 = ADD_NUM %27, %33
-  %57 = ADD_NUM %42, 0
-  STORE_DOUBLE R3, %57
+  %18 = LOAD_DOUBLE R0
+  %19 = LOAD_DOUBLE R1
+  %21 = NUM_TO_FLOAT %18
+  %22 = NUM_TO_FLOAT %19
+  %30 = FLOAT_TO_NUM %21
+  %36 = FLOAT_TO_NUM %22
+  %45 = ADD_NUM %30, %36
+  %60 = ADD_NUM %45, 0
+  STORE_DOUBLE R3, %60
   STORE_TAG R3, tnumber
   INTERRUPT 16u
   RETURN R3, 1i
@@ -5273,22 +5418,22 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %11 = LOAD_POINTER R0
-  %12 = LOAD_DOUBLE R1
-  %13 = NUM_TO_INT %12
-  CHECK_BUFFER_LEN %11, %13, 0i, 12i, %12, exit(2)
-  %15 = LOAD_BUFFER_DATA %11
-  %16 = BUFFER_READI32 %15, %13, tbuffer
-  %17 = INT_TO_NUM %16
-  %34 = ADD_INT %13, 4i
-  %37 = BUFFER_READI32 %15, %34, tbuffer
-  %38 = INT_TO_NUM %37
-  %48 = ADD_NUM %17, %38
-  %64 = ADD_INT %13, 8i
-  %67 = BUFFER_READI32 %15, %64, tbuffer
-  %68 = INT_TO_NUM %67
-  %78 = ADD_NUM %48, %68
-  STORE_DOUBLE R2, %78
+  %13 = LOAD_POINTER R0
+  %14 = LOAD_DOUBLE R1
+  %15 = NUM_TO_INT %14
+  CHECK_BUFFER_LEN %13, %15, 0i, 12i, %14, exit(2)
+  %17 = LOAD_BUFFER_DATA %13
+  %18 = BUFFER_READI32 %17, %15, tbuffer
+  %19 = INT_TO_NUM %18
+  %38 = ADD_INT %15, 4i
+  %41 = BUFFER_READI32 %17, %38, tbuffer
+  %42 = INT_TO_NUM %41
+  %52 = ADD_NUM %19, %42
+  %70 = ADD_INT %15, 8i
+  %73 = BUFFER_READI32 %17, %70, tbuffer
+  %74 = INT_TO_NUM %73
+  %84 = ADD_NUM %52, %74
+  STORE_DOUBLE R2, %84
   STORE_TAG R2, tnumber
   INTERRUPT 23u
   RETURN R2, 1i
@@ -5316,22 +5461,22 @@ bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
   %8 = LOAD_DOUBLE R1
   %9 = ADD_NUM %8, 8
-  %17 = LOAD_POINTER R0
-  %19 = NUM_TO_INT %9
-  CHECK_BUFFER_LEN %17, %19, -8i, 4i, %8, bb_exit_6
+  %19 = LOAD_POINTER R0
+  %21 = NUM_TO_INT %9
+  CHECK_BUFFER_LEN %19, %21, -8i, 4i, %8, bb_exit_6
    ; exit sync: R6, {%9}
-  %21 = LOAD_BUFFER_DATA %17
-  %22 = BUFFER_READI32 %21, %19, tbuffer
-  %23 = INT_TO_NUM %22
-  %40 = ADD_INT %19, -4i
-  %43 = BUFFER_READI32 %21, %40, tbuffer
-  %44 = INT_TO_NUM %43
-  %54 = ADD_NUM %23, %44
-  %70 = ADD_INT %19, -8i
-  %73 = BUFFER_READI32 %21, %70, tbuffer
-  %74 = INT_TO_NUM %73
-  %84 = ADD_NUM %54, %74
-  STORE_DOUBLE R2, %84
+  %23 = LOAD_BUFFER_DATA %19
+  %24 = BUFFER_READI32 %23, %21, tbuffer
+  %25 = INT_TO_NUM %24
+  %44 = ADD_INT %21, -4i
+  %47 = BUFFER_READI32 %23, %44, tbuffer
+  %48 = INT_TO_NUM %47
+  %58 = ADD_NUM %25, %48
+  %76 = ADD_INT %21, -8i
+  %79 = BUFFER_READI32 %23, %76, tbuffer
+  %80 = INT_TO_NUM %79
+  %90 = ADD_NUM %58, %80
+  STORE_DOUBLE R2, %90
   STORE_TAG R2, tnumber
   INTERRUPT 23u
   RETURN R2, 1i
@@ -5359,29 +5504,29 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %13 = LOAD_POINTER R0
-  %14 = LOAD_DOUBLE R2
-  %15 = NUM_TO_INT %14
-  CHECK_BUFFER_LEN %13, %15, 0i, 4i, undef, exit(2)
-  %17 = LOAD_BUFFER_DATA %13
-  %18 = BUFFER_READI32 %17, %15, tbuffer
-  %19 = INT_TO_NUM %18
-  %34 = LOAD_POINTER R1
-  %36 = NUM_TO_INT %19
-  CHECK_BUFFER_LEN %34, %36, 0i, 12i, %19, bb_exit_7
-   ; exit sync: R8, R3, {%19}
-  %38 = LOAD_BUFFER_DATA %34
-  %39 = BUFFER_READF32 %38, %36, tbuffer
-  %40 = FLOAT_TO_NUM %39
-  %57 = ADD_INT %36, 4i
-  %60 = BUFFER_READF32 %38, %57, tbuffer
-  %61 = FLOAT_TO_NUM %60
-  %71 = MUL_NUM %40, %61
-  %87 = ADD_INT %36, 8i
-  %90 = BUFFER_READF32 %38, %87, tbuffer
-  %91 = FLOAT_TO_NUM %90
-  %101 = MUL_NUM %71, %91
-  STORE_DOUBLE R4, %101
+  %15 = LOAD_POINTER R0
+  %16 = LOAD_DOUBLE R2
+  %17 = NUM_TO_INT %16
+  CHECK_BUFFER_LEN %15, %17, 0i, 4i, undef, exit(2)
+  %19 = LOAD_BUFFER_DATA %15
+  %20 = BUFFER_READI32 %19, %17, tbuffer
+  %21 = INT_TO_NUM %20
+  %38 = LOAD_POINTER R1
+  %40 = NUM_TO_INT %21
+  CHECK_BUFFER_LEN %38, %40, 0i, 12i, %21, bb_exit_7
+   ; exit sync: R8, R3, {%21}
+  %42 = LOAD_BUFFER_DATA %38
+  %43 = BUFFER_READF32 %42, %40, tbuffer
+  %44 = FLOAT_TO_NUM %43
+  %63 = ADD_INT %40, 4i
+  %66 = BUFFER_READF32 %42, %63, tbuffer
+  %67 = FLOAT_TO_NUM %66
+  %77 = MUL_NUM %44, %67
+  %95 = ADD_INT %40, 8i
+  %98 = BUFFER_READF32 %42, %95, tbuffer
+  %99 = FLOAT_TO_NUM %98
+  %109 = MUL_NUM %77, %99
+  STORE_DOUBLE R4, %109
   STORE_TAG R4, tnumber
   INTERRUPT 30u
   RETURN R4, 1i
@@ -5440,31 +5585,31 @@ bb_bytecode_2:
   implicit CHECK_SAFE_ENV exit(10)
   INTERRUPT 10u
   CHECK_TAG R5, tnumber, exit(12)
-  %42 = LOAD_POINTER R0
-  %43 = LOAD_DOUBLE R5
-  %44 = NUM_TO_INT %43
-  CHECK_BUFFER_LEN %42, %44, 0i, 12i, %43, exit(12)
-  %46 = LOAD_BUFFER_DATA %42
-  %47 = BUFFER_READF32 %46, %44, tbuffer
-  %48 = FLOAT_TO_NUM %47
-  %65 = ADD_INT %44, 4i
-  %68 = BUFFER_READF32 %46, %65, tbuffer
-  %69 = FLOAT_TO_NUM %68
-  %79 = MUL_NUM %48, %69
-  %95 = ADD_INT %44, 8i
-  %98 = BUFFER_READF32 %46, %95, tbuffer
-  %99 = FLOAT_TO_NUM %98
-  %109 = MUL_NUM %79, %99
+  %44 = LOAD_POINTER R0
+  %45 = LOAD_DOUBLE R5
+  %46 = NUM_TO_INT %45
+  CHECK_BUFFER_LEN %44, %46, 0i, 12i, %45, exit(12)
+  %48 = LOAD_BUFFER_DATA %44
+  %49 = BUFFER_READF32 %48, %46, tbuffer
+  %50 = FLOAT_TO_NUM %49
+  %69 = ADD_INT %46, 4i
+  %72 = BUFFER_READF32 %48, %69, tbuffer
+  %73 = FLOAT_TO_NUM %72
+  %83 = MUL_NUM %50, %73
+  %101 = ADD_INT %46, 8i
+  %104 = BUFFER_READF32 %48, %101, tbuffer
+  %105 = FLOAT_TO_NUM %104
+  %115 = MUL_NUM %83, %105
   CHECK_TAG R2, tnumber, bb_exit_10
-   ; exit sync: R8, R7, R6, {%99, %79, %109}
-  %116 = LOAD_DOUBLE R2
-  %118 = ADD_NUM %116, %109
-  STORE_DOUBLE R2, %118
+   ; exit sync: R8, R7, R6, {%105, %83, %115}
+  %122 = LOAD_DOUBLE R2
+  %124 = ADD_NUM %122, %115
+  STORE_DOUBLE R2, %124
   CHECK_GC
-  %121 = LOAD_DOUBLE R3
-  %123 = ADD_NUM %43, 12
-  STORE_DOUBLE R5, %123
-  JUMP_CMP_NUM %123, %121, le, bb_bytecode_2, bb_bytecode_3
+  %127 = LOAD_DOUBLE R3
+  %129 = ADD_NUM %45, 12
+  STORE_DOUBLE R5, %129
+  JUMP_CMP_NUM %129, %127, le, bb_bytecode_2, bb_bytecode_3
 bb_bytecode_3:
   INTERRUPT 35u
   RETURN R2, 1i
@@ -5500,27 +5645,27 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %19 = LOAD_POINTER R0
-  %20 = LOAD_DOUBLE R1
-  %21 = NUM_TO_INT %20
-  CHECK_BUFFER_LEN %19, %21, 0i, 12i, %20, exit(2)
-  CHECK_BUFFER_MUTABLE %19, exit(2)
-  %24 = LOAD_BUFFER_DATA %19
-  %25 = LOAD_DOUBLE R2
-  %26 = NUM_TO_UINT %25
-  BUFFER_WRITEI32 %24, %21, %26, tbuffer
-  %32 = ADD_NUM %20, 4
-  %43 = ADD_INT %21, 4i
-  %47 = LOAD_DOUBLE R3
-  %48 = NUM_TO_UINT %47
-  BUFFER_WRITEI32 %24, %43, %48, tbuffer
-  %54 = ADD_NUM %32, 4
-  %65 = ADD_INT %21, 8i
-  %69 = LOAD_DOUBLE R4
-  %70 = NUM_TO_UINT %69
-  BUFFER_WRITEI32 %24, %65, %70, tbuffer
-  %76 = ADD_NUM %54, 4
-  STORE_DOUBLE R1, %76
+  %22 = LOAD_POINTER R0
+  %23 = LOAD_DOUBLE R1
+  %24 = NUM_TO_INT %23
+  CHECK_BUFFER_LEN %22, %24, 0i, 12i, %23, exit(2)
+  CHECK_BUFFER_MUTABLE %22, exit(2)
+  %27 = LOAD_BUFFER_DATA %22
+  %28 = LOAD_DOUBLE R2
+  %29 = NUM_TO_UINT %28
+  BUFFER_WRITEI32 %27, %24, %29, tbuffer
+  %35 = ADD_NUM %23, 4
+  %49 = ADD_INT %24, 4i
+  %53 = LOAD_DOUBLE R3
+  %54 = NUM_TO_UINT %53
+  BUFFER_WRITEI32 %27, %49, %54, tbuffer
+  %60 = ADD_NUM %35, 4
+  %74 = ADD_INT %24, 8i
+  %78 = LOAD_DOUBLE R4
+  %79 = NUM_TO_UINT %78
+  BUFFER_WRITEI32 %27, %74, %79, tbuffer
+  %85 = ADD_NUM %60, 4
+  STORE_DOUBLE R1, %85
   INTERRUPT 27u
   RETURN R1, 1i
 )"
@@ -5547,22 +5692,22 @@ bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
   %8 = LOAD_DOUBLE R1
   %9 = SUB_NUM %8, 8
-  %17 = LOAD_POINTER R0
-  %19 = NUM_TO_INT %9
-  CHECK_BUFFER_LEN %17, %19, 0i, 12i, %8, bb_exit_6
+  %19 = LOAD_POINTER R0
+  %21 = NUM_TO_INT %9
+  CHECK_BUFFER_LEN %19, %21, 0i, 12i, %8, bb_exit_6
    ; exit sync: R6, {%9}
-  %21 = LOAD_BUFFER_DATA %17
-  %22 = BUFFER_READI32 %21, %19, tbuffer
-  %23 = INT_TO_NUM %22
-  %40 = ADD_INT %19, 4i
-  %43 = BUFFER_READI32 %21, %40, tbuffer
-  %44 = INT_TO_NUM %43
-  %54 = ADD_NUM %23, %44
-  %70 = ADD_INT %19, 8i
-  %73 = BUFFER_READI32 %21, %70, tbuffer
-  %74 = INT_TO_NUM %73
-  %84 = ADD_NUM %54, %74
-  STORE_DOUBLE R2, %84
+  %23 = LOAD_BUFFER_DATA %19
+  %24 = BUFFER_READI32 %23, %21, tbuffer
+  %25 = INT_TO_NUM %24
+  %44 = ADD_INT %21, 4i
+  %47 = BUFFER_READI32 %23, %44, tbuffer
+  %48 = INT_TO_NUM %47
+  %58 = ADD_NUM %25, %48
+  %76 = ADD_INT %21, 8i
+  %79 = BUFFER_READI32 %23, %76, tbuffer
+  %80 = INT_TO_NUM %79
+  %90 = ADD_NUM %58, %80
+  STORE_DOUBLE R2, %90
   STORE_TAG R2, tnumber
   INTERRUPT 23u
   RETURN R2, 1i
@@ -5588,22 +5733,22 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %11 = LOAD_POINTER R0
-  %12 = LOAD_DOUBLE R1
-  %13 = NUM_TO_INT %12
-  CHECK_BUFFER_LEN %11, %13, -4i, 8i, %12, exit(2)
-  %15 = LOAD_BUFFER_DATA %11
-  %16 = BUFFER_READI32 %15, %13, tbuffer
-  %17 = INT_TO_NUM %16
-  %34 = ADD_INT %13, -4i
-  %37 = BUFFER_READI32 %15, %34, tbuffer
-  %38 = INT_TO_NUM %37
-  %48 = ADD_NUM %17, %38
-  %64 = ADD_INT %13, 4i
-  %67 = BUFFER_READI32 %15, %64, tbuffer
-  %68 = INT_TO_NUM %67
-  %78 = ADD_NUM %48, %68
-  STORE_DOUBLE R2, %78
+  %13 = LOAD_POINTER R0
+  %14 = LOAD_DOUBLE R1
+  %15 = NUM_TO_INT %14
+  CHECK_BUFFER_LEN %13, %15, -4i, 8i, %14, exit(2)
+  %17 = LOAD_BUFFER_DATA %13
+  %18 = BUFFER_READI32 %17, %15, tbuffer
+  %19 = INT_TO_NUM %18
+  %38 = ADD_INT %15, -4i
+  %41 = BUFFER_READI32 %17, %38, tbuffer
+  %42 = INT_TO_NUM %41
+  %52 = ADD_NUM %19, %42
+  %70 = ADD_INT %15, 4i
+  %73 = BUFFER_READI32 %17, %70, tbuffer
+  %74 = INT_TO_NUM %73
+  %84 = ADD_NUM %52, %74
+  STORE_DOUBLE R2, %84
   STORE_TAG R2, tnumber
   INTERRUPT 23u
   RETURN R2, 1i
@@ -5642,36 +5787,36 @@ bb_2:
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
   %10 = LOAD_DOUBLE R0
-  %25 = LOAD_POINTER R1
-  %27 = NUM_TO_INT %10
-  CHECK_BUFFER_LEN %25, %27, 0i, 1i, undef, bb_exit_19
+  %27 = LOAD_POINTER R1
+  %29 = NUM_TO_INT %10
+  CHECK_BUFFER_LEN %27, %29, 0i, 1i, undef, bb_exit_19
    ; exit sync: R8, R5, {%10}
-  %29 = LOAD_BUFFER_DATA %25
-  %30 = BUFFER_READI8 %29, %27, tbuffer
-  CHECK_BUFFER_MUTABLE %25, bb_exit_20
-   ; exit sync: R6, R5, {%30, %10}
-  BUFFER_WRITEI8 %29, %27, %30, tbuffer
-  %74 = BUFFER_READU8 %29, %27, tbuffer
-  BUFFER_WRITEI8 %29, %27, %74, tbuffer
-  %113 = LOAD_POINTER R2
-  CHECK_BUFFER_LEN %113, %27, 0i, 2i, %10, bb_exit_21
+  %31 = LOAD_BUFFER_DATA %27
+  %32 = BUFFER_READI8 %31, %29, tbuffer
+  CHECK_BUFFER_MUTABLE %27, bb_exit_20
+   ; exit sync: R6, R5, {%32, %10}
+  BUFFER_WRITEI8 %31, %29, %32, tbuffer
+  %81 = BUFFER_READU8 %31, %29, tbuffer
+  BUFFER_WRITEI8 %31, %29, %81, tbuffer
+  %125 = LOAD_POINTER R2
+  CHECK_BUFFER_LEN %125, %29, 0i, 2i, %10, bb_exit_21
    ; exit sync: R8, R5, {%10}
-  %117 = LOAD_BUFFER_DATA %113
-  %118 = BUFFER_READI8 %117, %27, tbuffer
-  CHECK_BUFFER_MUTABLE %113, bb_exit_22
-   ; exit sync: R6, R5, {%118, %10}
-  BUFFER_WRITEI8 %117, %27, %118, tbuffer
-  %162 = BUFFER_READU8 %117, %27, tbuffer
-  BUFFER_WRITEI8 %117, %27, %162, tbuffer
-  %203 = ADD_INT %27, 1i
-  %206 = BUFFER_READI8 %117, %203, tbuffer
-  BUFFER_WRITEI8 %117, %203, %206, tbuffer
-  %250 = BUFFER_READU8 %117, %203, tbuffer
-  BUFFER_WRITEI8 %117, %203, %250, tbuffer
-  %294 = BUFFER_READI16 %117, %27, tbuffer
-  BUFFER_WRITEI16 %117, %27, %294, tbuffer
-  %338 = BUFFER_READU16 %117, %27, tbuffer
-  BUFFER_WRITEI16 %117, %27, %338, tbuffer
+  %129 = LOAD_BUFFER_DATA %125
+  %130 = BUFFER_READI8 %129, %29, tbuffer
+  CHECK_BUFFER_MUTABLE %125, bb_exit_22
+   ; exit sync: R6, R5, {%130, %10}
+  BUFFER_WRITEI8 %129, %29, %130, tbuffer
+  %179 = BUFFER_READU8 %129, %29, tbuffer
+  BUFFER_WRITEI8 %129, %29, %179, tbuffer
+  %225 = ADD_INT %29, 1i
+  %228 = BUFFER_READI8 %129, %225, tbuffer
+  BUFFER_WRITEI8 %129, %225, %228, tbuffer
+  %277 = BUFFER_READU8 %129, %225, tbuffer
+  BUFFER_WRITEI8 %129, %225, %277, tbuffer
+  %326 = BUFFER_READI16 %129, %29, tbuffer
+  BUFFER_WRITEI16 %129, %29, %326, tbuffer
+  %375 = BUFFER_READU16 %129, %29, tbuffer
+  BUFFER_WRITEI16 %129, %29, %375, tbuffer
   INTERRUPT 112u
   RETURN R0, 0i
 )"
@@ -5707,36 +5852,36 @@ bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
   %10 = LOAD_DOUBLE R0
   %11 = SUB_NUM %10, 1
-  %25 = LOAD_POINTER R1
-  %27 = NUM_TO_INT %11
-  CHECK_BUFFER_LEN %25, %27, 0i, 1i, undef, bb_exit_19
+  %27 = LOAD_POINTER R1
+  %29 = NUM_TO_INT %11
+  CHECK_BUFFER_LEN %27, %29, 0i, 1i, undef, bb_exit_19
    ; exit sync: R8, R5, {%11}
-  %29 = LOAD_BUFFER_DATA %25
-  %30 = BUFFER_READI8 %29, %27, tbuffer
-  CHECK_BUFFER_MUTABLE %25, bb_exit_20
-   ; exit sync: R6, R5, {%11, %30}
-  BUFFER_WRITEI8 %29, %27, %30, tbuffer
-  %74 = BUFFER_READU8 %29, %27, tbuffer
-  BUFFER_WRITEI8 %29, %27, %74, tbuffer
-  %113 = LOAD_POINTER R2
-  CHECK_BUFFER_LEN %113, %27, 0i, 2i, %10, bb_exit_21
+  %31 = LOAD_BUFFER_DATA %27
+  %32 = BUFFER_READI8 %31, %29, tbuffer
+  CHECK_BUFFER_MUTABLE %27, bb_exit_20
+   ; exit sync: R6, R5, {%11, %32}
+  BUFFER_WRITEI8 %31, %29, %32, tbuffer
+  %81 = BUFFER_READU8 %31, %29, tbuffer
+  BUFFER_WRITEI8 %31, %29, %81, tbuffer
+  %125 = LOAD_POINTER R2
+  CHECK_BUFFER_LEN %125, %29, 0i, 2i, %10, bb_exit_21
    ; exit sync: R8, R5, {%11}
-  %117 = LOAD_BUFFER_DATA %113
-  %118 = BUFFER_READI8 %117, %27, tbuffer
-  CHECK_BUFFER_MUTABLE %113, bb_exit_22
-   ; exit sync: R6, R5, {%11, %118}
-  BUFFER_WRITEI8 %117, %27, %118, tbuffer
-  %162 = BUFFER_READU8 %117, %27, tbuffer
-  BUFFER_WRITEI8 %117, %27, %162, tbuffer
-  %203 = ADD_INT %27, 1i
-  %206 = BUFFER_READI8 %117, %203, tbuffer
-  BUFFER_WRITEI8 %117, %203, %206, tbuffer
-  %250 = BUFFER_READU8 %117, %203, tbuffer
-  BUFFER_WRITEI8 %117, %203, %250, tbuffer
-  %294 = BUFFER_READI16 %117, %27, tbuffer
-  BUFFER_WRITEI16 %117, %27, %294, tbuffer
-  %338 = BUFFER_READU16 %117, %27, tbuffer
-  BUFFER_WRITEI16 %117, %27, %338, tbuffer
+  %129 = LOAD_BUFFER_DATA %125
+  %130 = BUFFER_READI8 %129, %29, tbuffer
+  CHECK_BUFFER_MUTABLE %125, bb_exit_22
+   ; exit sync: R6, R5, {%11, %130}
+  BUFFER_WRITEI8 %129, %29, %130, tbuffer
+  %179 = BUFFER_READU8 %129, %29, tbuffer
+  BUFFER_WRITEI8 %129, %29, %179, tbuffer
+  %225 = ADD_INT %29, 1i
+  %228 = BUFFER_READI8 %129, %225, tbuffer
+  BUFFER_WRITEI8 %129, %225, %228, tbuffer
+  %277 = BUFFER_READU8 %129, %225, tbuffer
+  BUFFER_WRITEI8 %129, %225, %277, tbuffer
+  %326 = BUFFER_READI16 %129, %29, tbuffer
+  BUFFER_WRITEI16 %129, %29, %326, tbuffer
+  %375 = BUFFER_READU16 %129, %29, tbuffer
+  BUFFER_WRITEI16 %129, %29, %375, tbuffer
   INTERRUPT 112u
   RETURN R0, 0i
 )"
@@ -5764,19 +5909,19 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %11 = LOAD_DOUBLE R1
-  %13 = NUM_TO_INT %11
-  %23 = LOAD_POINTER R0
-  CHECK_BUFFER_LEN %23, %13, 0i, 8i, %11, bb_exit_6
-   ; exit sync: R2, {%11, %13}
-  %27 = LOAD_BUFFER_DATA %23
-  %28 = BUFFER_READI32 %27, %13, tbuffer
-  %29 = INT_TO_NUM %28
-  %46 = ADD_INT %13, 4i
-  %49 = BUFFER_READI32 %27, %46, tbuffer
-  %50 = INT_TO_NUM %49
-  %60 = ADD_NUM %29, %50
-  STORE_SPLIT_TVALUE R2, tnumber, %60
+  %13 = LOAD_DOUBLE R1
+  %15 = NUM_TO_INT %13
+  %27 = LOAD_POINTER R0
+  CHECK_BUFFER_LEN %27, %15, 0i, 8i, %13, bb_exit_6
+   ; exit sync: R2, {%13, %15}
+  %31 = LOAD_BUFFER_DATA %27
+  %32 = BUFFER_READI32 %31, %15, tbuffer
+  %33 = INT_TO_NUM %32
+  %52 = ADD_INT %15, 4i
+  %55 = BUFFER_READI32 %31, %52, tbuffer
+  %56 = INT_TO_NUM %55
+  %66 = ADD_NUM %33, %56
+  STORE_SPLIT_TVALUE R2, tnumber, %66
   INTERRUPT 22u
   RETURN R2, 1i
 )"
@@ -5803,22 +5948,22 @@ bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
   %8 = LOAD_DOUBLE R1
   %9 = MUL_NUM %8, 4
-  %17 = LOAD_POINTER R0
-  %19 = NUM_TO_INT %9
-  CHECK_BUFFER_LEN %17, %19, 0i, 12i, %8, bb_exit_6
+  %19 = LOAD_POINTER R0
+  %21 = NUM_TO_INT %9
+  CHECK_BUFFER_LEN %19, %21, 0i, 12i, %8, bb_exit_6
    ; exit sync: R6, {%9}
-  %21 = LOAD_BUFFER_DATA %17
-  %22 = BUFFER_READI32 %21, %19, tbuffer
-  %23 = INT_TO_NUM %22
-  %46 = ADD_INT %19, 4i
-  %49 = BUFFER_READI32 %21, %46, tbuffer
-  %50 = INT_TO_NUM %49
-  %60 = ADD_NUM %23, %50
-  %82 = ADD_INT %19, 8i
-  %85 = BUFFER_READI32 %21, %82, tbuffer
-  %86 = INT_TO_NUM %85
-  %96 = ADD_NUM %60, %86
-  STORE_DOUBLE R2, %96
+  %23 = LOAD_BUFFER_DATA %19
+  %24 = BUFFER_READI32 %23, %21, tbuffer
+  %25 = INT_TO_NUM %24
+  %50 = ADD_INT %21, 4i
+  %53 = BUFFER_READI32 %23, %50, tbuffer
+  %54 = INT_TO_NUM %53
+  %64 = ADD_NUM %25, %54
+  %88 = ADD_INT %21, 8i
+  %91 = BUFFER_READI32 %23, %88, tbuffer
+  %92 = INT_TO_NUM %91
+  %102 = ADD_NUM %64, %92
+  STORE_DOUBLE R2, %102
   STORE_TAG R2, tnumber
   INTERRUPT 25u
   RETURN R2, 1i
@@ -5847,22 +5992,22 @@ bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
   %8 = LOAD_DOUBLE R1
   %9 = MUL_NUM %8, 4
-  %17 = LOAD_POINTER R0
-  %19 = NUM_TO_INT %9
-  CHECK_BUFFER_LEN %17, %19, 0i, 4i, undef, bb_exit_5
+  %19 = LOAD_POINTER R0
+  %21 = NUM_TO_INT %9
+  CHECK_BUFFER_LEN %19, %21, 0i, 4i, undef, bb_exit_5
    ; exit sync: R5, {%9}
-  %21 = LOAD_BUFFER_DATA %17
-  %22 = BUFFER_READI32 %21, %19, tbuffer
-  %23 = INT_TO_NUM %22
-  %30 = ADD_NUM %8, 1
-  %36 = MUL_NUM %30, 8
-  %46 = NUM_TO_INT %36
-  CHECK_BUFFER_LEN %17, %46, 0i, 4i, undef, bb_exit_6
-   ; exit sync: R7, R6, R3, {%30, %36, %23}
-  %49 = BUFFER_READI32 %21, %46, tbuffer
-  %50 = INT_TO_NUM %49
-  %60 = ADD_NUM %23, %50
-  STORE_DOUBLE R2, %60
+  %23 = LOAD_BUFFER_DATA %19
+  %24 = BUFFER_READI32 %23, %21, tbuffer
+  %25 = INT_TO_NUM %24
+  %32 = ADD_NUM %8, 1
+  %38 = MUL_NUM %32, 8
+  %50 = NUM_TO_INT %38
+  CHECK_BUFFER_LEN %19, %50, 0i, 4i, undef, bb_exit_6
+   ; exit sync: R7, R6, R3, {%32, %38, %25}
+  %53 = BUFFER_READI32 %23, %50, tbuffer
+  %54 = INT_TO_NUM %53
+  %64 = ADD_NUM %25, %54
+  STORE_DOUBLE R2, %64
   STORE_TAG R2, tnumber
   INTERRUPT 16u
   RETURN R2, 1i
@@ -5892,21 +6037,21 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %9 = LOAD_DOUBLE R1
-  %10 = NUM_TO_UINT %9
-  %27 = ADD_INT %10, 8i
-  %44 = ADD_INT %10, 16i
-  %56 = LOAD_POINTER R0
-  %58 = TRUNCATE_UINT %10
-  CHECK_BUFFER_LEN %56, %58, 0i, 24i, undef, bb_exit_9
-   ; exit sync: R4, R3, R2, {%44, %27, %10}
-  %60 = LOAD_BUFFER_DATA %56
-  %61 = BUFFER_READF64 %60, %58, tbuffer
-  %75 = BUFFER_READF64 %60, %27, tbuffer
-  %85 = ADD_NUM %61, %75
-  %98 = BUFFER_READF64 %60, %44, tbuffer
-  %108 = ADD_NUM %85, %98
-  STORE_SPLIT_TVALUE R5, tnumber, %108
+  %10 = LOAD_DOUBLE R1
+  %11 = NUM_TO_UINT %10
+  %29 = ADD_INT %11, 8i
+  %47 = ADD_INT %11, 16i
+  %61 = LOAD_POINTER R0
+  %63 = TRUNCATE_UINT %11
+  CHECK_BUFFER_LEN %61, %63, 0i, 24i, undef, bb_exit_9
+   ; exit sync: R4, R3, R2, {%47, %29, %11}
+  %65 = LOAD_BUFFER_DATA %61
+  %66 = BUFFER_READF64 %65, %63, tbuffer
+  %82 = BUFFER_READF64 %65, %29, tbuffer
+  %92 = ADD_NUM %66, %82
+  %107 = BUFFER_READF64 %65, %47, tbuffer
+  %117 = ADD_NUM %92, %107
+  STORE_SPLIT_TVALUE R5, tnumber, %117
   INTERRUPT 44u
   RETURN R5, 1i
 )"
@@ -5931,21 +6076,21 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %11 = LOAD_POINTER R0
-  %12 = LOAD_DOUBLE R1
-  %13 = NUM_TO_INT %12
-  CHECK_BUFFER_LEN %11, %13, -1i, 7i, %12, exit(2)
-  %15 = LOAD_BUFFER_DATA %11
-  %16 = BUFFER_READI8 %15, %13, tbuffer
-  %17 = INT_TO_NUM %16
-  %34 = ADD_INT %13, 4i
-  %37 = BUFFER_READI8 %15, %34, tbuffer
-  %38 = INT_TO_NUM %37
-  %48 = ADD_NUM %17, %38
-  %64 = ADD_INT %13, -1i
-  %67 = BUFFER_READF64 %15, %64, tbuffer
-  %77 = ADD_NUM %48, %67
-  STORE_DOUBLE R2, %77
+  %13 = LOAD_POINTER R0
+  %14 = LOAD_DOUBLE R1
+  %15 = NUM_TO_INT %14
+  CHECK_BUFFER_LEN %13, %15, -1i, 7i, %14, exit(2)
+  %17 = LOAD_BUFFER_DATA %13
+  %18 = BUFFER_READI8 %17, %15, tbuffer
+  %19 = INT_TO_NUM %18
+  %38 = ADD_INT %15, 4i
+  %41 = BUFFER_READI8 %17, %38, tbuffer
+  %42 = INT_TO_NUM %41
+  %52 = ADD_NUM %19, %42
+  %70 = ADD_INT %15, -1i
+  %73 = BUFFER_READF64 %17, %70, tbuffer
+  %83 = ADD_NUM %52, %73
+  STORE_DOUBLE R2, %83
   STORE_TAG R2, tnumber
   INTERRUPT 23u
   RETURN R2, 1i
@@ -5977,22 +6122,22 @@ bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
   %14 = LOAD_DOUBLE R1
   %16 = MUL_NUM %14, R2
-  %24 = LOAD_POINTER R0
-  %26 = NUM_TO_INT %16
-  CHECK_BUFFER_LEN %24, %26, 0i, 1i, undef, bb_exit_5
+  %26 = LOAD_POINTER R0
+  %28 = NUM_TO_INT %16
+  CHECK_BUFFER_LEN %26, %28, 0i, 1i, undef, bb_exit_5
    ; exit sync: R6, {%16}
-  %28 = LOAD_BUFFER_DATA %24
-  %29 = BUFFER_READU8 %28, %26, tbuffer
-  %30 = INT_TO_NUM %29
-  STORE_DOUBLE R4, %30
+  %30 = LOAD_BUFFER_DATA %26
+  %31 = BUFFER_READU8 %30, %28, tbuffer
+  %32 = INT_TO_NUM %31
+  STORE_DOUBLE R4, %32
   STORE_TAG R4, tnumber
-  %49 = ADD_NUM %16, R3
-  %59 = NUM_TO_INT %49
-  CHECK_BUFFER_LEN %24, %59, 0i, 1i, undef, bb_exit_6
-   ; exit sync: R8, R7, {%16, %49}
-  %62 = BUFFER_READU8 %28, %59, tbuffer
-  %63 = INT_TO_NUM %62
-  STORE_DOUBLE R5, %63
+  %51 = ADD_NUM %16, R3
+  %63 = NUM_TO_INT %51
+  CHECK_BUFFER_LEN %26, %63, 0i, 1i, undef, bb_exit_6
+   ; exit sync: R8, R7, {%16, %51}
+  %66 = BUFFER_READU8 %30, %63, tbuffer
+  %67 = INT_TO_NUM %66
+  STORE_DOUBLE R5, %67
   STORE_TAG R5, tnumber
   INTERRUPT 15u
   RETURN R4, 2i
@@ -6029,22 +6174,22 @@ bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
   %16 = LOAD_DOUBLE R1
   %17 = LOAD_DOUBLE R2
-  %26 = LOAD_POINTER R0
-  %27 = LOAD_DOUBLE R3
-  %28 = NUM_TO_INT %27
-  CHECK_BUFFER_LEN %26, %28, 0i, 4i, undef, bb_exit_5
+  %28 = LOAD_POINTER R0
+  %29 = LOAD_DOUBLE R3
+  %30 = NUM_TO_INT %29
+  CHECK_BUFFER_LEN %28, %30, 0i, 4i, undef, bb_exit_5
    ; exit sync: R5, {%16, %17}
-  %30 = LOAD_BUFFER_DATA %26
-  %31 = BUFFER_READI32 %30, %28, tbuffer
-  %32 = INT_TO_NUM %31
-  %42 = LOAD_DOUBLE R4
-  %43 = NUM_TO_INT %42
-  CHECK_BUFFER_LEN %26, %43, 0i, 4i, undef, bb_exit_6
-   ; exit sync: R6, R5, {%32, %16, %17}
-  %46 = BUFFER_READI32 %30, %43, tbuffer
-  %47 = INT_TO_NUM %46
-  %57 = ADD_NUM %32, %47
-  STORE_SPLIT_TVALUE R5, tnumber, %57
+  %32 = LOAD_BUFFER_DATA %28
+  %33 = BUFFER_READI32 %32, %30, tbuffer
+  %34 = INT_TO_NUM %33
+  %46 = LOAD_DOUBLE R4
+  %47 = NUM_TO_INT %46
+  CHECK_BUFFER_LEN %28, %47, 0i, 4i, undef, bb_exit_6
+   ; exit sync: R6, R5, {%34, %16, %17}
+  %50 = BUFFER_READI32 %32, %47, tbuffer
+  %51 = INT_TO_NUM %50
+  %61 = ADD_NUM %34, %51
+  STORE_SPLIT_TVALUE R5, tnumber, %61
   INTERRUPT 16u
   RETURN R5, 1i
 )"
@@ -6078,18 +6223,18 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %15 = LOAD_POINTER R0
-  CHECK_BUFFER_LEN %15, 0i, 0i, 8i, undef, bb_exit_12
+  %18 = LOAD_POINTER R0
+  CHECK_BUFFER_LEN %18, 0i, 0i, 8i, undef, bb_exit_12
    ; exit sync: R4, R3, {}
-  CHECK_BUFFER_MUTABLE %15, bb_exit_13
+  CHECK_BUFFER_MUTABLE %18, bb_exit_13
    ; exit sync: R4, R3, {}
-  %20 = LOAD_BUFFER_DATA %15
-  BUFFER_WRITEF64 %20, 0i, 3.1400000000000001, tbuffer
+  %23 = LOAD_BUFFER_DATA %18
+  BUFFER_WRITEF64 %23, 0i, 3.1400000000000001, tbuffer
   STORE_SPLIT_TVALUE R3, tnumber, 4
   STORE_SPLIT_TVALUE R4, tnumber, 170
   SET_SAVEDPC 12u
-  %30 = INVOKE_FASTCALL 67u, R1, R0, R3, R4, 3i, 1i
-  CHECK_FASTCALL_RES %30, bb_fallback_4
+  %36 = INVOKE_FASTCALL 67u, R1, R0, R3, R4, 3i, 1i
+  CHECK_FASTCALL_RES %36, bb_fallback_4
   JUMP bb_linear_11
 bb_linear_11:
   STORE_DOUBLE R4, 5
@@ -6097,25 +6242,25 @@ bb_linear_11:
   STORE_DOUBLE R5, 187
   STORE_TAG R5, tnumber
   SET_SAVEDPC 20u
-  %100 = INVOKE_FASTCALL 67u, R2, R0, R4, R5, 3i, 1i
-  CHECK_FASTCALL_RES %100, bb_fallback_6
+  %116 = INVOKE_FASTCALL 67u, R2, R0, R4, R5, 3i, 1i
+  CHECK_FASTCALL_RES %116, bb_fallback_6
   STORE_DOUBLE R5, 0
   STORE_TAG R5, tnumber
   STORE_DOUBLE R6, 255
   STORE_TAG R6, tnumber
   SET_SAVEDPC 28u
-  %109 = INVOKE_FASTCALL 67u, R3, R0, R5, R6, 3i, 1i
-  CHECK_FASTCALL_RES %109, bb_fallback_8
-  CHECK_BUFFER_LEN %15, 0i, 0i, 8i, undef, exit(34)
-  %116 = BUFFER_READF64 %20, 0i, tbuffer
-  STORE_DOUBLE R4, %116
+  %128 = INVOKE_FASTCALL 67u, R3, R0, R5, R6, 3i, 1i
+  CHECK_FASTCALL_RES %128, bb_fallback_8
+  CHECK_BUFFER_LEN %18, 0i, 0i, 8i, undef, exit(34)
+  %136 = BUFFER_READF64 %23, 0i, tbuffer
+  STORE_DOUBLE R4, %136
   STORE_TAG R4, tnumber
-  %120 = LOAD_TVALUE R1
-  STORE_TVALUE R5, %120
-  %122 = LOAD_TVALUE R2
-  STORE_TVALUE R6, %122
-  %124 = LOAD_TVALUE R3
-  STORE_TVALUE R7, %124
+  %140 = LOAD_TVALUE R1
+  STORE_TVALUE R5, %140
+  %142 = LOAD_TVALUE R2
+  STORE_TVALUE R6, %142
+  %144 = LOAD_TVALUE R3
+  STORE_TVALUE R7, %144
   INTERRUPT 42u
   RETURN R4, 4i
 )"
@@ -6143,24 +6288,24 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %9 = LOAD_DOUBLE R0
-  %10 = NUM_TO_UINT %9
-  %20 = LOAD_DOUBLE R1
-  %21 = NUM_TO_UINT %20
-  %41 = ADD_INT %10, %21
-  %43 = BITAND_UINT %41, 65535i
-  %44 = UINT_TO_NUM %43
-  STORE_DOUBLE R2, %44
+  %10 = LOAD_DOUBLE R0
+  %11 = NUM_TO_UINT %10
+  %22 = LOAD_DOUBLE R1
+  %23 = NUM_TO_UINT %22
+  %44 = ADD_INT %11, %23
+  %46 = BITAND_UINT %44, 65535i
+  %47 = UINT_TO_NUM %46
+  STORE_DOUBLE R2, %47
   STORE_TAG R2, tnumber
-  %69 = ADD_INT %43, 127i
-  %71 = BITAND_UINT %69, 65535i
-  %72 = UINT_TO_NUM %71
-  STORE_SPLIT_TVALUE R3, tnumber, %72
-  %82 = BITOR_UINT %43, 1i
-  %97 = ADD_INT %82, 254i
-  %99 = BITAND_UINT %97, 65535i
-  %100 = UINT_TO_NUM %99
-  STORE_SPLIT_TVALUE R4, tnumber, %100
+  %74 = ADD_INT %46, 127i
+  %76 = BITAND_UINT %74, 65535i
+  %77 = UINT_TO_NUM %76
+  STORE_SPLIT_TVALUE R3, tnumber, %77
+  %88 = BITOR_UINT %46, 1i
+  %104 = ADD_INT %88, 254i
+  %106 = BITAND_UINT %104, 65535i
+  %107 = UINT_TO_NUM %106
+  STORE_SPLIT_TVALUE R4, tnumber, %107
   INTERRUPT 49u
   RETURN R2, 3i
 )"
@@ -6188,27 +6333,27 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %9 = LOAD_DOUBLE R0
-  %10 = NUM_TO_UINT %9
-  %13 = UINT_TO_NUM %10
-  %20 = ADD_NUM %13, 0.75
-  %27 = NUM_TO_UINT %20
-  %29 = BITAND_UINT %27, 65535i
-  %30 = UINT_TO_NUM %29
-  STORE_DOUBLE R2, %30
+  %10 = LOAD_DOUBLE R0
+  %11 = NUM_TO_UINT %10
+  %14 = UINT_TO_NUM %11
+  %21 = ADD_NUM %14, 0.75
+  %29 = NUM_TO_UINT %21
+  %31 = BITAND_UINT %29, 65535i
+  %32 = UINT_TO_NUM %31
+  STORE_DOUBLE R2, %32
   STORE_TAG R2, tnumber
-  %48 = ADD_NUM %30, 1e+30
-  %55 = NUM_TO_UINT %48
-  %57 = BITAND_UINT %55, 65535i
-  %58 = UINT_TO_NUM %57
-  STORE_SPLIT_TVALUE R3, tnumber, %58
-  %68 = BITOR_UINT %29, 1i
-  %69 = UINT_TO_NUM %68
-  %76 = ADD_NUM %69, 1e+30
-  %83 = NUM_TO_UINT %76
-  %85 = BITAND_UINT %83, 65535i
-  %86 = UINT_TO_NUM %85
-  STORE_SPLIT_TVALUE R4, tnumber, %86
+  %51 = ADD_NUM %32, 1e+30
+  %59 = NUM_TO_UINT %51
+  %61 = BITAND_UINT %59, 65535i
+  %62 = UINT_TO_NUM %61
+  STORE_SPLIT_TVALUE R3, tnumber, %62
+  %73 = BITOR_UINT %31, 1i
+  %74 = UINT_TO_NUM %73
+  %81 = ADD_NUM %74, 1e+30
+  %89 = NUM_TO_UINT %81
+  %91 = BITAND_UINT %89, 65535i
+  %92 = UINT_TO_NUM %91
+  STORE_SPLIT_TVALUE R4, tnumber, %92
   INTERRUPT 42u
   RETURN R2, 3i
 )"
@@ -6236,24 +6381,24 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %9 = LOAD_DOUBLE R0
-  %10 = NUM_TO_UINT %9
-  %20 = LOAD_DOUBLE R1
-  %21 = NUM_TO_UINT %20
-  %41 = SUB_INT %10, %21
-  %43 = BITAND_UINT %41, 65535i
-  %44 = UINT_TO_NUM %43
-  STORE_DOUBLE R2, %44
+  %10 = LOAD_DOUBLE R0
+  %11 = NUM_TO_UINT %10
+  %22 = LOAD_DOUBLE R1
+  %23 = NUM_TO_UINT %22
+  %44 = SUB_INT %11, %23
+  %46 = BITAND_UINT %44, 65535i
+  %47 = UINT_TO_NUM %46
+  STORE_DOUBLE R2, %47
   STORE_TAG R2, tnumber
-  %69 = SUB_INT %43, 127i
-  %71 = BITAND_UINT %69, 65535i
-  %72 = UINT_TO_NUM %71
-  STORE_SPLIT_TVALUE R3, tnumber, %72
-  %82 = BITOR_UINT %43, 1i
-  %97 = SUB_INT 254i, %82
-  %99 = BITAND_UINT %97, 65535i
-  %100 = UINT_TO_NUM %99
-  STORE_SPLIT_TVALUE R4, tnumber, %100
+  %74 = SUB_INT %46, 127i
+  %76 = BITAND_UINT %74, 65535i
+  %77 = UINT_TO_NUM %76
+  STORE_SPLIT_TVALUE R3, tnumber, %77
+  %88 = BITOR_UINT %46, 1i
+  %104 = SUB_INT 254i, %88
+  %106 = BITAND_UINT %104, 65535i
+  %107 = UINT_TO_NUM %106
+  STORE_SPLIT_TVALUE R4, tnumber, %107
   INTERRUPT 49u
   RETURN R2, 3i
 )"
@@ -6281,27 +6426,27 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %9 = LOAD_DOUBLE R0
-  %10 = NUM_TO_UINT %9
-  %13 = UINT_TO_NUM %10
-  %20 = SUB_NUM %13, 0.75
-  %27 = NUM_TO_UINT %20
-  %29 = BITAND_UINT %27, 65535i
-  %30 = UINT_TO_NUM %29
-  STORE_DOUBLE R2, %30
+  %10 = LOAD_DOUBLE R0
+  %11 = NUM_TO_UINT %10
+  %14 = UINT_TO_NUM %11
+  %21 = SUB_NUM %14, 0.75
+  %29 = NUM_TO_UINT %21
+  %31 = BITAND_UINT %29, 65535i
+  %32 = UINT_TO_NUM %31
+  STORE_DOUBLE R2, %32
   STORE_TAG R2, tnumber
-  %48 = SUB_NUM %30, 1e+30
-  %55 = NUM_TO_UINT %48
-  %57 = BITAND_UINT %55, 65535i
-  %58 = UINT_TO_NUM %57
-  STORE_SPLIT_TVALUE R3, tnumber, %58
-  %68 = BITOR_UINT %29, 1i
-  %69 = UINT_TO_NUM %68
-  %76 = SUB_NUM 1e+30, %69
-  %83 = NUM_TO_UINT %76
-  %85 = BITAND_UINT %83, 65535i
-  %86 = UINT_TO_NUM %85
-  STORE_SPLIT_TVALUE R4, tnumber, %86
+  %51 = SUB_NUM %32, 1e+30
+  %59 = NUM_TO_UINT %51
+  %61 = BITAND_UINT %59, 65535i
+  %62 = UINT_TO_NUM %61
+  STORE_SPLIT_TVALUE R3, tnumber, %62
+  %73 = BITOR_UINT %31, 1i
+  %74 = UINT_TO_NUM %73
+  %81 = SUB_NUM 1e+30, %74
+  %89 = NUM_TO_UINT %81
+  %91 = BITAND_UINT %89, 65535i
+  %92 = UINT_TO_NUM %91
+  STORE_SPLIT_TVALUE R4, tnumber, %92
   INTERRUPT 42u
   RETURN R2, 3i
 )"
@@ -7349,17 +7494,17 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %7 = LOAD_POINTER R0
-  CHECK_BUFFER_LEN %7, 0i, 0i, 8i, undef, exit(2)
-  %10 = LOAD_BUFFER_DATA %7
-  %11 = BUFFER_READF32 %10, 0i, tbuffer
-  %12 = FLOAT_TO_NUM %11
-  %34 = MUL_NUM %12, %12
-  %44 = BUFFER_READF32 %10, 4i, tbuffer
-  %45 = FLOAT_TO_NUM %44
-  %67 = MUL_NUM %45, %45
-  %76 = ADD_NUM %34, %67
-  STORE_DOUBLE R1, %76
+  %8 = LOAD_POINTER R0
+  CHECK_BUFFER_LEN %8, 0i, 0i, 8i, undef, exit(2)
+  %11 = LOAD_BUFFER_DATA %8
+  %12 = BUFFER_READF32 %11, 0i, tbuffer
+  %13 = FLOAT_TO_NUM %12
+  %36 = MUL_NUM %13, %13
+  %47 = BUFFER_READF32 %11, 4i, tbuffer
+  %48 = FLOAT_TO_NUM %47
+  %71 = MUL_NUM %48, %48
+  %80 = ADD_NUM %36, %71
+  STORE_DOUBLE R1, %80
   STORE_TAG R1, tnumber
   INTERRUPT 31u
   RETURN R1, 1i
@@ -7392,21 +7537,21 @@ bb_4:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %15 = LOAD_POINTER R0
-  CHECK_BUFFER_LEN %15, 10i, 0i, 5i, undef, bb_exit_17
+  %18 = LOAD_POINTER R0
+  CHECK_BUFFER_LEN %18, 10i, 0i, 5i, undef, bb_exit_17
    ; exit sync: R4, R3, {}
-  CHECK_BUFFER_MUTABLE %15, bb_exit_18
+  CHECK_BUFFER_MUTABLE %18, bb_exit_18
    ; exit sync: R4, R3, {}
-  %20 = LOAD_BUFFER_DATA %15
-  BUFFER_WRITEI8 %20, 10i, 32i, tbuffer
+  %23 = LOAD_BUFFER_DATA %18
+  BUFFER_WRITEI8 %23, 10i, 32i, tbuffer
   JUMP bb_bytecode_3
 bb_bytecode_3:
   JUMP bb_8
 bb_8:
-  BUFFER_WRITEI8 %20, 14i, 4i, tbuffer
-  BUFFER_WRITEI8 %20, 13i, 3i, tbuffer
-  BUFFER_WRITEI8 %20, 12i, 2i, tbuffer
-  BUFFER_WRITEI8 %20, 11i, 1i, tbuffer
+  BUFFER_WRITEI8 %23, 14i, 4i, tbuffer
+  BUFFER_WRITEI8 %23, 13i, 3i, tbuffer
+  BUFFER_WRITEI8 %23, 12i, 2i, tbuffer
+  BUFFER_WRITEI8 %23, 11i, 1i, tbuffer
   STORE_DOUBLE R1, 10
   STORE_TAG R1, tnumber
   INTERRUPT 86u
@@ -7455,13 +7600,13 @@ bb_26:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %15 = LOAD_POINTER R0
-  CHECK_BUFFER_LEN %15, 0i, 0i, 4i, undef, bb_exit_69
+  %18 = LOAD_POINTER R0
+  CHECK_BUFFER_LEN %18, 0i, 0i, 4i, undef, bb_exit_69
    ; exit sync: R4, R3, {}
-  CHECK_BUFFER_MUTABLE %15, bb_exit_70
+  CHECK_BUFFER_MUTABLE %18, bb_exit_70
    ; exit sync: R4, R3, {}
-  %20 = LOAD_BUFFER_DATA %15
-  BUFFER_WRITEI32 %20, 0i, -1i, tbuffer
+  %23 = LOAD_BUFFER_DATA %18
+  BUFFER_WRITEI32 %23, 0i, -1i, tbuffer
   JUMP bb_bytecode_3
 bb_bytecode_3:
   JUMP bb_30
@@ -7470,7 +7615,7 @@ bb_30:
 bb_bytecode_5:
   JUMP bb_33
 bb_33:
-  BUFFER_WRITEI32 %20, 0i, -1i, tbuffer
+  BUFFER_WRITEI32 %23, 0i, -1i, tbuffer
   JUMP bb_bytecode_7
 bb_bytecode_7:
   JUMP bb_37
@@ -7479,7 +7624,7 @@ bb_37:
 bb_bytecode_9:
   JUMP bb_40
 bb_40:
-  BUFFER_WRITEI16 %20, 0i, 65535i, tbuffer
+  BUFFER_WRITEI16 %23, 0i, 65535i, tbuffer
   JUMP bb_bytecode_11
 bb_bytecode_11:
   JUMP bb_44
@@ -7488,7 +7633,7 @@ bb_44:
 bb_bytecode_13:
   JUMP bb_47
 bb_47:
-  BUFFER_WRITEI16 %20, 0i, 65535i, tbuffer
+  BUFFER_WRITEI16 %23, 0i, 65535i, tbuffer
   JUMP bb_bytecode_15
 bb_bytecode_15:
   JUMP bb_51
@@ -7497,7 +7642,7 @@ bb_51:
 bb_bytecode_17:
   JUMP bb_54
 bb_54:
-  BUFFER_WRITEI8 %20, 0i, -1i, tbuffer
+  BUFFER_WRITEI8 %23, 0i, -1i, tbuffer
   JUMP bb_bytecode_19
 bb_bytecode_19:
   JUMP bb_58
@@ -7506,7 +7651,7 @@ bb_58:
 bb_bytecode_21:
   JUMP bb_61
 bb_61:
-  BUFFER_WRITEI16 %20, 0i, -1i, tbuffer
+  BUFFER_WRITEI16 %23, 0i, -1i, tbuffer
   JUMP bb_bytecode_23
 bb_bytecode_23:
   JUMP bb_65
@@ -7577,58 +7722,58 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %17 = LOAD_POINTER R0
-  CHECK_BUFFER_LEN %17, 0i, 0i, 212i, undef, bb_exit_55
+  %20 = LOAD_POINTER R0
+  CHECK_BUFFER_LEN %20, 0i, 0i, 212i, undef, bb_exit_55
    ; exit sync: R5, {}
-  CHECK_BUFFER_MUTABLE %17, bb_exit_56
+  CHECK_BUFFER_MUTABLE %20, bb_exit_56
    ; exit sync: R5, {}
-  %22 = LOAD_BUFFER_DATA %17
-  %23 = LOAD_DOUBLE R1
-  %24 = NUM_TO_UINT %23
-  BUFFER_WRITEI8 %22, 0i, %24, tbuffer
-  %36 = SEXTI8_INT %24
-  %37 = INT_TO_NUM %36
-  BUFFER_WRITEF64 %22, 100i, %37, tbuffer
-  BUFFER_WRITEI8 %22, 108i, %24, tbuffer
-  BUFFER_WRITEI8 %22, 109i, %24, tbuffer
-  BUFFER_WRITEI8 %22, 2i, %24, tbuffer
-  %147 = BITAND_UINT %24, 255i
-  %148 = INT_TO_NUM %147
-  BUFFER_WRITEF64 %22, 116i, %148, tbuffer
-  BUFFER_WRITEI8 %22, 124i, %24, tbuffer
-  BUFFER_WRITEI8 %22, 125i, %24, tbuffer
-  BUFFER_WRITEI16 %22, 4i, %24, tbuffer
-  %258 = SEXTI16_INT %24
-  %259 = INT_TO_NUM %258
-  BUFFER_WRITEF64 %22, 132i, %259, tbuffer
-  BUFFER_WRITEI16 %22, 140i, %24, tbuffer
-  BUFFER_WRITEI16 %22, 142i, %24, tbuffer
-  BUFFER_WRITEI16 %22, 8i, %24, tbuffer
-  %369 = BITAND_UINT %24, 65535i
-  %370 = INT_TO_NUM %369
-  BUFFER_WRITEF64 %22, 148i, %370, tbuffer
-  BUFFER_WRITEI16 %22, 156i, %24, tbuffer
-  BUFFER_WRITEI16 %22, 158i, %24, tbuffer
-  BUFFER_WRITEI32 %22, 12i, %24, tbuffer
-  %480 = TRUNCATE_UINT %24
-  %481 = INT_TO_NUM %480
-  BUFFER_WRITEF64 %22, 164i, %481, tbuffer
-  BUFFER_WRITEI32 %22, 172i, %24, tbuffer
-  BUFFER_WRITEI32 %22, 176i, %24, tbuffer
-  BUFFER_WRITEI32 %22, 20i, %24, tbuffer
-  %592 = UINT_TO_NUM %24
-  BUFFER_WRITEF64 %22, 180i, %592, tbuffer
-  BUFFER_WRITEI32 %22, 188i, %24, tbuffer
-  BUFFER_WRITEI32 %22, 192i, %24, tbuffer
-  %689 = LOAD_DOUBLE R2
-  %690 = NUM_TO_FLOAT %689
-  BUFFER_WRITEF32 %22, 28i, %690, tbuffer
-  %703 = FLOAT_TO_NUM %690
-  BUFFER_WRITEF64 %22, 196i, %703, tbuffer
-  BUFFER_WRITEF32 %22, 196i, %690, tbuffer
-  BUFFER_WRITEF64 %22, 32i, %689, tbuffer
-  BUFFER_WRITEF64 %22, 204i, %689, tbuffer
-  BUFFER_WRITEF32 %22, 204i, %690, tbuffer
+  %25 = LOAD_BUFFER_DATA %20
+  %26 = LOAD_DOUBLE R1
+  %27 = NUM_TO_UINT %26
+  BUFFER_WRITEI8 %25, 0i, %27, tbuffer
+  %40 = SEXTI8_INT %27
+  %41 = INT_TO_NUM %40
+  BUFFER_WRITEF64 %25, 100i, %41, tbuffer
+  BUFFER_WRITEI8 %25, 108i, %27, tbuffer
+  BUFFER_WRITEI8 %25, 109i, %27, tbuffer
+  BUFFER_WRITEI8 %25, 2i, %27, tbuffer
+  %166 = BITAND_UINT %27, 255i
+  %167 = INT_TO_NUM %166
+  BUFFER_WRITEF64 %25, 116i, %167, tbuffer
+  BUFFER_WRITEI8 %25, 124i, %27, tbuffer
+  BUFFER_WRITEI8 %25, 125i, %27, tbuffer
+  BUFFER_WRITEI16 %25, 4i, %27, tbuffer
+  %292 = SEXTI16_INT %27
+  %293 = INT_TO_NUM %292
+  BUFFER_WRITEF64 %25, 132i, %293, tbuffer
+  BUFFER_WRITEI16 %25, 140i, %27, tbuffer
+  BUFFER_WRITEI16 %25, 142i, %27, tbuffer
+  BUFFER_WRITEI16 %25, 8i, %27, tbuffer
+  %418 = BITAND_UINT %27, 65535i
+  %419 = INT_TO_NUM %418
+  BUFFER_WRITEF64 %25, 148i, %419, tbuffer
+  BUFFER_WRITEI16 %25, 156i, %27, tbuffer
+  BUFFER_WRITEI16 %25, 158i, %27, tbuffer
+  BUFFER_WRITEI32 %25, 12i, %27, tbuffer
+  %544 = TRUNCATE_UINT %27
+  %545 = INT_TO_NUM %544
+  BUFFER_WRITEF64 %25, 164i, %545, tbuffer
+  BUFFER_WRITEI32 %25, 172i, %27, tbuffer
+  BUFFER_WRITEI32 %25, 176i, %27, tbuffer
+  BUFFER_WRITEI32 %25, 20i, %27, tbuffer
+  %671 = UINT_TO_NUM %27
+  BUFFER_WRITEF64 %25, 180i, %671, tbuffer
+  BUFFER_WRITEI32 %25, 188i, %27, tbuffer
+  BUFFER_WRITEI32 %25, 192i, %27, tbuffer
+  %782 = LOAD_DOUBLE R2
+  %783 = NUM_TO_FLOAT %782
+  BUFFER_WRITEF32 %25, 28i, %783, tbuffer
+  %797 = FLOAT_TO_NUM %783
+  BUFFER_WRITEF64 %25, 196i, %797, tbuffer
+  BUFFER_WRITEF32 %25, 196i, %783, tbuffer
+  BUFFER_WRITEF64 %25, 32i, %782, tbuffer
+  BUFFER_WRITEF64 %25, 204i, %782, tbuffer
+  BUFFER_WRITEF32 %25, 204i, %783, tbuffer
   INTERRUPT 372u
   RETURN R0, 0i
 )"
@@ -7799,33 +7944,33 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %11 = LOAD_DOUBLE R1
-  %12 = NUM_TO_UINT %11
-  %24 = LOAD_POINTER R0
-  %26 = TRUNCATE_UINT %12
-  CHECK_BUFFER_LEN %24, %26, 0i, 4i, undef, bb_exit_9
-   ; exit sync: R5, {%12}
-  %28 = LOAD_BUFFER_DATA %24
-  %29 = BUFFER_READI32 %28, %26, tbuffer
-  %30 = INT_TO_NUM %29
-  STORE_DOUBLE R3, %30
+  %12 = LOAD_DOUBLE R1
+  %13 = NUM_TO_UINT %12
+  %27 = LOAD_POINTER R0
+  %29 = TRUNCATE_UINT %13
+  CHECK_BUFFER_LEN %27, %29, 0i, 4i, undef, bb_exit_9
+   ; exit sync: R5, {%13}
+  %31 = LOAD_BUFFER_DATA %27
+  %32 = BUFFER_READI32 %31, %29, tbuffer
+  %33 = INT_TO_NUM %32
+  STORE_DOUBLE R3, %33
   STORE_TAG R3, tnumber
-  CHECK_BUFFER_LEN %24, %29, 0i, 4i, undef, exit(15)
-  %44 = BUFFER_READI32 %28, %29, tbuffer
-  %45 = UINT_TO_NUM %44
-  STORE_DOUBLE R4, %45
+  CHECK_BUFFER_LEN %27, %32, 0i, 4i, undef, exit(15)
+  %49 = BUFFER_READI32 %31, %32, tbuffer
+  %50 = UINT_TO_NUM %49
+  STORE_DOUBLE R4, %50
   STORE_TAG R4, tnumber
-  CHECK_BUFFER_LEN %24, %44, 0i, 4i, undef, exit(22)
-  %59 = BUFFER_READI32 %28, %44, tbuffer
-  %60 = INT_TO_NUM %59
-  STORE_SPLIT_TVALUE R5, tnumber, %60
-  %67 = LOAD_POINTER R2
-  %68 = STRING_LEN %67
-  CHECK_BUFFER_LEN %24, %68, 0i, 4i, undef, bb_exit_10
-   ; exit sync: R8, {%68}
-  %83 = BUFFER_READI32 %28, %68, tbuffer
-  %84 = UINT_TO_NUM %83
-  STORE_DOUBLE R6, %84
+  CHECK_BUFFER_LEN %27, %49, 0i, 4i, undef, exit(22)
+  %66 = BUFFER_READI32 %31, %49, tbuffer
+  %67 = INT_TO_NUM %66
+  STORE_SPLIT_TVALUE R5, tnumber, %67
+  %75 = LOAD_POINTER R2
+  %76 = STRING_LEN %75
+  CHECK_BUFFER_LEN %27, %76, 0i, 4i, undef, bb_exit_10
+   ; exit sync: R8, {%76}
+  %93 = BUFFER_READI32 %31, %76, tbuffer
+  %94 = UINT_TO_NUM %93
+  STORE_DOUBLE R6, %94
   STORE_TAG R6, tnumber
   INTERRUPT 38u
   RETURN R3, 4i
@@ -7865,19 +8010,19 @@ bb_bytecode_1:
   %15 = MUL_NUM %9, 0.59999999999999998
   %20 = LOAD_FLOAT R1, 4i
   %21 = FLOAT_TO_NUM %20
-  %28 = INVOKE_LIBM 24u, %21
-  %35 = MUL_NUM %28, 0.40000000000000002
-  %44 = ADD_NUM %15, %35
-  %50 = ADD_NUM %44, 0
-  %57 = INVOKE_LIBM 9u, %50
-  %105 = ADD_NUM %44, 1
-  %112 = INVOKE_LIBM 9u, %105
-  %160 = ADD_NUM %44, 2
-  %167 = INVOKE_LIBM 9u, %160
-  %181 = NUM_TO_FLOAT %57
-  %182 = NUM_TO_FLOAT %112
-  %183 = NUM_TO_FLOAT %167
-  STORE_VECTOR R2, %181, %182, %183
+  %29 = INVOKE_LIBM 24u, %21
+  %36 = MUL_NUM %29, 0.40000000000000002
+  %45 = ADD_NUM %15, %36
+  %51 = ADD_NUM %45, 0
+  %59 = INVOKE_LIBM 9u, %51
+  %108 = ADD_NUM %45, 1
+  %116 = INVOKE_LIBM 9u, %108
+  %165 = ADD_NUM %45, 2
+  %173 = INVOKE_LIBM 9u, %165
+  %188 = NUM_TO_FLOAT %59
+  %189 = NUM_TO_FLOAT %116
+  %190 = NUM_TO_FLOAT %173
+  STORE_VECTOR R2, %188, %189, %190
   STORE_TAG R2, tvector
   INTERRUPT 52u
   RETURN R2, 1i
@@ -7911,21 +8056,21 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %7 = LOAD_TVALUE R0, 0i, tvector
-  %8 = DOT_VEC %7, %7
-  %9 = SQRT_FLOAT %8
-  %10 = FLOAT_TO_NUM %9
-  %17 = MUL_NUM %10, 3
-  %23 = ADD_NUM %17, 6
-  %30 = INVOKE_LIBM 24u, %23
-  %53 = ADD_NUM %17, 1
-  %60 = INVOKE_LIBM 24u, %53
-  %83 = ADD_NUM %17, 2
-  %90 = INVOKE_LIBM 24u, %83
-  %104 = NUM_TO_FLOAT %30
-  %105 = NUM_TO_FLOAT %60
-  %106 = NUM_TO_FLOAT %90
-  STORE_VECTOR R1, %104, %105, %106
+  %8 = LOAD_TVALUE R0, 0i, tvector
+  %9 = DOT_VEC %8, %8
+  %10 = SQRT_FLOAT %9
+  %11 = FLOAT_TO_NUM %10
+  %18 = MUL_NUM %11, 3
+  %24 = ADD_NUM %18, 6
+  %32 = INVOKE_LIBM 24u, %24
+  %56 = ADD_NUM %18, 1
+  %64 = INVOKE_LIBM 24u, %56
+  %88 = ADD_NUM %18, 2
+  %96 = INVOKE_LIBM 24u, %88
+  %111 = NUM_TO_FLOAT %32
+  %112 = NUM_TO_FLOAT %64
+  %113 = NUM_TO_FLOAT %96
+  STORE_VECTOR R1, %111, %112, %113
   STORE_TAG R1, tvector
   INTERRUPT 37u
   RETURN R1, 1i
@@ -8302,11 +8447,11 @@ bb_bytecode_0:
   implicit CHECK_SAFE_ENV exit(0)
   CHECK_TAG R0, tinteger, exit(2)
   CHECK_TAG R1, tinteger, exit(2)
-  %7 = LOAD_INT64 R0
-  %8 = LOAD_INT64 R1
-  %9 = BITXOR_INT64 %7, %8
-  %11 = BITXOR_INT64 %9, %7
-  STORE_INT64 R2, %11
+  %10 = LOAD_INT64 R0
+  %11 = LOAD_INT64 R1
+  %12 = BITXOR_INT64 %10, %11
+  %14 = BITXOR_INT64 %12, %10
+  STORE_INT64 R2, %14
   STORE_TAG R2, tinteger
   INTERRUPT 8u
   RETURN R2, 1i
@@ -8334,12 +8479,12 @@ bb_bytecode_0:
   implicit CHECK_SAFE_ENV exit(0)
   CHECK_TAG R0, tinteger, exit(2)
   CHECK_TAG R1, tinteger, exit(2)
-  %7 = LOAD_INT64 R0
-  %8 = LOAD_INT64 R1
-  CHECK_CMP_INT64 %8, %7, le, exit(2)
-  %11 = SELECT_INT64 %7, %8, %7, %8, lt
-  %12 = SELECT_INT64 %11, %7, %11, %7, gt
-  STORE_INT64 R2, %12
+  %10 = LOAD_INT64 R0
+  %11 = LOAD_INT64 R1
+  CHECK_CMP_INT64 %11, %10, le, exit(2)
+  %14 = SELECT_INT64 %10, %11, %10, %11, lt
+  %15 = SELECT_INT64 %14, %10, %14, %10, gt
+  STORE_INT64 R2, %15
   STORE_TAG R2, tinteger
   INTERRUPT 8u
   RETURN R2, 1i
@@ -8367,14 +8512,14 @@ bb_bytecode_0:
   implicit CHECK_SAFE_ENV exit(0)
   CHECK_TAG R0, tinteger, exit(2)
   CHECK_TAG R1, tinteger, exit(2)
-  %7 = LOAD_INT64 R0
-  %8 = LOAD_INT64 R1
-  %9 = SELECT_INT64 %7, %8, %8, %7, le
-  %11 = SELECT_INT64 %7, %9, %9, %7, le
-  %24 = SELECT_INT64 %7, %8, %8, %7, gt
-  %26 = SELECT_INT64 %7, %24, %24, %7, gt
-  %37 = MUL_INT64 %11, %26
-  STORE_INT64 R2, %37
+  %10 = LOAD_INT64 R0
+  %11 = LOAD_INT64 R1
+  %12 = SELECT_INT64 %10, %11, %11, %10, le
+  %14 = SELECT_INT64 %10, %12, %12, %10, le
+  %30 = SELECT_INT64 %10, %11, %11, %10, gt
+  %32 = SELECT_INT64 %10, %30, %30, %10, gt
+  %45 = MUL_INT64 %14, %32
+  STORE_INT64 R2, %45
   STORE_TAG R2, tinteger
   INTERRUPT 21u
   RETURN R2, 1i
@@ -8509,9 +8654,9 @@ bb_2:
   JUMP bb_bytecode_1
 bb_bytecode_1:
   implicit CHECK_SAFE_ENV exit(0)
-  %7 = LOAD_INT64 R0
-  %8 = BITAND_INT64 %7, 5i
-  STORE_INT64 R1, %8
+  %8 = LOAD_INT64 R0
+  %9 = BITAND_INT64 %8, 5i
+  STORE_INT64 R1, %9
   STORE_TAG R1, tinteger
   INTERRUPT 7u
   RETURN R1, 1i
@@ -8675,9 +8820,9 @@ bb_bytecode_1:
   %9 = GET_UPVALUE U0
   STORE_TVALUE R3, %9
   CHECK_TAG R3, tclass, exit(5)
-  %16 = LOAD_POINTER R3
-  %17 = CLASS_ISINSTANCE tobject, %6, %16
-  STORE_INT R1, %17
+  %18 = LOAD_POINTER R3
+  %19 = CLASS_ISINSTANCE tobject, %6, %18
+  STORE_INT R1, %19
   STORE_TAG R1, tboolean
   INTERRUPT 9u
   RETURN R1, 1i
@@ -9461,22 +9606,22 @@ bb_bytecode_0:
   STORE_TAG R3, ttable
   CHECK_GC
   SET_SAVEDPC 4u
-  %7 = INVOKE_FASTCALL 61u, R2, R3, R1, undef, 2i, 1i
-  CHECK_FASTCALL_RES %7, bb_fallback_1
+  %9 = INVOKE_FASTCALL 61u, R2, R3, R1, undef, 2i, 1i
+  CHECK_FASTCALL_RES %9, bb_fallback_1
   JUMP bb_linear_9
 bb_linear_9:
   CHECK_TAG R0, ttable, bb_fallback_4
-  %56 = LOAD_POINTER R0
-  %57 = GET_SLOT_NODE_ADDR %56, 8u, K2 ('nxt')
-  CHECK_SLOT_MATCH %57, K2 ('nxt'), bb_fallback_3
-  %59 = LOAD_TVALUE %57, 0i
-  STORE_TVALUE R2, %59
+  %58 = LOAD_POINTER R0
+  %59 = GET_SLOT_NODE_ADDR %58, 8u, K2 ('nxt')
+  CHECK_SLOT_MATCH %59, K2 ('nxt'), bb_fallback_3
+  %61 = LOAD_TVALUE %59, 0i
+  STORE_TVALUE R2, %61
   CHECK_TAG R2, ttable, bb_fallback_7
-  %64 = LOAD_POINTER R2
-  %65 = GET_SLOT_NODE_ADDR %64, 10u, K3 ('x')
-  CHECK_SLOT_MATCH %65, K3 ('x'), bb_fallback_6
-  %67 = LOAD_TVALUE %65, 0i
-  STORE_TVALUE R3, %67
+  %66 = LOAD_POINTER R2
+  %67 = GET_SLOT_NODE_ADDR %66, 10u, K3 ('x')
+  CHECK_SLOT_MATCH %67, K3 ('x'), bb_fallback_6
+  %69 = LOAD_TVALUE %67, 0i
+  STORE_TVALUE R3, %69
   INTERRUPT 12u
   RETURN R3, 1i
 )"

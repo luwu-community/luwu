@@ -135,6 +135,11 @@ inline bool hasSideEffects(IrCmd cmd)
     if (cmd == IrCmd::CMP_ANY)
         return true;
 
+    // Luwu: the fallback block an instruction can jump to may raise an error. The instruction has to run even when nothing
+    // uses its result. Upstream only counts the ones without a result.
+    if (isNonTerminatingJump(cmd))
+        return true;
+
     if (isPseudo(cmd))
         return false;
 

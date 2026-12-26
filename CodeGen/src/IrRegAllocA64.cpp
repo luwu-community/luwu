@@ -102,6 +102,22 @@ static AddressA64 getReloadAddress(ValueRestoreLocation location)
     return AddressA64(xzr); // dummy
 }
 
+static void emitAddOffset(AssemblyBuilderA64& build, RegisterA64 dst, RegisterA64 src, size_t offset)
+{
+    CODEGEN_ASSERT(dst != src);
+    CODEGEN_ASSERT(offset <= INT_MAX);
+
+    if (offset <= AssemblyBuilderA64::kMaxImmediate)
+    {
+        build.add(dst, src, uint16_t(offset));
+    }
+    else
+    {
+        build.mov(dst, int(offset));
+        build.add(dst, dst, src);
+    }
+}
+
 IrRegAllocA64::IrRegAllocA64(
     LogBuilder* logger,
     AssemblyBuilderA64& build,
@@ -554,7 +570,17 @@ void IrRegAllocA64::restore(const IrRegAllocA64::Spill& s, RegisterA64 reg)
         ValueRestoreLocation restoreLocation = function.findRestoreLocation(inst, /*limitToCurrentBlock*/ false);
 
         AddressA64 addr = getReloadAddress(restoreLocation);
-        CODEGEN_ASSERT(addr.base != xzr);
+        RegisterA64 addrTemp = noreg;
+
+        // A load from rConstants can't reach this constant with an immediate offset
+        if (addr.base == xzr)
+        {
+            CODEGEN_ASSERT(restoreLocation.op.kind == IrOpKind::VmConst);
+
+            addrTemp = allocTemp(KindA64::x);
+            emitAddOffset(build, addrTemp, rConstants, vmConstOp(restoreLocation.op) * sizeof(TValue) + getReloadOffset(restoreLocation.kind));
+            addr = addrTemp;
+        }
 
         IrValueKind spillValueKind = getCmdValueKind(inst.cmd);
 
@@ -578,6 +604,9 @@ void IrRegAllocA64::restore(const IrRegAllocA64::Spill& s, RegisterA64 reg)
         {
             build.ldr(reg, addr);
         }
+
+        if (addrTemp != noreg)
+            freeTemp(addrTemp);
 
         if (logger && logger->options.includeRegSpills)
         {

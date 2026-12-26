@@ -1121,7 +1121,8 @@ TypeId TypeSimplifier::intersectTypeWithNegation(TypeId left, TypeId right)
     {
         // ~A & (B | C)
         bool changed = false;
-        std::set<TypeId> newParts;
+        // Luwu: a TypeIds keeps insertion order. Upstream's std::set orders the parts by address.
+        TypeIds newParts;
 
         for (TypeId part : rightUnion)
         {
@@ -1150,9 +1151,9 @@ TypeId TypeSimplifier::intersectTypeWithNegation(TypeId left, TypeId right)
         else if (0 == newParts.size())
             return builtinTypes->neverType;
         else if (1 == newParts.size())
-            return *begin(newParts);
+            return newParts.front();
         else
-            return arena->addType(UnionType{std::vector<TypeId>{begin(newParts), end(newParts)}});
+            return arena->addType(UnionType{newParts.take()});
     }
 
     if (auto pt = get<PrimitiveType>(right); pt && pt->type == PrimitiveType::Boolean)

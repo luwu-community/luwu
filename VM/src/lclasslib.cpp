@@ -105,6 +105,8 @@ static const luaL_Reg classlib[] = {
 */
 int luaopen_class(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     luaL_register(L, LUA_CLASSLIBNAME, classlib);
     return 1;
 }

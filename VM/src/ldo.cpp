@@ -588,6 +588,11 @@ static void callerrfunc_multi(lua_State* L, void* ud)
     luaD_callny(L, L->top - 2, LUA_MULTRET);
 }
 
+static void calldebugprotectederror(lua_State* L, void*)
+{
+    L->global->cb.debugprotectederror(L);
+}
+
 static void resume_handle(lua_State* L, void* ud)
 {
     CallInfo* ci = (CallInfo*)ud;
@@ -604,10 +609,6 @@ static void resume_handle(lua_State* L, void* ud)
     int status = L->status;
 
     L->status = LUA_OK;
-
-    // push error object to stack top if it's not already there
-    if (status != LUA_ERRRUN)
-        luaD_seterrorobj(L, status, L->top);
 
     // call user-defined error function
     if (ci->errfunc != 0)
@@ -689,6 +690,7 @@ static int resume_start(lua_State* L, lua_State* from, int nargs)
 
     L->baseCcalls = ++L->nCcalls;
     L->isactive = true;
+    L->resumer = from;
 
     luaC_threadbarrier(L);
 
@@ -700,12 +702,24 @@ static int resume_finish(lua_State* L, int status, int oldnCcalls)
     CallInfo* ch = NULL;
     while (status != LUA_OK && (ch = resume_findhandler(L)) != NULL)
     {
+        // push error object to stack top if it's not already there
+        if (status != LUA_ERRRUN)
+            luaD_seterrorobj(L, status, L->top);
+
         if (lua_isyieldable(L) != 0 && L->global->cb.debugprotectederror)
         {
-            L->global->cb.debugprotectederror(L);
+            // a function called by the hook can reallocate the CallInfo array
+            ptrdiff_t handler_ci = saveci(L, ch);
+            int err = luaD_rawrunprotected(L, calldebugprotectederror, NULL);
+            ch = restoreci(L, handler_ci);
 
-            // debug hook is only allowed to break
-            if (L->status == LUA_BREAK)
+            if (err != LUA_OK) // an error in the debug hook is an error in error handling
+            {
+                status = LUA_ERRERR;
+                ch->errfunc = 0;
+                luaD_seterrorobj(L, status, L->top);
+            }
+            else if (L->status == LUA_BREAK) // debug hook is only allowed to break
             {
                 status = LUA_OK;
                 break;
@@ -726,6 +740,7 @@ static int resume_finish(lua_State* L, int status, int oldnCcalls)
     L->baseCcalls = L->nCcalls;
 
     L->isactive = false;
+    L->resumer = NULL;
 
     if (status != LUA_OK)
     {
@@ -810,12 +825,35 @@ int luaD_pcall(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdiff_t e
     {
         int errstatus = status;
 
+        // push error object to stack top if it's not already there
+        if (status != LUA_ERRRUN)
+            luaD_seterrorobj(L, status, L->top);
+
+        // an error occurred, check if we have a protected error callback
+        if (lua_isyieldable(L) != 0 && L->global->cb.debugprotectederror)
+        {
+            // restore nCcalls and baseCcalls before calling the callback which may rely on the proper value to have been restored
+            L->nCcalls = oldnCcalls;
+            L->baseCcalls = oldbaseCcalls;
+
+            int err = luaD_rawrunprotected(L, calldebugprotectederror, NULL);
+
+            if (err != LUA_OK) // an error in the debug hook is an error in error handling
+            {
+                status = errstatus = LUA_ERRERR;
+                ef = 0;
+            }
+            else if (L->status == LUA_BREAK) // debug hook is only allowed to break
+            {
+                if (!oldactive)
+                    L->isactive = false;
+                return 0;
+            }
+        }
+
         // call user-defined error function (used in xpcall)
         if (ef)
         {
-            // push error object to stack top if it's not already there
-            if (status != LUA_ERRRUN)
-                luaD_seterrorobj(L, status, L->top);
 
             // if errfunc fails, we fail with "error in error handling" or "not enough memory"
             int err = luaD_rawrunprotected(L, callerrfunc, restorestack(L, ef));
@@ -834,21 +872,8 @@ int luaD_pcall(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdiff_t e
         if (!oldactive)
             L->isactive = false;
 
-        bool yieldable = L->nCcalls <= L->baseCcalls; // Inlined logic from 'lua_isyieldable' to avoid potential for an out of line call.
-
-        // restore nCcalls and baseCcalls before calling the debugprotectederror callback which may rely on the proper value to have been restored.
         L->nCcalls = oldnCcalls;
         L->baseCcalls = oldbaseCcalls;
-
-        // an error occurred, check if we have a protected error callback
-        if (yieldable && L->global->cb.debugprotectederror)
-        {
-            L->global->cb.debugprotectederror(L);
-
-            // debug hook is only allowed to break
-            if (L->status == LUA_BREAK)
-                return 0;
-        }
 
         StkId oldtop = restorestack(L, old_top);
         luaF_close(L, oldtop); // close eventual pending closures
@@ -873,12 +898,35 @@ int luaD_pcall_multi(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdi
         int errstatus = status;
         int num_err_results = 1;
 
+        // push error object to stack top if it's not already there
+        if (status != LUA_ERRRUN)
+            luaD_seterrorobj(L, status, L->top);
+
+        // an error occurred, check if we have a protected error callback
+        if (lua_isyieldable(L) != 0 && L->global->cb.debugprotectederror)
+        {
+            // restore nCcalls and baseCcalls before calling the callback which may rely on the proper value to have been restored
+            L->nCcalls = oldnCcalls;
+            L->baseCcalls = oldbaseCcalls;
+
+            int err = luaD_rawrunprotected(L, calldebugprotectederror, NULL);
+
+            if (err != LUA_OK) // an error in the debug hook is an error in error handling
+            {
+                status = errstatus = LUA_ERRERR;
+                ef = 0;
+            }
+            else if (L->status == LUA_BREAK) // debug hook is only allowed to break
+            {
+                if (!oldactive)
+                    L->isactive = false;
+                return 0;
+            }
+        }
+
         // call user-defined error function (used in xpcall)
         if (ef)
         {
-            // push error object to stack top if it's not already there
-            if (status != LUA_ERRRUN)
-                luaD_seterrorobj(L, status, L->top);
 
             ptrdiff_t err_func_start = savestack(L, L->top - 1);
 
@@ -904,21 +952,8 @@ int luaD_pcall_multi(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdi
         if (!oldactive)
             L->isactive = false;
 
-        bool yieldable = L->nCcalls <= L->baseCcalls; // Inlined logic from 'lua_isyieldable' to avoid potential for an out of line call.
-
-        // restore nCcalls and baseCcalls before calling the debugprotectederror callback which may rely on the proper value to have been restored.
         L->nCcalls = oldnCcalls;
         L->baseCcalls = oldbaseCcalls;
-
-        // an error occurred, check if we have a protected error callback
-        if (yieldable && L->global->cb.debugprotectederror)
-        {
-            L->global->cb.debugprotectederror(L);
-
-            // debug hook is only allowed to break
-            if (L->status == LUA_BREAK)
-                return 0;
-        }
 
         StkId oldtop = restorestack(L, old_top);
         luaF_close(L, oldtop); // close eventual pending closures

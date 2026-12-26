@@ -1783,7 +1783,8 @@ ControlFlow TypeChecker::check(const ScopePtr& scope, const AstStatDeclareExtern
         else
         {
             Luau::Property& prop = assignTo[propName];
-            TypeId currentTy = prop.type_DEPRECATED();
+            // Luwu: a property typed as the extern type being declared holds a bound type here. Follow it.
+            TypeId currentTy = follow(prop.type_DEPRECATED());
 
             // We special-case this logic to keep the intersection flat; otherwise we
             // would create a ton of nested intersection typeArguments.

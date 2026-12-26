@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "lualib.h"
 
+#include "lstate.h"
 #include "lcommon.h"
 #include "lbuffer.h"
 #include "lnumutils.h"
@@ -450,6 +451,8 @@ static const luaL_Reg bufferlib_NOINTEGER[] = {
 
 int luaopen_buffer(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     if (FFlag::LuauIntegerLibrary)
         luaL_register(L, LUA_BUFFERLIBNAME, bufferlib);
     else

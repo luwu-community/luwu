@@ -22,6 +22,10 @@ typedef struct stringtable
     TString** hash;
     uint32_t nuse; // number of elements
     int size;
+    // a string's bucket is the top bits of hash * saltmult + saltadd
+    uint32_t saltmult;
+    uint32_t saltadd;
+    uint8_t hashshift; // 32 - log2(size)
 } stringtable;
 // clang-format on
 
@@ -236,7 +240,8 @@ typedef struct global_State
 #endif
 
     uint64_t rngstate; // PCG random number generator state
-    uint64_t ptrenckey[4]; // pointer encoding key for display
+    uint64_t ptrenckey[8]; // pointer encoding key for display
+    bool ptrencactive;     // false until lua_setpointerencodekey sets a key, while pointers are shown as they are
 
     lua_Callbacks cb;
 
@@ -265,6 +270,9 @@ typedef struct global_State
 
     GCStats gcstats;
     uint32_t lastprotoid;
+
+    // Luwu Classes (rfcs/classes): above 0 while a standard library opens, so the C functions it makes are builtins
+    int openingbuiltins;
 
 #ifdef LUAI_GCMETRICS
     GCMetrics gcmetrics;
@@ -312,6 +320,10 @@ struct lua_State
 
     void* userdata;
     lua_ThreadStateChangeCb statechangecb; // when lua_resume finishes, this cb will be called if defined
+
+    // Luwu Classes (rfcs/classes): the thread whose lua_resume is running this coroutine, or NULL when it isn't running
+    // or native code resumed it with no thread. Member access in a coroutine has the rights of its resumer (luaR_accessor).
+    struct lua_State* resumer;
 };
 // clang-format on
 
@@ -351,4 +363,22 @@ union GCObject
 #define obj2gco(v) check_exp(iscollectable(v), cast_to(GCObject*, (v) + 0))
 
 LUAI_FUNC lua_State* luaE_newthread(lua_State* L);
+
+// Luwu Classes (rfcs/classes): the first statement of every standard library's luaopen_ function, so the C functions
+// it makes are builtins (Closure::isbuiltin)
+struct LuaOpeningBuiltins
+{
+    global_State* g;
+
+    explicit LuaOpeningBuiltins(lua_State* L)
+        : g(L->global)
+    {
+        g->openingbuiltins++;
+    }
+
+    ~LuaOpeningBuiltins()
+    {
+        g->openingbuiltins--;
+    }
+};
 LUAI_FUNC void luaE_freethread(lua_State* L, lua_State* L1, struct lua_Page* page);

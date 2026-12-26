@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "lualib.h"
 
+#include "lstate.h"
 #include "lcommon.h"
 #include "lnumutils.h"
 #include "lobject.h"
@@ -602,6 +603,8 @@ static const luaL_Reg int64lib[] = {
 
 int luaopen_integer(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     luaL_register(L, LUA_INTLIBNAME, int64lib);
 
     lua_pushinteger64(L, LLONG_MAX);

@@ -804,6 +804,16 @@ const char* lua_pushfstringL(lua_State* L, const char* fmt, ...)
     return ret;
 }
 
+// Luwu Classes (rfcs/classes): whether a C function pushed now is a builtin (Closure::isbuiltin). A function a standard
+// library opens is one, and so is a function a builtin makes while it runs (coroutine.wrap's wrapper). Any other comes
+// from the embedder.
+static bool pushingbuiltin(lua_State* L)
+{
+    const TValue* running = L->ci->func;
+    bool inbuiltin = ttisfunction(running) && clvalue(running)->isC && clvalue(running)->isbuiltin;
+    return L->global->openingbuiltins > 0 || inbuiltin;
+}
+
 void lua_pushcclosurek(lua_State* L, lua_CFunction fn, const char* debugname, int nup, lua_Continuation cont)
 {
     api_check(L, fn != nullptr);
@@ -813,6 +823,7 @@ void lua_pushcclosurek(lua_State* L, lua_CFunction fn, const char* debugname, in
     ensure_stack(L, 1);
     api_checknelems(L, nup);
     Closure* cl = luaF_newCclosure(L, nup, getcurrenv(L));
+    cl->isbuiltin = pushingbuiltin(L);
     cl->c.f = fn;
     cl->c.cont = cont;
     cl->c.debugname = debugname;
@@ -833,6 +844,7 @@ void* lua_pushcclosurewithdatak(lua_State* L, lua_CFunction fn, const char* debu
     luaC_threadbarrier(L);
     ensure_stack(L, 1);
     Closure* cl = luaF_newFatCclosure(L, size, getcurrenv(L));
+    cl->isbuiltin = pushingbuiltin(L);
     cl->fatc.f = fn;
     cl->fatc.cont = cont;
     cl->fatc.debugname = debugname;
@@ -1933,20 +1945,98 @@ int lua_incustomexecution(lua_State* L, int level)
     return luaG_isnative(L, level);
 }
 
+#define siprotate(v, s) v = (((v) << (s)) | ((v) >> (64 - (s))))
+
+#define siphashround(v0, v1, v2, v3) \
+    (v0) += (v1); \
+    siprotate(v1, 13); \
+    (v1) ^= (v0); \
+    siprotate(v0, 32); \
+    (v2) += (v3); \
+    siprotate(v3, 16); \
+    (v3) ^= (v2); \
+    (v2) += (v1); \
+    siprotate(v1, 17); \
+    (v1) ^= (v2); \
+    siprotate(v2, 32); \
+    (v0) += (v3); \
+    siprotate(v3, 21); \
+    (v3) ^= (v0);
+
+static uint64_t siphash24(uint64_t k0, uint64_t k1, uint32_t input)
+{
+    uint64_t v0 = k0 ^ 0x736f6d6570736575ull;
+    uint64_t v1 = k1 ^ 0x646f72616e646f6dull;
+    uint64_t v2 = k0 ^ 0x6c7967656e657261ull;
+    uint64_t v3 = k1 ^ 0x7465646279746573ull;
+
+    uint64_t m0 = (4ull << 56ull) | input; // Top byte is the sizeof(input)
+
+    v3 ^= m0;
+    siphashround(v0, v1, v2, v3);
+    siphashround(v0, v1, v2, v3);
+    v0 ^= m0;
+
+    v2 ^= 0xff;
+    siphashround(v0, v1, v2, v3);
+    siphashround(v0, v1, v2, v3);
+    siphashround(v0, v1, v2, v3);
+    siphashround(v0, v1, v2, v3);
+
+    return v0 ^ v1 ^ v2 ^ v3;
+}
+
 void lua_setpointerencodekey(lua_State* L, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
 {
     global_State* g = L->global;
 
-    g->ptrenckey[0] = a & ~1ull;
-    g->ptrenckey[1] = b | 1ull;
-    g->ptrenckey[2] = c;
-    g->ptrenckey[3] = d;
+    // Two keys have historically made the encoding an identity
+    bool identity = (a == 1 && b == 0 && c == 0 && d == 0) || (a == 0 && b == 1 && c == 0 && d == 0);
+
+    g->ptrencactive = !identity;
+
+    // Derive a 512-bit key from the provided seed
+    for (int i = 0; i < 4; i++)
+    {
+        g->ptrenckey[2 * i + 0] = siphash24(a, b, i);
+        g->ptrenckey[2 * i + 1] = siphash24(c, d, i);
+    }
+
+    // salt the string interning table to stop a script from crafting strings that share a bucket
+    if (g->ptrencactive)
+    {
+        uint64_t salt = siphash24(a, b, 4);
+        luaS_sethashsalt(L, uint32_t(salt), uint32_t(salt >> 32));
+    }
 }
 
 uintptr_t lua_encodepointer(lua_State* L, uintptr_t p)
 {
     global_State* g = L->global;
-    return uintptr_t((g->ptrenckey[0] * p + g->ptrenckey[2]) ^ (g->ptrenckey[1] * p + g->ptrenckey[3]));
+
+    if (!g->ptrencactive)
+        return p;
+
+    // Feistel cipher transforms the scrambling SipHash into a permutation
+    // 64-bit platforms split into two 32-bit pieces, 32-bit platforms into two 16-bit pieces
+    int halfbits = int(sizeof(p) * 4);
+    uintptr_t mask = (uintptr_t(1) << halfbits) - 1;
+
+    // Split the block into two pieces
+    uintptr_t l0 = p & mask;
+    uintptr_t r0 = p >> halfbits;
+
+    // Perform the minimal required four rounds
+    for (int i = 0; i < 4; i++)
+    {
+        uintptr_t f = siphash24(g->ptrenckey[i * 2 + 0], g->ptrenckey[i * 2 + 1], uint32_t(r0)) & mask;
+
+        uintptr_t rnext = l0 ^ f;
+        l0 = r0;
+        r0 = rnext;
+    }
+
+    return (r0 << halfbits) | l0;
 }
 
 int lua_refpool(lua_State* L, int idx)

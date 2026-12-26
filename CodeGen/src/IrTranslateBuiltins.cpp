@@ -356,7 +356,7 @@ static BuiltinImplResult translateBuiltinVectorLerp(IrBuilder& build, int nparam
         IrOp one = build.inst(IrCmd::FLOAT_TO_VEC, build.constDouble(1.0));
         IrOp diff = build.inst(IrCmd::SUB_VEC, b, a);
 
-        IrOp res = build.inst(IrCmd::MULADD_VEC, diff, tvec, a);
+        IrOp res = build.inst(IrCmd::ADD_VEC, build.inst(IrCmd::MUL_VEC, diff, tvec), a);
         IrOp ret = build.inst(IrCmd::SELECT_VEC, res, b, tvec, one);
         build.inst(IrCmd::STORE_TVALUE, build.vmReg(ra), build.inst(IrCmd::TAG_VECTOR, ret));
     }
@@ -387,7 +387,7 @@ static BuiltinImplResult translateBuiltinMathLerp(
     IrOp b = builtinLoadDouble(build, args);
     IrOp t = builtinLoadDouble(build, arg3);
 
-    IrOp l = build.inst(IrCmd::MULADD_NUM, build.inst(IrCmd::SUB_NUM, b, a), t, a);
+    IrOp l = build.inst(IrCmd::ADD_NUM, build.inst(IrCmd::MUL_NUM, build.inst(IrCmd::SUB_NUM, b, a), t), a);
     IrOp r = build.inst(IrCmd::SELECT_NUM, l, b, t, build.constDouble(1.0)); // select on t==1.0
 
     build.inst(IrCmd::STORE_DOUBLE, build.vmReg(ra), r);

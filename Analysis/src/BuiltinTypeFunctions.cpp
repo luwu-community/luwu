@@ -1618,7 +1618,10 @@ TypeFunctionReductionResult<TypeId> intersectTypeFunction(
     // fold over the types with `simplifyIntersection`
     TypeId resultTy = ctx->builtins->unknownType;
     // collect types which caused intersection to return never
-    DenseHashSet<TypeId> unintersectableTypes{nullptr};
+
+    // Luwu: a TypeIds keeps the order the types were added in. Upstream uses a DenseHashSet and orders the parts of the
+    // intersection below by the addresses of the types. The same code could then get different errors on each run.
+    TypeIds unintersectableTypes;
     for (auto ty : types)
     {
         // skip any `*no-refine*` types.
@@ -1654,17 +1657,13 @@ TypeFunctionReductionResult<TypeId> intersectTypeFunction(
 
     if (!unintersectableTypes.empty())
     {
-        unintersectableTypes.insert(resultTy);
-        if (unintersectableTypes.size() > 1)
-        {
-            TypeId intersection =
-                ctx->arena->addType(IntersectionType{std::vector<TypeId>(unintersectableTypes.begin(), unintersectableTypes.end())});
-            return {intersection, Reduction::MaybeOk, {}, {}};
-        }
-        else
-        {
-            return {*unintersectableTypes.begin(), Reduction::MaybeOk, {}, {}};
-        }
+        // The types that did intersect come first, as in `{ string } & ~table`
+        TypeIds parts{resultTy};
+        parts.insert(unintersectableTypes.begin(), unintersectableTypes.end());
+        if (parts.size() > 1)
+            return {ctx->arena->addType(IntersectionType{parts.take()}), Reduction::MaybeOk, {}, {}};
+
+        return {parts.front(), Reduction::MaybeOk, {}, {}};
     }
     // if the intersection simplifies to `never`, this gives us bad autocomplete.
     // we'll just produce the intersection plainly instead, but this might be revisitable
@@ -1688,6 +1687,8 @@ namespace
  */
 bool computeKeysOf(TypeId ty, Set<std::optional<std::string>>& result, DenseHashSet<TypeId>& seen, bool isRaw, NotNull<TypeFunctionContext> ctx)
 {
+    // an `__index` reaches here unfollowed
+    ty = follow(ty);
 
     // if the type is the top table type, the answer is just "all strings"
     if (get<PrimitiveType>(ty))
@@ -1757,8 +1758,8 @@ bool computeKeysOf(TypeId ty, Set<std::optional<std::string>>& result, DenseHash
         return res;
     }
 
-    // this should not be reachable since the type should be a valid tables or extern types part from normalization.
-    LUAU_ASSERT(false);
+    // Normalization only vouches for the outer type. An `__index` can hold anything, like a function or `any`, which can
+    // answer any key.
     return false;
 }
 

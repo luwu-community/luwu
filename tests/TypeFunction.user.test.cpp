@@ -2493,6 +2493,26 @@ local y: foo<{ a: string }> = "x"
     CHECK(toString(requireType("y"), ToStringOptions{true}) == "string");
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "type_alias_call_that_calls_itself_stops")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    // `b` reduces to `c<T>`, whose body calls `b` again. Each call reduces inside the last, so the check used to overflow
+    // the stack instead of finishing.
+    check(R"(
+type b<T> = c<T>
+
+type function c(a)
+    b(types.newtable())
+end
+
+local x: c<any> = nil :: any
+    )");
+
+    CHECK(requireType("x"));
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "type_alias_implicit_export")
 {
     if (FFlag::DebugLuauForceOldSolver)
@@ -3476,6 +3496,45 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "types_singleton_error_message")
         toString(results.errors[0]),
         "'meow' type function errored at runtime: [string \"meow\"]:4: types.singleton: can't create a singleton from a type"
     );
+}
+
+// Luwu: only the first incomplete statement on a line is reported. A type function that holds a later one still has a
+// broken body and must not be compiled.
+TEST_CASE_FIXTURE(BuiltinsFixture, "type_function_after_an_incomplete_statement_on_its_line")
+{
+    CheckResult result = check("x type function bar() y end");
+
+    REQUIRE(!result.errors.empty());
+    CHECK(get<SyntaxError>(result.errors[0]));
+}
+
+// Luwu: a global inside a type function must not fill in the type of another type function with the same name
+TEST_CASE_FIXTURE(BuiltinsFixture, "global_named_like_a_type_function_inside_a_type_function")
+{
+    DOES_NOT_PASS_OLD_SOLVER_GUARD();
+
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+        type function first(t: type): type
+            return t
+        end
+        type function second(t: type): type
+            function first() end
+            return t
+        end
+    )"));
+
+    CheckResult assigned = check(R"(
+        type function first(t: type): type
+            return t
+        end
+        type function second(t: type): type
+            first = 1
+            return t
+        end
+    )");
+    REQUIRE(!assigned.errors.empty());
+    for (const TypeError& error : assigned.errors)
+        CHECK((get<UnknownSymbol>(error) || get<TypeMismatch>(error)));
 }
 
 TEST_SUITE_END();
