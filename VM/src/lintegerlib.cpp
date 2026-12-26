@@ -356,9 +356,11 @@ static void pushparsed(lua_State* L, int text, int mode)
     }
     else
     {
-        bool fromDecimal = luaZ_fromdecimal(L, L->top, clean);
+        TValue value;
+        bool fromDecimal = luaZ_fromdecimal(L, &value, clean, /* interruptible= */ true);
         if (!fromDecimal)
             cannotbeparsed(L, text, kExpected);
+        setobj2s(L, L->top, &value);
         incr_top(L);
     }
     lua_remove(L, -2);
@@ -606,7 +608,7 @@ static int integer_cdiv(lua_State* L)
 static Fit exactpower(IntegerMode mode, int64_t base, uint64_t exponent, int64_t* result)
 {
     // once a step leaves the range, the result's magnitude is past it too, and only its sign is left to know
-    bool negativeResult = base < 0 && (exponent & 1) != 0;
+    bool negativeResult = !isUnsignedIntegerMode(mode) && base < 0 && (exponent & 1) != 0;
     Fit outside = negativeResult ? Fit_Below : Fit_Above;
 
     int64_t accumulated = 1;

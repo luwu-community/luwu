@@ -795,9 +795,9 @@ IntegerConversion luaZ_fromnumber(lua_State* L, TValue* res, double n, IntegerMo
     return IntegerConversion_Ok;
 }
 
-bool luaZ_fromdecimal(lua_State* L, TValue* res, const char* digits)
+bool luaZ_fromdecimal(lua_State* L, TValue* res, const char* digits, bool interruptible)
 {
-    HeapInteger* h = luaZB_heapinteger_fromstring(L, digits, NULL);
+    HeapInteger* h = luaZB_heapinteger_fromstring(L, digits, NULL, interruptible);
     if (!h)
         return false;
 

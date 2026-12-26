@@ -75,8 +75,9 @@ LUAI_FUNC IntegerConversion luaZ_convert(lua_State* L, TValue* res, const TValue
 // The whole number `n` (not NaN) as an integer in `mode`, unless it's out of the mode's range
 LUAI_FUNC IntegerConversion luaZ_fromnumber(lua_State* L, TValue* res, double n, IntegerMode mode);
 // The dynamically-sized integer whose decimal digits are `digits`, with an optional leading minus. Returns false when
-// `digits` isn't a decimal integer.
-LUAI_FUNC bool luaZ_fromdecimal(lua_State* L, TValue* res, const char* digits);
+// `digits` isn't a decimal integer. An `interruptible` call can run the interrupt callback, which moves the stack and
+// collects garbage, so `res` can't be on the stack and `digits` has to be reachable.
+LUAI_FUNC bool luaZ_fromdecimal(lua_State* L, TValue* res, const char* digits, bool interruptible);
 // The number nearest to `o`; returns whether it's exactly `o`. Past the range of a number it's an infinity, and the
 // limits of `int` are exactly the infinities.
 LUAI_FUNC bool luaZ_tonumber(const TValue* o, double* n);

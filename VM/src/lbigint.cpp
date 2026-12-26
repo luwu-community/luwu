@@ -171,10 +171,10 @@ HeapInteger* luaZB_heapinteger_div(lua_State* L, const HeapInteger* a, const Hea
     copy_heapint(rem, a);
     RWDigits rem_d = toRWDigits(rem);
     
-    temp_heapint(shift_d, L, a->size + b->size + 1);
+    temp_heapint(scratch, L, a->size + b->size + 1);
     
     Interrupter interrupter(L);
-    DivModAbs(&q_d, &rem_d, toDigits(a), toDigits(b), toRWDigits(shift_d), interrupter);
+    DivModAbs(&q_d, &rem_d, toDigits(a), toDigits(b), toRWDigits(scratch), interrupter);
     q->size = q_d.len;
     L->top = restorestack(L, top);
     
@@ -193,10 +193,10 @@ HeapInteger* luaZB_heapinteger_mod(lua_State* L, const HeapInteger* a, const Hea
     copy_heapint(r, a);
     RWDigits r_d = toRWDigits(r);
     
-    temp_heapint(shift_d, L, a->size + b->size + 1);
+    temp_heapint(scratch, L, a->size + b->size + 1);
     
     Interrupter interrupter(L);
-    DivModAbs(nullptr, &r_d, toDigits(a), toDigits(b), toRWDigits(shift_d), interrupter);
+    DivModAbs(nullptr, &r_d, toDigits(a), toDigits(b), toRWDigits(scratch), interrupter);
     r->size = r_d.len;
     L->top = restorestack(L, top);
     
@@ -222,10 +222,10 @@ HeapInteger* luaZB_heapinteger_rem(lua_State* L, const HeapInteger* a, const Hea
     copy_heapint(r, a);
     RWDigits r_d = toRWDigits(r);
     
-    temp_heapint(shift_d, L, a->size + b->size + 1);
+    temp_heapint(scratch, L, a->size + b->size + 1);
     
     Interrupter interrupter(L);
-    DivModAbs(nullptr, &r_d, toDigits(a), toDigits(b), toRWDigits(shift_d), interrupter);
+    DivModAbs(nullptr, &r_d, toDigits(a), toDigits(b), toRWDigits(scratch), interrupter);
     r->size = r_d.len;
     L->top = restorestack(L, top);
     
@@ -286,7 +286,7 @@ struct ParseContext {
 static uint64_t* parse_scratch_cb(void* userContext, size_t limbs) {
     ParseContext* ctx = (ParseContext*)userContext;
     if (limbs > 0) {
-        ctx->scratchpad = luaZB_newheapinteger(ctx->L, limbs);
+        ctx->scratchpad = newrooted(ctx->L, limbs);
         return ctx->scratchpad->digits;
     }
     return nullptr;
@@ -294,15 +294,18 @@ static uint64_t* parse_scratch_cb(void* userContext, size_t limbs) {
 
 static RWDigits parse_result_cb(void* userContext, size_t limbs) {
     ParseContext* ctx = (ParseContext*)userContext;
-    ctx->result = luaZB_newheapinteger(ctx->L, limbs);
+    ctx->result = newrooted(ctx->L, limbs);
     return toRWDigits(ctx->result);
 }
 
-HeapInteger* luaZB_heapinteger_fromstring(lua_State* L, const char* str, const char** endptr) {
+HeapInteger* luaZB_heapinteger_fromstring(lua_State* L, const char* str, const char** endptr, bool interruptible) {
+    ptrdiff_t top = savestack(L, L->top);
     ParseContext ctx = { L, nullptr, nullptr };
     FromStringContext fctx = { &ctx, parse_scratch_cb, parse_result_cb };
     
-    ParseResult res = FromString(str, fctx);
+    Interrupter interrupter(interruptible ? L : nullptr);
+    ParseResult res = FromString(str, fctx, interrupter);
+    L->top = restorestack(L, top);
     if (endptr) *endptr = res.endptr;
         
     if (!res.success) {

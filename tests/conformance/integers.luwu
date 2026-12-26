@@ -93,6 +93,28 @@ do
     assert(tostring(-big // 7int) == "-14285714285714285714286")
     assert(-big % 7int == 2int and big % -7int == -2int)
     assert(big // big == 1int and big % big == 0int)
+
+    -- division estimates each 32-bit digit of the quotient from the top digits, and digits that are all ones, all zeros,
+    -- or a lone top bit give the estimates that need correcting
+    const digits = { 0int, 1int, 2147483647int, 2147483648int, 4294967294int, 4294967295int }
+    -- allow(comprehension): this branch has no table comprehensions
+    const numbers: { int } = {}
+    for i = 0, 215 do
+        const high, middle, low = digits[i // 36 + 1], digits[i // 6 % 6 + 1], digits[i % 6 + 1]
+        table.insert(numbers, (high * 4294967296int + middle) * 4294967296int + low)
+    end
+    -- allow(loop-when): this branch has no `when` clauses
+    for i, divisor in numbers do
+        if divisor ~= 0int then
+            for j = i % 7 + 1, #numbers, 7 do
+                const dividend = numbers[j] * 79228162514264337593543950336int + numbers[(i * j) % 216 + 1]
+                const quotient, remainder = dividend // divisor, dividend % divisor
+                assert(remainder >= 0int and remainder < divisor)
+                assert(quotient * divisor + remainder == dividend)
+                assert(-dividend / divisor == -quotient)
+            end
+        end
+    end
 end
 
 -- dividing by zero raises Error.DivisionByZero in every mode

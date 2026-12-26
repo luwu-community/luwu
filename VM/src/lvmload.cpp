@@ -931,7 +931,7 @@ static int loadsafe(
                 if (sid == 0 || sid > strings.count)
                     LUAU_ASSERT(!"String ID is out of bounds");
 
-                if (!luaZ_fromdecimal(L, &p->k[j], getstr(strings.data[sid - 1])))
+                if (!luaZ_fromdecimal(L, &p->k[j], getstr(strings.data[sid - 1]), /* interruptible= */ false))
                     LUAU_ASSERT(!"A bigint constant must be written in decimal");
                 break;
             }

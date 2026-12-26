@@ -14,6 +14,15 @@ The Digit abstraction enables for the actual algorithms to be separate from the 
 
 Same long addition algorithm everyone is taught in school (add column-by-column, carry overflows to next and keep going), but on int64 'limbs'. After figurng out the max size between the two numbers, we can just do the same right to left column wise addition but with limbs, using the overflow to determine carries. Fairly straightforward (enough) algorithm
 
+## DivMod
+
+Division uses Knuth's long division (The Art of Computer Programming, volume 2, 4.3.1, algorithm D). Like division on paper, it finds the
+quotient one digit at a time from the top. A digit is a 32-bit half of a limb because the product of two such digits fits in a `uint64_t`.
+Each quotient digit is estimated from the top digits of the dividend and the divisor. Shifting both numbers left until the divisor's top bit
+is set keeps the estimate at most 2 too large.
+
+Dividing N limbs by M limbs takes O((N - M + 1) * M) time.
+
 ## ToString
 
 The naive ToString algorithm on a bigint looks like this:

@@ -37,7 +37,7 @@ struct ParseResult {
 
 // Parses a string representation of a BigInt into a dynamically allocated buffer.
 // Handles optional leading signs (+ or -) and contiguous decimal digits.
-ParseResult FromString(const char* str, FromStringContext ctx);
+ParseResult FromString(const char* str, FromStringContext ctx, Interrupter& interrupter);
 
 } // namespace BigInt
 } // namespace Luau

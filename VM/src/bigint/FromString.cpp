@@ -6,7 +6,7 @@
 namespace Luau {
 namespace BigInt {
 
-ParseResult FromString(const char* str, FromStringContext ctx) {
+ParseResult FromString(const char* str, FromStringContext ctx, Interrupter& interrupter) {
     if (!str) return ParseResult::empty(str);
 
     bool isNegative = false;
@@ -43,8 +43,6 @@ ParseResult FromString(const char* str, FromStringContext ctx) {
     RWDigits temp_res(scratch + 2, 0, max_limbs);
     
     RWDigits accum = ctx.allocResult(ctx.userContext, max_limbs);
-    // only the bytecode loader parses bigints, and it doesn't call the interrupt callback
-    Interrupter never(nullptr);
     accum.len = 0;
     
     size_t pos = 0;
@@ -63,11 +61,11 @@ ParseResult FromString(const char* str, FromStringContext ctx) {
         if (accum.len > 0) {
             multiplier[0] = mult_val;
             
-            for (uint32_t i = 0; i < temp_res.cap; i++) {
+            for (uint32_t i = 0; i <= accum.len; i++) {
                 temp_res.ptr[i] = 0;
             }
             
-            MulAbs(temp_res, accum, multiplier, never);
+            MulAbs(temp_res, accum, multiplier, interrupter);
             
             chunk[0] = chunk_val;
             chunk.len = (chunk_val > 0) ? 1 : 0;
