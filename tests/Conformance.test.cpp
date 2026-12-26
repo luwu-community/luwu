@@ -10599,6 +10599,70 @@ TEST_CASE("NativeTraitsCApi")
         lua_call(L, 1, 1);
         CHECK(strcmp(lua_tostring(L, -1), "the qualified gadget") == 0);
     }
+
+    // An object that already exists has no room for the fields a trait adds
+    SUBCASE("A native class can't implement a trait once it has constructed an object")
+    {
+        const lua_ClassMember members[] = {
+            {"title", LUA_CLASSMEMBER_FIELD},
+        };
+        lua_newclass(L, "@test/traits", "Early", members, 1, 0);
+        lua_setglobal(L, "Early");
+
+        const lua_ClassMember traitMembers[] = {
+            {"extra", LUA_CLASSMEMBER_FIELD},
+        };
+        lua_newtrait(L, "@test/traits", "Extra", traitMembers, 1);
+        lua_setglobal(L, "Extra");
+
+        SUBCASE("from C")
+        {
+            lua_getglobal(L, "Early");
+            lua_newobject(L, -1);
+        }
+        SUBCASE("from Luwu")
+        {
+            REQUIRE(runNativeClassSource(L, "return Early()", 1) == LUA_OK);
+        }
+        SUBCASE("with a table of fields")
+        {
+            REQUIRE(runNativeClassSource(L, "return Early({ title = 'early' })", 1) == LUA_OK);
+        }
+        // the class remembers constructing an object that was collected since
+        SUBCASE("collected")
+        {
+            REQUIRE(runNativeClassSource(L, "Early()", 0) == LUA_OK);
+            lua_gc(L, LUA_GCCOLLECT, 0);
+        }
+
+        std::string implemented = classesCApiProtected(
+            L,
+            [](lua_State* L)
+            {
+                lua_getglobal(L, "Early");
+                lua_getglobal(L, "Extra");
+                lua_implementtraits(L, -2, 1);
+            }
+        );
+        CHECK(implemented.find("class 'Early' can't implement traits: it has already constructed an object") != std::string::npos);
+
+        std::string qualified = classesCApiProtected(
+            L,
+            [](lua_State* L)
+            {
+                lua_getglobal(L, "Early");
+                lua_getglobal(L, "Described");
+                lua_pushcfunction(L, nativeTraitQualifiedDescribe, "describe");
+                lua_setqualified(L, -3, -2, "describe");
+            }
+        );
+        CHECK(qualified.find("class 'Early' can't implement traits: it has already constructed an object") != std::string::npos);
+
+        // the refused calls leave the class as it was
+        lua_getglobal(L, "Early");
+        CHECK(lua_getfieldcount(L, -1) == 1);
+        CHECK(runNativeClassSource(L, "return Early()", 1) == LUA_OK);
+    }
 }
 
 // Luwu Classes (rfcs/classes): differential and crash fuzzing of classes.
