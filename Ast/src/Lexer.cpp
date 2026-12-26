@@ -6,6 +6,8 @@
 #include "Luau/Confusables.h"
 #include "Luau/StringUtils.h"
 
+#include <algorithm>
+
 #include <limits.h>
 
 namespace Luau
@@ -449,6 +451,32 @@ LUAU_FORCEINLINE
 Position Lexer::position() const
 {
     return Position(line, offset - lineOffset);
+}
+
+std::size_t Lexer::offsetOf(Position position) const
+{
+    // in the first line of a fragment that starts partway through one, lineOffset has wrapped around below 0
+    unsigned int start = lineOffset;
+    for (unsigned int at = line; at > position.line; --at)
+    {
+        start--;
+        while (start > 0 && buffer[start - 1] != '\n')
+            start--;
+    }
+    for (unsigned int at = line; at < position.line; ++at)
+    {
+        while (start < bufferSize && buffer[start] != '\n')
+            start++;
+        start++;
+    }
+
+    return std::min(std::size_t(start + position.column), bufferSize);
+}
+
+std::string_view Lexer::source(std::size_t begin, std::size_t end) const
+{
+    end = std::min(end, bufferSize);
+    return begin < end ? std::string_view(buffer + begin, end - begin) : std::string_view();
 }
 
 LUAU_FORCEINLINE
