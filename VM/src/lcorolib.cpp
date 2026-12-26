@@ -331,7 +331,7 @@ static int cofinally(lua_State* L)
     // callback can be any callable object
     if (lua_isnoneornil(L, 2))
     {
-        // TODO: replace with Error.InvalidArgument in try-expressions
+        // TODO: replace with Error.InvalidValue in try-expressions
         luaL_error(L, "missing argument #%d", 2);
     }
 
