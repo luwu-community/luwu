@@ -39,6 +39,7 @@ LUAU_FASTFLAG(LuwuStringExtensions)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 
 using namespace Luau;
 
@@ -2041,6 +2042,58 @@ setfenv(h :: any, {})
     CHECK_EQ(result.warnings[2].location.begin.line + 1, 9);
     CHECK_EQ(result.warnings[3].text, "Function 'setfenv' is deprecated");
     CHECK_EQ(result.warnings[3].location.begin.line + 1, 11);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedApiLuwuStringFunctions")
+{
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, true};
+
+    LintResult result = lint(R"(
+local s = "ÉCOLE"
+print(s:lower(), string.upper(s), s:reverse())
+print(s:lowercase(), s:len())
+)");
+
+    REQUIRE(3 == result.warnings.size());
+    CHECK_EQ(result.warnings[0].code, LintWarning::Code_DeprecatedApi);
+    CHECK(result.warnings[0].text.find("'lowercase'") != std::string::npos);
+    CHECK_EQ(result.warnings[0].location, Location({2, 8}, {2, 13}));
+    CHECK(result.warnings[1].text.find("'uppercase'") != std::string::npos);
+    CHECK(result.warnings[2].text.find("'utf8.reverse'") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedApiLuwuStringFunctionsNotInLuau")
+{
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, true};
+
+    fileResolver.source["game/a"] = R"(
+local s = "ÉCOLE"
+print(s:lower(), string.upper(s), s:reverse(), s:lower() == s:upper())
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    LintResult result = lintModule("game/a");
+    CHECK(result.warnings.empty());
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedApiLuwuCaseComparison")
+{
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, true};
+
+    LintResult result = lint(R"(
+local a, b = "José", "JOSÉ"
+print(a:lower() == b:lower())
+print(string.upper(a) ~= string.upper(b))
+print(a:lower() == b)
+)");
+
+    // the two comparisons get the casefold suggestion; the last line only the deprecation
+    REQUIRE(3 == result.warnings.size());
+    CHECK(result.warnings[0].text.find("'casefold'") != std::string::npos);
+    CHECK_EQ(result.warnings[0].location, Location({2, 6}, {2, 28}));
+    CHECK(result.warnings[1].text.find("'casefold'") != std::string::npos);
+    CHECK(result.warnings[2].text.find("'lowercase'") != std::string::npos);
+    CHECK_EQ(result.warnings[2].location.begin.line, 4);
 }
 
 static void checkDeprecatedWarning(const Luau::LintWarning& warning, const Luau::Position& begin, const Luau::Position& end, const char* msg)
@@ -4652,6 +4705,29 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "lint_fixes_write_the_suggested_name")
 
     // '#' is an operator and not a name, so it can't stand in for the call's name
     CHECK(fixed("print(table.getn({}))") == std::nullopt);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_string_function_fixes_call_the_unicode_function")
+{
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, true};
+
+    auto checkFix = [this](const std::string& call, const std::string& expected)
+    {
+        const std::string before = "local s, t = 'a', 'b'\nprint(t, ";
+        const std::string source = before + call + ")";
+        LintResult result = lint(source);
+        REQUIRE_EQ(result.warnings.size(), 1);
+
+        const std::string fixed = before + expected + ")";
+        CHECK_EQ(applyLintFix(source, result).value_or("no fix"), fixed);
+        CHECK(lint(fixed).warnings.empty());
+    };
+
+    checkFix("s:lower()", "s:lowercase()");
+    checkFix("string.upper(s)", "string.uppercase(s)");
+    checkFix("s:lower() == t:lower()", "s:casefold() == t:casefold()");
+    checkFix("string.reverse(s)", "utf8.reverse(s)");
+    checkFix("s:reverse()", "utf8.reverse(s)");
 }
 
 TEST_CASE_FIXTURE(Fixture, "TrustDirectiveWithoutTheFlag")
