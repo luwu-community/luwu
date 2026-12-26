@@ -284,8 +284,8 @@ enum LuwuNameKind
 // Luwu structured runtime errors: the fields of an `Error.Context`, in order
 enum LuwuContextField
 {
-    LUWU_CONTEXT_FUNCTIONNAME,
-    LUWU_CONTEXT_ARGUMENT,
+    LUWU_CONTEXT_OPERATION,
+    LUWU_CONTEXT_SUBJECT,
     LUWU_CONTEXT_VALUE,
     LUWU_CONTEXT_LABEL,
 

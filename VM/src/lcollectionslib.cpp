@@ -164,14 +164,14 @@ static l_noret raisevariant(
 )
 {
     TValue fields[LUWU_CONTEXT__COUNT];
-    setsvalue(L, &fields[LUWU_CONTEXT_FUNCTIONNAME], luaS_new(L, functionname));
+    setsvalue(L, &fields[LUWU_CONTEXT_OPERATION], luaS_new(L, functionname));
     if (argument)
     {
-        setsvalue(L, &fields[LUWU_CONTEXT_ARGUMENT], luaS_new(L, argument));
+        setsvalue(L, &fields[LUWU_CONTEXT_SUBJECT], luaS_new(L, argument));
     }
     else
     {
-        setnilvalue(&fields[LUWU_CONTEXT_ARGUMENT]);
+        setnilvalue(&fields[LUWU_CONTEXT_SUBJECT]);
     }
     if (value)
     {
