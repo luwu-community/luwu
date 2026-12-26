@@ -69,4 +69,30 @@ assert(c[3].linedefined == 15)
 assert(c[3].depth == 1)
 assert(validate(c[3], {}, {16}))
 
+-- a function that is called often and the function it calls both keep counting
+do
+	local functions = {
+		function(x)
+			if x > 90 then
+				x += 1
+			end
+			return x
+		end,
+	}
+	local function caller(i, x)
+		local r = functions[i](x)
+		return r
+	end
+
+	for i = 1, 100 do
+		caller(1, i)
+	end
+
+	local callee = getcoverage(functions[1])[1]
+	assert(callee[callee.linedefined + 1] == 100)
+	assert(callee[callee.linedefined + 2] == 10)
+	local hot = getcoverage(caller)[1]
+	assert(hot[hot.linedefined + 1] == 100)
+end
+
 return 'OK'
