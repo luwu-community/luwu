@@ -9992,6 +9992,57 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "unreachable_and_todo_return_never")
     LUAU_REQUIRE_ERROR_COUNT(1, needsReason);
 }
 
+// Luwu structured runtime errors: `Error` is the type of every variant and gives them their blame. The methods that
+// change the blame keep the variant's type, and `raise` never returns.
+TEST_CASE_FIXTURE(BuiltinsFixture, "error_blame_and_raise")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuauSubtypingMissingPropertiesAsNil, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local function missing(path: string): Error
+            return Error.NotFound(path)
+        end
+        local function open(path: string?): string
+            return path or missing("a.txt"):raise()
+        end
+        local kept = Error.NotFound("a.txt"):defect()
+        local blame: Error.Blame = kept.blame
+        local function check(n: number): number
+            if n > 0 then
+                return n
+            end
+            unreachable(missing("b.txt"), { n = n })
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("kept")), "NotFound<string>");
+
+    CheckResult wrongReason = check(R"(
+        --!strict
+        unreachable({})
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, wrongReason);
+
+    // a program can declare a type with the same name
+    CheckResult ownType = check(R"(
+        --!strict
+        type Error = { code: number }
+        local e: Error = { code = 1 }
+    )");
+    LUAU_REQUIRE_NO_ERRORS(ownType);
+}
+
 // Luwu structured runtime errors: a variant is generic over the value it's about, so `Error.NotFound(path)` is an
 // `Error.NotFound<string>`, and its trailing positions can be left out
 TEST_CASE_FIXTURE(BuiltinsFixture, "error_variants_are_generic_over_their_values")
