@@ -3188,6 +3188,13 @@ struct Compiler
 
         inlineFrames.pop_back();
 
+        // Luwu: set the debug line that compileExprCall leaves behind after a CALL. Upstream keeps the last line of the inlined body.
+        // The ADD in `g(a) + g(b)` sets no line before it is written, and an error there would name a line in `g`.
+        if (AstExprIndexName* index = expr->self ? expr->func->as<AstExprIndexName>() : nullptr)
+            setDebugLine(index->indexLocation);
+        else
+            setDebugLineEnd(expr->func);
+
         for (size_t i = 0; target != originalTarget && i < targetCount; ++i)
             bytecode.emitABC(LOP_MOVE, uint8_t(originalTarget + i), uint8_t(target + i), 0);
 
