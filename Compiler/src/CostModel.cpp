@@ -512,6 +512,16 @@ struct CostModel
             Cost left = model(index, children.take(expr->left));
             return Cost::fold(left, model(index, children.take(expr->right)));
         }
+        else if (AstExprCompareChain* expr = node->as<AstExprCompareChain>())
+        {
+            // costs as much as its comparisons, each of which folds if both of its operands are constant
+            Cost cost = Cost::fold(model(expr->operands.data[0]), model(expr->operands.data[1]));
+
+            for (size_t i = 2; i < expr->operands.size; ++i)
+                cost = Cost::fold(cost, model(expr->operands.data[i]));
+
+            return cost;
+        }
         else if (AstExprTypeAssertion* expr = node->as<AstExprTypeAssertion>())
         {
             return model(index, children.take(expr->expr));
