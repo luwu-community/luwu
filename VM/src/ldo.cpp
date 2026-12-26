@@ -708,7 +708,7 @@ static int resume_finish(lua_State* L, int status, int oldnCcalls)
 
         if (lua_isyieldable(L) != 0 && L->global->cb.debugprotectederror)
         {
-            // the hook may call functions, which can reallocate the CallInfo array
+            // a function called by the hook can reallocate the CallInfo array
             ptrdiff_t handler_ci = saveci(L, ch);
             int err = luaD_rawrunprotected(L, calldebugprotectederror, NULL);
             ch = restoreci(L, handler_ci);

@@ -99,8 +99,8 @@ breakpoint(93)
 
 pcall(continueLocals, nil) -- prevent inlining
 
--- the host's debugprotectederror callback breaks on each error, and raises when failnextdebugerror asks it to
-local function protectedErrors()
+--- Checks pcall and xpcall while the host's debugprotectederror callback breaks on each error or raises one.
+local function protected_errors()
     errexchange(0) -- reset recorded error count
 
     do
@@ -177,8 +177,8 @@ local function protectedErrors()
     end
 end
 
-protectedErrors()
-setfenv(protectedErrors, getfenv())
-protectedErrors()
+protected_errors()
+setfenv(protected_errors, getfenv())
+protected_errors()
 
 return 'OK'

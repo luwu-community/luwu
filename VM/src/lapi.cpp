@@ -2002,7 +2002,7 @@ void lua_setpointerencodekey(lua_State* L, uint64_t a, uint64_t b, uint64_t c, u
         g->ptrenckey[2 * i + 1] = siphash24(c, d, i);
     }
 
-    // derive a salt for the string interning table, so that a script can't craft strings that share a bucket
+    // salt the string interning table to stop a script from crafting strings that share a bucket
     if (g->ptrencactive)
     {
         uint64_t salt = siphash24(a, b, 4);

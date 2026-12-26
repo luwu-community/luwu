@@ -7188,7 +7188,7 @@ TEST_CASE("SaltedInterningTable")
 {
     extern unsigned int luaS_hash(const char* str, size_t len); // internal function, declared in lstring.h
 
-    // strings whose hashes share their low bits, which all land in one bucket of an unsalted table
+    // every one of these strings hashes to the same low bits and lands in one bucket of an unsalted table
     std::vector<std::string> colliding;
     for (unsigned int i = 0; colliding.size() < 500; i++)
     {
