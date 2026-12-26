@@ -10,11 +10,12 @@
 
 -- Locals with a constant value are folded away, and only a register a named local holds can be named, so the cases
 -- below read parameters.
-local function nothing(): any
+--- Returns nil from a call, which the compiler can't fold into the code that uses it.
+local function nothing(): unknown
     return nil
 end
 
--- what `pcall` gives for `f`, without the `file:line: ` in front
+--- The message `pcall` gives for `f` once the `file:line: ` prefix is removed.
 local function pcallmessage(f: () -> ()): string
     local ok, message = pcall(f)
     assert(not ok and type(message) == "string")
@@ -22,7 +23,7 @@ local function pcallmessage(f: () -> ()): string
     return stripped
 end
 
--- the variant `try` gives for `f`, after checking that its message is the one `pcall` gives
+--- The variant `try` gives for `f`, after checking that its message is the one `pcall` gives.
 local function caught(f: () -> ())
     local r = try f()
     assert(class.isinstance(r, Err))
@@ -161,7 +162,7 @@ do
     assert(tostring(e) == "objects of class 'Cat' do not have a field or function named 'bark'")
 end
 
--- a static function read through an object is named, with how to reach it
+--- Has a static function for the error about reading one through an object.
 class Litter
     function size()
         return 3
@@ -427,7 +428,7 @@ do
     assert(tostring((try Port(-1)).error) == "Port: expected 'number' to be zero or positive, but got -1")
 end
 
--- `with` takes the context to use. The context's fields stand in for positions left out.
+-- `Error.Negative.with(context)` builds the variant from a context, and any position left out is read from its fields
 do
     const size = Error.Context {
         functionname = "fs.size",
@@ -446,7 +447,11 @@ do
         label = "(a config file)",
     }
     assert(tostring(Error.NotFound.with(labeled)) == "\"a.txt\" (a config file) was not found")
-    assert(tostring(Error.DivisionByZero.with(Error.Context { functionname = "ratio", value = 5 })) == "ratio: attempt to divide 5 by zero")
+    const ratio = Error.Context {
+        functionname = "ratio",
+        value = 5,
+    }
+    assert(tostring(Error.DivisionByZero.with(ratio)) == "ratio: attempt to divide 5 by zero")
 
     -- a position alone with a function's name reads like Luau's argument errors
     const second = Error.Context {
@@ -542,7 +547,7 @@ end
 -- a frame that catches many errors stays the same size
 do
     local function catch_many(count: number)
-        local missing: any = nil
+        local missing: unknown = nil
         for _ = 1, count do
             const result = try missing.field
             assert(class.isinstance(result, Err))
