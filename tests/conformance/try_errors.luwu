@@ -8,9 +8,10 @@
 -- An upvalue of the inlined function is a local of its caller, so the two errors would name the same variable
 -- differently. try_inlined.luwu tests `try` with inlining.
 
--- Locals with a constant value are folded away, and only a register a named local holds can be named, so the cases
--- below read parameters.
---- Returns nil from a call, which the compiler can't fold into the code that uses it.
+-- An error can only name a local that has a register. The compiler gives no register to a local holding a constant.
+-- The tests below get one by reading parameters or calling `nothing`.
+
+--- Returns a nil that the compiler can't treat as a constant.
 local function nothing(): unknown
     return nil
 end
