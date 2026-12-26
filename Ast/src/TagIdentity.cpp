@@ -92,6 +92,13 @@ struct Assignment
 
 struct Collector : AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `value is Tag` is the `class.isinstance(value, Tag)` it's
+    // checked as
+    bool visitsPatternChecks() const override
+    {
+        return true;
+    }
+
     using MemberKey = std::pair<const void*, std::string>;
 
     std::vector<std::unique_ptr<FunctionInfo>> functions;

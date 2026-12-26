@@ -252,7 +252,8 @@ do
     assert(functions[1](proxy) == "namecall")
 
     local ok, message = pcall(functions[1], nil)
-    assert(not ok and string.find(message, "attempt to index nil with 'get'", 1, true))
+    -- the name of the local is lost once the call is inlined
+    assert(not ok and string.find(message, "attempt to index nil[^\n]* with 'get'"))
     assert(not string.find(message, ":0:", 1, true))
 end
 
