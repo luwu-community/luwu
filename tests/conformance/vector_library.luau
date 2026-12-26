@@ -29,6 +29,20 @@ assert(v123.x == 1 and v123.y == 2 and v123.z == 3)
 
 -- testing 'dot' with error handling and different call kinds to mostly check details in the codegen
 assert(vector.dot(vector.create(1, 2, 4), vector.create(5, 6, 7)) == 45)
+
+-- a sum of negative zeros stays negative
+do
+    local function dot(a, b)
+        return vector.dot(a, b)
+    end
+
+    local vectors = { zero = vector.zero, negative = -vector.one, one = vector.one }
+
+    assert(1 / dot(vectors.zero, vectors.negative) == -math.huge)
+    assert(1 / dot(vectors.zero, vectors.one) == math.huge)
+    assert(dot(vectors.negative, vectors.one) == -3)
+end
+
 assert(ecall(function() vector.dot(vector.create(1, 2, 4)) end) == "missing argument #2 to 'dot' (vector expected)")
 assert(ecall(function() vector.dot(vector.create(1, 2, 4), 2) end) == "invalid argument #2 to 'dot' (vector expected, got number)")
 
