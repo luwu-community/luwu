@@ -3622,6 +3622,42 @@ a
 )");
 }
 
+// Luwu: the instructions after an inlined call get the same debug line as they do after a CALL
+TEST_CASE("DebugLineInfoAfterInlinedCall")
+{
+    Luau::BytecodeBuilder bcb;
+    bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code | Luau::BytecodeBuilder::Dump_Lines);
+
+    Luau::CompileOptions options;
+    options.optimizationLevel = 2;
+    Luau::compileOrThrow(bcb, R"(
+local function g(x)
+    if x == nil then
+        return 1
+    end
+    return x
+end
+
+local function f(a, b)
+    return g(a)
+        + g(b)
+end
+)", options);
+
+    CHECK_EQ("\n" + bcb.dumpFunction(1), R"(
+3: JUMPXEQKNIL R0 L0 NOT
+4: LOADN R3 1
+4: JUMP L1
+6: L0: MOVE R3 R0
+3: L1: JUMPXEQKNIL R1 L2 NOT
+4: LOADN R4 1
+4: JUMP L3
+6: L2: MOVE R4 R1
+11: L3: ADD R2 R3 R4
+11: RETURN R2 1
+)");
+}
+
 TEST_CASE("DebugSource")
 {
     const char* source = R"(
