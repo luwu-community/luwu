@@ -163,6 +163,9 @@ as a class statement's `implements` list does. A trait that takes parameters or 
 that, `lua_setqualified(L, classidx, traitidx, name)` pops a function and makes it the class's `function Trait.name`, and C code reads one back
 with `lua_getqualified(L, idx, traitidx, name)`, which pushes what `obj:Trait:name` reads.
 
+Call both functions before anything constructs an object of the class. They raise for a class that has already constructed one because an existing
+object has no room for the fields a trait adds.
+
 The language builds its own traits through the same builder: `class.Opaque` is a native trait.
 
 ### Types
