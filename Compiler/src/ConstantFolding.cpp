@@ -632,7 +632,8 @@ struct TableEscapeFacts
         AstStatClass,
         AstStatGive,
         AstStatComprehensionItem,
-        AstExprTry>;
+        AstExprTry,
+        AstStatOkAssign>;
     using Ignores = Concat<
         NodeKinds<AstStatTypeFunction, AstExprGlobal>,
         Without<
@@ -640,6 +641,7 @@ struct TableEscapeFacts
             AstStatGive,
             AstStatComprehensionItem,
             AstExprTry,
+            AstStatOkAssign,
             AstExprBinary,
             AstExprIndexExpr,
             AstExprCall,
@@ -698,6 +700,12 @@ struct TableEscapeFacts
                 for (const AstMatchArm& arm : match->arms)
                     markEscaped(arm.value);
                 return;
+            }
+            // Luwu ok operators: `a ? b` gives either side
+            else if (AstExprOkCoalesce* coalesce = expr->as<AstExprOkCoalesce>())
+            {
+                markEscaped(coalesce->left);
+                expr = coalesce->right;
             }
             // Luwu Try Expressions: `try t` stores t in the Ok it gives, which aliases it
             else if (AstExprTry* tryExpr = expr->as<AstExprTry>())
@@ -834,6 +842,13 @@ struct TableEscapeFacts
         // LHS index expressions mutate the table
         markEscapedTableIndex(node->var);
         markEscapedBinaryOp(node->var, node->value, node->op);
+    }
+
+    // Luwu ok operators: `x ?= v` stores v like an assignment, and writing through an index mutates the table
+    void enter(AstStatOkAssign* node, WalkContext& context)
+    {
+        markEscaped(node->value);
+        markEscapedTableIndex(node->var);
     }
 
     // Luwu Classes (rfcs/classes/classes.md): objects store their field defaults, and constructor defaults and trait
@@ -1308,6 +1323,27 @@ struct ConstantFolder
         {
             // Luwu try expressions: a new result object every time, never a constant
             analyze(index, children.take(expr->expr));
+        }
+        else if (AstExprOkStep* expr = node->as<AstExprOkStep>())
+        {
+            analyze(index, children.take(expr->expr));
+        }
+        else if (AstExprOkTest* expr = node->as<AstExprOkTest>())
+        {
+            analyze(index, children.take(expr->expr));
+        }
+        else if (AstExprOkChain* expr = node->as<AstExprOkChain>())
+        {
+            analyze(index, children.take(expr->expr));
+        }
+        else if (AstExprOkCoalesce* expr = node->as<AstExprOkCoalesce>())
+        {
+            // Luwu ok operators: only nil isn't ok. No constant has an `__ok`.
+            Constant left = analyze(index, children.take(expr->left));
+            Constant right = analyze(index, children.take(expr->right));
+
+            if (left.type != Constant::Type_Unknown)
+                result = left.type == Constant::Type_Nil ? right : left;
         }
         else
         {
