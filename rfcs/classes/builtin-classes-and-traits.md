@@ -105,7 +105,7 @@ Builtin classes follow the rules user classes follow:
 - **Their types are module exports, never global type names.** You write `collections.Vec<string>`, or bring the type in by destructuring:
   `const .{ Vec } = collections` gives you both the class and the type `Vec<T>`.
 - **They're strict about what goes in.** A `Vec` takes its element type from its first value (or from `Vec.of`), and anything else raises
-  "Vec:push: expected 'value' to be a number, but got a string". `nil` never goes in.
+  "Vec:push: expected 'value' to be a number, but got string". `nil` never goes in.
 
 ### Builtin classes in place of primitives
 
