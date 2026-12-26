@@ -2309,27 +2309,30 @@ SubtypingResult Subtyping::isCovariantWith(
     // Here the machinery *is* available, so compare the arguments properly. A nominal's type
     // parameters are invariant, so this is equivalence, not subtyping -- `Exception<string>` still
     // has nothing to do with `Exception<number>`.
-    if (FFlag::LuwuGenericNominals && subExternType->name == superExternType->name &&
-        subExternType->definitionModuleName == superExternType->definitionModuleName &&
-        subExternType->definitionLocation == superExternType->definitionLocation &&
-        subExternType->instantiatedTypeParams.size() == superExternType->instantiatedTypeParams.size() &&
-        subExternType->instantiatedTypePackParams.size() == superExternType->instantiatedTypePackParams.size() &&
-        !subExternType->instantiatedTypeParams.empty())
+    //
+    // The arguments compared are those of the supertype with `superExternType`'s declaration: a `T4<number>` is a
+    // `T3<{number}>` when `trait T4<X> needs T3<{X}>`.
+    const ExternType* matched = nullptr;
+    if (FFlag::LuwuGenericNominals && !superExternType->instantiatedTypeParams.empty())
+        matched = findNominalSupertype(subExternType, superExternType);
+
+    if (matched && matched->instantiatedTypeParams.size() == superExternType->instantiatedTypeParams.size() &&
+        matched->instantiatedTypePackParams.size() == superExternType->instantiatedTypePackParams.size())
     {
         SubtypingResult result{true};
         bool anyUnsuppressedMismatch = false;
 
-        for (size_t i = 0; i < subExternType->instantiatedTypeParams.size(); ++i)
+        for (size_t i = 0; i < matched->instantiatedTypeParams.size(); ++i)
         {
             SubtypingResult argResult =
-                isInvariantWith(env, follow(subExternType->instantiatedTypeParams[i]), follow(superExternType->instantiatedTypeParams[i]), scope);
+                isInvariantWith(env, follow(matched->instantiatedTypeParams[i]), follow(superExternType->instantiatedTypeParams[i]), scope);
             anyUnsuppressedMismatch |= !argResult.isSubtype && !argResult.isErrorSuppressing;
             result.andAlso(std::move(argResult));
         }
 
-        for (size_t i = 0; i < subExternType->instantiatedTypePackParams.size(); ++i)
+        for (size_t i = 0; i < matched->instantiatedTypePackParams.size(); ++i)
         {
-            if (follow(subExternType->instantiatedTypePackParams[i]) != follow(superExternType->instantiatedTypePackParams[i]))
+            if (follow(matched->instantiatedTypePackParams[i]) != follow(superExternType->instantiatedTypePackParams[i]))
                 return {false};
         }
 
