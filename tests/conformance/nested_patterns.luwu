@@ -1,0 +1,38 @@
+-- Luwu Nested Declarations (rfcs/nested-declarations.md) and Pattern Matching (rfcs/control-flow/pattern-matching.md):
+-- a pattern names the classes nested in the body it's in, in every alternative
+
+-- a nested class hides a local around the trait
+const Failed = "outer"
+
+trait Status
+    class Done(code: number) end
+    class Failed(code: number) end
+    enum Kinds
+        class Small(n: number) end
+        class Large(n: number) end
+    end
+
+    static function code(value: any): number?
+        if value is Done(n) | Failed(n) then
+            return n
+        end
+        if value is Kinds.Small(n) | Kinds.Large(n) then
+            return n + 100
+        end
+        return nil
+    end
+    static function kind(value: any): string
+        return match value
+            case is Done(is 1) | Failed(is 1) then "one"
+            case is Done | Failed then "other"
+            else "none"
+    end
+end
+
+assert(Status.code(Status.Done(1)) == 1 and Status.code(Status.Failed(2)) == 2)
+assert(Status.code(Status.Kinds.Small(3)) == 103 and Status.code(Status.Kinds.Large(4)) == 104)
+assert(Status.code(5) == nil)
+assert(Status.kind(Status.Done(1)) == "one" and Status.kind(Status.Failed(1)) == "one")
+assert(Status.kind(Status.Failed(2)) == "other" and Status.kind(Failed) == "none")
+
+return "OK"
