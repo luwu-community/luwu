@@ -5,6 +5,7 @@
 #include "lapi.h"
 #include "linteger.h"
 #include "lstring.h"
+#include "ldo.h"
 #include "lnumutils.h"
 
 #include <ctype.h>
@@ -434,13 +435,11 @@ static const char* match(MatchState* ms, const char* s, const char* p)
         luaL_error(ms->L, "pattern too complex");
 
     lua_State* L = ms->L;
-    void (*interrupt)(lua_State*, int) = L->global->cb.interrupt;
-
-    if (LUAU_UNLIKELY(!!interrupt))
+    if (LUAU_UNLIKELY(!!L->global->cb.interrupt))
     {
         // this interrupt is not yieldable
         L->nCcalls++;
-        interrupt(L, -1);
+        luaD_callinterrupt(L);
         L->nCcalls--;
     }
 
