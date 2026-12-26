@@ -4438,6 +4438,32 @@ return good, bad, hit, empty, shadowed
     CHECK_EQ(names, std::vector<std::string>{"'Ok'", "'Err'", "'Some'", "'None'"});
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "DiscardedResultErrorMessage")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    LintResult result = lint(R"(
+--!strict
+local missing = Error.NotFound("a.txt")
+missing:message("no config")
+local named = missing:message("no config")
+return named
+)");
+
+    int discarded = 0;
+    for (const LintWarning& warning : result.warnings)
+        discarded += warning.code == LintWarning::Code_DiscardedResult && warning.location.begin.line == 3;
+    CHECK_EQ(discarded, 1);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsErrorGlobalsInLuauFiles")
 {
     ScopedFastFlag sffs[] = {

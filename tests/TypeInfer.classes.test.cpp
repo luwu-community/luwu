@@ -9529,7 +9529,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "option_and_result_types")
 }
 
 // Luwu structured runtime errors: `unreachable` and `todo` return `never`, so the branch that calls one adds nothing to
-// an if-else expression's type. `unreachable` needs a message.
+// an if-else expression's type. `unreachable` needs a reason.
 TEST_CASE_FIXTURE(BuiltinsFixture, "unreachable_and_todo_return_never")
 {
     ScopedFastFlag sffs[] = {
@@ -9552,22 +9552,22 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "unreachable_and_todo_return_never")
             return x, y
         end
         local a, b = pick(true, 1)
-        local missing = Error.NotFound(Error.Context { value = "a.txt" })
+        local missing = Error.NotFound("a.txt")
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ(toString(requireType("a")), "number");
     CHECK_EQ(toString(requireType("b")), "string");
 
-    CheckResult needsMessage = check(R"(
+    CheckResult needsReason = check(R"(
         --!strict
         unreachable()
     )");
-    LUAU_REQUIRE_ERROR_COUNT(1, needsMessage);
+    LUAU_REQUIRE_ERROR_COUNT(1, needsReason);
 }
 
-// Luwu structured runtime errors: a variant is generic over its context's value, so `Error.NotFound(Error.Context { value
-// = path })` is an `Error.NotFound<string>`, and its trailing positions can be left out
+// Luwu structured runtime errors: a variant is generic over the value it's about, so `Error.NotFound(path)` is an
+// `Error.NotFound<string>`, and its trailing positions can be left out
 TEST_CASE_FIXTURE(BuiltinsFixture, "error_variants_are_generic_over_their_values")
 {
     ScopedFastFlag sffs[] = {
@@ -9584,18 +9584,21 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "error_variants_are_generic_over_their_values
 
     CheckResult result = check(R"(
         --!strict
-        local missing = Error.NotFound(Error.Context { value = "a.txt" })
+        local missing = Error.NotFound("a.txt")
         local anything = Error.NotFound()
-        local overflow = Error.Overflow(Error.Context { value = 300 }, "u8")
-        local range = Error.OutOfRange(Error.Context { value = 10 }, 1, 3)
+        local overflow = Error.Overflow(300, "u8")
+        local range = Error.OutOfRange(10, 1, 3)
         local typed: Error.NotFound<string> = missing
         local wrong: Error.NotFound<number> = missing
-        local negative = Error.Negative(Error.Context { functionname = "resize", argument = "count", value = -3 })
-        local reason = Error.InvalidArgument(Error.Context { value = 0 / 0 }, "a count of bytes", "NaN")
-        local swapped = Error.InvalidArgument("a count of bytes")
+        local negative = Error.Negative("count", -3)
+        local reason = Error.InvalidValue("count", "a count of bytes", 0 / 0, "NaN")
+        local short = Error.InvalidValue("a count of bytes")
+        local given = Error.NotFound.with(Error.Context { value = "a.txt" })
+        local replaced = missing:message("no config")
+        local what = missing.what
     )");
 
-    // the second error is `swapped`'s, whose context comes first
+    // the second error is `short`'s, which leaves out what it expected and what it got
     LUAU_REQUIRE_ERROR_COUNT(2, result);
     CHECK_EQ(result.errors[0].location.begin.line, 7);
     CHECK_EQ(result.errors[1].location.begin.line, 10);
@@ -9604,7 +9607,10 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "error_variants_are_generic_over_their_values
     CHECK_EQ(toString(requireType("overflow")), "Overflow<number, string>");
     CHECK_EQ(toString(requireType("range")), "OutOfRange<number>");
     CHECK_EQ(toString(requireType("negative")), "Negative<number>");
-    CHECK_EQ(toString(requireType("reason")), "InvalidArgument<number>");
+    CHECK_EQ(toString(requireType("reason")), "InvalidValue<number>");
+    CHECK_EQ(toString(requireType("given")), "NotFound<string>");
+    CHECK_EQ(toString(requireType("replaced")), "NotFound<string>");
+    CHECK_EQ(toString(requireType("what")), "string");
 }
 
 // Luwu try expressions: `try expr` is a Result of expr's type, with an unknown error
