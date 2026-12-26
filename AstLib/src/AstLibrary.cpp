@@ -1811,7 +1811,7 @@ struct Grip
     // takes everything after it, as the `else` branch of an `if` expression does.
     int right;
     bool comparison;
-    // it ends in the type of a cast: a `<` or `?` written after it would be read as part of the type
+    // True when the expression ends in the type of a cast. The parser reads a following `<` or `?` as part of that type.
     bool endsintype;
 };
 
@@ -2253,7 +2253,7 @@ struct Printer
         return std::nullopt;
     }
 
-    // Whether the node `now` prints in parentheses in field `slot` of `node`, where `then` was
+    // Whether field `slot` of `node` needs parentheses around its new value `now`. `then` is the field's old value.
     bool wraps(LuauObject* node, const std::string& slot, const TValue* then, const TValue* now)
     {
         LuauObject* child = objectvalue(now);
@@ -2358,7 +2358,7 @@ struct Printer
             bool startswithvalue = ttisboolean(skipsok) && bvalue(skipsok);
             return {startswithvalue ? 0 : kAtomGrip, 0, false, false};
         }
-        // these start with a keyword and take what follows them
+        // An expression opened by a keyword, such as `if` or `do`, also takes the operators written after the expression
         bool open = isa(node, kClass_IfExpr) || isa(node, kClass_DoExpr) || isa(node, kClass_Try) || isleave(node);
         return open ? Grip{kAtomGrip, 0, false, false} : kAtom;
     }

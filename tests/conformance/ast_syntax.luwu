@@ -1395,7 +1395,7 @@ do
     assert(product.left is ast.Group and product.left.expr == inner)
 end
 
--- changing an operator under another one prints the parentheses its operands need
+-- Changing the operator of a nested binary expression adds any parentheses the operands then need
 do
     const doc = ast.parse("local r = x and t is number / y"):expect("parses")
     const node = doc.root.body:at(1).values:at(1)
