@@ -157,4 +157,31 @@ do
   end
 end
 
+-- a comparator that freezes the table stops the sort before it writes again
+do
+  local list = {3, 1, 2, 5, 4}
+  local seen
+  local ok = pcall(table.sort, list, function(a, b)
+    if not table.isfrozen(list) then
+      table.freeze(list)
+      seen = table.concat(list, " ")
+    end
+    return a < b
+  end)
+  assert(not ok and table.concat(list, " ") == seen)
+
+  local mt = {}
+  local items = {}
+  mt.__lt = function(a, b)
+    table.freeze(items)
+    return a.n < b.n
+  end
+  for _, n in {3, 1, 2, 5, 4} do
+    table.insert(items, setmetatable({n = n}, mt))
+  end
+  local first = items[1]
+  assert(not pcall(table.sort, items))
+  assert(items[1] == first)
+end
+
 return"OK"
