@@ -1,0 +1,34 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+
+print("testing the traceback of an error that a try expression catches above inlined functions")
+
+const function fail()
+    error("failed")
+end
+
+const function middle()
+    fail()
+    return 1
+end
+
+const function outer()
+    middle()
+    return 2
+end
+
+const function catcher(): string
+    const result = try outer()
+    return result.traceback
+end
+
+const expected = catcher()
+assert(string.find(expected, "function catcher"), expected)
+
+for _ = 1, 100 do
+    const actual = catcher()
+    assert(actual == expected, `expected:\n{expected}\ngot:\n{actual}`)
+end
+
+assert(has_inlined_version(outer))
+
+return "OK"
