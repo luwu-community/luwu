@@ -82,6 +82,9 @@ LUAI_FUNC l_noret luaG_raiseerror(
 // static function, and `Account` for `__init`.
 LUAI_FUNC void luaG_pushlevelname(lua_State* L, int level);
 // Luwu structured runtime errors: whether `value` is the sentinel thrown for the recorded error
+// Raises the value on top of the stack for call level `level`: an `Err` made from it has the line of that level's
+// function. Level 1 is the function that called the running C function. Return its result from the C function.
+LUAI_FUNC int luaG_raiseatlevel(lua_State* L, int level);
 LUAI_FUNC bool luaG_iserrorrecord(lua_State* L, const TValue* value);
 // Luwu structured runtime errors: replaces the recorded error's sentinel at `slot`, the top of the stack, with its
 // message and clears the record. Returns LUA_ERRRUN, or the status of an error raised while formatting (LUA_ERRMEM or

@@ -1993,9 +1993,28 @@ void luaG_saveframes(lua_State* L, int levels, TValue* frames)
         setnilvalue(&frames[saved]);
 }
 
+int luaG_raiseatlevel(lua_State* L, int level)
+{
+    LUAU_ASSERT(!isLua(L->ci));
+    // the slots are the value, then the level, then the value again for lua_raise
+    lua_insert(L, 1);
+    lua_settop(L, 1);
+    lua_pushinteger(L, level);
+    lua_pushvalue(L, 1);
+    L->ci->flags |= LUA_CALLINFO_RAISELEVEL;
+    return lua_raise(L);
+}
+
 int luaG_saveraisingframe(lua_State* L, TValue* saved)
 {
     StackFrame frame;
+    if (L->ci->flags & LUA_CALLINFO_RAISELEVEL)
+    {
+        int level = int(nvalue(L->ci->base + 1));
+        if (level > 0 && luaG_getframe(L, level, &frame) && getframeproto(&frame))
+            return saveframe(L, &frame, saved);
+    }
+
     for (bool found = luaG_getframe(L, 0, &frame); found; found = luaG_callerframe(L, &frame))
     {
         if (getframeproto(&frame))

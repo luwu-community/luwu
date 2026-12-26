@@ -636,6 +636,103 @@ do
     assert(fn == nil or type(fn) == "function")
 end
 
+-- Every error starts with its variant's blame. `failure`, `misuse`, and `defect` change it and give back the same error.
+do
+    local missing = Error.NotFound("a.txt")
+    assert(class.implements(missing, Error) and class.implements(missing.blame, Error.Blame))
+    assert(class.isinstance(missing.blame, Error.Blame.Failure) and string.find(tostring(missing.blame), "Failure"))
+    assert(class.isinstance(Error.Negative("count", -3).blame, Error.Blame.Misuse))
+    assert(class.isinstance(Error.Unimplemented().blame, Error.Blame.Defect))
+    assert(class.isinstance(Error.NotFound.with(Error.Context { value = 1 }).blame, Error.Blame.Failure))
+
+    assert(missing:defect() == missing and class.isinstance(missing.blame, Error.Blame.Defect))
+    assert(missing:misuse() == missing and class.isinstance(missing.blame, Error.Blame.Misuse))
+    assert(missing:failure() == missing and class.isinstance(missing.blame, Error.Blame.Failure))
+    assert(tostring(missing) == '"a.txt" was not found')
+
+    -- errors the VM raises are defects
+    local empty = nothing() :: any
+    local r = try empty.field
+    assert(class.isinstance(r.error.blame, Error.Blame.Defect))
+
+    assert(pcallmessage(function()
+        (missing.defect :: any)(5)
+    end) == "invalid argument #1 to 'defect' (Error expected, got number)")
+end
+
+-- `raise` raises the error like `error` does. An error blamed on the caller has the line of the call.
+do
+    local function open(path: string)
+        return nothing() or Error.NotFound(path):raise()
+    end
+    local r = try open("a.txt")
+    assert(class.isinstance(r.error, Error.NotFound) and tostring(r.error) == 'open: "a.txt" was not found')
+    assert(r.line == debug.info(open, "l") + 1)
+
+    local function take(count: number, how: string)
+        const err = Error.Negative("count", count)
+        if how == "error" then
+            error(err)
+        elseif how == "raise" then
+            err:raise()
+        elseif how == "defect" then
+            err:defect():raise()
+        end
+        err:raise(1)
+    end
+    local function call(how: string)
+        take(-3, how)
+        return 1
+    end
+    const called = debug.info(call, "l") + 1
+    const defined = debug.info(take, "l")
+    local lines = { error = called, raise = called, defect = defined + 7, level = defined + 9 }
+    for how, line in lines do
+        local taken = try call(how)
+        assert(taken.line == line, `{how}: line {taken.line} instead of {line}`)
+        assert(tostring(taken.error) == "take: expected 'count' to be zero or positive, but got -3")
+    end
+
+    -- the level of an error that `pcall` caught doesn't reach the next one
+    pcall(call, "error")
+    local later = try open("b.txt")
+    assert(later.line == debug.info(open, "l") + 1)
+end
+
+-- `unreachable(err)` raises a defect that holds the error, and the error's blame doesn't change
+do
+    local function load()
+        unreachable(Error.NotFound("a.txt"), { tries = 2 })
+    end
+    local r = try load()
+    assert(class.isinstance(r.error, Error.Unreachable) and class.isinstance(r.error.blame, Error.Blame.Defect))
+    assert(class.isinstance(r.error.reason, Error.NotFound) and class.isinstance(r.error.reason.blame, Error.Blame.Failure))
+    assert(r.error.invariants.tries == 2)
+    assert(string.find(tostring(r.error), 'reached code that should be unreachable: "a.txt" was not found', 1, true) == 1)
+
+    assert(pcallmessage(function()
+        unreachable({} :: any)
+    end) == "invalid argument #1 to 'unreachable' (string or Error expected, got table)")
+end
+
+-- A class that implements `Error` gets the methods from the trait
+class HttpError(status: number) implements Error
+    blame: Error.Blame = Error.NotFound("page").blame
+
+    function __tostring(self): string
+        return `http {self.status}`
+    end
+end
+
+do
+    local failed = HttpError(404)
+    assert(failed:defect() == failed and class.isinstance(failed.blame, Error.Blame.Defect))
+    local r = try failed:raise()
+    assert(r.error == failed)
+    local wrapped = try unreachable(failed)
+    assert(wrapped.error.reason == failed and tostring(wrapped.error) == "reached code that should be unreachable: http 404")
+end
+
 -- a frame that catches many errors stays the same size
 do
     local function catch_many(count: number)

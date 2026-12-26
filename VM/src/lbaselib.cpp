@@ -88,7 +88,9 @@ static int luaB_tonumber(lua_State* L)
 
 static int luaB_error(lua_State* L)
 {
-    int level = luaL_optinteger(L, 2, 1);
+    luaL_checkstack(L, 3, NULL);
+    // without a level, an error variant's blame decides whose line it points at
+    int level = lua_isnoneornil(L, 2) ? luaR_errorlevel(L, 1) : luaL_checkinteger(L, 2);
     lua_settop(L, 1);
     if (lua_isstring(L, 1) && level > 0)
     { // add extra information?
@@ -100,7 +102,7 @@ static int luaB_error(lua_State* L)
     {
         luaR_nameerror(L, 1, level);
     }
-    return lua_raise(L);
+    return luaG_raiseatlevel(L, level);
 }
 
 static int luaB_getmetatable(lua_State* L)

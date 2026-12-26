@@ -85,7 +85,9 @@ typedef struct CallInfo
 #define LUA_CALLINFO_OPYIELD (1 << 3) // call frame has yielded on a non-call opcode and requires luaV_finishop
 // Luwu try expressions: the first frame of a luau_execute run that hasn't rethrown the error being raised
 #define LUA_CALLINFO_TRYRUN (1 << 4)
-#define LUA_CALLINFO_TAIL (1 << 5) // frame was reached via a tail call
+// Luwu try expressions: a C function that raises an error for the call level in its second stack slot (luaG_raiseatlevel)
+#define LUA_CALLINFO_RAISELEVEL (1 << 6)
+#define LUA_CALLINFO_TAIL (1 << 5)   // frame was reached via a tail call
 
 #define curr_func(L) (clvalue(L->ci->func))
 #define ci_func(ci) (clvalue((ci)->func))
@@ -270,6 +272,19 @@ enum LuwuBuiltinClass
     LUWU_BUILTIN__COUNT
 };
 
+// Luwu structured runtime errors: whose fault an error is, `Error.Blame`
+enum LuwuErrorBlame
+{
+    // an expected failure
+    LUWU_BLAME_FAILURE,
+    // the caller's bug
+    LUWU_BLAME_MISUSE,
+    // a bug in the code that raises the error
+    LUWU_BLAME_DEFECT,
+
+    LUWU_BLAME__COUNT
+};
+
 #define LUWU_BUILTIN_ERR_FIRST LUWU_BUILTIN_ERR_RUNTIME
 #define LUWU_BUILTIN_ERR_LAST LUWU_BUILTIN_ERR_TIMEDOUT
 
@@ -397,6 +412,9 @@ typedef struct global_State
     int tagfree; // the first freed id, or -1
     TValue tagconstruct; // the function a call on any constructor (`Some` of `tag Some(value: T)`) runs, nil until the first
     LuwuErrorRecord errorrecord; // Luwu structured runtime errors: the error in flight, see LuwuErrorRecord
+    // Luwu structured runtime errors: the value of each `Error.Blame`, nil until the result library is open. GC roots.
+    TValue errorblames[LUWU_BLAME__COUNT];
+    LuauClass* errortrait; // Luwu structured runtime errors: the trait `Error`, NULL until the result library is open. GC root.
     LuaTable* opaqueplaceholder; // Luwu opaque values: what an error record holds in place of an opaque value
     TString* tmname[TM_N]; // array with tag-method names
 
