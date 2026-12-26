@@ -417,7 +417,13 @@ static void addvariantdetail(luaL_Strbuf* b, const TValue* value)
     addvariantstring(b, value);
 }
 
-// The positions of an error variant and what the error record knows about them besides their values
+// The index of a variant's own value `index` in an error record, after the context's fields
+static int ownindex(int index)
+{
+    return LUWU_CONTEXT__COUNT + index;
+}
+
+// An error variant's values in the order of an error record, and what the record knows about them besides their values
 struct VariantFields
 {
     const TValue* values;
@@ -445,10 +451,10 @@ struct VariantFields
         return opaquetypes && index < count && opaquetypes[index];
     }
 
-    // Position `index` of a variant that takes a context, counted after the context
+    // The variant's own value `index`, one that isn't in its context
     const TValue* own(int index) const
     {
-        return at(LUWU_CONTEXT__COUNT + index);
+        return at(ownindex(index));
     }
 };
 
@@ -456,8 +462,8 @@ struct VariantFields
 // message gives in lowercase
 static void addvariantname(luaL_Strbuf* b, const VariantFields& fields, int nameindex)
 {
-    const TValue* name = fields.at(nameindex);
-    const TValue* kind = fields.at(nameindex + 1);
+    const TValue* name = fields.own(nameindex);
+    const TValue* kind = fields.own(nameindex + 1);
     if (!ttisstring(name) || !ttisstring(kind) || tsvalue(kind)->len == 0)
         return;
 
@@ -500,15 +506,15 @@ static bool addargumentposition(
 static void addoperationmessage(luaL_Strbuf* b, lua_State* L, const VariantFields& fields)
 {
     // a variant built without its operator
-    if (!ttisstring(fields.at(0)))
+    if (!ttisstring(fields.own(0)))
     {
         luaL_addstring(b, "invalid operation");
         return;
     }
 
-    const char* op = svalue(fields.at(0));
-    const char* left = fields.type(L, 1);
-    const char* right = fields.type(L, 2);
+    const char* op = svalue(fields.own(0));
+    const char* left = fields.type(L, ownindex(1));
+    const char* right = fields.type(L, ownindex(2));
     char text[LUA_BUFFERSIZE];
 
     if (strcmp(op, "concat") == 0)
@@ -530,14 +536,14 @@ static void addoperationmessage(luaL_Strbuf* b, lua_State* L, const VariantField
 static void addmissingmembermessage(luaL_Strbuf* b, lua_State* L, const VariantFields& fields)
 {
     // a variant built without the member's name
-    if (!ttisstring(fields.at(1)))
+    if (!ttisstring(fields.own(1)))
     {
         luaL_addstring(b, "missing member");
         return;
     }
 
-    const TValue* object = fields.at(0);
-    const char* name = svalue(fields.at(1));
+    const TValue* object = fields.own(0);
+    const char* name = svalue(fields.own(1));
     char text[LUA_BUFFERSIZE];
 
     const LuauClass* classdef = NULL;
@@ -554,10 +560,10 @@ static void addmissingmembermessage(luaL_Strbuf* b, lua_State* L, const VariantF
     }
 
     // Luwu Traits (rfcs/classes/traits.md): the class has the member, but only for reads through the class value
-    const char* statickind = onobject ? luaR_staticmemberkind(classdef, tsvalue(fields.at(1))) : NULL;
+    const char* statickind = onobject ? luaR_staticmemberkind(classdef, tsvalue(fields.own(1))) : NULL;
 
     if (!classdef)
-        snprintf(text, sizeof(text), "this %s does not have a field named '%s'", fields.type(L, 0), name);
+        snprintf(text, sizeof(text), "this %s does not have a field named '%s'", fields.type(L, ownindex(0)), name);
     else if (onobject && statickind)
         snprintf(
             text,
@@ -588,8 +594,8 @@ static void addmissingmembermessage(luaL_Strbuf* b, lua_State* L, const VariantF
 // field written outside its class's `__init`, 2 one written by `__init` on another object.
 static void addreadonlymessage(luaL_Strbuf* b, const VariantFields& fields)
 {
-    const TValue* target = fields.at(0);
-    const TValue* name = fields.at(1);
+    const TValue* target = fields.own(0);
+    const TValue* name = fields.own(1);
     const LuauClass* classdef = ttisobject(target) ? objectvalue(target)->lclass : ttisclass(target) ? classvalue(target) : NULL;
     if (!classdef || !ttisstring(name))
     {
@@ -677,62 +683,28 @@ static void addinvariants(luaL_Strbuf* b, const TValue* invariants)
     }
 }
 
-// Luwu structured runtime errors: whether variant `kind` takes an `Error.Context` as its first position. Its members in
-// kErrorVariants start with `context` exactly when it does.
-static bool takescontext(LuwuBuiltinClass kind)
-{
-    switch (kind)
-    {
-    case LUWU_BUILTIN_ERR_DIVISIONBYZERO:
-    case LUWU_BUILTIN_ERR_INVALIDARGUMENT:
-    case LUWU_BUILTIN_ERR_INVALIDTYPE:
-    case LUWU_BUILTIN_ERR_OVERFLOW:
-    case LUWU_BUILTIN_ERR_UNDERFLOW:
-    case LUWU_BUILTIN_ERR_CANNOTBEPARSED:
-    case LUWU_BUILTIN_ERR_UNEXPECTEDFLOAT:
-    case LUWU_BUILTIN_ERR_NAN:
-    case LUWU_BUILTIN_ERR_INFINITE:
-    case LUWU_BUILTIN_ERR_NEGATIVE:
-    case LUWU_BUILTIN_ERR_POSITIVE:
-    case LUWU_BUILTIN_ERR_UNIMPLEMENTED:
-    case LUWU_BUILTIN_ERR_UNSUPPORTED:
-    case LUWU_BUILTIN_ERR_NOTFOUND:
-    case LUWU_BUILTIN_ERR_ALREADYEXISTS:
-    case LUWU_BUILTIN_ERR_PERMISSIONDENIED:
-    case LUWU_BUILTIN_ERR_OUTOFRANGE:
-    case LUWU_BUILTIN_ERR_INVALIDSTATE:
-    case LUWU_BUILTIN_ERR_TIMEDOUT:
-        return true;
-    default:
-        return false;
-    }
-}
-
 // Whether `text` is a string that starts with the `length` characters at `prefix`
 static bool startswith(const TValue* text, const char* prefix, size_t length)
 {
     return ttisstring(text) && tsvalue(text)->len >= length && memcmp(svalue(text), prefix, length) == 0;
 }
 
-// Whether `message` starts with the function's name, like "fs.size: expected ..."; such a message is used as it is
-static bool namesfunction(const TValue* message, const TValue* functionname)
+// Whether `text` is a string that ends with the `length` characters at `suffix`
+static bool endswith(const TValue* text, const char* suffix, size_t length)
 {
-    if (!ttisstring(functionname))
-        return false;
-
-    size_t length = tsvalue(functionname)->len;
-    return length > 0 && startswith(message, svalue(functionname), length);
+    return ttisstring(text) && tsvalue(text)->len >= length && memcmp(svalue(text) + tsvalue(text)->len - length, suffix, length) == 0;
 }
 
-// The words between an argument and what's expected of it. An expected phrase that brings its own verb ("to contain
-// something about cats", "be positive") replaces the "to be" or the "be" it would repeat.
-static const char* expectedjoin(const TValue* expected)
+// The words between what an error is about and what's expected of it. A phrase on either side that brings part of the
+// "to be" isn't joined with a second one: "to contain something about cats", "be positive", "the port to be".
+static const char* expectedjoin(const TValue* what, const TValue* expected)
 {
-    if (startswith(expected, "to ", 3))
+    if (endswith(what, " to be", 6) || startswith(expected, "to ", 3))
         return " ";
+    bool hasto = endswith(what, " to", 3);
     if (startswith(expected, "be ", 3))
-        return " to ";
-    return " to be ";
+        return hasto ? " " : " to ";
+    return hasto ? " be " : " to be ";
 }
 
 // Adds the context's value the way a constructor call shows it, followed by its label: `-3 bytes`
@@ -747,19 +719,33 @@ static void addcontextvalue(luaL_Strbuf* b, const VariantFields& fields)
     luaL_addlstring(b, svalue(label), tsvalue(label)->len);
 }
 
-// Adds "fs.size: " when the context names its function, unless `message` already starts with it
-static void addfunctionprefix(luaL_Strbuf* b, const VariantFields& fields, const TValue* message)
+// Adds "fs.size: " when the context names its function
+static void addfunctionprefix(luaL_Strbuf* b, const VariantFields& fields)
 {
     const TValue* functionname = fields.at(LUWU_CONTEXT_FUNCTIONNAME);
-    if (!ttisstring(functionname) || namesfunction(message, functionname))
+    if (!ttisstring(functionname))
         return;
 
     luaL_addlstring(b, svalue(functionname), tsvalue(functionname)->len);
     luaL_addstring(b, ": ");
 }
 
-// Adds the argument a context names: 'count', argument #2, or 'count' (argument #2) for `.("count", 2)`. A context
-// that names none is about "the value".
+// Whether `name` is an identifier. Bytes past ASCII count as letters, so a Unicode identifier is one too.
+static bool isidentifier(const TString* name)
+{
+    const char* text = getstr(name);
+    for (size_t i = 0; i < name->len; i++)
+    {
+        unsigned char ch = (unsigned char)text[i];
+        bool letter = isalpha(ch) || ch == '_' || ch >= 0x80;
+        if (!letter && (i == 0 || !isdigit(ch)))
+            return false;
+    }
+    return name->len > 0;
+}
+
+// Adds what a context says its error is about: an identifier in quotes ('count'), any other phrase as it is (the
+// config's port), a position (argument #2), or both for `.("count", 2)`. A context that has none is about "the value".
 static void addcontextargument(luaL_Strbuf* b, const TValue* argument)
 {
     const TValue* name = argument;
@@ -775,9 +761,10 @@ static void addcontextargument(luaL_Strbuf* b, const TValue* argument)
     bool positioned = ttisnumber(position);
     if (named)
     {
-        luaL_addchar(b, '\'');
+        const char* quote = isidentifier(tsvalue(name)) ? "'" : "";
+        luaL_addstring(b, quote);
         luaL_addlstring(b, svalue(name), tsvalue(name)->len);
-        luaL_addchar(b, '\'');
+        luaL_addstring(b, quote);
     }
     if (positioned)
     {
@@ -815,36 +802,40 @@ static void addrange(luaL_Strbuf* b, const TValue* low, const TValue* high)
     }
 }
 
-// Adds what a variant about an argument expects it to be, like "zero or positive". Its `expected` position, when the
-// variant has one, says it instead.
+// Adds the type an InvalidType expected with an article in front ("a number"), unless its first word doesn't take one
+static void addexpectedtype(luaL_Strbuf* b, const TValue* expected)
+{
+    static const char* const kNoArticle[] = {"a ", "an ", "the ", "to ", "be ", "not ", "any ", "one of ", "either "};
+
+    bool article = strcmp(svalue(expected), "nil") != 0 && strcmp(svalue(expected), "none") != 0;
+    for (const char* start : kNoArticle)
+        article = article && !startswith(expected, start, strlen(start));
+
+    if (article)
+        luaR_addarticle(b, svalue(expected));
+    else
+        luaL_addstring(b, svalue(expected));
+}
+
+// Adds what a variant that expected something of its value expected, like "zero or positive"
 static void addexpected(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& fields)
 {
     const TValue* first = fields.own(0);
     switch (kind)
     {
+    case LUWU_BUILTIN_ERR_INVALIDVALUE:
+        if (ttisnil(first))
+            luaL_addstring(b, "valid");
+        else
+            addvariantstring(b, first);
+        break;
     case LUWU_BUILTIN_ERR_INVALIDTYPE:
-        LUAU_ASSERT(ttisstring(first));
-        luaR_addarticle(b, svalue(first));
-        return;
+        addexpectedtype(b, first);
+        break;
     case LUWU_BUILTIN_ERR_OUTOFRANGE:
         addrange(b, first, fields.own(1));
-        return;
-    default:
         break;
-    }
-
-    if (!ttisnil(first))
-    {
-        addvariantstring(b, first);
-        return;
-    }
-
-    switch (kind)
-    {
-    case LUWU_BUILTIN_ERR_INVALIDARGUMENT:
-        luaL_addstring(b, "valid");
-        break;
-    case LUWU_BUILTIN_ERR_UNEXPECTEDFLOAT:
+    case LUWU_BUILTIN_ERR_FRACTIONAL:
         luaL_addstring(b, "a whole number");
         break;
     case LUWU_BUILTIN_ERR_NAN:
@@ -860,41 +851,39 @@ static void addexpected(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFiel
         luaL_addstring(b, "zero or negative");
         break;
     default:
-        LUAU_ASSERT(!"not a variant about an argument");
+        LUAU_ASSERT(!"not a variant that expected something of its value");
     }
 }
 
-// What a variant about an argument says it got instead, like "a negative number", or NULL to show the value alone.
-// An InvalidArgument's reason says it instead.
-static const char* gotphrase(LuwuBuiltinClass kind)
+// Whether an InvalidType shows `value` itself: a class or a trait, or a value with a `__tostring` of its own. A
+// container or a bundle is described by what it holds, which is the part of its type that can be wrong.
+static bool showsvalue(lua_State* L, const TValue* value)
 {
-    switch (kind)
-    {
-    case LUWU_BUILTIN_ERR_UNEXPECTEDFLOAT:
-        return "a non-whole number";
-    case LUWU_BUILTIN_ERR_INFINITE:
-        return "an infinite number";
-    case LUWU_BUILTIN_ERR_NEGATIVE:
-        return "a negative number";
-    case LUWU_BUILTIN_ERR_POSITIVE:
-        return "a positive number";
-    default:
-        return NULL;
-    }
+    if (ttisclass(value))
+        return true;
+    if (luaR_bundlesize(value) >= 0 || (ttisobject(value) && (objectvalue(value)->storagekind & LUAR_STORAGE_CONTAINER) != 0))
+        return false;
+    if (!(ttistable(value) || ttisobject(value) || ttisuserdata(value)) || luaR_hidesprivatetostring(L, value))
+        return false;
+
+    luaA_pushvalue(L, value);
+    bool found = luaL_getmetafield(L, -1, "__tostring") != 0;
+    lua_pop(L, found ? 2 : 1);
+    return found;
 }
 
-// Adds ", but got a negative number: -3" for the context's value. An InvalidType gives the value's type, and a NaN
-// says "NaN".
+// Adds ", but got -3 bytes" for the context's value. An InvalidType gives the value's type, and a NaN says "NaN".
 static void addgot(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& fields)
 {
     const TValue* value = fields.at(LUWU_CONTEXT_VALUE);
     if (kind == LUWU_BUILTIN_ERR_INVALIDTYPE)
     {
         luaL_addstring(b, ", but got ");
-        // an opaque value's placeholder is named by its type; anything else as luaR_addvaluetype names it: "nothing"
-        // for a missing argument, "a Vec of tables", "an 'Account' object"
+        // the placeholder of an opaque value is named by the value's type
         if (fields.isopaque(LUWU_CONTEXT_VALUE))
-            luaR_addarticle(b, fields.type(b->L, LUWU_CONTEXT_VALUE));
+            luaL_addstring(b, fields.type(b->L, LUWU_CONTEXT_VALUE));
+        else if (showsvalue(b->L, value))
+            addvariantstring(b, value);
         else
             luaR_addvaluetype(b, value);
         return;
@@ -905,23 +894,12 @@ static void addgot(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& f
         return;
     }
 
-    const TValue* reason = kind == LUWU_BUILTIN_ERR_INVALIDARGUMENT ? fields.own(1) : luaO_nilobject;
-    const char* phrase = gotphrase(kind);
-    bool hasreason = !ttisnil(reason) || phrase;
-    if (!hasreason && ttisnil(value))
+    // nil can be the invalid value; `none` is one the raiser left out
+    bool given = kind == LUWU_BUILTIN_ERR_INVALIDVALUE ? !ttissymnone(value) : !ttisnil(value);
+    if (!given)
         return;
 
-    // a reason that brings its own "got" doesn't get a second one
-    luaL_addstring(b, startswith(reason, "got ", 4) ? ", but " : ", but got ");
-    if (!ttisnil(reason))
-        addvariantstring(b, reason);
-    else if (phrase)
-        luaL_addstring(b, phrase);
-
-    if (ttisnil(value))
-        return;
-    if (hasreason)
-        luaL_addstring(b, ": ");
+    luaL_addstring(b, ", but got ");
     addcontextvalue(b, fields);
 }
 
@@ -929,17 +907,17 @@ static void addgot(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& f
 // "invalid argument #2 to 'rep' (number expected, got table)"
 static void addluauargumentmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& fields)
 {
-    const TValue* first = fields.own(0);
+    const TValue* expected = fields.own(0);
     const TValue* value = fields.at(LUWU_CONTEXT_VALUE);
     bool typed = kind == LUWU_BUILTIN_ERR_INVALIDTYPE;
     // a missing argument is `none`
     bool missing = typed && ttissymnone(value);
     addargumentposition(b, fields.at(LUWU_CONTEXT_ARGUMENT), fields.at(LUWU_CONTEXT_FUNCTIONNAME), missing);
-    if (ttisnil(first))
+    if (ttisnil(expected))
         return;
 
     luaL_addstring(b, " (");
-    addvariantstring(b, first);
+    addvariantstring(b, expected);
     if (typed)
     {
         luaL_addstring(b, " expected");
@@ -952,50 +930,46 @@ static void addluauargumentmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const 
     luaL_addchar(b, ')');
 }
 
-// Adds the message of a variant about an argument: "fs.size: expected 'count' to be zero or positive, but got -3"
-static void addargumentmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& fields)
+// Adds the message of a variant that expected something of its value: "fs.size: expected 'count' to be zero or
+// positive, but got -3 (sizes are counts)"
+static void addexpectationmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& fields)
 {
-    const TValue* functionname = fields.at(LUWU_CONTEXT_FUNCTIONNAME);
     const TValue* argument = fields.at(LUWU_CONTEXT_ARGUMENT);
-    // an `expected` that starts with the function's name is a whole message
     const TValue* expected = fields.own(0);
-    bool phrased = kind != LUWU_BUILTIN_ERR_INVALIDTYPE && kind != LUWU_BUILTIN_ERR_OUTOFRANGE;
-    if (phrased && namesfunction(expected, functionname))
-    {
-        addvariantstring(b, expected);
-        return;
-    }
-
-    // an InvalidType built without the type it expected
+    bool luaukind = kind == LUWU_BUILTIN_ERR_INVALIDVALUE || kind == LUWU_BUILTIN_ERR_INVALIDTYPE;
     if (kind == LUWU_BUILTIN_ERR_INVALIDTYPE && !ttisstring(expected))
     {
-        addfunctionprefix(b, fields, luaO_nilobject);
+        // built without the type it expected
+        addfunctionprefix(b, fields);
         luaL_addstring(b, "invalid type");
-        return;
     }
-
-    bool positiononly = ttisnumber(argument);
-    bool luaukind = kind == LUWU_BUILTIN_ERR_INVALIDARGUMENT || kind == LUWU_BUILTIN_ERR_INVALIDTYPE;
-    if (positiononly && luaukind)
+    else if (luaukind && ttisnumber(argument))
     {
         addluauargumentmessage(b, kind, fields);
-        return;
+    }
+    else
+    {
+        addfunctionprefix(b, fields);
+        luaL_addstring(b, "expected ");
+        addcontextargument(b, argument);
+        luaL_addstring(b, expectedjoin(argument, luaukind ? expected : luaO_nilobject));
+        addexpected(b, kind, fields);
+        addgot(b, kind, fields);
     }
 
-    addfunctionprefix(b, fields, luaO_nilobject);
-    luaL_addstring(b, "expected ");
-    addcontextargument(b, argument);
-    luaL_addstring(b, expectedjoin(phrased ? expected : luaO_nilobject));
-    addexpected(b, kind, fields);
-    addgot(b, kind, fields);
+    const TValue* reason = fields.own(kind == LUWU_BUILTIN_ERR_OUTOFRANGE ? 2 : luaukind ? 1 : 0);
+    if (ttisnil(reason))
+        return;
+    luaL_addstring(b, " (");
+    addvariantstring(b, reason);
+    luaL_addchar(b, ')');
 }
 
-// Adds "what was not found"-style messages: `subject` names what the variant is about when it's there, then the
-// message after a colon
+// Adds "what was not found"-style messages: the context's value and `after` when there's a value and `alone` when there
+// isn't, then the variant's reason after a colon
 static void addsubjectmessage(luaL_Strbuf* b, const VariantFields& fields, const char* alone, const char* after)
 {
-    const TValue* subject = fields.at(LUWU_CONTEXT_VALUE);
-    if (ttisnil(subject))
+    if (ttisnil(fields.at(LUWU_CONTEXT_VALUE)))
     {
         luaL_addstring(b, alone);
     }
@@ -1007,14 +981,14 @@ static void addsubjectmessage(luaL_Strbuf* b, const VariantFields& fields, const
     addvariantdetail(b, fields.own(0));
 }
 
-// Whether variant `kind` is about an argument, so its message says what was expected of it and what it got
-static bool aboutargument(LuwuBuiltinClass kind)
+// Whether variant `kind` expected something of its value, so its message says what that was and what it got
+static bool isexpectation(LuwuBuiltinClass kind)
 {
     switch (kind)
     {
-    case LUWU_BUILTIN_ERR_INVALIDARGUMENT:
+    case LUWU_BUILTIN_ERR_INVALIDVALUE:
     case LUWU_BUILTIN_ERR_INVALIDTYPE:
-    case LUWU_BUILTIN_ERR_UNEXPECTEDFLOAT:
+    case LUWU_BUILTIN_ERR_FRACTIONAL:
     case LUWU_BUILTIN_ERR_NAN:
     case LUWU_BUILTIN_ERR_INFINITE:
     case LUWU_BUILTIN_ERR_NEGATIVE:
@@ -1026,19 +1000,20 @@ static bool aboutargument(LuwuBuiltinClass kind)
     }
 }
 
-// Adds the message of a variant that takes a context: the function's name, then what the variant says about the
-// context's value
-static void addcontextmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& fields)
+// Adds the message of error variant `kind` to `b`
+static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& fields)
 {
-    if (aboutargument(kind))
+    if (isexpectation(kind))
     {
-        addargumentmessage(b, kind, fields);
+        addexpectationmessage(b, kind, fields);
         return;
     }
 
+    lua_State* L = b->L;
     const TValue* value = fields.at(LUWU_CONTEXT_VALUE);
     const TValue* first = fields.own(0);
-    addfunctionprefix(b, fields, first);
+    const TValue* second = fields.own(1);
+    addfunctionprefix(b, fields);
 
     switch (kind)
     {
@@ -1064,10 +1039,13 @@ static void addcontextmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varia
         if (ttisnil(first))
         {
             luaL_addstring(b, overflow ? " overflowed" : " underflowed");
-            break;
         }
-        luaL_addstring(b, overflow ? " is too large for " : " is too small for ");
-        addvariantstring(b, first);
+        else
+        {
+            luaL_addstring(b, overflow ? " is too large for " : " is too small for ");
+            addvariantstring(b, first);
+        }
+        addvariantdetail(b, second);
         break;
     }
     case LUWU_BUILTIN_ERR_CANNOTBEPARSED:
@@ -1110,26 +1088,6 @@ static void addcontextmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varia
         luaL_addstring(b, "timed out");
         addvariantdetail(b, first);
         break;
-    default:
-        LUAU_ASSERT(!"not a variant that takes a context");
-    }
-}
-
-// Adds the message of error variant `kind` to `b`
-static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& fields)
-{
-    if (takescontext(kind))
-    {
-        addcontextmessage(b, kind, fields);
-        return;
-    }
-
-    lua_State* L = b->L;
-    const TValue* first = fields.at(0);
-    const TValue* second = fields.at(1);
-
-    switch (kind)
-    {
     case LUWU_BUILTIN_ERR_RUNTIME:
         if (ttisnil(second))
             luaL_addstring(b, "runtime error");
@@ -1138,12 +1096,12 @@ static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varia
         break;
     case LUWU_BUILTIN_ERR_NOTINDEXABLE:
     {
-        const TValue* index = fields.at(3);
+        const TValue* index = fields.own(3);
         luaL_addstring(b, "attempt to index ");
-        luaL_addstring(b, fields.type(L, 2));
+        luaL_addstring(b, fields.type(L, ownindex(2)));
         addvariantname(b, fields, 0);
         luaL_addstring(b, " with ");
-        if (ttisstring(index) && tsvalue(index)->len <= kQuotedKeyLimit && !fields.isopaque(3))
+        if (ttisstring(index) && tsvalue(index)->len <= kQuotedKeyLimit && !fields.isopaque(ownindex(3)))
         {
             luaL_addchar(b, '\'');
             luaL_addstring(b, svalue(index));
@@ -1151,7 +1109,7 @@ static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varia
         }
         else
         {
-            luaL_addstring(b, fields.type(L, 3));
+            luaL_addstring(b, fields.type(L, ownindex(3)));
         }
         break;
     }
@@ -1167,7 +1125,7 @@ static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varia
         break;
     case LUWU_BUILTIN_ERR_NOTCALLABLE:
         luaL_addstring(b, "attempt to call a ");
-        luaL_addstring(b, fields.type(L, 2));
+        luaL_addstring(b, fields.type(L, ownindex(2)));
         luaL_addstring(b, " value");
         addvariantname(b, fields, 0);
         break;
@@ -1191,6 +1149,7 @@ static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varia
             luaL_addstring(b, "assertion failed!");
         else
             addvariantstring(b, first);
+        addvariantdetail(b, second);
         break;
     case LUWU_BUILTIN_ERR_UNREACHABLE:
         luaL_addstring(b, "reached code that should be unreachable");
@@ -1202,45 +1161,150 @@ static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varia
     }
 }
 
-// Writes the positions of `variant` to `flat` the way the error record holds them, and returns how many there are. A
-// variant that takes a context has the context's fields in place of the context, nil when it has none.
-static int flattenvariant(lua_State* L, LuwuBuiltinClass kind, const LuauObject* variant, TValue* flat)
+// An error variant's class. Its members are its positions, which are its constructor's parameters, then `context` and,
+// for every variant but Runtime, the message that `message` replaces its own with.
+struct ErrorVariant
 {
-    const TValue* members = luaR_members(variant);
-    int count = int(variant->numberofmembers);
-    if (!takescontext(kind))
-    {
-        LUAU_ASSERT(count <= LUWU_ERROR_MAXFIELDS);
-        for (int i = 0; i < count; i++)
-            setobj(L, &flat[i], &members[i]);
-        return count;
-    }
+    LuwuBuiltinClass kind;
+    // The class's name, which is also its member of `Error`
+    const char* name;
+    // What `typeof` gives its objects
+    const char* typeofname;
+    const luaR_NativeMember* members;
+    int count;
+    lua_CFunction init;
+    // The number of positions, and the offset of `context` with it
+    int positions;
+    // The positions that are also the `argument` and the `value` of the error's context, -1 for none
+    int argument;
+    int value;
+};
 
-    LUAU_ASSERT(count >= 1 && LUWU_CONTEXT__COUNT + count - 1 <= LUWU_ERROR_MAXFIELDS);
-    const TValue* context = &members[0];
-    bool hascontext = ttisobject(context) && objectvalue(context)->lclass == builtinclass(L, LUWU_BUILTIN_ERRORCONTEXT);
-    for (int i = 0; i < LUWU_CONTEXT__COUNT; i++)
+static const ErrorVariant& variantinfo(LuwuBuiltinClass kind);
+
+// Where an error record holds position `position` of `variant`: in the context's fields or after them
+static int recordindex(const ErrorVariant& variant, int position)
+{
+    if (position == variant.argument)
+        return LUWU_CONTEXT_ARGUMENT;
+    if (position == variant.value)
+        return LUWU_CONTEXT_VALUE;
+
+    int incontext = (variant.argument >= 0 && variant.argument < position) + (variant.value >= 0 && variant.value < position);
+    return ownindex(position - incontext);
+}
+
+// The members of the `Error.Context` that `value` is, or NULL when it isn't one
+static const TValue* contextmembers(lua_State* L, const TValue* value)
+{
+    bool iscontext = ttisobject(value) && objectvalue(value)->lclass == builtinclass(L, LUWU_BUILTIN_ERRORCONTEXT);
+    return iscontext ? luaR_members(objectvalue(value)) : NULL;
+}
+
+static void setvariantmember(lua_State* L, LuauObject* object, int member, const TValue* value)
+{
+    setobj(L, &luaR_members(object)[member], value);
+    luaC_barrier(L, object, value);
+}
+
+// `Error.NotFound(what, reason)`: takes the variant's positions and builds the context from them and the name of the
+// function that called the constructor
+template<LuwuBuiltinClass Kind>
+static int variantinit(lua_State* L)
+{
+    const ErrorVariant& variant = variantinfo(Kind);
+    LuauObject* object = objectvalue(L->base);
+    lua_settop(L, 1 + variant.positions);
+    luaG_pushcallername(L);
+
+    // A new object is white, so storing into it needs no barrier
+    LuauObject* context = luaR_newobjectuninit(L, builtinclass(L, LUWU_BUILTIN_ERRORCONTEXT));
+    TValue* contextfields = luaR_members(context);
+    const TValue* positions = L->base + 1;
+    setobj(L, &contextfields[LUWU_CONTEXT_FUNCTIONNAME], L->top - 1);
+    setobj(L, &contextfields[LUWU_CONTEXT_ARGUMENT], variant.argument >= 0 ? &positions[variant.argument] : luaO_nilobject);
+    setobj(L, &contextfields[LUWU_CONTEXT_VALUE], variant.value >= 0 ? &positions[variant.value] : luaO_nilobject);
+    setnilvalue(&contextfields[LUWU_CONTEXT_LABEL]);
+
+    for (int i = 0; i < variant.positions; i++)
+        setvariantmember(L, object, i, &positions[i]);
+    TValue contextvalue;
+    setobjectvalue(L, &contextvalue, context);
+    setvariantmember(L, object, variant.positions, &contextvalue);
+    return 0;
+}
+
+// `Error.NotFound.with(context, what, reason)`: an object of the variant with the context it's given. A position left out
+// that is one of the context's fields takes that field's value.
+template<LuwuBuiltinClass Kind>
+static int variantwith(lua_State* L)
+{
+    const ErrorVariant& variant = variantinfo(Kind);
+    luaL_checkany(L, 1);
+    const TValue* context = contextmembers(L, L->base);
+    if (!context)
+        luaL_typeerror(L, 1, "Error.Context");
+    lua_settop(L, 1 + variant.positions);
+    luaC_checkGC(L);
+
+    // A new object is white, so storing into it needs no barrier
+    LuauObject* object = luaR_newobjectuninit(L, builtinclass(L, Kind));
+    TValue* members = luaR_members(object);
+    for (int i = 0; i < variant.positions; i++)
     {
-        if (hascontext)
-        {
-            setobj(L, &flat[i], &luaR_members(objectvalue(context))[i]);
-        }
-        else
-        {
-            setnilvalue(&flat[i]);
-        }
+        const TValue* given = L->base + 1 + i;
+        int index = recordindex(variant, i);
+        bool fromcontext = ttisnil(given) && index < LUWU_CONTEXT__COUNT;
+        setobj(L, &members[i], fromcontext ? &context[index] : given);
     }
-    for (int i = 1; i < count; i++)
-        setobj(L, &flat[LUWU_CONTEXT__COUNT + i - 1], &members[i]);
-    return LUWU_CONTEXT__COUNT + count - 1;
+    setobj(L, &members[variant.positions], L->base);
+    for (int i = variant.positions + 1; i < int(object->numberofmembers); i++)
+        setnilvalue(&members[i]);
+
+    luaD_checkstack(L, 1);
+    setobjectvalue(L, L->top, object);
+    L->top++;
+    return 1;
+}
+
+// `err:message(text)`: replaces the whole message of the error and returns the error
+template<LuwuBuiltinClass Kind>
+static int variantmessage(lua_State* L)
+{
+    LuauObject* object = luaR_checknativeself(L, builtinclass(L, Kind), "message");
+    luaL_checkany(L, 2);
+    setvariantmember(L, object, variantinfo(Kind).positions + 1, L->base + 1);
+    lua_settop(L, 1);
+    return 1;
+}
+
+// Writes the values of `object`, an object of `variant`, to `flat` the way an error record holds them
+static void flattenvariant(lua_State* L, const ErrorVariant& variant, const LuauObject* object, TValue* flat)
+{
+    const TValue* members = luaR_members(object);
+    const TValue* context = contextmembers(L, &members[variant.positions]);
+    for (int i = 0; i < LUWU_ERROR_MAXFIELDS; i++)
+        setobj(L, &flat[i], context && i < LUWU_CONTEXT__COUNT ? &context[i] : luaO_nilobject);
+    for (int i = 0; i < variant.positions; i++)
+        setobj(L, &flat[recordindex(variant, i)], &members[i]);
 }
 
 template<LuwuBuiltinClass Kind>
 static int varianttostring(lua_State* L)
 {
-    LuauObject* variant = luaR_checknativeself(L, builtinclass(L, Kind), "__tostring");
+    LuauObject* object = luaR_checknativeself(L, builtinclass(L, Kind), "__tostring");
+    const ErrorVariant& variant = variantinfo(Kind);
+    int replacement = variant.positions + 1;
+    if (replacement < int(object->numberofmembers) && !ttisnil(&luaR_members(object)[replacement]))
+    {
+        luaA_pushvalue(L, &luaR_members(object)[replacement]);
+        luaL_tolstring(L, -1, NULL);
+        return 1;
+    }
+
     TValue flat[LUWU_ERROR_MAXFIELDS];
-    VariantFields fields = {flat, flattenvariant(L, Kind, variant, flat), 0, NULL};
+    flattenvariant(L, variant, object, flat);
+    VariantFields fields = {flat, LUWU_ERROR_MAXFIELDS, 0, NULL};
     luaL_Strbuf b;
     luaL_buffinit(L, &b);
     addvariantmessage(&b, Kind, fields);
@@ -1250,21 +1314,22 @@ static int varianttostring(lua_State* L)
 
 void luaR_fillerrorsubkind(lua_State* L, LuwuErrorRecord& record)
 {
+    TValue* own = &record.fields[LUWU_CONTEXT__COUNT];
     switch (record.variant)
     {
     case LUWU_BUILTIN_ERR_RUNTIME:
         LUAU_ASSERT(record.subkind < LUWU_RUNTIME__COUNT);
-        setsvalue(L, &record.fields[0], luaS_new(L, kRuntimeKindNames[record.subkind]));
+        setsvalue(L, &own[0], luaS_new(L, kRuntimeKindNames[record.subkind]));
         break;
     case LUWU_BUILTIN_ERR_NOTINDEXABLE:
     case LUWU_BUILTIN_ERR_NOTCALLABLE:
         if (record.subkind != LUWU_NAME_NONE)
-            setsvalue(L, &record.fields[1], luaS_new(L, kNameKindNames[record.subkind]));
+            setsvalue(L, &own[1], luaS_new(L, kNameKindNames[record.subkind]));
         break;
     case LUWU_BUILTIN_ERR_INVALIDOPERATION:
         LUAU_ASSERT(record.subkind < TM_N);
         // the metamethod's name without its `__`, as the message has it
-        setsvalue(L, &record.fields[0], luaS_new(L, luaT_eventname[record.subkind] + 2));
+        setsvalue(L, &own[0], luaS_new(L, luaT_eventname[record.subkind] + 2));
         break;
     default:
         break;
@@ -1287,23 +1352,14 @@ LuauObject* luaR_newerrorvariant(lua_State* L)
 
     luaR_fillerrorsubkind(L, record);
 
-    // A new object is white, so storing into it needs no barrier
-    if (!takescontext(LuwuBuiltinClass(record.variant)))
-    {
-        LuauObject* variant = luaR_newobjectuninit(L, classdef);
-        TValue* members = luaR_members(variant);
-        for (int i = 0; i < int(variant->numberofmembers); i++)
-            setobj(L, &members[i], variantfield(record.fields, record.count, i));
-        return variant;
-    }
-
-    // the context's fields come first in the record, and the variant gets a context only when one of them is set
+    // the variant gets a context only when one of the context's fields is set
     bool hascontext = false;
     for (int i = 0; i < LUWU_CONTEXT__COUNT; i++)
         hascontext = hascontext || !ttisnil(variantfield(record.fields, record.count, i));
 
     luaD_checkstack(L, 1);
     setnilvalue(L->top);
+    // A new object is white, so storing into it needs no barrier
     if (hascontext)
     {
         LuauObject* context = luaR_newobjectuninit(L, builtinclass(L, LUWU_BUILTIN_ERRORCONTEXT));
@@ -1314,22 +1370,39 @@ LuauObject* luaR_newerrorvariant(lua_State* L)
     // the stack anchors the context while the variant is allocated
     L->top++;
 
-    LuauObject* variant = luaR_newobjectuninit(L, classdef);
-    TValue* members = luaR_members(variant);
-    setobj(L, &members[0], L->top - 1);
-    for (int i = 1; i < int(variant->numberofmembers); i++)
-        setobj(L, &members[i], variantfield(record.fields, record.count, LUWU_CONTEXT__COUNT + i - 1));
+    const ErrorVariant& variant = variantinfo(LuwuBuiltinClass(record.variant));
+    LuauObject* object = luaR_newobjectuninit(L, classdef);
+    TValue* members = luaR_members(object);
+    for (int i = 0; i < variant.positions; i++)
+        setobj(L, &members[i], variantfield(record.fields, record.count, recordindex(variant, i)));
+    setobj(L, &members[variant.positions], L->top - 1);
+    for (int i = variant.positions + 1; i < int(object->numberofmembers); i++)
+        setnilvalue(&members[i]);
     L->top--;
-    return variant;
+    return object;
 }
 
-// a variant's objects print through `varianttostring`, and the variant itself like every builtin class
-#define LUWU_VARIANT_TOSTRING(kind) {"__tostring", varianttostring<kind>, 0}, {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE}
+// A variant's context, which isn't one of its positions
+static const uint32_t kContextField = LBC_CLASSMEMBER_CONST;
 
+// The members after a variant's positions. Its objects print through `varianttostring`, and the variant itself like every
+// builtin class.
+#define LUWU_VARIANT_MEMBERS(kind) \
+    {"context", NULL, kContextField}, \
+    {"replacement", NULL, LBC_CLASSMEMBER_PRIVATE}, \
+    {"message", variantmessage<kind>, 0}, \
+    {"__tostring", varianttostring<kind>, 0}, \
+    {"with", variantwith<kind>, LBC_CLASSMEMBER_ONVALUE}, \
+    {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE}
+
+// `message` is one of a Runtime's positions, so it has no method to replace it
 static const luaR_NativeMember kRuntimeMembers[] = {
     {"kind", NULL, kPayloadField},
     {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_RUNTIME),
+    {"context", NULL, kContextField},
+    {"__tostring", varianttostring<LUWU_BUILTIN_ERR_RUNTIME>, 0},
+    {"with", variantwith<LUWU_BUILTIN_ERR_RUNTIME>, LBC_CLASSMEMBER_ONVALUE},
+    {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
 
 static const luaR_NativeMember kNotIndexableMembers[] = {
@@ -1337,176 +1410,183 @@ static const luaR_NativeMember kNotIndexableMembers[] = {
     {"kind", NULL, kPayloadField},
     {"indexed", NULL, kPayloadField},
     {"index", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_NOTINDEXABLE),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_NOTINDEXABLE),
 };
 
 static const luaR_NativeMember kInvalidKeyMembers[] = {
     {"indexed", NULL, kPayloadField},
     {"key", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_INVALIDKEY),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_INVALIDKEY),
 };
 
 static const luaR_NativeMember kNotCallableMembers[] = {
     {"name", NULL, kPayloadField},
     {"kind", NULL, kPayloadField},
     {"called", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_NOTCALLABLE),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_NOTCALLABLE),
 };
 
 static const luaR_NativeMember kInvalidOperationMembers[] = {
     {"operator", NULL, kPayloadField},
     {"left", NULL, kPayloadField},
     {"right", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_INVALIDOPERATION),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_INVALIDOPERATION),
 };
 
 static const luaR_NativeMember kMissingMemberMembers[] = {
     {"object", NULL, kPayloadField},
     {"name", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_MISSINGMEMBER),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_MISSINGMEMBER),
 };
 
 static const luaR_NativeMember kReadOnlyMembers[] = {
     {"target", NULL, kPayloadField},
     {"name", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_READONLY),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_READONLY),
 };
 
 static const luaR_NativeMember kDivisionByZeroMembers[] = {
-    {"context", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_DIVISIONBYZERO),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_DIVISIONBYZERO),
 };
 
 static const luaR_NativeMember kNotYieldableMembers[] = {
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_NOTYIELDABLE),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_NOTYIELDABLE),
 };
 
 static const luaR_NativeMember kStackOverflowMembers[] = {
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_STACKOVERFLOW),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_STACKOVERFLOW),
 };
 
-static const luaR_NativeMember kInvalidArgumentMembers[] = {
-    {"context", NULL, kPayloadField},
+static const luaR_NativeMember kInvalidValueMembers[] = {
+    {"what", NULL, kPayloadField},
     {"expected", NULL, kPayloadField},
+    {"got", NULL, kPayloadField},
     {"reason", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_INVALIDARGUMENT),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_INVALIDVALUE),
 };
 
 static const luaR_NativeMember kInvalidTypeMembers[] = {
-    {"context", NULL, kPayloadField},
+    {"what", NULL, kPayloadField},
     {"expected", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_INVALIDTYPE),
+    {"got", NULL, kPayloadField},
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_INVALIDTYPE),
 };
 
 static const luaR_NativeMember kAssertionFailedMembers[] = {
-    {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_ASSERTIONFAILED),
+    {"err", NULL, kPayloadField},
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_ASSERTIONFAILED),
 };
 
 static const luaR_NativeMember kOverflowMembers[] = {
-    {"context", NULL, kPayloadField},
+    {"value", NULL, kPayloadField},
     {"info", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_OVERFLOW),
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_OVERFLOW),
 };
 
 static const luaR_NativeMember kUnderflowMembers[] = {
-    {"context", NULL, kPayloadField},
+    {"value", NULL, kPayloadField},
     {"info", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_UNDERFLOW),
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_UNDERFLOW),
 };
 
 static const luaR_NativeMember kCannotBeParsedMembers[] = {
-    {"context", NULL, kPayloadField},
-    {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_CANNOTBEPARSED),
+    {"text", NULL, kPayloadField},
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_CANNOTBEPARSED),
 };
 
-static const luaR_NativeMember kUnexpectedFloatMembers[] = {
-    {"context", NULL, kPayloadField},
-    {"expected", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_UNEXPECTEDFLOAT),
+static const luaR_NativeMember kFractionalMembers[] = {
+    {"what", NULL, kPayloadField},
+    {"got", NULL, kPayloadField},
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_FRACTIONAL),
 };
 
 static const luaR_NativeMember kNaNMembers[] = {
-    {"context", NULL, kPayloadField},
-    {"expected", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_NAN),
+    {"what", NULL, kPayloadField},
+    {"got", NULL, kPayloadField},
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_NAN),
 };
 
 static const luaR_NativeMember kInfiniteMembers[] = {
-    {"context", NULL, kPayloadField},
-    {"expected", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_INFINITE),
+    {"what", NULL, kPayloadField},
+    {"got", NULL, kPayloadField},
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_INFINITE),
 };
 
 static const luaR_NativeMember kNegativeMembers[] = {
-    {"context", NULL, kPayloadField},
-    {"expected", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_NEGATIVE),
+    {"what", NULL, kPayloadField},
+    {"got", NULL, kPayloadField},
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_NEGATIVE),
 };
 
 static const luaR_NativeMember kPositiveMembers[] = {
-    {"context", NULL, kPayloadField},
-    {"expected", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_POSITIVE),
+    {"what", NULL, kPayloadField},
+    {"got", NULL, kPayloadField},
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_POSITIVE),
 };
 
 static const luaR_NativeMember kUnreachableMembers[] = {
-    {"message", NULL, kPayloadField},
+    {"reason", NULL, kPayloadField},
     {"invariants", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_UNREACHABLE),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_UNREACHABLE),
 };
 
 static const luaR_NativeMember kUnimplementedMembers[] = {
-    {"context", NULL, kPayloadField},
-    {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_UNIMPLEMENTED),
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_UNIMPLEMENTED),
 };
 
 static const luaR_NativeMember kUnsupportedMembers[] = {
-    {"context", NULL, kPayloadField},
-    {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_UNSUPPORTED),
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_UNSUPPORTED),
 };
 
 static const luaR_NativeMember kNotFoundMembers[] = {
-    {"context", NULL, kPayloadField},
-    {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_NOTFOUND),
+    {"what", NULL, kPayloadField},
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_NOTFOUND),
 };
 
 static const luaR_NativeMember kAlreadyExistsMembers[] = {
-    {"context", NULL, kPayloadField},
-    {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_ALREADYEXISTS),
+    {"what", NULL, kPayloadField},
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_ALREADYEXISTS),
 };
 
 static const luaR_NativeMember kPermissionDeniedMembers[] = {
-    {"context", NULL, kPayloadField},
-    {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_PERMISSIONDENIED),
+    {"what", NULL, kPayloadField},
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_PERMISSIONDENIED),
 };
 
 static const luaR_NativeMember kOutOfRangeMembers[] = {
-    {"context", NULL, kPayloadField},
+    {"value", NULL, kPayloadField},
     {"min", NULL, kPayloadField},
     {"max", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_OUTOFRANGE),
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_OUTOFRANGE),
 };
 
 static const luaR_NativeMember kInvalidStateMembers[] = {
-    {"context", NULL, kPayloadField},
-    {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_INVALIDSTATE),
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_INVALIDSTATE),
 };
 
 static const luaR_NativeMember kTimedOutMembers[] = {
-    {"context", NULL, kPayloadField},
-    {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_TIMEDOUT),
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_TIMEDOUT),
 };
 
-#undef LUWU_VARIANT_TOSTRING
+#undef LUWU_VARIANT_MEMBERS
 
 // `Error.Context`, in LuwuContextField order. It has no `__init`, so code builds it with the POD constructor:
 // `Error.Context { functionname = "fs.size", argument = "count", value = count, label = "bytes" }`.
@@ -1518,50 +1598,41 @@ static const luaR_NativeMember kErrorContextMembers[] = {
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
 
-struct ErrorVariant
-{
-    LuwuBuiltinClass kind;
-    // The class's name, which is also its member of `Error`
-    const char* name;
-    // What `typeof` gives its objects
-    const char* typeofname;
-    const luaR_NativeMember* members;
-    int count;
-};
-
-#define LUWU_ERROR_VARIANT(kind, name, members) {kind, name, "Error." name, members, int(sizeof(members) / sizeof(members[0]))}
+// `positions`, `argument` and `value` are ErrorVariant's fields of the same names
+#define LUWU_ERROR_VARIANT(kind, name, members, positions, argument, value) \
+    {kind, name, "Error." name, members, int(sizeof(members) / sizeof(members[0])), variantinit<kind>, positions, argument, value}
 
 static const ErrorVariant kErrorVariants[] = {
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_RUNTIME, "Runtime", kRuntimeMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_NOTINDEXABLE, "NotIndexable", kNotIndexableMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INVALIDKEY, "InvalidKey", kInvalidKeyMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_NOTCALLABLE, "NotCallable", kNotCallableMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INVALIDOPERATION, "InvalidOperation", kInvalidOperationMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_MISSINGMEMBER, "MissingMember", kMissingMemberMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_READONLY, "ReadOnly", kReadOnlyMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_DIVISIONBYZERO, "DivisionByZero", kDivisionByZeroMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_NOTYIELDABLE, "NotYieldable", kNotYieldableMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_STACKOVERFLOW, "StackOverflow", kStackOverflowMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INVALIDARGUMENT, "InvalidArgument", kInvalidArgumentMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INVALIDTYPE, "InvalidType", kInvalidTypeMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_ASSERTIONFAILED, "AssertionFailed", kAssertionFailedMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_OVERFLOW, "Overflow", kOverflowMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_UNDERFLOW, "Underflow", kUnderflowMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_CANNOTBEPARSED, "CannotBeParsed", kCannotBeParsedMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_UNEXPECTEDFLOAT, "UnexpectedFloat", kUnexpectedFloatMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_NAN, "NaN", kNaNMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INFINITE, "Infinite", kInfiniteMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_NEGATIVE, "Negative", kNegativeMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_POSITIVE, "Positive", kPositiveMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_UNREACHABLE, "Unreachable", kUnreachableMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_UNIMPLEMENTED, "Unimplemented", kUnimplementedMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_UNSUPPORTED, "Unsupported", kUnsupportedMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_NOTFOUND, "NotFound", kNotFoundMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_ALREADYEXISTS, "AlreadyExists", kAlreadyExistsMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_PERMISSIONDENIED, "PermissionDenied", kPermissionDeniedMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_OUTOFRANGE, "OutOfRange", kOutOfRangeMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INVALIDSTATE, "InvalidState", kInvalidStateMembers),
-    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_TIMEDOUT, "TimedOut", kTimedOutMembers),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_RUNTIME, "Runtime", kRuntimeMembers, 2, -1, -1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_NOTINDEXABLE, "NotIndexable", kNotIndexableMembers, 4, -1, -1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INVALIDKEY, "InvalidKey", kInvalidKeyMembers, 2, -1, -1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_NOTCALLABLE, "NotCallable", kNotCallableMembers, 3, -1, -1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INVALIDOPERATION, "InvalidOperation", kInvalidOperationMembers, 3, -1, -1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_MISSINGMEMBER, "MissingMember", kMissingMemberMembers, 2, -1, -1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_READONLY, "ReadOnly", kReadOnlyMembers, 2, -1, -1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_DIVISIONBYZERO, "DivisionByZero", kDivisionByZeroMembers, 0, -1, -1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_NOTYIELDABLE, "NotYieldable", kNotYieldableMembers, 0, -1, -1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_STACKOVERFLOW, "StackOverflow", kStackOverflowMembers, 0, -1, -1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INVALIDVALUE, "InvalidValue", kInvalidValueMembers, 4, 0, 2),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INVALIDTYPE, "InvalidType", kInvalidTypeMembers, 4, 0, 2),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_ASSERTIONFAILED, "AssertionFailed", kAssertionFailedMembers, 2, -1, -1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_OVERFLOW, "Overflow", kOverflowMembers, 3, -1, 0),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_UNDERFLOW, "Underflow", kUnderflowMembers, 3, -1, 0),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_CANNOTBEPARSED, "CannotBeParsed", kCannotBeParsedMembers, 2, -1, 0),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_FRACTIONAL, "Fractional", kFractionalMembers, 3, 0, 1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_NAN, "NaN", kNaNMembers, 3, 0, 1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INFINITE, "Infinite", kInfiniteMembers, 3, 0, 1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_NEGATIVE, "Negative", kNegativeMembers, 3, 0, 1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_POSITIVE, "Positive", kPositiveMembers, 3, 0, 1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_UNREACHABLE, "Unreachable", kUnreachableMembers, 2, -1, -1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_UNIMPLEMENTED, "Unimplemented", kUnimplementedMembers, 1, -1, -1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_UNSUPPORTED, "Unsupported", kUnsupportedMembers, 1, -1, -1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_NOTFOUND, "NotFound", kNotFoundMembers, 2, -1, 0),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_ALREADYEXISTS, "AlreadyExists", kAlreadyExistsMembers, 2, -1, 0),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_PERMISSIONDENIED, "PermissionDenied", kPermissionDeniedMembers, 2, -1, 0),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_OUTOFRANGE, "OutOfRange", kOutOfRangeMembers, 4, -1, 0),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INVALIDSTATE, "InvalidState", kInvalidStateMembers, 1, -1, -1),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_TIMEDOUT, "TimedOut", kTimedOutMembers, 1, -1, -1),
 };
 
 #undef LUWU_ERROR_VARIANT
@@ -1571,6 +1642,12 @@ static_assert(
     "a class for every error variant"
 );
 
+static const ErrorVariant& variantinfo(LuwuBuiltinClass kind)
+{
+    LUAU_ASSERT(kind >= LUWU_BUILTIN_ERR_FIRST && kind <= LUWU_BUILTIN_ERR_LAST);
+    return kErrorVariants[kind - LUWU_BUILTIN_ERR_FIRST];
+}
+
 l_noret luaR_raisevariant(
     lua_State* L,
     LuwuBuiltinClass kind,
@@ -1579,13 +1656,12 @@ l_noret luaR_raisevariant(
     int nargs
 )
 {
-    LUAU_ASSERT(takescontext(kind) && LUWU_CONTEXT__COUNT + nargs <= LUWU_ERROR_MAXFIELDS);
-    TValue fields[LUWU_ERROR_MAXFIELDS];
+    TValue context[LUWU_CONTEXT__COUNT];
     for (int i = 0; i < LUWU_CONTEXT__COUNT; i++)
-        setnilvalue(&fields[i]);
+        setnilvalue(&context[i]);
     if (argument != 0)
     {
-        setnvalue(&fields[LUWU_CONTEXT_ARGUMENT], argument);
+        setnvalue(&context[LUWU_CONTEXT_ARGUMENT], argument);
     }
     // a value index past the top is a missing argument, which is `none`
     if (value != 0)
@@ -1593,34 +1669,30 @@ l_noret luaR_raisevariant(
         const TValue* given = luaA_toobject(L, value);
         if (given)
         {
-            setobj(L, &fields[LUWU_CONTEXT_VALUE], given);
+            setobj(L, &context[LUWU_CONTEXT_VALUE], given);
         }
         else
         {
-            setsymnonevalue(&fields[LUWU_CONTEXT_VALUE]);
+            setsymnonevalue(&context[LUWU_CONTEXT_VALUE]);
         }
     }
-    for (int i = 0; i < nargs; i++)
-        setobj(L, &fields[LUWU_CONTEXT__COUNT + i], L->top - nargs + i);
-    luaG_raiseerror(L, kind, 0, LUWU_ERRORAT_NEARESTLUA, fields, LUWU_CONTEXT__COUNT + nargs);
+    luaG_raiseerror(L, kind, 0, LUWU_ERRORAT_NEARESTLUA, context, L->top - nargs, nargs);
 }
 
-// `unreachable(message, invariants?)` raises `Error.Unreachable(message, invariants)` at the caller
+// `unreachable(reason, invariants?)` raises `Error.Unreachable(reason, invariants)` at the caller. The error's position
+// says where it was raised, so it has no context to name the function.
 static int luaR_unreachable(lua_State* L)
 {
     luaL_checkstring(L, 1);
     lua_settop(L, 2);
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_UNREACHABLE, 0, LUWU_ERRORAT_CALLER, L->base, 2);
+    luaG_raiseerror(L, LUWU_BUILTIN_ERR_UNREACHABLE, 0, LUWU_ERRORAT_CALLER, NULL, L->base, 2);
 }
 
-// `todo(message?)` raises `Error.Unimplemented(message)` at the caller
+// `todo(reason?)` raises `Error.Unimplemented(reason)` at the caller, without a context like `unreachable`
 static int luaR_todo(lua_State* L)
 {
-    TValue fields[LUWU_CONTEXT__COUNT + 1];
-    for (int i = 0; i < LUWU_CONTEXT__COUNT; i++)
-        setnilvalue(&fields[i]);
-    setobj(L, &fields[LUWU_CONTEXT__COUNT], lua_gettop(L) >= 1 ? L->base : luaO_nilobject);
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_UNIMPLEMENTED, 0, LUWU_ERRORAT_CALLER, fields, LUWU_CONTEXT__COUNT + 1);
+    lua_settop(L, 1);
+    luaG_raiseerror(L, LUWU_BUILTIN_ERR_UNIMPLEMENTED, 0, LUWU_ERRORAT_CALLER, NULL, L->base, 1);
 }
 
 // Builds a class, records it as builtin `kind` and makes it the global `name`. `typeofname` is what `typeof` gives its
@@ -1658,8 +1730,8 @@ int luaopen_result(lua_State* L)
 
     for (const ErrorVariant& variant : kErrorVariants)
     {
-        LUAU_ASSERT(takescontext(variant.kind) == (variant.count > 0 && strcmp(variant.members[0].name, "context") == 0));
-        LuauClass* classdef = luaR_newnativeclass(L, variant.name, variant.members, variant.count, luaR_fieldsinit);
+        LUAU_ASSERT(&variantinfo(variant.kind) == &variant && strcmp(variant.members[variant.positions].name, "context") == 0);
+        LuauClass* classdef = luaR_newnativeclass(L, variant.name, variant.members, variant.count, variant.init);
         classdef->typeofname = luaS_new(L, variant.typeofname);
         L->global->builtinclasses[variant.kind] = classdef;
         luaR_addclassfield(L, error, luaS_new(L, variant.name), L->top - 1, LUAR_NEWMEMBER_CLASSVALUE);
