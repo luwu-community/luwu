@@ -16126,3 +16126,23 @@ TEST_CASE("CompileBudgetCountsEveryNodeTheFactsWalkReaches")
     CHECK_THROWS_WITH_AS(Luau::compileOrThrow(bcb, parsed, names, options), "Compiling was stopped by the embedder", Luau::CompileError);
     CHECK_EQ(calls, 3);
 }
+
+// Luwu Destructuring: the hidden local holding a pattern's value has no debug name
+TEST_CASE("DestructuringHiddenLocalHasNoDebugName")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    Luau::BytecodeBuilder bcb;
+    bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code | Luau::BytecodeBuilder::Dump_Locals);
+
+    Luau::CompileOptions options;
+    options.debugLevel = 2;
+    Luau::ParseOptions parseOptions;
+    parseOptions.language = Luau::Language::Luwu;
+    Luau::compileOrThrow(bcb, "local function f(t) local .{ x } = t return x end", options, parseOptions);
+
+    // `t` and `x`
+    std::string dump = bcb.dumpFunction(0);
+    CHECK(dump.find("local 1:") != std::string::npos);
+    CHECK(dump.find("local 2:") == std::string::npos);
+}
