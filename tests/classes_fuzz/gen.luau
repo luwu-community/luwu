@@ -192,7 +192,7 @@ const OP_KINDS = {
     "construct", "ctor_outside", "read", "write", "call_typed", "call_untyped", "call_dot", "wrong_self", "lying",
     "mixed_site", "isinstance", "classlib", "meta", "init_explicit", "coroutine", "gc", "dynamic_key", "raw",
     "iterate", "private_static", "loop_calls", "fields", "alias_ctor", "table_key", "yield_construct", "expressive",
-    "expressive", "computed_static",
+    "expressive", "computed_static", "hot_caller", "hot_caller",
 }
 
 const function lit(rng: Rng, kind: string): string
@@ -939,6 +939,26 @@ const function generate(seed: number): (string, string)
                 else
                     op(kind, { `local o{annotation} = {make}`, `local result = o:{m.name}({call_args(m)})`, "return result" }, divergent)
                 end
+            elseif kind == "hot_caller" then
+                -- After a few calls, runtime inlining builds a version of `caller` that contains the method's body.
+                -- A call with an object of another class must still run that class's method or raise.
+                local m = rng.pick(instanceMethods(c, true))
+                local call = if rng.chance(0.7) then `o:{m.name}({callArgs(m)})` else `{r}.{m.name}(o)`
+                op(kind, {
+                    "local function caller(o)",
+                    `    local result = {call}`,
+                    "    return result",
+                    "end",
+                    "local callers = { caller }",
+                    `local o = {make}`,
+                    `local other = {rng.pick({ `{r2}.make()`, `{r2}.make()`, "legacy", "tbl", "nil" })}`,
+                    "local last",
+                    "for i = 1, 6 do",
+                    "    last = callers[i % 1 + 1](o)",
+                    "end",
+                    "local reached, result = pcall(callers[1], other)",
+                    "return last, if reached then result else 'raised'",
+                }, isSketchy(c, m.name))
             elseif kind == "call_dot" then
                 const m = rng.pick(instance_methods(c, true))
                 const args = call_args(m)
