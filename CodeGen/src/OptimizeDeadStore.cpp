@@ -1402,6 +1402,7 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
     case IrCmd::FALLBACK_SETQUALIFIED:
     case IrCmd::FALLBACK_PUSH:
     case IrCmd::FALLBACK_POP:
+    case IrCmd::FALLBACK_SETPOSITIONAL:
         if (state.hasGcoToClear)
             state.flushGcoRegs();
 
@@ -1479,6 +1480,7 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
     case IrCmd::FALLBACK_SETQUALIFIED:
     case IrCmd::FALLBACK_PUSH:
     case IrCmd::FALLBACK_POP:
+    case IrCmd::FALLBACK_SETPOSITIONAL:
         // CALL directly executes a Luau function on the same native stack frame
     case IrCmd::CALL:
         // These instructions use lowering that is not aware of register allocator and demand no active values to exist
