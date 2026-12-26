@@ -15,6 +15,9 @@ LUAU_FASTFLAG(LuwuTableDiscard)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(LuwuDeclareStatements)
+LUAU_FASTFLAG(LuwuNonePrimitive)
+LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuwuBufferComparison)
 
@@ -460,8 +463,8 @@ end
 )CLASS_SRC";
 
 // Luwu collections: the `collections` library's classes. The VM builds them in C++ (lcollectionslib.cpp); these are
-// their public members, which the Conformance test `CollectionsDeclarationsMatchTheVm` checks against the VM's classes.
-// The types are the library's exports, not globals (registerBuiltinGlobals).
+// their public members, which the Conformance test `BuiltinClassDeclarationsMatchTheVm` checks against the VM's
+// classes. The types are the library's exports, not globals (registerBuiltinGlobals).
 static const char* kBuiltinDefinitionCollectionsSrc = R"BUILTIN_SRC(
 class type OrderedMap<K, V>
     public function __init(self, ...: bundle.Bundle2<K, V> | {bundle.Bundle2<K, V>})
@@ -605,8 +608,289 @@ declare types: {
     read thread: PrimitiveType,
     read buffer: PrimitiveType,
     read ["class"]: PrimitiveType,
+    read option: PrimitiveType,
+    read result: PrimitiveType,
 }
 )BUILTIN_SRC";
+
+// Luwu try expressions: options and results, global classes the VM builds in C++ (lresultlib.cpp). These are their
+// public members, which the Conformance test `BuiltinClassDeclarationsMatchTheVm` checks against the VM's classes.
+// Capitalized names read as classes, and leave the common names `option`, `result`, `ok` and `err` to locals.
+static const char* kBuiltinDefinitionResultSrc = R"BUILTIN_SRC(
+class type Some<T>(public const value: T)
+    public function get(self): T
+    public function expect(self, message: string?): T
+    public function __eq(self, other: Some<T>): boolean
+    public function __tostring(self): string
+end
+
+class type Ok<T>(public const value: T)
+    public function ok(self): T
+    public function expect(self, message: string?): T
+    public function err(self): none
+    public function __eq(self, other: Ok<T>): boolean
+    public function __tostring(self): string
+end
+
+-- `module`, `line` and `traceback` say where the error was raised. A `try` expression fills them in.
+class type Err<E>(
+    public const error: E,
+    public const module: string?,
+    public const line: number?,
+    public const traceback: string?
+)
+    public function ok(self): none
+    public function expect(self, message: string?): never
+    public function err(self): E
+    public function __eq(self, other: Err<E>): boolean
+    public function __tostring(self): string
+end
+
+-- An empty option is `none` itself, which has `get` and `expect` (makeNoneMetatable). `None` is the same value and type.
+export type None = none
+export type Option<T> = Some<T> | none
+export type Result<T, E> = Ok<T> | Err<E>
+
+declare Some: class<Some>
+declare Ok: class<Ok>
+declare Err: class<Err>
+declare None: none
+
+-- Luwu structured runtime errors: raise `Error.Unreachable` and `Error.Unimplemented` at the caller
+declare function unreachable(reason: string, invariants: { [unknown]: unknown }?): never
+declare function todo(reason: string?): never
+)BUILTIN_SRC";
+
+// Luwu structured runtime errors: the builtin error classes in the global `Error` (lresultlib.cpp), a definition file
+// of its own whose types are `Error.NotIndexable` and the others. The Conformance test
+// `BuiltinClassDeclarationsMatchTheVm` checks them against the VM's classes.
+static const char* const kBuiltinDefinitionErrorSrc = R"BUILTIN_SRC(
+declare trait Error
+    -- What an error is about. Every field is optional.
+    class Context<T = unknown>
+        -- What failed, printed at the start of the message. This is usually the name of a function, like "fs.size", but it
+        -- can be any text, like "DiskSize + DiskSize". When it's nil, `error` sets it to the name of the function that failed.
+        public operation: string?
+        -- The part of the operation that was wrong, usually an argument: a name, a position, or both as `.(name, position)`
+        public subject: (bundle.Bundle2<string, number> | string | number)?
+        -- The value that caused the error
+        public value: T?
+        -- Text printed after the value, like "bytes"
+        public label: string?
+    end
+
+    class Runtime(public const kind: string, public const message: string)
+        public const context: Error.Context<unknown>?
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, kind: string, message: string): Error.Runtime
+    end
+
+    class NotIndexable(public const name: string?, public const kind: string?, public const indexed: unknown, public const index: unknown)
+        public const context: Error.Context<unknown>?
+        @nodiscard public function message(self, text: string): Error.NotIndexable
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, name: string?, kind: string?, indexed: unknown, index: unknown): Error.NotIndexable
+    end
+
+    class InvalidKey(public const indexed: unknown, public const key: unknown)
+        public const context: Error.Context<unknown>?
+        @nodiscard public function message(self, text: string): Error.InvalidKey
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, indexed: unknown, key: unknown): Error.InvalidKey
+    end
+
+    class NotCallable(public const name: string?, public const kind: string?, public const called: unknown)
+        public const context: Error.Context<unknown>?
+        @nodiscard public function message(self, text: string): Error.NotCallable
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, name: string?, kind: string?, called: unknown): Error.NotCallable
+    end
+
+    class InvalidOperation(public const operator: string, public const left: unknown, public const right: unknown)
+        public const context: Error.Context<unknown>?
+        @nodiscard public function message(self, text: string): Error.InvalidOperation
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, operator: string, left: unknown, right: unknown): Error.InvalidOperation
+    end
+
+    class MissingMember(public const object: unknown, public const name: string)
+        public const context: Error.Context<unknown>?
+        @nodiscard public function message(self, text: string): Error.MissingMember
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, object: unknown, name: string): Error.MissingMember
+    end
+
+    class ReadOnly(public const target: unknown, public const name: string?)
+        public const context: Error.Context<unknown>?
+        @nodiscard public function message(self, text: string): Error.ReadOnly
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, target: unknown, name: string?): Error.ReadOnly
+    end
+
+    class DivisionByZero
+        public const context: Error.Context<unknown>?
+        @nodiscard public function message(self, text: string): Error.DivisionByZero
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>): Error.DivisionByZero
+    end
+
+    class NotYieldable
+        public const context: Error.Context<unknown>?
+        @nodiscard public function message(self, text: string): Error.NotYieldable
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>): Error.NotYieldable
+    end
+
+    class StackOverflow
+        public const context: Error.Context<unknown>?
+        @nodiscard public function message(self, text: string): Error.StackOverflow
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>): Error.StackOverflow
+    end
+
+    class InvalidValue<T = unknown>(public const subject: bundle.Bundle2<string, number> | string | number, public const expected: string, public const got: T, public const reason = string?)
+        public const context: Error.Context<T>?
+        @nodiscard public function message(self, text: string): Error.InvalidValue<T>
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, expected: string, reason: string?): Error.InvalidValue<U>
+    end
+
+    class InvalidType<T = unknown>(public const subject: bundle.Bundle2<string, number> | string | number, public const expected: string, public const got: T, public const reason = string?)
+        public const context: Error.Context<T>?
+        @nodiscard public function message(self, text: string): Error.InvalidType<T>
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, expected: string, reason: string?): Error.InvalidType<U>
+    end
+
+    class AssertionFailed(public const err = unknown, public const reason = string?)
+        public const context: Error.Context<unknown>?
+        @nodiscard public function message(self, text: string): Error.AssertionFailed
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, err: unknown, reason: string?): Error.AssertionFailed
+    end
+
+    class Overflow<T, Info = nil>(public const value: T, public const info = Info, public const reason = string?)
+        public const context: Error.Context<T>?
+        @nodiscard public function message(self, text: string): Error.Overflow<T, Info>
+        public function __tostring(self): string
+        public static function with<U, I>(context: Error.Context<U>, info: I?, reason: string?): Error.Overflow<U, I>
+    end
+
+    class Underflow<T, Info = nil>(public const value: T, public const info = Info, public const reason = string?)
+        public const context: Error.Context<T>?
+        @nodiscard public function message(self, text: string): Error.Underflow<T, Info>
+        public function __tostring(self): string
+        public static function with<U, I>(context: Error.Context<U>, info: I?, reason: string?): Error.Underflow<U, I>
+    end
+
+    class CannotBeParsed<T = unknown>(public const text: T, public const reason = string?)
+        public const context: Error.Context<T>?
+        @nodiscard public function message(self, text: string): Error.CannotBeParsed<T>
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.CannotBeParsed<U>
+    end
+
+    class Fractional<T = number>(public const subject: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
+        public const context: Error.Context<T>?
+        @nodiscard public function message(self, text: string): Error.Fractional<T>
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.Fractional<U>
+    end
+
+    class NaN<T = number>(public const subject: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
+        public const context: Error.Context<T>?
+        @nodiscard public function message(self, text: string): Error.NaN<T>
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.NaN<U>
+    end
+
+    class Infinite<T = number>(public const subject: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
+        public const context: Error.Context<T>?
+        @nodiscard public function message(self, text: string): Error.Infinite<T>
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.Infinite<U>
+    end
+
+    class Negative<T = number>(public const subject: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
+        public const context: Error.Context<T>?
+        @nodiscard public function message(self, text: string): Error.Negative<T>
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.Negative<U>
+    end
+
+    class Positive<T = number>(public const subject: bundle.Bundle2<string, number> | string | number, public const got: T, public const reason = string?)
+        public const context: Error.Context<T>?
+        @nodiscard public function message(self, text: string): Error.Positive<T>
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.Positive<U>
+    end
+
+    class Unreachable(public const reason: string, public const invariants = unknown)
+        public const context: Error.Context<unknown>?
+        @nodiscard public function message(self, text: string): Error.Unreachable
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string, invariants: unknown): Error.Unreachable
+    end
+
+    class Unimplemented(public const reason = string?)
+        public const context: Error.Context<unknown>?
+        @nodiscard public function message(self, text: string): Error.Unimplemented
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.Unimplemented
+    end
+
+    class Unsupported(public const reason = string?)
+        public const context: Error.Context<unknown>?
+        @nodiscard public function message(self, text: string): Error.Unsupported
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.Unsupported
+    end
+
+    class NotFound<T = unknown>(public const subject = T, public const reason = string?)
+        public const context: Error.Context<T>?
+        @nodiscard public function message(self, text: string): Error.NotFound<T>
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.NotFound<U>
+    end
+
+    class AlreadyExists<T = unknown>(public const subject = T, public const reason = string?)
+        public const context: Error.Context<T>?
+        @nodiscard public function message(self, text: string): Error.AlreadyExists<T>
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.AlreadyExists<U>
+    end
+
+    class PermissionDenied<T = unknown>(public const subject = T, public const reason = string?)
+        public const context: Error.Context<T>?
+        @nodiscard public function message(self, text: string): Error.PermissionDenied<T>
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.PermissionDenied<U>
+    end
+
+    class OutOfRange<T>(public const value: T, public const min = T?, public const max = T?, public const reason = string?)
+        public const context: Error.Context<T>?
+        @nodiscard public function message(self, text: string): Error.OutOfRange<T>
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, min: U?, max: U?, reason: string?): Error.OutOfRange<U>
+    end
+
+    class InvalidState(public const reason = string?)
+        public const context: Error.Context<unknown>?
+        @nodiscard public function message(self, text: string): Error.InvalidState
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.InvalidState
+    end
+
+    class TimedOut(public const reason = string?)
+        public const context: Error.Context<unknown>?
+        @nodiscard public function message(self, text: string): Error.TimedOut
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.TimedOut
+    end
+
+end
+)BUILTIN_SRC";
+
 
 std::string getBuiltinDefinitionSource(bool classLibraryModule)
 {
@@ -658,7 +942,30 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
         }
     }
 
+    if (resultLibraryEnabled())
+        result += kBuiltinDefinitionResultSrc;
+
     return result;
+}
+
+std::string getErrorDefinitionSource()
+{
+    // what an error is about can be `.(name, position)` only when the `bundle` library is there to name its type
+    std::string source = kBuiltinDefinitionErrorSrc;
+    if (!bundleLibraryEnabled())
+    {
+        const std::string bundleArgument = "bundle.Bundle2<string, number> | ";
+        for (size_t at = source.find(bundleArgument); at != std::string::npos; at = source.find(bundleArgument, at))
+            source.erase(at, bundleArgument.size());
+    }
+    return source;
+}
+
+// `Error` is a trait that declares its variants as nested classes, so the library needs traits and nested declarations
+bool resultLibraryEnabled()
+{
+    return FFlag::LuwuClasses && FFlag::LuwuTraits && FFlag::LuwuGenericNominals && FFlag::LuwuNonePrimitive &&
+           FFlag::LuwuDeclareStatements && FFlag::DebugLuwuTryExpressions && FFlag::DebugLuwuNestedDeclarations;
 }
 
 // Luwu bundles: the `bundle` library's functions, and its classes (lcollectionslib.cpp): one per size up to 6, then
@@ -829,6 +1136,15 @@ std::string getCollectionsDefinitionSource()
         size_t at = source.find(bundleInit);
         LUAU_ASSERT(at != std::string::npos);
         source.replace(at, bundleInit.size(), "public function __init(self)");
+    }
+
+    // Luwu try expressions: with the result library, `v.type` is `none` until the first value and then `Some(type)`
+    // (initstorage in lcollectionslib.cpp)
+    if (resultLibraryEnabled())
+    {
+        const std::string typeMember = "public const type: unknown";
+        for (size_t at = source.find(typeMember); at != std::string::npos; at = source.find(typeMember, at))
+            source.replace(at, typeMember.size(), "public const type: Option<unknown>");
     }
 
     return source;
