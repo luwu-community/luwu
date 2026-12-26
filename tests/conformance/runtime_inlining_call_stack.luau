@@ -5,7 +5,7 @@ local function check_same(caller, ...)
     local expected
 
     for i = 1, 100 do
-        const _, actual = xpcall(caller, debug.traceback, ...)
+        const actual = select(2, xpcall(caller, debug.traceback, ...))
         if i == 1 then
             expected = actual
             assert(not has_inlined_version(caller))
@@ -30,7 +30,7 @@ do
     end
 
     const trace = check_same(caller, nil)
-    assert(string.find(trace, "^[^\n]*:23: attempt to index nil with 'field'\n"))
+    assert(string.find(trace, "^[^\n]*:23: attempt to index nil %(local 'value'%) with 'field'\n"))
     assert(string.find(trace, ":23 function read_field\n[^\n]*:28 function caller\n"))
 end
 
