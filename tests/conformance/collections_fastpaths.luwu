@@ -135,7 +135,7 @@ do
     vecs.push(numbers, 2.5)
     raises(function()
         vecs.push(numbers, "3")
-    end, "Vec:push: expected 'value' to be a number, but got a string")
+    end, "Vec:push: expected 'value' to be a number, but got string")
     raises(function()
         vecs.push(numbers, nil)
     end, "Vec:push: expected 'value' to be a number, but got nil")
@@ -144,7 +144,7 @@ do
     end, "Vec:push: expected 'value' to be a number, but got nothing")
     raises(function()
         vecs.set(numbers, 1, true)
-    end, "Vec:set: expected 'value' to be a number, but got a boolean")
+    end, "Vec:set: expected 'value' to be a number, but got boolean")
     assert(#numbers == 2 and vecs.at(numbers, 1) == 1)
 
     const empty = collections.Vec()
@@ -160,7 +160,7 @@ do
     end, "VecDeque:pushback: expected 'value' to be a bundle of 2 values, but got a bundle")
     raises(function()
         deques.pushfront(bundles, { 1, 2 })
-    end, "VecDeque:pushfront: expected 'value' to be a bundle of 2 values, but got a table")
+    end, "VecDeque:pushfront: expected 'value' to be a bundle of 2 values, but got table")
 end
 
 -- vec: results, positions and arguments the fast methods leave to the C methods
@@ -402,7 +402,7 @@ do
     collectgarbage()
     raises(function()
         vecs.push(list, 1)
-    end, "Vec:push: expected 'value' to be a 'Gone' object, but got a number")
+    end, "Vec:push: expected 'value' to be a 'Gone' object, but got number")
 
     const queue = collections.VecDeque()
     for i = 1, 100 do
@@ -412,7 +412,7 @@ do
     assert(#queue == 0 and deques.popfront(queue) == nil)
     raises(function()
         deques.pushback(queue, "x")
-    end, "VecDeque:pushback: expected 'value' to be a number, but got a string")
+    end, "VecDeque:pushback: expected 'value' to be a number, but got string")
     deques.pushfront(queue, 7)
     assert(visit(queue) == "1=7 ")
 
@@ -727,7 +727,7 @@ do
     assert(words:at(1) == "c" and words:pop() == "b")
     raises(function()
         words:push(1)
-    end, "Vec:push: expected 'value' to be a string, but got a number")
+    end, "Vec:push: expected 'value' to be a string, but got number")
 end
 
 return "OK"

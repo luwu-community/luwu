@@ -140,14 +140,14 @@ static l_noret raisewithmode(lua_State* L, LuwuBuiltinClass kind, int idx, Integ
     luaR_raisevariant(L, kind, 0, idx, 1);
 }
 
-// Raises Error.InvalidArgument about argument `argument`, whose value is at stack `idx`, saying `message`. An argument
+// Raises Error.InvalidValue about argument `argument`, whose value is at stack `idx`, saying `message`. An argument
 // known by its position alone prints as Luau's "invalid argument #2 (...)".
 static l_noret invalidargument(lua_State* L, int argument, int idx, const char* message)
 {
     // read before the message is pushed, which moves a relative index
     idx = lua_absindex(L, idx);
     lua_pushstring(L, message);
-    luaR_raisevariant(L, LUWU_BUILTIN_ERR_INVALIDARGUMENT, argument, idx, 1);
+    luaR_raisevariant(L, LUWU_BUILTIN_ERR_INVALIDVALUE, argument, idx, 1);
 }
 
 // The count at `idx` (a shift, exponent or bit position): an integer of any mode that isn't negative (luaZ_count)
@@ -383,7 +383,7 @@ static void pushfromnumber(lua_State* L, int idx, IntegerMode mode)
     bool fractional = !isinf(n) && n != floor(n);
     if (fractional)
     {
-        luaR_raisevariant(L, LUWU_BUILTIN_ERR_UNEXPECTEDFLOAT, idx, idx, 0);
+        luaR_raisevariant(L, LUWU_BUILTIN_ERR_FRACTIONAL, idx, idx, 0);
     }
 
     TValue result;

@@ -664,7 +664,7 @@ LUAI_FUNC int luaR_collectionfastcall(lua_State* L, int bfid, StkId res, TValue*
 // shows it: strings quoted, everything else as `tostring` gives it
 LUAI_FUNC void luaR_addshowntop(struct luaL_Strbuf* b);
 
-// Luwu collections: adds how an error names the type of `value` to `b`: "a number", "nil", "nothing" for `none`, "a
+// Luwu collections: adds how an error names the type of `value` to `b`: "number", "nil", "nothing" for `none`, "a
 // bundle of 2 values", "a Vec of strings"
 LUAI_FUNC void luaR_addvaluetype(struct luaL_Strbuf* b, const TValue* value);
 // Adds "a" or "an" and the type name `name`, which may start with a quote: "an 'Account' object", "a u8 integer", "an 'Ok'

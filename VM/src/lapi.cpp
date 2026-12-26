@@ -2601,7 +2601,7 @@ static LuauClass* newhiddenclass(lua_State* L, int id)
     const LuwuTagInfo* info = luaY_info(L->global, id);
     if (!luaY_namedbytag(info) || !info->pinned)
     {
-        // TODO: replace with Error.InvalidArgument in try-expressions
+        // TODO: replace with Error.InvalidValue in try-expressions
         luaG_runerror(
             L,
             "lua_implementtraits expects a class from lua_newclass or a tag from lua_newtag or lua_newtagtype, got tag '%s'",
