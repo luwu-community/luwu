@@ -31,4 +31,26 @@ end
 
 assert(has_inlined_version(outer))
 
+--- Raises a Misuse. It has to be reported at the caller's line with and without inlining.
+const function checked(n: number)
+    error(Error.Negative("n", n))
+end
+
+const function calls_checked()
+    checked(-1)
+    return 1
+end
+
+const function misuse_line(): number
+    const result = try calls_checked()
+    return result.line
+end
+
+for _ = 1, 100 do
+    const line = misuse_line()
+    assert(line == 40, `expected the line of the call to 'checked', got {line}`)
+end
+
+assert(has_inlined_version(calls_checked))
+
 return "OK"
