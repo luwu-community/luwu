@@ -75,8 +75,8 @@ static void emitInterrupt(AssemblyBuilderA64& build)
 
     // Call interrupt
     build.mov(x0, rState);
-    build.mov(w1, -1);
-    build.blr(x2);
+    build.ldr(x1, mem(rNativeContext, offsetof(NativeContext, luaD_callinterrupt)));
+    build.blr(x1);
 
     // Check if we need to exit
     build.ldrb(w0, mem(rState, offsetof(lua_State, status)));
