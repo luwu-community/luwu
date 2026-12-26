@@ -590,7 +590,7 @@ local rejected = {
     { "class Foo end\nreturn 1", "Data files can't define classes" },
     { "const t = {}\n\nreturn 'x' .. t", "line 3, column 15: '..' needs strings or numbers, but got a table" },
     { "return { [0 / 0] = 1 }", "A table key can't be NaN" },
-    { "return { [{}] = 1 }", "A table key in a data file must be a string, number or boolean, not a table" },
+    { "return { [{}] = 1 }", "A table key in a data file must be a string, number, integer or boolean, not a table" },
     { "return 1 + 'a'", "'+' needs numbers, but got a number and a string" },
     { "return vector.create(1, 2)", "vector.create takes 3 or 4 numbers, but got 2" },
     { "return buffer.fromstring(1)", "buffer.fromstring takes one string" },
