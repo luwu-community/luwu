@@ -137,13 +137,16 @@ static void runningfunction(lua_State* L, char* out, size_t size)
         snprintf(out, size, "%s", name);
 }
 
-// Adds "fs.size: expected 'count' to be " for `functionname` and `argument`
+// Adds "fs.size: expected 'count' to be " for `functionname` and `argument`. Only a name is quoted: "argument 1" isn't.
 static void addexpectedprefix(luaL_Strbuf* b, const char* functionname, const char* argument)
 {
+    const char* quote = strchr(argument, ' ') ? "" : "'";
     luaL_addstring(b, functionname);
-    luaL_addstring(b, ": expected '");
+    luaL_addstring(b, ": expected ");
+    luaL_addstring(b, quote);
     luaL_addstring(b, argument);
-    luaL_addstring(b, "' to be ");
+    luaL_addstring(b, quote);
+    luaL_addstring(b, " to be ");
 }
 
 void luaR_addarticle(luaL_Strbuf* b, const char* name)
@@ -221,17 +224,31 @@ static l_noret raiseinvalidtype(lua_State* L, const char* functionname, const ch
     luaL_error(L, "%s", lua_tostring(L, -1));
 }
 
-// Raises `Error.InvalidArgument`: `argument` isn't `expected` ("not nil"), for `reason` when there's one ("a nil key")
-static l_noret raiseinvalidargument(lua_State* L, const char* functionname, const char* argument, const char* expected, const char* reason)
+// Raises `Error.InvalidValue`: `argument` is `value`, which isn't `expected` ("valid UTF-8"), for `reason` when there's
+// one ("a nil key"). The message leaves a NULL `value` out.
+static l_noret raiseinvalidvalue(
+    lua_State* L,
+    const char* functionname,
+    const char* argument,
+    const char* expected,
+    const TValue* value,
+    const char* reason
+)
 {
     luaL_Strbuf b;
     luaL_buffinit(L, &b);
     addexpectedprefix(&b, functionname, argument);
     luaL_addstring(&b, expected);
-    if (reason)
+    if (value)
     {
         luaL_addstring(&b, ", but got ");
+        addshownvalue(&b, value);
+    }
+    if (reason)
+    {
+        luaL_addstring(&b, " (");
         luaL_addstring(&b, reason);
+        luaL_addchar(&b, ')');
     }
     luaL_pushresult(&b);
     luaL_error(L, "%s", lua_tostring(L, -1));
@@ -456,7 +473,7 @@ void luaR_addvaluetype(luaL_Strbuf* b, const TValue* value)
     }
     else
     {
-        luaR_addarticle(b, luaT_objtypename(b->L, value));
+        luaL_addstring(b, luaT_objtypename(b->L, value));
     }
 }
 
@@ -468,7 +485,7 @@ static void checkfirstelement(lua_State* L, LuauObject* container, const TValue*
 
     char functionname[96];
     runningfunction(L, functionname, sizeof(functionname));
-    raiseinvalidargument(L, functionname, "value", "not nil", NULL);
+    raiseinvalidvalue(L, functionname, "value", "not nil", NULL, NULL);
 }
 
 // Checks `value`, the argument `argument` of the function `functionname`, has the element type of `storage`
@@ -1131,7 +1148,7 @@ static void omsetbundle(lua_State* L, LuauObject* map, const TValue* entry, cons
 
     const TValue* fields = luaR_members(objectvalue(entry));
     if (const char* problem = omkeyproblem(&fields[0]))
-        raiseinvalidargument(L, "OrderedMap", argument, "a .(key, value) bundle", problem);
+        raiseinvalidvalue(L, "OrderedMap", argument, "a .(key, value) bundle", entry, problem);
 
     luaA_pushvalue(L, &fields[0]);
     luaA_pushvalue(L, &fields[1]);
@@ -2582,7 +2599,7 @@ static int containerabsorb(lua_State* L, LuauObject* container)
         const char* name = getstr(container->lclass->name);
         char expected[160];
         snprintf(expected, sizeof(expected), "a different %s, but found Nyla chasing her own tail: a %s cannot absorb itself", name, name);
-        raiseinvalidargument(L, functionname, "items", expected, NULL);
+        raiseinvalidvalue(L, functionname, "items", expected, NULL, NULL);
     }
     if (istable && hvalue(items)->readonly)
         luaG_readonlyerror(L);
@@ -3469,7 +3486,7 @@ static int containerresize(lua_State* L, LuauObject* container)
     }
 
     if (lua_isnoneornil(L, 3))
-        raiseinvalidargument(L, functionname, "fill", "a value when growing", "nil");
+        raiseinvalidvalue(L, functionname, "fill", "a value when growing", luaO_nilobject, NULL);
 
     storageforone(L, container, 3);
     LuauStorage* storage = reservestorage(L, container, size);
