@@ -64,8 +64,8 @@ static int getownprotocount(Proto* p)
     return p->sizep;
 }
 
-// Returns the site whose code is at pc, or -1 when it wasn't inlined.
-static int getinlinesite(Proto* p, int pc)
+// Returns the range that holds pc, or NULL when nothing up to there was inlined.
+static const InlineRange* getinlinerange(const Proto* p, int pc)
 {
     int lo = 0;
     int hi = p->sizeinlineranges;
@@ -80,7 +80,14 @@ static int getinlinesite(Proto* p, int pc)
             hi = mid;
     }
 
-    return lo > 0 ? p->inlineranges[lo - 1].site : -1;
+    return lo > 0 ? &p->inlineranges[lo - 1] : NULL;
+}
+
+// Returns the site whose code is at pc, or -1 when it wasn't inlined.
+static int getinlinesite(const Proto* p, int pc)
+{
+    const InlineRange* range = getinlinerange(p, pc);
+    return range ? range->site : -1;
 }
 
 // Returns the frame of the code that ci is running. That code can belong to an inlined function.
@@ -149,6 +156,14 @@ static Proto* getframeproto(const StackFrame* frame)
 
 static int getframeline(lua_State* L, const StackFrame* frame)
 {
+    // Luwu proper tail calls: the line of the function that a tail call replaced
+    if (frame->elided)
+    {
+        Proto* p = frame->ci->tailp;
+        const Instruction* savedpc = frame->ci->tailsavedpc;
+        return savedpc ? luaG_getline(p, pcRel(savedpc, p)) : p->linedefined;
+    }
+
     if (frame->calleesite != -1)
         return getluaproto(frame->ci)->inlinesites[frame->calleesite].callline;
 
@@ -915,6 +930,40 @@ static TString* getobjname(const Proto* p, int pc, int reg, LuwuNameKind* kind)
     }
 }
 
+// The register of the value that an instruction indexes or calls, or -1
+static int getfailingregister(const Proto* p, int pc, LuwuBuiltinClass variant)
+{
+    // this one has a constant in place of B
+    if (opcodeat(p, pc) == LOP_GETIMPORT)
+        return -1;
+
+    uint32_t insn = p->code[pc];
+    return variant == LUWU_BUILTIN_ERR_NOTCALLABLE ? LUAU_INSN_A(insn) : LUAU_INSN_B(insn);
+}
+
+// Names the value in register `reg` that the instruction at `pc` failed to index or call. In code made by runtime inlining, the
+// instruction it was copied from gives the name: the copy can keep the value in another register, and has no names of locals.
+static TString* getfailingname(const Proto* p, int pc, int reg, LuwuBuiltinClass variant, LuwuNameKind* kind)
+{
+    if (!p->deoptimized)
+        return getobjname(p, pc, reg, kind);
+
+    const InlineRange* range = getinlinerange(p, pc);
+    // a metamethod's value isn't in the instruction's register
+    if (!range || reg != getfailingregister(p, pc, variant))
+        return NULL;
+
+    const Proto* origin = range->originsite == -1 ? p : p->inlinesites[range->originsite].p;
+    while (origin->deoptimized)
+        origin = origin->deoptimized;
+
+    int originpc = range->originpc + (pc - range->startpc);
+    LUAU_ASSERT(originpc < origin->sizecode);
+
+    int originreg = getfailingregister(origin, originpc, variant);
+    return originreg == -1 ? NULL : getobjname(origin, originpc, originreg, kind);
+}
+
 // Raises a NotIndexable or NotCallable error about `value`, named when it's a register of the running Luwu code
 static l_noret raisenamederror(lua_State* L, LuwuBuiltinClass variant, const TValue* value, const TValue* index)
 {
@@ -924,7 +973,7 @@ static l_noret raisenamederror(lua_State* L, LuwuBuiltinClass variant, const TVa
     if (isLua(ci) && value >= ci->base && value < ci->top)
     {
         const Proto* p = getluaproto(ci);
-        name = getobjname(p, instructionstart(p, currentpc(L, ci)), int(value - ci->base), &kind);
+        name = getfailingname(p, instructionstart(p, currentpc(L, ci)), int(value - ci->base), variant, &kind);
     }
 
     TValue fields[4];
@@ -1840,45 +1889,69 @@ int luaG_savedframecount(int levels)
 }
 
 // Gives the frame's line, or 0
-static int saveframe(lua_State* L, CallInfo* ci, TValue* frame)
+static int saveframe(lua_State* L, const StackFrame* frame, TValue* saved)
 {
-    if (!isLua(ci))
+    CallInfo* ci = frame->ci;
+    Proto* p = getframeproto(frame);
+    int line = p ? getframeline(L, frame) : 0;
+
+    if (p)
     {
-        setclvalue(L, frame, ci_func(ci));
-        frame->extra[0] = 0;
-        return 0;
+        saved->value.gc = obj2gco(p);
+        saved->tt = LUA_TPROTO;
+    }
+    else
+    {
+        setclvalue(L, saved, ci_func(ci));
     }
 
-    Proto* p = getluaproto(ci);
-    int line = luaG_getline(p, currentpc(L, ci));
-    frame->value.gc = obj2gco(p);
-    frame->extra[0] = line;
-    frame->tt = LUA_TPROTO;
+    // Luwu proper tail calls: `~line` tells luaG_savedtraceback that the frame replaced its caller's
+    bool istailcall = !frame->elided && frame->site == -1 && (ci->flags & LUA_CALLINFO_TAIL);
+    saved->extra[0] = istailcall ? ~line : line;
     return line;
+}
+
+int luaG_levelsdownto(lua_State* L, CallInfo* ci)
+{
+    int levels = 1;
+    StackFrame frame;
+    for (bool found = luaG_getframe(L, 0, &frame); found && frame.ci > ci; found = luaG_callerframe(L, &frame))
+        levels++;
+
+    return levels;
 }
 
 void luaG_saveframes(lua_State* L, int levels, TValue* frames)
 {
-    LUAU_ASSERT(levels <= int(L->ci - L->base_ci));
-
     int count = luaG_savedframecount(levels);
     int skipped = levels - count;
-    for (int i = 0; i < count; i++)
+    int saved = 0;
+
+    StackFrame frame;
+    bool found = luaG_getframe(L, 0, &frame);
+    for (int level = 0; found && saved < count; level++)
     {
-        int level = i < kTraceFirst ? i : i + skipped;
-        saveframe(L, L->ci - level, &frames[i]);
+        if (level < kTraceFirst || level >= kTraceFirst + skipped)
+            saveframe(L, &frame, &frames[saved++]);
+
+        found = luaG_callerframe(L, &frame);
     }
+
+    // Luwu sandboxed calls: the walk stops at the sandbox boundary, which can be above the catching frame
+    for (; saved < count; saved++)
+        setnilvalue(&frames[saved]);
 }
 
-int luaG_saveraisingframe(lua_State* L, TValue* frame)
+int luaG_saveraisingframe(lua_State* L, TValue* saved)
 {
-    for (CallInfo* ci = L->ci; ci > L->base_ci; ci--)
+    StackFrame frame;
+    for (bool found = luaG_getframe(L, 0, &frame); found; found = luaG_callerframe(L, &frame))
     {
-        if (isLua(ci))
-            return saveframe(L, ci, frame);
+        if (getframeproto(&frame))
+            return saveframe(L, &frame, saved);
     }
 
-    setnilvalue(frame);
+    setnilvalue(saved);
     return 0;
 }
 
@@ -1901,18 +1974,23 @@ TString* luaG_savedtraceback(lua_State* L, const TValue* frames, int levels)
     for (int i = 0; i < count; i++)
     {
         const TValue* frame = &frames[i];
+        bool istailcall = !ttisnil(frame) && frame->extra[0] < 0;
         if (ttisfunction(frame))
         {
             offset = appendframe(buf, sizeof(buf), offset, "[C]", 0, getfuncname(clvalue(frame)));
         }
-        else
+        else if (ttype(frame) == LUA_TPROTO)
         {
             Proto* p = gco2p(gcvalue(frame));
+            int line = istailcall ? ~frame->extra[0] : frame->extra[0];
             char sourcebuf[LUA_IDSIZE];
             const char* name = p->debugname ? getstr(p->debugname) : NULL;
             const char* source = luaO_chunkid(sourcebuf, sizeof(sourcebuf), getstr(p->source), p->source->len);
-            offset = appendframe(buf, sizeof(buf), offset, source, frame->extra[0], name);
+            offset = appendframe(buf, sizeof(buf), offset, source, line, name);
         }
+
+        if (istailcall)
+            offset = append(buf, sizeof(buf), offset, "(...tail calls...)\n");
 
         if (levels > count && i == kTraceFirst - 1)
             offset = appendskipped(buf, sizeof(buf), offset, levels);
