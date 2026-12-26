@@ -146,8 +146,8 @@ void luaR_addarticle(luaL_Strbuf* b, const char* name)
 }
 
 // Luwu try expressions: raises the error variant `kind` with a context naming the function `functionname` and the argument
-// `argument` (either may be NULL) and holding `value` and `label`, then the variant's `count` positions of its own at
-// `own`. Its message is the one the string above describes.
+// `argument` (either may be NULL) and holding `value` and `label`. The `count` values at `own` are the ones the variant
+// holds besides them. Its message is the one the string above describes.
 static l_noret raisevariant(
     lua_State* L,
     LuwuBuiltinClass kind,
@@ -159,8 +159,7 @@ static l_noret raisevariant(
     int count
 )
 {
-    LUAU_ASSERT(LUWU_CONTEXT__COUNT + count <= LUWU_ERROR_MAXFIELDS);
-    TValue fields[LUWU_ERROR_MAXFIELDS];
+    TValue fields[LUWU_CONTEXT__COUNT];
     setsvalue(L, &fields[LUWU_CONTEXT_FUNCTIONNAME], luaS_new(L, functionname));
     if (argument)
     {
@@ -186,9 +185,7 @@ static l_noret raisevariant(
     {
         setnilvalue(&fields[LUWU_CONTEXT_LABEL]);
     }
-    for (int i = 0; i < count; i++)
-        setobj(L, &fields[LUWU_CONTEXT__COUNT + i], &own[i]);
-    luaG_raiseerror(L, kind, 0, LUWU_ERRORAT_CALLER, fields, LUWU_CONTEXT__COUNT + count);
+    luaG_raiseerror(L, kind, 0, LUWU_ERRORAT_CALLER, fields, own, count);
 }
 
 // Raises `Error.OutOfRange`: `argument`'s `value` isn't from `low` to `high`, either of which may be absent (NaN).
@@ -234,8 +231,16 @@ static l_noret raiseinvalidtype(lua_State* L, const char* functionname, const ch
     raisevariant(L, LUWU_BUILTIN_ERR_INVALIDTYPE, functionname, argument, value, NULL, own, 1);
 }
 
-// Raises `Error.InvalidArgument`: `argument` isn't `expected` ("not nil"), for `reason` when there's one ("a nil key")
-static l_noret raiseinvalidargument(lua_State* L, const char* functionname, const char* argument, const char* expected, const char* reason)
+// Raises `Error.InvalidValue`: `argument` is `value`, which isn't `expected` ("valid UTF-8"), for `reason` when there's
+// one ("a nil key"). A NULL `value` is recorded as `none`, which the message leaves out.
+static l_noret raiseinvalidvalue(
+    lua_State* L,
+    const char* functionname,
+    const char* argument,
+    const char* expected,
+    const TValue* value,
+    const char* reason
+)
 {
     TValue own[2];
     setsvalue(L, &own[0], luaS_new(L, expected));
@@ -247,7 +252,9 @@ static l_noret raiseinvalidargument(lua_State* L, const char* functionname, cons
     {
         setnilvalue(&own[1]);
     }
-    raisevariant(L, LUWU_BUILTIN_ERR_INVALIDARGUMENT, functionname, argument, NULL, NULL, own, 2);
+    TValue missing;
+    setsymnonevalue(&missing);
+    raisevariant(L, LUWU_BUILTIN_ERR_INVALIDVALUE, functionname, argument, value ? value : &missing, NULL, own, 2);
 }
 
 // Raises `Error.InvalidState` with `detail` saying what's wrong
@@ -522,7 +529,7 @@ void luaR_addvaluetype(luaL_Strbuf* b, const TValue* value)
     }
     else
     {
-        luaR_addarticle(b, luaT_objtypename(b->L, value));
+        luaL_addstring(b, luaT_objtypename(b->L, value));
     }
 }
 
@@ -534,7 +541,7 @@ static void checkfirstelement(lua_State* L, LuauObject* container, const TValue*
 
     char functionname[96];
     runningfunction(L, functionname, sizeof(functionname));
-    raiseinvalidargument(L, functionname, "value", "not nil", NULL);
+    raiseinvalidvalue(L, functionname, "value", "not nil", NULL, NULL);
 }
 
 // Checks `value`, the argument `argument` of the function `functionname`, has the element type of `storage`
@@ -1208,7 +1215,7 @@ static void omsetbundle(lua_State* L, LuauObject* map, const TValue* entry, cons
 
     const TValue* fields = luaR_members(objectvalue(entry));
     if (const char* problem = omkeyproblem(&fields[0]))
-        raiseinvalidargument(L, "OrderedMap", argument, "a .(key, value) bundle", problem);
+        raiseinvalidvalue(L, "OrderedMap", argument, "a .(key, value) bundle", entry, problem);
 
     luaA_pushvalue(L, &fields[0]);
     luaA_pushvalue(L, &fields[1]);
@@ -2676,7 +2683,7 @@ static int containerabsorb(lua_State* L, LuauObject* container)
         const char* name = getstr(container->lclass->name);
         char expected[160];
         snprintf(expected, sizeof(expected), "a different %s, but found Nyla chasing her own tail: a %s cannot absorb itself", name, name);
-        raiseinvalidargument(L, functionname, "items", expected, NULL);
+        raiseinvalidvalue(L, functionname, "items", expected, NULL, NULL);
     }
     if (istable && hvalue(items)->readonly)
         luaG_readonlyerror(L);
@@ -3563,7 +3570,7 @@ static int containerresize(lua_State* L, LuauObject* container)
     }
 
     if (lua_isnoneornil(L, 3))
-        raiseinvalidargument(L, functionname, "fill", "a value when growing", "nil");
+        raiseinvalidvalue(L, functionname, "fill", "a value when growing", luaO_nilobject, NULL);
 
     storageforone(L, container, 3);
     LuauStorage* storage = reservestorage(L, container, size);
