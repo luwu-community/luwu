@@ -719,14 +719,14 @@ static void addcontextvalue(luaL_Strbuf* b, const VariantFields& fields)
     luaL_addlstring(b, svalue(label), tsvalue(label)->len);
 }
 
-// Adds "fs.size: " when the context names its function
-static void addfunctionprefix(luaL_Strbuf* b, const VariantFields& fields)
+// Adds "fs.size: " when the context has an operation
+static void addoperationprefix(luaL_Strbuf* b, const VariantFields& fields)
 {
-    const TValue* functionname = fields.at(LUWU_CONTEXT_FUNCTIONNAME);
-    if (!ttisstring(functionname))
+    const TValue* operation = fields.at(LUWU_CONTEXT_OPERATION);
+    if (!ttisstring(operation))
         return;
 
-    luaL_addlstring(b, svalue(functionname), tsvalue(functionname)->len);
+    luaL_addlstring(b, svalue(operation), tsvalue(operation)->len);
     luaL_addstring(b, ": ");
 }
 
@@ -746,13 +746,13 @@ static bool isidentifier(const TString* name)
 
 // Adds what a context says its error is about: an identifier in quotes ('count'), any other phrase as it is (the
 // config's port), a position (argument #2), or both for `.("count", 2)`. A context that has none is about "the value".
-static void addcontextargument(luaL_Strbuf* b, const TValue* argument)
+static void addcontextsubject(luaL_Strbuf* b, const TValue* subject)
 {
-    const TValue* name = argument;
-    const TValue* position = argument;
-    if (luaR_bundlesize(argument) == 2)
+    const TValue* name = subject;
+    const TValue* position = subject;
+    if (luaR_bundlesize(subject) == 2)
     {
-        const TValue* positions = luaR_members(objectvalue(argument));
+        const TValue* positions = luaR_members(objectvalue(subject));
         name = &positions[0];
         position = &positions[1];
     }
@@ -912,7 +912,7 @@ static void addluauargumentmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const 
     bool typed = kind == LUWU_BUILTIN_ERR_INVALIDTYPE;
     // a missing argument is `none`
     bool missing = typed && ttissymnone(value);
-    addargumentposition(b, fields.at(LUWU_CONTEXT_ARGUMENT), fields.at(LUWU_CONTEXT_FUNCTIONNAME), missing);
+    addargumentposition(b, fields.at(LUWU_CONTEXT_SUBJECT), fields.at(LUWU_CONTEXT_OPERATION), missing);
     if (ttisnil(expected))
         return;
 
@@ -934,25 +934,25 @@ static void addluauargumentmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const 
 // positive, but got -3 (sizes are counts)"
 static void addexpectationmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& fields)
 {
-    const TValue* argument = fields.at(LUWU_CONTEXT_ARGUMENT);
+    const TValue* subject = fields.at(LUWU_CONTEXT_SUBJECT);
     const TValue* expected = fields.own(0);
     bool luaukind = kind == LUWU_BUILTIN_ERR_INVALIDVALUE || kind == LUWU_BUILTIN_ERR_INVALIDTYPE;
     if (kind == LUWU_BUILTIN_ERR_INVALIDTYPE && !ttisstring(expected))
     {
         // built without the type it expected
-        addfunctionprefix(b, fields);
+        addoperationprefix(b, fields);
         luaL_addstring(b, "invalid type");
     }
-    else if (luaukind && ttisnumber(argument))
+    else if (luaukind && ttisnumber(subject))
     {
         addluauargumentmessage(b, kind, fields);
     }
     else
     {
-        addfunctionprefix(b, fields);
+        addoperationprefix(b, fields);
         luaL_addstring(b, "expected ");
-        addcontextargument(b, argument);
-        luaL_addstring(b, expectedjoin(argument, luaukind ? expected : luaO_nilobject));
+        addcontextsubject(b, subject);
+        luaL_addstring(b, expectedjoin(subject, luaukind ? expected : luaO_nilobject));
         addexpected(b, kind, fields);
         addgot(b, kind, fields);
     }
@@ -1013,7 +1013,7 @@ static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varia
     const TValue* value = fields.at(LUWU_CONTEXT_VALUE);
     const TValue* first = fields.own(0);
     const TValue* second = fields.own(1);
-    addfunctionprefix(b, fields);
+    addoperationprefix(b, fields);
 
     switch (kind)
     {
@@ -1175,8 +1175,8 @@ struct ErrorVariant
     lua_CFunction init;
     // The number of positions, and the offset of `context` with it
     int positions;
-    // The positions that are also the `argument` and the `value` of the error's context, -1 for none
-    int argument;
+    // The positions that are also the `subject` and the `value` of the error's context, -1 for none
+    int subject;
     int value;
 };
 
@@ -1185,12 +1185,12 @@ static const ErrorVariant& variantinfo(LuwuBuiltinClass kind);
 // Where an error record holds position `position` of `variant`: in the context's fields or after them
 static int recordindex(const ErrorVariant& variant, int position)
 {
-    if (position == variant.argument)
-        return LUWU_CONTEXT_ARGUMENT;
+    if (position == variant.subject)
+        return LUWU_CONTEXT_SUBJECT;
     if (position == variant.value)
         return LUWU_CONTEXT_VALUE;
 
-    int incontext = (variant.argument >= 0 && variant.argument < position) + (variant.value >= 0 && variant.value < position);
+    int incontext = (variant.subject >= 0 && variant.subject < position) + (variant.value >= 0 && variant.value < position);
     return ownindex(position - incontext);
 }
 
@@ -1207,22 +1207,21 @@ static void setvariantmember(lua_State* L, LuauObject* object, int member, const
     luaC_barrier(L, object, value);
 }
 
-// `Error.NotFound(what, reason)`: takes the variant's positions and builds the context from them and the name of the
-// function that called the constructor
+// `Error.NotFound(subject, reason)`: takes the variant's positions and builds a context that holds the same values. The context
+// doesn't name a function until `error` raises the variant (luaR_nameerror).
 template<LuwuBuiltinClass Kind>
 static int variantinit(lua_State* L)
 {
     const ErrorVariant& variant = variantinfo(Kind);
     LuauObject* object = objectvalue(L->base);
     lua_settop(L, 1 + variant.positions);
-    luaG_pushcallername(L);
 
     // A new object is white, so storing into it needs no barrier
     LuauObject* context = luaR_newobjectuninit(L, builtinclass(L, LUWU_BUILTIN_ERRORCONTEXT));
     TValue* contextfields = luaR_members(context);
     const TValue* positions = L->base + 1;
-    setobj(L, &contextfields[LUWU_CONTEXT_FUNCTIONNAME], L->top - 1);
-    setobj(L, &contextfields[LUWU_CONTEXT_ARGUMENT], variant.argument >= 0 ? &positions[variant.argument] : luaO_nilobject);
+    setnilvalue(&contextfields[LUWU_CONTEXT_OPERATION]);
+    setobj(L, &contextfields[LUWU_CONTEXT_SUBJECT], variant.subject >= 0 ? &positions[variant.subject] : luaO_nilobject);
     setobj(L, &contextfields[LUWU_CONTEXT_VALUE], variant.value >= 0 ? &positions[variant.value] : luaO_nilobject);
     setnilvalue(&contextfields[LUWU_CONTEXT_LABEL]);
 
@@ -1234,8 +1233,8 @@ static int variantinit(lua_State* L)
     return 0;
 }
 
-// `Error.NotFound.with(context, what, reason)`: an object of the variant with the context it's given. A position left out
-// that is one of the context's fields takes that field's value.
+// `Error.NotFound.with(context, reason)`: builds an object of the variant around a context. The positions that `subject`
+// and `value` name are read from the context, and the call passes only the others.
 template<LuwuBuiltinClass Kind>
 static int variantwith(lua_State* L)
 {
@@ -1244,18 +1243,18 @@ static int variantwith(lua_State* L)
     const TValue* context = contextmembers(L, L->base);
     if (!context)
         luaL_typeerror(L, 1, "Error.Context");
-    lua_settop(L, 1 + variant.positions);
+    int fromcontext = (variant.subject >= 0) + (variant.value >= 0);
+    lua_settop(L, 1 + variant.positions - fromcontext);
     luaC_checkGC(L);
 
     // A new object is white, so storing into it needs no barrier
     LuauObject* object = luaR_newobjectuninit(L, builtinclass(L, Kind));
     TValue* members = luaR_members(object);
+    const TValue* given = L->base + 1;
     for (int i = 0; i < variant.positions; i++)
     {
-        const TValue* given = L->base + 1 + i;
         int index = recordindex(variant, i);
-        bool fromcontext = ttisnil(given) && index < LUWU_CONTEXT__COUNT;
-        setobj(L, &members[i], fromcontext ? &context[index] : given);
+        setobj(L, &members[i], index < LUWU_CONTEXT__COUNT ? &context[index] : given++);
     }
     setobj(L, &members[variant.positions], L->base);
     for (int i = variant.positions + 1; i < int(object->numberofmembers); i++)
@@ -1458,7 +1457,7 @@ static const luaR_NativeMember kStackOverflowMembers[] = {
 };
 
 static const luaR_NativeMember kInvalidValueMembers[] = {
-    {"what", NULL, kPayloadField},
+    {"subject", NULL, kPayloadField},
     {"expected", NULL, kPayloadField},
     {"got", NULL, kPayloadField},
     {"reason", NULL, kPayloadField},
@@ -1466,7 +1465,7 @@ static const luaR_NativeMember kInvalidValueMembers[] = {
 };
 
 static const luaR_NativeMember kInvalidTypeMembers[] = {
-    {"what", NULL, kPayloadField},
+    {"subject", NULL, kPayloadField},
     {"expected", NULL, kPayloadField},
     {"got", NULL, kPayloadField},
     {"reason", NULL, kPayloadField},
@@ -1500,35 +1499,35 @@ static const luaR_NativeMember kCannotBeParsedMembers[] = {
 };
 
 static const luaR_NativeMember kFractionalMembers[] = {
-    {"what", NULL, kPayloadField},
+    {"subject", NULL, kPayloadField},
     {"got", NULL, kPayloadField},
     {"reason", NULL, kPayloadField},
     LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_FRACTIONAL),
 };
 
 static const luaR_NativeMember kNaNMembers[] = {
-    {"what", NULL, kPayloadField},
+    {"subject", NULL, kPayloadField},
     {"got", NULL, kPayloadField},
     {"reason", NULL, kPayloadField},
     LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_NAN),
 };
 
 static const luaR_NativeMember kInfiniteMembers[] = {
-    {"what", NULL, kPayloadField},
+    {"subject", NULL, kPayloadField},
     {"got", NULL, kPayloadField},
     {"reason", NULL, kPayloadField},
     LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_INFINITE),
 };
 
 static const luaR_NativeMember kNegativeMembers[] = {
-    {"what", NULL, kPayloadField},
+    {"subject", NULL, kPayloadField},
     {"got", NULL, kPayloadField},
     {"reason", NULL, kPayloadField},
     LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_NEGATIVE),
 };
 
 static const luaR_NativeMember kPositiveMembers[] = {
-    {"what", NULL, kPayloadField},
+    {"subject", NULL, kPayloadField},
     {"got", NULL, kPayloadField},
     {"reason", NULL, kPayloadField},
     LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_POSITIVE),
@@ -1551,19 +1550,19 @@ static const luaR_NativeMember kUnsupportedMembers[] = {
 };
 
 static const luaR_NativeMember kNotFoundMembers[] = {
-    {"what", NULL, kPayloadField},
+    {"subject", NULL, kPayloadField},
     {"reason", NULL, kPayloadField},
     LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_NOTFOUND),
 };
 
 static const luaR_NativeMember kAlreadyExistsMembers[] = {
-    {"what", NULL, kPayloadField},
+    {"subject", NULL, kPayloadField},
     {"reason", NULL, kPayloadField},
     LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_ALREADYEXISTS),
 };
 
 static const luaR_NativeMember kPermissionDeniedMembers[] = {
-    {"what", NULL, kPayloadField},
+    {"subject", NULL, kPayloadField},
     {"reason", NULL, kPayloadField},
     LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_PERMISSIONDENIED),
 };
@@ -1588,19 +1587,20 @@ static const luaR_NativeMember kTimedOutMembers[] = {
 
 #undef LUWU_VARIANT_MEMBERS
 
-// `Error.Context`, in LuwuContextField order. It has no `__init`, so code builds it with the POD constructor:
-// `Error.Context { functionname = "fs.size", argument = "count", value = count, label = "bytes" }`.
+// `Error.Context`, in LuwuContextField order. Code builds it with the POD constructor because it has no `__init`:
+// `Error.Context { operation = "fs.size", subject = "count", value = count, label = "bytes" }`.
+// Code can also write its fields, to change a context before building an error from it.
 static const luaR_NativeMember kErrorContextMembers[] = {
-    {"functionname", NULL, kPayloadField},
-    {"argument", NULL, kPayloadField},
-    {"value", NULL, kPayloadField},
-    {"label", NULL, kPayloadField},
+    {"operation", NULL, 0},
+    {"subject", NULL, 0},
+    {"value", NULL, 0},
+    {"label", NULL, 0},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
 
-// `positions`, `argument` and `value` are ErrorVariant's fields of the same names
-#define LUWU_ERROR_VARIANT(kind, name, members, positions, argument, value) \
-    {kind, name, "Error." name, members, int(sizeof(members) / sizeof(members[0])), variantinit<kind>, positions, argument, value}
+// `positions`, `subject`, and `value` are ErrorVariant's fields of the same names
+#define LUWU_ERROR_VARIANT(kind, name, members, positions, subject, value) \
+    {kind, name, "Error." name, members, int(sizeof(members) / sizeof(members[0])), variantinit<kind>, positions, subject, value}
 
 static const ErrorVariant kErrorVariants[] = {
     LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_RUNTIME, "Runtime", kRuntimeMembers, 2, -1, -1),
@@ -1648,6 +1648,43 @@ static const ErrorVariant& variantinfo(LuwuBuiltinClass kind)
     return kErrorVariants[kind - LUWU_BUILTIN_ERR_FIRST];
 }
 
+void luaR_nameerror(lua_State* L, int idx, int level)
+{
+    const TValue* value = luaA_toobject(L, idx);
+    if (!value || !ttisobject(value))
+        return;
+
+    LuauObject* object = objectvalue(value);
+    const ErrorVariant* variant = NULL;
+    for (const ErrorVariant& info : kErrorVariants)
+    {
+        if (object->lclass == builtinclass(L, info.kind))
+            variant = &info;
+    }
+    if (!variant)
+        return;
+
+    const TValue* context = contextmembers(L, &luaR_members(object)[variant->positions]);
+    if (!context || !ttisnil(&context[LUWU_CONTEXT_OPERATION]))
+        return;
+
+    luaG_pushlevelname(L, level > 1 ? level - 1 : level);
+    if (!ttisnil(L->top - 1))
+    {
+        // The name goes in a copy because `with` can put one context in several errors
+        LuauObject* named = luaR_newobjectuninit(L, builtinclass(L, LUWU_BUILTIN_ERRORCONTEXT));
+        TValue* fields = luaR_members(named);
+        for (int i = 0; i < LUWU_CONTEXT__COUNT; i++)
+            setobj(L, &fields[i], &context[i]);
+        setobj(L, &fields[LUWU_CONTEXT_OPERATION], L->top - 1);
+
+        TValue contextvalue;
+        setobjectvalue(L, &contextvalue, named);
+        setvariantmember(L, object, variant->positions, &contextvalue);
+    }
+    L->top--;
+}
+
 l_noret luaR_raisevariant(
     lua_State* L,
     LuwuBuiltinClass kind,
@@ -1661,7 +1698,7 @@ l_noret luaR_raisevariant(
         setnilvalue(&context[i]);
     if (argument != 0)
     {
-        setnvalue(&context[LUWU_CONTEXT_ARGUMENT], argument);
+        setnvalue(&context[LUWU_CONTEXT_SUBJECT], argument);
     }
     // a value index past the top is a missing argument, which is `none`
     if (value != 0)
