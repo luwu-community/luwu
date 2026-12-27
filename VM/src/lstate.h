@@ -67,6 +67,9 @@ typedef struct CallInfo
         int errfunc; // For C functions, the error function index in the stack
     };
 
+    Proto* tailp;                   // Proto of the last tail-called frame (valid when LUA_CALLINFO_TAIL is set)
+    const Instruction* tailsavedpc; // savedpc of the last tail-called frame (valid when LUA_CALLINFO_TAIL is set)
+
     int nresults;       // expected number of results from this function
     unsigned int flags; // call frame flags, see LUA_CALLINFO_*
 } CallInfo;
@@ -80,6 +83,7 @@ typedef struct CallInfo
 #define LUA_CALLINFO_TRYRUN (1 << 4)
 // Luwu try expressions: a C function that raises an error for the call level in its second stack slot (luaG_raiseatlevel)
 #define LUA_CALLINFO_RAISELEVEL (1 << 6)
+#define LUA_CALLINFO_TAIL (1 << 5)   // frame was reached via a tail call
 
 #define curr_func(L) (clvalue(L->ci->func))
 #define ci_func(ci) (clvalue((ci)->func))
