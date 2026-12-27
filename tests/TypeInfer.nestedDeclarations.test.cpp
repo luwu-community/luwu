@@ -21,6 +21,7 @@ using namespace Luau;
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
@@ -831,6 +832,30 @@ local function left_over(outcome: Outcome<number, string>): string
 end
 )");
     LUAU_REQUIRE_NO_ERRORS(getFrontend().check("game/Uses"));
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "an_enum_destructures_by_the_positions_of_its_variants")
+{
+    ScopedFastFlag destructuring{FFlag::LuwuDestructuring, true};
+
+    CheckResult result = check(R"(
+enum Outcome<T, E>
+    class Good(public const value: T) end
+    class Bad(public const reason: E, public const code: number) end
+end
+
+function read(outcome: Outcome<number, string>)
+    const .(payload) = outcome
+    const .(_, code) = outcome
+    return payload
+end
+    )");
+
+    // `Good` has no second position
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 8);
+    CHECK(get<PositionalDestructuring>(result.errors[0]));
+    CHECK_EQ(toString(requireType("read")), "(Outcome<number, string>) -> number | string");
 }
 
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_generic_enum_can_be_a_variant_of_a_generic_enum")
