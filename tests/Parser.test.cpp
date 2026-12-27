@@ -9447,8 +9447,7 @@ TEST_CASE_FIXTURE(Fixture, "comment_attributes_typewriting")
     checkTypewriting(*this, "--", "@[deprecated]", "\ntype Old = number\n");
 }
 
-// Luwu: the statement covers its attributes, so tools that move or remove it take them along
-// Luwu Export Values (rfcs/export-values.md): a module exports names, so a function path can't be exported
+// Luwu Export Values (rfcs/export-values.md): only a plain name can be exported, never a function path like `t.foo`
 TEST_CASE_FIXTURE(Fixture, "export_function_takes_a_plain_name")
 {
     ScopedFastFlag exportValues{FFlag::LuauExportValueSyntax, true};
@@ -9503,6 +9502,7 @@ TEST_CASE_FIXTURE(Fixture, "export_stops_at_a_statement_on_the_next_line")
     checkTypewriting(*this, "local function use(a: number) return a end\n", "export function fib() end", "\nlocal x = 1\nuse(x)\n");
 }
 
+// Luwu: the statement covers its attributes, so tools that move or remove it take them along
 TEST_CASE_FIXTURE(Fixture, "declared_function_with_attributes_starts_at_the_first_one")
 {
     // only the CST keeps where the `@[` of a bracketed attribute is

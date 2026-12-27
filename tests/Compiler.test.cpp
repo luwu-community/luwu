@@ -14027,8 +14027,7 @@ TEST_CASE("ExportSyntaxRegression")
     )"));
 }
 
-// Luwu Export Values (rfcs/export-values.md): exported values live in the export table, so a module can have more of
-// them than a function has registers
+// Luwu Export Values (rfcs/export-values.md): a module can export more values than a function has registers
 TEST_CASE("ExportManyValues")
 {
     ScopedFastFlag exportValues{FFlag::LuauExportValueSyntax, true};

@@ -7846,7 +7846,7 @@ bool Parser::startsUnexportableStatement()
     if (nextLineStartsStatement(cantFollowBindingName))
         return true;
 
-    // `obj:method()`, which otherwise reads as the annotated name `obj: method`
+    // without this check, `obj:method()` reads as the name `obj` annotated with the type `method`
     if (!nextLineStartsStatement([](const Lexeme& afterName) { return afterName.type == ':'; }))
         return false;
 
