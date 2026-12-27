@@ -1265,6 +1265,7 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_nested_tags")
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::DebugLuwuTags, true},
     };
