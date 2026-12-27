@@ -152,7 +152,7 @@ Rows without notes are marked `**Status**: Implemented` in luau-lang/rfcs as of 
 | [Type ascriptions](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-type-ascription.md) | 2021-05-03 | |
 | [Typed variadics](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-typed-variadics.md) | 2021-05-03 | |
 
-## Backported from upstream (59)
+## Backported from upstream (60)
 
 Upstream changes from after 0.730 that Luwu ported ahead of a sync, mostly performance fixes with no RFC. "Luwu FFlag" is
 the flag that gates the port here: upstream's name where it was kept, or none where the port is always on. Ports Luwu
@@ -218,3 +218,4 @@ runs without a flag still name upstream's flag, so a later sync can find what it
 | Skipping `LOADB` and `for` loops in bytecode graphs | 0.748 | `LuauBytecodeLoadbSkip` | none | A comparison used as a value compiles to two `LOADB`s, and the first skips the second. The graph had an edge between them that never runs. |
 | Long jumps in bytecode graphs | 0.751 | `LuauBytecodeLongJumpParse` | none | A jump past 32767 instructions uses a trampoline. The graph parser misread trampolines when it rebuilt a function for runtime inlining. |
 | Printer for bytecode graphs | 0.736 | none | none | `toString` and `dump` in `Luau/BytecodeDump.h` print a graph's blocks, edges, phis, and feedback slots. |
+| A64 far constants and branches | 0.732 | `LuauCodegenA64FarRefs` | none | A64 native code reaches a constant over 1 MiB away with `adrp` and `add`, and a placed label too far for a conditional branch through an unconditional one. Modules that large failed to compile natively. Luwu also grows the code buffer after the `adrp`, which upstream doesn't. |
