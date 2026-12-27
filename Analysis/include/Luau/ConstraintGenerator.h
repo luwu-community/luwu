@@ -722,6 +722,14 @@ private:
         TypeId traitSelfType = nullptr;
     };
 
+    // Luwu Traits (rfcs/classes/traits.md): a trait function's body reads a `Self` or `Self?` parameter with the trait's
+    // members added to it. Returns `type` with them added
+    TypeId withTraitMembers(
+        TypeId type,
+        TypeId traitSelf,
+        TypeId traitType
+    );
+
     FunctionSignature checkFunctionSignature(
         const ScopePtr& parent,
         ClassDeclRecord* enclosingClass,

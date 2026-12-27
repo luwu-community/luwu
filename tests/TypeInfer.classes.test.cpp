@@ -6852,6 +6852,52 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_self_fields_through_generic_aliases")
     CHECK_EQ("Alias<Item>", toString(requireType("all")));
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a parameter annotated `Self` has the trait's members like `self`
+TEST_CASE_FIXTURE(ClassesFixture, "trait_self_annotated_values_have_the_traits_members")
+{
+    ScopedFastFlag flags[2]{{FFlag::LuwuTraits, true}, {FFlag::LuwuGenericNominals, true}};
+
+    CheckResult result = check(R"(
+        --!strict
+        trait Sized
+            expect const value: number
+
+            function __add(self, other: Self): number
+                return self.value + other.value
+            end
+
+            function larger(self, other: Self): Self
+                if other:size() > self.value then
+                    return other
+                end
+                return self
+            end
+
+            function size(self): number
+                return self.value
+            end
+
+            function total(self, last: Self?): number
+                local sum = self.value
+                if last then
+                    sum += last.value
+                end
+                return sum
+            end
+        end
+
+        class Meters(public const value: number) implements Sized
+        end
+
+        local sum = Meters(1) + Meters(2)
+        local larger = Meters(1):larger(Meters(2))
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("number", toString(requireType("sum")));
+    CHECK_EQ("Meters", toString(requireType("larger")));
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a trait function returning only `self` or `class.of(self)(...)` returns `Self`, and an
 // implementing class's copy has the class for `Self`
 TEST_CASE_FIXTURE(ClassesFixture, "trait_self_returns_infer_self")
