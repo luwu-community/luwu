@@ -530,12 +530,35 @@ class Bare(x)
         const ok = pcall(class.fields, self, true)
         return ok
     end
+
+    function cast(self)
+        return #(class :: any).fields(self, true)
+    end
+
+    function indexed(self)
+        return #class["fields"](self, true)
+    end
+
+    function constantkey(self)
+        const key = "fields"
+        return #class[key](self, true)
+    end
+
+    function intable(self)
+        const libraries = { class = class }
+        return #libraries.class.fields(self, true)
+    end
+
+    function chosen(self)
+        return #(if self then class else nil).fields(self, true)
+    end
 end
 
 const bare = Bare(1)
 assert(bare.count == 2)
 assert(bare:fields() == 2 and bare:aliased() == 2 and bare:outeralias() == 2 and bare:protected())
 assert(bare:members() > 0 and bare:children() == 0)
+assert(bare:cast() == 2 and bare:indexed() == 2 and bare:constantkey() == 2 and bare:intable() == 2 and bare:chosen() == 2)
 
 --- A method that lists another class's private members raises, also when its caller is that class's code
 class Lister()
