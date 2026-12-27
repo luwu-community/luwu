@@ -245,12 +245,11 @@ struct GlobValueReader
         if (hasField)
             keys.add(getstr(info->field), info->field->len);
 
-        if (form == Luau::GlobForm::Fields || opaque)
-            return;
-        if (hasField)
+        // The field is the tag's first position too, and a tag class's first instance member
+        bool readsMember = isMember && !ttistagconstructor(tag) && !opaque &&
+                           (!(cls->memberflags[0] & LBC_CLASSMEMBER_PRIVATE) || luaR_closureownsprivateaccess(cls, accessor));
+        if (form != Luau::GlobForm::Fields && (hasField || readsMember))
             keys.addPosition(std::string(getstr(info->field), info->field->len));
-        else if (isMember && !ttistagconstructor(tag))
-            readPositions(cls);
     }
 
     void read(const TValue* value)

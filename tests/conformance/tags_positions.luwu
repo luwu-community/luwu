@@ -125,6 +125,11 @@ const _, private_glob = pcall(function()
 end)
 assert(string.find(tostring(private_glob), "const .{ reveal } = Sealed(3)", 1, true), tostring(private_glob))
 
+const _, private_position_glob = pcall(function()
+    const .(*) = Sealed(3)
+end)
+assert(string.find(tostring(private_position_glob), "const .{ reveal } = Sealed(3)", 1, true), tostring(private_position_glob))
+
 const _, constructor_glob = pcall(function()
     const .{ * } = Some
 end)
