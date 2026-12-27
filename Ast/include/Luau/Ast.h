@@ -1898,6 +1898,9 @@ public:
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body, in
     // declaration order
     AstArray<AstClassNestedDeclaration> nestedDeclarations{nullptr, 0};
+    // Luwu Enums (rfcs/nested-declarations.md): every `variant` and `associated` written in the body. Autocomplete needs
+    // the ones that have no declaration after them yet.
+    AstArray<Location> variantWordLocations{nullptr, 0};
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the class or trait this one is declared in, or nullptr. A
     // nested class's `name` is its qualified name, `List.Node`, which no expression can spell.
     AstStatClass* outerClass = nullptr;
