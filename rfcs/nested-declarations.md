@@ -327,8 +327,28 @@ it. You can use that to group marker traits in an enum. You can check membership
 
 **A failed check leaves the other variants.** The type checker treats an enum as the union of its variants. After
 `if class.isinstance(shape, Shape.Circle) then return end`, `shape` has the type `Shape.Square | Shape.Polygon`. A nested
-enum splits into variants the same way. A variant trait stays whole, because any class can implement it. Generic
-enums and enums with a generic variant aren't split.
+enum splits into variants the same way. A variant trait stays whole, because any class can implement it. An
+enum isn't split when one of its variants declares more generic parameters.
+
+**A variant of a generic enum takes the parameters it uses.** You can write a type for one variant without naming the
+parameters that only other variants use. A variant that doesn't use a parameter belongs to the enum for every type argument
+there:
+
+```luwu
+enum Outcome<T, E>
+    class Good(value: T) end
+    class Bad(reason: E) end
+    class Pending end
+end
+
+const good: Outcome.Good<number> = Outcome.Good(5)
+const first: Outcome<number, string> = good
+const second: Outcome<number, boolean> = good
+const pending: Outcome<number, string> = Outcome.Pending()
+```
+
+A check for a variant gives it the enum's type arguments. In an `Outcome<number, string>`, `Outcome.Bad` is
+`Outcome.Bad<string>`. A class nested with `associated` isn't a variant and takes all of the enum's parameters.
 
 The parser puts the enum first in a variant's `implements` list, or in its `needs` list for a variant trait or enum.
 Writing the enum there too is an error. For a nested enum the entry is the enum's path (`Shape.Polygon`), and the compiler
