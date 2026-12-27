@@ -6764,9 +6764,9 @@ struct Compiler
 
         case AstPatternAlternative::Value:
         {
-            // `none` is a primitive value, so its pattern checks the type and never reads the global
+            // `None` (or `none`) is a primitive value, so its pattern checks the type and never reads the global
             AstExprGlobal* global = alternative.operand->as<AstExprGlobal>();
-            if (global && global->name == "none")
+            if (global && (global->name == "None" || global->name == "none"))
             {
                 jumps.push_back(bytecode.emitLabel());
                 bytecode.emitAD(LOP_JUMPXTYPE, value, 0);
@@ -6774,7 +6774,7 @@ struct Compiler
                 return;
             }
 
-            // A literal, a name holding a constant, or `None`, which is a global
+            // A literal or a name holding a constant
             compileEqualityJump(value, alternative.operand, whenMatched, rs, jumps);
             return;
         }
