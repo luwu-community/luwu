@@ -104,7 +104,7 @@ for _, text in { Luwon.encode(shapes), Json.encode(shapes, { lossless = true }) 
 end
 for _, text in { Luwon.encode(strings), Json.encode(strings, { lossless = true }) } do
     local decode = if string.sub(text, 1, 1) == "{" then Json.decode else Luwon.decode
-    expectfail("typed strings", "expected 'value' to be a string", decode(text).push, decode(text), 1)
+    expectfail("typed strings", "argument 'value' must be a string", decode(text).push, decode(text), 1)
 end
 expectfail("unknown trait", "Unknown name 'Shape': a data file can only use consts declared above and the classes the decode was given", Luwon.decode, Luwon.encode(shapes), { classes = { Square } })
 expectfail("unknown json trait", "Unknown name 'Shape'", Json.decode, Json.encode(shapes, { lossless = true }), { classes = { Square } })
@@ -146,7 +146,7 @@ assert(#Luwon.decode("return collections.VecDeque.of(types.number, 1, 2)") == 2)
 assert(Luwon.decode("return collections.Vec.from { 1 }"):at(1) == 1)
 expectfail("unknown type", "'types.bogus' isn't a type in this runtime", Luwon.decode, "return collections.Vec.of(types.bogus)")
 expectfail("type not a string", "a Vec's type is a string like \"types.number\"", Json.decode, '{"$tag": "vec", "type": 1, "elements": []}')
-expectfail("wrong type", "Vec.from: expected 'type' to be a type from 'types'", Luwon.decode, 'return collections.Vec.from({}, "number")')
+expectfail("wrong type", "argument 'type' must be a type from 'types'", Luwon.decode, 'return collections.Vec.from({}, "number")')
 expectfail("type with a NUL byte", "line 1, column 63: 'types.number", Json.decode, '{"$tag": "vec", "type": "types.number\\u0000x", "elements": []}')
 expectfail("pair key twice", "pair 2 of this OrderedMap repeats a key an earlier pair has", Luwon.decode, "return collections.OrderedMap { .(1, 2), .(1, 3) }")
 expectfail("pair argument key twice", "pair 2 of this OrderedMap", Luwon.decode, 'return collections.OrderedMap(.("a", 2), .("a", 3))')
