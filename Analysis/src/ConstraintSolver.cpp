@@ -9,6 +9,7 @@
 #include "Luau/Common.h"
 #include "Luau/DcrLogger.h"
 #include "Luau/DenseHash.h"
+#include "Luau/ExpectedTypeMatch.h"
 #include "Luau/Generalization.h"
 #include "Luau/HashUtil.h"
 #include "Luau/Instantiation.h"
@@ -1469,7 +1470,7 @@ bool ConstraintSolver::tryDispatch(const TypeAliasExpansionConstraint& c, NotNul
     }
 
     // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): an instantiation of a generic class is its template plus these arguments. Its members
-    // are built on first read, so nothing here copies them or waits for the template's to be solved: a read of a member
+    // are built on first read. Nothing here copies them or waits for the template's to be solved. A read of a member
     // the template hasn't finished waits for that member alone (see lookupTableProp).
     // An alias of an instantiation (`type Wrap<T> = Box<T?>`) isn't a template. Its parameters are substituted below.
     if (FFlag::LuwuGenericNominals && isNominalDeclaration(*tf))
@@ -1696,36 +1697,14 @@ static const ExternType* returnedNominal(const FunctionType* ftv)
     return get<ExternType>(follow(*it));
 }
 
-// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): whether two nominals are the same generic class or extern type,
-// whatever their type arguments: the same declaration (name and definition site) and arity
-static bool namesSameNominal(const ExternType* a, const ExternType* b)
-{
-    return a && b && a->name == b->name && a->definitionModuleName == b->definitionModuleName &&
-           a->definitionLocation == b->definitionLocation && a->instantiatedTypeParams.size() == b->instantiatedTypeParams.size() &&
-           a->instantiatedTypePackParams.size() == b->instantiatedTypePackParams.size();
-}
-
-// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): whether `ty` is a nominal with type arguments, a union with
-// one, or an alias that isn't expanded yet and could be either
-static bool mayNameGenericNominal(TypeId ty)
-{
-    ty = follow(ty);
-
-    if (const UnionType* options = get<UnionType>(ty))
-        return std::any_of(begin(options), end(options), mayNameGenericNominal);
-
-    const ExternType* nominal = get<ExternType>(ty);
-    return get<PendingExpansionType>(ty) || (nominal && !nominal->instantiatedTypeParams.empty());
-}
-
-void ConstraintSolver::expectArgumentCall(
+void ConstraintSolver::expectCallResult(
     const AstExprCall* call,
     TypeId expectedType,
     NotNull<DenseHashSet<const void*>> calleeGenerics
 )
 {
-    if (FFlag::LuwuGenericNominals && mayNameGenericNominal(expectedType) && !containsGeneric(expectedType, calleeGenerics))
-        expectedArgumentCalls[call] = expectedType;
+    if (FFlag::LuwuGenericNominals && !containsGeneric(expectedType, calleeGenerics))
+        expectedCallResults[call] = expectedType;
 }
 
 std::optional<TypeId> ConstraintSolver::expectedTypeOfCall(const AstExprCall* call, std::optional<TypeId> written) const
@@ -1733,25 +1712,44 @@ std::optional<TypeId> ConstraintSolver::expectedTypeOfCall(const AstExprCall* ca
     if (written || !call)
         return written;
 
-    const TypeId* expected = expectedArgumentCalls.find(call);
+    const TypeId* expected = expectedCallResults.find(call);
     return expected ? std::optional<TypeId>{*expected} : std::nullopt;
 }
 
-bool ConstraintSolver::blockOnExpectedNominal(TypeId expectedType, NotNull<const Constraint> constraint)
+std::optional<TypeId> ConstraintSolver::onlyCallSignature(TypeId callee, Location location)
 {
-    expectedType = follow(expectedType);
+    callee = follow(callee);
+    if (is<FunctionType>(callee))
+        return callee;
 
-    if (get<PendingExpansionType>(expectedType))
-    {
-        block(expectedType, constraint);
-        return true;
-    }
+    ErrorVec ignored;
+    const std::optional<TypeId> callMetamethod = findMetatableEntry(builtinTypes, ignored, callee, "__call", location);
+    if (callMetamethod && is<FunctionType>(follow(*callMetamethod)))
+        return follow(*callMetamethod);
+
+    return std::nullopt;
+}
+
+bool ConstraintSolver::blockOnExpectedType(TypeId callee, TypeId expectedType, NotNull<const Constraint> constraint)
+{
+    std::vector<TypeId> signatures;
+    if (const std::optional<TypeId> only = onlyCallSignature(callee, constraint->location))
+        signatures.push_back(*only);
+    else if (const IntersectionType* overloads = get<IntersectionType>(follow(callee)))
+        signatures = overloads->parts;
 
     bool blocked = false;
-    if (const UnionType* options = get<UnionType>(expectedType))
+    for (TypeId signature : signatures)
     {
-        for (TypeId option : options)
-            blocked |= blockOnExpectedNominal(option, constraint);
+        const FunctionType* ftv = get<FunctionType>(follow(signature));
+        if (!ftv)
+            continue;
+
+        for (TypeId alias : matchExpectedType(arena, *ftv, expectedType).pending)
+        {
+            block(alias, constraint);
+            blocked = true;
+        }
     }
 
     return blocked;
@@ -1807,33 +1805,18 @@ std::optional<TypeId> ConstraintSolver::magicSignature(const FunctionType& calle
     return callee.magic->signatureFor(NotNull{this}, arguments);
 }
 
-// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the members of `expectedType` that name the class `ftv`
-// returns. A function declared `(): string | Exception<Info>` that returns `Exception(...)` has one. This only compares
-// the classes and leaves their type arguments to the caller.
-static std::vector<const ExternType*> expectedNominalsOf(const FunctionType* ftv, TypeId expectedType)
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): whether each argument that is still being inferred has a
+// value behind it, like the constant in `Box("a")`. A signature picked for an unannotated parameter would be a guess at the
+// type that callers pass.
+static bool argumentsHaveValues(TypePackId argsPack)
 {
-    const ExternType* returned = returnedNominal(ftv);
-    if (!returned)
-        return {};
-
-    std::vector<const ExternType*> found;
-    auto add = [&](TypeId option)
+    const auto [arguments, tail] = flatten(argsPack);
+    const auto hasValue = [](TypeId argument)
     {
-        const ExternType* nominal = get<ExternType>(follow(option));
-        if (namesSameNominal(returned, nominal))
-            found.push_back(nominal);
+        const FreeType* free = get<FreeType>(follow(argument));
+        return !free || !is<NeverType>(follow(free->lowerBound));
     };
-
-    expectedType = follow(expectedType);
-    if (const UnionType* utv = get<UnionType>(expectedType))
-    {
-        for (TypeId option : utv)
-            add(option);
-    }
-    else
-        add(expectedType);
-
-    return found;
+    return !tail && std::all_of(arguments.begin(), arguments.end(), hasValue);
 }
 
 bool ConstraintSolver::tryDispatch(const FunctionCallConstraint& c, NotNull<const Constraint> constraint, bool force)
@@ -1889,9 +1872,9 @@ bool ConstraintSolver::tryDispatch(const FunctionCallConstraint& c, NotNull<cons
     if (blocked)
         return false;
 
-    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): an alias has to be expanded to tell which nominal it names
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): an alias has to be expanded to compare it with what `fn` returns
     const std::optional<TypeId> expectedType = expectedTypeOfCall(c.callSite, c.expectedType);
-    if (FFlag::LuwuGenericNominals && !force && expectedType && blockOnExpectedNominal(*expectedType, constraint))
+    if (FFlag::LuwuGenericNominals && !force && expectedType && blockOnExpectedType(fn, *expectedType, constraint))
         return false;
 
     auto collapse = [](const auto* t) -> std::optional<TypeId>
@@ -1994,18 +1977,11 @@ bool ConstraintSolver::tryDispatch(const FunctionCallConstraint& c, NotNull<cons
     // either. Upstream resolves it like an overload set, which subtype-tests every argument against the parameters on
     // every call: a call passing a table literal to a wide record pays for all of its properties. Argument errors are
     // TypeChecker2's to report, as they are for a function type.
-    std::optional<TypeId> onlyCallSignature;
-    if (!is<FunctionType>(fn))
-    {
-        ErrorVec ignored;
-        std::optional<TypeId> callMetamethod = findMetatableEntry(builtinTypes, ignored, fn, "__call", constraint->location);
-        if (callMetamethod && is<FunctionType>(follow(*callMetamethod)))
-            onlyCallSignature = follow(*callMetamethod);
-    }
+    const std::optional<TypeId> callSignature = is<FunctionType>(fn) ? std::nullopt : onlyCallSignature(fn, constraint->location);
 
-    if (onlyCallSignature)
+    if (callSignature)
     {
-        overloadToUse = *onlyCallSignature;
+        overloadToUse = *callSignature;
         argsPack = arena->addTypePack(TypePack{{fn}, argsPack});
     }
     // If the function we have is already a function type, then there's no
@@ -2042,19 +2018,15 @@ bool ConstraintSolver::tryDispatch(const FunctionCallConstraint& c, NotNull<cons
 
     if (FFlag::LuwuGenericNominals && expectedType)
     {
-        const std::vector<const ExternType*> expected = expectedNominalsOf(get<FunctionType>(follow(overloadToUse)), *expectedType);
+        std::vector<TypeId> signatures = signaturesForExpectedType(overloadToUse, *expectedType, constraint);
 
-        if (expected.size() <= 1)
-            overloadToUse = instantiateForExpectedNominals(overloadToUse, expected, constraint);
-        else
+        if (signatures.size() == 1)
+            overloadToUse = signatures.front();
+        else if (signatures.size() > 1)
         {
             // A call expected to make a `Box<A> | Box<B>` is a call to `((A) -> Box<A>) & ((B) -> Box<B>)`. Any signature
             // that takes the arguments makes a valid result. When none does, the arguments choose `T` and the mismatch
             // with the union is reported.
-            std::vector<TypeId> signatures;
-            for (const ExternType* nominal : expected)
-                signatures.push_back(instantiateForExpectedNominals(overloadToUse, {nominal}, constraint));
-
             const OverloadResolution res = resolver.resolveOverload(
                 arena->addType(IntersectionType{std::move(signatures)}),
                 argsPack,
@@ -2065,7 +2037,7 @@ bool ConstraintSolver::tryDispatch(const FunctionCallConstraint& c, NotNull<cons
 
             if (!res.ok.empty())
                 overloadToUse = res.ok.front();
-            else if (res.potentialOverloads.size() == 1)
+            else if (res.potentialOverloads.size() == 1 || (!res.potentialOverloads.empty() && argumentsHaveValues(argsPack)))
                 overloadToUse = res.potentialOverloads.front().first;
         }
     }
@@ -2202,68 +2174,56 @@ bool ConstraintSolver::tryDispatch(const FunctionCallConstraint& c, NotNull<cons
     return true;
 }
 
-TypeId ConstraintSolver::instantiateForExpectedNominals(
-    TypeId callee,
-    const std::vector<const ExternType*>& expected,
-    NotNull<const Constraint> constraint
-)
+std::vector<TypeId> ConstraintSolver::signaturesForExpectedType(TypeId callee, TypeId expectedType, NotNull<const Constraint> constraint)
 {
     callee = follow(callee);
-    if (expected.empty())
-        return callee;
-
     const FunctionType* ftv = get<FunctionType>(callee);
-    const ExternType* returned = returnedNominal(ftv);
-    LUAU_ASSERT(returned);
+    if (!ftv)
+        return {};
 
-    // Leaves out an enclosing class's generics: this call can't choose the `T` of the object it's a method of
-    DenseHashSet<TypeId> ownGenerics{nullptr};
-    for (TypeId generic : ftv->generics)
-        ownGenerics.insert(follow(generic));
-
-    DenseHashMap<TypeId, TypeId> typeArguments{nullptr};
-    for (size_t i = 0; i < returned->instantiatedTypeParams.size(); ++i)
+    std::vector<TypeId> signatures;
+    for (const TypeArgumentChoice& choice : matchExpectedType(arena, *ftv, expectedType).choices)
     {
-        TypeId param = follow(returned->instantiatedTypeParams[i]);
-        if (get<GenericType>(param) && ownGenerics.contains(param))
+        DenseHashMap<TypeId, TypeId> typeArguments{nullptr};
+        for (const auto& [generic, argument] : choice.types)
+            typeArguments[generic] = argument;
+        DenseHashMap<TypePackId, TypePackId> packArguments{nullptr};
+        for (const auto& [generic, argument] : choice.packs)
+            packArguments[generic] = argument;
+
+        // A builtin's type is persistent, and the clone has to be one that can change
+        CloneState cloneState{builtinTypes};
+        TypeId instantiated = shallowClone(callee, *arena, cloneState, /* clonePersistentTypes */ true);
+        FunctionType* instantiatedFn = getMutable<FunctionType>(instantiated);
+        LUAU_ASSERT(instantiatedFn);
+
+        const auto isTypeChosen = [&](TypeId generic)
         {
-            std::vector<TypeId> arguments;
-            for (const ExternType* nominal : expected)
-                arguments.push_back(follow(nominal->instantiatedTypeParams[i]));
+            return typeArguments.contains(follow(generic));
+        };
+        const auto isPackChosen = [&](TypePackId generic)
+        {
+            return packArguments.contains(follow(generic));
+        };
+        std::vector<TypeId>& generics = instantiatedFn->generics;
+        std::vector<TypePackId>& genericPacks = instantiatedFn->genericPacks;
+        generics.erase(std::remove_if(generics.begin(), generics.end(), isTypeChosen), generics.end());
+        genericPacks.erase(std::remove_if(genericPacks.begin(), genericPacks.end(), isPackChosen), genericPacks.end());
 
-            TypeId argument = arguments.size() == 1 ? arguments[0] : arena->addType(UnionType{std::move(arguments)});
-            typeArguments.try_insert(param, argument);
+        Replacer replacer{arena, NotNull{&typeArguments}, NotNull{&packArguments}};
+        const std::optional<TypeId> signature = replacer.substitute(instantiated);
+        if (!signature)
+        {
+            reportError(CodeTooComplex{}, constraint->location);
+            return {};
         }
+
+        InstantiationQueuer queuer{constraint->scope, constraint->location, this};
+        queuer.run(*signature);
+        signatures.push_back(follow(*signature));
     }
 
-    if (typeArguments.empty())
-        return callee;
-
-    // A builtin's type is persistent, and the clone has to be one that can change
-    CloneState cloneState{builtinTypes};
-    TypeId instantiated = shallowClone(callee, *arena, cloneState, /* clonePersistentTypes */ true);
-    FunctionType* instantiatedFn = getMutable<FunctionType>(instantiated);
-    LUAU_ASSERT(instantiatedFn);
-
-    std::vector<TypeId>& generics = instantiatedFn->generics;
-    auto isFilledIn = [&](TypeId generic)
-    {
-        return typeArguments.contains(follow(generic));
-    };
-    generics.erase(std::remove_if(generics.begin(), generics.end(), isFilledIn), generics.end());
-
-    DenseHashMap<TypePackId, TypePackId> noPacks{nullptr};
-    Replacer replacer{arena, NotNull{&typeArguments}, NotNull{&noPacks}};
-    const std::optional<TypeId> result = replacer.substitute(instantiated);
-    if (!result)
-    {
-        reportError(CodeTooComplex{}, constraint->location);
-        return callee;
-    }
-
-    InstantiationQueuer queuer{constraint->scope, constraint->location, this};
-    queuer.run(*result);
-    return follow(*result);
+    return signatures;
 }
 
 // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): whether `expr` makes a table, function, or call result.
@@ -2292,7 +2252,7 @@ bool ConstraintSolver::tryDispatch(const FunctionCheckConstraint& c, NotNull<con
         return true;
 
     const std::optional<TypeId> expectedType = expectedTypeOfCall(c.callSite, c.expectedType);
-    if (FFlag::LuwuGenericNominals && !force && expectedType && blockOnExpectedNominal(*expectedType, constraint))
+    if (FFlag::LuwuGenericNominals && !force && expectedType && blockOnExpectedType(fn, *expectedType, constraint))
         return false;
 
     if (!FFlag::LuauRelaxConstraintOrderingForFunctionCheck)
@@ -2333,15 +2293,14 @@ bool ConstraintSolver::tryDispatch(const FunctionCheckConstraint& c, NotNull<con
     bool viaCallMetamethod = false;
     if (!ftv)
     {
-        ErrorVec dummyErrors;
-        if (auto callMetamethod = findMetatableEntry(builtinTypes, dummyErrors, fn, "__call", constraint->location))
+        // The `__call` metamethod can itself be overloaded (an intersection); bidirectional
+        // inference doesn't support overloaded functions in general (see FIXME above), so we
+        // only handle the simple, non-overloaded case here.
+        if (const std::optional<TypeId> signature = onlyCallSignature(fn, constraint->location))
         {
-            // The `__call` metamethod can itself be overloaded (an intersection); bidirectional
-            // inference doesn't support overloaded functions in general (see FIXME above), so we
-            // only handle the simple, non-overloaded case here.
-            callee = follow(*callMetamethod);
+            callee = *signature;
             ftv = get<FunctionType>(callee);
-            viaCallMetamethod = ftv != nullptr;
+            viaCallMetamethod = true;
         }
     }
 
@@ -2349,13 +2308,14 @@ bool ConstraintSolver::tryDispatch(const FunctionCheckConstraint& c, NotNull<con
         return true;
 
     // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the call constraint fills in the same type arguments.
-    bool isOverloaded = false;
+    std::vector<TypeId> signatures;
     if (FFlag::LuwuGenericNominals && expectedType)
     {
-        const std::vector<const ExternType*> expected = expectedNominalsOf(ftv, *expectedType);
-        isOverloaded = expected.size() > 1;
-        ftv = get<FunctionType>(instantiateForExpectedNominals(callee, expected, constraint));
+        signatures = signaturesForExpectedType(callee, *expectedType, constraint);
+        if (signatures.size() == 1)
+            ftv = get<FunctionType>(signatures.front());
     }
+    const bool isOverloaded = signatures.size() > 1;
 
     // Luwu: a comparator's parameters get their types here. This constraint has to wait for the same argument as the call.
     if (mustWaitForArgument(*ftv, argsPack, force))
@@ -2399,10 +2359,29 @@ bool ConstraintSolver::tryDispatch(const FunctionCheckConstraint& c, NotNull<con
     // `argPackHead` (which has no such extra entry).
     const size_t expectedArgOffset = typeOffset + (viaCallMetamethod ? 1 : 0);
 
-    const std::vector<TypeId> expectedArgs =
-        FFlag::LuauBidirectionalInferenceVariadics
-            ? extendTypePack(*arena, builtinTypes, ftv->argTypes, c.callSite->args.size + expectedArgOffset).head
-            : flatten(ftv->argTypes).first;
+    const auto parametersOf = [&](const FunctionType* signature)
+    {
+        return FFlag::LuauBidirectionalInferenceVariadics
+                   ? extendTypePack(*arena, builtinTypes, signature->argTypes, c.callSite->args.size + expectedArgOffset).head
+                   : flatten(signature->argTypes).first;
+    };
+    std::vector<TypeId> expectedArgs = parametersOf(ftv);
+
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): `Box(Box(1))` for a `Box<Box<A>> | Box<Box<B>>` can make
+    // either member. The inner call takes a `Box<A> | Box<B>`.
+    if (isOverloaded)
+    {
+        std::vector<UnionBuilder> options(expectedArgs.size(), UnionBuilder{arena, builtinTypes});
+        for (TypeId signature : signatures)
+        {
+            const std::vector<TypeId> parameters = parametersOf(get<FunctionType>(signature));
+            for (size_t i = 0; i < options.size() && i < parameters.size(); ++i)
+                options[i].add(parameters[i]);
+        }
+
+        for (size_t i = 0; i < options.size(); ++i)
+            expectedArgs[i] = options[i].build();
+    }
     const std::vector<TypeId> argPackHead = flatten(argsPack).first;
 
     for (size_t i = 0; i < c.callSite->args.size && i + expectedArgOffset < expectedArgs.size(); ++i)
@@ -2415,7 +2394,7 @@ bool ConstraintSolver::tryDispatch(const FunctionCheckConstraint& c, NotNull<con
             // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the values of a call written as the last argument are
             // the pack's tail and aren't in the head. That call still takes the parameter's type.
             if (const AstExprCall* call = expr->as<AstExprCall>())
-                expectArgumentCall(call, expectedArgTy, NotNull{&genericTypesAndPacks});
+                expectCallResult(call, expectedArgTy, NotNull{&genericTypesAndPacks});
             break;
         }
 
@@ -3162,7 +3141,7 @@ bool ConstraintSolver::tryDispatch(const ExpectAssignedTypeConstraint& c, NotNul
 
     DenseHashSet<const void*> noGenerics{nullptr};
     if (assignedType)
-        expectArgumentCall(c.call, follow(*assignedType), NotNull{&noGenerics});
+        expectCallResult(c.call, follow(*assignedType), NotNull{&noGenerics});
 
     return true;
 }

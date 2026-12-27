@@ -9085,6 +9085,211 @@ local _record: Box<Cat> | Box<Dog> = Box({ kind = "cat", name = "Rex" })
     CHECK(lines == std::set<unsigned>{8, 9, 10});
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "callback_returns_take_the_expected_type")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    auto result = check(R"(
+class Box<T>(public const value: T)
+end
+type Num = string | number
+
+local function run(_cb: () -> Box<Num>) end
+local flag: boolean = true
+run(function()
+    return Box("x")
+end)
+run(function()
+    if flag then
+        return Box("x")
+    end
+    return Box(1)
+end)
+
+local function nested(_cb: () -> () -> Box<Num>) end
+nested(function()
+    return function()
+        return Box("x")
+    end
+end)
+
+local function in_table(_cb: () -> { make: () -> Box<Num> }) end
+in_table(function()
+    return { make = function() return Box("x") end }
+end)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "wrong_callback_returns_are_errors")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    auto result = check(R"(
+class Box<T>(public const value: T)
+end
+type Num = string | number
+
+local function run(_cb: () -> Box<Num>) end
+run(function()
+    return Box(true)
+end)
+
+local function nested(_cb: () -> () -> Box<Num>) end
+nested(function()
+    return function()
+        return Box(true)
+    end
+end)
+    )");
+
+    std::set<unsigned> lines;
+    for (const TypeError& error : result.errors)
+        lines.insert(error.location.begin.line);
+    CHECK(lines == std::set<unsigned>{7, 13});
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "expected_type_reaches_a_generic_nested_in_the_returned_type")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    auto result = check(R"(
+class Box<T>(public const value: T)
+end
+class Pair<A, B>(public const first: A, public const second: B)
+end
+type Num = string | number
+type Cat = { kind: "cat", lives: number }
+type Dog = { kind: "dog", name: string }
+
+local function list<T>(item: T): Box<{ T }>
+    return Box({ item })
+end
+local function plain<T>(item: T): { T }
+    return { item }
+end
+local function twice<T>(item: T): Box<Box<T>>
+    return Box(Box(item))
+end
+local function pair<A, B>(first: A, second: B): Pair<{ A }, { [string]: B }>
+    return Pair({ first }, { key = second })
+end
+local function maybe<T>(item: T): Box<T?>
+    return Box(item)
+end
+
+local _list: Box<{ Num }> = list("x")
+local _plain: { Num } = plain("x")
+local _twice: Box<Box<Num>> = twice("x")
+local _pair: Pair<{ Num }, { [string]: boolean | Num }> = pair("x", 1)
+local _records: Box<{ Cat | Dog }> = list({ kind = "cat", lives = 9 })
+
+-- `Box<T?>` is a `Box<string?>` when `T` is `string` and when it's `string?`
+local _present: Box<string?> = maybe("x")
+local _missing: Box<string?> = maybe(nil)
+local _constant: Box<"a"?> = maybe("a")
+local _record: Box<(Cat | Dog)?> = maybe({ kind = "cat", lives = 9 })
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "wrong_arguments_for_a_generic_nested_in_the_returned_type_are_errors")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    auto result = check(R"(
+class Box<T>(public const value: T)
+end
+type Num = string | number
+
+local function list<T>(item: T): Box<{ T }>
+    return Box({ item })
+end
+local function both<T>(first: T, second: T): Box<{ T }>
+    return Box({ first, second })
+end
+local function maybe<T>(item: T): Box<T?>
+    return Box(item)
+end
+
+local _list: Box<{ Num }> = list(true)
+local _both: Box<{ Num }> = both("x", true)
+local _explicit: Box<{ Num }> = list<<string>>("x")
+local _maybe: Box<string?> = maybe(true)
+    )");
+
+    std::set<unsigned> lines;
+    for (const TypeError& error : result.errors)
+        lines.insert(error.location.begin.line);
+    CHECK(lines == std::set<unsigned>{15, 16, 17, 18});
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "unannotated_parameter_does_not_pick_a_union_member")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    // Picking `Box<number>` would report the call and not the annotation
+    auto result = check(R"(
+class Box<T>(public const value: T)
+end
+
+local function wrap(x)
+    local b: Box<number> | Box<string> = Box(x)
+    return b
+end
+wrap("x")
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(5, result.errors[0].location.begin.line);
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "generic_trait_takes_its_arguments_from_the_expected_type")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    auto result = check(R"(
+trait Rule<T>
+    expect function check(self, value: T): boolean
+end
+class Finder<T>(public const wanted: T) implements Rule<T>
+    public function check(self, value: T): boolean
+        return self.wanted == value
+    end
+end
+type Num = string | number
+
+local function apply(_rule: Rule<Num>) end
+apply(Finder("x"))
+local _rule: Rule<Num> = Finder("x")
+local _wrong: Rule<Num> = Finder(true)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(14, result.errors[0].location.begin.line);
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "alias_of_a_generic_class_keeps_its_type_arguments")
 {
     ScopedFastFlag sffs[] = {
