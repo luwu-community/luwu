@@ -692,6 +692,18 @@ private:
 
 // Luwu: whether `node` holds a node the parser made while recovering from a syntax error. Such a statement ends where
 // the parser gave up, often on the next line, not where the user stopped typing it.
+// `None` or `none`, the name of its primitive type
+static bool isNoneName(AstName name)
+{
+    return name == "None" || name == "none";
+}
+
+static bool isNoneGlobal(AstExpr* expr)
+{
+    AstExprGlobal* global = expr->as<AstExprGlobal>();
+    return global && isNoneName(global->name);
+}
+
 static bool containsParseError(AstNode* node)
 {
     struct Finder : AstVisitor
@@ -1192,7 +1204,8 @@ private:
     bool reportLuwuClassShadow(AstLocal* local)
     {
         const AstName name = local->name;
-        bool isLuwuClass = name == "Some" || name == "Ok" || name == "Err" || name == "Error" || name == "None";
+        bool isLuwuClass = name == "Some" || name == "Ok" || name == "Err" || name == "Error" || name == "None" || name == "Option" ||
+                           name == "Result";
         bool inLuwu = !context->module || context->module->language == Language::Luwu;
         const Global* global = globals.find(name);
         if (!isLuwuClass || !inLuwu || !global || !global->builtin)
@@ -4296,9 +4309,9 @@ private:
 
         if (and_->right->is<AstExprConstantNil>())
             alt = "nil";
-        // Luwu: `none` is falsy too
-        else if (AstExprGlobal* global = and_->right->as<AstExprGlobal>(); global && global->name == "none")
-            alt = "none";
+        // Luwu: `None` is falsy too
+        else if (isNoneGlobal(and_->right))
+            alt = "None";
         else if (AstExprConstantBool* c = and_->right->as<AstExprConstantBool>(); c && c->value == false)
             alt = "false";
 
@@ -4361,7 +4374,7 @@ private:
             if (primitive->type == PrimitiveType::NilType)
                 return "nil";
             if (primitive->type == PrimitiveType::NoneType)
-                return "none";
+                return "None";
             if (primitive->type == PrimitiveType::Boolean)
                 return "false";
             return nullptr;
@@ -4929,12 +4942,6 @@ private:
         return get<TableType>(ty) || get<MetatableType>(ty) || get<FunctionType>(ty) || get<ExternType>(ty);
     }
 
-    static bool isNoneGlobal(AstExpr* expr)
-    {
-        AstExprGlobal* global = expr->as<AstExprGlobal>();
-        return global && global->name == "none";
-    }
-
     bool visit(AstExprBinary* node) override
     {
         if (node->op != AstExprBinary::CompareNe && node->op != AstExprBinary::CompareEq)
@@ -4956,8 +4963,8 @@ private:
             return true;
 
         // Only the mix-up: a value that can be neither is a different (and less likely) mistake.
-        const char* compared = comparesNil ? "nil" : "none";
-        const char* instead = comparesNil ? "none" : "nil";
+        const char* compared = comparesNil ? "nil" : "None";
+        const char* instead = comparesNil ? "None" : "nil";
         bool mixedUp = comparesNil ? (!nullish.nil && nullish.none) : (!nullish.none && nullish.nil);
         if (!mixedUp)
             return true;
@@ -5219,8 +5226,7 @@ private:
 
     static bool isNilOrNone(AstExpr* expr)
     {
-        AstExprGlobal* global = expr->as<AstExprGlobal>();
-        return expr->is<AstExprConstantNil>() || (global && global->name == "none");
+        return expr->is<AstExprConstantNil>() || isNoneGlobal(expr);
     }
 
     // The local `x`, `x ~= nil` or `x ~= none` narrows when it's true
@@ -5251,7 +5257,7 @@ private:
             return true;
 
         AstTypeReference* reference = type->as<AstTypeReference>();
-        return reference && !reference->prefix && (reference->name == "nil" || reference->name == "none");
+        return reference && !reference->prefix && (reference->name == "nil" || isNoneName(reference->name));
     }
 
     // `Cat?`, `Cat | nil` or `Cat | none`, where `Cat` is a class declared in this file

@@ -488,6 +488,9 @@ static bool isProvablyNeverFalsy(TypeId ty)
 {
     ty = follow(ty);
 
+    if (hasNoneVariant(ty))
+        return false;
+
     if (const PrimitiveType* pt = Luau::get<PrimitiveType>(ty))
         return pt->type != PrimitiveType::NilType && pt->type != PrimitiveType::Boolean && pt->type != PrimitiveType::NoneType;
 
@@ -924,7 +927,7 @@ struct TypeStringifier
             state.emit("buffer");
             return;
         case PrimitiveType::NoneType:
-            state.emit("none");
+            state.emit("None");
             return;
         case PrimitiveType::Function:
             state.emit("function");

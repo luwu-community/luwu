@@ -792,7 +792,7 @@ end
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ("Point", toString(requireTypeAtPosition({7, 18})));
     CHECK_EQ(
-        "((object & ~Point) | boolean | buffer | class | function | integer | none | number | string | table | thread | userdata | vector)?",
+        std::string("((object & ~Point) | None | boolean | buffer | class | function | integer | number | string | table | thread | ") + (FFlag::LuwuTraits ? "trait | " : "") + "userdata | vector)?",
         toString(requireTypeAtPosition({9, 18}))
     );
 }
@@ -3048,9 +3048,9 @@ local gone = fields.gone
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
-    CHECK_EQ(toString(requireType("nickname")), "none | string");
+    CHECK_EQ(toString(requireType("nickname")), "None | string");
     CHECK_EQ(toString(requireType("name")), "string");
-    CHECK_EQ(toString(requireType("gone")), "none");
+    CHECK_EQ(toString(requireType("gone")), "None");
 }
 
 // Luwu: a table in the union that the class can't fit (its `display` method against a `display` field) doesn't take the
@@ -5420,8 +5420,8 @@ TEST_CASE_FIXTURE(ClassesFixture, "implements_and_needs_entries_that_are_not_tra
     CHECK_EQ("This is a class, traits are not allowed to depend on classes (only other traits)", toString(result.errors[1]));
     CHECK_EQ("A trait named 'Nope2' is not in scope here", toString(result.errors[2]));
     CHECK_EQ("This is a class, classes can only implement traits (not other classes)", toString(result.errors[3]));
-    CHECK_EQ("Expected this to be a trait, but got 'none'", toString(result.errors[4]));
-    CHECK_EQ("Expected this to be a trait, but got 'none'", toString(result.errors[5]));
+    CHECK_EQ("Expected this to be a trait, but got 'None'", toString(result.errors[4]));
+    CHECK_EQ("Expected this to be a trait, but got 'None'", toString(result.errors[5]));
 }
 
 // Every expression in an `implements` or `needs` entry needs a def in the data flow graph: the name, an expression in a
@@ -9592,11 +9592,69 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "option_and_result_types")
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
-    CHECK_EQ(toString(requireType("empty")), "none");
+    CHECK_EQ(toString(requireType("empty")), "None");
     CHECK_EQ(toString(requireType("value")), "number");
     CHECK_EQ(toString(requireType("text")), "string");
     CHECK_EQ(toString(requireType("code")), "number");
-    CHECK_EQ(toString(requireType("missing")), "none");
+    CHECK_EQ(toString(requireType("missing")), "None");
+}
+
+// Luwu Enums (rfcs/nested-declarations.md): `Option` and `Result` are enums, and the primitive `None` is a variant of `Option`
+TEST_CASE_FIXTURE(BuiltinsFixture, "option_and_result_are_enums")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local function read(option: Option<number>, either: Result<string, number>)
+            local some: Option<number> = Option.Some(5)
+            local empty: Option<number> = Option.None
+            local lower: Option<number> = none
+            local ok: Result<string, number> = Result.Ok("x")
+            local some_class: class<Option.Some> = Some
+            local fallback = option or 3
+            local inner = option:get()
+            local present = if option then option else nil
+            local absent = if option then nil else option
+            local compared = if option ~= None then option else nil
+            local value = either:ok()
+            local problem = either:err()
+            return some, empty, lower, ok, some_class, fallback, inner, present, absent, compared, value, problem
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    const FunctionType* read = get<FunctionType>(requireType("read"));
+    REQUIRE(read);
+    const std::vector<TypeId> returned = flatten(read->retTypes).first;
+    REQUIRE_EQ(12, returned.size());
+    CHECK_EQ("Some<number> | number", toString(returned[5]));
+    CHECK_EQ("None | number", toString(returned[6]));
+    CHECK_EQ("Some<number>?", toString(returned[7]));
+    CHECK_EQ("None?", toString(returned[8]));
+    CHECK_EQ("Some<number>?", toString(returned[9]));
+    CHECK_EQ("None | string", toString(returned[10]));
+    CHECK_EQ("None | number", toString(returned[11]));
+
+    CheckResult wrong = check(R"(
+        --!strict
+        local function convert(option: Option<number>, either: Result<string, number>)
+            local a: Option<string> = option
+            local b: Result<number, number> = either
+            local c: Option<number> = Ok(1)
+            return a, b, c
+        end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(3, wrong);
 }
 
 // Luwu structured runtime errors: `unreachable` and `todo` return `never`, so the branch that calls one adds nothing to
@@ -9772,7 +9830,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "try_expression_is_a_result")
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     CHECK_EQ(result.errors[0].location.begin.line, 8);
     CHECK_EQ(toString(requireType("text")), toString(requireType("typed")));
-    CHECK(toString(requireType("sum")).find("Ok<number>") != std::string::npos);
+    CHECK_EQ(toString(requireType("sum")), "Result<number, unknown>");
 }
 
 // Luwu try expressions: `try` gives a Result, which isn't declared without `none`
@@ -9983,9 +10041,9 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "try_types_its_error_from_the_callees_hint")
     CHECK_MESSAGE(parse.find("\"meow\"") != std::string::npos, parse);
     CHECK_MESSAGE(parse.find("| string") != std::string::npos, parse);
 
-    CHECK_EQ(toString(requireType("r")), "Err<NotFound | unknown> | Ok<string>");
-    CHECK_EQ(toString(requireType("s")), "Err<unknown> | Ok<number>");
-    CHECK_EQ(toString(requireType("w")), "Err<unknown> | Ok<string>");
+    CHECK_EQ(toString(requireType("r")), "Result<string, NotFound | unknown>");
+    CHECK_EQ(toString(requireType("s")), "Result<number, unknown>");
+    CHECK_EQ(toString(requireType("w")), "Result<string, unknown>");
 }
 
 // Luwu try expressions: calling an object runs its `__call`, so `try` gets that method's hint
@@ -10056,15 +10114,15 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "closed_error_hints_have_no_unknown_part")
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
-    CHECK_EQ(toString(requireType("p")), "Err<never> | Ok<number>");
-    CHECK_EQ(toString(requireType("r")), "Err<NotFound | PermissionDenied> | Ok<string>");
+    CHECK_EQ(toString(requireType("p")), "Result<number, never>");
+    CHECK_EQ(toString(requireType("r")), "Result<string, NotFound | PermissionDenied>");
     // an alias holding `never` doesn't close the hint that names it
     std::string aliased = toString(requireType("a"));
     CHECK_MESSAGE(aliased.find("unknown") != std::string::npos, aliased);
     std::string closedalias = toString(requireType("c"));
     CHECK_MESSAGE(closedalias.find("unknown") == std::string::npos, closedalias);
     std::string exited = toString(requireType("e"));
-    CHECK_MESSAGE(exited.find("Err<never>") != std::string::npos, exited);
+    CHECK_MESSAGE(exited.find("never>") != std::string::npos, exited);
 }
 
 // Luwu try expressions: `raises<F>` and `types.raises(f)` give what `try f()` would hold as its error
@@ -10207,7 +10265,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "type_aliases_with_error_hints_are_return_typ
     CHECK_EQ(toString(requireType("both")), "(string) -> string ! NotFound | number");
     CHECK_EQ(toString(requireType("reader")), "(string) -> string ! NotFound");
     CHECK_EQ(toString(requireType("open")), "(string) -> number ! NotFound");
-    CHECK_EQ(toString(requireType("r")), "Err<NotFound | unknown> | Ok<string>");
+    CHECK_EQ(toString(requireType("r")), "Result<string, NotFound | unknown>");
 }
 
 // Luwu try expressions: the hint would be lost anywhere but a function's whole return type, so any other use is an error
@@ -10434,8 +10492,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "indexing_none_by_an_unknown_key_is_an_error"
     CHECK_EQ(result.errors[3].location.begin.line, 8);
     CHECK(get<PropertyAccessViolation>(result.errors[3]));
     // only `none` lacks `len`
-    CHECK_EQ(toString(result.errors[4]), "this 'string' value is optional and may be 'none', use an if condition to check");
-    CHECK_EQ(toString(requireType("empty")), "none");
+    CHECK_EQ(toString(result.errors[4]), "this 'string' value is optional and may be 'None', use an if condition to check");
+    CHECK_EQ(toString(requireType("empty")), "None");
 }
 
 // Luwu: without the result library `none` has no methods at all
@@ -10987,7 +11045,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "indexing_none_by_a_key_is_an_error")
     CHECK_EQ(result.errors[2].location.begin.line, 5);
     // only `none` lacks `len`
     CHECK_EQ(result.errors[3].location.begin.line, 8);
-    CHECK(toString(result.errors[3]).find("may be 'none'") != std::string::npos);
+    CHECK(toString(result.errors[3]).find("may be 'None'") != std::string::npos);
 }
 
 TEST_CASE_FIXTURE(ClassesFixture, "trait_function_naming_self_without_a_self_parameter")
@@ -11199,7 +11257,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "some_or_none_prints_as_option")
     CHECK_EQ("Option<number>", toString(returned[1]));
     CHECK_EQ("Option<string> | number", toString(returned[2]));
     // the `none` could belong to either `Some`
-    CHECK_EQ("Some<number> | Some<string> | none", toString(returned[3]));
+    CHECK_EQ("None | Some<number> | Some<string>", toString(returned[3]));
 
     CHECK_EQ("(Option<string>?) -> Option<string>?", toString(requireType("maybe")));
     CHECK_EQ("(Some<string>) -> Some<string>", toString(requireType("only")));
@@ -11223,7 +11281,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "a_module_s_own_some_does_not_print_as_option"
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
-    CHECK_EQ("(Some<string> | none) -> Some<string> | none", toString(requireType("read")));
+    CHECK_EQ("(None | Some<string>) -> None | Some<string>", toString(requireType("read")));
 }
 
 TEST_SUITE_END();

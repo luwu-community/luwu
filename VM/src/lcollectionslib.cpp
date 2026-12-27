@@ -305,7 +305,7 @@ static uint32_t checkposition(lua_State* L, int idx, uint32_t last)
 //
 // Luwu try expressions: builtin enums are types whose values come from several variants, classes or primitives: an
 // option is a `Some` object or `none`, a result an `Ok` or an `Err` object. A container of an enum takes all of its
-// variants. Enums aren't user facing yet.
+// variants, and its type is the enum itself.
 
 enum BuiltinEnum
 {
@@ -352,9 +352,6 @@ static void setelementtype(lua_State* L, LuauStorage* storage, const TValue* val
 // gives the same value for a container of that type, so `v.type == types.string` compares two pointers.
 static const char kPrimitiveTypes[LUA_T_COUNT] = {};
 
-// Luwu try expressions: the values `types.option` and `types.result` give, by BuiltinEnum
-static const char kEnumTypes[3] = {};
-
 // The names `types` gives the primitive types a container can hold. A light userdata is `lightuserdata`, apart from a
 // full userdata, since a container takes only one of the two.
 static const struct
@@ -380,13 +377,15 @@ static void setprimitivetype(TValue* out, lua_Type tag)
     setpvalue(out, const_cast<char*>(&kPrimitiveTypes[tag]), 0);
 }
 
-static void setenumtype(TValue* out, BuiltinEnum builtinenum)
+// The enum `Option` or `Result`, or NULL when the result library (luaopen_result) isn't open
+static LuauClass* enumclass(lua_State* L, BuiltinEnum builtinenum)
 {
-    setpvalue(out, const_cast<char*>(&kEnumTypes[builtinenum]), 0);
+    LUAU_ASSERT(builtinenum != NOT_AN_ENUM);
+    return builtinclass(L, builtinenum == ENUM_OPTION ? LUWU_BUILTIN_OPTION : LUWU_BUILTIN_RESULT);
 }
 
-// The element type of `storage` as `v.type` gives it: the class of its objects, or the value in `types` of its
-// primitive type or builtin enum
+// The element type of `storage` as `v.type` gives it: the class of its objects, its builtin enum, or the value in
+// `types` of its primitive type
 static void elementtypeof(lua_State* L, const LuauStorage* storage, TValue* out)
 {
     switch (storage->elementtag)
@@ -395,7 +394,15 @@ static void elementtypeof(lua_State* L, const LuauStorage* storage, TValue* out)
         setclassvalue(L, out, storage->elementclass);
         break;
     case LUAR_STORAGE_ENUM:
-        setenumtype(out, BuiltinEnum(storage->elementenum));
+        // without the result library, the type of an enum that holds only `None` has no class
+        if (LuauClass* enumdef = enumclass(L, BuiltinEnum(storage->elementenum)))
+        {
+            setclassvalue(L, out, enumdef);
+        }
+        else
+        {
+            setprimitivetype(out, LUA_TSYMNONE);
+        }
         break;
     default:
         LUAU_ASSERT(storage->elementtag < LUA_T_COUNT);
@@ -2358,7 +2365,7 @@ static int containerbuffer(lua_State* L, LuauObject* container)
 }
 
 // An element type given as a value (`Vec.of(types.string)`): a primitive's tag, or LUA_TOBJECT and a class or trait.
-// Luwu try expressions: or LUAR_STORAGE_ENUM and a builtin enum (`types.option`).
+// Luwu try expressions: or LUAR_STORAGE_ENUM and a builtin enum (`Vec.of(Option)`).
 struct GivenType
 {
     uint8_t tag;
@@ -2372,19 +2379,20 @@ static GivenType checkgiventype(lua_State* L, int idx, LuauClass* containerclass
 {
     const TValue* value = L->base + idx - 1;
     if (ttisclass(value))
+    {
+        for (int builtinenum = ENUM_OPTION; builtinenum <= ENUM_RESULT; builtinenum++)
+        {
+            if (classvalue(value) == enumclass(L, BuiltinEnum(builtinenum)))
+                return {LUAR_STORAGE_ENUM, NULL, uint8_t(builtinenum)};
+        }
         return {LUA_TOBJECT, classvalue(value), 0};
+    }
 
     for (const auto& type : kPrimitiveTypeNames)
     {
         bool named = ttislightuserdata(value) && pvalue(value) == &kPrimitiveTypes[type.tag];
         if (named)
             return {uint8_t(type.tag), NULL, 0};
-    }
-
-    for (int builtinenum = ENUM_OPTION; builtinenum <= ENUM_RESULT; builtinenum++)
-    {
-        if (ttislightuserdata(value) && pvalue(value) == &kEnumTypes[builtinenum])
-            return {LUAR_STORAGE_ENUM, NULL, uint8_t(builtinenum)};
     }
 
     char functionname[96];
@@ -4706,13 +4714,6 @@ int luaopen_collections(lua_State* L)
         incr_top(L);
         lua_setfield(L, -2, type.name);
     }
-    // Luwu try expressions: containers of options and of results
-    setenumtype(L->top, ENUM_OPTION);
-    incr_top(L);
-    lua_setfield(L, -2, "option");
-    setenumtype(L->top, ENUM_RESULT);
-    incr_top(L);
-    lua_setfield(L, -2, "result");
     lua_setreadonly(L, -1, true);
     lua_setglobal(L, LUA_TYPESLIBNAME);
 

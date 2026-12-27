@@ -2878,7 +2878,7 @@ void TypeChecker2::checkTraitArguments(AstStatClass* stat)
 }
 
 // Luwu Traits (rfcs/classes/traits.md): what a value of type `ty` is, for "expected this to be a trait, but got '...'",
-// named like the runtime's luaR_describenontrait without its article: 'nil', 'none', 'true', 'table'. Nullopt when the
+// named like the runtime's luaR_describenontrait without its article: 'nil', 'None', 'true', 'table'. Nullopt when the
 // type doesn't say (`any`, a union, an extern type, ...).
 static std::optional<std::string> describeNonTraitValue(TypeId ty)
 {
@@ -2905,7 +2905,7 @@ static std::optional<std::string> describeNonTraitValue(TypeId ty)
     case PrimitiveType::NilType:
         return "nil";
     case PrimitiveType::NoneType:
-        return "none";
+        return "None";
     case PrimitiveType::Boolean:
         return "boolean";
     case PrimitiveType::Number:
@@ -4524,11 +4524,13 @@ std::optional<ContainerElement> containerElementOf(NotNull<BuiltinTypes> builtin
             return taggedElement("vector");
         // An instantiation of a generic class (`OrderedMap<string, number>`) is related to the class through its template
         const ExternType* declared = externType->genericTemplate ? get<ExternType>(follow(*externType->genericTemplate)) : externType;
-        if (!declared || declared->traitInfo)
+        if (!declared)
             return std::nullopt;
         // Luwu try expressions: `Ok` and `Err` are both results at runtime, and `Some` an option
         if (std::optional<std::string> plural = builtinEnumPlural(scope, ty))
             return ContainerElement{*plural, nullptr, *plural, withArticle(plural->substr(0, plural->size() - 1))};
+        if (declared->traitInfo)
+            return std::nullopt;
         if (declared->relation && declared->relation->get_if<Klass>())
             return objectElement(externType);
         if (!declared->relation)
@@ -6323,8 +6325,8 @@ void TypeChecker2::visit(AstTypeReference* ty)
 
     // `class<T>` and `object<C>` are routed to type functions by ConstraintGenerator rather than resolved through
     // the `class` and `object` aliases, which are zero-parameter top types; checking their arity against those
-    // aliases would always report a spurious mismatch.
-    const bool namesClass = ty->name == "class";
+    // aliases would always report a spurious mismatch. `trait<T>` is resolved there too, and has no alias.
+    const bool namesClass = ty->name == "class" || (FFlag::LuwuTraits && ty->name == "trait");
     const bool routedToTypeFunction = !ty->prefix.has_value() && ty->hasParameterList && (namesClass || ty->name == "object");
     if (FFlag::LuwuClasses && routedToTypeFunction)
     {
@@ -6333,25 +6335,11 @@ void TypeChecker2::visit(AstTypeReference* ty)
 
         for (const AstTypeOrPack& param : ty->parameters)
         {
-            // `class<List>` names a generic class without its type arguments on purpose: it is the generic class
+            // `class<List>` and `trait<Rule>` name a generic class or trait without its type arguments on purpose
             bool namesGenericClass = namesClass && scope && param.type && genericClassValueType(*scope, param.type);
             if (namesGenericClass)
                 continue;
 
-            if (param.type)
-                visit(param.type);
-            else
-                visit(param.typePack);
-        }
-        return;
-    }
-
-    // Luwu Traits (rfcs/classes/traits.md): `trait<T>` is resolved by ConstraintGenerator (resolveReferenceType), which
-    // reports a misuse; there is no `trait` alias to check it against
-    if (FFlag::LuwuTraits && !ty->prefix.has_value() && ty->name == "trait" && ty->hasParameterList)
-    {
-        for (const AstTypeOrPack& param : ty->parameters)
-        {
             if (param.type)
                 visit(param.type);
             else
@@ -6981,7 +6969,7 @@ Reasonings TypeChecker2::explainReasonings(TypePackId subTp, TypePackId superTp,
 // Luwu: the message for an optional value used where its `none` isn't allowed
 static std::string mayBeNoneMessage(TypeId valueTy)
 {
-    return "this '" + toString(valueTy) + "' value is optional and may be 'none', use an if condition to check";
+    return "this '" + toString(valueTy) + "' value is optional and may be 'None', use an if condition to check";
 }
 
 // True when the *only* reason `subTy` fails to be a subtype of `superTy` is that `subTy` is (or contains, as a
@@ -7769,11 +7757,22 @@ std::optional<TypeChecker2::VariantWrapHint> TypeChecker2::variantWrapHint(TypeI
         return std::nullopt;
 
     expected = follow(expected);
-    std::vector<TypeId> options;
+    std::vector<TypeId> members;
     if (const UnionType* union_ = get<UnionType>(expected))
-        options.assign(begin(union_), end(union_));
+        members.assign(begin(union_), end(union_));
     else
-        options.push_back(expected);
+        members.push_back(expected);
+
+    // the variants of each enum, and every other member as it is
+    std::vector<TypeId> options;
+    for (TypeId member : members)
+    {
+        std::vector<TypeId> variants = enumVariants(subtyping->arena, member);
+        if (variants.empty())
+            options.push_back(member);
+        else
+            options.insert(options.end(), variants.begin(), variants.end());
+    }
 
     VariantWrapHint hint;
     std::vector<std::string> wrappers;
