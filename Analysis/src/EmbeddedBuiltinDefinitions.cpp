@@ -461,13 +461,23 @@ static const char* kBuiltinDefinitionClassMemberSrc = R"CLASS_SRC(
 class type Member<T>(
     public const name: string,
     public const value: Option<T>,
-    public const isconst: boolean,
-    public const isfinal: boolean,
     public const visibility: "public" | "private",
+    public const placement: string,
     public const position: number?,
     public const kind: "field" | "function"
 )
     public function get(self, object: unknown): T
+    public function is(
+        self,
+        ...: "public" | "private" | "own" | "static" | "shared" | "field" | "function" | "const" | "final"
+            | "nested" | "variant" | "associated"
+            | "inherit(own)" | "inherit(classes)" | "inherit(objects)" | "inherit(traits)"
+            | "inherit(own & classes)" | "inherit(own & objects)" | "inherit(own & traits)"
+            | "inherit(classes & objects)" | "inherit(classes & traits)" | "inherit(objects & traits)"
+            | "inherit(own & classes & objects)" | "inherit(own & classes & traits)"
+            | "inherit(own & objects & traits)" | "inherit(classes & objects & traits)"
+            | "inherit(own & classes & objects & traits)"
+    ): boolean
     public function __tostring(self): string
 end
 )CLASS_SRC";

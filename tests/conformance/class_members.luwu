@@ -1,3 +1,4 @@
+-- allow-file(text-builder): `table.concat` puts a space between the names it joins
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 -- Luwu class reflection (rfcs/classes): class.member, class.members, class.fields, class.traits and class.Member.
 --!nocheck
@@ -43,7 +44,7 @@ assert(fields[1].position == 1 and fields[2].position == 2 and fields[3].positio
 assert(fields[1].value:get() == 1 and fields[3].value:get() == "p")
 assert(table.isfrozen(fields))
 
-assert(fields[1].isconst and not fields[1].isfinal and not fields[2].isconst)
+assert(fields[1]:is("const") and not fields[1]:is("final") and not fields[2]:is("const"))
 assert(fields[1].visibility == "public")
 
 -- through the class, a field has no value
@@ -119,7 +120,7 @@ local b = bundle.pack(5, "s", nil)
 local positions = class.fields(b)
 assert(#positions == 3 and table.isfrozen(positions))
 assert(positions[1].name == "1" and positions[3].name == "3")
-assert(positions[2].position == 2 and positions[2].isconst and positions[2].visibility == "public")
+assert(positions[2].position == 2 and positions[2]:is("public", "field", "const") and positions[2].visibility == "public")
 assert(positions[1].value:get() == 5 and positions[3].value ~= none and positions[3].value:get() == nil)
 assert(positions[2]:get(b) == "s" and positions[2]:get(bundle.pack(1, 2, 3)) == 2)
 assert(tostring(positions[1]) == "public const 1 = 5" and tostring(positions[2]) == 'public const 2 = "s"')
@@ -146,7 +147,7 @@ local eighth = class.member(big, "8")
 assert(eighth:get(bundle.pack(9, 9, 9, 9, 9, 9, 9, 10)) == 10)
 expectfail("position past a smaller BigBundle", "out of range", eighth.get, eighth, bundle.pack(1, 2, 3, 4, 5, 6, 7))
 
--- Luwu opaque values: nothing reflects on an opaque class or its objects
+--- Luwu opaque values: nothing reflects on an opaque class or its objects
 class Sealed implements class.Opaque
     public label = "sealed"
 end
@@ -156,7 +157,7 @@ expectfail("member of an opaque object", "can't read the members of class 'Seale
 expectfail("fields of an opaque class", "can't list the fields of class 'Sealed': it's opaque", class.fields, Sealed)
 expectfail("fields of an opaque object", "can't list the fields of class 'Sealed': it's opaque", class.fields, Sealed())
 
--- Luwu Traits (rfcs/classes/traits.md): a trait's scoped field takes an unnamed object slot, which isn't a field
+--- Luwu Traits (rfcs/classes/traits.md): a trait's scoped field takes an unnamed object slot that isn't a field
 trait Counted
     scoped count = 0
 end
@@ -169,8 +170,10 @@ assert(#class.fields(Tally) == 1 and class.fields(Tally)[1].name == "label")
 assert(#class.fields(Tally()) == 1 and tostring(class.fields(Tally())[1]) == 'public label = "tally"')
 collectgarbage()
 
--- class.members lists the public fields first, then the functions and the fields on the class value. Through a class or
--- trait it also lists what its objects read, and through an object only that.
+--[=[
+    class.members lists the public fields first, then the functions and the fields on the class value. Through a class or
+    trait it also lists what its objects read. Through an object it lists only that.
+]=]
 trait Health
     public hp = 100
     public function heal(self) end
@@ -210,7 +213,141 @@ assert(tostring(class.member(Npc, "wave")) == "public inherit(objects) function 
 assert(tostring(class.member(Npc, "max")) == "public shared const max = 100")
 assert(tostring(class.member(Npc, "hp")) == "public hp")
 
--- a field on the class value that can be reassigned gives a member with its current value each time
+-- a member's placement is `own`, `static`, or `shared`. Any other placement is an `inherit(...)` pattern.
+assert(class.member(Npc, "make").placement == "static" and class.member(Npc, "max").placement == "shared")
+assert(class.member(Npc, "wave").placement == "inherit(objects)" and class.member(Npc, "hp").placement == "inherit(objects)")
+assert(points.placement == "own" and class.member(bundle.pack(1), "1").placement == "inherit(objects)")
+
+--- member:is(...) is true when all of its words describe the member
+trait Limits
+    static const MOST = 10
+    static least = 1
+    static final function reset() end
+end
+
+const most = class.member(Limits, "MOST")
+assert(most:is("public", "static", "const") and most:is("field") and most:is("const", "public"))
+assert(not most:is("private") and not most:is("public", "static", "final") and not most:is("shared") and not most:is("nested"))
+assert(not class.member(Limits, "least"):is("static", "const"))
+assert(class.member(Limits, "reset"):is("static", "final", "function") and not class.member(Limits, "reset"):is("const"))
+-- a placement's keyword and its canonical `inherit(...)` pattern are the same to `is`
+assert(class.member(Limits, "reset"):is("public", "static", "function"))
+assert(most:is("inherit(own & classes)") and not most:is("own") and not most:is("inherit(own)"))
+assert(points:is("own") and points:is("inherit(own)") and not points:is("static"))
+assert(class.member(Npc, "heal"):is("shared") and class.member(Npc, "heal"):is("inherit(own & classes & objects)"))
+assert(class.member(Npc, "hp"):is("inherit(objects)", "field") and class.member(Npc, "wave"):is("inherit(objects)", "function"))
+assert(class.member(bundle.pack(1), "1"):is("inherit(objects)", "const"))
+
+trait Reaching
+    inherit(classes & traits) limit = 1
+end
+assert(class.member(Reaching, "limit"):is("inherit(classes & traits)") and not class.member(Reaching, "limit"):is("static"))
+
+--- In a class, `own` and `static` both place a member on the class value
+class Placed
+    own a = 1
+    static b = 1
+end
+assert(class.member(Placed, "a"):is("own", "static") and class.member(Placed, "b"):is("own", "static", "inherit(own & classes)"))
+assert(not class.member(Placed, "a"):is("shared"))
+
+for _, pattern in { "inherit()", "inherit(own", "inherit(own &)", "inherit(classes & own)", "inherit(own & own)", "inherit(own) " } do
+    expectfail(`the pattern {pattern}`, "doesn't describe a member", most.is, most, pattern)
+end
+-- any word `is` doesn't know raises Error.InvalidValue, blamed on the caller
+for _, words in { { "statci" }, { "public", "statci" }, { "private", "statci", "alsowrong" } } do
+    local result = try most:is(table.unpack(words))
+    assert(class.isinstance(result, Err))
+
+    local err = result.error
+    assert(class.isinstance(err, Error.InvalidValue), tostring(err))
+    assert(class.isinstance(err.blame, Error.Blame.Misuse))
+    assert(err.context.value == "statci" and err.context.operation == "is")
+end
+--- Asserts that asking `member` for both `a` and `b` is the caller's mistake
+local function expectcontradiction(member, a, b)
+    local result = try member:is(a, b)
+    assert(class.isinstance(result, Err), `{a} and {b} didn't raise`)
+
+    local err = result.error
+    assert(class.isinstance(err, Error.InvalidValue) and class.isinstance(err.blame, Error.Blame.Misuse), tostring(err))
+    assert(string.find(tostring(err), `no member is both '{a}' and '{b}'`, 1, true), tostring(err))
+end
+
+--- Asserts that `a` and `b` contradict each other in either order and for every member
+local function expectcontradictions(a, b)
+    for _, member in { most, points, class.member(Npc, "wave"), class.member(Error, "NotFound") } do
+        expectcontradiction(member, a, b)
+        expectcontradiction(member, b, a)
+    end
+end
+
+for _, words in {
+    { "public", "private" },
+    { "field", "function" },
+    { "variant", "associated" },
+    { "function", "const" },
+    { "function", "nested" },
+    { "function", "variant" },
+    { "function", "associated" },
+    { "static", "shared" },
+    { "own", "inherit(objects)" },
+    { "variant", "static" },
+} do
+    expectcontradictions(words[1], words[2])
+end
+expectfail("contradicting words apart from each other", "both 'public' and 'private'", most.is, most, "public", "static", "private")
+
+-- a repeated word, a placement written two ways, and `own` with `static` can all be true of a member
+assert(most:is("public", "public") and most:is("static", "inherit(own & classes)") and not most:is("own", "static"))
+expectfail("a word is doesn't know", "'statc' doesn't describe a member; use 'public'", most.is, most, "statc")
+expectfail("a misspelled word after a false one", "'statc' doesn't describe a member", most.is, most, "private", "statc")
+expectfail("is without a word", "string", most.is, most)
+
+--- The names of the members of `x` that every word in `...` describes
+local function named(x, ...)
+    local list = {}
+    -- allow(loop-when): `when` clauses aren't on the class-members branch
+    for _, member in class.members(x) do
+        if member:is(...) then
+            table.insert(list, member.name)
+        end
+    end
+    return table.concat(list, " ")
+end
+
+--- A nested declaration is either a variant or associated. A field that holds a class declared somewhere else isn't nested.
+trait Plug
+    class Socket end
+end
+
+trait Signal
+    variant class Red end
+    associated class Lamp end
+    own const Borrowed = Npc
+end
+
+enum Shape
+    variant class Circle end
+    associated class Style end
+end
+
+class Holder
+    class Inner end
+end
+
+assert(named(Signal, "nested") == "Red Lamp" and named(Signal, "variant") == "Red" and named(Signal, "associated") == "Lamp")
+assert(named(Plug, "nested") == "Socket" and named(Plug, "associated") == "Socket")
+assert(named(Shape, "variant") == "Circle" and named(Shape, "associated") == "Style")
+assert(named(Holder, "variant") == "" and named(Holder, "nested", "associated") == "Inner")
+
+-- the builtin enums and `Error` mark their variants too
+assert(named(Option, "variant") == "Some None" and named(Result, "variant") == "Ok Err")
+assert(named(Error, "associated") == "Context Blame")
+assert(class.member(Error, "NotFound"):is("public", "own", "const", "field", "nested", "variant"))
+assert(named(Error.Blame, "variant") ~= "" and named(Error.Blame, "associated") == "")
+
+--- A field on the class value that can be reassigned gives a member with its current value each time
 class Counter
     public static count = 0
 end
@@ -219,7 +356,7 @@ local before = class.member(Counter, "count")
 Counter.count = 5
 assert(before.value:get() == 0 and class.member(Counter, "count").value:get() == 5)
 
--- the listing doesn't depend on the caller: the class's code gets the same public list
+--- The listing doesn't depend on the caller: the class's code gets the same public list
 class Secretive
     public shown = 1
     private hidden = 2
@@ -255,8 +392,10 @@ assert(pair[1].name == "1" and pair[2].name == "2" and pair[3].kind == "function
 expectfail("members of an opaque class", "can't list the members of class 'Sealed': it's opaque", class.members, Sealed)
 collectgarbage()
 
--- a class's members can't be read while its class statement is still implementing its traits, since implementing them
--- moves the members
+--[=[
+    Implementing a trait moves the class's members. They can't be read while the class statement is still implementing its
+    traits.
+]=]
 trait Hidden
     private secret = "trait private field"
 end
@@ -271,9 +410,9 @@ local traitsource = setmetatable({}, {
 })
 
 class Early implements traitsource.Hidden
-    public a = 1
+    a = 1
 
-    public function f(self)
+    function f(self)
         return "f"
     end
 end
@@ -333,7 +472,7 @@ trait Asking needs needsource.Base end
 assert(traitnames(Asking) == "Base")
 assert(needserror and string.find(needserror, "can't list the traits of trait 'Asking' before its 'needs' list is read", 1, true), needserror)
 
--- class.path: the classes from the outermost to a nested one, and the names code reaches them by
+--- class.path gives the classes from the outermost to a nested one and the names code reaches them by
 trait Outer
     class List
         class Node end

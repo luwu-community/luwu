@@ -4,6 +4,7 @@
 #include "Luau/ApplyTypeFunction.h"
 #include "Luau/Ast.h"
 #include "Luau/BuiltinTypeFunctions.h"
+#include "Luau/ClassMemberWords.h"
 #include "Luau/Clone.h"
 #include "Luau/Common.h"
 #include "Luau/ConstraintGenerator.h"
@@ -22,6 +23,7 @@
 #include "Luau/TypeInfer.h"
 #include "Luau/TypePack.h"
 #include "Luau/TypeUtils.h"
+#include "Luau/VisitType.h"
 
 #include <algorithm>
 #include <cmath>
@@ -191,6 +193,19 @@ struct MagicFind final : MagicFunction
         WithPredicate<TypePackId>
     ) override;
     bool infer(const MagicFunctionCallContext& context) override;
+};
+
+// Luwu class reflection (rfcs/classes): reports a `member:is(...)` call with two words that no member can have together
+struct MagicMemberIs final : MagicFunction
+{
+    std::optional<WithPredicate<TypePackId>> handleOldSolver(
+        struct TypeChecker&,
+        const std::shared_ptr<struct Scope>&,
+        const class AstExprCall&,
+        WithPredicate<TypePackId>
+    ) override;
+    bool infer(const MagicFunctionCallContext& context) override;
+    bool typeCheck(const MagicFunctionTypeCheckContext& context) override;
 };
 
 struct MagicPcall final : MagicFunction
@@ -1228,6 +1243,49 @@ static void prepareBundleTypes(GlobalTypes& globals)
     }
 }
 
+// `class.Member`, or the global `Member` where the class library isn't a module (classLibraryIsModule)
+static std::optional<TypeFun> lookupClassMemberType(const Scope& scope)
+{
+    if (std::optional<TypeFun> member = scope.lookupImportedType("class", "Member"))
+        return member;
+    return scope.lookupType("Member");
+}
+
+// Attaches MagicMemberIs to the `is` of `class.Member` and of each `class.Member<T>` that the class library returns.
+// `class.members` returns a `class.Member<unknown>` with a copy of the method.
+static void attachMagicMemberIs(GlobalTypes& globals)
+{
+    struct Attacher final : TypeOnceVisitor
+    {
+        TypeId member;
+
+        explicit Attacher(TypeId member)
+            : TypeOnceVisitor("attachMagicMemberIs", /* skipBoundTypes */ true)
+            , member(member)
+        {
+        }
+
+        bool visit(TypeId ty, const ExternType& etv) override
+        {
+            if (ty != member && (!etv.genericTemplate || follow(*etv.genericTemplate) != member))
+                return false;
+
+            auto method = etv.props().find("is");
+            if (method != etv.props().end() && method->second.readTy)
+                attachMagicFunction(*method->second.readTy, std::make_shared<MagicMemberIs>());
+            return false;
+        }
+    };
+
+    std::optional<TypeFun> member = lookupClassMemberType(*globals.globalScope);
+    if (!member)
+        return;
+
+    Attacher attacher{follow(member->type)};
+    attacher.traverse(member->type);
+    attacher.traverse(getGlobalBinding(globals, "class"));
+}
+
 // Luwu Try Expressions: code names the variants of the builtin enums without a prefix, `Some<T>` for `Option.Some<T>`
 static void exportEnumVariants(GlobalTypes& globals)
 {
@@ -1434,6 +1492,7 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
                 attachMagicFunction(*it->second.readTy, std::make_shared<MagicClassFields>());
             if (auto it = ctv->props.find("member"); it != ctv->props.end() && it->second.readTy)
                 attachMagicFunction(*it->second.readTy, std::make_shared<MagicClassMember>());
+            attachMagicMemberIs(globals);
             if (auto it = ctv->props.find("name"); it != ctv->props.end() && it->second.readTy)
                 attachMagicFunction(*it->second.readTy, std::make_shared<MagicClassName>());
             if (auto it = ctv->props.find("of"); it != ctv->props.end() && it->second.readTy)
@@ -3021,10 +3080,7 @@ bool MagicClassMember::infer(const MagicFunctionCallContext& context)
         return false;
 
     std::optional<Property> prop = classMemberProperty(context.solver->builtinTypes, paramTypes[0], *name);
-    // `class.Member`, or the global `Member` where the class library isn't a module (classLibraryIsModule)
-    std::optional<TypeFun> classMember = context.solver->rootScope->lookupImportedType("class", "Member");
-    if (!classMember)
-        classMember = context.solver->rootScope->lookupType("Member");
+    std::optional<TypeFun> classMember = lookupClassMemberType(*context.solver->rootScope);
     if (!prop || !prop->readTy || !classMember)
         return false;
 
@@ -3049,6 +3105,56 @@ bool MagicClassMember::typeCheck(const MagicFunctionTypeCheckContext& context)
     if (known && !classMemberProperty(context.builtinTypes, *receiver, *name))
         context.typechecker->reportError(UnknownProperty{*receiver, *name}, context.callSite->args.data[1]->location);
 
+    return false;
+}
+
+std::optional<WithPredicate<TypePackId>> MagicMemberIs::handleOldSolver(
+    struct TypeChecker&,
+    const std::shared_ptr<struct Scope>&,
+    const class AstExprCall&,
+    WithPredicate<TypePackId>
+)
+{
+    return std::nullopt;
+}
+
+bool MagicMemberIs::infer(const MagicFunctionCallContext&)
+{
+    return false;
+}
+
+// The word that `argument` of a `member:is(...)` call passes: a string literal, or a value whose type is one string
+static std::optional<std::string> memberWord(TypeChecker2& typechecker, AstExpr* argument)
+{
+    if (const AstExprConstantString* literal = unwrapGroup(argument)->as<AstExprConstantString>())
+        return std::string(literal->value.data, literal->value.size);
+
+    const TypeId* ty = typechecker.module->astTypes.find(argument);
+    const SingletonType* singleton = ty ? get<SingletonType>(follow(*ty)) : nullptr;
+    const StringSingleton* word = singleton ? get<StringSingleton>(singleton) : nullptr;
+    return word ? std::optional<std::string>(word->value) : std::nullopt;
+}
+
+bool MagicMemberIs::typeCheck(const MagicFunctionTypeCheckContext& context)
+{
+    std::vector<std::string> words;
+    for (AstExpr* argument : context.callSite->args)
+    {
+        std::optional<std::string> word = memberWord(*context.typechecker, argument);
+        if (!word)
+            continue;
+
+        for (const std::string& earlier : words)
+        {
+            if (classMemberWordsContradict(earlier.c_str(), word->c_str()))
+            {
+                context.typechecker->reportError(ContradictoryMemberWords{earlier, *word}, argument->location);
+                break;
+            }
+        }
+        words.push_back(std::move(*word));
+    }
+    // `false` also checks the arguments against the signature of `is`. That check reports a misspelled word.
     return false;
 }
 
