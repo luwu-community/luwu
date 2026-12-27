@@ -78,6 +78,7 @@ const T* get(DefId def)
 
 bool containsSubscriptedDefinition(DefId def);
 void collectOperands(DefId def, std::vector<DefId>* operands);
+void collectOperands(const std::vector<DefId>& defs, std::vector<DefId>* operands);
 
 struct DefArena
 {
