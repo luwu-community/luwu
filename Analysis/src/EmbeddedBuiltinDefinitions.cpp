@@ -29,7 +29,10 @@ static constexpr const char* kBuiltinDefinitionBaseSrc = R"BUILTIN_SRC(
 
 declare _G: any
 declare _VERSION: string
-declare none: none
+-- Write `None`. The global `none` is the same value.
+export type None = none
+declare None: None
+declare none: None
 
 declare function gcinfo(): number
 
@@ -568,8 +571,6 @@ declare types: {
     read thread: PrimitiveType,
     read buffer: PrimitiveType,
     read ["class"]: PrimitiveType,
-    read option: PrimitiveType,
-    read result: PrimitiveType,
 }
 )BUILTIN_SRC";
 
@@ -577,46 +578,53 @@ declare types: {
 // public members, which the Conformance test `BuiltinClassDeclarationsMatchTheVm` checks against the VM's classes.
 // Capitalized names read as classes, and leave the common names `option`, `result`, `ok` and `err` to locals.
 static const char* kBuiltinDefinitionResultSrc = R"BUILTIN_SRC(
-class type Some<T>(public const value: T)
-    public function get(self): T
-    public function expect(self, message: string?): T
-    public function __eq(self, other: Some<T>): boolean
-    public function __tostring(self): string
+-- addNoneVariant adds the primitive `None` as a variant. Its members come from makeNoneMetatable.
+declare enum Option<T>
+    expect function get(self): T | None
+    expect function expect(self, message: string?): T
+
+    class Some(public const value: T)
+        public function get(self): T
+        public function expect(self, message: string?): T
+        public function __eq(self, other: Some<T>): boolean
+        public function __tostring(self): string
+    end
 end
 
-class type Ok<T>(public const value: T)
-    public function ok(self): T
-    public function expect(self, message: string?): T
-    public function err(self): none
-    public function __eq(self, other: Ok<T>): boolean
-    public function __tostring(self): string
+declare enum Result<T, E>
+    expect function ok(self): T | None
+    expect function err(self): E | None
+    expect function expect(self, message: string?): T
+
+    class Ok(public const value: T)
+        public function ok(self): T
+        public function expect(self, message: string?): T
+        public function err(self): None
+        public function __eq(self, other: Ok<T>): boolean
+        public function __tostring(self): string
+    end
+
+    -- `module`, `line`, and `traceback` say where the error was raised. A `try` expression fills them in.
+    class Err(
+        public const error: E,
+        public const module: string?,
+        public const line: number?,
+        public const traceback: string?
+    )
+        public function ok(self): None
+        public function expect(self, message: string?): never
+        public function err(self): E
+        -- Luwu ok operators: an `Err` isn't ok
+        private const __ok: false
+        public function __eq(self, other: Err<E>): boolean
+        public function __tostring(self): string
+    end
 end
 
--- `module`, `line` and `traceback` say where the error was raised. A `try` expression fills them in.
-class type Err<E>(
-    public const error: E,
-    public const module: string?,
-    public const line: number?,
-    public const traceback: string?
-)
-    public function ok(self): none
-    public function expect(self, message: string?): never
-    public function err(self): E
-    -- Luwu ok operators: an `Err` isn't ok
-    private const __ok: false
-    public function __eq(self, other: Err<E>): boolean
-    public function __tostring(self): string
-end
-
--- An empty option is `none` itself, which has `get` and `expect` (makeNoneMetatable). `None` is the same value and type.
-export type None = none
-export type Option<T> = Some<T> | none
-export type Result<T, E> = Ok<T> | Err<E>
-
-declare Some: class<Some>
-declare Ok: class<Ok>
-declare Err: class<Err>
-declare None: none
+-- Their types are global too (exportEnumVariants)
+declare Some: class<Option.Some>
+declare Ok: class<Result.Ok>
+declare Err: class<Result.Err>
 
 -- Luwu structured runtime errors: raises `Error.Unimplemented` at the caller. The declaration of `unreachable` is next to
 -- the trait `Error` because it takes one.

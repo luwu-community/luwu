@@ -460,6 +460,12 @@ Relation relate(TypeId left, TypeId right, SimplifierSeenSet& seen)
     if (get<AnyType>(right))
         return flip(relate(right, left, seen));
 
+    // `None` is a variant of `Option`
+    if (isNone(left) && hasNoneVariant(right))
+        return Relation::Subset;
+    if (hasNoneVariant(left) && isNone(right))
+        return Relation::Superset;
+
     // Type variables
     // * FreeType
     // * GenericType
@@ -1003,6 +1009,9 @@ std::optional<TypeId> TypeSimplifier::basicIntersectWithTruthy(TypeId target) co
     if (is<NeverType, ErrorType>(target))
         return target;
 
+    if (hasNoneVariant(target))
+        return subtractOne(target, builtinTypes->noneType);
+
     if (is<FunctionType, TableType, MetatableType, ExternType>(target))
         return target;
 
@@ -1046,6 +1055,9 @@ std::optional<TypeId> TypeSimplifier::basicIntersectWithFalsy(TypeId target) con
 
     if (is<UnknownType>(target))
         return builtinTypes->falsyType;
+
+    if (hasNoneVariant(target))
+        return builtinTypes->noneType;
 
     if (is<FunctionType, TableType, MetatableType, ExternType>(target))
         return builtinTypes->neverType;
@@ -1115,6 +1127,10 @@ TypeId TypeSimplifier::intersectTypeWithNegation(TypeId left, TypeId right)
             // ~false & boolean
             // fallthrough
             case Relation::Intersects:
+                // ~(false | None) & Option<string>
+                if (std::optional<TypeId> rest = subtractFromEnum(right, part, flip(r)))
+                    return intersect(left, *rest);
+
                 // FIXME: The mkNegation here is pretty unfortunate.
                 // Memoizing this will probably be important.
                 changed = true;
@@ -1202,6 +1218,9 @@ TypeId TypeSimplifier::intersectTypeWithNegation(TypeId left, TypeId right)
         // ~("hello" | boolean) & string
         // fallthrough
     default:
+        // ~None & Option<string>
+        if (std::optional<TypeId> rest = subtractFromEnum(right, negatedTy, flip(r)))
+            return *rest;
         return arena->addType(IntersectionType{{left, right}});
     }
 }

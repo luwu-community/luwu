@@ -2894,19 +2894,30 @@ static Okness oknessOf(TypeId ty)
     return Okness::Ok;
 }
 
-// Luwu ok operators: the members of `ty` (a union's options, or `ty` itself) whose okness `keep` accepts, or the member
-// to wait on while one is still pending
+// Luwu ok operators: the members of `ty` (a union's options, an enum's variants, or `ty` itself) whose okness `keep`
+// accepts, or the member to wait on while one is still pending
 static TypeFunctionReductionResult<TypeId> filterByOkness(TypeId ty, bool (*keep)(Okness), NotNull<TypeFunctionContext> ctx)
 {
     ty = follow(ty);
     if (isPending(ty, ctx->solver))
         return {std::nullopt, Reduction::MaybeOk, {ty}, {}};
 
-    std::vector<TypeId> members;
-    if (const UnionType* options = get<UnionType>(ty))
-        members.assign(options->options.begin(), options->options.end());
+    std::vector<TypeId> options;
+    if (const UnionType* unionType = get<UnionType>(ty))
+        options = unionType->options;
     else
-        members.push_back(ty);
+        options.push_back(ty);
+
+    std::vector<TypeId> members;
+    for (TypeId option : options)
+    {
+        // `Err` is the variant of `Result` that isn't ok
+        const std::vector<TypeId> variants = enumVariants(ctx->arena, option);
+        if (variants.empty())
+            members.push_back(option);
+        else
+            members.insert(members.end(), variants.begin(), variants.end());
+    }
 
     std::vector<TypeId> kept;
     for (TypeId member : members)
