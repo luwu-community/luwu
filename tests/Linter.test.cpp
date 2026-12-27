@@ -3,6 +3,7 @@
 #include "Luau/BuiltinDefinitions.h"
 
 #include "Fixture.h"
+#include "ParseFix.h"
 #include "ScopedFlags.h"
 
 #include "doctest.h"
@@ -2604,6 +2605,52 @@ do end
     // `--!trust` on its own is a known directive and warns about nothing
     CHECK_EQ(result.warnings[6].text, "trust directive has extra symbols at the end of the line");
     CHECK_EQ(result.warnings[7].text, "Comment directive is ignored because it is placed after the first non-comment token");
+}
+
+// Luwu: `source` after the first fix of its warning number `index`, or nullopt when that warning has no fix
+static std::optional<std::string> applyLintFix(const std::string& source, const LintResult& result, size_t index = 0)
+{
+    REQUIRE(index < result.warnings.size());
+    const LintWarning& warning = result.warnings[index];
+    if (warning.fixes.empty())
+        return std::nullopt;
+
+    // the edits are in source order, so the last one goes first and the others keep their place
+    std::string fixed = source;
+    const std::vector<LintWarning::Edit>& edits = warning.fixes[0].edits;
+    for (auto edit = edits.rbegin(); edit != edits.rend(); ++edit)
+    {
+        const size_t begin = offsetInSource(source, edit->range.begin);
+        const size_t end = offsetInSource(source, edit->range.end);
+        fixed.replace(begin, end - begin, edit->replacement);
+    }
+    return fixed;
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "lint_fixes_write_the_suggested_name")
+{
+    auto fixed = [this](const std::string& source)
+    {
+        return applyLintFix(source, lint(source));
+    };
+
+    CHECK(fixed("--!strcit\n") == "--!strict\n");
+    CHECK(fixed("--!nolint KnownGlobal\n") == "--!nolint UnknownGlobal\n");
+    CHECK(fixed("@[deprecated {use = 'new'}]\nlocal function old() end\nold()") == "@[deprecated {use = 'new'}]\nlocal function old() end\nnew()");
+
+    addGlobalBinding(getFrontend().globals, "Wait", Binding{getBuiltins()->anyType, {}, true, "task.wait", "@test/global/Wait"});
+    CHECK(fixed("Wait(5)") == "task.wait(5)");
+
+    TableType* ttv = getMutable<TableType>(getGlobalBinding(getFrontend().globals, "table"));
+    REQUIRE(ttv);
+    ttv->props["getn"].deprecated = true;
+    ttv->props["getn"].deprecatedSuggestion = "#";
+    ttv->props["foreach"].deprecated = true;
+    ttv->props["foreach"].deprecatedSuggestion = "find";
+    CHECK(fixed("table.foreach({}, print)") == "table.find({}, print)");
+
+    // '#' is an operator and not a name, so it can't stand in for the call's name
+    CHECK(fixed("print(table.getn({}))") == std::nullopt);
 }
 
 TEST_CASE_FIXTURE(Fixture, "TrustDirectiveWithoutTheFlag")
