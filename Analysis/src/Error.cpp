@@ -2020,6 +2020,11 @@ struct ErrorConverter
                (modifier ? std::string(modifier) + " " : "") + member + " = value'";
     }
 
+    std::string operator()(const ContradictoryMemberWords& e) const
+    {
+        return "No member is both '" + e.first + "' and '" + e.second + "'. This call always raises an error";
+    }
+
     std::string operator()(const ExpandingTraitEntry& e) const
     {
         const char* verb = e.isTrait ? "need" : "implement";
@@ -2617,6 +2622,11 @@ bool ClassTypeofSpelling::operator==(const ClassTypeofSpelling& rhs) const
 bool ScopedFieldPlacement::operator==(const ScopedFieldPlacement& rhs) const
 {
     return traitName == rhs.traitName && field == rhs.field && className == rhs.className && placement == rhs.placement;
+}
+
+bool ContradictoryMemberWords::operator==(const ContradictoryMemberWords& rhs) const
+{
+    return first == rhs.first && second == rhs.second;
 }
 
 bool ExpandingTraitEntry::operator==(const ExpandingTraitEntry& rhs) const
@@ -3250,7 +3260,7 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     }
     else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, ClassTypeofSpelling> ||
                        std::is_same_v<T, ScopedFieldPlacement> || std::is_same_v<T, SealedTraitImplemented> ||
-                       std::is_same_v<T, ExpandingTraitEntry>)
+                       std::is_same_v<T, ContradictoryMemberWords> || std::is_same_v<T, ExpandingTraitEntry>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)

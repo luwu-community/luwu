@@ -8580,6 +8580,93 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "class_members_lists_members_of_classes_trait
     CHECK_EQ(toString(requireType("kind")), "\"field\" | \"function\"");
 }
 
+// Luwu class reflection (rfcs/classes): `member:is` takes only the words that describe a member
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_is_checks_its_words")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        class Point(public const x: number)
+        end
+
+        local x = class.member(Point, "x")
+        local described = x:is("public", "static", "const") or x:is("nested", "variant") or x:is("associated", 'inherit(own & classes)')
+        local placement = x.placement
+        x:is("public", "statc")
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 7);
+    CHECK_EQ(toString(requireType("described")), "boolean");
+    CHECK_EQ(toString(requireType("placement")), "string");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_is_reports_words_no_member_has_together")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        class Point(public const x: number)
+        end
+
+        for _, member in class.members(Point) do
+            member:is("associated", "function")
+            member:is("field", "const", "function")
+        end
+
+        local x = class.member(Point, "x")
+        local private: "private" = "private"
+        x:is("public", private)
+        x:is("shared", "static")
+        x.is(x, "variant", "static")
+
+        x:is("own", "static")
+        x:is("static", 'inherit(own & classes)')
+        x:is("public", "public", "field", "const")
+        local function ask(word: "field" | "function")
+            return x:is("field", word)
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(5, result);
+    const std::tuple<unsigned int, const char*, const char*> expected[] = {
+        {5, "associated", "function"},
+        {6, "field", "function"},
+        {11, "public", "private"},
+        {12, "shared", "static"},
+        {13, "variant", "static"},
+    };
+    for (size_t i = 0; i < std::size(expected); i++)
+    {
+        const auto& [line, first, second] = expected[i];
+        CHECK_EQ(result.errors[i].location.begin.line, line);
+        const ContradictoryMemberWords* err = get<ContradictoryMemberWords>(result.errors[i]);
+        REQUIRE(err);
+        CHECK_EQ(err->first, first);
+        CHECK_EQ(err->second, second);
+    }
+}
+
 // Luwu class reflection (rfcs/classes): `class.traits` takes a class, a trait, or an object and lists traits
 TEST_CASE_FIXTURE(BuiltinsFixture, "class_traits_lists_traits_of_classes_traits_and_objects")
 {
@@ -10396,9 +10483,11 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "error_variants_are_generic_over_their_values
         local size: Error.Context<number> = Error.Context { value = 5 }
         local divided = Error.DivisionByZero.with(size)
         local early = Error.InvalidState.with(size, "called too early")
-        size.value = 6
+        size.value = Some(6)
         local tooLarge = Error.Overflow.with(size, "u8")
         local badValue = Error.InvalidValue.with(size, "a count of bytes", "too small")
+        local wrapped = Error.Context { value = Some("meow") }
+        local field = Error.Context { subject = "port", kind = "field", value = 80 }
     )");
 
     // the second error is `short`'s, which leaves out what it expected and what it got
@@ -10418,6 +10507,19 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "error_variants_are_generic_over_their_values
     CHECK_EQ(toString(requireType("badValue")), "InvalidValue<number>");
     CHECK_EQ(toString(requireType("divided")), "DivisionByZero");
     CHECK_EQ(toString(requireType("early")), "InvalidState");
+    // the constructor wraps every value in `Some`, so a value that is an option already stays inside it
+    CHECK_EQ(toString(requireType("wrapped")), "Context<Some<string>>");
+    CHECK_EQ(toString(requireType("field")), "Context<number>");
+
+    CheckResult mistakes = check(R"(
+        --!strict
+        local size = Error.Context { value = 5 }
+        size.value = 6
+        local kind = Error.Context { kind = "Field" }
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(2, mistakes);
+    CHECK_EQ(mistakes.errors[0].location.begin.line, 3);
+    CHECK_EQ(mistakes.errors[1].location.begin.line, 4);
 }
 
 // Luwu try expressions: `try expr` is a Result of expr's type, with an unknown error
