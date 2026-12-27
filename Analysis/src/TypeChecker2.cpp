@@ -4851,7 +4851,7 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
     size_t position = size_t(number->value) - 1;
 
     std::vector<TypeId> options;
-    TypeId exprType = follow(lookupType(indexExpr->expr));
+    TypeId exprType = enumAsUnion(subtyping->arena, lookupType(indexExpr->expr));
     if (const UnionType* union_ = get<UnionType>(exprType))
     {
         for (TypeId option : union_)

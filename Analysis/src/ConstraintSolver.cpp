@@ -2852,6 +2852,9 @@ bool ConstraintSolver::tryDispatchPositional(
     TypeId resultType
 )
 {
+    const TypeId wholeType = subjectType;
+    subjectType = enumAsUnion(NotNull{arena}, subjectType);
+
     std::vector<TypeId> options;
     if (const UnionType* union_ = get<UnionType>(subjectType))
     {
@@ -2903,7 +2906,7 @@ bool ConstraintSolver::tryDispatchPositional(
 
     bind(constraint, resultType, result);
 
-    unblock(subjectType, Location{});
+    unblock(wholeType, Location{});
     return true;
 }
 

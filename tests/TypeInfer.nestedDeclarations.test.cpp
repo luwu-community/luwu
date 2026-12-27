@@ -8,7 +8,9 @@
 #include "Typewriter.h"
 
 #include "Luau/Error.h"
+#include "Luau/Normalize.h"
 #include "Luau/TypeUtils.h"
+#include "Luau/UnifierSharedState.h"
 #include "ScopedFlags.h"
 #include "doctest.h"
 
@@ -19,6 +21,7 @@ using namespace Luau;
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
@@ -831,6 +834,30 @@ end
     LUAU_REQUIRE_NO_ERRORS(getFrontend().check("game/Uses"));
 }
 
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "an_enum_destructures_by_the_positions_of_its_variants")
+{
+    ScopedFastFlag destructuring{FFlag::LuwuDestructuring, true};
+
+    CheckResult result = check(R"(
+enum Outcome<T, E>
+    class Good(public const value: T) end
+    class Bad(public const reason: E, public const code: number) end
+end
+
+function read(outcome: Outcome<number, string>)
+    const .(payload) = outcome
+    const .(_, code) = outcome
+    return payload
+end
+    )");
+
+    // `Good` has no second position
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 8);
+    CHECK(get<PositionalDestructuring>(result.errors[0]));
+    CHECK_EQ(toString(requireType("read")), "(Outcome<number, string>) -> number | string");
+}
+
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_generic_enum_can_be_a_variant_of_a_generic_enum")
 {
     CheckResult result = check(R"(
@@ -867,6 +894,41 @@ end
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_generic_enum_overlaps_its_variants")
+{
+    CheckResult result = check(R"(
+enum Outcome<T, E>
+    class Good(public const value: T) end
+    enum Failure
+        class Refused(public const reason: E) end
+        class TimedOut end
+    end
+end
+
+type Whole = Outcome<number, string>
+type NumberGood = Outcome.Good<number>
+type TextRefused = Outcome.Failure.Refused<string>
+type TextGood = Outcome.Good<string>
+    )");
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    TypeArena arena;
+    UnifierSharedState state{&ice};
+    Normalizer normalizer{&arena, getBuiltins(), NotNull{&state}, SolverMode::New};
+    CHECK(normalizer.isIntersectionInhabited(requireTypeAlias("Whole"), requireTypeAlias("NumberGood")) == NormalizationResult::True);
+
+    // `Outcome.Good` without type arguments, the type a class check tests for
+    for (const char* name : {"NumberGood", "TextRefused"})
+    {
+        const ExternType* variant = get<ExternType>(follow(requireTypeAlias(name)));
+        REQUIRE(variant);
+        REQUIRE(variant->genericTemplate);
+        CHECK(normalizer.isIntersectionInhabited(requireTypeAlias("Whole"), *variant->genericTemplate) == NormalizationResult::True);
+        CHECK(normalizer.isIntersectionInhabited(*variant->genericTemplate, requireTypeAlias("Whole")) == NormalizationResult::True);
+    }
+    CHECK(normalizer.isIntersectionInhabited(requireTypeAlias("Whole"), requireTypeAlias("TextGood")) == NormalizationResult::False);
 }
 
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_variant_of_a_generic_enum_keeps_the_arguments_it_uses")
