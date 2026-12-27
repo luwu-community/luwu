@@ -941,6 +941,51 @@ end
     CHECK_EQ(lines, std::set<unsigned>{33, 39, 40});
 }
 
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the expected type of a constructor call can be an alias of some of
+// an enum's variants. The call takes those variants and refuses the others.
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "generic_constructor_call_takes_an_alias_of_some_variants")
+{
+    CheckResult result = check(R"(
+enum Shape
+    class Circle(public const radius: number) end
+    class Square(public const side: number) end
+    class Dot(public const size: number) end
+end
+
+type Round = Shape.Circle | Shape.Dot
+class Box<T>(public const value: T) end
+class Two<T>(public const first: T, public const second: T) end
+type Holder = { round: Box<Round> }
+
+local function take(_box: Box<Round>) end
+local function take_two(_two: Two<Round>) end
+
+local function allowed(holder: Holder): Box<Round>
+    take(Box(Shape.Circle(1)))
+    take_two(Two(Shape.Circle(1), Shape.Dot(1)))
+    holder.round = Box(Shape.Dot(1))
+    local _nested: Box<Box<Round>> = Box(Box(Shape.Circle(1)))
+    return Box(Shape.Circle(1))
+end
+
+local function refused(holder: Holder, shape: Shape, any_shape: Box<Shape>): Box<Round>
+    take(Box(Shape.Square(1)))
+    take(Box(shape))
+    take(any_shape)
+    take_two(Two(Shape.Circle(1), Shape.Square(1)))
+    holder.round = Box(Shape.Square(1))
+    local _nested: Box<Box<Round>> = Box(Box(Shape.Square(1)))
+    return Box(Shape.Square(1))
+end
+    )");
+
+    // every line of `refused` is wrong
+    std::set<unsigned> lines;
+    for (const TypeError& error : result.errors)
+        lines.insert(error.location.begin.line);
+    CHECK(lines == std::set<unsigned>{24, 25, 26, 27, 28, 29, 30});
+}
+
 // Luwu Enums (rfcs/nested-declarations.md): any class can implement a variant trait. A check for one of those classes doesn't
 // rule the trait out.
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_failed_check_keeps_an_open_variant")
