@@ -788,7 +788,7 @@ end
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ("Point", toString(requireTypeAtPosition({7, 18})));
     CHECK_EQ(
-        "((object & ~Point) | boolean | buffer | class | function | integer | none | number | string | table | thread | userdata | vector)?",
+        std::string("((object & ~Point) | boolean | buffer | class | function | integer | none | number | string | table | thread | ") + (FFlag::LuwuTraits ? "trait | " : "") + "userdata | vector)?",
         toString(requireTypeAtPosition({9, 18}))
     );
 }
@@ -4900,6 +4900,34 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_values_have_their_needed_traits_metamet
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// `trait<Rule>` for a generic trait `Rule` is the trait's own value, like `class<List>` for a generic class
+TEST_CASE_FIXTURE(ClassesFixture, "a_generic_trait_value_is_named_without_type_arguments")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+    ScopedFastFlag generics{FFlag::LuwuGenericNominals, true};
+    ScopedFastFlag declareStatements{FFlag::LuwuDeclareStatements, true};
+
+    CheckResult result = check(R"(
+        trait Rule<T>
+            expect function check(self, value: T): boolean
+        end
+        declare trait Declared<T>
+            function check(self, value: T): boolean
+        end
+        class List<T>
+            public items: { T } = {}
+        end
+
+        local rule: trait<Rule> = Rule
+        local declared: trait<Declared> = Declared
+        local wrong: trait<List> = Rule
+    )");
+
+    // only the last one, whose argument is a class
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 13);
 }
 
 TEST_CASE_FIXTURE(ClassesFixture, "implementing_a_generic_trait_with_type_arguments")
