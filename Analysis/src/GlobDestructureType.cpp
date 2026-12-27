@@ -141,7 +141,7 @@ struct GlobTypeReader
         ValueNames result;
         for (const ExternType* cls = type; cls; cls = cls->parent ? get<ExternType>(follow(*cls->parent)) : nullptr)
         {
-            for (const auto& [name, prop] : cls->props)
+            for (const auto& [name, prop] : cls->props())
             {
                 bool isMetamethod = name.rfind("__", 0) == 0;
                 bool isReadable = prop.readTy && (!prop.isPrivate || isInsideClassDeclaration(cls, moduleName, location));
