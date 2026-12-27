@@ -4085,6 +4085,8 @@ struct Compiler
 
         // whether each field gets a value here: one with neither a default nor a parameter keeps the nil it starts with
         std::vector<bool> initialized(fieldCount, true);
+        // Luwu Traits (rfcs/classes/traits.md): the fields a nil parameter leaves as the trait set them (isTraitArgument)
+        std::vector<bool> keepsTraitValue(fieldCount, false);
         size_t slot = 0;
 
         // the initializers run in declaration order, the scoped values among the fields, as the synthesized `__init` runs them
@@ -4112,6 +4114,7 @@ struct Compiler
             {
                 // a bare restatement (`private const hash`) is initialized from the parameter it names
                 bytecode.emitABC(LOP_MOVE, reg, uint8_t(paramReg), 0);
+                keepsTraitValue[slot] = ClassMemberSynthesis::isTraitArgument(decl, primaryConstructorParam(decl, prop->name));
             }
             else if (allocForm)
             {
@@ -4128,6 +4131,7 @@ struct Compiler
 
         for (AstLocal* param : parameterFields)
         {
+            keepsTraitValue[slot] = ClassMemberSynthesis::isTraitArgument(decl, param);
             uint8_t reg = uint8_t(base + 1 + slot++);
             int paramReg = parameterReg(param->name);
             LUAU_ASSERT(paramReg >= 0);
@@ -4152,8 +4156,18 @@ struct Compiler
                 if (!initialized[i])
                     continue;
 
+                size_t skipLabel = bytecode.emitLabel();
+                if (keepsTraitValue[i])
+                {
+                    bytecode.emitAD(LOP_JUMPXEQKNIL, uint8_t(base + 1 + i), 0);
+                    bytecode.emitAux(0);
+                }
+
                 bytecode.emitABC(LOP_SETOBJECTMEMBER, uint8_t(base + 1 + i), base, 0);
                 bytecode.emitAux(uint32_t(i));
+
+                if (keepsTraitValue[i])
+                    patchJump(expr, skipLabel, bytecode.emitLabel());
             }
         }
         else
@@ -12055,6 +12069,26 @@ struct Compiler
             return nullptr;
         }
 
+        // Luwu Traits (rfcs/classes/traits.md): whether `param` is itself a trait argument of `cls`, as `status` is in
+        // `class Task(status: Status?) implements Approval(status)`. The trait replaces a nil one with
+        // its default. The class must not store the nil over that value.
+        static bool isTraitArgument(AstStatClass* cls, AstLocal* param)
+        {
+            for (const AstClassTraitRef& ref : cls->implements)
+            {
+                for (AstExpr* arg : ref.args)
+                {
+                    while (AstExprGroup* group = arg->as<AstExprGroup>())
+                        arg = group->expr;
+
+                    if (AstExprLocal* local = arg->as<AstExprLocal>(); local && local->local == param)
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
         // Luwu Classes (rfcs/classes): synthesize the `__init` a primary constructor implies. It is
         // an ordinary function taking `self` followed by the constructor's own parameters, so
         //
@@ -12084,6 +12118,26 @@ struct Compiler
             auto pushAssign = [&](const AstName& name, const Location& nameLocation, AstExpr* value)
             {
                 body.push_back(buildFieldAssign(self, name, nameLocation, value));
+            };
+
+            // `self.name = param`, under `if param ~= nil then` for a trait argument (isTraitArgument)
+            auto pushParameterAssign = [&](const AstName& name, const Location& nameLocation, AstLocal* param)
+            {
+                AstStat* assign = buildFieldAssign(self, name, nameLocation, allocator.alloc<AstExprLocal>(nameLocation, param, /* upvalue= */ false));
+                if (!isTraitArgument(node, param))
+                {
+                    body.push_back(assign);
+                    return;
+                }
+
+                AstExpr* condition = allocator.alloc<AstExprBinary>(
+                    nameLocation,
+                    AstExprBinary::CompareNe,
+                    allocator.alloc<AstExprLocal>(nameLocation, param, /* upvalue= */ false),
+                    allocator.alloc<AstExprConstantNil>(nameLocation)
+                );
+                AstStatBlock* block = allocator.alloc<AstStatBlock>(nameLocation, copyToAst(std::vector<AstStat*>{assign}), /* hasEnd= */ true);
+                body.push_back(allocator.alloc<AstStatIf>(nameLocation, condition, block, nullptr, std::nullopt, std::nullopt, nameLocation));
             };
 
             DenseHashSet<AstName> restated{AstName()};
@@ -12117,10 +12171,9 @@ struct Compiler
                     // a bare restatement (`private const hash`) initializes the field from the
                     // parameter it names; a property naming no parameter and carrying no default is
                     // simply left nil, which static analysis flags separately
-                    if (!param)
-                        continue;
-
-                    value = allocator.alloc<AstExprLocal>(prop->nameLocation, param, /* upvalue= */ false);
+                    if (param)
+                        pushParameterAssign(prop->name, prop->nameLocation, param);
+                    continue;
                 }
 
                 pushAssign(prop->name, prop->nameLocation, value);
@@ -12131,7 +12184,7 @@ struct Compiler
                 if (restated.contains(arg->name))
                     continue;
 
-                pushAssign(arg->name, arg->location, allocator.alloc<AstExprLocal>(arg->location, arg, /* upvalue= */ false));
+                pushParameterAssign(arg->name, arg->location, arg);
             }
 
             size_t argCount = 1 + primaryConstructor->args.size;

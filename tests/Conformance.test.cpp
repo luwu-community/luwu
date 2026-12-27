@@ -5497,6 +5497,25 @@ TEST_CASE("TraitsPrivateInlining")
     runConformance("traits_private_inlining.luwu", nullptr, nullptr, nullptr, &copts);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a nil class parameter passed on to a trait's parameter leaves the field with the
+// trait's default
+TEST_CASE("TraitForwardedArguments")
+{
+    ScopedFastFlag sffs[]{
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDefaultArguments, true},
+    };
+
+    // constructions are inlined at -O2 only
+    for (int level : {0, 1, 2})
+    {
+        luwu_CompileOptions copts = defaultOptions();
+        copts.optimizationLevel = level;
+        runConformance("traits_forwarded_arguments.luwu", nullptr, nullptr, nullptr, &copts);
+    }
+}
+
 // Luwu Traits (rfcs/classes/traits.md): every metamethod but `__call` works on class and trait values like on objects
 TEST_CASE("ValueMetamethods")
 {

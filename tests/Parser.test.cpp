@@ -5546,6 +5546,40 @@ TEST_CASE_FIXTURE(Fixture, "trait_names_are_not_class_keywords")
 
     CHECK(tryParse("trait Needs\nend").errors.empty());
 }
+TEST_CASE_FIXTURE(Fixture, "a_mistake_in_a_class_parameter_is_one_error")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+    ScopedFastFlag defaultArguments{FFlag::LuwuDefaultArguments, true};
+
+    // the parameters each list still has after its mistake
+    const std::pair<const char*, size_t> lists[] = {
+        {"trait T(\n    status = 1,\n    nameOption<Name, Other> = None\n)\n    id = 2\nend", 2},
+        {"trait T(\n    nameOption<Name> = None,\n    status = 1\n)\n    id = 2\nend", 2},
+        {"class C(x number, y: string)\n    id = 2\nend", 2},
+        {"class C(x: number y: string)\n    id = 2\nend", 1},
+        {"class C(x {number, string}, y: string)\n    id = 2\nend", 2},
+        {"class C(x(number, string), y: string)\n    id = 2\nend", 2},
+        {"class C(x.y, z)\n    id = 2\nend", 2},
+        {"class C(x: number = 1 2, y: string)\n    id = 2\nend", 2},
+    };
+
+    for (const auto& [code, parameters] : lists)
+    {
+        CAPTURE(code);
+        ParseResult result = tryParse(std::string(code) + "\nlocal after = 1\n");
+        CHECK_EQ(result.errors.size(), 1);
+
+        REQUIRE_EQ(result.root->body.size, 2);
+        AstStatClass* cls = result.root->body.data[0]->as<AstStatClass>();
+        REQUIRE(cls);
+        REQUIRE(cls->primaryConstructor);
+        CHECK_EQ(cls->primaryConstructor->args.size, parameters);
+        CHECK_EQ(cls->members.size, 1);
+        CHECK(result.root->body.data[1]->is<AstStatLocal>());
+    }
+}
+
 TEST_CASE_FIXTURE(Fixture, "class_primary_constructor_rejects_variadic")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
