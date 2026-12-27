@@ -1495,6 +1495,11 @@ std::optional<size_t> bundlePositionOfName(const std::string& name);
 // implements or needs, or nullptr. The caller compares the type arguments, which may differ from `nominal`'s.
 const ExternType* findNominalSupertype(const ExternType* cls, const ExternType* nominal);
 
+// Luwu Enums (rfcs/nested-declarations.md): whether `variant` doesn't use the parameter at `index` of `enumType`, the
+// instantiation of its enum that it implements. An `Ok<number>` is a `Result<number, E>` for every `E`.
+bool leavesEnumParamOpen(const ExternType* variant, const ExternType* enumType, size_t index);
+bool leavesEnumPackParamOpen(const ExternType* variant, const ExternType* enumType, size_t index);
+
 // Luwu Traits (rfcs/classes/traits.md): a trait, or an intersection of traits. Two of these may share instances even when neither is a subtype
 // of the other, unlike two classes, which are final.
 bool isTraitLike(const ExternType* ty);
