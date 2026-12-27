@@ -4629,7 +4629,7 @@ TEST_CASE_FIXTURE(Fixture, "returning_nil_where_nothing_is_declared_suggests_an_
     CHECK_EQ(
         "Expected this function to return no values, but it returns the value 'nil'.\n"
         "Consider changing this to a bare 'return', or if you want to return a value annotate the function's "
-        "return type as optional (a type followed by '?').",
+        "return type with a type followed by '?'.",
         toString(result.errors[0])
     );
 }
