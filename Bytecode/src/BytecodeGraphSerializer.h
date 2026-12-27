@@ -637,8 +637,10 @@ struct BytecodeGraphSerializer
             bcb.emitAux(getVmConstInputAux(insn, 1));
             break;
 
-        // Luwu Traits (rfcs/classes/traits.md): BytecodeGraphParser doesn't build a graph for a function using INITTRAITS
+        // Luwu: BytecodeGraphParser doesn't build a graph for a function using these
         case LOP_INITTRAITS:
+        case LOP_GETTABLEBUNDLE:
+        case LOP_SETTABLEBUNDLE:
         case LOP__COUNT:
             LUAU_UNREACHABLE();
         }
