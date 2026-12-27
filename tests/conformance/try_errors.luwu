@@ -760,4 +760,25 @@ do
     assert(after - before < 100, `catching errors kept {after - before} KB`)
 end
 
+-- a `__tostring` that runs while the message is built can clear the context's strings and then run the garbage collector
+do
+    local err
+    local kept
+    const value = setmetatable({}, {
+        __tostring = function()
+            err.context.label = nil
+            collectgarbage("collect")
+            kept = {}
+            for i = 1, 1000 do
+                kept[i] = string.rep("z", 100 - #tostring(i)) .. i
+            end
+            return "v"
+        end,
+    })
+    err = Error.OutOfRange(value, 1, 3)
+    err.context.label = string.rep("Q", 100 + math.random(0, 0))
+    const message = tostring(err)
+    assert(message == `expected the value to be between 1 and 3, but got v {string.rep("Q", 100)}`, message)
+end
+
 return "OK"
