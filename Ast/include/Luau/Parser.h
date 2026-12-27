@@ -719,6 +719,7 @@ private:
     bool startsTypeAliasDeclaration();
     bool nextLineStartsStatement(bool (*cantContinue)(const Lexeme& afterName));
     bool statementReportedError();
+    bool startsUnexportableStatement();
     bool expectAndConsumeFailWithLookahead(Lexeme::Type type, const char* context);
     void expectAndConsumeFail(Lexeme::Type type, const char* context);
     void reportExpected(const Location& location, Lexeme::Type type, const char* context);
