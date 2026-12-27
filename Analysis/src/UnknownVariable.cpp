@@ -44,6 +44,7 @@ struct DeclarationCollector : AstVisitor
 {
     std::vector<Declaration>& declarations;
     DenseHashMap<const AstNode*, const AstStatBlock*>& parentBlocks;
+    std::vector<Location> belowGlobs;
 
     DeclarationCollector(std::vector<Declaration>& declarations, DenseHashMap<const AstNode*, const AstStatBlock*>& parentBlocks)
         : declarations(declarations)
@@ -55,6 +56,33 @@ struct DeclarationCollector : AstVisitor
     {
         for (const AstStat* statement : node->body)
             parentBlocks[statement] = node;
+        addBelowGlobs(node, node->location.end);
+        return true;
+    }
+
+    static bool declaresGlob(const AstStatLocal* local)
+    {
+        return local->values.size == 1 && local->values.data[0]->is<AstExprGlobDestructure>();
+    }
+
+    // `scopeEnd` is where the names declared in `block` stop being visible
+    void addBelowGlobs(const AstStatBlock* block, Position scopeEnd)
+    {
+        for (const AstStat* statement : block->body)
+        {
+            const AstStatLocal* local = statement->as<AstStatLocal>();
+            if (!local || !local->destructuredFrom || !declaresGlob(local))
+                continue;
+
+            // The declaration's value is written after its pattern
+            belowGlobs.push_back(Location(local->destructuredFrom->location.end, scopeEnd));
+        }
+    }
+
+    // `until` can use the names declared in the loop's body
+    bool visit(AstStatRepeat* node) override
+    {
+        addBelowGlobs(node->body, node->location.end);
         return true;
     }
 
@@ -99,6 +127,13 @@ struct DeclarationCollector : AstVisitor
 
     bool visit(AstStatForIn* node) override
     {
+        for (const AstStat* statement : node->body->body)
+        {
+            const AstStatLocal* field = statement->as<AstStatLocal>();
+            if (field && field->destructuredFromLoop && declaresGlob(field))
+                belowGlobs.push_back(Location(node->doLocation.end, node->body->location.end));
+        }
+
         for (AstLocal* var : node->vars)
             add(var, node, DeclarationKind::LoopVariable);
         return true;
@@ -281,8 +316,24 @@ void UnknownVariableExplainer::index()
 
     DeclarationCollector collector{declarations, parentBlocks};
     root->visit(&collector);
+    belowGlobs = std::move(collector.belowGlobs);
     for (size_t i = 0; i < declarations.size(); ++i)
         declarationsByName[declarations[i].local->name].push_back(i);
+}
+
+bool UnknownVariableExplainer::isBelowGlobDestructure(const AstExprGlobal* use)
+{
+    if (!indexed)
+        index();
+
+    return std::any_of(
+        belowGlobs.begin(),
+        belowGlobs.end(),
+        [use](const Location& below)
+        {
+            return below.encloses(use->location);
+        }
+    );
 }
 
 const std::vector<std::string>& UnknownVariableExplainer::globalsOf(const Scope& scope)
