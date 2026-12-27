@@ -1904,4 +1904,14 @@ TypeId positionalObjectType(TypeId ty)
     return ty;
 }
 
+TypeId enumAsUnion(NotNull<TypeArena> arena, TypeId ty)
+{
+    std::vector<TypeId> variants = enumVariants(arena, ty);
+    if (variants.empty())
+        return follow(ty);
+    if (variants.size() == 1)
+        return follow(variants[0]);
+    return arena->addType(UnionType{std::move(variants)});
+}
+
 } // namespace Luau

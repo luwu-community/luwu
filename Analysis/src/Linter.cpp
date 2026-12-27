@@ -1940,15 +1940,15 @@ private:
         if (!ty)
             return false;
 
-        auto isOk = [](TypeId option)
+        auto holdsOk = [](TypeId option)
         {
             const ExternType* extern_ = get<ExternType>(follow(option));
-            return extern_ && extern_->name == "Ok";
+            return extern_ && (extern_->name == "Ok" || extern_->name == "Result");
         };
 
         if (const UnionType* options = get<UnionType>(follow(*ty)))
-            return std::any_of(options->options.begin(), options->options.end(), isOk);
-        return isOk(*ty);
+            return std::any_of(options->options.begin(), options->options.end(), holdsOk);
+        return holdsOk(*ty);
     }
 
     bool isRequireCall(AstExpr* expr)

@@ -4795,11 +4795,11 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "udtf_error_type_argument_reports_once")
 type function Id(t: type): type
     return t
 end
-local x: Id<Nope> = 1
+local x: Id<Unwritten> = 1
     )");
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK_EQ(toString(result.errors[0]), "Unknown type 'Nope'");
+    CHECK_EQ(toString(result.errors[0]), "Unknown type 'Unwritten'");
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_parameters_yield_to_a_type_named_literal")
