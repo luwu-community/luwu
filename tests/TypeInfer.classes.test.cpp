@@ -12,6 +12,7 @@
 #include "doctest.h"
 
 #include <algorithm>
+#include <set>
 
 using namespace Luau;
 
@@ -8980,9 +8981,7 @@ end
     CHECK_EQ("Box<string>", toString(requireType("made")));
 }
 
-// Two members of the expected union name `Box`, and the solver doesn't try each of them yet. `may_fail` keeps CI green
-// until it does.
-TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_call_picks_the_union_member_that_fits" * doctest::may_fail())
+TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_call_picks_the_union_member_that_fits")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
@@ -8992,15 +8991,57 @@ TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_call_picks_the_union_memb
     auto result = check(R"(
 class Box<T>(public const value: T)
 end
+class Pair<A, B>(public const first: A, public const second: B)
+end
 
 type Thing = { path: string }
+type Cat = { kind: "cat", lives: number }
+type Dog = { kind: "dog", name: string }
 
-local function same_class_twice(): Box<Thing?> | Box<string>
+local function returned(): Box<Thing?> | Box<string>
     return Box(nil)
 end
+
+local function f(_box: Box<Cat> | Box<Dog>) end
+f(Box({ kind = "cat", lives = 9 }))
+f(Box({ kind = "dog", name = "Rex" }))
+
+local _nested: Box<Box<Cat> | Box<Dog>> = Box(Box({ kind = "dog", name = "Rex" }))
+local _outer: Box<Box<Cat>> | Box<Box<Dog>> = Box(Box({ kind = "dog", name = "Rex" }))
+local _pair: Pair<number, string> | Pair<string, number> = Pair("a", 1)
+local _constant: Box<number> | Box<string> = Box("a")
+local _singleton: Box<"a"> | Box<"b"> = Box("b")
+local _both_fit: Box<string?> | Box<string> = Box("a")
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_call_that_fits_no_union_member_is_an_error")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    // Each argument of `Pair(1, 2)` fits a member, but no member takes both.
+    auto result = check(R"(
+class Box<T>(public const value: T)
+end
+class Pair<A, B>(public const first: A, public const second: B)
+end
+type Cat = { kind: "cat", lives: number }
+type Dog = { kind: "dog", name: string }
+
+local _neither: Box<number> | Box<string> = Box(true)
+local _mixed: Pair<number, string> | Pair<string, number> = Pair(1, 2)
+local _record: Box<Cat> | Box<Dog> = Box({ kind = "cat", name = "Rex" })
+    )");
+
+    std::set<unsigned> lines;
+    for (const TypeError& error : result.errors)
+        lines.insert(error.location.begin.line);
+    CHECK(lines == std::set<unsigned>{8, 9, 10});
 }
 
 TEST_SUITE_END();

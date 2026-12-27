@@ -1806,6 +1806,35 @@ std::optional<TypeId> ConstraintSolver::magicSignature(const FunctionType& calle
     return callee.magic->signatureFor(NotNull{this}, arguments);
 }
 
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the members of `expectedType` that name the class `ftv`
+// returns. A function declared `(): string | Exception<Info>` that returns `Exception(...)` has one. This only compares
+// the classes and leaves their type arguments to the caller.
+static std::vector<const ExternType*> expectedNominalsOf(const FunctionType* ftv, TypeId expectedType)
+{
+    const ExternType* returned = returnedNominal(ftv);
+    if (!returned)
+        return {};
+
+    std::vector<const ExternType*> found;
+    auto add = [&](TypeId option)
+    {
+        const ExternType* nominal = get<ExternType>(follow(option));
+        if (namesSameNominal(returned, nominal))
+            found.push_back(nominal);
+    };
+
+    expectedType = follow(expectedType);
+    if (const UnionType* utv = get<UnionType>(expectedType))
+    {
+        for (TypeId option : utv)
+            add(option);
+    }
+    else
+        add(expectedType);
+
+    return found;
+}
+
 bool ConstraintSolver::tryDispatch(const FunctionCallConstraint& c, NotNull<const Constraint> constraint, bool force)
 {
     TypeId fn = follow(c.fn);
@@ -2011,7 +2040,34 @@ bool ConstraintSolver::tryDispatch(const FunctionCallConstraint& c, NotNull<cons
     }
 
     if (FFlag::LuwuGenericNominals && expectedType)
-        overloadToUse = instantiateForExpectedType(overloadToUse, *expectedType, constraint);
+    {
+        const std::vector<const ExternType*> expected = expectedNominalsOf(get<FunctionType>(follow(overloadToUse)), *expectedType);
+
+        if (expected.size() <= 1)
+            overloadToUse = instantiateForExpectedNominals(overloadToUse, expected, constraint);
+        else
+        {
+            // A call expected to make a `Box<A> | Box<B>` is a call to `((A) -> Box<A>) & ((B) -> Box<B>)`. Any signature
+            // that takes the arguments makes a valid result. When none does, the arguments choose `T` and the mismatch
+            // with the union is reported.
+            std::vector<TypeId> signatures;
+            for (const ExternType* nominal : expected)
+                signatures.push_back(instantiateForExpectedNominals(overloadToUse, {nominal}, constraint));
+
+            const OverloadResolution res = resolver.resolveOverload(
+                arena->addType(IntersectionType{std::move(signatures)}),
+                argsPack,
+                c.callSite ? c.callSite->func->location : Location{},
+                NotNull{&uniqueTypes},
+                /* useFreeTypeBounds */ true
+            );
+
+            if (!res.ok.empty())
+                overloadToUse = res.ok.front();
+            else if (res.potentialOverloads.size() == 1)
+                overloadToUse = res.potentialOverloads.front().first;
+        }
+    }
 
     TypePackId retTp = arena->freshTypePack(constraint->scope, Polarity::Positive);
     trackInteriorFreeTypePack(constraint->scope, retTp);
@@ -2145,57 +2201,19 @@ bool ConstraintSolver::tryDispatch(const FunctionCallConstraint& c, NotNull<cons
     return true;
 }
 
-// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the option of `expectedType` that names the
-// same generic nominal as `ftv` returns, if there is exactly one. `expectedType` may be a union: for
-// example, a function declared `(): string | Exception<Info>` that returns `Exception(...)`. The single
-// option naming that class is the one this call is expected to produce. More than one such option is
-// ambiguous and yields nothing, and so does an expectation that names a different class.
-//
-// This is deliberately an identity check on the class itself (name + definition site + arity) and
-// never looks at the type arguments: matching them is the caller's business, and pairing two
-// unrelated nominals would be exactly the confusion nominality exists to prevent.
-static std::optional<TypeId> selectExpectedNominal(const FunctionType* ftv, TypeId expectedType)
-{
-    const ExternType* retEt = returnedNominal(ftv);
-    if (!retEt)
-        return std::nullopt;
-
-    expectedType = follow(expectedType);
-
-    if (namesSameNominal(retEt, get<ExternType>(expectedType)))
-        return expectedType;
-
-    if (const UnionType* utv = get<UnionType>(expectedType))
-    {
-        std::optional<TypeId> found;
-        for (TypeId option : utv)
-        {
-            option = follow(option);
-            if (!namesSameNominal(retEt, get<ExternType>(option)))
-                continue;
-
-            if (found)
-                return std::nullopt; // ambiguous
-            found = option;
-        }
-        return found;
-    }
-
-    return std::nullopt;
-}
-
-TypeId ConstraintSolver::instantiateForExpectedType(TypeId callee, TypeId expectedType, NotNull<const Constraint> constraint)
+TypeId ConstraintSolver::instantiateForExpectedNominals(
+    TypeId callee,
+    const std::vector<const ExternType*>& expected,
+    NotNull<const Constraint> constraint
+)
 {
     callee = follow(callee);
-
-    const FunctionType* ftv = get<FunctionType>(callee);
-    const std::optional<TypeId> expected = selectExpectedNominal(ftv, expectedType);
-    if (!expected)
+    if (expected.empty())
         return callee;
 
+    const FunctionType* ftv = get<FunctionType>(callee);
     const ExternType* returned = returnedNominal(ftv);
-    const ExternType* expectedNominal = get<ExternType>(*expected);
-    LUAU_ASSERT(returned && expectedNominal);
+    LUAU_ASSERT(returned);
 
     // Leaves out an enclosing class's generics: this call can't choose the `T` of the object it's a method of
     DenseHashSet<TypeId> ownGenerics{nullptr};
@@ -2207,7 +2225,14 @@ TypeId ConstraintSolver::instantiateForExpectedType(TypeId callee, TypeId expect
     {
         TypeId param = follow(returned->instantiatedTypeParams[i]);
         if (get<GenericType>(param) && ownGenerics.contains(param))
-            typeArguments.try_insert(param, follow(expectedNominal->instantiatedTypeParams[i]));
+        {
+            std::vector<TypeId> arguments;
+            for (const ExternType* nominal : expected)
+                arguments.push_back(follow(nominal->instantiatedTypeParams[i]));
+
+            TypeId argument = arguments.size() == 1 ? arguments[0] : arena->addType(UnionType{std::move(arguments)});
+            typeArguments.try_insert(param, argument);
+        }
     }
 
     if (typeArguments.empty())
@@ -2238,6 +2263,18 @@ TypeId ConstraintSolver::instantiateForExpectedType(TypeId callee, TypeId expect
     InstantiationQueuer queuer{constraint->scope, constraint->location, this};
     queuer.run(*result);
     return follow(*result);
+}
+
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): whether `expr` makes a table, function, or call result.
+// Those take an expected type before an overload is chosen. The chosen overload gives a constant the parameter's type.
+static bool needsTypeBeforeOverload(const AstExpr* expr)
+{
+    if (const AstExprGroup* group = expr->as<AstExprGroup>())
+        return needsTypeBeforeOverload(group->expr);
+    if (const AstExprIfElse* ifElse = expr->as<AstExprIfElse>())
+        return needsTypeBeforeOverload(ifElse->trueExpr) || needsTypeBeforeOverload(ifElse->falseExpr);
+
+    return expr->is<AstExprTable>() || expr->is<AstExprFunction>() || expr->is<AstExprCall>();
 }
 
 bool ConstraintSolver::tryDispatch(const FunctionCheckConstraint& c, NotNull<const Constraint> constraint, bool force)
@@ -2310,9 +2347,14 @@ bool ConstraintSolver::tryDispatch(const FunctionCheckConstraint& c, NotNull<con
     if (!ftv)
         return true;
 
-    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the call constraint fills in the same type arguments
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the call constraint fills in the same type arguments.
+    bool isOverloaded = false;
     if (FFlag::LuwuGenericNominals && expectedType)
-        ftv = get<FunctionType>(instantiateForExpectedType(callee, *expectedType, constraint));
+    {
+        const std::vector<const ExternType*> expected = expectedNominalsOf(ftv, *expectedType);
+        isOverloaded = expected.size() > 1;
+        ftv = get<FunctionType>(instantiateForExpectedNominals(callee, expected, constraint));
+    }
 
     // Luwu: a comparator's parameters get their types here. This constraint has to wait for the same argument as the call.
     if (mustWaitForArgument(*ftv, argsPack, force))
@@ -2375,6 +2417,9 @@ bool ConstraintSolver::tryDispatch(const FunctionCheckConstraint& c, NotNull<con
                 expectArgumentCall(call, expectedArgTy, NotNull{&genericTypesAndPacks});
             break;
         }
+
+        if (isOverloaded && !needsTypeBeforeOverload(expr))
+            continue;
 
         PushTypeResult result = pushTypeInto(
             c.astTypes,

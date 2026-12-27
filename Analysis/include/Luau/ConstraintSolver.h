@@ -447,10 +447,13 @@ public:
     // a union, is expanded if it's a type alias. Returns whether there was one to wait for.
     bool blockOnExpectedNominal(TypeId expectedType, NotNull<const Constraint> constraint);
     // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): `callee` with the type parameters of the nominal it returns
-    // filled in from `expectedType`. A `Box<T>` is only a `Box<X>` when `T` is `X` because type parameters are invariant.
-    // The arguments are checked against `X` and don't choose `T`. Returns `callee` when `expectedType` doesn't name the
-    // nominal.
-    TypeId instantiateForExpectedType(TypeId callee, TypeId expectedType, NotNull<const Constraint> constraint);
+    // filled in from `expected`. A `Box<T>` is only a `Box<X>` when `T` is `X` because type parameters are invariant. The
+    // arguments are checked against `X` and don't choose `T`. `Box<A>` and `Box<B>` fill in `A | B`.
+    TypeId instantiateForExpectedNominals(
+        TypeId callee,
+        const std::vector<const ExternType*>& expected,
+        NotNull<const Constraint> constraint
+    );
 
     TypeId instantiateTruthyRefinement(const FunctionType& fn, TypePackId arguments);
     TypeId reduceTruthyRefinement(TypeId target, NotNull<const Constraint> constraint);

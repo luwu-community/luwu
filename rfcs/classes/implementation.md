@@ -205,7 +205,9 @@ into that for classes.
   refuses. It's only refused when that would expand forever (`A<{T}>`).
 - **An expected type chooses the type arguments of a constructor call.** A `Box<T>` is only a `Box<string | number>` when
   `T` is `string | number` because type arguments are invariant.
-  - `ConstraintSolver::instantiateForExpectedType` fills in `T` before the arguments are looked at.
+  - `ConstraintSolver::instantiateForExpectedNominals` fills in `T` before the arguments are looked at.
+  - An expected `Box<Cat> | Box<Dog>` makes the call an overloaded one that returns either `Box`. The first signature that
+    takes the arguments is used.
   - `TypeChecker2::visitCall` checks every argument against the result.
   - The expected type is an annotation, a return type, or the type of the parameter or table property the call is
     written in (`ConstraintSolver::expectArgumentCall`).
@@ -215,7 +217,6 @@ into that for classes.
 **Known issues:** the arguments alone choose `T` in these calls.
 
 - `return Box("x")` in a function passed as an argument.
-- An expected type with two members of the same class: `Box<Cat> | Box<Dog>`.
 - A function that returns `T` inside another type: `Box<{ T }>`.
 
 Workaround: write the type arguments (`Box<<string | number>>("x")`).
