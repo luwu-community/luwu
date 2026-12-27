@@ -242,9 +242,21 @@ bool isNone(TypeId ty)
     return isPrim(ty, PrimitiveType::NoneType);
 }
 
+bool hasNoneVariant(TypeId ty)
+{
+    const ExternType* enumType = get<ExternType>(follow(ty));
+    if (enumType && enumType->genericTemplate)
+        enumType = get<ExternType>(follow(*enumType->genericTemplate));
+    if (!enumType || !enumType->traitInfo)
+        return false;
+
+    const std::vector<TypeId>& variants = enumType->traitInfo->variants;
+    return std::any_of(variants.begin(), variants.end(), isNone);
+}
+
 bool isOptional(TypeId ty)
 {
-    if (isNil(ty) || isNone(ty))
+    if (isNil(ty) || isNone(ty) || hasNoneVariant(ty))
         return true;
 
     ty = follow(ty);
@@ -905,6 +917,7 @@ BuiltinTypes::BuiltinTypes()
     , falseType(arena->addType(Type{SingletonType{BooleanSingleton{false}}, /*persistent*/ true}))
     , anyType(arena->addType(Type{AnyType{}, /*persistent*/ true}))
     , unknownType(arena->addType(Type{UnknownType{}, /*persistent*/ true}))
+    , weakUnknownType(arena->addType(Type{UnknownType{}, /*persistent*/ true}))
     , neverType(arena->addType(Type{NeverType{}, /*persistent*/ true}))
     , errorType(arena->addType(Type{ErrorType{}, /*persistent*/ true}))
     , noRefineType(arena->addType(Type{NoRefineType{}, /*persistent*/ true}))
