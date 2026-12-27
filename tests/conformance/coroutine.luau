@@ -411,4 +411,32 @@ do
   assert(result == "cannot resume dead coroutine")
 end
 
+-- a finished coroutine stays dead when its results are too many to resume with
+do
+  local calls = 0
+  local function last()
+    calls += 1
+  end
+  local function many(n, ...)
+    if n == 0 then
+      return ...
+    end
+    return many(n - 1, last, ...)
+  end
+
+  local co = coroutine.create(function() return many(7999) end)
+  local status, result = pcall(coroutine.resume, co)
+  assert(status == false)
+  assert(string.find(result, "too many results to resume"))
+  assert(coroutine.status(co) == "dead")
+  local resumed, message = coroutine.resume(co)
+  assert(resumed == false and message == "cannot resume dead coroutine")
+
+  local wrapped = coroutine.wrap(function() return many(8000) end)
+  assert(pcall(wrapped) == false)
+  local status, result = pcall(wrapped)
+  assert(status == false and string.find(result, "cannot resume dead coroutine"))
+  assert(calls == 0)
+end
+
 return 'OK'
