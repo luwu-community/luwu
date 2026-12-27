@@ -13783,10 +13783,12 @@ TEST_CASE_FIXTURE(Fixture, "glob_destructuring_mistakes_get_one_error")
 {
     ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
 
-    const char* alone = "'*' has to be the only thing in its pattern: '.{ * }'";
-    matchOnlyDestructuringError(*this, "local .{ *, a } = t", alone);
-    matchOnlyDestructuringError(*this, "local .{ a, * } = t", alone);
-    matchOnlyDestructuringError(*this, "local .{ *, * } = t", alone);
+    matchOnlyDestructuringError(*this, "local .{ *, * } = t", "A pattern can have only one '*'");
+    matchOnlyDestructuringError(*this, "local .{ *, a, * } = t", "A pattern can have only one '*'");
+    matchOnlyDestructuringError(*this, "local .(*, *) = t", "A pattern can have only one '*'");
+    const char* last = "Move '*' to the end of the pattern: it stands for the values after the ones you name";
+    matchOnlyDestructuringError(*this, "local .(*, a) = t", last);
+    matchOnlyDestructuringError(*this, "local .[a, *, b] = t", last);
     matchOnlyDestructuringError(*this, "type .{ * } = module", "A type destructuring needs the names of the types to read: 'type .{A, B} = module'");
 }
 

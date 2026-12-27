@@ -5373,6 +5373,7 @@ TEST_CASE("Collections")
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuDestructuring, true},
     };
 
     runConformance("collections.luwu");
