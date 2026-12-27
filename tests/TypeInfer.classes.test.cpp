@@ -10055,8 +10055,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_type_is_an_option")
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
-    CHECK_EQ(toString(requireType("listtype")), "Some<unknown> | none");
-    CHECK_EQ(toString(requireType("queuetype")), "Some<unknown> | none");
+    CHECK_EQ(toString(requireType("listtype")), "Option<unknown>");
+    CHECK_EQ(toString(requireType("queuetype")), "Option<unknown>");
 }
 
 // Luwu try expressions: options and results are global classes, and an empty option is `none`, which gets `get` and
@@ -11679,6 +11679,75 @@ TEST_CASE_FIXTURE(ClassesFixture, "reflected_operators_are_typed_without_cascade
 {
     const char* before = "class V(public x: number)\n    public function __rmul(self, other: number): V\n        return V(other * self.x)\n    end\nend\n";
     checkTypewriting(*this, before, "local scaled = 3 * V(2)", "\nlocal unrelated = 1\nprint(unrelated)\n");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "some_or_none_prints_as_option")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        class Shelf<T>
+            public item: Option<T>
+        end
+        local function read(shelf: Shelf<string>, flag: boolean, extra: Option<string> | number, two: Some<string> | Some<number> | none)
+            local field = shelf.item
+            local inferred = if flag then Some(1) else None
+            return field, inferred, extra, two
+        end
+        local function maybe(value: Option<string>?)
+            return value
+        end
+        local function only(value: Some<string>)
+            return value
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    const FunctionType* read = get<FunctionType>(requireType("read"));
+    REQUIRE(read);
+    const std::vector<TypeId> returned = flatten(read->retTypes).first;
+    REQUIRE_EQ(4, returned.size());
+    CHECK_EQ("Option<string>", toString(returned[0]));
+    CHECK_EQ("Option<number>", toString(returned[1]));
+    CHECK_EQ("Option<string> | number", toString(returned[2]));
+    // the `none` could belong to either `Some`
+    CHECK_EQ("Some<number> | Some<string> | none", toString(returned[3]));
+
+    CHECK_EQ("(Option<string>?) -> Option<string>?", toString(requireType("maybe")));
+    CHECK_EQ("(Some<string>) -> Some<string>", toString(requireType("only")));
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "a_module_s_own_some_does_not_print_as_option")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+    };
+
+    CheckResult result = check(R"(
+        class Some<T>
+            public value: T
+        end
+        local function read(value: Some<string> | none)
+            return value
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("(Some<string> | none) -> Some<string> | none", toString(requireType("read")));
 }
 
 TEST_SUITE_END();

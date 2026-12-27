@@ -538,6 +538,13 @@ static bool intersectionRendersWithMultipleParts(TypeId ty)
     return visibleCount > 1;
 }
 
+// Luwu Try Expressions: whether `ty` is an object of the builtin class `Some`. A module can declare a `Some` too.
+static bool isBuiltinSome(TypeId ty)
+{
+    const ExternType* etv = get<ExternType>(follow(ty));
+    return etv && etv->name == "Some" && etv->instantiatedTypeParams.size() == 1 && etv->definitionModuleName.rfind("@luau", 0) == 0;
+}
+
 // True when `ty` will short-circuit to a bare alias name (see the name checks at the top of the
 // UnionType/IntersectionType/FunctionType operator() overloads below) rather than being expanded
 // structurally. Callers use this to skip adding disambiguating parens around an element that will
@@ -1657,6 +1664,18 @@ struct TypeStringifier
         for (TypeId option : uv.options)
             collectOptions(collectOptions, option);
 
+        // Luwu Try Expressions: `Some<T> | none` prints as `Option<T>` even when no annotation named it. Two `Some` members
+        // print as they are because the `none` could belong to either. A `where` clause that defines an alias prints the
+        // members (`type Option<T> = Some<T> | none`).
+        const bool definesAlias = state.suppressNameFor == ty && !state.collectingAliasRefs;
+        std::optional<TypeId> some;
+        const auto none = std::find_if(elements.begin(), elements.end(), isNone);
+        if (!state.exhaustive && !definesAlias && none != elements.end() && std::count_if(elements.begin(), elements.end(), isBuiltinSome) == 1)
+        {
+            elements.erase(none);
+            some = *std::find_if(elements.begin(), elements.end(), isBuiltinSome);
+        }
+
         for (TypeId el : elements)
         {
             if (state.opts.useQuestionMarks && isNil(el))
@@ -1678,7 +1697,14 @@ struct TypeStringifier
             if (needParens)
                 state.emit("(");
 
-            stringify(el);
+            if (el == some)
+            {
+                state.emitAndRecordSpan("Option", ty);
+                const ExternType* etv = get<ExternType>(follow(el));
+                stringify(etv->instantiatedTypeParams, etv->instantiatedTypePackParams);
+            }
+            else
+                stringify(el);
 
             if (needParens)
                 state.emit(")");
