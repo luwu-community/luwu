@@ -1045,7 +1045,7 @@ static bool appendPlainValue(FastFormatBuffer& out, const TValue* value)
     case LUA_TNIL:
         return out.append("nil", 3);
     case LUA_TSYMNONE:
-        return out.append("none", 4);
+        return out.append("None", 4);
     case LUA_TBOOLEAN:
         return bvalue(value) ? out.append("true", 4) : out.append("false", 5);
     case LUA_TNUMBER:
