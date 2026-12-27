@@ -933,6 +933,7 @@ AstStatBlock* Parser::parseChunk()
         expectAndConsumeFail(Lexeme::Eof, nullptr);
 
     reportValuelessExports(result);
+    reportExportedClassNames();
 
     if (traitsEnabled())
         checkTraitsDeclaredBeforeUse(result);
@@ -2134,6 +2135,7 @@ AstStatFunction* Parser::parseFunctionStat(const AstArray<AstAttr*>& attributes,
     {
         expr = reportLValueError(expr);
     }
+    recordAssignment(expr);
 
     matchRecoveryStopOnToken[Lexeme::ReservedEnd]++;
 
@@ -8344,11 +8346,19 @@ AstExprError* Parser::reportLValueError(AstExpr* expr)
     return reportExprError(expr->location, copy({expr}), "Assigned expression must be a variable or a field");
 }
 
+void Parser::recordAssignment(AstExpr* target)
+{
+    // Only a top-level local can be exported
+    if (AstExprLocal* local = target->as<AstExprLocal>(); local && local->local->functionDepth == 0)
+        localAssignments[local->local].push_back(local->location);
+}
+
 // varlist `=' explist
 AstStat* Parser::parseAssignment(AstExpr* initial)
 {
     if (!isExprLValue(initial))
         initial = reportLValueError(initial);
+    recordAssignment(initial);
 
     TempVector<AstExpr*> vars(scratchExpr);
     TempVector<Position> varsCommaPositions(scratchPosition);
@@ -8364,6 +8374,7 @@ AstStat* Parser::parseAssignment(AstExpr* initial)
 
         if (!isExprLValue(expr))
             expr = reportLValueError(expr);
+        recordAssignment(expr);
 
         vars.push_back(expr);
     }
@@ -8470,6 +8481,27 @@ void Parser::reportValuelessExports(AstStatBlock* root)
     }
 }
 
+// Luwu Export Values (rfcs/export-values.md): a class's name can't be assigned, so `export function` can't take it either.
+// The class may be declared below the function.
+void Parser::reportExportedClassNames()
+{
+    for (const Name& function : exportedFunctionNames)
+    {
+        AstStatClass** found = classesWithinModule.find(function.name);
+
+        // An exported class of the same name is already a duplicate export
+        if (!found || (*found)->exported)
+            continue;
+
+        report(
+            function.location,
+            "'%s' refers to a class and cannot be used as a variable name (defined on line %d)",
+            function.name.value,
+            (*found)->location.begin.line + 1
+        );
+    }
+}
+
 AstStat* Parser::parseExportValue(
     const Location& start,
     const Location& keywordLocation,
@@ -8552,6 +8584,7 @@ AstStat* Parser::parseExportValue(
         if (declared && *declared)
         {
             AstLocal* local = *declared;
+            const bool wasConst = local->isConst;
             AstStat* parsed = parseFunctionStat(attributes, cstAttrLists);
 
             // a function with no name is an error statement (functionNameIsMissing) and exports nothing
@@ -8564,6 +8597,19 @@ AstStat* Parser::parseExportValue(
 
             local->isExported = true;
             local->isConst = true;
+
+            // The assignments parsed while the local wasn't const yet. An already const local reported its own.
+            const std::vector<Location>* assigned = localAssignments.find(local);
+            if (assigned && !wasConst)
+            {
+                for (const Location& location : *assigned)
+                {
+                    // the function statement itself fills the local
+                    if (location != filled->name->location)
+                        report(location, "Variable '%s' is constant and may not be reassigned", local->name.value);
+                }
+            }
+
             return filled;
         }
 
@@ -8579,6 +8625,7 @@ AstStat* Parser::parseExportValue(
 
         func->name->isExported = true;
         func->name->isConst = true;
+        exportedFunctionNames.emplace_back(func->name->name, func->name->location);
         return func;
     };
 
@@ -8709,6 +8756,7 @@ AstStat* Parser::parseCompoundAssignment(AstExpr* initial, AstExprBinary::Op op)
     {
         initial = reportLValueError(initial);
     }
+    recordAssignment(initial);
 
     Position opPosition = lexer.current().location.begin;
     nextLexeme();

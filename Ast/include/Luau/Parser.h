@@ -462,6 +462,8 @@ private:
         size_t errorsBeforeDeclaration
     );
     void reportValuelessExports(AstStatBlock* root);
+    void reportExportedClassNames();
+    void recordAssignment(AstExpr* target);
     AstStat* parseExportValue(
         const Location& start,
         const Location& keywordLocation,
@@ -1063,6 +1065,12 @@ private:
         bool writtenAsLocal;
     };
     std::vector<ValuelessExport> valuelessExports;
+    // Luwu Export Values (rfcs/export-values.md): where each top-level local is assigned, so that an `export function`
+    // making one const can report the assignments parsed before it
+    DenseHashMap<AstLocal*, std::vector<Location>> localAssignments{nullptr};
+    // Luwu Export Values (rfcs/export-values.md): the names `export function` declared as new locals, checked against the
+    // module's classes once every class is known
+    std::vector<Name> exportedFunctionNames;
     // Set while parseLocal reads an export's declaration, which reports a missing value through valuelessExports
     bool parsingExport = false;
     bool hasModuleReturn = false;
