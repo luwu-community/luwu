@@ -1,6 +1,6 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 
-// Check that VM can be used without any other libraries
+// Check that VM can be used with only the bytecode and common libraries
 
 #include "lua.h"
 #include "lualib.h"
