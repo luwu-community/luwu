@@ -262,7 +262,7 @@ for _, words in { { "statci" }, { "public", "statci" }, { "private", "statci", "
     local err = result.error
     assert(class.isinstance(err, Error.InvalidValue), tostring(err))
     assert(class.isinstance(err.blame, Error.Blame.Misuse))
-    assert(err.context.value == "statci" and err.context.operation == "is")
+    assert(err.context.value == Some("statci") and err.context.operation == "is")
 end
 --- Asserts that asking `member` for both `a` and `b` is the caller's mistake
 local function expectcontradiction(member, a, b)
