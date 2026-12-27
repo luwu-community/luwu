@@ -1,0 +1,9 @@
+-- Declarations for the AstWalkCoverage corpus. The test parses `.d.luwu` files as definition files: with declaration
+-- syntax and without compiling them.
+
+declare global_value: number
+declare function global_function(x: number): string
+declare extern type Handle with
+    id: number
+    function close(self): ()
+end
