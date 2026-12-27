@@ -377,7 +377,7 @@ end
 
 assert(Furlongs.label() == "label" and Ruler.label() == "label" and Ruler().label() == "label")
 assert(not pcall(function()
-    return (Furlongs(1) :: any).label()
+    return Furlongs(1).label()
 end))
 
 -- A trait that adds a field to each value can't be implemented: the class statement raises
@@ -607,10 +607,10 @@ do
     assert(class.name(Points) == "Points" and class.name(Points(1)) == "Points")
     -- the constructor holds nothing and has no field to read or assign
     assert(not pcall(function()
-        return (Points :: any).count
+        return Points.count
     end))
     assert(not pcall(function()
-        (Points :: any).count = 1
+        Points.count = 1
         return true
     end))
     assert(class.of(Points(1)) == Points)
