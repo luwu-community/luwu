@@ -4493,7 +4493,8 @@ int luaR_builtinclasstostring(lua_State* L)
 {
     // the class value's metatable only calls it with that class
     LUAU_ASSERT(L->top > L->base && ttisclass(L->base));
-    lua_pushfstring(L, "builtin class %s", getstr(classvalue(L->base)->name));
+    const LuauClass* classdef = classvalue(L->base);
+    lua_pushfstring(L, "builtin %s %s", luaR_kindname(classdef), getstr(classdef->name));
     return 1;
 }
 
@@ -4635,6 +4636,10 @@ LuauClass* luaR_newnativetrait(lua_State* L, const char* name, const luaR_Native
 {
     LuauClass* trait = luaR_newnative(L, name, members, count, /* init= */ NULL, /* istrait= */ true, /* functions= */ NULL);
     trait->isbuiltin = true;
+
+    TValue print;
+    setclvalue(L, &print, luaR_newnativemethod(L, "__tostring", luaR_builtinclasstostring));
+    luaR_addvaluemetamethod(L, trait, luaS_newliteral(L, "__tostring"), &print, /* isprivate= */ false);
     return trait;
 }
 
