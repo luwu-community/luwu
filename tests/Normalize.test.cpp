@@ -769,6 +769,110 @@ TEST_CASE_FIXTURE(NormalizeFixture, "bare_negated_boolean")
     }
 }
 
+TEST_CASE_FIXTURE(NormalizeFixture, "negated_top_table_intersects_the_same_in_either_order")
+{
+    getFrontend();
+
+    TypeId notTable = arena.addType(NegationType{getBuiltins()->tableType});
+    TypeId stringArray = arena.addType(
+        TableType{TableType::Props{}, TableIndexer{getBuiltins()->numberType, getBuiltins()->stringType}, TypeLevel{}, TableState::Sealed}
+    );
+
+    auto intersection = [&](std::vector<TypeId> parts)
+    {
+        std::shared_ptr<const NormalizedType> norm = normalize(arena.addType(IntersectionType{std::move(parts)}));
+        REQUIRE(norm);
+        return toString(typeFromNormal(*norm));
+    };
+
+    CHECK("never" == intersection({stringArray, notTable}));
+    CHECK("never" == intersection({notTable, stringArray}));
+    CHECK("never" == intersection({arena.addType(IntersectionType{{notTable, stringArray}}), getBuiltins()->unknownType}));
+    CHECK("never" == intersection({getBuiltins()->unknownType, notTable, stringArray}));
+}
+
+TEST_CASE_FIXTURE(NormalizeFixture, "negated_top_table_keeps_a_named_extern_type_with_the_shape")
+{
+    createSomeExternTypes(getFrontend());
+    check("");
+
+    TypeId parent = getFrontend().globals.globalScope->lookupType("Parent")->type;
+    TypeId notTable = arena.addType(NegationType{getBuiltins()->tableType});
+    TypeId shape = arena.addType(
+        TableType{TableType::Props{{"extra", Property::rw(getBuiltins()->numberType)}}, std::nullopt, TypeLevel{}, TableState::Sealed}
+    );
+
+    std::vector<std::vector<TypeId>> orders = {
+        {parent, shape, notTable},
+        {shape, notTable, parent},
+        {notTable, shape, parent},
+        {notTable, parent, shape},
+    };
+
+    for (std::vector<TypeId>& parts : orders)
+    {
+        std::shared_ptr<const NormalizedType> norm = normalize(arena.addType(IntersectionType{parts}));
+        REQUIRE(norm);
+        CHECK(norm->tables.empty());
+        CHECK(!norm->externTypes.isNever());
+    }
+}
+
+TEST_CASE_FIXTURE(NormalizeFixture, "negated_top_table_keeps_the_extern_types_with_a_tested_property")
+{
+    getFrontend();
+
+    TypeId notTable = arena.addType(NegationType{getBuiltins()->tableType});
+    TypeId shape = arena.addType(
+        TableType{TableType::Props{{"name", Property::readonly(getBuiltins()->truthyType)}}, std::nullopt, TypeLevel{}, TableState::Sealed}
+    );
+
+    for (std::vector<TypeId> parts : {std::vector<TypeId>{notTable, shape}, std::vector<TypeId>{shape, notTable}})
+    {
+        std::shared_ptr<const NormalizedType> norm = normalize(arena.addType(IntersectionType{std::move(parts)}));
+        REQUIRE(norm);
+        CHECK(norm->tables.empty());
+        CHECK(!norm->externTypes.isNever());
+    }
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_property_test_on_a_value_that_is_not_a_table_leaves_it_inhabited")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        local function f(x: unknown)
+            if typeof(x) ~= "table" then
+                if (x :: any).name then
+                    local n: number = x
+                end
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+}
+
+TEST_CASE_FIXTURE(NormalizeFixture, "intersecting_with_a_no_op_type_keeps_the_generics")
+{
+    getFrontend();
+
+    TypeId generic = arena.addType(GenericType{"T", Polarity::Unknown});
+    std::vector<TypeId> noOps = {
+        arena.addType(NegationType{getBuiltins()->neverType}),
+        arena.addType(NegationType{getBuiltins()->anyType}),
+        arena.addType(NegationType{getBuiltins()->noRefineType}),
+        getBuiltins()->noRefineType,
+    };
+
+    for (TypeId noOp : noOps)
+    {
+        std::shared_ptr<const NormalizedType> norm = normalize(arena.addType(IntersectionType{{generic, noOp}}));
+        REQUIRE(norm);
+        CHECK("T" == toString(typeFromNormal(*norm)));
+    }
+}
+
 TEST_CASE_FIXTURE(Fixture, "higher_order_function_normalization")
 {
     check(R"(

@@ -1,0 +1,80 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- allow-file(doc-comment): test functions are named after the case they check
+print "testing that functions reading the call stack aren't inlined"
+
+-- debug.info and debug.traceback describe the frame of the calling function. Neither the compiler nor the runtime
+-- inliner may put such a function's body into its caller.
+
+local function where_am_i()
+    return (debug.info(1, "n"))
+end
+
+local info = debug.info
+
+local function through_function_alias()
+    return (info(1, "n"))
+end
+
+local library = debug
+
+local function through_library_alias()
+    return (library.info(1, "n"))
+end
+
+local function traced()
+    return (debug.traceback())
+end
+
+local trace = debug.traceback
+
+local function traced_through_alias()
+    return (trace())
+end
+
+-- Each function returns exactly one value and each result goes into a local first. The runtime inliner skips a function
+-- returning all of a call's values and a tail call.
+local function call_direct()
+    local result = where_am_i()
+    return result
+end
+
+local function call_function_alias()
+    local result = through_function_alias()
+    return result
+end
+
+local function call_library_alias()
+    local result = through_library_alias()
+    return result
+end
+
+local function call_traced()
+    local result = traced()
+    return result
+end
+
+local function call_traced_through_alias()
+    local result = traced_through_alias()
+    return result
+end
+
+class Stamp(label: string)
+    created_in: string = debug.info(1, "n")
+end
+
+local function stamp()
+    local made = Stamp("a")
+    return made.created_in
+end
+
+-- enough calls for the runtime inliner to rewrite each caller
+for _ = 1, 200 do
+    assert(call_direct() == "where_am_i")
+    assert(call_function_alias() == "through_function_alias")
+    assert(call_library_alias() == "through_library_alias")
+    assert(string.find(call_traced(), "function traced", 1, true))
+    assert(string.find(call_traced_through_alias(), "function traced_through_alias", 1, true))
+    assert(stamp() ~= "stamp")
+end
+
+return 'OK'
