@@ -10054,6 +10054,50 @@ end
 
     matchParseError("const c = 1\nexport function c() end", "Variable 'c' is constant and may not be reassigned");
 
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+
+    // the local is const for the whole module, so assignments above the export are errors too
+    for (const char* source : {
+             "local f\nlocal function set() f = 9 end\nexport function f() end",
+             "local f\nlocal function set() f += 9 end\nexport function f() end",
+             "local f\nlocal function set() local a; a, f = 1, 2 end\nexport function f() end",
+             "local f\nlocal function set() function f() end end\nexport function f() end",
+             "local f\nf = 9\nexport function f() end",
+             "local f\nexport function f() f = 9 end",
+         })
+    {
+        CAPTURE(std::string(source));
+        ParseResult reassigned = tryParse(source);
+        REQUIRE_EQ(1, reassigned.errors.size());
+        CHECK_EQ("Variable 'f' is constant and may not be reassigned", reassigned.errors[0].getMessage());
+    }
+
+    // neither a shadowing local nor a local that isn't exported becomes const
+    ParseResult shadowed = tryParse("local f\ndo local f; f = 1 end\nlocal g\ng = 2\nexport function f() end");
+    CHECK_EQ(0, shadowed.errors.size());
+
+    // a class's name can't be exported as a function, in either order
+    for (const auto& [source, line] : {
+             std::pair{"class K\nend\nexport function K() end", 1},
+             std::pair{"export function K() end\nclass K\nend", 2},
+         })
+    {
+        ParseResult replaced = tryParse(source);
+        REQUIRE_EQ(1, replaced.errors.size());
+        CHECK_EQ(
+            format("'K' refers to a class and cannot be used as a variable name (defined on line %d)", line), replaced.errors[0].getMessage()
+        );
+    }
+
+    // typing a longer name passes through `export function f` and `export function K`, which report the clash
+    checkTypewriting(
+        *this,
+        "local f\nlocal function set() f = nil end\nclass K\nend\n",
+        "export function fib() end\nexport function Kind() end\n",
+        "",
+        {"is constant and may not be reassigned", "refers to a class"}
+    );
+
     // One error each, and the code after still parses
     ParseResult result = tryParse(R"(
 export local x = 5
