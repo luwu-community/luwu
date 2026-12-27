@@ -1047,6 +1047,13 @@ UnionBuilder::UnionBuilder(NotNull<TypeArena> arena, NotNull<BuiltinTypes> built
 {
 }
 
+const std::vector<TypeId>* enumVariants(TypeId ty)
+{
+    const ExternType* type = get<ExternType>(follow(ty));
+    bool known = type && type->traitInfo && !type->traitInfo->variants.empty();
+    return known ? &type->traitInfo->variants : nullptr;
+}
+
 void UnionBuilder::add(TypeId ty)
 {
     ty = follow(ty);

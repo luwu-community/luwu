@@ -978,6 +978,9 @@ private:
         Location location;
         // a member type hides types only
         bool isType;
+        // The path a local's value is read from: `List.Node` for `const Node = List.Node`. The local and that class are
+        // the same thing.
+        std::string valuePath;
     };
     using Declarations = std::unordered_map<std::string, Declaration>;
 
@@ -989,6 +992,25 @@ private:
     LintContext& context;
     // the module's declarations and those of the bodies around the declaration being checked, innermost last
     std::vector<Declarations> visible{Declarations{}};
+    // the valuePath of each local declared by the module
+    std::unordered_map<const AstLocal*, std::string> localPaths;
+
+    // The path `expr` reads from a global: `List.Node`. Empty for any other expression.
+    std::string valuePath(const AstExpr* expr) const
+    {
+        if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
+            return global->name.value;
+
+        if (const AstExprLocal* local = expr->as<AstExprLocal>())
+        {
+            auto path = localPaths.find(local->local);
+            return path == localPaths.end() ? std::string{} : path->second;
+        }
+
+        const AstExprIndexName* index = expr->as<AstExprIndexName>();
+        const std::string outer = index ? valuePath(index->expr) : std::string{};
+        return outer.empty() ? outer : outer + "." + index->index.value;
+    }
 
     void declare(AstStat* stat)
     {
@@ -1001,8 +1023,13 @@ private:
             module.emplace(function->name->name.value, Declaration{"variable", function->name->location, /* isType= */ false});
         else if (AstStatLocal* locals = stat->as<AstStatLocal>())
         {
-            for (AstLocal* local : locals->vars)
-                module.emplace(local->name.value, Declaration{"variable", local->location, /* isType= */ false});
+            for (size_t i = 0; i < locals->vars.size; ++i)
+            {
+                AstLocal* local = locals->vars.data[i];
+                std::string path = i < locals->values.size ? valuePath(locals->values.data[i]) : std::string{};
+                localPaths[local] = path;
+                module.emplace(local->name.value, Declaration{"variable", local->location, /* isType= */ false, std::move(path)});
+            }
         }
     }
 
@@ -1028,6 +1055,10 @@ private:
             {
                 auto hidden = outer->find(name);
                 if (hidden == outer->end() || (!nested.classDecl && !hidden->second.isType))
+                    continue;
+
+                bool holdsNested = nested.classDecl && hidden->second.valuePath == nested.classDecl->name->name.value;
+                if (holdsNested)
                     continue;
 
                 emitWarning(
