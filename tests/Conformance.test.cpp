@@ -1730,6 +1730,162 @@ static int cxxthrow(lua_State* L)
 #endif
 }
 
+// Raises the value it is given with lua_raise
+static int raisevalue(lua_State* L)
+{
+    luaL_checkany(L, 1);
+    lua_settop(L, 1);
+    return lua_raise(L);
+}
+
+// Yields, then raises the value it is resumed with
+static int yieldthenraise(lua_State* L)
+{
+    return lua_yield(L, 0);
+}
+
+static int yieldthenraisecont(lua_State* L, int status)
+{
+    return lua_raise(L);
+}
+
+// Calls a function from C. The local's destructor has to run when the call raises an error
+static int destroyed = 0;
+
+static int callwithlocal(lua_State* L)
+{
+    struct Local
+    {
+        ~Local()
+        {
+            destroyed++;
+        }
+    } local;
+
+    lua_call(L, 0, 0);
+    return 0;
+}
+
+// Its destructor calls a Luau function while the C function leaves with an error
+struct CallsCleanup
+{
+    lua_State* L;
+
+    ~CallsCleanup()
+    {
+        lua_getglobal(L, "cleanup");
+        lua_call(L, 0, 0);
+    }
+};
+
+static int raisewithcleanup(lua_State* L)
+{
+    CallsCleanup cleanup{L};
+    lua_settop(L, 1);
+    return lua_raise(L);
+}
+
+// The error that's thrown replaces the one lua_raise was going to raise
+static int raisethenthrow(lua_State* L)
+{
+    lua_settop(L, 1);
+    int result = lua_raise(L);
+    luaL_errorL(L, "thrown after lua_raise");
+    return result;
+}
+
+// An object whose metamethods are all C functions that raise. The VM calls these without a way to yield
+static int raisingobject(lua_State* L)
+{
+    lua_newuserdata(L, 4);
+    lua_createtable(L, 0, 0);
+    for (const char* name : {"__index", "__newindex", "__namecall", "__call", "__add", "__sub", "__mul", "__div", "__idiv", "__mod", "__pow", "__unm",
+             "__len", "__concat", "__eq", "__lt", "__le", "__iter"})
+    {
+        lua_pushcfunction(L, raisevalue, name);
+        lua_setfield(L, -2, name);
+    }
+    lua_pushvalue(L, -1);
+    lua_insert(L, -3);
+    lua_setmetatable(L, -2);
+    lua_newuserdata(L, 4);
+    lua_pushvalue(L, -3);
+    lua_setmetatable(L, -2);
+    return 2;
+}
+
+static int destroyedcount(lua_State* L)
+{
+    lua_pushinteger(L, destroyed);
+    return 1;
+}
+
+TEST_CASE("RaiseByReturn")
+{
+    destroyed = 0;
+    runConformance(
+        "raise_by_return.luau",
+        [](lua_State* L)
+        {
+            lua_pushcfunction(L, raisevalue, "raisevalue");
+            lua_setglobal(L, "raisevalue");
+
+            lua_pushcclosurek(L, yieldthenraise, "yieldthenraise", 0, yieldthenraisecont);
+            lua_setglobal(L, "yieldthenraise");
+
+            lua_pushcfunction(L, raisingobject, "raisingobject");
+            lua_setglobal(L, "raisingobject");
+
+#if !LUA_USE_LONGJMP
+            lua_pushcfunction(L, callwithlocal, "callwithlocal");
+            lua_setglobal(L, "callwithlocal");
+
+            lua_pushcfunction(L, destroyedcount, "destroyedcount");
+            lua_setglobal(L, "destroyedcount");
+
+            lua_pushcfunction(L, raisewithcleanup, "raisewithcleanup");
+            lua_setglobal(L, "raisewithcleanup");
+
+            lua_pushcfunction(L, raisethenthrow, "raisethenthrow");
+            lua_setglobal(L, "raisethenthrow");
+#endif
+        }
+    );
+}
+
+// lua_pcall and lua_resume from the embedder's side
+TEST_CASE("RaiseByReturnFromEmbedder")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    for (int i = 0; i < 3; i++)
+    {
+        lua_pushcfunction(L, raisevalue, "raisevalue");
+        lua_pushinteger(L, 42);
+        CHECK(lua_pcall(L, 1, 1, 0) == LUA_ERRRUN);
+        CHECK(lua_tointeger(L, -1) == 42);
+        CHECK(lua_gettop(L) == 1);
+        CHECK(lua_status(L) == LUA_OK);
+        lua_pop(L, 1);
+    }
+
+    lua_State* co = lua_newthread(L);
+    lua_pushcfunction(co, raisevalue, "raisevalue");
+    lua_pushinteger(co, 7);
+    CHECK(lua_resume(co, L, 1) == LUA_ERRRUN);
+    CHECK(lua_status(co) == LUA_ERRRUN);
+    CHECK(lua_tointeger(co, -1) == 7);
+
+    lua_State* yielding = lua_newthread(L);
+    lua_pushcclosurek(yielding, yieldthenraise, "yieldthenraise", 0, yieldthenraisecont);
+    CHECK(lua_resume(yielding, L, 0) == LUA_YIELD);
+    lua_pushinteger(yielding, 9);
+    CHECK(lua_resume(yielding, L, 1) == LUA_ERRRUN);
+    CHECK(lua_tointeger(yielding, -1) == 9);
+}
+
 TEST_CASE("PCall")
 {
     runConformance(
