@@ -48,6 +48,10 @@ std::vector<TypeId> copiedPendingExpansions(const Substitution& substitution);
 // (`List<T>` inside `List<T>`), so the instantiation is the type itself
 bool isIdentityInstantiation(const TypeFun& typeFun, const std::vector<TypeId>& typeArguments, const std::vector<TypePackId>& packArguments);
 
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): whether `typeFun` is a generic nominal's own declaration, and
+// not an alias of one of its instantiations (`type Wrap<T> = Box<T?>`)
+bool isNominalDeclaration(const TypeFun& typeFun);
+
 // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): `genericTemplate` instantiated with `typeArguments`. Its members are built from the
 // template's on first read (ExternType::props); its metatable and implemented traits are substituted here, and the
 // alias references that copied without expanding are added to `copiedReferences` for the caller to expand.

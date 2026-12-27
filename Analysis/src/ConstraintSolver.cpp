@@ -1471,7 +1471,8 @@ bool ConstraintSolver::tryDispatch(const TypeAliasExpansionConstraint& c, NotNul
     // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): an instantiation of a generic class is its template plus these arguments. Its members
     // are built on first read, so nothing here copies them or waits for the template's to be solved: a read of a member
     // the template hasn't finished waits for that member alone (see lookupTableProp).
-    if (FFlag::LuwuGenericNominals && get<ExternType>(follow(tf->type)))
+    // An alias of an instantiation (`type Wrap<T> = Box<T?>`) isn't a template. Its parameters are substituted below.
+    if (FFlag::LuwuGenericNominals && isNominalDeclaration(*tf))
     {
         std::vector<TypeId> copiedReferences;
         TypeId instantiation = instantiateGenericNominal(arena, tf->type, typeArguments, packArguments, copiedReferences);

@@ -9085,4 +9085,32 @@ local _record: Box<Cat> | Box<Dog> = Box({ kind = "cat", name = "Rex" })
     CHECK(lines == std::set<unsigned>{8, 9, 10});
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "alias_of_a_generic_class_keeps_its_type_arguments")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    auto result = check(R"(
+class Box<T>(public const value: T)
+end
+class Pair<A, B>(public const first: A, public const second: B)
+end
+type Wrap<T> = Box<T?>
+type OrNumber<T> = Box<T | number>
+type Many<T> = Box<{ T }>
+type Swap<A, B> = Pair<B, A>
+
+local function read(wrap: Wrap<string>, either: OrNumber<string>, many: Many<string>, swapped: Swap<string, number>)
+    return wrap.value, either.value, many.value, swapped.first
+end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    const FunctionType* read = get<FunctionType>(requireType("read"));
+    REQUIRE(read);
+    CHECK_EQ("string?, number | string, {string}, number", toString(read->retTypes));
+}
+
 TEST_SUITE_END();
