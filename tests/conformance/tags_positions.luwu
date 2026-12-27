@@ -88,4 +88,35 @@ const _, constructor_read = pcall(function()
 end)
 assert(string.find(tostring(constructor_read), "Can't read 'value' of 'Some' itself", 1, true))
 
+-- `.{ * }` raises an error that lists the tag's field, and a tag class's members that the code may read
+const _, glob = pcall(function()
+    const .{ * } = Some(items)
+end)
+assert(string.find(tostring(glob), "const .{ value } = Some(items)", 1, true), tostring(glob))
+
+tag class Celsius(degrees: number)
+    function warm(self): boolean
+        return self.degrees > 20
+    end
+end
+const _, class_glob = pcall(function()
+    const .{ * } = Celsius(3)
+end)
+assert(string.find(tostring(class_glob), "const .{ degrees, warm } = Celsius(3)", 1, true), tostring(class_glob))
+
+tag class Sealed(private secret: number)
+    public function reveal(self): number
+        return self.secret
+    end
+end
+const _, private_glob = pcall(function()
+    const .{ * } = Sealed(3)
+end)
+assert(string.find(tostring(private_glob), "const .{ reveal } = Sealed(3)", 1, true), tostring(private_glob))
+
+const _, constructor_glob = pcall(function()
+    const .{ * } = Some
+end)
+assert(string.find(tostring(constructor_glob), "has no values to bring into scope", 1, true), tostring(constructor_glob))
+
 return "OK"

@@ -2776,7 +2776,9 @@ AstStat* Parser::parseFor()
 
         std::vector<AstStat*> fields;
         AstArray<AstDestructurePattern*> destructure{nullptr, 0};
-        AstArray<AstLocal*> vars = pushLoopLocals(Location(start, matchDo.location), values, names, patterns, fields, destructure);
+        // What a `.{ * }` error writes again: up to the `do`, or up to the values when a `when` or an error follows them
+        Location header(start, lexer.current().type == Lexeme::ReservedDo ? lexer.current().location : lexer.previousLocation());
+        AstArray<AstLocal*> vars = pushLoopLocals(header, values, names, patterns, fields, destructure);
 
         // Luwu If Local (rfcs/control-flow/if-local.md): `for _, v in t when v.ok do`; a failing chain skips the element
         Location whenLocation;
@@ -4104,7 +4106,10 @@ void Parser::parseDestructurePattern(DestructureTarget& target)
             nextLexeme();
 
             bool alone = target.fields.empty() && !starReported && lexer.current().type == '}';
-            if (alone)
+            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
+            if (parsingPattern && !starReported)
+                report(star, "Name the fields to read: a pattern after 'is' can't use '*'");
+            else if (alone)
                 target.starLocation = star;
             else if (!starReported)
                 report(star, "'*' has to be the only thing in its pattern: '.{ * }'");
@@ -14955,7 +14960,7 @@ AstExpr* Parser::parseTableComprehension(const Location& start, const MatchLexem
             clause.values = copy(values);
 
             bindTable(clause.forLocation);
-            clause.vars = pushLoopLocals(names, patterns, clause.fields, clause.destructure);
+            clause.vars = pushLoopLocals(Location(clause.forLocation, lexer.previousLocation()), values, names, patterns, clause.fields, clause.destructure);
 
             if (options.storeCstData)
                 clause.cst =

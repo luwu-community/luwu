@@ -17612,6 +17612,16 @@ TEST_CASE_FIXTURE(Fixture, "positions_are_read_with_dot_numbers")
     CHECK(!spaced->positional);
 }
 
+TEST_CASE_FIXTURE(Fixture, "patterns_after_is_refuse_a_glob")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuDestructuring, true}, {FFlag::DebugLuwuMatchExpressions, true}};
+    std::string message = "Name the fields to read: a pattern after 'is' can't use '*'";
+
+    matchOnlyDestructuringError(*this, "if p is P { * } then end", message);
+    matchOnlyDestructuringError(*this, "if p is P { inner as .{ * } } then end", message);
+    matchOnlyDestructuringError(*this, "match p case is P { * } then print(p) else print(1) end", message);
+}
+
 TEST_CASE_FIXTURE(Fixture, "array_pattern_mistakes_get_one_error_that_names_the_fix")
 {
     ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};

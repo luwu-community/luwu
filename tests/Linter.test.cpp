@@ -5559,7 +5559,8 @@ TEST_CASE_FIXTURE(Fixture, "glob_destructuring_has_no_unused_local")
     LintResult result = lint(R"(
 local function f(t)
     local .{ * } = t
-    for _, .{ inner as .{ * } } in t do end
+    for _, .{ inner as .{ * } } in t do
+    end
 end
 f({})
 )");
