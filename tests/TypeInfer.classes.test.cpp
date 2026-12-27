@@ -9308,7 +9308,7 @@ end
 
     REQUIRE_EQ(result.errors.size(), 2);
     CHECK_EQ(result.errors[0].location.begin.line, 26);
-    CHECK_EQ(toString(result.errors[0]), "'column' requires 'title', which trait 'Layout' doesn't pass when it calls 'column'; make 'title' optional");
+    CHECK_EQ(toString(result.errors[0]), "'column' requires 'title' but trait 'Layout' doesn't pass it when calling 'column'; let 'title' be nil or give it a default");
     CHECK_EQ(result.errors[1].location.begin.line, 29);
     CHECK(get<TypeMismatch>(result.errors[1]));
 }
