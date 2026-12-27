@@ -467,12 +467,7 @@ class Progress(
         case is Self.Done then
             return nil
         case other then
-            const ctx = Error.Context {
-                functionname = "ProgressBar: passed step function",
-                argument = "f",
-                value = other
-            }
-            error(Error.UnexpectedType(ctx, "returned invalid result of invalid type"))
+            error(Error.InvalidType("the result of f", "Self.Increment or Self.Done", other))
         end
     end
 end
@@ -678,8 +673,8 @@ const function magic_header_location(path: Path): Result<HeaderLocation, FileNot
             const stringified = tostring(err)
             if stringified:contains("not found") then
                 const ctx = Error.Context {
-                    functionname = function_name,
-                    argument = "path",
+                    operation = function_name,
+                    subject = "path",
                     value = path,
                 }
                 return Err(FileNotFound(ctx, "file is missing"))
@@ -690,8 +685,8 @@ const function magic_header_location(path: Path): Result<HeaderLocation, FileNot
     const start, _ = bytes:find(header)
     return Ok(HeaderLocation(path, start)) if start
     const ctx = Error.Context {
-        functionname = function_name,
-        argument = "path",
+        operation = function_name,
+        subject = "path",
         value = path,
     }
     return Err(MagicHeaderNotFound(ctx, `file at {path} doesn't contain the magic header`))
