@@ -1938,6 +1938,70 @@ static bool namesSameNominal(const ExternType* a, const ExternType* b)
            a->instantiatedTypePackParams.size() == b->instantiatedTypePackParams.size();
 }
 
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): whether `ty` is a nominal with type arguments, a union with
+// one, or an alias that isn't expanded yet and could be either
+static bool mayNameGenericNominal(TypeId ty)
+{
+    ty = follow(ty);
+
+    if (const UnionType* options = get<UnionType>(ty))
+        return std::any_of(begin(options), end(options), mayNameGenericNominal);
+
+    const ExternType* nominal = get<ExternType>(ty);
+    return get<PendingExpansionType>(ty) || (nominal && !nominal->instantiatedTypeParams.empty());
+}
+
+void ConstraintSolver::expectArgumentCall(
+    const AstExprCall* call,
+    TypeId expectedType,
+    NotNull<DenseHashSet<const void*>> calleeGenerics
+)
+{
+    if (FFlag::LuwuGenericNominals && mayNameGenericNominal(expectedType) && !containsGeneric(expectedType, calleeGenerics))
+        expectedArgumentCalls[call] = expectedType;
+}
+
+std::optional<TypeId> ConstraintSolver::expectedTypeOfCall(const AstExprCall* call, std::optional<TypeId> written) const
+{
+    if (written || !call)
+        return written;
+
+    const TypeId* expected = expectedArgumentCalls.find(call);
+    return expected ? std::optional<TypeId>{*expected} : std::nullopt;
+}
+
+bool ConstraintSolver::blockOnExpectedNominal(TypeId expectedType, NotNull<const Constraint> constraint)
+{
+    expectedType = follow(expectedType);
+
+    if (get<PendingExpansionType>(expectedType))
+    {
+        block(expectedType, constraint);
+        return true;
+    }
+
+    bool blocked = false;
+
+    if (const UnionType* options = get<UnionType>(expectedType))
+    {
+        for (TypeId option : options)
+            blocked |= blockOnExpectedNominal(option, constraint);
+    }
+    else if (const ExternType* nominal = get<ExternType>(expectedType))
+    {
+        for (TypeId argument : nominal->instantiatedTypeParams)
+        {
+            if (get<PendingExpansionType>(follow(argument)))
+            {
+                block(argument, constraint);
+                blocked = true;
+            }
+        }
+    }
+
+    return blocked;
+}
+
 // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): whether `sub` fits in `super` for patchUnconstrainedGenericsFromExpectedType. A table
 // literal's type is unsealed and its fields are read-write, which subtyping compares invariantly: `{ kind = "NotFound" }`
 // would not fit `{ kind: "NotFound" | "Denied" }`. Nothing else refers to a fresh literal, so its fields are compared as
@@ -2217,6 +2281,12 @@ bool ConstraintSolver::tryDispatch(const FunctionCallConstraint& c, NotNull<cons
             return block(*finder.found, constraint);
     }
 
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): whether an argument fits the expected type argument can't
+    // be told from an alias that isn't expanded
+    const std::optional<TypeId> expectedType = expectedTypeOfCall(c.callSite, c.expectedType);
+    if (FFlag::LuwuGenericNominals && !force && expectedType && blockOnExpectedNominal(*expectedType, constraint))
+        return false;
+
     auto collapse = [](const auto* t) -> std::optional<TypeId>
     {
         auto it = begin(t);
@@ -2381,8 +2451,8 @@ bool ConstraintSolver::tryDispatch(const FunctionCallConstraint& c, NotNull<cons
     for (TypePackId freeTp : u2.newFreshTypePacks)
         trackInteriorFreeTypePack(constraint->scope, freeTp);
 
-    if (FFlag::LuwuGenericNominals && c.expectedType)
-        patchUnconstrainedGenericsFromExpectedType(overloadToUse, follow(*c.expectedType), u2.genericSubstitutions, subtyping, constraint->scope);
+    if (FFlag::LuwuGenericNominals && expectedType)
+        patchUnconstrainedGenericsFromExpectedType(overloadToUse, follow(*expectedType), u2.genericSubstitutions, subtyping, constraint->scope);
 
     if (FFlag::LuwuGenericNominals)
         patchUnconstrainedGenericsFromDefaults(overloadToUse, constraint->scope, u2.genericSubstitutions);
@@ -2570,8 +2640,16 @@ bool ConstraintSolver::tryDispatch(const FunctionCheckConstraint& c, NotNull<con
     if (isBlocked(fn))
         return block(fn, constraint);
 
-    if (isBlocked(argsPack))
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the argument pack of `f(Box(1))` is the unsolved result of
+    // `Box(1)`. That call still takes the parameter's type.
+    const bool onlyArgumentIsCall =
+        FFlag::LuwuGenericNominals && c.callSite->args.size == 1 && unwrapGroup(c.callSite->args.data[0])->is<AstExprCall>();
+    if (isBlocked(argsPack) && !onlyArgumentIsCall)
         return true;
+
+    const std::optional<TypeId> expectedType = expectedTypeOfCall(c.callSite, c.expectedType);
+    if (FFlag::LuwuGenericNominals && !force && expectedType && blockOnExpectedNominal(*expectedType, constraint))
+        return false;
 
     if (!FFlag::LuauRelaxConstraintOrderingForFunctionCheck)
     {
@@ -2646,8 +2724,8 @@ bool ConstraintSolver::tryDispatch(const FunctionCheckConstraint& c, NotNull<con
     // the annotation. A nominal's type parameters are invariant, so there is no recovering from that
     // afterwards; the writer's only workaround is to restate the annotation on a temporary.
     DenseHashMap<TypeId, TypeId> nominalBindings{nullptr};
-    if (FFlag::LuwuGenericNominals && c.expectedType)
-        collectNominalGenericBindings(ftv, follow(*c.expectedType), nominalBindings);
+    if (FFlag::LuwuGenericNominals && expectedType)
+        collectNominalGenericBindings(ftv, follow(*expectedType), nominalBindings);
 
     for (auto generic : ftv->generics)
     {
@@ -2686,8 +2764,16 @@ bool ConstraintSolver::tryDispatch(const FunctionCheckConstraint& c, NotNull<con
             : flatten(ftv->argTypes).first;
     const std::vector<TypeId> argPackHead = flatten(argsPack).first;
 
-    for (size_t i = 0; i < c.callSite->args.size && i + expectedArgOffset < expectedArgs.size() && i + typeOffset < argPackHead.size(); ++i)
+    for (size_t i = 0; i < c.callSite->args.size && i + expectedArgOffset < expectedArgs.size(); ++i)
     {
+        AstExpr* expr = unwrapGroup(c.callSite->args.data[i]);
+
+        // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the values of a call written as the last argument are
+        // the pack's tail and aren't in the head. That call still takes the parameter's type.
+        const AstExprCall* tailCall = i + typeOffset >= argPackHead.size() ? expr->as<AstExprCall>() : nullptr;
+        if (i + typeOffset >= argPackHead.size() && !tailCall)
+            break;
+
         TypeId expectedArgTy = follow(expectedArgs[i + expectedArgOffset]);
 
         // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): a parameter whose type is one of the nominal's generics has a real expected type
@@ -2695,8 +2781,24 @@ bool ConstraintSolver::tryDispatch(const FunctionCheckConstraint& c, NotNull<con
         // than the bare generic, so a literal argument is checked against it instead of widening.
         if (TypeId* bound = nominalBindings.find(expectedArgTy))
             expectedArgTy = follow(*bound);
+        // The same goes for a parameter that has the generic inside its type, like `next: Node<T>?`
+        else if (!nominalBindings.empty() && containsGeneric(expectedArgTy, NotNull{&genericTypesAndPacks}))
+        {
+            DenseHashMap<TypePackId, TypePackId> noPacks{nullptr};
+            Replacer replacer{arena, NotNull{&nominalBindings}, NotNull{&noPacks}};
+            if (std::optional<TypeId> replaced = replacer.substitute(expectedArgTy))
+            {
+                expectedArgTy = follow(*replaced);
+                InstantiationQueuer queuer{constraint->scope, constraint->location, this};
+                queuer.run(expectedArgTy);
+            }
+        }
 
-        AstExpr* expr = unwrapGroup(c.callSite->args.data[i]);
+        if (tailCall)
+        {
+            expectArgumentCall(tailCall, expectedArgTy, NotNull{&genericTypesAndPacks});
+            break;
+        }
 
         // Luwu literal types: an argument for a `literal<B>` parameter is given its literal type, which also solves a generic
         // `literal<S>` to it

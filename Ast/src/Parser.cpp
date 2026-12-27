@@ -15745,9 +15745,15 @@ AstExpr* Parser::withField(AstLocal* local, const DestructureTarget& target, siz
     if (target.positional || target.array || field.keyIsPosition)
     {
         double position = double(i + 1);
+        // The location of a position that isn't written in the source is empty
+        Location positionLocation{location.end, 0};
         if (AstExprConstantNumber* number = field.keyExpr ? field.keyExpr->as<AstExprConstantNumber>() : nullptr)
+        {
             position = number->value;
-        AstExprIndexExpr* element = allocator.alloc<AstExprIndexExpr>(location, object, allocator.alloc<AstExprConstantNumber>(location, position));
+            positionLocation = number->location;
+        }
+        AstExpr* index = allocator.alloc<AstExprConstantNumber>(positionLocation, position);
+        AstExprIndexExpr* element = allocator.alloc<AstExprIndexExpr>(location, object, index);
         element->positional = !target.array;
         read = element;
     }

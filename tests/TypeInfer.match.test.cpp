@@ -1890,6 +1890,38 @@ TEST_CASE_FIXTURE(ClassesFixture, "typing_tested_bindings")
 }
 
 
+// Luwu Tags (rfcs/tags.md): a pattern can test a tag's value without binding it. The position it reads isn't written in
+// the source and isn't checked against `.0`.
+TEST_CASE_FIXTURE(BuiltinsFixture, "patterns_test_the_value_of_a_tag")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    CheckResult result = check(R"(
+        tag Top(v: number | string)
+        tag Other
+        local function text(value: Top | Other): boolean
+            return value is Top(is "x")
+        end
+        local function kind(value: Top | Other): string
+            return match value
+                case is Top(is 5) then "five"
+                case is Top(is string) then "string"
+                else "other"
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 // Luwu Tags (rfcs/tags.md): `is` narrows to the tags a declaration makes. A failed one rules them out, unless the tag is
 // declared in a function: the value can be another call's tag.
 TEST_CASE_FIXTURE(BuiltinsFixture, "patterns_narrow_tags")
