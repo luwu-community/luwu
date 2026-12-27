@@ -1,5 +1,6 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Common.h"
+#include "Luau/FlagPresets.h"
 
 #include "Luau/CodeGenCommon.h"
 
@@ -337,6 +338,13 @@ static void setFastFlags(const std::vector<doctest::String>& flags)
                     flag->value = view == "true";
             }
 
+            continue;
+        }
+
+        // Luwu: a preset's name turns on its flags, as in the command line tools
+        if (Luau::FlagPreset preset; Luau::flagPresetFromName(flag.c_str(), preset))
+        {
+            Luau::setFlagPreset(preset);
             continue;
         }
 
