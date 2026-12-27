@@ -622,6 +622,133 @@ print(label, error, Shape.Helper())
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+// Luwu Enums (rfcs/nested-declarations.md): a check that rules out variants of an enum leaves the union of the others
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_failed_check_leaves_the_other_variants")
+{
+    ScopedFastFlag exportFlags[]{{FFlag::LuauExportValueSyntax, true}, {FFlag::LuauExportValueTypecheck, true}};
+
+    const std::string shape = R"(
+export enum Shape
+    function describe(self): string
+        return "shape"
+    end
+
+    class Circle
+        radius: number
+    end
+
+    class Square
+        side: number
+    end
+
+    enum Polygon
+        class Triangle
+            base: number
+        end
+
+        class Hexagon
+            side: number
+        end
+    end
+end
+)";
+
+    const std::string uses = R"(
+function left_over(shape: Shape): number
+    if class.isinstance(shape, Shape.Circle) then
+        return shape.radius
+    elseif class.isinstance(shape, Shape.Polygon.Triangle) then
+        return shape.base
+    end
+
+    print(shape:describe())
+    local rest: Shape.Square | Shape.Polygon.Hexagon = shape
+    return rest.side + shape.side
+end
+
+function every_variant(shape: Shape): number
+    if class.isinstance(shape, Shape.Circle) then
+        return 1
+    elseif class.isinstance(shape, Shape.Square) then
+        return 2
+    elseif class.implements(shape, Shape.Polygon) then
+        return 3
+    end
+
+    local none_left: never = shape
+    return none_left
+end
+
+function in_a_field(holder: { shape: Shape? }): number
+    if not holder.shape or class.implements(holder.shape, Shape.Polygon) or class.isinstance(holder.shape, Shape.Circle) then
+        return 0
+    end
+    return holder.shape.side
+end
+
+function joined(shape: Shape): { Shape }
+    if class.isinstance(shape, Shape.Circle) then
+        print(shape.radius)
+    end
+    return { shape }
+end
+
+function as_union(shapes: { Shape }): { Shape.Circle | Shape.Square | Shape.Polygon }
+    return shapes
+end
+)";
+
+    LUAU_REQUIRE_NO_ERRORS(check(shape + uses));
+
+    // the variants of an enum from another module
+    fileResolver.source["game/Shape"] = shape;
+    fileResolver.source["game/Uses"] = "local shapes = require(game.Shape)\nlocal Shape = shapes.Shape\ntype Shape = shapes.Shape\n" + std::string(R"(
+function left_over(shape: Shape): number
+    if class.isinstance(shape, Shape.Circle) then
+        return shape.radius
+    elseif class.implements(shape, Shape.Polygon) then
+        return 0
+    end
+    return shape.side
+end
+)");
+    LUAU_REQUIRE_NO_ERRORS(getFrontend().check("game/Uses"));
+}
+
+// Luwu Enums (rfcs/nested-declarations.md): any class can implement a variant trait. A check for one of those classes doesn't
+// rule the trait out.
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_failed_check_keeps_an_open_variant")
+{
+    CheckResult result = check(R"(
+enum Shape
+    class Circle
+        radius: number
+    end
+
+    trait Custom
+        expect size: number
+    end
+end
+
+class Blob implements Shape.Custom
+    size: number
+end
+
+function check_blob(shape: Shape): number
+    if class.isinstance(shape, Shape.Circle) or class.isinstance(shape, Blob) then
+        return 0
+    end
+
+    local none_left: never = shape
+    return shape.size
+end
+    )");
+
+    // only `none_left` is wrong
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 20);
+}
+
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "only_variants_implement_an_enum")
 {
     CheckResult result = check(R"(

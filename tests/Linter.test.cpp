@@ -6182,6 +6182,30 @@ return Component("submit", 1)
     CHECK(warningsWithCode(result, LintWarning::Code_ExtraArguments).empty());
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a local that holds the nested class names the same thing
+TEST_CASE_FIXTURE(BuiltinsFixture, "NestedShadowAcceptsALocalHoldingTheNestedClass")
+{
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    LintResult result = lint(R"(
+class List
+    class Node
+        class Deep end
+    end
+    class Other end
+end
+local L = List
+local Node = L.Node
+local Deep = Node.Deep
+local Other = List.Node
+)");
+
+    // `Other` holds another class
+    std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_NestedShadow);
+    REQUIRE_EQ(found.size(), 1);
+    CHECK_EQ(found[0].location.begin.line, 5);
+}
+
 // Luwu Nested Declarations (rfcs/nested-declarations.md)
 TEST_CASE_FIXTURE(BuiltinsFixture, "NestedShadowFlagsHiddenNames")
 {

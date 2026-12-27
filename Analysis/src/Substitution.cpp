@@ -362,6 +362,8 @@ void Tarjan::visitChildren(TypeId ty, int index)
 
         if (etv->traitInfo)
         {
+            for (TypeId variant : etv->traitInfo->variants)
+                visitChild(variant);
             if (etv->traitInfo->selfMarker)
                 visitChild(*etv->traitInfo->selfMarker);
             for (const auto& [_, field] : etv->traitInfo->selfFieldTemplates)
@@ -1055,6 +1057,8 @@ void Substitution::replaceChildren(TypeId ty)
 
         if (etv->traitInfo)
         {
+            for (TypeId& variant : etv->traitInfo->variants)
+                variant = replace(variant);
             if (etv->traitInfo->selfMarker)
                 etv->traitInfo->selfMarker = replace(*etv->traitInfo->selfMarker);
             for (auto& [_, field] : etv->traitInfo->selfFieldTemplates)
