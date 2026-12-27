@@ -141,6 +141,39 @@ void gatherFunctionsIn(AstNode* root, std::vector<AstExprFunction*>& functions)
     walk.run(root);
 }
 
+// Records the functions declared as `function name()`, whose name is a global
+struct GlobalFunctions
+{
+    static constexpr const char* kName = "GlobalFunctions";
+
+    using Handles = NodeKinds<AstStatFunction>;
+    using Ignores =
+        Concat<NodeKinds<AstExprGlobal, AstExprFunction, AstStatClass, AstStatTypeFunction>, Without<OrdinaryNodeKinds, AstStatFunction>>;
+
+    DenseHashSet<AstExprFunction*>& globalFunctions;
+
+    explicit GlobalFunctions(DenseHashSet<AstExprFunction*>& globalFunctions)
+        : globalFunctions(globalFunctions)
+    {
+    }
+
+    void enter(AstStatFunction* node, WalkContext& context)
+    {
+        if (node->name->is<AstExprGlobal>())
+            globalFunctions.insert(node->func);
+    }
+
+    // Only a function statement declares a global function. Every one is classified.
+    void fallback(AstNode* node, WalkContext& context, bool entering) {}
+};
+
+LUWU_REGISTER_FACT(GlobalFunctions);
+
+std::unique_ptr<ErasedFact> makeGlobalFunctionsFact(DenseHashSet<AstExprFunction*>& globalFunctions)
+{
+    return std::make_unique<ErasedFactOf<GlobalFunctions>>(globalFunctions);
+}
+
 // Records whether the code reads `getfenv` or `setfenv`
 struct FenvUses
 {
