@@ -17,9 +17,8 @@ the garbage collector. `lbigint` therefore puts every heap integer allocated by 
 
 ## Add
 
-Same long addition algorithm everyone is taught in school (add column-by-column, carry overflows to next and keep going), but on `uint64_t`
-'limbs'. After figuring out the max size between the two numbers, we can just do the same right to left column wise addition but with limbs, using
-the overflow to determine carries. Fairly straightforward (enough) algorithm
+`AddAbs` is the long addition everyone is taught in school, applied to limbs instead of decimal digits. The loop adds the numbers limb by limb
+from right to left for as many limbs as the longer number has. When adding two limbs overflows, a carry of 1 goes into the next limb.
 
 When the signs differ, `Add` subtracts the smaller absolute value from the larger one and returns the sign of the larger one.
 
