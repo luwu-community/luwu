@@ -1,5 +1,6 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/MismatchExplanation.h"
+#include "Luau/IntegerModes.h"
 
 #include "Luau/Error.h"
 #include "Luau/MismatchWording.h"
@@ -2562,6 +2563,19 @@ static std::optional<BuiltinInWords> builtinInWords(TypeId ty)
         std::string words = "the builtin " + quoted(name);
         return BuiltinInWords{std::move(name), std::move(words)};
     };
+
+    // Luwu Integers (rfcs/integers.md): a mode is called an integer of that mode because `i32` alone doesn't say integer
+    if (std::optional<IntegerModeSet> modes = integerModesOf(ty))
+    {
+        for (int mode = 0; mode < kIntegerModeCount; ++mode)
+        {
+            if (*modes == IntegerModeSet(1 << mode))
+            {
+                const char* name = integerModeName(IntegerMode(mode));
+                return BuiltinInWords{name, "an integer of mode " + quoted(name)};
+            }
+        }
+    }
 
     if (const PrimitiveType* primitive = get<PrimitiveType>(ty))
     {
