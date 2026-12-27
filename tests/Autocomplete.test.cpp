@@ -1239,6 +1239,41 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_variant_and_associated")
     auto inClass = autocomplete('2');
     CHECK(!inClass.entryMap.count("variant"));
     CHECK(!inClass.entryMap.count("associated"));
+
+    for (const char* keyword : {"class", "trait", "enum"})
+    {
+        CAPTURE(keyword);
+        CHECK(inEnum.entryMap.count(std::string("associated ") + keyword));
+        CHECK(inEnum.entryMap.count(std::string("variant ") + keyword));
+        CHECK(inClass.entryMap.count(keyword));
+        CHECK(!inClass.entryMap.count(std::string("associated ") + keyword));
+    }
+
+    // after either word, only what can follow it
+    for (const char* body : {
+             "associated @1",
+             "variant @1",
+             "associated c@1",
+             "variant e@1",
+             "associated @1\n    associated class Manager end",
+             "associated t@1\n    class Manager end",
+             "variant @1\n    class Manager end",
+             "variant e@1\n    name: string = \"\"",
+             "class Manager end\n    associated @1\n    function f(self) end",
+         })
+    {
+        CAPTURE(std::string(body));
+        check(std::string("trait Status\n    ") + body + "\nend\n");
+        AutocompleteEntryMap words = autocomplete('1').entryMap;
+        CHECK_EQ(words.size(), 3);
+        CHECK(words.count("class"));
+        CHECK(words.count("trait"));
+        CHECK(words.count("enum"));
+    }
+
+    // the word belongs to a declaration above
+    check("trait Status\n    associated class Manager end\n    @1\nend\n");
+    CHECK(autocomplete('1').entryMap.count("associated"));
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md)
@@ -1283,6 +1318,69 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_nested_declarations")
     CHECK(value.count("Waiting"));
     CHECK(value.count("Done"));
     CHECK(!value.count("Manager"));
+}
+
+// Luwu Traits (rfcs/classes/traits.md): `needs` and `implements` lists offer traits and the declarations that hold traits
+TEST_CASE_FIXTURE(ACFixture, "autocomplete_trait_lists")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    auto completing = [&](const std::string& declaration)
+    {
+        check(
+            "trait Plain end\nclass NoTraits end\ntrait Status\n    associated enum Markers\n        trait NotReady end\n        trait Blocked end\n"
+            "        type Whom = string\n    end\n    " +
+            declaration + "\nend\n"
+        );
+        return autocomplete('1').entryMap;
+    };
+
+    // The next line's member must not be read as the name missing after the last dot
+    for (const char* declaration : {
+             "variant enum Waiting needs Status.Markers.@1\n        associated class Manager end\n    end",
+             "variant enum Waiting needs Status.Markers.Blocked, Status.Markers.@1\n        associated class Manager end\n    end",
+             "variant enum Waiting needs Status.Markers.@1\n    end",
+             "variant enum Waiting needs Markers.@1\n    end",
+             "variant enum Waiting needs Status.Markers.Bl@1\n        associated class Manager end\n    end",
+             "variant class Done implements Status.Markers.@1\n        public name: string\n    end",
+             "variant class Done implements Status.Markers.@1\n        name: string\n    end",
+             "variant class Done implements Status.Markers.@1\n        function f(self) end\n    end",
+             "variant class Done implements Status.Markers.@1 end",
+         })
+    {
+        CAPTURE(declaration);
+        AutocompleteEntryMap names = completing(declaration);
+        CHECK(names.count("NotReady"));
+        CHECK(names.count("Blocked"));
+        CHECK_EQ(names.size(), 2);
+    }
+
+    AutocompleteEntryMap inStatus = completing("variant enum Waiting needs Status.@1\n        associated class Manager end\n    end");
+    CHECK(inStatus.count("Markers"));
+    CHECK(!inStatus.count("NotReady"));
+
+    for (const char* declaration : {
+             "variant enum Waiting needs Pl@1\n    end",
+             "variant enum Waiting needs Status.Markers.Blocked, @1\n        associated class Manager end\n    end",
+             "variant enum Waiting needs St@1.Markers.Blocked\n    end",
+             "variant class Done implements Pl@1\n        public name: string\n    end",
+         })
+    {
+        CAPTURE(declaration);
+        AutocompleteEntryMap names = completing(declaration);
+        CHECK(names.count("Plain"));
+        CHECK(names.count("Status"));
+        CHECK(names.count("Markers"));
+        CHECK(!names.count("NoTraits"));
+        CHECK(!names.count("Waiting"));
+        CHECK(!names.count("string"));
+        CHECK(!names.count("public"));
+    }
 }
 
 // Luwu Traits (rfcs/classes/traits.md): `inherit` starts a member, and inside its parentheses the words it doesn't have yet
