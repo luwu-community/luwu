@@ -371,6 +371,12 @@ struct Printer
                 elementComma();
                 visualizeDestructuring(element.target);
             }
+            if (pattern.glob)
+            {
+                elementComma();
+                advance(pattern.glob->starLocation.begin);
+                writer.symbol("*");
+            }
 
             advanceBefore(pattern.location->end, 1);
             writer.symbol(pattern.array ? "]" : ")");
@@ -379,15 +385,20 @@ struct Printer
 
         writer.symbol("{");
 
-        if (pattern.glob)
-        {
-            advance(pattern.glob->starLocation.begin);
-            writer.symbol("*");
-        }
-
         CommaSeparatorInserter comma(writer, nullptr);
+        const AstExprGlobDestructure* unwrittenGlob = pattern.glob;
+        auto writeGlob = [&]()
+        {
+            comma();
+            advance(unwrittenGlob->starLocation.begin);
+            writer.symbol("*");
+            unwrittenGlob = nullptr;
+        };
+
         for (const AstDestructureField& field : pattern.fields)
         {
+            if (unwrittenGlob && unwrittenGlob->starLocation.begin < field.keyLocation.begin)
+                writeGlob();
             comma();
             advance(field.keyLocation.begin);
             if (field.keyIsPosition)
@@ -420,6 +431,8 @@ struct Printer
 
             visualizeDestructurePattern(field.target);
         }
+        if (unwrittenGlob)
+            writeGlob();
 
         advanceBefore(pattern.location->end, 1);
         writer.symbol("}");

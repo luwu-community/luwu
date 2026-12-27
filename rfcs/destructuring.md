@@ -206,8 +206,11 @@ const .{ ["content-type"] as content_type, ["end"] as end_, plain, select as chi
 The type checker reports the same error from the value's type, before the code runs. Because `.{ * }` already has an error, names
 used after it in the same scope aren't reported as unknown variables.
 
-`.{ * }` goes anywhere a `.{...}` pattern does, including loops and nested patterns. The `*` has to be the only thing in its
-pattern: `.{ *, a }` is a syntax error.
+`.{ * }` goes anywhere a `.{...}` pattern does, including loops and nested patterns. You can also use it to finish a
+pattern you started. With `.{ plain, * }`, the error keeps `plain` and lists the rest in place of the `*`.
+
+`.(*)` and `.[*]` give the same error for positions and array items. It writes the pattern that fits the value:
+`.(*)` on a table gives a `.{...}` pattern. In these two patterns the `*` goes last, as in `.(name, *)`.
 
 Names are sorted, and a key that can't be used as a variable is renamed with `as`:
 
@@ -221,7 +224,8 @@ Names are sorted, and a key that can't be used as a variable is renamed with `as
 What the error lists depends on the value:
 
 - An array gets an array pattern with up to five items, and the error says how many are left.
-- An object gets the members this code can read. Private members are listed only inside the class.
+- An object gets the members this code can read. Private members are listed only inside the class. `.(*)` lists its
+  positions up to the first private one, because a pattern can't skip a position.
 - A table also gets the names in the tables behind its `__index`. An empty table whose `__index` is a function, or whose metatable is
   locked, gets an error saying that the names can't be listed.
 - `nil`, an empty table, or a number has nothing to list, and the error says so.

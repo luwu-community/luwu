@@ -2997,6 +2997,27 @@ const .{ * } = Key("a", "b")
     }
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "glob_destructuring_by_position_lists_the_positions_the_code_can_read")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}};
+
+    auto replacement = [&](const std::string& pattern)
+    {
+        CheckResult result = check(
+            "class Key(public name: string, public age: number, private secret: string)\nend\nconst " + pattern + " = Key(\"a\", 1, \"b\")\n"
+        );
+        LUAU_REQUIRE_ERROR_COUNT(1, result);
+        const GlobDestructure* glob = get<GlobDestructure>(result.errors[0]);
+        REQUIRE(glob);
+        return glob->replacement();
+    };
+
+    CHECK_EQ(replacement(".(*)"), ".(name, age)");
+    CHECK_EQ(replacement(".[*]"), ".(name, age)");
+    CHECK_EQ(replacement(".(first, *)"), "age");
+    CHECK_EQ(replacement(".{ * }"), ".{ age, name }");
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "typing_positional_destructuring")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}};

@@ -31,7 +31,8 @@ struct GlobValueReader
     // The running function, whose private access decides which members are listed
     const Closure* accessor;
 
-    Luau::GlobKeys keys{Luau::kGlobNameLimit};
+    Luau::GlobKeys keys;
+    Luau::GlobForm form;
 
     // Why the names of a value are unknown, when they can't all be read
     const char* hidden = nullptr;
@@ -39,9 +40,11 @@ struct GlobValueReader
     LuaTable* visited[kMaxIndexChain];
     int visitedCount = 0;
 
-    GlobValueReader(lua_State* L, const Closure* accessor)
+    GlobValueReader(lua_State* L, const Closure* accessor, const Luau::GlobSource& source)
         : L(L)
         , accessor(accessor)
+        , keys(Luau::kGlobNameLimit, source)
+        , form(source.form)
     {
     }
 
@@ -163,11 +166,28 @@ struct GlobValueReader
         }
     }
 
+    // The positions code in `accessor` may read. A pattern can't skip one, so they end at the first private one.
+    void readPositions(const LuauClass* cls)
+    {
+        bool ownsPrivateAccess = luaR_closureownsprivateaccess(cls, accessor);
+        for (int i = 0; i < cls->numberofpositional; ++i)
+        {
+            uint32_t offset = cls->positionalmembers[i];
+            bool isPrivate = (cls->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) != 0;
+            if (isPrivate && !ownsPrivateAccess)
+                break;
+            const TString* name = cls->offsettomember[offset];
+            keys.addPosition(std::string(getstr(name), name->len));
+        }
+    }
+
     void read(const TValue* value)
     {
         if (ttisobject(value))
         {
             readClass(objectvalue(value)->lclass, 0);
+            if (form != Luau::GlobForm::Fields)
+                readPositions(objectvalue(value)->lclass);
         }
         else if (ttisclass(value))
         {
@@ -241,7 +261,7 @@ static std::string globMessage(lua_State* L, const TValue* value, const TString*
     Luau::GlobSource source = Luau::decodeGlobSource(getstr(encoded), encoded->len);
 
     LUAU_ASSERT(isLua(L->ci));
-    GlobValueReader reader(L, clvalue(L->ci->func));
+    GlobValueReader reader(L, clvalue(L->ci->func), source);
     reader.read(value);
 
     if (!reader.keys.empty())
@@ -250,7 +270,7 @@ static std::string globMessage(lua_State* L, const TValue* value, const TString*
         {
             return isBuiltinGlobal(L, name);
         };
-        return Luau::globPatternMessage(source, reader.keys.pattern(source, isBuiltin), Luau::GlobReader::Runtime);
+        return Luau::globPatternMessage(source, reader.keys.pattern(isBuiltin), Luau::GlobReader::Runtime);
     }
 
     if (reader.hidden)

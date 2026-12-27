@@ -3218,6 +3218,29 @@ x.b = 37
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "glob_destructuring_next_to_other_bindings_lists_the_rest")
+{
+    ScopedFastFlag sff{FFlag::LuwuDestructuring, true};
+
+    auto expect = [&](const std::string& pattern, const std::string& type, GlobDestructure::Shape shape, const std::string& replacement, bool inPlaceOfStar)
+    {
+        CAPTURE(pattern);
+        CheckResult result = check("local v: " + type + " = nil :: any\nlocal " + pattern + " = v");
+        const GlobDestructure* error = nullptr;
+        for (const TypeError& reported : result.errors)
+            error = error ? error : get<GlobDestructure>(reported);
+        REQUIRE(error);
+        CHECK_EQ(error->shape, shape);
+        CHECK_EQ(error->replacement(), replacement);
+        CHECK_EQ(error->pattern.inPlaceOfStar, inPlaceOfStar);
+    };
+
+    expect(".{ a, * }", "{ a: number, b: number, c: number }", GlobDestructure::Names, "b, c", true);
+    expect(".(*)", "{ a: number, b: number }", GlobDestructure::Names, ".{ a, b }", false);
+    expect(".[*]", "{ number }", GlobDestructure::Array, ".[a, b, c]", false);
+    expect(".[x, *]", "{ a: number }", GlobDestructure::Names, ".{ a }", false);
+}
+
 TEST_CASE_FIXTURE(Fixture, "setmetatable_cant_be_used_to_mutate_global_types")
 {
     {

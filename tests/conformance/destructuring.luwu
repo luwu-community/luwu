@@ -340,6 +340,12 @@ class Safe(public const label: string, private code: number)
     end
 end
 
+class Kitten(public name: string, public age: number, private secret: string)
+    public function read_all(self)
+        const .(*) = self
+    end
+end
+
 do
     const function glob_error(f: () -> ()): string
         const ok, message = pcall(f)
@@ -406,6 +412,78 @@ do
     check(function()
         const .{ * } = { "x", "y" }
     end, "glob destructure: replace '.{ * }' with this to bring all the values into scope:\n.[a, b]")
+
+    -- fields written next to the `*` stay as they are, and only the rest is listed
+    check(function()
+        const .{ a, * } = foo
+    end, "glob destructure: paste this to bring the rest of the values in 'foo' into scope:\nconst .{ a, b, c } = foo")
+    check(function()
+        const .{ *, a as c } = foo
+    end, "glob destructure: paste this to bring the rest of the values in 'foo' into scope:\nconst .{ b, c as c_2, a as c } = foo")
+    check(function()
+        const .{ a, b, c, * } = foo
+    end, "glob destructure: the pattern already has all the values in 'foo'; remove the '*'")
+    check(function()
+        const .{
+            a,
+            *,
+        } = foo
+    end, "glob destructure: replace '*' with this to bring the rest of the values in 'foo' into scope:\nb, c")
+    const mixed = { "x", "y", ["content-type"] = 1, name = 2 }
+    check(function()
+        const .{ [1] as first, ["content-type"] as kind, * } = mixed
+    end, "glob destructure: paste this to bring the rest of the values in 'mixed' into scope:\n"
+        .. "const .{ [1] as first, [\"content-type\"] as kind, name, [2] as value_2 } = mixed")
+
+    -- a loop reads the items, not the table
+    const counts = { a = 2 }
+    check(function()
+        for _, .{ a, * } in counts do
+        end
+    end, "glob destructure: the first item of 'counts' has no values to bring into scope because it's a number\n"
+        .. "to read 'counts' itself, write 'const .{ * } = counts' outside the loop")
+
+    -- `.(*)` and `.[*]` list the values too, in the pattern that fits the value
+    const taz = Kitten("Taz", 12, "naps")
+    check(function()
+        const .(*) = taz
+    end, "glob destructure: paste this to bring all the values in 'taz' into scope:\nconst .(name, age) = taz")
+    check(function()
+        taz:read_all()
+    end, "glob destructure: paste this to bring all the values in 'self' into scope:\nconst .(name, age, secret) = self")
+    check(function()
+        const .(who, *) = taz
+    end, "glob destructure: paste this to bring the rest of the values in 'taz' into scope:\nconst .(who, age) = taz")
+    check(function()
+        const .(age, *) = taz
+    end, "glob destructure: paste this to bring the rest of the values in 'taz' into scope:\nconst .(age, age_2) = taz")
+    check(function()
+        const .(a, b, *) = taz
+    end, "glob destructure: the pattern already has all the values in 'taz'; remove the '*'")
+    check(function()
+        for _, .(*) in { taz } do
+        end
+    end, "glob destructure: replace '.(*)' with this to bring all the values in the first item into scope:\n.(name, age)\n"
+        .. "later items can have other names")
+    check(function()
+        const .(*) = foo
+    end, "glob destructure: paste this to bring all the values in 'foo' into scope:\nconst .{ a, b, c } = foo")
+
+    const letters = { "x", "y", "z" }
+    check(function()
+        const .[*] = letters
+    end, "glob destructure: paste this to bring all the values in 'letters' into scope:\nconst .[a, b, c] = letters")
+    check(function()
+        const .[b, *] = letters
+    end, "glob destructure: paste this to bring the rest of the values in 'letters' into scope:\nconst .[b, c, d] = letters")
+
+    -- the fields already written don't fit the value
+    check(function()
+        const .(a, *) = letters
+    end, "glob destructure: replace the whole pattern with this to bring all the values in 'letters' into scope:\n.[a, b, c]")
+    check(function()
+        const .[a, *] = foo
+    end, "glob destructure: replace the whole pattern with this to bring all the values in 'foo' into scope:\n.{ a, b, c }")
 
     -- a table written in place isn't quoted, and values that can't be bound are counted after the pattern
     const beans = { "meow" }
