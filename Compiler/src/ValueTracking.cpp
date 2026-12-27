@@ -39,6 +39,10 @@ struct ValueFacts
         AstExprInterpString,
         AstExprInstantiate,
         AstExprSelfClass,
+        AstExprDo,
+        AstExprMatchPattern,
+        AstExprMatch,
+        AstExprTableComprehension,
         AstExprError,
         AstStatBlock,
         AstStatIf,
@@ -59,6 +63,9 @@ struct ValueFacts
         AstStatDeclareFunction,
         AstStatDeclareExternType,
         AstStatDeclareClass,
+        AstStatGive,
+        AstStatComprehensionItem,
+        AstStatMatch,
         AstStatError>;
 
     DenseHashMap<AstName, Global>& globals;
