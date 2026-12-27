@@ -15,7 +15,7 @@ inline bool isLuwuOnlyMember(std::string_view library, std::string_view member)
     if (library == "class")
         return member == "of" || member == "name" || member == "implements" || member == "fields" || member == "members" || member == "member" ||
                member == "Member" || member == "Opaque" || member == "parent" || member == "children" || member == "path" ||
-               member == "Path";
+               member == "Path" || member == "traits";
     if (library == "table")
         return member == "discard";
     if (library == "buffer")
