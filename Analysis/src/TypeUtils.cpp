@@ -990,7 +990,7 @@ bool isOptionalType(TypeId ty, NotNull<BuiltinTypes> builtinTypes)
 {
     ty = follow(ty);
 
-    if (ty == builtinTypes->nilType || ty == builtinTypes->anyType || ty == builtinTypes->unknownType || hasNoneVariant(ty))
+    if (ty == builtinTypes->nilType || ty == builtinTypes->anyType || ty == builtinTypes->unknownType)
         return true;
     else if (const PrimitiveType* pt = get<PrimitiveType>(ty))
         return pt->type == PrimitiveType::NilType;
