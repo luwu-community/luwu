@@ -1871,7 +1871,7 @@ void TypeChecker2::visit(AstStatForIn* forInStatement)
     {
         // nothing
     }
-    else if (isOptional(iteratorTy) && !(iteratorNorm && iteratorNorm->shouldSuppressErrors()))
+    else if (mayBeNilOrNone(iteratorTy) && !(iteratorNorm && iteratorNorm->shouldSuppressErrors()))
     {
         reportError(OptionalValueAccess{iteratorTy}, forInStatement->values.data[0]->location);
     }
@@ -2813,7 +2813,7 @@ void TypeChecker2::visitCall(AstExprCall* call)
     // Luwu: calling `never` or an error type is reported (reportImproperUse); upstream returns here for both.
     if (reportImproperUse(call->func, fnTy, ImproperUse::Call) || get<AnyType>(fnTy))
         return;
-    else if (isOptional(fnTy))
+    else if (mayBeNilOrNone(fnTy))
     {
         switch (shouldSuppressErrors(NotNull{&normalizer}, fnTy))
         {
@@ -3568,7 +3568,7 @@ void TypeChecker2::visit(AstExprIndexExpr* indexExpr, ValueContext context)
         else
             reportError(DynamicPropertyLookupOnExternTypesUnsafe{exprType}, indexExpr->location);
     }
-    else if (get<UnionType>(exprType) && isOptional(exprType))
+    else if (get<UnionType>(exprType) && mayBeNilOrNone(exprType))
     {
         switch (shouldSuppressErrors(NotNull{&normalizer}, exprType))
         {
@@ -3886,7 +3886,7 @@ void TypeChecker2::visit(AstExprUnary* expr)
 
         if (!hasLength(operandType, seen, &recursionCount))
         {
-            if (isOptional(operandType))
+            if (mayBeNilOrNone(operandType))
                 reportError(OptionalValueAccess{operandType}, expr->location);
             else
                 reportError(NotATable{operandType}, expr->location);
@@ -4655,10 +4655,8 @@ void TypeChecker2::reportClassTypeofSpelling(AstTypeTypeof* ty, const std::strin
     std::optional<TypeFun> named = scope ? scope->lookupType(className) : std::nullopt;
     const bool nameable = named && follow(named->type) == follow(objectTy);
 
-    const std::string typeofText = "'typeof(" + spellNameExpr(ty->expr).value_or("...") + ")'";
-    const std::string classText = nameable ? "'class<" + className + ">'" : "'class<T>', where T is the type of '" + className + "' objects,";
-
-    reportError(GenericError{"Use " + classText + " instead of " + typeofText + " to get the class of '" + className + "'"}, ty->location);
+    std::string written = "typeof(" + spellNameExpr(ty->expr).value_or("...") + ")";
+    reportError(ClassTypeofSpelling{className, std::move(written), nameable}, ty->location);
 }
 
 void TypeChecker2::visit(AstTypeTypeof* ty)
@@ -4895,7 +4893,7 @@ Reasonings TypeChecker2::explainReasonings_(TID subTy, TID superTy, Location loc
 
                 if (std::optional<TypeOrPack> optEnclosing = traverse(subTy, enclosingPath, builtinTypes, subtyping->arena))
                 {
-                    if (auto enclosingTy = get<TypeId>(*optEnclosing); enclosingTy && isOptional(*enclosingTy))
+                    if (auto enclosingTy = get<TypeId>(*optEnclosing); enclosingTy && mayBeNilOrNone(*enclosingTy))
                     {
                         optionalSubLeaf = toString(*enclosingTy);
                         subLeafAsString = *optionalSubLeaf;
