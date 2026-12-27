@@ -5,6 +5,7 @@
 #include "Luau/Bytecode.h"
 #include "Luau/Compiler.h"
 #include "Luau/DenseHash.h"
+#include "Facts.h"
 #include "ValueTracking.h"
 
 #include <string>
@@ -34,9 +35,10 @@ struct BuiltinAstTypes
 };
 
 void buildTypeMap(
+    const Compile::NodeIndex& index,
     DenseHashMap<AstExprFunction*, std::string>& functionTypes,
     DenseHashMap<AstLocal*, LuauBytecodeType>& localTypes,
-    DenseHashMap<AstExpr*, LuauBytecodeType>& exprTypes,
+    Compile::NodeMap<AstExpr, LuauBytecodeType>& exprTypes,
     AstNode* root,
     const char* hostVectorType,
     const DenseHashMap<AstName, uint8_t>& userdataTypes,
