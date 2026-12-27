@@ -90,6 +90,10 @@ protected:
     void traverse(TypeId ty);
     void traverse(TypePackId tp);
 
+    // Luwu: finding a cycle walks an item's parents, which is quadratic in a deep type. A `visitOnce` visitor that doesn't
+    // override `cycle` can turn it off, since it skips a type it has already seen anyway.
+    bool reportsCycles = true;
+
 private:
     void process(TypeId ty);
     void process(TypePackId tp);
