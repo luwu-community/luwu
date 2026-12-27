@@ -1750,7 +1750,7 @@ do
     raises(function()
         typed:push(1)
     end, "expected 'value' to be a string, but got number")
-    assert(#collections.VecDeque.from({ none, none }, types.option) == 2)
+    assert(#collections.VecDeque.from({ none, none }) == 2)
     raises(function()
         collections.Vec.from({ 1 }, types.string)
     end, "expected 'value' to be a string, but got number")
