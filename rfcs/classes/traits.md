@@ -349,10 +349,10 @@ end
 print(Row(4):area()) --> 4
 ```
 
-#### Forwarding an optional parameter
+#### Forwarding a parameter that can be nil
 
-A trait parameter's default replaces a `nil` argument, as a function parameter's default does. A class can therefore take an optional
-constructor parameter and forward it to the trait, and the trait supplies the value when the caller leaves it out:
+A trait parameter's default replaces a `nil` argument, as a function parameter's default does. A class can therefore take a
+constructor parameter that can be `nil` and forward it to the trait, and the trait supplies the value when the caller leaves it out:
 
 ```luwu
 trait NeedsApproval(status: string = "waiting")
