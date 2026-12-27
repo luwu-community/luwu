@@ -694,8 +694,6 @@ private:
     }
 };
 
-// Luwu: whether `node` holds a node the parser made while recovering from a syntax error. Such a statement ends where
-// the parser gave up, often on the next line, not where the user stopped typing it.
 // `None` or `none`, the name of its primitive type
 static bool isNoneName(AstName name)
 {
@@ -708,6 +706,8 @@ static bool isNoneGlobal(AstExpr* expr)
     return global && isNoneName(global->name);
 }
 
+// Luwu: whether `node` holds a node the parser made while recovering from a syntax error. Such a statement ends where
+// the parser gave up, often on the next line, not where the user stopped typing it.
 static bool containsParseError(AstNode* node)
 {
     struct Finder : AstVisitor
