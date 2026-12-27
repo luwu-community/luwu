@@ -962,6 +962,7 @@ private:
     bool nextLineStartsStatement(bool (*cantContinue)(const Lexeme& afterName));
     bool nextLineStartsUnpatternedStatement();
     bool statementReportedError();
+    bool startsUnexportableStatement();
     bool expectAndConsumeFailWithLookahead(Lexeme::Type type, const char* context);
     void expectAndConsumeFail(Lexeme::Type type, const char* context);
     void reportExpected(const Location& location, Lexeme::Type type, const char* context);
