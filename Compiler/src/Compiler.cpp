@@ -7179,6 +7179,13 @@ struct Compiler
             return false;
         }
 
+        // the cost model counts a loop that never runs as free: it has to compile to nothing whatever its body holds
+        if (tripCount == 0)
+        {
+            bytecode.addDebugRemark("loop unroll succeeded: empty loop");
+            return true;
+        }
+
         if (tripCount > thresholdBase)
         {
             bytecode.addDebugRemark("loop unroll failed: too many iterations (%d)", tripCount);

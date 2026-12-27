@@ -6582,6 +6582,58 @@ L3: RETURN R0 1
     );
 }
 
+TEST_CASE("LoopUnrollEmpty")
+{
+    // the cost model counts a loop that never runs as free, even when its body stops it from being unrolled
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local t = {}
+
+for i=1,24 do
+    for j=1,0 do
+        j = ...
+        for k=1,8 do
+            t[k] = i * j * k
+        end
+    end
+end
+
+return t
+)",
+                   0,
+                   2
+               ),
+        R"(
+NEWTABLE R0 0 8
+RETURN R0 1
+)"
+    );
+
+    CHECK_EQ(
+        compileWithRemarks(R"(
+local t = {}
+
+for i=1,0 do
+    t[i] = ...
+end
+
+return t
+)"),
+        R"(
+-- remark: allocation: table hash 0
+local t = {}
+
+-- remark: loop unroll succeeded: empty loop
+for i=1,0 do
+    t[i] = ...
+end
+
+return t
+)"
+    );
+}
+
 TEST_CASE("LoopUnrollMutable")
 {
     // can't unroll loops that mutate iteration variable
