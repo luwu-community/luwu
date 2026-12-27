@@ -1,0 +1,117 @@
+--[=[
+    Compares Luwu's Unicode text functions with Python's and Node's: where their results differ on samples.txt, and
+    how many MB per second each one processes.
+
+    ```sh
+    seal bench/unicode/compare.luwu <luwu binary> <scratch folder>
+    ```
+
+    The scratch folder gets a copy of unicode.luau and a `samples` module, since the luwu CLI can't read files.
+    Benchmark with a release build: an assert-enabled one is slower.
+]=]
+
+const fs = require("@std/fs")
+const env = require("@std/env")
+const output = require("@std/io/output")
+const process = require("@std/process")
+
+const HERE = fs.path.parent(script.path()) :: string
+
+const luwu = env.args[1]
+const scratch = env.args[2]
+if not luwu or not scratch then
+    output.ewriteln("usage: seal bench/unicode/compare.luwu <luwu binary> <scratch folder>")
+    process.exit(1)
+end
+
+--- Results by operation, then by sample line: the result's UTF-8 bytes in hex, or a grapheme count.
+type Results = { [string]: { [number]: string? }? }
+--- MB per second by operation and corpus, as "lower mixed".
+type Timings = { [string]: string? }
+
+type RuntimeOutput = {
+    name: string,
+    results: Results,
+    timings: Timings,
+}
+
+--- Splits a runner's output into its result and time lines.
+const function parse_output(name: string, text: string): RuntimeOutput
+    const results: Results = {}
+    const timings: Timings = {}
+    for _, line in string.split(text, "\n") do
+        const fields = string.split(line, "\t")
+        if fields[1] == "result" then
+            const by_line = results[fields[2]] or {}
+            by_line[tonumber(fields[3]) :: number] = fields[4]
+            results[fields[2]] = by_line
+        elseif fields[1] == "time" then
+            timings[`{fields[2]} {fields[3]}`] = fields[4]
+        end
+    end
+    return .{ name, results, timings }
+end
+
+const function run(name: string, program: string, args: { string }): RuntimeOutput
+    const result = process.run({ program = program, args = args })
+    if not result.ok then
+        output.ewriteln(`{name} failed:\n{result.stderr}`)
+        process.exit(1)
+    end
+    return parse_output(name, result.stdout)
+end
+
+--- `hex` as text, for printing a result that differs.
+const function from_hex(hex: string): string
+    return (string.gsub(hex, "%x%x", function(byte: string): string
+        return string.char(tonumber(byte, 16) :: number)
+    end))
+end
+
+const samples_path = fs.path.join(HERE, "samples.txt")
+const samples = string.split(fs.readfile(samples_path):trimend("\n"), "\n")
+
+fs.dir.ensure(scratch)
+fs.writefile(fs.path.join(scratch, "unicode.luau"), fs.readfile(fs.path.join(HERE, "unicode.luau")))
+const sample_items = {
+    for _, sample in samples
+    give `    [====[{sample}]====],`
+}
+fs.writefile(fs.path.join(scratch, "samples.luau"), `return \{\n{table.concat(sample_items, "\n")}\n}\n`)
+
+const runtimes = {
+    run("Luwu", luwu, { "--fflags=true", fs.path.join(scratch, "unicode.luau") }),
+    run("Python", "python3", { fs.path.join(HERE, "unicode.py"), samples_path }),
+    run("Node", "node", { fs.path.join(HERE, "unicode.mjs"), samples_path }),
+}
+const ours = runtimes[1]
+
+print("Differences from Luwu (line: Luwu | other)")
+for operation, by_line in ours.results do
+    for index, ours_result in by_line do
+        for i = 2, #runtimes do
+            const other = runtimes[i]
+            const other_lines = other.results[operation] or continue
+            const theirs = other_lines[index] or continue
+            continue if theirs == ours_result
+
+            const shown_ours = if operation == "graphemes" then ours_result else from_hex(ours_result)
+            const shown_theirs = if operation == "graphemes" then theirs else from_hex(theirs)
+            print(`  {operation} {other.name} line {index}: {shown_ours} | {shown_theirs}`)
+        end
+    end
+end
+
+print("\nMB/s (operation corpus: Luwu Python Node)")
+const keys = {
+    for key in ours.timings
+    give key
+}
+table.sort(keys)
+for _, key in keys do
+    const columns = {
+        for _, runtime in runtimes
+        give runtime.timings[key] or "-"
+    }
+    print(`  {key}: {table.concat(columns, "  ")}`)
+end

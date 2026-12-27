@@ -1,0 +1,566 @@
+--[=[
+    Generates `Common/src/UnicodeTables.cpp` and `Common/src/UnicodeTables.h` from the Unicode Character Database.
+
+    Run it from the repository root with the Luwu build of seal and a folder holding the UCD files of `UNICODE_VERSION`:
+
+    ```sh
+    seal tools/unicode/generate.luwu <ucd folder>
+    ```
+
+    The folder needs UnicodeData.txt, SpecialCasing.txt, CaseFolding.txt, DerivedCoreProperties.txt, PropList.txt,
+    DerivedNormalizationProps.txt, GraphemeBreakProperty.txt, WordBreakProperty.txt and emoji-data.txt, all from
+    https://www.unicode.org/Public/<version>/ucd/ (GraphemeBreakProperty.txt and WordBreakProperty.txt are in
+    `auxiliary/`, emoji-data.txt in `emoji/`). The tests also read GraphemeBreakTest.txt, WordBreakTest.txt and
+    NormalizationTest.txt from there.
+]=]
+
+const fs = require("@std/fs")
+const env = require("@std/env")
+const output = require("@std/io/output")
+const process = require("@std/process")
+
+const ucd = require("./ucd")
+const table_module = require("./table")
+const .{ PropertyTable, array_body } = table_module
+
+type Codepoints = ucd.Codepoints
+
+--- The Unicode version the tables are generated from. Change it together with the UCD files.
+const UNICODE_VERSION = "18.0.0"
+
+
+const ucd_folder = env.args[1] or do
+    output.ewriteln("usage: seal tools/unicode/generate.luwu <ucd folder>")
+    process.exit(1)
+    give ""
+
+const function ucd_file(name: string): string
+    return fs.path.join(ucd_folder, name)
+end
+
+--- The highest codepoint in `map` plus one, or 0 for an empty map.
+const function limit_of(map: { read [number]: unknown }): number
+    local limit = 0
+    for code in map do
+        limit = math.max(limit, code + 1)
+    end
+    return limit
+end
+
+--[=[
+    Codepoint sequences stored once each in one array. Each sequence is its length followed by its codepoints, and
+    offset 0 holds a dummy so that 0 can mean "no sequence".
+]=]
+class SequencePool
+    public const values: { number } = { 0 }
+    private const offsets: { [string]: number? } = {}
+
+    --- The offset of `sequence`, adding it when it isn't stored yet.
+    public function add(self, sequence: Codepoints): number
+        const key = table.concat(sequence, " ")
+        if const offset = self.offsets[key] then
+            return offset
+        end
+
+        -- offsets are 0-based in C++
+        const offset = #self.values
+        self.offsets[key] = offset
+        table.insert(self.values, #sequence)
+        table.move(sequence, 1, #sequence, #self.values + 1, self.values)
+        return offset
+    end
+end
+
+--- The case mapping data of one codepoint, as stored in `kCaseRecords`.
+type CaseRecord = {
+    lower: number,
+    upper: number,
+    fold: number,
+    full_lower: number,
+    full_upper: number,
+    full_fold: number,
+    flags: number,
+}
+
+const CASE_FLAG_CASED = 1
+const CASE_FLAG_CASE_IGNORABLE = 2
+const CASE_FLAG_SOFT_DOTTED = 4
+
+--- A full mapping worth storing: one that differs from the codepoint's simple mapping.
+const function full_mapping(full: Codepoints?, simple: number): Codepoints?
+    const mapping = full or return nil
+    return nil if #mapping == 1 and mapping[1] == simple
+    return mapping
+end
+
+--- The case records, the per-codepoint table of indexes into them, and the full mappings.
+const function case_tables(characters: ucd.PropertyMap<ucd.CharacterData>, sequences: SequencePool): (string, PropertyTable)
+    const special = ucd.special_casing(ucd_file("SpecialCasing.txt"))
+    const folding = ucd.case_folding(ucd_file("CaseFolding.txt"))
+    const cased = ucd.property(ucd_file("DerivedCoreProperties.txt"), "Cased")
+    const case_ignorable = ucd.property(ucd_file("DerivedCoreProperties.txt"), "Case_Ignorable")
+    const soft_dotted = ucd.property(ucd_file("PropList.txt"), "Soft_Dotted")
+
+    const records: { CaseRecord } = {
+        {
+            lower = 0,
+            upper = 0,
+            fold = 0,
+            full_lower = 0,
+            full_upper = 0,
+            full_fold = 0,
+            flags = 0,
+        },
+    }
+    const record_index: { [string]: number? } = { ["0 0 0 0 0 0 0"] = 0 }
+
+    const function record_of(code: number): number
+        const character = characters[code]
+        const special_mapping = special[code]
+        const fold_mapping = folding[code]
+
+        const simple_lower = if character then character.simple_lower or code else code
+        const simple_upper = if character then character.simple_upper or code else code
+        const simple_fold = if fold_mapping then fold_mapping.simple or code else code
+
+        const full_lower = if special_mapping then full_mapping(special_mapping.lower, simple_lower) else nil
+        const full_upper = if special_mapping then full_mapping(special_mapping.upper, simple_upper) else nil
+        const full_fold = if fold_mapping then full_mapping(fold_mapping.full, simple_fold) else nil
+
+        local flags = 0
+        if cased[code] then
+            flags += CASE_FLAG_CASED
+        end
+        if case_ignorable[code] then
+            flags += CASE_FLAG_CASE_IGNORABLE
+        end
+        if soft_dotted[code] then
+            flags += CASE_FLAG_SOFT_DOTTED
+        end
+
+        const record: CaseRecord = {
+            lower = simple_lower - code,
+            upper = simple_upper - code,
+            fold = simple_fold - code,
+            full_lower = if full_lower then sequences:add(full_lower) else 0,
+            full_upper = if full_upper then sequences:add(full_upper) else 0,
+            full_fold = if full_fold then sequences:add(full_fold) else 0,
+            flags = flags,
+        }
+        const key = `{record.lower} {record.upper} {record.fold} {record.full_lower} {record.full_upper} {record.full_fold} {record.flags}`
+        if const index = record_index[key] then
+            return index
+        end
+
+        table.insert(records, record)
+        record_index[key] = #records - 1
+        return #records - 1
+    end
+
+    const limit = math.max(limit_of(characters), limit_of(case_ignorable), limit_of(folding))
+    const index_table = PropertyTable("caseRecordIndex", limit, record_of)
+
+    const record_lines = {
+        for _, r in records
+        give `    \{{r.lower}, {r.upper}, {r.fold}, {r.full_lower}, {r.full_upper}, {r.full_fold}, {r.flags}},`
+    }
+    const records_cpp = table.concat({
+        `const CaseRecord kCaseRecords[] = \{`,
+        table.concat(record_lines, "\n"),
+        "};",
+    }, "\n")
+    return records_cpp, index_table
+end
+
+--- The grapheme break property, Extended_Pictographic and Indic_Conjunct_Break of every codepoint, in one byte.
+const function grapheme_table(): PropertyTable
+    const break_property = ucd.values(ucd_file("GraphemeBreakProperty.txt"))
+    const pictographic = ucd.property(ucd_file("emoji-data.txt"), "Extended_Pictographic")
+    const conjunct_break = ucd.property(ucd_file("DerivedCoreProperties.txt"), "InCB", 3)
+
+    -- the values of `GraphemeBreak` in Unicode.h
+    const BREAK_VALUES: { [string]: number? } = {
+        CR = 1,
+        LF = 2,
+        Control = 3,
+        Extend = 4,
+        ZWJ = 5,
+        Regional_Indicator = 6,
+        Prepend = 7,
+        SpacingMark = 8,
+        L = 9,
+        V = 10,
+        T = 11,
+        LV = 12,
+        LVT = 13,
+    }
+    const CONJUNCT_VALUES: { [string]: number? } = {
+        Linker = 1,
+        Consonant = 2,
+        Extend = 3,
+    }
+
+    const limit = math.max(limit_of(break_property), limit_of(pictographic), limit_of(conjunct_break))
+    return PropertyTable("graphemeProperties", limit, function(code)
+        const break_value = BREAK_VALUES[break_property[code] or ""] or 0
+        const pictographic_bit = if pictographic[code] then 16 else 0
+        const conjunct = conjunct_break[code]
+        const conjunct_value = if type(conjunct) == "string" then CONJUNCT_VALUES[conjunct] or 0 else 0
+        return break_value + pictographic_bit + conjunct_value * 32
+    end)
+end
+
+--[=[
+    The word break property of every codepoint in the low five bits, and bit 6 for a letter or number: Alphabetic or a
+    general category of Nd, Nl or No. A segment holding a letter or number is a word.
+]=]
+const function word_table(characters: ucd.PropertyMap<ucd.CharacterData>): PropertyTable
+    const break_property = ucd.values(ucd_file("WordBreakProperty.txt"))
+    const alphabetic = ucd.property(ucd_file("DerivedCoreProperties.txt"), "Alphabetic")
+
+    -- the values of `WordBreak` in Unicode.cpp
+    const BREAK_VALUES: { [string]: number? } = {
+        CR = 1,
+        LF = 2,
+        Newline = 3,
+        Extend = 4,
+        ZWJ = 5,
+        Regional_Indicator = 6,
+        Format = 7,
+        Katakana = 8,
+        Hebrew_Letter = 9,
+        ALetter = 10,
+        Single_Quote = 11,
+        Double_Quote = 12,
+        MidNumLet = 13,
+        MidLetter = 14,
+        MidNum = 15,
+        Numeric = 16,
+        ExtendNumLet = 17,
+        WSegSpace = 18,
+    }
+    const NUMBER_CATEGORIES: { [string]: boolean? } = {
+        Nd = true,
+        Nl = true,
+        No = true,
+    }
+
+    const function is_letter_or_number(code: number): boolean
+        if alphabetic[code] then
+            return true
+        end
+
+        const character = characters[code]
+        return character ~= nil and NUMBER_CATEGORIES[character.general_category] == true
+    end
+
+    const limit = math.max(limit_of(break_property), limit_of(alphabetic))
+    return PropertyTable("wordProperties", limit, function(code)
+        const break_value = BREAK_VALUES[break_property[code] or ""] or 0
+        return break_value + (if is_letter_or_number(code) then 32 else 0)
+    end)
+end
+
+--- Two codepoints that compose into `composite`.
+type CompositionPair = {
+    first: number,
+    second: number,
+    composite: number,
+}
+
+--- The normalization tables: combining classes, quick checks, decompositions and the composition pairs.
+type NormalizationTables = {
+    --- the combining class in the low byte and the quick check bits in the high byte
+    properties: PropertyTable,
+    --- for each form, the first codepoint whose quick check isn't Yes or whose combining class isn't 0
+    first_not_yes_cpp: string,
+    canonical: PropertyTable,
+    compatibility: PropertyTable,
+    compositions_cpp: string,
+}
+
+--- `code`'s full decomposition, expanding compatibility mappings only when `compatibility` is true.
+const function full_decomposition(
+    characters: ucd.PropertyMap<ucd.CharacterData>,
+    code: number,
+    compatibility: boolean
+): Codepoints
+    const character = characters[code]
+    const decomposition = if character then character.decomposition else nil
+    const expands = decomposition ~= nil and (compatibility or not (character :: ucd.CharacterData).compatibility)
+    return { code } if not expands
+
+    return {
+        for _, part in decomposition :: Codepoints
+        for _, expanded in full_decomposition(characters, part, compatibility)
+        give expanded
+    }
+end
+
+const function normalization_tables(characters: ucd.PropertyMap<ucd.CharacterData>, sequences: SequencePool): NormalizationTables
+    const normalization_props = ucd_file("DerivedNormalizationProps.txt")
+    const exclusions = ucd.property(normalization_props, "Full_Composition_Exclusion")
+
+    -- one bit per form whose quick check isn't Yes; the values of `QuickCheck` in Unicode.h
+    const QUICK_CHECKS = {
+        { property = "NFD_QC", value = "N", bit = 1 },
+        { property = "NFKD_QC", value = "N", bit = 2 },
+        { property = "NFC_QC", value = "N", bit = 4 },
+        { property = "NFC_QC", value = "M", bit = 8 },
+        { property = "NFKC_QC", value = "N", bit = 16 },
+        { property = "NFKC_QC", value = "M", bit = 32 },
+    }
+    const quick_check_maps = {
+        for _, check in QUICK_CHECKS
+        give ucd.property(normalization_props, check.property, 3)
+    }
+    const function quick_check_bits(code: number): number
+        local bits = 0
+        for i, check in QUICK_CHECKS when quick_check_maps[i][code] == check.value do
+            bits += check.bit
+        end
+        return bits
+    end
+    local quick_check_limit = 0
+    for _, map in quick_check_maps do
+        quick_check_limit = math.max(quick_check_limit, limit_of(map))
+    end
+
+    const canonical_offsets: { [number]: number? } = {}
+    const compatibility_offsets: { [number]: number? } = {}
+    for code, character in characters when character.decomposition do
+        const canonical = full_decomposition(characters, code, false)
+        const compatibility = full_decomposition(characters, code, true)
+        const has_canonical = not (#canonical == 1 and canonical[1] == code)
+
+        if has_canonical then
+            canonical_offsets[code] = sequences:add(canonical)
+        end
+        if table.concat(canonical, " ") ~= table.concat(compatibility, " ") then
+            compatibility_offsets[code] = sequences:add(compatibility)
+        end
+    end
+
+    -- pairs from canonical decompositions of two codepoints, minus the exclusions
+    const compositions: { CompositionPair } = {
+        for code, character in characters
+        when const decomposition = character.decomposition
+        when not character.compatibility
+        when #decomposition == 2
+        when not exclusions[code]
+        give { first = decomposition[1], second = decomposition[2], composite = code }
+    }
+    table.sort(compositions, function(a: CompositionPair, b: CompositionPair)
+        return if a.first ~= b.first then a.first < b.first else a.second < b.second
+    end)
+    const composition_lines = {
+        for _, c in compositions
+        give `    \{{c.first}, {c.second}, {c.composite}},`
+    }
+    const compositions_cpp = table.concat({
+        `const Composition kCompositions[] = \{`,
+        table.concat(composition_lines, "\n"),
+        "};",
+        "",
+        `const size_t kCompositionCount = {#compositions};`,
+    }, "\n")
+
+    const combining_classes: { [number]: number? } = {
+        for code, character in characters
+        when character.combining_class ~= 0
+        give [code] = character.combining_class
+    }
+
+    const properties_limit = math.max(limit_of(combining_classes), quick_check_limit)
+
+    -- the forms in the order of `NormalizationForm` in Unicode.h, with the quick check bits that aren't Yes
+    const FORMS = {
+        { name = "Nfc", bits = 4 + 8 },
+        { name = "Nfd", bits = 1 },
+        { name = "Nfkc", bits = 16 + 32 },
+        { name = "Nfkd", bits = 2 },
+    }
+    const function first_not_yes(not_yes_bits: number): number
+        local code = 0
+        while (combining_classes[code] or 0) == 0 and bit32.band(quick_check_bits(code), not_yes_bits) == 0 do
+            code += 1
+        end
+        return code
+    end
+    const first_not_yes_values = {
+        for _, form in FORMS
+        give string.format("0x%X, // %s", first_not_yes(form.bits), form.name)
+    }
+    const first_not_yes_cpp = table.concat({
+        "const int32_t kFirstNotYes[] = {",
+        table.concat({ for _, value in first_not_yes_values give "    " .. value }, "\n"),
+        "};",
+    }, "\n")
+
+    return {
+        properties = PropertyTable("normalizationProperties", properties_limit, function(code)
+            return (combining_classes[code] or 0) + quick_check_bits(code) * 256
+        end),
+        first_not_yes_cpp = first_not_yes_cpp,
+        canonical = PropertyTable("canonicalDecomposition", limit_of(canonical_offsets), function(code)
+            return canonical_offsets[code] or 0
+        end),
+        compatibility = PropertyTable("compatibilityDecomposition", limit_of(compatibility_offsets), function(code)
+            return compatibility_offsets[code] or 0
+        end),
+        compositions_cpp = compositions_cpp,
+    }
+end
+
+--- XID_Start (bit 1) and XID_Continue (bit 2), for identifiers.
+const function identifier_table(): PropertyTable
+    const core = ucd_file("DerivedCoreProperties.txt")
+    const starts = ucd.property(core, "XID_Start")
+    const continues = ucd.property(core, "XID_Continue")
+    return PropertyTable("identifierProperties", limit_of(continues), function(code)
+        return (if starts[code] then 1 else 0) + (if continues[code] then 2 else 0)
+    end)
+end
+
+const characters = ucd.unicode_data(ucd_file("UnicodeData.txt"))
+const sequences = SequencePool()
+const case_records_cpp, case_index = case_tables(characters, sequences)
+const graphemes = grapheme_table()
+const normalization = normalization_tables(characters, sequences)
+const identifiers = identifier_table()
+const words = word_table(characters)
+
+--- The lookups every build has: Text positions and the lexer need them.
+const core_lookups = {
+    graphemes,
+    identifiers,
+}
+
+--- The lookups a build with LUWU_NO_FULL_UNICODE leaves out.
+const full_lookups = {
+    case_index,
+    normalization.properties,
+    normalization.canonical,
+    normalization.compatibility,
+    words,
+}
+
+--- Every lookup, for the header and the size report.
+const lookups = {
+    for _, group in { core_lookups, full_lookups }
+        for _, lookup in group
+            give lookup
+}
+
+const GENERATED_NOTICE = table.concat({
+    "// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details",
+    `// Generated by tools/unicode/generate.luwu from the Unicode {UNICODE_VERSION} Character Database. Don't edit it by hand.`,
+}, "\n")
+
+const source = table.concat({
+    GENERATED_NOTICE,
+    "#include \"UnicodeTables.h\"",
+    "",
+    "namespace Luau",
+    "{",
+    "namespace Unicode",
+    "{",
+    "",
+    table.concat({ for _, lookup in core_lookups give lookup:definitions() }, "\n\n"),
+    "",
+    "#ifndef LUWU_NO_FULL_UNICODE",
+    "",
+    case_records_cpp,
+    "",
+    "const uint32_t kSequences[] = {",
+    array_body(sequences.values),
+    "};",
+    "",
+    normalization.compositions_cpp,
+    "",
+    normalization.first_not_yes_cpp,
+    "",
+    table.concat({ for _, lookup in full_lookups give lookup:definitions() }, "\n\n"),
+    "",
+    "#endif",
+    "",
+    "} // namespace Unicode",
+    "} // namespace Luau",
+    "",
+}, "\n")
+
+
+-- CaseRecord's full mappings are uint16_t offsets
+assert(#sequences.values < 65536, "kSequences is too long for uint16_t offsets")
+
+const header = table.concat({
+    GENERATED_NOTICE,
+    "#pragma once",
+    "",
+    "#include <stddef.h>",
+    "#include <stdint.h>",
+    "",
+    "namespace Luau",
+    "{",
+    "namespace Unicode",
+    "{",
+    "",
+    `#define LUWU_UNICODE_VERSION "{UNICODE_VERSION}"`,
+    "",
+    "// Simple mappings are deltas from the codepoint. Full mappings are offsets into kSequences, 0 when there's none.",
+    "struct CaseRecord",
+    "{",
+    "    int32_t lower;",
+    "    int32_t upper;",
+    "    int32_t fold;",
+    "    uint16_t fullLower;",
+    "    uint16_t fullUpper;",
+    "    uint16_t fullFold;",
+    "    uint8_t flags;",
+    "};",
+    "",
+    `const uint8_t kCaseFlagCased = {CASE_FLAG_CASED};`,
+    `const uint8_t kCaseFlagCaseIgnorable = {CASE_FLAG_CASE_IGNORABLE};`,
+    `const uint8_t kCaseFlagSoftDotted = {CASE_FLAG_SOFT_DOTTED};`,
+    "",
+    "struct Composition",
+    "{",
+    "    uint32_t first;",
+    "    uint32_t second;",
+    "    uint32_t composite;",
+    "};",
+    "",
+    "extern const CaseRecord kCaseRecords[];",
+    "// Each sequence is its length followed by its codepoints.",
+    "extern const uint32_t kSequences[];",
+    "// Sorted by first and then second codepoint.",
+    "extern const Composition kCompositions[];",
+    "extern const size_t kCompositionCount;",
+    "// Indexed by NormalizationForm: the first codepoint whose quick check isn't Yes or whose combining class isn't 0.",
+    "extern const int32_t kFirstNotYes[];",
+    "",
+    table.concat({ for _, lookup in lookups give lookup:declarations() }, "\n\n"),
+    "",
+    "inline uint8_t combiningClass(int32_t codepoint)",
+    "{",
+    "    return uint8_t(normalizationProperties(codepoint));",
+    "}",
+    "",
+    "// One bit for each form whose quick check isn't Yes, as quickCheckNo and quickCheckMaybe in Unicode.cpp test them.",
+    "inline uint8_t quickCheck(int32_t codepoint)",
+    "{",
+    "    return uint8_t(normalizationProperties(codepoint) >> 8);",
+    "}",
+    "",
+    "} // namespace Unicode",
+    "} // namespace Luau",
+    "",
+}, "\n")
+
+fs.writefile("Common/src/UnicodeTables.cpp", source)
+fs.writefile("Common/src/UnicodeTables.h", header)
+
+for _, lookup in lookups do
+    print(`{lookup.name}: {lookup:bytes()} bytes`)
+end
+print(`case records: {#case_records_cpp} characters of source, sequences: {#sequences.values} codepoints`)
