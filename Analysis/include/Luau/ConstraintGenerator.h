@@ -486,6 +486,25 @@ private:
     // in the scope the class's field initializers are checked in
     // Luwu Traits (rfcs/classes/traits.md): checks the trait arguments of a class's `implements` entries. `implemented` is
     // the type each entry names.
+    // Luwu Traits (rfcs/classes/traits.md): what a class says about a primary constructor parameter without an annotation
+    struct InferredClassParameter
+    {
+        TypeId fieldTy;
+        // nil may be passed because a trait's default replaces it
+        bool acceptsNil = false;
+        // `fieldTy` is the type of the field named like the parameter. Otherwise that field has the parameter's type.
+        bool declaresField = false;
+    };
+
+    // Finds the type of `param` in the class body, then in the trait field with the same name, then in the trait parameter
+    // it is passed to
+    std::optional<InferredClassParameter> inferClassParameter(
+        AstStatClass* cls,
+        ClassDeclRecord* record,
+        AstLocal* param,
+        const std::vector<std::optional<TypeFun>>& implemented,
+        const std::map<Name, TypeId>& traitFieldTypes
+    );
     void checkTraitArguments(const ScopePtr& initializerScope, AstStatClass* cls, const std::vector<std::optional<TypeFun>>& implemented);
     // Luwu Traits (rfcs/classes/traits.md): a class's `function Json.name`, checked like an override of trait Json's `name`
     // with `self` the class
