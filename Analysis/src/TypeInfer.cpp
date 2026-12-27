@@ -2586,10 +2586,10 @@ std::string opToMetaTableEntry(const AstExprBinary::Op& op)
     case AstExprBinary::CompareEq:
         return "__eq";
     case AstExprBinary::CompareLt:
-    case AstExprBinary::CompareGe:
+    case AstExprBinary::CompareGt:
         return "__lt";
     case AstExprBinary::CompareLe:
-    case AstExprBinary::CompareGt:
+    case AstExprBinary::CompareGe:
         return "__le";
     case AstExprBinary::Add:
         return "__add";
@@ -2896,6 +2896,10 @@ TypeId TypeChecker::checkRelationalOperation(
                 return errorRecoveryType(booleanType);
             }
         }
+
+        // Without `__le` the VM answers `a >= b` with `__lt`
+        if (expr.op == AstExprBinary::CompareGe && !findMetatableEntry(lhsType, metamethodName, expr.location, /* addErrors= */ false))
+            metamethodName = "__lt";
 
         if (leftMetatable)
         {
