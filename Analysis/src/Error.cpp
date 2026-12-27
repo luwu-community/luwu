@@ -1067,6 +1067,8 @@ static std::optional<std::string> missingReflectedOperator(TypeId lhsTy, TypeId 
 struct ErrorConverter
 {
     FileResolver* fileResolver = nullptr;
+    // the module the error is in
+    ModuleName moduleName;
 
     std::string operator()(const Luau::TypeMismatch& tm) const
     {
@@ -1120,9 +1122,9 @@ struct ErrorConverter
 
         // A qualifier is rendered already formatted (" from 'a.luau'", " defined on line 3") because
         // the two kinds of qualifier don't read the same way after the type name.
-        // Luwu (helpful subtyping errors): a value with a name is called by it, `Expected 'totals' to be`, so the two
-        // types under it are only types and can be compared. Not when the name is one of the two types (`Expected 'Item'
-        // to be 'Item'`), including one spelled out in place as `'Config: { port: number }'`.
+        // Luwu (helpful subtyping errors): a message calls a value by its name, as in `Expected 'totals' to be`. The two
+        // types printed under that line are then easy to compare. The message says `this` instead when the name is one of
+        // the two types (`Expected 'Item' to be 'Item'`), including a type spelled out as `'Config: { port: number }'`.
         auto subjectFor = [&](const std::string& givenType, const std::string& wantedType) -> std::string
         {
             auto printsAs = [&](const std::string& type)
@@ -1222,6 +1224,17 @@ struct ErrorConverter
             result = "Expected " + subjectFor(givenTypeName, wantedTypeName) + " to be " +
                      valueOrObjectInWords(tm.wantedType, kind, /* endsMessage */ false) + ", " + butGot + " " +
                      valueOrObjectInWords(tm.givenType, kind, /* endsMessage */ true);
+        }
+
+        // Luwu (helpful subtyping errors): a declared `string` or `buffer` and the builtin of that name print the same
+        if (result.empty() && !hasContextDisplay)
+        {
+            if (std::optional<ShadowedBuiltinWording> wording = describeShadowedBuiltin(tm.givenType, tm.wantedType, moduleName))
+            {
+                const std::string subject = subjectFor(givenTypeName, wantedTypeName);
+                result = (tm.contextVerb ? "Expected " + *tm.contextVerb : "Expected " + subject + " to be") + " " + wording->wanted +
+                         ", but got " + wording->given;
+            }
         }
 
         const bool disambiguateByModule = result.empty() && !hasContextDisplay && givenTypeName == wantedTypeName;
@@ -3306,7 +3319,7 @@ std::string toString(const TypeError& error)
 
 std::string toString(const TypeError& error, TypeErrorToStringOptions options)
 {
-    ErrorConverter converter{options.fileResolver};
+    ErrorConverter converter{options.fileResolver, error.moduleName};
     return Luau::visit(converter, error.data);
 }
 
