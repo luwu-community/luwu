@@ -328,7 +328,7 @@ it. You can use that to group marker traits in an enum. You can check membership
 **A failed check leaves the other variants.** The type checker treats an enum as the union of its variants. After
 `if class.isinstance(shape, Shape.Circle) then return end`, `shape` has the type `Shape.Square | Shape.Polygon`. A nested
 enum splits into variants the same way. A variant trait stays whole, because any class can implement it. An
-enum isn't split when one of its variants declares generic parameters of its own.
+enum isn't split when one of its variants declares more generic parameters.
 
 **A variant of a generic enum takes the parameters it uses.** You can write a type for one variant without naming the
 parameters that only other variants use. A variant that doesn't use a parameter belongs to the enum for every type argument
