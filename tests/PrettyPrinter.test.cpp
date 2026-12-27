@@ -2322,7 +2322,7 @@ TEST_CASE("prettyPrint_glob_destructuring")
     std::string code = R"(
 const .{ * } = v
 local whole.{*}: T = v
-export const .{ a as .{ * }, b as inner.{ *} } = v
+export .{ a as .{ * }, b as inner.{ *} } = v
 const .[c, .{* }] = v
 for _, .{ * } in v do end
     )";

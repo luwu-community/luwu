@@ -386,8 +386,7 @@ do
     -- nested patterns
     check(function()
         const .{ inner as .{ *}, other } = { inner = foo, other = 1 }
-    end, "glob destructure: paste this to bring all the values in '({ inner = foo, other = 1 }).inner' into scope:\n"
-        .. "const .{ inner as .{ a, b, c }, other } = { inner = foo, other = 1 }")
+    end, "glob destructure: replace '.{ * }' with this to bring all the values into scope:\n.{ a, b, c }")
     const nested = { inner = { deep = { print = 1, x = 2 } } }
     check(function()
         const .{ inner.{ deep as .{ * } } } = nested
@@ -400,17 +399,29 @@ do
         for _, .{ * } in people do
             error("the body can't run")
         end
-    end, "glob destructure: paste this to bring all the values in the first item of 'people' into scope (later items can have other names):\n"
-        .. "for _, .{ age, name } in people do")
+    end, "glob destructure: paste this to bring all the values in the first item of 'people' into scope:\n"
+        .. "for _, .{ age, name } in people do\nlater items can have other names")
 
     -- arrays
     check(function()
         const .{ * } = { "x", "y" }
-    end, "glob destructure: paste this to bring all the values in '{ \"x\", \"y\" }' into scope:\nconst .[a, b] = { \"x\", \"y\" }")
+    end, "glob destructure: replace '.{ * }' with this to bring all the values into scope:\n.[a, b]")
+
+    -- a table written in place isn't quoted, and values that can't be bound are counted after the pattern
+    const beans = { "meow" }
+    check(function()
+        local .{*} = { [beans] = true, b = "meow", beans, [foo] = beans }
+    end, "glob destructure: replace '.{ * }' with this to bring all the values into scope:\n.{ b, [1] as value_1 }\n"
+        .. "2 values are left out because their keys aren't short strings or whole numbers")
+    check(function()
+        for _, .{ * } in { { a = 1, [beans] = 2 } } do
+        end
+    end, "glob destructure: replace '.{ * }' with this to bring all the values in the first item into scope:\n.{ a }\n"
+        .. "1 value is left out because its key isn't a short string or a whole number\nlater items can have other names")
     const long = table.create(1000, true)
     check(function()
         const .{ * } = long
-    end, "glob destructure: paste this to bring the first 5 values in 'long' into scope (995 more are left out):\nconst .[a, b, c, d, e] = long")
+    end, "glob destructure: paste this to bring the first 5 values in 'long' into scope:\nconst .[a, b, c, d, e] = long\n995 more values are left out")
 
     -- large tables
     const large = {}
@@ -420,8 +431,8 @@ do
     const large_error = glob_error(function()
         const .{ * } = large
     end)
-    assert(string.find(large_error, "the first 64 values in 'large' into scope (936 more are left out)", 1, true), large_error)
-    assert(string.find(large_error, "key0001, key0002", 1, true) and string.find(large_error, "key0064 } = large", 1, true), large_error)
+    assert(string.find(large_error, "the first 64 values in 'large' into scope:\n", 1, true), large_error)
+    assert(string.find(large_error, "key0001, key0002", 1, true) and string.find(large_error, "key0064 } = large\n936 more values are left out", 1, true), large_error)
 
     -- nothing to read
     const nothing = {}

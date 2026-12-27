@@ -228,6 +228,9 @@ What the error lists depends on the value:
 - A loop gets the names of the first item, and the error says that later items can have other names. A loop over nothing doesn't raise.
 - A value with more than 64 names gets the first 64, and the error says how many are left.
 
+When the value is written out as a table, like `const .{ * } = { a = 1 }`, the error has the pattern to put in place of `.{ * }` and
+doesn't repeat the statement.
+
 Reading the names never runs a metamethod.
 
 <!-- /WIP -->
