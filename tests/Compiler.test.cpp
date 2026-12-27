@@ -15813,15 +15813,15 @@ TEST_CASE("ExportDestructuringStoresTheNamesItBinds")
         "\n" + compileFunction0("export .{x, y} = ..."),
         R"(
 GETVARARGS R0 1
-GETTABLEKS R1 R0 K0 ['x']
-NEWTABLE R2 0 0
-SETTABLEKS R1 R2 K0 ['x']
-GETTABLEKS R3 R0 K1 ['y']
-SETTABLEKS R3 R2 K1 ['y']
-GETIMPORT R4 4 [table.freeze]
-MOVE R5 R2
-CALL R4 1 1
-RETURN R4 1
+NEWTABLE R1 0 0
+GETTABLEKS R2 R0 K0 ['x']
+SETTABLEKS R2 R1 K0 ['x']
+GETTABLEKS R2 R0 K1 ['y']
+SETTABLEKS R2 R1 K1 ['y']
+GETIMPORT R2 4 [table.freeze]
+MOVE R3 R1
+CALL R2 1 1
+RETURN R2 1
 )"
     );
 }
@@ -15900,7 +15900,8 @@ TEST_CASE("ExportedClassesKeepDeclarationOrder")
     for (const std::string& name : names)
         source += "export class " + name + "\nend\n";
 
-    const std::string bytecode = compileFunction0(source.c_str());
+    // the constructor of each class is compiled before the module's own function
+    const std::string bytecode = compileFunction(source.c_str(), uint32_t(names.size()));
 
     size_t previous = 0;
     for (const std::string& name : names)
