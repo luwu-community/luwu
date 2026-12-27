@@ -6485,6 +6485,12 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExpr* expr, std::
         result = check(scope, selfClass->classOf, std::nullopt, forceSingleton);
     else if (auto tryExpr = expr->as<AstExprTry>())
         result = check(scope, tryExpr);
+    else if (auto glob = expr->as<AstExprGlobDestructure>())
+    {
+        // Luwu Destructuring (rfcs/destructuring.md): TypeChecker2 reports it once the value's type is known
+        check(scope, glob->value);
+        result = Inference{builtinTypes->errorType};
+    }
     else if (auto err = expr->as<AstExprError>())
     {
         // Open question: Should we traverse into this?

@@ -490,6 +490,10 @@ struct CostModel
             // Luwu try expressions: wrapping the value and jumping over the handler
             return model(index, children.take(expr->expr)) + 3;
         }
+        else if (AstExprGlobDestructure* expr = node->as<AstExprGlobDestructure>())
+        {
+            return model(index, children.take(expr->value)) + 1;
+        }
         else
         {
             // An expression kind this model doesn't know costs one for each node in it

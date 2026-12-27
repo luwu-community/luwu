@@ -10,6 +10,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/DenseHash.h
     Common/include/Luau/ExperimentalFlags.h
     Common/include/Luau/FlagPresets.h
+    Common/include/Luau/GlobDestructure.h
     Common/include/Luau/HashUtil.h
     Common/include/Luau/InsertionOrderedMap.h
     Common/include/Luau/SmallVector.h
@@ -22,6 +23,7 @@ target_sources(Luwu.Common PRIVATE
     Common/src/BytecodeWire.cpp
     Common/src/ClassMemberNames.cpp
     Common/src/FlagPresets.cpp
+    Common/src/GlobDestructure.cpp
     Common/src/LuwuFlags.cpp
     Common/src/StringUtils.cpp
     Common/src/TimeTrace.cpp
@@ -253,6 +255,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/include/Luau/FragmentAutocomplete.h
     Analysis/include/Luau/Frontend.h
     Analysis/include/Luau/Generalization.h
+    Analysis/include/Luau/GlobDestructureType.h
     Analysis/include/Luau/GlobalTypes.h
     Analysis/include/Luau/Instantiation.h
     Analysis/include/Luau/Instantiation2.h
@@ -354,6 +357,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/src/FragmentAutocomplete.cpp
     Analysis/src/Frontend.cpp
     Analysis/src/Generalization.cpp
+    Analysis/src/GlobDestructureType.cpp
     Analysis/src/NativeStackGuard.cpp
     Analysis/src/GlobalTypes.cpp
     Analysis/src/Instantiation.cpp
@@ -436,6 +440,7 @@ target_sources(Luwu.VM PRIVATE
     VM/src/ldo.cpp
     VM/src/lfunc.cpp
     VM/src/lgc.cpp
+    VM/src/lglobdestructure.cpp
     VM/src/lgcdebug.cpp
     VM/src/linit.cpp
     VM/src/lmathlib.cpp

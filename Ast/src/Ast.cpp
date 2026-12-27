@@ -731,6 +731,25 @@ void AstExprInstantiate::visit(AstVisitor* visitor)
     }
 }
 
+AstExprGlobDestructure::AstExprGlobDestructure(
+    const Location& location,
+    const Location& starLocation,
+    AstExpr* value,
+    AstArray<char> source
+)
+    : AstExpr(ClassIndex(), location)
+    , starLocation(starLocation)
+    , value(value)
+    , source(source)
+{
+}
+
+void AstExprGlobDestructure::visit(AstVisitor* visitor)
+{
+    AstEndVisitScope endVisit{visitor, this};
+    if (visitor->visit(this))
+        value->visit(visitor);
+}
 
 void AstExprError::visit(AstVisitor* visitor)
 {

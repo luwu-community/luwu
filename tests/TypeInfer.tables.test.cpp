@@ -8022,6 +8022,124 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_destructuring")
     checkTypewriting(*this, before, "for _, .{x, y} in points do\n    print(x, y)\nend", after);
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_glob_destructuring")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+    const char* before = kDestructuringTypewriterBefore;
+    const char* after = kDestructuringTypewriterAfter;
+
+    // checkTypewriting doesn't allow an error in the finished code, and a `.{ * }` always has one
+    for (bool autocompleteEnd : {false, true})
+    {
+        CHECK_EQ(typewrite(*this, before, "const .{ * } = point", after, autocompleteEnd), "");
+        CHECK_EQ(typewrite(*this, before, "for _, .{ * } in points do\n    print(1)\nend", after, autocompleteEnd), "");
+    }
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "glob_destructuring_reports_the_names_of_the_type")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    CheckResult result = check(R"(
+        --!strict
+        local chimera = { ["content-type"] = 1, ["end"] = 2, select = 3, plain = 4 }
+        const .{ * } = chimera
+        print(plain, content_type)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    const GlobDestructure* error = get<GlobDestructure>(result.errors[0]);
+    REQUIRE(error);
+    CHECK_EQ(error->shape, GlobDestructure::Names);
+    CHECK_EQ(error->replacement(), R"(.{ ["content-type"] as content_type, ["end"] as end_, plain, select as chimera_select })");
+    // Replacing the reported range with the replacement fixes the declaration
+    CHECK_EQ(result.errors[0].location, Location{{3, 14}, {3, 20}});
+    CHECK(toString(result.errors[0]).find("\nconst .{ [\"content-type\"]") != std::string::npos);
+
+    // An editor can write fewer names with the same pattern
+    GlobPattern used = error->pattern;
+    REQUIRE_EQ(used.bindings.size(), 4);
+    used.bindings.erase(used.bindings.begin() + 2, used.bindings.end());
+    CHECK_EQ(toString(used), R"(.{ ["content-type"] as content_type, ["end"] as end_ })");
+
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+        --!strict
+        local chimera = { ["content-type"] = 1, ["end"] = 2, select = 3, plain = 4 }
+        const .{ ["content-type"] as content_type, ["end"] as end_, plain, select as chimera_select } = chimera
+        print(plain + content_type + end_ + chimera_select)
+    )"));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "glob_destructuring_reports_each_kind_of_type")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    auto expect = [&](const std::string& type, GlobDestructure::Shape shape, const std::string& replacement)
+    {
+        CAPTURE(type);
+        CheckResult result = check("--!strict\nlocal function f(value: " + type + ")\n    const .{ * } = value\nend\nreturn f");
+        LUAU_REQUIRE_ERROR_COUNT(1, result);
+        const GlobDestructure* error = get<GlobDestructure>(result.errors[0]);
+        REQUIRE(error);
+        CHECK_EQ(error->shape, shape);
+        CHECK_EQ(error->replacement(), replacement);
+    };
+
+    expect("{ b: number, a: string }", GlobDestructure::Names, ".{ a, b }");
+    expect("{ a: number }?", GlobDestructure::Names, ".{ a }");
+    expect("{ a: number, b: number } | { a: number, c: number }", GlobDestructure::Names, ".{ a }");
+    expect("{ a: number } & { b: number }", GlobDestructure::Names, ".{ a, b }");
+    expect("{ number }", GlobDestructure::Array, ".[a, b, c]");
+    expect("{ [string]: number }", GlobDestructure::Unlistable, "");
+    expect("{ a: number } | { b: number }", GlobDestructure::Unlistable, "");
+    expect("any", GlobDestructure::Unlistable, "");
+    expect("unknown", GlobDestructure::Unlistable, "");
+    expect("nil", GlobDestructure::Nothing, "");
+    expect("number", GlobDestructure::Nothing, "");
+    expect("{}", GlobDestructure::Nothing, "");
+    expect("() -> ()", GlobDestructure::Nothing, "");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "names_below_a_glob_are_not_unknown_variables")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    for (const char* mode : {"--!strict", "--!nonstrict"})
+    {
+        CAPTURE(mode);
+        CheckResult result = check(std::string(mode) + R"(
+local foo = { a = 1 }
+print(above)
+do
+    const .{ * } = foo
+    print(inside)
+end
+print(outside)
+for _, .{ * } in { foo } do
+    print(inLoop)
+end
+print(afterLoop)
+repeat
+    const .{ * } = foo
+until condition
+print(afterRepeat)
+        )");
+
+        std::vector<std::string> unknown;
+        size_t globs = 0;
+        for (const TypeError& error : result.errors)
+        {
+            if (const UnknownSymbol* symbol = get<UnknownSymbol>(error))
+                unknown.push_back(symbol->name);
+            else if (get<GlobDestructure>(error))
+                globs++;
+        }
+        CHECK_EQ(globs, 3);
+        std::sort(unknown.begin(), unknown.end());
+        CHECK_EQ(unknown, std::vector<std::string>{"above", "afterLoop", "afterRepeat", "outside"});
+    }
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "typing_exported_destructuring")
 {
     ScopedFastFlag sffs[] = {

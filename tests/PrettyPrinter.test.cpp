@@ -2805,6 +2805,20 @@ export .{w} = v
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
+TEST_CASE("prettyPrint_glob_destructuring")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuDestructuring, true}, {FFlag::LuauExportValueSyntax, true}};
+
+    std::string code = R"(
+const .{ * } = v
+local whole.{*}: T = v
+export const .{ a as .{ * }, b as inner.{ *} } = v
+const .[c, .{* }] = v
+for _, .{ * } in v do end
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
 TEST_CASE("prettyPrint_dot_tables")
 {
     ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};

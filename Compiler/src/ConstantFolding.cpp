@@ -620,12 +620,14 @@ struct TableEscapeFacts
         AstStatForIn,
         AstStatReturn,
         AstStatClass,
-        AstExprTry>;
+        AstExprTry,
+        AstExprGlobDestructure>;
     using Ignores = Concat<
         NodeKinds<AstStatTypeFunction, AstExprGlobal>,
         Without<
             OrdinaryNodeKinds,
             AstExprTry,
+            AstExprGlobDestructure,
             AstExprBinary,
             AstExprIndexExpr,
             AstExprCall,
@@ -744,6 +746,12 @@ struct TableEscapeFacts
     void enter(AstExprIndexExpr* node, WalkContext& context)
     {
         markEscaped(node->index);
+    }
+
+    // Luwu Destructuring (rfcs/destructuring.md): the error for a `.{ * }` reads the whole table
+    void enter(AstExprGlobDestructure* node, WalkContext& context)
+    {
+        markEscaped(node->value);
     }
 
     void enter(AstExprCall* node, WalkContext& context)
@@ -1213,6 +1221,10 @@ struct ConstantFolder
         {
             // Luwu try expressions: a new result object every time, never a constant
             analyze(index, children.take(expr->expr));
+        }
+        else if (AstExprGlobDestructure* expr = node->as<AstExprGlobDestructure>())
+        {
+            analyze(index, children.take(expr->value));
         }
         else
         {

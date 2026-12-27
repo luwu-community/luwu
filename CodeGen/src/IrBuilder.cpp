@@ -826,6 +826,10 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
         translateInstGetPositional(*this, pc, i);
         break;
 
+    case LOP_GLOBDESTRUCTURE:
+        translateInstGlobDestructure(*this, pc, i);
+        break;
+
     case LOP_CHECKSELFCLASS:
         translateInstCheckSelfClass(*this, pc, i);
         break;

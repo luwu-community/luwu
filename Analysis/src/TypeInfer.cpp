@@ -3,6 +3,7 @@
 
 #include "Luau/ApplyTypeFunction.h"
 #include "Luau/Common.h"
+#include "Luau/GlobDestructureType.h"
 #include "Luau/Instantiation.h"
 #include "Luau/ModuleResolver.h"
 #include "Luau/NeverReturns.h"
@@ -1952,6 +1953,12 @@ WithPredicate<TypeId> TypeChecker::checkExpr(const ScopePtr& scope, const AstExp
         // Luwu try expressions: only the new solver types them
         checkExpr(scope, *a->expr);
         result = WithPredicate{anyType};
+    }
+    else if (auto a = expr.as<AstExprGlobDestructure>())
+    {
+        TypeId value = checkExpr(scope, *a->value).type;
+        reportError(a->location, globDestructureError(a, value, builtinTypes, *currentModule));
+        result = WithPredicate{errorRecoveryType(scope)};
     }
     else
         ice("Unhandled AstExpr?");

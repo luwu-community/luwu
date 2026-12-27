@@ -68,8 +68,8 @@
 //
 // Version 200 (WIP, like upstream's 100): in-progress format changes, emitted while their feature flags are on.
 // Moves into the next released version when the feature ships.
-//   Luwu Classes: CHECKSELFCLASS, JUMPXISA, NEWOBJECT, GETOBJECTMEMBER and SETOBJECTMEMBER, per-member flags
-//   and constant field defaults in LBC_CONSTANT_CLASS_SHAPE, LBC_TYPE_CLASS/LBC_TYPE_OBJECT and
+//   Luwu Classes: CHECKSELFCLASS, JUMPXISA, NEWOBJECT, GETOBJECTMEMBER, and SETOBJECTMEMBER, per-member flags
+//   and constant field defaults in LBC_CONSTANT_CLASS_SHAPE, LBC_TYPE_CLASS/LBC_TYPE_OBJECT, and
 //   LBF_CLASS_ISINSTANCE.
 //   Luwu Traits (rfcs/classes/traits.md): the shape flags varint in LBC_CONSTANT_CLASS_SHAPE (LBC_CLASSSHAPE_TRAIT,
 //   LBC_CLASSSHAPE_IMPLEMENTS, LBC_CLASSSHAPE_EXPECTTARGETS), the placement, EXPECTED, OPTIONAL and FINAL member
@@ -79,7 +79,7 @@
 //   then per range the varints start pc, end pc (exclusive) and handler pc, a byte for the target register, and a byte that
 //   is 1 when the handler needs the `Err` object.
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
-//   Luwu Destructuring: GETPOSITIONAL, and LBC_CLASSMEMBER_POSITIONAL with its position in LBC_CONSTANT_CLASS_SHAPE.
+//   Luwu Destructuring: GETPOSITIONAL, GLOBDESTRUCTURE, and LBC_CLASSMEMBER_POSITIONAL with its position in LBC_CONSTANT_CLASS_SHAPE.
 //   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK, the `Vec` and `VecDeque` method builtins.
 //   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
 //   Luwu Enums (rfcs/nested-declarations.md): the ENUM, SEALED and VARIANT shape flags.
@@ -657,6 +657,12 @@ enum LuauOpcode
     // C: register holding the trait
     // AUX: the field's name as a constant string
     LOP_SETQUALIFIED,
+
+    // GLOBDESTRUCTURE: Luwu Destructuring (rfcs/destructuring.md): `const .{ * } = value`. Always raises an error.
+    // The error writes the pattern that binds what the value holds.
+    // A: register holding the value
+    // AUX: constant index of a string, an encoded GlobSource (see Luau/GlobDestructure.h)
+    LOP_GLOBDESTRUCTURE,
 
     // Enum entry for number of opcodes, not a valid opcode by itself!
     LOP__COUNT

@@ -1627,7 +1627,7 @@ uint8_t BytecodeBuilder::getVersion()
     if (FFlag::LuwuClasses || FFlag::DebugLuwuTryExpressions)
         return LWBC_VERSION_WIP;
 
-    // Luwu Destructuring (rfcs/destructuring.md): LOP_GETPOSITIONAL is WIP bytecode too
+    // Luwu Destructuring (rfcs/destructuring.md): LOP_GETPOSITIONAL and LOP_GLOBDESTRUCTURE are WIP bytecode too
     if (FFlag::LuwuDestructuring)
         return LWBC_VERSION_WIP;
 
@@ -2138,6 +2138,11 @@ void BytecodeBuilder::validateInstructions() const
         case LOP_GETPOSITIONAL:
             VREG(LUAU_INSN_A(insn));
             VREG(LUAU_INSN_B(insn));
+            break;
+
+        case LOP_GLOBDESTRUCTURE:
+            VREG(LUAU_INSN_A(insn));
+            VCONST(insns[i + 1], String);
             break;
 
         case LOP_NEWOBJECT:
@@ -3057,6 +3062,11 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
 
     case LOP_GETPOSITIONAL:
         formatAppend(result, "GETPOSITIONAL R%d R%d %d [%d]\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), LUAU_INSN_C(insn), LUAU_INSN_C(insn) + 1);
+        break;
+
+    case LOP_GLOBDESTRUCTURE:
+        // the constant isn't text to read: it's an encoded GlobSource
+        formatAppend(result, "GLOBDESTRUCTURE R%d K%d\n", LUAU_INSN_A(insn), *code++);
         break;
 
     case LOP_NEWOBJECT:
