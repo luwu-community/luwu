@@ -36,11 +36,15 @@ struct Builtin
 
 Builtin getBuiltin(AstExpr* node, const DenseHashMap<AstName, Global>& globals, const DenseHashMap<AstLocal*, Variable>& variables);
 
+class NodeIndex;
+
+// Finds the calls to builtins in `root` from the calls `index` lists, without walking it
 void analyzeBuiltins(
     DenseHashMap<AstExprCall*, int>& result,
     const DenseHashMap<AstName, Global>& globals,
     const DenseHashMap<AstLocal*, Variable>& variables,
     const CompileOptions& options,
+    const NodeIndex& index,
     AstNode* root,
     const AstNameTable& names
 );
