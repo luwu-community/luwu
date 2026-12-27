@@ -4485,20 +4485,24 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     // second time.
     bool unterminated = false;
 
+    // `local x = 1` indented deeper than the `class` line is a member with a stray `local`. At the same indentation as the
+    // `class` line, it's the statement after a missing `end`.
+    auto isLocalMember = [&]()
+    {
+        if (lexer.current().type != Lexeme::ReservedLocal || lexer.current().location.begin.column <= start.begin.column)
+            return false;
+
+        Lexeme::Type next = lexer.lookahead().type;
+        return next == Lexeme::Name || next == Lexeme::ReservedFunction;
+    };
+
     while (!classBodyEnds())
     {
         // A class body and a statement list overlap: `const x = f()` is valid as either. So a class
         // missing its `end` swallows the statements after it, and the error shows up at whichever token
         // finally isn't a member, often many lines away. When the current token reads as a statement,
         // report the missing `end` here and hand the rest of the file back to the enclosing block.
-        // `local x = 1` indented deeper than the `class` line is a member with a stray `local`. At the same indentation as
-        // the `class` line, it's the statement after a missing `end`.
-        const Lexeme::Type afterLocal = lexer.lookahead().type;
-        const bool isLocalMember = lexer.current().type == Lexeme::ReservedLocal &&
-                                   lexer.current().location.begin.column > start.begin.column &&
-                                   (afterLocal == Lexeme::Name || afterLocal == Lexeme::ReservedFunction);
-
-        if (!isLocalMember && !startsQualifiedField() && classBodyLooksLikeStatement())
+        if (!isLocalMember() && !startsQualifiedField() && classBodyLooksLikeStatement())
         {
             report(
                 lexer.current().location,
@@ -4575,7 +4579,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         // set when a modifier is still being typed, which ends the member there
         bool abandonedMember = false;
 
-        while (lexer.current().type == Lexeme::Name || lexer.current().type == Lexeme::ReservedLocal)
+        while (lexer.current().type == Lexeme::Name || isLocalMember())
         {
             if (lexer.current().type == Lexeme::ReservedLocal)
             {
