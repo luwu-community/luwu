@@ -199,7 +199,7 @@ const .{ * } = chimera
 ```
 
 ```text
-glob destructure: paste this to bring all the values in chimera into scope:
+glob destructure: paste this to bring all the values in 'chimera' into scope:
 const .{ ["content-type"] as content_type, ["end"] as end_, plain, select as chimera_select } = chimera
 ```
 
