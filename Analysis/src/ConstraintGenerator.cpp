@@ -2461,7 +2461,7 @@ void ConstraintGenerator::checkTraitArguments(
         }
 
         // Each argument is the value of the parameter's field, and is checked against its type
-        std::vector<std::optional<TypeId>> expectedTypes = traitArgumentTypes(*traitFun, ref);
+        std::vector<std::optional<TypeId>> expectedTypes = traitArgumentTypes(builtinTypes, *arena, *traitFun, ref);
         for (size_t i = 0; i < ref.args.size; ++i)
         {
             AstExpr* arg = ref.args.data[i];
@@ -4271,6 +4271,68 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatDeclareClas
     return ControlFlow::None;
 }
 
+std::optional<ConstraintGenerator::InferredClassParameter> ConstraintGenerator::inferClassParameter(
+    AstStatClass* cls,
+    ClassDeclRecord* record,
+    AstLocal* param,
+    const std::vector<std::optional<TypeFun>>& implemented,
+    const std::map<Name, TypeId>& traitFieldTypes
+)
+{
+    std::vector<const ExternType::TraitInfo::Parameter*> given;
+    for (size_t entry = 0; entry < implemented.size(); ++entry)
+    {
+        if (!implemented[entry])
+            continue;
+
+        for (const ExternType::TraitInfo::Parameter* traitParam : traitParametersGiven(*implemented[entry], cls->implements.data[entry], param))
+            given.push_back(traitParam);
+    }
+
+    bool allHaveDefaults = !given.empty();
+    bool givenToSameName = false;
+    for (const ExternType::TraitInfo::Parameter* traitParam : given)
+    {
+        allHaveDefaults &= traitParam->hasDefault;
+        givenToSameName |= traitParam->name == param->name.value;
+    }
+
+    // `breed: Breed` in the body types the parameter it restates. visitClass resolves that annotation later, into this type.
+    for (const AstClassMember& member : cls->members)
+    {
+        const AstClassProperty* field = member.get_if<AstClassProperty>();
+        bool restates = field && field->name == param->name && field->ty && !field->defaultValue && isObjectField(*field);
+        if (!restates)
+            continue;
+
+        if (TypeId* fieldTy = record->memberTypes.find(param->name))
+            return InferredClassParameter{*fieldTy, allHaveDefaults && givenToSameName, /* declaresField */ true};
+    }
+
+    if (auto traitField = traitFieldTypes.find(param->name.value); traitField != traitFieldTypes.end())
+        return InferredClassParameter{traitField->second, allHaveDefaults && givenToSameName, /* declaresField */ true};
+
+    if (given.empty())
+        return std::nullopt;
+
+    // `initial` in `class Task(initial) implements Approval(initial)` has the type of the trait's `status` field as the
+    // class sees it. Type arguments given to the trait are already filled in there.
+    const Name& traitParamName = given.front()->name;
+    std::optional<TypeId> ty;
+    if (auto traitField = traitFieldTypes.find(traitParamName); traitField != traitFieldTypes.end())
+        ty = traitField->second;
+    else if (const ExternType* classType = get<ExternType>(follow(record->ty)))
+    {
+        if (auto prop = classType->props().find(traitParamName); prop != classType->props().end())
+            ty = prop->second.readTy;
+    }
+
+    if (!ty)
+        return std::nullopt;
+
+    return InferredClassParameter{*ty, allHaveDefaults, /* declaresField */ false};
+}
+
 void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statClass, bool declared)
 {
     auto* classDeclRecordPtr = classDeclRecords.find(statClass->name);
@@ -4311,6 +4373,8 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
     // the methods below are deliberately not checked in.
     ScopePtr initializerScope = bodyScope;
     std::vector<TypeId> primaryCtorParamTypes;
+    // the type of the field each parameter declares: `T` for a parameter of type `T?` when a trait's default replaces nil
+    std::vector<TypeId> primaryCtorFieldTypes;
 
     // Luwu Traits (rfcs/classes/traits.md): the object `Self` in a trait's defaults is the class of, known by the trait
     if (AstLocal* initSelf = statClass->initSelf)
@@ -4335,6 +4399,9 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
             AstExpr* paramDefault = primaryConstructor->argsDefaults.data[i];
 
             TypeId paramTy;
+            std::optional<InferredClassParameter> inferred;
+            if (!param->annotation)
+                inferred = inferClassParameter(statClass, classDeclRecord, param, implemented, traitFieldTypes);
 
             if (param->annotation)
             {
@@ -4347,12 +4414,38 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     addConstraint(bodyScope, paramDefault->location, SubtypeConstraint{found.ty, paramTy});
                 }
             }
+            else if (paramDefault && inferred)
+            {
+                // the class's own default replaces nil before the trait sees the argument
+                paramTy = inferred->fieldTy;
+                Inference found = check(bodyScope, paramDefault, paramTy);
+                addConstraint(bodyScope, paramDefault->location, SubtypeConstraint{found.ty, paramTy});
+            }
             else if (paramDefault)
                 paramTy = check(bodyScope, paramDefault).ty;
+            else if (inferred)
+                paramTy = inferred->acceptsNil ? makeOption(builtinTypes, *arena, inferred->fieldTy) : inferred->fieldTy;
             else
                 paramTy = builtinTypes->anyType;
 
             primaryCtorParamTypes.push_back(paramTy);
+
+            if (inferred)
+            {
+                primaryCtorFieldTypes.push_back(inferred->declaresField ? inferred->fieldTy : paramTy);
+                initializerScope->bindings[param] = Binding{paramTy, param->location};
+                if (!FFlag::DebugLuauCFG)
+                    initializerScope->lvalueTypes[dfg->getDef(param)] = paramTy;
+                continue;
+            }
+
+            TypeId fieldTy = paramTy;
+            for (size_t entry = 0; entry < implemented.size(); ++entry)
+            {
+                if (implemented[entry] && traitDefaultReplacesNil(*implemented[entry], statClass->implements.data[entry], param))
+                    fieldTy = stripNil(builtinTypes, *arena, paramTy);
+            }
+            primaryCtorFieldTypes.push_back(fieldTy);
 
             initializerScope->bindings[param] = Binding{paramTy, param->location};
 
@@ -4449,7 +4542,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                             // parameter it names, so the parameter's type has to fit the annotation the
                             // restatement gives the field -- there just isn't an expression to blame
                             addConstraint(
-                                initializerScope, classProp.nameLocation, SubtypeConstraint{primaryCtorParamTypes[*paramIndex], target}
+                                initializerScope, classProp.nameLocation, SubtypeConstraint{primaryCtorFieldTypes[*paramIndex], target}
                             );
                         }
                     }
@@ -4468,8 +4561,8 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     }
                     else if (std::optional<size_t> paramIndex = primaryCtorParamIndex(classProp.name))
                         // a bare restatement (`private const hash`) is initialized from the parameter
-                        // it names, so it has that parameter's type
-                        target = primaryCtorParamTypes[*paramIndex];
+                        // it names, so it has the type that parameter gives its field
+                        target = primaryCtorFieldTypes[*paramIndex];
                     else
                         target = builtinTypes->anyType;
 
@@ -4654,7 +4747,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                 // type and fill in the placeholder of another declaration.
                 TypeId placeholder = *memberTy;
                 if (follow(placeholder) == placeholder && is<BlockedType>(placeholder))
-                    emplaceType<BoundType>(asMutable(placeholder), paramTy);
+                    emplaceType<BoundType>(asMutable(placeholder), primaryCtorFieldTypes[i]);
             }
         }
 
