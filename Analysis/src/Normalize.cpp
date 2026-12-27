@@ -1908,6 +1908,15 @@ NormalizationResult Normalizer::unionNormalWithTy(
         unionFunctionsWithFunction(here.functions, there);
     else if (get<TableType>(there) || get<MetatableType>(there))
         unionTablesWithTable(here.tables, there);
+    else if (hasNoneVariant(there))
+    {
+        for (TypeId variant : enumVariants(NotNull{arena}, there))
+        {
+            NormalizationResult res = unionNormalWithTy(here, follow(variant), seenTablePropPairs, seenSetTypes);
+            if (res != NormalizationResult::True)
+                return res;
+        }
+    }
     else if (get<ExternType>(there))
         unionExternTypesWithExternType(here.externTypes, there);
     else if (get<ErrorType>(there))
@@ -3489,6 +3498,14 @@ NormalizationResult Normalizer::intersectNormalWithTy(
             if (res != NormalizationResult::True)
                 return res;
         }
+        return intersectNormals(here, norm);
+    }
+    else if (hasNoneVariant(there))
+    {
+        NormalizedType norm{builtinTypes};
+        NormalizationResult res = unionNormalWithTy(norm, there, seenTablePropPairs, seenSetTypes);
+        if (res != NormalizationResult::True)
+            return res;
         return intersectNormals(here, norm);
     }
     else if (get<IntersectionType>(there))
