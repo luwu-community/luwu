@@ -94,6 +94,35 @@ static bool cantFollowTypeName(const Lexeme& l)
     return l.type != '.' && cantFollowBindingName(l);
 }
 
+// Luwu: the token after `probe`'s current one, past comments
+static const Lexeme& nextToken(Lexer& probe)
+{
+    const Lexeme* next = &probe.next();
+    while (next->type == Lexeme::Comment || next->type == Lexeme::BlockComment)
+        next = &probe.next();
+    return *next;
+}
+
+// Luwu Export Values (rfcs/export-values.md): `t.a.b:c`, the name of `function t.a.b:c()`, or "" when part of it is missing
+static std::string functionPath(AstExpr* name, AstName missingName)
+{
+    if (AstExprIndexName* index = name->as<AstExprIndexName>())
+    {
+        std::string prefix = functionPath(index->expr, missingName);
+        if (prefix.empty() || index->index == missingName)
+            return "";
+
+        return prefix + index->op + index->index.value;
+    }
+
+    if (AstExprLocal* local = name->as<AstExprLocal>())
+        return local->local->name.value;
+    if (AstExprGlobal* global = name->as<AstExprGlobal>())
+        return global->name.value;
+
+    return "";
+}
+
 namespace
 {
 
@@ -4423,6 +4452,23 @@ AstStat* Parser::parseExportValue(
     // `constKeywordLocation` is the `const` of `export const function`, if written
     auto exportFunctionStat = [&]() -> AstStat*
     {
+        // Luwu Export Values (rfcs/export-values.md): only a plain name can be exported. `export function t.foo()` is an
+        // error. It's parsed as `function t.foo()` and neither exports `t` nor makes it const.
+        Lexer probe = lexer;
+        bool named = nextToken(probe).type == Lexeme::Name;
+        Lexeme::Type afterName = named ? nextToken(probe).type : Lexeme::Eof;
+        if (afterName == Lexeme::Type('.') || afterName == Lexeme::Type(':'))
+        {
+            AstStat* parsed = parseFunctionStat(attributes, cstAttrLists);
+            if (AstStatFunction* function = parsed->as<AstStatFunction>())
+            {
+                std::string path = functionPath(function->name, nameError);
+                if (!path.empty())
+                    report(function->name->location, "'export function' takes a plain name, not '%s'", path.c_str());
+            }
+            return parsed;
+        }
+
         // Luwu Export Values (rfcs/export-values.md): like `function f()`, `export function f()` assigns a local `f` that's
         // already declared, so functions declared before it can call it. Upstream declares a new local, which leaves a
         // forward declaration (`local f`) nil.
@@ -7763,21 +7809,13 @@ bool Parser::startsTypeAliasDeclaration()
         return false;
 
     Lexer probe = lexer;
-    auto advance = [&probe]() -> const Lexeme&
-    {
-        const Lexeme* next = &probe.next();
-        while (next->type == Lexeme::Comment || next->type == Lexeme::BlockComment)
-            next = &probe.next();
-        return *next;
-    };
-
     unsigned int line = current.location.begin.line;
-    const Lexeme* next = &advance();
+    const Lexeme* next = &nextToken(probe);
     if (word == "export")
     {
         if (next->type != Lexeme::Name || AstName(next->name) != "type" || next->location.begin.line != line)
             return false;
-        next = &advance();
+        next = &nextToken(probe);
     }
 
     if (next->location.begin.line != line)
@@ -7787,7 +7825,7 @@ bool Parser::startsTypeAliasDeclaration()
     if (next->type != Lexeme::Name)
         return false;
 
-    Lexeme::Type after = advance().type;
+    Lexeme::Type after = nextToken(probe).type;
     return after == '=' || after == '<';
 }
 

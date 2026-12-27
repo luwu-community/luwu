@@ -9448,6 +9448,30 @@ TEST_CASE_FIXTURE(Fixture, "comment_attributes_typewriting")
 }
 
 // Luwu: the statement covers its attributes, so tools that move or remove it take them along
+// Luwu Export Values (rfcs/export-values.md): a module exports names, so a function path can't be exported
+TEST_CASE_FIXTURE(Fixture, "export_function_takes_a_plain_name")
+{
+    ScopedFastFlag exportValues{FFlag::LuauExportValueSyntax, true};
+
+    for (const auto& [source, path] : {
+             std::pair{"local t = {}\nexport function t.foo() end\nexport function t.bar() end", "t.foo"},
+             std::pair{"local t = {}\nexport function t.a.b:c() end", "t.a.b:c"},
+             std::pair{"export function t.foo() end", "t.foo"},
+         })
+    {
+        ParseResult result = tryParse(source);
+        REQUIRE(!result.errors.empty());
+        CHECK_EQ(format("'export function' takes a plain name, not '%s'", path), result.errors[0].getMessage());
+
+        for (const ParseError& error : result.errors)
+            CHECK(error.getMessage().find("Duplicate") == std::string::npos);
+    }
+
+    checkTypewriting(
+        *this, "local t = {}\n", "export function t.foo() end\n", "", {"takes a plain name"}
+    );
+}
+
 TEST_CASE_FIXTURE(Fixture, "declared_function_with_attributes_starts_at_the_first_one")
 {
     // only the CST keeps where the `@[` of a bracketed attribute is
