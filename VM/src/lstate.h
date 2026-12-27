@@ -212,6 +212,9 @@ enum LuwuBuiltinClass
     LUWU_BUILTIN_VECDEQUE,
     // Luwu collections: what `v:groups(n)` gives
     LUWU_BUILTIN_GROUPS,
+    // Luwu try expressions: the enums `Option` and `Result`, then their variants
+    LUWU_BUILTIN_OPTION,
+    LUWU_BUILTIN_RESULT,
     LUWU_BUILTIN_SOME,
     LUWU_BUILTIN_OK,
     LUWU_BUILTIN_ERR,

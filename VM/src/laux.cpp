@@ -625,7 +625,7 @@ void luaL_addvalueany(luaL_Strbuf* B, int idx)
         luaL_addstring(B, "nil");
         break;
     case LUA_TSYMNONE:
-        luaL_addstring(B, "none");
+        luaL_addstring(B, "None");
         break;
     case LUA_TBOOLEAN:
         if (lua_toboolean(L, idx))
@@ -721,7 +721,7 @@ const char* luaL_tolstring(lua_State* L, int idx, size_t* len)
         lua_pushliteral(L, "nil");
         break;
     case LUA_TSYMNONE:
-        lua_pushliteral(L, "none");
+        lua_pushliteral(L, "None");
         break;
     case LUA_TBOOLEAN:
         lua_pushstring(L, (lua_toboolean(L, idx) ? "true" : "false"));

@@ -327,7 +327,8 @@ static int noneexpect(lua_State* L)
     const char* message = luaL_optstring(L, 2, NULL);
     if (message)
         luaL_error(L, "%s", message);
-    luaL_error(L, "expected a value, but got none");
+    // TODO: replace with Error.InvalidState in try-expressions, once its message can be the text alone
+    luaL_error(L, "expected a value, but got None");
 }
 
 // `none`'s `__index`: `get` and `expect`, kept as its upvalues, and the usual index error for anything else
@@ -1910,15 +1911,68 @@ static void addblame(lua_State* L, LuauClass* error, uint32_t nestedflags)
     addnested(L, error, "Blame");
 }
 
+static const uint32_t kNestedFlags = LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_NESTED;
+
+// The methods an option and a result have whichever variant they are, then the variants. `None` is a
+// plain constant of `Option` because it's a primitive.
+static const luaR_NativeMember kOptionMembers[] = {
+    {"get", NULL, LBC_CLASSMEMBER_EXPECTED, NULL, true},
+    {"expect", NULL, LBC_CLASSMEMBER_EXPECTED, NULL, true},
+    {"Some", NULL, kNestedFlags},
+    {"None", NULL, LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CONST},
+};
+
+static const luaR_NativeMember kResultMembers[] = {
+    {"ok", NULL, LBC_CLASSMEMBER_EXPECTED, NULL, true},
+    {"err", NULL, LBC_CLASSMEMBER_EXPECTED, NULL, true},
+    {"expect", NULL, LBC_CLASSMEMBER_EXPECTED, NULL, true},
+    {"Ok", NULL, kNestedFlags},
+    {"Err", NULL, kNestedFlags},
+};
+
+// Builds the builtin enum `kind` and makes it the global `name`
+template<size_t N>
+static LuauClass* addenum(lua_State* L, LuwuBuiltinClass kind, const char* name, const luaR_NativeMember (&members)[N])
+{
+    LuauClass* enumdef = luaR_newnativetrait(L, name, members, int(N));
+    enumdef->isenum = true;
+    enumdef->issealed = true;
+    L->global->builtinclasses[kind] = enumdef;
+    lua_setglobal(L, name);
+    return enumdef;
+}
+
+// Makes the builtin class `kind` the variant `name` of `enumdef`. The class is also a global.
+static void addvariant(lua_State* L, LuauClass* enumdef, LuwuBuiltinClass kind, const char* name)
+{
+    LuauClass* classdef = builtinclass(L, kind);
+    classdef->isvariant = true;
+    implementtrait(L, classdef, enumdef);
+
+    luaD_checkstack(L, 1);
+    setclassvalue(L, L->top, classdef);
+    L->top++;
+    addnested(L, enumdef, name);
+}
+
 int luaopen_result(lua_State* L)
 {
     addclass(L, LUWU_BUILTIN_SOME, "Some", "some", kSomeMembers, payloadinit);
     addclass(L, LUWU_BUILTIN_OK, "Ok", "ok", kOkMembers, payloadinit);
     addclass(L, LUWU_BUILTIN_ERR, "Err", "err", kErrMembers, luaR_fieldsinit);
 
+    LuauClass* option = addenum(L, LUWU_BUILTIN_OPTION, "Option", kOptionMembers);
+    addvariant(L, option, LUWU_BUILTIN_SOME, "Some");
+    TValue none;
+    setsymnonevalue(&none);
+    luaR_addclassfield(L, option, luaS_newliteral(L, "None"), &none, LUAR_NEWMEMBER_CLASSVALUE);
+
+    LuauClass* result = addenum(L, LUWU_BUILTIN_RESULT, "Result", kResultMembers);
+    addvariant(L, result, LUWU_BUILTIN_OK, "Ok");
+    addvariant(L, result, LUWU_BUILTIN_ERR, "Err");
+
     // `Error` is a trait whose `own const` members are its variants and `Context`
     constexpr int variantcount = int(sizeof(kErrorVariants) / sizeof(kErrorVariants[0]));
-    const uint32_t nestedflags = LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_NESTED;
     // `Error` expects `blame` and provides the methods, then has its nested declarations
     const luaR_NativeMember provided[] = {
         {"blame", NULL, LBC_CLASSMEMBER_EXPECTED},
@@ -1933,12 +1987,12 @@ int luaopen_result(lua_State* L)
         errormembers[i] = provided[i];
 
     for (int i = 0; i < variantcount; i++)
-        errormembers[providedcount + i] = {kErrorVariants[i].name, NULL, nestedflags, NULL};
-    errormembers[providedcount + variantcount] = {"Context", NULL, nestedflags, NULL};
-    errormembers[providedcount + variantcount + 1] = {"Blame", NULL, nestedflags, NULL};
+        errormembers[providedcount + i] = {kErrorVariants[i].name, NULL, kNestedFlags, NULL};
+    errormembers[providedcount + variantcount] = {"Context", NULL, kNestedFlags, NULL};
+    errormembers[providedcount + variantcount + 1] = {"Blame", NULL, kNestedFlags, NULL};
     LuauClass* error = luaR_newnativetrait(L, "Error", errormembers, providedcount + variantcount + 2);
     L->global->errortrait = error;
-    addblame(L, error, nestedflags);
+    addblame(L, error, kNestedFlags);
 
     for (const ErrorVariant& variant : kErrorVariants)
     {
@@ -1961,9 +2015,6 @@ int luaopen_result(lua_State* L)
     lua_setglobal(L, "unreachable");
     lua_pushcfunction(L, luaR_todo, "todo");
     lua_setglobal(L, "todo");
-
-    lua_pushsymnone(L);
-    lua_setglobal(L, "None");
 
     setnonemetatable(L);
     return 0;

@@ -3394,14 +3394,14 @@ if a ~= none then end -- ok
 )");
 
     REQUIRE_EQ(5, result.warnings.size());
-    CHECK_EQ(result.warnings[0].text, "'x' can be 'none' but never 'nil', so this is always true; did you mean 'x ~= none' or 'if x then'?");
+    CHECK_EQ(result.warnings[0].text, "'x' can be 'None' but never 'nil', so this is always true; did you mean 'x ~= None' or 'if x then'?");
     CHECK_EQ(result.warnings[0].location, Location(Position(13, 3), Position(13, 11)));
-    CHECK_EQ(result.warnings[1].text, "'x' can be 'none' but never 'nil', so this is always false; did you mean 'x == none' or 'if not x then'?");
-    CHECK_EQ(result.warnings[2].text, "'i' can be 'nil' but never 'none', so this is always true; did you mean 'i ~= nil' or 'while i do'?");
+    CHECK_EQ(result.warnings[1].text, "'x' can be 'None' but never 'nil', so this is always false; did you mean 'x == None' or 'if not x then'?");
+    CHECK_EQ(result.warnings[2].text, "'i' can be 'nil' but never 'None', so this is always true; did you mean 'i ~= nil' or 'while i do'?");
     // Not a condition: `t.value` on its own isn't a boolean.
-    CHECK_EQ(result.warnings[3].text, "'t.value' can be 'none' but never 'nil', so this is always true; did you mean 't.value ~= none'?");
+    CHECK_EQ(result.warnings[3].text, "'t.value' can be 'None' but never 'nil', so this is always true; did you mean 't.value ~= None'?");
     // `if flag then` would also skip `false`.
-    CHECK_EQ(result.warnings[4].text, "'flag' can be 'none' but never 'nil', so this is always true; did you mean 'flag ~= none'?");
+    CHECK_EQ(result.warnings[4].text, "'flag' can be 'None' but never 'nil', so this is always true; did you mean 'flag ~= None'?");
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "NilNoneComparisonNeedsTheNonePrimitive")
@@ -5118,7 +5118,7 @@ return f
             misleading.push_back(warning);
 
     REQUIRE_EQ(misleading.size(), 2);
-    CHECK_EQ(misleading[0].text, "this 'a and b or c' always evaluates to 'c' because 'b' is none, use 'if a then b else c' instead");
+    CHECK_EQ(misleading[0].text, "this 'a and b or c' always evaluates to 'c' because 'b' is None, use 'if a then b else c' instead");
     CHECK_EQ(misleading[1].text, "an 'a and b or c' expression is misleading when 'b' is falsy, use 'if a then b else c' instead");
 }
 

@@ -439,6 +439,9 @@ int luaopen_base(lua_State* L)
 
     if (FFlag::LuwuNonePrimitive)
     {
+        // `None` is how code spells the value. `none` is the name of its primitive type and gives the same value.
+        lua_pushsymnone(L);
+        lua_setglobal(L, "None");
         lua_pushsymnone(L);
         lua_setglobal(L, "none");
     }
