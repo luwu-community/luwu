@@ -1058,7 +1058,7 @@ static void addgot(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& f
     }
     else if (ttissymnone(value) || showsvalue(b->L, value))
         addvariantstring(b, value);
-    else if (ttisobject(value) || ttistag(value) || ttisnil(value))
+    else if (ttisobject(value) || ttistag(value) || ttisinteger(value) || ttisnil(value))
         luaR_addvaluetype(b, value);
     else
         luaR_addarticle(b, luaT_objtypename(b->L, value));
