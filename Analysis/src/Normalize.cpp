@@ -2343,6 +2343,9 @@ void Normalizer::intersectExternTypes(NormalizedExternType& heres, const Normali
     {
         for (TypeId thereTy : theres.ordering)
         {
+            // each `& (A | B)` can double the members
+            consumeFuel();
+
             TypeId both;
             if (isSubclass(hereTy, thereTy))
                 both = hereTy;
