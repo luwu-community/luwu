@@ -993,7 +993,7 @@ bool isOptionalType(TypeId ty, NotNull<BuiltinTypes> builtinTypes)
     if (ty == builtinTypes->nilType || ty == builtinTypes->anyType || ty == builtinTypes->unknownType || hasNoneVariant(ty))
         return true;
     else if (const PrimitiveType* pt = get<PrimitiveType>(ty))
-        return pt->type == PrimitiveType::NilType || pt->type == PrimitiveType::NoneType;
+        return pt->type == PrimitiveType::NilType;
     else if (const UnionType* ut = get<UnionType>(ty))
     {
         for (TypeId option : ut)
@@ -1002,7 +1002,7 @@ bool isOptionalType(TypeId ty, NotNull<BuiltinTypes> builtinTypes)
 
             if (option == builtinTypes->nilType || option == builtinTypes->anyType || option == builtinTypes->unknownType)
                 return true;
-            else if (const PrimitiveType* pt = get<PrimitiveType>(option); pt && (pt->type == PrimitiveType::NilType || pt->type == PrimitiveType::NoneType))
+            else if (const PrimitiveType* pt = get<PrimitiveType>(option); pt && pt->type == PrimitiveType::NilType)
                 return true;
         }
 
