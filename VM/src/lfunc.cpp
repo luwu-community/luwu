@@ -72,6 +72,7 @@ Closure* luaF_newLclosure(lua_State* L, int nelems, LuaTable* e, Proto* p)
     Closure* c = luaM_newgco(L, Closure, sizeLclosure(nelems), L->activememcat);
     luaC_init(L, c, LUA_TFUNCTION);
     c->isC = 0;
+    c->isnativeinit = 0;
     c->env = e;
     c->nupvalues = cast_byte(nelems);
     c->stacksize = p->maxstacksize;
@@ -87,6 +88,7 @@ Closure* luaF_newCclosure(lua_State* L, int nelems, LuaTable* e)
     Closure* c = luaM_newgco(L, Closure, sizeCclosure(nelems), L->activememcat);
     luaC_init(L, c, LUA_TFUNCTION);
     c->isC = 1;
+    c->isnativeinit = 0;
     c->env = e;
     c->nupvalues = cast_byte(nelems);
     c->stacksize = LUA_MINSTACK;
@@ -102,6 +104,7 @@ Closure* luaF_newFatCclosure(lua_State* L, size_t sz, LuaTable* e)
     Closure* c = luaM_newgco(L, Closure, sizeFatCclosure(sz), L->activememcat);
     luaC_init(L, c, LUA_TFUNCTION);
     c->isC = 2;
+    c->isnativeinit = 0;
     c->env = e;
     c->nupvalues = 0;
     c->stacksize = LUA_MINSTACK;
