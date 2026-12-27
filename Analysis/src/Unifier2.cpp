@@ -2,6 +2,7 @@
 
 #include "Luau/Unifier2.h"
 
+#include "Luau/ExpectedTypeMatch.h"
 #include "Luau/Instantiation.h"
 #include "Luau/IntegerModes.h"
 #include "Luau/Instantiation2.h"
@@ -89,11 +90,6 @@ static bool areCompatible(TypeId left, TypeId right)
     }
 
     return true;
-}
-
-static bool sameNominalExternTypeRoot(const ExternType* a, const ExternType* b)
-{
-    return a->name == b->name && a->definitionModuleName == b->definitionModuleName && a->definitionLocation == b->definitionLocation;
 }
 
 // Returns true if `sub` and `sup` are a genuine match when matching union members. Today that means
@@ -669,28 +665,6 @@ UnifyResult Unifier2::unify_(TableType* subTable, const TableType* superTable)
     }
 
     return result;
-}
-
-// Luwu Traits (rfcs/classes/traits.md): the instantiation of `generic`'s declaration that `type` implements, directly or
-// through the traits those need: `Rule<Call>` for `Finder<Call>` when `Finder<T>` implements `Rule<T>`. Null when it
-// implements none.
-static const ExternType* implementedInstantiation(const ExternType* type, const ExternType* generic)
-{
-    std::vector<const ExternType*> queue{type};
-    std::set<const ExternType*> seen{type};
-    for (size_t i = 0; i < queue.size(); ++i)
-    {
-        for (TypeId implemented : queue[i]->implementedTraits)
-        {
-            const ExternType* trait = get<ExternType>(follow(implemented));
-            if (!trait || !seen.insert(trait).second)
-                continue;
-            if (sameNominalExternTypeRoot(trait, generic))
-                return trait;
-            queue.push_back(trait);
-        }
-    }
-    return nullptr;
 }
 
 UnifyResult Unifier2::unify_(const ExternType* subExternType, const ExternType* superExternType)
