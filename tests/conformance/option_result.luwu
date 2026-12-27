@@ -51,6 +51,7 @@ do
     assert(tostring(Some) == "builtin class Option.Some")
     assert(tostring(Ok) == "builtin class Result.Ok")
     assert(tostring(Err) == "builtin class Result.Err")
+    assert(tostring(Option) == "builtin enum Option" and tostring(Result) == "builtin enum Result")
     assert(typeof(Some(1)) == "some" and typeof(Ok(1)) == "ok" and typeof(Err("x")) == "err")
     -- Luwu Tags (rfcs/tags.md): with tags, a `Some` is one
     assert(type(Some(1)) == (if tags then "tag" else "object"))
