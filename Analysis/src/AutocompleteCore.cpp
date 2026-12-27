@@ -33,6 +33,7 @@ LUAU_FASTINT(LuauTypeInferRecursionLimit)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAGVARIABLE(DebugLuauMagicVariableNames)
 LUAU_FASTFLAGVARIABLE(LuauAutocompleteExport)
 LUAU_FASTFLAG(LuauExportValueSyntax)
@@ -1060,6 +1061,8 @@ static bool holdsTrait(const ScopePtr& scope, const std::string& path)
 // Luwu Nested Declarations (rfcs/nested-declarations.md): the keywords a declaration in a class, trait, or enum body starts with
 static std::vector<std::string> nestedDeclarationKeywords()
 {
+    if (FFlag::DebugLuwuTags)
+        return {"class", "trait", "enum", "tag", "tag class"};
     return {"class", "trait", "enum"};
 }
 
