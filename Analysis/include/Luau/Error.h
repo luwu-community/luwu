@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Luau/Ast.h"
+#include "Luau/GlobDestructure.h"
 #include "Luau/Helpifier.h"
 #include "Luau/Location.h"
 #include "Luau/NotNull.h"
@@ -884,6 +885,33 @@ struct PositionalDestructuring
     bool operator==(const PositionalDestructuring& rhs) const;
 };
 
+// Luwu Destructuring (rfcs/destructuring.md): a `.{ * }` pattern always raises. Reported at the `.{ * }`.
+struct GlobDestructure
+{
+    enum Shape
+    {
+        // `pattern` has the names
+        Names,
+        // An array, whose length its type doesn't say
+        Array,
+        // Nothing to read: `detail` is what the value is, like `nil`
+        Nothing,
+        // `detail` is why its names aren't known
+        Unlistable,
+    };
+
+    Shape shape = Unlistable;
+    GlobSource source;
+    GlobPattern pattern;
+    std::string detail;
+
+    // The pattern to write in place of the `.{ * }`, empty when there is none. toString(GlobPattern) writes one with fewer
+    // bindings.
+    std::string replacement() const;
+
+    bool operator==(const GlobDestructure& rhs) const;
+};
+
 struct PropertyAccessViolation
 {
     TypeId table;
@@ -1181,6 +1209,7 @@ using TypeErrorData = Variant<
     UnreachableCodeUse,
     NoTypeUse,
     PositionalDestructuring,
+    GlobDestructure,
     LoopVariableMistake,
     SealedTraitImplemented,
     ClassTypeofSpelling,

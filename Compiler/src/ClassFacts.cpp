@@ -34,6 +34,7 @@ using ClassFactIgnores = NodeKinds<
     AstExprInstantiate,
     AstExprSelfClass,
     AstExprTry,
+    AstExprGlobDestructure,
     AstExprError,
     AstStatBlock,
     AstStatIf,
