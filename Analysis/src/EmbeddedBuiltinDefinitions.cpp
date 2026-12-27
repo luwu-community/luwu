@@ -483,6 +483,7 @@ declare class: {
     member: @checked (o: class | object, name: string) -> Member<unknown>,
     fields: @checked (o: class | object, include_private: boolean?) -> { Member<unknown> },
     members: @checked (o: class | object | trait, include_private: boolean?) -> { Member<unknown> },
+    traits: @checked (o: class | object | trait) -> { trait },
     Member: class<Member>,
 )CLASS_SRC";
 

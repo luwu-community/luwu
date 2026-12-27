@@ -8316,6 +8316,41 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "class_members_lists_members_of_classes_trait
     CHECK_EQ(toString(requireType("kind")), "\"field\" | \"function\"");
 }
 
+// Luwu class reflection (rfcs/classes): `class.traits` takes a class, a trait, or an object and lists traits
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_traits_lists_traits_of_classes_traits_and_objects")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        trait Named
+            public name = "named"
+        end
+
+        class Point(public const x: number) implements Named
+        end
+
+        local of_class = class.traits(Point)
+        local of_trait = class.traits(Named)
+        local of_object = class.traits(Point(1))
+        local found = table.find(of_class, Named)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("of_class")), "{trait}");
+    CHECK_EQ(toString(requireType("of_trait")), "{trait}");
+    CHECK_EQ(toString(requireType("of_object")), "{trait}");
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a missing scoped member's error names the qualified spelling, and says when the
 // class declared an unqualified member of the same name instead. A `scoped` member in a class is a syntax error that
 // names the spelling, so it isn't reported missing again.

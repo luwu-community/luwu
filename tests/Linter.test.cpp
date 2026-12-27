@@ -4901,6 +4901,7 @@ return removed, frozen, shadowed, owner, check
     CHECK(isLuwuOnlyMember("class", "member"));
     CHECK(isLuwuOnlyMember("class", "members"));
     CHECK(isLuwuOnlyMember("class", "Member"));
+    CHECK(isLuwuOnlyMember("class", "traits"));
 }
 
 // Luwu try expressions: `types.raises` in a type function
