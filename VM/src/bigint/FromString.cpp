@@ -29,11 +29,13 @@ ParseResult FromString(const char* str, FromStringContext ctx, Interrupter& inte
         return ParseResult::empty(endptr); // Not a valid number
     }
     
-    // Instead of making 5 temporary heapints (and the 2 in DivMode) = 7,
-    // we can insyead calculate the total scratch space needed
-    // and ask caller to allocate in one shot:
-    // 1. max limbs (we use a safe upper bound/estimate as max digits per limb is ~19 bc int64), this is `temp_res` below
-    // 2. chunk + multiplier (so +2)
+    // The temporaries go in one scratch buffer so the caller allocates them all at once:
+    //
+    // 1. chunk (1)
+    // 2. multiplier (1)
+    // 3. temp_res (max_limbs)
+    //
+    // max_limbs is a safe upper bound because a limb holds at least 19 decimal digits.
     size_t max_limbs = (len * 4) / 10 + 2;
     size_t total_scratch = 1 + 1 + max_limbs;
     uint64_t* scratch = ctx.allocScratch(ctx.userContext, total_scratch);

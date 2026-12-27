@@ -19,17 +19,14 @@ void ToString(SignedDigits d, ToStringContext ctx, Interrupter& interrupter) {
     size_t max_digits = size_t(d.digits.len) * 20 + 2;
     size_t buf_limbs = (max_digits + 7) / 8;
     
-    // Instead of making 5 temporary heapints (and the 2 in DivMode) = 7,
-    // we can insyead calculate the total scratch space needed
-    // and ask caller to allocate in one shot:
+    // Every temporary goes in one scratch buffer so the caller allocates only once:
     //
     // 1. char buffer (buf_limbs)
     // 2. current (d.digits.len)
     // 3. chunk (1)
     // 4. quotient (d.digits.len)
-    // 5. remainder (1)
+    // 5. remainder (d.digits.len, because it starts as a copy of current)
     // 6. scratch for DivMod (d.digits.len + 2)
-    // 7. temp_rem for DivMod (d.digits.len)
     uint32_t current_len = d.digits.len;
     size_t total_scratch = buf_limbs + size_t(current_len) * 4 + 3;
     
