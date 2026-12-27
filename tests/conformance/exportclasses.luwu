@@ -32,4 +32,17 @@ assert(typeof(result) == "object", `expected typeof(result) == "object", got {ty
 
 print("ok: exported class is not nil within its own scope")
 
+-- A module with more constants than GETIMPORT's 10-bit indices can name still freezes its export table
+local constants = {}
+for i = 1, 1100 do
+    table.insert(constants, `"k{i}"`)
+end
+
+local manyConstants, manyErr = loadstring("local names = { " .. table.concat(constants, ", ") .. " }\nexport value = #names")
+assert(manyConstants, `failed to compile the many-constants chunk: {tostring(manyErr)}`)
+
+local exports = manyConstants()
+assert(exports.value == 1100)
+assert(table.isfrozen(exports))
+
 return 'OK'
