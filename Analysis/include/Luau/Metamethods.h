@@ -11,8 +11,8 @@ namespace Luau
 inline const std::unordered_map<AstExprBinary::Op, const char*> kBinaryOpMetamethods{
     {AstExprBinary::Op::CompareEq, "__eq"},
     {AstExprBinary::Op::CompareNe, "__eq"},
-    {AstExprBinary::Op::CompareGe, "__lt"},
-    {AstExprBinary::Op::CompareGt, "__le"},
+    {AstExprBinary::Op::CompareGe, "__le"},
+    {AstExprBinary::Op::CompareGt, "__lt"},
     {AstExprBinary::Op::CompareLe, "__le"},
     {AstExprBinary::Op::CompareLt, "__lt"},
     {AstExprBinary::Op::Add, "__add"},
