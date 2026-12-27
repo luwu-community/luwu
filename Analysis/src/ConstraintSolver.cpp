@@ -3831,6 +3831,7 @@ bool ConstraintSolver::tryDispatchIterableTable(TypeId iteratorTy, const Iterabl
         TypeId keyTy = builtinTypes->neverType;
         TypeId valueTy = builtinTypes->neverType;
         bool indexed = true;
+        bool anyIndexer = false;
 
         for (TypeId option : options)
         {
@@ -3842,17 +3843,27 @@ bool ConstraintSolver::tryDispatchIterableTable(TypeId iteratorTy, const Iterabl
             if (table && table->state == TableState::Free && !force)
                 return block(option, constraint);
 
+            // An empty literal (`{}` in `if fresh then {} else items`) adds nothing to the keys and values, unless another
+            // constraint still gives it an indexer
+            if (table && table->state == TableState::Unsealed && table->props.empty() && !table->indexer)
+            {
+                if (!force && hasUnresolvedConstraints(option))
+                    return block(option, constraint);
+                continue;
+            }
+
             if (!table || !table->indexer)
             {
                 indexed = false;
                 break;
             }
 
+            anyIndexer = true;
             keyTy = simplifyUnion(constraint->scope, constraint->location, keyTy, table->indexer->indexType);
             valueTy = simplifyUnion(constraint->scope, constraint->location, valueTy, table->indexer->indexResultType);
         }
 
-        if (indexed)
+        if (indexed && anyIndexer)
         {
             TypeId joined =
                 arena->addType(TableType{TableType::Props{}, TableIndexer{keyTy, valueTy}, TypeLevel{}, constraint->scope, TableState::Sealed});

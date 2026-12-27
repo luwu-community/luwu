@@ -1629,6 +1629,16 @@ TypeId TypeSimplifier::union_(TypeId left, TypeId right)
                 continue;
             }
 
+            if (emptyLiteralFits(right, part))
+                return left;
+
+            if (emptyLiteralFits(part, right))
+            {
+                ub.add(right);
+                changed = true;
+                continue;
+            }
+
             Relation r = relate(part, right);
             switch (r)
             {
