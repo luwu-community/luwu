@@ -9849,6 +9849,19 @@ struct Compiler
             }
         }
 
+        // Luwu Export Values (rfcs/export-values.md): exported locals are read from the export table. The registers of a statement
+        // that only declares exports are freed when the statement ends. Upstream keeps them until the module ends and can't
+        // compile more than about 250 exported values.
+        std::optional<RegScope> exportRegisters;
+        bool onlyExports = FFlag::LuauExportValueSyntax &&
+                           std::all_of(stat->vars.begin(), stat->vars.end(), [](AstLocal* local) { return local->isExported; });
+        if (onlyExports)
+        {
+            // the table's register has to outlive the scope
+            ensureExportTable(stat);
+            exportRegisters.emplace(this);
+        }
+
         // note: allocReg in this case allocates into parent block register - note that we don't have RegScope here
         uint8_t vars = allocReg(stat, unsigned(stat->vars.size));
         uint32_t allocpc = bytecode.getDebugPC();
