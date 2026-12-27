@@ -6264,7 +6264,7 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
 
     const FunctionType* expectedFunction = expectedType ? get<FunctionType>(*expectedType) : nullptr;
     // This check ensures that expectedType is precisely optional and not any (since any is also an optional type)
-    if (expectedType && isOptional(*expectedType) && !get<AnyType>(*expectedType))
+    if (expectedType && mayBeNilOrNone(*expectedType) && !get<AnyType>(*expectedType))
     {
         if (auto ut = get<UnionType>(*expectedType))
         {
