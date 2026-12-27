@@ -340,6 +340,15 @@ class Safe(public const label: string, private code: number)
     end
 end
 
+class Placed(public name: string)
+    public static count = 0
+    public shared limit = 5
+
+    public static function make(): Placed
+        return Placed("made")
+    end
+end
+
 do
     const function glob_error(f: () -> ()): string
         const ok, message = pcall(f)
@@ -357,20 +366,20 @@ do
     -- the error writes the statement again with the same keyword and names
     check(function()
         const .{ * } = foo
-    end, "glob destructure: paste this to bring all the values in 'foo' into scope:\nconst .{ a, b, c } = foo")
+    end, "glob destructure: paste this to bring all the values in ''foo'' into scope:\nconst .{ a, b, c } = foo")
     check(function()
         local .{*} = foo
-    end, "glob destructure: paste this to bring all the values in 'foo' into scope:\nlocal .{ a, b, c } = foo")
+    end, "glob destructure: paste this to bring all the values in ''foo'' into scope:\nlocal .{ a, b, c } = foo")
     check(function()
         const copy.{ * }: any = foo
-    end, "glob destructure: paste this to bring all the values in 'foo' into scope:\nconst copy.{ a, b, c }: any = foo")
+    end, "glob destructure: paste this to bring all the values in ''foo'' into scope:\nconst copy.{ a, b, c }: any = foo")
 
     -- a declaration over several lines isn't quoted
     check(function()
         const .{
             *
         } = foo
-    end, "glob destructure: replace '.{ * }' with this to bring all the values in 'foo' into scope:\n.{ a, b, c }")
+    end, "glob destructure: replace '.{ * }' with this to bring all the values in ''foo'' into scope:\n.{ a, b, c }")
 
     -- the value is evaluated once, before the error
     local evaluations = 0
@@ -380,18 +389,18 @@ do
     end
     check(function()
         const .{ * } = make()
-    end, "glob destructure: paste this to bring all the values in 'make()' into scope:\nconst .{ a, b, c } = make()")
+    end, "glob destructure: paste this to bring all the values in ''make()'' into scope:\nconst .{ a, b, c } = make()")
     assert(evaluations == 1)
 
     -- nested patterns
     check(function()
         const .{ inner as .{ *}, other } = { inner = foo, other = 1 }
-    end, "glob destructure: paste this to bring all the values in '({ inner = foo, other = 1 }).inner' into scope:\n"
+    end, "glob destructure: paste this to bring all the values in ''({ inner = foo, other = 1 }).inner'' into scope:\n"
         .. "const .{ inner as .{ a, b, c }, other } = { inner = foo, other = 1 }")
     const nested = { inner = { deep = { print = 1, x = 2 } } }
     check(function()
         const .{ inner.{ deep as .{ * } } } = nested
-    end, "glob destructure: paste this to bring all the values in 'nested.inner.deep' into scope:\n"
+    end, "glob destructure: paste this to bring all the values in ''nested.inner.deep'' into scope:\n"
         .. "const .{ inner.{ deep as .{ print as deep_print, x } } } = nested")
 
     -- loops know only the first item
@@ -400,17 +409,17 @@ do
         for _, .{ * } in people do
             error("the body can't run")
         end
-    end, "glob destructure: paste this to bring all the values in the first item of 'people' into scope (later items can have other names):\n"
+    end, "glob destructure: paste this to bring all the values in the first item of ''people'' into scope (later items can have other names):\n"
         .. "for _, .{ age, name } in people do")
 
     -- arrays
     check(function()
         const .{ * } = { "x", "y" }
-    end, "glob destructure: paste this to bring all the values in '{ \"x\", \"y\" }' into scope:\nconst .[a, b] = { \"x\", \"y\" }")
+    end, "glob destructure: paste this to bring all the values in ''{ \"x\", \"y\" }'' into scope:\nconst .[a, b] = { \"x\", \"y\" }")
     const long = table.create(1000, true)
     check(function()
         const .{ * } = long
-    end, "glob destructure: paste this to bring the first 5 values in 'long' into scope (995 more are left out):\nconst .[a, b, c, d, e] = long")
+    end, "glob destructure: paste this to bring the first 5 values in ''long'' into scope (995 more are left out):\nconst .[a, b, c, d, e] = long")
 
     -- large tables
     const large = {}
@@ -420,7 +429,7 @@ do
     const large_error = glob_error(function()
         const .{ * } = large
     end)
-    assert(string.find(large_error, "the first 64 values in 'large' into scope (936 more are left out)", 1, true), large_error)
+    assert(string.find(large_error, "the first 64 values in ''large'' into scope (936 more are left out)", 1, true), large_error)
     assert(string.find(large_error, "key0001, key0002", 1, true) and string.find(large_error, "key0064 } = large", 1, true), large_error)
 
     -- nothing to read
@@ -430,22 +439,31 @@ do
     end, "glob destructure: nil has no values to bring into scope")
     check(function()
         const .{ * } = foo.missing
-    end, "glob destructure: 'foo.missing' has no values to bring into scope because it's nil")
+    end, "glob destructure: ''foo.missing'' has no values to bring into scope because it's nil")
     check(function()
         const .{ * } = nothing
-    end, "glob destructure: 'nothing' has no values to bring into scope because it's an empty table")
+    end, "glob destructure: ''nothing'' has no values to bring into scope because it's an empty table")
     check(function()
         const .{ * } = #long
-    end, "glob destructure: '#long' has no values to bring into scope because it's a number")
+    end, "glob destructure: ''#long'' has no values to bring into scope because it's a number")
 
     -- private members are listed only for code inside the class
     const safe = Safe("home", 1234)
     check(function()
         const .{ * } = safe
-    end, "glob destructure: paste this to bring all the values in 'safe' into scope:\nconst .{ label, open } = safe")
+    end, "glob destructure: paste this to bring all the values in ''safe'' into scope:\nconst .{ label, open } = safe")
     check(function()
         safe:open()
-    end, "glob destructure: paste this to bring all the values in 'self' into scope:\nconst .{ code, label, open } = self")
+    end, "glob destructure: paste this to bring all the values in ''self'' into scope:\nconst .{ code, label, open } = self")
+
+    -- an object doesn't have its class's `static` members, and the class doesn't have the fields of its objects
+    const placed = Placed("one")
+    check(function()
+        const .{ * } = placed
+    end, "glob destructure: paste this to bring all the values in 'placed' into scope:\nconst .{ limit, name } = placed")
+    check(function()
+        const .{ * } = Placed
+    end, "glob destructure: paste this to bring all the values in 'Placed' into scope:\nconst .{ count, limit, make } = Placed")
 
     -- names behind `__index` tables are listed, and no metamethod runs
     const base = { greet = 1, own = 2 }
@@ -453,7 +471,7 @@ do
     const child = setmetatable({ own = 3 }, base)
     check(function()
         const .{ * } = child
-    end, "glob destructure: paste this to bring all the values in 'child' into scope:\nconst .{ greet, own } = child")
+    end, "glob destructure: paste this to bring all the values in ''child'' into scope:\nconst .{ greet, own } = child")
     const dynamic = setmetatable({}, {
         __index = function()
             error("a glob ran __index")
@@ -464,7 +482,7 @@ do
     })
     check(function()
         const .{ * } = dynamic
-    end, "glob destructure: the names in 'dynamic' can't be listed because its '__index' is a function; write the ones you need in place of the '*'")
+    end, "glob destructure: the names in ''dynamic'' can't be listed because its '__index' is a function; write the ones you need in place of the '*'")
     const locked = setmetatable({}, { __index = { hidden_name = 1 }, __metatable = "locked" })
     assert(not string.find(glob_error(function()
         const .{ * } = locked

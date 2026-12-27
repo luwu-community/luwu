@@ -146,14 +146,29 @@ struct GlobValueReader
         }
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): whether an object, or else the class value, reads the member at `offset`. Objects
+    // don't have a `static` member, and a class value doesn't have an `inherit(objects)` one.
+    static bool isReadThrough(const LuauClass* cls, uint32_t offset, bool throughObject)
+    {
+        if (offset < cls->numberofinstancemembers)
+            return throughObject;
+
+        uint32_t flags = cls->memberflags[offset];
+        if (flags & (LBC_CLASSMEMBER_EXPECTED | LBC_CLASSMEMBER_UNREADABLE))
+            return false;
+        return (flags & (throughObject ? LBC_CLASSMEMBER_OBJECTS : LBC_CLASSMEMBER_ONVALUE)) != 0;
+    }
+
     // The members code in `accessor` may read. A class itself has only its static ones.
-    void readClass(const LuauClass* cls, uint32_t firstOffset)
+    void readClass(const LuauClass* cls, uint32_t firstOffset, bool throughObject)
     {
         bool ownsPrivateAccess = luaR_closureownsprivateaccess(cls, accessor);
         for (uint32_t offset = firstOffset; offset < cls->numberofallmembers; ++offset)
         {
             const TString* name = cls->offsettomember[offset];
             if (!name || strncmp(getstr(name), "__", 2) == 0)
+                continue;
+            if (!isReadThrough(cls, offset, throughObject))
                 continue;
 
             bool isPrivate = (cls->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) != 0;
@@ -167,11 +182,11 @@ struct GlobValueReader
     {
         if (ttisobject(value))
         {
-            readClass(objectvalue(value)->lclass, 0);
+            readClass(objectvalue(value)->lclass, 0, /* throughObject= */ true);
         }
         else if (ttisclass(value))
         {
-            readClass(classvalue(value), classvalue(value)->numberofinstancemembers);
+            readClass(classvalue(value), classvalue(value)->numberofinstancemembers, /* throughObject= */ false);
         }
         else if (ttisvector(value))
         {
