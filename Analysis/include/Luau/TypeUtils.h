@@ -381,6 +381,10 @@ inline constexpr char kLuauForceConstraintSolvingIncomplete[] = "_luau_force_con
 // not get emplaced by constraint solving.
 inline constexpr char kLuauBlockedType[] = "_luau_blocked_type";
 
+// Luwu Enums (rfcs/nested-declarations.md): the variants of the enum `ty`, or nullptr when `ty` isn't an enum or its
+// variants aren't known
+const std::vector<TypeId>* enumVariants(TypeId ty);
+
 struct UnionBuilder
 {
     UnionBuilder(NotNull<TypeArena> arena, NotNull<BuiltinTypes> builtinTypes);

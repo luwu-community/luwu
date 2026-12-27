@@ -773,6 +773,9 @@ struct ExternType
         // need it (AstStatClass::isSealed)
         bool isEnum = false;
         bool isSealed = false;
+        // Luwu Enums (rfcs/nested-declarations.md): the object types of a sealed trait's variants. Each object of the trait
+        // belongs to a variant. Empty for a generic enum and for an enum with a generic variant.
+        std::vector<TypeId> variants;
         // Whether the trait's members are written with `public`/`private` (all or none of them are), so a message showing
         // one of them as a class would write it says which.
         bool hasAccessSpecifiers = false;
