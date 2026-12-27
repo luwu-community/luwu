@@ -5314,6 +5314,36 @@ TEST_CASE_FIXTURE(ClassesFixture, "a_generic_trait_expected_field_is_compared_wi
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "a_generic_alias_of_a_generic_class_passes_its_arguments_by_name")
+{
+    ScopedFastFlag genericNominals{FFlag::LuwuGenericNominals, true};
+
+    CheckResult result = check(R"(
+class Pair<A, B>
+    public left: A
+    public right: B
+end
+
+type Swapped<A, B> = Pair<B, A>
+type Named<T> = Pair<string, T>
+type Listed<T> = Pair<{ T }, T>
+type NamedAgain<T> = Named<{ T }>
+
+function f(swapped: Swapped<number, string>, named: Named<number>, listed: Listed<number>, again: NamedAgain<number>)
+    local a: string = swapped.left
+    local b: number = swapped.right
+    local c: string = named.left
+    local d: number = named.right
+    local e: { number } = listed.left
+    local g: { number } = again.right
+    local whole: Pair<string, number> = named
+    return a, b, c, d, e, g, whole
+end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "generic_classes_sharing_a_parameter_name_get_their_own_generics")
 {
     ScopedFastFlag generics{FFlag::LuwuGenericNominals, true};
