@@ -1,6 +1,6 @@
 assert(not pcall(require, "./failing_cycle_a"))
 
--- b was cached while a was loading, so it still holds the exports table a never filled.
+-- The cached b still holds the exports table that a never filled.
 local b = require("./failing_cycle_b")
 local ok = pcall(function()
     return b.a.value

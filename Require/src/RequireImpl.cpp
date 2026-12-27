@@ -158,7 +158,7 @@ static void invalidateModulePlaceholder(lua_State* L, int idx)
     lua_setmetatable(L, idx);
 }
 
-// Gives a module that is still loading its exports table back, after a module it required finished or failed.
+// Unlocks the exports table of a module that is still loading, once a module it required has finished or failed.
 static void restoreModulePlaceholder(lua_State* L, const char* chunkname)
 {
     luaL_findtable(L, LUA_REGISTRYINDEX, modulePlaceholdersKey, 1);
@@ -175,9 +175,9 @@ static void restoreModulePlaceholder(lua_State* L, const char* chunkname)
     lua_pop(L, 2);
 }
 
-// Luwu: upstream 0.730 leaves the placeholder of a module that failed to load in the cache, so the next require returns an empty table.
-// This clears the placeholder, so that the next require loads the module again.
-// It may run while an error unwinds, so it only reads the registry and its arguments, never the require call's stack slots.
+// Luwu: removes the placeholder of a module that failed to load, for the next require to load the module again.
+// Upstream 0.730 leaves it in the cache and the next require returns an empty table.
+// An error may be unwinding through here: read only the registry and the arguments, never the stack slots of the require call.
 static void abandonModuleLoad(
     lua_State* L,
     const char* cacheKey,
@@ -206,7 +206,7 @@ static void abandonModuleLoad(
     restoreModulePlaceholder(L, requirerChunkname);
 
     // A module that required this one in a cycle may still hold the placeholder.
-    // Lock it for good, so that reading it raises instead of giving nil.
+    // Lock it for good: reading it then raises instead of giving nil.
     if (lua_istable(L, -1))
     {
         lua_setreadonly(L, -1, 0);
@@ -373,7 +373,7 @@ int lua_requireinternal(lua_State* L, const char* requirerChunkname)
 
     int numResults = 0;
 
-    // Luwu: `load` raises when the module fails, which skips lua_requirecont.
+    // Luwu: a `load` that raises for a failed module never reaches lua_requirecont.
     // Builds with LUA_USE_LONGJMP don't unwind through this handler.
     try
     {
