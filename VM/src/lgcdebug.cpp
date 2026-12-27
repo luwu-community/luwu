@@ -173,6 +173,10 @@ static void validateclass(global_State* g, LuauClass* lco)
         validateobjref(g, obj, obj2gco(lco->metatable));
     if (lco->instancemetatable)
         validateobjref(g, obj, obj2gco(lco->instancemetatable));
+    if (lco->outerclass)
+        validateobjref(g, obj, obj2gco(lco->outerclass));
+    if (lco->membername)
+        validateobjref(g, obj, obj2gco(lco->membername));
 }
 
 static void validateobject(global_State* g, LuauObject* inst)
@@ -1078,6 +1082,10 @@ static void enumclass(EnumContext* ctx, LuauClass* lco)
         enumedge(ctx, obj, obj2gco(lco->metatable), "metatable");
     if (lco->instancemetatable)
         enumedge(ctx, obj, obj2gco(lco->instancemetatable), "instancemetatable");
+    if (lco->outerclass)
+        enumedge(ctx, obj, obj2gco(lco->outerclass), "outerclass");
+    if (lco->membername)
+        enumedge(ctx, obj, obj2gco(lco->membername), "membername");
 }
 
 static void enumobject(EnumContext* ctx, LuauObject* inst)
