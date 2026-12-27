@@ -702,7 +702,7 @@ std::string narrowedParameterHelp(const std::vector<const Difference*>& narrowed
         "narrowed parameters",
         {"These parameters can't drop the 'nil' the expected type allows",
          "Code calling this function as the expected type is allowed to pass 'nil' for any of them",
-         "Each must accept its optional type to match the caller's expected signature"}
+         "Each must accept 'nil' to match the caller's expected signature"}
     );
 }
 
@@ -968,7 +968,7 @@ std::string hiddenMembers(size_t count)
 
 std::string unionSummary(size_t members, bool optional, const std::vector<std::pair<size_t, std::string>>& listed)
 {
-    std::string text = std::string(optional ? "an optional union of " : "a union of ") + std::to_string(members) + " variants, including:";
+    std::string text = std::string(optional ? "'nil' or a union of " : "a union of ") + std::to_string(members) + " variants, including:";
     for (const auto& [number, type] : listed)
         text += "\n#" + std::to_string(number) + " = " + type;
     if (members > listed.size())
