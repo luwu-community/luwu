@@ -349,6 +349,45 @@ end
 print(Row(4):area()) --> 4
 ```
 
+#### Forwarding an optional parameter
+
+A trait parameter's default replaces a `nil` argument, as a function parameter's default does. A class can therefore take an optional
+constructor parameter and forward it to the trait, and the trait supplies the value when the caller leaves it out:
+
+```luwu
+trait NeedsApproval(status: string = "waiting")
+end
+
+class Purchase(item: string, status: string?) implements NeedsApproval(status)
+end
+
+print(Purchase("chair").status) --> waiting
+print(Purchase("chair", "approved").status) --> approved
+```
+
+`Purchase`'s `status` parameter and `NeedsApproval`'s `status` parameter both declare the field `status`. A class's fields are set after its
+traits' fields, and storing the class's `nil` there would erase the default the trait had just applied. When a class parameter is passed directly
+as a trait argument and is `nil`, the class doesn't store it, and the field keeps the value the trait gave it.
+
+The type checker follows the same rule. A trait parameter of type `T` with a default accepts a `T?` argument. If the class parameter has the same
+name as the trait parameter it is forwarded to, the constructor still takes `T?`, but the field has type `T`. In the example,
+`Purchase("chair").status` is a `string`. Forwarding `string?` to a trait parameter without a default is still a type error.
+
+The class doesn't have to repeat the trait's types either. A constructor parameter without an annotation takes the type of the trait's field of the
+same name, and accepts `nil` when it is forwarded to a trait parameter with a default:
+
+```luwu
+class Purchase(item: string, status) implements NeedsApproval(status)
+end
+```
+
+Here the constructor's `status` is a `string?` and the field is a `string`, as in the first example. A parameter forwarded under another name takes the
+type of the trait parameter that receives it. An annotation in the class body, as in `status: string`, takes precedence over the trait's type. A
+parameter that has none of these and no default is `any`.
+
+This keeps the default in one place. Without it, every class that lets the caller choose a status would have to repeat `"waiting"`,
+and changing the trait's default would leave those classes with the old one.
+
 A trait that `needs` another trait is allowed to override any non-`final` fields and functions of the trait it `needs`.
 This allows for specialization.
 
