@@ -749,6 +749,15 @@ function missed_square(shape: Shape): number
     return none_left
 end
 
+function after_or(shape: Shape): Shape.Circle?
+    if class.isinstance(shape, Shape.Square) or class.implements(shape, Shape.Polygon) then
+        return nil
+    end
+
+    local none_left: never = shape
+    return shape
+end
+
 function every_variant(shape: Shape): number
     if class.isinstance(shape, Shape.Circle) or class.isinstance(shape, Shape.Square) then
         return 1
@@ -761,9 +770,10 @@ function every_variant(shape: Shape): number
 end
     )");
 
-    // only the `none_left` in `missed_square` is wrong
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    // `none_left` is wrong in `missed_square` and `after_or`
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
     CHECK_EQ(result.errors[0].location.begin.line, 24);
+    CHECK_EQ(result.errors[1].location.begin.line, 33);
 }
 
 // Luwu Enums (rfcs/nested-declarations.md): a type alias can name some of an enum's variants. It refuses the others.
