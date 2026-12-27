@@ -309,6 +309,7 @@ static const luaR_NativeMember kErrMembers[] = {
     {"ok", errok, 0, nonefast},
     {"expect", errexpect, 0},
     {"err", errerr, 0, payloadgetfast},
+    {"__ok", luaR_falsemember, LBC_CLASSMEMBER_PRIVATE},
     {"__eq", payloadeq<LUWU_BUILTIN_ERR>, 0},
     {"__tostring", payloadtostring<LUWU_BUILTIN_ERR>, 0},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
@@ -1841,13 +1842,14 @@ static int errorraise(lua_State* L)
 static const uint32_t kContextField = LBC_CLASSMEMBER_CONST;
 
 // The members after a variant's positions. `Error` provides the methods that change its blame and raise it. Its objects
-// print through `varianttostring`, and the variant itself like every builtin class.
+// print through `varianttostring` and aren't ok, and the variant itself prints like every builtin class.
 #define LUWU_VARIANT_MEMBERS(kind) \
     {"context", NULL, kContextField}, \
     {"blame", NULL, 0}, \
     {"replacement", NULL, LBC_CLASSMEMBER_PRIVATE}, \
     {"message", variantmessage<kind>, 0}, \
     {"__tostring", varianttostring<kind>, 0}, \
+    {"__ok", luaR_falsemember, LBC_CLASSMEMBER_PRIVATE}, \
     {"with", variantwith<kind>, LBC_CLASSMEMBER_ONVALUE}, \
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE}
 
@@ -1858,6 +1860,7 @@ static const luaR_NativeMember kRuntimeMembers[] = {
     {"context", NULL, kContextField},
     {"blame", NULL, 0},
     {"__tostring", varianttostring<LUWU_BUILTIN_ERR_RUNTIME>, 0},
+    {"__ok", luaR_falsemember, LBC_CLASSMEMBER_PRIVATE},
     {"with", variantwith<LUWU_BUILTIN_ERR_RUNTIME>, LBC_CLASSMEMBER_ONVALUE},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
