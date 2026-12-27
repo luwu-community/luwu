@@ -760,6 +760,10 @@ static bool shouldParseTypePack(Lexer& lexer)
 // Luwu: the most `end`s a file with errors is parsed again without (see Parser::parse)
 constexpr size_t kMaxExtraEndRetries = 3;
 
+// Luwu Destructuring (rfcs/destructuring.md): the longest code the error for a `.{ * }` quotes
+constexpr size_t kGlobSubjectLimit = 60;
+constexpr size_t kGlobDeclarationLimit = 120;
+
 // Luwu: one parse of `buffer`, with `extraEnd` skipped as an extra `end` when set. The `end`s that may be extra are
 // written to `extraEndSuspects`.
 ParseResult Parser::parseOnce(
@@ -780,7 +784,8 @@ ParseResult Parser::parseOnce(
         AstStatBlock* root = p.parseChunk();
         if (options.luwon)
             checkLuwonSyntax(root, p.parseErrors);
-
+        if (!p.globs.empty())
+            p.useCamelCaseInGlobs(root);
         size_t lines = p.lexer.current().location.end.line + (bufferSize > 0 && buffer[bufferSize - 1] != '\n');
 
         if (extraEndSuspects)
@@ -1821,6 +1826,8 @@ void Parser::parseLoopBindings(
 // hidden local that code can't name; the pattern's fields go to `fields` as the `local`s the loop body starts with,
 // and every pattern (null for a plain name) to `destructure`, which stays empty when there are none.
 AstArray<AstLocal*> Parser::pushLoopLocals(
+    const Location& header,
+    const TempVector<AstExpr*>& values,
     const TempVector<Binding>& names,
     const std::vector<std::optional<DestructureTarget>>& patterns,
     std::vector<AstStat*>& fields,
@@ -1860,6 +1867,7 @@ AstArray<AstLocal*> Parser::pushLoopLocals(
         return result;
 
     std::vector<AstDestructurePattern*> sources;
+    size_t globsBefore = globs.size();
 
     // Fields are pushed after every loop variable, so a field can shadow a loop variable but not the other way around
     for (size_t i = 0; i < names.size(); ++i)
@@ -1879,6 +1887,21 @@ AstArray<AstLocal*> Parser::pushLoopLocals(
             LUAU_ASSERT(field);
             field->destructuredFromLoop = true;
             field->luwuOnly = true;
+        }
+    }
+
+    if (globs.size() > globsBefore)
+    {
+        for (const AstDestructurePattern* pattern : sources)
+        {
+            if (!pattern)
+                continue;
+            GlobSource source;
+            source.inLoop = true;
+            source.prefix = "item";
+            if (values.size() == 1)
+                source.loopValue = quotableSource(values[0]->location, kGlobSubjectLimit);
+            describeGlobs(*pattern, source, header);
         }
     }
 
@@ -2035,7 +2058,7 @@ AstStat* Parser::parseFor()
 
         std::vector<AstStat*> fields;
         AstArray<AstDestructurePattern*> destructure{nullptr, 0};
-        AstArray<AstLocal*> vars = pushLoopLocals(names, patterns, fields, destructure);
+        AstArray<AstLocal*> vars = pushLoopLocals(Location(start, matchDo.location), values, names, patterns, fields, destructure);
 
         AstStatBlock* body = parseBlock();
 
@@ -3253,7 +3276,16 @@ AstStat* Parser::parseDestructuring(const Location& start, const Location& keywo
     checkLuwuFeature(location, kDestructuringFeature, FFlag::LuwuDestructuring);
 
     std::vector<AstStat*> statements;
+    size_t globsBefore = globs.size();
     AstDestructurePattern pattern = desugarDestructuring(target, value, location, equalsLocation, isConst, statements);
+
+    if (globs.size() > globsBefore)
+    {
+        GlobSource source;
+        source.subject = subjectSource(value, /* readFurther= */ pattern.fields.size != 0);
+        source.prefix = prefixFromValue(value);
+        describeGlobs(pattern, source, location);
+    }
 
     AstStatLocal* first = statements.front()->as<AstStatLocal>();
     LUAU_ASSERT(first);
@@ -3313,10 +3345,25 @@ void Parser::parseDestructurePattern(DestructureTarget& target)
     if (lexer.current().type == '}')
         report(Location(begin, lexer.current().location), "A destructuring pattern needs at least one field");
 
+    bool starReported = false;
+
     while (lexer.current().type != '}' && lexer.current().type != Lexeme::Eof)
     {
         bool startsField = lexer.current().type == Lexeme::Name || lexer.current().type == '[' || lexer.current().type == Lexeme::Number;
-        if (!startsField)
+        bool startsGlob = lexer.current().type == '*' && FFlag::LuwuDestructuring;
+        if (startsGlob)
+        {
+            Location star = lexer.current().location;
+            nextLexeme();
+
+            bool alone = target.fields.empty() && !starReported && lexer.current().type == '}';
+            if (alone)
+                target.starLocation = star;
+            else if (!starReported)
+                report(star, "'*' has to be the only thing in its pattern: '.{ * }'");
+            starReported = true;
+        }
+        else if (!startsField)
         {
             reportDestructureKeyError();
             skipDestructureField();
@@ -3802,7 +3849,192 @@ AstDestructurePattern Parser::desugarDestructureFields(const DestructureTarget& 
     }
 
     pattern.fields = copy(fields);
+
+    if (target.starLocation)
+    {
+        Location patternLocation = target.patternLocation.value_or(*target.starLocation);
+        AstExpr* object = allocator.alloc<AstExprLocal>(patternLocation, local, local->functionDepth != functionStack.size() - 1);
+        pattern.glob =
+            allocator.alloc<AstExprGlobDestructure>(patternLocation, *target.starLocation, object, copy(encodeGlobSource(GlobSource{})));
+        globs.push_back(pattern.glob);
+
+        AstLocal* unused = allocator.alloc<AstLocal>(
+            nameDestructured,
+            patternLocation,
+            /* shadow= */ nullptr,
+            functionStack.size() - 1,
+            functionStack.back().loopDepth,
+            /* annotation= */ nullptr,
+            isConst
+        );
+        out.push_back(allocator.alloc<AstStatLocal>(
+            patternLocation, copy({unused}), copy<AstExpr*>({pattern.glob}), /* equalsSignLocation= */ std::nullopt, isConst
+        ));
+    }
+
     return pattern;
+}
+
+// The code at `location`, or nothing when it's too long to quote in an error or is written over several lines
+std::string Parser::quotableSource(const Location& location, size_t limit) const
+{
+    if (location.begin.line != location.end.line)
+        return "";
+
+    std::string source = sourceAt(location);
+    bool quotable = source.size() <= limit && source.find('\0') == std::string::npos;
+    return quotable ? source : "";
+}
+
+// The destructured value as written. `readFurther` puts parentheses around one that `.key` can't follow, like a table.
+std::string Parser::subjectSource(AstExpr* value, bool readFurther) const
+{
+    std::string source = quotableSource(value->location, kGlobSubjectLimit);
+    bool canBeRead = value->is<AstExprLocal>() || value->is<AstExprGlobal>() || value->is<AstExprGroup>() || value->is<AstExprCall>() ||
+                     value->is<AstExprIndexName>() || value->is<AstExprIndexExpr>();
+    if (source.empty() || !readFurther || canBeRead)
+        return source;
+    return "(" + source + ")";
+}
+
+// The name of what `value` is read from: `chimera` for `chimera`, `libs.chimera`, and `require("@pkg/chimera")`
+std::string Parser::prefixFromValue(AstExpr* value) const
+{
+    if (AstExprGroup* group = value->as<AstExprGroup>())
+        value = group->expr;
+
+    if (AstExprLocal* local = value->as<AstExprLocal>())
+        return local->local->name.value;
+    if (AstExprGlobal* global = value->as<AstExprGlobal>())
+        return global->name.value;
+    if (AstExprIndexName* index = value->as<AstExprIndexName>())
+        return index->index.value;
+
+    AstExpr* named = nullptr;
+    if (AstExprIndexExpr* index = value->as<AstExprIndexExpr>())
+        named = index->index;
+
+    AstExprCall* call = value->as<AstExprCall>();
+    AstExprGlobal* called = call ? call->func->as<AstExprGlobal>() : nullptr;
+    if (called && called->name == "require" && call->args.size == 1)
+        named = call->args.data[0];
+
+    // `require(script.Parent.chimera)`
+    if (AstExprIndexName* path = named ? named->as<AstExprIndexName>() : nullptr)
+        return path->index.value;
+
+    AstExprConstantString* text = named ? named->as<AstExprConstantString>() : nullptr;
+    if (!text)
+        return "value";
+
+    std::string path(text->value.data, text->value.size);
+    std::string segment = path.substr(path.find_last_of('/') + 1);
+    bool nameable = !segment.empty() && segment.find('\0') == std::string::npos;
+    return nameable ? segment : "value";
+}
+
+// Fills in what the error of every `.{ * }` in `pattern` quotes. `source` describes the value `pattern` destructures.
+// `declaration` is the code the error writes again with the pattern filled in.
+void Parser::describeGlobs(const AstDestructurePattern& pattern, const GlobSource& source, const Location& declaration)
+{
+    GlobSource place = source;
+    if (pattern.local->name != nameDestructured)
+        place.prefix = pattern.local->name.value;
+
+    if (pattern.glob)
+    {
+        bool quotable = !quotableSource(declaration, kGlobDeclarationLimit).empty();
+        if (quotable)
+        {
+            place.before = sourceAt(Location(declaration.begin, pattern.location->begin));
+            place.after = sourceAt(Location(pattern.location->end, declaration.end));
+        }
+        pattern.glob->source = copy(encodeGlobSource(place));
+        return;
+    }
+
+    for (size_t i = 0; i < pattern.fields.size; ++i)
+    {
+        const AstDestructureField& field = pattern.fields.data[i];
+        GlobSource inner = place;
+        std::string key;
+
+        if (field.key.value)
+        {
+            key = std::string(".") + field.key.value;
+            inner.prefix = field.key.value;
+        }
+        else if (pattern.positional || pattern.array)
+        {
+            key = format(pattern.positional ? ".%zu" : "[%zu]", i + 1);
+        }
+        else if (field.keyIsPosition)
+        {
+            key = "." + quotableSource(field.keyLocation, kGlobSubjectLimit);
+        }
+        else
+        {
+            key = quotableSource(field.keyLocation, kGlobSubjectLimit);
+        }
+
+        // A loop's items have no name to start the path with: it reads `address.city in the first item of people`
+        bool startsPath = source.inLoop && place.subject.empty();
+        if (startsPath && key[0] == '.')
+            key.erase(0, 1);
+
+        bool quotable = !key.empty() && (startsPath || !place.subject.empty()) && place.subject.size() + key.size() <= kGlobSubjectLimit;
+        inner.subject = quotable ? place.subject + key : "";
+        describeGlobs(field.target, inner, declaration);
+    }
+}
+
+// Makes the errors' made up names camelCase when most of the file's locals with several words are
+void Parser::useCamelCaseInGlobs(AstStatBlock* root)
+{
+    struct LocalStyles : AstVisitor
+    {
+        size_t camelCase = 0;
+        size_t snakeCase = 0;
+
+        void count(const AstLocal* local)
+        {
+            std::string_view name = local->name.value;
+            bool hasUpper = false;
+            for (char c : name)
+                hasUpper = hasUpper || (c >= 'A' && c <= 'Z');
+
+            bool startsLower = !name.empty() && name[0] >= 'a' && name[0] <= 'z';
+            if (local->name != kDestructuredLocalName && name.find('_', 1) != std::string_view::npos)
+                snakeCase++;
+            else if (startsLower && hasUpper)
+                camelCase++;
+        }
+
+        bool visit(AstStatLocal* node) override
+        {
+            for (const AstLocal* local : node->vars)
+                count(local);
+            return true;
+        }
+
+        bool visit(AstStatLocalFunction* node) override
+        {
+            count(node->name);
+            return true;
+        }
+    };
+
+    LocalStyles styles;
+    root->visit(&styles);
+    if (styles.camelCase <= styles.snakeCase)
+        return;
+
+    for (AstExprGlobDestructure* glob : globs)
+    {
+        GlobSource source = decodeGlobSource(glob->source.data, glob->source.size);
+        source.camelCase = true;
+        glob->source = copy(encodeGlobSource(source));
+    }
 }
 
 // return [explist]
@@ -3991,6 +4223,9 @@ AstStat* Parser::parseTypeDestructuring(const Location& start, bool exported, co
 {
     DestructureTarget target;
     parseDestructurePattern(target);
+
+    if (target.starLocation)
+        report(*target.starLocation, "A type destructuring needs the names of the types to read: 'type .{A, B} = module'");
 
     Name module(nameError, lexer.current().location);
     std::optional<Location> equalsLocation;

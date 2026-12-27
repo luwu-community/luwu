@@ -616,6 +616,11 @@ struct BytecodeGraphSerializer
             bcb.emitABC(LOP_SETPOSITIONAL, getRegInput(insn, 0), getRegInput(insn, 1), getImmInt(insn, 2));
             break;
 
+        case LOP_GLOBDESTRUCTURE:
+            bcb.emitABC(LOP_GLOBDESTRUCTURE, getRegInput(insn, 0), 0, 0);
+            bcb.emitAux(getVmConstInputAux(insn, 1));
+            break;
+
         case LOP__COUNT:
             LUAU_UNREACHABLE();
         }

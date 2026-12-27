@@ -1091,6 +1091,11 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExpr* e)
             return visitExpr(s->classOf);
         else if (auto t = e->as<AstExprTry>())
             return visitExpr(t);
+        else if (auto glob = e->as<AstExprGlobDestructure>())
+        {
+            visitExpr(glob->value);
+            return {defArena->freshCell(Symbol{}, glob->location), nullptr};
+        }
         else if (auto error = e->as<AstExprError>())
             return visitExpr(error);
         else

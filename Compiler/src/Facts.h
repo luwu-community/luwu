@@ -64,6 +64,7 @@ struct NodeKinds
     X(AstExprInstantiate) \
     X(AstExprSelfClass) \
     X(AstExprTry) \
+    X(AstExprGlobDestructure) \
     X(AstExprError) \
     X(AstStatBlock) \
     X(AstStatIf) \
@@ -163,6 +164,7 @@ using OrdinaryNodeKinds = NodeKinds<
     AstExprInstantiate,
     AstExprSelfClass,
     AstExprTry,
+    AstExprGlobDestructure,
     AstExprError,
     AstStatBlock,
     AstStatIf,

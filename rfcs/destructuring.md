@@ -186,6 +186,52 @@ register of its own, and it costs nothing at runtime.
 
 <!-- /WIP -->
 
+<!-- WIP: agent-written draft of glob destructuring. Audit the wording before it leaves WIP. -->
+
+### Listing a value's names with `.{ * }`
+
+You can write `.{ * }` to find out which names a value has. It never binds those names. Running it always raises
+an error with the pattern to paste in its place:
+
+```luwu
+const chimera = { plain = 1, select = 2, ["content-type"] = 3, ["end"] = 4 }
+const .{ * } = chimera
+```
+
+```text
+glob destructure: paste this to bring all the values in chimera into scope:
+const .{ ["content-type"] as content_type, ["end"] as end_, plain, select as chimera_select } = chimera
+```
+
+The type checker reports the same error from the value's type, before the code runs. Because `.{ * }` already has an error, names
+used after it in the same scope aren't reported as unknown variables.
+
+`.{ * }` goes anywhere a `.{...}` pattern does, including loops and nested patterns. The `*` has to be the only thing in its
+pattern: `.{ *, a }` is a syntax error.
+
+Names are sorted, and a key that can't be used as a variable is renamed with `as`:
+
+| key | renamed to |
+|---|---|
+| not a name, like `content-type` | `content_type`, or `contentType` when most of the file's locals with several words are camelCase |
+| a keyword, like `end` | `end_` |
+| a builtin global, like `select` | `chimera_select`, after the variable, module, or key the value comes from |
+| one whose new name is taken | the same name with a number, like `content_type_2` |
+
+What the error lists depends on the value:
+
+- An array gets an array pattern with up to five items, and the error says how many are left.
+- An object gets the members this code can read. Private members are listed only inside the class.
+- A table also gets the names in the tables behind its `__index`. An empty table whose `__index` is a function, or whose metatable is
+  locked, gets an error saying that the names can't be listed.
+- `nil`, an empty table, or a number has nothing to list, and the error says so.
+- A loop gets the names of the first item, and the error says that later items can have other names. A loop over nothing doesn't raise.
+- A value with more than 64 names gets the first 64, and the error says how many are left.
+
+Reading the names never runs a metamethod.
+
+<!-- /WIP -->
+
 ## Compatibility
 
 This is not compatible with Luau 0.730, but may be partially compatible with upstream Luau because it's based on VIG's RFC.
