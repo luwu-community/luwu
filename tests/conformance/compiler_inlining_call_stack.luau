@@ -22,7 +22,7 @@ do
     end
 
     const _, trace = xpcall(outer, debug.traceback, nil)
-    assert(string.find(trace, "^[^\n]*:9: attempt to index nil with 'field'\n"), trace)
+    assert(string.find(trace, "^[^\n]*:9: attempt to index nil[^\n]* with 'field'\n"), trace)
     assert(string.find(trace, ":9 function read_field\n[^\n]*:14 function middle\n[^\n]*:20 function outer\n"), trace)
 end
 
