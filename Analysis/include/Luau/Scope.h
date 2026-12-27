@@ -194,9 +194,25 @@ std::optional<AstName> traitRefName(const AstClassTraitRef& ref);
 // `Status.Markers` in `Status.Markers.Complete`
 std::optional<std::string> traitRefPrefix(const AstClassTraitRef& ref);
 // Luwu Traits (rfcs/classes/traits.md): the types the trait arguments of `ref` (an entry naming `traitFun`) are checked
-// against: the type of each parameter's field. An argument past the trait's parameters has none. Neither has any argument
-// of a generic trait, whose field types mention its generics.
-std::vector<std::optional<TypeId>> traitArgumentTypes(const TypeFun& traitFun, const AstClassTraitRef& ref);
+// against: the type of each parameter's field, or `T?` when the parameter has a default to replace nil. An argument past the
+// trait's parameters has none. Neither has any argument of a generic trait, whose field types mention its generics.
+std::vector<std::optional<TypeId>> traitArgumentTypes(
+    NotNull<BuiltinTypes> builtinTypes,
+    TypeArena& arena,
+    const TypeFun& traitFun,
+    const AstClassTraitRef& ref
+);
+// Luwu Traits (rfcs/classes/traits.md): the parameters of `traitFun` that `ref` (an entry naming it) passes the class
+// parameter `param` to as it is, parentheses aside
+std::vector<const ExternType::TraitInfo::Parameter*> traitParametersGiven(
+    const TypeFun& traitFun,
+    const AstClassTraitRef& ref,
+    const AstLocal* param
+);
+// Luwu Traits (rfcs/classes/traits.md): whether `ref` (an entry naming `traitFun`) passes the class parameter `param` to
+// the trait's parameter of the same name, and that one has a default. The class's field of that name is then never nil:
+// `status` in `class Task(status: Status?) implements Approval(status)`.
+bool traitDefaultReplacesNil(const TypeFun& traitFun, const AstClassTraitRef& ref, const AstLocal* param);
 
 inline Scope* max(Scope* left, Scope* right)
 {

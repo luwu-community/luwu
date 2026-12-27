@@ -202,6 +202,15 @@ TEST_CASE_FIXTURE(ClassesFixture, "typing_class_declarations")
                                      "end";
     checkTypewriting(*this, before, primaryConstructor, kAfter);
 
+    const char* spreadParameters = "class Dog(\n"
+                                   "    name: string,\n"
+                                   "    tricks: { string },\n"
+                                   "    age: number\n"
+                                   ")\n"
+                                   "    id: number = 0\n"
+                                   "end";
+    checkTypewriting(*this, before, spreadParameters, kAfter);
+
     const char* constAndDefaults = "class Config\n"
                                    "    public const name: string = \"default\"\n"
                                    "    private retries: number = 3\n"
