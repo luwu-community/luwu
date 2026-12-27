@@ -1,0 +1,61 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+print("testing class parameters passed on to trait parameters")
+
+-- a class parameter passed on to a trait's parameter: nil leaves the class's field with the trait's default, whether the
+-- construction is inlined, called, or gets its trait's initializer at runtime
+local made = 0
+local function fresh()
+    made += 1
+    return `fresh {made}`
+end
+
+trait Approval(status = "waiting") end
+trait FreshApproval(status = fresh()) end
+
+class Forwards(who: string, status: string?) implements Approval(status) end
+class ForwardsFresh(status: string?, who = "me") implements FreshApproval((status)) end
+class RestatesForwarded(status: string?) implements Approval(status)
+    id = 7
+    status
+    function get(self) return self.status end
+end
+class DefaultsToNil(status: string? = nil) implements Approval(status) end
+class NotForwarded(status: string?) implements Approval("done") end
+
+-- the compiler doesn't know a trait read from a table, as one from another module is
+local lib = { Approval = Approval }
+class FromTable(who: string, status: string?) implements lib.Approval(status) end
+
+do
+    local function check(forwards, forwardsfresh, restates, defaults, notforwarded)
+        assert(forwards("cat").status == "waiting" and forwards("cat").who == "cat")
+        assert(forwards("cat", nil).status == "waiting" and forwards("cat", "done").status == "done")
+        assert(forwards("cat", false).status == false)
+
+        local before = made
+        assert(forwardsfresh().status == `fresh {before + 1}` and forwardsfresh().status == `fresh {before + 2}`)
+        assert(forwardsfresh("set").status == "set" and forwardsfresh().who == "me")
+
+        assert(restates():get() == "waiting" and restates("done"):get() == "done" and restates().id == 7)
+        assert(defaults().status == "waiting" and defaults("done").status == "done")
+        assert(notforwarded().status == nil and notforwarded("x").status == "x")
+    end
+
+    -- through a parameter the constructors are called
+    check(Forwards, ForwardsFresh, RestatesForwarded, DefaultsToNil, NotForwarded)
+
+    local fromtable = FromTable
+    assert(FromTable("cat").status == "waiting" and FromTable("cat", "done").status == "done")
+    assert(fromtable("cat").status == "waiting" and fromtable("cat", "done").status == "done")
+
+    -- named directly they are inlined
+    assert(Forwards("cat").status == "waiting" and Forwards("cat").who == "cat")
+    assert(Forwards("cat", nil).status == "waiting" and Forwards("cat", "done").status == "done")
+    assert(Forwards("cat", false).status == false)
+    assert(string.find(ForwardsFresh().status, "^fresh %d+$") and ForwardsFresh("set").status == "set")
+    assert(RestatesForwarded():get() == "waiting" and RestatesForwarded("done"):get() == "done")
+    assert(DefaultsToNil().status == "waiting" and DefaultsToNil("done").status == "done")
+    assert(NotForwarded().status == nil and NotForwarded("x").status == "x")
+end
+
+return 'OK'
