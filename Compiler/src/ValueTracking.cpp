@@ -52,6 +52,7 @@ struct ValueFacts
         AstExprOkChain,
         AstExprOkCoalesce,
         AstStatOkAssign,
+        AstExprGlobDestructure,
         AstExprError,
         AstStatBlock,
         AstStatIf,

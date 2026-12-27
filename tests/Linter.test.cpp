@@ -5552,6 +5552,21 @@ f({})
     CHECK_EQ(result.warnings[0].text, "Variable 'unused' is never used; prefix with '_' to silence");
 }
 
+TEST_CASE_FIXTURE(Fixture, "glob_destructuring_has_no_unused_local")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    LintResult result = lint(R"(
+local function f(t)
+    local .{ * } = t
+    for _, .{ inner as .{ * } } in t do end
+end
+f({})
+)");
+
+    CHECK_EQ(result.warnings.size(), 0);
+}
+
 // Luwu Destructuring (rfcs/destructuring.md): a name a pattern binds twice shadows its first binding
 TEST_CASE_FIXTURE(Fixture, "a_name_bound_twice_in_a_pattern_shadows")
 {

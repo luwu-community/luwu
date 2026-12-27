@@ -75,6 +75,7 @@ void translateInstGetPositional(IrBuilder& build, const Instruction* pc, int pcp
 void translateInstAppendTable(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstPush(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstPop(IrBuilder& build, const Instruction* pc, int pcpos);
+void translateInstGlobDestructure(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstGetTable(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstSetTable(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstGetImport(IrBuilder& build, const Instruction* pc, int pcpos);

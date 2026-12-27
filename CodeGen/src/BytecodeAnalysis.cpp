@@ -1592,6 +1592,7 @@ static void analyzeBytecodeTypesPass(
             case LOP_SETTABLEBUNDLE:
             case LOP_SETQUALIFIED:
             case LOP_SETPOSITIONAL:
+            case LOP_GLOBDESTRUCTURE:
                 break;
             case LOP_APPENDTABLE:
             {

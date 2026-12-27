@@ -145,7 +145,8 @@ LUAU_FASTFLAGVARIABLE(LuauPromoteProto)
         VM_DISPATCH_OP(LOP_JUMPXTYPE), VM_DISPATCH_OP(LOP_JUMPXMATCH), VM_DISPATCH_OP(LOP_GETTABLEBUNDLE), VM_DISPATCH_OP(LOP_SETTABLEBUNDLE), \
         VM_DISPATCH_OP(LOP_SETQUALIFIED), VM_DISPATCH_OP(LOP_GETPOSITIONAL), VM_DISPATCH_OP(LOP_PUSH), VM_DISPATCH_OP(LOP_POP), \
         VM_DISPATCH_OP(LOP_OKTEST), VM_DISPATCH_OP(LOP_TAILCALL), VM_DISPATCH_OP(LOP_SETPOSITIONAL), \
-        VM_DISPATCH_OP(LOP_NEWTAG), VM_DISPATCH_OP(LOP_DECLARETAG), VM_DISPATCH_OP(LOP_MAKETAG), VM_DISPATCH_OP(LOP_GETCLOSUREUPVAL),
+        VM_DISPATCH_OP(LOP_NEWTAG), VM_DISPATCH_OP(LOP_DECLARETAG), VM_DISPATCH_OP(LOP_MAKETAG), VM_DISPATCH_OP(LOP_GETCLOSUREUPVAL), \
+        VM_DISPATCH_OP(LOP_GLOBDESTRUCTURE),
 
 #if defined(__GNUC__) || defined(__clang__)
 #define VM_USE_CGOTO 1
@@ -4706,6 +4707,19 @@ reentry:
                 VM_PROTECT(luaY_settag(L, ra, tagid(rb), rc));
                 VM_PROTECT(luaC_checkGC(L));
                 VM_NEXT();
+            }
+
+            VM_CASE(LOP_GLOBDESTRUCTURE)
+            {
+                // Luwu Destructuring (rfcs/destructuring.md): `.{ * }` always raises
+                Instruction insn = *pc++;
+                uint32_t aux = *pc++;
+                StkId ra = VM_REG(LUAU_INSN_A(insn));
+                TValue* kv = VM_KV(aux);
+                LUAU_ASSERT(ttisstring(kv));
+
+                VM_PROTECT_PC();
+                luaG_globdestructureerror(L, ra, tsvalue(kv));
             }
 
             VM_CASE(LOP_JUMPXISA)

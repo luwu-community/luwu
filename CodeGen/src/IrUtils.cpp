@@ -71,6 +71,7 @@ int getOpLength(LuauOpcode op)
     case LOP_SETTABLEBUNDLE:
     case LOP_SETQUALIFIED:
     case LOP_DECLARETAG:
+    case LOP_GLOBDESTRUCTURE:
         return 2;
 
     default:

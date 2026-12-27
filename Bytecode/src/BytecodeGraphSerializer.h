@@ -777,6 +777,11 @@ struct BytecodeGraphSerializer
             bcb.emitABC(LOP_PRESIZETABLE, getRegInput(insn, 0), getRegInput(insn, 1), uint8_t(getImmInt(insn, 2)));
             break;
 
+        case LOP_GLOBDESTRUCTURE:
+            bcb.emitABC(LOP_GLOBDESTRUCTURE, getRegInput(insn, 0), 0, 0);
+            bcb.emitAux(getVmConstInputAux(insn, 1));
+            break;
+
         // Luwu: BytecodeGraphParser doesn't build a graph for a function using these
         case LOP_INITTRAITS:
         case LOP_GETTABLEBUNDLE:

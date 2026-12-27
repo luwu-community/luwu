@@ -46,6 +46,7 @@ using ClassFactIgnores = NodeKinds<
     AstExprOkChain,
     AstExprOkCoalesce,
     AstStatOkAssign,
+    AstExprGlobDestructure,
     AstExprError,
     AstStatBlock,
     AstStatIf,

@@ -633,6 +633,7 @@ struct TableEscapeFacts
         AstStatGive,
         AstStatComprehensionItem,
         AstExprTry,
+        AstExprGlobDestructure,
         AstStatOkAssign,
         AstStatPush>;
     using Ignores = Concat<
@@ -644,6 +645,7 @@ struct TableEscapeFacts
             AstStatComprehensionItem,
             AstExprTry,
             AstStatOkAssign,
+            AstExprGlobDestructure,
             AstExprBinary,
             AstExprIndexExpr,
             AstExprCall,
@@ -790,6 +792,12 @@ struct TableEscapeFacts
     void enter(AstExprIndexExpr* node, WalkContext& context)
     {
         markEscaped(node->index);
+    }
+
+    // Luwu Destructuring (rfcs/destructuring.md): the error for a `.{ * }` reads the whole table
+    void enter(AstExprGlobDestructure* node, WalkContext& context)
+    {
+        markEscaped(node->value);
     }
 
     void enter(AstExprCall* node, WalkContext& context)
@@ -1344,6 +1352,10 @@ struct ConstantFolder
 
                 analyze(index, children.take(arm.value));
             }
+        }
+        else if (AstExprGlobDestructure* expr = node->as<AstExprGlobDestructure>())
+        {
+            analyze(index, children.take(expr->value));
         }
         else if (AstExprPop* expr = node->as<AstExprPop>())
         {

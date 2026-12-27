@@ -7,6 +7,7 @@
 #include "ParseFix.h"
 #include "Luau/Ast.h"
 #include "Luau/Common.h"
+#include "Luau/GlobDestructure.h"
 #include "ScopedFlags.h"
 #include "Typewriter.h"
 
@@ -17877,6 +17878,66 @@ TEST_CASE_FIXTURE(Fixture, "positional_destructuring_mistakes_get_one_error_that
     matchOnlyDestructuringError(
         *this, "local function f(.(x)) end", "Destructuring isn't supported in function parameters; destructure the parameter in the body"
     );
+}
+
+TEST_CASE_FIXTURE(Fixture, "glob_destructuring_declares_a_hidden_local")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    AstStatBlock* block = parse("const foo.{ * } = require(\"chimera\")");
+
+    REQUIRE_EQ(block->body.size, 2);
+    const AstStatLocal* declaration = destructuredLocal(block, 0);
+    REQUIRE(declaration->destructure);
+    REQUIRE(declaration->destructure->glob);
+    CHECK_EQ(declaration->destructure->fields.size, 0);
+
+    const AstStatLocal* hidden = destructuredLocal(block, 1);
+    CHECK_EQ(std::string(hidden->vars.data[0]->name.value), kDestructuredLocalName);
+    REQUIRE_EQ(hidden->values.size, 1);
+    const AstExprGlobDestructure* glob = hidden->values.data[0]->as<AstExprGlobDestructure>();
+    REQUIRE(glob);
+    CHECK_EQ(glob, declaration->destructure->glob);
+    CHECK_EQ(glob->location, Location{{0, 9}, {0, 15}});
+    CHECK_EQ(glob->starLocation, Location{{0, 12}, {0, 13}});
+    CHECK(glob->value->is<AstExprLocal>());
+
+    GlobSource source = decodeGlobSource(glob->source.data, glob->source.size);
+    CHECK_EQ(source.subject, "require(\"chimera\")");
+    CHECK_EQ(source.prefix, "foo");
+    CHECK_EQ(source.before, "const foo");
+    CHECK_EQ(source.after, " = require(\"chimera\")");
+    CHECK(!source.inLoop);
+    CHECK(!source.camelCase);
+}
+
+TEST_CASE_FIXTURE(Fixture, "glob_destructuring_finds_the_files_naming_style")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    auto usesCamelCase = [&](const std::string& code)
+    {
+        AstStatBlock* block = parse("local .{ * } = t\n" + code);
+        const AstExprGlobDestructure* glob = destructuredLocal(block, 1)->values.data[0]->as<AstExprGlobDestructure>();
+        REQUIRE(glob);
+        return decodeGlobSource(glob->source.data, glob->source.size).camelCase;
+    };
+
+    CHECK(usesCamelCase("local firstName, last_name, middleName"));
+    CHECK(usesCamelCase("local function getName() end"));
+    CHECK(!usesCamelCase("local first_name, lastName, middle_name"));
+    CHECK(!usesCamelCase("local name, x, Color"));
+}
+
+TEST_CASE_FIXTURE(Fixture, "glob_destructuring_mistakes_get_one_error")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    const char* alone = "'*' has to be the only thing in its pattern: '.{ * }'";
+    matchOnlyDestructuringError(*this, "local .{ *, a } = t", alone);
+    matchOnlyDestructuringError(*this, "local .{ a, * } = t", alone);
+    matchOnlyDestructuringError(*this, "local .{ *, * } = t", alone);
+    matchOnlyDestructuringError(*this, "type .{ * } = module", "A type destructuring needs the names of the types to read: 'type .{A, B} = module'");
 }
 
 TEST_CASE("destructuring_error_fixes")

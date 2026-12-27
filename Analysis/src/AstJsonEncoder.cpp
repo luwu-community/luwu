@@ -786,6 +786,19 @@ struct AstJsonEncoder : public AstVisitor
         );
     }
 
+    void write(class AstExprGlobDestructure* node)
+    {
+        writeNode(
+            node,
+            "AstExprGlobDestructure",
+            [&]()
+            {
+                PROP(starLocation);
+                PROP(value);
+            }
+        );
+    }
+
     void write(class AstExprInterpString* node)
     {
         writeNode(
@@ -1806,6 +1819,12 @@ struct AstJsonEncoder : public AstVisitor
     }
 
     bool visit(class AstExprOkCoalesce* node) override
+    {
+        write(node);
+        return false;
+    }
+
+    bool visit(class AstExprGlobDestructure* node) override
     {
         write(node);
         return false;

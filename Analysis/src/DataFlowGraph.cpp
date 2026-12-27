@@ -1351,6 +1351,11 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExpr* e)
             return visitExpr(o);
         else if (auto o = e->as<AstExprOkCoalesce>())
             return visitExpr(o);
+        else if (auto glob = e->as<AstExprGlobDestructure>())
+        {
+            visitExpr(glob->value);
+            return {defArena->freshCell(Symbol{}, glob->location), nullptr};
+        }
         else if (auto error = e->as<AstExprError>())
             return visitExpr(error);
         else

@@ -1211,7 +1211,7 @@ enum class IrCmd : uint16_t
     FALLBACK_SETQUALIFIED,
 
     // Luwu Destructuring (rfcs/destructuring.md): LOP_GETPOSITIONAL, through the interpreter's implementation. It can call
-    // an __index metamethod.
+    // an __index metamethod. LOP_GLOBDESTRUCTURE uses it too, to raise its error.
     // A: unsigned int (bytecode instruction index)
     // B: Rn (dest)
     // C: Rn (value)

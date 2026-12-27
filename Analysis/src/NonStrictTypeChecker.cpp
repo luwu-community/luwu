@@ -8,6 +8,7 @@
 #include "Luau/Def.h"
 #include "Luau/Error.h"
 #include "Luau/IntegerModes.h"
+#include "Luau/GlobDestructureType.h"
 #include "Luau/Normalize.h"
 #include "Luau/RecursionCounter.h"
 #include "Luau/Simplify.h"
@@ -664,6 +665,11 @@ struct NonStrictTypeChecker
             return visit(e->expr, ValueContext::RValue);
         else if (auto e = expr->as<AstExprOkCoalesce>())
             return visit(e);
+        else if (auto e = expr->as<AstExprGlobDestructure>())
+        {
+            reportError(globDestructureError(e, lookupType(e->value), builtinTypes, *module), e->location);
+            return visit(e->value, ValueContext::RValue);
+        }
         else
         {
             LUAU_ASSERT(!"NonStrictTypeChecker encountered an unknown expression type");
@@ -716,6 +722,8 @@ struct NonStrictTypeChecker
 
         if (!unknownVariables)
             unknownVariables = std::make_unique<UnknownVariableExplainer>(root);
+        if (unknownVariables->isBelowGlobDestructure(global))
+            return {};
 
         // Luwu: a global spelled like a local in scope is a typo, read or written. Assigning to it creates a global
         // instead of setting the local, which nonstrict code otherwise does silently.

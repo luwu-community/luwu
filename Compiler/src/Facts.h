@@ -76,6 +76,7 @@ struct NodeKinds
     X(AstExprOkChain) \
     X(AstExprOkCoalesce) \
     X(AstStatOkAssign) \
+    X(AstExprGlobDestructure) \
     X(AstExprError) \
     X(AstStatBlock) \
     X(AstStatIf) \
@@ -189,6 +190,7 @@ using OrdinaryNodeKinds = NodeKinds<
     AstExprOkTest,
     AstExprOkChain,
     AstExprOkCoalesce,
+    AstExprGlobDestructure,
     AstExprError,
     AstStatBlock,
     AstStatIf,

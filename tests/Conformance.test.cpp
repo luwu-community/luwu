@@ -12118,6 +12118,7 @@ TEST_CASE("Destructuring")
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuDestructuring, true},
         {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
     };
 
     runConformance("destructuring.luwu");

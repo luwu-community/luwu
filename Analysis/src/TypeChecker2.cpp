@@ -17,6 +17,7 @@
 #include "Luau/DcrLogger.h"
 #include "Luau/DenseHash.h"
 #include "Luau/Error.h"
+#include "Luau/GlobDestructureType.h"
 #include "Luau/Instantiation.h"
 #include "Luau/Instantiation2.h"
 #include "Luau/IntegerModes.h"
@@ -4194,6 +4195,9 @@ void TypeChecker2::visit(AstExpr* expr, ValueContext context)
         return visit(e);
     else if (auto e = expr->as<AstExprInstantiate>())
         return visit(e);
+    else if (auto e = expr->as<AstExprGlobDestructure>())
+        // The value is a local the pattern was given, whose own errors are reported where it's declared
+        reportError(globDestructureError(e, lookupType(e->value), builtinTypes, *module), e->location);
     else if (auto e = expr->as<AstExprInterpString>())
         return visit(e);
     // Luwu Traits (rfcs/classes/traits.md): `Self` in a trait method is its `class.of(self)` call
@@ -4312,6 +4316,10 @@ void TypeChecker2::visit(AstExprLocal* expr)
 void TypeChecker2::visit(AstExprGlobal* expr)
 {
     NotNull<Scope> scope = stack.back();
+    bool isUnbound = !scope->lookup(expr->name) || scope->shouldWarnGlobal(expr->name.value);
+    if (isUnbound && unknownVariableExplainer().isBelowGlobDestructure(expr))
+        return;
+
     if (!scope->lookup(expr->name))
     {
         reportUnknownVariable(expr, scope);

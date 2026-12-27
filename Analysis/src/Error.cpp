@@ -2331,6 +2331,22 @@ struct ErrorConverter
                "(...)' is the only way to run it, and reading it here will raise a runtime error";
     }
 
+    std::string operator()(const GlobDestructure& e) const
+    {
+        switch (e.shape)
+        {
+        case GlobDestructure::Names:
+            return globPatternMessage(e.source, e.pattern, GlobReader::Checker);
+        case GlobDestructure::Array:
+            return globArrayTypeMessage(e.source);
+        case GlobDestructure::Nothing:
+            return globNothingMessage(e.source, e.detail, GlobReader::Checker);
+        case GlobDestructure::Unlistable:
+            return globUnlistableMessage(e.source, e.detail, GlobReader::Checker);
+        }
+        LUAU_UNREACHABLE();
+    }
+
     std::string operator()(const PositionalDestructuring& e) const
     {
         if (e.zeroOnObject)
@@ -2941,6 +2957,19 @@ bool ConstructorReadByName::operator==(const ConstructorReadByName& rhs) const
     return *table == *rhs.table && className == rhs.className;
 }
 
+std::string GlobDestructure::replacement() const
+{
+    if (shape == Names)
+        return toString(pattern);
+    return shape == Array ? ".[a, b, c]" : "";
+}
+
+bool GlobDestructure::operator==(const GlobDestructure& rhs) const
+{
+    return shape == rhs.shape && encodeGlobSource(source) == encodeGlobSource(rhs.source) && replacement() == rhs.replacement() &&
+           pattern.total == rhs.pattern.total && detail == rhs.detail;
+}
+
 bool PositionalDestructuring::operator==(const PositionalDestructuring& rhs) const
 {
     return className == rhs.className && position == rhs.position && positions == rhs.positions && notObject == rhs.notObject &&
@@ -3549,7 +3578,7 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     else if constexpr (std::is_same_v<T, DocSyntaxError>)
     {
     }
-    else if constexpr (std::is_same_v<T, PositionalDestructuring>)
+    else if constexpr (std::is_same_v<T, PositionalDestructuring> || std::is_same_v<T, GlobDestructure>)
     {
     }
     else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, ClassTypeofSpelling> ||

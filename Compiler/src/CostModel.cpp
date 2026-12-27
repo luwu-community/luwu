@@ -601,6 +601,10 @@ struct CostModel
                 cost += (alternative.operand ? model(index, children.take(alternative.operand)) : Cost()) + 1;
             return cost;
         }
+        else if (AstExprGlobDestructure* expr = node->as<AstExprGlobDestructure>())
+        {
+            return model(index, children.take(expr->value)) + 1;
+        }
         else if (AstExprPop* expr = node->as<AstExprPop>())
         {
             // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): one instruction, which can call __pop

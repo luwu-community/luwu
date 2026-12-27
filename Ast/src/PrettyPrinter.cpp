@@ -432,6 +432,12 @@ struct Printer
 
         writer.symbol("{");
 
+        if (pattern.glob)
+        {
+            advance(pattern.glob->starLocation.begin);
+            writer.symbol("*");
+        }
+
         CommaSeparatorInserter comma(writer, nullptr);
         for (const AstDestructureField& field : pattern.fields)
         {
@@ -1316,6 +1322,11 @@ struct Printer
 
                 visualizeExplicitTypeInstantiation(a->typeArguments, cstExprNode ? &cstExprNode->instantiation : nullptr);
             }
+        }
+        else if (expr.is<AstExprGlobDestructure>())
+        {
+            // Only reached when the desugared read is printed alone: visualizeDestructureFields writes the `*` of a declaration
+            writer.symbol(".{*}");
         }
         else
         {

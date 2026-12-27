@@ -348,6 +348,10 @@ static bool similar(AstExpr* lhs, AstExpr* rhs)
     CASE(AstExprOkTest) return similar(le->expr, re->expr);
     CASE(AstExprOkChain) return similar(le->expr, re->expr);
     CASE(AstExprOkCoalesce) return similar(le->left, re->left) && similar(le->right, re->right);
+    CASE(AstExprGlobDestructure)
+    {
+        return similar(le->value, re->value);
+    }
     else
     {
         LUAU_ASSERT(!"Unknown expression type");
@@ -445,6 +449,8 @@ private:
                             knownGlobals.emplace_back(name.value);
                     }
                 }
+                if (unknownVariables->isBelowGlobDestructure(gv))
+                    continue;
                 UnknownSymbol error = unknownVariableError(*unknownVariables, gv, knownGlobals, unusedNotes);
                 emitWarning(*context, LintWarning::Code_UnknownGlobal, gv->location, "%s", unknownVariableMessage(error).c_str());
             }
@@ -1517,6 +1523,10 @@ private:
                 reportComprehensionTableShadow(l.first, l.second);
                 continue;
             }
+
+            // Luwu Destructuring (rfcs/destructuring.md): a `.{ * }` declares a hidden local that nothing can read
+            if (l.first->name == kDestructuredLocalName)
+                continue;
 
             bool shadowsClass = l.second.defined && (reportClassShadow(l.first) || reportLuwuClassShadow(l.first));
 
