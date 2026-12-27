@@ -2101,4 +2101,27 @@ do
     end, "boom")
 end
 
+--[=[
+    A native class's `__init` writes into the object it's given without checking its class. Only construction may call it.
+    `debug.info` gives nil in place of the function.
+]=]
+do
+    const function init_during(construct: () -> ()): (string?, unknown)
+        local name, init
+        xpcall(construct, function()
+            for level = 1, 10 do
+                if debug.info(level, "n") == "__init" then
+                    name, init = debug.info(level, "nf")
+                end
+            end
+        end)
+        return name, init
+    end
+
+    const name, init = init_during(function()
+        collections.OrderedMap(5)
+    end)
+    assert(name == "__init" and init == nil)
+end
+
 return "OK"

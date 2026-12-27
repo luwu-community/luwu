@@ -5041,6 +5041,26 @@ TEST_CASE_FIXTURE(ClassesFixture, "a_failed_memberless_trait_check_leaves_the_ty
     CHECK_EQ(20, result.errors[3].location.begin.line);
 }
 
+// `(A1 | B1) & (A2 | B2) & ...` has 2^20 members once it's written as one union
+TEST_CASE_FIXTURE(ClassesFixture, "intersection_of_many_unions_of_traits_is_too_complex")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+
+    std::string declarations;
+    std::string type;
+    for (int pair = 1; pair <= 20; ++pair)
+    {
+        const std::string a = "A" + std::to_string(pair);
+        const std::string b = "B" + std::to_string(pair);
+        declarations += "trait " + a + "\n    own a" + std::to_string(pair) + " = 1\nend\n";
+        declarations += "trait " + b + "\n    own b" + std::to_string(pair) + " = 1\nend\n";
+        type += (type.empty() ? "(" : " & (") + a + " | " + b + ")";
+    }
+
+    CheckResult result = check(declarations + "local function f(x: " + type + "): number return x end\n");
+    CHECK(!result.errors.empty());
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "implements_refinements_intersect")
 {
     ScopedFastFlag traits{FFlag::LuwuTraits, true};
@@ -14041,6 +14061,49 @@ local _wrong: Rule<Num> = Finder(true)
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     CHECK_EQ(14, result.errors[0].location.begin.line);
+}
+
+// The type has 2^24 paths through it because each level names the one below it twice
+TEST_CASE_FIXTURE(ClassesFixture, "expected_type_of_a_call_visits_a_shared_type_once")
+{
+    ScopedFastFlag declare{FFlag::LuwuDeclareStatements, true};
+    ScopedFastFlag generics{FFlag::LuwuGenericNominals, true};
+
+    std::string source = "type Actual0<T> = { value: T }\ntype Expected0 = { value: string }\n";
+    for (int level = 1; level <= 24; ++level)
+    {
+        const std::string name = std::to_string(level);
+        const std::string below = std::to_string(level - 1);
+        source += "type Actual" + name + "<T> = { a: Actual" + below + "<T>, b: Actual" + below + "<T> }\n";
+        source += "type Expected" + name + " = { a: Expected" + below + ", b: Expected" + below + " }\n";
+    }
+    source += "declare function build<T>(value: T): Actual24<T>\n";
+    source += "local _built: Expected24 = build('a')\n";
+
+    LUAU_REQUIRE_NO_ERRORS(check(source));
+}
+
+// Every type names every other. An inner result is different on each path and only the visit limit ends the match.
+TEST_CASE_FIXTURE(ClassesFixture, "expected_type_of_a_call_with_types_that_all_name_each_other")
+{
+    ScopedFastFlag generics{FFlag::LuwuGenericNominals, true};
+
+    const int count = 14;
+    std::string source;
+    for (const std::string prefix : {"Actual", "Expected"})
+    {
+        for (int type = 0; type < count; ++type)
+        {
+            source += "type " + prefix + std::to_string(type) + "<T> = { value: T";
+            for (int field = 0; field < count; ++field)
+                source += ", f" + std::to_string(field) + ": " + prefix + std::to_string(field) + "<T>";
+            source += " }\n";
+        }
+    }
+    source += "local function build<T>(value: T): Actual0<T> return nil :: any end\n";
+    source += "local _built: Expected0<string> = build('a')\n";
+
+    LUAU_REQUIRE_NO_ERRORS(check(source));
 }
 
 TEST_CASE_FIXTURE(ClassesFixture, "alias_of_a_generic_class_keeps_its_type_arguments")

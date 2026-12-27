@@ -643,6 +643,8 @@ typedef struct Closure
     CommonHeader;
 
     uint8_t isC;
+    // Luwu Classes (rfcs/classes): a native class's `__init` that only the VM may call (see luaR_isvminternalfunction)
+    uint8_t isnativeinit;
     uint8_t nupvalues;
     uint8_t stacksize;
     uint8_t preload;
