@@ -9833,7 +9833,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "error_variants_are_generic_over_their_values
     CHECK_EQ(toString(requireType("badValue")), "InvalidValue<number>");
     CHECK_EQ(toString(requireType("divided")), "DivisionByZero");
     CHECK_EQ(toString(requireType("early")), "InvalidState");
-    // the constructor wraps every value in `Some`, so a value that is an option already stays inside it
+    // `Error.Context { value = x }` holds `Some(x)` even when `x` is already an option
     CHECK_EQ(toString(requireType("wrapped")), "Context<Some<string>>");
     CHECK_EQ(toString(requireType("field")), "Context<number>");
 

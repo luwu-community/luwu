@@ -4358,6 +4358,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body
     TempVector<AstClassNestedDeclaration> nestedDeclarations(scratchNestedDeclarations);
+    std::vector<Location> variantWordLocations;
     // Member types don't share names with runtime members, except a nested class or trait, which is both.
     DenseHashSet<AstName> memberTypeNames{{}};
 
@@ -4398,6 +4399,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         cls->extendsBase = extendsBase;
         cls->tagKind = tagKind;
         cls->nestedDeclarations = copy(nestedDeclarations);
+        cls->variantWordLocations = copy(variantWordLocations.data(), variantWordLocations.size());
         resolveBodyNames(cls->nestedDeclarations, localName, bodyNamesBegin);
         bodyLocals.pop_back();
         cls->writtenName = name->name;
@@ -5091,6 +5093,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     placementLocation = pattern->location;
                 continue;
             }
+
+            if (FFlag::DebugLuwuNestedDeclarations && (word == "variant" || word == "associated"))
+                variantWordLocations.push_back(location);
 
             if (!memberFollows)
                 break;
@@ -6454,7 +6459,14 @@ AstArray<AstClassTraitRef> Parser::parseClassTraitRefs(bool allowArgs, AstClassP
 
         bool enclosingTraitList = inTraitList;
         inTraitList = true;
-        AstExpr* trait = parseNameExpr("trait name");
+        AstExpr* trait = nullptr;
+        if (startsClassMember())
+        {
+            reportNameError("trait name");
+            trait = allocator.alloc<AstExprError>(lexer.current().location, copy<AstExpr*>({}), unsigned(parseErrors.size() - 1));
+        }
+        else
+            trait = parseNameExpr("trait name");
 
         // no class member starts with `.`, so one without a name after it is a path still being typed
         while (lexer.current().type == '.')
@@ -6462,7 +6474,11 @@ AstArray<AstClassTraitRef> Parser::parseClassTraitRefs(bool allowArgs, AstClassP
             Position opPosition = lexer.current().location.begin;
             nextLexeme();
 
-            Name index = parseIndexName("trait name", opPosition);
+            Name index(nameError, Location(lexer.current().location.begin, lexer.current().location.begin));
+            if (startsClassMember())
+                reportNameError("trait name");
+            else
+                index = parseIndexName("trait name", opPosition);
             trait = allocator.alloc<AstExprIndexName>(Location(start, index.location), trait, index.name, index.location, opPosition, '.');
         }
 
@@ -11756,6 +11772,29 @@ bool Parser::startsConstDeclaration()
     bool nameFollows = next.type == Lexeme::Name && next.location.begin.line == current.location.end.line;
 
     return nameFollows && !continuesOnSameLine();
+}
+
+// Luwu Traits (rfcs/classes/traits.md): whether a class or trait member starts where a trait's name was expected.
+// The name isn't typed yet then (`needs Status.` above `associated tag Manager`).
+bool Parser::startsClassMember()
+{
+    if (lexer.current().type != Lexeme::Name)
+        return false;
+
+    Lexeme next = lexer.lookahead();
+
+    // `name: string` or `name = 1`: neither can follow a trait's name
+    if (next.type == ':' || next.type == '=')
+        return true;
+
+    // `tag` can also name a trait. A line that starts a member has a name or `function` after the word.
+    AstName word(lexer.current().name);
+    bool isMemberWord =
+        CLASS_AND_TRAIT_KEYWORDS.count(word.value) > 0 || word == "variant" || word == "associated" || word == "enum" || word == "tag";
+    bool declaresOnThisLine = (next.type == Lexeme::Name || next.type == Lexeme::ReservedFunction) &&
+                              next.location.begin.line == lexer.current().location.end.line;
+
+    return isMemberWord && declaresOnThisLine && !continuesOnSameLine();
 }
 
 // Luwu: whether a new line starts a type alias (`type Name =`, `type Name<`, `type function`, `export type`) where a
