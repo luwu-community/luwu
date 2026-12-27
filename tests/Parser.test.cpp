@@ -9472,6 +9472,37 @@ TEST_CASE_FIXTURE(Fixture, "export_function_takes_a_plain_name")
     );
 }
 
+// Luwu Export Values (rfcs/export-values.md): `export` typed above a statement leaves that statement alone
+TEST_CASE_FIXTURE(Fixture, "export_stops_at_a_statement_on_the_next_line")
+{
+    ScopedFastFlag exportValues{FFlag::LuauExportValueSyntax, true};
+
+    for (const char* next : {
+             "set()",
+             "set.x = 1",
+             "set[1] = 2",
+             "set \"a\"",
+             "set { 1 }",
+             "set += 1",
+             "set:run()",
+             "local x = 1",
+             "const y = 2",
+         })
+    {
+        ParseResult result = tryParse(std::string("local set\nexport\n") + next);
+        REQUIRE_EQ(1, result.errors.size());
+        CHECK_EQ("'export' must be followed by an identifier or 'function'", result.errors[0].getMessage());
+        CHECK_EQ(3, result.root->body.size);
+    }
+
+    // what can be exported may start on the next line
+    for (const char* next : {"x = 1", "x: number = 1", "x: typeof(1) = 1", "a, b = 1, 2", "function f() end"})
+        CHECK(tryParse(std::string("export\n") + next).errors.empty());
+
+    checkTypewriting(*this, "local function set() end\n", "export function fib() end", "\nset()\n");
+    checkTypewriting(*this, "local function use(a: number) return a end\n", "export function fib() end", "\nlocal x = 1\nuse(x)\n");
+}
+
 TEST_CASE_FIXTURE(Fixture, "declared_function_with_attributes_starts_at_the_first_one")
 {
     // only the CST keeps where the `@[` of a bracketed attribute is

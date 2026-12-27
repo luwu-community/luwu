@@ -4409,6 +4409,9 @@ AstStat* Parser::parseExportValue(
     if (hasModuleReturn)
         report(start, "Exporting values is not compatible with top-level return (export/return conflict)");
 
+    if (startsUnexportableStatement())
+        return reportStatError(start, {}, {}, "'export' must be followed by an identifier or 'function'");
+
     // `export class` and `export declare` report their own feature
     Lexeme next = lexer.current();
     bool exportsOwnFeature = next.type == Lexeme::Name && (AstName(next.name) == "class" || AstName(next.name) == "declare");
@@ -7827,6 +7830,35 @@ bool Parser::startsTypeAliasDeclaration()
 
     Lexeme::Type after = nextToken(probe).type;
     return after == '=' || after == '<';
+}
+
+// Luwu Export Values (rfcs/export-values.md): whether the token after `export` is on a new line and starts a statement
+// that can't be exported, as when `export` is typed above `set()`. `export` followed by any of these is a parse error
+// either way. Stopping here only decides where the error goes.
+bool Parser::startsUnexportableStatement()
+{
+    if (continuesOnSameLine())
+        return false;
+
+    if (lexer.current().type == Lexeme::ReservedLocal || startsConstDeclaration())
+        return true;
+
+    if (nextLineStartsStatement(cantFollowBindingName))
+        return true;
+
+    // `obj:method()`, which otherwise reads as the annotated name `obj: method`
+    if (!nextLineStartsStatement([](const Lexeme& afterName) { return afterName.type == ':'; }))
+        return false;
+
+    Lexer probe = lexer;
+    nextToken(probe); // `:`
+    const Lexeme& method = nextToken(probe);
+    bool named = method.type == Lexeme::Name && AstName(method.name) != "typeof";
+    if (!named)
+        return false;
+
+    Lexeme::Type call = nextToken(probe).type;
+    return call == '(' || call == '{' || call == Lexeme::QuotedString || call == Lexeme::RawString;
 }
 
 // Luwu: the statement being parsed already reported an error (`local function` with no name yet), so what follows
