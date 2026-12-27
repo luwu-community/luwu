@@ -1473,7 +1473,8 @@ bool ConstraintSolver::tryDispatch(const TypeAliasExpansionConstraint& c, NotNul
     // are built on first read. Nothing here copies them or waits for the template's to be solved. A read of a member
     // the template hasn't finished waits for that member alone (see lookupTableProp).
     // An alias of an instantiation (`type Wrap<T> = Box<T?>`) isn't a template. Its parameters are substituted below.
-    if (FFlag::LuwuGenericNominals && isNominalDeclaration(*tf))
+    const ExternType* aliased = get<ExternType>(follow(tf->type));
+    if (FFlag::LuwuGenericNominals && aliased && aliased->isGenericTemplate())
     {
         std::vector<TypeId> copiedReferences;
         TypeId instantiation = instantiateGenericNominal(arena, tf->type, typeArguments, packArguments, copiedReferences);
