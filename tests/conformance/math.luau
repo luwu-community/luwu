@@ -550,4 +550,38 @@ do
   assert(clampstale(noinline(-5), 1) == 1)
 end
 
+-- a constant exponent of 0.5 gives the same results as pow
+do
+    local function powhalf(x)
+        return x ^ 0.5
+    end
+
+    for _, x in { -inf, -0, 0, inf, -4, 0.25, 2, 1e-310, nan } do
+        local expected = math.pow(x, noinline(0.5))
+        local actual = powhalf(noinline(x))
+
+        if expected ~= expected then
+            assert(actual ~= actual)
+        else
+            assert(actual == expected and 1 / actual == 1 / expected)
+        end
+    end
+end
+
+-- native code rounds math.lerp the same way the interpreter does
+do
+    local function lerp(a, b, t) return math.lerp(a, b, t) end
+    local function formula(a, b, t) return a + (b - a) * t end
+    local values = { 1e300, 4503599627370497, 1023, 0.1, 9007199254740994, 255, 1.5, -1074, 4294967297, 0.49999999999999994 }
+    for _, a in values do
+        for _, b in values do
+            for _, t in values do
+                if t ~= 1 then
+                    assert(lerp(a, b, t) == formula(a, b, t))
+                end
+            end
+        end
+    end
+end
+
 return('OK')
