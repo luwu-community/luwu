@@ -348,6 +348,11 @@ implement it. A trait that is a variant of the enum stays open: any class can im
 it. You can use that to group marker traits in an enum. You can check membership with `implements` or `class.parent`:
 `x implements Shape` is true for every variant's objects, and `class.parent(Shape.Circle) == Shape`.
 
+**A failed check leaves the other variants.** The type checker treats an enum as the union of its variants. After
+`if class.isinstance(shape, Shape.Circle) then return end`, `shape` has the type `Shape.Square | Shape.Polygon`. A nested
+enum splits into variants the same way. A variant trait stays whole, because any class can implement it. Generic
+enums and enums with a generic variant aren't split.
+
 The parser puts the enum first in a variant's `implements` list, or in its `needs` list for a variant trait or enum.
 Writing the enum there too is an error. For a nested enum the entry is the enum's path (`Shape.Polygon`), and the compiler
 reads a path naming an enclosing class from that class's binding. The member holding the class only gets its value once
@@ -427,13 +432,11 @@ before a member.
 
 ## Future work
 
-- Destructuring member types and nested classes on the `destructuring` branch: `type .{Success, Failure} = Response` and
-  `const .{Node} = List`.
 - `class.children` takes a builtin `class.MemberFilter` instead of the boolean on `native-and-builtin-classes`.
 - Member types of a trait from another module, and of a generic trait, reaching the classes that implement it.
 - Editor support in luwu-lsp: completion after `Response.`, hover, go to definition and highlighting.
 - An `internal` access specifier for members shared with the classes nested in a class.
-- Exhaustive `match` over an enum's variants.
+- A lint for a `match` that misses one of an enum's variants.
 
 ## Prior art
 

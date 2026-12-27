@@ -651,11 +651,13 @@ do
     assert(tostring(missing) == '"a.txt" was not found')
 
     -- errors the VM raises are defects
+    -- allow(cast, any): the VM error under test needs an index the type checker would refuse
     local empty = nothing() :: any
     local r = try empty.field
     assert(class.isinstance(r.error.blame, Error.Blame.Defect))
 
     assert(pcallmessage(function()
+        -- allow(cast, any): the argument has the wrong type on purpose
         (missing.defect :: any)(5)
     end) == "invalid argument #1 to 'defect' (Error expected, got number)")
 end
@@ -676,7 +678,9 @@ do
         elseif how == "raise" then
             err:raise()
         elseif how == "defect" then
-            err:defect():raise()
+            err
+                :defect()
+                :raise()
         end
         err:raise(1)
     end
@@ -686,7 +690,12 @@ do
     end
     const called = debug.info(call, "l") + 1
     const defined = debug.info(take, "l")
-    local lines = { error = called, raise = called, defect = defined + 7, level = defined + 9 }
+    local lines = {
+        error = called,
+        raise = called,
+        defect = defined + 9,
+        level = defined + 11,
+    }
     for how, line in lines do
         local taken = try call(how)
         assert(taken.line == line, `{how}: line {taken.line} instead of {line}`)
@@ -699,7 +708,7 @@ do
     assert(later.line == debug.info(open, "l") + 1)
 end
 
--- `unreachable(err)` raises a defect that holds the error, and the error's blame doesn't change
+-- `unreachable(err)` raises a defect that holds the error without changing the error's blame
 do
     local function load()
         unreachable(Error.NotFound("a.txt"), { tries = 2 })
@@ -711,11 +720,12 @@ do
     assert(string.find(tostring(r.error), 'reached code that should be unreachable: "a.txt" was not found', 1, true) == 1)
 
     assert(pcallmessage(function()
+        -- allow(cast, any): the argument has the wrong type on purpose
         unreachable({} :: any)
     end) == "invalid argument #1 to 'unreachable' (string or Error expected, got table)")
 end
 
--- A class that implements `Error` gets the methods from the trait
+--- An error class that isn't one of the builtin variants. It gets the blame methods and `raise` from the `Error` trait.
 class HttpError(status: number) implements Error
     blame: Error.Blame = Error.NotFound("page").blame
 

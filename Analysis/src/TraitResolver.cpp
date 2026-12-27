@@ -262,6 +262,28 @@ static TypeId listedInstantiation(const ExternType& needing, TypeId neededTempla
     return nullptr;
 }
 
+std::vector<TypeId> TraitResolver::variantsOf(const AstStatClass& enumDecl, const ExternType& enumType) const
+{
+    if (enumType.isGenericNominal())
+        return {};
+
+    std::vector<TypeId> variants;
+    for (const AstClassNestedDeclaration& nested : enumDecl.nestedDeclarations)
+    {
+        if (!nested.classDecl || nested.classDecl->variantOf != &enumDecl)
+            continue;
+
+        const std::unique_ptr<ClassDeclRecord>* record = classDeclRecords.find(nested.classDecl->name);
+        const ExternType* variant = record ? get<ExternType>(follow((*record)->ty)) : nullptr;
+        if (!variant || variant->isGenericNominal())
+            return {};
+
+        variants.push_back(follow((*record)->ty));
+    }
+
+    return variants;
+}
+
 void TraitResolver::linkTraitNeeds(const ScopePtr& scope, const std::vector<AstStatClass*>& traitDecls)
 {
     // A trait of the block that was prototyped, and the trait each of its `needs` entries names (nullptr for none)
@@ -280,6 +302,12 @@ void TraitResolver::linkTraitNeeds(const ScopePtr& scope, const std::vector<AstS
         ExternType* traitType = record ? getMutable<ExternType>(follow((*record)->ty)) : nullptr;
         if (traitType)
             traits.push_back({trait, record->get(), traitType, {}});
+    }
+
+    for (BlockTrait& trait : traits)
+    {
+        if (trait.type->traitInfo && trait.type->traitInfo->isSealed)
+            trait.type->traitInfo->variants = variantsOf(*trait.decl, *trait.type);
     }
 
     for (BlockTrait& trait : traits)
