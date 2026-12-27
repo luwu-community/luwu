@@ -143,6 +143,18 @@ static int CyclicDependencyNewIndexError(lua_State* L)
     luaL_error(L, "Cannot set the exported field '%s' because it has a cyclic dependency on its requiring module", key ? key : "unknown");
 }
 
+// Pops a metatable or nil and sets it on the module placeholder at idx.
+// Luwu: lifts and restores the freeze of a module that froze the placeholder (its exports table) before a nested require.
+// Upstream raises "attempt to modify a readonly table" on a frozen one.
+static void setPlaceholderMetatable(lua_State* L, int idx)
+{
+    idx = lua_absindex(L, idx);
+    const int readonly = lua_getreadonly(L, idx);
+    lua_setreadonly(L, idx, 0);
+    lua_setmetatable(L, idx);
+    lua_setreadonly(L, idx, readonly);
+}
+
 static void invalidateModulePlaceholder(lua_State* L, int idx)
 {
     idx = lua_absindex(L, idx);
@@ -155,7 +167,7 @@ static void invalidateModulePlaceholder(lua_State* L, int idx)
     lua_setfield(L, -2, "__newindex");
     lua_pushliteral(L, "The metatable is locked");
     lua_setfield(L, -2, "__metatable");
-    lua_setmetatable(L, idx);
+    setPlaceholderMetatable(L, idx);
 }
 
 // Fixed stack slots below the load results (LuauCyclicRequireShortCircuit on):
@@ -210,7 +222,7 @@ int lua_requirecont(lua_State* L, int status)
             if (lua_getmetatable(L, -1))
             {
                 lua_getfield(L, -1, "__prev_metatable");
-                lua_setmetatable(L, -3);
+                setPlaceholderMetatable(L, -3);
                 lua_pop(L, 1);
             }
         }

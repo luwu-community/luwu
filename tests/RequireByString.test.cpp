@@ -1048,6 +1048,14 @@ TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireModuleWithSyntaxErrorRaises")
     assertOutputContainsAll({"true"});
 }
 
+TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireAfterFreezingExports")
+{
+    ScopedFastFlag sff{FFlag::LuauCyclicRequireShortCircuit, true};
+    std::string path = getLuauDirectory(PathType::Relative) + "/tests/require/without_config/frozen_exports_requirer";
+    runProtectedRequire(path);
+    assertOutputContainsAll({"true"});
+}
+
 TEST_SUITE_END();
 
 TEST_SUITE_BEGIN("ExportValueTests");
