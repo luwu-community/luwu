@@ -308,16 +308,17 @@ std::string toString(const GlobPattern& pattern)
     return patternText(pattern, pattern.bindings.size());
 }
 
-// `foo`, `the first item of people`, or `address in the first item of people`. Empty for a value too long to quote.
+// `'foo'`, `the first item of 'people'`, or `'address' in the first item of 'people'`. Empty for a value too long to quote.
 static std::string describeSubject(const GlobSource& source, GlobReader reader)
 {
+    std::string value = source.subject.empty() ? "" : "'" + source.subject + "'";
     if (!source.inLoop)
-        return source.subject;
+        return value;
 
     std::string item = reader == GlobReader::Runtime ? "the first item" : "each item";
     if (!source.loopValue.empty())
-        item += " of " + source.loopValue;
-    return source.subject.empty() ? item : source.subject + " in " + item;
+        item += " of '" + source.loopValue + "'";
+    return value.empty() ? item : value + " in " + item;
 }
 
 static std::string inSubject(const GlobSource& source, GlobReader reader)
@@ -362,11 +363,14 @@ std::string globPatternMessage(const GlobSource& source, const GlobPattern& patt
 
 std::string globNothingMessage(const GlobSource& source, const std::string& description, GlobReader reader)
 {
+    // `const .{ * } = nil`: the value as written already says what it is
+    if (!source.inLoop && source.subject == description)
+        return "glob destructure: " + description + " has no values to bring into scope";
+
     std::string subject = describeSubject(source, reader);
     if (subject.empty())
         subject = "this value";
-    std::string result = "glob destructure: " + subject + " has no values to bring into scope";
-    return subject == description ? result : result + " because it's " + description;
+    return "glob destructure: " + subject + " has no values to bring into scope because it's " + description;
 }
 
 std::string globUnlistableMessage(const GlobSource& source, const std::string& reason, GlobReader reader)
