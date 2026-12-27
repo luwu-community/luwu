@@ -121,7 +121,7 @@ static LuauBytecodeType getType(
     const DenseHashMap<AstName, uint8_t>& userdataTypes,
     BytecodeBuilder& bytecode,
     SeenAliases& seenAliases,
-    const DenseHashSet<AstName>& nominalTypes,
+    const DenseHashMap<AstName, LuauBytecodeType>& nominalTypes,
     const DenseHashSet<AstName>& classGenerics
 )
 {
