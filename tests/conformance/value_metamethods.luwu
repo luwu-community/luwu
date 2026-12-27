@@ -91,6 +91,21 @@ do
     assert(#Things == 2 and Things + 2 == 42 and Things < Things)
 end
 
+-- a class or trait value on the right of an operator gets its own reflected operator
+class Scale
+    static function __rmul(Self, other) return other * 10 end
+    static function __rconcat(Self, other) return other .. "!" end
+end
+
+trait Offset
+    own function __radd(trait, other) return other + 100 end
+end
+
+do
+    assert(3 * Scale == 30 and "hi" .. Scale == "hi!")
+    assert(1 + Offset == 101)
+end
+
 -- a class value without `__iter` can't be iterated, and the error says so
 do
     local ok, err = pcall(function()
