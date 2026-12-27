@@ -14331,13 +14331,13 @@ TEST_CASE("ExportBytecode")
     CHECK_EQ(
         "\n" + compileFunction0("export x = 5"),
         R"(
-LOADN R0 5
-NEWTABLE R1 0 0
-SETTABLEKS R0 R1 K0 ['x']
-GETIMPORT R2 3 [table.freeze]
-MOVE R3 R1
-CALL R2 1 1
-RETURN R2 1
+NEWTABLE R0 0 0
+LOADN R1 5
+SETTABLEKS R1 R0 K0 ['x']
+GETIMPORT R1 3 [table.freeze]
+MOVE R2 R0
+CALL R1 1 1
+RETURN R1 1
 )"
     );
 
@@ -14345,15 +14345,15 @@ RETURN R2 1
     CHECK_EQ(
         "\n" + compileFunction0("export x = 5\nexport y = 10"),
         R"(
-LOADN R0 5
-NEWTABLE R1 0 0
-SETTABLEKS R0 R1 K0 ['x']
-LOADN R2 10
-SETTABLEKS R2 R1 K1 ['y']
-GETIMPORT R3 4 [table.freeze]
-MOVE R4 R1
-CALL R3 1 1
-RETURN R3 1
+NEWTABLE R0 0 0
+LOADN R1 5
+SETTABLEKS R1 R0 K0 ['x']
+LOADN R1 10
+SETTABLEKS R1 R0 K1 ['y']
+GETIMPORT R1 4 [table.freeze]
+MOVE R2 R0
+CALL R1 1 1
+RETURN R1 1
 )"
     );
 
@@ -14392,6 +14392,19 @@ TEST_CASE("ExportSyntaxRegression")
     )"));
 }
 
+// Luwu Export Values (rfcs/export-values.md): a module can export more values than a function has registers
+TEST_CASE("ExportManyValues")
+{
+    ScopedFastFlag exportValues{FFlag::LuauExportValueSyntax, true};
+
+    std::string source = "local hoisted\n";
+    for (int i = 0; i < 300; ++i)
+        source += "export v" + std::to_string(i) + " = { n = 1 }\n";
+    source += "export a, b = v0, v299\nexport function hoisted() return a, b end\n";
+
+    CHECK_NOTHROW(compileFunction0(source.c_str()));
+}
+
 /**
  * This was introduced as a regression test to ensure that the LBC_CONSTANT_*
  * values do not incidentally change.
@@ -14414,6 +14427,32 @@ TEST_CASE("LBCConstantRegressionTest")
     CHECK_EQ(LBC_CONSTANT_TAG, 13);
 
     CHECK_EQ(LBC_CONSTANT__COUNT, 14);
+}
+
+TEST_CASE("ExportedClassesKeepDeclarationOrder")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuExportedClassIsNilWorkaround, false},
+    };
+
+    const std::vector<std::string> names = {"Ant", "Bee", "Cat", "Dog", "Eel", "Fox", "Gnu", "Hen"};
+
+    std::string source;
+    for (const std::string& name : names)
+        source += "export class " + name + "\nend\n";
+
+    const std::string bytecode = compileFunction0(source.c_str());
+
+    size_t previous = 0;
+    for (const std::string& name : names)
+    {
+        const size_t position = bytecode.find("['" + name + "']");
+        REQUIRE(position != std::string::npos);
+        CHECK_MESSAGE(position > previous, bytecode);
+        previous = position;
+    }
 }
 
 TEST_CASE("ExportClass")

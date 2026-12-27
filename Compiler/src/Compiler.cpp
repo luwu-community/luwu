@@ -633,6 +633,18 @@ struct Compiler
             return node->as<AstExprFunction>();
     }
 
+    bool isExportedClass(const AstLocal* local) const
+    {
+        return std::any_of(
+            exportedClasses.begin(),
+            exportedClasses.end(),
+            [local](const auto& entry)
+            {
+                return entry.first == local;
+            }
+        );
+    }
+
     void compileExportTable()
     {
         LUAU_ASSERT(!exportedLocals.empty() || !exportedClasses.empty());
@@ -6403,7 +6415,7 @@ struct Compiler
         {
             // we want to eagerly insert into the exported classes map, as the class may be referenced by one of its methods
             ensureExportTable(decl);
-            exportedClasses[decl->name] = dest;
+            exportedClasses.emplace_back(decl->name, dest);
         }
 
         RegScope _(this);
@@ -9477,7 +9489,7 @@ struct Compiler
         }
         else if (AstExprLocal* expr = node->as<AstExprLocal>())
         {
-            if (FFlag::LuauExportValueSyntax && expr->local->isExported && !exportedClasses.contains(expr->local))
+            if (FFlag::LuauExportValueSyntax && expr->local->isExported && !isExportedClass(expr->local))
             {
                 BytecodeBuilder::StringRef name = sref(expr->local->name);
                 int32_t cid = bytecode.addConstantString(name);
@@ -10455,6 +10467,19 @@ struct Compiler
                 pushLocal(stat->vars.data[0], inlineFrames.back().target, kDefaultAllocPc);
                 return;
             }
+        }
+
+        // Luwu Export Values (rfcs/export-values.md): exported locals are read from the export table. The registers of a statement
+        // that only declares exports are freed when the statement ends. Upstream keeps them until the module ends and can't
+        // compile more than about 250 exported values.
+        std::optional<RegScope> exportRegisters;
+        bool onlyExports = FFlag::LuauExportValueSyntax &&
+                           std::all_of(stat->vars.begin(), stat->vars.end(), [](AstLocal* local) { return local->isExported; });
+        if (onlyExports)
+        {
+            // the table's register has to outlive the scope
+            ensureExportTable(stat);
+            exportRegisters.emplace(this);
         }
 
         // note: allocReg in this case allocates into parent block register - note that we don't have RegScope here
@@ -13099,7 +13124,8 @@ struct Compiler
     std::vector<AstStatClass*> fieldsExpansionStack;
     std::vector<Capture> captures;
     std::vector<AstLocal*> exportedLocals;
-    DenseHashMap<AstLocal*, uint8_t> exportedClasses{nullptr};
+    // Luwu Classes (rfcs/classes): each exported class and its register, kept in declaration order for deterministic bytecode
+    std::vector<std::pair<AstLocal*, uint8_t>> exportedClasses;
 };
 
 static void setCompileOptionsForNativeCompilation(CompileOptions& options)
