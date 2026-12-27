@@ -81,6 +81,10 @@ assert(#children == 1 and children[1] == List.Node)
 raises(function()
     return class.children(List, true)
 end, "only code inside 'List' can list its private classes and traits")
+-- a coroutine whose body is the builtin acts for the code that resumed it
+raises(function()
+    return coroutine.wrap(class.children)(List, true)
+end, "only code inside 'List' can list its private classes and traits")
 
 class Vault
     public class Door
