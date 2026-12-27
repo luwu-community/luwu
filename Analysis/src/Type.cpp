@@ -242,9 +242,21 @@ bool isNone(TypeId ty)
     return isPrim(ty, PrimitiveType::NoneType);
 }
 
+bool hasNoneVariant(TypeId ty)
+{
+    const ExternType* enumType = get<ExternType>(follow(ty));
+    if (enumType && enumType->genericTemplate)
+        enumType = get<ExternType>(follow(*enumType->genericTemplate));
+    if (!enumType || !enumType->traitInfo)
+        return false;
+
+    const std::vector<TypeId>& variants = enumType->traitInfo->variants;
+    return std::any_of(variants.begin(), variants.end(), isNone);
+}
+
 bool isOptional(TypeId ty)
 {
-    if (isNil(ty) || isNone(ty))
+    if (isNil(ty) || isNone(ty) || hasNoneVariant(ty))
         return true;
 
     ty = follow(ty);

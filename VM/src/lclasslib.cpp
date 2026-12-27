@@ -46,7 +46,7 @@ static int class_implements(lua_State* L)
 
     bool implements = ttisobject(value) ? luaR_implements(objectvalue(value)->lclass, trait)
                                          : ttisclass(value) && luaR_valueimplements(L, classvalue(value), trait);
-    lua_pushboolean(L, implements);
+    lua_pushboolean(L, implements || luaR_isnoneof(L, value, trait));
     return 1;
 }
 
@@ -849,9 +849,17 @@ static int class_path(lua_State* L)
     return 1;
 }
 
-// Luwu Nested Declarations (rfcs/nested-declarations.md): class.parent(C) -> the class or trait C is declared in, or nil
+// Luwu Nested Declarations (rfcs/nested-declarations.md): class.parent(C) -> the class or trait C is declared in, or nil.
+// Luwu try expressions: class.parent(None) -> Option, although `None` is a primitive.
 static int class_parent(lua_State* L)
 {
+    LuauClass* option = L->global->builtinclasses[LUWU_BUILTIN_OPTION];
+    if (option && lua_issymnone(L, 1))
+    {
+        luaA_pushclass(L, option);
+        return 1;
+    }
+
     luaL_checktype(L, 1, LUA_TCLASS);
     const LuauClass* lclass = classvalue(luaA_toobject(L, 1));
 
