@@ -5015,7 +5015,7 @@ TEST_CASE("UserdataDirectAccess")
 }
 
 // Luwu Traits (rfcs/classes/traits.md)
-// Luwu class reflection (rfcs/classes): class.member, class.members, class.fields and class.Member
+// Luwu class reflection (rfcs/classes): class.member, class.members, class.fields, class.traits and class.Member
 TEST_CASE("ClassMembers")
 {
     ScopedFastFlag sffs[] = {

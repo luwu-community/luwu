@@ -2542,7 +2542,7 @@ void luaR_resolvetraitcopies(lua_State* L, LuauClass* trait)
         needsobject = needsobject || luaR_traitneedsobject(needed);
         notontraits = notontraits || luaR_traitnotontraits(needed);
         TValue* slot = luaH_set(L, trait->needed, L->base + first + i);
-        setbvalue(slot, 1);
+        setnvalue(slot, i);
 
         // A static member's value is in its slot. A field of each object (`inherit(objects & traits)`) gives the copy its
         // constant default: the compiler refuses a computed one.

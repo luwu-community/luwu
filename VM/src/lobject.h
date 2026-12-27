@@ -845,8 +845,9 @@ typedef struct LuauClass
     // implements a trait without one implements it as a value too (luaR_valueimplements).
     bool needsobject;
 
-    // Luwu Traits (rfcs/classes/traits.md): a resolved trait's needed traits, directly or not, as keys. NULL until it's
-    // resolved, and when it needs none.
+    // Luwu Traits (rfcs/classes/traits.md): the traits a resolved trait needs, as keys. Traits needed through
+    // another trait are included. Each value is the position of the needed trait in the list class.traits gives. NULL
+    // until the trait is resolved, and when it needs none.
     struct LuaTable* needed;
 
     // Luwu Traits (rfcs/classes/traits.md): a resolved trait, or one it needs, has a member that a trait needing it doesn't
