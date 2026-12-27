@@ -4316,6 +4316,166 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_arguments_are_checked")
     CHECK(get<TypeMismatch>(result.errors[3]));
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "trait_default_replaces_a_nil_argument")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+    ScopedFastFlag defaultArguments{FFlag::LuwuDefaultArguments, true};
+
+    CheckResult result = check(R"(
+        type MaybeStatus = "Waiting" | "Done" | nil
+
+        trait Approval(status: "Waiting" | "Done" = "Waiting")
+        end
+
+        class Forwards(status: ("Waiting" | "Done")?) implements Approval(status)
+        end
+
+        class Aliased(status: MaybeStatus) implements Approval(status)
+        end
+
+        class Restates(status: ("Waiting" | "Done")?) implements Approval((status))
+            const id = 1
+            status
+        end
+
+        class Annotated(status: ("Waiting" | "Done")?) implements Approval(status)
+            status: "Waiting" | "Done"
+        end
+
+        class Renamed(initial: ("Waiting" | "Done")?) implements Approval(initial)
+        end
+
+        local a: "Waiting" | "Done" = Forwards(nil).status
+        local b: "Waiting" | "Done" = Aliased(nil).status
+        local c: "Waiting" | "Done" = Restates("Done").status
+        local d: "Waiting" | "Done" = Annotated(nil).status
+        local e: "Waiting" | "Done" = Renamed(nil).status
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "a_nil_trait_argument_without_a_default_is_an_error")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+    ScopedFastFlag defaultArguments{FFlag::LuwuDefaultArguments, true};
+
+    CheckResult result = check(R"(
+        trait Required(status: string)
+        end
+
+        trait Defaulted(status: string = "waiting")
+        end
+
+        class NoDefault(status: string?) implements Required(status)
+        end
+
+        class NotForwarded(status: string?) implements Defaulted("done")
+        end
+
+        class WrongType(count: number?) implements Defaulted(count)
+        end
+
+        local count: number = WrongType(nil).count
+    )");
+
+    std::vector<unsigned> lines;
+    for (const TypeError& error : result.errors)
+        lines.push_back(error.location.begin.line);
+
+    // the parameter's field and the argument, the field, the argument, and the field a differently named parameter declares
+    CHECK_EQ(lines, std::vector<unsigned>{7, 7, 10, 13, 16});
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "class_parameters_take_their_types_from_traits")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+    ScopedFastFlag generics{FFlag::LuwuGenericNominals, true};
+    ScopedFastFlag defaultArguments{FFlag::LuwuDefaultArguments, true};
+
+    CheckResult result = check(R"(
+        trait Approval(status: "Waiting" | "Done" = "Waiting", count: number)
+            expect owner: string
+        end
+        trait Box<T>(value: T)
+        end
+
+        class Task(status, count) implements Approval(status, count)
+            owner = "me"
+        end
+        class Renamed(initial, n) implements Approval(initial, n)
+            owner = "me"
+        end
+        class Owned(owner) implements Approval("Done", 1)
+        end
+        class Defaulted(status = "Done") implements Approval(status, 1)
+            owner = "me"
+        end
+        class Boxed(value) implements Box<number>(value)
+        end
+        class BoxedAs(inner) implements Box<number>(inner)
+        end
+        class Restated(breed)
+            breed: string
+        end
+        class Unknown(x)
+        end
+
+        local task = Task(nil, 1)
+        local taskStatus, taskCount = task.status, task.count
+        local renamed = Renamed(nil, 1)
+        local initial, renamedStatus = renamed.initial, renamed.status
+        local owner = Owned("me").owner
+        local defaulted = Defaulted("Waiting").status
+        local boxed = Boxed(1).value
+        local inner = BoxedAs(1).inner
+        local breed = Restated("tabby").breed
+        local unknown = Unknown(1).x
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("taskStatus")), "\"Done\" | \"Waiting\"");
+    CHECK_EQ(toString(requireType("taskCount")), "number");
+    CHECK_EQ(toString(requireType("initial")), "(\"Done\" | \"Waiting\")?");
+    CHECK_EQ(toString(requireType("renamedStatus")), "\"Done\" | \"Waiting\"");
+    CHECK_EQ(toString(requireType("owner")), "string");
+    CHECK_EQ(toString(requireType("defaulted")), "\"Done\" | \"Waiting\"");
+    CHECK_EQ(toString(requireType("boxed")), "number");
+    CHECK_EQ(toString(requireType("inner")), "number");
+    CHECK_EQ(toString(requireType("breed")), "string");
+    CHECK_EQ(toString(requireType("unknown")), "any");
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "class_parameters_typed_by_traits_are_checked")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+    ScopedFastFlag defaultArguments{FFlag::LuwuDefaultArguments, true};
+
+    CheckResult result = check(R"(
+        trait Approval(status: string = "waiting", count: number)
+        end
+        class Task(count, status) implements Approval(status, count)
+        end
+        class Restated(breed)
+            breed: string
+        end
+        class BadDefault(status = 5) implements Approval(status, 1)
+        end
+
+        Task(1, 5)
+        Task(nil, "done")
+        Restated(5)
+        Task(1)
+    )");
+
+    std::vector<unsigned> lines;
+    for (const TypeError& error : result.errors)
+        lines.push_back(error.location.begin.line);
+    std::sort(lines.begin(), lines.end());
+
+    CHECK_EQ(lines, std::vector<unsigned>{8, 11, 12, 13});
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "trait_expectations_are_checked")
 {
     ScopedFastFlag traits{FFlag::LuwuTraits, true};
