@@ -1151,6 +1151,39 @@ TEST_CASE_FIXTURE(FrontendFixture, "typecheck_twice_for_ast_types")
     CHECK_EQ(toString(it->second), "number");
 }
 
+// Ported from Luau 0.742: GenericBoundsMismatch named the generic through a string_view into the module's internal type
+// arena, which Frontend clears after a check unless retainFullTypeGraphs is set
+TEST_CASE_FIXTURE(FrontendFixture, "generic_bounds_mismatch_outlives_the_internal_types")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    getFrontend().options.retainFullTypeGraphs = false;
+
+    fileResolver.source["Module/A"] = R"(
+--!strict
+local function combine<PhaseT>(a: { PhaseT }, b: { PhaseT }): { read PhaseT }
+    return {}
+end
+local x: { number } = {}
+local y: { boolean } = {}
+local z = combine(x, y)
+    )";
+
+    CheckResult result = getFrontend().check("Module/A");
+
+    bool found = false;
+    for (const TypeError& error : result.errors)
+    {
+        if (get<GenericBoundsMismatch>(error))
+        {
+            found = true;
+            CHECK(toString(error).find("PhaseT") != std::string::npos);
+        }
+    }
+    CHECK(found);
+}
+
 TEST_CASE_FIXTURE(FrontendFixture, "imported_table_modification_2")
 {
     // This test describes non-strict mode behavior that is just not currently present in the new non-strict mode.
