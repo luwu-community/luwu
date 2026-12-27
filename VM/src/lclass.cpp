@@ -3693,7 +3693,7 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
             else
                 newstatics++;
 
-            if (!isfield && luaR_isclassonly(winner->memberflags[winneroff]))
+            if (!isfield && luaR_isclassonly(flagsat(winner, winneroff)))
                 newclassonly++;
         }
     }
@@ -4571,14 +4571,18 @@ static bool luaR_isnativevaluemetamethod(const luaR_NativeMember& member)
 }
 
 // A builtin class's member's bits as the class keeps them: its placement is the default when it gives none, a field on
-// each object and a function as a method (luaR_NativeMember)
-static uint32_t luaR_nativememberflags(const luaR_NativeMember& member)
+// each object and a function as a method (luaR_NativeMember). A trait's function also reaches the tags that implement it.
+static uint32_t luaR_nativememberflags(const luaR_NativeMember& member, bool istrait)
 {
     bool isfield = !member.method && !member.isfunction;
     uint32_t flags = member.flags | (isfield ? LBC_CLASSMEMBER_FIELD : 0);
 
     if (!(flags & LBC_CLASSMEMBER_PLACEMENT))
-        flags |= isfield ? LBC_CLASSMEMBER_OBJECTS : LBC_CLASSMEMBER_ONVALUE | LBC_CLASSMEMBER_OBJECTS;
+    {
+        flags |= LBC_CLASSMEMBER_OBJECTS;
+        if (!isfield)
+            flags |= LBC_CLASSMEMBER_ONVALUE | (istrait ? LBC_CLASSMEMBER_TAGS : 0);
+    }
     return flags;
 }
 
@@ -4619,7 +4623,7 @@ static bool luaR_isnativefieldmember(const luaR_NativeMember& member)
 // Whether a native member is a field each object holds: objects read it, and the class value doesn't (luaR_isclassonly)
 static bool luaR_isnativefield(const luaR_NativeMember& member)
 {
-    uint32_t flags = luaR_nativememberflags(member);
+    uint32_t flags = luaR_nativememberflags(member, /* istrait= */ false);
     return luaR_isnativefieldmember(member) && (flags & LBC_CLASSMEMBER_OBJECTS) && !(flags & LBC_CLASSMEMBER_ONVALUE);
 }
 
@@ -4727,7 +4731,7 @@ static LuauClass* luaR_newnative(
         if (luaR_isnativevaluemetamethod(members[idx]))
             continue;
 
-        uint32_t flags = luaR_nativememberflags(members[idx]);
+        uint32_t flags = luaR_nativememberflags(members[idx], istrait);
         bool isstatic = luaR_isclassonly(flags);
         if (isstatic && initslot == numslots)
             initslot = slot++;

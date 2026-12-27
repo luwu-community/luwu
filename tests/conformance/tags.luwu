@@ -362,6 +362,24 @@ assert(Feet(3) == Feet(3))
 assert(Describe.describe(Feet(3)) == "this is 3 feet")
 assert(not pcall(Describe.describe, Celsius(1)))
 
+-- A trait's function placed on classes and objects but not on tags is read through the tag class only
+trait Labelled
+    inherit(classes & objects) function label(): string
+        return "label"
+    end
+end
+
+tag class Furlongs(count: number) implements Labelled
+end
+
+class Ruler implements Labelled
+end
+
+assert(Furlongs.label() == "label" and Ruler.label() == "label" and Ruler().label() == "label")
+assert(not pcall(function()
+    return (Furlongs(1) :: any).label()
+end))
+
 -- A trait that adds a field to each value can't be implemented: the class statement raises
 const tagged = loadstring([[
 trait Tagged

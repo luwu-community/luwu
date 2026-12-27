@@ -2336,11 +2336,11 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
 }
 
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the LBC_CLASSMEMBER_* bits for a member's LUA_CLASSMEMBER_* flags
-static uint32_t nativememberflags(const lua_ClassMember& member)
+static uint32_t nativememberflags(const lua_ClassMember& member, bool istrait)
 {
     int flags = member.flags;
     int placement = memberplacement(member);
-    uint16_t bits = 0;
+    uint32_t bits = 0;
     if (flags & LUA_CLASSMEMBER_PRIVATE)
         bits |= LBC_CLASSMEMBER_PRIVATE;
     if (flags & LUA_CLASSMEMBER_CONST)
@@ -2365,6 +2365,9 @@ static uint32_t nativememberflags(const lua_ClassMember& member)
         bits |= LBC_CLASSMEMBER_OBJECTS;
     if (placement & LUA_CLASSMEMBER_TRAITS)
         bits |= LBC_CLASSMEMBER_TRAITS;
+    // Luwu Tags (rfcs/tags.md): `shared` in a trait includes the tags that implement it
+    if (istrait && placement == LUA_CLASSMEMBER_SHARED)
+        bits |= LBC_CLASSMEMBER_TAGS;
     return bits;
 }
 
@@ -2471,7 +2474,7 @@ static void newnativeclass(
                 continue;
             }
 
-            luaR_NativeMember native = {member.name, NULL, nativememberflags(member), NULL, isfunctionmember(member)};
+            luaR_NativeMember native = {member.name, NULL, nativememberflags(member, istrait), NULL, isfunctionmember(member)};
             ordered[numordered++] = native;
 
             if (takesfunction)
