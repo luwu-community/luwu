@@ -13,6 +13,7 @@
 #include <string.h>
 #include "ltag.h"
 
+#include "Luau/ClassMemberWords.h"
 #include "Luau/Common.h"
 #include "Luau/LuwuFlags.h"
 
@@ -161,9 +162,8 @@ enum ClassMemberField
 {
     kMemberName,
     kMemberValue,
-    kMemberIsConst,
-    kMemberIsFinal,
     kMemberVisibility,
+    kMemberPlacement,
     kMemberPosition,
     kMemberKind,
     kMemberOwner,
@@ -222,54 +222,152 @@ static int classmember_get(lua_State* L)
     return 1;
 }
 
-// Adds the placement of the member at `offset` of `owner` to `buffer` as a declaration spells it (`own`, `static`, `shared`
-// or `inherit(...)`), followed by a space. An object field's `inherit(objects)` is left out, as declarations leave it out.
-static void addplacement(luaL_Strbuf* buffer, const LuauClass* owner, uint32_t offset)
+// The placement bits (LBC_CLASSMEMBER_PLACEMENT) of the member at `offset` of `owner`
+static uint32_t placementof(const LuauClass* owner, uint32_t offset)
 {
     if (offset < owner->numberofinstancemembers)
-        return;
+        return LBC_CLASSMEMBER_OBJECTS;
+    return owner->memberflags[offset] & LBC_CLASSMEMBER_PLACEMENT;
+}
 
-    uint32_t placement = owner->memberflags[offset] & LBC_CLASSMEMBER_PLACEMENT;
-    const char* keyword = NULL;
+// Pushes the placement of the member at `offset` of `owner`: `own`, `static`, or `shared`. Any other placement is pushed as
+// its `inherit(...)` pattern. A field stored in each object is `inherit(objects)`.
+static void pushplacement(lua_State* L, const LuauClass* owner, uint32_t offset)
+{
+    uint32_t placement = placementof(owner, offset);
     if (placement == LBC_CLASSMEMBER_OWN)
-        keyword = "own ";
-    else if (placement == (LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CLASSES))
-        keyword = "static ";
-    else if (placement == (LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CLASSES | LBC_CLASSMEMBER_OBJECTS))
-        keyword = "shared ";
+        return lua_pushliteral(L, "own");
+    if (placement == Luau::kClassMemberStatic)
+        return lua_pushliteral(L, "static");
+    if (placement == Luau::kClassMemberShared)
+        return lua_pushliteral(L, "shared");
 
-    if (keyword)
-    {
-        luaL_addstring(buffer, keyword);
-        return;
-    }
-
-    if (placement == 0)
-        return;
-
-    static const struct
-    {
-        uint16_t bit;
-        const char* word;
-    } kWords[] = {
-        {LBC_CLASSMEMBER_OWN, "own"},
-        {LBC_CLASSMEMBER_CLASSES, "classes"},
-        {LBC_CLASSMEMBER_OBJECTS, "objects"},
-        {LBC_CLASSMEMBER_TRAITS, "traits"},
-    };
-
-    luaL_addstring(buffer, "inherit(");
+    LUAU_ASSERT(placement != 0);
+    luaL_Strbuf buffer;
+    luaL_buffinit(L, &buffer);
+    luaL_addstring(&buffer, "inherit(");
     bool first = true;
-    for (const auto& word : kWords)
+    for (const auto& word : Luau::kClassMemberPlacementWords)
     {
         if (!(placement & word.bit))
             continue;
         if (!first)
-            luaL_addstring(buffer, " & ");
-        luaL_addstring(buffer, word.word);
+            luaL_addstring(&buffer, " & ");
+        luaL_addstring(&buffer, word.word);
         first = false;
     }
-    luaL_addstring(buffer, ") ");
+    luaL_addchar(&buffer, ')');
+    luaL_pushresult(&buffer);
+}
+
+// The flags (LBC_CLASSMEMBER_*) of the member that the class.Member `member` describes. A bundle's position is a const field
+// of each object.
+static uint32_t describedflags(const LuauObject* member)
+{
+    const TValue* fields = luaR_members(member);
+    if (!ttisnumber(&fields[kMemberOffset]))
+        return LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_CONST;
+
+    return classvalue(&fields[kMemberOwner])->memberflags[uint32_t(nvalue(&fields[kMemberOffset]))];
+}
+
+// Whether the class.Member `member` describes a field that can't be reassigned
+static bool memberisconst(const LuauObject* member)
+{
+    return memberisfield(member) && (describedflags(member) & LBC_CLASSMEMBER_CONST) != 0;
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): whether the class.Member `member` describes a variant of the enum
+// or trait it's declared in
+static bool memberisvariant(const LuauObject* member)
+{
+    if (!(describedflags(member) & LBC_CLASSMEMBER_NESTED))
+        return false;
+
+    const TValue* fields = luaR_members(member);
+    const LuauClass* owner = classvalue(&fields[kMemberOwner]);
+    const TValue* nested = &owner->staticmembers[uint32_t(nvalue(&fields[kMemberOffset])) - owner->numberofinstancemembers];
+    // `Option.None` is a primitive without a class to mark as a variant
+    return ttissymnone(nested) || (ttisclass(nested) && classvalue(nested)->isvariant);
+}
+
+// Whether the class.Member `member` has the placement `asked`. In a class `own` and `classes` both name the class value, and
+// either one matches the other.
+static bool memberhasplacement(const LuauObject* member, uint32_t asked)
+{
+    const TValue* fields = luaR_members(member);
+    if (!ttisnumber(&fields[kMemberOffset]))
+        return asked == LBC_CLASSMEMBER_OBJECTS;
+
+    const LuauClass* owner = classvalue(&fields[kMemberOwner]);
+    uint32_t placement = placementof(owner, uint32_t(nvalue(&fields[kMemberOffset])));
+    return owner->istrait ? placement == asked : Luau::classMemberPlacementInClass(placement) == Luau::classMemberPlacementInClass(asked);
+}
+
+// Whether `word`, argument `arg` of member:is, is true of the class.Member `member`. Raises for a word `is` doesn't know.
+static bool memberis(lua_State* L, const LuauObject* member, int arg, const char* word)
+{
+    const TValue* fields = luaR_members(member);
+    auto asks = [word](const char* known)
+    {
+        return strcmp(word, known) == 0;
+    };
+
+    if (asks("public") || asks("private"))
+        return strcmp(word, svalue(&fields[kMemberVisibility])) == 0;
+    if (uint32_t placement = Luau::parseClassMemberPlacement(word))
+        return memberhasplacement(member, placement);
+    if (asks("field") || asks("function"))
+        return strcmp(word, svalue(&fields[kMemberKind])) == 0;
+    if (asks("const"))
+        return memberisconst(member);
+    if (asks("final"))
+        return (describedflags(member) & LBC_CLASSMEMBER_FINAL) != 0;
+    if (asks("nested"))
+        return (describedflags(member) & LBC_CLASSMEMBER_NESTED) != 0;
+    if (asks("variant"))
+        return memberisvariant(member);
+    if (asks("associated"))
+        return (describedflags(member) & LBC_CLASSMEMBER_NESTED) != 0 && !memberisvariant(member);
+
+    lua_pushfstring(
+        L,
+        "'%s' doesn't describe a member; use 'public', 'private', 'own', 'static', 'shared', 'inherit(...)', 'field', 'function', 'const', 'final', "
+        "'nested', 'variant', or 'associated'",
+        word
+    );
+    luaL_argerror(L, arg, lua_tostring(L, -1));
+}
+
+// member:is(...): whether every word given is true of the member. `member:is("public", "static", "const")` asks for one
+// declared `public static const`.
+static int classmember_is(lua_State* L)
+{
+    const LuauObject* member = luaR_checknativeself(L, classmemberclass(L), "is");
+    int count = lua_gettop(L);
+    luaL_checkstring(L, 2);
+
+    // every word is looked up, and a misspelled one raises even after a word that's false
+    bool all = true;
+    for (int arg = 2; arg <= count; arg++)
+    {
+        const char* word = luaL_checkstring(L, arg);
+        bool described = memberis(L, member, arg, word);
+        all = all && described;
+
+        for (int earlier = 2; earlier < arg; earlier++)
+        {
+            const char* other = lua_tostring(L, earlier);
+            if (!Luau::classMemberWordsContradict(other, word))
+                continue;
+
+            lua_pushfstring(L, "no member is both '%s' and '%s'", other, word);
+            luaL_argerror(L, arg, lua_tostring(L, -1));
+        }
+    }
+
+    lua_pushboolean(L, all);
+    return 1;
 }
 
 // tostring(member): the member as a class body declares it, without its type: `public const x = 1`, `public x`,
@@ -300,11 +398,16 @@ static int classmember_tostring(lua_State* L)
     luaL_buffinit(L, &buffer);
     luaL_addstring(&buffer, svalue(&fields[kMemberVisibility]));
     luaL_addchar(&buffer, ' ');
-    if (ttisnumber(&fields[kMemberOffset]))
-        addplacement(&buffer, classvalue(&fields[kMemberOwner]), uint32_t(nvalue(&fields[kMemberOffset])));
-    if (bvalue(&fields[kMemberIsFinal]))
+    // a field is `inherit(objects)` by default and declarations leave that out
+    const char* placement = svalue(&fields[kMemberPlacement]);
+    if (!isfield || strcmp(placement, "inherit(objects)") != 0)
+    {
+        luaL_addstring(&buffer, placement);
+        luaL_addchar(&buffer, ' ');
+    }
+    if (describedflags(member) & LBC_CLASSMEMBER_FINAL)
         luaL_addstring(&buffer, "final ");
-    if (bvalue(&fields[kMemberIsConst]))
+    if (memberisconst(member))
         luaL_addstring(&buffer, "const ");
     if (!isfield)
         luaL_addstring(&buffer, "function ");
@@ -329,14 +432,14 @@ static int classmember_tostring(lua_State* L)
 static const luaR_NativeMember kClassMemberMembers[] = {
     {"name", nullptr, LBC_CLASSMEMBER_CONST, nullptr},
     {"value", nullptr, LBC_CLASSMEMBER_CONST, nullptr},
-    {"isconst", nullptr, LBC_CLASSMEMBER_CONST, nullptr},
-    {"isfinal", nullptr, LBC_CLASSMEMBER_CONST, nullptr},
     {"visibility", nullptr, LBC_CLASSMEMBER_CONST, nullptr},
+    {"placement", nullptr, LBC_CLASSMEMBER_CONST, nullptr},
     {"position", nullptr, LBC_CLASSMEMBER_CONST, nullptr},
     {"kind", nullptr, LBC_CLASSMEMBER_CONST, nullptr},
     {"owner", nullptr, LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST, nullptr},
     {"offset", nullptr, LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST, nullptr},
     {"get", classmember_get, 0, nullptr},
+    {"is", classmember_is, 0, nullptr},
     {"__tostring", classmember_tostring, 0, nullptr},
 };
 
@@ -365,8 +468,6 @@ static int bundlepositions(lua_State* L, const LuauClass* cls, const LuauObject*
 struct MemberInfo
 {
     TString* name = nullptr;
-    bool isconst = false;
-    bool isfinal = false;
     bool isprivate = false;
     bool isfunction = false;
     // from 1 for a primary constructor's parameter or a bundle's position, 0 for any other member
@@ -404,10 +505,6 @@ static void pushnewmember(lua_State* L, LuauClass* cls, const MemberInfo& info)
     setsvalue(L, &value, info.name);
     setmemberfield(L, member, kMemberName, &value);
 
-    setbvalue(&value, info.isconst);
-    setmemberfield(L, member, kMemberIsConst, &value);
-    setbvalue(&value, info.isfinal);
-    setmemberfield(L, member, kMemberIsFinal, &value);
     if (info.position > 0)
     {
         setnvalue(&value, double(info.position));
@@ -418,6 +515,13 @@ static void pushnewmember(lua_State* L, LuauClass* cls, const MemberInfo& info)
     setmemberfield(L, member, kMemberVisibility, &value);
     setsvalue(L, &value, info.isfunction ? luaS_newliteral(L, "function") : luaS_newliteral(L, "field"));
     setmemberfield(L, member, kMemberKind, &value);
+
+    if (info.hasoffset)
+        pushplacement(L, cls, info.offset);
+    else
+        lua_pushliteral(L, "inherit(objects)");
+    setmemberfield(L, member, kMemberPlacement, L->top - 1);
+    L->top--;
 
     setclassvalue(L, &value, cls);
     setmemberfield(L, member, kMemberOwner, &value);
@@ -451,8 +555,6 @@ static void pushnewclassmember(lua_State* L, LuauClass* cls, uint32_t offset, Lu
 
     MemberInfo info;
     info.name = cls->offsettomember[offset];
-    info.isconst = (isfield || isclassfield) && (flags & LBC_CLASSMEMBER_CONST) != 0;
-    info.isfinal = (flags & LBC_CLASSMEMBER_FINAL) != 0;
     info.isprivate = (flags & LBC_CLASSMEMBER_PRIVATE) != 0;
     info.isfunction = !isfield && !isclassfield;
     info.position = isfield ? positionof(cls, offset) : 0;
@@ -479,7 +581,6 @@ static void pushnewbundleposition(lua_State* L, LuauClass* cls, int position, co
 
     MemberInfo info;
     info.name = tsvalue(L->top - 1);
-    info.isconst = true;
     info.position = position;
     info.hasoffset = false;
     if (object)

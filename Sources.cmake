@@ -6,6 +6,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/TypesLibraryNames.h
     Common/include/Luau/BytecodeWire.h
     Common/include/Luau/ClassMemberNames.h
+    Common/include/Luau/ClassMemberWords.h
     Common/include/Luau/CollectionMethods.h
     Common/include/Luau/IntegerBuiltins.h
     Common/include/Luau/StringHash.h

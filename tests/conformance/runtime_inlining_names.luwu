@@ -312,7 +312,7 @@ function names.positive_caller(x: number)
     return result
 end
 
-check_name(names.positive_caller, "positive: expected 'x' to be zero or negative, but got 101")
+check_name(names.positive_caller, "'positive': argument 'x' must be zero or negative, got 101")
 
 function names.blames_caller(x: number)
     if x > 100 then
@@ -326,6 +326,6 @@ function names.blamed_caller(x: number)
     return result
 end
 
-check_name(names.blamed_caller, "blames_caller: expected 'x' to be zero or negative, but got 101")
+check_name(names.blamed_caller, "'blames_caller': argument 'x' must be zero or negative, got 101")
 
 return "OK"

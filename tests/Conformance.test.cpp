@@ -9902,6 +9902,27 @@ TEST_CASE("ApiTagImplementsTraits")
     CHECK(strcmp(lua_tostring(L, -3), "tag Idle") == 0);
     CHECK(lua_toboolean(L, -2));
     CHECK(lua_toboolean(L, -1));
+
+    // a tag can implement a trait built from C and has its functions and metamethods
+    auto describe = [](lua_State* L) -> int
+    {
+        lua_pushfstring(L, "described %s", lua_gettagname(L, 1));
+        return 1;
+    };
+    const lua_ClassMember members[] = {
+        {"describe", LUA_CLASSMEMBER_METHOD},
+        {"__tostring", LUA_CLASSMEMBER_METHOD},
+    };
+    lua_newtag(L, "Busy");
+    lua_pushcfunction(L, describe, "describe");
+    lua_pushcfunction(L, describe, "__tostring");
+    lua_newtrait(L, "@test/tags", "Described", members, 2);
+    lua_implementtraits(L, -2, 1);
+    lua_setglobal(L, "Busy");
+
+    REQUIRE(runNativeClassSource(L, "return Busy:describe(), tostring(Busy)", 2) == LUA_OK);
+    CHECK(strcmp(lua_tostring(L, -2), "described Busy") == 0);
+    CHECK(strcmp(lua_tostring(L, -1), "described Busy") == 0);
 }
 
 TEST_CASE("ClassesNativeData")
