@@ -4070,8 +4070,8 @@ void TypeChecker2::visitCall(AstExprCall* call)
                 checkPrivateConstructorAccess(fnTy, call->func->location);
 
                 // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): a generic class's arguments are checked against
-                // the constructor with its type arguments filled in. An expected type may have chosen them after only some
-                // of the arguments fit.
+                // the constructor with its type arguments filled in. The generic one accepts any type for `T`, even when an
+                // expected type chose another.
                 const FunctionType* resolved = selectedOverloadTy ? get<FunctionType>(follow(*selectedOverloadTy)) : nullptr;
                 if (FFlag::LuwuGenericNominals && !fty->generics.empty() && resolved && resolved->generics.empty() &&
                     resolved->genericPacks.empty())

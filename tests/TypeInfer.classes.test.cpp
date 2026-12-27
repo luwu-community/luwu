@@ -687,8 +687,8 @@ local bad: Box = Box { value = 1 }
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     auto tm = get<TypeMismatch>(result.errors[0]);
     REQUIRE(tm);
-    CHECK_EQ("Box<string>", toString(tm->wantedType));
-    CHECK_EQ("Box<number>", toString(tm->givenType));
+    CHECK_EQ("string", toString(tm->wantedType));
+    CHECK_EQ("number", toString(tm->givenType));
 }
 
 TEST_CASE_FIXTURE(ClassesFixture, "class_generic_parameter_default_can_reference_earlier_parameter")
@@ -8794,7 +8794,52 @@ end
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
-// An expected type can pick `T` when only one argument fits it. The type checker has to reject the other arguments.
+TEST_CASE_FIXTURE(ClassesFixture, "expected_type_fills_in_only_the_generics_of_the_called_function")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    // `holder` has already decided the `T` that `boxed` returns a `Box` of. `extra` has a generic that `Box` doesn't name.
+    CheckResult result = check(R"(
+class Box<T>
+    public value: T
+end
+
+class Holder<T>
+    public item: T
+    public function boxed(self): Box<T>
+        return Box { value = self.item }
+    end
+end
+
+local function extra<T, U>(value: T, other: U): Box<T>
+    return Box { value = value }
+end
+
+local holder: Holder<string> = Holder { item = "x" }
+local right: Box<string> = holder:boxed()
+local wide: Box<string | number> = extra("x", true)
+local wrong: Box<number> = holder:boxed()
+local mismatched: Box<number> = extra("x", true)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+
+    const TypeMismatch* method = get<TypeMismatch>(result.errors[0]);
+    REQUIRE(method);
+    CHECK_EQ("Box<number>", toString(method->wantedType));
+    CHECK_EQ("Box<string>", toString(method->givenType));
+
+    const TypeMismatch* argument = get<TypeMismatch>(result.errors[1]);
+    REQUIRE(argument);
+    CHECK_EQ("number", toString(argument->wantedType));
+    CHECK_EQ("string", toString(argument->givenType));
+}
+
+// An expected type chooses `T` before the arguments are checked. The type checker has to reject each argument that
+// doesn't fit it.
 TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_checks_every_argument_against_the_expected_type")
 {
     ScopedFastFlag sffs[] = {

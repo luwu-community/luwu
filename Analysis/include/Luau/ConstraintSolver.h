@@ -442,9 +442,14 @@ public:
     // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the type a call is expected to make. `written` is the one
     // the constraint generator read from an annotation.
     std::optional<TypeId> expectedTypeOfCall(const AstExprCall* call, std::optional<TypeId> written) const;
-    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): blocks `constraint` until the type aliases in the type
-    // arguments of the nominals `expectedType` names are expanded. Returns whether there was one to wait for.
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): blocks `constraint` until `expectedType`, or each option of
+    // a union, is expanded if it's a type alias. Returns whether there was one to wait for.
     bool blockOnExpectedNominal(TypeId expectedType, NotNull<const Constraint> constraint);
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): `callee` with the type parameters of the nominal it returns
+    // filled in from `expectedType`. A `Box<T>` is only a `Box<X>` when `T` is `X` because type parameters are invariant.
+    // The arguments are checked against `X` and don't choose `T`. Returns `callee` when `expectedType` doesn't name the
+    // nominal.
+    TypeId instantiateForExpectedType(TypeId callee, TypeId expectedType, NotNull<const Constraint> constraint);
 
     TypeId instantiateTruthyRefinement(const FunctionType& fn, TypePackId arguments);
     TypeId reduceTruthyRefinement(TypeId target, NotNull<const Constraint> constraint);
