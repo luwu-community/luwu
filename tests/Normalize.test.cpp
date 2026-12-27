@@ -1066,35 +1066,44 @@ TEST_CASE_FIXTURE(NormalizeFixture, "negations_of_extern_types")
     if (FFlag::LuauIntegerType2)
     {
         CHECK(
-            "((userdata & ~Child) | boolean | buffer | function | integer | none | number | string | table | thread)?" ==
+            "((userdata & ~Child) | boolean | buffer | class | function | integer | none | number | object | string | table | thread | vector)?" ==
             toString(normal("Not<Child>"))
         );
         CHECK("never" == toString(normal("Not<Parent> & Child")));
         CHECK(
-            "((userdata & ~Parent) | Child | boolean | buffer | function | integer | none | number | string | table | thread)?" ==
+            "((userdata & ~Parent) | Child | boolean | buffer | class | function | integer | none | number | object | string | table | thread | vector)?" ==
             toString(normal("Not<Parent> | Child"))
         );
-        CHECK("(boolean | buffer | function | integer | none | number | string | table | thread)?" == toString(normal("Not<cls>")));
+        CHECK("(boolean | buffer | class | function | integer | none | number | object | string | table | thread | vector)?" == toString(normal("Not<cls>")));
         CHECK(
-            "(Parent | Unrelated | boolean | buffer | function | integer | none | number | string | table | thread)?" ==
+            "(Parent | Unrelated | boolean | buffer | class | function | integer | none | number | object | string | table | thread | vector)?" ==
             toString(normal("Not<cls & Not<Parent> & Not<Child> & Not<Unrelated>>"))
         );
     }
     else
     {
-        CHECK("((userdata & ~Child) | boolean | buffer | function | none | number | string | table | thread)?" == toString(normal("Not<Child>")));
+        CHECK("((userdata & ~Child) | boolean | buffer | class | function | none | number | object | string | table | thread | vector)?" == toString(normal("Not<Child>")));
         CHECK("never" == toString(normal("Not<Parent> & Child")));
         CHECK(
-            "((userdata & ~Parent) | Child | boolean | buffer | function | none | number | string | table | thread)?" ==
+            "((userdata & ~Parent) | Child | boolean | buffer | class | function | none | number | object | string | table | thread | vector)?" ==
             toString(normal("Not<Parent> | Child"))
         );
-        CHECK("(boolean | buffer | function | none | number | string | table | thread)?" == toString(normal("Not<cls>")));
+        CHECK("(boolean | buffer | class | function | none | number | object | string | table | thread | vector)?" == toString(normal("Not<cls>")));
         CHECK(
-            "(Parent | Unrelated | boolean | buffer | function | none | number | string | table | thread)?" ==
+            "(Parent | Unrelated | boolean | buffer | class | function | none | number | object | string | table | thread | vector)?" ==
             toString(normal("Not<cls & Not<Parent> & Not<Child> & Not<Unrelated>>"))
         );
     }
     CHECK("Child" == toString(normal("(Child | Unrelated) & Not<Unrelated>")));
+}
+
+TEST_CASE_FIXTURE(NormalizeFixture, "intersections_of_extern_type_unions")
+{
+    createSomeExternTypes(getFrontend());
+    CHECK("Child | Unrelated" == toString(normal("(Parent | Unrelated) & (Child | Unrelated)")));
+    CHECK("Child" == toString(normal("(Child | Unrelated) & Parent")));
+    CHECK("(Parent & ~Child) | Unrelated" == toString(normal("(Parent | Unrelated) & Not<Child>")));
+    CHECK("Unrelated" == toString(normal("(Parent | Unrelated) & Not<Parent>")));
 }
 
 TEST_CASE_FIXTURE(NormalizeFixture, "extern_types_and_unknown")
