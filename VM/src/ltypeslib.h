@@ -10,7 +10,3 @@ LUAI_FUNC const void* luaTY_primitivetype(int tag);
 
 // The tag of the primitive type whose value in `types` is `value`, or -1 when it's no such value
 LUAI_FUNC int luaTY_primitivetag(const void* value);
-
-// Adds `value` to the `types` global as `name`, for a library whose values report a type of its own. Does nothing
-// when `types` isn't open.
-LUAI_FUNC void luaTY_addtype(lua_State* L, const char* name, const void* value);

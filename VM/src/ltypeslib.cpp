@@ -47,22 +47,6 @@ int luaTY_primitivetag(const void* value)
     return -1;
 }
 
-void luaTY_addtype(lua_State* L, const char* name, const void* value)
-{
-    lua_getglobal(L, LUA_TYPESLIBNAME);
-    if (!lua_istable(L, -1))
-    {
-        lua_pop(L, 1);
-        return;
-    }
-
-    lua_setreadonly(L, -1, false);
-    lua_pushlightuserdata(L, const_cast<void*>(value));
-    lua_setfield(L, -2, name);
-    lua_setreadonly(L, -1, true);
-    lua_pop(L, 1);
-}
-
 // `types.unionof` and the other names of the type function library raise instead of giving nil
 static int typesindex(lua_State* L)
 {
