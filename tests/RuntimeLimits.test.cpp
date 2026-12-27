@@ -25,6 +25,7 @@ LUAU_FASTINT(LuauTypeInferIterationLimit)
 LUAU_FASTINT(LuauTypeInferRecursionLimit)
 
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
+LUAU_FASTFLAG(LuauIndexingIntoErrorGivesError)
 LUAU_FASTFLAG(LuauRelaxConstraintOrderingForFunctionCheck)
 LUAU_FASTINT(LuauGenericCounterMaxSteps)
 LUAU_FASTINT(LuauSubtypingIterationLimit)
@@ -748,6 +749,9 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "refining_one_value_many_times_does_not_take_
 TEST_CASE_FIXTURE(BuiltinsFixture, "testing_many_properties_of_one_value_does_not_take_quadratic_time")
 {
     ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+    // With this flag the solver gives up on the large source, and the module isn't checked further. Without it, checking
+    // the large source takes memory quadratic in its length
+    ScopedFastFlag indexing{FFlag::LuauIndexingIntoErrorGivesError, true};
 
     static constexpr int kSmallStatements = 1000;
     static constexpr int kLargeStatements = 8 * kSmallStatements;
@@ -761,14 +765,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "testing_many_properties_of_one_value_does_no
             src += "if not x.a" + std::to_string(i) + " then return end\n";
 
         auto start = std::chrono::steady_clock::now();
-        try
-        {
-            check(src);
-        }
-        catch (const InternalCompilerError&)
-        {
-            // Refining a value this many times reaches the solver's recursion limit, after constraint generation
-        }
+        check(src);
         std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
         return elapsed.count();
     };

@@ -12,6 +12,7 @@
 #include "lstate.h"
 #include "lstring.h"
 #include "ltable.h"
+#include "ltag.h"
 #include "ltm.h"
 
 #include "Luau/Bytecode.h"
@@ -227,6 +228,31 @@ struct GlobValueReader
             readPositions(object->lclass);
     }
 
+    // Luwu Tags (rfcs/tags.md): a tag's one field, and what its tag class or traits give it
+    void readTag(const TValue* tag)
+    {
+        const LuwuTagInfo* info = luaY_info(L->global, tagid(tag));
+        const LuauClass* cls = info->lclass;
+        if (cls && ttistagconstructor(tag))
+            readClass(cls, cls->numberofinstancemembers, /* throughObject= */ false);
+        else if (cls)
+            readClass(cls, 0, /* throughObject= */ true);
+
+        // A tag class has its field as a member, which readClass lists only when `accessor` may read it
+        TValue payload;
+        bool isMember = cls && cls->numberofinstancemembers > 0;
+        bool hasField = info->field && !isMember && luaY_getpayload(tag, &payload);
+        if (hasField)
+            keys.add(getstr(info->field), info->field->len);
+
+        if (form == Luau::GlobForm::Fields || opaque)
+            return;
+        if (hasField)
+            keys.addPosition(std::string(getstr(info->field), info->field->len));
+        else if (isMember && !ttistagconstructor(tag))
+            readPositions(cls);
+    }
+
     void read(const TValue* value)
     {
         if (ttisobject(value))
@@ -236,6 +262,10 @@ struct GlobValueReader
         else if (ttisclass(value))
         {
             readClass(classvalue(value), classvalue(value)->numberofinstancemembers, /* throughObject= */ false);
+        }
+        else if (ttistag(value))
+        {
+            readTag(value);
         }
         else if (ttisvector(value))
         {
