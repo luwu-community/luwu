@@ -5504,6 +5504,7 @@ TEST_CASE("parse_error_fixes_classes")
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
 
     checkParseFix("Replace 'const public' with 'public const'", "class A(const public x: number)\nend", "class A(public const x: number)\nend");
+    checkParseFix("Remove 'local'", "class A\n    local x: number\nend", "class A\n    x: number\nend");
     checkParseFix(
         "Remove 'const'",
         R"(
@@ -5517,6 +5518,49 @@ TEST_CASE("parse_error_fixes_classes")
         end
     )"
     );
+}
+
+TEST_CASE_FIXTURE(Fixture, "class_member_with_a_stray_local")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    ParseResult result = tryParse(R"(
+        class A
+            local x: number? = nil
+            private local y = 1
+            local const z = 2
+            local function f(self) end
+            static function g() end
+        end
+        print(A)
+    )");
+
+    // one error for each `local`, and every member is still there
+    REQUIRE_EQ(result.errors.size(), 4);
+    for (size_t i = 0; i < result.errors.size(); ++i)
+        CHECK_EQ(result.errors[i].getLocation().begin.line, i + 2);
+
+    REQUIRE_EQ(result.root->body.size, 2);
+    AstStatClass* a = result.root->body.data[0]->as<AstStatClass>();
+    REQUIRE(a);
+    CHECK_EQ(a->members.size, 5);
+}
+
+TEST_CASE_FIXTURE(Fixture, "local_at_the_class_indentation_means_a_missing_end")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
+    ParseResult result = tryParse(R"(
+class A
+    x: number
+
+local y = 1
+print(y)
+    )");
+
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getLocation().begin.line, 4);
+    CHECK_EQ(result.root->body.size, 3);
 }
 
 TEST_CASE_FIXTURE(Fixture, "all_disallowed_metamethods")

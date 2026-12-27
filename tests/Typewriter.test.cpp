@@ -200,6 +200,15 @@ TEST_CASE_FIXTURE(ClassesFixture, "typing_class_declarations")
                                    "end";
     checkTypewriting(*this, before, constAndDefaults, kAfter);
 
+    const char* strayLocal = "class Counter\n"
+                             "    local count: number = 0\n"
+                             "\n"
+                             "    function next(self): number\n"
+                             "        return self.count + 1\n"
+                             "    end\n"
+                             "end";
+    checkTypewriting(*this, before, strayLocal, kAfter, {"Remove 'local'"});
+
     // Upstream Luau's `open` and `extends` report one error each, which stays up while the body is typed
     const char* extends = "class Foo extends Bar\n"
                           "    public x: string\n"
