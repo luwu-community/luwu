@@ -438,6 +438,9 @@ private:
                     argument = shallowClone(argument);
             }
 
+            for (TypeId& variant : t->traitInfo->variants)
+                variant = shallowClone(variant);
+
             if (t->traitInfo->selfMarker)
                 t->traitInfo->selfMarker = shallowClone(*t->traitInfo->selfMarker);
             for (auto& [_, field] : t->traitInfo->selfFieldTemplates)
