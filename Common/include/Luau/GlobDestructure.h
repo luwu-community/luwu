@@ -19,7 +19,7 @@ namespace Luau
 struct GlobSource
 {
     // The value being destructured as written, like `foo` or `require("chimera")`. In a loop, the path from the item to
-    // the value, empty for the item itself. Also empty for an expression too long to quote.
+    // the value, empty for the item itself. Also empty for an expression that writes out a table or is too long to quote.
     std::string subject;
     bool inLoop = false;
     // In a loop, what it loops over
@@ -27,7 +27,7 @@ struct GlobSource
     // The variable or module a name is prefixed with when it would replace a builtin global
     std::string prefix;
     // The source text around the pattern, up to the end of its declaration or loop header. Both are empty when that is
-    // too long or spans lines.
+    // too long, spans lines, or has a value that writes out a table.
     std::string before;
     std::string after;
     // Most of the file's locals with several words are camelCase

@@ -346,19 +346,19 @@ std::string globPatternMessage(const GlobSource& source, const GlobPattern& patt
         formatAppend(result, "the first %zu values", shown);
     else
         result += "all the values";
-    result += inSubject(source, reader) + " into scope";
+    result += inSubject(source, reader) + " into scope:\n";
+    result += source.before + patternText(pattern, shown) + source.after;
 
-    std::vector<std::string> notes;
     if (more > 0)
-        notes.push_back(format("%zu more %s left out", more, more == 1 ? "is" : "are"));
-    if (pattern.unlisted > 0)
-        notes.push_back(format("%zu with a key that isn't a short string or a whole number", pattern.unlisted) + (pattern.unlisted == 1 ? " is" : " are") + " left out");
+        formatAppend(result, "\n%zu more %s left out", more, more == 1 ? "value is" : "values are");
+    if (pattern.unlisted == 1)
+        result += "\n1 value is left out because its key isn't a short string or a whole number";
+    else if (pattern.unlisted > 1)
+        formatAppend(result, "\n%zu values are left out because their keys aren't short strings or whole numbers", pattern.unlisted);
     if (source.inLoop && reader == GlobReader::Runtime)
-        notes.push_back("later items can have other names");
-    if (!notes.empty())
-        result += " (" + join(notes, "; ") + ")";
+        result += "\nlater items can have other names";
 
-    return result + ":\n" + source.before + patternText(pattern, shown) + source.after;
+    return result;
 }
 
 std::string globNothingMessage(const GlobSource& source, const std::string& description, GlobReader reader)
