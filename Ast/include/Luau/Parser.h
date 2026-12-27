@@ -1120,6 +1120,8 @@ private:
     AstNameTable& names;
 
     std::vector<Comment> commentLocations;
+    // Luwu: whether a `<<<<<<<` was skipped and its `>>>>>>>` wasn't yet, so the markers between them aren't reported again
+    bool insideMergeConflict = false;
     std::vector<HotComment> hotcomments;
 
     // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the `--@[...]` comments between the
