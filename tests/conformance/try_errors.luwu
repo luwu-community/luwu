@@ -796,7 +796,7 @@ do
     assert(message == `expected the value to be between 1 and 3 but it's unexpectedly v {string.rep("Q", 100)}; this is most likely a bug`, message)
 end
 
--- each variant has its own message for a failure, a misuse and a defect
+-- the message of an error variant depends on whether its blame is a failure, a misuse, or a defect
 do
     const bug = "; this is most likely a bug"
     const function check(err, failure: string, misuse: string, defect: string)
@@ -923,7 +923,7 @@ do
     assert(tostring(err:defect()) == "expected field 'port' to be free; this is most likely a bug")
 end
 
--- the context's constructor wraps its value in `Some`, options included, and a missing or nil value is `None`
+-- `Error.Context { value = x }` holds `Some(x)` even when `x` is an option, and holds `None` when `x` is nil or left out
 do
     assert(Error.Context { value = "meow" }.value == Some("meow"))
     assert(Error.Context { value = Some("meow") }.value == Some(Some("meow")))

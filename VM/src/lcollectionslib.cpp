@@ -223,8 +223,8 @@ static l_noret raiseoutofrange(
     raisevariant(L, LUWU_BUILTIN_ERR_OUTOFRANGE, functionname, argument, &given, label, own, 2);
 }
 
-// Raises `Error.InvalidType`: `argument` is `value`, which isn't `expected`, a type's name ("string", "'Point'
-// object"). A container is named with what it holds.
+// Raises `Error.InvalidType` for passing `value` as `argument` instead of a value of the type `expected` ("string",
+// "'Point' object"). The message names a container together with the type of its elements.
 static l_noret raiseinvalidtype(lua_State* L, const char* functionname, const char* argument, const TValue* value, const char* expected)
 {
     TValue own[1];
@@ -232,8 +232,8 @@ static l_noret raiseinvalidtype(lua_State* L, const char* functionname, const ch
     raisevariant(L, LUWU_BUILTIN_ERR_INVALIDTYPE, functionname, argument, value, NULL, own, 1);
 }
 
-// Raises `Error.InvalidValue`: `argument` is `value`, which isn't `expected` ("valid UTF-8"), for `reason` when there's
-// one ("a nil key"). The message leaves out a NULL `value`.
+// Raises `Error.InvalidValue` for passing `value` as `argument` when the function needs `expected` ("valid UTF-8"). The
+// message ends with `reason` ("a nil key") unless it's NULL, and leaves out a NULL `value`.
 static l_noret raiseinvalidvalue(
     lua_State* L,
     const char* functionname,
