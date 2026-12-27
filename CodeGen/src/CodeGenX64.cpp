@@ -9,6 +9,7 @@
 #include "NativeState.h"
 #include "EmitCommonX64.h"
 
+#include "ldo.h"
 #include "lstate.h"
 
 /* An overview of native environment stack setup that we are making in the entry function:
@@ -236,6 +237,14 @@ void assembleHelpers(LogBuilder* logger, X64::AssemblyBuilderX64& build, ModuleH
         logger->append("; exitContinueVm\n");
     build.setLabel(helpers.exitContinueVm);
     emitExit(build, /* continueInVm */ true);
+
+    if (logger)
+        logger->append("; exitCFunction\n");
+    build.setLabel(helpers.exitCFunction);
+    // luaD_checkraised
+    build.cmp(eax, C_CALL_RAISE);
+    build.jcc(ConditionX64::NotEqual, helpers.exitNoContinueVm);
+    build.mov(byte[rState + offsetof(lua_State, status)], SCHEDULED_RAISE);
 
     if (logger)
         logger->append("; exitNoContinueVm\n");
