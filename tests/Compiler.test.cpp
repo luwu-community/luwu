@@ -16020,12 +16020,16 @@ end
 return f
 )";
 
-    CHECK_EQ("\n" + compileFunction(source, 0, 2), R"(
+    const char* checksTheType = R"(
 JUMPXTYPE R0 L0 ['none']
 LOADB R1 0 +1
 L0: LOADB R1 1
 L1: RETURN R1 1
-)");
+)";
+    CHECK_EQ("\n" + compileFunction(source, 0, 2), checksTheType);
+
+    // `None` is the same value
+    CHECK_EQ("\n" + compileFunction("local function f(v: unknown): boolean return v is None end return f", 0, 2), checksTheType);
 }
 
 // A `match` on a parameter of a function inlined with a constant argument: the parameter has no register, so the

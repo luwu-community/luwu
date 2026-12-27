@@ -58,7 +58,7 @@ static int class_implements(lua_State* L)
     LuauClass* instanceclass = luaY_instanceclass(L->global, value);
     LuauClass* valueclass = ttisclass(value) ? classvalue(value) : luaY_constructorclass(L->global, value);
     bool implements = instanceclass ? luaR_implements(instanceclass, trait) : valueclass && luaR_valueimplements(L, valueclass, trait);
-    lua_pushboolean(L, implements);
+    lua_pushboolean(L, implements || luaR_isnoneof(L, value, trait));
     return 1;
 }
 
@@ -489,9 +489,9 @@ static void pushnewbundleposition(lua_State* L, LuauClass* cls, int position, co
     lua_remove(L, -2);
 }
 
-// Pushes `cls`'s cache of its members read through the class (LuauClass::reflection), creating it the first time: the
-// class.Member of each member by offset, and the lists `class.fields` and `class.members` give with and without private
-// members
+// Pushes the table that caches what the class library returns for the class `cls` (LuauClass::reflection). The first call
+// creates the table. It holds the class.Member of each member under the member's offset. It also holds the lists returned
+// by class.fields, class.members, and class.traits.
 static void pushreflection(lua_State* L, LuauClass* cls)
 {
     if (!cls->reflection)
@@ -769,6 +769,73 @@ static int class_members(lua_State* L)
     return 1;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): pushes a new frozen list of the traits a class implements or a trait needs. The
+// traits written in the declaration of `cls` come first, followed by the traits they need. No trait is repeated.
+static void pushtraitlist(lua_State* L, LuauClass* cls)
+{
+    lua_checkstack(L, 2);
+
+    if (!cls->istrait)
+    {
+        lua_createtable(L, int(cls->numtraits), 0);
+        for (uint32_t i = 0; i < cls->numtraits; i++)
+        {
+            luaA_pushclass(L, cls->traits[i]);
+            lua_rawseti(L, -2, int(i) + 1);
+        }
+        lua_setreadonly(L, -1, true);
+        return;
+    }
+
+    luaR_resolvetraitcopies(L, cls);
+    // code inside a `needs` list can call class.traits on the trait being declared
+    if (cls->traitcopies != LUAR_TRAITCOPIES_RESOLVED)
+    {
+        // TODO: replace with Error.InvalidState in try-expressions, once its message can be the text alone
+        luaL_error(L, "can't list the traits of trait '%s' before its 'needs' list is read", getstr(cls->name));
+    }
+
+    lua_createtable(L, 0, 0);
+    if (cls->needed)
+    {
+        lua_checkstack(L, 4);
+        int list = lua_gettop(L);
+        sethvalue(L, L->top, cls->needed);
+        incr_top(L);
+        lua_pushnil(L);
+        while (lua_next(L, list + 1))
+        {
+            // the value is the trait's position in the list
+            int position = int(lua_tointeger(L, -1));
+            lua_pop(L, 1);
+            lua_pushvalue(L, -1);
+            lua_rawseti(L, list, position);
+        }
+        lua_pop(L, 1);
+    }
+    lua_setreadonly(L, -1, true);
+}
+
+// class.traits(x): the traits of the class, trait, or object `x` (pushtraitlist). A class and an object of it give the same
+// cached list. For a class these are the traits implemented by objects of the class. class.implements(x, trait) can still
+// be false because it asks about the class value.
+static int class_traits(lua_State* L)
+{
+    LuauObject* object = NULL;
+    LuauClass* cls = checkclassorobject(L, &object);
+    checkreflectable(L, cls, "list the traits");
+
+    pushreflection(L, cls);
+    if (lua_rawgetfield(L, -1, "traits") == LUA_TNIL)
+    {
+        lua_pop(L, 1);
+        pushtraitlist(L, cls);
+        lua_pushvalue(L, -1);
+        lua_rawsetfield(L, -3, "traits");
+    }
+    return 1;
+}
+
 static int class_name(lua_State* L)
 {
     // Luwu Tags (rfcs/tags.md): a bodyless tag has a name but no class
@@ -870,17 +937,23 @@ static int class_path(lua_State* L)
     return 1;
 }
 
-// Luwu Nested Declarations (rfcs/nested-declarations.md): class.parent(C) -> the class or trait C is declared in, or nil
+// Luwu Nested Declarations (rfcs/nested-declarations.md): class.parent(C) -> the class or trait C is declared in, or nil.
+// Luwu try expressions: class.parent(None) -> Option, although `None` is a primitive.
 static int class_parent(lua_State* L)
 {
     luaL_checkany(L, 1);
     const TValue* declared = luaA_toobject(L, 1);
     LuauClass* outerclass;
+    LuauClass* option = L->global->builtinclasses[LUWU_BUILTIN_OPTION];
 
     // Luwu Tags (rfcs/tags.md): a bodyless tag is its own declaration, unlike a tag class's value
     if (ttistag(declared) && luaY_istype(L->global, declared))
     {
         outerclass = luaY_info(L->global, tagid(declared))->outerclass;
+    }
+    else if (option && ttissymnone(declared))
+    {
+        outerclass = option;
     }
     else
     {
@@ -983,7 +1056,6 @@ int luaopen_class(lua_State* L)
         lua_setfield(L, -2, "classof");
     }
 
-
     // Luwu class reflection (rfcs/classes): a class.Member's modifiers are a bundle and its value an option. The class
     // is named ClassMember and exposed as class.Member, so the library's name doesn't stutter.
     if (FFlag::DebugLuwuBundles && FFlag::DebugLuwuTryExpressions && FFlag::LuwuNonePrimitive)
@@ -1001,6 +1073,8 @@ int luaopen_class(lua_State* L)
         lua_setfield(L, -2, "fields");
         lua_pushcfunction(L, class_members, "members");
         lua_setfield(L, -2, "members");
+        lua_pushcfunction(L, class_traits, "traits");
+        lua_setfield(L, -2, "traits");
     }
 
     pushopaquetrait(L);

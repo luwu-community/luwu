@@ -106,17 +106,11 @@ void luaTY_settype(lua_State* L, TValue* out, const void* key)
 {
     luaL_checkstack(L, 5, "types");
     int tag = luaTY_primitivetag(key);
-    if (tag >= 0)
+    LUAU_ASSERT(tag >= 0);
+    for (const auto& type : kPrimitiveTypeNames)
     {
-        for (const auto& type : kPrimitiveTypeNames)
-        {
-            if (type.tag == tag)
-                pushnewtype(L, type.name, key);
-        }
-    }
-    else
-    {
-        pushtypevalue(L, key);
+        if (type.tag == tag)
+            pushnewtype(L, type.name, key);
     }
 
     // `out` may be the slot the value was pushed to
@@ -142,25 +136,6 @@ const void* luaTY_typekey(lua_State* L, const TValue* value)
     const void* key = lua_tolightuserdata(L, -1);
     lua_pop(L, 2);
     return key;
-}
-
-void luaTY_addtype(lua_State* L, const char* name, const void* key)
-{
-    luaL_checkstack(L, 6, "types");
-    pushnewtype(L, name, key);
-
-    lua_getglobal(L, LUA_TYPESLIBNAME);
-    if (!lua_istable(L, -1))
-    {
-        lua_pop(L, 2);
-        return;
-    }
-
-    lua_setreadonly(L, -1, false);
-    lua_pushvalue(L, -2);
-    lua_setfield(L, -2, name);
-    lua_setreadonly(L, -1, true);
-    lua_pop(L, 2);
 }
 
 // `types.unionof` and the other names of the type function library raise instead of giving nil

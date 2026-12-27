@@ -1316,7 +1316,7 @@ private:
         fail(start, format("Expected a value, got %s", lexeme.toString().c_str()));
     }
 
-    // A name, which the lexer is past: `none`, a const, a constructor call, or a library's constructor
+    // A name, which the lexer is past: `None` (or `none`), a const, a constructor call, or a library's constructor
     Operand readName(const char* name, const char* start)
     {
         Lexeme::Type after = current().type;
@@ -1333,10 +1333,10 @@ private:
             return readSuffixes(std::move(operand));
         }
 
-        if (strcmp(name, "none") == 0 && !callFollows && after != '.')
+        if ((strcmp(name, "None") == 0 || strcmp(name, "none") == 0) && !callFollows && after != '.')
         {
             if (!FFlag::LuwuNonePrimitive)
-                fail(start, "'none' isn't available in this runtime (FFlag LuwuNonePrimitive)");
+                fail(start, "'None' isn't available in this runtime (FFlag LuwuNonePrimitive)");
             LuwonScalar value;
             value.kind = LuwonScalar::Kind::None;
             return scalarOperand(std::move(value), start);

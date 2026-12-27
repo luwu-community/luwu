@@ -238,7 +238,7 @@ public:
             out += luwon ? "nil" : "null";
             return true;
         case LUA_TSYMNONE:
-            out += luwon ? "none" : "null";
+            out += luwon ? "None" : "null";
             return true;
         case LUA_TBOOLEAN:
             out += lua_toboolean(L, idx) ? "true" : "false";
@@ -892,7 +892,7 @@ private:
     // otherwise, with a number after it when it's taken
     std::vector<std::string> nameConsts()
     {
-        for (const char* name : {"vector", "buffer", "none", "const", "continue", "export", "type", "declare", "class", "trait", "tag", "collections"})
+        for (const char* name : {"vector", "buffer", "None", "none", "const", "continue", "export", "type", "declare", "class", "trait", "tag", "collections"})
             takenNames.insert(name);
         for (const LuwonBuiltinClass& builtin : luwonBuiltinClasses())
             takenNames.insert(builtin.library);

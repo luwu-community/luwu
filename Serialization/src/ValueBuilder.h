@@ -348,7 +348,7 @@ public:
     bool scalar(const LuwonScalar& value)
     {
         if (value.kind == LuwonScalar::Kind::None && !FFlag::LuwuNonePrimitive)
-            return fail("'none' isn't available in this runtime (FFlag LuwuNonePrimitive)");
+            return fail("'None' isn't available in this runtime (FFlag LuwuNonePrimitive)");
         if (!roomForValue())
             return false;
         startValue();

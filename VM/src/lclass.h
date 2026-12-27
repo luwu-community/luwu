@@ -997,6 +997,9 @@ LUAI_FUNC void luaR_setqualified(lua_State* L, const TValue* receiver, const TVa
 // Luwu Traits (rfcs/classes/traits.md): whether `classdef` implements `trait`, listed or implied through `needs`.
 LUAI_FUNC bool luaR_implements(const LuauClass* classdef, const LuauClass* trait);
 
+// Luwu try expressions: whether `value` is `None` and `trait` is the builtin enum `Option`
+LUAI_FUNC bool luaR_isnoneof(lua_State* L, const TValue* value, const LuauClass* trait);
+
 // Luwu Traits (rfcs/classes/traits.md): whether the class or trait value `classdef` implements `trait`. A class value does
 // when the class implements the trait and every member the trait and the traits it needs give implementing classes is on
 // the class value without taking `self`. A trait value does when the trait needs `trait` and every member `trait` and the

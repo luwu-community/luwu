@@ -315,9 +315,8 @@ static uint32_t checkposition(lua_State* L, int idx, uint32_t last)
 // nil never goes in. A type is a primitive type, an object's class, or a builtin enum.
 //
 // Luwu try expressions: a builtin enum is a type whose values come from several classes or primitives. An option is a
-// tag made by `Some`, or `none`. A result is a tag made by `Ok` or an object made by `Err`. When the first value put in
-// a container belongs to an enum, you can add values of the enum's other variants too. User code can't declare a
-// builtin enum.
+// tag made by `Some`, or `None`. A result is a tag made by `Ok` or an object made by `Err`. When the first value put in
+// a container belongs to an enum, you can add values of the enum's other variants too. The container's type is the enum.
 
 enum BuiltinEnum
 {
@@ -382,22 +381,21 @@ static void setelementtype(lua_State* L, LuauStorage* storage, const TValue* val
     storage->elementclass = builtinenum == NOT_AN_ENUM && ttisobject(value) ? objectvalue(value)->lclass : NULL;
 }
 
-// Luwu try expressions: the keys of `types.option` and `types.result` (luaTY_addtype), by BuiltinEnum
-static const char kEnumTypes[3] = {};
-
 // The value the `types` library gives a primitive type, which `v.type` gives for a container of that type
 static void setprimitivetype(lua_State* L, TValue* out, lua_Type tag)
 {
     luaTY_settype(L, out, luaTY_primitivetype(tag));
 }
 
-static void setenumtype(lua_State* L, TValue* out, BuiltinEnum builtinenum)
+// The enum `Option` or `Result`, or NULL when the result library (luaopen_result) isn't open
+static LuauClass* enumclass(lua_State* L, BuiltinEnum builtinenum)
 {
-    luaTY_settype(L, out, &kEnumTypes[builtinenum]);
+    LUAU_ASSERT(builtinenum != NOT_AN_ENUM);
+    return builtinclass(L, builtinenum == ENUM_OPTION ? LUWU_BUILTIN_OPTION : LUWU_BUILTIN_RESULT);
 }
 
-// The element type of `storage` as `v.type` gives it: the class of its objects, or the value in `types` of its
-// primitive type or builtin enum
+// The element type of `storage` as `v.type` gives it: the class of its objects, its builtin enum, or the value in
+// `types` of its primitive type
 static void elementtypeof(lua_State* L, const LuauStorage* storage, TValue* out)
 {
     switch (storage->elementtag)
@@ -406,7 +404,15 @@ static void elementtypeof(lua_State* L, const LuauStorage* storage, TValue* out)
         setclassvalue(L, out, storage->elementclass);
         break;
     case LUAR_STORAGE_ENUM:
-        setenumtype(L, out, BuiltinEnum(storage->elementenum));
+        // without the result library, the type of an enum that holds only `None` has no class
+        if (LuauClass* enumdef = enumclass(L, BuiltinEnum(storage->elementenum)))
+        {
+            setclassvalue(L, out, enumdef);
+        }
+        else
+        {
+            setnilvalue(out);
+        }
         break;
     case LUAR_STORAGE_TAG:
         // Luwu Tags (rfcs/tags.md): the tag class, or the bodyless tag itself
@@ -2524,7 +2530,7 @@ static int containerbuffer(lua_State* L, LuauObject* container)
 }
 
 // An element type given as a value (`Vec.of(types.string)`): a primitive's tag, or LUA_TOBJECT and a class or trait.
-// Luwu try expressions: or LUAR_STORAGE_ENUM and a builtin enum (`types.option`). Luwu Integers (rfcs/integers.md): or
+// Luwu try expressions: or LUAR_STORAGE_ENUM and a builtin enum (`Vec.of(Option)`). Luwu Integers (rfcs/integers.md): or
 // LUAR_STORAGE_INTEGER and an IntegerMode (`integer.u8`). Luwu Tags (rfcs/tags.md): or LUAR_STORAGE_TAG and
 // the declaration id of a tag class or a tag.
 struct GivenType
@@ -2543,7 +2549,14 @@ static GivenType checkgiventype(lua_State* L, int idx, LuauClass* containerclass
     if (ttisclass(value) && classvalue(value)->tagid >= 0)
         return {LUAR_STORAGE_TAG, NULL, 0, classvalue(value)->tagid};
     if (ttisclass(value))
+    {
+        for (int builtinenum = ENUM_OPTION; builtinenum <= ENUM_RESULT; builtinenum++)
+        {
+            if (classvalue(value) == enumclass(L, BuiltinEnum(builtinenum)))
+                return {LUAR_STORAGE_ENUM, NULL, uint8_t(builtinenum), -1};
+        }
         return {LUA_TOBJECT, classvalue(value), 0, -1};
+    }
 
     // Luwu Integers (rfcs/integers.md): an `integer.Mode` object
     int mode = luaZ_modeof(L, value);
@@ -2557,12 +2570,6 @@ static GivenType checkgiventype(lua_State* L, int idx, LuauClass* containerclass
         luaL_error(L, "%s.%s: a %s can't hold nil", getstr(containerclass->name), method, getstr(containerclass->name));
     if (tag >= 0)
         return {uint8_t(tag), NULL, 0, -1};
-
-    for (int builtinenum = ENUM_OPTION; builtinenum <= ENUM_RESULT; builtinenum++)
-    {
-        if (key == &kEnumTypes[builtinenum])
-            return {LUAR_STORAGE_ENUM, NULL, uint8_t(builtinenum), -1};
-    }
 
     // The values of `types` are tags too. Any other tag names its declaration as the element type.
     if (ttistag(value) && luaY_istype(L->global, value))
@@ -7303,10 +7310,6 @@ int luaopen_collections(lua_State* L)
         }
         lua_pop(L, 1);
     }
-
-    // Luwu try expressions: `types.option` and `types.result`, what `v.type` gives for containers of options and of results
-    luaTY_addtype(L, "option", &kEnumTypes[ENUM_OPTION]);
-    luaTY_addtype(L, "result", &kEnumTypes[ENUM_RESULT]);
 
     lua_pushvalue(L, -1);
     lua_setglobal(L, LUA_COLLECTIONSLIBNAME);

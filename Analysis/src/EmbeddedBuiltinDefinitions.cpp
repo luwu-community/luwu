@@ -39,7 +39,10 @@ static constexpr const char* kBuiltinDefinitionBaseSrc = R"BUILTIN_SRC(
 
 declare _G: any
 declare _VERSION: string
-declare none: none
+-- Write `None`. The global `none` is the same value.
+export type None = none
+declare None: None
+declare none: None
 
 declare function gcinfo(): number
 
@@ -606,6 +609,7 @@ declare class: {
     member: @checked (o: class | object, name: string) -> Member<unknown>,
     fields: @checked (o: class | object, include_private: boolean?) -> { Member<unknown> },
     members: @checked (o: class | object | trait, include_private: boolean?) -> { Member<unknown> },
+    traits: @checked (o: class | object | trait) -> { trait },
     Member: class<Member>,
 )CLASS_SRC";
 
@@ -747,48 +751,55 @@ declare collections: {
 // public members, which the Conformance test `BuiltinClassDeclarationsMatchTheVm` checks against the VM's classes.
 // Capitalized names read as classes, and leave the common names `option`, `result`, `ok` and `err` to locals.
 static const char* kBuiltinDefinitionResultSrc = R"BUILTIN_SRC(
--- `Some(value)` makes a tag, not an object (rfcs/tags.md)
-class type Some<T>(public const value: T)
-    public function get(self): T
-    public function expect(self, message: string?): T
-    public function __eq(self, other: Some<T>): boolean
-    public function __tostring(self): string
+-- addNoneVariant adds the primitive `None` as a variant. Its members come from makeNoneMetatable.
+declare enum Option<T>
+    expect function get(self): T | None
+    expect function expect(self, message: string?): T
+
+    -- `Some(value)` makes a tag, not an object (rfcs/tags.md)
+    class Some(public const value: T)
+        public function get(self): T
+        public function expect(self, message: string?): T
+        public function __eq(self, other: Some<T>): boolean
+        public function __tostring(self): string
+    end
 end
 
--- `Ok(value)` makes a tag, not an object (rfcs/tags.md)
-class type Ok<T>(public const value: T)
-    public function ok(self): T
-    public function expect(self, message: string?): T
-    public function err(self): none
-    public function __eq(self, other: Ok<T>): boolean
-    public function __tostring(self): string
+declare enum Result<T, E>
+    expect function ok(self): T | None
+    expect function err(self): E | None
+    expect function expect(self, message: string?): T
+
+    -- `Ok(value)` makes a tag, not an object (rfcs/tags.md)
+    class Ok(public const value: T)
+        public function ok(self): T
+        public function expect(self, message: string?): T
+        public function err(self): None
+        public function __eq(self, other: Ok<T>): boolean
+        public function __tostring(self): string
+    end
+
+    -- `Err(error)` makes an object. `module`, `line`, and `traceback` say where the error was raised. A `try` expression fills them in.
+    class Err(
+        public const error: E,
+        public const module: string?,
+        public const line: number?,
+        public const traceback: string?
+    )
+        public function ok(self): None
+        public function expect(self, message: string?): never
+        public function err(self): E
+        -- Luwu ok operators: an `Err` isn't ok
+        private const __ok: false
+        public function __eq(self, other: Err<E>): boolean
+        public function __tostring(self): string
+    end
 end
 
--- `Err(error)` makes an object. `module`, `line` and `traceback` say where the error was raised. A `try` expression fills them in.
-class type Err<E>(
-    public const error: E,
-    public const module: string?,
-    public const line: number?,
-    public const traceback: string?
-)
-    public function ok(self): none
-    public function expect(self, message: string?): never
-    public function err(self): E
-    -- Luwu ok operators: an `Err` isn't ok
-    private const __ok: false
-    public function __eq(self, other: Err<E>): boolean
-    public function __tostring(self): string
-end
-
--- An empty option is `none` itself, which has `get` and `expect` (makeNoneMetatable). `None` is the same value and type.
-export type None = none
-export type Option<T> = Some<T> | none
-export type Result<T, E> = Ok<T> | Err<E>
-
-declare Some: class<Some>
-declare Ok: class<Ok>
-declare Err: class<Err>
-declare None: none
+-- Their types are global too (exportEnumVariants)
+declare Some: class<Option.Some>
+declare Ok: class<Result.Ok>
+declare Err: class<Result.Err>
 
 -- Luwu structured runtime errors: raises `Error.Unimplemented` at the caller. The declaration of `unreachable` is next to
 -- the trait `Error` because it takes one.
@@ -1324,11 +1335,6 @@ std::string getTypesLibraryDefinitionSource()
         result += kBuiltinDefinitionRuntimeAnalysisSrc;
         addDeclaredFields(runtimeTypes, kBuiltinDefinitionRuntimeAnalysisFields);
     }
-
-    // Luwu try expressions: the collections library adds the types of containers of options and of results
-    if (FFlag::LuwuClasses && FFlag::DebugLuwuBuiltinClasses && FFlag::DebugLuwuTryExpressions)
-        addDeclaredFields(runtimeTypes, "    read option: PrimitiveType,\n    read result: PrimitiveType,\n");
-
     return result + runtimeTypes;
 }
 
@@ -1481,7 +1487,7 @@ static const char* kBuiltinDefinitionJsonFormatSrc = R"BUILTIN_SRC(
 trait type $NAME needs $NEEDS
     --- The JSON text of `value`. An empty table is an object unless `serialization.array` marked it.
     own function encode(value: unknown, options: JsonWrite?): string
-    --- $READS `null` is `none`, and an empty array remembers it's an array.
+    --- $READS `null` is `None`, and an empty array remembers it's an array.
     own function decode(text: string | buffer, options: JsonRead?): unknown
     --- How an object is written. The default writes its fields, private ones included, as an object.
     scoped function serialize(self, options: JsonWrite, out: Writer)

@@ -1,5 +1,5 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
--- Luwu class reflection (rfcs/classes): class.member, class.members, class.fields and class.Member.
+-- Luwu class reflection (rfcs/classes): class.member, class.members, class.fields, class.traits and class.Member.
 --!nocheck
 print("testing class members")
 
@@ -280,6 +280,58 @@ end
 
 assert(earlyerror and string.find(earlyerror, "can't read the members of class 'Early' before it implements its traits", 1, true), earlyerror)
 assert(class.member(Early, "f"):get(Early()) ~= "trait private field")
+
+-- class.traits gives the traits written in a declaration, followed by the traits they need
+
+--- The trait that both `Left` and `Right` need. class.traits lists it once.
+trait Base
+    public id = 0
+end
+trait Left needs Base end
+trait Right needs Base end
+trait Both needs Right, Left end
+class Plain end
+class Widget implements Left, Both end
+
+local function traitnames(x)
+    local list = {}
+    for _, t in class.traits(x) do
+        table.insert(list, class.name(t))
+    end
+    return table.concat(list, ", ")
+end
+
+assert(traitnames(Widget) == "Left, Both, Base, Right")
+assert(traitnames(Both) == "Right, Left, Base")
+assert(traitnames(Base) == "" and traitnames(Plain) == "")
+
+-- class.traits of a class gives the traits of its objects. class.implements asks about the class value.
+assert(not class.implements(Widget, Base) and class.implements(Widget(), Base))
+assert(table.find(class.traits(Widget), Base))
+assert(table.find(class.traits(Error.NotFound), Error) and not table.find(class.traits(Error.Context), Error))
+
+-- a class and its objects share one frozen list
+assert(class.traits(Widget) == class.traits(Widget()) and table.isfrozen(class.traits(Widget)))
+assert(class.traits(Both) == class.traits(Both) and table.isfrozen(class.traits(Both)))
+collectgarbage()
+assert(traitnames(Widget) == "Left, Both, Base, Right" and traitnames(Both) == "Right, Left, Base")
+
+expectfail("traits of an opaque class", "can't list the traits of class 'Sealed': it's opaque", class.traits, Sealed)
+expectfail("traits of a table", "class or object expected", class.traits, {})
+expectfail("traits of nothing", "class or object expected", class.traits)
+
+-- class.traits raises inside the `needs` list of the trait it's called on
+local needserror = nil
+local needsource = setmetatable({}, {
+    __index = function()
+        local ok, err = pcall(class.traits, Asking)
+        needserror = if ok then "listed the traits early" else tostring(err)
+        return Base
+    end,
+})
+trait Asking needs needsource.Base end
+assert(traitnames(Asking) == "Base")
+assert(needserror and string.find(needserror, "can't list the traits of trait 'Asking' before its 'needs' list is read", 1, true), needserror)
 
 -- class.path: the classes from the outermost to a nested one, and the names code reaches them by
 trait Outer

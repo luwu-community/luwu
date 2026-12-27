@@ -48,7 +48,7 @@ inline bool isLuwuOnlyMember(std::string_view library, std::string_view member)
     if (library == "class")
         return member == "of" || member == "name" || member == "implements" || member == "fields" || member == "members" || member == "member" ||
                member == "Member" || member == "Opaque" || member == "parent" || member == "children" || member == "path" ||
-               member == "Path";
+               member == "Path" || member == "traits";
     if (library == "table")
         return member == "discard";
     // Luwu Math Extensions (rfcs/math-extensions.md)
@@ -84,7 +84,7 @@ inline bool isLuwuOnlyMember(std::string_view library, std::string_view member)
 inline bool isLuwuOnlyGlobal(std::string_view name)
 {
     // Luwu try expressions: options and results
-    if (name == "Ok" || name == "Err" || name == "Some" || name == "None")
+    if (name == "Ok" || name == "Err" || name == "Some" || name == "None" || name == "Option" || name == "Result")
         return true;
     // Luwu structured runtime errors: the error variants and the globals that raise them
     if (name == "Error" || name == "unreachable" || name == "todo")
