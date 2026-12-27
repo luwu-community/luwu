@@ -6832,17 +6832,25 @@ TypeId ConstraintGenerator::resolveReferenceType(
         return createTypeFunctionInstance(builtinTypes->typeFunctions->classFunc, {objectTy}, {}, scope, ty->location);
     }
 
-    // Luwu Traits (rfcs/classes/traits.md): `trait<Trait>` is the trait value itself, `typeof(Trait)`
+    // Luwu Traits (rfcs/classes/traits.md): `trait<Trait>` is the trait value itself, `typeof(Trait)`. A generic trait is
+    // named without its type arguments, like the generic class in `class<List>`.
     if (FFlag::LuwuTraits && !ref->prefix.has_value() && ref->name == "trait" && ref->hasParameterList)
     {
         TypeId traitValueTy = builtinTypes->errorType;
 
         if (ref->parameters.size == 1 && ref->parameters.data[0].type)
         {
-            TypeId objectTy = follow(resolveType_(scope, ref->parameters.data[0].type, /*inTypeArguments*/ false));
-            const ExternType* traitType = get<ExternType>(objectTy);
-            std::optional<TypeId> traitValue = traitType && traitType->traitInfo ? declaringValueOf(objectTy) : std::nullopt;
-            if (traitValue)
+            std::optional<TypeId> traitValue = genericClassValueType(*scope, ref->parameters.data[0].type);
+            if (!traitValue)
+            {
+                TypeId objectTy = follow(resolveType_(scope, ref->parameters.data[0].type, /*inTypeArguments*/ false));
+                const ExternType* traitType = get<ExternType>(objectTy);
+                if (traitType && traitType->traitInfo)
+                    traitValue = declaringValueOf(objectTy);
+            }
+
+            const char* kind = traitValue ? luwuNominalKind(*traitValue) : nullptr;
+            if (kind && std::string_view(kind) == "trait")
                 traitValueTy = *traitValue;
         }
 

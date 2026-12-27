@@ -6317,8 +6317,8 @@ void TypeChecker2::visit(AstTypeReference* ty)
 
     // `class<T>` and `object<C>` are routed to type functions by ConstraintGenerator rather than resolved through
     // the `class` and `object` aliases, which are zero-parameter top types; checking their arity against those
-    // aliases would always report a spurious mismatch.
-    const bool namesClass = ty->name == "class";
+    // aliases would always report a spurious mismatch. `trait<T>` is resolved there too, and has no alias.
+    const bool namesClass = ty->name == "class" || (FFlag::LuwuTraits && ty->name == "trait");
     const bool routedToTypeFunction = !ty->prefix.has_value() && ty->hasParameterList && (namesClass || ty->name == "object");
     if (FFlag::LuwuClasses && routedToTypeFunction)
     {
@@ -6327,25 +6327,11 @@ void TypeChecker2::visit(AstTypeReference* ty)
 
         for (const AstTypeOrPack& param : ty->parameters)
         {
-            // `class<List>` names a generic class without its type arguments on purpose: it is the generic class
+            // `class<List>` and `trait<Rule>` name a generic class or trait without its type arguments on purpose
             bool namesGenericClass = namesClass && scope && param.type && genericClassValueType(*scope, param.type);
             if (namesGenericClass)
                 continue;
 
-            if (param.type)
-                visit(param.type);
-            else
-                visit(param.typePack);
-        }
-        return;
-    }
-
-    // Luwu Traits (rfcs/classes/traits.md): `trait<T>` is resolved by ConstraintGenerator (resolveReferenceType), which
-    // reports a misuse; there is no `trait` alias to check it against
-    if (FFlag::LuwuTraits && !ty->prefix.has_value() && ty->name == "trait" && ty->hasParameterList)
-    {
-        for (const AstTypeOrPack& param : ty->parameters)
-        {
             if (param.type)
                 visit(param.type);
             else
