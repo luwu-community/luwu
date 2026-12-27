@@ -10450,7 +10450,7 @@ end
 
 TEST_CASE("TypeAliasSelfReference")
 {
-    // t names itself twice, and both uses have to end the search
+    // both uses of t inside its definition have to end the search
     CHECK_EQ(
         "\n" + compileTypeTable(R"(
 type t = (t) | (t)
