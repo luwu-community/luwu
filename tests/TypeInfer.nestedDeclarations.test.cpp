@@ -745,6 +745,151 @@ end
     LUAU_REQUIRE_NO_ERRORS(getFrontend().check("game/Uses"));
 }
 
+// Luwu Enums (rfcs/nested-declarations.md): a variant of a generic enum takes the parameters it uses, and is the enum for
+// every argument of the others
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "variants_of_a_generic_enum_take_the_parameters_they_use")
+{
+    ScopedFastFlag exportFlags[]{{FFlag::LuauExportValueSyntax, true}, {FFlag::LuauExportValueTypecheck, true}};
+
+    const std::string outcome = R"(
+export enum Outcome<T, E>
+    function label(self): string
+        return "outcome"
+    end
+
+    class Good(value: T) end
+    class Bad(reason: E) end
+    class Pending end
+end
+)";
+
+    const std::string uses = R"(
+local good = Outcome.Good(5)
+local value: number = good.value
+local annotated: Outcome.Good<number> = good
+local by_path: Outcome<number, string>.Good = good
+local bad_by_path: Outcome<number, string>.Bad = Outcome.Bad("offline")
+
+local first: Outcome<number, string> = good
+local second: Outcome<number, boolean> = good
+local third: Outcome<number, string> = Outcome.Bad("offline")
+local fourth: Outcome<number, string> = Outcome.Pending()
+
+local function load(ready: boolean, broken: boolean): Outcome<number, string>
+    if broken then
+        return Outcome.Bad("broken")
+    elseif not ready then
+        return Outcome.Pending()
+    end
+    return Outcome.Good(1)
+end
+
+local function value_or<T, E>(outcome: Outcome<T, E>, default: T): T
+    if class.isinstance(outcome, Outcome.Good) then
+        return outcome.value
+    end
+    return default
+end
+
+local taken: number = value_or(load(true, false), 2)
+local from_variant: number = value_or(good, 2)
+
+local function left_over(outcome: Outcome<number, string>): string
+    if class.isinstance(outcome, Outcome.Good) then
+        local inner: number = outcome.value
+        return tostring(inner)
+    elseif class.isinstance(outcome, Outcome.Pending) then
+        return outcome:label()
+    end
+    return outcome.reason
+end
+
+local function as_union(outcome: Outcome<number, string>): Outcome.Good<number> | Outcome.Bad<string> | Outcome.Pending
+    return outcome
+end
+)";
+
+    LUAU_REQUIRE_NO_ERRORS(check(outcome + uses));
+
+    // the enum from another module
+    fileResolver.source["game/Outcome"] = outcome;
+    fileResolver.source["game/Uses"] = "local outcomes = require(game.Outcome)\nlocal Outcome = outcomes.Outcome\ntype Outcome<T, E> = outcomes.Outcome<T, E>\n" + std::string(R"(
+local by_path: outcomes.Outcome<number, string>.Good = Outcome.Good(5)
+local first: Outcome<number, string> = Outcome.Good(5)
+local second: Outcome<number, string> = Outcome.Bad("offline")
+local third: Outcome<number, string> = Outcome.Pending()
+
+local function left_over(outcome: Outcome<number, string>): string
+    if class.isinstance(outcome, Outcome.Good) then
+        return tostring(outcome.value + 1)
+    elseif class.isinstance(outcome, Outcome.Pending) then
+        return outcome:label()
+    end
+    return outcome.reason
+end
+)");
+    LUAU_REQUIRE_NO_ERRORS(getFrontend().check("game/Uses"));
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_generic_enum_can_be_a_variant_of_a_generic_enum")
+{
+    CheckResult result = check(R"(
+enum Outcome<T, E>
+    class Good(value: T) end
+
+    enum Failure
+        class Refused(reason: E) end
+        class TimedOut end
+    end
+end
+
+local refused: Outcome<number, string> = Outcome.Failure.Refused("no")
+local timed_out: Outcome<number, string> = Outcome.Failure.TimedOut()
+local failure: Outcome<number, string>.Failure = Outcome.Failure.Refused("no")
+
+function reason_of(outcome: Outcome<number, string>): string
+    if class.isinstance(outcome, Outcome.Failure.Refused) then
+        return outcome.reason
+    elseif class.implements(outcome, Outcome.Failure) then
+        return "timed out"
+    end
+    return tostring(outcome.value + 1)
+end
+
+function value_of(outcome: Outcome<number, string>): number
+    if class.isinstance(outcome, Outcome.Good) then
+        return outcome.value
+    elseif class.isinstance(outcome, Outcome.Failure.TimedOut) then
+        return 0
+    end
+    return #outcome.reason
+end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_variant_of_a_generic_enum_keeps_the_arguments_it_uses")
+{
+    CheckResult result = check(R"(
+enum Outcome<T, E>
+    class Good(value: T) end
+    class Bad(reason: E) end
+end
+
+local good: Outcome.Good<number> = Outcome.Good(5)
+local wrong_value: Outcome<string, string> = good
+local bad: Outcome.Bad<string> = Outcome.Bad("offline")
+local wrong_reason: Outcome<number, number> = bad
+local too_many: Outcome.Good<number, string> = good
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK(result.errors[0].location.begin.line == 7);
+    CHECK(result.errors[1].location.begin.line == 9);
+    CHECK(get<IncorrectGenericParameterCount>(result.errors[2]));
+}
+
 // Luwu Enums (rfcs/nested-declarations.md): `Polygon` declares only variants. A failed check for it leaves the variants
 // that nothing has checked yet.
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_missed_variant_is_left_after_an_enum_without_members")

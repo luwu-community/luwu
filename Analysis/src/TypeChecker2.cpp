@@ -6502,6 +6502,8 @@ void TypeChecker2::visit(AstTypeReference* ty)
 
     if (alias.has_value())
     {
+        parameters = typeArgumentsFor(*scope, *ty, *alias, qualifiedParameters);
+
         size_t typesRequired = alias->typeParams.size();
         size_t packsRequired = alias->typePackParams.size();
 
