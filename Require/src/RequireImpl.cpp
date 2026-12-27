@@ -158,6 +158,64 @@ static void invalidateModulePlaceholder(lua_State* L, int idx)
     lua_setmetatable(L, idx);
 }
 
+// Gives a module that is still loading its exports table back, after a module it required finished or failed.
+static void restoreModulePlaceholder(lua_State* L, const char* chunkname)
+{
+    luaL_findtable(L, LUA_REGISTRYINDEX, modulePlaceholdersKey, 1);
+    lua_getfield(L, -1, chunkname);
+    if (!lua_isnil(L, -1))
+    {
+        if (lua_getmetatable(L, -1))
+        {
+            lua_getfield(L, -1, "__prev_metatable");
+            lua_setmetatable(L, -3);
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 2);
+}
+
+// Luwu: upstream 0.730 leaves the placeholder of a module that failed to load in the cache, so the next require returns an empty table.
+// This clears the placeholder, so that the next require loads the module again.
+// It may run while an error unwinds, so it only reads the registry and its arguments, never the require call's stack slots.
+static void abandonModuleLoad(
+    lua_State* L,
+    const char* cacheKey,
+    const char* chunkname,
+    const char* requirerChunkname
+)
+{
+    lua_rawcheckstack(L, LUA_MINSTACK);
+
+    luaL_findtable(L, LUA_REGISTRYINDEX, modulePlaceholdersKey, 1);
+    lua_getfield(L, -1, chunkname);
+    lua_pushnil(L);
+    lua_setfield(L, -3, chunkname);
+    lua_remove(L, -2);
+    // (-1) the failed module's placeholder
+
+    luaL_findtable(L, LUA_REGISTRYINDEX, requiredCacheTableKey, 1);
+    lua_getfield(L, -1, cacheKey);
+    if (lua_rawequal(L, -1, -3))
+    {
+        lua_pushnil(L);
+        lua_setfield(L, -3, cacheKey);
+    }
+    lua_pop(L, 2);
+
+    restoreModulePlaceholder(L, requirerChunkname);
+
+    // A module that required this one in a cycle may still hold the placeholder.
+    // Lock it for good, so that reading it raises instead of giving nil.
+    if (lua_istable(L, -1))
+    {
+        lua_setreadonly(L, -1, 0);
+        invalidateModulePlaceholder(L, -1);
+        lua_setreadonly(L, -1, 1);
+    }
+    lua_pop(L, 1);
+}
+
 // Fixed stack slots below the load results (LuauCyclicRequireShortCircuit on):
 //   (1) path, (2) cacheKey, (3) chunkname, (4) loadname,
 //   (5) requirer's chunkname, (6) module placeholder
@@ -175,7 +233,12 @@ int lua_requirecont(lua_State* L, int status)
     const char* chunkname = luaL_checkstring(L, 3);
 
     if (numResults > 1)
+    {
+        if (FFlag::LuauCyclicRequireShortCircuit)
+            abandonModuleLoad(L, cacheKey, chunkname, luaL_checkstring(L, 5));
+
         luaL_error(L, "module must return a single value");
+    }
 
     if (FFlag::LuauCyclicRequireShortCircuit)
     {
@@ -202,19 +265,10 @@ int lua_requirecont(lua_State* L, int status)
         // Deregister the loaded module now that loading is complete.
         lua_pushnil(L);
         lua_setfield(L, -2, chunkname);
+        lua_pop(L, 1);
 
         // Restore the requirer's module placeholder now that the cycle is resolved.
-        lua_getfield(L, -1, requirerChunkname);
-        if (!lua_isnil(L, -1))
-        {
-            if (lua_getmetatable(L, -1))
-            {
-                lua_getfield(L, -1, "__prev_metatable");
-                lua_setmetatable(L, -3);
-                lua_pop(L, 1);
-            }
-        }
-        lua_pop(L, 2);
+        restoreModulePlaceholder(L, requirerChunkname);
     }
     else
     {
@@ -283,11 +337,10 @@ int lua_requireinternal(lua_State* L, const char* requirerChunkname)
         lua_error(L); // Error already on top of the stack
 
     const char* chunkname = FFlag::LuauCyclicRequireShortCircuit ? lua_tostring(L, 3) : lua_tostring(L, -2);
+    const char* cacheKey = lua_tostring(L, 2);
 
     if (FFlag::LuauCyclicRequireShortCircuit)
     {
-        const char* cacheKey = lua_tostring(L, 2);
-
         // (5) requirer's chunkname — needed by lua_requirecont to restore the requirer's placeholder after loading.
         lua_pushstring(L, requirerChunkname);
 
@@ -318,7 +371,22 @@ int lua_requireinternal(lua_State* L, const char* requirerChunkname)
 
     const char* loadname = FFlag::LuauCyclicRequireShortCircuit ? lua_tostring(L, 4) : lua_tostring(L, -1);
 
-    int numResults = lrc->load(L, ctx, path, chunkname, loadname);
+    int numResults = 0;
+
+    // Luwu: `load` raises when the module fails, which skips lua_requirecont.
+    // Builds with LUA_USE_LONGJMP don't unwind through this handler.
+    try
+    {
+        numResults = lrc->load(L, ctx, path, chunkname, loadname);
+    }
+    catch (...)
+    {
+        if (FFlag::LuauCyclicRequireShortCircuit)
+            abandonModuleLoad(L, cacheKey, chunkname, requirerChunkname);
+
+        throw;
+    }
+
     if (numResults == -1)
     {
         if (lua_gettop(L) != stackValues)
