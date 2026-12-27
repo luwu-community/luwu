@@ -1066,6 +1066,33 @@ TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireCyclicDependencyPlaceholderMetata
     assertOutputContainsAll({"true"});
 }
 
+TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireFailedModuleRaisesAgain")
+{
+    ScopedFastFlag sff{FFlag::LuauCyclicRequireShortCircuit, true};
+
+    std::string path = getLuauDirectory(PathType::Relative) + "/tests/require/without_config/failing_module_requirer";
+    runProtectedRequire(path);
+    assertOutputContainsAll({"true"});
+}
+
+TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireFailedDependencyUnlocksRequirer")
+{
+    ScopedFastFlag sff{FFlag::LuauCyclicRequireShortCircuit, true};
+
+    std::string path = getLuauDirectory(PathType::Relative) + "/tests/require/without_config/failing_optional_dependency_requirer";
+    runProtectedRequire(path);
+    assertOutputContainsAll({"true"});
+}
+
+TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireFailedModuleExportsStayLocked")
+{
+    ScopedFastFlag sff{FFlag::LuauCyclicRequireShortCircuit, true};
+
+    std::string path = getLuauDirectory(PathType::Relative) + "/tests/require/without_config/failing_cycle_requirer";
+    runProtectedRequire(path);
+    assertOutputContainsAll({"true"});
+}
+
 TEST_SUITE_END();
 
 TEST_SUITE_BEGIN("ExportValueTests");
