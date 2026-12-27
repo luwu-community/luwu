@@ -1332,7 +1332,7 @@ static std::optional<std::string> explainReturnCountMismatch(TypePackId givenTp,
 
         return message + "the value 'nil'.\n"
                          "Consider changing this to a bare 'return', or if you want to return a value annotate the function's "
-                         "return type as optional (a type followed by '?').";
+                         "return type with a type followed by '?'.";
     }
 
     if (!returnsOnlyNil(wantedTp))
@@ -2719,7 +2719,7 @@ std::optional<std::string> TypeChecker2::requiredExtraParameter(TypeId override,
 static std::string extraRequiredParameterMessage(const Name& function, const std::string& parameter, const std::string& trait)
 {
     return format(
-        "'%s' requires '%s', which trait '%s' doesn't pass when it calls '%s'; make '%s' optional",
+        "'%s' requires '%s' but trait '%s' doesn't pass it when calling '%s'; let '%s' be nil or give it a default",
         function.c_str(),
         parameter.c_str(),
         trait.c_str(),
@@ -8630,10 +8630,10 @@ Reasonings TypeChecker2::explainReasonings(TypePackId subTp, TypePackId superTp,
     return explainReasonings_(subTp, superTp, location, r);
 }
 
-// Luwu: the message for an optional value used where its `none` isn't allowed
+// Luwu: the message for a value that may be `none` where `none` isn't allowed
 static std::string mayBeNoneMessage(TypeId valueTy)
 {
-    return "this '" + toString(valueTy) + "' value is optional and may be 'None', use an if condition to check";
+    return "this '" + toString(valueTy) + "' value may be 'None', use an if condition to check";
 }
 
 // True when the *only* reason `subTy` fails to be a subtype of `superTy` is that `subTy` is (or contains, as a
@@ -9136,13 +9136,13 @@ static ReadWriteExplanation wordReadWriteMismatch(const ReadWriteMismatch& misma
         else
         {
             // "passed" is right for an argument; an assignment or a return is merely a use.
-            const std::string verb = mismatch.isArgument ? "passed" : "used";
+            const std::string verb = mismatch.isArgument ? "Passing" : "Using";
             if (isProperty)
-                message = "Property " + property + " is non-optional, so this cannot be " + verb +
-                          " where it is allowed to be optional; doing so would allow 'nil' to be written into it.";
+                message = "Property " + property + " can't be nil. " + verb + " this where " + property +
+                          " may be nil would allow 'nil' to be written into it.";
             else
-                message = "This " + noun + " with non-optional " + plural + " cannot be " + verb + " where optional " + plural +
-                          " are allowed; doing so would allow 'nil' to be written into it.";
+                message = "The " + plural + " of this " + noun + " can't be nil. " + verb + " it where nil " + plural +
+                          " are allowed would let 'nil' be written into it.";
         }
 
         helpifier.appendTo(

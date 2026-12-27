@@ -1561,8 +1561,8 @@ TEST_CASE_FIXTURE(ClassesFixture, "field_that_can_never_be_initialized")
     REQUIRE(err);
     CHECK_EQ("top", err->key);
     CHECK_EQ(
-        "Field 'top' will always be initialized to `nil` but is not marked as optional; consider providing a default field value, adding a "
-        "class parameter of the same name, or marking the field as optional with `?`",
+        "Field 'top' will always be initialized to `nil` but its type doesn't allow `nil`. Give it a default value, add a class "
+        "parameter of the same name, or add `?` to its type",
         toString(result.errors[0])
     );
 }
@@ -9371,7 +9371,7 @@ end
 
     REQUIRE_EQ(result.errors.size(), 2);
     CHECK_EQ(result.errors[0].location.begin.line, 26);
-    CHECK_EQ(toString(result.errors[0]), "'column' requires 'title', which trait 'Layout' doesn't pass when it calls 'column'; make 'title' optional");
+    CHECK_EQ(toString(result.errors[0]), "'column' requires 'title' but trait 'Layout' doesn't pass it when calling 'column'; let 'title' be nil or give it a default");
     CHECK_EQ(result.errors[1].location.begin.line, 29);
     CHECK(get<TypeMismatch>(result.errors[1]));
 }
@@ -11856,7 +11856,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "indexing_none_by_an_unknown_key_is_an_error"
     CHECK_EQ(result.errors[3].location.begin.line, 8);
     CHECK(get<PropertyAccessViolation>(result.errors[3]));
     // only `none` lacks `len`
-    CHECK_EQ(toString(result.errors[4]), "this 'string' value is optional and may be 'None', use an if condition to check");
+    CHECK_EQ(toString(result.errors[4]), "this 'string' value may be 'None', use an if condition to check");
     CHECK_EQ(toString(requireType("empty")), "None");
 }
 
