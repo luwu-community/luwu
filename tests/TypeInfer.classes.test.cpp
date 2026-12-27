@@ -13618,4 +13618,20 @@ end
     CHECK_EQ("string?, number | string, {string}, number", toString(read->retTypes));
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_declared_type_named_after_a_builtin_is_told_apart_from_it")
+{
+    ScopedFastFlag sff{FFlag::LuwuClasses, true};
+
+    CheckResult result = check(R"(
+        --!strict
+        class string end
+        const a: string = "x"
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    const std::string message = toString(result.errors[0]);
+    CHECK_MESSAGE(message.find("the 'string' defined on line 3") != std::string::npos, message);
+    CHECK_MESSAGE(message.find("the builtin 'string'") != std::string::npos, message);
+}
+
 TEST_SUITE_END();
