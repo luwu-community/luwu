@@ -2,6 +2,7 @@
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #include "lualib.h"
 
+#include "lstate.h"
 #include "lcommon.h"
 #include "lstate.h"
 #include "lunicode.h"
@@ -448,6 +449,8 @@ static const luaL_Reg funcs[] = {
 
 int luaopen_utf8(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     luaL_register(L, LUA_UTF8LIBNAME, funcs);
 
     lua_pushlstring(L, UTF8PATT, sizeof(UTF8PATT) / sizeof(char) - 1);
