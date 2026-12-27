@@ -3879,10 +3879,10 @@ std::optional<TypeId> TypeChecker2::pushedOrPoppedElement(TypeId containerTy, co
 
     // a union, an intersection or a generic could be anything; its uses say more than this one does
     bool structureUnknown = get<UnionType>(tableTy) || get<IntersectionType>(tableTy) || get<GenericType>(tableTy);
-    if (structureUnknown && !isOptional(containerTy))
+    if (structureUnknown && !mayBeNilOrNone(containerTy))
         return std::nullopt;
 
-    if (isOptional(containerTy))
+    if (mayBeNilOrNone(containerTy))
         reportError(OptionalValueAccess{containerTy}, location);
     else if (get<ExternType>(tableTy))
         reportError(GenericError{format("'%s' has no '%s' metamethod for '%s' to call", toString(containerTy).c_str(), op.metamethod, op.op)}, location);
