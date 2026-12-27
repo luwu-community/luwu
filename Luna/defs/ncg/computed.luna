@@ -1,0 +1,654 @@
+;; ============================================================================
+;; IR command expressions: computed values, conditions and simplifications, compiled to C++
+;; ============================================================================
+
+;; ---- Computed values: (computes <expr>) and conditions ----------------------------
+
+;; What (computes <expr>) and the conditions of checks/branches/selects are written in: an expression over the operands,
+;; compiled to C++ that tests whether its value is known and computes it. Const prop compiles conditions in mode prop,
+;; knowing what ConstPropState knows; foldConstants compiles both in mode fold, knowing only constants.
+;;
+;; A compiled expression is a cx. type is a value type (i8 i16 i32 u32 i64 u64 f32 f64 bool tag cond), or int-lit or
+;; float-lit for a literal that takes the type of what it meets. known lists the C++ tests that together say the value is
+;; known, in order (a test may read what an earlier one checked), or is #f when it never is. value is the C++ of the
+;; value, valid once known holds; for a literal, the number.
+(define-record cx (type known value))
+
+(define %cx-ctypes '((i8 "int8_t") (i16 "int16_t") (i32 "int32_t") (u32 "uint32_t") (i64 "int64_t") (u64 "uint64_t")
+                     (f32 "float") (f64 "double")))
+(define (%cx-ctype t) (second (assoc t %cx-ctypes)))
+(define (%cx-int? t) (member? t '(i8 i16 i32 u32 i64 u64)))
+(define (%cx-float? t) (member? t '(f32 f64)))
+(define (%cx-number? t) (or (%cx-int? t) (%cx-float? t)))
+(define (%cx-literal? e) (member? (cx-type e) '(int-lit float-lit)))
+(define (%cx-type-name t)
+  (case t [(int-lit) "an integer literal"] [(float-lit) "a number literal"] [(bool) "a condition"] [(cond) "a :cond operand"]
+          [else (symbol->string t)]))
+
+;; The value type of each operand kind
+(define %cx-kind-types
+  '(("int" i32) ("inst-int" i32) ("const-int" i32) ("const-uint" u32) ("int64" i64) ("inst-int64" i64) ("const-int64" i64)
+    ("double" f64) ("inst-double" f64) ("const-double" f64) ("float" f32) ("inst-float" f32)
+    ("tag" tag) ("inst-tag" tag) ("const-tag" tag) ("cond" cond)))
+
+(define (%cx-kinds-types kinds)
+  (unique-by (lambda (t) t) (filter-map (lambda (k) (let ([p (assoc k %cx-kind-types)]) (and p (second p)))) kinds)))
+
+;; What an expression can read: an operand of the command, or of an instruction a (from ...) test matched. code is the
+;; IrOp's C++; kinds its operand kinds; guard the C++ test that code is valid under (#f for always), as locals reading it
+;; are declared before any test; key identifies it; name names the locals it's read into, along with what's read.
+(define-record cx-ref (code kinds guard key name))
+
+;; The instruction the command's operands are read from: cpp:inst, or another one (*src for the low bits helper)
+(define %cx-inst #f)
+
+(define (%cx-op-code i)
+  (if %cx-inst (gen:call (string->keyword (str "OP_" (substring "ABCDEFG" i (+ i 1)))) %cx-inst) (%cp-operand i)))
+
+;; Runs thunk reading operands from inst, *src for instance
+(define (%cx-reading-from inst thunk)
+  (let ([saved %cx-inst])
+    (dynamic-wind (lambda () (set! %cx-inst inst)) thunk (lambda () (set! %cx-inst saved)))))
+
+(define (%cx-operand-ref cmd i)
+  (make-cx-ref (%cx-op-code i) (operand-kinds (%operand-at cmd i)) #f (list 'op i) (substring "ABCDEFG" i (+ i 1))))
+
+(define (%cx-operand-types cmd i) (%cx-kinds-types (operand-kinds (%operand-at cmd i))))
+
+;; Whether a ref can be a constant: one of its kinds is, or is an instruction, which a substitution can make one
+(define (%cx-ref-may-be-constant? ref)
+  (any? (lambda (k) (let ([p (assoc k %operand-kinds)]) (and p (any? (lambda (o) (member? o '("Constant" "Inst"))) (second p)))))
+        (cx-ref-kinds ref)))
+
+(define (%cx-const-only? cmd i)
+  (all? (lambda (k) (equal? (string-search k "const-" 0) 0)) (operand-kinds (%operand-at cmd i))))
+
+;; The locals read so far, as (key decl cx) in reading order: each is declared once, and reading it again gives the same cx,
+;; so the tests that it's known are the same objects (equal? compares gen nodes by identity). %cx-compile resets it.
+(define %cx-decls nil)
+
+;; Reads key, declaring local name of ctype with init the first time; make gives the cx of the local
+(define (%cx-local key name ctype init make)
+  (let ([existing (assoc key %cx-decls)])
+    (if existing
+        (nth existing 2)
+        (let* ([d (%gen-decl name ctype #f init nil)] [e (make (%gen-local d))])
+          (set! %cx-decls (append %cx-decls (list (list key d e))))
+          e))))
+
+;; init, or otherwise when the ref's guard fails: a local is declared before the tests that make its ref valid
+(define (%cx-guarded-init ref init otherwise) (if (cx-ref-guard ref) (gen:? (cx-ref-guard ref) init (gen:name otherwise)) init))
+
+;; Names a local of ref: tagA and valueA for the command's operands, xTag and xValue for an operand x a (from ...) bound
+(define (%cx-local-name ref what)
+  (if (equal? (first (cx-ref-key ref)) 'op) (str what (cx-ref-name ref)) (str (cx-ref-name ref) (string-upcase (substring what 0 1)) (substring what 1))))
+
+;; ref as a value of type, or its tag for type tag: in mode prop what const prop knows of it, in mode fold a constant. What
+;; const prop knows of a register is what it holds now, not when a (from ...) instruction read it, so those are constants.
+(define (%cx-read-ref mode ref type)
+  (let ([op (cx-ref-code ref)] [prop? (and (equal? mode 'prop) (equal? (first (cx-ref-key ref)) 'op))])
+    (cond
+      [(equal? type 'cond) (make-cx 'cond nil (gen:call :conditionOp op))]
+      [(equal? type 'tag)
+       (cond [prop? (%cx-local (list (cx-ref-key ref) 'tag) (%cx-local-name ref "tag") "uint8_t"
+                               (%cx-guarded-init ref (gen:method cp:state :knownTag op) "0xff")
+                               (lambda (local) (make-cx 'tag (list (gen:!= local (gen:name "0xff"))) local)))]
+             [(member? 'tag (%cx-kinds-types (cx-ref-kinds ref)))
+              (%cx-local (list (cx-ref-key ref) 'tag) (%cx-local-name ref "tag") "std::optional<uint8_t>"
+                         (%cx-guarded-init ref (gen:method cp:function :asTagOp op) "std::nullopt")
+                         (lambda (local) (make-cx 'tag (list local) (gen:deref local))))]
+             [else (make-cx 'tag #f #f)])]
+      [(and (not prop?) (not (%cx-ref-may-be-constant? ref))) (make-cx type #f #f)]
+      [else
+       (let ([info (second (assoc type '((i32 ("std::optional<int>" :asIntOp)) (u32 ("std::optional<unsigned>" :asUintOp))
+                                          (i64 ("std::optional<int64_t>" :asInt64Op)) (f64 ("std::optional<double>" :asDoubleOp))
+                                          (f32 ("std::optional<double>" :asDoubleOp)))))])
+         (%cx-local (list (cx-ref-key ref) 'value) (%cx-local-name ref "value") (first info)
+                    (%cx-guarded-init ref (gen:method cp:function (second info) (if prop? (gen:method cp:state :knownValue op) op)) "std::nullopt")
+                    (lambda (local) (let ([v (gen:deref local)]) (make-cx type (list local) (if (equal? type 'f32) (gen:cast "float" v) v))))))])))
+
+(define (%cx-read cmd mode i type) (%cx-read-ref mode (%cx-operand-ref cmd i) type))
+
+;; The ref a name in an expression reads: a (from ...) binding in env, or an operand of the command; #f for neither
+(define (%cx-ref-named cmd env x)
+  (let ([bound (assoc x env)])
+    (cond [bound (and (cx-ref? (second bound)) (second bound))]
+          [(assoc x %cx-named) #f]
+          [else (%cx-operand-ref cmd (%operand-index cmd x))])))
+
+;; The value of the ref a name reads, with its one value type
+(define (%cx-read-named mode ref x)
+  (let ([types (%cx-kinds-types (cx-ref-kinds ref))])
+    (unless (= (length types) 1)
+      (syntax-error x (str "'" x "' has " (if (null? types) "no value kind" "several value kinds") " to compute with")))
+    (%cx-read-ref mode ref (first types))))
+
+;; ---- Types and what's known ----
+
+;; The C++ of literal n as a value of type t
+(define (%cx-literal-code n t form)
+  (cond [(%cx-float? t) (if (equal? t 'f32) (%cpp (cpp-node:literal (str (%double-literal n) "f")) "float" #f) (gen:double n))]
+        [(not (int? n)) (syntax-error form (str n " isn't an integer"))]
+        [(and (>= n -2147483648) (<= n 2147483647)) (gen:int n)]
+        [(equal? t 'u64) (%cpp (cpp-node:literal (str n "ull")) "uint64_t" #f)]
+        [else (gen:i64 n)]))
+
+;; A literal e taking type t
+(define (%cx-adopt e t form)
+  (make-cx t (cx-known e) (if (number? (cx-value e)) (%cx-literal-code (cx-value e) t form) (gen:cast (%cx-ctype t) (cx-value e)))))
+
+;; e as a value of type t: a literal takes it, anything else has to have it
+(define (%cx-as e t form)
+  (cond [(equal? (cx-type e) t) e]
+        [(or (and (equal? (cx-type e) 'int-lit) (%cx-number? t)) (and (equal? (cx-type e) 'float-lit) (%cx-float? t))) (%cx-adopt e t form)]
+        [else (syntax-error form (str "(" (first form) " ...) takes " (%cx-type-name t) " here, not " (%cx-type-name (cx-type e))))]))
+
+;; e with a type of its own: a literal alone is an int32_t or a double
+(define (%cx-concrete e form)
+  (case (cx-type e) [(int-lit) (%cx-adopt e 'i32 form)] [(float-lit) (%cx-adopt e 'f64 form)] [else e]))
+
+;; a and b as values of one type, a literal taking the other's
+(define (%cx-unify a b form)
+  (let* ([a (if (and (%cx-literal? a) (not (%cx-literal? b))) (%cx-as a (cx-type b) form) (%cx-concrete a form))]
+         [b (if (%cx-literal? b) (%cx-as b (cx-type a) form) b)])
+    (unless (equal? (cx-type a) (cx-type b))
+      (syntax-error form (str "(" (first form) " ...) takes two values of one type, not " (%cx-type-name (cx-type a)) " and " (%cx-type-name (cx-type b)))))
+    (list a b)))
+
+(define (%cx-need e ok? what form)
+  (unless (ok? (cx-type e)) (syntax-error form (str "(" (first form) " ...) takes " what ", not " (%cx-type-name (cx-type e))))))
+
+;; What's known is a list of tests that hold together: a C++ test, (either <C++> <tests>) for one that holds or tests that
+;; do, or (branch <C++> <tests> <tests>) for the tests the condition picks; tests of #f never hold. Reading an operand
+;; again gives the same test objects, so printing drops tests that already hold where they're printed.
+(define (%cx-dedupe tests) (foldl (lambda (out t) (if (and (not (pair? t)) (member? t out)) out (append out (list t)))) nil tests))
+
+;; What's known of values read together: all of what each needs
+(define (%cx-known . es)
+  (let ([ks (map cx-known es)]) (and (all? (lambda (k) k) ks) (%cx-dedupe (apply append ks)))))
+
+;; known, then the tests in extra
+(define (%cx-and-known known extra) (and known (%cx-dedupe (append known extra))))
+
+;; The C++ tests of known that don't already hold, given the C++ tests in given; #f for never
+(define (%cx-render known given)
+  (and known
+       (let loop ([items known] [given given] [out nil])
+         (if (null? items)
+             (reverse out)
+             (let* ([it (first items)]
+                    [inner (lambda (tests) (%cx-render tests given))]
+                    [all-of (lambda (tests) (cond [(not tests) (gen:bool #f)] [(null? tests) (gen:bool #t)] [else (apply gen:&& tests)]))]
+                    [add (lambda (test) (loop (rest items) given (cons test out)))])
+               (cond [(not (pair? it)) (if (member? it given) (loop (rest items) given out) (loop (rest items) (cons it given) (cons it out)))]
+                     [(equal? (first it) 'either)
+                      (let ([r (inner (nth it 2))])
+                        (cond [(not r) (add (second it))]
+                              [(null? r) (loop (rest items) given out)]
+                              [else (add (gen:|| (second it) (all-of r)))]))]
+                     [else
+                      (let ([rx (inner (nth it 2))] [ry (inner (nth it 3))] [c (second it)])
+                        (cond [(and (equal? rx nil) (equal? ry nil)) (loop (rest items) given out)]
+                              [(equal? rx nil) (add (gen:|| c (all-of ry)))]
+                              [(equal? ry nil) (add (gen:|| (gen:! c) (all-of rx)))]
+                              ;; ?: would convert a bool to the other side's std::optional, which is always engaged
+                              [else (add (gen:? c (%cx-bool (all-of rx)) (%cx-bool (all-of ry))))]))]))))))
+
+;; A test as a bool: an operand's std::optional local converted explicitly
+(define (%cx-bool test)
+  (if (cases cpp-node (cpp-node test) [(local name id) #t] [else #f]) (gen:cast "bool" test) test))
+
+;; The C++ test that known holds: #f when there's nothing to test
+(define (%cx-test known) (let ([r (%cx-render known nil)]) (if (null? r) #f (apply gen:&& r))))
+(define (%cx-test-or known) (let ([r (%cx-render known nil)]) (cond [(not r) (gen:bool #f)] [(null? r) (gen:bool #t)] [else (apply gen:&& r)])))
+
+;; What's known of (if c x y): c, then what the branch c picks needs; the tests both need come first
+(define (%cx-branch-known c x y)
+  (let* ([kc (cx-known c)] [kx (cx-known x)] [ky (cx-known y)]
+         [common (if (and kx ky) (filter (lambda (k) (and (not (pair? k)) (member? k ky))) kx) nil)])
+    (and kc (or kx ky) (%cx-dedupe (append kc common (list (list 'branch (cx-value c) kx ky)))))))
+
+;; ---- Compiling ----
+
+(define %cx-named '((INT_MIN i32) (INT_MAX i32) (INT64_MIN i64) (INT64_MAX i64)))
+
+;; Compiles x for cmd in mode (prop or fold) with env, an alist of let-bound names to cx
+(define (%cx cmd mode env x)
+  (cond
+    [(int? x) (make-cx 'int-lit nil x)]
+    [(number? x) (make-cx 'float-lit nil x)]
+    [(keyword? x)
+     (unless (member? (%keyword-name x) %vm-tags) (syntax-error x (str x " isn't a VM tag: :" (string-join %vm-tags " :"))))
+     (make-cx 'tag nil (gen:name (str "LUA_T" (string-upcase (%keyword-name x)))))]
+    [(symbol? x)
+     (cond [(and (assoc x env) (cx? (second (assoc x env)))) (second (assoc x env))]
+           [(assoc x %cx-named) (make-cx (second (assoc x %cx-named)) nil (gen:name (symbol->string x)))]
+           [else (%cx-read-named mode (%cx-ref-named cmd env x) x)])]
+    [(and (pair? x) (symbol? (first x)) (%cx-macro (first x))) (%cx cmd mode env (%cx-expand x))]
+    [(and (pair? x) (symbol? (first x))) (%cx-form cmd mode env x)]
+    [else (syntax-error x "A computed value is an operand, a number, a :<tag> or a (<form> ...)")]))
+
+;; The tag of y: an operand's tag (or its value, for a :tag operand), or a tag expression
+(define (%cx-tag-of cmd mode env y form)
+  (let ([ref (and (symbol? y) (%cx-ref-named cmd env y))])
+    (if ref
+        (%cx-read-ref mode ref 'tag)
+        (let ([e (%cx cmd mode env y)]) (%cx-need e (lambda (t) (equal? t 'tag)) "a tag" form) e))))
+
+;; y as an int32_t: an operand of any kind is read as one
+(define (%cx-int-of cmd mode env y form)
+  (let ([ref (and (symbol? y) (%cx-ref-named cmd env y))])
+    (if (and ref (null? (%cx-kinds-types (cx-ref-kinds ref))))
+        (%cx-read-ref mode ref 'i32)
+        (%cx-as (%cx cmd mode env y) 'i32 form))))
+
+(define (%cx-form cmd mode env x)
+  (let* ([head (first x)] [args (rest x)] [sub (lambda (y) (%cx cmd mode env y))]
+         [arity (lambda (n) (unless (= (length args) n) (syntax-error x (str "(" head " ...) takes " n (if (= n 1) " argument" " arguments")))))]
+         [wide-int? (lambda (t) (member? t '(i32 u32 i64 u64)))]
+         [arith? (lambda (t) (or (wide-int? t) (%cx-float? t)))]
+         [signed? (lambda (t) (member? t '(i32 i64)))]
+         [unsigned (lambda (t) (if (equal? t 'i32) "uint32_t" "uint64_t"))]
+         [lit (lambda (n t) (%cx-literal-code n t x))]
+         [two (lambda () (arity 2) (%cx-unify (sub (first args)) (sub (second args)) x))])
+    (case head
+      [(+ - *)
+       (if (and (equal? head '-) (= (length args) 1))
+           ;; negating a signed integer wraps around, like the other integer arithmetic
+           (let* ([a (%cx-concrete (sub (first args)) x)] [t (cx-type a)])
+             (%cx-need a arith? "a number" x)
+             (make-cx t (cx-known a) (if (signed? t) (gen:cast (%cx-ctype t) (gen:- (gen:cast (unsigned t) (cx-value a)))) (gen:- (cx-value a)))))
+           (let* ([u (two)] [a (first u)] [b (second u)] [t (cx-type a)] [op (case head [(+) gen:+] [(-) gen:-] [else gen:*])])
+             (%cx-need a arith? "numbers" x)
+             (make-cx t (%cx-known a b)
+                      (if (signed? t)
+                          (gen:cast (%cx-ctype t) (op (gen:cast (unsigned t) (cx-value a)) (gen:cast (unsigned t) (cx-value b))))
+                          (op (cx-value a) (cx-value b))))))]
+      [(/ % idiv mod)
+       ;; integer division is computed only where it's defined; a literal divisor other than 0 and -1 always is
+       (let* ([divisor (and (= (length args) 2) (int? (second args)) (second args))]
+              [u (two)] [a (first u)] [b (second u)] [t (cx-type a)] [va (cx-value a)] [vb (cx-value b)]
+              [guard (cond [(not (%cx-int? t)) nil]
+                           [(and divisor (not (= divisor 0)) (not (and (signed? t) (= divisor -1)))) nil]
+                           [(signed? t) (list (gen:!= vb (gen:int 0))
+                                              (gen:! (gen:&& (gen:== va (gen:name (if (equal? t 'i64) "INT64_MIN" "INT_MIN"))) (gen:== vb (gen:int -1)))))]
+                           [else (list (gen:!= vb (gen:int 0)))])]
+              [value (case head
+                       [(/) (and (arith? t) (gen:/ va vb))]
+                       [(%) (and (wide-int? t) (gen:% va vb))]
+                       ;; floored: towards negative infinity
+                       [(idiv) (cond [(equal? t 'f64) (gen:call :luai_numidiv va vb)]
+                                     [(signed? t) (gen:- (gen:/ va vb) (gen:? (gen:&& (gen:< (gen:^ va vb) (gen:int 0)) (gen:!= (gen:* (gen:/ va vb) vb) va))
+                                                                              (gen:int 1) (gen:int 0)))]
+                                     [else #f])]
+                       ;; floored: the sign of the divisor
+                       [else (cond [(equal? t 'f64) (gen:call :luai_nummod va vb)]
+                                   [(signed? t) (let ([r (gen:% va vb)]) (gen:? (gen:&& (gen:!= r (gen:int 0)) (gen:< (gen:^ r vb) (gen:int 0))) (gen:+ r vb) r))]
+                                   [else #f])])])
+         (unless value (syntax-error x (str "(" head " ...) doesn't take " (%cx-type-name t))))
+         (make-cx t (%cx-and-known (%cx-known a b) guard) value))]
+      [(min max)
+       ;; a NaN gives b, as the instructions do
+       (let* ([u (two)] [a (first u)] [b (second u)])
+         (%cx-need a arith? "numbers" x)
+         (make-cx (cx-type a) (%cx-known a b) (gen:? ((if (equal? head 'min) gen:< gen:>) (cx-value a) (cx-value b)) (cx-value a) (cx-value b))))]
+      [(floor ceil round sqrt abs)
+       (arity 1)
+       (let ([a (%cx-concrete (sub (first args)) x)])
+         (%cx-need a %cx-float? "a float or double" x)
+         (make-cx (cx-type a) (cx-known a)
+                  (gen:call (string->keyword (str (if (equal? head 'abs) "fabs" (symbol->string head)) (if (equal? (cx-type a) 'f32) "f" "")))
+                            (cx-value a))))]
+      [(sign)
+       (arity 1)
+       (let* ([a (%cx-concrete (sub (first args)) x)] [t (cx-type a)] [v (cx-value a)])
+         (%cx-need a %cx-float? "a float or double" x)
+         (make-cx t (cx-known a) (gen:? (gen:> v (lit 0 t)) (lit 1 t) (gen:? (gen:< v (lit 0 t)) (lit -1 t) (lit 0 t)))))]
+      [(& | ^)
+       (let* ([u (two)] [a (first u)] [b (second u)])
+         (%cx-need a %cx-int? "integers" x)
+         (make-cx (cx-type a) (%cx-known a b) ((case head [(&) gen:&] [(|) gen:|] [else gen:^]) (cx-value a) (cx-value b))))]
+      [(compl)
+       (arity 1)
+       (let ([a (%cx-concrete (sub (first args)) x)])
+         (%cx-need a %cx-int? "an integer" x)
+         (make-cx (cx-type a) (cx-known a) (gen:compl (cx-value a))))]
+      [(<< >>)
+       ;; the C++ shifts: >> of a signed value is arithmetic, and the count has to be less than the width
+       (arity 2)
+       (let ([a (%cx-concrete (sub (first args)) x)] [n (%cx-concrete (sub (second args)) x)])
+         (%cx-need a wide-int? "an integer to shift" x)
+         (%cx-need n %cx-int? "an integer count" x)
+         (make-cx (cx-type a) (%cx-known a n) ((if (equal? head '<<) gen:<< gen:>>) (cx-value a) (cx-value n))))]
+      [(countlz countrz)
+       (arity 1)
+       (let ([a (%cx-concrete (sub (first args)) x)])
+         (%cx-need a (lambda (t) (member? t '(u32 u64))) "a uint32_t or uint64_t" x)
+         (make-cx 'i32 (cx-known a) (gen:call (string->keyword (symbol->string head)) (cx-value a))))]
+      [(lrotate rrotate)
+       (arity 2)
+       (let ([a (%cx-concrete (sub (first args)) x)] [n (%cx-as (sub (second args)) 'i32 x)])
+         (%cx-need a (lambda (t) (equal? t 'u32)) "a uint32_t to rotate" x)
+         (make-cx 'i32 (%cx-known a n) (gen:call (string->keyword (symbol->string head)) (cx-value a) (cx-value n))))]
+      [(byteswap)
+       (arity 1)
+       (let ([a (%cx-concrete (sub (first args)) x)])
+         (%cx-need a (lambda (t) (equal? t 'u64)) "a uint64_t" x)
+         (make-cx 'u64 (cx-known a) (gen:call :byteswap (cx-value a))))]
+      [(i8 i16 i32 u32 i64 u64 f32 f64)
+       ;; a double becomes an integer only where C++ defines the conversion; an unsigned one wraps around as Luau's does
+       (arity 1)
+       (let* ([a (sub (first args))] [s (cx-type a)] [v (cx-value a)] [cast (gen:cast (%cx-ctype head) v)]
+              [cannot (lambda () (syntax-error x (str "(" head " ...) doesn't convert " (%cx-type-name s))))]
+              [range (lambda (tests value) (make-cx head (%cx-and-known (cx-known a) tests) value))])
+         (cond [(%cx-literal? a) (%cx-as a head x)]
+               [(equal? s head) a]
+               [(equal? s 'bool) (make-cx head (cx-known a) (gen:? v (lit 1 head) (lit 0 head)))]
+               [(or (%cx-int? s) (and (%cx-float? s) (%cx-float? head))) (make-cx head (cx-known a) cast)]
+               [(not (equal? s 'f64)) (cannot)]
+               [(equal? head 'i32) (range (list (gen:>= v (gen:name "INT_MIN")) (gen:<= v (gen:name "INT_MAX"))) cast)]
+               [(equal? head 'i64) (range (list (gen:>= v (gen:cast "double" (gen:name "INT64_MIN"))) (gen:< v (gen:cast "double" (gen:name "INT64_MAX"))))
+                                          cast)]
+               [(equal? head 'u32) (range (list (gen:>= v (gen:double -9007199254740992.0)) (gen:<= v (gen:double 9007199254740992.0)))
+                                          (gen:cast "uint32_t" (gen:cast "int64_t" v)))]
+               [else (cannot)]))]
+      [(== != < <= > >=)
+       (let* ([u (two)] [a (first u)] [b (second u)] [op (second (assoc head (list (list '== gen:==) (list '!= gen:!=) (list '< gen:<)
+                                                                                   (list '<= gen:<=) (list '> gen:>) (list '>= gen:>=))))])
+         (%cx-need a (lambda (t) (or (%cx-number? t) (equal? t 'tag))) "numbers or tags" x)
+         (make-cx 'bool (%cx-known a b) (op (cx-value a) (cx-value b))))]
+      [(and or)
+       ;; known once what's read first decides it: false for and, true for or
+       (when (< (length args) 2) (syntax-error x (str "(" head " ...) takes two conditions or more")))
+       (let* ([cs (map (lambda (y) (let ([c (sub y)]) (%cx-need c (lambda (t) (equal? t 'bool)) "conditions" x) c)) args)])
+         (foldl (lambda (p q)
+                  (let ([decided (if (equal? head 'and) (gen:! (cx-value p)) (cx-value p))])
+                    (make-cx 'bool (%cx-and-known (cx-known p) (list (list 'either decided (cx-known q))))
+                             ((if (equal? head 'and) gen:&& gen:||) (cx-value p) (cx-value q)))))
+                (first cs) (rest cs)))]
+      [(not)
+       (arity 1)
+       (let ([c (sub (first args))])
+         (%cx-need c (lambda (t) (equal? t 'bool)) "a condition" x)
+         (make-cx 'bool (cx-known c) (gen:! (cx-value c))))]
+      [(if)
+       ;; only the branch taken needs to be known
+       (arity 3)
+       (let* ([c (sub (first args))] [y (sub (second args))] [z (sub (nth args 2))]
+              [u (cond [(and (%cx-literal? y) (%cx-literal? z) (equal? (cx-type y) (cx-type z))) (list y z)]
+                       [else (%cx-unify y z x)])]
+              [y (first u)] [z (second u)]
+              [code (lambda (e) (if (number? (cx-value e)) (lit (cx-value e) (if (equal? (cx-type e) 'int-lit) 'i32 'f64)) (cx-value e)))])
+         (%cx-need c (lambda (t) (equal? t 'bool)) "a condition first" x)
+         (make-cx (cx-type y) (%cx-branch-known c y z) (gen:? (cx-value c) (code y) (code z))))]
+      [(let)
+       (unless (and (= (length args) 2) (list? (first args))
+                    (all? (lambda (b) (and (list? b) (= (length b) 2) (symbol? (first b)))) (first args)))
+         (syntax-error x "(let ([<name> <expr>]...) <expr>)"))
+       (%cx cmd mode (foldl (lambda (env b) (cons (list (first b) (%cx cmd mode env (second b))) env)) env (first args)) (second args))]
+      [(compare)
+       (arity 3)
+       (let ([a (sub (first args))] [b (sub (second args))] [c (sub (nth args 2))])
+         (unless (or (%cx-literal? a) (%cx-literal? b) (equal? (cx-type a) (cx-type b)))
+           (syntax-error x "(compare ...) takes two operands of one value kind: :int :int64 :double :float :tag"))
+         (let* ([u (%cx-unify a b x)] [a (first u)] [b (second u)])
+           (%cx-need a (lambda (t) (member? t '(i32 i64 f64 f32 tag))) "two operands of one value kind: :int :int64 :double :float :tag" x)
+           (unless (equal? (cx-type c) 'cond) (syntax-error x "(compare a b <cond>) takes a :cond operand last"))
+           (make-cx 'bool (%cx-known a b) (gen:call :compare (cx-value a) (cx-value b) (cx-value c)))))]
+      [(tag=)
+       (arity 2)
+       (let* ([ta (%cx-tag-of cmd mode env (first args) x)] [tb (%cx-tag-of cmd mode env (second args) x)]
+              [value (gen:== (cx-value ta) (cx-value tb))]
+              [operand (lambda (y) (and (symbol? y) (not (assoc y env)) (not (assoc y %cx-named)) (%operand-index cmd y)))]
+              [ia (operand (first args))] [ib (operand (second args))])
+         ;; what const prop knows: an operand's tag equals itself, known or not
+         (if (and (equal? mode 'prop) ia ib (not (%cx-const-only? cmd ia)) (not (%cx-const-only? cmd ib)))
+             (make-cx 'bool (list (gen:|| (%cx-test-or (%cx-known ta tb)) (gen:== (%cx-op-code ia) (%cx-op-code ib)))) value)
+             (make-cx 'bool (%cx-known ta tb) value)))]
+      [(truthy)
+       ;; nil is falsy and every other tag but boolean truthy; a boolean is what its value, when given, says
+       (unless (member? (length args) '(1 2)) (syntax-error x "(truthy <tag> [<value>])"))
+       (let* ([t (%cx-tag-of cmd mode env (first args) x)] [tv (cx-value t)]
+              [boolean (gen:name :LUA_TBOOLEAN)]
+              [by-tag (gen:&& (gen:!= tv (gen:name :LUA_TNIL)) (gen:!= tv (gen:name :LUA_TSYMNONE)))])
+         (if (null? (rest args))
+             (make-cx 'bool (%cx-and-known (cx-known t) (list (gen:!= tv boolean))) by-tag)
+             (let ([v (%cx-int-of cmd mode env (second args) x)])
+               (make-cx 'bool
+                        (%cx-and-known (cx-known t) (list (list 'either (gen:!= tv boolean) (cx-known v))))
+                        (gen:? (gen:== tv boolean) (gen:!= (cx-value v) (gen:int 0)) by-tag)))))]
+      ;; what an operand is, rather than what it holds; these are always known
+      [(same?)
+       (arity 2)
+       (make-cx 'bool nil (gen:== (%cx-ref-code-of cmd env (first args) x) (%cx-ref-code-of cmd env (second args) x)))]
+      [(constant? inst?)
+       (arity 1)
+       (make-cx 'bool nil (gen:== (gen:field (%cx-ref-code-of cmd env (first args) x) :kind)
+                                  (gen:enum :IrOpKind (if (equal? head 'constant?) :Constant :Inst))))]
+      [(dirty?)
+       ;; the result of an instruction whose register may have garbage above its 32 bits (flag :dirty-high-bits)
+       (arity 1)
+       (let ([op (%cx-ref-code-of cmd env (first args) x)])
+         (make-cx 'bool nil (gen:&& (gen:== (gen:field op :kind) (gen:enum :IrOpKind :Inst))
+                                    (gen:call :producesDirtyHighRegisterBits (gen:field (gen:method cp:function :instOp op) :cmd)))))]
+      [(signbit)
+       (arity 1)
+       (let ([a (%cx-concrete (sub (first args)) x)])
+         (%cx-need a %cx-float? "a float or double" x)
+         (make-cx 'bool (cx-known a) (gen:call :signbit (cx-value a))))]
+      [(exact-reciprocal?)
+       ;; a power of two, whose reciprocal is exact, in a range where it stays so
+       (arity 1)
+       (let ([a (%cx-concrete (sub (first args)) x)])
+         (%cx-need a %cx-float? "a float or double" x)
+         (make-cx 'bool (cx-known a) (gen:call :hasExactReciprocal (cx-value a))))]
+      [(from) (syntax-error x "(from <operand> (<IrCmd> <name>...)) is a test of a (simplifies ...) rule")]
+      [else (syntax-error x (str "Unknown form (" head " ...) in a computed value; define-ircmd in luwu-dsl-compiler --describe lists them"))])))
+
+;; The IrOp a name stands for: an operand, or what a (from ...) test bound
+(define (%cx-ref-code-of cmd env y form)
+  (let ([ref (and (symbol? y) (%cx-ref-named cmd env y))])
+    (unless ref (syntax-error form (str "(" (first form) " ...) takes operands")))
+    (cx-ref-code ref)))
+
+;; ---- define-computed ----
+
+;; Forms defined in terms of others, as (name params body)
+(define %cx-macros nil)
+
+(define (%cx-macro name) (assoc name %cx-macros))
+
+(define (%cx-substitute body bindings)
+  (cond [(and (symbol? body) (assoc body bindings)) (second (assoc body bindings))]
+        [(pair? body) (map (lambda (b) (%cx-substitute b bindings)) body)]
+        [else body]))
+
+;; x with its defined form replaced by its body, the arguments in place of the parameters
+(define (%cx-expand x)
+  (let* ([m (%cx-macro (first x))] [params (second m)])
+    (unless (= (length params) (length (rest x)))
+      (syntax-error x (str "(" (first x) " ...) takes " (length params) (if (= (length params) 1) " argument" " arguments"))))
+    (%cx-substitute (nth m 2) (zip params (rest x)))))
+
+~ Defines a form of computed values and (simplifies ...) results in terms of others: using it is
+~ writing body with the arguments in place of params.
+~
+~ Syntax:
+~   (define-computed (NAME param...) body)
+(define-macro (define-computed head body)
+  (unless (and (pair? head) (symbol? (first head)) (all? symbol? (rest head))) (syntax-error head "(define-computed (<name> <param>...) <body>)"))
+  `(set! %cx-macros (cons (list ',(first head) ',(rest head) ',body) %cx-macros)))
+
+;; ---- Simplifications: (simplifies [<test>... <result>]...) -----------------------
+
+(define (%cx-ircmd-named name) (find (lambda (c) (equal? (ircmd-name c) name)) %ircmds))
+
+;; A (from x (CMD arg...)) test: x is the result of a CMD instruction, whose operands are matched by arg: a name binds the
+;; operand, _ skips it and a literal is a value it has to have. (list env tests): env with the names bound, and the tests,
+;; what's known in the tests' form
+(define (%cx-from cmd mode env x)
+  (unless (and (= (length x) 3) (symbol? (second x)) (pair? (nth x 2)) (symbol? (first (nth x 2))))
+    (syntax-error x "(from <operand> (<IrCmd> <operand pattern>...))"))
+  (let* ([ref (or (%cx-ref-named cmd env (second x)) (syntax-error x (str "'" (second x) "' isn't an operand")))]
+         [pattern (nth x 2)] [producer (%cx-ircmd-named (first pattern))])
+    (unless producer (syntax-error pattern (str (first pattern) " isn't an IR command")))
+    (when (> (length (rest pattern)) (length (ircmd-operands producer)))
+      (syntax-error pattern (str (first pattern) " has " (length (ircmd-operands producer)) (if (= (length (ircmd-operands producer)) 1) " operand" " operands"))))
+    (let* ([key (list 'inst (cx-ref-key ref))]
+           [inst (%cx-local key (%cx-local-name ref "src") "IrInst*"
+                            (%cx-guarded-init ref (gen:method cp:function :asInstOp (cx-ref-code ref)) "nullptr")
+                            (lambda (local) (make-cx 'inst nil local)))]
+           [matched (gen:&& (cx-value inst) (gen:== (gen:field (gen:deref (cx-value inst)) :cmd) (gen:enum :IrCmd (first pattern))))])
+      (let loop ([args (rest pattern)] [i 0] [env env] [tests (list matched)])
+        (if (null? args)
+            (list env tests)
+            (let* ([arg (first args)]
+                   [bound (make-cx-ref (gen:call (string->keyword (str "OP_" (substring "ABCDEFG" i (+ i 1)))) (gen:deref (cx-value inst)))
+                                       (operand-kinds (nth (ircmd-operands producer) i)) matched (list key (first pattern) i)
+                                       (if (symbol? arg) (symbol->string arg) (str (string-downcase (cx-ref-name ref)) (substring "ABCDEFG" i (+ i 1)))))])
+              (cond [(equal? arg '_) (loop (rest args) (+ i 1) env tests)]
+                    [(symbol? arg)
+                     (when (or (assoc arg env) (any? (lambda (o) (equal? (operand-name o) arg)) (ircmd-operands cmd)))
+                       (syntax-error x (str "'" arg "' is already a name")))
+                     (loop (rest args) (+ i 1) (cons (list arg bound) env) tests)]
+                    [else
+                     (let* ([v (%cx-unify (%cx-read-named mode bound x) (%cx cmd mode env arg) (list '== arg))] [e (first v)])
+                       (loop (rest args) (+ i 1) env
+                             (append tests (or (%cx-known e (second v)) (list (gen:bool #f))) (list (gen:== (cx-value e) (cx-value (second v)))))))])))))))
+
+;; A rule's tests: (list env tests)
+(define (%cx-rule-tests cmd mode tests)
+  (foldl (lambda (acc t)
+           (if (and (pair? t) (equal? (first t) 'from))
+               (let ([r (%cx-from cmd mode (first acc) t)]) (list (first r) (append (second acc) (second r))))
+               (let ([c (%cx cmd mode (first acc) t)])
+                 (unless (equal? (cx-type c) 'bool)
+                   (syntax-error t (str "A rule's test is a condition or a (from ...), not " (%cx-type-name (cx-type c)))))
+                 (list (first acc) (append (second acc) (or (cx-known c) (list (gen:bool #f))) (list (cx-value c)))))))
+         (list nil nil) tests))
+
+;; What a rule does: (list tests action). In mode prop a command it's replaced by is value-numbered, as the hand-written
+;; pass did once LuauCodegenSubstituteReplacements was removed
+(define (%cx-rule-result cmd mode env r operand?)
+  (let ([r (if (and (pair? r) (symbol? (first r)) (%cx-macro (first r))) (%cx-expand r) r)])
+    (cond
+      [(symbol? r)
+       (let ([ref (or (%cx-ref-named cmd env r) (syntax-error r (str "'" r "' isn't an operand")))])
+         (list nil (cx-ref-code ref)))]
+      [(and (not operand?) (number? r))
+       (let ([e (if (int? r) (make-cx 'int-lit nil r) (make-cx 'float-lit nil r))]) (list nil (%cx-constant cmd e r)))]
+      ;; the operand becomes x, and then the command does what it does otherwise
+      [(and (not operand?) (pair? r) (equal? (first r) 'set))
+       (unless (and (= (length r) 3) (symbol? (second r)) (symbol? (nth r 2))) (syntax-error r "(set <operand> <operand or name a (from ...) bound>)"))
+       (let ([ref (or (%cx-ref-named cmd env (nth r 2)) (syntax-error r (str "'" (nth r 2) "' isn't an operand")))])
+         (list nil (list 'set (%operand-index cmd (second r)) (cx-ref-code ref))))]
+      [(and (pair? r) (equal? (first r) 'if) (= (length r) 4))
+       (let* ([c (%cx cmd mode env (second r))] [a (%cx-rule-result cmd mode env (nth r 2) operand?)] [b (%cx-rule-result cmd mode env (nth r 3) operand?)])
+         (%cx-need c (lambda (t) (equal? t 'bool)) "a condition first" r)
+         (list (append (or (cx-known c) (list (gen:bool #f))) (list (list 'branch (cx-value c) (first a) (first b))))
+               (list 'if (cx-value c) (second a) (second b))))]
+      [(and (not operand?) (pair? r) (symbol? (first r)) (%cx-ircmd-named (first r)))
+       (let* ([target (%cx-ircmd-named (first r))]
+              [args (map (lambda (pair)
+                           (let ([arg (first pair)] [kinds (operand-kinds (second pair))])
+                             (if (and (symbol? arg) (%cx-ref-named cmd env arg))
+                                 (list nil (cx-ref-code (%cx-ref-named cmd env arg)))
+                                 ;; a value becomes a constant of the operand's kind
+                                 (let* ([kind (if (member? 'f32 (%cx-kinds-types kinds))
+                                                  "Float"
+                                                  (find (lambda (k) (member? k '("Int" "Int64" "Double" "Float" "Tag")))
+                                                        (append-map (lambda (k) (let ([p (assoc k %operand-kinds)]) (if p (nth p 3) nil))) kinds)))]
+                                        [e (%cx cmd mode env arg)])
+                                   (unless kind (syntax-error r (str (first r) " takes no constant for '" arg "'")))
+                                   (list (cx-known e) (%cx-make-constant kind e r (lambda (t k) (str "'" arg "' is " t " for a :" k " operand of " (first r)))))))))
+                         (let ([needed (length (filter (lambda (o) (not (%allows-kind? o "none"))) (ircmd-operands target)))])
+                           (unless (and (>= (length (rest r)) needed) (<= (length (rest r)) (length (ircmd-operands target))))
+                             (syntax-error r (str (first r) " takes " needed (if (= needed (length (ircmd-operands target))) "" (str " to " (length (ircmd-operands target)))) " operands")))
+                           (zip (rest r) (take (ircmd-operands target) (length (rest r))))))])
+         (list (if (all? first args) (apply append (map first args)) #f)
+               (list 'replace (first r) (map second args))))]
+      [else (syntax-error r (if operand? "An operand becomes an operand or a name a (from ...) bound, or (if <condition> <a> <b>)"
+                                "A command becomes an operand, a name a (from ...) bound, a number, (<IrCmd> <operand>...), (set <operand> <x>) or (if <condition> <a> <b>)"))])))
+
+;; The C++ of a rule's action; base is what the command does otherwise (#f for nothing)
+(define (%cx-action cmd mode action operand-index base)
+  (cond [(and (pair? action) (equal? (first action) 'if))
+         (gen:if (second action) (%cx-action cmd mode (nth action 2) operand-index base) (%cx-action cmd mode (nth action 3) operand-index base))]
+        [(and (pair? action) (equal? (first action) 'set))
+         (let ([replace (gen:call :replace cp:function (%cp-operand (second action)) (nth action 2))])
+           (if base (gen:seq replace base) replace))]
+        [(and (pair? action) (equal? (first action) 'replace))
+         (let ([replace (gen:call :replace cp:function cp:block cpp:index
+                                  (gen:init-list (gen:enum :IrCmd (second action)) (apply gen:init-list (nth action 2))))])
+           (if (equal? mode 'prop)
+               (gen:seq replace (cp:value-number))
+               replace))]
+        [operand-index (gen:call :replace cp:function (%cp-operand operand-index) action)]
+        [else (cp:substitute action)]))
+
+;; Compiles rules for cmd in mode into (list test action) clauses, the first that holds applying; the operand at
+;; operand-index is what they replace, or #f for the instruction; base is what the command does otherwise. The locals
+;; they read go in %cx-decls.
+(define (%cx-rule-clauses cmd mode rules operand-index base)
+  (map (lambda (rule)
+         (unless (and (list? rule) (not (null? rule))) (syntax-error rule "A rule is [<test>... <result>]"))
+         (let* ([tested (%cx-rule-tests cmd mode (take rule (- (length rule) 1)))]
+                [result (%cx-rule-result cmd mode (first tested) (last rule) operand-index)])
+           (list (%cx-test-or (and (first result) (append (second tested) (first result))))
+                 (%cx-action cmd mode (second result) operand-index base))))
+       rules))
+
+;; clauses as an if/else chain, otherwise last (#f for nothing)
+(define (%cx-chain clauses otherwise)
+  (if (null? clauses)
+      otherwise
+      (let ([rest (%cx-chain (rest clauses) otherwise)])
+        (if rest (gen:if (first (first clauses)) (second (first clauses)) rest) (gen:if (first (first clauses)) (second (first clauses)))))))
+
+;; Compiles x for cmd in mode: (list decls cx), decls declaring the locals of the operands it reads
+(define (%cx-compile cmd mode x)
+  (set! %cx-decls nil)
+  (let ([e (%cx cmd mode nil x)])
+    (list (map second %cx-decls) e)))
+
+;; The IrOp constant of e for a value of kind (Int, Int64, Double, Float or Tag); mismatch gives the error for a value of
+;; the wrong type, from its type's name and the kind's
+(define (%cx-make-constant kind e form mismatch)
+  (let* ([allowed (assoc kind '(("Int" :constInt (i8 i16 i32 u32 bool int-lit)) ("Int64" :constInt64 (i32 i64 u64 int-lit))
+                                ("Double" :constDouble (f64 int-lit float-lit)) ("Float" :constDouble (f32 int-lit float-lit))
+                                ("Tag" :constTag (tag))))]
+         [t (cx-type e)])
+    (unless (and allowed (member? t (nth allowed 2)))
+      (syntax-error form (mismatch (%cx-type-name t) (string-downcase kind))))
+    (gen:method cp:build (second allowed)
+                (cond [(equal? t 'bool) (gen:? (cx-value e) (gen:int 1) (gen:int 0))]
+                      [(%cx-literal? e) (cx-value (%cx-adopt e (second (assoc kind '(("Int" i32) ("Int64" i64) ("Double" f64) ("Float" f32)))) form))]
+                      [(equal? t 'u64) (gen:cast "int64_t" (cx-value e))]
+                      [else (cx-value e)]))))
+
+;; The IrOp constant of e, the value of a command's (computes ...)
+(define (%cx-constant cmd e form)
+  (%cx-make-constant (ircmd-result cmd) e form (lambda (t k) (str (ircmd-name cmd) " computes " t " for its :" k " result"))))
+
+;; (checks|branches|selects <condition> ...) takes a condition: what's compiled has to be true or false
+(define (%parse-condition cmd x)
+  (let ([e (second (%cx-compile cmd 'fold x))])
+    (unless (equal? (cx-type e) 'bool)
+      (syntax-error x "A condition is true or false: (tag= a b), (truthy a [value]), (compare a b cond), a comparison, and, or or not"))
+    x))
+
+;; (checks <condition> <fallback>) for a guard, (branches <condition> <if-true> <if-false>) for a jump and
+;; (selects <condition> <if-true> <if-false>) for a value
+(define (%parse-condition-fact cmd x)
+  (let* ([kind (first x)]
+         [targets (if (equal? kind 'checks) 1 2)]
+         [class (second (assoc kind '((checks "guard") (branches "terminator") (selects "value"))))])
+    (unless (= (length x) (+ 2 targets))
+      (syntax-error x (if (equal? kind 'checks) "(checks <condition> <fallback>)" (str "(" kind " <condition> <if-true> <if-false>)"))))
+    (unless (equal? (ircmd-class cmd) class) (syntax-error x (str "(" kind " ...) is for :" class " commands")))
+    (let ([ops (map (lambda (o) (%operand-index cmd o)) (drop x 2))])
+      (unless (equal? kind 'selects)
+        (for-each (lambda (i) (unless (any? (lambda (k) (member? k '("block" "vmexit"))) (operand-kinds (%operand-at cmd i)))
+                                (syntax-error x (str "(" kind " ...) jumps to :block operands"))))
+                  ops))
+      (append (list (symbol->string kind) (%parse-condition cmd (second x))) ops))))

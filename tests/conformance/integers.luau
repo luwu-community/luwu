@@ -43,6 +43,22 @@ function testCreateVmExit()
 end
 testCreateVmExit()
 
+-- out of range, though A64 converts 2^63 to INT64_MAX, which converts back to 2^63
+function testCreateRange(d: number): integer?
+    return integer.create(d)
+end
+assert(testCreateRange(2^63) == nil)
+assert(testCreateRange(-2^63) == integer.minsigned)
+
+-- a double holds integers exactly only up to 2^53, so integer -> number -> integer rounds
+function testCreateRoundtrip(i: integer): integer?
+    return integer.create(integer.tonumber(i))
+end
+assert(testCreateRoundtrip(12345i) == 12345i)
+assert(testCreateRoundtrip(9007199254740993i) == 9007199254740992i)
+assert(testCreateRoundtrip(-9007199254740993i) == -9007199254740992i)
+assert(testCreateRoundtrip(integer.maxsigned) == nil)
+
 -- integer.fromstring
 assert(integer.fromstring("30") == 30i)
 assert(integer.fromstring("-4711") == -4711i)

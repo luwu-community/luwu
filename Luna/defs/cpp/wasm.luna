@@ -1,0 +1,311 @@
+;; ============================================================================
+;; C++ bindings for WebAssembly (IrLoweringWasm, AssemblyBuilderWasm)
+;; ============================================================================
+;;
+;; A wasm lowering pushes operands on the value stack and runs instructions on them, then sets the result local. Values
+;; live in locals, one per instruction result, so nothing is allocated or spilled. VM state is in the host's linear memory,
+;; and NativeContext helpers are C function pointers: indices into the host's function table, called with call_indirect.
+
+~ The function's locals holding the VM state: :rState, :rBase, :rConstants, :rCode, :rClosure, :rNativeContext.
+(define (wasm:local name) (gen:typed :WasmLocal (gen:field cpp:lowering name)))
+
+~ The local holding the result of the instruction being lowered.
+(define (wasm:result) (gen:typed :WasmLocal (gen:method cpp:lowering :result)))
+
+~ Pops the value on the stack into the instruction's result.
+(define (wasm:set-result) (gen:build :local_set (wasm:result)))
+
+~ Pushes the value of operand op, an instruction's result or a constant.
+(define (wasm:push op) (gen:method cpp:lowering :push op))
+
+~ Pushes operand op as an int, a double or a tag, converting a constant to that kind.
+(define (wasm:push-int op) (gen:method cpp:lowering :pushInt op))
+(define (wasm:push-double op) (gen:method cpp:lowering :pushDouble op))
+(define (wasm:push-tag op) (gen:method cpp:lowering :pushTag op))
+
+(define (wasm:push-int64 op) (gen:method cpp:lowering :pushInt64 op))
+(define (wasm:push-float op) (gen:method cpp:lowering :pushFloat op))
+
+~ Pushes the address of TValue op: a VM register, a constant or a pointer.
+(define (wasm:push-tvalue-address op) (gen:method cpp:lowering :pushTValueAddress op))
+
+;; The offset of field (an offsetof keyword like :TValue.tt) in TValue op, from the base pushTValueBase pushes
+(define (%wasm-tvalue-offset op field) (gen:method cpp:lowering :tvalueOffset op (gen:offsetof field)))
+
+~ Loads field (an offsetof keyword like :TValue.tt) of TValue op with load (like :i32_load).
+(define (wasm:load-tvalue load op field)
+  (gen:seq (gen:method cpp:lowering :pushTValueBase op)
+           (gen:build load (%wasm-tvalue-offset op field))))
+
+~ Stores into field of TValue op with store (like :i32_store) the value value pushes.
+(define (wasm:store-tvalue store op field value)
+  (gen:seq (gen:method cpp:lowering :pushTValueBase op)
+           value
+           (gen:build store (%wasm-tvalue-offset op field))))
+
+~ Loads field (an offsetof keyword like :lua_State.ci) of the struct whose address is on the stack, with load.
+(define (wasm:load load field) (gen:build load (gen:offsetof field)))
+
+;; A WasmType from :i32, :i64, :f32, :f64 or :v128
+(define (%wasm-type t) (gen:enum :WasmType (case t [:i32 :I32] [:i64 :I64] [:f32 :F32] [:f64 :F64] [:v128 :V128])))
+
+(define (%wasm-type-index params results)
+  (gen:method cpp:build :typeIndex (apply gen:init-list (map %wasm-type params)) (apply gen:init-list (map %wasm-type results))))
+
+~ The type index of a function signature, e.g. (wasm:type (:i32 :i32) (:i32)).
+(define-macro (wasm:type params results) `(%wasm-type-index ',params ',results))
+
+~ Calls the NativeContext helper field (like :NativeContext.luaV_lessthan), whose arguments are pushed, with
+~ signature params -> results, e.g. (wasm:call-native :NativeContext.luaH_getn (:i32) (:i32)).
+(define-macro (wasm:call-native field params results)
+  `(gen:method cpp:lowering :callNative (gen:offsetof ,field) (%wasm-type-index ',params ',results)))
+
+~ Calls the NativeContext helper at offset, a C++ expression, with signature params -> results, e.g. a builtin's entry in
+~ NativeContext.luauF_table.
+(define-macro (wasm:call-native-at offset params results)
+  `(gen:method cpp:lowering :callNative ,offset (%wasm-type-index ',params ',results)))
+
+~ The offset of the NativeContext helper the value of C++ expression value picks: cases is a list of (constant field), like
+~ ((:TM_ADD :NativeContext.luaV_doarithadd) (:TM_SUB :NativeContext.luaV_doarithsub)), and the last case is picked when no
+~ other matches.
+(define (wasm:helper-offset value cases)
+  (if (null? (cdr cases))
+      (gen:offsetof (car (cdr (car cases))))
+      (gen:? (gen:== value (gen:name (car (car cases))))
+             (gen:offsetof (car (cdr (car cases))))
+             (wasm:helper-offset value (cdr cases)))))
+
+~ Pushes L->global.
+(define (wasm:push-global-state)
+  (gen:seq (gen:build :local_get (wasm:local :rState)) (wasm:load :i32_load :lua_State.global)))
+
+~ Pushes the address in buffer, userdata or vector pointer buf of the data at int operand index: a load or store at it takes
+~ (wasm:buffer-offset tag) as its offset.
+(define (wasm:push-buffer-address buf index)
+  (gen:seq (wasm:push buf) (wasm:push-int index) (gen:build :i32_add)))
+(define (wasm:buffer-offset tag) (gen:method cpp:lowering :bufferDataOffset (tag-val tag)))
+
+~ Jumps to target, a block, a VM exit or undef (aborting).
+(define (wasm:jump target) (gen:method cpp:lowering :jump target))
+
+~ Jumps to block target unless it's the next block, which runs anyway.
+(define (wasm:jump-or-fallthrough target)
+  (gen:method cpp:lowering :jumpOrFallthrough (gen:method cpp:lowering :blockOp target) cpp:next))
+
+~ Pops an i32 and jumps to target when it's nonzero, or zero for wasm:branch-if-not.
+(define (wasm:branch-if target) (gen:method cpp:lowering :branchIf target))
+(define (wasm:branch-if-not target) (gen:method cpp:lowering :branchIfNot target))
+
+~ Leaves the function, continuing in the VM at bytecode instruction pc.
+(define (wasm:exit-to-vm pc) (gen:method cpp:lowering :exitToVm pc))
+
+~ Leaves the function with a WasmExit code, like :kWasmExitNoContinueVm.
+(define (wasm:exit code) (gen:method cpp:lowering :exitWith (gen:name code)))
+
+~ Reloads the base local from L->base, after a call that may have reallocated the stack.
+(define (wasm:update-base) (gen:method cpp:lowering :updateBase))
+
+~ The command has no wasm lowering, so the function stays interpreted.
+(define (wasm:unsupported) (gen:method cpp:lowering :unsupported))
+
+~ Pops two values and pushes whether condition operand cond holds between them, as doubles or as ints.
+(define (wasm:compare-double cond) (gen:method cpp:lowering :compareDouble (gen:method cpp:lowering :conditionOp cond)))
+(define (wasm:compare-float cond) (gen:method cpp:lowering :compareFloat (gen:method cpp:lowering :conditionOp cond)))
+(define (wasm:compare-int cond) (gen:method cpp:lowering :compareInt (gen:method cpp:lowering :conditionOp cond)))
+(define (wasm:compare-int64 cond) (gen:method cpp:lowering :compareInt64 (gen:method cpp:lowering :conditionOp cond)))
+
+~ A scratch local of type t (:i32, :i64, :f32, :f64 or :v128).
+(define (wasm:temp t) (gen:typed :WasmLocal (gen:method cpp:lowering :temp (%wasm-type t))))
+
+~ Pushes whether the value with tag operand tag and int value operand val is falsy: nil, none (Luwu: l_isfalse), or
+~ false. A constant tag is boolean.
+(define (wasm:push-falsy tag val)
+  (gen:if (gen:== (gen:field tag :kind) (gen:enum :IrOpKind :Constant))
+    (gen:block
+      (gen:assert (gen:== (tag-val tag) (gen:name :LUA_TBOOLEAN)))
+      (wasm:push-int val)
+      (gen:build :i32_eqz))
+    (gen:block
+      (wasm:push tag)
+      (gen:build :i32_const (gen:name :LUA_TNIL))
+      (gen:build :i32_eq)
+      (wasm:push tag)
+      (gen:build :i32_const (gen:name :LUA_TSYMNONE))
+      (gen:build :i32_eq)
+      (gen:build :i32_or)
+      (wasm:push tag)
+      (gen:build :i32_const (gen:name :LUA_TBOOLEAN))
+      (gen:build :i32_eq)
+      (wasm:push-int val)
+      (gen:build :i32_eqz)
+      (gen:build :i32_and)
+      (gen:build :i32_or))))
+
+~ Pushes whether VM register reg holds a falsy value: nil, none (Luwu: l_isfalse), or false.
+(define (wasm:push-falsy-register reg)
+  (gen:seq
+    (wasm:load-tvalue :i32_load reg :TValue.tt)
+    (gen:build :i32_const (gen:name :LUA_TNIL))
+    (gen:build :i32_eq)
+    (wasm:load-tvalue :i32_load reg :TValue.tt)
+    (gen:build :i32_const (gen:name :LUA_TSYMNONE))
+    (gen:build :i32_eq)
+    (gen:build :i32_or)
+    (wasm:load-tvalue :i32_load reg :TValue.tt)
+    (gen:build :i32_const (gen:name :LUA_TBOOLEAN))
+    (gen:build :i32_eq)
+    (wasm:load-tvalue :i32_load reg :TValue.value)
+    (gen:build :i32_eqz)
+    (gen:build :i32_and)
+    (gen:build :i32_or)))
+
+~ Pushes the tag of op: a VM register's, or a tag operand's value.
+(define (wasm:push-tag-of op)
+  (gen:if (gen:== (gen:field op :kind) (gen:enum :IrOpKind :VmReg))
+    (gen:block (wasm:load-tvalue :i32_load op :TValue.tt))
+    (gen:block (wasm:push-tag op))))
+
+~ Calls an opcode fallback (a NativeContext field like :NativeContext.executeGETGLOBAL) for the bytecode instruction at pc:
+~ fallback(L, pc, base, k), which may reallocate the stack.
+(define (wasm:fallback field pc)
+  (gen:seq
+    (gen:build :local_get (wasm:local :rState))
+    (gen:build :local_get (wasm:local :rCode))
+    (gen:build :i32_const (gen:* (uint-val pc) (gen:sizeof "Instruction")))
+    (gen:build :i32_add)
+    (gen:build :local_get (wasm:local :rBase))
+    (gen:build :local_get (wasm:local :rConstants))
+    (gen:method cpp:lowering :callNative (gen:offsetof field) (%wasm-type-index '(:i32 :i32 :i32 :i32) '(:i32)))
+    (gen:build :drop)
+    (wasm:update-base)))
+
+~ Pushes TValue operand val's tag (lane 3 of an instruction's v128) or its pointer (lane 0), or loads them from a VM register.
+(define (wasm:push-tvalue-tag val)
+  (gen:if (gen:== (gen:field val :kind) (gen:enum :IrOpKind :Inst))
+    (gen:block (wasm:push val) (gen:build :i32x4_extract_lane 3))
+    (gen:block (wasm:load-tvalue :i32_load val :TValue.tt))))
+(define (wasm:push-tvalue-gc val)
+  (gen:if (gen:== (gen:field val :kind) (gen:enum :IrOpKind :Inst))
+    (gen:block (wasm:push val) (gen:build :i32x4_extract_lane 0))
+    (gen:block (wasm:load-tvalue :i32_load val :TValue.value.gc))))
+
+~ Calls barrier (like luaC_barrierf: (L, object, value) -> ()) when object (a local) is black and TValue operand val holds a
+~ white collectable value; tag is val's tag when known (an int), or -1.
+(define (wasm:barrier object val tag barrier)
+  (gen:let ([skip (gen:build :block)])
+    ;; iscollectable(val)
+    (gen:if (gen:|| (gen:== tag (gen:- 1)) (gen:! (gen:call :isGCO tag)))
+      (gen:block
+        (wasm:push-tvalue-tag val)
+        (gen:build :i32_const (gen:name :LUA_TSTRING))
+        (gen:build :i32_lt_s)
+        (gen:build :br_if skip)))
+    ;; isblack(object)
+    (gen:build :local_get object)
+    (gen:build :i32_load8_u (gen:offsetof :GCheader.marked))
+    (gen:build :i32_const (gen:call :bitmask (gen:name :BLACKBIT)))
+    (gen:build :i32_and)
+    (gen:build :i32_eqz)
+    (gen:build :br_if skip)
+    ;; iswhite(gcvalue(val))
+    (wasm:push-tvalue-gc val)
+    (gen:build :i32_load8_u (gen:offsetof :GCheader.marked))
+    (gen:build :i32_const (gen:call :bit2mask (gen:name :WHITE0BIT) (gen:name :WHITE1BIT)))
+    (gen:build :i32_and)
+    (gen:build :i32_eqz)
+    (gen:build :br_if skip)
+    (gen:build :local_get (wasm:local :rState))
+    (gen:build :local_get object)
+    (wasm:push-tvalue-gc val)
+    (gen:method cpp:lowering :callNative (gen:offsetof barrier) (%wasm-type-index '(:i32 :i32 :i32) '()))
+    (gen:build :end)))
+
+;; ---- int64 division without traps ----
+;; wasm's i64.div_s traps on a zero divisor and on INT64_MIN / -1, and the unsigned ones on a zero divisor, where A64's sdiv
+;; and udiv give 0 and INT64_MIN. CHECK_DIV_INT64 guards the Luau operators, but a trap would end the host process, so the
+;; quotients are computed with a divisor that can't trap and then given A64's results: x / 0 = 0, x / -1 = -x (wrapping).
+
+~ Pushes a / b, truncated, for int64 locals a and b: signed (A64's sdiv) or unsigned (udiv).
+(define (wasm:push-div-int64 a b signed)
+  (if signed
+      (gen:seq
+        ;; b == -1 ? 0 - a : a / ((b == 0 || b == -1) ? 1 : b)
+        (gen:build :i64_const 0)
+        (gen:build :local_get a)
+        (gen:build :i64_sub)
+        (gen:build :local_get a)
+        (gen:build :i64_const 1)
+        (gen:build :local_get b)
+        (gen:build :local_get b)
+        (gen:build :i64_eqz)
+        (gen:build :local_get b)
+        (gen:build :i64_const (gen:- 1))
+        (gen:build :i64_eq)
+        (gen:build :i32_or)
+        (gen:build :select)
+        (gen:build :i64_div_s)
+        (gen:build :local_get b)
+        (gen:build :i64_const (gen:- 1))
+        (gen:build :i64_eq)
+        (gen:build :select)
+        ;; and 0 when b == 0
+        (gen:build :i64_const 0)
+        (gen:build :local_get b)
+        (gen:build :i64_eqz)
+        (gen:build :i32_eqz)
+        (gen:build :select))
+      (gen:seq
+        ;; b == 0 ? 0 : a / b
+        (gen:build :local_get a)
+        (gen:build :i64_const 1)
+        (gen:build :local_get b)
+        (gen:build :local_get b)
+        (gen:build :i64_eqz)
+        (gen:build :select)
+        (gen:build :i64_div_u)
+        (gen:build :i64_const 0)
+        (gen:build :local_get b)
+        (gen:build :i64_eqz)
+        (gen:build :i32_eqz)
+        (gen:build :select))))
+
+~ Pushes a - (a / b) * b for int64 locals a and b, with wasm:push-div-int64's quotient: a when b == 0, 0 when b == -1.
+(define (wasm:push-rem-int64 a b signed)
+  (gen:seq
+    (gen:build :local_get a)
+    (wasm:push-div-int64 a b signed)
+    (gen:build :local_get b)
+    (gen:build :i64_mul)
+    (gen:build :i64_sub)))
+
+~ Sets locals a and b to int64 operands a-op and b-op.
+(define (wasm:int64-operands a b a-op b-op)
+  (gen:seq
+    (wasm:push-int64 a-op)
+    (gen:build :local_set a)
+    (wasm:push-int64 b-op)
+    (gen:build :local_set b)))
+
+~ Pushes i32 local x with its bytes reversed (wasm has no byte swap).
+(define (wasm:push-bswap32 x)
+  (gen:seq
+    (gen:build :local_get x)
+    (gen:build :i32_const 24)
+    (gen:build :i32_shl)
+    (gen:build :local_get x)
+    (gen:build :i32_const 65280)
+    (gen:build :i32_and)
+    (gen:build :i32_const 8)
+    (gen:build :i32_shl)
+    (gen:build :i32_or)
+    (gen:build :local_get x)
+    (gen:build :i32_const 8)
+    (gen:build :i32_shr_u)
+    (gen:build :i32_const 65280)
+    (gen:build :i32_and)
+    (gen:build :i32_or)
+    (gen:build :local_get x)
+    (gen:build :i32_const 24)
+    (gen:build :i32_shr_u)
+    (gen:build :i32_or)))
+

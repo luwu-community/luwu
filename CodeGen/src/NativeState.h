@@ -117,7 +117,13 @@ struct NativeContext
 
     // Fast call methods, implemented in C
     luau_FastFunction luauF_table[256] = {};
+
+    // WebAssembly: how many generated functions call each other on the host stack; past the limit, a call goes through the VM
+    uint32_t wasmCallDepth = 0;
 };
+
+// How deep generated WebAssembly functions call each other before a call goes through the VM instead (the host stack is small)
+inline constexpr uint32_t kWasmCallDepthLimit = 64;
 
 using GateFn = int (*)(lua_State*, Proto*, uintptr_t, NativeContext*);
 

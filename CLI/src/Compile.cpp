@@ -33,6 +33,7 @@ enum class CompileFormat
     CodegenIr,      // Prints annotated native code IR
     CodegenVerbose, // Prints annotated native code including IR, assembly and outlined code
     CodegenNull,
+    CodegenDump, // Writes the native code as bytes (a module for --target=wasm)
     Null
 };
 
@@ -94,6 +95,8 @@ static std::optional<CompileFormat> getCompileFormat(const char* name)
         return CompileFormat::CodegenVerbose;
     else if (strcmp(name, "codegennull") == 0)
         return CompileFormat::CodegenNull;
+    else if (strcmp(name, "codegendump") == 0)
+        return CompileFormat::CodegenDump;
     else if (strcmp(name, "null") == 0)
         return CompileFormat::Null;
     else
@@ -330,7 +333,7 @@ static bool compileFile(
         Luau::CodeGen::AssemblyOptions options;
         options.compilationOptions.flags = Luau::CodeGen::CodeGen_ColdFunctions;
         options.target = assemblyTarget;
-        options.outputBinary = format == CompileFormat::CodegenNull;
+        options.outputBinary = format == CompileFormat::CodegenNull || format == CompileFormat::CodegenDump;
 
         if (!options.outputBinary)
         {
@@ -411,6 +414,12 @@ static bool compileFile(
         case CompileFormat::CodegenVerbose:
             printf("%s", getCodegenAssembly(name, bcb.getBytecode(), options, &stats.lowerStats).c_str());
             break;
+        case CompileFormat::CodegenDump:
+        {
+            std::string code = getCodegenAssembly(name, bcb.getBytecode(), options, &stats.lowerStats);
+            fwrite(code.data(), 1, code.size(), stdout);
+            break;
+        }
         case CompileFormat::CodegenNull:
             stats.codegen += getCodegenAssembly(name, bcb.getBytecode(), options, &stats.lowerStats).size();
             stats.codegenTime += recordDeltaTime(currts);
@@ -439,14 +448,14 @@ static void displayHelp(const char* argv0)
     printf("Usage: %s [--mode] [options] [file list]\n", argv0);
     printf("\n");
     printf("Available modes:\n");
-    printf("   binary, text, remarks, codegen, codegenir, codegenasm, codegenverbose, codegennull, null\n");
+    printf("   binary, text, remarks, codegen, codegenir, codegenasm, codegenverbose, codegennull, codegendump, null\n");
     printf("\n");
     printf("Available options:\n");
     printf("  -h, --help: Display this usage message.\n");
     printf("  -O<n>: compile with optimization level n (default 1, n should be between 0 and 2).\n");
     printf("  -g<n>: compile with debug level n (default 1, n should be between 0 and 2).\n");
     printf("  -t<n>: compile with type information level n (default 0, n should be between 0 and 1).\n");
-    printf("  --target=<target>: compile code for specific architecture (a64, x64, a64_nf, x64_ms).\n");
+    printf("  --target=<target>: compile code for specific architecture (a64, x64, a64_nf, x64_ms, wasm).\n");
     printf("  --timetrace: record compiler time tracing information into trace.json\n");
     printf("  --record-stats=<granularity>: granularity of compilation stats (total, file, function).\n");
     printf("  --bytecode-summary: Compute bytecode operation distribution.\n");
@@ -554,6 +563,8 @@ int main(int argc, char** argv)
                 assemblyTarget = Luau::CodeGen::AssemblyOptions::X64_SystemV;
             else if (strcmp(value, "x64_ms") == 0)
                 assemblyTarget = Luau::CodeGen::AssemblyOptions::X64_Windows;
+            else if (strcmp(value, "wasm") == 0)
+                assemblyTarget = Luau::CodeGen::AssemblyOptions::Wasm;
             else
             {
                 fprintf(stderr, "Error: unknown target\n");
@@ -659,7 +670,7 @@ int main(int argc, char** argv)
     const std::vector<std::string> files = getSourceFiles(argc, argv);
 
 #ifdef _WIN32
-    if (compileFormat == CompileFormat::Binary)
+    if (compileFormat == CompileFormat::Binary || compileFormat == CompileFormat::CodegenDump)
         _setmode(_fileno(stdout), _O_BINARY);
 #endif
 

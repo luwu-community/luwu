@@ -173,6 +173,7 @@ struct AssemblyOptions
         A64_NoFeatures,
         X64_Windows,
         X64_SystemV,
+        Wasm, // WebAssembly; struct layouts are the host's, so the code is for reading unless the host is wasm32
     };
 
     Target target = Host;

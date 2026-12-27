@@ -1,0 +1,159 @@
+;; Constant propagation rules: the code each define-ircmd's (const-prop ...) clause emits into constPropInstGenerated
+;; (ConstPropRules.h). The rules call ConstPropState's primitives, which stay in C++ in OptimizeConstProp.cpp with the pass
+;; driver that walks blocks and chains.
+
+;; The const-prop context variables available in each command case of constPropInstGenerated. inst and index are the
+;; lowering's cpp:inst and cpp:index; build is the IrBuilder.
+(define cp:state (gen:name :state))
+(define cp:function (gen:name :function))
+(define cp:block (gen:name :block))
+(define cp:build (gen:name :build))
+
+~ Reuses an earlier identical instruction in its place, or records this one for later instructions to reuse.
+~ Only for commands whose result depends on nothing but their operands.
+(define (cp:value-number)
+  (gen:method cp:state :substituteOrRecord cpp:inst cpp:index))
+
+~ Forgets what is known about VM register reg.
+(define (cp:invalidate reg)
+  (gen:method cp:state :invalidate reg))
+
+~ Forgets table slot lookups and values read from tables and objects.
+(define (cp:invalidate-heap-table-data)
+  (gen:method cp:state :invalidateHeapTableData))
+
+~ Removes a guard whose check is known to pass. Given the guard's fallback operand, a build with
+~ DebugLuauAbortingChecks keeps the check and makes it abort instead.
+(define (cp:remove-guard . fallback)
+  (let ([kill (gen:call :kill cp:function cpp:inst)])
+    (if (null? fallback)
+        kill
+        (gen:if (gen:name :FFlag::DebugLuauAbortingChecks)
+                (gen:call :replace cp:function (first fallback) (gen:method cp:build :undef))
+                kill))))
+
+~ Replaces the instruction with a jump to target.
+(define (cp:jump target)
+  (gen:call :replace cp:function cp:block cpp:index (gen:init-list (gen:enum :IrCmd :JUMP) (gen:init-list target))))
+
+~ Replaces uses of the instruction's result with value.
+(define (cp:substitute value)
+  (gen:call :substitute cp:function cpp:inst value))
+
+~ Ends the rule early: the rest of it doesn't apply.
+(define (cp:done) (gen:return (gen:bool #t)))
+
+~ Removes the instruction.
+(define (cp:kill) (gen:call :kill cp:function cpp:inst))
+
+~ Removes a store that repeats what its register holds; after MARK_DEAD, a MARK_USED takes its place
+~ (see ConstPropState::killStore).
+(define (cp:kill-store) (gen:method cp:state :killStore cp:block cpp:inst))
+
+~ Replaces the instruction with (cmd operand...), e.g. (cp:replace :JUMP fallback).
+(define (cp:replace cmd . ops)
+  (gen:call :replace cp:function cp:block cpp:index (gen:init-list (gen:enum :IrCmd cmd) (apply gen:init-list ops))))
+
+~ Replaces operand op of the instruction with value.
+(define (cp:replace-operand op value) (gen:call :replace cp:function op value))
+
+~ Whether op is an operand of IrOpKind kind, e.g. (cp:kind? a :VmReg).
+(define (cp:kind? op kind) (gen:== (gen:field op :kind) (gen:enum :IrOpKind kind)))
+
+~ The tag const prop knows a register or instruction holds, or kUnknownTag.
+(define (cp:tag op) (gen:method cp:state :tryGetTag op))
+
+~ The constant const prop knows a register or instruction holds, or a None operand.
+(define (cp:value op) (gen:method cp:state :tryGetValue op))
+
+~ The constant op is, or the one const prop knows it holds: a None operand for neither.
+(define (cp:known-value op) (gen:method cp:state :knownValue op))
+
+;; An IrCmd keyword as the enum member, or C++ code as it is
+(define (%cp-cmd x) (if (keyword? x) (gen:enum :IrCmd x) x))
+
+~ Whether value is what load-cmd read from VM register reg at its current version, e.g. a store of it back
+~ to reg changes nothing.
+(define (cp:current-load? load-cmd reg value)
+  (gen:method cp:state :isCurrentVersionedLoad (%cp-cmd load-cmd) reg value))
+
+~ Records the instruction (or inst-index) as what load-cmd reads from VM register reg at its current
+~ version, for later loads to reuse.
+(define (cp:record-load load-cmd reg . inst-index)
+  (gen:method cp:state :recordVersionedLoad (%cp-cmd load-cmd) reg (if (null? inst-index) cpp:index (first inst-index))))
+
+~ Records that the instruction read its first operand, a VM register, at its current version: a later
+~ instruction using its result checks that the register hasn't changed since.
+(define (cp:record-register-read)
+  (cp:record-load (gen:field cpp:inst :cmd) (ir-operand :OP_A)))
+
+~ Records the instruction in a cache of earlier instructions, a ConstPropState member, unless it's full.
+(define (cp:record-in cache)
+  (gen:method cp:state :record (gen:field cp:state cache) cpp:index (gen:name :FInt::LuauCodeGenReuseSlotLimit)))
+
+;; Forms for (simplifies ...) rules and computed values
+(define-computed (safe-integer? x) (and (>= x -4294967295) (<= x 4294967295) (== (f64 (i64 x)) x)))
+;; x as a uint: the low 32 bits of a register whose producer may leave garbage above them
+(define-computed (as-uint x) (if (dirty? x) (TRUNCATE_UINT x) x))
+
+;; ---- Pieces the explicit const-prop rules share ----------------------------------
+
+(define cp:unknown-tag (gen:name :kUnknownTag))
+(define cp:invalid-inst (gen:name :kInvalidInstIdx))
+
+~ The instruction at index i of the function, as an IrInst&.
+(define (cp:instruction i) (gen:index (gen:field cp:function :instructions) i))
+
+~ The instruction index i as an operand.
+(define (cp:inst-op i) (gen:call :IrOp (gen:enum :IrOpKind :Inst) i))
+
+~ The instruction op is the result of, or nullptr.
+(define (cp:inst-of op) (gen:method cp:function :asInstOp op))
+
+~ A load of a field from VM register a: a whole TValue loaded from it earlier can provide the field, when
+~ forward (a ConstPropState method) says so; otherwise the load is redirected to where that TValue came
+~ from, then reused from an earlier load of the register's same version or recorded for later ones.
+(define (cp:vm-register-load forward)
+  (let ([rest (gen:seq (gen:method cp:state :tryRedirectVmRegLoadToTValueOrigin cpp:inst)
+                       (gen:method cp:state :substituteOrRecordVmRegLoad cpp:inst))])
+    (if forward
+        (gen:if (gen:! (gen:method cp:state forward cp:build cpp:inst)) rest)
+        rest)))
+
+~ A load of a value from register or constant a, as-op (a function method like :asDoubleOp) telling
+~ whether a known constant has the kind loaded: the constant replaces the load, else a register load is
+~ forwarded or reused (cp:vm-register-load).
+(define (cp:vm-value-load a as-op)
+  (gen:let ([value (:type "IrOp") (cp:value a)])
+    (gen:if (gen:method cp:function as-op value)
+            (cp:substitute value)
+            (gen:if (cp:kind? a :VmReg) (cp:vm-register-load :substituteOrRecordValueLoadWithTValueData)))))
+
+~ A store of value val to register a that load-cmd reads back: a constant is remembered, unless the
+~ register already holds it, and an instruction is forwarded to later loads, unless it's the register's
+~ own current value; a store that changes nothing is removed.
+(define (cp:vm-value-store a val load-cmd)
+  (gen:if (cp:kind? a :VmReg)
+          (gen:if (cp:kind? val :Constant)
+                  (gen:if (gen:== (cp:value a) val) (cp:kill-store) (gen:method cp:state :saveValue a val))
+                  (gen:if (cp:current-load? load-cmd a val)
+                          (cp:kill-store)
+                          (gen:seq (gen:method cp:state :invalidateValue a)
+                                   (gen:method cp:state :forwardVmRegStoreToLoad cpp:inst (gen:enum :IrCmd load-cmd)))))))
+
+~ The pattern type(x) == 'name' or typeof(x) == 'name', where name (a pointer operand) is a LOAD_POINTER of
+~ a string constant and type (a pointer operand) a GET_TYPE or GET_TYPEOF: the comparison becomes one of
+~ x's tag, made by (make <tag operand> <constant tag operand>), and is folded. A GET_TYPEOF has to have read
+~ the register's current version, or the register has changed since.
+(define (cp:typename-compare type name make)
+  (gen:if (gen:&& (cp:kind? type :Inst) (cp:kind? name :Inst))
+    (gen:let ([lhs (:ref) (gen:method cp:function :instOp type)]
+              [rhs (:ref) (gen:method cp:function :instOp name)])
+      (gen:if (gen:== (gen:field rhs :cmd) (gen:enum :IrCmd :LOAD_POINTER))
+        (gen:let ([typeof? (:type "bool") (gen:== (gen:field lhs :cmd) (gen:enum :IrCmd :GET_TYPEOF))]
+                  [tag (:type "uint8_t") (gen:method cp:state :tryGetTagForTypenameConstant (gen:call :OP_A rhs) typeof?)])
+          (gen:if (gen:&& (gen:!= tag cp:unknown-tag)
+                          (gen:|| (gen:== (gen:field lhs :cmd) (gen:enum :IrCmd :GET_TYPE))
+                                  (gen:&& typeof? (cp:current-load? (gen:field lhs :cmd) (gen:call :OP_A lhs) type))))
+            (gen:seq (make (gen:call :OP_A lhs) (gen:method cp:build :constTag tag))
+                     (gen:call :foldConstants cp:build cp:function cp:block cpp:index))))))))

@@ -1,0 +1,563 @@
+;; ============================================================================
+;; IR command semantics: what computed values evaluate to, and the facts checked against it
+;; ============================================================================
+
+;; Evaluating an expression of computed.luna on concrete operand values gives what the C++ it compiles to computes, so
+;; this is the reference for what a command means. The checker below tests each (simplifies ...), (simplifies-operand ...)
+;; and (keeps-low-bits ...) against it.
+
+;; ---- Values ----
+
+;; A value of a type as in a cx (i8 ... f64, bool, tag, cond, int-lit, float-lit, or tvalue for a TValue): an int for the
+;; integer types (a uint64_t's bit pattern for u64), a double for f32 and f64, #t or #f, a tag's number, an IrCondition's
+;; name, a TValue's (tag payload); or undefined where the C++ isn't: an integer division by zero, a double out of a
+;; conversion's range.
+(define-record sv (type value))
+(define %undefined 'undefined)
+(define (%sv-undefined? e) (equal? (sv-value e) %undefined))
+
+;; LUA_T<NAME>, with LUA_VECTOR_DOUBLE 0
+(define %sem-tags '(("nil" 0) ("boolean" 1) ("lightuserdata" 2) ("number" 3) ("integer" 4) ("vector" 5) ("symnone" 6) ("string" 7)
+                    ("table" 8) ("function" 9) ("userdata" 10) ("thread" 11) ("buffer" 12) ("class" 13) ("object" 14)))
+(define (%sem-tag name) (second (assoc name %sem-tags)))
+
+(define %sem-named '((INT_MIN -2147483648) (INT_MAX 2147483647) (INT64_MIN -9223372036854775808) (INT64_MAX 9223372036854775807)))
+
+(define %sem-int-bits '((i8 8 #t) (i16 16 #t) (i32 32 #t) (u32 32 #f) (i64 64 #t) (u64 64 #f)))
+
+;; n wrapped around to bits, as a signed or unsigned number
+(define (%sem-wrap n bits signed)
+  (if (= bits 64)
+      n
+      (let ([m (bit-and n (- (shl 1 bits) 1))]) (if (and signed (>= m (shl 1 (- bits 1)))) (- m (shl 1 bits)) m))))
+
+;; v as a value of type t: integers wrap around, and a float is rounded to one
+(define (%sem-norm t v)
+  (cond [(equal? v %undefined) v]
+        [(assoc t %sem-int-bits) (let ([b (assoc t %sem-int-bits)]) (%sem-wrap v (second b) (nth b 2)))]
+        [(equal? t 'f32) (double->float v)]
+        [else v]))
+
+(define (%sv t v) (make-sv t (%sem-norm t v)))
+
+;; uint64_t arithmetic on bit patterns
+(define %sem-sign-bit (shl 1 63))
+(define (%u64< a b) (< (bit-xor a %sem-sign-bit) (bit-xor b %sem-sign-bit)))
+(define (%u64-shr a n) (if (= n 0) a (bit-and (shr a n) (- (shl 1 (- 64 n)) 1))))
+(define (%u64-div a b)
+  (cond [(< b 0) (if (%u64< a b) 0 1)]
+        [(>= a 0) (/ a b)]
+        [else (let* ([q (shl (/ (%u64-shr a 1) b) 1)] [r (- a (* q b))]) (if (%u64< r b) q (+ q 1)))]))
+(define (%u64->double a) (if (>= a 0) (int->double a) (* 2.0 (int->double (bit-or (%u64-shr a 1) (bit-and a 1))))))
+
+(define (%sem-less t a b) (if (equal? t 'u64) (%u64< a b) (< a b)))
+
+;; ---- Types, as computed.luna gives them ----
+
+(define (%sem-literal? e) (member? (sv-type e) '(int-lit float-lit)))
+
+(define (%sem-adopt e t form)
+  (let ([v (sv-value e)])
+    (cond [(%cx-float? t) (%sv t (if (int? v) (int->double v) v))]
+          [(not (int? v)) (syntax-error form (str v " isn't an integer"))]
+          [else (%sv t v)])))
+
+(define (%sem-as e t form)
+  (cond [(equal? (sv-type e) t) e]
+        [(or (and (equal? (sv-type e) 'int-lit) (%cx-number? t)) (and (equal? (sv-type e) 'float-lit) (%cx-float? t))) (%sem-adopt e t form)]
+        [else (syntax-error form (str "(" (first form) " ...) takes " (%cx-type-name t) " here, not " (%cx-type-name (sv-type e))))]))
+
+(define (%sem-concrete e form)
+  (case (sv-type e) [(int-lit) (%sem-adopt e 'i32 form)] [(float-lit) (%sem-adopt e 'f64 form)] [else e]))
+
+(define (%sem-unify a b form)
+  (let* ([a (if (and (%sem-literal? a) (not (%sem-literal? b))) (%sem-as a (sv-type b) form) (%sem-concrete a form))]
+         [b (if (%sem-literal? b) (%sem-as b (sv-type a) form) b)])
+    (unless (equal? (sv-type a) (sv-type b))
+      (syntax-error form (str "(" (first form) " ...) takes two values of one type, not " (%cx-type-name (sv-type a)) " and " (%cx-type-name (sv-type b)))))
+    (list a b)))
+
+;; f of the values of es as a value of type t, undefined when one of them is
+(define (%sem-strict t es f)
+  (if (any? %sv-undefined? es) (make-sv t %undefined) (%sv t (apply f (map sv-value es)))))
+
+;; ---- Operands ----
+
+;; A value an operand is: what it holds, an id saying which IrOp it is, kind (constant, inst or other), whether its high
+;; bits are dirty, and for an instruction's result what produced it, as (CMD node...)
+(define-record sem-node (id value kind dirty producer))
+
+;; What a name reads: a node, as an operand of kinds
+(define-record sem-ref (node kinds))
+
+;; ref's value as type: a TValue's tag or payload (as an int), or what it holds
+(define (%sem-read ref type)
+  (let ([v (sem-node-value (sem-ref-node ref))])
+    (cond [(and (pair? v) (equal? type 'tag)) (make-sv 'tag (first v))]
+          [(pair? v) (%sv type (second v))]
+          [(equal? type 'tvalue) (make-sv 'tvalue v)]
+          [else (%sv type v)])))
+
+(define (%sem-ref-named env x)
+  (let ([bound (assoc x env)])
+    (unless (and bound (sem-ref? (second bound))) (syntax-error x (str "'" x "' isn't an operand")))
+    (second bound)))
+
+;; A name's value by the one value type of its kinds; a TValue for none
+(define (%sem-read-named ref x)
+  (let ([types (%cx-kinds-types (sem-ref-kinds ref))])
+    (cond [(null? types) (%sem-read ref 'tvalue)]
+          [(= (length types) 1) (%sem-read ref (first types))]
+          [else (syntax-error x (str "'" x "' has several value kinds to compute with"))])))
+
+;; ---- Evaluating ----
+
+;; Evaluates x with env, an alist of names to an sv (let) or a sem-ref (an operand)
+(define (%sem env x)
+  (cond
+    [(int? x) (make-sv 'int-lit x)]
+    [(number? x) (make-sv 'float-lit x)]
+    [(keyword? x) (make-sv 'tag (%sem-tag (%keyword-name x)))]
+    [(symbol? x)
+     (let ([bound (assoc x env)])
+       (cond [(and bound (sv? (second bound))) (second bound)]
+             [(assoc x %sem-named) (make-sv (second (assoc x %cx-named)) (second (assoc x %sem-named)))]
+             [else (%sem-read-named (%sem-ref-named env x) x)]))]
+    [(and (pair? x) (symbol? (first x)) (%cx-macro (first x))) (%sem env (%cx-expand x))]
+    [(and (pair? x) (symbol? (first x))) (%sem-form env x)]
+    [else (syntax-error x "A computed value is an operand, a number, a :<tag> or a (<form> ...)")]))
+
+(define (%sem-tag-of env y form)
+  (if (and (symbol? y) (assoc y env) (sem-ref? (second (assoc y env))))
+      (%sem-read (second (assoc y env)) 'tag)
+      (let ([e (%sem env y)]) (unless (equal? (sv-type e) 'tag) (syntax-error form "Expected a tag")) e)))
+
+(define (%sem-int-of env y form)
+  (let ([ref (and (symbol? y) (assoc y env) (sem-ref? (second (assoc y env))) (second (assoc y env)))])
+    (if (and ref (null? (%cx-kinds-types (sem-ref-kinds ref))))
+        (%sem-read ref 'i32)
+        (%sem-as (%sem env y) 'i32 form))))
+
+;; C++'s compare(a, b, cond) for values of type t: unsigned conditions are for integers
+(define (%sem-compare t a b c)
+  (let* ([unsigned (lambda (x) (if (equal? t 'i64) (bit-xor x %sem-sign-bit) (bit-and x 4294967295)))]
+         [signed? (not (member? c '("UnsignedLess" "UnsignedLessEqual" "UnsignedGreater" "UnsignedGreaterEqual")))])
+    (cond [(and (not signed?) (%cx-float? t)) %undefined]
+          [signed?
+           (case c
+             [("Equal") (= a b)] [("NotEqual") (not (= a b))] [("Less") (< a b)] [("NotLess") (not (< a b))]
+             [("LessEqual") (<= a b)] [("NotLessEqual") (not (<= a b))] [("Greater") (> a b)] [("NotGreater") (not (> a b))]
+             [("GreaterEqual") (>= a b)] [else (not (>= a b))])]
+          [else (let ([a (unsigned a)] [b (unsigned b)])
+                  (case c [("UnsignedLess") (< a b)] [("UnsignedLessEqual") (<= a b)] [("UnsignedGreater") (> a b)] [else (>= a b)]))])))
+
+(define (%sem-countlz v bits) (let loop ([i (- bits 1)] [n 0]) (if (or (< i 0) (= (bit-and (shr v i) 1) 1)) n (loop (- i 1) (+ n 1)))))
+(define (%sem-countrz v bits) (let loop ([i 0]) (if (or (= i bits) (= (bit-and (shr v i) 1) 1)) i (loop (+ i 1)))))
+
+;; frexp(v) == 0.5 with the exponent in -1000..1000: a positive power of two
+(define (%sem-exact-reciprocal? v)
+  (let* ([bits (double->bits v)] [e (bit-and (shr bits 52) 2047)])
+    (and (> v 0.0) (= (bit-and bits 4503599627370495) 0) (>= e 1) (<= e 2046) (>= (- e 1022) -1000) (<= (- e 1022) 1000))))
+
+(define (%sem-form env x)
+  (let* ([head (first x)] [args (rest x)] [sub (lambda (y) (%sem env y))]
+         [arity (lambda (n) (unless (= (length args) n) (syntax-error x (str "(" head " ...) takes " n (if (= n 1) " argument" " arguments")))))]
+         [signed? (lambda (t) (member? t '(i32 i64)))]
+         [two (lambda () (arity 2) (%sem-unify (sub (first args)) (sub (second args)) x))]
+         [one (lambda () (arity 1) (%sem-concrete (sub (first args)) x))]
+         [bool (lambda (es f) (if (any? %sv-undefined? es) (make-sv 'bool %undefined) (make-sv 'bool (apply f (map sv-value es)))))])
+    (case head
+      [(+ - *)
+       (if (and (equal? head '-) (= (length args) 1))
+           (let ([a (%sem-concrete (sub (first args)) x)]) (%sem-strict (sv-type a) (list a) -))
+           (let* ([u (two)] [t (sv-type (first u))]) (%sem-strict t u (case head [(+) +] [(-) -] [else *]))))]
+      [(/ % idiv mod)
+       (let* ([u (two)] [a (first u)] [b (second u)] [t (sv-type a)])
+         (cond
+           [(any? %sv-undefined? u) (make-sv t %undefined)]
+           [(%cx-float? t)
+            (let ([va (sv-value a)] [vb (sv-value b)])
+              (case head
+                [(/) (%sv t (/ va vb))]
+                [(idiv) (%sv t (floor (/ va vb)))]
+                [(mod) (%sv t (- va (* (floor (/ va vb)) vb)))]
+                [else (syntax-error x (str "(% ...) doesn't take " (%cx-type-name t)))]))]
+           [else
+            (let ([va (sv-value a)] [vb (sv-value b)])
+              (cond
+                [(or (= vb 0) (and (signed? t) (= vb -1) (= va (if (equal? t 'i64) -9223372036854775808 -2147483648)))) (make-sv t %undefined)]
+                [(equal? t 'u64)
+                 (case head [(/) (%sv t (%u64-div va vb))] [(%) (%sv t (- va (* (%u64-div va vb) vb)))]
+                       [else (syntax-error x (str "(" head " ...) doesn't take u64"))])]
+                [else
+                 (let ([q (/ va vb)] [r (remainder va vb)])
+                   (case head
+                     [(/) (%sv t q)]
+                     [(%) (%sv t r)]
+                     [(idiv) (if (signed? t) (%sv t (if (and (< (bit-xor va vb) 0) (not (= (* q vb) va))) (- q 1) q))
+                                 (syntax-error x (str "(idiv ...) doesn't take " (%cx-type-name t))))]
+                     [else (if (signed? t) (%sv t (if (and (not (= r 0)) (< (bit-xor r vb) 0)) (+ r vb) r))
+                               (syntax-error x (str "(mod ...) doesn't take " (%cx-type-name t))))]))]))]))]
+      [(min max)
+       (let* ([u (two)] [t (sv-type (first u))])
+         (%sem-strict t u (lambda (a b) (if (if (equal? head 'min) (%sem-less t a b) (%sem-less t b a)) a b))))]
+      [(floor ceil round sqrt abs)
+       (let ([a (one)])
+         (%sem-strict (sv-type a) (list a) (case head [(floor) floor] [(ceil) ceil] [(round) round] [(sqrt) sqrt] [else abs])))]
+      [(sign)
+       (let ([a (one)]) (%sem-strict (sv-type a) (list a) (lambda (v) (cond [(> v 0.0) 1.0] [(< v 0.0) -1.0] [else 0.0]))))]
+      [(& | ^)
+       (let* ([u (two)] [t (sv-type (first u))]) (%sem-strict t u (case head [(&) bit-and] [(|) bit-or] [else bit-xor])))]
+      [(compl) (let ([a (one)]) (%sem-strict (sv-type a) (list a) bit-not))]
+      [(<< >>)
+       ;; a count of the width or more is undefined in C++
+       (arity 2)
+       (let* ([a (%sem-concrete (sub (first args)) x)] [n (%sem-concrete (sub (second args)) x)] [t (sv-type a)]
+              [width (if (member? t '(i64 u64)) 64 32)])
+         (cond [(or (%sv-undefined? a) (%sv-undefined? n) (< (sv-value n) 0) (>= (sv-value n) width)) (make-sv t %undefined)]
+               [(equal? head '<<) (%sv t (shl (sv-value a) (sv-value n)))]
+               [(equal? t 'u64) (%sv t (%u64-shr (sv-value a) (sv-value n)))]
+               [else (%sv t (shr (sv-value a) (sv-value n)))]))]
+      [(countlz countrz)
+       (let* ([a (one)] [bits (if (equal? (sv-type a) 'u64) 64 32)])
+         (%sem-strict 'i32 (list a) (lambda (v) (if (equal? head 'countlz) (%sem-countlz v bits) (%sem-countrz v bits)))))]
+      [(lrotate rrotate)
+       (arity 2)
+       (let ([a (%sem-concrete (sub (first args)) x)] [n (%sem-as (sub (second args)) 'i32 x)])
+         (%sem-strict 'i32 (list a n)
+                      (lambda (u s)
+                        (let ([l (if (equal? head 'lrotate) (bit-and s 31) (bit-and (- 32 s) 31))]
+                              [r (if (equal? head 'lrotate) (bit-and (- 32 s) 31) (bit-and s 31))])
+                          (%sem-wrap (bit-or (shl u l) (shr u r)) 32 #f)))))]
+      [(byteswap)
+       (let ([a (one)])
+         (%sem-strict 'u64 (list a) (lambda (v) (foldl (lambda (out i) (bit-or out (shl (bit-and (shr v (* 8 i)) 255) (* 8 (- 7 i))))) 0 (range 0 8)))))]
+      [(i8 i16 i32 u32 i64 u64 f32 f64)
+       (arity 1)
+       (let* ([a (sub (first args))] [s (sv-type a)] [v (sv-value a)]
+              [in-range (lambda (ok? f) (if (and (not (%sv-undefined? a)) (ok? v)) (%sv head (f v)) (make-sv head %undefined)))])
+         (cond [(%sem-literal? a) (%sem-as a head x)]
+               [(equal? s head) a]
+               [(%sv-undefined? a) (make-sv head %undefined)]
+               [(equal? s 'bool) (%sv head (if (%cx-float? head) (if v 1.0 0.0) (if v 1 0)))]
+               [(%cx-int? s) (%sv head (if (%cx-float? head) (if (equal? s 'u64) (%u64->double v) (int->double v)) v))]
+               [(and (%cx-float? s) (%cx-float? head)) (%sv head v)]
+               [(not (equal? s 'f64)) (syntax-error x (str "(" head " ...) doesn't convert " (%cx-type-name s)))]
+               [(equal? head 'i32) (in-range (lambda (v) (and (>= v -2147483648.0) (<= v 2147483647.0))) double->int)]
+               [(equal? head 'i64) (in-range (lambda (v) (and (>= v -9223372036854775808.0) (< v 9223372036854775808.0))) double->int)]
+               [(equal? head 'u32) (in-range (lambda (v) (and (>= v -9007199254740992.0) (<= v 9007199254740992.0))) double->int)]
+               [else (syntax-error x (str "(" head " ...) doesn't convert " (%cx-type-name s)))]))]
+      [(== != < <= > >=)
+       (let* ([u (two)] [t (sv-type (first u))])
+         (bool u (lambda (a b)
+                   (case head
+                     [(==) (= a b)] [(!=) (not (= a b))]
+                     ;; NaN compares false
+                     [(<) (%sem-less t a b)] [(>) (%sem-less t b a)]
+                     [(<=) (if (equal? t 'u64) (not (%u64< b a)) (<= a b))]
+                     [else (if (equal? t 'u64) (not (%u64< a b)) (>= a b))]))))]
+      [(and or)
+       ;; what's read first decides it when it can
+       (let loop ([cs args])
+         (let ([c (sub (first cs))])
+           (cond [(or (null? (rest cs)) (%sv-undefined? c)) c]
+                 [(equal? (sv-value c) (equal? head 'or)) c]
+                 [else (loop (rest cs))])))]
+      [(not) (arity 1) (bool (list (sub (first args))) not)]
+      [(if)
+       (arity 3)
+       (let* ([c (sub (first args))] [y (sub (second args))] [z (sub (nth args 2))]
+              [u (if (and (%sem-literal? y) (%sem-literal? z) (equal? (sv-type y) (sv-type z))) (list y z) (%sem-unify y z x))])
+         (cond [(%sv-undefined? c) (make-sv (sv-type (first u)) %undefined)]
+               [(sv-value c) (first u)]
+               [else (second u)]))]
+      [(let) (%sem (foldl (lambda (env b) (cons (list (first b) (%sem env (second b))) env)) env (first args)) (second args))]
+      [(compare)
+       (arity 3)
+       (let* ([u (%sem-unify (sub (first args)) (sub (second args)) x)] [c (sub (nth args 2))])
+         (bool (list (first u) (second u) c) (lambda (a b c) (%sem-compare (sv-type (first u)) a b c))))]
+      [(tag=) (arity 2) (bool (list (%sem-tag-of env (first args) x) (%sem-tag-of env (second args) x)) =)]
+      [(truthy)
+       ;; a boolean tag needs its value
+       (let ([t (%sem-tag-of env (first args) x)] [boolean (%sem-tag "boolean")])
+         (cond [(%sv-undefined? t) (make-sv 'bool %undefined)]
+               [(not (= (sv-value t) boolean)) (make-sv 'bool (not (member? (sv-value t) (list (%sem-tag "nil") (%sem-tag "symnone")))))]
+               [(null? (rest args)) (make-sv 'bool %undefined)]
+               [else (bool (list (%sem-int-of env (second args) x)) (lambda (v) (not (= v 0))))]))]
+      [(same?) (arity 2) (make-sv 'bool (= (sem-node-id (sem-ref-node (%sem-ref-named env (first args)))) (sem-node-id (sem-ref-node (%sem-ref-named env (second args))))))]
+      [(constant? inst?)
+       (arity 1)
+       (make-sv 'bool (equal? (sem-node-kind (sem-ref-node (%sem-ref-named env (first args)))) (if (equal? head 'constant?) 'constant 'inst)))]
+      [(dirty?) (arity 1) (make-sv 'bool (sem-node-dirty (sem-ref-node (%sem-ref-named env (first args)))))]
+      [(signbit) (let ([a (one)]) (bool (list a) (lambda (v) (< (double->bits v) 0))))]
+      [(exact-reciprocal?) (let ([a (one)]) (bool (list a) %sem-exact-reciprocal?))]
+      [else (syntax-error x (str "Unknown form (" head " ...) in a computed value"))])))
+
+;; What cmd computes as an expression: (computes <expr>), or the if of (selects <condition> <if-true> <if-false>); #f for
+;; neither
+(define (%sem-value-expr cmd)
+  (let ([f (ircmd-facts cmd)])
+    (cond [(facts-computes f) (facts-computes f)]
+          [(and (facts-condition f) (equal? (first (facts-condition f)) "selects"))
+           (let ([c (facts-condition f)]) (list 'if (second c) (operand-name (%operand-at cmd (nth c 2))) (operand-name (%operand-at cmd (nth c 3)))))]
+          [else #f])))
+
+~ What cmd computes with its operands holding values, in order: a number (a uint64_t as its bit
+~ pattern), #t or #f, or undefined where the C++ isn't defined. A TValue operand holds (tag payload).
+(define (compute-ircmd cmd . values)
+  (let ([env (map (lambda (p) (let ([o (first p)]) (list (operand-name o) (make-sem-ref (make-sem-node (operand-name o) (second p) 'other #f #f) (operand-kinds o)))))
+                  (zip (ircmd-operands cmd) values))])
+    (sv-value (%sem env (or (%sem-value-expr cmd) (error (str (ircmd-name cmd) " has no (computes ...)")))))))
+
+;; The value type of a result kind
+(define (%sem-result-type cmd)
+  (second (assoc (ircmd-result cmd) '(("Int" i32) ("Int64" i64) ("Double" f64) ("Float" f32) ("Tag" tag) ("Tvalue" tvalue)))))
+
+;; e as the result register holds it: a condition is 1 or 0
+(define (%sem-as-result t e)
+  (let ([v (sv-value e)])
+    (cond [(equal? v %undefined) v]
+          [(bool? v) (if (%cx-float? t) (if v 1.0 0.0) (if v 1 0))]
+          [(and (int? v) (%cx-float? t)) (%sem-norm t (int->double v))]
+          [else (%sem-norm t v)])))
+
+;; Whether two results are the same: floats by their bits, any NaN being one
+(define (%sem-same-result? a b)
+  (cond [(and (double? a) (double? b)) (or (= (double->bits a) (double->bits b)) (and (not (= a a)) (not (= b b))))]
+        [else (equal? a b)]))
+
+(define (%sem-show-value v)
+  (cond [(equal? v %undefined) "undefined"]
+        [(and (double? v) (not (= v v))) "nan"]
+        [(and (double? v) (= v 0.0) (< (double->bits v) 0)) "-0.0"]
+        [(pair? v) (str "(tag " (first v) " " (second v) ")")]
+        [else (str v)]))
+
+;; ---- Checking the facts against the semantics ----
+;;
+;; A rule is checked on samples built to match its tests: (from x (CMD arg...)) makes x the result of a CMD instruction on
+;; operands its args name (a constant for a value), and every other operand is a sample of its type, at times the same
+;; IrOp as another. Where the rule is the first whose tests hold, what it gives has to be what the command computes. Dirty
+;; high bits are below what's computed, so (dirty? x) only picks samples.
+
+;; xorshift64, seeded for each command so a failure reproduces
+(define %sem-seed 1)
+(define (%sem-random!)
+  (let* ([x %sem-seed] [x (bit-xor x (shl x 13))] [x (bit-xor x (%u64-shr x 7))] [x (bit-xor x (shl x 17))])
+    (set! %sem-seed x)
+    x))
+(define (%sem-below n) (remainder (bit-and (%sem-random!) 4611686018427387903) n))
+(define (%sem-pick xs) (nth xs (%sem-below (length xs))))
+(define (%sem-chance n) (= (%sem-below n) 0))
+
+(define %sem-doubles
+  (list 0.0 (- 0.0) 1.0 -1.0 2.0 -2.0 0.5 -0.5 0.25 4.0 3.0 1.5 2.5 -2.5 0.1 -7.25 65536.0 (/ 1.0 0.0) (/ -1.0 0.0) (/ 0.0 0.0)
+        2147483647.0 2147483648.0 -2147483648.0 -2147483649.0 4294967295.0 4294967296.0 -4294967295.0 -4294967296.0
+        9007199254740992.0 -9007199254740992.0 9007199254740994.0
+        ;; 1e300, -1e-300, the least subnormal, the greatest double, the least normal one, 1e20
+        (bits->double 9094988921128908188) (- (bits->double 118622047889322841)) (bits->double 1) (bits->double 9218868437227405311)
+        (bits->double 4503599627370496) (bits->double 4906019910204099648)))
+;; The values most rules turn on, sampled most often
+(define %sem-special-doubles (list 0.0 (- 0.0) 1.0 -1.0 2.0 0.5 (/ 1.0 0.0) (/ -1.0 0.0) (/ 0.0 0.0)))
+(define %sem-ints
+  (list 0 1 -1 2 -2 3 7 8 15 16 31 32 33 63 64 65 127 128 255 256 -128 -129 32767 32768 65535 65536 2147483647 -2147483648
+        4294967295 4294967296 9007199254740992 -9223372036854775808 9223372036854775807))
+(define %sem-conditions '("Equal" "NotEqual" "Less" "NotLess" "LessEqual" "NotLessEqual" "Greater" "NotGreater" "GreaterEqual"
+                          "NotGreaterEqual" "UnsignedLess" "UnsignedLessEqual" "UnsignedGreater" "UnsignedGreaterEqual"))
+
+;; The numbers the rule being checked compares with, sampled more often
+(define %sem-hints nil)
+
+;; A sample value of type t (#f for a TValue): a hint, a value from the edges or a random one
+(define (%sem-sample t)
+  (cond
+    ;; a hint for a float, or its negation for -0.0
+    [(and (%cx-number? t) (not (null? %sem-hints)) (%sem-chance 3))
+     (let ([h (%sem-pick %sem-hints)])
+       (cond [(%cx-float? t) (let ([d (if (int? h) (int->double h) h)]) (%sem-norm t (if (%sem-chance 2) d (- d))))]
+             [(int? h) (%sem-norm t h)]
+             [else (%sem-sample t)]))]
+    [(equal? t 'f64)
+     (case (%sem-below 8)
+       [(0) (%sem-pick %sem-special-doubles)]
+       [(1) (%sem-pick %sem-doubles)]
+       [(2) (/ (int->double (- (%sem-below 4001) 2000)) (%sem-pick '(1.0 2.0 4.0 10.0)))]
+       ;; every bit of the mantissa, at a modest magnitude: 2^-60 to 2^62
+       [(3 4 5 6) (* (int->double (- (%sem-below 18014398509481984) 9007199254740992)) (bits->double (shl (+ (%sem-below 70) 1023 -113) 52)))]
+       [else (bits->double (%sem-random!))])]
+    [(equal? t 'f32) (double->float (%sem-sample 'f64))]
+    [(%cx-int? t) (%sem-norm t (case (%sem-below 3) [(0) (%sem-pick %sem-ints)] [(1) (- (%sem-below 601) 300)] [else (%sem-random!)]))]
+    [(equal? t 'tag) (second (%sem-pick %sem-tags))]
+    [(equal? t 'cond) (%sem-pick %sem-conditions)]
+    [else (list (second (%sem-pick %sem-tags)) (if (%sem-chance 2) (%sem-below 2) (%sem-wrap (%sem-random!) 32 #t)))]))
+
+(define (%sem-type kinds) (let ([ts (%cx-kinds-types kinds)]) (if (null? ts) #f (first ts))))
+
+;; What an IrOp of an operand of kinds can be: constant, inst or other
+(define (%sem-op-kinds kinds)
+  (let* ([ops (append-map (lambda (k) (let ([p (assoc k %operand-kinds)]) (if p (second p) nil))) kinds)]
+         [can (append (if (member? "Constant" ops) '(constant) nil) (if (member? "Inst" ops) '(inst) nil))])
+    (if (null? can) '(other) can)))
+
+;; The (from x (CMD arg...)) tests of rules as a plan, the pattern each operand is the result of, first one first
+(define (%sem-plan tests)
+  (foldl (lambda (plan t)
+           (if (and (pair? t) (equal? (first t) 'from) (not (assoc (second t) plan))) (append plan (list (list (second t) (nth t 2)))) plan))
+         nil tests))
+
+;; A sample of cmd's operands following plan: an alist of operand names to sem-refs, or #f when an instruction's result
+;; isn't defined
+(define (%sem-build cmd plan)
+  (let ([next-id 0] [leaves nil] [defined #t])
+    (letrec
+      ([fresh-id (lambda () (set! next-id (+ next-id 1)) next-id)]
+       [leaf (lambda (kinds t)
+               (let ([alike (filter (lambda (l) (equal? (first l) (list kinds t))) leaves)])
+                 (if (and (not (null? alike)) (%sem-chance 4))
+                     (second (%sem-pick alike))
+                     (let* ([kind (%sem-pick (%sem-op-kinds kinds))]
+                            [n (make-sem-node (fresh-id) (%sem-sample t) kind (and (equal? kind 'inst) (member? t '(i32 u32)) (%sem-chance 2)) #f)])
+                       (set! leaves (cons (list (list kinds t) n) leaves))
+                       n))))]
+       [node (lambda (name kinds)
+               (let ([p (assoc name plan)]) (if p (produced (second p) kinds) (leaf kinds (%sem-type kinds)))))]
+       [produced (lambda (pattern kinds)
+                   (let* ([producer (%cx-ircmd-named (first pattern))]
+                          [args (map (lambda (i)
+                                       (let* ([o (%operand-at producer i)] [ks (operand-kinds o)] [t (%sem-type ks)]
+                                              [arg (if (< i (length (rest pattern))) (nth pattern (+ i 1)) '_)])
+                                         (list (operand-name o)
+                                               (make-sem-ref (cond [(equal? arg '_) (leaf ks t)]
+                                                                   [(symbol? arg) (node arg ks)]
+                                                                   [else (make-sem-node (fresh-id) (sv-value (%sem-as (%sem nil arg) t (list '== arg))) 'constant #f #f)])
+                                                             ks))))
+                                     (range 0 (length (ircmd-operands producer))))]
+                          [value (%sem args (%sem-value-expr producer))])
+                     (when (%sv-undefined? value) (set! defined #f))
+                     (make-sem-node (fresh-id) (%sem-as-result (or (%sem-type kinds) 'tvalue) value) 'inst
+                                    (member? "dirty-high-bits" (ircmd-flags producer)) (list (first pattern) args))))])
+      (let ([env (map (lambda (o) (list (operand-name o) (make-sem-ref (node (operand-name o) (operand-kinds o)) (operand-kinds o))))
+                      (ircmd-operands cmd))])
+        (and defined env)))))
+
+;; env with what a rule's tests bind, or #f when one doesn't hold
+(define (%sem-tests env tests)
+  (cond
+    [(null? tests) env]
+    [(and (pair? (first tests)) (equal? (first (first tests)) 'from))
+     (let* ([t (first tests)] [pattern (nth t 2)] [p (sem-node-producer (sem-ref-node (%sem-ref-named env (second t))))])
+       (and p (equal? (first p) (first pattern))
+            (let loop ([pats (rest pattern)] [args (second p)] [env env])
+              (cond [(null? pats) (%sem-tests env (rest tests))]
+                    [(equal? (first pats) '_) (loop (rest pats) (rest args) env)]
+                    [(symbol? (first pats)) (loop (rest pats) (rest args) (cons (list (first pats) (second (first args))) env))]
+                    ;; a value, read from a constant
+                    [else (let ([arg (second (first args))])
+                            (and (equal? (sem-node-kind (sem-ref-node arg)) 'constant)
+                                 (equal? (sv-value (%sem (cons (list '%arg arg) env) (list '== '%arg (first pats)))) #t)
+                                 (loop (rest pats) (rest args) env)))]))))]
+    [else (and (equal? (sv-value (%sem env (first tests))) #t) (%sem-tests env (rest tests)))]))
+
+;; What a rule's result r gives for a sample: the command's value, or #f where it doesn't apply. operand-index is the
+;; operand an operand rule replaces, #f for a rule replacing the command.
+(define (%sem-rule-value cmd env r operand-index)
+  (let* ([r (if (and (pair? r) (symbol? (first r)) (%cx-macro (first r))) (%cx-expand r) r)]
+         [computes (lambda (i ref) (%sem (cons (list (operand-name (%operand-at cmd i)) ref) env) (%sem-value-expr cmd)))])
+    (cond
+      [(symbol? r) (if operand-index (computes operand-index (%sem-ref-named env r)) (%sem-read-named (%sem-ref-named env r) r))]
+      [(number? r) (%sem-adopt (make-sv (if (int? r) 'int-lit 'float-lit) r) (%sem-result-type cmd) r)]
+      [(equal? (first r) 'set) (computes (%operand-index cmd (second r)) (%sem-ref-named env (nth r 2)))]
+      [(equal? (first r) 'if)
+       (let ([c (%sem env (second r))])
+         (cond [(%sv-undefined? c) #f] [(sv-value c) (%sem-rule-value cmd env (nth r 2) operand-index)] [else (%sem-rule-value cmd env (nth r 3) operand-index)]))]
+      [else
+       (let* ([target (%cx-ircmd-named (first r))]
+              [args (map (lambda (pair)
+                           (let ([arg (first pair)] [o (second pair)])
+                           (list (operand-name o)
+                                 (if (symbol? arg)
+                                     (%sem-ref-named env arg)
+                                     (let ([e (%sem env arg)])
+                                       (and (not (%sv-undefined? e))
+                                            (make-sem-ref (make-sem-node -1 (%sem-as-result (%sem-type (operand-kinds o)) e) 'constant #f #f) (operand-kinds o))))))))
+                         (zip (rest r) (take (ircmd-operands target) (length (rest r)))))])
+         (and (all? second args) (%sem args (%sem-value-expr target))))])))
+
+;; The commands a rule needs the values of, as their names: the producers of its (from ...) tests and what it's replaced by
+(define (%sem-rule-commands rule)
+  (let walk ([x rule])
+    (cond [(not (pair? x)) nil]
+          [(and (symbol? (first x)) (%cx-ircmd-named (first x))) (cons (first x) (append-map walk (rest x)))]
+          [else (append-map walk x)])))
+
+(define (%sem-numbers x) (cond [(number? x) (list x)] [(pair? x) (append-map %sem-numbers x)] [else nil]))
+
+;; Samples tried for a rule, and the ones it applies to that are enough
+(define %sem-samples 400)
+(define %sem-enough 200)
+
+;; Checks rules (an operand rule's for operand-index) of cmd: (list problems checked unchecked)
+(define (%sem-check-rules cmd rules operand-index)
+  (let ([expr (%sem-value-expr cmd)] [t (%sem-result-type cmd)])
+    (foldl
+      (lambda (acc i)
+        (let* ([rule (nth rules i)] [tests (take rule (- (length rule) 1))] [earlier (take rules i)]
+               [shown (str (ircmd-name cmd) (if operand-index (str " operand " (operand-name (%operand-at cmd operand-index))) "") " rule " (%show rule))]
+               [missing (filter (lambda (c) (not (%sem-value-expr c))) (cons cmd (map %cx-ircmd-named (%sem-rule-commands rule))))])
+          (if (not (null? missing))
+              (list (first acc) (second acc) (append (nth acc 2) (list (str shown ": " (ircmd-name (first missing)) " has no (computes ...)"))))
+              (begin
+                (set! %sem-hints (%sem-numbers tests))
+                (let loop ([n 0] [hits 0])
+                  (if (or (= n %sem-samples) (= hits %sem-enough))
+                      (if (= hits 0)
+                          (list (append (first acc) (list (str shown ": never the first rule to apply in " %sem-samples " samples"))) (second acc) (nth acc 2))
+                          (list (first acc) (+ (second acc) 1) (nth acc 2)))
+                      (let* ([env (%sem-build cmd (%sem-plan tests))]
+                             [tested (and env (not (any? (lambda (r) (%sem-tests env (take r (- (length r) 1)))) earlier)) (%sem-tests env tests))]
+                             [expected (and tested (%sem env expr))]
+                             [got (and expected (not (%sv-undefined? expected)) (%sem-rule-value cmd tested (last rule) operand-index))])
+                        (cond [(or (not got) (%sv-undefined? got)) (loop (+ n 1) hits)]
+                              [(%sem-same-result? (%sem-as-result t expected) (%sem-as-result t got)) (loop (+ n 1) (+ hits 1))]
+                              [else (list (append (first acc)
+                                                  (list (str shown ": gives " (%sem-show-value (%sem-as-result t got)) " where the command computes "
+                                                             (%sem-show-value (%sem-as-result t expected)) ", for "
+                                                             (string-join (map (lambda (b) (str (first b) " = " (%sem-show-value (sem-node-value (sem-ref-node (second b))))))
+                                                                               (filter (lambda (b) (sem-ref? (second b))) (reverse tested)))
+                                                                          ", "))))
+                                          (second acc) (nth acc 2))]))))))))
+      (list nil 0 nil) (range 0 (length rules)))))
+
+;; Checks (keeps-low-bits <operand> <expr>): as many low bits of the result as expr gives are the operand's
+(define (%sem-check-kept-bits cmd i bits-expr)
+  (let* ([expr (%sem-value-expr cmd)] [t (%sem-result-type cmd)] [width (if (member? t '(i64 u64)) 64 32)]
+         [name (operand-name (%operand-at cmd i))] [shown (str (ircmd-name cmd) " (keeps-low-bits " name " " (%show bits-expr) ")")])
+    (set! %sem-hints nil)
+    (let loop ([n 0])
+      (if (= n %sem-samples)
+          (list nil 1 nil)
+          (let* ([env (%sem-build cmd nil)] [result (%sem env expr)] [bits (%sem env bits-expr)])
+            (if (or (%sv-undefined? result) (%sv-undefined? bits))
+                (loop (+ n 1))
+                (let* ([k (min width (max 0 (sv-value bits)))] [mask (if (= k 64) -1 (- (shl 1 k) 1))]
+                       [r (bit-and (%sem-as-result t result) mask)] [o (bit-and (sv-value (%sem-read-named (second (assoc name env)) name)) mask)])
+                  (if (= r o)
+                      (loop (+ n 1))
+                      (list (list (str shown ": the result's low " k " bits are " r ", not " o ", for "
+                                       (string-join (map (lambda (b) (str (first b) " = " (%sem-show-value (sem-node-value (sem-ref-node (second b)))))) env) ", ")))
+                            0 nil)))))))))
+
+~ Checks what each command's (simplifies ...), (simplifies-operand ...) and (keeps-low-bits ...)
+~ say against what it computes, on samples: (list problems checked unchecked), problems and
+~ unchecked as text, checked counting what was tested.
+(define (check-ircmd-semantics cmds)
+  (foldl (lambda (acc i)
+           (set! %sem-seed (+ 88172645463325252 (* i 2654435761)))
+           (let* ([cmd (nth cmds i)] [f (ircmd-facts cmd)]
+                  [parts (append (if (facts-simplifies f) (list (%sem-check-rules cmd (second (facts-simplifies f)) #f)) nil)
+                                 (map (lambda (s) (%sem-check-rules cmd (second s) (first s))) (facts-operand-simplifies f))
+                                 (map (lambda (k) (if (%sem-value-expr cmd) (%sem-check-kept-bits cmd (first k) (second k))
+                                                      (list nil 0 (list (str (ircmd-name cmd) " (keeps-low-bits ...): it has no (computes ...)")))))
+                                      (facts-keeps-low-bits f)))])
+             (foldl (lambda (acc p) (list (append (first acc) (first p)) (+ (second acc) (second p)) (append (nth acc 2) (nth p 2)))) acc parts)))
+         (list nil 0 nil) (range 0 (length cmds))))

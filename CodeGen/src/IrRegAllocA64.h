@@ -66,6 +66,7 @@ struct IrRegAllocA64
     // Spills all live registers that outlive current instruction; all allocated registers are assumed to be undefined.
     // Luwu: pass keepLazyLocations when restore() follows, because then the spill runs on one path only.
     size_t spill(uint32_t index, std::initializer_list<RegisterA64> live = {}, bool keepLazyLocations = false);
+    size_t spill(uint32_t index, const RegisterA64* live, size_t liveCount, bool keepLazyLocations = false);
 
     // Restores registers starting from the offset returned by spill(); all spills will be restored to the original registers
     void restore(size_t start);

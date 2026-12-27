@@ -1,0 +1,143 @@
+~ Load a tag from TValue
+~ A: Rn or Kn or pointer (TValue)
+(define-ircmd LOAD_TAG
+  (operands [a :Rn|:Kn|:inst-pointer])
+  (result :tag)
+  (class :value)
+  (const-prop
+    (gen:let ([tag (:type "uint8_t") (cp:tag a)])
+      (gen:if (gen:!= tag cp:unknown-tag)
+              (cp:substitute (gen:method cp:build :constTag tag))
+              (gen:if (cp:kind? a :VmReg) (cp:vm-register-load :substituteTagLoadWithTValueData)))))
+  (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: VM register reads: STORE_TAG/STORE_DOUBLE/STORE_TVALUE/etc. to the same VM register
+  (facts (reads (tvalue a :tag)))
+  (lowering (lower-load-tag a)))
+
+~ Load a pointer (*) from TValue
+~ A: Rn or Kn or pointer (TValue)
+(define-ircmd LOAD_POINTER
+  (operands [a :Rn|:Kn|:inst-pointer])
+  (result :pointer)
+  (class :value)
+  (const-prop (gen:if (cp:kind? a :VmReg) (cp:vm-register-load :substituteOrRecordValueLoadWithTValueData)))
+  (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: VM register reads: STORE_TAG/STORE_DOUBLE/STORE_TVALUE/etc. to the same VM register
+  (facts (reads (tvalue a :value :pointer)))
+  (lowering (lower-load-pointer a)))
+
+~ Load a double number from TValue
+~ A: Rn or Kn
+(define-ircmd LOAD_DOUBLE
+  (operands [a :Rn|:Kn])
+  (result :double)
+  (class :value)
+  (const-prop (cp:vm-value-load a :asDoubleOp))
+  (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: VM register reads: STORE_TAG/STORE_DOUBLE/STORE_TVALUE/etc. to the same VM register
+  (facts (reads (tvalue a :value :double)))
+  (lowering (lower-load-double a)))
+
+~ Load an int from TValue
+~ A: Rn
+(define-ircmd LOAD_INT
+  (operands [a :Rn])
+  (result :int)
+  (class :value)
+  (const-prop (cp:vm-value-load a :asIntOp))
+  (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: VM register reads: STORE_TAG/STORE_DOUBLE/STORE_TVALUE/etc. to the same VM register
+  (facts (reads (tvalue a :value :int)))
+  (lowering (lower-load-int a)))
+
+~ Load an int64 from TValue
+~ A: Rn
+(define-ircmd LOAD_INT64
+  (operands [a :Rn])
+  (result :int64)
+  (class :value)
+  (const-prop (cp:vm-value-load a :asInt64Op))
+  (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: VM register reads: STORE_TAG/STORE_DOUBLE/STORE_TVALUE/etc. to the same VM register
+  (facts (reads (tvalue a :value :int64)))
+  (lowering (lower-load-int64 a)))
+
+~ Load a float field from vector (use FLOAT_TO_NUM to convert to double)
+~ A: Rn or Kn
+~ B: int (offset from the start of TValue)
+(define-ircmd LOAD_FLOAT
+  (operands [a :Rn|:Kn] [offset :const-int])
+  (result :float)
+  (class :value)
+  (const-prop
+    (gen:if (cp:kind? a :VmReg)
+      (gen:seq
+        ;; a STORE_VECTOR to the register gives the component
+        (gen:let ([subst (:type "std::optional<IrOp>")
+                         (gen:method cp:state :findSubstituteComponentLoadFromStoreVector cp:build a (gen:method cp:function :intOp offset))])
+          (gen:if subst (gen:seq (cp:substitute (gen:deref subst)) (cp:done))))
+        ;; there could be a whole TValue that we can extract a field from
+        (gen:let ([prev-idx-ptr (:type "uint32_t*") (gen:method cp:state :getPreviousVersionedLoadIndex (gen:enum :IrCmd :LOAD_TVALUE) a)])
+          (gen:if prev-idx-ptr
+            (gen:let ([prev-idx (:type "uint32_t") (gen:deref prev-idx-ptr)]
+                      [prev (:ref) (cp:instruction (gen:deref prev-idx-ptr))])
+              ;; unpack the STORE_TVALUE of a TAG_VECTOR value
+              (gen:if (gen:&& (gen:== (gen:field prev :cmd) (gen:enum :IrCmd :TAG_VECTOR)) (cp:inst-of (gen:call :OP_A prev)))
+                      (gen:set! prev-idx (gen:field (gen:call :OP_A prev) :index)))
+              (gen:let ([value (:ref) (cp:instruction prev-idx)]
+                        [byte-offset (:type "unsigned") (gen:cast "unsigned" (gen:method cp:function :intOp offset))])
+                (gen:assert (gen:== (gen:% byte-offset 4) 0))
+                (gen:let ([component (:type "unsigned") (gen:/ byte-offset 4)])
+                  (gen:assert (gen:<= component 3))
+                  (gen:if (gen:&& (gen:== (gen:field value :cmd) (gen:enum :IrCmd :LOAD_TVALUE)) (cp:kind? (gen:call :OP_A value) :VmConst))
+                          ;; extracting from a vector constant gives that component
+                          (gen:let ([k (:type "std::optional<double>") (gen:method cp:state :constantVectorComponent (gen:call :OP_A value) component)])
+                            (gen:if k (gen:seq (cp:substitute (gen:method cp:build :constDouble (gen:deref k))) (cp:done))))
+                          (gen:if (gen:&& (gen:== (gen:field value :cmd) (gen:enum :IrCmd :LOAD_TVALUE)) (cp:kind? (gen:call :OP_A value) :VmReg))
+                            ;; "LOAD_FLOAT Rx" matches an earlier "STORE_TVALUE Rx, %n" where "%n = LOAD_TVALUE Ry"; a store to a register
+                            ;; alias can be used too, as the register link points to the right register
+                            (gen:let ([link (:type "auto*") (gen:method cp:state :tryGetRegLink (cp:inst-op prev-idx))])
+                              (gen:if link
+                                (gen:let ([subst (:type "std::optional<IrOp>")
+                                                 (gen:method cp:state :findSubstituteComponentLoadFromStoreVector cp:build
+                                                             (gen:method cp:build :vmReg (gen:field (gen:deref link) :reg)) (gen:method cp:function :intOp offset))])
+                                  (gen:if subst (gen:seq (cp:substitute (gen:deref subst)) (cp:done))))))))
+                  (cp:replace :EXTRACT_VEC (cp:inst-op prev-idx) (gen:method cp:build :constInt component))
+                  (cp:value-number)
+                  (cp:done))))))
+        (gen:method cp:state :substituteOrRecordVmRegLoad cpp:inst))))
+  (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: VM register reads: STORE_TAG/STORE_DOUBLE/STORE_TVALUE/etc. to the same VM register
+  (facts (reads (tvalue a (component offset))))
+  (lowering (lower-load-float a offset)))
+
+~ Load a TValue from memory
+~ A: Rn or Kn or pointer (TValue)
+~ B: int/none (optional 'A' pointer offset)
+~ C: tag/none (tag of the value being loaded)
+(define-ircmd LOAD_TVALUE
+  (operands [a :Rn|:Kn|:pointer] [offset :const-int|:none] [c :tag|:none])
+  (result :tvalue)
+  (class :value)
+  (const-prop
+    (gen:if (cp:kind? a :VmReg)
+            (gen:if (gen:&& (gen:! (gen:method cp:state :substituteOrRecordVmRegLoad cpp:inst)) (gen:! (gen:call :HAS_OP_C cpp:inst)))
+              ;; saying what tag is loaded helps dead store elimination later
+              (gen:let ([tag (:type "uint8_t") (cp:tag a)])
+                (gen:if (gen:!= tag cp:unknown-tag)
+                        (cp:replace :LOAD_TVALUE a (gen:method cp:build :constInt 0) (gen:method cp:build :constTag tag)))))
+            ;; a load through a table slot, array element or object member address: the earlier load or store of the same slot
+            (gen:let ([source (:type "IrInst*") (cp:inst-of a)])
+              (gen:if source
+                (gen:let ([prev-idx (:type "uint32_t") (gen:method cp:state :findTableValue (gen:deref source) a (gen:call :OPT_OP_B cpp:inst))])
+                  (gen:if (gen:!= prev-idx cp:invalid-inst)
+                          (gen:let ([prev (:ref) (cp:instruction prev-idx)])
+                            (gen:cond
+                              [(gen:== (gen:field prev :cmd) (gen:enum :IrCmd :LOAD_TVALUE))
+                               ;; the earlier load might have been removed as unused
+                               (gen:if (gen:!= (gen:field prev :useCount) 0) (cp:substitute (cp:inst-op prev-idx)))]
+                              [(gen:== (gen:field prev :cmd) (gen:enum :IrCmd :STORE_SPLIT_TVALUE))
+                               (gen:set! (gen:index (gen:field cp:state :instTag) cpp:index) (gen:method cp:function :tagOp (gen:call :OP_B prev)))
+                               (gen:set! (gen:index (gen:field cp:state :instValue) cpp:index) (gen:call :OP_C prev))]
+                              [(gen:== (gen:field prev :cmd) (gen:enum :IrCmd :STORE_TVALUE))
+                               ;; the stored operand has to be alive still (the store wasn't removed or replaced)
+                               (gen:let ([arg (:type "IrInst*") (cp:inst-of (gen:call :OP_B prev))])
+                                 (gen:if (gen:&& arg (gen:!= (gen:field (gen:deref arg) :useCount) 0)) (cp:substitute (gen:call :OP_B prev))))]))
+                          (gen:method cp:state :recordTableValue (gen:deref source) a (gen:call :OPT_OP_B cpp:inst) cpp:index)))))))
+  (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: VM register reads: STORE_TAG/STORE_DOUBLE/STORE_TVALUE/etc. to the same VM register
+  (facts (reads (tvalue a offset :tvalue)))
+  (lowering (lower-load-tvalue a offset c)))

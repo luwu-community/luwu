@@ -8,6 +8,7 @@
 
 #include "CodeGenA64.h"
 #include "CodeGenX64.h"
+#include "CodeGenWasm.h"
 
 #include "lapi.h"
 
@@ -313,6 +314,13 @@ std::string getAssembly(lua_State* L, int idx, AssemblyOptions options, Lowering
         return getAssemblyImpl(logger, build, func, options, stats);
     }
 
+    case AssemblyOptions::Wasm:
+    {
+        Wasm::AssemblyBuilderWasm build(/* logger= */ options.includeAssembly ? &logger : nullptr);
+
+        return getAssemblyImpl(logger, build, func, options, stats);
+    }
+
     default:
         CODEGEN_ASSERT(!"Unknown target");
         return std::string();
@@ -400,6 +408,13 @@ std::string getAssemblyFromIr(IrBuilder& ir, AssemblyOptions options, LoweringSt
         X64::AssemblyBuilderX64 build(
             /* logger= */ options.includeAssembly ? &logger : nullptr, X64::ABIX64::SystemV, /* features= */ 0
         );
+
+        return getAssemblyFromIrImpl(logger, build, ir, options, stats);
+    }
+
+    case AssemblyOptions::Wasm:
+    {
+        Wasm::AssemblyBuilderWasm build(/* logger= */ options.includeAssembly ? &logger : nullptr);
 
         return getAssemblyFromIrImpl(logger, build, ir, options, stats);
     }
