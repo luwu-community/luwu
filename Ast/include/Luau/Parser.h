@@ -342,6 +342,10 @@ private:
         bool isTrait
     );
 
+    // Luwu Classes (rfcs/classes): skips what follows a parameter that didn't end at a `,` or `)`, up to the one after it
+    // on the same line
+    void skipRestOfClassParameter();
+
     // Brings a primary constructor's parameters into scope; the caller takes a saveLocals() offset
     // first and passes it to restoreLocals once the expression that needed them has been parsed.
     void pushClassPrimaryConstructorParams(AstClassPrimaryConstructor* primaryConstructor);

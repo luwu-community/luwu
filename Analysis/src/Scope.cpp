@@ -2,6 +2,8 @@
 
 #include "Luau/Scope.h"
 
+#include "Luau/BuiltinDefinitions.h"
+
 LUAU_FASTFLAG(LuauSolverV2);
 
 namespace Luau
@@ -274,7 +276,12 @@ std::optional<AstName> traitRefPrefix(const AstClassTraitRef& ref)
     return std::nullopt;
 }
 
-std::vector<std::optional<TypeId>> traitArgumentTypes(const TypeFun& traitFun, const AstClassTraitRef& ref)
+std::vector<std::optional<TypeId>> traitArgumentTypes(
+    NotNull<BuiltinTypes> builtinTypes,
+    TypeArena& arena,
+    const TypeFun& traitFun,
+    const AstClassTraitRef& ref
+)
 {
     std::vector<std::optional<TypeId>> types(ref.args.size);
 
@@ -287,11 +294,53 @@ std::vector<std::optional<TypeId>> traitArgumentTypes(const TypeFun& traitFun, c
     for (size_t i = 0; i < ref.args.size && i < params.size(); ++i)
     {
         auto field = traitType->props().find(params[i].name);
-        if (field != traitType->props().end())
-            types[i] = field->second.readTy;
+        if (field == traitType->props().end())
+            continue;
+
+        types[i] = field->second.readTy;
+        if (types[i] && params[i].hasDefault)
+            types[i] = makeOption(builtinTypes, arena, *types[i]);
     }
 
     return types;
+}
+
+std::vector<const ExternType::TraitInfo::Parameter*> traitParametersGiven(
+    const TypeFun& traitFun,
+    const AstClassTraitRef& ref,
+    const AstLocal* param
+)
+{
+    std::vector<const ExternType::TraitInfo::Parameter*> given;
+
+    const ExternType* traitType = get<ExternType>(follow(traitFun.type));
+    if (!traitType || !traitType->traitInfo)
+        return given;
+
+    const std::vector<ExternType::TraitInfo::Parameter>& params = traitType->traitInfo->parameters;
+    for (size_t i = 0; i < ref.args.size && i < params.size(); ++i)
+    {
+        AstExpr* arg = ref.args.data[i];
+        while (AstExprGroup* group = arg->as<AstExprGroup>())
+            arg = group->expr;
+
+        AstExprLocal* local = arg->as<AstExprLocal>();
+        if (local && local->local == param)
+            given.push_back(&params[i]);
+    }
+
+    return given;
+}
+
+bool traitDefaultReplacesNil(const TypeFun& traitFun, const AstClassTraitRef& ref, const AstLocal* param)
+{
+    for (const ExternType::TraitInfo::Parameter* given : traitParametersGiven(traitFun, ref, param))
+    {
+        if (given->hasDefault && given->name == param->name.value)
+            return true;
+    }
+
+    return false;
 }
 
 std::optional<TypeFun> Scope::lookupImportedType(const Name& moduleAlias, const Name& name) const
