@@ -7060,7 +7060,7 @@ Reasonings TypeChecker2::explainReasonings(TypePackId subTp, TypePackId superTp,
 // Luwu: the message for an optional value used where its `none` isn't allowed
 static std::string mayBeNoneMessage(TypeId valueTy)
 {
-    return "this '" + toString(valueTy) + "' value is optional and may be 'None', use an if condition to check";
+    return "this '" + toString(valueTy) + "' value may be 'None', use an if condition to check";
 }
 
 // True when the *only* reason `subTy` fails to be a subtype of `superTy` is that `subTy` is (or contains, as a
