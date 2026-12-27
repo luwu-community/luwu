@@ -48,7 +48,7 @@ local function check(back)
     assert(typeof(back.v) == "vec" and #back.v == 3 and back.v:at(3) == 3)
     assert(typeof(back.d) == "vecdeque" and back.d:at(1) == "x")
     assert(typeof(back.e) == "vec" and #back.e == 0)
-    expectfail("typed", "expected 'value' to be a number", back.v.push, back.v, "x")
+    expectfail("typed", "argument 'value' must be a number", back.v.push, back.v, "x")
     -- the empty Vec has no element type yet, so its first value gives it one
     back.e:push("x")
     assert(typeof(back.m) == "orderedmap" and #back.m == 2)
