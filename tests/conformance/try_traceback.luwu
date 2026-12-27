@@ -1,0 +1,102 @@
+--!strict
+-- Luwu try expressions: an `Err` saves the frames that raised its error, and writes `module` and `traceback` from them
+-- when they're first read
+
+--- Raises an error `depth` calls down. The varargs keep it from being inlined because an inlined call has no frame.
+const function boom(depth: number, ...: unknown): number
+    if depth == 0 then
+        error("boom")
+    end
+    return boom(depth - 1) + 1
+end
+
+const function caught(depth: number, ...: unknown)
+    const result = try boom(depth)
+    return result
+end
+
+const function lines_of(result: unknown): { string }
+    assert(class.isinstance(result, Err))
+    return string.split(assert(result.traceback), "\n")
+end
+
+-- the frames are read after their functions returned and other errors were raised
+do
+    const first = caught(1)
+    const second = caught(3)
+    collectgarbage("collect")
+
+    assert(class.isinstance(first, Err) and string.find(assert(first.module), "try_traceback", 1, true))
+    const first_lines = lines_of(first)
+    const second_lines = lines_of(second)
+    assert(#first_lines == 4 and #second_lines == 6)
+    assert(first_lines[1] == "[C] function error")
+    assert(first_lines[2] == `{first.module}:8 function boom`)
+    assert(first_lines[3] == `{first.module}:10 function boom`)
+    assert(first_lines[4] == `{first.module}:14 function caught`)
+end
+
+-- each read gives the same text
+do
+    const result = caught(2)
+    assert(class.isinstance(result, Err))
+    assert(result.traceback == result.traceback and result.module == result.module)
+    assert(result.line == 8)
+end
+
+-- the traceback of a deep stack names the first 10 frames and the last 10
+do
+    const lines = lines_of(caught(40))
+    assert(#lines == 21)
+    assert(lines[11] == "... (+23 frames)")
+    assert(string.find(lines[21], "function caught", 1, true))
+end
+
+-- 20 frames are all shown, and 21 skip one
+do
+    assert(#lines_of(caught(17)) == 20)
+    const lines = lines_of(caught(18))
+    assert(#lines == 21 and lines[11] == "... (+1 frames)")
+end
+
+-- the saved frames keep a function alive that nothing else refers to
+do
+    const function make(): () -> number
+        return function()
+            error("dropped")
+        end
+    end
+    -- allow(comprehension): this branch doesn't have table comprehensions
+    const results = {}
+    for i = 1, 200 do
+        const raise = make()
+        results[i] = try raise()
+    end
+    collectgarbage("collect")
+    for _, result in results do
+        assert(string.find(lines_of(result)[2], "try_traceback", 1, true))
+    end
+end
+
+-- an error raised inside a coroutine
+do
+    const thread = coroutine.create(function()
+        const result = try boom(0)
+        coroutine.yield(result)
+    end)
+    const _, result = coroutine.resume(thread)
+    coroutine.close(thread)
+    collectgarbage("collect")
+    assert(#lines_of(result) == 3)
+end
+
+-- a dynamic read and `tostring` write the text too
+do
+    const result = caught(0)
+    const name: string = if #tostring(1) == 1 then "traceback" else "module"
+    -- allow(cast): only a name the compiler can't see takes the dynamic read this tests
+    assert(type((result :: { [string]: unknown })[name]) == "string")
+    assert(string.find(tostring(caught(0)), "\n[C] function error", 1, true))
+end
+
+return "OK"
