@@ -6863,6 +6863,22 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprTable* expr, 
     return Inference{ty};
 }
 
+TypeId ConstraintGenerator::withTraitMembers(TypeId type, TypeId traitSelf, TypeId traitType)
+{
+    if (follow(type) == traitSelf)
+        return arena->addType(IntersectionType{{traitSelf, traitType}});
+
+    const UnionType* options = get<UnionType>(follow(type));
+    if (!options)
+        return type;
+
+    std::vector<TypeId> parts;
+    for (TypeId option : options->options)
+        parts.push_back(follow(option) == traitSelf ? arena->addType(IntersectionType{{traitSelf, traitType}}) : option);
+
+    return arena->addType(UnionType{std::move(parts)});
+}
+
 ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignature(
     const ScopePtr& parent,
     ClassDeclRecord* enclosingClass,
@@ -7147,7 +7163,7 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
 
         DefId def = dfg->getDef(local);
         signatureScope->lvalueTypes[def] = argTy;
-        updateRValueRefinements(signatureScope, def, argTy);
+        updateRValueRefinements(signatureScope, def, traitSelf ? withTraitMembers(argTy, traitSelf, enclosingClass->ty) : argTy);
     }
 
     TypePackId varargPack = nullptr;
