@@ -455,6 +455,8 @@ private:
     bool initializeFuel();
     void clearFuel();
     void consumeFuel();
+    // Uses fuel for comparing a new member of a union with each of its `members`
+    void consumeFuelForMember(const NormalizedExternType& members);
 
     friend struct FuelInitializer;
 };
