@@ -2493,9 +2493,10 @@ AstArray<AstLocal*> Parser::pushLoopLocals(
             GlobSource source;
             source.inLoop = true;
             source.prefix = "item";
-            if (values.size() == 1)
+            bool hasTable = writesTable(Location(values.front()->location, values.back()->location));
+            if (values.size() == 1 && !hasTable)
                 source.loopValue = quotableSource(values[0]->location, kGlobSubjectLimit);
-            describeGlobs(*pattern, source, header);
+            describeGlobs(*pattern, source, hasTable ? std::nullopt : std::optional<Location>(header));
         }
     }
 
@@ -4845,6 +4846,12 @@ std::string Parser::quotableSource(const Location& location, size_t limit) const
     return quotable ? source : "";
 }
 
+// Whether the code at `location` writes out a table. An error that quotes one is hard to read.
+bool Parser::writesTable(const Location& location) const
+{
+    return sourceAt(location).find('{') != std::string::npos;
+}
+
 // The destructured value as written. `readFurther` puts parentheses around one that `.key` can't follow, like a table.
 std::string Parser::subjectSource(AstExpr* value, bool readFurther) const
 {
@@ -4896,14 +4903,16 @@ std::string Parser::prefixFromValue(AstExpr* value) const
 void Parser::describeDeclaredGlobs(const AstDestructurePattern& pattern, AstExpr* value, const Location& declaration)
 {
     GlobSource source;
-    source.subject = subjectSource(value, /* readFurther= */ pattern.fields.size != 0);
+    bool hasTable = writesTable(value->location);
+    if (!hasTable)
+        source.subject = subjectSource(value, /* readFurther= */ pattern.fields.size != 0);
     source.prefix = prefixFromValue(value);
-    describeGlobs(pattern, source, declaration);
+    describeGlobs(pattern, source, hasTable ? std::nullopt : std::optional<Location>(declaration));
 }
 
 // Fills in what the error of every `.{ * }` in `pattern` quotes. `source` describes the value `pattern` destructures.
-// `declaration` is the code the error writes again with the pattern filled in.
-void Parser::describeGlobs(const AstDestructurePattern& pattern, const GlobSource& source, const Location& declaration)
+// `declaration` is the code the error writes again with the pattern filled in. Without one, the error writes only the pattern.
+void Parser::describeGlobs(const AstDestructurePattern& pattern, const GlobSource& source, std::optional<Location> declaration)
 {
     GlobSource place = source;
     if (pattern.local->name != nameDestructured)
@@ -4911,11 +4920,10 @@ void Parser::describeGlobs(const AstDestructurePattern& pattern, const GlobSourc
 
     if (pattern.glob)
     {
-        bool quotable = !quotableSource(declaration, kGlobDeclarationLimit).empty();
-        if (quotable)
+        if (declaration && !quotableSource(*declaration, kGlobDeclarationLimit).empty())
         {
-            place.before = sourceAt(Location(declaration.begin, pattern.location->begin));
-            place.after = sourceAt(Location(pattern.location->end, declaration.end));
+            place.before = sourceAt(Location(declaration->begin, pattern.location->begin));
+            place.after = sourceAt(Location(pattern.location->end, declaration->end));
         }
         pattern.glob->source = copy(encodeGlobSource(place));
         return;

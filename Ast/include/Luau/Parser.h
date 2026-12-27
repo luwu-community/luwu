@@ -344,9 +344,10 @@ private:
 
     // Luwu Destructuring (rfcs/destructuring.md): what the error for a `.{ * }` quotes from the source
     std::string quotableSource(const Location& location, size_t limit) const;
+    bool writesTable(const Location& location) const;
     std::string subjectSource(AstExpr* value, bool readFurther) const;
     std::string prefixFromValue(AstExpr* value) const;
-    void describeGlobs(const AstDestructurePattern& pattern, const GlobSource& source, const Location& declaration);
+    void describeGlobs(const AstDestructurePattern& pattern, const GlobSource& source, std::optional<Location> declaration);
     void describeDeclaredGlobs(const AstDestructurePattern& pattern, AstExpr* value, const Location& declaration);
     void useCamelCaseInGlobs(AstStatBlock* root);
 
