@@ -1,0 +1,6 @@
+-- an exported table whose contents another module changes, read through a function of this module
+export config = { mode = "fast" }
+
+export function get_mode()
+    return config.mode
+end
