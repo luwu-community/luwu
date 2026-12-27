@@ -636,6 +636,16 @@ do
     assert(fn == nil or type(fn) == "function")
 end
 
+-- `Error` and its enum print by name, and nothing outside `Error.Blame` can be one of its variants
+do
+    assert(tostring(Error) == "builtin trait Error")
+    assert(tostring(Error.Blame) == "builtin enum Error.Blame")
+    -- the enum is passed in, so only the runtime knows what it is
+    const declare_excuse = assert(loadstring("local blame = ... class Excuse implements blame end"))
+    const ok, message = pcall(declare_excuse, Error.Blame)
+    assert(not ok and string.find(tostring(message), "class 'Excuse' can't implement enum 'Blame'", 1, true))
+end
+
 -- Every error starts with its variant's blame. `failure`, `misuse`, and `defect` change it and give back the same error.
 do
     local missing = Error.NotFound("a.txt")
