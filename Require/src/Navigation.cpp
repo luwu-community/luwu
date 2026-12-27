@@ -132,7 +132,13 @@ std::optional<std::string> RuntimeNavigationContext::getAlias(const std::string&
 
 std::optional<std::string> RuntimeNavigationContext::getConfig() const
 {
-    return getStringFromCWriter(config->get_config, initalFileBufferSize);
+    std::optional<std::string> contents = getStringFromCWriter(config->get_config, initalFileBufferSize);
+
+    // Luwu Serialization (rfcs/serialization.md): writers count the null terminator in `size_out`. Upstream's config
+    // parser, the Luau lexer, stopped at it; the JSONC reader would read it as text after the value.
+    if (contents && !contents->empty() && contents->back() == '\0')
+        contents->pop_back();
+    return contents;
 }
 
 std::optional<std::string> RuntimeNavigationContext::getStringFromCWriter(
