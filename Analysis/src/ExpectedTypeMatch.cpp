@@ -10,7 +10,11 @@
 #include "Luau/TypeUtils.h"
 
 #include <algorithm>
+#include <limits>
+#include <map>
 #include <set>
+#include <tuple>
+#include <utility>
 
 namespace Luau
 {
@@ -48,12 +52,21 @@ using Choices = std::vector<TypeArgumentChoice>;
 
 const size_t kMaxChoices = 16;
 
+// How many pairs of types one match looks into. Past that, the rest of the types may match and give no type arguments.
+const size_t kMaxVisits = 10000;
+
 struct Matcher
 {
     NotNull<TypeArena> arena;
     DenseHashSet<const void*> ownGenerics{nullptr};
     std::vector<TypeId> pending;
-    std::set<std::pair<TypeId, TypeId>> active;
+    // The pairs being matched and how many pairs are around each
+    std::map<std::pair<TypeId, TypeId>, size_t> active;
+    // The results that don't depend on which pairs were active
+    std::map<std::tuple<TypeId, TypeId, bool>, Choices> finished;
+    // The outermost active pair that the pair being matched ran into again
+    size_t outermostRepeat = std::numeric_limits<size_t>::max();
+    size_t visits = 0;
 
     template<typename TID>
     static bool assign(std::vector<std::pair<TID, TID>>& assigned, TID generic, TID argument)
@@ -132,10 +145,32 @@ struct Matcher
         }
 
         const std::pair<TypeId, TypeId> pair{returned, expected};
-        if (!active.insert(pair).second)
+        if (const auto repeated = active.find(pair); repeated != active.end())
+        {
+            outermostRepeat = std::min(outermostRepeat, repeated->second);
             return {{}};
+        }
+
+        const std::tuple<TypeId, TypeId, bool> key{returned, expected, invariant};
+        if (const auto known = finished.find(key); known != finished.end())
+            return known->second;
+
+        if (++visits > kMaxVisits)
+            return {{}};
+
+        const size_t depth = active.size();
+        const size_t repeatAround = std::exchange(outermostRepeat, std::numeric_limits<size_t>::max());
+        active.emplace(pair, depth);
         Choices result = matchStructure(returned, expected, invariant);
         active.erase(pair);
+
+        // A recursive type's inner pairs stop at the pairs around them. Another path can give them another result.
+        if (outermostRepeat >= depth)
+        {
+            outermostRepeat = std::numeric_limits<size_t>::max();
+            finished.emplace(key, result);
+        }
+        outermostRepeat = std::min(outermostRepeat, repeatAround);
         return result;
     }
 
