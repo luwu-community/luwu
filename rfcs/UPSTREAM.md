@@ -152,7 +152,7 @@ Rows without notes are marked `**Status**: Implemented` in luau-lang/rfcs as of 
 | [Type ascriptions](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-type-ascription.md) | 2021-05-03 | |
 | [Typed variadics](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-typed-variadics.md) | 2021-05-03 | |
 
-## Backported from upstream (60)
+## Backported from upstream (62)
 
 Upstream changes from after 0.730 that Luwu ported ahead of a sync, mostly performance fixes with no RFC. "Luwu FFlag" is
 the flag that gates the port here: upstream's name where it was kept, or none where the port is always on. Ports Luwu
@@ -212,6 +212,7 @@ runs without a flag still name upstream's flag, so a later sync can find what it
 | Error hook runs before error functions | 0.751 | `LuauProtectedErrorBeforeHandler` | none | An error raised by a host's `debugprotectederror` callback escaped `pcall` and coroutine error handling and could abort the process. |
 | `lua_encodepointer` with SipHash | 0.735 | `LuauNewPointerEncode` | none | `tostring` shows a function or table by a number that `lua_encodepointer` makes from its address once a host sets a key. The old linear formula let a script work out the key and real heap addresses. |
 | Salted string interning table | 0.746 | `LuauSaltedInterningTable` | none | Once a host calls `lua_setpointerencodekey`, the VM picks string table buckets with a salt made from the key. A script could otherwise craft strings that all land in one bucket and slow down string creation. |
+| Recursive type aliases in the compiler | 0.736 | `LuauCompileRecursiveAliases` | none | The compiler follows type aliases to work out a parameter's type for bytecode. An alias that named itself twice, like `type t = (t) \| (t)`, made it recurse until the native stack overflowed. Unlike upstream, Luwu resolves each alias once per annotation. It also stops 1000 levels deep. Long chains of aliases could otherwise take exponential time or overflow the stack. |
 | Runtime inlining keeps each function's globals | 0.736 | none | none | A library function inlined into another module's function read its globals from that module's environment after 32 calls. Functions that read globals are now inlined only between functions that share an environment. |
 | Register reuse after runtime inlining | 0.743 | `LuauBytecodeSlotAlloc` | `LuauBytecodeSlotAlloc` | An inlined body copied its arguments and results through extra registers. The pass gives values new registers within a block and drops the copies. |
 | Constant folding in bytecode graphs keeps operand order | 0.732 to 0.751 | none | none | Folding `0 - x` and `1 / x` replaced both with `x`. Folding also left unreachable blocks and loops in the graph. |
@@ -219,3 +220,5 @@ runs without a flag still name upstream's flag, so a later sync can find what it
 | Long jumps in bytecode graphs | 0.751 | `LuauBytecodeLongJumpParse` | none | A jump past 32767 instructions uses a trampoline. The graph parser misread trampolines when it rebuilt a function for runtime inlining. |
 | Printer for bytecode graphs | 0.736 | none | none | `toString` and `dump` in `Luau/BytecodeDump.h` print a graph's blocks, edges, phis, and feedback slots. |
 | A64 far constants and branches | 0.732 | `LuauCodegenA64FarRefs` | none | A64 native code reaches a constant over 1 MiB away with `adrp` and `add`, and a placed label too far for a conditional branch through an unconditional one. Modules that large failed to compile natively. Luwu also grows the code buffer after the `adrp`, which upstream doesn't. |
+| Concatenation operands at the top of the stack | 0.733 | `LuauCompileConcatTargetTop` | none | Compiled each operand of `..` and `..=` with every register above it free, as call arguments already are. Calls inside a concatenation need fewer moves and registers that way. |
+| Loops without iterations compile to nothing | 0.738 | `LuauCompileLoopUnrollZero` | none | Compiled a numeric `for` loop whose constant bounds give no iterations to nothing at optimization level 2. The cost model counts such a loop as free, but one that couldn't be unrolled was still compiled. An enclosing loop that was unrolled then repeated its whole body in the bytecode. |

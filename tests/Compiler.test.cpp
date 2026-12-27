@@ -524,12 +524,33 @@ RETURN R3 1
 
     CHECK_EQ("\n" + compileFunction0("local a, b, c = ...; return (a .. b) .. c"), R"(
 GETVARARGS R0 3
-MOVE R6 R0
-MOVE R7 R1
-CONCAT R4 R6 R7
+MOVE R5 R0
+MOVE R6 R1
+CONCAT R4 R5 R6
 MOVE R5 R2
 CONCAT R3 R4 R5
 RETURN R3 1
+)");
+}
+
+TEST_CASE("ConcatTopRegisterUse")
+{
+    // a call that is an operand runs in the operand's register without extra moves
+    CHECK_EQ("\n" + compileFunction0("local a, b = ...; return '{a=' .. tostring(a) .. ' b=' .. tostring(b) .. '}'"), R"(
+GETVARARGS R0 2
+LOADK R3 K0 ['{a=']
+FASTCALL1 63 R0 L0
+MOVE R5 R0
+GETIMPORT R4 2 [tostring]
+CALL R4 1 1
+L0: LOADK R5 K3 [' b=']
+FASTCALL1 63 R1 L1
+MOVE R7 R1
+GETIMPORT R6 2 [tostring]
+CALL R6 1 1
+L1: LOADK R7 K4 ['}']
+CONCAT R2 R3 R7
+RETURN R2 1
 )");
 }
 
@@ -7374,6 +7395,58 @@ L3: RETURN R0 1
     );
 }
 
+TEST_CASE("LoopUnrollEmpty")
+{
+    // the cost model counts a loop that never runs as free, even when its body stops it from being unrolled
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local t = {}
+
+for i=1,24 do
+    for j=1,0 do
+        j = ...
+        for k=1,8 do
+            t[k] = i * j * k
+        end
+    end
+end
+
+return t
+)",
+                   0,
+                   2
+               ),
+        R"(
+NEWTABLE R0 0 8
+RETURN R0 1
+)"
+    );
+
+    CHECK_EQ(
+        compileWithRemarks(R"(
+local t = {}
+
+for i=1,0 do
+    t[i] = ...
+end
+
+return t
+)"),
+        R"(
+-- remark: allocation: table hash 0
+local t = {}
+
+-- remark: loop unroll succeeded: empty loop
+for i=1,0 do
+    t[i] = ...
+end
+
+return t
+)"
+    );
+}
+
 TEST_CASE("LoopUnrollMutable")
 {
     // can't unroll loops that mutate iteration variable
@@ -11428,6 +11501,68 @@ end
         R"(
 0: function(number, table, userdata, number, any)
 1: function(number, any)
+)"
+    );
+}
+
+TEST_CASE("TypeAliasSelfReference")
+{
+    // both uses of t inside its definition have to end the search
+    CHECK_EQ(
+        "\n" + compileTypeTable(R"(
+type t = (t) | (t)
+type a = b | b
+type b = a | a
+
+function myfunc(f1: t, f2: a, f3: number)
+end
+)"),
+        R"(
+0: function(any, any, number)
+)"
+    );
+}
+
+TEST_CASE("TypeAliasUsedTwice")
+{
+    CHECK_EQ(
+        "\n" + compileTypeTable(R"(
+type Id = number
+type Pair = Id | Id
+type Maybe = Id | nil
+
+function myfunc(f1: Pair, f2: Maybe, f3: Pair | Id)
+end
+)"),
+        R"(
+0: function(number, number?, number)
+)"
+    );
+}
+
+TEST_CASE("TypeAliasChain")
+{
+    // resolving an alias again at each use would take 2^64 steps
+    std::string doubling = "type a0 = number\n";
+    for (int i = 1; i <= 64; ++i)
+        doubling += "type a" + std::to_string(i) + " = a" + std::to_string(i - 1) + " | a" + std::to_string(i - 1) + "\n";
+
+    CHECK_EQ(
+        "\n" + compileTypeTable((doubling + "function myfunc(f: a64)\nend\n").c_str()),
+        R"(
+0: function(number)
+)"
+    );
+
+    // a chain this long would overflow the native stack
+    std::string chain = "type a0 = number\n";
+    for (int i = 1; i <= 200000; ++i)
+        chain += "type a" + std::to_string(i) + " = a" + std::to_string(i - 1) + "\n";
+
+    CHECK_EQ(
+        "\n" + compileTypeTable((chain + "function myfunc(f1: a200000, f2: a10)\nend\n").c_str()),
+        R"(
+0: function(any, number)
 )"
     );
 }
