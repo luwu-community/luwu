@@ -643,6 +643,7 @@ private:
     bool startsClassMember();
     bool nextLineStartsStatement(bool (*cantContinue)(const Lexeme& afterName));
     bool statementReportedError();
+    bool startsUnexportableStatement();
     AstExpr* unfinishedIfElseExpr(
         const Location& start,
         AstExpr* condition,
