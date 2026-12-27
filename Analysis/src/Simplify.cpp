@@ -69,6 +69,7 @@ struct TypeSimplifier
     std::optional<TypeId> intersectOne(TypeId target, TypeId discriminant) const;
 
     std::optional<TypeId> subtractOne(TypeId target, TypeId discriminant) const;
+    std::optional<TypeId> subtractFromEnum(TypeId target, TypeId discriminant, Relation relation) const;
 
     std::optional<Property> intersectProperty(const Property& target, const Property& discriminant, DenseHashSet<TypeId>& seen) const;
 
@@ -1821,7 +1822,8 @@ std::optional<TypeId> TypeSimplifier::subtractOne(TypeId target, TypeId discrimi
     if (auto nt = get<NegationType>(discriminant))
         return intersectOne(target, nt->ty);
 
-    switch (relate(target, discriminant))
+    Relation relation = relate(target, discriminant);
+    switch (relation)
     {
     case Relation::Disjoint: // A v B is empty => A - B is equivalent to A
         return target;
@@ -1831,8 +1833,29 @@ std::optional<TypeId> TypeSimplifier::subtractOne(TypeId target, TypeId discrimi
     case Relation::Superset:
     case Relation::Intersects:
     default:
-        return std::nullopt;
+        return subtractFromEnum(target, discriminant, relation);
     }
+}
+
+// Luwu Enums (rfcs/nested-declarations.md): an enum without some of its objects is the union of what's left of each variant.
+// `Shape & ~Circle` is `Square | Triangle`. Gives nullopt when `target` isn't an enum or no variant is ruled out.
+std::optional<TypeId> TypeSimplifier::subtractFromEnum(TypeId target, TypeId discriminant, Relation relation) const
+{
+    const std::vector<TypeId>* variants = enumVariants(target);
+    if (!variants)
+        return std::nullopt;
+
+    // A subtype of the enum is a variant or implements a variant trait. The enum is split even when that trait stays.
+    bool narrows = relation == Relation::Superset;
+    UnionBuilder rest{arena, builtinTypes};
+    for (TypeId variant : *variants)
+    {
+        std::optional<TypeId> left = subtractOne(variant, discriminant);
+        narrows |= left && is<NeverType>(follow(*left));
+        rest.add(left ? *left : arena->addType(IntersectionType{{variant, mkNegation(discriminant)}}));
+    }
+
+    return narrows ? std::optional<TypeId>{rest.build()} : std::nullopt;
 }
 
 std::optional<Property> TypeSimplifier::intersectProperty(const Property& target, const Property& discriminant, DenseHashSet<TypeId>& seen) const
