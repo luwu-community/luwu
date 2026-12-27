@@ -1320,6 +1320,12 @@ static int varianttostring(lua_State* L)
 
     TValue flat[LUWU_ERROR_MAXFIELDS];
     flattenvariant(L, variant, object, flat);
+
+    // A value's `__tostring` can clear the context and collect what `flat` still points to
+    luaL_checkstack(L, LUWU_ERROR_MAXFIELDS + LUA_MINSTACK, "error message");
+    for (int i = 0; i < LUWU_ERROR_MAXFIELDS; i++)
+        luaA_pushvalue(L, &flat[i]);
+
     VariantFields fields = {flat, LUWU_ERROR_MAXFIELDS, 0, NULL};
     luaL_Strbuf b;
     luaL_buffinit(L, &b);
