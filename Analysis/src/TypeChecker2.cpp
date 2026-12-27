@@ -1037,7 +1037,7 @@ static std::optional<std::string> explainReturnCountMismatch(TypePackId givenTp,
 
         return message + "the value 'nil'.\n"
                          "Consider changing this to a bare 'return', or if you want to return a value annotate the function's "
-                         "return type as optional (a type followed by '?').";
+                         "return type with a type followed by '?'.";
     }
 
     if (!returnsOnlyNil(wantedTp))
@@ -5618,13 +5618,13 @@ static ReadWriteExplanation wordReadWriteMismatch(const ReadWriteMismatch& misma
         else
         {
             // "passed" is right for an argument; an assignment or a return is merely a use.
-            const std::string verb = mismatch.isArgument ? "passed" : "used";
+            const std::string verb = mismatch.isArgument ? "Passing" : "Using";
             if (isProperty)
-                message = "Property " + property + " is non-optional, so this cannot be " + verb +
-                          " where it is allowed to be optional; doing so would allow 'nil' to be written into it.";
+                message = "Property " + property + " can't be nil. " + verb + " this where " + property +
+                          " may be nil would allow 'nil' to be written into it.";
             else
-                message = "This " + noun + " with non-optional " + plural + " cannot be " + verb + " where optional " + plural +
-                          " are allowed; doing so would allow 'nil' to be written into it.";
+                message = "The " + plural + " of this " + noun + " can't be nil. " + verb + " it where nil " + plural +
+                          " are allowed would let 'nil' be written into it.";
         }
 
         helpifier.appendTo(
@@ -5920,7 +5920,7 @@ void TypeChecker2::explainError(
     if (isUncheckedNoneMismatch(subTy, superTy, result, builtinTypes, subtyping->arena))
     {
         reportError(
-            GenericError{"this '" + toString(superTy) + "' value is optional and may be 'none', use an if condition to check"},
+            GenericError{"this '" + toString(superTy) + "' value may be 'none', use an if condition to check"},
             location
         );
         return;
