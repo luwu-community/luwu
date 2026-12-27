@@ -151,10 +151,10 @@ do
     assert(#options == 4 and options:at(1) == none and options:at(2):get() == 1 and options:at(4):get() == none)
     raises(function()
         options:push(Ok(1))
-    end, "Vec:push: expected 'value' to be an option, but got Ok(1)")
+    end, "'Vec:push': argument 'value' must be an option, got Ok(1)")
     raises(function()
         options:push(nil)
-    end, "Vec:push: expected 'value' to be an option, but got nil")
+    end, "'Vec:push': argument 'value' must be an option, got nil")
 
     const results = collections.VecDeque()
     results:pushback(Ok(1))
@@ -162,13 +162,13 @@ do
     assert(results:front():err() == "no" and results:back():ok() == 1)
     raises(function()
         results:pushback(none)
-    end, "VecDeque:pushback: expected 'value' to be a result, but got nothing")
+    end, "'VecDeque:pushback': argument 'value' must be a result, got None")
 
     const pairs = collections.VecDeque()
     pairs:pushback(bundle.pack(1, 2))
     raises(function()
         pairs:pushback(Some(1))
-    end, "VecDeque:pushback: expected 'value' to be a bundle of 2 values, but got Some(1)")
+    end, "'VecDeque:pushback': argument 'value' must be a bundle of 2 values, got Some(1)")
 end
 
 -- a container method that only takes some element types raises `Error.InvalidType` about `self`
@@ -177,15 +177,15 @@ do
     const result = try tables:concat()
     const e = result.error
     assert(class.isinstance(e, Error.InvalidType) and e.expected == "Vec of strings or numbers")
-    assert(e.context.operation == "Vec:concat" and e.context.subject == "self" and e.context.value == tables)
-    assert(tostring(e) == "Vec:concat: expected 'self' to be a Vec of strings or numbers, but got a Vec of tables")
+    assert(e.context.operation == "Vec:concat" and e.context.subject == "self" and e.context.value == Some(tables))
+    assert(tostring(e) == "'Vec:concat': argument 'self' must be a Vec of strings or numbers, got a Vec of tables")
 end
 
 -- every collection error is an error variant `try` catches as an object
 do
     const numbers = collections.Vec(1, 2)
     const range = (try numbers:at(5)).error
-    assert(class.isinstance(range, Error.OutOfRange) and range.context.value == 5)
+    assert(class.isinstance(range, Error.OutOfRange) and range.context.value == Some(5))
     assert(range.context.operation == "Vec:at" and range.context.subject == "position")
 
     const mistyped = (try numbers:push("x")).error
@@ -193,7 +193,7 @@ do
 
     const map = collections.OrderedMap()
     const missing = (try map:move("k", 1)).error
-    assert(class.isinstance(missing, Error.NotFound) and missing.context.value == "k")
+    assert(class.isinstance(missing, Error.NotFound) and missing.context.value == Some("k"))
 
     const empty = (try collections.Vec():at(1)).error
     assert(class.isinstance(empty, Error.InvalidState))
@@ -218,7 +218,7 @@ do
     assert(#options == 2 and options.type:get() == Option)
     raises(function()
         options:push(Ok(1))
-    end, "Vec:push: expected 'value' to be an option, but got Ok(1)")
+    end, "'Vec:push': argument 'value' must be an option, got Ok(1)")
     const results = collections.VecDeque.from({ Ok(1), Err("no") }, Result)
     assert(#results == 2 and results.type:get() == Result)
 end

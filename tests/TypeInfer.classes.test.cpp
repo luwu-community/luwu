@@ -10219,9 +10219,11 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "error_variants_are_generic_over_their_values
         local size: Error.Context<number> = Error.Context { value = 5 }
         local divided = Error.DivisionByZero.with(size)
         local early = Error.InvalidState.with(size, "called too early")
-        size.value = 6
+        size.value = Some(6)
         local tooLarge = Error.Overflow.with(size, "u8")
         local badValue = Error.InvalidValue.with(size, "a count of bytes", "too small")
+        local wrapped = Error.Context { value = Some("meow") }
+        local field = Error.Context { subject = "port", kind = "field", value = 80 }
     )");
 
     // the second error is `short`'s, which leaves out what it expected and what it got
@@ -10241,6 +10243,19 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "error_variants_are_generic_over_their_values
     CHECK_EQ(toString(requireType("badValue")), "InvalidValue<number>");
     CHECK_EQ(toString(requireType("divided")), "DivisionByZero");
     CHECK_EQ(toString(requireType("early")), "InvalidState");
+    // the constructor wraps every value in `Some`, so a value that is an option already stays inside it
+    CHECK_EQ(toString(requireType("wrapped")), "Context<Some<string>>");
+    CHECK_EQ(toString(requireType("field")), "Context<number>");
+
+    CheckResult mistakes = check(R"(
+        --!strict
+        local size = Error.Context { value = 5 }
+        size.value = 6
+        local kind = Error.Context { kind = "Field" }
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(2, mistakes);
+    CHECK_EQ(mistakes.errors[0].location.begin.line, 3);
+    CHECK_EQ(mistakes.errors[1].location.begin.line, 4);
 }
 
 // Luwu try expressions: `try expr` is a Result of expr's type, with an unknown error
