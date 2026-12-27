@@ -305,6 +305,7 @@ const char* classExpectTargetText(AstClassExpectTarget target)
 }
 
 const char* const kConstFunctionError = "Functions in a %s are always const; remove 'const' here";
+const char* const kLocalMemberError = "Remove 'local' here: a %s's members aren't local variables";
 
 const char* const kClassModifierOrder =
     "expect, 'class to implement' or 'trait to implement', public or private, variant or associated, scoped, shared, static or own, final, "
@@ -4824,13 +4825,24 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     // second time.
     bool unterminated = false;
 
+    // `local x = 1` indented deeper than the `class` line is a member with a stray `local`. At the same indentation as the
+    // `class` line, it's the statement after a missing `end`.
+    auto isLocalMember = [&]()
+    {
+        if (lexer.current().type != Lexeme::ReservedLocal || lexer.current().location.begin.column <= start.begin.column)
+            return false;
+
+        Lexeme::Type next = lexer.lookahead().type;
+        return next == Lexeme::Name || next == Lexeme::ReservedFunction;
+    };
+
     while (!classBodyEnds())
     {
         // A class body and a statement list overlap: `const x = f()` is valid as either. So a class
         // missing its `end` swallows the statements after it, and the error shows up at whichever token
         // finally isn't a member, often many lines away. When the current token reads as a statement,
         // report the missing `end` here and hand the rest of the file back to the enclosing block.
-        if (!startsQualifiedField() && classBodyLooksLikeStatement(start))
+        if (!isLocalMember() && !startsQualifiedField() && classBodyLooksLikeStatement(start))
         {
             if (!reportDedentedClassEnd(start, kind, classKeywordLocation))
                 report(
@@ -4889,6 +4901,13 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             return inheritPattern ? classInheritPatternText(*inheritPattern) : toString(placement);
         };
 
+        // `private local x`
+        auto localFollows = [&]()
+        {
+            const Lexeme& next = lexer.lookahead();
+            return next.type == Lexeme::ReservedLocal && next.location.begin.line == lexer.current().location.begin.line;
+        };
+
         // An access specifier, like any modifier, only counts as one when a member follows it. `public: number` is a
         // member *named* `public`. The RFC disallows that name, and reporting it is clearer than reporting a missing
         // field name (rfcs/classes). An attribute can only introduce a method, so it counts as a member following the
@@ -4896,15 +4915,25 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         auto modifierIntroducesMember = [&]()
         {
             Lexeme::Type next = lexer.lookahead().type;
-            return next == Lexeme::Name || next == Lexeme::ReservedFunction || next == Lexeme::Attribute || next == Lexeme::AttributeOpen;
+            return next == Lexeme::Name || next == Lexeme::ReservedFunction || next == Lexeme::Attribute || next == Lexeme::AttributeOpen ||
+                   localFollows();
         };
 
         std::vector<WrittenClassModifier> written;
         // set when a modifier is still being typed, which ends the member there
         bool abandonedMember = false;
 
-        while (lexer.current().type == Lexeme::Name)
+        while (lexer.current().type == Lexeme::Name || isLocalMember())
         {
+            if (lexer.current().type == Lexeme::ReservedLocal)
+            {
+                const Location stray = lexer.current().location;
+                report(stray, kLocalMemberError, kind);
+                addEditToReported(stray, stray, "");
+                nextLexeme();
+                continue;
+            }
+
             AstName word(lexer.current().name);
             Location location = lexer.current().location;
             bool memberFollows = modifierIntroducesMember();
@@ -5103,7 +5132,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             }
 
             // The remaining modifiers can't be followed by an attribute
-            bool nameOrFunctionFollows = lexer.lookahead().type == Lexeme::Name || lexer.lookahead().type == Lexeme::ReservedFunction;
+            bool nameOrFunctionFollows =
+                lexer.lookahead().type == Lexeme::Name || lexer.lookahead().type == Lexeme::ReservedFunction || localFollows();
             if (!nameOrFunctionFollows)
                 break;
 
