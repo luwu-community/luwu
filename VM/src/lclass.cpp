@@ -4570,8 +4570,8 @@ static bool luaR_isnativevaluemetamethod(const luaR_NativeMember& member)
     return hasfunction && special && special->onValues && luaR_isclassonly(member.flags);
 }
 
-// A builtin class's member's bits as the class keeps them: its placement is the default when it gives none, a field on
-// each object and a function as a method (luaR_NativeMember). A trait's function also reaches the tags that implement it.
+// The LBC_CLASSMEMBER_* bits of a member of a builtin class or trait. A member that names no placement gets the default
+// one: each object holds a field, and a function is a method. A trait's method also reaches the tags that implement it.
 static uint32_t luaR_nativememberflags(const luaR_NativeMember& member, bool istrait)
 {
     bool isfield = !member.method && !member.isfunction;
