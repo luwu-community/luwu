@@ -50,6 +50,39 @@ static LuauBytecodeType getPrimitiveType(AstName name)
         return LBC_TYPE_INVALID;
 }
 
+// getType gives a type nested deeper than this type any. The parser limits how deep one type nests, but each alias in a
+// chain adds more levels, and a long chain would overflow the native stack.
+static constexpr unsigned kMaxTypeDepth = 1000;
+
+// The aliases that getType has reached from one annotation.
+struct SeenAliases
+{
+    // Each alias's type. An alias has type any until it's resolved, to end the search when it names itself.
+    // Finished aliases stay here, unlike upstream: resolving A twice for `type B = A | A` would make a chain of such
+    // aliases take exponential time.
+    DenseHashMap<AstName, LuauBytecodeType> types{AstName()};
+    unsigned depth = 0;
+};
+
+struct TypeDepthScope
+{
+    explicit TypeDepthScope(SeenAliases& seenAliases)
+        : seenAliases(seenAliases)
+    {
+        seenAliases.depth++;
+    }
+
+    ~TypeDepthScope()
+    {
+        seenAliases.depth--;
+    }
+
+    TypeDepthScope(const TypeDepthScope&) = delete;
+    TypeDepthScope& operator=(const TypeDepthScope&) = delete;
+
+    SeenAliases& seenAliases;
+};
+
 static LuauBytecodeType getType(
     const AstType* ty,
     const AstArray<AstGenericType*>& generics,
@@ -57,11 +90,16 @@ static LuauBytecodeType getType(
     const char* hostVectorType,
     const DenseHashMap<AstName, uint8_t>& userdataTypes,
     BytecodeBuilder& bytecode,
-    DenseHashSet<AstName>& seenAliases,
+    SeenAliases& seenAliases,
     const DenseHashSet<AstName>& classNames,
     const DenseHashSet<AstName>& classGenerics
 )
 {
+    TypeDepthScope depthScope(seenAliases);
+
+    if (seenAliases.depth > kMaxTypeDepth)
+        return LBC_TYPE_ANY;
+
     if (const AstTypeReference* ref = ty->as<AstTypeReference>())
     {
         if (ref->prefix)
@@ -69,16 +107,14 @@ static LuauBytecodeType getType(
 
         if (AstStatTypeAlias* const* alias = typeAliases.find(ref->name); alias && *alias)
         {
-            if (seenAliases.contains((*alias)->name))
-            {
-                seenAliases.clear();
-                return LBC_TYPE_ANY;
-            }
-            else
-            {
-                seenAliases.insert(ref->name);
-                return getType((*alias)->type, (*alias)->generics, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, classNames, classGenerics);
-            }
+            if (const LuauBytecodeType* seen = seenAliases.types.find(ref->name))
+                return *seen;
+
+            seenAliases.types[ref->name] = LBC_TYPE_ANY;
+            LuauBytecodeType type =
+                getType((*alias)->type, (*alias)->generics, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, classNames, classGenerics);
+            seenAliases.types[ref->name] = type;
+            return type;
         }
 
         // Luwu Classes (rfcs/classes): a generic of the enclosing class (`T` in `class List<T>`) is as
@@ -208,7 +244,7 @@ static std::string getFunctionType(
         }
         else
         {
-            DenseHashSet<AstName> seenAliases{AstName()};
+            SeenAliases seenAliases;
             ty = arg->annotation
                      ? getType(arg->annotation, func->generics, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, classNames, classGenerics)
                      : LBC_TYPE_ANY;
@@ -371,7 +407,7 @@ struct TypeMapVisitor : AstVisitor
 
         resolvedExprs[expr] = ty;
 
-        DenseHashSet<AstName> seenAliases{AstName()};
+        SeenAliases seenAliases;
         LuauBytecodeType bty = getType(ty, {}, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, classNames, classGenerics);
         exprTypes[expr] = bty;
         return bty;
@@ -383,7 +419,7 @@ struct TypeMapVisitor : AstVisitor
 
         resolvedLocals[local] = ty;
 
-        DenseHashSet<AstName> seenAliases{AstName()};
+        SeenAliases seenAliases;
         LuauBytecodeType bty = getType(ty, {}, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, classNames, classGenerics);
 
         if (bty != LBC_TYPE_ANY)
