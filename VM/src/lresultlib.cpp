@@ -1969,14 +1969,14 @@ static_assert(sizeof(kBlameNames) / sizeof(kBlameNames[0]) == LUWU_BLAME__COUNT,
 static int blametostring(lua_State* L)
 {
     luaL_checkany(L, 1);
-    if (!ttisobject(L->base))
+    const LuauClass* classdef = luaY_instanceclass(L->global, L->base);
+    if (!classdef)
         luaL_typeerror(L, 1, "Error.Blame");
-    lua_pushfstring(L, "Error.Blame.%s", getstr(objectvalue(L->base)->lclass->name));
+    lua_pushfstring(L, "Error.Blame.%s", getstr(classdef->name));
     return 1;
 }
 
 static const luaR_NativeMember kBlameMembers[] = {
-    {"__tostring", blametostring, 0},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
 
@@ -1984,10 +1984,12 @@ static const luaR_NativeMember kBlameMembers[] = {
 // object of it.
 static void addblame(lua_State* L, LuauClass* error, uint32_t nestedflags)
 {
-    luaR_NativeMember members[LUWU_BLAME__COUNT];
+    // a tag prints only its name by default. This `__tostring` gives every blame its full path.
+    luaR_NativeMember members[1 + LUWU_BLAME__COUNT];
+    members[0] = {"__tostring", blametostring, 0};
     for (int i = 0; i < LUWU_BLAME__COUNT; i++)
-        members[i] = {kBlameNames[i], NULL, nestedflags, NULL};
-    LuauClass* blame = luaR_newnativetrait(L, "Blame", members, LUWU_BLAME__COUNT);
+        members[1 + i] = {kBlameNames[i], NULL, nestedflags, NULL};
+    LuauClass* blame = luaR_newnativetrait(L, "Blame", members, 1 + LUWU_BLAME__COUNT);
 
     for (int i = 0; i < LUWU_BLAME__COUNT; i++)
     {
