@@ -1041,6 +1041,13 @@ TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireCyclicDependencyPlaceholderMetata
     assertOutputContainsAll({"true"});
 }
 
+TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireModuleWithSyntaxErrorRaises")
+{
+    std::string path = getLuauDirectory(PathType::Relative) + "/tests/require/without_config/syntax_error_requirer";
+    runProtectedRequire(path);
+    assertOutputContainsAll({"true"});
+}
+
 TEST_SUITE_END();
 
 TEST_SUITE_BEGIN("ExportValueTests");
