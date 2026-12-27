@@ -381,9 +381,18 @@ inline constexpr char kLuauForceConstraintSolvingIncomplete[] = "_luau_force_con
 // not get emplaced by constraint solving.
 inline constexpr char kLuauBlockedType[] = "_luau_blocked_type";
 
-// Luwu Enums (rfcs/nested-declarations.md): the variants of the enum `ty`, or nullptr when `ty` isn't an enum or its
-// variants aren't known
-const std::vector<TypeId>* enumVariants(TypeId ty);
+// Luwu Enums (rfcs/nested-declarations.md): the variants of the enum `ty`, or an empty list when `ty` isn't an enum or its
+// variants aren't known. The variants of `Result<number, string>` are `Ok<number>` and `Err<string>`.
+std::vector<TypeId> enumVariants(NotNull<TypeArena> arena, TypeId ty);
+
+// Luwu Enums (rfcs/nested-declarations.md): the type arguments that `ref` passes to `alias`, the type it names. The
+// `string` in `Result<number, string>.Ok` isn't one of them, since `Ok` doesn't take the enum's second parameter.
+AstArray<AstTypeOrPack> typeArgumentsFor(
+    const Scope& scope,
+    const AstTypeReference& ref,
+    const TypeFun& alias,
+    std::vector<AstTypeOrPack>& storage
+);
 
 struct UnionBuilder
 {
