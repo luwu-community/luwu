@@ -1,0 +1,88 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+print("testing private access through match patterns in inlined and constructor code")
+
+-- Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern's clauses read fields of its subject, so
+-- inlining a method into another class's code or computing a field from a constructor's parameter must not let a
+-- pattern read a private field. The Conformance test runs this file at -O2 too, where methods inline.
+
+local function raises(f, message)
+    local ok, err = pcall(f)
+    assert(not ok and string.find(err, message, 1, true), err)
+end
+
+-- a method whose pattern reads another class's private field, inlined into that class
+class Peeker()
+    public tag = "peeker"
+    public function peek(self, other)
+        if other is Keeper {secret} then
+            return secret
+        end
+        return "no match"
+    end
+end
+
+class Keeper()
+    private secret = "keeper secret"
+    public function ask(self)
+        local peeker = Peeker()
+        local r = peeker:peek(self)
+        return r
+    end
+end
+
+raises(function() return Keeper():ask() end, "'secret' is a private member of 'Keeper'")
+raises(function() return Peeker():peek(Keeper()) end, "'secret' is a private member of 'Keeper'")
+
+-- a method whose pattern reads the class's private field, inlined outside the class
+class Owner()
+    private secret = "owner secret"
+    public function peek(self, other)
+        if other is Owner {secret} then
+            return secret
+        end
+        return "no match"
+    end
+end
+
+for _ = 1, 1 do
+    local owner = Owner()
+    local r = owner:peek(owner)
+    assert(r == "owner secret")
+end
+
+-- a primary constructor's field computed with a pattern over a parameter
+class Prober(private p)
+    public leaked = if p is Holder {secret is "s3cret"} then "match" else "no"
+end
+
+class Holder()
+    private secret = "s3cret"
+    public function probe(self)
+        local prober = Prober(self)
+        return prober.leaked
+    end
+end
+
+raises(function() return Holder():probe() end, "'secret' is a private member of 'Holder'")
+raises(function() return Prober(Holder()).leaked end, "'secret' is a private member of 'Holder'")
+
+-- a trait's field computed with a pattern over a trait parameter
+trait Probe(p)
+    leaked = if p is Stash {secret is "s3cret"} then "match" else "no"
+end
+
+class Wrapper(private q) implements Probe(q)
+end
+
+class Stash()
+    private secret = "s3cret"
+    public function probe(self)
+        local wrapper = Wrapper(self)
+        return wrapper.leaked
+    end
+end
+
+raises(function() return Stash():probe() end, "'secret' is a private member of 'Stash'")
+raises(function() return Wrapper(Stash()).leaked end, "'secret' is a private member of 'Stash'")
+
+return "OK"
