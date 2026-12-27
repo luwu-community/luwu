@@ -163,6 +163,9 @@ struct CostModel
     // Whether `child` of `node` runs: a constant condition runs one branch and skips the condition
     bool ifChildRuns(AstStatIf* node, AstNode* child)
     {
+        if (node->clauses.size != 0)
+            return true;
+
         if (isConstantFalse(constants, node->condition))
             return child == node->elsebody;
 
@@ -224,6 +227,10 @@ struct CostModel
             {
                 return ReplayStep::Skip;
             }
+            else if (AstStatWhile* loop = parent->as<AstStatWhile>(); loop && node != loop->body)
+            {
+                return ReplayStep::Skip;
+            }
         }
 
         if (expressionKinds[node->classIndex])
@@ -246,6 +253,18 @@ struct CostModel
 
             if (isLoopBody(block, parent))
                 lists.push_back(Cost());
+        }
+        else if (AstStatIf* ifStat = node->as<AstStatIf>(); ifStat && ifStat->clauses.size != 0)
+        {
+            // Luwu If Local (rfcs/control-flow/if-local.md): a constant first clause doesn't decide a `when` chain. Every
+            // clause is modeled and adds a test.
+            lists.back() += ifStat->clauses.size + (ifStat->elsebody && !ifStat->elsebody->is<AstStatIf>());
+        }
+        else if (AstStatMatch* match = node->as<AstStatMatch>())
+        {
+            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a test and a jump per arm; the replay goes on
+            // to model the subject and the arms
+            lists.back() += 2 * match->arms.size;
         }
         else if (AstStatIf* ifStat = node->as<AstStatIf>())
         {
@@ -327,8 +346,9 @@ struct CostModel
         }
         else if (AstStatWhile* loop = node->as<AstStatWhile>())
         {
+            // Luwu If Local (rfcs/control-flow/if-local.md): every clause of a `when` chain runs per iteration
             ChildCursor children{index, number};
-            enterLoop(model(index, children.take(loop->condition)));
+            enterLoop(modelWhenChain(index, children, loop->condition, loop->clauses));
         }
         else if (AstStatRepeat* loop = node->as<AstStatRepeat>())
         {
@@ -360,6 +380,32 @@ struct CostModel
                 exitLoop(body);
             }
         }
+    }
+
+    // Luwu If Local (rfcs/control-flow/if-local.md): a condition and the rest of its `when` chain, each clause adding a test
+    Cost modelWhenChain(
+        const NodeIndex& index,
+        ChildCursor& children,
+        AstExpr* condition,
+        const AstArray<AstIfClause>& clauses
+    )
+    {
+        Cost cost = model(index, children.take(condition));
+        for (size_t i = 1; i < clauses.size; ++i)
+            cost += model(index, children.take(clauses.data[i].expr)) + 1;
+
+        return cost;
+    }
+
+    // Luwu: the cost of a statement inside an expression, apart from the statements around the expression
+    Cost modelStatement(const NodeIndex& index, AstStat* stat)
+    {
+        lists.push_back(Cost());
+        index.replay(stat, *this);
+
+        Cost inner = lists.back();
+        lists.pop_back();
+        return inner;
     }
 
     Cost model(const NodeIndex& index, uint32_t number)
@@ -463,7 +509,8 @@ struct CostModel
         }
         else if (AstExprIfElse* expr = node->as<AstExprIfElse>())
         {
-            Cost condition = model(index, children.take(expr->condition));
+            // Luwu If Local (rfcs/control-flow/if-local.md): every clause in a `when` chain is evaluated and tested
+            Cost condition = modelWhenChain(index, children, expr->condition, expr->clauses);
             Cost trueExpr = model(index, children.take(expr->trueExpr));
             return condition + trueExpr + model(index, children.take(expr->falseExpr)) + 2;
         }
@@ -484,6 +531,41 @@ struct CostModel
         else if (AstExprSelfClass* expr = node->as<AstExprSelfClass>())
         {
             return model(index, children.take(expr->classOf));
+        }
+        else if (AstExprTableComprehension* expr = node->as<AstExprTableComprehension>())
+        {
+            // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): an allocation plus the loop, modeled like any loop
+            return modelStatement(index, expr->loop) + Cost(1, 0);
+        }
+        else if (AstExprDo* expr = node->as<AstExprDo>())
+        {
+            // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): the cost of the block, modeled like any statements
+            return modelStatement(index, expr->body);
+        }
+        else if (AstExprMatch* expr = node->as<AstExprMatch>())
+        {
+            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the subject, then each arm like an if-else
+            // expression's branch: every clause is evaluated and tested
+            Cost cost = model(index, children.take(expr->subject.value));
+            for (const AstMatchArm& arm : expr->arms)
+            {
+                if (arm.condition)
+                    cost += model(index, children.take(arm.condition)) + 2;
+                for (size_t i = 1; i < arm.clauses.size; ++i)
+                    cost += model(index, children.take(arm.clauses.data[i].expr)) + 1;
+
+                cost += model(index, children.take(arm.value));
+            }
+
+            return cost;
+        }
+        else if (AstExprMatchPattern* expr = node->as<AstExprMatchPattern>())
+        {
+            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the value, then a test per alternative
+            Cost cost = expr->value ? model(index, children.take(expr->value)) : Cost();
+            for (const AstPatternAlternative& alternative : expr->alternatives)
+                cost += (alternative.operand ? model(index, children.take(alternative.operand)) : Cost()) + 1;
+            return cost;
         }
         else
         {
