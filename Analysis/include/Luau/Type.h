@@ -1282,7 +1282,13 @@ bool isString(TypeId ty);
 bool isThread(TypeId ty);
 bool isBuffer(TypeId ty);
 bool isNone(TypeId ty);
+// Whether a value of this type can be nil. An argument, return value, or table property can be left out when it can.
 bool isOptional(TypeId ty);
+
+// Whether a value of this type can be nil or none and needs a check before it's used. A type that can only be none isn't
+// optional because a missing value is always nil.
+bool mayBeNilOrNone(TypeId ty);
+
 bool isTableIntersection(TypeId ty);
 bool isTableUnion(TypeId ty);
 bool isOverloadedFunction(TypeId ty);
