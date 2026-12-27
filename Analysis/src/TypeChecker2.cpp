@@ -2342,7 +2342,7 @@ std::optional<std::string> TypeChecker2::requiredExtraParameter(TypeId override,
 static std::string extraRequiredParameterMessage(const Name& function, const std::string& parameter, const std::string& trait)
 {
     return format(
-        "'%s' requires '%s', which trait '%s' doesn't pass when it calls '%s'; make '%s' optional",
+        "'%s' requires '%s' but trait '%s' doesn't pass it when calling '%s'; let '%s' be nil or give it a default",
         function.c_str(),
         parameter.c_str(),
         trait.c_str(),

@@ -824,8 +824,8 @@ raise a `TypeError` in static analysis:
 class Bottle()
     brand = "Coke"
     top: Instance --[[
-        TypeError: Field 'top' will always be initialized to `nil` but is not marked as optional; consider providing a default field value,
-        adding a class parameter of the same name, or marking the field as optional with `?`
+        TypeError: Field 'top' will always be initialized to `nil` but its type doesn't allow `nil`. Give it a default value, add a class
+        parameter of the same name, or add `?` to its type
     ]]
 end
 ```
