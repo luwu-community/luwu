@@ -568,6 +568,14 @@ static std::string classTagEntries()
     return std::string(isinstance) + name;
 }
 
+// The reflection library's declaration of `class.traits` under the current flags
+static const char* classTraitsListEntry()
+{
+    // Luwu Tags (rfcs/tags.md): a tag has the traits it implements
+    return FFlag::DebugLuwuTags ? "    traits: @checked (o: class | object | trait | tag) -> { trait },\n"
+                                : "    traits: @checked (o: class | object | trait) -> { trait },\n";
+}
+
 // The `class` library's entries with traits, without its closing brace
 static std::string classTraitsEntries()
 {
@@ -619,7 +627,6 @@ declare class: {
     member: @checked (o: class | object, name: string) -> Member<unknown>,
     fields: @checked (o: class | object, include_private: boolean?) -> { Member<unknown> },
     members: @checked (o: class | object | trait, include_private: boolean?) -> { Member<unknown> },
-    traits: @checked (o: class | object | trait) -> { trait },
     Member: class<Member>,
 )CLASS_SRC";
 
@@ -1337,7 +1344,7 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     if (classes && classReflectionEnabled() && !classLibraryModule)
     {
         result += std::string(kBuiltinDefinitionClassMemberSrc) + nestedDeclarationTypes() + kBuiltinDefinitionClassReflectionSrc +
-                  classTagEntries() + nestedDeclarationEntries();
+                  classTagEntries() + classTraitsListEntry() + nestedDeclarationEntries();
         if (luauClassCompat())
             result += kBuiltinDefinitionClassSrcClassof;
         result += kBuiltinDefinitionClassTraitsEnd;
@@ -1795,7 +1802,7 @@ std::string getClassDefinitionSource()
     std::string source = kBuiltinDefinitionOpaqueSrc;
     if (classReflectionEnabled())
         source += std::string(kBuiltinDefinitionClassMemberSrc) + nestedDeclarationTypes() + kBuiltinDefinitionClassReflectionSrc + classTagEntries() +
-                  nestedDeclarationEntries();
+                  classTraitsListEntry() + nestedDeclarationEntries();
     else
         source += classTraitsEntries();
 

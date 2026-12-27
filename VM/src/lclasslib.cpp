@@ -917,13 +917,31 @@ static void pushtraitlist(lua_State* L, LuauClass* cls)
     lua_setreadonly(L, -1, true);
 }
 
-// class.traits(x): the traits of the class, trait, or object `x` (pushtraitlist). A class and an object of it give the same
+// class.traits(x): the traits of the class, trait, object, or tag `x` (pushtraitlist). A class and an object of it give the same
 // cached list. For a class these are the traits implemented by objects of the class. class.implements(x, trait) can still
 // be false because it asks about the class value.
 static int class_traits(lua_State* L)
 {
-    LuauObject* object = NULL;
-    LuauClass* cls = checkclassorobject(L, &object);
+    LuauClass* cls = NULL;
+
+    // Luwu Tags (rfcs/tags.md): a tag or constructor lists the traits of its class, and one implementing nothing has no class
+    if (lua_istag(L, 1))
+    {
+        cls = L->global->tags[tagid(luaA_toobject(L, 1))].lclass;
+
+        if (!cls)
+        {
+            lua_createtable(L, 0, 0);
+            lua_setreadonly(L, -1, true);
+            return 1;
+        }
+    }
+    else
+    {
+        LuauObject* object = NULL;
+        cls = checkclassorobject(L, &object);
+    }
+
     checkreflectable(L, cls, "list the traits");
 
     pushreflection(L, cls);

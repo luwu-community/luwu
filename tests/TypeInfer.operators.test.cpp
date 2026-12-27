@@ -1576,6 +1576,38 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "mm_comparisons_must_return_a_boolean")
 #endif
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "greater_than_is_checked_against_lt")
+{
+    CheckResult result = check(R"(
+        --!strict
+        local M = {}
+        function M.__lt(left, right) return true end
+        local a = setmetatable({}, M)
+        local less = a < a
+        local greater = a > a
+        local atLeast = a >= a
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "greater_or_equal_is_checked_against_le")
+{
+    CheckResult result = check(R"(
+        --!strict
+        local M = {}
+        function M.__le(left, right) return true end
+
+        local a = setmetatable({}, M)
+        local atMost = a <= a
+        local atLeast = a >= a
+        local greater = a > a -- line 8
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(8, result.errors[0].location.begin.line);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "reworked_and")
 {
     CheckResult result = check(R"(
