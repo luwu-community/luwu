@@ -222,12 +222,12 @@ static int classmember_get(lua_State* L)
     return 1;
 }
 
-// The placement bits (LBC_CLASSMEMBER_PLACEMENT) of the member at `offset` of `owner`
+// The placement bits that reflection reports for the member at `offset` of `owner`
 static uint32_t placementof(const LuauClass* owner, uint32_t offset)
 {
     if (offset < owner->numberofinstancemembers)
         return LBC_CLASSMEMBER_OBJECTS;
-    return owner->memberflags[offset] & LBC_CLASSMEMBER_PLACEMENT;
+    return Luau::classMemberReportedPlacement(owner->memberflags[offset] & LBC_CLASSMEMBER_PLACEMENT);
 }
 
 // Pushes the placement of the member at `offset` of `owner`: `own`, `static`, or `shared`. Any other placement is pushed as
@@ -683,7 +683,7 @@ static LuauClass* checkclassorobject(lua_State* L, LuauObject** object)
 // of trait defaults the class runs
 static bool callerreadsprivate(lua_State* L, const LuauClass* cls)
 {
-    const Closure* caller = luaR_callinglua(L);
+    const Closure* caller = luaR_accessor(L);
     return caller && luaR_closureownsprivateaccess(cls, caller);
 }
 
@@ -1080,8 +1080,8 @@ static int class_children(lua_State* L)
 
     if (includeprivate)
     {
-        const Closure* caller = luaR_callinglua(L);
-        bool readsprivate = !caller || luaR_closureownsprivateaccess(lclass, caller);
+        const Closure* caller = luaR_accessor(L);
+        bool readsprivate = luaR_isnativeaccessor(caller) || luaR_closureownsprivateaccess(lclass, caller);
         if (!readsprivate)
             luaL_error(L, "only code inside '%s' can list its private classes and traits", getstr(lclass->name));
     }
