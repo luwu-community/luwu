@@ -386,7 +386,7 @@ bool luaR_closureistraitinit(const LuauClass* classdef, const Closure* cl)
 
 bool luaR_isvminternalfunction(lua_State* L, const Closure* cl)
 {
-    return !cl->isC && (cl->l.p->flags & LPF_VM_INTERNAL) != 0;
+    return cl->isC ? cl->isnativeinit != 0 : (cl->l.p->flags & LPF_VM_INTERNAL) != 0;
 }
 
 bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl)
@@ -1002,6 +1002,8 @@ void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValu
     {
         LUAU_ASSERT(classdef->initoffset == offsetint);
         classdef->hascustominit = true;
+        if (mcl->isC)
+            mcl->isnativeinit = 1;
         // A primary constructor's `__init` only assigns fields from its parameters, so a construction
         // site is allowed to do that itself and skip the call (LOP_NEWOBJECT's FIELDS form).
         classdef->hasprimaryinit = (classdef->memberflags[offsetint] & LBC_CLASSMEMBER_PRIMARYINIT) != 0;
