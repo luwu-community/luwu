@@ -1648,8 +1648,10 @@ static void flattenvariant(lua_State* L, const ErrorVariant& variant, const Luau
         luaR_setnovalue(&flat[LUWU_CONTEXT_VALUE]);
     for (int i = 0; i < variant.positions; i++)
     {
-        // only the context says whether a nil or `none` position is a value
-        if (i == variant.value && context)
+        // The context says whether there was a value. Without a context the position does: setvalueposition writes nil or
+        // `none` to it when there's no value.
+        const TValue* position = &members[i];
+        if (i == variant.value && (context || (takesnil(variant.kind) ? ttissymnone(position) : ttisnil(position))))
             continue;
         setobj(L, &flat[recordindex(variant, i)], &members[i]);
     }
