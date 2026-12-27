@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <iterator>
+#include <utility>
 #include <math.h>
+#include <stdlib.h>
 
 namespace Luau
 {
@@ -19,6 +21,15 @@ static const double kMaxIndex = 9007199254740992.0;
 
 static const char kInLoop = 'l';
 static const char kCamelCase = 'c';
+static const char kHasFields = 'f';
+static const char kPositional = 'p';
+static const char kArray = 'a';
+
+// What starts each part about the fields next to a `*`
+static const char kWrittenKey = 'k';
+static const char kWrittenIndex = 'i';
+static const char kWrittenName = 'n';
+static const char kWrittenElements = 'e';
 
 std::string encodeGlobSource(const GlobSource& source)
 {
@@ -27,6 +38,12 @@ std::string encodeGlobSource(const GlobSource& source)
         result += kInLoop;
     if (source.camelCase)
         result += kCamelCase;
+    if (source.hasFields)
+        result += kHasFields;
+    if (source.form == GlobForm::Positional)
+        result += kPositional;
+    if (source.form == GlobForm::Array)
+        result += kArray;
 
     for (const std::string* text : {&source.subject, &source.loopValue, &source.prefix, &source.before, &source.after})
     {
@@ -34,6 +51,24 @@ std::string encodeGlobSource(const GlobSource& source)
         result += '\0';
         result += *text;
     }
+
+    auto addWritten = [&result](char kind, const std::string& text)
+    {
+        // Such a key can't be told apart from two parts. The error lists it again.
+        if (text.find('\0') != std::string::npos)
+            return;
+        result += '\0';
+        result += kind;
+        result += text;
+    };
+    for (const std::string& key : source.writtenKeys)
+        addWritten(kWrittenKey, key);
+    for (double index : source.writtenIndices)
+        addWritten(kWrittenIndex, format("%.17g", index));
+    for (const std::string& name : source.writtenNames)
+        addWritten(kWrittenName, name);
+    if (source.writtenElements > 0)
+        addWritten(kWrittenElements, std::to_string(source.writtenElements));
 
     return result;
 }
@@ -54,6 +89,27 @@ GlobSource decodeGlobSource(const char* data, size_t size)
     source.camelCase = flags.find(kCamelCase) != std::string_view::npos;
     for (std::string* text : {&source.subject, &source.loopValue, &source.prefix, &source.before, &source.after})
         *text = takePart();
+
+    source.hasFields = flags.find(kHasFields) != std::string_view::npos;
+    if (flags.find(kPositional) != std::string_view::npos)
+        source.form = GlobForm::Positional;
+    else if (flags.find(kArray) != std::string_view::npos)
+        source.form = GlobForm::Array;
+
+    while (!rest.empty())
+    {
+        std::string_view part = takePart();
+        LUAU_ASSERT(!part.empty());
+        std::string text(part.substr(1));
+        if (part[0] == kWrittenKey)
+            source.writtenKeys.insert(text);
+        else if (part[0] == kWrittenIndex)
+            source.writtenIndices.insert(strtod(text.c_str(), nullptr));
+        else if (part[0] == kWrittenElements)
+            source.writtenElements = size_t(strtoul(text.c_str(), nullptr, 10));
+        else
+            source.writtenNames.insert(text);
+    }
     return source;
 }
 
@@ -155,96 +211,18 @@ static std::string joinName(const std::string& prefix, const std::string& name, 
     return prefix + toUpper(name[0]) + name.substr(1);
 }
 
-GlobKeys::GlobKeys(size_t limit)
-    : limit(limit)
+// Names a local for every binding without one. `taken` holds the names that can't be used.
+static void nameBindings(
+    GlobPattern& pattern,
+    std::set<std::string> taken,
+    const GlobSource& source,
+    const std::function<bool(const std::string&)>& isBuiltin
+)
 {
-}
-
-void GlobKeys::add(const char* key, size_t size)
-{
-    if (size > kMaxKeyLength)
-    {
-        addUnlisted();
-        return;
-    }
-
-    nameCount++;
-    names.emplace(key, size);
-    if (names.size() > limit)
-        names.erase(std::prev(names.end()));
-}
-
-void GlobKeys::add(double key)
-{
-    bool writable = key >= 1 && key <= kMaxIndex && floor(key) == key;
-    if (!writable)
-    {
-        addUnlisted();
-        return;
-    }
-
-    indexCount++;
-    largestIndex = std::max(largestIndex, key);
-    indices.insert(key);
-    if (indices.size() > limit)
-        indices.erase(std::prev(indices.end()));
-}
-
-void GlobKeys::addUnlisted()
-{
-    unlisted++;
-}
-
-bool GlobKeys::empty() const
-{
-    return nameCount == 0 && indexCount == 0 && unlisted == 0;
-}
-
-GlobPattern GlobKeys::pattern(const GlobSource& source, const std::function<bool(const std::string&)>& isBuiltin) const
-{
-    GlobPattern pattern;
-    pattern.total = nameCount + indexCount;
-    pattern.unlisted = unlisted;
-
-    // The keys are different whole numbers from 1 on: the largest is the count only when none is missing
-    bool isArray = nameCount == 0 && indexCount > 0 && largestIndex == double(indexCount);
-    if (isArray)
-    {
-        pattern.array = true;
-        for (double index : indices)
-        {
-            if (pattern.bindings.size() == kMaxArrayElements)
-                break;
-            GlobBinding element;
-            element.index = index;
-            element.byIndex = true;
-            element.name = std::string(1, char('a' + pattern.bindings.size()));
-            pattern.bindings.push_back(element);
-        }
-        return pattern;
-    }
-
-    for (const std::string& key : names)
-    {
-        GlobBinding binding;
-        binding.key = key;
-        pattern.bindings.push_back(binding);
-    }
-    for (double index : indices)
-    {
-        if (pattern.bindings.size() >= limit)
-            break;
-        GlobBinding binding;
-        binding.index = index;
-        binding.byIndex = true;
-        pattern.bindings.push_back(binding);
-    }
-
     // Keys that are usable as names are taken before any other name is made up
-    std::set<std::string> taken;
     for (GlobBinding& binding : pattern.bindings)
     {
-        bool usable = !binding.byIndex && isName(binding.key) && !isKeyword(binding.key) && !isBuiltin(binding.key);
+        bool usable = binding.name.empty() && !binding.byIndex && isName(binding.key) && !isKeyword(binding.key) && !isBuiltin(binding.key) && !taken.count(binding.key);
         if (!usable)
             continue;
         binding.name = binding.key;
@@ -268,7 +246,142 @@ GlobPattern GlobKeys::pattern(const GlobSource& source, const std::function<bool
             binding.name = joinName(name, std::to_string(number), source.camelCase);
         taken.insert(binding.name);
     }
+}
 
+GlobKeys::GlobKeys(size_t limit, GlobSource source)
+    : limit(limit)
+    , source(std::move(source))
+{
+}
+
+void GlobKeys::add(const char* key, size_t size)
+{
+    if (size > kMaxKeyLength)
+    {
+        addUnlisted();
+        return;
+    }
+
+    if (source.writtenKeys.count(std::string(key, size)))
+    {
+        foundWritten = true;
+        return;
+    }
+
+    nameCount++;
+    names.emplace(key, size);
+    if (names.size() > limit)
+        names.erase(std::prev(names.end()));
+}
+
+void GlobKeys::add(double key)
+{
+    if (source.writtenIndices.count(key))
+    {
+        foundWritten = true;
+        return;
+    }
+
+    bool writable = key >= 1 && key <= kMaxIndex && floor(key) == key;
+    if (!writable)
+    {
+        addUnlisted();
+        return;
+    }
+
+    indexCount++;
+    largestIndex = std::max(largestIndex, key);
+    indices.insert(key);
+    if (indices.size() > limit)
+        indices.erase(std::prev(indices.end()));
+}
+
+void GlobKeys::addPosition(const std::string& name)
+{
+    positionCount++;
+    if (positions.size() < limit)
+        positions.push_back(name);
+}
+
+void GlobKeys::addUnlisted()
+{
+    unlisted++;
+}
+
+bool GlobKeys::empty() const
+{
+    return nameCount == 0 && indexCount == 0 && unlisted == 0 && positionCount == 0 && !foundWritten;
+}
+
+GlobPattern GlobKeys::pattern(const std::function<bool(const std::string&)>& isBuiltin) const
+{
+    GlobPattern pattern;
+    pattern.positional = positionCount > 0;
+
+    // The keys are different whole numbers from 1 on: the largest is the count only when none is missing
+    bool isSequence = nameCount == 0 && indexCount > 0 && largestIndex == double(indexCount);
+    bool readsKeys = source.hasFields && source.form == GlobForm::Fields;
+    pattern.array = !pattern.positional && isSequence && !readsKeys;
+
+    GlobForm form = pattern.positional ? GlobForm::Positional : pattern.array ? GlobForm::Array : GlobForm::Fields;
+    pattern.inPlaceOfStar = source.hasFields && source.form == form;
+
+    std::set<std::string> taken;
+    if (pattern.inPlaceOfStar)
+        taken = source.writtenNames;
+
+    if (pattern.positional || pattern.array)
+    {
+        size_t count = pattern.positional ? positionCount : indexCount;
+        size_t first = pattern.inPlaceOfStar ? std::min(source.writtenElements, count) : 0;
+        pattern.total = count - first;
+
+        size_t most = pattern.positional ? limit : kMaxArrayElements;
+        size_t letter = first;
+        for (size_t i = first; i < count && pattern.bindings.size() < most; ++i)
+        {
+            GlobBinding element;
+            element.index = double(i + 1);
+            element.byIndex = pattern.array;
+            if (pattern.positional && i >= positions.size())
+                break;
+            if (pattern.positional)
+                element.key = positions[i];
+
+            while (element.key.empty() && (element.name.empty() || taken.count(element.name)))
+            {
+                element.name = letter < 26 ? std::string(1, char('a' + letter)) : joinName("value", std::to_string(letter + 1), source.camelCase);
+                letter++;
+            }
+            pattern.bindings.push_back(element);
+        }
+
+        if (pattern.array)
+            return pattern;
+        nameBindings(pattern, std::move(taken), source, isBuiltin);
+        return pattern;
+    }
+
+    pattern.total = nameCount + indexCount;
+    pattern.unlisted = unlisted;
+
+    for (const std::string& key : names)
+    {
+        GlobBinding binding;
+        binding.key = key;
+        pattern.bindings.push_back(binding);
+    }
+    for (double index : indices)
+    {
+        if (pattern.bindings.size() >= limit)
+            break;
+        GlobBinding binding;
+        binding.index = index;
+        binding.byIndex = true;
+        pattern.bindings.push_back(binding);
+    }
+
+    nameBindings(pattern, std::move(taken), source, isBuiltin);
     return pattern;
 }
 
@@ -287,19 +400,22 @@ static void appendBinding(std::string& result, const GlobBinding& binding)
 
 static std::string patternText(const GlobPattern& pattern, size_t limit)
 {
-    std::string result = pattern.array ? ".[" : ".{ ";
+    std::string result;
+    if (!pattern.inPlaceOfStar)
+        result = pattern.positional ? ".(" : pattern.array ? ".[" : ".{ ";
 
     for (size_t i = 0; i < pattern.bindings.size() && i < limit; ++i)
     {
         if (i > 0)
             result += ", ";
-        if (pattern.array)
+        if (pattern.array || pattern.positional)
             result += pattern.bindings[i].name;
         else
             appendBinding(result, pattern.bindings[i]);
     }
 
-    result += pattern.array ? "]" : " }";
+    if (!pattern.inPlaceOfStar)
+        result += pattern.positional ? ")" : pattern.array ? "]" : " }";
     return result;
 }
 
@@ -327,6 +443,21 @@ static std::string inSubject(const GlobSource& source, GlobReader reader)
     return subject.empty() ? "" : " in " + subject;
 }
 
+// The pattern as written when it's only a `*`
+static const char* starPattern(const GlobSource& source)
+{
+    switch (source.form)
+    {
+    case GlobForm::Positional:
+        return ".(*)";
+    case GlobForm::Array:
+        return ".[*]";
+    case GlobForm::Fields:
+        break;
+    }
+    return ".{ * }";
+}
+
 static bool quotesStatement(const GlobSource& source)
 {
     return !source.before.empty();
@@ -334,20 +465,32 @@ static bool quotesStatement(const GlobSource& source)
 
 std::string globPatternMessage(const GlobSource& source, const GlobPattern& pattern, GlobReader reader)
 {
+    if (pattern.bindings.empty() && pattern.unlisted == 0)
+        return "glob destructure: the pattern already has all the values" + inSubject(source, reader) + "; remove the '*'";
     if (pattern.bindings.empty())
-        return globUnlistableMessage(source, "none of its keys are short strings or whole numbers", reader);
+        return globUnlistableMessage(
+            source, std::string("none of its ") + (source.hasFields ? "other " : "") + "keys are short strings or whole numbers", reader
+        );
 
     size_t shown = std::min(pattern.bindings.size(), kGlobNameLimit);
     size_t more = pattern.total - shown;
 
+    // The source around the `*` can't be quoted when the fields next to it have to go
+    bool replacesFields = source.hasFields && !pattern.inPlaceOfStar;
+
     std::string result = "glob destructure: ";
-    result += quotesStatement(source) ? "paste this to bring " : "replace '.{ * }' with this to bring ";
-    if (more > 0)
-        formatAppend(result, "the first %zu values", shown);
+    if (replacesFields)
+        result += "replace the whole pattern with this to bring ";
+    else if (quotesStatement(source))
+        result += "paste this to bring ";
     else
-        result += "all the values";
+        result += std::string("replace '") + (source.hasFields ? "*" : starPattern(source)) + "' with this to bring ";
+    if (more > 0)
+        formatAppend(result, pattern.inPlaceOfStar ? "%zu more values" : "the first %zu values", shown);
+    else
+        result += pattern.inPlaceOfStar ? "the rest of the values" : "all the values";
     result += inSubject(source, reader) + " into scope:\n";
-    result += source.before + patternText(pattern, shown) + source.after;
+    result += replacesFields ? patternText(pattern, shown) : source.before + patternText(pattern, shown) + source.after;
 
     if (more > 0)
         formatAppend(result, "\n%zu more %s left out", more, more == 1 ? "value is" : "values are");
@@ -361,6 +504,21 @@ std::string globPatternMessage(const GlobSource& source, const GlobPattern& patt
     return result;
 }
 
+// Whether `text` is a variable or a path of names from one, like `foo.bar`
+static bool isNamePath(const std::string& text)
+{
+    size_t start = 0;
+    while (true)
+    {
+        size_t dot = text.find('.', start);
+        if (!isName(text.substr(start, dot == std::string::npos ? dot : dot - start)))
+            return false;
+        if (dot == std::string::npos)
+            return true;
+        start = dot + 1;
+    }
+}
+
 std::string globNothingMessage(const GlobSource& source, const std::string& description, GlobReader reader)
 {
     // `const .{ * } = nil`: the value as written already says what it is
@@ -370,7 +528,13 @@ std::string globNothingMessage(const GlobSource& source, const std::string& desc
     std::string subject = describeSubject(source, reader);
     if (subject.empty())
         subject = "this value";
-    return "glob destructure: " + subject + " has no values to bring into scope because it's " + description;
+    std::string result = "glob destructure: " + subject + " has no values to bring into scope because it's " + description;
+
+    // `for _, .{ * } in foo` reads each item of `foo`, which is easy to mistake for reading `foo`
+    bool readsItem = source.inLoop && source.subject.empty() && isNamePath(source.loopValue);
+    if (readsItem)
+        result += "\nto read '" + source.loopValue + "' itself, write 'const .{ * } = " + source.loopValue + "' outside the loop";
+    return result;
 }
 
 std::string globUnlistableMessage(const GlobSource& source, const std::string& reason, GlobReader reader)
@@ -388,7 +552,16 @@ std::string globArrayTypeMessage(const GlobSource& source)
     if (subject.empty())
         subject = "this value";
     std::string result = "glob destructure: " + subject + " is an array; ";
-    result += quotesStatement(source) ? "paste this and name the items you need:\n" : "replace '.{ * }' with this and name the items you need:\n";
+    if (source.hasFields && source.form == GlobForm::Fields)
+        return result + "name the items you need in place of the '*', like '[1] as first'";
+    if (source.hasFields && source.form == GlobForm::Array)
+        return result + "name the items you need in place of the '*'";
+    if (source.hasFields)
+        return result + "replace the whole pattern with '.[a, b, c]' and name the items you need";
+    if (quotesStatement(source))
+        result += "paste this and name the items you need:\n";
+    else
+        result += std::string("replace '") + starPattern(source) + "' with this and name the items you need:\n";
     return result + source.before + ".[a, b, c]" + source.after;
 }
 
