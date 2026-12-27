@@ -1,5 +1,6 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Error.h"
+#include "Luau/LuaIntegers.h"
 
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/Clone.h"
@@ -2164,6 +2165,11 @@ struct ErrorConverter
         return message;
     }
 
+    std::string operator()(const LuaIntegerUse& e) const
+    {
+        return luaIntegerUseMessage(e.language, e.name);
+    }
+
     std::string operator()(const ClassTypeofSpelling& e) const
     {
         const std::string kind = e.isTrait ? "trait" : "class";
@@ -2792,6 +2798,11 @@ bool Typo::operator==(const Typo& rhs) const
 bool UnreachableCodeUse::operator==(const UnreachableCodeUse& rhs) const
 {
     return use == rhs.use && name == rhs.name && reason == rhs.reason && showHelp == rhs.showHelp;
+}
+
+bool LuaIntegerUse::operator==(const LuaIntegerUse& rhs) const
+{
+    return name == rhs.name && language == rhs.language;
 }
 
 bool ClassTypeofSpelling::operator==(const ClassTypeofSpelling& rhs) const
@@ -3447,7 +3458,8 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
         e.classTy = clone(e.classTy);
     else if constexpr (std::is_same_v<T, ConstructorReadByName>)
         e.table = clone(e.table);
-    else if constexpr (std::is_same_v<T, Typo> || std::is_same_v<T, UnreachableCodeUse> || std::is_same_v<T, NoTypeUse>)
+    else if constexpr (std::is_same_v<T, Typo> || std::is_same_v<T, UnreachableCodeUse> || std::is_same_v<T, NoTypeUse> ||
+                       std::is_same_v<T, LuaIntegerUse>)
     {
     }
     else if constexpr (std::is_same_v<T, ImpossiblePattern>)
