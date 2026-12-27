@@ -191,4 +191,21 @@ numvectemporary()
 
 assert(is_native_if_supported())
 
+-- native code rounds vector.lerp the same way the interpreter does
+do
+    local function lerp(a, b, t) return vector.lerp(a, b, t) end
+    local state = 1
+    local function value()
+        state = (state * 48271) % 2147483647
+        return (state % 2000001 - 1000000) / 997
+    end
+    for _ = 1, 500 do
+        local a = vector.create(value(), value(), value())
+        local b = vector.create(value(), value(), value())
+        local t = value()
+        local expected = (b - a) * vector.create(t, t, t) + a
+        assert(lerp(a, b, t) == expected)
+    end
+end
+
 return 'OK'
