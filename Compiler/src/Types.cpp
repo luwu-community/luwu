@@ -871,6 +871,11 @@ struct TypeMapper
             recordResolvedType(node, *leftTypePtr);
     }
 
+    void exitCompareChain(AstExprCompareChain* node)
+    {
+        recordResolvedType(node, &builtinTypes.booleanType);
+    }
+
     void exitGroup(AstExprGroup* node)
     {
 
