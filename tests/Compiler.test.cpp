@@ -14984,6 +14984,32 @@ TEST_CASE("LBCConstantRegressionTest")
     CHECK_EQ(LBC_CONSTANT__COUNT, 12);
 }
 
+TEST_CASE("ExportedClassesKeepDeclarationOrder")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuExportedClassIsNilWorkaround, false},
+    };
+
+    const std::vector<std::string> names = {"Ant", "Bee", "Cat", "Dog", "Eel", "Fox", "Gnu", "Hen"};
+
+    std::string source;
+    for (const std::string& name : names)
+        source += "export class " + name + "\nend\n";
+
+    const std::string bytecode = compileFunction0(source.c_str());
+
+    size_t previous = 0;
+    for (const std::string& name : names)
+    {
+        const size_t position = bytecode.find("['" + name + "']");
+        REQUIRE(position != std::string::npos);
+        CHECK_MESSAGE(position > previous, bytecode);
+        previous = position;
+    }
+}
+
 TEST_CASE("ExportClass")
 {
     ScopedFastFlag sffs[] = {
