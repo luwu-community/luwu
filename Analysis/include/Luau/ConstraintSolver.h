@@ -121,6 +121,9 @@ struct ConstraintSolver
     DenseHashMap<InstantiationSignature, TypeId, HashInstantiationSignature> instantiatedAliases{{}};
     // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): pending expansions already bound or given a constraint by queueExpansion
     DenseHashSet<TypeId> queuedExpansions{nullptr};
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the type each call written as an argument is expected to
+    // make. The outer call's check records it from the parameter's type before any argument is solved.
+    DenseHashMap<const AstExprCall*, TypeId> expectedArgumentCalls{nullptr};
     // Breadcrumbs for where a free type's upper bound was expanded. We use
     // these to provide more helpful error messages when a free type is solved
     // as never unexpectedly.
@@ -226,6 +229,11 @@ public:
      * and will be retried later.
      */
     bool tryDispatch(NotNull<const Constraint> c, bool force);
+
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): records that `call`, an argument, is passed to a parameter
+    // of type `expectedType`. A type that mentions the outer function's generics (`calleeGenerics`) isn't recorded because
+    // the outer call infers them from this argument.
+    void expectArgumentCall(const AstExprCall* call, TypeId expectedType, NotNull<DenseHashSet<const void*>> calleeGenerics);
 
     bool tryDispatch(const SubtypeConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const PackSubtypeConstraint& c, NotNull<const Constraint> constraint);
@@ -455,6 +463,13 @@ public:
     NotNull<ConstraintGraph> cgraph;
 
     NotNull<Subtyping> subtyping;
+
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the type a call is expected to make. `written` is the one
+    // the constraint generator read from an annotation.
+    std::optional<TypeId> expectedTypeOfCall(const AstExprCall* call, std::optional<TypeId> written) const;
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): blocks `constraint` until the type aliases in the type
+    // arguments of the nominals `expectedType` names are expanded. Returns whether there was one to wait for.
+    bool blockOnExpectedNominal(TypeId expectedType, NotNull<const Constraint> constraint);
 
     TypeId instantiateTruthyRefinement(const FunctionType& fn, TypePackId arguments);
     TypeId reduceTruthyRefinement(TypeId target, NotNull<const Constraint> constraint);
