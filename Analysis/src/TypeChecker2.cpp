@@ -1901,7 +1901,7 @@ void TypeChecker2::visit(AstStatForIn* forInStatement)
     {
         // nothing
     }
-    else if (isOptional(iteratorTy) && !(iteratorNorm && iteratorNorm->shouldSuppressErrors()))
+    else if (mayBeNilOrNone(iteratorTy) && !(iteratorNorm && iteratorNorm->shouldSuppressErrors()))
     {
         reportError(OptionalValueAccess{iteratorTy}, forInStatement->values.data[0]->location);
     }
@@ -4053,7 +4053,7 @@ void TypeChecker2::visitCall(AstExprCall* call)
     // Luwu: calling `never` or an error type is reported (reportImproperUse); upstream returns here for both.
     if (reportImproperUse(call->func, fnTy, ImproperUse::Call) || get<AnyType>(fnTy))
         return;
-    else if (isOptional(fnTy))
+    else if (mayBeNilOrNone(fnTy))
     {
         switch (shouldSuppressErrors(NotNull{&normalizer}, fnTy))
         {
@@ -5322,7 +5322,7 @@ void TypeChecker2::visit(AstExprIndexExpr* indexExpr, ValueContext context)
             reportError(DynamicPropertyLookupOnExternTypesUnsafe{exprType, traitScoped, helpifier.enabled}, indexExpr->location);
         }
     }
-    else if (get<UnionType>(exprType) && isOptional(exprType))
+    else if (get<UnionType>(exprType) && mayBeNilOrNone(exprType))
     {
         switch (shouldSuppressErrors(NotNull{&normalizer}, exprType))
         {
@@ -5644,7 +5644,7 @@ void TypeChecker2::visit(AstExprUnary* expr)
 
         if (!hasLength(operandType, seen, &recursionCount))
         {
-            if (isOptional(operandType))
+            if (mayBeNilOrNone(operandType))
                 reportError(OptionalValueAccess{operandType}, expr->location);
             else
                 reportError(NotATable{operandType}, expr->location);
@@ -6874,7 +6874,7 @@ Reasonings TypeChecker2::explainReasonings_(TID subTy, TID superTy, Location loc
 
                 if (std::optional<TypeOrPack> optEnclosing = traverse(subTy, enclosingPath, builtinTypes, subtyping->arena))
                 {
-                    if (auto enclosingTy = get<TypeId>(*optEnclosing); enclosingTy && isOptional(*enclosingTy))
+                    if (auto enclosingTy = get<TypeId>(*optEnclosing); enclosingTy && mayBeNilOrNone(*enclosingTy))
                     {
                         optionalSubLeaf = toString(*enclosingTy);
                         subLeafAsString = *optionalSubLeaf;
