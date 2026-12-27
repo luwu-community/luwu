@@ -516,6 +516,9 @@ static bool isProvablyNeverFalsy(TypeId ty)
 {
     ty = follow(ty);
 
+    if (hasNoneVariant(ty))
+        return false;
+
     if (const PrimitiveType* pt = Luau::get<PrimitiveType>(ty))
         return pt->type != PrimitiveType::NilType && pt->type != PrimitiveType::Boolean && pt->type != PrimitiveType::NoneType;
 
@@ -561,6 +564,13 @@ static bool intersectionRendersWithMultipleParts(TypeId ty)
         ++visibleCount;
     }
     return visibleCount > 1;
+}
+
+// Luwu Try Expressions: whether `ty` is an object of the builtin class `Some`. A module can declare a `Some` too.
+static bool isBuiltinSome(TypeId ty)
+{
+    const ExternType* etv = get<ExternType>(follow(ty));
+    return etv && etv->name == "Some" && etv->instantiatedTypeParams.size() == 1 && etv->definitionModuleName.rfind("@luau", 0) == 0;
 }
 
 // True when `ty` will short-circuit to a bare alias name (see the name checks at the top of the
@@ -945,7 +955,7 @@ struct TypeStringifier
             state.emit("buffer");
             return;
         case PrimitiveType::NoneType:
-            state.emit("none");
+            state.emit("None");
             return;
         case PrimitiveType::Function:
             state.emit("function");
@@ -1091,6 +1101,13 @@ struct TypeStringifier
 
         if (plural)
             state.emit(")");
+
+        // Luwu try expressions
+        if (ftv.errorHint)
+        {
+            state.emit(" ! ");
+            stringify(*ftv.errorHint);
+        }
 
         state.unsee(&ftv);
     }
@@ -1695,6 +1712,18 @@ struct TypeStringifier
         for (TypeId option : uv.options)
             collectOptions(collectOptions, option);
 
+        // Luwu Try Expressions: `Some<T> | none` prints as `Option<T>` even when no annotation named it. Two `Some` members
+        // print as they are because the `none` could belong to either. A `where` clause that defines an alias prints the
+        // members (`type Option<T> = Some<T> | none`).
+        const bool definesAlias = state.suppressNameFor == ty && !state.collectingAliasRefs;
+        std::optional<TypeId> some;
+        const auto none = std::find_if(elements.begin(), elements.end(), isNone);
+        if (!state.exhaustive && !definesAlias && none != elements.end() && std::count_if(elements.begin(), elements.end(), isBuiltinSome) == 1)
+        {
+            elements.erase(none);
+            some = *std::find_if(elements.begin(), elements.end(), isBuiltinSome);
+        }
+
         for (TypeId el : elements)
         {
             if (state.opts.useQuestionMarks && isNil(el))
@@ -1716,7 +1745,14 @@ struct TypeStringifier
             if (needParens)
                 state.emit("(");
 
-            stringify(el);
+            if (el == some)
+            {
+                state.emitAndRecordSpan("Option", ty);
+                const ExternType* etv = get<ExternType>(follow(el));
+                stringify(etv->instantiatedTypeParams, etv->instantiatedTypePackParams);
+            }
+            else
+                stringify(el);
 
             if (needParens)
                 state.emit(")");
@@ -3003,6 +3039,13 @@ std::string toStringNamedFunction(const std::string& funcName, const FunctionTyp
 
     if (wrap)
         state.emit(")");
+
+    // Luwu try expressions
+    if (ftv.errorHint)
+    {
+        state.emit(" ! ");
+        tvs.stringify(*ftv.errorHint);
+    }
 
     // Luwu: define the cycle names the signature used, so `t1` above means something.
     emitUsedCycleDefinitions(state, tvs, /* bypassOwnNameOnly */ true);
