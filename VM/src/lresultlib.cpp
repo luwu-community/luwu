@@ -1908,6 +1908,9 @@ static void addblame(lua_State* L, LuauClass* error, uint32_t nestedflags)
         setobjectvalue(L, &L->global->errorblames[i], value);
         addnested(L, blame, kBlameNames[i]);
     }
+    // only the variants above can implement it
+    blame->isenum = true;
+    blame->issealed = true;
     addnested(L, error, "Blame");
 }
 

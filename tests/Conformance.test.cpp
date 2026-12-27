@@ -7770,9 +7770,12 @@ TEST_CASE("NativeTraitsCApi")
 
             local lamp = Lamp()
             return lamp:describe(), Desk():describe(), Lamp.kind(), class.implements(lamp, Described), typeof(Described),
-                Desk:make(), Described.make(Lamp)
+                Desk:make(), Described.make(Lamp), tostring(Described)
         )";
-        REQUIRE(runNativeClassSource(L, source, 7) == LUA_OK);
+        REQUIRE(runNativeClassSource(L, source, 8) == LUA_OK);
+        // "builtin trait" is kept for the traits the VM defines, like Error
+        CHECK(strncmp(lua_tostring(L, -1), "trait: 0x", 9) == 0);
+        lua_pop(L, 1);
         CHECK(strcmp(lua_tostring(L, -7), "nameless the lamp") == 0);
         CHECK(strcmp(lua_tostring(L, -6), "a desk the table") == 0);
         CHECK(strcmp(lua_tostring(L, -5), "described") == 0);
