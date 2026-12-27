@@ -7099,6 +7099,28 @@ TEST_CASE("ClassMembers")
     };
 
     runConformance("class_members.luwu");
+
+    // methods and initializers are inlined into code outside their class
+    luwu_CompileOptions optimized = defaultOptions();
+    optimized.optimizationLevel = 2;
+    runConformance("class_members.luwu", nullptr, nullptr, nullptr, &optimized);
+}
+
+// Luwu class reflection (rfcs/classes) with Luwu Tags (rfcs/tags.md)
+TEST_CASE("ClassMembersOfTags")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    runConformance("class_members_tags.luwu");
 }
 
 TEST_CASE("Traits")

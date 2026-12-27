@@ -13407,6 +13407,42 @@ TEST_CASE_FIXTURE(ClassesFixture, "a_module_s_own_some_does_not_print_as_option"
     CHECK_EQ("(None | Some<string>) -> None | Some<string>", toString(requireType("read")));
 }
 
+// A missing argument or property is nil and never `None`
+TEST_CASE_FIXTURE(BuiltinsFixture, "an_option_argument_or_property_is_required")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local function read(found: Option<string>)
+            return found:get()
+        end
+        read()
+        read(None)
+
+        type Row = { id: number, name: Option<string> }
+        local missing: Row = { id = 1 }
+        local complete: Row = { id = 1, name = None }
+
+        local function find(found: Option<string>?)
+            return found
+        end
+        find()
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK(get<CountMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 5);
+    CHECK_EQ(result.errors[1].location.begin.line, 9);
+}
+
 // The parameter's type says what a constructor call passed as an argument makes
 TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_argument_takes_the_parameter_type")
 {

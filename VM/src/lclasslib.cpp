@@ -222,12 +222,12 @@ static int classmember_get(lua_State* L)
     return 1;
 }
 
-// The placement bits (LBC_CLASSMEMBER_PLACEMENT) of the member at `offset` of `owner`
+// The placement bits that reflection reports for the member at `offset` of `owner`
 static uint32_t placementof(const LuauClass* owner, uint32_t offset)
 {
     if (offset < owner->numberofinstancemembers)
         return LBC_CLASSMEMBER_OBJECTS;
-    return owner->memberflags[offset] & LBC_CLASSMEMBER_PLACEMENT;
+    return Luau::classMemberReportedPlacement(owner->memberflags[offset] & LBC_CLASSMEMBER_PLACEMENT);
 }
 
 // Pushes the placement of the member at `offset` of `owner`: `own`, `static`, or `shared`. Any other placement is pushed as
