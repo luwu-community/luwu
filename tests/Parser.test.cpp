@@ -5550,6 +5550,23 @@ print(y)
     CHECK_EQ(result.root->body.size, 3);
 }
 
+TEST_CASE_FIXTURE(Fixture, "local_after_an_unfinished_modifier_has_no_remove_fix")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    ParseResult result = tryParse(R"(
+trait A
+    expect class to implement
+local y = 1
+print(y)
+    )");
+
+    // `local y = 1` is the statement after the trait, so nothing asks to delete its `local`
+    REQUIRE(!result.errors.empty());
+    for (const ParseError& error : result.errors)
+        CHECK_EQ(error.getMessage().find("Remove 'local'"), std::string::npos);
+}
+
 TEST_CASE_FIXTURE(Fixture, "all_disallowed_metamethods")
 {
     ScopedFastFlag _{FFlag::LuwuClasses, true};
