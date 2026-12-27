@@ -1,0 +1,204 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Serialization (rfcs/serialization.md) and Luwu Tags (rfcs/tags.md): tags in Luwon data files
+--!nocheck
+print("testing tags in Luwon")
+
+const Luwon = serialization.Luwon
+
+const function expect_fail(expected, callback, ...)
+    const ok, err = pcall(callback, ...)
+    assert(not ok, `succeeded, expected: {expected}`)
+    assert(string.find(tostring(err), expected, 1, true), `expected:\n\t{expected}\nActual:\n\t{err}`)
+end
+
+-- a data file can declare tags
+do
+    const data = Luwon.decode([[
+        tag Common, Library
+        tag Score(count: number)
+        const shared = Score(3)
+        return { Common, Library, Common, Score(3), shared, Score({ 1, 2 }), Score(Common) }
+    ]])
+    assert(tostring(data[1]) == "Common" and data[1] == data[3] and data[1] ~= data[2])
+    assert(data[4] == data[5] and data[4].count == 3)
+    assert(data[6].count[2] == 2)
+    assert(data[7].count == data[1])
+end
+
+-- each decode declares new tags for the GC to free
+do
+    const text = "tag Common\nreturn Common"
+    assert(Luwon.decode(text) ~= Luwon.decode(text))
+    for _ = 1, 5000 do
+        Luwon.decode(text)
+    end
+    collectgarbage()
+    const kept = Luwon.decode("tag Held(value: unknown)\nreturn { Held({ 1 }), Held }")
+    collectgarbage()
+    assert(kept[1].value[1] == 1 and kept[2](4).value == 4)
+end
+
+-- a file can use the tags in options.classes without a declaration
+tag Common, Library
+tag Score(count: number)
+tag class Ptr(to: unknown) implements Luwon
+    function describe(self)
+        return `pointer to {self.to}`
+    end
+end
+const classes = { Common, Library, Score, Ptr }
+
+do
+    const data = Luwon.decode("return { Common, Score(2), Ptr(Common), Ptr(Ptr(Library)), Ptr({ 1 }) }", { classes = classes })
+    assert(data[1] == Common and data[2] == Score(2) and data[3] == Ptr(Common))
+    assert(data[3]:describe() == "pointer to Common")
+    assert(data[4].to.to == Library and data[5].to[1] == 1)
+
+    const declared = Luwon.decode("tag Common\ntag Score(count: number)\nreturn { Common, Score(2) }", { classes = classes })
+    assert(declared[1] == Common and declared[2] == Score(2))
+end
+
+--- Decoding a tag class that has `__wrap` fails unless the class defines `deserialize`
+tag class Celsius implements Luwon
+    degrees: number
+    function __wrap(fahrenheit: number): number
+        return (fahrenheit - 32) / 1.8
+    end
+end
+expect_fail("can't call the class's __wrap", Luwon.decode, "return Celsius(32)", { classes = { Celsius } })
+
+-- encoded text declares the tags in the value
+do
+    const value = { Common, Score(2), Library, Common, nested = { Score(Common) } }
+    const text = Luwon.encode(value)
+    assert(string.find(text, "tag Common, Library\ntag Score(count: unknown)\n\nreturn {", 1, true) == 1, text)
+
+    const back = Luwon.decode(text, { classes = classes })
+    assert(back[1] == Common and back[2] == Score(2) and back[4] == Common and back.nested[1].count == Common)
+    assert(tostring(Luwon.decode(text)[1]) == "Common")
+    assert(Luwon.encode(Luwon.decode(text)) == text)
+
+    -- a file can't declare a tag class
+    assert(Luwon.encode(Ptr(3)) == "return Ptr(3)\n")
+    assert(Luwon.decode(Luwon.encode(Ptr(3)), { classes = classes }) == Ptr(3))
+end
+
+-- a tag that holds a table shared with the rest of the value isn't written as that table
+do
+    const list = { 1, 2 }
+    const back = Luwon.decode(Luwon.encode({ list, list, Score(list) }), { classes = classes })
+    assert(back[1][2] == 2 and back[3].count[2] == 2)
+end
+
+-- `tag` is only a statement when a name follows it
+assert(Luwon.decode("const tag = 4\nreturn { tag = tag }").tag == 4)
+
+for _, case in {
+    { "tag A, A\nreturn 1", "already declares a tag named 'A'" },
+    { "tag A\ntag A\nreturn 1", "already declares a tag named 'A'" },
+    { "const A = 1\ntag A\nreturn 1", "'A' is already the name of a const" },
+    { "tag class A(x: number) end\nreturn 1", "Data files can't define tag classes" },
+    { "tag A implements B\nreturn 1", "Data files can't implement traits" },
+    { "tag A(x: number = 1)\nreturn 1", "Remove the default" },
+    { "tag A(x: number, y: number)\nreturn 1", "A tag holds one field" },
+    { "tag A(x: number), B\nreturn 1", "on a separate line" },
+    { "tag B, A(x: number)\nreturn 1", "Declare 'tag A(...)' on a separate line" },
+    { "tag A\nreturn A(1)", "the tag 'A' has no field" },
+    { "tag A(x: number)\nreturn A(1, 2)", "'A' takes 1 value, but got 2" },
+    { "tag A(x: number)\nreturn A()", "'A' takes 1 value, but got 0" },
+    { "tag A\nreturn B", "B" },
+} do
+    expect_fail(case[2], Luwon.decode, case[1])
+end
+
+expect_fail("which has the field 'count'", Luwon.decode, "tag Score\nreturn Score", { classes = classes })
+expect_fail("as a tag, but it's a class", Luwon.decode, "tag Ptr(to: unknown)\nreturn 1", { classes = classes })
+expect_fail("which has no field", Luwon.decode, "tag Common(x: number)\nreturn 1", { classes = classes })
+
+-- a file can't hold two tags with one name
+do
+    const other = Luwon.decode("tag Common\nreturn Common")
+    expect_fail("two tags in this value are named 'Common'", Luwon.encode, { Common, other })
+    -- JSON has no tags
+    expect_fail("tag", serialization.Json.encode, Common)
+end
+
+--- An enum in options.classes, whose variants a data file reaches by path.
+-- allow(naming): `c` is the name used for C types in the C API manifest
+enum c needs Luwon
+    static limit = 4
+    tag int, char
+    tag class ConstPtr(to: unknown) end
+end
+--- An enum whose variants are two classes and another enum. Its trait isn't a variant.
+enum Shape needs Luwon
+    variant class Circle(radius: number) end
+    variant class Square
+        side: number
+    end
+    variant enum Flat
+        tag Line
+        class Point(x: number) end
+    end
+    associated trait Helper end
+end
+--- An enum with a variant named like one of Shape's.
+enum Hole
+    class Circle(depth: number) implements Luwon end
+    class Sealed(depth: number) end
+end
+class Outer implements Luwon
+    public class Inner(value: number) implements Luwon end
+    private class Hidden(value: number) implements Luwon end
+    public size: number
+end
+
+do
+    const enums = { classes = { c, Shape, Hole, Outer } }
+    const data = Luwon.decode(
+        [[
+            declare enum c
+                tag int, char
+                tag class ConstPtr(to: unknown)
+                    function format(self): string
+                end
+            end
+            const pointer = c.ConstPtr(c.char)
+            return {
+                c.int, pointer, c.ConstPtr(c.ConstPtr(c.int)),
+                Shape.Circle(2), Hole.Circle(3), Shape.Square { side = 4 },
+                Shape.Flat.Line, Shape.Flat.Point(5), Outer.Inner(6), Shape.Circle(7),
+            }
+        ]],
+        enums
+    )
+    assert(data[1] == c.int and data[2] == c.ConstPtr(c.char) and data[3].to.to == c.int)
+    assert(class.of(data[4]) == Shape.Circle and data[4].radius == 2)
+    assert(class.of(data[5]) == Hole.Circle and data[5].depth == 3)
+    assert(class.of(data[6]) == Shape.Square and data[6].side == 4)
+    assert(data[7] == Shape.Flat.Line and data[8].x == 5 and data[9].value == 6 and data[10].radius == 7)
+
+    for _ = 1, 200 do
+        Luwon.decode("return { c.int, Shape.Circle(1) }", enums)
+    end
+    collectgarbage()
+    assert(Luwon.decode("return c.int", enums) == c.int)
+
+    for _, case in {
+        { "return c.itn", "'c' has no class or tag called 'itn'" },
+        { "return c.limit", "'c' has no class or tag called 'limit'" },
+        { "return c.int.more", "'c.int' has no class or tag called 'more'" },
+        { "return c.int(1)", "the tag 'c.int' has no field" },
+        { "return c.ConstPtr()", "but got 0" },
+        { "return Shape.Circle(1, 2)", "but got 2" },
+        { "return Shape.Flat(1)", "Data files can't build 'Shape.Flat'" },
+        { "return Outer.Hidden(1)", "'Hidden' is private in 'Outer'" },
+        { "return Hole.Sealed(1)", "doesn't implement 'Luwon'" },
+        { "return other.int", "Unknown name 'other'" },
+        { "enum E\n    tag A\nend\nreturn 1", "Data files can't define enums" },
+    } do
+        expect_fail(case[2], Luwon.decode, case[1], enums)
+    end
+end
+
+return "OK"
