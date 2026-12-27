@@ -167,8 +167,8 @@ LUAI_FUNC bool luaR_closureisinit(const LuauClass* classdef, const Closure* cl);
 LUAI_FUNC bool luaR_closureistraitinit(const LuauClass* classdef, const Closure* cl);
 
 // Luwu Classes (rfcs/classes): true if `cl` is a function only the VM calls during construction (`__defaults`, `__implements`,
-// `__traitinit`, `__needs` and the trait initializer runner). lua_getinfo never hands one out: their code trusts that
-// construction is what called them, with an object of their class.
+// `__traitinit`, `__needs`, the trait initializer runner and a native class's `__init`). lua_getinfo never hands one out:
+// their code trusts that construction called them on a new object of their class.
 LUAI_FUNC bool luaR_isvminternalfunction(lua_State* L, const Closure* cl);
 
 /**
