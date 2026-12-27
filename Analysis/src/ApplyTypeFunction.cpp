@@ -113,12 +113,6 @@ bool isIdentityInstantiation(const TypeFun& typeFun, const std::vector<TypeId>& 
     return sameTypes && samePacks;
 }
 
-bool isNominalDeclaration(const TypeFun& typeFun)
-{
-    const ExternType* nominal = get<ExternType>(follow(typeFun.type));
-    return nominal && isIdentityInstantiation(typeFun, nominal->instantiatedTypeParams, nominal->instantiatedTypePackParams);
-}
-
 // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): maps a template's generics to an instantiation's type arguments, and the template to the
 // instantiation (a member's `self: List<T>` is the template)
 static void mapTemplateOntoInstantiation(ApplyTypeFunction& substitution, const ExternType& genericTemplate, TypeId instantiation)
