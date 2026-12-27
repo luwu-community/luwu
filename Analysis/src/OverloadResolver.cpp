@@ -313,7 +313,7 @@ static Path argumentPackPath(const SubtypingReasoning& reason)
     return path;
 }
 
-static constexpr std::string_view kMayBeNoneEnding = "' value may be 'none', use an if condition to check";
+static constexpr std::string_view kMayBeNoneEnding = "' value may be 'None', use an if condition to check";
 
 static std::string mayBeNoneMessage(TypeId wanted)
 {
@@ -368,7 +368,7 @@ static bool failsOnNone(const SubtypingReasoning& reason, TypePackId argPack, No
 }
 
 // Luwu: an argument gets one error however many of its union members fail. Each failing member is a reasoning of its
-// own, and all of them are reported for the whole argument. Its `none` member failing alone says "may be 'none'"; any
+// own, and all of them are reported for the whole argument. Its `None` member failing alone says "may be 'None'"; any
 // other member failing is a mismatch, which replaces that. Returns whether the argument at `location` is reported.
 static bool argumentReported(ErrorVec& errors, Location location, bool onNone)
 {
