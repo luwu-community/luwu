@@ -30,6 +30,7 @@ LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass);
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
+LUAU_FASTFLAG(LuauRelaxConstraintOrderingForFunctionCheck)
 LUAU_FASTFLAG(LuwuHelpfulSubtypingErrors)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuTraits)
@@ -12318,6 +12319,175 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "some_and_ok_are_tags")
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     CHECK(get<TypeMismatch>(result.errors[0]));
     CHECK_EQ(result.errors[0].location.begin.line, 3);
+}
+
+// The parameter's type says what a constructor call passed as an argument makes
+TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_argument_takes_the_parameter_type")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        // without it, the outer call waits for the types of its arguments and has nothing left to tell them
+        {FFlag::LuauRelaxConstraintOrderingForFunctionCheck, true},
+    };
+
+    CheckResult result = check(R"(
+class Box<T>(public const value: T)
+end
+type Maybe<T> = Box<T> | nil
+
+local function take(b: Box<string | number>) end
+local function take_second(count: number, b: Box<string | number>, last: boolean) end
+local function take_maybe(b: Maybe<Maybe<string>>) end
+local function take_record(options: { box: Box<number?> }) end
+local flip: boolean = true
+
+take(Box("x"))
+take((Box("x")))
+take(if flip then Box("x") else Box(1))
+take_second(1, Box("x"), true)
+take_maybe(Box(Box("x")))
+take_maybe(Box(nil))
+take_record({ box = Box(nil) })
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_argument_that_does_not_fit_the_parameter_is_reported")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+class Box<T>(public const value: T)
+end
+
+local function take(b: Box<string | number>) end
+take(Box(true))
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 5);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+}
+
+// The call infers `T` in `unwrap`'s parameter from `Box(5)`
+TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_argument_of_a_generic_function_keeps_its_own_type")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+class Box<T>(public const value: T)
+end
+
+local function unwrap<T>(b: Box<T>): T
+    return b.value
+end
+local n = unwrap(Box(5))
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("n")), "number");
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "nested_generic_constructor_calls_take_the_expected_type")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+class Box<T>(public const value: T)
+end
+class Node<T>(public const value: T, public const next: Node<T>?)
+end
+
+local function boxes(): Box<Box<number?>>
+    return Box(Box(nil))
+end
+
+local nodes: Node<number?> = Node(1, Node(nil, Node(2, nil)))
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// The expected type argument is an alias the solver has to expand before it can tell that `nothing` fits. A literal `nil`
+// would wait for it anyway.
+TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_call_waits_for_an_alias_in_the_expected_type")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+class Box<T>(public const value: T)
+end
+type Maybe<T> = Box<T> | nil
+
+local nothing: nil = nil
+local annotated: Box<Maybe<string>> = Box(nothing)
+local nested: Maybe<Maybe<string>> = Box(nothing)
+local function returned(): Maybe<Maybe<string>>
+    return Box(nothing)
+end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_calls_in_a_table_take_the_expected_type")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+class Box<T>(public const value: T)
+end
+
+local function array(): { Box<number?> }
+    return { Box(nil), Box(1) }
+end
+
+local function property(): { b: Box<number?> }
+    return { b = Box(nil) }
+end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// Two members of the expected union name `Box`, and the solver doesn't try each of them yet. `may_fail` keeps CI green
+// until it does.
+TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_call_picks_the_union_member_that_fits" * doctest::may_fail())
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    auto result = check(R"(
+class Box<T>(public const value: T)
+end
+
+type Thing = { path: string }
+
+local function same_class_twice(): Box<Thing?> | Box<string>
+    return Box(nil)
+end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
 }
 
 TEST_SUITE_END();
