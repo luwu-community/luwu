@@ -620,6 +620,7 @@ private:
     bool continuesOnSameLine();
     bool startsConstDeclaration();
     bool startsTypeAliasDeclaration();
+    bool startsClassMember();
     bool nextLineStartsStatement(bool (*cantContinue)(const Lexeme& afterName));
     bool statementReportedError();
     AstExpr* unfinishedIfElseExpr(
