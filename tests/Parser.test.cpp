@@ -10281,7 +10281,7 @@ end
 
     ScopedFastFlag classes{FFlag::LuwuClasses, true};
 
-    // the local is const for the whole module, so assignments above the export are errors too
+    // an exported local is const in the whole module, including above its `export function`
     for (const char* source : {
              "local f\nlocal function set() f = 9 end\nexport function f() end",
              "local f\nlocal function set() f += 9 end\nexport function f() end",
@@ -10314,7 +10314,7 @@ end
         );
     }
 
-    // typing a longer name passes through `export function f` and `export function K`, which report the clash
+    // typing a longer name passes through `export function f` and `export function K`. Both report a clash.
     checkTypewriting(
         *this,
         "local f\nlocal function set() f = nil end\nclass K\nend\n",

@@ -8463,7 +8463,7 @@ void Parser::reportValuelessExports(AstStatBlock* root)
     }
 }
 
-// Luwu Export Values (rfcs/export-values.md): a class's name can't be assigned, so `export function` can't take it either.
+// Luwu Export Values (rfcs/export-values.md): `export function` can't take a class's name, just as an assignment can't.
 // The class may be declared below the function.
 void Parser::reportExportedClassNames()
 {
@@ -8580,7 +8580,7 @@ AstStat* Parser::parseExportValue(
             local->isExported = true;
             local->isConst = true;
 
-            // The assignments parsed while the local wasn't const yet. An already const local reported its own.
+            // The assignments parsed while the local wasn't const yet. Assignments to an already const local are reported as they're parsed.
             const std::vector<Location>* assigned = localAssignments.find(local);
             if (assigned && !wasConst)
             {
