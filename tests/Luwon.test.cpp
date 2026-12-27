@@ -14,15 +14,19 @@
 #include <vector>
 
 LUAU_FASTFLAG(LuauIntegerType2)
+LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuTags)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuBundles)
+LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 
 using namespace Luau;
 
@@ -121,6 +125,135 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_typewriting")
     checkTypewriting(*this, before, "buffer.fromstring(root)", after);
 }
 
+// Luwu Tags (rfcs/tags.md)
+struct LuwonTagsFixture : BuiltinsFixture
+{
+    ScopedFastFlag sffs[4] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+};
+
+TEST_CASE_FIXTURE(LuwonTagsFixture, "luwon_data_files_declare_tags")
+{
+    fileResolver.source["game/api.luwon"] = R"(
+tag Common, Library
+tag Score(count: number)
+
+return { category = Common, other = Library, wins = Score(3) }
+)";
+    CheckResult result = getFrontend().check("game/api.luwon");
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    fileResolver.source["game/wrong.luwon"] = R"(
+tag Score(count: number)
+
+return { wins = Score("three") }
+)";
+    CheckResult wrong = getFrontend().check("game/wrong.luwon");
+    LUAU_REQUIRE_ERROR_COUNT(1, wrong);
+    CHECK(wrong.errors[0].location.begin.line == 3);
+}
+
+TEST_CASE_FIXTURE(LuwonTagsFixture, "luwon_data_files_refuse_tags_with_code")
+{
+    const char* refused[] = {
+        "tag class Score(count: number) end\nreturn 1\n",
+        "tag Score(count: number = 3)\nreturn 1\n",
+        "class Score(count: number) end\nreturn 1\n",
+    };
+    for (const char* source : refused)
+    {
+        fileResolver.source["game/refused.luwon"] = source;
+        getFrontend().markDirty("game/refused.luwon");
+        CheckResult result = getFrontend().check("game/refused.luwon");
+        CAPTURE(source);
+        REQUIRE(!result.errors.empty());
+        CHECK(get<SyntaxError>(result.errors[0]));
+    }
+}
+
+TEST_CASE_FIXTURE(LuwonTagsFixture, "luwon_tag_typewriting")
+{
+    fileResolver.luwonModules.insert("MainModule");
+    checkTypewriting(*this, "", "tag Common, Library\ntag Score(count: number)\n", "\nreturn { value = 1 }\n");
+    checkTypewriting(*this, "tag Common\ntag Score(count: number)\n\nreturn {\n    value = ", "Score(3)", ",\n    other = Common,\n}\n");
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): enums a data file declares for the editor
+TEST_CASE_FIXTURE(LuwonTagsFixture, "luwon_data_files_use_declared_enums")
+{
+    ScopedFastFlag nested{FFlag::DebugLuwuNestedDeclarations, true};
+    const std::string declared = R"(
+declare enum c
+    tag size, char
+    tag class ConstPtr(to: unknown) end
+end
+)";
+    fileResolver.source["game/types.luwon"] = declared + "return { c.size, c.ConstPtr(c.char) }\n";
+    CheckResult result = getFrontend().check("game/types.luwon");
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    const char* refused[] = {"return { c.itn }\n", "return { other.int }\n", "return { c:size() }\n", "enum E\n    tag A\nend\nreturn 1\n"};
+    for (const char* source : refused)
+    {
+        fileResolver.source["game/wrong.luwon"] = declared + source;
+        getFrontend().markDirty("game/wrong.luwon");
+        CheckResult wrong = getFrontend().check("game/wrong.luwon");
+        CAPTURE(source);
+        CHECK(!wrong.errors.empty());
+    }
+
+    fileResolver.luwonModules.insert("MainModule");
+    checkTypewriting(*this, "", declared.c_str(), "\nreturn { value = 1 }\n");
+    checkTypewriting(*this, (declared + "\nreturn {\n    value = ").c_str(), "c.ConstPtr(c.size)", ",\n    other = c.char,\n}\n");
+}
+
+// Luwu Integers (rfcs/integers.md): the `integer` library's types need declarations and generic nominals
+struct LuwonIntegersFixture : BuiltinsFixture
+{
+    ScopedFastFlag sffs[6] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuauIntegerType2, true},
+        {FFlag::DebugLuwuIntegers, true},
+    };
+};
+
+TEST_CASE_FIXTURE(LuwonIntegersFixture, "luwon_data_files_hold_integers_and_their_arithmetic")
+{
+    fileResolver.source["game/limits.luwon"] = R"(
+const big = 2int ^ 80int
+return {
+    small = 1u8 + 2u8,
+    big = big,
+    negative = -128i8,
+    top = integer.dynamic.max,
+    [5int] = "five",
+    label = `{big}`,
+}
+)";
+
+    CheckResult result = getFrontend().check("game/limits.luwon");
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(LuwonIntegersFixture, "luwon_integer_typewriting")
+{
+    fileResolver.luwonModules.insert("MainModule");
+
+    const char* before = "const size = 4u16\n\nreturn {\n    value = ";
+    const char* after = ",\n    size = size,\n}\n";
+
+    checkTypewriting(*this, before, "2int ^ 80int", after);
+    checkTypewriting(*this, before, "size * 2u16 + 1u16", after);
+    checkTypewriting(*this, before, "integer.dynamic.max", after);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_builds_collections_with_the_calls_lossless_encodes_write")
 {
     ScopedFastFlag flags[] = {
@@ -131,6 +264,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_builds_collections_with_the_calls_loss
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
     fileResolver.source["game/data.luwon"] = R"(
