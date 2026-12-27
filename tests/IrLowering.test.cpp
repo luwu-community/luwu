@@ -24,6 +24,7 @@ LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuTags)
+LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
@@ -8382,6 +8383,23 @@ end
 )")
             .size() > 0
     );
+}
+
+// Luwu Try Expressions: a guard for host userdata would send every call of these functions back to the interpreter
+TEST_CASE_FIXTURE(LoweringFixture, "option_and_result_annotations_add_no_userdata_guard")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuNonePrimitive, true}, {FFlag::DebugLuwuTryExpressions, true}};
+
+    std::string code = getCodegenAssembly(R"(
+local function same(a: Option<number>, b: Some<number>, c: Result<number, string>, d: Ok<number>, e: Err<string>, f: Error)
+    return a, b, c, d, e, f
+end
+local function empty(x: None)
+    return x
+end
+)");
+    CHECK(code.find("tuserdata") == std::string::npos);
+    CHECK(code.find("CHECK_TAG R0, tsymnone, exit(entry)") != std::string::npos);
 }
 
 TEST_CASE_FIXTURE(LoweringFixture, "ClassProvenSelfMemberAccess")
