@@ -50,7 +50,7 @@ static int class_implements(lua_State* L)
     LuauClass* instanceclass = luaY_instanceclass(L->global, value);
     LuauClass* valueclass = ttisclass(value) ? classvalue(value) : luaY_constructorclass(L->global, value);
     bool implements = instanceclass ? luaR_implements(instanceclass, trait) : valueclass && luaR_valueimplements(L, valueclass, trait);
-    lua_pushboolean(L, implements);
+    lua_pushboolean(L, implements || luaR_isnoneof(L, value, trait));
     return 1;
 }
 
@@ -144,17 +144,23 @@ static int class_name(lua_State* L)
     return 1;
 }
 
-// Luwu Nested Declarations (rfcs/nested-declarations.md): class.parent(C) -> the class or trait C is declared in, or nil
+// Luwu Nested Declarations (rfcs/nested-declarations.md): class.parent(C) -> the class or trait C is declared in, or nil.
+// Luwu try expressions: class.parent(None) -> Option, although `None` is a primitive.
 static int class_parent(lua_State* L)
 {
     luaL_checkany(L, 1);
     const TValue* declared = luaA_toobject(L, 1);
     LuauClass* outerclass;
+    LuauClass* option = L->global->builtinclasses[LUWU_BUILTIN_OPTION];
 
     // Luwu Tags (rfcs/tags.md): a bodyless tag is its own declaration, unlike a tag class's value
     if (ttistag(declared) && luaY_istype(L->global, declared))
     {
         outerclass = luaY_info(L->global, tagid(declared))->outerclass;
+    }
+    else if (option && ttissymnone(declared))
+    {
+        outerclass = option;
     }
     else
     {

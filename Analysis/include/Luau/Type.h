@@ -1338,6 +1338,9 @@ bool isString(TypeId ty);
 bool isThread(TypeId ty);
 bool isBuffer(TypeId ty);
 bool isNone(TypeId ty);
+
+// Whether `ty` is an enum with the primitive `None` as a variant. The builtin enum `Option` is the only one.
+bool hasNoneVariant(TypeId ty);
 bool isOptional(TypeId ty);
 bool isTableIntersection(TypeId ty);
 bool isTableUnion(TypeId ty);

@@ -1981,6 +1981,8 @@ int lua_classimplements(lua_State* L, int idx, int traitidx)
     const TValue* o = index2addr(L, idx);
     if (ttisclass(o))
         return luaR_valueimplements(L, classvalue(o), classvalue(trait));
+    if (luaR_isnoneof(L, o, classvalue(trait)))
+        return 1;
     // Luwu Tags (rfcs/tags.md): a tag class's values implement its traits
     LuauClass* lclass = luaY_instanceclass(L->global, o);
     return lclass && luaR_implements(lclass, classvalue(trait));

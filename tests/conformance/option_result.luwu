@@ -8,7 +8,7 @@ local function raises(f: () -> (), message: string)
     assert(string.find(tostring(err), message, 1, true), `expected '{message}' in '{err}'`)
 end
 
--- an option is a `Some` object, or `none` itself, which gets `get` and `expect`. `None` is the same value.
+-- an option is a `Some` object or the primitive `None`. Both have `get` and `expect`. `none` is the same value as `None`.
 do
     assert(None == none and rawequal(None, none) and typeof(None) == "none")
 
@@ -24,7 +24,7 @@ do
     end, "no user 2")
     raises(function()
         None:expect()
-    end, "expected a value, but got none")
+    end, "expected a value, but got None")
 
     -- `none` has only those two: indexing it otherwise raises as it always did
     raises(function()
@@ -36,7 +36,7 @@ do
 
     -- a `Some` holds any value, nil and `none` included, and is truthy whatever it holds. `Some()` holds nil.
     const empty = Some(None)
-    assert(empty and empty.value == none and empty:get() == none and empty ~= None and tostring(empty) == "Some(none)")
+    assert(empty and empty.value == none and empty:get() == none and empty ~= None and tostring(empty) == "Some(None)")
     assert(Some(nil).value == nil and Some(nil):expect() == nil and Some().value == nil and Some(nil) == Some())
     assert(Some(Some(None)):get():get() == none and Some(false) and Some(false):get() == false)
     assert(hit.value == "ada")
@@ -48,9 +48,9 @@ do
     assert(#tostring(Some(long)) > #long)
 
     -- the classes print by name, like the other builtin classes
-    assert(tostring(Some) == "builtin class Some")
-    assert(tostring(Ok) == "builtin class Ok")
-    assert(tostring(Err) == "builtin class Err")
+    assert(tostring(Some) == "builtin class Option.Some")
+    assert(tostring(Ok) == "builtin class Result.Ok")
+    assert(tostring(Err) == "builtin class Result.Err")
     assert(typeof(Some(1)) == "some" and typeof(Ok(1)) == "ok" and typeof(Err("x")) == "err")
     -- Luwu Tags (rfcs/tags.md): with tags, a `Some` is one
     assert(type(Some(1)) == (if tags then "tag" else "object"))
@@ -207,9 +207,41 @@ do
     assert(words.type:get() == types.string)
     words:clear()
     assert(words.type:get() == types.string)
-    assert(collections.Vec(None).type:get() == types.option)
-    assert(collections.VecDeque(Ok(1)).type:get() == types.result)
-    assert(types.option ~= types.result)
+    assert(collections.Vec(None).type:get() == Option)
+    assert(collections.VecDeque(Ok(1)).type:get() == Result)
+    assert(types.option == nil and types.result == nil)
+
+    -- the enums give a container its element type like any class does
+    const options = collections.Vec.of(Option)
+    options:push(None)
+    options:push(Some(1))
+    assert(#options == 2 and options.type:get() == Option)
+    raises(function()
+        options:push(Ok(1))
+    end, "Vec:push: expected 'value' to be an option, but got Ok(1)")
+    const results = collections.VecDeque.from({ Ok(1), Err("no") }, Result)
+    assert(#results == 2 and results.type:get() == Result)
+end
+
+-- `Option` and `Result` are enums whose variants are also globals. `None` is the only variant that isn't a class.
+do
+    assert(Option.Some == Some and Option.None == None and Result.Ok == Ok and Result.Err == Err)
+    assert(class.name(Option) == "Option" and class.name(Result) == "Result")
+    assert(class.parent(Some) == Option and class.parent(None) == Option and class.parent(none) == Option)
+    assert(class.parent(Ok) == Result and class.parent(Err) == Result)
+
+    assert(class.implements(Some(1), Option) and class.implements(Some, Option) and class.implements(None, Option))
+    assert(class.implements(Ok(1), Result) and class.implements(Err("no"), Result))
+    assert(not class.implements(None, Result) and not class.implements(Some(1), Result) and not class.implements(Ok(1), Option))
+    assert(not class.implements(nil, Option) and not class.implements(false, Option))
+
+    -- both enums are sealed and constant
+    raises(function()
+        Option.None = 1
+    end, "None")
+    raises(function()
+        class.parent(1)
+    end, "class")
 end
 
 -- `Some`, `Ok` and `Err` keep `expect` at the same offset, so one call site serves all three

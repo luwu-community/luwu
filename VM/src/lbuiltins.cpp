@@ -1733,7 +1733,7 @@ static int luauF_tostring(lua_State* L, StkId res, TValue* arg0, int nresults, S
         }
         case LUA_TSYMNONE:
         {
-            TString* s = L->global->ttname[LUA_TSYMNONE];
+            TString* s = luaS_newliteral(L, "None");
             setsvalue(L, res, s);
             return 1;
         }

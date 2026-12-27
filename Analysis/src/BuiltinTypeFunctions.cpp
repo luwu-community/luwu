@@ -2832,34 +2832,47 @@ static const char* primitiveTypeValueName(NotNull<BuiltinTypes> builtinTypes, Ty
         return "thread";
     case PrimitiveType::Function:
         return "function";
-    // Luwu try expressions: an empty option, which a container of options holds as `types.option`
     case PrimitiveType::NoneType:
-        return "option";
+        return "none";
     default:
         return nullptr;
     }
 }
 
-// Luwu try expressions: "option" or "result" when `ty` is an object or tag of the builtin `Some`, `Ok` or `Err`
-static const char* builtinEnumTypeValueName(TypeId ty)
+// Luwu try expressions: the type of the global enum `Option` or `Result` when `ty` is that enum or one of its variants. A
+// container of either variant holds the enum as its type.
+static std::optional<TypeId> builtinEnumValue(NotNull<TypeFunctionContext> ctx, TypeId ty)
 {
-    const ExternType* etv = get<ExternType>(ty);
-    if (!etv || !isMadeByClass(ty) || etv->definitionModuleName != "@luau")
-        return nullptr;
+    const char* enumName = nullptr;
+    if (const PrimitiveType* primitive = get<PrimitiveType>(ty))
+    {
+        if (primitive->type == PrimitiveType::NoneType)
+            enumName = "Option";
+    }
+    else if (const ExternType* etv = get<ExternType>(ty); etv && etv->definitionModuleName == "@luau")
+    {
+        const bool isEnum = etv->traitInfo && etv->traitInfo->isEnum;
+        if (isEnum || isMadeByClass(ty))
+        {
+            if (etv->name == "Option" || etv->name == "Some")
+                enumName = "Option";
+            else if (etv->name == "Result" || etv->name == "Ok" || etv->name == "Err")
+                enumName = "Result";
+        }
+    }
 
-    if (etv->name == "Some")
-        return "option";
-    if (etv->name == "Ok" || etv->name == "Err")
-        return "result";
-    return nullptr;
+    std::optional<Binding> enumValue = enumName ? ctx->scope->linearSearchForBinding(enumName) : std::nullopt;
+    if (!enumValue)
+        return std::nullopt;
+    return enumValue->typeId;
 }
 
 // One option of `typevalue<T>`'s argument, or nullopt when it says nothing about the container
 static std::optional<TypeId> typeValueOf(NotNull<TypeFunctionContext> ctx, TypeId ty)
 {
+    if (std::optional<TypeId> enumValue = builtinEnumValue(ctx, ty))
+        return enumValue;
     if (const char* name = primitiveTypeValueName(ctx->builtins, ty))
-        return typesLibraryMember(ctx, name);
-    if (const char* name = builtinEnumTypeValueName(ty))
         return typesLibraryMember(ctx, name);
 
     // Luwu Traits (rfcs/classes/traits.md): a container given a trait as its type holds the trait, and one typed by the

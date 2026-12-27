@@ -5721,7 +5721,8 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
             continue;
         }
 
-        bool isGlobal = kind == LUWU_BUILTIN_SOME || kind == LUWU_BUILTIN_OK || kind == LUWU_BUILTIN_ERR;
+        bool isGlobal = kind == LUWU_BUILTIN_SOME || kind == LUWU_BUILTIN_OK || kind == LUWU_BUILTIN_ERR || kind == LUWU_BUILTIN_OPTION ||
+                        kind == LUWU_BUILTIN_RESULT;
         // `Error.Context` is in `Error` without being a variant
         bool inError = kind == LUWU_BUILTIN_ERRORCONTEXT || (kind >= LUWU_BUILTIN_ERR_FIRST && kind <= LUWU_BUILTIN_ERR_LAST);
         std::optional<Luau::TypeId> declared;
@@ -5931,6 +5932,7 @@ TEST_CASE("OptionAndResult")
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
     };
