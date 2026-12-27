@@ -403,14 +403,22 @@ static CallInfo* nearestluaframe(lua_State* L)
     return ci;
 }
 
+// Adds the fields of an error's context. They're all unset when `context` is NULL. An unset value is luaR_setnovalue's marker.
+static void adderrorcontext(lua_State* L, LuwuErrorRecord& record, const TValue* context)
+{
+    TValue novalue;
+    luaR_setnovalue(&novalue);
+    for (int i = 0; i < LUWU_CONTEXT__COUNT; i++)
+        adderrorfield(L, record, context ? &context[i] : i == LUWU_CONTEXT_VALUE ? &novalue : luaO_nilobject);
+}
+
 // Raises an `Error.Runtime` of `kind` with `message` at the code running in `ci`
 static l_noret raiseruntime(lua_State* L, CallInfo* ci, LuwuRuntimeKind kind, TString* message)
 {
     LuwuErrorRecord& record = beginerrorrecord(L, LUWU_BUILTIN_ERR_RUNTIME, ci);
     record.subkind = uint8_t(kind);
 
-    for (int i = 0; i < LUWU_CONTEXT__COUNT; i++)
-        adderrorfield(L, record, luaO_nilobject);
+    adderrorcontext(L, record, NULL);
     // the `kind` position is written from `subkind` at the catch
     adderrorfield(L, record, luaO_nilobject);
     TValue text;
@@ -475,8 +483,7 @@ l_noret luaG_raiseerror(
     LUAU_ASSERT(variant >= LUWU_BUILTIN_ERR_FIRST && variant <= LUWU_BUILTIN_ERR_LAST);
     LuwuErrorRecord& record = beginerrorrecord(L, variant, errorframe(L, at));
     record.subkind = subkind;
-    for (int i = 0; i < LUWU_CONTEXT__COUNT; i++)
-        adderrorfield(L, record, context ? &context[i] : luaO_nilobject);
+    adderrorcontext(L, record, context);
     for (int i = 0; i < count; i++)
         adderrorfield(L, record, &own[i]);
     throwerrorrecord(L);
@@ -1034,8 +1041,9 @@ static void setargumentcontext(lua_State* L, TValue* fields, int narg, const cha
 {
     setoptionalstring(L, &fields[LUWU_CONTEXT_OPERATION], fname ? luaS_new(L, fname) : NULL);
     setnvalue(&fields[LUWU_CONTEXT_SUBJECT], narg);
+    setnilvalue(&fields[LUWU_CONTEXT_KIND]);
     setnilvalue(&fields[LUWU_CONTEXT_LABEL]);
-    // a missing argument is `none`, which tells it from a nil one
+    // only a missing argument has no value: a nil one is a value
     const TValue* value = luaA_toobject(L, narg);
     if (value)
     {
@@ -1043,7 +1051,7 @@ static void setargumentcontext(lua_State* L, TValue* fields, int narg, const cha
     }
     else
     {
-        setsymnonevalue(&fields[LUWU_CONTEXT_VALUE]);
+        luaR_setnovalue(&fields[LUWU_CONTEXT_VALUE]);
     }
 }
 
