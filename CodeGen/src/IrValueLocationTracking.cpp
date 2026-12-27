@@ -127,6 +127,7 @@ void IrValueLocationTracking::beforeInstLowering(IrInst& inst)
         invalidateRestoreVmRegs(vmRegOp(OP_A(inst)), function.uintOp(OP_B(inst)));
         break;
     case IrCmd::GET_UPVALUE:
+    case IrCmd::GET_CLOSURE_UPVALUE:
         break;
     case IrCmd::CALL:
     case IrCmd::TAILCALL:
