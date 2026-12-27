@@ -22,7 +22,15 @@ namespace CodeGen
 namespace X64
 {
 
-void emitInstCall(IrRegAllocX64& regs, AssemblyBuilderX64& build, ModuleHelpers& helpers, int ra, int nparams, int nresults)
+void emitInstCall(
+    IrRegAllocX64& regs,
+    AssemblyBuilderX64& build,
+    ModuleHelpers& helpers,
+    int ra,
+    int nparams,
+    int nresults,
+    bool recordHit
+)
 {
     IrCallWrapperX64 callWrapper(regs, build);
 
@@ -34,7 +42,10 @@ void emitInstCall(IrRegAllocX64& regs, AssemblyBuilderX64& build, ModuleHelpers&
         callWrapper.addArgument(SizeX64::qword, luauRegAddress(ra + 1 + nparams));
 
     callWrapper.addArgument(SizeX64::dword, nresults);
-    callWrapper.call(qword[rNativeContext + offsetof(NativeContext, callProlog)]);
+    if (recordHit)
+        callWrapper.call(qword[rNativeContext + offsetof(NativeContext, callPrologRecordHit)]);
+    else
+        callWrapper.call(qword[rNativeContext + offsetof(NativeContext, callProlog)]);
     RegisterX64 ccl = rax; // Returned from callProlog
 
     emitUpdateBase(build);
