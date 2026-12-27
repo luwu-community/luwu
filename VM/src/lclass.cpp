@@ -125,6 +125,7 @@ LuauClass* luaR_newclass(
     classdef->lengthfield = LUAR_NO_LENGTH_FIELD;
     classdef->fastmethods = NULL;
     classdef->qualified = NULL;
+    classdef->reflection = NULL;
     classdef->positionalmembers = NULL;
     classdef->numberofpositional = -1;
     classdef->typeofname = NULL;
@@ -1636,6 +1637,8 @@ void luaR_freeclass(lua_State* L, LuauClass* classdef, lua_Page* page)
         luaM_freearray(L, classdef->expecttargets, classdef->numberofallmembers, uint8_t, classdef->memcat);
     if (classdef->positionalmembers)
         luaM_freearray(L, classdef->positionalmembers, classdef->numberofpositional, uint32_t, classdef->memcat);
+    if (classdef->expecttargets)
+        luaM_freearray(L, classdef->expecttargets, classdef->numberofallmembers, uint8_t, classdef->memcat);
     luaM_freegco(L, classdef, sizeof(LuauClass), classdef->memcat, page);
 }
 
@@ -2312,7 +2315,7 @@ void luaR_resolvetraitcopies(lua_State* L, LuauClass* trait)
         needsobject = needsobject || luaR_traitneedsobject(needed);
         notontraits = notontraits || luaR_traitnotontraits(needed);
         TValue* slot = luaH_set(L, trait->needed, L->base + first + i);
-        setbvalue(slot, 1);
+        setnvalue(slot, i);
 
         // A static member's value is in its slot. A field of each object (`inherit(objects & traits)`) gives the copy its
         // constant default: the compiler refuses a computed one.
