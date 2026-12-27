@@ -3,11 +3,13 @@
 
 #include "Luau/Bytecode.h"
 #include "Luau/BytecodeGraph.h"
+#include "Luau/BytecodeUtils.h"
 
 #include "lgc.h"
 #include "lmem.h"
 #include "lobject.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace Luau
@@ -20,6 +22,8 @@ struct CodeLocation
 {
     int line = 0;
     int site = -1; // index in Proto::inlinesites
+    int originsite = -1; // see InlineRange
+    int originpc = 0;
 };
 
 // BcInst::line of an instruction that inlining adds. Such an instruction gets the location of the previous instruction.
@@ -199,24 +203,39 @@ struct RuntimeBytecodeBuilder : public BytecodeBuilder
         }
     }
 
-    // Replaces the location index of every instruction with its line, and returns the ranges that came from inlined functions.
+    // Replaces the location index of every instruction with its line, and returns the ranges that say which code each instruction came from.
     std::vector<InlineRange> resolveLocations(const std::vector<CodeLocation>& locations)
     {
         std::vector<InlineRange> ranges;
         CodeLocation current;
 
-        for (size_t i = 0; i < lines.size(); ++i)
+        for (size_t i = 0; i < lines.size();)
         {
-            if (lines[i] != int(kNoLocation))
+            const bool hasLocation = lines[i] != int(kNoLocation);
+            if (hasLocation)
                 current = locations[lines[i]];
 
-            lines[i] = current.line;
+            const size_t next = i + getOpLength(LuauOpcode(LUAU_INSN_OP(insns[i])));
+            LUAU_ASSERT(next <= lines.size());
+            std::fill(lines.begin() + i, lines.begin() + next, current.line);
 
-            if (current.site != (ranges.empty() ? -1 : ranges.back().site))
-                ranges.push_back({int(i), current.site});
+            if (hasLocation && !continuesRange(ranges, current, int(i)))
+                ranges.push_back({int(i), current.site, current.originsite, current.originpc});
+
+            i = next;
         }
 
         return ranges;
+    }
+
+    // Whether the instruction at pc came from the one that follows the last range's instructions in the original code
+    static bool continuesRange(const std::vector<InlineRange>& ranges, const CodeLocation& location, int pc)
+    {
+        if (ranges.empty())
+            return false;
+
+        const InlineRange& range = ranges.back();
+        return location.site == range.site && location.originpc == range.originpc + (pc - range.startpc);
     }
 
     CodeData finishAndDumpCode(uint8_t maxstacksize, uint8_t numupvalues, const std::vector<CodeLocation>& locations)
