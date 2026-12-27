@@ -340,6 +340,26 @@ class Safe(public const label: string, private code: number)
     end
 end
 
+class Vault(
+    private secret: string,
+    public label: string
+) implements class.Opaque
+    public static count = 0
+
+    public function open(self)
+        const .{ * } = self
+    end
+end
+
+class Placed(public name: string)
+    public static count = 0
+    public shared limit = 5
+
+    public static function make(): Placed
+        return Placed("made")
+    end
+end
+
 class Kitten(public name: string, public age: number, private secret: string)
     public function read_all(self)
         const .(*) = self
@@ -535,6 +555,55 @@ do
     check(function()
         safe:open()
     end, "glob destructure: paste this to bring all the values in 'self' into scope:\nconst .{ code, label, open } = self")
+
+    -- an object doesn't have its class's `static` members, and the class doesn't have the fields of its objects
+    const placed = Placed("one")
+    check(function()
+        const .{ * } = placed
+    end, "glob destructure: paste this to bring all the values in 'placed' into scope:\nconst .{ limit, name } = placed")
+    check(function()
+        const .{ * } = Placed
+    end, "glob destructure: paste this to bring all the values in 'Placed' into scope:\nconst .{ count, limit, make } = Placed")
+
+    -- an opaque value's names stay out of the error, which any caller can catch, even when its own class raises it
+    const function refuses(value_name: string, f: () -> (), reason: string?)
+        const message = glob_error(f)
+        assert(string.find(message, `the names in {value_name} can't be listed because {reason or "it's opaque"}`, 1, true), message)
+        for _, name in { "secret", "label", "count", "open", "hidden" } do
+            assert(not string.find(message, name, 1, true), message)
+        end
+    end
+
+    const vault = Vault("gold", "front")
+    refuses("'vault'", function()
+        const .{ * } = vault
+    end)
+    refuses("'self'", function()
+        vault:open()
+    end)
+    refuses("'Vault'", function()
+        const .{ * } = Vault
+    end)
+    refuses("'class.Opaque'", function()
+        const .{ * } = class.Opaque
+    end)
+    refuses("the first item", function()
+        for _, .{ * } in { vault } do
+        end
+    end)
+
+    const marked = setmetatable({ hidden = 1 }, { __opaque = true })
+    refuses("'marked'", function()
+        const .{ * } = marked
+    end)
+    const above = setmetatable({}, { __index = marked })
+    refuses("'above'", function()
+        const .{ * } = above
+    end, "its '__index' is opaque")
+    const extended = setmetatable({ own = 1 }, { __index = marked })
+    check(function()
+        const .{ * } = extended
+    end, "glob destructure: paste this to bring all the values in 'extended' into scope:\nconst .{ own } = extended")
 
     -- names behind `__index` tables are listed, and no metamethod runs
     const base = { greet = 1, own = 2 }
