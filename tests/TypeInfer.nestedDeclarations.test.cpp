@@ -12,6 +12,8 @@
 #include "ScopedFlags.h"
 #include "doctest.h"
 
+#include <set>
+
 using namespace Luau;
 
 LUAU_FASTFLAG(LuwuDeclareStatements)
@@ -713,6 +715,112 @@ function left_over(shape: Shape): number
 end
 )");
     LUAU_REQUIRE_NO_ERRORS(getFrontend().check("game/Uses"));
+}
+
+// Luwu Enums (rfcs/nested-declarations.md): `Polygon` declares only variants. A failed check for it leaves the variants
+// that nothing has checked yet.
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_missed_variant_is_left_after_an_enum_without_members")
+{
+    CheckResult result = check(R"(
+enum Shape
+    class Circle
+        radius: number
+    end
+
+    class Square
+        side: number
+    end
+
+    enum Polygon
+        class Triangle
+            base: number
+        end
+    end
+end
+
+function missed_square(shape: Shape): number
+    if class.isinstance(shape, Shape.Circle) then
+        return shape.radius
+    elseif class.implements(shape, Shape.Polygon) then
+        return 0
+    end
+
+    local none_left: never = shape
+    return none_left
+end
+
+function every_variant(shape: Shape): number
+    if class.isinstance(shape, Shape.Circle) or class.isinstance(shape, Shape.Square) then
+        return 1
+    elseif class.implements(shape, Shape.Polygon) then
+        return 0
+    end
+
+    local none_left: never = shape
+    return none_left
+end
+    )");
+
+    // only the `none_left` in `missed_square` is wrong
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 24);
+}
+
+// Luwu Enums (rfcs/nested-declarations.md): a type alias can name some of an enum's variants. It refuses the others.
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "an_alias_of_some_variants_refuses_the_others")
+{
+    CheckResult result = check(R"(
+enum Shape
+    class Circle
+        radius: number
+    end
+
+    class Square
+        side: number
+    end
+
+    class Dot
+        size: number
+    end
+end
+
+type Round = Shape.Circle | Shape.Dot
+
+function area(round: Round): number
+    if class.isinstance(round, Shape.Circle) then
+        return round.radius
+    elseif class.isinstance(round, Shape.Dot) then
+        return round.size
+    end
+
+    local none_left: never = round
+    return none_left
+end
+
+function missed_dot(round: Round): number
+    if class.isinstance(round, Shape.Circle) then
+        return round.radius
+    end
+
+    local none_left: never = round
+    return none_left
+end
+
+function only_round(circle: Shape.Circle, square: Shape.Square, shape: Shape)
+    area(circle)
+    area(square)
+    area(shape)
+    if not class.isinstance(shape, Shape.Square) then
+        area(shape)
+    end
+end
+    )");
+
+    // `none_left` in `missed_dot`, then `area(square)` and the first `area(shape)`
+    std::set<unsigned> lines;
+    for (const TypeError& error : result.errors)
+        lines.insert(error.location.begin.line);
+    CHECK_EQ(lines, std::set<unsigned>{33, 39, 40});
 }
 
 // Luwu Enums (rfcs/nested-declarations.md): any class can implement a variant trait. A check for one of those classes doesn't
