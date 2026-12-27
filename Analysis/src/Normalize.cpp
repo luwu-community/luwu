@@ -1319,6 +1319,8 @@ void Normalizer::unionExternTypes(NormalizedExternType& heres, const NormalizedE
 
     for (const TypeId thereTy : theres.ordering)
     {
+        consumeFuelForMember(heres);
+
         const TypeIds& thereNegations = theres.externTypes.at(thereTy);
 
         // If it happens that there are _no_ extern types in the current map, or the
@@ -2333,7 +2335,7 @@ void Normalizer::intersectExternTypes(NormalizedExternType& heres, const Normali
         for (TypeId thereTy : theres.ordering)
         {
             // each `& (A | B)` can double the members
-            consumeFuel();
+            consumeFuelForMember(result);
 
             TypeId both;
             if (isSubclass(hereTy, thereTy))
@@ -3895,6 +3897,13 @@ bool Normalizer::initializeFuel()
 void Normalizer::clearFuel()
 {
     fuel = std::nullopt;
+}
+
+void Normalizer::consumeFuelForMember(const NormalizedExternType& members)
+{
+    const size_t kMembersPerFuel = 64;
+    for (size_t compared = 0; compared <= members.ordering.size(); compared += kMembersPerFuel)
+        consumeFuel();
 }
 
 void Normalizer::consumeFuel()
