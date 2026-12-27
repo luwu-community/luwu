@@ -143,6 +143,24 @@ static int CyclicDependencyNewIndexError(lua_State* L)
     luaL_error(L, "Cannot set the exported field '%s' because it has a cyclic dependency on its requiring module", key ? key : "unknown");
 }
 
+// Fixed stack slots below the load results (LuauCyclicRequireShortCircuit on):
+//   (1) path, (2) cacheKey, (3) chunkname, (4) loadname,
+//   (5) requirer's chunkname, (6) module placeholder
+static const int kRequireStackValues = 6;
+static const int kRequireStackValues_DEPRECATED = 4;
+
+// Pops a metatable or nil and sets it on the module placeholder at idx.
+// Luwu: lifts and restores the freeze of a module that froze the placeholder (its exports table) before a nested require.
+// Upstream raises "attempt to modify a readonly table" on a frozen one.
+static void setPlaceholderMetatable(lua_State* L, int idx)
+{
+    idx = lua_absindex(L, idx);
+    const int readonly = lua_getreadonly(L, idx);
+    lua_setreadonly(L, idx, 0);
+    lua_setmetatable(L, idx);
+    lua_setreadonly(L, idx, readonly);
+}
+
 static void invalidateModulePlaceholder(lua_State* L, int idx)
 {
     idx = lua_absindex(L, idx);
@@ -155,17 +173,97 @@ static void invalidateModulePlaceholder(lua_State* L, int idx)
     lua_setfield(L, -2, "__newindex");
     lua_pushliteral(L, "The metatable is locked");
     lua_setfield(L, -2, "__metatable");
-    lua_setmetatable(L, idx);
+    setPlaceholderMetatable(L, idx);
 }
 
-// Fixed stack slots below the load results (LuauCyclicRequireShortCircuit on):
-//   (1) path, (2) cacheKey, (3) chunkname, (4) loadname,
-//   (5) requirer's chunkname, (6) module placeholder
-static const int kRequireStackValues = 6;
-static const int kRequireStackValues_DEPRECATED = 4;
+// Restores the requirer's module placeholder and forgets that the module at chunkname is loading.
+static void finishLoading(lua_State* L, const char* requirerChunkname, const char* chunkname)
+{
+    luaL_findtable(L, LUA_REGISTRYINDEX, modulePlaceholdersKey, 1);
+
+    // Deregister the loaded module now that loading is complete.
+    lua_pushnil(L);
+    lua_setfield(L, -2, chunkname);
+
+    // Restore the requirer's module placeholder now that the cycle is resolved.
+    lua_getfield(L, -1, requirerChunkname);
+    if (!lua_isnil(L, -1))
+    {
+        if (lua_getmetatable(L, -1))
+        {
+            lua_getfield(L, -1, "__prev_metatable");
+            setPlaceholderMetatable(L, -3);
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 2);
+}
+
+// Undoes what require did before loading the module and raises the error on top of the stack.
+// Luwu: the next require loads the module again. In upstream it returns the empty placeholder left in the cache.
+[[noreturn]] static void abandonLoading(lua_State* L)
+{
+    if (FFlag::LuauCyclicRequireShortCircuit)
+    {
+        const char* cacheKey = lua_tostring(L, 2);
+
+        luaL_findtable(L, LUA_REGISTRYINDEX, requiredCacheTableKey, 1);
+        lua_getfield(L, -1, cacheKey);
+
+        // the cache may have been cleared and filled again while the module was loading
+        if (lua_rawequal(L, -1, kRequireStackValues))
+        {
+            lua_pushnil(L);
+            lua_setfield(L, -3, cacheKey);
+        }
+        lua_pop(L, 2);
+
+        finishLoading(L, lua_tostring(L, 5), lua_tostring(L, 3));
+    }
+
+    lua_error(L);
+}
+
+struct LoadCall
+{
+    luarequire_Configuration* config;
+    void* ctx;
+    const char* path;
+    const char* chunkname;
+    const char* loadname;
+    int stackValues;
+    int numResults;
+};
+
+static void callLoad(lua_State* L, void* ud)
+{
+    LoadCall* call = static_cast<LoadCall*>(ud);
+    call->numResults = call->config->load(L, call->ctx, call->path, call->chunkname, call->loadname);
+
+    if (call->numResults == -1 && lua_gettop(L) != call->stackValues)
+        luaL_error(L, "stack cannot be modified when require yields");
+}
+
+static int yieldForLoad(lua_State* L)
+{
+    return lua_yield(L, 0);
+}
+
+// The values the thread was resumed with are the module's results.
+static int yieldForLoadCont(lua_State* L, int status)
+{
+    return lua_gettop(L);
+}
 
 int lua_requirecont(lua_State* L, int status)
 {
+    // a yield or lua_resumeerror leaves the frame with no spare stack slots
+    lua_rawcheckstack(L, LUA_MINSTACK);
+
+    // lua_resumeerror on a yielded require arrives here with the error on top of the stack
+    if (status != LUA_OK)
+        abandonLoading(L);
+
     // LuauCyclicRequireShortCircuit on: 6 fixed slots (path, cacheKey, chunkname, loadname, requirer's chunkname, module placeholder).
     // off: 4 fixed slots (path, cacheKey, chunkname, loadname).
     const int numFixedSlots = FFlag::LuauCyclicRequireShortCircuit ? kRequireStackValues : kRequireStackValues_DEPRECATED;
@@ -175,7 +273,12 @@ int lua_requirecont(lua_State* L, int status)
     const char* chunkname = luaL_checkstring(L, 3);
 
     if (numResults > 1)
-        luaL_error(L, "module must return a single value");
+    {
+        luaL_where(L, 1);
+        lua_pushliteral(L, "module must return a single value");
+        lua_concat(L, 2);
+        abandonLoading(L);
+    }
 
     if (FFlag::LuauCyclicRequireShortCircuit)
     {
@@ -197,24 +300,7 @@ int lua_requirecont(lua_State* L, int status)
             lua_pop(L, 1);
         }
 
-        luaL_findtable(L, LUA_REGISTRYINDEX, modulePlaceholdersKey, 1);
-
-        // Deregister the loaded module now that loading is complete.
-        lua_pushnil(L);
-        lua_setfield(L, -2, chunkname);
-
-        // Restore the requirer's module placeholder now that the cycle is resolved.
-        lua_getfield(L, -1, requirerChunkname);
-        if (!lua_isnil(L, -1))
-        {
-            if (lua_getmetatable(L, -1))
-            {
-                lua_getfield(L, -1, "__prev_metatable");
-                lua_setmetatable(L, -3);
-                lua_pop(L, 1);
-            }
-        }
-        lua_pop(L, 2);
+        finishLoading(L, requirerChunkname, chunkname);
     }
     else
     {
@@ -318,13 +404,16 @@ int lua_requireinternal(lua_State* L, const char* requirerChunkname)
 
     const char* loadname = FFlag::LuauCyclicRequireShortCircuit ? lua_tostring(L, 4) : lua_tostring(L, -1);
 
-    int numResults = lrc->load(L, ctx, path, chunkname, loadname);
-    if (numResults == -1)
-    {
-        if (lua_gettop(L) != stackValues)
-            luaL_error(L, "stack cannot be modified when require yields");
+    // Luwu: lua_rawpcall catches what load raises without a call frame that would shift the stack levels load sees
+    LoadCall call{lrc, ctx, path, chunkname, loadname, stackValues, 0};
+    if (lua_rawpcall(L, 0, callLoad, &call) != LUA_OK)
+        abandonLoading(L);
 
-        return lua_yield(L, 0);
+    if (call.numResults == -1)
+    {
+        // The yield goes through a protected call so that lua_resumeerror reaches lua_requirecont
+        lua_pushcclosurek(L, yieldForLoad, "require", 0, yieldForLoadCont);
+        return luaL_pcallyieldable(L, 0, LUA_MULTRET, 0);
     }
 
     return lua_requirecont(L, LUA_OK);
