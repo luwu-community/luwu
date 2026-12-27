@@ -4430,6 +4430,18 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* stat
     return ControlFlow::None;
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): the types of a module held by a local are imported under the local's name.
+// The hidden locals of `.{...}` patterns all have the same name. The position tells them apart.
+static Name hiddenImportPath(const Position& position)
+{
+    return format("%s %u:%u", kDestructuredLocalName, position.line, position.column);
+}
+
+static Name importPath(const AstLocal* local)
+{
+    return local->name == kDestructuredLocalName ? hiddenImportPath(local->location.begin) : Name{local->name.value};
+}
+
 void ConstraintGenerator::importRequiredTypes(const ScopePtr& scope, AstStatLocal* statLocal)
 {
     if (importedRequires.contains(statLocal))
@@ -4450,7 +4462,7 @@ void ConstraintGenerator::importRequiredTypes(const ScopePtr& scope, AstStatLoca
 
         AstExpr* require = *maybeRequire;
 
-        const Name name{statLocal->vars.data[i]->name.value};
+        const Name name = importPath(statLocal->vars.data[i]);
 
         auto moduleInfo = moduleResolver->resolveModuleInfo(module->name, *require);
         ModulePtr module = moduleInfo ? moduleResolver->getModule(moduleInfo->name) : nullptr;
@@ -4460,22 +4472,8 @@ void ConstraintGenerator::importRequiredTypes(const ScopePtr& scope, AstStatLoca
             continue;
         }
 
-        scope->importedTypeBindings[name] = module->exportedTypeBindings;
+        std::vector<Name> prefixes = importTypes(scope, name, module->exportedTypeBindings);
         scope->importedModules[name] = moduleInfo->name;
-
-        // Luwu Nested Declarations (rfcs/nested-declarations.md): a module exports `Response.Success` by its qualified name,
-        // so `m.Response.Success` resolves through the prefix `m.Response`
-        std::vector<Name> prefixes{name};
-        for (const auto& [exportedName, tf] : module->exportedTypeBindings)
-        {
-            size_t dot = exportedName.rfind('.');
-            if (dot == Name::npos)
-                continue;
-
-            Name prefix = name + "." + exportedName.substr(0, dot);
-            scope->importedTypeBindings[prefix][exportedName.substr(dot + 1)] = tf;
-            prefixes.push_back(std::move(prefix));
-        }
 
         // Imported typeArguments of requires that transitively refer to current module have to be replaced with 'any'
         for (const auto& [location, path] : requireCycles)
@@ -4497,6 +4495,31 @@ void ConstraintGenerator::importRequiredTypes(const ScopePtr& scope, AstStatLoca
         bindImportedTypes(scope, statLocal);
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a module exports `Response.Success` by its qualified name, so
+// `m.Response.Success` resolves through the prefix `m.Response`
+std::vector<Name> ConstraintGenerator::importTypes(
+    const ScopePtr& scope,
+    const Name& path,
+    const std::unordered_map<Name, TypeFun>& types
+)
+{
+    scope->importedTypeBindings[path] = types;
+
+    std::vector<Name> paths{path};
+    for (const auto& [exportedName, tf] : types)
+    {
+        size_t dot = exportedName.rfind('.');
+        if (dot == Name::npos)
+            continue;
+
+        Name outerPath = path + "." + exportedName.substr(0, dot);
+        scope->importedTypeBindings[outerPath][exportedName.substr(dot + 1)] = tf;
+        paths.push_back(std::move(outerPath));
+    }
+
+    return paths;
+}
+
 // Luwu Destructuring (rfcs/destructuring.md): how deep `hub.a.b` paths to modules a required module exports go, and how
 // many of them one local imports. Modules that export the same modules under several names multiply the paths.
 constexpr size_t kMaxExportedModuleDepth = 8;
@@ -4510,7 +4533,7 @@ void ConstraintGenerator::bindModuleAliases(const ScopePtr& scope, AstStatLocal*
     for (size_t i = 0; i < statLocal->values.size && i < statLocal->vars.size; ++i)
     {
         AstLocal* local = statLocal->vars.data[i];
-        const Name name{local->name.value};
+        const Name name = importPath(local);
         AstExpr* value = statLocal->values.data[i];
 
         // A require was imported just before this, under the local's name
@@ -4526,7 +4549,7 @@ void ConstraintGenerator::bindModuleAliases(const ScopePtr& scope, AstStatLocal*
         {
             if (const std::unordered_map<Name, TypeFun>* types = findImportedTypes(scope, *path))
             {
-                scope->importedTypeBindings[name] = *types;
+                importTypes(scope, name, *types);
                 scope->importedModules[name] = *moduleName;
             }
         }
@@ -4536,7 +4559,7 @@ void ConstraintGenerator::bindModuleAliases(const ScopePtr& scope, AstStatLocal*
 
         if (!isRequire)
         {
-            scope->importedTypeBindings[name] = imported->exportedTypeBindings;
+            importTypes(scope, name, imported->exportedTypeBindings);
             scope->importedModules[name] = *moduleName;
         }
 
@@ -4588,7 +4611,7 @@ void ConstraintGenerator::importExportedModules(
             ++importedPaths;
 
             const Name path = current.path + "." + field;
-            scope->importedTypeBindings[path] = nested->exportedTypeBindings;
+            importTypes(scope, path, nested->exportedTypeBindings);
             scope->importedModules[path] = nestedName;
 
             std::vector<ModuleName> modules = current.modules;
@@ -4604,7 +4627,7 @@ std::optional<Name> ConstraintGenerator::importedModulePath(const ScopePtr& scop
 {
     std::optional<Name> path;
     if (const AstExprLocal* local = expr->as<AstExprLocal>())
-        path = Name{local->local->name.value};
+        path = importPath(local->local);
     // a builtin library, whose types the global scope files like a required module's
     else if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
         path = Name{global->name.value};
@@ -4648,62 +4671,122 @@ std::optional<ModuleName> ConstraintGenerator::findImportedModule(const ScopePtr
 // class's for a class, and any type the module exports under the field's name otherwise. A builtin library's types come
 // the same way (`const .{ option } = collections`). An exported local exports the type too. A type the scope already
 // declares under that name wins.
+//
+// Luwu Nested Declarations (rfcs/nested-declarations.md): the types nested in a class, trait, or enum come the same way.
+// `const .{Node} = List` brings the type `Node`. `const L = List` brings the type `L.Node`.
 void ConstraintGenerator::bindImportedTypes(const ScopePtr& scope, AstStatLocal* statLocal)
 {
     for (size_t i = 0; i < statLocal->values.size && i < statLocal->vars.size; ++i)
     {
-        const AstExprIndexName* index = statLocal->values.data[i]->as<AstExprIndexName>();
-        if (!index)
-            continue;
-
-        std::optional<TypeFun> imported = importedFieldType(scope, index);
-        if (!imported)
-            continue;
-
         AstLocal* local = statLocal->vars.data[i];
-        const Name name{local->name.value};
+        const AstExpr* value = statLocal->values.data[i];
+
+        const Name name = importPath(local);
         if (scope->privateTypeBindings.count(name) || scope->exportedTypeBindings.count(name))
             continue;
 
-        if (local->isExported)
-            scope->exportedTypeBindings[name] = *imported;
-        else
-            scope->privateTypeBindings[name] = *imported;
+        const AstExprIndexName* index = value->as<AstExprIndexName>();
+        std::optional<TypeFun> imported = index ? importedFieldType(scope, index) : std::nullopt;
+        if (imported)
+        {
+            if (local->isExported)
+                scope->exportedTypeBindings[name] = *imported;
+            else
+                scope->privateTypeBindings[name] = *imported;
 
-        importedTypeLocals.insert(local);
+            importedTypeLocals.insert(local);
+        }
+
+        // bindModuleAliases has imported a module's types already
+        bool holdsModule = value->is<AstExprCall>() || importedModulePath(scope, value);
+        std::optional<Name> path = holdsModule ? std::nullopt : memberTypePath(scope, value);
+        if (!path)
+            continue;
+
+        copyMemberTypes(scope, *path, name, local->isExported);
+        memberTypeLocals.insert(local);
     }
 }
 
-// The type a required module exports under `index`'s field name, read through a local holding the module
-// (`geometry.Point`), a module it exports (`hub.t.Point`), a builtin library (`collections.option`) or straight off the
-// require (`require(...).Point`)
+// The type nested under `index`'s field name in a required module (`geometry.Point`), a module it exports (`hub.t.Point`),
+// a builtin library (`collections.option`), or a class, trait, or enum (`List.Node`). The path can start at a require
+// (`require(...).Point`).
 std::optional<TypeFun> ConstraintGenerator::importedFieldType(const ScopePtr& scope, const AstExprIndexName* index)
 {
-    const Name field{index->index.value};
-    std::optional<TypeFun> imported;
+    std::optional<Name> path = memberTypePath(scope, index->expr);
+    return path ? scope->lookupImportedType(*path, index->index.value) : std::nullopt;
+}
 
-    if (std::optional<Name> modulePath = importedModulePath(scope, index->expr))
-        imported = scope->lookupImportedType(*modulePath, field);
-    else if (const AstExprCall* call = index->expr->as<AstExprCall>())
+std::optional<Name> ConstraintGenerator::memberTypePath(const ScopePtr& scope, const AstExpr* expr)
+{
+    if (std::optional<Name> modulePath = importedModulePath(scope, expr))
+        return modulePath;
+
+    if (const AstExprLocal* local = expr->as<AstExprLocal>(); local && memberTypeLocals.contains(local->local))
+        return importPath(local->local);
+
+    // prototypeClassMemberTypes binds the types nested in a class of this module under the name of the class
+    if (const AstExprGlobal* global = expr->as<AstExprGlobal>(); global && classGlobalNames.contains(global->name))
+        return Name{global->name.value};
+
+    if (const AstExprIndexName* index = expr->as<AstExprIndexName>())
     {
-        std::optional<AstExpr*> require = TypeChecker::matchRequire(*call);
-        std::optional<ModuleInfo> moduleInfo = require ? moduleResolver->resolveModuleInfo(module->name, **require) : std::nullopt;
-        ModulePtr required = moduleInfo ? moduleResolver->getModule(moduleInfo->name) : nullptr;
-        if (!required)
-            return std::nullopt;
-
-        // A module in a require cycle with this one has no types to give yet
-        for (const RequireCycle& cycle : requireCycles)
-        {
-            if (!cycle.path.empty() && cycle.path.front() == moduleInfo->name)
-                return std::nullopt;
-        }
-
-        if (auto it = required->exportedTypeBindings.find(field); it != required->exportedTypeBindings.end())
-            imported = it->second;
+        std::optional<Name> outer = memberTypePath(scope, index->expr);
+        bool isType = outer && scope->lookupImportedType(*outer, index->index.value);
+        return isType ? std::optional<Name>{*outer + "." + index->index.value} : std::nullopt;
     }
 
-    return imported;
+    const AstExprCall* call = expr->as<AstExprCall>();
+    std::optional<AstExpr*> require = call ? TypeChecker::matchRequire(*call) : std::nullopt;
+    std::optional<ModuleInfo> moduleInfo = require ? moduleResolver->resolveModuleInfo(module->name, **require) : std::nullopt;
+    ModulePtr required = moduleInfo ? moduleResolver->getModule(moduleInfo->name) : nullptr;
+    if (!required)
+        return std::nullopt;
+
+    // A module in a require cycle with this one has no types to give yet
+    for (const RequireCycle& cycle : requireCycles)
+    {
+        if (!cycle.path.empty() && cycle.path.front() == moduleInfo->name)
+            return std::nullopt;
+    }
+
+    // No local holds the module. Its types get a path that no code can write, like a hidden local's.
+    Name path = hiddenImportPath(call->location.begin);
+    if (!scope->importedTypeBindings.count(path))
+        importTypes(scope, path, required->exportedTypeBindings);
+    return path;
+}
+
+// Copies the types nested in the class, trait, or enum at the path `from` to the path `to`, at every depth: `from.Node.Deep`
+// becomes `to.Node.Deep`
+void ConstraintGenerator::copyMemberTypes(const ScopePtr& scope, const Name& from, const Name& to, bool exported)
+{
+    std::vector<std::pair<Name, Name>> queue{{from, to}};
+    for (size_t i = 0; i < queue.size(); ++i)
+    {
+        // a copy: pushing to the queue can move its entries
+        const auto [source, target] = queue[i];
+
+        // The types of one path can be in several scopes: private types are bound in the scope of the class's body
+        std::unordered_map<Name, TypeFun> types;
+        for (const Scope* s = scope.get(); s; s = s->parent.get())
+        {
+            if (auto it = s->importedTypeBindings.find(source); it != s->importedTypeBindings.end())
+                types.insert(it->second.begin(), it->second.end());
+        }
+
+        if (types.empty())
+            continue;
+
+        for (const auto& [name, tf] : types)
+        {
+            queue.emplace_back(source + "." + name, target + "." + name);
+            if (exported)
+                scope->exportedTypeBindings[target + "." + name] = tf;
+        }
+
+        scope->importedTypeBindings[target] = std::move(types);
+    }
 }
 
 // Luwu Destructuring (rfcs/destructuring.md): a module that returns its classes in a table, `return { Cat = Cat }` or
@@ -4750,6 +4833,10 @@ void ConstraintGenerator::exportReturnedTypes(const ScopePtr& scope, AstStatRetu
             continue;
 
         scope->exportedTypeBindings[name] = *classType;
+
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): the types nested in the class are exported with it
+        if (std::optional<Name> nested = memberTypePath(scope, item.value))
+            copyMemberTypes(scope, *nested, name, /* exported= */ true);
     }
 }
 

@@ -342,6 +342,10 @@ struct ConstraintGenerator final : TraitConstraints
 
     DcrLogger* logger;
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): locals like `const Entry = lib.Entry`. The types nested in the
+    // class, trait, or enum they hold are imported under the local's name.
+    DenseHashSet<const AstLocal*> memberTypeLocals{nullptr};
+
     bool recursionLimitMet = false;
 
     // Luwu: the module's comments, for the `comments` metadata of the types it declares (attachDeclarationComments)
@@ -638,6 +642,12 @@ private:
     void importRequiredTypes(const ScopePtr& scope, AstStatLocal* statLocal);
     void bindImportedTypes(const ScopePtr& scope, AstStatLocal* statLocal);
     std::optional<TypeFun> importedFieldType(const ScopePtr& scope, const AstExprIndexName* index);
+    // Imports the types a module exports under `path`. A nested type (`List.Node`) is also imported as `Node` under
+    // `path.List`. Returns every path it filled.
+    std::vector<Name> importTypes(const ScopePtr& scope, const Name& path, const std::unordered_map<Name, TypeFun>& types);
+    // the path that the types nested in `expr` are imported under, when it's a module, class, trait, or enum
+    std::optional<Name> memberTypePath(const ScopePtr& scope, const AstExpr* expr);
+    void copyMemberTypes(const ScopePtr& scope, const Name& from, const Name& to, bool exported);
     void exportReturnedTypes(const ScopePtr& scope, AstStatReturn* ret);
     void bindModuleAliases(const ScopePtr& scope, AstStatLocal* statLocal);
     void importExportedModules(const ScopePtr& scope, const Name& alias, const ModulePtr& imported, const ModuleName& importedName);
