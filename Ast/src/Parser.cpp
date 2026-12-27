@@ -2950,6 +2950,34 @@ AstStat* Parser::parseTypeAlias(
 // Luwu Classes (rfcs/classes): parse the parameter list of a class's primary constructor, e.g. the
 // `(name: string, age = 0)` of `class Cat(name: string, age = 0)`. Each parameter also declares a field
 // of the same name, public and mutable unless qualified. The list is compiled into a synthesized `__init`.
+LUAU_NOINLINE void Parser::skipRestOfClassParameter()
+{
+    unsigned int line = lexer.previousLocation().end.line;
+    int brackets = 0;
+    int angles = 0;
+
+    while (lexer.current().location.begin.line == line)
+    {
+        Lexeme::Type type = lexer.current().type;
+        if (type == Lexeme::Eof || type == Lexeme::ReservedEnd || (type == ')' && brackets == 0))
+            return;
+        // a comma in `Option<A, B>` separates type arguments
+        if (type == ',' && brackets == 0 && angles == 0)
+            return;
+
+        if (type == '(' || type == '{' || type == '[')
+            brackets++;
+        else if ((type == ')' || type == '}' || type == ']') && brackets > 0)
+            brackets--;
+        else if (type == '<')
+            angles++;
+        else if (type == '>' && angles > 0)
+            angles--;
+
+        nextLexeme();
+    }
+}
+
 LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
     const std::optional<Location>& qualifierLocation,
     AstClassMemberVisibility visibility,
@@ -2976,8 +3004,12 @@ LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
     static Function dummyFunction;
     functionStack.emplace_back(dummyFunction);
 
+    bool reportedUnclosed = false;
+
     while (lexer.current().type != ')')
     {
+        size_t errorsBefore = parseErrors.size();
+
         if (lexer.current().type == Lexeme::Dot3)
         {
             report(lexer.current().location, "%s cannot be variadic", listName);
@@ -3116,8 +3148,21 @@ LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
             argQualifiers.push_back(qualifiers);
         }
 
+        // A parameter with a mistake in it, like `x number`, is one error: the ones after it and the body still parse
+        bool endsParameter = lexer.current().type == ',' || lexer.current().type == ')';
+        bool alreadyReported = parseErrors.size() > errorsBefore;
+        if (!endsParameter && (alreadyReported || continuesOnSameLine()))
+        {
+            if (!alreadyReported)
+                expectMatchAndConsumeFail(static_cast<Lexeme::Type>(')'), matchParen);
+            reportedUnclosed = true;
+            skipRestOfClassParameter();
+        }
+
         if (lexer.current().type != ',')
             break;
+
+        reportedUnclosed = false;
 
         Location commaLocation = lexer.current().location;
         nextLexeme();
@@ -3149,7 +3194,8 @@ LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
     functionStack.pop_back();
 
     Location end = lexer.current().location;
-    expectMatchAndConsume(')', matchParen);
+    if (lexer.current().type == ')' || !reportedUnclosed)
+        expectMatchAndConsume(')', matchParen);
 
     AstClassPrimaryConstructor* primaryConstructor = allocator.alloc<AstClassPrimaryConstructor>();
     primaryConstructor->qualifierLocation = qualifierLocation;

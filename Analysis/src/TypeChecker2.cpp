@@ -2868,7 +2868,7 @@ void TypeChecker2::checkTraitArguments(AstStatClass* stat)
         if (!traitFun)
             continue;
 
-        std::vector<std::optional<TypeId>> expectedTypes = traitArgumentTypes(*traitFun, ref);
+        std::vector<std::optional<TypeId>> expectedTypes = traitArgumentTypes(builtinTypes, *module->internalTypes, *traitFun, ref);
         for (size_t i = 0; i < ref.args.size; ++i)
         {
             if (const std::optional<TypeId>& expected = expectedTypes[i])
@@ -3272,6 +3272,12 @@ void TypeChecker2::visit(AstStatClass* stat)
             // A default is checked like a local's value: `{}` fits a table type whose fields are all optional
             if (paramDefault && param->annotation)
                 testPotentialLiteralIsSubtype(paramDefault, lookupAnnotation(param->annotation));
+            else if (paramDefault)
+            {
+                // Luwu Traits (rfcs/classes/traits.md): the parameter's type may come from a trait's field or the class body
+                if (std::optional<TypeId> inferred = findInnermostScope(param->location)->lookup(param))
+                    testPotentialLiteralIsSubtype(paramDefault, *inferred);
+            }
         }
 
         // A class with a primary constructor has no table constructor, so a field the body gives no
@@ -3306,6 +3312,13 @@ void TypeChecker2::visit(AstStatClass* stat)
                     paramTy = lookupAnnotation(param->annotation);
                 else if (paramDefault)
                     paramTy = lookupType(paramDefault);
+
+                for (const AstClassTraitRef& ref : stat->implements)
+                {
+                    std::optional<TypeFun> traitFun = paramTy ? scope->lookupTraitRef(ref) : std::nullopt;
+                    if (traitFun && traitDefaultReplacesNil(*traitFun, ref, param))
+                        paramTy = stripNil(builtinTypes, *module->internalTypes, *paramTy);
+                }
 
                 // the annotation is what the restatement is *for*, so it is what we blame
                 if (paramTy)
