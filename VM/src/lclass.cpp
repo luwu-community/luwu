@@ -1258,8 +1258,9 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
     setobj(L, slot, value);
     luaC_barrier(L, classdef, value);
 
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member holds a class or trait declared in this one's body
-    if (classdef->memberflags[offsetint] & LBC_CLASSMEMBER_NESTED)
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member holds a class or trait declared in this one's body.
+    // `Option.None` is nested too, but it's a primitive and has no outer class to set.
+    if ((classdef->memberflags[offsetint] & LBC_CLASSMEMBER_NESTED) && !ttissymnone(value))
     {
         LUAU_ASSERT(ttisclass(value));
         LuauClass* nested = classvalue(value);
