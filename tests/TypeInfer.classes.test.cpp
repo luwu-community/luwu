@@ -796,7 +796,8 @@ end
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ("Point", toString(requireTypeAtPosition({7, 18})));
     CHECK_EQ(
-        "((object & ~Point) | boolean | buffer | function | integer | none | number | string | table | thread)?", toString(requireTypeAtPosition({9, 18}))
+        "((object & ~Point) | boolean | buffer | class | function | integer | none | number | string | table | thread | userdata | vector)?",
+        toString(requireTypeAtPosition({9, 18}))
     );
 }
 
@@ -4903,6 +4904,46 @@ TEST_CASE_FIXTURE(ClassesFixture, "intersection_of_traits_is_inhabited")
     LUAU_REQUIRE_ERROR_COUNT(2, result);
     CHECK(get<TypeMismatch>(result.errors[0]));
     CHECK(get<TypeMismatch>(result.errors[1]));
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "a_failed_memberless_trait_check_leaves_the_type")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+
+    // `x` is only `never` in `same_trait`
+    CheckResult result = check(R"(
+        trait Shape end
+        trait Polygon needs Shape end
+        class Dog(const name: string) end
+        class Cat(const name: string) end
+
+        const function object(x: Dog)
+            if class.implements(x, Polygon) then return end
+            const _wrong: never = x
+        end
+        const function other_roots(x: Dog | vector)
+            if class.implements(x, Polygon) then return end
+            const _wrong: never = x
+        end
+        const function class_value(x: Dog | class<Cat>)
+            if class.implements(x, Polygon) then return end
+            const _wrong: never = x
+        end
+        const function needed_trait(x: Shape)
+            if class.implements(x, Polygon) then return end
+            const _wrong: never = x
+        end
+        const function same_trait(x: Polygon)
+            if class.implements(x, Polygon) then return end
+            const _unreachable: never = x
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(4, result);
+    CHECK_EQ(8, result.errors[0].location.begin.line);
+    CHECK_EQ(12, result.errors[1].location.begin.line);
+    CHECK_EQ(16, result.errors[2].location.begin.line);
+    CHECK_EQ(20, result.errors[3].location.begin.line);
 }
 
 TEST_CASE_FIXTURE(ClassesFixture, "implements_refinements_intersect")
