@@ -6615,6 +6615,42 @@ TEST_CASE_FIXTURE(Fixture, "trait_declarations_parse")
     CHECK_EQ(rifle->implements.data[1].args.size, 1);
 }
 
+// A trait list whose last name isn't typed yet leaves the member below it alone
+TEST_CASE_FIXTURE(Fixture, "unfinished_trait_lists_keep_the_next_member")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    for (const char* list : {"A.", "A, "})
+    {
+        for (const char* member : {"public name: string", "name: string", "const name = 1", "function f(self) end", "shared function f(self) end"})
+        {
+            std::string code = std::string("trait A end\nclass C implements ") + list + "\n    " + member + "\nend\n";
+            CAPTURE(code);
+            ParseResult result = tryParse(code);
+            CHECK_EQ(result.errors.size(), 1);
+            REQUIRE_EQ(result.root->body.size, 2);
+            const AstStatClass* cls = result.root->body.data[1]->as<AstStatClass>();
+            REQUIRE(cls);
+            CHECK_EQ(cls->members.size, 1);
+        }
+
+        std::string code = std::string("trait A end\nenum E needs ") + list + "\n    associated class Manager end\n    associated trait T end\nend\n";
+        CAPTURE(code);
+        ParseResult result = tryParse(code);
+        CHECK_EQ(result.errors.size(), 1);
+        const AstStatClass* outer = result.root->body.data[1]->as<AstStatClass>();
+        REQUIRE(outer);
+        CHECK_EQ(outer->nestedDeclarations.size, 2);
+    }
+
+    // a list goes on after a line break
+    CHECK(tryParse("trait A end\ntrait B end\nclass C implements A,\n    B\n    public x: number\nend").errors.empty());
+}
+
 TEST_CASE_FIXTURE(Fixture, "trait_lists_may_be_parenthesized")
 {
     ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::LuwuGenericNominals, true}};
