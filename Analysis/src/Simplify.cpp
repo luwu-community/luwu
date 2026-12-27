@@ -64,6 +64,10 @@ struct TypeSimplifier
 
     TypeId union_(TypeId left, TypeId right);
 
+    // Luwu try expressions
+    TypeId withoutWeakUnknown(TypeId ty, bool& hadWeakUnknown);
+    std::optional<TypeId> unionKeepingWeakUnknown(TypeId left, TypeId right);
+
     TypeId simplify(TypeId ty);
 
     TypeId simplify(TypeId ty, DenseHashSet<TypeId>& seen);
@@ -461,6 +465,12 @@ Relation relate(TypeId left, TypeId right, SimplifierSeenSet& seen)
 
     if (get<AnyType>(right))
         return flip(relate(right, left, seen));
+
+    // `None` is a variant of `Option`
+    if (isNone(left) && hasNoneVariant(right))
+        return Relation::Subset;
+    if (hasNoneVariant(left) && isNone(right))
+        return Relation::Superset;
 
     // Type variables
     // * FreeType
@@ -1005,6 +1015,9 @@ std::optional<TypeId> TypeSimplifier::basicIntersectWithTruthy(TypeId target) co
     if (is<NeverType, ErrorType>(target))
         return target;
 
+    if (hasNoneVariant(target))
+        return subtractOne(target, builtinTypes->noneType);
+
     if (is<FunctionType, TableType, MetatableType, ExternType>(target))
         return target;
 
@@ -1048,6 +1061,9 @@ std::optional<TypeId> TypeSimplifier::basicIntersectWithFalsy(TypeId target) con
 
     if (is<UnknownType>(target))
         return builtinTypes->falsyType;
+
+    if (hasNoneVariant(target))
+        return builtinTypes->noneType;
 
     if (is<FunctionType, TableType, MetatableType, ExternType>(target))
         return builtinTypes->neverType;
@@ -1117,6 +1133,10 @@ TypeId TypeSimplifier::intersectTypeWithNegation(TypeId left, TypeId right)
             // ~false & boolean
             // fallthrough
             case Relation::Intersects:
+                // ~(false | None) & Option<string>
+                if (std::optional<TypeId> rest = subtractFromEnum(right, part, flip(r)))
+                    return intersect(left, *rest);
+
                 // FIXME: The mkNegation here is pretty unfortunate.
                 // Memoizing this will probably be important.
                 changed = true;
@@ -1204,6 +1224,9 @@ TypeId TypeSimplifier::intersectTypeWithNegation(TypeId left, TypeId right)
         // ~("hello" | boolean) & string
         // fallthrough
     default:
+        // ~None & Option<string>
+        if (std::optional<TypeId> rest = subtractFromEnum(right, negatedTy, flip(r)))
+            return *rest;
         return arena->addType(IntersectionType{{left, right}});
     }
 }
@@ -1610,12 +1633,76 @@ static bool emptyLiteralFits(TypeId literal, TypeId table)
     return true;
 }
 
+// Luwu try expressions: `ty` with its weakunknown taken out, `never` if that's all it was
+TypeId TypeSimplifier::withoutWeakUnknown(TypeId ty, bool& hadWeakUnknown)
+{
+    ty = follow(ty);
+    if (ty == builtinTypes->weakUnknownType)
+    {
+        hadWeakUnknown = true;
+        return builtinTypes->neverType;
+    }
+
+    const UnionType* ut = get<UnionType>(ty);
+    if (!ut)
+        return ty;
+
+    // The iterator flattens nested unions, so `rest` can hold more members than `ut` does: whether anything was taken
+    // out is tracked on its own.
+    std::vector<TypeId> rest;
+    bool removed = false;
+    for (TypeId option : ut)
+    {
+        if (follow(option) == builtinTypes->weakUnknownType)
+            removed = true;
+        else
+            rest.push_back(option);
+    }
+
+    if (!removed)
+        return ty;
+    hadWeakUnknown = true;
+    if (rest.empty())
+        return builtinTypes->neverType;
+    if (rest.size() == 1)
+        return rest[0];
+    return arena->addType(UnionType{std::move(rest)});
+}
+
+// Luwu try expressions: weakunknown doesn't absorb the rest of a union. The other members are joined as usual, and
+// weakunknown is added back unless they joined into a top type.
+std::optional<TypeId> TypeSimplifier::unionKeepingWeakUnknown(TypeId left, TypeId right)
+{
+    bool hadWeakUnknown = false;
+    TypeId leftRest = withoutWeakUnknown(left, hadWeakUnknown);
+    TypeId rightRest = withoutWeakUnknown(right, hadWeakUnknown);
+    if (!hadWeakUnknown)
+        return std::nullopt;
+
+    TypeId rest = follow(union_(leftRest, rightRest));
+    if (get<NeverType>(rest))
+        return builtinTypes->weakUnknownType;
+    if (is<UnknownType, AnyType, ErrorType>(rest))
+        return rest;
+
+    std::vector<TypeId> options;
+    if (const UnionType* ut = get<UnionType>(rest))
+        options.assign(ut->options.begin(), ut->options.end());
+    else
+        options.push_back(rest);
+    options.push_back(builtinTypes->weakUnknownType);
+    return arena->addType(UnionType{std::move(options)});
+}
+
 TypeId TypeSimplifier::union_(TypeId left, TypeId right)
 {
     RecursionLimiter rl("TypeSimplifier::union", &recursionDepth, 15);
 
     left = simplify(left);
     right = simplify(right);
+
+    if (std::optional<TypeId> kept = unionKeepingWeakUnknown(left, right))
+        return *kept;
 
     if (get<NeverType>(left))
         return right;
