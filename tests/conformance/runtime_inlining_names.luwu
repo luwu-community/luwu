@@ -1,0 +1,331 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+
+-- allow-file(any): every error here comes from code that the type checker would refuse with real types
+
+print("testing the names of values in errors from functions inlined at runtime")
+
+-- the compiler would fold a constant here and the functions below would capture no upvalue
+const missing: any = tonumber("x")
+const present: any = { field = true }
+
+-- the compiler can't inline a call of a table's function and leaves it to runtime inlining
+const names = {}
+
+--- Checks that `caller(101)` fails with `message` both before and after runtime inlining replaces the calls in `caller`.
+const function check_name(caller: (number) -> ...unknown, message: string)
+    const function fail(): string
+        const ok, err = pcall(caller, 101)
+        assert(not ok)
+        return tostring(err)
+    end
+
+    const expected = fail()
+    assert(string.find(expected, message, 1, true), expected)
+
+    for i = 1, 100 do
+        caller(i)
+    end
+
+    assert(has_inlined_version(caller))
+    const actual = fail()
+    assert(actual == expected, `expected:\n{expected}\ngot:\n{actual}`)
+end
+
+function names.index(x: number)
+    if x > 100 then
+        return missing.field
+    end
+    return x
+end
+
+function names.call(x: number)
+    if x > 100 then
+        missing()
+    end
+    return x
+end
+
+-- an assignment reads two upvalues before the error
+function names.store(x: number)
+    if x > 100 then
+        missing.field = present
+    end
+    return x
+end
+
+function names.give(x: number)
+    if x > 100 then
+        return missing
+    end
+    return x
+end
+
+function names.index_caller(x: number)
+    return (names.index(x))
+end
+
+function names.call_caller(x: number)
+    return (names.call(x))
+end
+
+function names.store_caller(x: number)
+    return (names.store(x))
+end
+
+function names.nested_caller(x: number)
+    return (names.index_caller(x))
+end
+
+-- a call's result has no name
+function names.result_caller(x: number)
+    if x > 100 then
+        -- allow(cast): indexing the result directly is what this checks
+        return (names.give(x) :: any).field
+    end
+    return (names.give(x))
+end
+
+check_name(names.index_caller, "attempt to index nil (upvalue 'missing') with 'field'")
+check_name(names.call_caller, "attempt to call a nil value (upvalue 'missing')")
+check_name(names.store_caller, "attempt to index nil (upvalue 'missing') with 'field'")
+check_name(names.nested_caller, "attempt to index nil (upvalue 'missing') with 'field'")
+check_name(names.result_caller, "attempt to index nil with 'field'")
+
+-- the caller has the parameter's value under another name
+function names.read_parameter(value: any)
+    return value.field
+end
+
+function names.parameter_caller(x: number)
+    const argument: any = if x > 100 then nil else present
+    return (names.read_parameter(argument))
+end
+
+check_name(names.parameter_caller, "attempt to index nil (local 'value') with 'field'")
+
+-- the call passes no argument for this parameter
+function names.read_second(x: number, second: any?)
+    if x > 100 then
+        return second.field
+    end
+    return x
+end
+
+function names.absent_caller(x: number)
+    return (names.read_second(x))
+end
+
+check_name(names.absent_caller, "attempt to index nil (local 'second') with 'field'")
+
+-- the inlined function's scopes share registers
+function names.read_locals(x: number)
+    do
+        const first = x + 1
+        const second = first * 2
+        assert(second > first)
+    end
+    do
+        const third: any = names.give(x)
+        if x > 100 then
+            return third.field
+        end
+    end
+    return x
+end
+
+function names.locals_caller(x: number)
+    const before = x * 2
+    const result = names.read_locals(x)
+    return before, result
+end
+
+check_name(names.locals_caller, "attempt to index nil (local 'third') with 'field'")
+
+-- the caller's local fails before the inlined call in one function and after it in the other
+function names.identity(x: number)
+    const copy = x
+    return copy
+end
+
+function names.before_caller(x: number)
+    const target: any = if x > 100 then missing else present
+    const field = target.field
+    return field, (names.identity(x))
+end
+
+function names.after_caller(x: number)
+    const target: any = if x > 100 then missing else present
+    const same = names.identity(x)
+    const sum = same + x
+    return target.field, sum
+end
+
+-- the local holds the inlined call's result
+function names.result_local_caller(x: number)
+    const given: any = names.give(x)
+    if x > 100 then
+        return given.field
+    end
+    return given
+end
+
+check_name(names.before_caller, "attempt to index nil (local 'target') with 'field'")
+check_name(names.after_caller, "attempt to index nil (local 'target') with 'field'")
+check_name(names.result_local_caller, "attempt to index nil (local 'given') with 'field'")
+
+-- each way of using a local names it
+function names.call_local(callback: any, x: number)
+    if x > 100 then
+        callback(x)
+    end
+    return x
+end
+
+function names.store_local(target: any, x: number)
+    if x > 100 then
+        target.field = x
+    end
+    return x
+end
+
+function names.method_local(object: any, x: number)
+    if x > 100 then
+        object:method(x)
+    end
+    return x
+end
+
+function names.index_local(list: any, x: number)
+    if x > 100 then
+        return list[x]
+    end
+    return x
+end
+
+function names.call_local_caller(x: number)
+    return (names.call_local(missing, x))
+end
+
+function names.store_local_caller(x: number)
+    return (names.store_local(missing, x))
+end
+
+function names.method_local_caller(x: number)
+    return (names.method_local(missing, x))
+end
+
+function names.index_local_caller(x: number)
+    return (names.index_local(missing, x))
+end
+
+check_name(names.call_local_caller, "attempt to call a nil value (local 'callback')")
+check_name(names.store_local_caller, "attempt to index nil (local 'target') with 'field'")
+check_name(names.method_local_caller, "attempt to index nil (local 'object') with 'method'")
+check_name(names.index_local_caller, "attempt to index nil (local 'list') with")
+
+-- a missing field and a missing method keep their names too
+function names.field_caller(x: number)
+    const same = names.identity(x)
+    if x > 100 then
+        return present.absent.field
+    end
+    return same
+end
+
+function names.missing_method_caller(x: number)
+    const same = names.identity(x)
+    if x > 100 then
+        present:absent()
+    end
+    return same
+end
+
+check_name(names.field_caller, "attempt to index nil (field 'absent') with 'field'")
+check_name(names.missing_method_caller, "attempt to call missing method 'absent' of table")
+
+-- the inlined function already has a call inlined into it
+function names.outer_caller(x: number)
+    const outer = names.locals_caller(x)
+    return outer
+end
+
+check_name(names.outer_caller, "attempt to index nil (local 'third') with 'field'")
+
+-- runtime inlining replaces these calls one at a time
+function names.many_caller(x: number)
+    const first = names.identity(x)
+    const second = names.identity(first)
+    const last: any = names.give(second)
+    if x > 100 then
+        return last.field
+    end
+    return first + second
+end
+
+check_name(names.many_caller, "attempt to index nil (local 'last') with 'field'")
+
+--- The compiler inlines this into the function that runtime inlining copies.
+const function compiler_inlined(inner: any, x: number)
+    if x > 100 then
+        return inner.field
+    end
+    return x
+end
+
+function names.has_compiler_inlined(x: number)
+    const own: any = names.give(x)
+    const result = compiler_inlined(own, x)
+    return result
+end
+
+function names.compiler_inlined_caller(x: number)
+    const result = names.has_compiler_inlined(x)
+    return result
+end
+
+const _, compiler_inlined_error = pcall(names.compiler_inlined_caller, 101)
+check_name(names.compiler_inlined_caller, tostring(compiler_inlined_error))
+assert(string.find(tostring(compiler_inlined_error), "attempt to index nil (local '", 1, true), tostring(compiler_inlined_error))
+
+-- a metamethod returns the nil that is indexed
+const chained: any = setmetatable({}, { __index = function() return nil end })
+function names.metamethod_caller(x: number)
+    const same = names.identity(x)
+    if x > 100 then
+        return chained.absent.field
+    end
+    return same
+end
+
+check_name(names.metamethod_caller, "attempt to index nil (field 'absent') with 'field'")
+
+-- `error` names the inlined function in an error variant, and level 2 blames the call that was inlined
+function names.positive(x: number)
+    if x > 100 then
+        error(Error.Positive("x", x))
+    end
+    return x
+end
+
+function names.positive_caller(x: number)
+    const result = names.positive(x)
+    return result
+end
+
+check_name(names.positive_caller, "'positive': argument 'x' must be zero or negative, got 101")
+
+function names.blames_caller(x: number)
+    if x > 100 then
+        error(Error.Positive("x", x), 2)
+    end
+    return x
+end
+
+function names.blamed_caller(x: number)
+    const result = names.blames_caller(x)
+    return result
+end
+
+check_name(names.blamed_caller, "'blames_caller': argument 'x' must be zero or negative, got 101")
+
+return "OK"
