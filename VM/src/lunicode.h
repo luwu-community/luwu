@@ -17,6 +17,9 @@ LUAI_FUNC const char* luaU_checkutf8(lua_State* L, int arg, size_t* length, bool
 // Like luaL_checklstring, also setting `ascii` to whether the string is all ASCII. Invalid UTF-8 is accepted.
 LUAI_FUNC const char* luaU_checktext(lua_State* L, int arg, size_t* length, bool* ascii);
 
+// The string's LUAU_TEXT_* state, scanned once and cached in the string. It never raises or allocates.
+LUAI_FUNC uint8_t luaU_textstate(struct TString* ts);
+
 // Records that the string at the top of the stack is all ASCII, so the next Unicode function skips the scan.
 LUAI_FUNC void luaU_markascii(lua_State* L);
 
