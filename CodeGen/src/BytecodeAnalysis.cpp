@@ -1601,6 +1601,7 @@ static void analyzeBytecodeTypesPass(
             case LOP_CHECKSELFCLASS:
             case LOP_JUMPXISA:
             case LOP_SETOBJECTMEMBER:
+            case LOP_GLOBDESTRUCTURE:
                 break;
             case LOP_GETPOSITIONAL:
             {

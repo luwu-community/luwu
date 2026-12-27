@@ -239,6 +239,10 @@ static bool similar(AstExpr* lhs, AstExpr* rhs)
     {
         return similar(le->expr, re->expr);
     }
+    CASE(AstExprGlobDestructure)
+    {
+        return similar(le->value, re->value);
+    }
     else
     {
         LUAU_ASSERT(!"Unknown expression type");
@@ -335,6 +339,8 @@ private:
                             knownGlobals.emplace_back(name.value);
                     }
                 }
+                if (unknownVariables->isBelowGlobDestructure(gv))
+                    continue;
                 UnknownSymbol error = unknownVariableError(*unknownVariables, gv, knownGlobals, unusedNotes);
                 emitWarning(*context, LintWarning::Code_UnknownGlobal, gv->location, "%s", unknownVariableMessage(error).c_str());
             }
@@ -943,6 +949,10 @@ private:
             // Luwu: a local the parser declared in place of a missing name (`local` with nothing after it). Upstream
             // reports it as "Variable '%error-id%' is never used", on the untouched next line.
             if (l.first->name == kParseNameError)
+                continue;
+
+            // Luwu Destructuring (rfcs/destructuring.md): a `.{ * }` declares a hidden local that nothing can read
+            if (l.first->name == kDestructuredLocalName)
                 continue;
 
             bool shadowsClass = l.second.defined && reportClassShadow(l.first);

@@ -68,10 +68,10 @@
 //
 // Version 200 (WIP, like upstream's 100): in-progress format changes, emitted while their feature flags are on.
 // Moves into the next released version when the feature ships.
-//   Luwu Classes: CHECKSELFCLASS, JUMPXISA, NEWOBJECT, GETOBJECTMEMBER and SETOBJECTMEMBER, per-member flags
-//   and constant field defaults in LBC_CONSTANT_CLASS_SHAPE, LBC_TYPE_CLASS/LBC_TYPE_OBJECT and
+//   Luwu Classes: CHECKSELFCLASS, JUMPXISA, NEWOBJECT, GETOBJECTMEMBER, and SETOBJECTMEMBER, per-member flags
+//   and constant field defaults in LBC_CONSTANT_CLASS_SHAPE, LBC_TYPE_CLASS/LBC_TYPE_OBJECT, and
 //   LBF_CLASS_ISINSTANCE.
-//   Luwu Destructuring: GETPOSITIONAL, and LBC_CLASSMEMBER_POSITIONAL with its position in LBC_CONSTANT_CLASS_SHAPE.
+//   Luwu Destructuring: GETPOSITIONAL, GLOBDESTRUCTURE, and LBC_CLASSMEMBER_POSITIONAL with its position in LBC_CONSTANT_CLASS_SHAPE.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -561,6 +561,12 @@ enum LuauOpcode
     // B: register holding the value
     // C: position - 1 (0..255)
     LOP_GETPOSITIONAL,
+
+    // GLOBDESTRUCTURE: Luwu Destructuring (rfcs/destructuring.md): `const .{ * } = value`. Always raises an error.
+    // The error writes the pattern that binds what the value holds.
+    // A: register holding the value
+    // AUX: constant index of a string, an encoded GlobSource (see Luau/GlobDestructure.h)
+    LOP_GLOBDESTRUCTURE,
 
     // Enum entry for number of opcodes, not a valid opcode by itself!
     LOP__COUNT

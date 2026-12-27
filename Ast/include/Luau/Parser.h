@@ -7,6 +7,7 @@
 #include "Luau/ParseResult.h"
 #include "Luau/DenseHash.h"
 #include "Luau/Common.h"
+#include "Luau/GlobDestructure.h"
 #include "Luau/Cst.h"
 
 #include <initializer_list>
@@ -253,6 +254,13 @@ private:
     );
     AstDestructurePattern desugarDestructureFields(const DestructureTarget& target, AstLocal* local, bool isConst, std::vector<AstStat*>& out);
 
+    // Luwu Destructuring (rfcs/destructuring.md): what the error for a `.{ * }` quotes from the source
+    std::string quotableSource(const Location& location, size_t limit) const;
+    std::string subjectSource(AstExpr* value, bool readFurther) const;
+    std::string prefixFromValue(AstExpr* value) const;
+    void describeGlobs(const AstDestructurePattern& pattern, const GlobSource& source, const Location& declaration);
+    void useCamelCaseInGlobs(AstStatBlock* root);
+
     // Luwu Destructuring (rfcs/destructuring.md): patterns in a `for ... in` loop's bindings
     bool loopPatternFollows();
     AstStatBlock* prependLoopFields(const std::vector<AstStat*>& fields, AstStatBlock* body);
@@ -264,6 +272,8 @@ private:
         Position* initialCommaPosition
     );
     AstArray<AstLocal*> pushLoopLocals(
+        const Location& header,
+        const TempVector<AstExpr*>& values,
         const TempVector<Binding>& names,
         const std::vector<std::optional<DestructureTarget>>& patterns,
         std::vector<AstStat*>& fields,
@@ -692,6 +702,8 @@ private:
         bool positional = false;
         // `.[a, b]`: `fields` are elements read by index, `value[1]` on, with empty keys
         bool array = false;
+        // Where the `*` of `.{ * }` is. `fields` is then empty.
+        std::optional<Location> starLocation;
         std::vector<DestructureField> fields;
     };
     struct DestructureField
@@ -789,6 +801,9 @@ private:
     // Luwu Destructuring (rfcs/destructuring.md): a destructuring declaration desugars to several
     // statements. parseStat returns the first, and parseBlockNoScope appends these right after it.
     std::vector<AstStat*> pendingStatements;
+
+    // Luwu Destructuring (rfcs/destructuring.md): every `.{ * }` in the file
+    std::vector<AstExprGlobDestructure*> globs;
 };
 
 } // namespace Luau

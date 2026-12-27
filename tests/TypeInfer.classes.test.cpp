@@ -2973,6 +2973,30 @@ const .(label, secret) = Key("a", "b")
     CHECK_EQ(result.errors[0].location.begin.line, 8);
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "glob_destructuring_lists_the_members_the_code_can_read")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}};
+    CheckResult result = check(R"(
+class Key(public label: string, private secret: string)
+    public function both(self)
+        const .{ * } = self
+    end
+end
+
+const .{ * } = Key("a", "b")
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    for (const TypeError& error : result.errors)
+    {
+        const GlobDestructure* glob = get<GlobDestructure>(error);
+        REQUIRE(glob);
+        bool insideClass = error.location.begin.line == 3;
+        CHECK_EQ(glob->replacement(), insideClass ? ".{ both, label, secret }" : ".{ both, label }");
+        CHECK_EQ(toString(error).find("secret") != std::string::npos, insideClass);
+    }
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "typing_positional_destructuring")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}};

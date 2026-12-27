@@ -747,6 +747,24 @@ public:
     AstArray<AstTypeOrPack> typeArguments;
 };
 
+// Luwu Destructuring (rfcs/destructuring.md): the `.{ * }` of a pattern. It binds nothing: running it raises an error that
+// writes the pattern to use instead. The parser gives it to a hidden local where the pattern's bindings would be read.
+class AstExprGlobDestructure : public AstExpr
+{
+public:
+    LUAU_RTTI(AstExprGlobDestructure)
+
+    AstExprGlobDestructure(const Location& location, const Location& starLocation, AstExpr* value, AstArray<char> source);
+
+    void visit(AstVisitor* visitor) override;
+
+    Location starLocation;
+    // The value the pattern destructures
+    AstExpr* value;
+    // What the error quotes from the source, an encoded GlobSource
+    AstArray<char> source;
+};
+
 class AstStatBlock : public AstStat
 {
 public:
@@ -917,6 +935,8 @@ struct AstDestructurePattern
     bool positional = false;
     // `.[a, b]`: the fields are elements read by index, `value[1]` on, and have no keys.
     bool array = false;
+    // Set for `.{ * }`. `fields` is then empty.
+    AstExprGlobDestructure* glob = nullptr;
     AstArray<AstDestructureField> fields{nullptr, 0};
 };
 
@@ -1833,6 +1853,10 @@ public:
         return visit(static_cast<AstExpr*>(node));
     }
     virtual bool visit(class AstExprInstantiate* node)
+    {
+        return visit(static_cast<AstExpr*>(node));
+    }
+    virtual bool visit(class AstExprGlobDestructure* node)
     {
         return visit(static_cast<AstExpr*>(node));
     }

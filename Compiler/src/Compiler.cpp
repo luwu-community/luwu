@@ -6102,6 +6102,25 @@ struct Compiler
         return ProvenPositionalField{object, params.data[position]->name};
     }
 
+    // Luwu Destructuring (rfcs/destructuring.md): `.{ * }`. It raises before anything reads the target register.
+    void compileExprGlobDestructure(AstExprGlobDestructure* expr)
+    {
+        RegScope rs(this);
+        uint8_t value = compileExprAuto(expr->value, rs);
+
+        int32_t source = bytecode.addConstantString(sref(expr->source));
+        if (source < 0)
+            CompileError::raise(expr->location, "Exceeded constant limit; simplify the code to compile");
+
+        setDebugLine(expr);
+
+        bytecode.emitABC(LOP_GLOBDESTRUCTURE, value, 0, 0);
+        bytecode.emitAux(source);
+
+        // The error lists the private members the running function may read. Inlined, that would be the caller.
+        readsCallStack = true;
+    }
+
     void compileExprIndexExpr(AstExprIndexExpr* expr, uint8_t target)
     {
         RegScope rs(this);
@@ -6457,6 +6476,10 @@ struct Compiler
         else if (AstExprInstantiate* expr = node->as<AstExprInstantiate>())
         {
             compileExpr(expr->expr, target, targetTemp);
+        }
+        else if (AstExprGlobDestructure* expr = node->as<AstExprGlobDestructure>())
+        {
+            compileExprGlobDestructure(expr);
         }
         else
         {
@@ -9142,7 +9165,7 @@ struct Compiler
         ReturnKind returnKind = ReturnKind::None;
         AstLocal* returnLocal = nullptr; // For Parameter/Local ReturnKind
         bool returnLocalCaptured = false;
-        // Luwu: the body calls debug.info or debug.traceback (isCallStackRead)
+        // Luwu: the body calls debug.info or debug.traceback (isCallStackRead), or has a `.{ * }`
         bool readsCallStack = false;
     };
 
@@ -9329,7 +9352,7 @@ struct Compiler
     bool hasLoops = false;
     bool hasMultiRet = false;
     bool hasRequire = false;
-    // Luwu: the function being compiled calls debug.info or debug.traceback
+    // Luwu: the function being compiled calls debug.info or debug.traceback, or has a `.{ * }`
     bool readsCallStack = false;
     AstExprFunction* currentFunction = nullptr;
 

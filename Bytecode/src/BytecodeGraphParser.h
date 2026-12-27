@@ -1041,6 +1041,11 @@ struct BytecodeGraphParser
                 addProducer(LUAU_INSN_A(insn), nodeOp);
                 break;
 
+            case LOP_GLOBDESTRUCTURE:
+                addVmRegInput(node, LUAU_INSN_A(insn));
+                addVmConstInput(node, aux);
+                break;
+
             case LOP_NEWOBJECT:
             {
                 // Luwu Classes (rfcs/classes): A is only written. What else is read and written depends on the

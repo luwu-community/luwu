@@ -703,6 +703,13 @@ struct TableMutationTracker : AstVisitor
         return true;
     }
 
+    // Luwu Destructuring (rfcs/destructuring.md): the error for a `.{ * }` reads the whole table
+    bool visit(AstExprGlobDestructure* node) override
+    {
+        markEscaped(node->value);
+        return true;
+    }
+
     bool visit(AstExprCall* node) override
     {
         // Values passed in as arguments can escape
@@ -1124,6 +1131,10 @@ struct ConstantVisitor : AstVisitor
         else if (AstExprInstantiate* expr = node->as<AstExprInstantiate>())
         {
             result = analyze(expr->expr);
+        }
+        else if (AstExprGlobDestructure* expr = node->as<AstExprGlobDestructure>())
+        {
+            analyze(expr->value);
         }
         else
         {

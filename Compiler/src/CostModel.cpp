@@ -220,6 +220,10 @@ struct CostVisitor : AstVisitor
         {
             return model(expr->expr);
         }
+        else if (AstExprGlobDestructure* expr = node->as<AstExprGlobDestructure>())
+        {
+            return model(expr->value) + 1;
+        }
         else
         {
             LUAU_ASSERT(!"Unknown expression type");

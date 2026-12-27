@@ -1570,6 +1570,14 @@ void translateInstGetPositional(IrBuilder& build, const Instruction* pc, int pcp
     build.inst(IrCmd::FALLBACK_GETPOSITIONAL, build.constUint(pcpos), build.vmReg(ra), build.vmReg(rb));
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): `.{ * }` raises in the fallback before `ra` is written
+void translateInstGlobDestructure(IrBuilder& build, const Instruction* pc, int pcpos)
+{
+    int ra = LUAU_INSN_A(*pc);
+
+    build.inst(IrCmd::FALLBACK_GETPOSITIONAL, build.constUint(pcpos), build.vmReg(ra), build.vmReg(ra));
+}
+
 void translateInstSetTableN(IrBuilder& build, const Instruction* pc, int pcpos)
 {
     int ra = LUAU_INSN_A(*pc);

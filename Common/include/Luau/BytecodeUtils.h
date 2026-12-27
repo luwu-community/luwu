@@ -46,6 +46,7 @@ inline int getOpLength(LuauOpcode op)
     case LOP_NEWOBJECT:
     case LOP_GETOBJECTMEMBER:
     case LOP_SETOBJECTMEMBER:
+    case LOP_GLOBDESTRUCTURE:
         return 2;
 
     default:
