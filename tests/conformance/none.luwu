@@ -23,7 +23,8 @@ assert(none ~= false)
 assert(none ~= 0)
 
 -- type and tostring
-assert(type(none) == "symbol")
+assert(type(none) == "none")
+assert(typeof(none) == "none")
 assert(tostring(none) == "None")
 
 -- `None` is how code spells the value. `none` is the name of its primitive type.
