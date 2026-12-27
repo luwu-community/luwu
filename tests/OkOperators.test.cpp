@@ -515,7 +515,7 @@ TEST_CASE_FIXTURE(Fixture, "ok_assignment_initializes_a_local")
     CHECK(result.warnings.empty());
 }
 
-// Luwu ok operators with Export Values: `?=` assigns its local, which an export below it makes constant
+// Luwu ok operators with Export Values: a local cannot be assigned with `?=` above the `export function` that fills it
 TEST_CASE_FIXTURE(Fixture, "ok_assignment_counts_as_an_assignment_before_an_export")
 {
     ScopedFastFlag sffs[] = {{FFlag::DebugLuwuOkOperators, true}, {FFlag::LuauExportValueSyntax, true}};
