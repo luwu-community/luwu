@@ -118,6 +118,35 @@ struct NamesSelf : AstVisitor
     }
 };
 
+// Luwu Enums (rfcs/nested-declarations.md): collects the names of the types and type packs a declaration refers to
+struct ReferencedTypeNames : AstVisitor
+{
+    DenseHashSet<AstName> names{AstName{}};
+
+    bool visit(AstType* ty) override
+    {
+        return true;
+    }
+
+    bool visit(AstTypePack* pack) override
+    {
+        return true;
+    }
+
+    bool visit(AstTypeReference* ref) override
+    {
+        if (!ref->prefix)
+            names.insert(ref->name);
+        return true;
+    }
+
+    bool visit(AstTypePackGeneric* pack) override
+    {
+        names.insert(pack->genericName);
+        return true;
+    }
+};
+
 // Luwu Traits (rfcs/classes/traits.md): whether `Self` in `scope` is the one a class or trait binds for itself, not a type
 // the code named `Self`
 static bool isOwnSelf(const Scope& scope, const ClassDeclRecord* record)
@@ -1532,7 +1561,31 @@ void ConstraintGenerator::prototypeNestedClasses(
         // this class's generics from `typeParams`. The type checker finds a scope by where it's written, though, so it's
         // found through this class's scope too.
         // A declared class's nested classes are declared too
-        prototypeClass(scope, inner, typeNameLocations, declared, typeParams, typePackParams);
+        // A variant is generic over the parameters its declaration names: `Ok<T>` and `Err<E>` in `enum Result<T, E>`
+        std::vector<GenericTypeDefinition> innerTypeParams = typeParams;
+        std::vector<GenericTypePackDefinition> innerTypePackParams = typePackParams;
+        if (inner->variantOf)
+        {
+            ReferencedTypeNames referenced;
+            inner->visit(&referenced);
+
+            auto isUnusedType = [&](const GenericTypeDefinition& param)
+            {
+                const GenericType* generic = get<GenericType>(follow(param.ty));
+                return generic && !referenced.names.contains(module->names->getOrAdd(generic->name.c_str()));
+            };
+            auto isUnusedPack = [&](const GenericTypePackDefinition& param)
+            {
+                const GenericTypePack* generic = get<GenericTypePack>(follow(param.tp));
+                return generic && !referenced.names.contains(module->names->getOrAdd(generic->name.c_str()));
+            };
+            innerTypeParams.erase(std::remove_if(innerTypeParams.begin(), innerTypeParams.end(), isUnusedType), innerTypeParams.end());
+            innerTypePackParams.erase(
+                std::remove_if(innerTypePackParams.begin(), innerTypePackParams.end(), isUnusedPack), innerTypePackParams.end()
+            );
+        }
+
+        prototypeClass(scope, inner, typeNameLocations, declared, innerTypeParams, innerTypePackParams);
         if (ScopePtr* innerScope = astClassDefiningScopes.find(inner); innerScope && defnScope != scope)
             defnScope->children.emplace_back(innerScope->get());
 
@@ -8004,7 +8057,7 @@ TypeId ConstraintGenerator::resolveReferenceType(
 
             // a member type takes its outer types' parameters first
             std::vector<AstTypeOrPack> qualifiedParameters;
-            for (const AstTypeOrPack& p : ref->allParameters(qualifiedParameters))
+            for (const AstTypeOrPack& p : typeArgumentsFor(*scope, *ref, *alias, qualifiedParameters))
             {
                 // We do not enforce the ordering of typeArguments vs. type packs here;
                 // that is done in the parser.

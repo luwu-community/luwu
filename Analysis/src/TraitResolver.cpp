@@ -264,9 +264,6 @@ static TypeId listedInstantiation(const ExternType& needing, TypeId neededTempla
 
 std::vector<TypeId> TraitResolver::variantsOf(const AstStatClass& enumDecl, const ExternType& enumType) const
 {
-    if (enumType.isGenericNominal())
-        return {};
-
     std::vector<TypeId> variants;
     for (const AstClassNestedDeclaration& nested : enumDecl.nestedDeclarations)
     {
@@ -275,7 +272,22 @@ std::vector<TypeId> TraitResolver::variantsOf(const AstStatClass& enumDecl, cons
 
         const std::unique_ptr<ClassDeclRecord>* record = classDeclRecords.find(nested.classDecl->name);
         const ExternType* variant = record ? get<ExternType>(follow((*record)->ty)) : nullptr;
-        if (!variant || variant->isGenericNominal())
+        if (!variant)
+            return {};
+
+        // A variant with parameters of its own has a type for each choice of them, so the enum has no list of its variants
+        auto isEnumParam = [&](TypeId param)
+        {
+            return std::find(enumType.instantiatedTypeParams.begin(), enumType.instantiatedTypeParams.end(), param) !=
+                   enumType.instantiatedTypeParams.end();
+        };
+        auto isEnumPackParam = [&](TypePackId param)
+        {
+            return std::find(enumType.instantiatedTypePackParams.begin(), enumType.instantiatedTypePackParams.end(), param) !=
+                   enumType.instantiatedTypePackParams.end();
+        };
+        if (!std::all_of(variant->instantiatedTypeParams.begin(), variant->instantiatedTypeParams.end(), isEnumParam) ||
+            !std::all_of(variant->instantiatedTypePackParams.begin(), variant->instantiatedTypePackParams.end(), isEnumPackParam))
             return {};
 
         variants.push_back(follow((*record)->ty));
