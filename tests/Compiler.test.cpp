@@ -14443,7 +14443,8 @@ TEST_CASE("ExportedClassesKeepDeclarationOrder")
     for (const std::string& name : names)
         source += "export class " + name + "\nend\n";
 
-    const std::string bytecode = compileFunction0(source.c_str());
+    // the constructor of each class is compiled before the module's own function
+    const std::string bytecode = compileFunction(source.c_str(), uint32_t(names.size()));
 
     size_t previous = 0;
     for (const std::string& name : names)
