@@ -10695,7 +10695,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "indexing_none_by_an_unknown_key_is_an_error"
     CHECK_EQ(result.errors[3].location.begin.line, 8);
     CHECK(get<PropertyAccessViolation>(result.errors[3]));
     // only `none` lacks `len`
-    CHECK_EQ(toString(result.errors[4]), "this 'string' value is optional and may be 'None', use an if condition to check");
+    CHECK_EQ(toString(result.errors[4]), "this 'string' value may be 'None', use an if condition to check");
     CHECK_EQ(toString(requireType("empty")), "None");
 }
 
