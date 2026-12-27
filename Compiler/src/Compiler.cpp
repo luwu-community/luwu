@@ -2492,10 +2492,42 @@ struct Compiler
         // callees of calls that only say what to list
         DenseHashSet<AstExpr*> publicCallees{nullptr};
 
+        static bool isListingName(AstName name)
+        {
+            return name == "fields" || name == "members" || name == "children";
+        }
+
+        // Whether `expr` is `class`, in parentheses or a cast included
+        bool isClassLibrary(AstExpr* expr)
+        {
+            for (;;)
+            {
+                if (AstExprGroup* group = expr->as<AstExprGroup>())
+                    expr = group->expr;
+                else if (AstExprTypeAssertion* cast = expr->as<AstExprTypeAssertion>())
+                    expr = cast->expr;
+                else
+                    return getBuiltin(expr, self->globals, self->variables).isGlobal("class");
+            }
+        }
+
         bool isListing(AstExpr* expr)
         {
+            // `class[key]` can be any of the three
+            if (AstExprIndexExpr* index = expr->as<AstExprIndexExpr>())
+                return isClassLibrary(index->expr);
+            if (AstExprIndexName* index = expr->as<AstExprIndexName>(); index && isListingName(index->index) && isClassLibrary(index->expr))
+                return true;
+
             Builtin builtin = getBuiltin(expr, self->globals, self->variables);
-            return builtin.isMethod("class", "fields") || builtin.isMethod("class", "members") || builtin.isMethod("class", "children");
+            return builtin.object == "class" && isListingName(builtin.method);
+        }
+
+        // `lib.fields(x, true)` where `lib` may hold the class library
+        bool callsListingName(AstExprCall* call)
+        {
+            AstExprIndexName* index = call->func->as<AstExprIndexName>();
+            return !call->self && index && isListingName(index->index);
         }
 
         bool mayListPrivate(AstNode* node)
@@ -2508,7 +2540,7 @@ struct Compiler
                 if (oneArgument && !call->args.data[0]->is<AstExprCall>() && !call->args.data[0]->is<AstExprVarargs>())
                     publicCallees.insert(call->func);
 
-                return false;
+                return callsListingName(call) && !publicCallees.contains(call->func);
             }
 
             // any other use, like `pcall(class.fields, x, true)`, may pass true
