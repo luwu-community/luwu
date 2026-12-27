@@ -5840,6 +5840,24 @@ bool TypeChecker2::reportIntegerNumberMix(AstExprBinary* expr, TypeId leftType, 
     return true;
 }
 
+// The metamethod `expr` is checked against. `a >= b` runs `b <= a`, and without `__le` the VM answers that with `__lt`
+static const char* binaryMetamethodName(
+    NotNull<BuiltinTypes> builtinTypes,
+    AstExprBinary* expr,
+    TypeId leftType,
+    TypeId rightType
+)
+{
+    const char* name = kBinaryOpMetamethods.at(expr->op);
+    if (expr->op != AstExprBinary::CompareGe)
+        return name;
+
+    ErrorVec ignored;
+    bool hasLessEqual = findMetatableEntry(builtinTypes, ignored, leftType, name, expr->left->location) ||
+                        findMetatableEntry(builtinTypes, ignored, rightType, name, expr->right->location);
+    return hasLessEqual ? name : "__lt";
+}
+
 TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
 {
     std::optional<InConditionalContext> inContext;
@@ -5919,10 +5937,10 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
     bool sharedTraitOrder = false;
     if (isComparison)
     {
-        auto it = kBinaryOpMetamethods.find(expr->op);
+        const char* sharedName = binaryMetamethodName(builtinTypes, expr, leftType, rightType);
         ErrorVec ignored;
-        std::optional<TypeId> leftMm = findMetatableEntry(builtinTypes, ignored, leftType, it->second, expr->left->location);
-        std::optional<TypeId> rightMm = findMetatableEntry(builtinTypes, ignored, rightType, it->second, expr->right->location);
+        std::optional<TypeId> leftMm = findMetatableEntry(builtinTypes, ignored, leftType, sharedName, expr->left->location);
+        std::optional<TypeId> rightMm = findMetatableEntry(builtinTypes, ignored, rightType, sharedName, expr->right->location);
         sharedTraitOrder = leftMm && rightMm && follow(*leftMm) == follow(*rightMm) && get<ExternType>(leftType) &&
                            get<ExternType>(follow(rightType));
     }
@@ -5945,8 +5963,9 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
         if (isEquality && eitherExprIsNil)
             return builtinTypes->booleanType;
     }
-    if (auto it = kBinaryOpMetamethods.find(expr->op); it != kBinaryOpMetamethods.end())
+    if (kBinaryOpMetamethods.count(expr->op))
     {
+        const char* metamethodName = binaryMetamethodName(builtinTypes, expr, leftType, rightType);
         // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): each instantiation of a generic class holds a copy of
         // its template's metatable, so `.(1, 2) < .(1, 3)` compares the template's
         auto metatableOf = [builtinTypes = this->builtinTypes](TypeId ty)
@@ -6015,7 +6034,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
 
         std::optional<TypeId> mm;
         if (std::optional<BinaryOperatorFunction> op = findBinaryOperatorFunction(
-                builtinTypes, module->errors, leftType, rightType, it->second, expr->left->location, expr->right->location
+                builtinTypes, module->errors, leftType, rightType, metamethodName, expr->left->location, expr->right->location
             ))
         {
             mm = op->fn;
@@ -6073,7 +6092,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
                     {
                         if (!isBoolean(follow(*ret)))
                         {
-                            reportError(GenericError{format("Metamethod '%s' must return a boolean", it->second)}, expr->location);
+                            reportError(GenericError{format("Metamethod '%s' must return a boolean", metamethodName)}, expr->location);
                         }
 
                         return builtinTypes->booleanType;
@@ -6087,11 +6106,11 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
                 {
                     if (isComparison)
                     {
-                        reportError(GenericError{format("Metamethod '%s' must return a boolean", it->second)}, expr->location);
+                        reportError(GenericError{format("Metamethod '%s' must return a boolean", metamethodName)}, expr->location);
                     }
                     else
                     {
-                        reportError(GenericError{format("Metamethod '%s' must return a value", it->second)}, expr->location);
+                        reportError(GenericError{format("Metamethod '%s' must return a value", metamethodName)}, expr->location);
                     }
 
                     return builtinTypes->errorType;
@@ -6122,7 +6141,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
                             toString(expr->op).c_str(),
                             toString(leftType).c_str(),
                             toString(rightType).c_str(),
-                            it->second
+                            metamethodName
                         )},
                         expr->location
                     );
