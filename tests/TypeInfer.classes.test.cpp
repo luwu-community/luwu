@@ -12837,7 +12837,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_argument_takes_the_parame
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
-        // without it, the outer call waits for the types of its arguments and has nothing left to tell them
+        // without it, the outer call waits for the types of its arguments and can no longer give those arguments an expected type
         {FFlag::LuauRelaxConstraintOrderingForFunctionCheck, true},
     };
 
@@ -12975,6 +12975,51 @@ end
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// An expected type can pick `T` when only one argument fits it. The type checker has to reject the other arguments.
+TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_checks_every_argument_against_the_expected_type")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuauRelaxConstraintOrderingForFunctionCheck, true},
+    };
+
+    const std::string declarations = R"(
+class Same<T>(public const a: T, public const b: T)
+end
+class Holder<T>(public const first: T?, public const second: T)
+end
+local function take(_value: Same<number | string>) end
+local function take_holder(_value: Holder<number | string>) end
+local function flag(): boolean
+    return true
+end
+)";
+
+    const char* rejected[] = {
+        "take(Same(1, true))",
+        "take(Same(1, flag()))",
+        "take_holder(Holder(true, 1))",
+        "local _x: Same<number | string> = Same(1, true)",
+        "local _x: Same<number?> = Same(nil, 'x')",
+        "local _x: { item: Same<number | string> } = { item = Same(1, true) }",
+        "local function _f(): Same<number | string> return Same(1, true) end",
+    };
+    for (const char* code : rejected)
+    {
+        CAPTURE(code);
+        CheckResult result = check(declarations + code);
+        LUAU_REQUIRE_ERROR_COUNT(1, result);
+    }
+
+    CheckResult accepted = check(declarations + R"(
+take(Same(1, "x"))
+take_holder(Holder(nil, 1))
+local _x: Same<number?> = Same(nil, 1)
+)");
+    LUAU_REQUIRE_NO_ERRORS(accepted);
 }
 
 // Two members of the expected union name `Box`, and the solver doesn't try each of them yet. `may_fail` keeps CI green
