@@ -36,6 +36,13 @@ bool NativeStackGuard::isOk() const
     return remaining > uintptr_t(FInt::LuauStackGuardThreshold);
 }
 
+bool NativeStackGuard::hasRemaining(uintptr_t bytes) const
+{
+    const uintptr_t sp = uintptr_t(_AddressOfReturnAddress());
+
+    return sp - low > bytes;
+}
+
 uintptr_t getStackAddressSpaceSize()
 {
     uintptr_t low = 0;
@@ -78,6 +85,13 @@ bool NativeStackGuard::isOk() const
     return remaining > uintptr_t(FInt::LuauStackGuardThreshold);
 }
 
+bool NativeStackGuard::hasRemaining(uintptr_t bytes) const
+{
+    const uintptr_t sp = uintptr_t(__builtin_frame_address(0));
+
+    return sp - low > bytes;
+}
+
 uintptr_t getStackAddressSpaceSize()
 {
     pthread_t self = pthread_self();
@@ -102,6 +116,12 @@ NativeStackGuard::NativeStackGuard()
 
 bool NativeStackGuard::isOk() const
 {
+    return true;
+}
+
+bool NativeStackGuard::hasRemaining(uintptr_t bytes) const
+{
+    (void)bytes;
     return true;
 }
 
