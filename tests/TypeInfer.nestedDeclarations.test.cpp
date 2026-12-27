@@ -986,6 +986,40 @@ end
     CHECK(lines == std::set<unsigned>{24, 25, 26, 27, 28, 29, 30});
 }
 
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): an enum's variants take their type arguments from the expected
+// type in a callback's return and inside the type a function returns.
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "generic_enum_variants_take_the_expected_type")
+{
+    CheckResult result = check(R"(
+enum Tree<T>
+    class Leaf(public const value: T) end
+    class Pair(public const left: T, public const right: T) end
+end
+
+local function run(_make: () -> Tree.Leaf<string | number>) end
+local function list<T>(item: T): Tree.Leaf<{ T }>
+    return Tree.Leaf({ item })
+end
+
+run(function()
+    return Tree.Leaf("x")
+end)
+local _listed: Tree.Leaf<{ string | number }> = list("x")
+local _pair: Tree.Pair<string | number> = Tree.Pair("x", 1)
+
+run(function()
+    return Tree.Leaf(true)
+end)
+local _wrong_list: Tree.Leaf<{ string | number }> = list(true)
+local _wrong_pair: Tree.Pair<string | number> = Tree.Pair("x", true)
+    )");
+
+    std::set<unsigned> lines;
+    for (const TypeError& error : result.errors)
+        lines.insert(error.location.begin.line);
+    CHECK(lines == std::set<unsigned>{18, 20, 21});
+}
+
 // Luwu Enums (rfcs/nested-declarations.md): any class can implement a variant trait. A check for one of those classes doesn't
 // rule the trait out.
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_failed_check_keeps_an_open_variant")

@@ -12873,6 +12873,58 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "some_and_ok_are_tags")
     CHECK_EQ(result.errors[0].location.begin.line, 3);
 }
 
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): a call that makes a generic tag value is given the
+// expected type, as a call to any class is. `Some` is a tag class.
+TEST_CASE_FIXTURE(BuiltinsFixture, "generic_tag_values_take_the_expected_type")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        tag class Tagged<T>(public const value: T) end
+        type Maybe<T> = Tagged<T?>
+        local function run_tag(_make: () -> Tagged<string | number>) end
+        local function run_option(_make: () -> Option<string | number>) end
+        local function list<T>(item: T): Tagged<{ T }>
+            return Tagged({ item })
+        end
+
+        run_tag(function()
+            return Tagged("x")
+        end)
+        run_option(function()
+            return Some("x")
+        end)
+        local _listed: Tagged<{ string | number }> = list("x")
+        local _nested: Option<Option<string>> = Some(none)
+        local _maybe: Maybe<string> = Tagged(nil)
+
+        run_tag(function()
+            return Tagged(true)
+        end)
+        run_option(function()
+            return Some(true)
+        end)
+        local _wrong_list: Tagged<{ string | number }> = list(true)
+        local _wrong_nested: Option<Option<string>> = Some(Some(1))
+        local _wrong_maybe: Maybe<string> = Tagged(1)
+    )");
+
+    std::set<unsigned> lines;
+    for (const TypeError& error : result.errors)
+        lines.insert(error.location.begin.line);
+    CHECK(lines == std::set<unsigned>{21, 24, 26, 27, 28});
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "some_or_none_prints_as_option")
 {
     ScopedFastFlag sffs[] = {
