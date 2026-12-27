@@ -1818,6 +1818,17 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStat* stat)
     }
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): the types of a module held by a local are imported under the local's name.
+// The hidden locals of `.{...}` patterns all have the same name. The position tells them apart.
+static Name importPath(const AstLocal* local)
+{
+    if (local->name != kDestructuredLocalName)
+        return local->name.value;
+
+    const Position& begin = local->location.begin;
+    return format("%s %u:%u", kDestructuredLocalName, begin.line, begin.column);
+}
+
 ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* statLocal)
 {
     std::vector<TypeId> annotatedTypes;
@@ -1972,7 +1983,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* stat
 
             AstExpr* require = *maybeRequire;
 
-            const Name name{statLocal->vars.data[i]->name.value};
+            const Name name = importPath(statLocal->vars.data[i]);
 
             auto moduleInfo = moduleResolver->resolveModuleInfo(module->name, *require);
             ModulePtr module = moduleInfo ? moduleResolver->getModule(moduleInfo->name) : nullptr;
@@ -2018,7 +2029,7 @@ void ConstraintGenerator::bindModuleAliases(const ScopePtr& scope, AstStatLocal*
     for (size_t i = 0; i < statLocal->values.size && i < statLocal->vars.size; ++i)
     {
         AstLocal* local = statLocal->vars.data[i];
-        const Name name{local->name.value};
+        const Name name = importPath(local);
         AstExpr* value = statLocal->values.data[i];
 
         // A require was imported just before this, under the local's name
@@ -2112,7 +2123,7 @@ std::optional<Name> ConstraintGenerator::importedModulePath(const ScopePtr& scop
 {
     std::optional<Name> path;
     if (const AstExprLocal* local = expr->as<AstExprLocal>())
-        path = Name{local->local->name.value};
+        path = importPath(local->local);
     // a builtin library, whose types the global scope files like a required module's
     else if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
         path = Name{global->name.value};

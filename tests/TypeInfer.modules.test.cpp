@@ -1568,6 +1568,41 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "locals_bound_to_an_imported_class_bring_its_
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+// Types come only from the value a `.{...}` pattern reads, not from the value of an earlier pattern
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_destructured_table_brings_no_types_of_an_earlier_module")
+{
+    ScopedFastFlag sff[] = {
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    fileResolver.source["game/A"] = R"(
+        export class Point
+            x: number
+        end
+        export class Size
+            w: number
+        end
+    )";
+
+    fileResolver.source["game/B"] = R"(
+        --!strict
+        const .{ Point } = require(game.A)
+        const .{ Size } = { Size = 5 }
+        local p: Point = Point { x = 1 }
+        local s: Size = 1
+    )";
+
+    // `Size` names no type: the pattern reads it from a table
+    CheckResult result = getFrontend().check("game/B");
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<UnknownSymbol>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 5);
+}
+
 // Not only classes: a field brings any type the module exports under the field's name
 TEST_CASE_FIXTURE(BuiltinsFixture, "locals_bound_to_an_imported_field_bring_the_type_of_that_name")
 {
