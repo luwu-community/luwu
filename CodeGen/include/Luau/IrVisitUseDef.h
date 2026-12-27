@@ -16,10 +16,10 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
     switch (inst.cmd)
     {
     case IrCmd::LOAD_TAG:
+    case IrCmd::LOAD_EXTRA:
     case IrCmd::LOAD_POINTER:
     case IrCmd::LOAD_DOUBLE:
     case IrCmd::LOAD_INT:
-    case IrCmd::LOAD_EXTRA:
     case IrCmd::LOAD_INT64:
     case IrCmd::LOAD_FLOAT:
     case IrCmd::LOAD_TVALUE:
@@ -35,6 +35,9 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
     case IrCmd::STORE_TVALUE:
     case IrCmd::STORE_SPLIT_TVALUE:
         visitor.maybeDef(OP_A(inst)); // Argument can also be a pointer value
+        break;
+    case IrCmd::STORE_INTEGER:
+        visitor.def(OP_A(inst));
         break;
     case IrCmd::CMP_ANY:
         visitor.use(OP_A(inst));
