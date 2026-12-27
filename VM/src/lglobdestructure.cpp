@@ -36,6 +36,10 @@ struct GlobValueReader
     // Why the names of a value are unknown, when they can't all be read
     const char* hidden = nullptr;
 
+    // Luwu opaque values: whether the value is an opaque class or belongs to one. No name of it is listed, even for the
+    // class's own code, because whoever catches the error can read it.
+    bool opaque = false;
+
     LuaTable* visited[kMaxIndexChain];
     int visitedCount = 0;
 
@@ -100,6 +104,12 @@ struct GlobValueReader
     {
         while (visitedCount < kMaxIndexChain)
         {
+            if (luaR_isopaque(L, value))
+            {
+                hidden = visitedCount == 0 ? "it's opaque" : "its '__index' is opaque";
+                return;
+            }
+
             LuaTable* metatable = nullptr;
             if (ttistable(value))
             {
@@ -162,6 +172,12 @@ struct GlobValueReader
     // The members code in `accessor` may read. A class itself has only its static ones.
     void readClass(const LuauClass* cls, uint32_t firstOffset, bool throughObject)
     {
+        if (cls->isopaque)
+        {
+            opaque = true;
+            return;
+        }
+
         bool ownsPrivateAccess = luaR_closureownsprivateaccess(cls, accessor);
         for (uint32_t offset = firstOffset; offset < cls->numberofallmembers; ++offset)
         {
@@ -258,6 +274,9 @@ static std::string globMessage(lua_State* L, const TValue* value, const TString*
     LUAU_ASSERT(isLua(L->ci));
     GlobValueReader reader(L, clvalue(L->ci->func));
     reader.read(value);
+
+    if (reader.opaque)
+        return Luau::globUnlistableMessage(source, "it's opaque", Luau::GlobReader::Runtime);
 
     if (!reader.keys.empty())
     {
