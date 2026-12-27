@@ -203,20 +203,23 @@ into that for classes.
   own members are solved. That needed a new constraint, `InstantiateNominalPropConstraint`.
 - **Recursive generics:** a class can refer to itself with different type arguments, which upstream always
   refuses. It's only refused when that would expand forever (`A<{T}>`).
-- **Construction infers type arguments from the expected type**, so `local e: Exception<number> =
-  Exception("hi")` is an error instead of widening.
+- **An expected type chooses the type arguments of a constructor call.** A `Box<T>` is only a `Box<string | number>` when
+  `T` is `string | number` because type arguments are invariant.
+  - `ConstraintSolver::instantiateForExpectedNominals` fills in `T` before the arguments are looked at.
+  - An expected `Box<Cat> | Box<Dog>` makes the call an overloaded one that returns either `Box`. The first signature that
+    takes the arguments is used.
+  - `TypeChecker2::visitCall` checks every argument against the result.
+  - The expected type is an annotation, a return type, or the type of the parameter or table property the call is
+    written in (`ConstraintSolver::expectArgumentCall`).
+  - In `t.box = Box("x")` it's the type of `t.box` (`ExpectAssignedTypeConstraint`).
 - Defaults work like type alias defaults: `class Box<T = string>`.
 
-**Known issue:** a table literal passed as a generic class's `T` is often inferred on its own
-(`{ kind: string }`) instead of against the expected type (`{ kind: "InvalidInput" }`), so
-`Exception<{ kind: string }>` is rejected where `Exception<Info>` was expected.
+**Known issues:** the arguments alone choose `T` in these calls.
 
-- Works: `local e: Exception<Info> = Exception({ kind = "InvalidInput" })`, and `return Exception(...)` from
-  a function annotated `: Exception<Info>`.
-- Broken: passing `Exception({ ... })` as an argument, putting it in a table field, or reassigning a
-  variable with it.
+- `return Box("x")` in a function passed as an argument.
+- A function that returns `T` inside another type: `Box<{ T }>`.
 
-Workaround: annotate the table first (`local info: Info = { ... }`) and pass `info`.
+Workaround: write the type arguments (`Box<<string | number>>("x")`).
 
 ### Naming classes
 
