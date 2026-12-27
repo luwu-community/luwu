@@ -408,6 +408,9 @@ private:
     TypeId intersectionOfBools(TypeId here, TypeId there);
     void intersectExternTypes(NormalizedExternType& heres, const NormalizedExternType& theres);
     void intersectExternTypesWithExternType(NormalizedExternType& heres, TypeId there);
+    // Luwu Enums (rfcs/nested-declarations.md): the variant of `enumTy` declared by the generic class or enum
+    // `variantTemplate`. For `Outcome<number, string>` and `Good` it's `Good<number>`. Neither type is a subtype of the other.
+    std::optional<TypeId> variantFromTemplate(TypeId enumTy, TypeId variantTemplate);
     // Luwu Traits (rfcs/classes/traits.md): `here & there` for two traits or intersections of traits, neither a subtype of the other: the
     // objects of classes implementing all of the traits (ExternType::traitIntersection)
     TypeId intersectTraits(TypeId here, TypeId there);
