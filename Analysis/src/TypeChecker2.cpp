@@ -7089,7 +7089,7 @@ Reasonings TypeChecker2::explainReasonings(TypePackId subTp, TypePackId superTp,
     return explainReasonings_(subTp, superTp, location, r);
 }
 
-// Luwu: the message for an optional value used where its `none` isn't allowed
+// Luwu: the message for a value that may be `none` where `none` isn't allowed
 static std::string mayBeNoneMessage(TypeId valueTy)
 {
     return "this '" + toString(valueTy) + "' value may be 'None', use an if condition to check";
