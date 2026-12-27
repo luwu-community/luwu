@@ -9544,6 +9544,7 @@ void TypeChecker2::explainError(
             std::move(explanation->wantedExpansion),
             std::move(explanation->givenExpansion),
             explanation->notation,
+            std::move(explanation->wraps),
         };
         tm.contextVerb = contextVerb;
         reportError(std::move(tm), location);
