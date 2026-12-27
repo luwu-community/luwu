@@ -73,6 +73,7 @@ const FlagPresetEntry kEntries[] = {
     // Luwu's newer features
     {"LuwuAttributesEverywhere", FlagPreset::New},
     {"LuwuClasses", FlagPreset::New},
+    {"LuwuComparisonChaining", FlagPreset::New},
     {"LuwuDeclareStatements", FlagPreset::New},
     {"LuwuDefaultArguments", FlagPreset::New},
     {"LuwuDestructuring", FlagPreset::New},
