@@ -1887,6 +1887,7 @@ static void addblame(lua_State* L, LuauClass* error, uint32_t nestedflags)
         classdef->typeofname = tsvalue(L->top - 1);
         luaC_objbarrier(L, classdef, classdef->typeofname);
         L->top--;
+        classdef->isvariant = true;
         implementtrait(L, classdef, blame);
 
         LuauObject* value = luaR_newobjectuninit(L, classdef);
@@ -1907,7 +1908,7 @@ static const luaR_NativeMember kOptionMembers[] = {
     {"get", NULL, LBC_CLASSMEMBER_EXPECTED, NULL, true},
     {"expect", NULL, LBC_CLASSMEMBER_EXPECTED, NULL, true},
     {"Some", NULL, kNestedFlags},
-    {"None", NULL, LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CONST},
+    {"None", NULL, kNestedFlags},
 };
 
 static const luaR_NativeMember kResultMembers[] = {
@@ -1988,6 +1989,7 @@ int luaopen_result(lua_State* L)
         LuauClass* classdef = luaR_newnativeclass(L, variant.name, variant.members, variant.count, variant.init);
         classdef->typeofname = luaS_new(L, variant.typeofname);
         L->global->builtinclasses[variant.kind] = classdef;
+        classdef->isvariant = true;
         implementtrait(L, classdef, error);
         addnested(L, error, variant.name);
     }
