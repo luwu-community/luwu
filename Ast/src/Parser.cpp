@@ -3345,8 +3345,6 @@ void Parser::parseDestructurePattern(DestructureTarget& target)
     if (lexer.current().type == '}')
         report(Location(begin, lexer.current().location), "A destructuring pattern needs at least one field");
 
-    bool starReported = false;
-
     while (lexer.current().type != '}' && lexer.current().type != Lexeme::Eof)
     {
         bool startsField = lexer.current().type == Lexeme::Name || lexer.current().type == '[' || lexer.current().type == Lexeme::Number;
@@ -3356,12 +3354,10 @@ void Parser::parseDestructurePattern(DestructureTarget& target)
             Location star = lexer.current().location;
             nextLexeme();
 
-            bool alone = target.fields.empty() && !starReported && lexer.current().type == '}';
-            if (alone)
+            if (target.starLocation)
+                report(star, "A pattern can have only one '*'");
+            else
                 target.starLocation = star;
-            else if (!starReported)
-                report(star, "'*' has to be the only thing in its pattern: '.{ * }'");
-            starReported = true;
         }
         else if (!startsField)
         {
@@ -3423,8 +3419,24 @@ void Parser::parseDestructureElements(DestructureTarget& target)
     while (lexer.current().type != close && lexer.current().type != Lexeme::Eof)
     {
         bool startsElement = lexer.current().type == Lexeme::Name || lexer.current().type == '.';
-        if (startsElement)
+        bool startsGlob = lexer.current().type == '*' && FFlag::LuwuDestructuring;
+        if (startsGlob)
         {
+            Location star = lexer.current().location;
+            nextLexeme();
+
+            if (target.starLocation)
+                report(star, "A pattern can have only one '*'");
+            else
+                target.starLocation = star;
+        }
+        else if (startsElement)
+        {
+            // The error of a `*` can't say which values it stands for when others come after it
+            bool followsStar = target.starLocation && target.starLocation->end <= lexer.current().location.begin;
+            if (followsStar)
+                report(*target.starLocation, "Move '*' to the end of the pattern: it stands for the values after the ones you name");
+
             DestructureField element{Name(AstName(), lexer.current().location), std::nullopt, {}};
             parseDestructureTarget(element.target);
             target.fields.push_back(std::move(element));
@@ -3807,6 +3819,29 @@ AstDestructurePattern Parser::desugarDestructureFields(const DestructureTarget& 
     pattern.positional = target.positional;
     pattern.array = target.array;
 
+    // Read before the fields: its error says more than one a field raises
+    if (target.starLocation)
+    {
+        Location patternLocation = target.patternLocation.value_or(*target.starLocation);
+        AstExpr* object = allocator.alloc<AstExprLocal>(patternLocation, local, local->functionDepth != functionStack.size() - 1);
+        pattern.glob =
+            allocator.alloc<AstExprGlobDestructure>(patternLocation, *target.starLocation, object, copy(encodeGlobSource(GlobSource{})));
+        globs.push_back(pattern.glob);
+
+        AstLocal* unused = allocator.alloc<AstLocal>(
+            nameDestructured,
+            patternLocation,
+            /* shadow= */ nullptr,
+            functionStack.size() - 1,
+            functionStack.back().loopDepth,
+            /* annotation= */ nullptr,
+            isConst
+        );
+        out.push_back(allocator.alloc<AstStatLocal>(
+            patternLocation, copy({unused}), copy<AstExpr*>({pattern.glob}), /* equalsSignLocation= */ std::nullopt, isConst
+        ));
+    }
+
     TempVector<AstDestructureField> fields(scratchDestructureField);
 
     for (size_t i = 0; i < target.fields.size(); ++i)
@@ -3849,28 +3884,6 @@ AstDestructurePattern Parser::desugarDestructureFields(const DestructureTarget& 
     }
 
     pattern.fields = copy(fields);
-
-    if (target.starLocation)
-    {
-        Location patternLocation = target.patternLocation.value_or(*target.starLocation);
-        AstExpr* object = allocator.alloc<AstExprLocal>(patternLocation, local, local->functionDepth != functionStack.size() - 1);
-        pattern.glob =
-            allocator.alloc<AstExprGlobDestructure>(patternLocation, *target.starLocation, object, copy(encodeGlobSource(GlobSource{})));
-        globs.push_back(pattern.glob);
-
-        AstLocal* unused = allocator.alloc<AstLocal>(
-            nameDestructured,
-            patternLocation,
-            /* shadow= */ nullptr,
-            functionStack.size() - 1,
-            functionStack.back().loopDepth,
-            /* annotation= */ nullptr,
-            isConst
-        );
-        out.push_back(allocator.alloc<AstStatLocal>(
-            patternLocation, copy({unused}), copy<AstExpr*>({pattern.glob}), /* equalsSignLocation= */ std::nullopt, isConst
-        ));
-    }
 
     return pattern;
 }
@@ -3939,6 +3952,36 @@ std::string Parser::prefixFromValue(AstExpr* value) const
     return nameable ? segment : "value";
 }
 
+// Records what the fields written next to a `*` read and bind, so its error leaves them out
+void Parser::addWrittenFields(const AstDestructurePattern& pattern, GlobSource& source) const
+{
+    if (pattern.positional || pattern.array)
+        source.writtenElements = pattern.fields.size;
+
+    for (const AstDestructureField& field : pattern.fields)
+    {
+        source.hasFields = true;
+        AstExpr* keyExpr = field.keyIsPosition ? nullptr : field.keyExpr;
+
+        if (field.key.value)
+            source.writtenKeys.insert(field.key.value);
+        else if (AstExprConstantString* text = keyExpr ? keyExpr->as<AstExprConstantString>() : nullptr)
+            source.writtenKeys.emplace(text->value.data, text->value.size);
+        else if (AstExprConstantNumber* number = keyExpr ? keyExpr->as<AstExprConstantNumber>() : nullptr)
+            source.writtenIndices.insert(number->value);
+
+        addBoundNames(field.target, source.writtenNames);
+    }
+}
+
+void Parser::addBoundNames(const AstDestructurePattern& pattern, std::set<std::string>& names) const
+{
+    if (pattern.local->name != nameDestructured)
+        names.insert(pattern.local->name.value);
+    for (const AstDestructureField& field : pattern.fields)
+        addBoundNames(field.target, names);
+}
+
 // Fills in what the error of every `.{ * }` in `pattern` quotes. `source` describes the value `pattern` destructures.
 // `declaration` is the code the error writes again with the pattern filled in. Without one, the error writes only the pattern.
 void Parser::describeGlobs(const AstDestructurePattern& pattern, const GlobSource& source, std::optional<Location> declaration)
@@ -3949,13 +3992,17 @@ void Parser::describeGlobs(const AstDestructurePattern& pattern, const GlobSourc
 
     if (pattern.glob)
     {
+        GlobSource globSource = place;
+        globSource.form = pattern.positional ? GlobForm::Positional : pattern.array ? GlobForm::Array : GlobForm::Fields;
+        addWrittenFields(pattern, globSource);
+        // Next to other fields, only the `*` is replaced
+        Location replaced = globSource.hasFields ? pattern.glob->starLocation : *pattern.location;
         if (declaration && !quotableSource(*declaration, kGlobDeclarationLimit).empty())
         {
-            place.before = sourceAt(Location(declaration->begin, pattern.location->begin));
-            place.after = sourceAt(Location(pattern.location->end, declaration->end));
+            globSource.before = sourceAt(Location(declaration->begin, replaced.begin));
+            globSource.after = sourceAt(Location(replaced.end, declaration->end));
         }
-        pattern.glob->source = copy(encodeGlobSource(place));
-        return;
+        pattern.glob->source = copy(encodeGlobSource(globSource));
     }
 
     for (size_t i = 0; i < pattern.fields.size; ++i)
