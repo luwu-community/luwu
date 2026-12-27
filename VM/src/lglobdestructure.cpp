@@ -32,7 +32,8 @@ struct GlobValueReader
     // The running function, whose private access decides which members are listed
     const Closure* accessor;
 
-    Luau::GlobKeys keys{Luau::kGlobNameLimit};
+    Luau::GlobKeys keys;
+    Luau::GlobForm form;
 
     // Why the names of a value are unknown, when they can't all be read
     const char* hidden = nullptr;
@@ -44,9 +45,11 @@ struct GlobValueReader
     LuaTable* visited[kMaxIndexChain];
     int visitedCount = 0;
 
-    GlobValueReader(lua_State* L, const Closure* accessor)
+    GlobValueReader(lua_State* L, const Closure* accessor, const Luau::GlobSource& source)
         : L(L)
         , accessor(accessor)
+        , keys(Luau::kGlobNameLimit, source)
+        , form(source.form)
     {
     }
 
@@ -195,6 +198,36 @@ struct GlobValueReader
         }
     }
 
+    // The positions code in `accessor` may read. A pattern can't skip one, so they end at the first private one.
+    void readPositions(const LuauClass* cls)
+    {
+        bool ownsPrivateAccess = luaR_closureownsprivateaccess(cls, accessor);
+        for (int i = 0; i < cls->numberofpositional; ++i)
+        {
+            uint32_t offset = cls->positionalmembers[i];
+            bool isPrivate = (cls->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) != 0;
+            if (isPrivate && !ownsPrivateAccess)
+                break;
+            const TString* name = cls->offsettomember[offset];
+            keys.addPosition(std::string(getstr(name), name->len));
+        }
+    }
+
+    void readObject(const LuauObject* object)
+    {
+        // Luwu bundles: the values are what a bundle is for, so its methods aren't listed
+        if (luaR_isbundle(object))
+        {
+            for (uint32_t i = 0; i < uint32_t(object->numberofmembers); ++i)
+                keys.addPosition("");
+            return;
+        }
+
+        readClass(object->lclass, 0, /* throughObject= */ true);
+        if (form != Luau::GlobForm::Fields && !opaque)
+            readPositions(object->lclass);
+    }
+
     // Luwu Tags (rfcs/tags.md): a tag's one field, and what its tag class or traits give it
     void readTag(const TValue* tag)
     {
@@ -208,15 +241,23 @@ struct GlobValueReader
         // A tag class has its field as a member, which readClass lists only when `accessor` may read it
         TValue payload;
         bool isMember = cls && cls->numberofinstancemembers > 0;
-        if (info->field && !isMember && luaY_getpayload(tag, &payload))
+        bool hasField = info->field && !isMember && luaY_getpayload(tag, &payload);
+        if (hasField)
             keys.add(getstr(info->field), info->field->len);
+
+        if (form == Luau::GlobForm::Fields || opaque)
+            return;
+        if (hasField)
+            keys.addPosition(std::string(getstr(info->field), info->field->len));
+        else if (isMember && !ttistagconstructor(tag))
+            readPositions(cls);
     }
 
     void read(const TValue* value)
     {
         if (ttisobject(value))
         {
-            readClass(objectvalue(value)->lclass, 0, /* throughObject= */ true);
+            readObject(objectvalue(value));
         }
         else if (ttisclass(value))
         {
@@ -280,6 +321,8 @@ static std::string describeValue(lua_State* L, const TValue* value)
         return "nil";
     if (ttistable(value))
         return "an empty table";
+    if (ttisobject(value) && luaR_isbundle(objectvalue(value)))
+        return "an empty bundle";
     if (ttisobject(value))
         return std::string("a '") + getstr(objectvalue(value)->lclass->name) + "' with no members this code can read";
     if (ttisclass(value))
@@ -294,7 +337,7 @@ static std::string globMessage(lua_State* L, const TValue* value, const TString*
     Luau::GlobSource source = Luau::decodeGlobSource(getstr(encoded), encoded->len);
 
     LUAU_ASSERT(isLua(L->ci));
-    GlobValueReader reader(L, clvalue(L->ci->func));
+    GlobValueReader reader(L, clvalue(L->ci->func), source);
     reader.read(value);
 
     if (reader.opaque)
@@ -306,7 +349,7 @@ static std::string globMessage(lua_State* L, const TValue* value, const TString*
         {
             return isBuiltinGlobal(L, name);
         };
-        return Luau::globPatternMessage(source, reader.keys.pattern(source, isBuiltin), Luau::GlobReader::Runtime);
+        return Luau::globPatternMessage(source, reader.keys.pattern(isBuiltin), Luau::GlobReader::Runtime);
     }
 
     if (reader.hidden)

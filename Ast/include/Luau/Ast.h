@@ -1375,7 +1375,7 @@ struct AstDestructurePattern
     bool positional = false;
     // `.[a, b]`: the fields are elements read by index, `value[1]` on, and have no keys.
     bool array = false;
-    // Set for `.{ * }`. `fields` is then empty.
+    // Set for `.{ * }` and `.{ a, * }`
     AstExprGlobDestructure* glob = nullptr;
     AstArray<AstDestructureField> fields{nullptr, 0};
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the pattern the bound value matches in a pattern that

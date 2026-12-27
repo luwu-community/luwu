@@ -348,6 +348,8 @@ private:
     std::string subjectSource(AstExpr* value, bool readFurther) const;
     std::string prefixFromValue(AstExpr* value) const;
     void describeGlobs(const AstDestructurePattern& pattern, const GlobSource& source, std::optional<Location> declaration);
+    void addWrittenFields(const AstDestructurePattern& pattern, GlobSource& source) const;
+    void addBoundNames(const AstDestructurePattern& pattern, std::set<std::string>& names) const;
     void describeDeclaredGlobs(const AstDestructurePattern& pattern, AstExpr* value, const Location& declaration);
     void useCamelCaseInGlobs(AstStatBlock* root);
 
@@ -1180,7 +1182,7 @@ private:
         bool positional = false;
         // `.[a, b]`: `fields` are elements read by index, `value[1]` on, with empty keys
         bool array = false;
-        // Where the `*` of `.{ * }` is. `fields` is then empty.
+        // Where the `*` of `.{ * }` or `.{ a, * }` is
         std::optional<Location> starLocation;
         std::vector<DestructureField> fields;
         // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `name is <pattern>` in a pattern after `is`,

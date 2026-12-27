@@ -3394,6 +3394,27 @@ const .{ * } = Key("a", "b")
     }
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "glob_destructuring_by_position_lists_the_positions_the_code_can_read")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}};
+
+    auto replacement = [&](const std::string& pattern)
+    {
+        CheckResult result = check(
+            "class Key(public name: string, public age: number, private secret: string)\nend\nconst " + pattern + " = Key(\"a\", 1, \"b\")\n"
+        );
+        LUAU_REQUIRE_ERROR_COUNT(1, result);
+        const GlobDestructure* glob = get<GlobDestructure>(result.errors[0]);
+        REQUIRE(glob);
+        return glob->replacement();
+    };
+
+    CHECK_EQ(replacement(".(*)"), ".(name, age)");
+    CHECK_EQ(replacement(".[*]"), ".(name, age)");
+    CHECK_EQ(replacement(".(first, *)"), "age");
+    CHECK_EQ(replacement(".{ * }"), ".{ age, name }");
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "typing_positional_destructuring")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}};
@@ -8693,6 +8714,30 @@ TEST_CASE_FIXTURE(ClassesFixture, "implemented_hook_is_given_the_class")
     CHECK_EQ(toString(tm->givenType), "class<Component>");
     CHECK_EQ(result.errors[1].location.begin.line, 18);
     CHECK(get<UnknownProperty>(result.errors[1]));
+}
+
+// Luwu bundles: the error for a `*` lists a bundle's values, not its methods
+TEST_CASE_FIXTURE(BuiltinsFixture, "glob_destructuring_lists_the_values_of_a_bundle")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    for (const char* pattern : {".{ * }", ".(*)"})
+    {
+        CheckResult result = check(std::string("local beans = bundle.pack(1, \"a\")\nlocal ") + pattern + " = beans");
+        LUAU_REQUIRE_ERROR_COUNT(1, result);
+        const GlobDestructure* glob = get<GlobDestructure>(result.errors[0]);
+        REQUIRE(glob);
+        CHECK_EQ(glob->replacement(), ".(a, b)");
+    }
 }
 
 // Luwu class reflection (rfcs/classes): `class.member` with a literal name has the member's type, and reports a name the

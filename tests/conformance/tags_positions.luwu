@@ -104,6 +104,17 @@ const _, class_glob = pcall(function()
 end)
 assert(string.find(tostring(class_glob), "const .{ degrees, warm } = Celsius(3)", 1, true), tostring(class_glob))
 
+-- `.(*)` lists the field by position
+const _, position_glob = pcall(function()
+    const .(*) = Some(items)
+end)
+assert(string.find(tostring(position_glob), "const .(value) = Some(items)", 1, true), tostring(position_glob))
+const _, class_position_glob = pcall(function()
+    const .(*) = Celsius(3)
+end)
+const listed = string.find(tostring(class_position_glob), "const .(degrees) = Celsius(3)", 1, true)
+assert(listed, tostring(class_position_glob))
+
 tag class Sealed(private secret: number)
     public function reveal(self): number
         return self.secret

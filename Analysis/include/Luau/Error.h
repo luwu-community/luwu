@@ -984,8 +984,8 @@ struct GlobDestructure
     GlobPattern pattern;
     std::string detail;
 
-    // The pattern to write in place of the `.{ * }`, empty when there is none. toString(GlobPattern) writes one with fewer
-    // bindings.
+    // The pattern to write in place of the whole pattern, or of only the `*` when `pattern.inPlaceOfStar`. Empty when there
+    // is none. toString(GlobPattern) writes one with fewer bindings.
     std::string replacement() const;
 
     bool operator==(const GlobDestructure& rhs) const;

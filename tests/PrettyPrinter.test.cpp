@@ -3065,6 +3065,12 @@ const .{ * } = v
 local whole.{*}: T = v
 export .{ a as .{ * }, b as inner.{ *} } = v
 const .[c, .{* }] = v
+const .{ a, *, ["b-c"] as d } = v
+const .{ a,  * } = v
+const .{*, a} = v
+const .( *) = v
+const .[a,  * ] = v
+const .(a, .(*), *) = v
 for _, .{ * } in v do end
     )";
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
