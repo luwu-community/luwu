@@ -434,6 +434,18 @@ struct Compiler
             return node->as<AstExprFunction>();
     }
 
+    bool isExportedClass(const AstLocal* local) const
+    {
+        return std::any_of(
+            exportedClasses.begin(),
+            exportedClasses.end(),
+            [local](const auto& entry)
+            {
+                return entry.first == local;
+            }
+        );
+    }
+
     void compileExportTable()
     {
         LUAU_ASSERT(!exportedLocals.empty() || !exportedClasses.empty());
@@ -4348,7 +4360,7 @@ struct Compiler
         {
             // we want to eagerly insert into the exported classes map, as the class may be referenced by one of its methods
             ensureExportTable(decl);
-            exportedClasses[decl->name] = dest;
+            exportedClasses.emplace_back(decl->name, dest);
         }
 
         RegScope _(this);
@@ -6276,7 +6288,7 @@ struct Compiler
         }
         else if (AstExprLocal* expr = node->as<AstExprLocal>())
         {
-            if (FFlag::LuauExportValueSyntax && expr->local->isExported && !exportedClasses.contains(expr->local))
+            if (FFlag::LuauExportValueSyntax && expr->local->isExported && !isExportedClass(expr->local))
             {
                 BytecodeBuilder::StringRef name = sref(expr->local->name);
                 int32_t cid = bytecode.addConstantString(name);
@@ -9335,7 +9347,8 @@ struct Compiler
     std::vector<AstStatClass*> fieldsExpansionStack;
     std::vector<Capture> captures;
     std::vector<AstLocal*> exportedLocals;
-    DenseHashMap<AstLocal*, uint8_t> exportedClasses{nullptr};
+    // Luwu Classes (rfcs/classes): each exported class and its register, kept in declaration order for deterministic bytecode
+    std::vector<std::pair<AstLocal*, uint8_t>> exportedClasses;
 };
 
 static void setCompileOptionsForNativeCompilation(CompileOptions& options)
