@@ -552,8 +552,8 @@ LUAI_FUNC LuauClass* luaR_newnativewith(
 // constant default `value`, before anything constructs or implements it
 LUAI_FUNC void luaR_setnativedefault(lua_State* L, LuauClass* classdef, const char* name, const TValue* value);
 
-// Luwu builtin classes: a builtin class value's `__tostring`, which prints it like a primitive, by name and without an
-// address. Builtin libraries list it as a static member (luaR_NativeMember).
+// Luwu builtin classes: prints a builtin class, trait, or enum value by kind and name, like "builtin class Vec". A
+// builtin class needs it as a static `__tostring` member (luaR_NativeMember). luaR_newnativetrait adds it to every trait.
 LUAI_FUNC int luaR_builtinclasstostring(lua_State* L);
 
 /**

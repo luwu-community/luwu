@@ -91,5 +91,6 @@ assert(shape(markerror, "__opaque") == shape(lockermissing, "missing"))
 assert(class.implements(locker, class.Opaque) and class.implements(vault, class.Opaque))
 assert(not class.implements(Plain("hidden", "back door"), class.Opaque))
 assert(typeof(class.Opaque) == "trait")
+assert(tostring(class.Opaque) == "builtin trait Opaque")
 
 return "OK"

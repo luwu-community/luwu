@@ -4523,11 +4523,14 @@ int luaR_builtinclasstostring(lua_State* L)
 {
     // the class value's metatable only calls it with that class
     LUAU_ASSERT(L->top > L->base && ttisclass(L->base));
+    const LuauClass* classdef = classvalue(L->base);
     // Luwu Nested Declarations (rfcs/nested-declarations.md): a builtin class nested in another prints with its path
     luaL_Strbuf b;
     luaL_buffinit(L, &b);
-    luaL_addstring(&b, "builtin class ");
-    luaR_addclasspath(&b, classvalue(L->base));
+    luaL_addstring(&b, "builtin ");
+    luaL_addstring(&b, luaR_kindname(classdef));
+    luaL_addchar(&b, ' ');
+    luaR_addclasspath(&b, classdef);
     luaL_pushresult(&b);
     return 1;
 }
@@ -4670,6 +4673,10 @@ LuauClass* luaR_newnativetrait(lua_State* L, const char* name, const luaR_Native
 {
     LuauClass* trait = luaR_newnative(L, name, members, count, /* init= */ NULL, /* istrait= */ true, /* functions= */ NULL);
     trait->isbuiltin = true;
+
+    TValue print;
+    setclvalue(L, &print, luaR_newnativemethod(L, "__tostring", luaR_builtinclasstostring));
+    luaR_addvaluemetamethod(L, trait, luaS_newliteral(L, "__tostring"), &print, /* isprivate= */ false);
     return trait;
 }
 
