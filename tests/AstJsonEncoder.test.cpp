@@ -13,6 +13,7 @@ using namespace Luau;
 
 
 LUAU_FASTFLAG(LuwuDefaultArguments)
+LUAU_FASTFLAG(LuwuDestructuring)
 
 struct JsonEncoderFixture
 {
@@ -588,6 +589,17 @@ TEST_CASE_FIXTURE(JsonEncoderFixture, "encode_AstGenericTypePack")
         R"({"type":"AstStatAssign","location":"1,8 - 2,11","vars":[{"type":"AstExprGlobal","location":"1,8 - 1,9","global":"a"}],"values":[{"type":"AstExprFunction","location":"1,12 - 2,11","attributes":[],"generics":[],"genericPacks":[{"type":"AstGenericTypePack","name":"b"},{"type":"AstGenericTypePack","name":"c"}],"args":[],"argsDefaults":[],"vararg":false,"varargLocation":"0,0 - 0,0","body":{"type":"AstStatBlock","location":"1,34 - 2,8","hasEnd":true,"body":[]},"functionDepth":1,"debugname":""}]})";
 
     CHECK(toJson(root->body.data[0]) == expected);
+}
+
+TEST_CASE_FIXTURE(JsonEncoderFixture, "encode_AstExprGlobDestructure")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    AstStatBlock* root = expectParse("local foo.{ * } = 1");
+
+    REQUIRE_EQ(root->body.size, 2);
+    std::string json = toJson(root->body.data[1]);
+    CHECK(json.find(R"("type":"AstExprGlobDestructure","location":"0,9 - 0,15","starLocation":"0,12 - 0,13","value":{"type":"AstExprLocal")") != std::string::npos);
 }
 
 TEST_CASE_FIXTURE(JsonEncoderFixture, "encode_AstGenericTypePackWithDefault")
