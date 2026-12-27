@@ -752,8 +752,8 @@ static bool isidentifierpath(const char* text, size_t length, bool& dotted)
     return !start;
 }
 
-// Adds what a context says its error is about: a name in quotes ('count'), any other phrase as it is (the config's
-// port), a position (argument #2), or both for `.("count", 2)`. A context that has none is about "the value".
+// Adds the subject of an error's context to the message: a name in quotes ('count'), any other phrase as it is (the
+// config's port), a position (argument #2), or both for `.("count", 2)`. Adds "the value" for a context without a subject.
 //
 // The context's `kind` goes in front (field 'port'). With `implied`, a context without one gets the likely kind: a
 // position or a single name is an argument, and a name with dots is a field.
@@ -2033,7 +2033,7 @@ static const luaR_NativeMember kTimedOutMembers[] = {
 
 #undef LUWU_VARIANT_MEMBERS
 
-// `Error.Context`, in LuwuContextField order. Its constructor takes a table of the fields:
+// The members of `Error.Context`, in LuwuContextField order. Code builds a context by passing the fields in a table:
 // `Error.Context { operation = "fs.size", subject = "count", value = count, label = "bytes" }`.
 // Code can also write its fields, to change a context before building an error from it.
 static const luaR_NativeMember kErrorContextMembers[] = {
