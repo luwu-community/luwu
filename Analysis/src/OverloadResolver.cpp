@@ -499,15 +499,16 @@ void OverloadResolver::reportErrors(
             // required parameters are a generic pack that has not been
             // satisfied.
 
+            const size_t errorsBefore = errors.size();
             maybeEmplaceError(&errors, argLocation, moduleName, &reason, failedSuperPack, failedSubPack.value_or(builtinTypes->emptyTypePack));
 
-            if (FFlag::LuauBetterPackAndVariadicMismatchErrors && failedSubPack.has_value())
+            // Luwu: maybeEmplaceError adds nothing when either pack holds an error type, and a different error when the types
+            // are too complex. Upstream changes the last error either way.
+            TypePackMismatch* error = errors.size() > errorsBefore ? get<TypePackMismatch>(errors.back()) : nullptr;
+            if (FFlag::LuauBetterPackAndVariadicMismatchErrors && failedSubPack.has_value() && error)
             {
                 if (const GenericTypePack* gtp = get<GenericTypePack>(*failedSubPack); gtp && gtp->explicitName)
                 {
-                    TypePackMismatch* error = get<TypePackMismatch>(errors.back());
-                    LUAU_ASSERT(error);
-
                     const std::string& name = gtp->name;
                     error->reason = "the former is a variadic, and the latter is a generic pack; "
                                         "consider changing the generic to '"+ name + "', and the variadic parameter to "
