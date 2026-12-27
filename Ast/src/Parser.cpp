@@ -9744,6 +9744,7 @@ AstStat* Parser::parseOkAssign(AstExpr* initial)
 {
     if (!isExprLValue(initial))
         initial = reportLValueError(initial);
+    recordAssignment(initial);
 
     Position opPosition = lexer.current().location.begin;
     checkLuwuFeature(Location(opPosition, lexer.lookahead().location.end), kOkOperatorsFeature, FFlag::DebugLuwuOkOperators);

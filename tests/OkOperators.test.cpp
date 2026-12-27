@@ -12,6 +12,7 @@
 
 using namespace Luau;
 
+LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(DebugLuwuOkOperators)
 LUAU_FASTFLAG(LuwuClasses)
@@ -512,6 +513,21 @@ TEST_CASE_FIXTURE(Fixture, "ok_assignment_initializes_a_local")
     )");
 
     CHECK(result.warnings.empty());
+}
+
+// Luwu ok operators with Export Values: `?=` assigns its local, which an export below it makes constant
+TEST_CASE_FIXTURE(Fixture, "ok_assignment_counts_as_an_assignment_before_an_export")
+{
+    ScopedFastFlag sffs[] = {{FFlag::DebugLuwuOkOperators, true}, {FFlag::LuauExportValueSyntax, true}};
+
+    ParseResult result = tryParse(R"(
+        local x
+        x ?= nil
+        export function x()
+        end
+    )");
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getLocation().begin.line, 2);
 }
 
 // Luwu ok operators: a condition that is only a `try` gets the `?` it's missing, or has the one inside the `try` moved out
