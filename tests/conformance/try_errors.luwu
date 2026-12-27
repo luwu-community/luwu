@@ -948,4 +948,17 @@ do
     assert(tostring(raised) == "invalid argument #2 to 'rep' (number expected, got none)")
 end
 
+-- code that runs while a context is being built can't get the context's `__init` and call it on another object
+do
+    local name, init
+    const fields = setmetatable({}, {
+        __index = function()
+            name, init = debug.info(2, "nf")
+            return nil
+        end,
+    })
+    Error.Context(fields)
+    assert(name == "__init" and init == nil)
+end
+
 return "OK"
