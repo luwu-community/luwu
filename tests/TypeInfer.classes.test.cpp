@@ -4745,6 +4745,26 @@ TEST_CASE_FIXTURE(ClassesFixture, "a_failed_memberless_trait_check_leaves_the_ty
     CHECK_EQ(20, result.errors[3].location.begin.line);
 }
 
+// `(A1 | B1) & (A2 | B2) & ...` has 2^20 members once it's written as one union
+TEST_CASE_FIXTURE(ClassesFixture, "intersection_of_many_unions_of_traits_is_too_complex")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+
+    std::string declarations;
+    std::string type;
+    for (int pair = 1; pair <= 20; ++pair)
+    {
+        const std::string a = "A" + std::to_string(pair);
+        const std::string b = "B" + std::to_string(pair);
+        declarations += "trait " + a + "\n    own a" + std::to_string(pair) + " = 1\nend\n";
+        declarations += "trait " + b + "\n    own b" + std::to_string(pair) + " = 1\nend\n";
+        type += (type.empty() ? "(" : " & (") + a + " | " + b + ")";
+    }
+
+    CheckResult result = check(declarations + "local function f(x: " + type + "): number return x end\n");
+    CHECK(!result.errors.empty());
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "implements_refinements_intersect")
 {
     ScopedFastFlag traits{FFlag::LuwuTraits, true};
