@@ -14,7 +14,8 @@ end
 
 -- plain values
 assert(Luwon.decode("return 1") == 1 and Luwon.decode("return -0.5") == -0.5)
-assert(Luwon.decode("return none") == none and Luwon.decode("return nil") == nil)
+assert(Luwon.decode("return None") == None and Luwon.decode("return none") == None)
+assert(Luwon.decode("return { empty = None }").empty == None and Luwon.decode("return nil") == nil)
 assert(Luwon.decode('return "a\\"b\\n"') == 'a"b\n')
 assert(Luwon.decode("return vector.create(1, 2, 3)") == vector.create(1, 2, 3))
 assert(buffer.tostring(Luwon.decode('return buffer.fromstring("hi")')) == "hi")
@@ -33,7 +34,7 @@ assert(Luwon.encode("a\0b\t\"") == 'return "a\\000b\\t\\""\n')
 assert(Luwon.encode({ ["not a name"] = 1, ["end"] = 2 }) == 'return { ["end"] = 2, ["not a name"] = 1 }\n')
 assert(Luwon.encode(vector.create(1, 2, 3)) == "return vector.create(1, 2, 3)\n")
 assert(Luwon.encode(buffer.fromstring("hi")) == 'return buffer.fromstring("hi")\n')
-assert(Luwon.encode({ empty = none }) == "return { empty = none }\n")
+assert(Luwon.encode({ empty = none }) == "return { empty = None }\n")
 
 local long = {}
 for i = 1, 30 do

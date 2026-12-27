@@ -1175,7 +1175,7 @@ static const char* kBuiltinDefinitionJsonFormatSrc = R"BUILTIN_SRC(
 trait type $NAME needs $NEEDS
     --- The JSON text of `value`. An empty table is an object unless `serialization.array` marked it.
     own function encode(value: unknown, options: JsonWrite?): string
-    --- $READS `null` is `none`, and an empty array remembers it's an array.
+    --- $READS `null` is `None`, and an empty array remembers it's an array.
     own function decode(text: string | buffer, options: JsonRead?): unknown
     --- How an object is written. The default writes its fields, private ones included, as an object.
     scoped function serialize(self, options: JsonWrite, out: Writer)

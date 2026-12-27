@@ -163,7 +163,7 @@ struct LuwonSyntaxChecker
 
     void checkGlobal(AstExprGlobal* global)
     {
-        if (global->name == "none" || global->name == kParseNameError)
+        if (global->name == "None" || global->name == "none" || global->name == kParseNameError)
             return;
 
         report(global->location, std::string("Unknown name '") + global->name.value + "': a data file can only use consts declared above");

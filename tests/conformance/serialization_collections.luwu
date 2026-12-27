@@ -91,7 +91,7 @@ end
 local strings = Vec.of(types.string)
 assert(Luwon.encode(strings) == "return collections.Vec.of(types.string)\n")
 assert(Json.encode(strings, { lossless = true }) == '{"$tag":"vec","type":"types.string","elements":[]}')
-assert(Luwon.encode(Vec(none, none)) == "return collections.Vec.from { none, none }\n")
+assert(Luwon.encode(Vec(none, none)) == "return collections.Vec.from { None, None }\n")
 assert(Luwon.encode(Vec(Point(1, 2))) == "return collections.Vec.from { Point(1, 2) }\n")
 local shapes = Vec.of(Shape, Square(2))
 assert(Luwon.encode(shapes) == "return collections.Vec.from({ Square(2) }, Shape)\n")
