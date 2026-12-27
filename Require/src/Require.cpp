@@ -6,6 +6,7 @@
 
 #include "lua.h"
 #include "lualib.h"
+#include "luwuserialization.h"
 
 #include <new>
 
@@ -71,6 +72,10 @@ void luaopen_require(lua_State* L, luarequire_Configuration_init config_init, vo
 {
     luarequire_pushrequire(L, config_init, ctx);
     lua_setglobal(L, "require");
+
+    // Luwu Serialization (rfcs/serialization.md): data files and `.luaurc` need the serialization library, so every runtime
+    // that can require modules has it
+    lua_pop(L, luaopen_serialization(L));
 }
 
 int luarequire_pushproxyrequire(lua_State* L, luarequire_Configuration_init config_init, void* ctx)
