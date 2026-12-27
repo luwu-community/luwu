@@ -5028,6 +5028,11 @@ TEST_CASE("ClassMembers")
     };
 
     runConformance("class_members.luwu");
+
+    // methods and initializers are inlined into code outside their class
+    luwu_CompileOptions optimized = defaultOptions();
+    optimized.optimizationLevel = 2;
+    runConformance("class_members.luwu", nullptr, nullptr, nullptr, &optimized);
 }
 
 TEST_CASE("Traits")

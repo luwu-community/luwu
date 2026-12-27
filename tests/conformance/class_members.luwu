@@ -496,4 +496,66 @@ local extrapath = class.path(Outer.List.Node, extra, extra)
 assert(#extra == 0 and not table.isfrozen(extra) and extrapath.names ~= extra)
 assert(tostring(class.path(Outer.List.Node, 1, 2)) == "Outer.List.Node")
 
+--[=[
+    A class's code may list its private members even when it declares none. -O2 must not copy a method or an initializer
+    that asks for them into code outside the class. The Conformance test also runs this file at -O2.
+]=]
+const outerfields = class.fields
+
+class Bare(x)
+    count = #class.fields(Bare, true)
+
+    function fields(self)
+        return #class.fields(self, true)
+    end
+
+    function members(self)
+        return #class.members(self, true)
+    end
+
+    function children(self)
+        return #class.children(Bare, true)
+    end
+
+    function aliased(self)
+        const list = class.fields
+        return #list(self, true)
+    end
+
+    function outeralias(self)
+        return #outerfields(self, true)
+    end
+
+    function protected(self)
+        const ok = pcall(class.fields, self, true)
+        return ok
+    end
+end
+
+const bare = Bare(1)
+assert(bare.count == 2)
+assert(bare:fields() == 2 and bare:aliased() == 2 and bare:outeralias() == 2 and bare:protected())
+assert(bare:members() > 0 and bare:children() == 0)
+
+--- A method that lists another class's private members raises, also when its caller is that class's code
+class Lister()
+    function list(self, other)
+        return class.fields(other, true)
+    end
+end
+
+class Listed()
+    a = 1
+
+    function ask(self)
+        const lister = Lister()
+        const list = lister:list(self)
+        return list
+    end
+end
+
+expectfail("another class's code", "only code inside 'Listed' can list its private fields", function()
+    return Listed():ask()
+end)
+
 return "OK"
