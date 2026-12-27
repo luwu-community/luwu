@@ -8654,7 +8654,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_argument_takes_the_parame
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
-        // without it, the outer call waits for the types of its arguments and has nothing left to tell them
+        // without it, the outer call waits for the types of its arguments and can no longer give those arguments an expected type
         {FFlag::LuauRelaxConstraintOrderingForFunctionCheck, true},
     };
 
