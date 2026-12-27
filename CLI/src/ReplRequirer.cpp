@@ -219,6 +219,12 @@ static int load(lua_State* L, void* ctx, const char* path, const char* chunkname
             luaL_error(L, "error while running module: %s", lua_tostring(ML, -1));
         }
     }
+    else
+    {
+        // Luwu: a module that fails to load raises. Upstream returns the message to the caller as the module.
+        // TODO: replace with Error.Runtime in try-expressions
+        luaL_error(L, "error while loading module: %s", lua_tostring(ML, -1));
+    }
 
     // add ML result to L stack
     lua_xmove(ML, L, 1);
