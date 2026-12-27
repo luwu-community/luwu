@@ -1621,8 +1621,8 @@ struct ErrorConverter
     std::string operator()(const UninitializableClassField& e) const
     {
         return "Field '" + e.key +
-               "' will always be initialized to `nil` but is not marked as optional; consider providing a default field value, adding a class "
-               "parameter of the same name, or marking the field as optional with `?`";
+               "' will always be initialized to `nil` but its type doesn't allow `nil`. Give it a default value, add a class parameter of the "
+               "same name, or add `?` to its type";
     }
 
     std::string operator()(const CheckedFunctionIncorrectArgs& e) const
