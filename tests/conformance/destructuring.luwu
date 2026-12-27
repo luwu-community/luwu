@@ -509,7 +509,7 @@ do
     refuses("'class.Opaque'", function()
         const .{ * } = class.Opaque
     end)
-    refuses("the first item of '{ vault }'", function()
+    refuses("the first item", function()
         for _, .{ * } in { vault } do
         end
     end)
