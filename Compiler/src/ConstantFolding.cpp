@@ -619,11 +619,15 @@ struct TableEscapeFacts
         AstExprFunction,
         AstStatForIn,
         AstStatReturn,
-        AstStatClass>;
+        AstStatClass,
+        AstStatGive,
+        AstStatComprehensionItem>;
     using Ignores = Concat<
         NodeKinds<AstStatTypeFunction, AstExprGlobal>,
         Without<
             OrdinaryNodeKinds,
+            AstStatGive,
+            AstStatComprehensionItem,
             AstExprBinary,
             AstExprIndexExpr,
             AstExprCall,
@@ -676,6 +680,13 @@ struct TableEscapeFacts
                 markEscaped(ifElse->trueExpr); // recurse through true branch
                 expr = ifElse->falseExpr;      // continue loop with false branch
             }
+            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): any arm's value can be the result
+            else if (AstExprMatch* match = expr->as<AstExprMatch>())
+            {
+                for (const AstMatchArm& arm : match->arms)
+                    markEscaped(arm.value);
+                return;
+            }
             else if (AstExprBinary* bin = expr->as<AstExprBinary>())
             {
                 if (bin->op == AstExprBinary::And || bin->op == AstExprBinary::Or)
@@ -693,6 +704,21 @@ struct TableEscapeFacts
                 return;
             }
         }
+    }
+
+    // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): a given table local is aliased by whatever takes the value
+    void enter(AstStatGive* node, WalkContext& context)
+    {
+        markEscaped(node->value);
+    }
+
+    // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): an item's key and value are stored in the
+    // built table, which aliases them
+    void enter(AstStatComprehensionItem* node, WalkContext& context)
+    {
+        if (node->key)
+            markEscaped(node->key);
+        markEscaped(node->value);
     }
 
     // The index of an index expression escapes on its own (enter(AstExprIndexExpr*))
@@ -1169,6 +1195,13 @@ struct ConstantFolder
 
             result = arg;
         }
+        else if (AstExprIfElse* expr = node->as<AstExprIfElse>(); expr && expr->clauses.size != 0)
+        {
+            // Luwu If Local (rfcs/control-flow/if-local.md): a `when` chain isn't folded, even when its first clause is constant
+            analyzeIfClauses(index, children, expr->clauses);
+            analyze(index, children.take(expr->trueExpr));
+            analyze(index, children.take(expr->falseExpr));
+        }
         else if (AstExprIfElse* expr = node->as<AstExprIfElse>())
         {
             Constant cond = analyze(index, children.take(expr->condition));
@@ -1195,6 +1228,50 @@ struct ConstantFolder
         else if (AstExprSelfClass* expr = node->as<AstExprSelfClass>())
         {
             analyze(index, children.take(expr->classOf));
+        }
+        else if (AstExprTableComprehension* expr = node->as<AstExprTableComprehension>())
+        {
+            // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): the loop's expressions are folded like any other,
+            // and the table is never a constant
+            index.replay(expr->loop, *this);
+        }
+        else if (AstExprDo* expr = node->as<AstExprDo>())
+        {
+            // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): the block's statements are folded like any other, and the
+            // expression itself is never a constant
+            index.replay(expr->body, *this);
+        }
+        else if (AstExprMatch* expr = node->as<AstExprMatch>())
+        {
+            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the parts are folded like any other, and the
+            // `match` itself is never a constant
+            if (expr->subject.declaration)
+                index.replay(expr->subject.declaration, *this);
+            else
+                analyze(index, children.take(expr->subject.value));
+
+            for (const AstMatchArm& arm : expr->arms)
+            {
+                if (arm.clauses.size != 0)
+                    analyzeIfClauses(index, children, arm.clauses);
+                else if (arm.condition)
+                    analyze(index, children.take(arm.condition));
+
+                analyze(index, children.take(arm.value));
+            }
+        }
+        else if (AstExprMatchPattern* expr = node->as<AstExprMatchPattern>())
+        {
+            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the value and the operands are folded, so a
+            // literal operand is a constant to compare with, and the pattern itself is never a constant
+            if (expr->value)
+                analyze(index, children.take(expr->value));
+
+            for (const AstPatternAlternative& alternative : expr->alternatives)
+            {
+                if (alternative.operand)
+                    analyze(index, children.take(alternative.operand));
+            }
         }
         else
         {
@@ -1280,6 +1357,15 @@ struct ConstantFolder
 
         if (!v->written)
         {
+            if (localChangeLog)
+            {
+                LocalConstantChange change;
+                change.key = local;
+                change.variables = &variables;
+                change.wasConstant = v->constant;
+                localChangeLog->push_back(change);
+            }
+
             if (value.type == Constant::Type_Table)
             {
                 v->constant = false;
@@ -1290,6 +1376,19 @@ struct ConstantFolder
                 v->constant = (value.type != Constant::Type_Unknown);
                 recordConstant(locals, local, value);
             }
+        }
+    }
+
+    // Luwu If Local (rfcs/control-flow/if-local.md): a `when` chain inside an expression. Its declarations are replayed,
+    // which records their values the same as any `local`.
+    void analyzeIfClauses(const NodeIndex& index, ChildCursor& children, const AstArray<AstIfClause>& clauses)
+    {
+        for (const AstIfClause& clause : clauses)
+        {
+            if (clause.declaration)
+                index.replay(clause.declaration, *this);
+            else
+                analyze(index, children.take(clause.expr));
         }
     }
 
@@ -1428,7 +1527,12 @@ void undoChanges(DenseHashMap<AstLocal*, Constant>& locals, LocalConstantChangeL
 
     for (auto it = changes.rbegin(); it != changes.rend() - offset; ++it)
     {
-        if (it->wasAbsent)
+        if (it->variables)
+        {
+            if (Variable* v = it->variables->find(it->key))
+                v->constant = it->wasConstant;
+        }
+        else if (it->wasAbsent)
         {
             if (Constant* old = locals.find(it->key))
                 old->type = Constant::Type_Unknown;
