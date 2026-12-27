@@ -4065,6 +4065,24 @@ static bool isComparisonOp(AstExprBinary::Op op)
            op == AstExprBinary::CompareLe || op == AstExprBinary::CompareLt;
 }
 
+// The metamethod `expr` is checked against. `a >= b` runs `b <= a`, and without `__le` the VM answers that with `__lt`
+static const char* binaryMetamethodName(
+    NotNull<BuiltinTypes> builtinTypes,
+    AstExprBinary* expr,
+    TypeId leftType,
+    TypeId rightType
+)
+{
+    const char* name = kBinaryOpMetamethods.at(expr->op);
+    if (expr->op != AstExprBinary::CompareGe)
+        return name;
+
+    ErrorVec ignored;
+    bool hasLessEqual = findMetatableEntry(builtinTypes, ignored, leftType, name, expr->left->location) ||
+                        findMetatableEntry(builtinTypes, ignored, rightType, name, expr->right->location);
+    return hasLessEqual ? name : "__lt";
+}
+
 TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
 {
     std::optional<InConditionalContext> inContext;
@@ -4150,8 +4168,9 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
         if (isEquality && eitherExprIsNil)
             return builtinTypes->booleanType;
     }
-    if (auto it = kBinaryOpMetamethods.find(expr->op); it != kBinaryOpMetamethods.end())
+    if (kBinaryOpMetamethods.count(expr->op))
     {
+        const char* metamethodName = binaryMetamethodName(builtinTypes, expr, leftType, rightType);
         std::optional<TypeId> leftMt = getMetatable(leftType, builtinTypes);
         std::optional<TypeId> rightMt = getMetatable(rightType, builtinTypes);
         bool matches = leftMt == rightMt;
@@ -4206,9 +4225,9 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
         }
 
         std::optional<TypeId> mm;
-        if (std::optional<TypeId> leftMm = findMetatableEntry(builtinTypes, module->errors, leftType, it->second, expr->left->location))
+        if (std::optional<TypeId> leftMm = findMetatableEntry(builtinTypes, module->errors, leftType, metamethodName, expr->left->location))
             mm = leftMm;
-        else if (std::optional<TypeId> rightMm = findMetatableEntry(builtinTypes, module->errors, rightType, it->second, expr->right->location))
+        else if (std::optional<TypeId> rightMm = findMetatableEntry(builtinTypes, module->errors, rightType, metamethodName, expr->right->location))
         {
             mm = rightMm;
             std::swap(leftType, rightType);
@@ -4264,7 +4283,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
                     {
                         if (!isBoolean(follow(*ret)))
                         {
-                            reportError(GenericError{format("Metamethod '%s' must return a boolean", it->second)}, expr->location);
+                            reportError(GenericError{format("Metamethod '%s' must return a boolean", metamethodName)}, expr->location);
                         }
 
                         return builtinTypes->booleanType;
@@ -4278,11 +4297,11 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
                 {
                     if (isComparison)
                     {
-                        reportError(GenericError{format("Metamethod '%s' must return a boolean", it->second)}, expr->location);
+                        reportError(GenericError{format("Metamethod '%s' must return a boolean", metamethodName)}, expr->location);
                     }
                     else
                     {
-                        reportError(GenericError{format("Metamethod '%s' must return a value", it->second)}, expr->location);
+                        reportError(GenericError{format("Metamethod '%s' must return a value", metamethodName)}, expr->location);
                     }
 
                     return builtinTypes->errorType;
@@ -4313,7 +4332,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
                             toString(expr->op).c_str(),
                             toString(leftType).c_str(),
                             toString(rightType).c_str(),
-                            it->second
+                            metamethodName
                         )},
                         expr->location
                     );
