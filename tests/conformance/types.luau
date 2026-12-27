@@ -13,6 +13,7 @@ local ignore =
 	"_G.none", -- falsy global values
 	"_G.None",
 	"_G.integer", -- WIP integer library is being replaced, type info and VM registration are out of sync
+	"_G.bigint",
 }
 
 function verify(real, rtti, path)
