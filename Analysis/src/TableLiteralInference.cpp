@@ -148,6 +148,12 @@ struct BidirectionalTypePusher
     TypeId pushType(TypeId expectedType, const AstExpr* expr)
     {
         (*astExpectedTypes)[expr] = expectedType;
+
+        // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): `f(Box(1))` makes the `Box` that `f` takes. The call
+        // reads this type when it is solved.
+        if (const AstExprCall* call = expr->as<AstExprCall>())
+            solver->expectArgumentCall(call, expectedType, genericTypesAndPacks);
+
         // We may not have a type here if this is the last argument
         // passed to a function call: this is potentially expected
         // behavior.
