@@ -12,6 +12,9 @@ LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(DebugLuwuTags)
+LUAU_FASTFLAG(DebugLuwuMatchExpressions)
+LUAU_FASTFLAG(LuwuDoExpr)
+LUAU_FASTFLAG(LuwuIfLocal)
 
 namespace
 {
@@ -152,6 +155,23 @@ TEST_CASE_FIXTURE(TagIdentityFixture, "long_call_chains_and_locals_assigned_from
         cycle += "a = b\nb = a\n";
     cycle += "if walk() == Done then return end\nreturn a == Done\nend\n";
     CHECK_EQ(problemsIn(cycle).size(), 1);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `value is Tag` compares as `class.isinstance` does
+TEST_CASE_FIXTURE(TagIdentityFixture, "patterns_compare_tags")
+{
+    ScopedFastFlag patterns[] = {{FFlag::DebugLuwuMatchExpressions, true}, {FFlag::LuwuDoExpr, true}, {FFlag::LuwuIfLocal, true}};
+
+    checkOne("local function walk(n)\ntag Done\nif walk(n - 1) is Done then return end\nreturn Done\nend", Kind::ComparesAcrossCalls, 2);
+    checkOne(
+        "local function walk(n)\ntag Found(v)\nlocal r = walk(n - 1)\nmatch r\ncase is Found then return\nend\nreturn Found(n)\nend",
+        Kind::ComparesAcrossCalls,
+        4
+    );
+    checkOne("local last\nfor i = 1, 3 do\ntag Step\nif last is Step then break end\nlast = Step\nend", Kind::ComparesAcrossPasses, 3);
+
+    CHECK(problemsIn("local function f(n)\ntag Done\nlocal r = Done\nif r is Done then return n end\nreturn f\nend").empty());
+    CHECK(problemsIn("tag Done\nlocal function walk(n)\nif walk(n - 1) is Done then return end\nreturn Done\nend").empty());
 }
 
 TEST_SUITE_END();

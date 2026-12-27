@@ -27,6 +27,11 @@ inline bool isTypeFunctionTypesName(const char* name)
         "newfunction",
         "copy",
         "generic",
+        "error",
+        "newclass",
+        "newtrait",
+        "format",
+        "raises",
     };
 
     for (const char* candidate : names)
