@@ -53,19 +53,19 @@ do
     end
 
     local e = caught(indexlocal)
-    assert(class.isinstance(e, Error.NotIndexable) and e.name == "t" and e.kind == "Local")
+    assert(class.isinstance(e, Error.NotIndexable) and e.name == "t" and e.kind == "local")
     assert(e.indexed == nil and e.index == "meow")
     assert(tostring(e) == "attempt to index nil (local 't') with 'meow'")
 
     e = caught(indexupvalue)
-    assert(e.name == "missing" and e.kind == "Upvalue")
+    assert(e.name == "missing" and e.kind == "upvalue")
 
     e = caught(indexfield)
-    assert(e.name == "inner" and e.kind == "Field")
+    assert(e.name == "inner" and e.kind == "field")
     assert(tostring(e) == "attempt to index nil (field 'inner') with 'meow'")
 
     e = caught(indexglobal)
-    assert(e.name == "undefinedglobal" and e.kind == "Global")
+    assert(e.name == "undefinedglobal" and e.kind == "global")
 
     -- the indexed value and the key are the real values
     local key = {}
@@ -92,11 +92,11 @@ do
     end
 
     local e = caught(calllocal)
-    assert(class.isinstance(e, Error.NotCallable) and e.name == "f" and e.kind == "Local" and e.called == 5)
+    assert(class.isinstance(e, Error.NotCallable) and e.name == "f" and e.kind == "local" and e.called == 5)
     assert(tostring(e) == "attempt to call a number value (local 'f')")
 
     e = caught(callmethod)
-    assert(e.name == "run" and e.kind == "Method")
+    assert(e.name == "run" and e.kind == "method")
     assert(tostring(e) == "attempt to call a number value (method 'run')")
 end
 
@@ -183,7 +183,7 @@ do
     local e = caught(function()
         string.rep()
     end)
-    assert(class.isinstance(e, Error.InvalidType) and e.expected == "string" and e.context.value == none)
+    assert(class.isinstance(e, Error.InvalidType) and e.expected == "string" and e.context.value == None)
     assert(class.isinstance(e.context, Error.Context))
     assert(e.context.subject == 1 and e.context.operation == "rep")
     assert(tostring(e) == "missing argument #1 to 'rep' (string expected)")
@@ -191,13 +191,13 @@ do
     e = caught(function()
         string.rep("x", {})
     end)
-    assert(type(e.context.value) == "table" and e.context.subject == 2)
+    assert(type(e.context.value:expect()) == "table" and e.context.subject == 2)
     assert(tostring(e) == "invalid argument #2 to 'rep' (number expected, got table)")
 
     e = caught(function()
         string.char(-1)
     end)
-    assert(class.isinstance(e, Error.InvalidValue) and e.context.value == -1 and e.context.subject == 1)
+    assert(class.isinstance(e, Error.InvalidValue) and e.context.value == Some(-1) and e.context.subject == 1)
     assert(e.context.operation == "char" and e.expected == "invalid value")
     assert(tostring(e) == "invalid argument #1 to 'char' (invalid value)")
 
@@ -214,7 +214,7 @@ do
     e = caught(function()
         local _ = string.format("%d", "x")
     end)
-    assert(class.isinstance(e, Error.InvalidType) and e.expected == "number" and e.context.value == "x")
+    assert(class.isinstance(e, Error.InvalidType) and e.expected == "number" and e.context.value == Some("x"))
     assert(e.context.subject == 2)
 end
 
@@ -326,35 +326,35 @@ end
 -- the variants user code raises
 do
     -- variants about an argument say what they expected of it and what they got
-    assert(tostring(Error.Negative("count", -3)) == "expected 'count' to be zero or positive, but got -3")
-    assert(tostring(Error.Positive(1, 3)) == "expected argument #1 to be zero or negative, but got 3")
-    assert(tostring(Error.Infinite(bundle.pack("x", 2), math.huge)) == "expected 'x' (argument #2) to be finite, but got inf")
-    assert(tostring(Error.NaN("x", 0 / 0)) == "expected 'x' to be a number, but got NaN")
-    assert(tostring(Error.Fractional("n", 1.5)) == "expected 'n' to be a whole number, but got 1.5")
-    assert(tostring(Error.InvalidValue("count", "zero or positive", -3)) == "expected 'count' to be zero or positive, but got -3")
-    assert(tostring(Error.InvalidValue("fill", "a value", nil)) == "expected 'fill' to be a value, but got nil")
-    assert(tostring(Error.InvalidValue("fill", "a value", none)) == "expected 'fill' to be a value")
-    assert(tostring(Error.OutOfRange(10, 1, 3)) == "expected the value to be between 1 and 3, but got 10")
-    assert(tostring(Error.OutOfRange(0, 1)) == "expected the value to be at least 1, but got 0")
-    assert(tostring(Error.OutOfRange(9, nil, 3, "three slots")) == "expected the value to be at most 3, but got 9 (three slots)")
+    assert(tostring(Error.Negative("count", -3)) == "argument 'count' must be zero or positive, got -3")
+    assert(tostring(Error.Positive(1, 3)) == "argument #1 must be zero or negative, got 3")
+    assert(tostring(Error.Infinite(bundle.pack("x", 2), math.huge)) == "argument 'x' (#2) must be finite, got inf")
+    assert(tostring(Error.NaN("x", 0 / 0)) == "argument 'x' must be a number, got NaN")
+    assert(tostring(Error.Fractional("n", 1.5)) == "argument 'n' must be a whole number, got 1.5")
+    assert(tostring(Error.InvalidValue("count", "zero or positive", -3)) == "argument 'count' must be zero or positive, got -3")
+    assert(tostring(Error.InvalidValue("fill", "a value", nil)) == "argument 'fill' must be a value, got nil")
+    assert(tostring(Error.InvalidValue("fill", "a value", none)) == "argument 'fill' must be a value, got None")
+    assert(tostring(Error.OutOfRange(10, 1, 3)) == "expected the value to be between 1 and 3 but it's unexpectedly 10; this is most likely a bug")
+    assert(tostring(Error.OutOfRange(0, 1)) == "expected the value to be at least 1 but it's unexpectedly 0; this is most likely a bug")
+    assert(tostring(Error.OutOfRange(9, nil, 3, "three slots")) == "expected the value to be at most 3 but it's unexpectedly 9 (three slots); this is most likely a bug")
 
     -- a reason follows what the variant says
-    assert(tostring(Error.Negative("count", -3, "a file can't shrink")) == "expected 'count' to be zero or positive, but got -3 (a file can't shrink)")
-    assert(tostring(Error.InvalidValue("port", "free", 80, "nginx has it")) == "expected 'port' to be free, but got 80 (nginx has it)")
+    assert(tostring(Error.Negative("count", -3, "a file can't shrink")) == "argument 'count' must be zero or positive, got -3 (a file can't shrink)")
+    assert(tostring(Error.InvalidValue("port", "free", 80, "nginx has it")) == "argument 'port' must be free, got 80 (nginx has it)")
 
     -- a phrase isn't quoted, and one that brings part of the "to be" isn't joined with a second one
-    assert(tostring(Error.InvalidType("the config's port", "number", "80")) == "expected the config's port to be a number, but got string")
-    assert(tostring(Error.Negative("the port to be", -1)) == "expected the port to be zero or positive, but got -1")
-    assert(tostring(Error.InvalidValue("message", "to contain something about cats", "dogs")) == "expected 'message' to contain something about cats, but got \"dogs\"")
-    assert(tostring(Error.InvalidValue("message", "be about cats", "dogs")) == "expected 'message' to be about cats, but got \"dogs\"")
-    assert(tostring(Error.InvalidValue("the message to", "be about cats", "dogs")) == "expected the message to be about cats, but got \"dogs\"")
+    assert(tostring(Error.InvalidType("the config's port", "number", "80")) == "the config's port must be a number, got a string")
+    assert(tostring(Error.Negative("the port to be", -1)) == "the port must be zero or positive, got -1")
+    assert(tostring(Error.InvalidValue("message", "to contain something about cats", "dogs")) == "argument 'message' must contain something about cats, got \"dogs\"")
+    assert(tostring(Error.InvalidValue("message", "be about cats", "dogs")) == "argument 'message' must be about cats, got \"dogs\"")
+    assert(tostring(Error.InvalidValue("the message to", "be about cats", "dogs")) == "the message must be about cats, got \"dogs\"")
 
     -- InvalidType names the type of what it got, or shows a value that has a `__tostring`
-    assert(tostring(Error.InvalidType("name", "string", 5)) == "expected 'name' to be a string, but got number")
-    assert(tostring(Error.InvalidType("name", "string", nil)) == "expected 'name' to be a string, but got nil")
-    assert(tostring(Error.InvalidType("name", "a string or number", {})) == "expected 'name' to be a string or number, but got table")
+    assert(tostring(Error.InvalidType("name", "string", 5)) == "argument 'name' must be a string, got a number")
+    assert(tostring(Error.InvalidType("name", "string", nil)) == "argument 'name' must be a string, got nil")
+    assert(tostring(Error.InvalidType("name", "a string or number", {})) == "argument 'name' must be a string or number, got a table")
     const shown = setmetatable({}, { __tostring = function() return "Litter of 3" end })
-    assert(tostring(Error.InvalidType("name", "string", shown)) == "expected 'name' to be a string, but got Litter of 3")
+    assert(tostring(Error.InvalidType("name", "string", shown)) == "argument 'name' must be a string, got Litter of 3")
 
     -- the other variants are about the value they're given first
     assert(tostring(Error.NotFound("a.txt")) == "\"a.txt\" was not found")
@@ -367,7 +367,7 @@ do
     assert(tostring(Error.Underflow(-1, "u8", "it wrapped")) == "-1 is too small for u8: it wrapped")
     assert(tostring(Error.CannotBeParsed("1 XB", "no such unit")) == "couldn't parse \"1 XB\": no such unit")
     assert(tostring(Error.Unsupported("on wasm")) == "not supported: on wasm")
-    assert(tostring(Error.InvalidState("closed")) == "invalid state: closed")
+    assert(tostring(Error.InvalidState("closed")) == "can't be used in this state: closed")
     assert(tostring(Error.TimedOut()) == "timed out")
     assert(tostring(Error.Unimplemented()) == "not implemented yet")
     assert(tostring(Error.AssertionFailed("it broke", "seen twice")) == "it broke: seen twice")
@@ -378,11 +378,11 @@ do
     assert(tostring(Error.MissingMember()) == "missing member")
     assert(tostring(Error.InvalidType()) == "invalid type")
     assert(tostring(Error.CannotBeParsed()) == "couldn't parse")
-    assert(tostring(Error.NaN()) == "expected the value to be a number, but got NaN")
-    assert(tostring(Error.OutOfRange()) == "expected the value to be in range")
+    assert(tostring(Error.NaN()) == "the value must be a number, got NaN")
+    assert(tostring(Error.OutOfRange()) == "expected the value to be in range; this is most likely a bug")
 
     const raised = try error(Error.NotFound("c"))
-    assert(class.isinstance(raised.error, Error.NotFound) and raised.error.subject == "c" and raised.error.context.value == "c")
+    assert(class.isinstance(raised.error, Error.NotFound) and raised.error.subject == "c" and raised.error.context.value == Some("c"))
 end
 
 class Account
@@ -431,17 +431,17 @@ do
     end
     const unraised = resize(-3)
     assert(unraised.context.operation == nil)
-    assert(tostring(unraised) == "expected 'count' to be zero or positive, but got -3")
+    assert(tostring(unraised) == "argument 'count' must be zero or positive, got -3")
 
     local function resized(count: number)
         error(Error.Negative("count", count))
     end
     const negative = (try resized(-3)).error
-    assert(tostring(negative) == "resized: expected 'count' to be zero or positive, but got -3")
+    assert(tostring(negative) == "'resized': argument 'count' must be zero or positive, got -3")
     assert(negative.subject == "count" and negative.got == -3 and negative.reason == nil)
     const context = negative.context
     assert(class.isinstance(context, Error.Context) and context.operation == "resized")
-    assert(context.subject == "count" and context.value == -3 and context.label == nil)
+    assert(context.subject == "count" and context.value == Some(-3) and context.label == nil)
 
     const account = Account()
     local function message_of(failing: () -> unknown): string
@@ -464,11 +464,11 @@ do
     local function refund()
         return Account.refund(-1)
     end
-    assert(message_of(withdraw) == "Account:withdraw: expected 'amount' to be zero or positive, but got -1")
+    assert(message_of(withdraw) == "'Account:withdraw': argument 'amount' must be zero or positive, got -1")
     assert(message_of(open) == "Account.open: \"mika\" already exists")
     assert(message_of(nested) == "helper: timed out")
-    assert(message_of(deposit) == "Account:deposit: expected 'amount' to be zero or positive, but got -1")
-    assert(message_of(refund) == "Account.refund: expected 'amount' to be zero or positive, but got -1")
+    assert(message_of(deposit) == "'Account:deposit': argument 'amount' must be zero or positive, got -1")
+    assert(message_of(refund) == "'Account.refund': argument 'amount' must be zero or positive, got -1")
 
     -- `error` adds no function name at level 0 or at a level past the end of the stack
     assert((try error(Error.TimedOut(), 0)).error.context.operation == nil)
@@ -478,7 +478,7 @@ do
     local function rethrow(err: unknown)
         error(err)
     end
-    assert(tostring((try rethrow(negative)).error) == "resized: expected 'count' to be zero or positive, but got -3")
+    assert(tostring((try rethrow(negative)).error) == "'resized': argument 'count' must be zero or positive, got -3")
 
     -- when two errors share a context, `error` names a different function in each error
     const shared_context = Error.Context { value = "a.txt" }
@@ -502,9 +502,9 @@ do
     end
     const add_error = (try add()).error
     assert(add_error.context == given)
-    assert(tostring(add_error) == "Account + Account: expected the value to be an Account, but got number")
+    assert(tostring(add_error) == "'Account + Account': the value must be an Account, got a number")
 
-    assert(tostring((try Port(-1)).error) == "Port: expected 'number' to be zero or positive, but got -1")
+    assert(tostring((try Port(-1)).error) == "'Port': argument 'number' must be zero or positive, got -1")
 end
 
 -- `Error.Negative.with(context, reason)` reads `subject` and `got` from the context
@@ -517,9 +517,9 @@ do
     }
     const negative = Error.Negative.with(size)
     assert(negative.context == size and negative.subject == "count" and negative.got == -3)
-    assert(tostring(negative) == "fs.size: expected 'count' to be zero or positive, but got -3 bytes")
-    assert(tostring(Error.Negative.with(size, "sizes are counts")) == "fs.size: expected 'count' to be zero or positive, but got -3 bytes (sizes are counts)")
-    assert(tostring(Error.InvalidValue.with(size, "a count")) == "fs.size: expected 'count' to be a count, but got -3 bytes")
+    assert(tostring(negative) == "'fs.size': argument 'count' must be zero or positive, got -3 bytes")
+    assert(tostring(Error.Negative.with(size, "sizes are counts")) == "'fs.size': argument 'count' must be zero or positive, got -3 bytes (sizes are counts)")
+    assert(tostring(Error.InvalidValue.with(size, "a count")) == "'fs.size': argument 'count' must be a count, got -3 bytes")
 
     const labeled = Error.Context {
         value = "a.txt",
@@ -549,7 +549,7 @@ do
     -- a context's fields can be written before the next error is built from it
     labeled.operation = "fs.readfile"
     labeled.subject = "path"
-    labeled.value = "b.txt"
+    labeled.value = Some("b.txt")
     labeled.label = "(another file)"
     const other = Error.NotFound.with(labeled, "it was moved")
     assert(other.subject == "b.txt" and other.reason == "it was moved" and other.context == labeled)
@@ -709,7 +709,12 @@ do
     for how, line in lines do
         local taken = try call(how)
         assert(taken.line == line, `{how}: line {taken.line} instead of {line}`)
-        assert(tostring(taken.error) == "take: expected 'count' to be zero or positive, but got -3")
+        const message =
+            if how == "defect" then
+                "'take' expected 'count' to be zero or positive but it's unexpectedly -3; this is most likely a bug"
+            else
+                "'take': argument 'count' must be zero or positive, got -3"
+        assert(tostring(taken.error) == message, tostring(taken.error))
     end
 
     -- the level of an error that `pcall` caught doesn't reach the next one
@@ -788,7 +793,159 @@ do
     err = Error.OutOfRange(value, 1, 3)
     err.context.label = string.rep("Q", 100 + math.random(0, 0))
     const message = tostring(err)
-    assert(message == `expected the value to be between 1 and 3, but got v {string.rep("Q", 100)}`, message)
+    assert(message == `expected the value to be between 1 and 3 but it's unexpectedly v {string.rep("Q", 100)}; this is most likely a bug`, message)
+end
+
+-- each variant has its own message for a failure, a misuse and a defect
+do
+    const bug = "; this is most likely a bug"
+    const function check(err, failure: string, misuse: string, defect: string)
+        err.context.operation = "load"
+        const messages = {
+            tostring(err:failure()),
+            tostring(err:misuse()),
+            tostring(err:defect()),
+        }
+        assert(messages[1] == failure, messages[1])
+        assert(messages[2] == misuse, messages[2])
+        assert(messages[3] == defect, messages[3])
+    end
+
+    check(
+        Error.InvalidValue("count", "zero or positive", -3),
+        "load: 'count' isn't zero or positive: -3",
+        "'load': argument 'count' must be zero or positive, got -3",
+        "'load' expected 'count' to be zero or positive but it's unexpectedly -3" .. bug
+    )
+    check(
+        Error.InvalidValue("text", "to contain a cat", "dog", "cats only"),
+        "load: 'text' doesn't contain a cat: \"dog\" (cats only)",
+        "'load': argument 'text' must contain a cat, got \"dog\" (cats only)",
+        "'load' expected 'text' to contain a cat but it's unexpectedly \"dog\" (cats only)" .. bug
+    )
+    check(
+        Error.InvalidValue("text", "not empty", ""),
+        "load: 'text' is empty: \"\"",
+        "'load': argument 'text' must not be empty, got \"\"",
+        "'load' expected 'text' not to be empty but it's unexpectedly \"\"" .. bug
+    )
+    check(
+        Error.InvalidType("count", "number", "3"),
+        "load: 'count' isn't a number, it's a string",
+        "'load': argument 'count' must be a number, got a string",
+        "'load' expected 'count' to be a number but it's unexpectedly a string" .. bug
+    )
+    check(
+        Error.OutOfRange(9, 1, 5),
+        "load: the value isn't between 1 and 5: 9",
+        "'load': the value must be between 1 and 5, got 9",
+        "'load' expected the value to be between 1 and 5 but it's unexpectedly 9" .. bug
+    )
+    check(
+        Error.NotFound("a.txt", "deleted"),
+        "load: \"a.txt\" was not found: deleted",
+        "'load': \"a.txt\" must exist, but it was not found: deleted",
+        "'load' expected \"a.txt\" to exist but it unexpectedly wasn't found: deleted" .. bug
+    )
+    check(
+        Error.AlreadyExists("b"),
+        "load: \"b\" already exists",
+        "'load': \"b\" must not exist yet, but it already does",
+        "'load' expected \"b\" not to exist yet but it unexpectedly does" .. bug
+    )
+    check(
+        Error.PermissionDenied("/root"),
+        "load: permission denied for \"/root\"",
+        "'load': the caller must have permission for \"/root\", but it was denied",
+        "'load' expected to have permission for \"/root\" but it was unexpectedly denied" .. bug
+    )
+    check(
+        Error.InvalidState("closed"),
+        "load: invalid state: closed",
+        "'load' can't be used in this state: closed",
+        "'load' unexpectedly reached an invalid state: closed" .. bug
+    )
+    check(
+        Error.Overflow(300, "u8"),
+        "load: 300 is too large for u8",
+        "'load': 300 must fit in u8, but it's too large",
+        "'load' expected 300 to fit in u8 but it's unexpectedly too large" .. bug
+    )
+    check(
+        Error.CannotBeParsed("1 XB", "no such unit"),
+        "load: couldn't parse \"1 XB\": no such unit",
+        "'load': \"1 XB\" must be in a format that can be parsed: no such unit",
+        "'load' expected \"1 XB\" to parse but it unexpectedly didn't: no such unit" .. bug
+    )
+    check(
+        Error.Unsupported("on wasm"),
+        "load: not supported: on wasm",
+        "'load' can't be used here because it isn't supported: on wasm",
+        "'load' unexpectedly needed something that isn't supported: on wasm" .. bug
+    )
+    check(
+        Error.TimedOut(),
+        "load: timed out",
+        "'load' wasn't given enough time to finish",
+        "'load' unexpectedly timed out" .. bug
+    )
+
+    -- unfinished and unreachable code reads the same for every blame
+    const later = Error.Unimplemented("cats")
+    assert(tostring(later:failure()) == tostring(later:defect()))
+    const unreachable_error = Error.Unreachable("cats")
+    assert(tostring(unreachable_error:misuse()) == tostring(unreachable_error:defect()))
+end
+
+-- a context's `kind` says what its subject is, and a misuse without one works it out from the subject
+do
+    const function misuse(subject, kind): string
+        const context = Error.Context {
+            subject = subject,
+            kind = kind,
+            value = 5,
+        }
+        return tostring(Error.InvalidValue.with(context, "free"))
+    end
+    assert(misuse("port") == "argument 'port' must be free, got 5")
+    assert(misuse("config.port") == "field 'config.port' must be free, got 5")
+    assert(misuse("the config's port") == "the config's port must be free, got 5")
+    assert(misuse("port", "field") == "field 'port' must be free, got 5")
+    assert(misuse("port", "value") == "value 'port' must be free, got 5")
+    assert(misuse(nil, "argument") == "the argument must be free, got 5")
+    assert(misuse(2, "argument") == "argument #2 must be free, got 5")
+
+    const context = Error.Context {
+        subject = "port",
+        kind = "field",
+    }
+    const err = Error.InvalidValue.with(context, "free")
+    assert(tostring(err:defect()) == "expected field 'port' to be free; this is most likely a bug")
+end
+
+-- the context's constructor wraps its value in `Some`, options included, and a missing or nil value is `None`
+do
+    assert(Error.Context { value = "meow" }.value == Some("meow"))
+    assert(Error.Context { value = Some("meow") }.value == Some(Some("meow")))
+    assert(Error.Context { value = None }.value == Some(None))
+    assert(Error.Context { value = nil }.value == None)
+    assert(Error.Context {}.value == None)
+    assert(Error.Context().value == None)
+
+    -- a value that is `None` or nil isn't a missing one
+    const context = Error.Context { value = None }
+    assert(tostring(Error.InvalidValue.with(context, "a cat")) == "the value must be a cat, got None")
+    context.value = Some(nil)
+    assert(tostring(Error.InvalidValue.with(context, "a cat")) == "the value must be a cat, got nil")
+    context.value = None
+    assert(tostring(Error.InvalidValue.with(context, "a cat")) == "the value must be a cat")
+    assert(tostring(Error.NotFound(None)) == "None was not found")
+    assert(Error.NotFound().context.value == None and Error.NotFound(None).context.value == Some(None))
+    assert(Error.InvalidValue("x", "a cat", nil).context.value == Some(nil))
+
+    const raised = (try string.rep("x", None)).error
+    assert(raised.context.value == Some(None))
+    assert(tostring(raised) == "invalid argument #2 to 'rep' (number expected, got none)")
 end
 
 return "OK"

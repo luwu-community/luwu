@@ -173,13 +173,14 @@ static l_noret raisevariant(
     {
         setnilvalue(&fields[LUWU_CONTEXT_SUBJECT]);
     }
+    setnilvalue(&fields[LUWU_CONTEXT_KIND]);
     if (value)
     {
         setobj(L, &fields[LUWU_CONTEXT_VALUE], value);
     }
     else
     {
-        setnilvalue(&fields[LUWU_CONTEXT_VALUE]);
+        luaR_setnovalue(&fields[LUWU_CONTEXT_VALUE]);
     }
     if (label)
     {
@@ -236,7 +237,7 @@ static l_noret raiseinvalidtype(lua_State* L, const char* functionname, const ch
 }
 
 // Raises `Error.InvalidValue`: `argument` is `value`, which isn't `expected` ("valid UTF-8"), for `reason` when there's
-// one ("a nil key"). A NULL `value` is recorded as `none`, which the message leaves out.
+// one ("a nil key"). The message leaves out a NULL `value`.
 static l_noret raiseinvalidvalue(
     lua_State* L,
     const char* functionname,
@@ -256,9 +257,7 @@ static l_noret raiseinvalidvalue(
     {
         setnilvalue(&own[1]);
     }
-    TValue missing;
-    setsymnonevalue(&missing);
-    raisevariant(L, LUWU_BUILTIN_ERR_INVALIDVALUE, functionname, argument, value ? value : &missing, NULL, own, 2);
+    raisevariant(L, LUWU_BUILTIN_ERR_INVALIDVALUE, functionname, argument, value, NULL, own, 2);
 }
 
 // Raises `Error.InvalidState` with `detail` saying what's wrong

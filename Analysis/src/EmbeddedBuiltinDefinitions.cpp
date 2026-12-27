@@ -690,30 +690,40 @@ declare trait Error
 
     -- What an error is about. Every field is optional.
     associated class Context<T = unknown>
-        -- What failed, printed at the start of the message. This is usually the name of a function, like "fs.size", but it
+        -- What failed, printed before the rest of the message. This is usually the name of a function, like "fs.size", but it
         -- can be any text, like "DiskSize + DiskSize". When it's nil, `error` sets it to the name of the function that failed.
         public operation: string?
         -- The part of the operation that was wrong, usually an argument: a name, a position, or both as `.(name, position)`
         public subject: (bundle.Bundle2<string, number> | string | number)?
-        -- The value that caused the error
-        public value: T?
+        -- What `subject` is. The message puts it in front of the subject: "field 'port'". When it's nil, a misuse calls a
+        -- single name or a position an argument, and a name with dots, like "config.port", a field.
+        public kind: ("argument" | "field" | "value")?
+        -- The value that caused the error. The constructor takes the plain value and wraps it in `Some`.
+        public value: Option<T>
         -- Text printed after the value, like "bytes"
         public label: string?
+        public function __init(self, fields: {
+            read operation: string?,
+            read subject: (bundle.Bundle2<string, number> | string | number)?,
+            read kind: ("argument" | "field" | "value")?,
+            read value: T?,
+            read label: string?,
+        }?)
     end
 
-    variant class Runtime(public const kind: string, public const message: string)
+    variant class Runtime(public const kind: "other" | "type" | "member" | "library", public const message: string)
         public const context: Error.Context<unknown>?
         public blame: Error.Blame
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, kind: string, message: string): Error.Runtime
+        public static function with<U>(context: Error.Context<U>, kind: "other" | "type" | "member" | "library", message: string): Error.Runtime
     end
 
-    variant class NotIndexable(public const name: string?, public const kind: string?, public const indexed: unknown, public const index: unknown)
+    variant class NotIndexable(public const name: string?, public const kind: ("local" | "global" | "field" | "upvalue" | "method")?, public const indexed: unknown, public const index: unknown)
         public const context: Error.Context<unknown>?
         public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.NotIndexable
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, name: string?, kind: string?, indexed: unknown, index: unknown): Error.NotIndexable
+        public static function with<U>(context: Error.Context<U>, name: string?, kind: ("local" | "global" | "field" | "upvalue" | "method")?, indexed: unknown, index: unknown): Error.NotIndexable
     end
 
     variant class InvalidKey(public const indexed: unknown, public const key: unknown)
@@ -724,12 +734,12 @@ declare trait Error
         public static function with<U>(context: Error.Context<U>, indexed: unknown, key: unknown): Error.InvalidKey
     end
 
-    variant class NotCallable(public const name: string?, public const kind: string?, public const called: unknown)
+    variant class NotCallable(public const name: string?, public const kind: ("local" | "global" | "field" | "upvalue" | "method")?, public const called: unknown)
         public const context: Error.Context<unknown>?
         public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.NotCallable
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, name: string?, kind: string?, called: unknown): Error.NotCallable
+        public static function with<U>(context: Error.Context<U>, name: string?, kind: ("local" | "global" | "field" | "upvalue" | "method")?, called: unknown): Error.NotCallable
     end
 
     variant class InvalidOperation(public const operator: string, public const left: unknown, public const right: unknown)

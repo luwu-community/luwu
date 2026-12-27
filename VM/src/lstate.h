@@ -304,11 +304,24 @@ enum LuwuContextField
 {
     LUWU_CONTEXT_OPERATION,
     LUWU_CONTEXT_SUBJECT,
+    LUWU_CONTEXT_KIND,
     LUWU_CONTEXT_VALUE,
     LUWU_CONTEXT_LABEL,
 
     LUWU_CONTEXT__COUNT
 };
+
+// Luwu structured runtime errors: marks the value of an error's context as not given. The marker is a light userdata with
+// an address that no program can get. It never equals a value that caused an error.
+inline void luaR_setnovalue(TValue* o)
+{
+    setpvalue(o, const_cast<TValue*>(luaO_nilobject), 0);
+}
+
+inline bool luaR_isnovalue(const TValue* o)
+{
+    return ttislightuserdata(o) && pvalue(o) == luaO_nilobject;
+}
 
 // Luwu structured runtime errors: the most values an error record holds: a context's fields, then up to four of the
 // variant's own (NotIndexable's name, kind, indexed and index)
@@ -330,9 +343,10 @@ struct LuwuErrorRecord
     uint8_t subkind;
     // the number of values in `fields`
     uint8_t count;
-    // The fields of the error's context, nil when it has none, then the values the variant holds besides them: a
-    // NotFound's `what` is the context's value, so only its reason follows. The values that `subkind` gives are written
-    // from it once the error is caught.
+    // The fields of the error's context, then the values the variant holds besides them: a NotFound's `subject` is the
+    // context's value and only its reason follows. A context field that isn't set is nil. An unset value is
+    // luaR_setnovalue's marker instead: nil and `none` can both be the value that caused the error. The values that
+    // `subkind` gives are written from it once the error is caught.
     TValue fields[LUWU_ERROR_MAXFIELDS];
     // the type names of fields that hold opaque values, NULL for the others
     TString* opaquetypes[LUWU_ERROR_MAXFIELDS];
