@@ -986,6 +986,8 @@ bool ConstraintSolver::tryDispatch(NotNull<const Constraint> constraint, bool fo
         success = tryDispatch(*uc, constraint);
     else if (auto uc = get<AssignIndexConstraint>(*constraint))
         success = tryDispatch(*uc, constraint);
+    else if (auto eatc = get<ExpectAssignedTypeConstraint>(*constraint))
+        success = tryDispatch(*eatc, constraint, force);
     else if (auto uc = get<UnpackConstraint>(*constraint))
         success = tryDispatch(*uc, constraint);
     else if (auto rc = get<ReduceConstraint>(*constraint))
@@ -3074,6 +3076,47 @@ bool ConstraintSolver::tryDispatch(const AssignIndexConstraint& c, NotNull<const
 
     // Other types do not support index assignment.
     bind(constraint, c.propType, builtinTypes->errorType);
+
+    return true;
+}
+
+bool ConstraintSolver::tryDispatch(const ExpectAssignedTypeConstraint& c, NotNull<const Constraint> constraint, bool force)
+{
+    const TypeId objectType = follow(c.objectType);
+
+    // A forced call infers `T` from the arguments alone
+    if (isBlocked(objectType))
+        return force || block(objectType, constraint);
+
+    // The assignment itself decides which properties an unannotated object has
+    if (get<FreeType>(objectType))
+        return true;
+
+    std::optional<TypeId> assignedType;
+    if (c.propName)
+    {
+        TablePropLookupResult found = lookupTableProp(constraint, objectType, *c.propName, ValueContext::LValue);
+        if (!found.blockedTypes.empty() && !force)
+        {
+            for (TypeId blocked : found.blockedTypes)
+                block(blocked, constraint);
+            return false;
+        }
+        assignedType = found.propType;
+    }
+    else if (const TableType* table = get<TableType>(objectType); table && table->indexer)
+        assignedType = table->indexer->indexResultType;
+    else if (const ExternType* nominal = get<ExternType>(objectType))
+    {
+        while (nominal && !nominal->indexer)
+            nominal = nominal->parent ? get<ExternType>(follow(*nominal->parent)) : nullptr;
+        if (nominal)
+            assignedType = nominal->indexer->indexResultType;
+    }
+
+    DenseHashSet<const void*> noGenerics{nullptr};
+    if (assignedType)
+        expectArgumentCall(c.call, follow(*assignedType), NotNull{&noGenerics});
 
     return true;
 }

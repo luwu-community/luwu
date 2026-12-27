@@ -209,11 +209,11 @@ into that for classes.
   - `TypeChecker2::visitCall` checks every argument against the result.
   - The expected type is an annotation, a return type, or the type of the parameter or table property the call is
     written in (`ConstraintSolver::expectArgumentCall`).
+  - In `t.box = Box("x")` it's the type of `t.box` (`ExpectAssignedTypeConstraint`).
 - Defaults work like type alias defaults: `class Box<T = string>`.
 
 **Known issues:** the arguments alone choose `T` in these calls.
 
-- Assigning to a variable or field that is declared already: `box = Box("x")`, `t.box = Box("x")`.
 - `return Box("x")` in a function passed as an argument.
 - An expected type with two members of the same class: `Box<Cat> | Box<Dog>`.
 - A function that returns `T` inside another type: `Box<{ T }>`.

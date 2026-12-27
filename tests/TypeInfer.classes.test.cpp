@@ -8884,6 +8884,102 @@ local _x: Same<number?> = Same(nil, 1)
     LUAU_REQUIRE_NO_ERRORS(accepted);
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_call_takes_the_type_it_is_assigned_to")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuauRelaxConstraintOrderingForFunctionCheck, true},
+    };
+
+    const std::string declarations = R"(
+type Cat = { kind: "cat", lives: number }
+type Dog = { kind: "dog", name: string }
+type Pet = Cat | Dog
+
+class Box<T>(public const value: T)
+end
+class Owner
+    public pet: Box<Pet>
+    public spare: Box<Pet>?
+    public function adopt(self)
+        self.pet = Box({ kind = "cat", lives = 9 })
+        if not self.spare then
+            self.spare = Box({ kind = "dog", name = "x" })
+        end
+    end
+end
+type Shelter = { pet: Box<Pet>, inner: { pet: Box<Pet> }, [number]: Box<Pet> }
+)";
+
+    const char* accepted[] = {
+        "local function _f(b: Box<Pet>) b = Box({ kind = 'dog', name = 'x' }) return b end",
+        "local function _f(b: Box<Pet>) b = (Box({ kind = 'dog', name = 'x' })) return b end",
+        "local function _f(b: Box<Pet>, n: number) n, b = 1, Box({ kind = 'dog', name = 'x' }) return b, n end",
+        "local function _f(b: Box<Box<Pet>>) b = Box(Box({ kind = 'dog', name = 'x' })) return b end",
+        "local function _f(s: Shelter) s.pet = Box({ kind = 'dog', name = 'x' }) end",
+        "local function _f(s: Shelter) s['pet'] = Box({ kind = 'dog', name = 'x' }) end",
+        "local function _f(s: Shelter) s.inner.pet = Box({ kind = 'dog', name = 'x' }) end",
+        "local function _f(s: Shelter) s[1] = Box({ kind = 'dog', name = 'x' }) end",
+        "local function _f(pets: { Box<Pet> }) pets[#pets + 1] = Box({ kind = 'dog', name = 'x' }) end",
+        "local function _f(pets: { [string]: Box<Pet> }) pets.rex = Box({ kind = 'dog', name = 'x' }) end",
+        "local function _f(o: Owner) o.pet, o.spare = Box({ kind = 'cat', lives = 1 }), Box({ kind = 'dog', name = 'x' }) end",
+    };
+    for (const char* code : accepted)
+    {
+        CAPTURE(code);
+        CheckResult result = check(declarations + code);
+        LUAU_REQUIRE_NO_ERRORS(result);
+    }
+
+    const char* rejected[] = {
+        "local function _f(b: Box<Pet>) b = Box({ kind = 'fish', lives = 9 }) return b end",
+        "local function _f(s: Shelter) s.pet = Box({ kind = 'cat', lives = '9' }) end",
+        "local function _f(s: Shelter) s[1] = Box({ kind = 'cat' }) end",
+        "local function _f(o: Owner) o.pet = Box(true) end",
+    };
+    for (const char* code : rejected)
+    {
+        CAPTURE(code);
+        CheckResult result = check(declarations + code);
+        LUAU_REQUIRE_ERROR_COUNT(1, result);
+    }
+}
+
+// The type on the left isn't declared in these assignments. The call has to infer `T` without waiting for a type that
+// depends on the call.
+TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_call_assigned_to_an_undeclared_type_infers_its_own")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuauRelaxConstraintOrderingForFunctionCheck, true},
+    };
+
+    CheckResult result = check(R"(
+class Box<T>(public const value: T)
+end
+
+local created = {}
+created.box = Box("x")
+local made = created.box
+
+local function fill(target)
+    target.box = Box(1)
+    return target.box
+end
+
+local node = { next = nil :: any }
+for _ = 1, 3 do
+    node.next = Box(node)
+    node = node.next.value
+end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Box<string>", toString(requireType("made")));
+}
+
 // Two members of the expected union name `Box`, and the solver doesn't try each of them yet. `may_fail` keeps CI green
 // until it does.
 TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_call_picks_the_union_member_that_fits" * doctest::may_fail())
