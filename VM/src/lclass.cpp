@@ -2204,14 +2204,14 @@ static void luaR_checkneedscycles(lua_State* L, LuaTable* edges, LuaTable* state
     setnvalue(luaH_set(L, state, &key), LUAR_NEEDS_DONE);
 }
 
-// What a value that should be a trait is instead, for an error: "nil", "none", "true", "class 'Foo'", "a table",
+// What a value that should be a trait is instead, for an error: "nil", "None", "true", "class 'Foo'", "a table",
 // "an object". The single-valued types are named by their value, with no article.
 static void luaR_describenontrait(lua_State* L, const TValue* t, char* buf, size_t size)
 {
     if (ttisnil(t))
         snprintf(buf, size, "nil");
     else if (ttissymnone(t))
-        snprintf(buf, size, "none");
+        snprintf(buf, size, "None");
     else if (ttisboolean(t))
         snprintf(buf, size, "%s", bvalue(t) ? "true" : "false");
     else if (ttisclass(t))
@@ -4539,6 +4539,11 @@ bool luaR_implements(const LuauClass* classdef, const LuauClass* trait)
     // Luwu opaque values: `class.Opaque` is the only opaque trait (luaopen_class), and a class marked through
     // lua_setclassopaque implements it too
     return trait->istrait && trait->isopaque && classdef->isopaque;
+}
+
+bool luaR_isnoneof(lua_State* L, const TValue* value, const LuauClass* trait)
+{
+    return ttissymnone(value) && trait == L->global->builtinclasses[LUWU_BUILTIN_OPTION];
 }
 
 // Luwu bundles: how deep bundles nest inside a key before an inner one counts by identity. It bounds the C stack a table

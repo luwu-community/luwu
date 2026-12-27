@@ -792,37 +792,48 @@ std::optional<std::string> fixedElementContainerName(TypeArena* arena, const Sco
     return std::nullopt;
 }
 
-std::optional<BuiltinVariant> builtinVariant(const Scope* scope, TypeId ty)
+// The name in `names` whose builtin global type is `object` or the generic type that `object` instantiates, or nullptr
+static const char* findGlobalNominal(const Scope* scope, TypeId object, std::initializer_list<const char*> names)
 {
-    const ExternType* object = get<ExternType>(follow(ty));
-    if (!object)
-        return std::nullopt;
-    TypeId objectTemplate = follow(object->genericTemplate.value_or(follow(ty)));
+    object = follow(object);
+    const ExternType* type = get<ExternType>(object);
+    if (!type)
+        return nullptr;
+    TypeId objectTemplate = follow(type->genericTemplate.value_or(object));
 
     const Scope* globalScope = scope;
     while (globalScope->parent)
         globalScope = globalScope->parent.get();
 
-    for (const char* name : {"Some", "Ok", "Err"})
+    for (const char* name : names)
     {
         std::optional<TypeFun> declared = globalScope->lookupType(name);
-        if (!declared || follow(declared->type) != objectTemplate)
-            continue;
-
-        std::optional<TypeId> value;
-        if (object->instantiatedTypeParams.size() == 1)
-            value = object->instantiatedTypeParams[0];
-        return BuiltinVariant{name, value};
+        if (declared && follow(declared->type) == objectTemplate)
+            return name;
     }
-    return std::nullopt;
+    return nullptr;
+}
+
+std::optional<BuiltinVariant> builtinVariant(const Scope* scope, TypeId ty)
+{
+    const char* name = findGlobalNominal(scope, ty, {"Some", "Ok", "Err"});
+    if (!name)
+        return std::nullopt;
+
+    const ExternType* object = get<ExternType>(follow(ty));
+    std::optional<TypeId> value;
+    if (object->instantiatedTypeParams.size() == 1)
+        value = object->instantiatedTypeParams[0];
+    return BuiltinVariant{name, value};
 }
 
 std::optional<std::string> builtinEnumPlural(const Scope* scope, TypeId ty)
 {
-    std::optional<BuiltinVariant> variant = builtinVariant(scope, ty);
-    if (!variant)
-        return std::nullopt;
-    return std::string(variant->name == std::string_view("Some") ? "options" : "results");
+    if (findGlobalNominal(scope, ty, {"Option", "Some"}))
+        return "options";
+    if (findGlobalNominal(scope, ty, {"Result", "Ok", "Err"}))
+        return "results";
+    return std::nullopt;
 }
 
 // Luwu bundles: the position a literal number names, or nullopt for anything else
@@ -1217,6 +1228,35 @@ static void prepareBundleTypes(GlobalTypes& globals)
     }
 }
 
+// Luwu Try Expressions: code names the variants of the builtin enums without a prefix, `Some<T>` for `Option.Some<T>`
+static void exportEnumVariants(GlobalTypes& globals)
+{
+    std::unordered_map<Name, TypeFun>& types = globals.globalScope->exportedTypeBindings;
+    const std::pair<const char*, const char*> variants[] = {{"Some", "Option.Some"}, {"Ok", "Result.Ok"}, {"Err", "Result.Err"}};
+    for (const auto& [name, path] : variants)
+    {
+        if (auto it = types.find(path); it != types.end())
+            types.insert_or_assign(name, TypeFun{it->second});
+    }
+}
+
+// Luwu Enums (rfcs/nested-declarations.md): makes the primitive `None` a variant of the enum `Option`, next to its class `Some`
+static void addNoneVariant(GlobalTypes& globals)
+{
+    std::optional<TypeFun> option = resultLibraryEnabled() ? globals.globalScope->lookupType("Option") : std::nullopt;
+    if (!option)
+        return;
+
+    ExternType* enumType = getMutable<ExternType>(follow(option->type));
+    LUAU_ASSERT(enumType && enumType->traitInfo && enumType->traitInfo->variants.size() == 1);
+    enumType->traitInfo->variants.push_back(globals.builtinTypes->noneType);
+
+    // `Option.None` reads it like the class `Option.Some`
+    ExternType* enumValue = getMutable<ExternType>(follow(getGlobalBinding(globals, "Option")));
+    LUAU_ASSERT(enumValue);
+    enumValue->props()["None"] = Property::readonly(globals.builtinTypes->noneType);
+}
+
 void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeCheckForAutocomplete)
 {
     LUAU_ASSERT(!globals.globalTypes.types.isFrozen());
@@ -1240,6 +1280,9 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
         typeCheckForAutocomplete
     );
     LUAU_ASSERT(loadResult.success);
+
+    exportEnumVariants(globals);
+    addNoneVariant(globals);
 
     if (classLibraryModule)
         registerBuiltinModule(frontend, globals, "class", getClassDefinitionSource(), typeCheckForAutocomplete);
@@ -1436,6 +1479,7 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
         "buffer",
 
         // Globals
+        "None",
         "none",
         "assert",
         "error",
