@@ -82,7 +82,7 @@ const _, mixed = pcall(function()
     ticks:push(Wins(1))
     return true
 end)
-assert(string.find(tostring(mixed), "expected 'value' to be a 'Tick' tag, but got a 'Wins' tag", 1, true))
+assert(string.find(tostring(mixed), "argument 'value' must be a 'Tick' tag, got a 'Wins' tag", 1, true))
 
 -- A tag of another declaration with the same name says so
 const tmp_source = "tag class Tmp(n: unknown) end return Tmp"
@@ -93,7 +93,7 @@ const _, namesake = pcall(function()
     tmps:push(second_tmp(1))
     return true
 end)
-assert(string.find(tostring(namesake), "expected 'value' to be a 'Tmp' tag, but got a 'Tmp' tag from a different declaration", 1, true))
+assert(string.find(tostring(namesake), "argument 'value' must be a 'Tmp' tag, got a 'Tmp' tag from a different declaration", 1, true))
 
 const queued = collections.VecDeque()
 queued:pushback(Continue)
