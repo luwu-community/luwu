@@ -266,6 +266,8 @@ struct BytecodeFeatures
     bool inlineCost = false;
     // Luwu try expressions: each function's protected ranges, after its inlining cost
     bool tryRanges = false;
+    // The calls the compiler inlined
+    bool inlineSites = false;
 };
 
 static BytecodeFeatures getLegacyFeatures(uint8_t version)
@@ -287,6 +289,7 @@ static BytecodeFeatures getLuwuFeatures(uint8_t luwuVersion)
     features.protoSizePrefix = true;
     features.inlineCost = true;
     features.tryRanges = luwuVersion == LWBC_VERSION_WIP;
+    features.inlineSites = luwuVersion == LWBC_VERSION_WIP;
     return features;
 }
 
@@ -1089,6 +1092,46 @@ static int loadsafe(
                     range.flags = read<uint8_t>(data, size, offset);
                     LUAU_ASSERT(range.startpc < range.endpc && range.endpc <= range.handlerpc);
                     LUAU_ASSERT(range.handlerpc < uint32_t(p->sizecode) && range.target + 1 < p->maxstacksize);
+                }
+            }
+        }
+
+        if (features.inlineSites)
+        {
+            const uint32_t sitecount = readVarInt(data, size, offset);
+
+            if (sitecount > 0)
+            {
+                p->inlinesites = luaM_newarray(L, sitecount, InlineSite, p->memcat);
+                p->sizeinlinesites = sitecount;
+
+                for (uint32_t j = 0; j < sitecount; ++j)
+                {
+                    const uint32_t fid = readVarInt(data, size, offset);
+                    // the compiler numbers a function before the ones it's inlined into
+                    LUAU_ASSERT(fid < i);
+
+                    InlineSite& site = p->inlinesites[j];
+                    site.p = protos[fid];
+                    site.callline = readVarInt(data, size, offset);
+                    site.parent = int(readVarInt(data, size, offset)) - 1;
+                    LUAU_ASSERT(site.parent < int(j));
+                }
+
+                const uint32_t rangecount = readVarInt(data, size, offset);
+
+                if (rangecount > 0)
+                {
+                    p->inlineranges = luaM_newarray(L, rangecount, InlineRange, p->memcat);
+                    p->sizeinlineranges = rangecount;
+
+                    for (uint32_t j = 0; j < rangecount; ++j)
+                    {
+                        InlineRange& range = p->inlineranges[j];
+                        range.startpc = readVarInt(data, size, offset);
+                        range.site = int(readVarInt(data, size, offset)) - 1;
+                        LUAU_ASSERT(range.site < int(sitecount));
+                    }
                 }
             }
         }

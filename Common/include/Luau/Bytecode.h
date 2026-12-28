@@ -68,21 +68,23 @@
 //
 // Version 200 (WIP, like upstream's 100): in-progress format changes, emitted while their feature flags are on.
 // Moves into the next released version when the feature ships.
-//   Luwu Classes: CHECKSELFCLASS, JUMPXISA, NEWOBJECT, GETOBJECTMEMBER, and SETOBJECTMEMBER, per-member flags
-//   and constant field defaults in LBC_CONSTANT_CLASS_SHAPE, LBC_TYPE_CLASS/LBC_TYPE_OBJECT, and
+//   Luwu Classes: CHECKSELFCLASS, JUMPXISA, NEWOBJECT, GETOBJECTMEMBER, SETOBJECTMEMBER, per-member flags,
+//   and constant field defaults in LBC_CONSTANT_CLASS_SHAPE, LBC_TYPE_CLASS, LBC_TYPE_OBJECT, and
 //   LBF_CLASS_ISINSTANCE.
 //   Luwu Traits (rfcs/classes/traits.md): the shape flags varint in LBC_CONSTANT_CLASS_SHAPE (LBC_CLASSSHAPE_TRAIT,
-//   LBC_CLASSSHAPE_IMPLEMENTS, LBC_CLASSSHAPE_EXPECTTARGETS), the placement, EXPECTED, OPTIONAL and FINAL member
-//   flags, NEWCLASSMEMBER's IMPLEMENTS form and LBF_CLASS_OF.
+//   LBC_CLASSSHAPE_IMPLEMENTS, LBC_CLASSSHAPE_EXPECTTARGETS), the placement, EXPECTED, OPTIONAL, and FINAL member
+//   flags, NEWCLASSMEMBER's IMPLEMENTS form, and LBF_CLASS_OF.
 //   Luwu try expressions: LBF_OPTION_SOME to LBF_RESULT_ERR.
-//   Luwu try expressions: WRAPRESULT, RESULTGET, and each function's protected ranges after its inlining cost: a varint count,
-//   then per range the varints start pc, end pc (exclusive) and handler pc, then a byte for the target register and a byte of
-//   LuauTryRangeFlags.
+//   Luwu try expressions: WRAPRESULT, RESULTGET, and each function's protected ranges after its inlining cost. The ranges are
+//   a varint count, then for each range the varints start pc, end pc (exclusive), and handler pc, a byte for the target
+//   register, and a byte of LuauTryRangeFlags.
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
 //   Luwu Destructuring: GETPOSITIONAL, GLOBDESTRUCTURE, and LBC_CLASSMEMBER_POSITIONAL with its position in LBC_CONSTANT_CLASS_SHAPE.
 //   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK are the method builtins of `Vec` and `VecDeque`.
 //   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
 //   Luwu Enums (rfcs/nested-declarations.md): the ENUM, SEALED, and VARIANT shape flags.
+//   Inlined calls: code compiled at -O2 lists the calls the compiler inlined and the instructions that came from each call.
+//   The list follows the inlining cost of a proto. No flag turns the list off.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -100,6 +102,7 @@ enum LuauOpcode
 
     // LOADNIL: sets register to nil
     // A: target register
+    // D: the folded variable that errors about indexing or calling the nil name (see getFoldedName), 0 for none
     LOP_LOADNIL,
 
     // LOADB: sets register to boolean and jumps to a given short offset (used to compile comparison results into a boolean)
@@ -608,7 +611,8 @@ enum LuauOpcode
     // and its protected range's handler starts with the `Err` form: when the VM resumes there, it has put the caught
     // error in A and the `Err` holding it in A + 1, or nil there when the range doesn't need the `Err`.
     // A: register holding the value, and receiving the result
-    // The other forms are for the arms after a `try`. They read its result in A. LBC_WRAPRESULT_RERAISE also writes A + 1.
+    // The other forms are for the arms after a `try`. They read its result in A. The two TAKE forms read the arm's source text in
+    // A + 1. LBC_WRAPRESULT_RERAISE also writes A + 1.
     // B: LuauWrapResultForm
     LOP_WRAPRESULT,
 
@@ -710,10 +714,11 @@ enum LuauWrapResultForm
     LBC_WRAPRESULT_ERR = 1,
     // Whether an arm whose pattern doesn't test the error takes it, as a boolean: only a failure. An error that implements
     // `Error.Uncatchable` never is one. An `Ok` gives `true` because it has no error.
+    // A + 1 has the source text of the arm as a string, for the traceback of a bug that the arm skips.
     LBC_WRAPRESULT_TAKEFAILURE = 2,
-    // The same for an arm that tests the error, once the error passed the test: `true` for any error. An error that
-    // implements `Error.Uncatchable` is raised again instead.
-    LBC_WRAPRESULT_TAKEANY = 3,
+    // The same for an arm that tests the error, once the error passed the test. An error that implements
+    // `Error.Uncatchable` is raised again instead.
+    LBC_WRAPRESULT_TAKETESTED = 3,
     // No arm took the result. For an `Err` this lays out the call that raises the error again: `Err.raise` in A and the
     // `Err` in A + 1. For an `Ok` it puts `false` in A.
     LBC_WRAPRESULT_RERAISE = 4,

@@ -10613,6 +10613,42 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "error_variants_are_generic_over_their_values
     CHECK_EQ(mistakes.errors[1].location.begin.line, 4);
 }
 
+// Luwu try expressions: `debug.rescue` gives a Result of the first result, and `rawpcall` gives values of unknown types
+TEST_CASE_FIXTURE(BuiltinsFixture, "functions_that_catch_bugs")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local function nothing() end
+        local function measure(text: string): (number, string)
+            return #text, text
+        end
+        local rescued = debug.rescue(measure, "x")
+        local empty = debug.rescue(nothing)
+        local ok, err, trace = rawpcall(measure, "x")
+        local done = rawpcall(nothing)
+        rawpcall(measure, 1)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 10);
+    CHECK_EQ(toString(requireType("rescued")), "Result<number, unknown>");
+    CHECK_EQ(toString(requireType("empty")), "Result<nil, unknown>");
+    CHECK_EQ(toString(requireType("ok")), "boolean");
+    CHECK_EQ(toString(requireType("err")), "unknown");
+    CHECK_EQ(toString(requireType("trace")), "unknown");
+    CHECK_EQ(toString(requireType("done")), "boolean");
+}
+
 // Luwu try expressions: `try expr` is a Result of expr's type, with an unknown error
 TEST_CASE_FIXTURE(BuiltinsFixture, "try_expression_is_a_result")
 {

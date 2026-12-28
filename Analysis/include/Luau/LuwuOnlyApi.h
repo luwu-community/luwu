@@ -23,6 +23,8 @@ inline bool isLuwuOnlyMember(std::string_view library, std::string_view member)
     // Luwu try expressions
     if (library == "types")
         return member == "raises";
+    if (library == "debug")
+        return member == "rescue";
     return false;
 }
 
@@ -35,6 +37,9 @@ inline bool isLuwuOnlyGlobal(std::string_view name)
         return true;
     // Luwu structured runtime errors: the error variants and the globals that raise them
     if (name == "Error" || name == "unreachable" || name == "todo")
+        return true;
+    // Luwu try expressions: `pcall` with the error's object and traceback
+    if (name == "rawpcall")
         return true;
     return name == "collections" || name == "bundle";
 }

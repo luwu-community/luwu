@@ -394,6 +394,21 @@ struct LuauTryRange
 /*
 ** Function Prototypes
 */
+// Luwu shadow frames: a function whose body was put in place of a call
+typedef struct InlineSite
+{
+    struct Proto* p; // the inlined function
+    int callline;    // line of the call
+    int parent;      // the site that function was itself inlined at, or -1
+} InlineSite;
+
+// The instructions from startpc up to the next range came from one function
+typedef struct InlineRange
+{
+    int startpc;
+    int site; // -1 when they weren't inlined
+} InlineRange;
+
 // clang-format off
 typedef struct Proto
 {
@@ -468,6 +483,11 @@ typedef struct Proto
     // Luwu try expressions: the protected ranges, innermost first where they nest; NULL when there are none
     LuauTryRange* tryranges;
     int sizetryranges;
+
+    InlineSite* inlinesites;
+    InlineRange* inlineranges; // sorted by startpc
+    int sizeinlinesites;
+    int sizeinlineranges;
 } Proto;
 // clang-format on
 
