@@ -66,9 +66,9 @@ do
     assert(Plain ~= Other and Plain == Plain)
 end
 
--- a trait value's metamethods are `own`, passed the trait
+-- The trait's value runs the `own` metamethods and passes itself as `Self`
 trait Things
-    own function __iter(trait)
+    own function __iter(Self)
         local items = { "x", "y" }
         local i = 0
         return function()
@@ -77,9 +77,9 @@ trait Things
         end
     end
 
-    own function __len(trait) return 2 end
-    own function __add(trait, other) return other + 40 end
-    own function __lt(trait, other) return true end
+    own function __len(Self) return 2 end
+    own function __add(Self, other) return other + 40 end
+    own function __lt(Self, other) return true end
 end
 
 do
@@ -98,7 +98,7 @@ class Scale
 end
 
 trait Offset
-    own function __radd(trait, other) return other + 100 end
+    own function __radd(Self, other) return other + 100 end
 end
 
 do
@@ -121,7 +121,7 @@ end
 do
     local fn, err = loadstring("class C static function __call(Self) end end")
     assert(fn == nil and string.find(tostring(err), "'__call' can't be 'static': calling a class value constructs an object", 1, true))
-    fn, err = loadstring("trait T own function __call(trait) end end")
+    fn, err = loadstring("trait T own function __call(Self) end end")
     assert(fn == nil and string.find(tostring(err), "'__call' can't be 'own': calling a trait value runs '__create'", 1, true))
 end
 
@@ -132,14 +132,14 @@ trait Ranked
     function __lt(self, other)
         return self.rank < other.rank
     end
-    static function __le(a, b)
-        return a.order <= b.order
+    static function __le(Self, other)
+        return Self.order <= other.order
     end
-    own function __tostring(trait)
+    own function __tostring(Self)
         return "Ranked"
     end
-    inherit(classes) function __len(cls)
-        return cls.order
+    inherit(classes) function __len(Self)
+        return Self.order
     end
     inherit(objects) function __concat(self, other)
         return `{self.rank}{other.rank}`
@@ -191,6 +191,70 @@ do
         return make(true) < make(true)
     end)
     assert(not ok)
+end
+
+-- a trait can give its classes' values and their objects each a metamethod of one name
+trait Paired
+    static function __lt(Self, other) return true end
+    function __lt(self, other) return false end
+    own function __len(Self) return if Self == Paired then 1 else 0 end
+    inherit(classes) function __len(Self) return 2 end
+    function __len(self) return 3 end
+end
+
+class PairedPlain implements Paired
+end
+
+class PairedObjects implements Paired
+    function __lt(self, other) return true end
+end
+
+class PairedValue implements Paired
+    static function __lt(Self, other) return false end
+end
+
+do
+    assert(PairedPlain < PairedPlain and Paired < Paired and not (PairedPlain() < PairedPlain()))
+    assert(#Paired == 1 and #PairedPlain == 2 and #PairedPlain() == 3)
+
+    -- a class overrides one of the two and keeps the other
+    assert(PairedObjects < PairedObjects and PairedObjects() < PairedObjects())
+    assert(not (PairedValue < PairedValue) and not (PairedValue() < PairedValue()))
+end
+
+-- a class's metamethod for its objects doesn't override the trait's one for class values
+trait ValuesOnly
+    static function __lt(Self, other) return true end
+end
+
+class AddsObjects implements ValuesOnly
+    function __lt(self, other) return false end
+end
+
+do
+    assert(AddsObjects < AddsObjects and not (AddsObjects() < AddsObjects()))
+
+    -- Run several times because the first read of a member caches where it is. `AddsObjects.__lt` must stay the trait's
+    -- metamethod and `AddsObjects().__lt` the one written in the class
+    for _ = 1, 3 do
+        assert(AddsObjects.__lt(AddsObjects, 1) and not AddsObjects().__lt(AddsObjects(), 1))
+        assert(Paired.__lt(PairedPlain, 1) and PairedPlain.__lt(PairedPlain, 1))
+    end
+end
+
+-- a class can't override a trait's final metamethod for class values
+do
+    local ok, err = pcall(function()
+        return assert(loadstring([[
+            trait Sized
+                static final function __len(Self) return 1 end
+            end
+            class Box implements Sized
+                static function __len(Self) return 2 end
+            end
+        ]]))()
+    end)
+    assert(not ok and string.find(tostring(err), "'__len' is final in trait 'Sized' and can't be overridden", 1, true), tostring(err))
 end
 
 return "OK"
