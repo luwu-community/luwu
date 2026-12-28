@@ -4,6 +4,7 @@
 
 #include "lstate.h"
 #include "lapi.h"
+#include "ldebug.h"
 #include "ldo.h"
 #include "ludata.h"
 
@@ -118,6 +119,15 @@ static void getfunc(lua_State* L, int opt)
         luaL_argcheck(L, level >= 0, 1, "level must be non-negative");
         if (lua_getinfo(L, level, "f", &ar) == 0)
             luaL_argerror(L, 1, "invalid level");
+
+        // an inlined function runs in the environment of the function it was inlined into
+        StackFrame frame;
+        if (luaG_getframe(L, level, &frame) && frame.site != -1)
+        {
+            lua_pop(L, 1);
+            luaA_pushvalue(L, frame.ci->func);
+        }
+
         if (lua_isnil(L, -1))
             luaL_error(L, "no function environment for tail call at level %d", level);
     }
