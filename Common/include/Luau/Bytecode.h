@@ -774,14 +774,9 @@ enum LuwuBytecodeTag
 #define LBC_CLASSMEMBER_CLASSES (1 << 9)
 #define LBC_CLASSMEMBER_OBJECTS (1 << 10)
 #define LBC_CLASSMEMBER_TRAITS (1 << 11)
-// The pattern bits together, and the two that mean the class or trait value
+// The pattern bits together, and the two that mean the class or trait value. Luau/Placement.h answers what a placement means.
 #define LBC_CLASSMEMBER_PLACEMENT (LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CLASSES | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_TRAITS)
 #define LBC_CLASSMEMBER_ONVALUE (LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CLASSES)
-// Whether a member is read through the class value only (`static`, `own`)
-#define LBC_CLASSMEMBER_ISCLASSONLY(flags) (((flags) & LBC_CLASSMEMBER_ONVALUE) != 0 && ((flags) & LBC_CLASSMEMBER_OBJECTS) == 0)
-// Whether implementing classes don't get a trait's member: neither `classes` nor `objects` reads it (`own`,
-// `inherit(traits)`, and the trait's `__create` and `__implemented`)
-#define LBC_CLASSMEMBER_ISTRAITONLY(flags) (((flags) & (LBC_CLASSMEMBER_CLASSES | LBC_CLASSMEMBER_OBJECTS)) == 0)
 
 // Set on the `__init` a primary constructor implies (`class Cat(name: string)`). Such an `__init`
 // only assigns fields from its parameters, which is what lets a construction site initialize the

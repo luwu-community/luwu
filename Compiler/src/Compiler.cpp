@@ -216,7 +216,7 @@ static bool isTraitConstantField(const AstClassProperty& prop)
 // constant. Every object gets a fresh value, like a field default: the trait's `__traitinit` writes it, qualified.
 static bool isComputedScopedObjectField(const AstClassProperty& prop)
 {
-    bool perObject = prop.scopedLocation && prop.placement == AstClassMemberPlacement::Default;
+    bool perObject = prop.scopedLocation && isScopedPerObject(prop);
     return perObject && !prop.expectLocation && prop.defaultValue && !isConstantClassDefault(prop.defaultValue);
 }
 
@@ -238,7 +238,7 @@ static bool classBodyDeclaresProperty(AstStatClass* decl, AstName name)
 // default.
 static bool isScopedObjectValue(const AstClassProperty& prop)
 {
-    return prop.qualifiedTrait && prop.placement == AstClassMemberPlacement::Default;
+    return prop.qualifiedTrait && isScopedPerObject(prop);
 }
 
 // Luwu Classes (rfcs/classes): how many named fields of its own a class has: its body's fields, then the primary
@@ -1891,12 +1891,6 @@ struct Compiler
         LUAU_ASSERT(!variables.contains(self) || !variables[self].written);
     }
 
-    // Luwu Traits (rfcs/classes/traits.md): whether only objects read a member placed with `bits`
-    static bool isObjectsOnlyPlacement(uint8_t bits)
-    {
-        return (bits & AstClassInherit_Objects) != 0 && (bits & (AstClassInherit_Own | AstClassInherit_Classes)) == 0;
-    }
-
     // Luwu Classes (rfcs/classes): the offset of an instance member within a class, which is its
     // index in declaration order. **Must agree with the order compileClassDeclaration emits members
     // in**: the class body's properties first, then a primary constructor's parameters that the body
@@ -1904,12 +1898,6 @@ struct Compiler
     // (those are static members, at offsets past the instance ones), an unknown name, or a `const`
     // member being written, which has to keep going through SETTABLEKS so luaR_checkconstassign can
     // decide whether this closure may write it.
-    // Luwu Traits (rfcs/classes/traits.md): whether only objects read a class's or trait's function (LBC_NEWCLASSMEMBER_OBJECTS)
-    static bool isObjectsOnlyFunction(const AstClassMethod& method)
-    {
-        return isObjectsOnlyPlacement(classPlacementBits(method));
-    }
-
     int classInstanceMemberOffset(AstStatClass* decl, const AstName& name, bool forWrite)
     {
         int offset = 0;
@@ -3209,7 +3197,7 @@ struct Compiler
             if (const AstClassMethod* m = member.get_if<AstClassMethod>())
             {
                 // Luwu Traits (rfcs/classes/traits.md): a static, trait-only or scoped method can't be read through an object
-                bool readableThroughObjects = !m->scopedLocation && (classPlacementBits(*m) & AstClassInherit_Objects) != 0;
+                bool readableThroughObjects = !m->scopedLocation && m->placement.isPlacedOn(PlacementWord::Objects);
                 if (m->functionName == name && classMethodOwner.contains(m->function) && !m->qualifiedTrait && readableThroughObjects)
                     return m->function;
             }
@@ -3408,7 +3396,7 @@ struct Compiler
         for (const AstClassMember& member : cls->members)
         {
             const AstClassMethod* m = member.get_if<AstClassMethod>();
-            bool onValue = m && (classPlacementBits(*m) & (AstClassInherit_Own | AstClassInherit_Classes)) != 0;
+            bool onValue = m && m->placement.isOnValue();
             if (onValue && m->functionName == name && !m->scopedLocation && !classMethodOwner.contains(m->function))
                 return m->function;
         }
@@ -5214,7 +5202,7 @@ struct Compiler
         {
             AstStatClass* trait = sameFileTrait(value->qualifiedTrait);
             const AstClassProperty* field = trait ? findScopedField(trait, value->name) : nullptr;
-            bool perObject = field && field->placement == AstClassMemberPlacement::Default;
+            bool perObject = field && isScopedPerObject(*field);
             bool known = perObject && std::find(attached.begin(), attached.end(), trait) != attached.end();
             if (!known)
                 return nullptr;
@@ -5227,7 +5215,7 @@ struct Compiler
             for (const AstClassMember& member : trait->members)
             {
                 const AstClassProperty* prop = member.get_if<AstClassProperty>();
-                bool perObject = prop && prop->scopedLocation && prop->placement == AstClassMemberPlacement::Default;
+                bool perObject = prop && prop->scopedLocation && isScopedPerObject(*prop);
                 if (perObject && !plan->scopedSlots.contains(prop))
                     plan->scopedSlots[prop] = nextSlot++;
             }
@@ -5615,13 +5603,9 @@ struct Compiler
     {
         for (const AstClassMember& member : trait->members)
         {
-            const AstClassProperty* prop = member.get_if<AstClassProperty>();
-            const AstClassMethod* method = member.get_if<AstClassMethod>();
-            uint8_t bits = prop ? classPlacementBits(*prop) : classPlacementBits(*method);
-            AstClassExpectTarget target = prop ? prop->expectTarget : method->expectTarget;
-
-            bool ownExpectation = target == AstClassExpectTarget::Trait && bits == AstClassInherit_Own;
-            if ((bits & AstClassInherit_Traits) || ownExpectation)
+            const AstClassMemberModifiers& modifiers = member.modifiers();
+            bool ownExpectation = modifiers.expectTarget == AstClassExpectTarget::Trait && modifiers.placement == kOwnPlacement;
+            if (modifiers.placement.isPlacedOn(PlacementWord::Traits) || ownExpectation)
                 return true;
         }
 
@@ -5706,12 +5690,11 @@ struct Compiler
 
                     // a version of a needed trait's scoped member (`function Json.detect`) is copied by the VM, which
                     // picks which trait's version a class gets
-                    bool traitOnly = method && LBC_CLASSMEMBER_ISTRAITONLY(classFunctionPlacementFlags(trait, *method));
-                    if (!method || method->expectLocation || traitOnly || method->qualifiedTrait)
+                    if (!method || method->expectLocation || method->placement.isTraitAlone() || method->qualifiedTrait)
                         continue;
 
                     AstExprFunction* copy = copyTraitFunction(decl, method->function, method->nameLocation, allocator, functionsToCompile);
-                    copies.push_back({trait, method->functionName, copy, method->scopedLocation.has_value(), isObjectsOnlyFunction(*method)});
+                    copies.push_back({trait, method->functionName, copy, method->scopedLocation.has_value(), method->placement.isObjectsOnly()});
                 }
 
                 // the trait's initializer too, which construction runs (LOP_INITTRAITS)
@@ -5727,33 +5710,13 @@ struct Compiler
         }
     }
 
-    // Luwu Traits (rfcs/classes/traits.md): the LBC_CLASSMEMBER_* pattern bits of a placement's AstClassInheritWord bits. In a
-    // class, `own` and `classes` both mean the class value.
-    static uint32_t placementFlags(const AstStatClass* decl, uint8_t bits)
-    {
-        uint32_t flags = 0;
-        if (bits & AstClassInherit_Own)
-            flags |= LBC_CLASSMEMBER_OWN;
-        if (bits & AstClassInherit_Classes)
-            flags |= LBC_CLASSMEMBER_CLASSES;
-        if (bits & AstClassInherit_Objects)
-            flags |= LBC_CLASSMEMBER_OBJECTS;
-        if (bits & AstClassInherit_Traits)
-            flags |= LBC_CLASSMEMBER_TRAITS;
-
-        if (!decl->isTrait && (flags & LBC_CLASSMEMBER_ONVALUE) != 0)
-            flags |= LBC_CLASSMEMBER_ONVALUE;
-
-        return flags;
-    }
-
     // Luwu Traits (rfcs/classes/traits.md): the placement bits of a class's or trait's function
-    static uint32_t classFunctionPlacementFlags(const AstStatClass* decl, const AstClassMethod& method)
+    static uint32_t classFunctionPlacementFlags(const AstClassMethod& method)
     {
-        uint32_t flags = placementFlags(decl, classPlacementBits(method));
+        uint32_t flags = method.placement.memberFlags();
 
         // a scoped function is placed like any other, in the trait's slot of the class
-        if (method.scopedLocation && effectivePlacement(method) != AstClassMemberPlacement::TraitOnly)
+        if (method.scopedLocation && method.placement != kOwnPlacement)
             flags |= LBC_CLASSMEMBER_SCOPED;
 
         return flags;
@@ -5778,7 +5741,7 @@ struct Compiler
     // Luwu Traits (rfcs/classes/traits.md): the bits of a field on the class value
     static uint32_t classFieldFlags(AstStatClass* decl, const AstClassProperty& prop)
     {
-        uint32_t flags = LBC_CLASSMEMBER_FIELD | placementFlags(decl, classPlacementBits(prop));
+        uint32_t flags = LBC_CLASSMEMBER_FIELD | prop.placement.memberFlags();
         if (prop.scopedLocation)
             flags |= LBC_CLASSMEMBER_SCOPED;
         if (prop.visibility == AstClassMemberVisibility::Private)
@@ -5880,7 +5843,7 @@ struct Compiler
         // N registers.
         auto temp = allocReg(decl, 1u);
 
-        // Luwu Traits (rfcs/classes/traits.md): the members read through the class value only (LBC_CLASSMEMBER_ISCLASSONLY)
+        // Luwu Traits (rfcs/classes/traits.md): the members read through the class value only (Placement::isValueOnly)
         // take the last static slots, so they are collected here and added to the shape after every other member
         std::vector<int32_t> staticOnlyNames;
         std::vector<uint32_t> staticOnlyFlags;
@@ -5918,7 +5881,7 @@ struct Compiler
 
         auto addStaticSlot = [&](int32_t nameCid, uint32_t flags, uint8_t expectTarget)
         {
-            bool classOnly = LBC_CLASSMEMBER_ISCLASSONLY(flags);
+            bool classOnly = Placement::fromMemberFlags(flags).isValueOnly();
             std::vector<int32_t>& names = classOnly ? staticOnlyNames : shape.methodNames;
             std::vector<uint32_t>& flagList = classOnly ? staticOnlyFlags : shape.methodFlags;
 
@@ -5968,7 +5931,7 @@ struct Compiler
 
                         shape.propertyNames.emplace_back(propNameCid);
 
-                        uint32_t flags = LBC_CLASSMEMBER_FIELD | placementFlags(decl, classPlacementBits(prop));
+                        uint32_t flags = LBC_CLASSMEMBER_FIELD | prop.placement.memberFlags();
                         if (prop.visibility == AstClassMemberVisibility::Private)
                             flags |= LBC_CLASSMEMBER_PRIVATE;
                         if (prop.isConst)
@@ -5995,7 +5958,7 @@ struct Compiler
 
                         // Luwu Traits (rfcs/classes/traits.md): a needing trait's copy of a field of each object is its
                         // default, which only a constant gives without running construction
-                        bool copiedForTraits = (flags & LBC_CLASSMEMBER_TRAITS) && !prop.expectLocation;
+                        bool copiedForTraits = prop.placement.isPlacedOn(PlacementWord::Traits) && !prop.expectLocation;
                         if (copiedForTraits && !constantDefault)
                             CompileError::raise(
                                 prop.nameLocation,
@@ -6028,7 +5991,7 @@ struct Compiler
                             int methodNameCid = bytecode.addConstantString(sref(method.functionName));
                             checkConstant(methodNameCid, method.nameLocation);
 
-                            uint32_t flags = LBC_CLASSMEMBER_EXPECTED | classFunctionPlacementFlags(decl, method);
+                            uint32_t flags = LBC_CLASSMEMBER_EXPECTED | classFunctionPlacementFlags(method);
                             if (method.visibility == AstClassMemberVisibility::Private)
                                 flags |= LBC_CLASSMEMBER_PRIVATE;
                             if (method.isOptional)
@@ -6065,12 +6028,12 @@ struct Compiler
                         int methodNameCid = bytecode.addConstantString(sref(method.functionName));
                         checkConstant(methodNameCid, method.function->location);
 
-                        uint32_t flags = classFunctionPlacementFlags(decl, method);
+                        uint32_t flags = classFunctionPlacementFlags(method);
                         if (method.visibility == AstClassMemberVisibility::Private)
                             flags |= LBC_CLASSMEMBER_PRIVATE;
                         if (method.finalLocation)
                             flags |= LBC_CLASSMEMBER_FINAL;
-                        if (valueMetamethodBits(method))
+                        if (!valueMetamethodPlacement(method).empty())
                             flags |= LBC_CLASSMEMBER_VALUEMETAMETHOD;
 
                         bool takesSelf = method.function->args.size > 0 && method.function->args.data[0]->name == "self";
@@ -6083,7 +6046,7 @@ struct Compiler
                         uint8_t form = 0;
                         if (method.scopedLocation)
                             form = LBC_NEWCLASSMEMBER_SCOPED;
-                        else if (isObjectsOnlyFunction(method))
+                        else if (method.placement.isObjectsOnly())
                             form = LBC_NEWCLASSMEMBER_OBJECTS;
                         bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, temp);
                         bytecode.emitAux(methodNameCid);
@@ -6108,7 +6071,7 @@ struct Compiler
             uint32_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_HASDEFAULT | LBC_CLASSMEMBER_NESTED;
             if (nested.declaration->isConst)
                 flags |= LBC_CLASSMEMBER_CONST;
-            flags |= placementFlags(decl, classPlacementBits(*nested.declaration));
+            flags |= nested.declaration->placement.memberFlags();
             if (nested.declaration->visibility == AstClassMemberVisibility::Private)
                 flags |= LBC_CLASSMEMBER_PRIVATE;
             addStaticSlot(nameCid, flags, 0);
@@ -6285,7 +6248,7 @@ struct Compiler
             {
                 const AstClassMethod* method = member.get_if<AstClassMethod>();
                 const AstClassProperty* prop = member.get_if<AstClassProperty>();
-                AstExpr* trait = method ? method->qualifiedTrait : prop->qualifiedTrait;
+                AstExpr* trait = member.modifiers().qualifiedTrait;
                 if (!trait)
                     continue;
 
@@ -6321,15 +6284,14 @@ struct Compiler
                     else
                         bytecode.emitABC(LOP_LOADB, qualifiedRegs, 1, 0);
 
-                    bool isStatic = classMemberPlacementIn(decl->isTrait, prop->placement) == AstClassMemberPlacement::Static;
+                    bool isStatic = prop->placement.ofScopedField() == kStaticPlacement;
                     form = isStatic ? LBC_NEWCLASSMEMBER_QUALIFIEDSTATIC : LBC_NEWCLASSMEMBER_QUALIFIEDSHARED;
                 }
 
                 compileExprTemp(trait, uint8_t(qualifiedRegs + 1));
 
-                AstName name = method ? method->functionName : prop->name;
-                int nameCid = bytecode.addConstantString(sref(name));
-                checkConstant(nameCid, method ? method->nameLocation : prop->nameLocation);
+                int nameCid = bytecode.addConstantString(sref(member.name()));
+                checkConstant(nameCid, member.nameLocation());
 
                 if (form != LBC_NEWCLASSMEMBER_QUALIFIEDFIELD && form != LBC_NEWCLASSMEMBER_QUALIFIED && !decl->isTrait)
                     staticFieldValues.push_back({prop, nameCid, trait});
@@ -6397,7 +6359,7 @@ struct Compiler
                 int reg = getLocalReg(nested->name);
                 LUAU_ASSERT(reg >= 0);
                 // a field only the class value reads may share the name of a nested class only objects read
-                bool objectsOnly = isObjectsOnlyPlacement(classPlacementBits(*(*nestedClasses)[nextNested].declaration));
+                bool objectsOnly = (*nestedClasses)[nextNested].declaration->placement.isObjectsOnly();
                 uint8_t form = objectsOnly ? LBC_NEWCLASSMEMBER_OBJECTSFIELD : LBC_NEWCLASSMEMBER_FIELD;
                 bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, uint8_t(reg));
                 bytecode.emitAux(nestedClassNames[nextNested]);

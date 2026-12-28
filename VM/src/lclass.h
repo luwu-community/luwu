@@ -8,6 +8,8 @@
 #include "lbytecode.h"
 #include "ltable.h"
 
+#include "Luau/Placement.h"
+
 // An instance's members are allocated inline, immediately after the LuauObject header, so a
 // construction costs one GC allocation rather than two. Everything that allocates, frees or
 // GC-accounts for an object must agree on this size.
@@ -24,17 +26,11 @@ inline size_t luaR_objectsize(uint32_t nummembers)
 // LuauClass::memberflags entries use the LBC_CLASSMEMBER_* bits (see Luau/Bytecode.h), the same bits the compiler
 // serializes into LBC_CONSTANT_CLASS_SHAPE.
 
-// Luwu Traits (rfcs/classes/traits.md): whether a member with these flags is read through the class value only
-// (`static`, `own`). Such members take the last static slots.
-inline bool luaR_isclassonly(uint32_t flags)
+// Luwu Traits (rfcs/classes/traits.md): who reads a member with these flags. Members only the class value reads
+// (Placement::isValueOnly) take the last static slots.
+inline Luau::Placement luaR_placement(uint32_t flags)
 {
-    return LBC_CLASSMEMBER_ISCLASSONLY(flags);
-}
-
-// Luwu Traits (rfcs/classes/traits.md): whether implementing classes don't get a trait's member with these flags
-inline bool luaR_istraitonly(uint32_t flags)
-{
-    return LBC_CLASSMEMBER_ISTRAITONLY(flags);
+    return Luau::Placement::fromMemberFlags(flags);
 }
 
 
@@ -262,7 +258,7 @@ LUAU_FORCEINLINE void luaR_checkclassvalueaccessfast(
 )
 {
     uint32_t flags = classdef->memberflags[offset];
-    bool restricted = (flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0 || (flags & LBC_CLASSMEMBER_ONVALUE) == 0;
+    bool restricted = (flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0 || !luaR_placement(flags).isOnValue();
     if (LUAU_UNLIKELY(restricted))
     {
         if (pc)
@@ -306,7 +302,7 @@ inline const TValue* luaR_membermapget(LuaTable* map, TString* key)
  */
 inline bool luaR_isobjectsonlyat(const LuauClass* classdef, uint32_t offset)
 {
-    return offset < classdef->numberofinstancemembers || (classdef->memberflags[offset] & LBC_CLASSMEMBER_ONVALUE) == 0;
+    return offset < classdef->numberofinstancemembers || !luaR_placement(classdef->memberflags[offset]).isOnValue();
 }
 
 /**
