@@ -18,6 +18,8 @@ using namespace Luau;
 LUAU_FASTFLAG(DebugLuauForceOldSolver);
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(LuwuIfLocal)
+LUAU_FASTFLAG(LuwuDoExpr)
+LUAU_FASTFLAG(LuwuTableComprehensions)
 
 struct DataFlowGraphFixture
 {
@@ -796,6 +798,70 @@ TEST_CASE_FIXTURE(DataFlowGraphFixture, "joining_many_match_arms_does_not_take_c
     double large = secondsToBuild(kLargeArms);
     INFO("building the graph of " << kSmallArms << " arms took " << small << "s, and " << kLargeArms << " took " << large << "s");
     CHECK(large < kMaxGrowth * small);
+}
+
+TEST_CASE_FIXTURE(DataFlowGraphFixture, "a_branch_keeps_the_properties_of_its_locals_to_itself")
+{
+    dfg(R"(
+        local c = 0
+
+        if c == 1 then
+            local t = {}
+            print(t.x)
+        elseif c == 2 then
+            for _, t in {} do
+                print(t.x)
+            end
+        else
+            do
+                local t = { x = 1 }
+                print(t.x)
+            end
+        end
+    )");
+
+    CHECK(graph->countModulePropertyOwners() == 0);
+}
+
+TEST_CASE_FIXTURE(DataFlowGraphFixture, "a_branch_passes_on_the_properties_of_an_outer_local")
+{
+    dfg(R"(
+        local t = {}
+
+        if t then
+            t.x = 1
+        end
+
+        print(t.x)
+    )");
+
+    CHECK(graph->countModulePropertyOwners() == 1);
+    // The read after the branch sees the assignment
+    CHECK(getDef<AstExprIndexName, 1>() == getDef<AstExprIndexName, 2>());
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm's locals go out of scope with the arm
+TEST_CASE_FIXTURE(DataFlowGraphFixture, "match_arms_and_do_expressions_keep_the_properties_of_their_locals_to_themselves")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuTableComprehensions, true},
+    };
+
+    dfg(R"(
+        local v = 0
+        match v
+        when v then
+            local t = {}
+            print(t.x)
+        when do local t = {} give t.x then
+            print({ for _, it in v do give it.x })
+        else
+        end
+    )");
+
+    CHECK(graph->countModulePropertyOwners() == 0);
 }
 
 TEST_SUITE_END();

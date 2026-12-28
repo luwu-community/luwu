@@ -60,6 +60,9 @@ struct DataFlowGraph
     // `do` that assigns. The code after such a right side reads the join of running it and not running it
     bool isAssigningRightSide(const AstExpr* right) const;
 
+    // Luwu: how many values the module's scope holds the properties of. Tests read it.
+    size_t countModulePropertyOwners() const;
+
 private:
     DataFlowGraph(NotNull<DefArena> defArena, NotNull<RefinementKeyArena> keyArena);
 
@@ -78,6 +81,7 @@ private:
     // All keys in this maps are really only statements that ambiently declares a symbol.
     DenseHashMap<const AstStat*, const Def*> declaredDefs{nullptr};
     DenseHashMap<const Def*, Symbol> defToSymbol{nullptr};
+    size_t modulePropertyOwners = 0;
 
     DenseHashMap<const AstExpr*, const RefinementKey*> astRefinementKeys{nullptr};
     DenseHashMap<const AstLocal*, const RefinementKey*> ifBindingRefinementKeys{nullptr};
@@ -113,6 +117,12 @@ struct DfgScope
 
     Bindings bindings{Symbol{}};
     Props props{nullptr};
+
+    // Luwu: the defs of the locals this scope declares, and of every local whose scope has ended. Nothing can name such a
+    // local, so joins leave its properties behind. Upstream carries them up to the module's scope, which takes quadratic
+    // memory in the number of branches of an `if` chain that reads a property of a local in each branch.
+    std::vector<const Def*> locals;
+    DenseHashSet<const Def*>* endedLocals = parent ? parent->endedLocals : nullptr;
 
     std::optional<DefId> lookup(Symbol symbol) const;
     std::optional<DefId> lookup(DefId def, const std::string& key) const;
