@@ -15,6 +15,7 @@ option(LUAU_BUILD_FUZZ "Build libFuzzer fuzz targets (needs LLVM Clang)" OFF)
 option(LUAU_WERROR "Warnings as errors" OFF)
 option(LUAU_STATIC_CRT "Link with the static CRT (/MT)" OFF)
 option(LUAU_EXTERN_C "Use extern C for all APIs" OFF)
+option(LUWU_RAISE_BY_RETURN "Raise errors from lua_raise without a C++ exception" OFF)
 option(LUAU_BUILD_SHARED "Build as a shared library" OFF)
 
 if(LUAU_BUILD_SHARED AND NOT LUAU_EXTERN_C)
@@ -216,6 +217,10 @@ target_compile_options(Luwu.CLI.lib PRIVATE ${LUAU_OPTIONS})
 target_compile_options(Luwu.CodeGen PRIVATE ${LUAU_OPTIONS})
 target_compile_options(Luwu.VM PRIVATE ${LUAU_OPTIONS})
 target_compile_options(isocline PRIVATE ${LUAU_OPTIONS} ${ISOCLINE_OPTIONS})
+
+if(LUWU_RAISE_BY_RETURN)
+    target_compile_definitions(Luwu.VM PUBLIC LUA_USE_RAISE_BY_RETURN=1)
+endif()
 
 if(LUAU_EXTERN_C)
     # enable extern "C" for VM (lua.h, lualib.h) and Compiler (luacode.h) to make Luau friendlier to use from non-C++ languages
