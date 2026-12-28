@@ -5425,7 +5425,7 @@ TEST_CASE("Integers")
     };
 
     runConformance("integers.luwu", setcatchbugs);
-    runConformance("integer_library.luwu");
+    runConformance("integer_library.luwu", setcatchbugs);
 }
 
 TEST_CASE("IntegersInterrupt")
