@@ -172,12 +172,10 @@ struct ConstraintGenerator final : TraitConstraints
     // by its definition (applyRefinements)
     DenseHashMap<const Def*, TypeId> positionReadTypes{nullptr};
 
-    // Luwu try expressions: what the functions being checked raise with `error` and `assert`, innermost last.
+    // Luwu try expressions: the failures that the functions being checked raise with `error`, innermost last.
     // checkFunctionBody joins a function's onto its error hint.
     struct RaisedErrors
     {
-        // `error(...)` as the body's last statement: reaching it is a bug, not an error the function raises
-        AstExprCall* unreachableError = nullptr;
         // the function's `! E` hint: its body's errors are checked against it instead of joining it
         std::optional<TypeId> declared;
         std::vector<TypeId> types;

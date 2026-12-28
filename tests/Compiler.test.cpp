@@ -14777,7 +14777,7 @@ local r = try f(a)
 return r
 )"),
         R"(
-try: pc 1 to 4, handler pc 7, R1, needs Err
+try: pc 1 to 4, handler pc 7, R1, needs Err, failures only
 GETIMPORT R1 1 [f]
 LOADN R2 1
 CALL R1 1 1
@@ -14819,7 +14819,7 @@ local r = try f()
 return r.value + 1
 )"),
         R"(
-try: pc 1 to 3, handler pc 5, R0, needs Err
+try: pc 1 to 3, handler pc 5, R0, needs Err, failures only
 GETIMPORT R0 1 [f]
 CALL R0 0 1
 LOADB R2 1 +1
@@ -14884,7 +14884,7 @@ end
 return class.isinstance(r, Err)
 )", 0, 2),
         R"(
-try: pc 5 to 7, handler pc 9, R2
+try: pc 5 to 7, handler pc 9, R2, failures only
 GETIMPORT R0 1 [Ok]
 GETIMPORT R1 3 [Err]
 GETIMPORT R2 5 [f]

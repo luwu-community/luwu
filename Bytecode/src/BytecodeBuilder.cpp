@@ -765,7 +765,7 @@ void BytecodeBuilder::pushDebugLocal(StringRef name, uint8_t reg, uint32_t start
     debugLocals.push_back(local);
 }
 
-void BytecodeBuilder::pushTryRange(uint32_t startpc, uint32_t endpc, uint32_t handlerpc, uint8_t target, bool needsErr)
+void BytecodeBuilder::pushTryRange(uint32_t startpc, uint32_t endpc, uint32_t handlerpc, uint8_t target, uint8_t flags)
 {
     LUAU_ASSERT(startpc < endpc && endpc <= handlerpc);
 
@@ -774,7 +774,7 @@ void BytecodeBuilder::pushTryRange(uint32_t startpc, uint32_t endpc, uint32_t ha
     range.endpc = endpc;
     range.handlerpc = handlerpc;
     range.target = target;
-    range.needsErr = needsErr;
+    range.flags = flags;
 
     tryRanges.push_back(range);
 }
@@ -786,7 +786,7 @@ void BytecodeBuilder::requireTryErr(uint8_t target)
         TryRange& range = tryRanges[i - 1];
         if (range.target == target)
         {
-            range.needsErr = true;
+            range.flags |= LBC_TRYRANGE_NEEDSERR;
             return;
         }
     }
@@ -1158,7 +1158,7 @@ void BytecodeBuilder::writeFunction(std::string& ss, uint32_t id, uint8_t flags,
             writeVarInt(ss, range.endpc);
             writeVarInt(ss, range.handlerpc);
             writeByte(ss, range.target);
-            writeByte(ss, range.needsErr ? 1 : 0);
+            writeByte(ss, range.flags);
         }
     }
     else
@@ -2160,9 +2160,9 @@ void BytecodeBuilder::validateInstructions() const
             break;
 
         case LOP_WRAPRESULT:
-            // the `err` form reads the `Err` object from the register after A
-            LUAU_ASSERT(LUAU_INSN_B(insn) <= LBC_WRAPRESULT_ERR);
-            VREG(LUAU_INSN_A(insn) + (LUAU_INSN_B(insn) == LBC_WRAPRESULT_ERR ? 1 : 0));
+            // the register after A holds the `Err` object: ERR reads it and RERAISE writes it
+            LUAU_ASSERT(LUAU_INSN_B(insn) <= LBC_WRAPRESULT_RERAISE);
+            VREG(LUAU_INSN_A(insn) + (LUAU_INSN_B(insn) == LBC_WRAPRESULT_ERR || LUAU_INSN_B(insn) == LBC_WRAPRESULT_RERAISE ? 1 : 0));
             break;
 
         case LOP_RESULTGET:
@@ -3082,8 +3082,12 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
         break;
 
     case LOP_WRAPRESULT:
-        formatAppend(result, "WRAPRESULT R%d %s\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn) == LBC_WRAPRESULT_ERR ? "ERR" : "OK");
+    {
+        static const char* const kForms[] = {"OK", "ERR", "TAKEFAILURE", "TAKEANY", "RERAISE"};
+        LUAU_ASSERT(LUAU_INSN_B(insn) <= LBC_WRAPRESULT_RERAISE);
+        formatAppend(result, "WRAPRESULT R%d %s\n", LUAU_INSN_A(insn), kForms[LUAU_INSN_B(insn)]);
         break;
+    }
 
     case LOP_RESULTGET:
         formatAppend(
@@ -3254,12 +3258,13 @@ std::string BytecodeBuilder::dumpCurrentFunction(std::vector<int>& dumpinstoffs)
         for (const TryRange& range : tryRanges)
             formatAppend(
                 result,
-                "try: pc %d to %d, handler pc %d, R%d%s\n",
+                "try: pc %d to %d, handler pc %d, R%d%s%s\n",
                 range.startpc,
                 range.endpc - 1,
                 range.handlerpc,
                 range.target,
-                range.needsErr ? ", needs Err" : ""
+                range.flags & LBC_TRYRANGE_NEEDSERR ? ", needs Err" : "",
+                range.flags & LBC_TRYRANGE_FAILURESONLY ? ", failures only" : ""
             );
     }
 

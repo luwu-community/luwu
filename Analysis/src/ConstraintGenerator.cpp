@@ -8102,7 +8102,7 @@ void ConstraintGenerator::checkFunctionBody(const ScopePtr& scope, AstExprFuncti
     if (FFlag::DebugLuwuTryExpressions)
     {
         RaisedErrors raised;
-        raised.unreachableError = finalErrorCall(fn);
+
         TypeId* signature = module->astTypes.find(fn);
         const FunctionType* function = signature ? get<FunctionType>(follow(*signature)) : nullptr;
         if (function && fn->errorHint)
@@ -8180,13 +8180,13 @@ TypeId ConstraintGenerator::raisedErrorType(
 // is what it raises
 std::optional<TypeId> ConstraintGenerator::annotatedHintFor(AstExprCall* call, size_t index)
 {
-    if (index != 0 || raisedErrors.empty() || call == raisedErrors.back().unreachableError || !isErrorCall(call))
+    if (index != 0 || raisedErrors.empty() || !isErrorCall(call) || raisesBug(call))
         return std::nullopt;
     return raisedErrors.back().declared;
 }
 
-// Luwu try expressions: `error(v)` raises v's type, and `assert(...)` raises a string. Each joins the inferred hint of the
-// function the call is in, when that function's hint isn't annotated.
+// Luwu try expressions: adds v's type in `error(v)` to the error hint of the function around the call unless that hint is
+// annotated. Misuses and defects, such as a failed `assert`, aren't added.
 void ConstraintGenerator::recordRaisedError(
     const ScopePtr& scope,
     AstExprCall* call,
@@ -8195,17 +8195,11 @@ void ConstraintGenerator::recordRaisedError(
 )
 {
     // an annotated hint is the function's whole hint
-    if (raisedErrors.empty() || raisedErrors.back().declared || call == raisedErrors.back().unreachableError)
+    if (raisedErrors.empty() || raisedErrors.back().declared)
         return;
 
-    AstExprGlobal* callee = call->func->as<AstExprGlobal>();
-    if (!callee)
-        return;
-
-    if (callee->name == "error")
+    if (isErrorCall(call) && !raisesBug(call))
         raisedErrors.back().types.push_back(raisedErrorType(scope, call, args, argTail));
-    else if (callee->name == "assert")
-        raisedErrors.back().types.push_back(builtinTypes->stringType);
 }
 
 // Luwu try expressions: the alias a return annotation is, when it's exactly one alias reference (`(): Result<string>`)

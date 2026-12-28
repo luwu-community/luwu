@@ -1641,9 +1641,11 @@ static void analyzeBytecodeTypesPass(
             }
             case LOP_WRAPRESULT:
             {
-                // Luwu try expressions: A gets an `Ok` or an `Err`
+                // Luwu try expressions: A gets an `Ok` or an `Err`, or for an arm's forms a boolean or a function
                 int ra = LUAU_INSN_A(*pc);
-                regTags[ra] = LBC_TYPE_OBJECT;
+                regTags[ra] = LUAU_INSN_B(*pc) <= LBC_WRAPRESULT_ERR ? LBC_TYPE_OBJECT : LBC_TYPE_ANY;
+                if (LUAU_INSN_B(*pc) == LBC_WRAPRESULT_RERAISE)
+                    regTags[ra + 1] = LBC_TYPE_OBJECT;
                 bcType.result = regTags[ra];
                 break;
             }
@@ -1773,7 +1775,10 @@ static void visitBytecodeRegWrites(const IrFunction& function, const std::vector
         visit(ra, uint8_t(LBC_TYPE_ANY));
         break;
     case LOP_WRAPRESULT:
-        visit(ra, uint8_t(LBC_TYPE_OBJECT));
+        if (LUAU_INSN_B(*code) == LBC_WRAPRESULT_RERAISE)
+            visitRange(ra, 2);
+        else
+            visit(ra, uint8_t(LUAU_INSN_B(*code) <= LBC_WRAPRESULT_ERR ? LBC_TYPE_OBJECT : LBC_TYPE_ANY));
         break;
     case LOP_RESULTGET:
         visit(ra, uint8_t(LBC_TYPE_ANY));

@@ -4,6 +4,9 @@
 --!nocheck
 print("testing class members")
 
+-- a plain `try` doesn't catch the bugs that this raises
+catchbugs()
+
 local function expectfail(s, expected, f, ...)
     local ok, err = pcall(f, ...)
     assert(not ok, `{s}: succeeded`)

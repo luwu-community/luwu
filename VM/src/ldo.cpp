@@ -978,13 +978,19 @@ static bool findrunframes(lua_State* L, CallInfo** start, CallInfo** last)
     return false;
 }
 
-// The innermost protected range around pc
-static const LuauTryRange* findtryrange(Proto* p, int pc)
+// The innermost protected range around the instruction `ci` is at that catches the error on top of the stack
+static const LuauTryRange* findtryrange(lua_State* L, CallInfo* ci)
 {
+    const Proto* p = clvalue(ci->func)->l.p;
+    if (!p->tryranges)
+        return NULL;
+
+    uint32_t pc = uint32_t(pcRel(ci->savedpc, p));
     for (int i = 0; i < p->sizetryranges; i++)
     {
         const LuauTryRange& range = p->tryranges[i];
-        if (uint32_t(pc) >= range.startpc && uint32_t(pc) < range.endpc)
+        bool catches = pc >= range.startpc && pc < range.endpc && (!(range.flags & LBC_TRYRANGE_FAILURESONLY) || luaR_raisedfailure(L, L->top - 1));
+        if (catches)
             return &range;
     }
     return NULL;
@@ -1013,7 +1019,13 @@ static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, c
     setobj(L, &error, L->top - 1);
 
     // made while the frames that raised the error are still there
-    LuauObject* err = range.needserr ? luaR_newcaughterr(L, &error, int(L->ci - ci) + 1) : NULL;
+    LuauObject* err = NULL;
+    if (range.flags & LBC_TRYRANGE_NEEDSERR)
+    {
+        TValue notes[LUWU_MAXTRYNOTES];
+        int numnotes = luaG_savepassedtries(L, ci, &range, notes);
+        err = luaR_newcaughterr(L, &error, int(L->ci - ci) + 1, notes, numnotes);
+    }
 
     StkId target = ci->base + range.target;
     luaF_close(L, target);
@@ -1061,8 +1073,7 @@ static bool catchintry(lua_State* L, const TryRun& run, int status)
 
     for (CallInfo* ci = last; ci >= start; ci--)
     {
-        Proto* p = clvalue(ci->func)->l.p;
-        const LuauTryRange* range = p->tryranges ? findtryrange(p, pcRel(ci->savedpc, p)) : NULL;
+        const LuauTryRange* range = findtryrange(L, ci);
         if (range)
         {
             resumeintry(L, ci, *range, run);
@@ -1078,7 +1089,7 @@ static bool catchintry(lua_State* L, const TryRun& run, int status)
 // Resumes a suspended coroutine frame at the handler of the innermost range around the error, when that frame is above
 // the handler resume_findhandler found. After a resume, only the coroutine's top run is on the C stack. The frames below
 // it continue from resume_continue, so no catch in luaD_executetry reaches them. The frames of runs whose catch
-// rethrew have no range around the error, so searching them again finds nothing.
+// rethrew have no range that catches the error. Searching them again finds nothing.
 static bool catchinsuspendedtry(lua_State* L, int status, CallInfo* handler, int nCcalls)
 {
     if (status != LUA_ERRRUN)
@@ -1090,8 +1101,7 @@ static bool catchinsuspendedtry(lua_State* L, int status, CallInfo* handler, int
         if (!isLua(ci))
             continue;
 
-        Proto* p = clvalue(ci->func)->l.p;
-        const LuauTryRange* range = p->tryranges ? findtryrange(p, pcRel(ci->savedpc, p)) : NULL;
+        const LuauTryRange* range = findtryrange(L, ci);
         if (range)
         {
             // resume_start made the coroutine yieldable at nCcalls

@@ -590,9 +590,37 @@ LUAI_FUNC LuauObject* luaR_newpayload(lua_State* L, LuwuBuiltinClass kind, const
 
 // Luwu try expressions: makes the `Err` for `error` while the top `levels` frames are raising it. The `Err` keeps the
 // function and line of each frame until luaR_writeerrorigin turns those into its text fields. An error raised again gets the
-// module, line, and traceback of the `Err` it was first caught in. Gives NULL when the result library isn't open. Doesn't run
-// the collector.
-LUAI_FUNC LuauObject* luaR_newcaughterr(lua_State* L, const TValue* error, int levels);
+// module, line, and traceback of the `Err` it was first caught in. The traceback ends with the `numnotes` notes for each `try`
+// that the error passed (luaG_savepassedtries). Gives NULL when the result library isn't open. Doesn't run the collector.
+LUAI_FUNC LuauObject* luaR_newcaughterr(
+    lua_State* L,
+    const TValue* error,
+    int levels,
+    const TValue* notes,
+    int numnotes
+);
+
+// Luwu try expressions: whether the error being raised is a failure. A `try` without arms catches only those. That goes by the
+// blame of an `Error`. Any other value is a failure. An error that implements `Error.Uncatchable` never is.
+LUAI_FUNC bool luaR_raisedfailure(lua_State* L, const TValue* error);
+
+// Luwu try expressions: the trace of the first raise of an `error` that's raised again: its text, or NULL when only the
+// saved frames and notes are there. Without a first raise there are no frames either. Allocates nothing.
+LUAI_FUNC const TString* luaR_firsttrace(
+    lua_State* L,
+    const TValue* error,
+    const TValue** frames,
+    int* levels,
+    const TValue** notes,
+    int* numnotes
+);
+
+// Luwu try expressions: whether an arm of a `try` tried to catch the `Error.Uncatchable` at `value`
+LUAI_FUNC bool luaR_wascatchattempted(lua_State* L, const TValue* value);
+
+// Luwu try expressions: replaces the message on top of the stack of the `Error.Uncatchable` at index `idx` with one that
+// also says why it can't be caught
+LUAI_FUNC void luaR_adduncatchable(lua_State* L, int idx);
 
 // Luwu structured runtime errors: call it when the running code is about to raise `value`. Writes that place to the scoped
 // `Error.module` and `Error.line` of an `Error` raised for the first time. Does nothing for an `Error` raised before or any
@@ -603,9 +631,8 @@ LUAI_FUNC void luaR_writefirstraise(lua_State* L, const TValue* value);
 // already. Does nothing for any other object. Call it before reading those fields. Doesn't run the collector.
 LUAI_FUNC void luaR_writeerrorigin(lua_State* L, LuauObject* object);
 
-// Luwu try expressions: LOP_WRAPRESULT. Replaces the value in `ra` with an `Ok` holding it, or with `caught` the `Err` in
-// `ra + 1`. When that's nil, it's a new `Err` holding the error in `ra`. Doesn't run the collector.
-LUAI_FUNC void luaR_wrapresult(lua_State* L, StkId ra, bool caught);
+// Luwu try expressions: LOP_WRAPRESULT in the form `form` (LuauWrapResultForm). Doesn't run the collector.
+LUAI_FUNC void luaR_wrapresult(lua_State* L, StkId ra, int form);
 
 // Luwu try expressions: the value a `Some`, `Ok` or `Err` holds, or NULL for any other value
 LUAI_FUNC const TValue* luaR_payload(lua_State* L, const TValue* value);

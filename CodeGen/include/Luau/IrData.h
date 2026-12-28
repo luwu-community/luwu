@@ -1072,11 +1072,12 @@ enum class IrCmd : uint8_t
     // D: int (how many `implements` arguments there are)
     FALLBACK_INITTRAITS,
 
-    // Luwu try expressions: LOP_WRAPRESULT. Wraps B in an `Ok`, or in the ERR form wraps the caught error in B and where
-    // it was raised (B + 1 to B + 3) in an `Err`. Allocates and runs the collector, but runs no Luau code.
+    // Luwu try expressions: LOP_WRAPRESULT. Wraps B in an `Ok`, or in the ERR form takes the `Err` of the caught error in
+    // B + 1. The other forms read the result in B, and RERAISE also writes B + 1. Allocates, runs the collector, and can
+    // raise, but runs no Luau code.
     // A: unsigned int (bytecode instruction index)
     // B: Rn (the value, and the result)
-    // C: int (LBC_WRAPRESULT_OK or LBC_WRAPRESULT_ERR)
+    // C: int (LuauWrapResultForm)
     FALLBACK_WRAPRESULT,
 
     // Luwu bundles: LOP_GETTABLEBUNDLE or LOP_SETTABLEBUNDLE, a table read or write at a bundle key given by its values.

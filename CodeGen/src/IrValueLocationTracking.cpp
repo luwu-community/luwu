@@ -164,7 +164,7 @@ void IrValueLocationTracking::beforeInstLowering(IrInst& inst)
         invalidateRestoreVmRegs(vmRegOp(OP_B(inst)), 1);
         break;
     case IrCmd::FALLBACK_WRAPRESULT:
-        invalidateRestoreVmRegs(vmRegOp(OP_B(inst)), 1);
+        invalidateRestoreVmRegs(vmRegOp(OP_B(inst)), function.intOp(OP_C(inst)) == LBC_WRAPRESULT_RERAISE ? 2 : 1);
         break;
     case IrCmd::FALLBACK_TABLEBUNDLE:
         if (function.intOp(OP_F(inst)) == 0)
