@@ -266,6 +266,28 @@ void luaD_checkCstack(lua_State* L)
         luaD_throw(L, LUA_ERRERR); // error while handling stack error
 }
 
+// Throws the error that a call left with lua_raise, for a caller that can't return it to the VM
+static void throwraised(lua_State* L)
+{
+    if (LUAU_UNLIKELY(L->status == SCHEDULED_RAISE))
+    {
+        L->status = LUA_OK;
+        luaD_throw(L, LUA_ERRRUN);
+    }
+}
+
+// Runs f like luaD_rawrunprotected and also gives LUA_ERRRUN when f left an error from lua_raise
+static int runprotected(lua_State* L, Pfunc f, void* ud)
+{
+    int status = luaD_rawrunprotected(L, f, ud);
+    if (status == LUA_OK && L->status == SCHEDULED_RAISE)
+    {
+        L->status = LUA_OK;
+        return LUA_ERRRUN;
+    }
+    return status;
+}
+
 static void performcall(lua_State* L, StkId func, int nresults, bool preparereentry)
 {
     if (luau_precall(L, func, nresults) == PCRLUA)
@@ -297,6 +319,10 @@ bool luaD_performcally(lua_State* L, StkId func, int nresults)
     ptrdiff_t cioffset = saveci(L, L->ci);
 
     performcall(L, func, nresults, /* preparereentry */ false);
+
+    // the instruction doesn't continue after an error
+    if (L->status == SCHEDULED_RAISE)
+        return true;
 
     if (L->status != LUA_OK)
     {
@@ -342,6 +368,10 @@ void luaD_callint(lua_State* L, StkId func, int nresults, bool preparereentry)
 
     performcall(L, func, nresults, preparereentry);
 
+    // luaD_pcall and lua_resume restore the counters and the stack, as after a throw
+    if (LUAU_UNLIKELY(L->status == SCHEDULED_RAISE))
+        return;
+
     bool yielded = isyielded(L);
 
     if (fromyieldableccall)
@@ -368,6 +398,7 @@ void luaD_callint(lua_State* L, StkId func, int nresults, bool preparereentry)
 void luaD_call(lua_State* L, StkId func, int nresults)
 {
     luaD_callint(L, func, nresults, /* preparereentry */ false);
+    throwraised(L);
 }
 
 // Non-yieldable version of luaD_call, used primarily to call an error handler which cannot yield
@@ -381,6 +412,7 @@ void luaD_callny(lua_State* L, StkId func, int nresults)
     ptrdiff_t funcoffset = savestack(L, func);
 
     performcall(L, func, nresults, /* preparereentry */ false);
+    throwraised(L);
 
     LUAU_ASSERT(!isyielded(L));
 
@@ -468,9 +500,10 @@ static void resume_continue(lua_State* L)
 
             // C continuation; we expect this to be followed by Lua continuations
             int n = cl->c.cont(L, 0);
+            luaD_checkraised(L, n);
 
             // continuation can break or yield again
-            if (L->status == LUA_BREAK || L->status == LUA_YIELD)
+            if (L->status == LUA_BREAK || L->status == LUA_YIELD || L->status == SCHEDULED_RAISE)
                 break;
 
             if (L->status == SCHEDULED_REENTRY)
@@ -667,6 +700,7 @@ static void resume_handle(lua_State* L, void* ud)
     restore_stack_limit(L);
 
     int n = cl->c.cont(L, status);
+    luaD_checkraised(L, n);
 
     // the continuation started a yieldable protected call (upstream 0.742, LuauPcallErrorContinuationReentry)
     if (L->status == SCHEDULED_REENTRY)
@@ -771,7 +805,7 @@ static int resume_finish(lua_State* L, int status, int oldnCcalls)
         L->baseCcalls = oldnCcalls;
 
         L->status = cast_byte(status);
-        status = luaD_rawrunprotected(L, resume_handle, ch);
+        status = runprotected(L, resume_handle, ch);
     }
 
     // C call count base was set to an incremented value of C call count in resume, so we decrement here
@@ -807,7 +841,7 @@ int lua_resume(lua_State* L, lua_State* from, int nargs)
     int oldnCcalls = L->nCcalls;
     ResumeUnwindGuard guard(L);
 
-    int status = luaD_rawrunprotected(L, resume, L->top - nargs);
+    int status = runprotected(L, resume, L->top - nargs);
 
     return guard.finish(resume_finish(L, status, oldnCcalls));
 }
@@ -825,7 +859,7 @@ int lua_resumeerror(lua_State* L, lua_State* from)
     if (CallInfo* ci = resume_findhandler(L))
     {
         L->status = cast_byte(status);
-        status = luaD_rawrunprotected(L, resume_handle, ci);
+        status = runprotected(L, resume_handle, ci);
     }
 
     return guard.finish(resume_finish(L, status, oldnCcalls));
@@ -908,7 +942,7 @@ static int runpcall(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdif
     unsigned short oldbaseCcalls = L->baseCcalls;
     ptrdiff_t old_ci = saveci(L, L->ci);
     bool oldactive = L->isactive;
-    int status = luaD_rawrunprotected(L, func, u);
+    int status = runprotected(L, func, u);
     if (status != 0)
     {
         int errstatus = status;
@@ -976,7 +1010,7 @@ static int runpcallmulti(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, p
     unsigned short oldbaseCcalls = L->baseCcalls;
     ptrdiff_t old_ci = saveci(L, L->ci);
     bool oldactive = L->isactive;
-    int status = luaD_rawrunprotected(L, func, u);
+    int status = runprotected(L, func, u);
     if (status != 0)
     {
         int errstatus = status;
