@@ -205,6 +205,83 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_very_long_when_chain_does_not_overflow_the
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_when_chain_makes_one_union_for_its_else_branch")
+{
+    ScopedFastFlag sff[] = {{FFlag::LuwuIfLocal, true}, {FFlag::DebugLuauForceOldSolver, false}};
+
+    const size_t clauses = 1000;
+    std::string source = "--!strict\nlocal x: number? = nil\nif x == 1";
+    for (size_t i = 1; i < clauses; i++)
+        source += " when x == 1";
+    source += " then\nelse\n    local z: number? = x\nend\n";
+
+    CheckResult result = check(source);
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    // A clause makes four types here. A union per clause would be a fifth, and each of those unions would hold the
+    // members of all the unions before it.
+    CHECK_LT(getMainModule()->internalTypes->types.size(), clauses * 9 / 2);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "the_else_branch_of_a_when_chain_assumes_that_some_condition_failed")
+{
+    ScopedFastFlag sff[] = {{FFlag::LuwuIfLocal, true}, {FFlag::DebugLuauForceOldSolver, false}};
+
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+        --!strict
+        local function f(v: string | number | boolean, x: number?, y: string?)
+            if type(v) ~= "string" when type(v) ~= "number" when type(v) ~= "string" then
+                local rest: boolean = v
+            else
+                local failed: string | number = v
+            end
+
+            if x when y when x then
+                local both_x: number, both_y: string = x, y
+            end
+        end
+    )"));
+
+    // In the else branch both values can still be nil or not because only one of the three conditions has to fail
+    CheckResult result = check(R"(
+        --!strict
+        local function f(x: number?, y: string?)
+            if x when y when x then
+            else
+                local a: number = x
+                local b: nil = x
+                local c: string = y
+                local d: nil = y
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(4, result);
+    for (unsigned i = 0; i < 4; i++)
+        CHECK_EQ(5 + i, result.errors[i].location.begin.line);
+
+    // A nil from `maybe` also fails the chain. That says nothing about `x`.
+    result = check(R"(
+        --!strict
+        local function maybe(): number?
+            return nil
+        end
+
+        local function f(x: number?)
+            if x when const n = maybe() when x then
+                local a: number = x
+            else
+                local b: number = x
+                local c: nil = x
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(10, result.errors[0].location.begin.line);
+    CHECK_EQ(11, result.errors[1].location.begin.line);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "if_local_in_the_old_solver")
 {
     ScopedFastFlag sffs[] = {

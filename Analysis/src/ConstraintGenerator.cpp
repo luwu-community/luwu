@@ -981,6 +981,18 @@ NotNull<Constraint> ConstraintGenerator::addConstraint(const ScopePtr& scope, st
     return NotNull{constraints.emplace_back(std::move(c)).get()};
 }
 
+TypeId ConstraintGenerator::intersectDiscriminants(const ScopePtr& scope, Location location, const std::vector<TypeId>& types)
+{
+    LUAU_ASSERT(!types.empty());
+
+    if (1 == types.size())
+        return types[0];
+    else if (2 == types.size())
+        return makeIntersect(scope, location, types[0], types[1]);
+
+    return arena->addType(IntersectionType{types});
+}
+
 void ConstraintGenerator::unionRefinements(
     const ScopePtr& scope,
     Location location,
@@ -990,34 +1002,93 @@ void ConstraintGenerator::unionRefinements(
     std::vector<ConstraintV>* constraints
 )
 {
-    const auto intersect = [&](const std::vector<TypeId>& types)
-    {
-        if (1 == types.size())
-            return types[0];
-        else if (2 == types.size())
-            return makeIntersect(scope, location, types[0], types[1]);
-
-        return arena->addType(IntersectionType{types});
-    };
-
     for (auto& [def, partition] : lhs)
     {
         auto rhsIt = rhs.find(def);
         if (rhsIt == rhs.end())
             continue;
 
-        LUAU_ASSERT(!partition.discriminantTypes.empty());
-        LUAU_ASSERT(!rhsIt->second.discriminantTypes.empty());
-
-        TypeId leftDiscriminantTy = partition.discriminantTypes.size() == 1 ? partition.discriminantTypes[0] : intersect(partition.discriminantTypes);
-
-        TypeId rightDiscriminantTy =
-            rhsIt->second.discriminantTypes.size() == 1 ? rhsIt->second.discriminantTypes[0] : intersect(rhsIt->second.discriminantTypes);
+        TypeId leftDiscriminantTy = intersectDiscriminants(scope, location, partition.discriminantTypes);
+        TypeId rightDiscriminantTy = intersectDiscriminants(scope, location, rhsIt->second.discriminantTypes);
 
         dest.insert(def, {});
         dest.get(def)->discriminantTypes.push_back(makeUnion(scope, location, leftDiscriminantTy, rightDiscriminantTy));
         dest.get(def)->shouldAppendNilType |= partition.shouldAppendNilType || rhsIt->second.shouldAppendNilType;
         dest.get(def)->isProperty = partition.isProperty;
+    }
+}
+
+void ConstraintGenerator::addFailedCondition(
+    const ScopePtr& scope,
+    Location location,
+    const RefinementPartition& partition,
+    FailedConditions& failed
+)
+{
+    TypeId discriminantTy = intersectDiscriminants(scope, location, partition.discriminantTypes);
+
+    if (get<TypeFunctionInstanceType>(follow(discriminantTy)))
+        failed.unsolved.push_back(discriminantTy);
+    else
+        failed.simplified = makeUnion(scope, location, failed.simplified, discriminantTy);
+
+    failed.shouldAppendNilType |= partition.shouldAppendNilType;
+}
+
+// Luwu If Local (rfcs/control-flow/if-local.md): refines `refis` for a chain of conditions where at least one failed. Only
+// a value that every condition refines is refined, to the union of what each condition's failure says about it.
+void ConstraintGenerator::refineFailedChain(
+    const ScopePtr& scope,
+    Location location,
+    const std::vector<RefinementId>& conditions,
+    RefinementContext& refis,
+    bool eq,
+    std::vector<ConstraintV>* constraints
+)
+{
+    LUAU_ASSERT(!conditions.empty());
+
+    RefinementContext first;
+    computeRefinement(scope, location, conditions[0], &first, /*sense*/ false, eq, constraints);
+
+    InsertionOrderedMap<DefId, FailedConditions> failed;
+    for (const auto& [def, partition] : first)
+    {
+        FailedConditions conditionsOnDef{builtinTypes->neverType};
+        conditionsOnDef.isProperty = partition.isProperty;
+        addFailedCondition(scope, location, partition, conditionsOnDef);
+        failed.insert(def, std::move(conditionsOnDef));
+    }
+
+    for (size_t i = 1; i < conditions.size() && failed.size() != 0; ++i)
+    {
+        RefinementContext next;
+        computeRefinement(scope, location, conditions[i], &next, /*sense*/ false, eq, constraints);
+
+        InsertionOrderedMap<DefId, FailedConditions> stillFailed;
+        for (auto& [def, conditionsOnDef] : failed)
+        {
+            auto it = next.find(def);
+            if (it == next.end())
+                continue;
+
+            addFailedCondition(scope, location, it->second, conditionsOnDef);
+            stillFailed.insert(def, std::move(conditionsOnDef));
+        }
+        failed = std::move(stillFailed);
+    }
+
+    for (auto& [def, conditionsOnDef] : failed)
+    {
+        TypeId discriminantTy = conditionsOnDef.simplified;
+        if (!conditionsOnDef.unsolved.empty())
+            discriminantTy = makeUnion(scope, location, discriminantTy, makeUnion(std::move(conditionsOnDef.unsolved)));
+
+        refis.insert(def, {});
+        RefinementPartition* partition = refis.get(def);
+        partition->discriminantTypes.push_back(discriminantTy);
+        partition->shouldAppendNilType |= conditionsOnDef.shouldAppendNilType;
+        partition->isProperty = conditionsOnDef.isProperty;
     }
 }
 
@@ -1048,27 +1119,15 @@ void ConstraintGenerator::computeRefinement(
         while (auto inner = chain.back()->lhs ? get<Conjunction>(chain.back()->lhs) : nullptr)
             chain.push_back(inner);
 
-        // a negated conjunction collects each side apart from `refis` and unions the two
-        RefinementContext lhsRefis;
-        computeRefinement(scope, location, chain.back()->lhs, sense ? refis : &lhsRefis, sense, eq, constraints);
-
+        std::vector<RefinementId> conditions{chain.back()->lhs};
         for (auto it = chain.rbegin(); it != chain.rend(); ++it)
-        {
-            RefinementContext rhsRefis;
-            computeRefinement(scope, location, (*it)->rhs, sense ? refis : &rhsRefis, sense, eq, constraints);
+            conditions.push_back((*it)->rhs);
 
-            if (sense)
-                continue;
+        if (!sense)
+            return refineFailedChain(scope, location, conditions, *refis, eq, constraints);
 
-            if (*it == conjunction)
-                unionRefinements(scope, location, lhsRefis, rhsRefis, *refis, constraints);
-            else
-            {
-                RefinementContext joined;
-                unionRefinements(scope, location, lhsRefis, rhsRefis, joined, constraints);
-                lhsRefis = std::move(joined);
-            }
-        }
+        for (RefinementId condition : conditions)
+            computeRefinement(scope, location, condition, refis, sense, eq, constraints);
     }
     else if (auto disjunction = get<Disjunction>(refinement))
     {
