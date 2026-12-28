@@ -1,8 +1,11 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/LuwonSyntax.h"
 
+#include "Luau/StringUtils.h"
+
 #include <string>
 #include <string.h>
+#include <unordered_set>
 
 namespace Luau
 {
@@ -29,6 +32,8 @@ LuwonConstructor luwonConstructorOf(const AstExprCall* call)
 {
     if (call->self)
         return LuwonConstructor::None;
+    if (call->fromDotPositional)
+        return LuwonConstructor::Bundle;
 
     const AstExprGlobal* global = call->func->as<AstExprGlobal>();
     if (global && global->name != kParseNameError)
@@ -111,6 +116,23 @@ namespace
 struct LuwonSyntaxChecker
 {
     std::vector<ParseError>& errors;
+    // Luwu Tags (rfcs/tags.md): the interned names of the tags declared so far. The parser reads a tag's name as a global.
+    std::unordered_set<const char*> tags;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the interned names of the enums, classes, and traits
+    // that `declare` statements declared so far. A path such as `Shape.Circle` starts with one of these names.
+    std::unordered_set<const char*> outers;
+
+    // Whether `expr` is a path such as `Shape.Circle` that starts at a declared enum, class, or trait
+    bool isNestedPath(const AstExpr* expr)
+    {
+        const AstExprIndexName* index = expr->as<AstExprIndexName>();
+        if (!index)
+            return false;
+        while (const AstExprIndexName* outer = index->expr->as<AstExprIndexName>())
+            index = outer;
+        const AstExprGlobal* global = index->expr->as<AstExprGlobal>();
+        return global && outers.count(global->name.value) > 0;
+    }
 
     void report(const Location& location, std::string message)
     {
@@ -119,13 +141,13 @@ struct LuwonSyntaxChecker
 
     void checkExpr(AstExpr* expr)
     {
-        if (expr->is<AstExprConstantNil>() || expr->is<AstExprConstantBool>() || expr->is<AstExprConstantNumber>() ||
-            expr->is<AstExprConstantString>() || expr->is<AstExprLocal>() || expr->is<AstExprError>())
+        // Luwu Integers (rfcs/integers.md): integer literals are data, and arithmetic on them is checked like a number's
+        bool constant = expr->is<AstExprConstantNil>() || expr->is<AstExprConstantBool>() || expr->is<AstExprConstantNumber>() ||
+                        expr->is<AstExprConstantInteger>() || expr->is<AstExprConstantString>();
+        if (constant || expr->is<AstExprLocal>() || expr->is<AstExprError>())
             return;
 
-        if (expr->is<AstExprConstantInteger>())
-            report(expr->location, "Luau's 'i' integer suffix isn't allowed in a data file");
-        else if (AstExprGlobal* global = expr->as<AstExprGlobal>())
+        if (AstExprGlobal* global = expr->as<AstExprGlobal>())
             checkGlobal(global);
         else if (AstExprGroup* group = expr->as<AstExprGroup>())
             checkExpr(group->expr);
@@ -163,7 +185,7 @@ struct LuwonSyntaxChecker
 
     void checkGlobal(AstExprGlobal* global)
     {
-        if (global->name == "None" || global->name == "none" || global->name == kParseNameError)
+        if (global->name == "None" || global->name == "none" || global->name == kParseNameError || tags.count(global->name.value))
             return;
 
         report(global->location, std::string("Unknown name '") + global->name.value + "': a data file can only use consts declared above");
@@ -186,7 +208,7 @@ struct LuwonSyntaxChecker
             return;
 
         LuwonConstructor constructor = luwonConstructorOf(call);
-        if (constructor == LuwonConstructor::None)
+        if (constructor == LuwonConstructor::None && (call->self || !isNestedPath(call->func)))
         {
             report(call->location, kOnlyConstructorsMessage);
             return;
@@ -220,7 +242,8 @@ struct LuwonSyntaxChecker
             return;
         }
 
-        checkExpr(index->expr);
+        if (!isNestedPath(index))
+            checkExpr(index->expr);
     }
 
     void checkUnary(AstExprUnary* unary)
@@ -288,8 +311,44 @@ struct LuwonSyntaxChecker
         checkExpr(ret->list.data[0]);
     }
 
+    // Luwu Tags (rfcs/tags.md): `tag Common` and `tag Score(count: number)` are data. Tag classes and tags
+    // that implement traits hold code. Those belong in a module.
+    void checkClass(AstStatClass* stat)
+    {
+        bool plainTag = stat->tagKind == AstTagKind::Bodyless || stat->tagKind == AstTagKind::OneValue;
+        if (!plainTag)
+        {
+            const char* kind = stat->tagKind == AstTagKind::Class ? "tag classes" : "classes";
+            const char* one = stat->tagKind == AstTagKind::Class ? "tag class" : "class";
+            report(
+                stat->location,
+                format("Data files can't define %s: define the %s in a module and pass the %s to Luwon.decode in 'options.classes'", kind, one, one)
+            );
+            return;
+        }
+
+        tags.insert(stat->name->name.value);
+        if (stat->implements.size > 0)
+            report(
+                stat->location,
+                format(
+                    "Data files can't implement traits: declare '%s' in a module and pass the tag to Luwon.decode in 'options.classes'",
+                    stat->declaredName()
+                )
+            );
+        AstClassPrimaryConstructor* constructor = stat->primaryConstructor;
+        for (size_t i = 0; constructor && i < constructor->argsDefaults.size; i++)
+        {
+            if (AstExpr* value = constructor->argsDefaults.data[i])
+                report(value->location, "Remove the default: a data file has to write the value of every tag");
+        }
+    }
+
     void checkStat(AstStat* stat)
     {
+        if (AstStatDeclareClass* declared = stat->as<AstStatDeclareClass>(); declared && declared->declareLocation)
+            outers.insert(declared->shape->name->name.value);
+
         // Types and declarations are only analysis, and the reader skips them
         // Luwu Declare Statements (rfcs/declare-statements.md): `declare class`, `class type` and their trait forms too
         bool typesOnly = stat->is<AstStatTypeAlias>() || stat->is<AstStatTypeFunction>() || stat->is<AstStatDeclareGlobal>() ||
@@ -309,8 +368,8 @@ struct LuwonSyntaxChecker
             report(stat->location, "Data files can't loop");
         else if (stat->is<AstStatFunction>() || stat->is<AstStatLocalFunction>())
             report(stat->location, "Data files can't define functions");
-        else if (stat->is<AstStatClass>())
-            report(stat->location, "Data files can't define classes: define the class in a module and pass it to Luwon.decode in 'options.classes'");
+        else if (AstStatClass* declared = stat->as<AstStatClass>())
+            checkClass(declared);
         else if (AstStatExpr* expr = stat->as<AstStatExpr>())
             checkStatExpr(expr);
         else
