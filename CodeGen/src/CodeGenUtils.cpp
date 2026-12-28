@@ -640,7 +640,7 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
 
             if (slot < inst->lclass->numberofobjectmembers && tsvalue(kv) == inst->lclass->offsettomember[slot])
             {
-                luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, slot);
+                luaR_checkobjectreadfast(L, kv, inst, cl, slot);
                 setobj2s(L, ra, luaR_lookupmemberatoffset(inst, slot));
                 return pc;
             }
@@ -654,7 +654,7 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
                     return pc;
                 }
                 const uint32_t offsetnum = uint32_t(nvalue(offset));
-                luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offsetnum);
+                luaR_checkobjectreadfast(L, kv, inst, cl, offsetnum);
                 setobj2s(L, ra, luaR_lookupmemberatoffset(inst, offsetnum));
                 patchCachedMemberSlot(pc - 2, offsetnum);
                 return pc;
@@ -864,7 +864,7 @@ const Instruction* executeNAMECALL(lua_State* L, const Instruction* pc, StkId ba
             offset = uint32_t(nvalue(found));
         }
 
-        luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offset);
+        luaR_checkobjectreadfast(L, kv, inst, cl, offset);
 
         // note: order of copies allows rb to alias ra+1 or ra
         setobj2s(L, ra + 1, rb);
@@ -1402,6 +1402,20 @@ const Instruction* executeTABLEBUNDLE(lua_State* L, const Instruction* pc, StkId
         VM_PROTECT(luaV_gettablebundle(L, rb, rc, int(aux), ra));
     }
 
+    return pc;
+}
+
+// Luwu try expressions: LOP_WRAPRESULT for native code (see FALLBACK_WRAPRESULT). Kept in step with
+// VM_CASE(LOP_WRAPRESULT) in lvmexecute.cpp.
+const Instruction* executeWRAPRESULT(lua_State* L, const Instruction* pc, StkId base, TValue* k)
+{
+    [[maybe_unused]] Closure* cl = clvalue(L->ci->func);
+    Instruction insn = *pc++;
+    StkId ra = VM_REG(LUAU_INSN_A(insn));
+
+    VM_PROTECT_PC(); // can raise, and allocates
+    luaR_wrapresult(L, ra, LUAU_INSN_B(insn));
+    VM_PROTECT(luaC_checkGC(L));
     return pc;
 }
 
