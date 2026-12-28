@@ -42,6 +42,8 @@ ArmChain chainOfMatch(Match* node)
     chain.matched = node->subject.value;
     chain.matchedLocal = node->subject.local;
 
+    // Luwu try expressions: a name that takes every value of a `try` doesn't take its errors
+    const bool takesAll = !node->subject.tried;
 
     for (const AstMatchArm& arm : node->arms)
     {
@@ -58,7 +60,7 @@ ArmChain chainOfMatch(Match* node)
         else if (arm.kind == AstMatchArm::Else || arm.catchAll)
         {
             chain.newArmAt = arm.keywordLocation.begin;
-            if (arm.kind == AstMatchArm::Else)
+            if (arm.kind == AstMatchArm::Else || !takesAll)
                 break;
             chain.catchAll = arm.keywordLocation;
         }
@@ -89,7 +91,9 @@ struct PatternComparer
     static std::string_view typeName(const AstPatternAlternative& alternative)
     {
         if (alternative.kind == AstPatternAlternative::Tag)
-            return std::string_view{alternative.tag.value};
+            return alternative.tagIsTypeof ? std::string_view{} : std::string_view{alternative.tag.value};
+        if (alternative.kind == AstPatternAlternative::Table)
+            return "table";
         if (alternative.kind != AstPatternAlternative::Value)
             return {};
 
@@ -114,10 +118,10 @@ struct PatternComparer
         if (!typeOfA.empty() && !typeOfB.empty())
             return typeOfA != typeOfB || (bothValues && !similar(unwrapGroup(a.operand), unwrapGroup(b.operand)));
 
-        // An object is never nil or a literal
+        // An object, a tag, or a bundle is never nil or a literal
         const auto isMade = [this](const AstPatternAlternative& alternative)
         {
-            if (alternative.kind == AstPatternAlternative::Trait)
+            if (alternative.kind == AstPatternAlternative::Trait || alternative.kind == AstPatternAlternative::Bundle)
                 return true;
             return alternative.kind == AstPatternAlternative::Class && objectTypeOf(alternative.operand) != nullptr;
         };
@@ -128,10 +132,25 @@ struct PatternComparer
         return (isPlain(a, typeOfA) && isMade(b)) || (isPlain(b, typeOfB) && isMade(a));
     }
 
-    bool takes(const AstPatternAlternative& a, const AstPatternAlternative& b) const
+    // `takes` without what the alternatives test inside the value
+    bool takesOuter(const AstPatternAlternative& a, const AstPatternAlternative& b) const
     {
         if (a.kind == AstPatternAlternative::Tag)
-            return typeName(b) == a.tag.value;
+        {
+            const bool sameTag = b.kind == AstPatternAlternative::Tag && a.tag == b.tag && a.tagIsTypeof == b.tagIsTypeof;
+            return sameTag || (!a.tagIsTypeof && typeName(b) == a.tag.value);
+        }
+        if (a.kind == AstPatternAlternative::Bundle)
+        {
+            if (b.kind != AstPatternAlternative::Bundle)
+                return false;
+            const size_t sizeOfA = a.fields ? a.fields->fields.size : 0;
+            const size_t sizeOfB = b.fields ? b.fields->fields.size : 0;
+            return a.openEnded ? sizeOfB >= sizeOfA : !b.openEnded && sizeOfB == sizeOfA;
+        }
+        if (a.kind == AstPatternAlternative::Table)
+            return b.kind == AstPatternAlternative::Table;
+
         if (!a.operand || !b.operand)
             return false;
         if (a.kind == AstPatternAlternative::Value)
@@ -145,6 +164,55 @@ struct PatternComparer
         const ExternType* objectOfA = objectTypeOf(a.operand);
         const ExternType* objectOfB = objectTypeOf(b.operand);
         return objectOfA && objectOfB && isSubclass(objectOfB, objectOfA);
+    }
+
+    // Whether both read the same key, position, or element of the value
+    static bool sameKey(const AstDestructureField& a, const AstDestructureField& b)
+    {
+        if (a.keyExpr || b.keyExpr)
+            return a.keyExpr && b.keyExpr && a.keyIsPosition == b.keyIsPosition && similar(a.keyExpr, b.keyExpr);
+        return a.key == b.key;
+    }
+
+    // Whether whatever `b` tests inside the value passes the tests `a` makes there
+    bool takesInside(const AstDestructurePattern* a, const AstDestructurePattern* b) const
+    {
+        if (!a)
+            return true;
+
+        for (size_t i = 0; i < a->fields.size; ++i)
+        {
+            const AstDestructureField& read = a->fields.data[i];
+            // `Cat(name)` takes every `Cat`, whatever its name is
+            if (!read.target.test && !read.target.location)
+                continue;
+            if (!read.target.test || !b || a->positional != b->positional)
+                return false;
+
+            const auto passes = [&](const AstDestructureField& other)
+            {
+                return other.target.test && takes(read.target.test, other.target.test);
+            };
+
+            bool found = false;
+            if (a->positional)
+            {
+                found = i < b->fields.size && passes(b->fields.data[i]);
+            }
+            else
+            {
+                for (const AstDestructureField& other : b->fields)
+                    found = found || (sameKey(read, other) && passes(other));
+            }
+            if (!found)
+                return false;
+        }
+        return true;
+    }
+
+    bool takes(const AstPatternAlternative& a, const AstPatternAlternative& b) const
+    {
+        return takesOuter(a, b) && takesInside(a.fields, b.fields);
     }
 
     bool takes(const AstExprMatchPattern* a, const AstPatternAlternative& b) const
@@ -366,6 +434,10 @@ private:
 
 bool ArmChainVisitor::visit(AstExprMatch* node)
 {
+    // Luwu ok operators: `x ? case ...` tests what `x` holds when it isn't ok, and gives an ok value back
+    if (node->okPosition)
+        return true;
+
     ArmChain chain = chainOfMatch(node);
     chain.expr = node;
     visitChain(chain);
