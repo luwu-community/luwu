@@ -720,4 +720,44 @@ TEST_CASE_FIXTURE(DataFlowGraphFixture, "dfg_captured_local_is_assigned_a_functi
     CHECK(f2phi->operands.at(0) == f3);
 }
 
+TEST_CASE_FIXTURE(DataFlowGraphFixture, "a_branch_keeps_the_properties_of_its_locals_to_itself")
+{
+    dfg(R"(
+        local c = 0
+
+        if c == 1 then
+            local t = {}
+            print(t.x)
+        elseif c == 2 then
+            for _, t in {} do
+                print(t.x)
+            end
+        else
+            do
+                local t = { x = 1 }
+                print(t.x)
+            end
+        end
+    )");
+
+    CHECK(graph->countModulePropertyOwners() == 0);
+}
+
+TEST_CASE_FIXTURE(DataFlowGraphFixture, "a_branch_passes_on_the_properties_of_an_outer_local")
+{
+    dfg(R"(
+        local t = {}
+
+        if t then
+            t.x = 1
+        end
+
+        print(t.x)
+    )");
+
+    CHECK(graph->countModulePropertyOwners() == 1);
+    // The read after the branch sees the assignment
+    CHECK(getDef<AstExprIndexName, 1>() == getDef<AstExprIndexName, 2>());
+}
+
 TEST_SUITE_END();
