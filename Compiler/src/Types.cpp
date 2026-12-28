@@ -80,6 +80,39 @@ static bool isResultLibraryType(AstName name)
     return name == "Option" || name == "Some" || name == "Result" || name == "Ok" || name == "Err" || name == "Error";
 }
 
+// getType gives a type nested deeper than this type any. The parser limits how deep one type nests, but each alias in a
+// chain adds more levels, and a long chain would overflow the native stack.
+static constexpr unsigned kMaxTypeDepth = 1000;
+
+// The aliases that getType has reached from one annotation.
+struct SeenAliases
+{
+    // Each alias's type. An alias has type any until it's resolved, to end the search when it names itself.
+    // Finished aliases stay here, unlike upstream: resolving A twice for `type B = A | A` would make a chain of such
+    // aliases take exponential time.
+    DenseHashMap<AstName, LuauBytecodeType> types{AstName()};
+    unsigned depth = 0;
+};
+
+struct TypeDepthScope
+{
+    explicit TypeDepthScope(SeenAliases& seenAliases)
+        : seenAliases(seenAliases)
+    {
+        seenAliases.depth++;
+    }
+
+    ~TypeDepthScope()
+    {
+        seenAliases.depth--;
+    }
+
+    TypeDepthScope(const TypeDepthScope&) = delete;
+    TypeDepthScope& operator=(const TypeDepthScope&) = delete;
+
+    SeenAliases& seenAliases;
+};
+
 static LuauBytecodeType getType(
     const AstType* ty,
     const AstArray<AstGenericType*>& generics,
@@ -87,11 +120,16 @@ static LuauBytecodeType getType(
     const char* hostVectorType,
     const DenseHashMap<AstName, uint8_t>& userdataTypes,
     BytecodeBuilder& bytecode,
-    DenseHashSet<AstName>& seenAliases,
-    const DenseHashMap<AstName, LuauBytecodeType>& nominalTypes,
+    SeenAliases& seenAliases,
+    const DenseHashSet<AstName>& nominalTypes,
     const DenseHashSet<AstName>& classGenerics
 )
 {
+    TypeDepthScope depthScope(seenAliases);
+
+    if (seenAliases.depth > kMaxTypeDepth)
+        return LBC_TYPE_ANY;
+
     if (const AstTypeReference* ref = ty->as<AstTypeReference>())
     {
         // Luwu Integers (rfcs/integers.md): the integer library's mode types, `integer.u8` and `integer.dynamic`
@@ -113,16 +151,14 @@ static LuauBytecodeType getType(
 
         if (AstStatTypeAlias* const* alias = typeAliases.find(ref->name); alias && *alias)
         {
-            if (seenAliases.contains((*alias)->name))
-            {
-                seenAliases.clear();
-                return LBC_TYPE_ANY;
-            }
-            else
-            {
-                seenAliases.insert(ref->name);
-                return getType((*alias)->type, (*alias)->generics, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics);
-            }
+            if (const LuauBytecodeType* seen = seenAliases.types.find(ref->name))
+                return *seen;
+
+            seenAliases.types[ref->name] = LBC_TYPE_ANY;
+            LuauBytecodeType type =
+                getType((*alias)->type, (*alias)->generics, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics);
+            seenAliases.types[ref->name] = type;
+            return type;
         }
 
         // Luwu Classes (rfcs/classes): a generic of the enclosing class (`T` in `class List<T>`) is as
@@ -258,7 +294,7 @@ static std::string getFunctionType(
         }
         else
         {
-            DenseHashSet<AstName> seenAliases{AstName()};
+            SeenAliases seenAliases;
             ty = arg->annotation
                      ? getType(arg->annotation, func->generics, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics)
                      : LBC_TYPE_ANY;
@@ -429,7 +465,7 @@ struct TypeMapper
 
         resolvedExprs[expr] = ty;
 
-        DenseHashSet<AstName> seenAliases{AstName()};
+        SeenAliases seenAliases;
         LuauBytecodeType bty = getType(ty, {}, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics);
         exprTypes[expr] = bty;
         return bty;
@@ -441,7 +477,7 @@ struct TypeMapper
 
         resolvedLocals[local] = ty;
 
-        DenseHashSet<AstName> seenAliases{AstName()};
+        SeenAliases seenAliases;
         LuauBytecodeType bty = getType(ty, {}, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics);
 
         if (bty != LBC_TYPE_ANY)
