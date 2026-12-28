@@ -20,6 +20,7 @@ using namespace Luau;
 LUAU_FASTFLAG(DebugLuwuLuauClassCompat)
 LUAU_FASTFLAG(LuauHigherOrderGenericInference)
 LUAU_FASTFLAG(LuauSubtypingMissingPropertiesAsNil)
+LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(DebugLuwuTags)
@@ -800,10 +801,42 @@ end
 
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ("Point", toString(requireTypeAtPosition({7, 18})));
-    CHECK_EQ(
-        std::string("((object & ~Point) | None | boolean | buffer | class | function | integer | number | string | table | thread | ") + (FFlag::LuwuTraits ? "trait | " : "") + "userdata | vector)?",
-        toString(requireTypeAtPosition({9, 18}))
-    );
+    CHECK_EQ("~Point", toString(requireTypeAtPosition({9, 18})));
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "isinstance_chain_on_unknown_leaves_out_each_class")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+class Point
+    public x
+end
+
+class Line
+    public length
+end
+
+class Circle
+    public radius
+end
+
+local function f(v: unknown)
+    if class.isinstance(v, Point) then
+        return
+    elseif class.isinstance(v, Line) then
+        return
+    elseif class.isinstance(v, Circle) then
+        local s = v
+    else
+        local s = v
+    end
+end
+)");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Circle", toString(requireTypeAtPosition({19, 18})));
+    CHECK_EQ("~Circle & ~Line & ~Point", toString(requireTypeAtPosition({21, 18})));
 }
 
 TEST_CASE_FIXTURE(ClassesFixture, "isinstance_refines_union_value")
@@ -13798,6 +13831,22 @@ end
     const FunctionType* read = get<FunctionType>(requireType("read"));
     REQUIRE(read);
     CHECK_EQ("string?, number | string, {string}, number", toString(read->retTypes));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_declared_type_named_after_a_builtin_is_told_apart_from_it")
+{
+    ScopedFastFlag sff{FFlag::LuwuClasses, true};
+
+    CheckResult result = check(R"(
+        --!strict
+        class string end
+        const a: string = "x"
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    const std::string message = toString(result.errors[0]);
+    CHECK_MESSAGE(message.find("the 'string' defined on line 3") != std::string::npos, message);
+    CHECK_MESSAGE(message.find("the builtin 'string'") != std::string::npos, message);
 }
 
 TEST_SUITE_END();
