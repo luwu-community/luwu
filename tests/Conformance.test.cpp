@@ -4,6 +4,7 @@
 #include "lua.h"
 #include "lapix.h"
 #include "lobject.h"
+#include "lstate.h"
 #include "lualib.h"
 #include "luacode.h"
 #include "luacodegen.h"
@@ -5396,6 +5397,33 @@ TEST_CASE("CallStackInlining")
     }
 
     runtimeInlining = wasEnabled;
+}
+
+// Sets up the frame that a tail call leaves behind
+static int markTailCall(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    Proto* p = clvalue(L->base)->l.p;
+
+    CallInfo* ci = L->ci - 1;
+    ci->tailp = p;
+    ci->tailsavedpc = p->code + 1;
+    ci->flags |= LUA_CALLINFO_TAIL;
+    return 0;
+}
+
+TEST_CASE("TailCallShadowFrame")
+{
+    // the script counts levels, and -O2 would inline some of them
+    luwu_CompileOptions copts = defaultOptions();
+    copts.optimizationLevel = 1;
+
+    auto setup = [](lua_State* L)
+    {
+        lua_pushcfunction(L, markTailCall, "marktailcall");
+        lua_setglobal(L, "marktailcall");
+    };
+    runConformance("tail_call_shadow_frame.luau", setup, nullptr, nullptr, &copts);
 }
 
 TEST_CASE("ClassesFixesVm")

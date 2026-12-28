@@ -1046,9 +1046,9 @@ static int loadsafe(
                         range.site = int(readVarInt(data, size, offset)) - 1;
                         LUAU_ASSERT(range.site < int(sitecount));
                     }
-
-                    L->global->hasinlinedcode = true;
                 }
+
+                L->global->hasinlinedcode = true;
             }
         }
 

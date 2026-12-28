@@ -474,7 +474,7 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
     StackFrame frame;
     for (bool found = luaG_getframe(L1, level, &frame); found; found = luaG_callerframe(L1, &frame))
     {
-        luaG_getframeinfo(L1, &frame, "sln", &ar);
+        luaG_getframeinfo(L1, &frame, "slnt", &ar);
 
         if (strcmp(ar.what, "C") == 0)
             continue;
@@ -501,6 +501,9 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
         }
 
         luaL_addchar(&buf, '\n');
+
+        if (ar.istailcall)
+            luaL_addstring(&buf, "(...tail calls...)\n");
     }
 
     luaL_pushresult(&buf);

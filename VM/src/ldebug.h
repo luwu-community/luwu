@@ -38,12 +38,14 @@ LUAI_FUNC bool luaG_onbreak(lua_State* L);
 
 LUAI_FUNC int luaG_getline(Proto* p, int pc);
 
-// One level of the call stack as Lua code sees it. A function inlined at runtime has a level but shares its caller's CallInfo.
+// Luwu shadow frames: one level of the call stack as Lua code sees it. A function that was inlined into its caller or replaced by a
+// tail call has a level but no CallInfo.
 typedef struct StackFrame
 {
     CallInfo* ci;
-    int site;       // index in the proto's inlinesites, or -1 when the frame is the function that ci called
+    int site;       // index in the proto's inlinesites, or -1 when the function wasn't inlined
     int calleesite; // the site of the inlined call this frame is waiting on, or -1
+    bool elided;    // the function that a tail call replaced with the one ci runs (ci->tailp)
 } StackFrame;
 
 LUAI_FUNC bool luaG_getframe(lua_State* L, int level, StackFrame* frame);

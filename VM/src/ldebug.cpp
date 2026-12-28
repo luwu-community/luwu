@@ -60,7 +60,7 @@ static int getownprotocount(Proto* p)
 }
 
 // Returns the site whose code is at pc, or -1 when it wasn't inlined.
-static int getinlinesite(Proto* p, int pc)
+static int getinlinesite(const Proto* p, int pc)
 {
     int lo = 0;
     int hi = p->sizeinlineranges;
@@ -87,6 +87,7 @@ static StackFrame getinnermostframe(lua_State* L, CallInfo* ci)
     frame.ci = ci;
     frame.site = p && p->sizeinlineranges ? getinlinesite(p, currentpc(L, ci)) : -1;
     frame.calleesite = -1;
+    frame.elided = false;
     return frame;
 }
 
@@ -99,6 +100,14 @@ bool luaG_callerframe(lua_State* L, StackFrame* frame)
         return true;
     }
 
+    // a tail call replaced the function that called this one
+    if (!frame->elided && (frame->ci->flags & LUA_CALLINFO_TAIL) && frame->ci->tailp)
+    {
+        frame->calleesite = -1;
+        frame->elided = true;
+        return true;
+    }
+
     if (frame->ci - 1 <= L->base_ci)
         return false;
 
@@ -108,17 +117,8 @@ bool luaG_callerframe(lua_State* L, StackFrame* frame)
 
 bool luaG_getframe(lua_State* L, int level, StackFrame* frame)
 {
-    if (level < 0 || L->ci == L->base_ci)
+    if (level < 0 || L->ci <= L->base_ci)
         return false;
-
-    if (!L->global->hasinlinedcode)
-    {
-        if (level >= L->ci - L->base_ci)
-            return false;
-
-        *frame = getinnermostframe(L, L->ci - level);
-        return true;
-    }
 
     *frame = getinnermostframe(L, L->ci);
 
@@ -131,15 +131,36 @@ bool luaG_getframe(lua_State* L, int level, StackFrame* frame)
     return true;
 }
 
-// the function a frame runs, or NULL for a C function
+// Returns the CallInfo of the function at `level`, or NULL past the end of the stack and for a shadow frame. A shadow frame has no
+// registers to read: other code can reuse them before the function returns.
+static CallInfo* getframeci(lua_State* L, int level)
+{
+    StackFrame frame;
+    if (!luaG_getframe(L, level, &frame) || frame.site != -1 || frame.elided)
+        return NULL;
+
+    return frame.ci;
+}
+
+// Returns the function a frame runs, or NULL for a C function.
 static Proto* getframeproto(const StackFrame* frame)
 {
+    if (frame->elided)
+        return frame->ci->tailp;
+
     Proto* p = getluaproto(frame->ci);
     return frame->site == -1 ? p : p->inlinesites[frame->site].p;
 }
 
 static int getframeline(lua_State* L, const StackFrame* frame)
 {
+    if (frame->elided)
+    {
+        Proto* p = frame->ci->tailp;
+        const Instruction* savedpc = frame->ci->tailsavedpc;
+        return savedpc ? luaG_getline(p, pcRel(savedpc, p)) : p->linedefined;
+    }
+
     if (frame->calleesite != -1)
         return getluaproto(frame->ci)->inlinesites[frame->calleesite].callline;
 
@@ -148,12 +169,10 @@ static int getframeline(lua_State* L, const StackFrame* frame)
 
 int lua_getargument(lua_State* L, int level, int n)
 {
-    StackFrame frame;
-    // the registers of an inlined function can be reused before it returns
-    if (!luaG_getframe(L, level, &frame) || frame.site != -1)
+    CallInfo* ci = getframeci(L, level);
+    if (!ci)
         return 0;
 
-    CallInfo* ci = frame.ci;
     // changing tables in native functions externally may invalidate safety contracts wrt table state (metatable/size/readonly)
     if (ci->flags & LUA_CALLINFO_NATIVE)
         return 0;
@@ -182,11 +201,10 @@ int lua_getargument(lua_State* L, int level, int n)
 
 const char* lua_getlocal(lua_State* L, int level, int n)
 {
-    StackFrame frame;
-    if (!luaG_getframe(L, level, &frame) || frame.site != -1)
+    CallInfo* ci = getframeci(L, level);
+    if (!ci)
         return NULL;
 
-    CallInfo* ci = frame.ci;
     // changing tables in native functions externally may invalidate safety contracts wrt table state (metatable/size/readonly)
     if (ci->flags & LUA_CALLINFO_NATIVE)
         return NULL;
@@ -206,11 +224,10 @@ const char* lua_setlocal(lua_State* L, int level, int n)
 {
     api_check(L, L->top - L->base >= 1);
 
-    StackFrame frame;
-    if (!luaG_getframe(L, level, &frame) || frame.site != -1)
+    CallInfo* ci = getframeci(L, level);
+    if (!ci)
         return NULL;
 
-    CallInfo* ci = frame.ci;
     // changing registers in native functions externally may invalidate safety contracts wrt register type tags
     if (ci->flags & LUA_CALLINFO_NATIVE)
         return NULL;
@@ -224,19 +241,21 @@ const char* lua_setlocal(lua_State* L, int level, int n)
     return name;
 }
 
-// `frame` is NULL when f isn't running
-static Closure* auxgetinfo(lua_State* L, const char* what, lua_Debug* ar, Closure* f, const StackFrame* frame)
+// Pass a NULL `frame` for a function that isn't running, or a NULL `f` for a shadow frame. Returns whether `what` asks for the function itself.
+static bool auxgetinfo(lua_State* L, const char* what, lua_Debug* ar, Closure* f, const StackFrame* frame)
 {
-    bool inlined = frame && frame->site != -1;
-    Proto* p = frame ? getframeproto(frame) : (f->isC ? NULL : f->l.p);
-    Closure* cl = NULL;
+    LUAU_ASSERT(f || frame);
+
+    const bool isC = f && f->isC;
+    Proto* p = frame ? getframeproto(frame) : (isC ? NULL : f->l.p);
+    bool wantsfunction = false;
     for (; *what; what++)
     {
         switch (*what)
         {
         case 's':
         {
-            if (f->isC)
+            if (isC)
             {
                 ar->source = "=[C]";
                 ar->what = "C";
@@ -255,7 +274,7 @@ static Closure* auxgetinfo(lua_State* L, const char* what, lua_Debug* ar, Closur
         }
         case 'l':
         {
-            if (f->isC)
+            if (isC)
                 ar->currentline = -1;
             else
                 ar->currentline = frame ? getframeline(L, frame) : p->linedefined;
@@ -264,12 +283,12 @@ static Closure* auxgetinfo(lua_State* L, const char* what, lua_Debug* ar, Closur
         }
         case 'u':
         {
-            ar->nupvals = inlined ? p->nups : f->nupvalues;
+            ar->nupvals = f ? f->nupvalues : p->nups;
             break;
         }
         case 'a':
         {
-            if (f->isC)
+            if (isC)
             {
                 ar->isvararg = 1;
                 ar->nparams = 0;
@@ -283,21 +302,31 @@ static Closure* auxgetinfo(lua_State* L, const char* what, lua_Debug* ar, Closur
         }
         case 'n':
         {
-            if (inlined)
-                ar->name = p->debugname ? getstr(p->debugname) : NULL;
-            else
+            if (f)
                 ar->name = getfuncname(f);
+            else
+                ar->name = p->debugname ? getstr(p->debugname) : NULL;
+            break;
+        }
+        case 't':
+        {
+            ar->istailcall = f && frame && (frame->ci->flags & LUA_CALLINFO_TAIL) != 0;
+            break;
+        }
+        case 'e':
+        {
+            ar->iselided = frame && frame->elided;
             break;
         }
         case 'f':
         {
-            cl = f;
+            wantsfunction = true;
             break;
         }
         default:;
         }
     }
-    return cl;
+    return wantsfunction;
 }
 
 void lua_callhook(lua_State* L, lua_Hook hook, void* userdata)
@@ -310,15 +339,9 @@ void lua_callhook(lua_State* L, lua_Hook hook, void* userdata)
 
 int lua_stackdepth(lua_State* L)
 {
-    if (!L->global->hasinlinedcode)
-        return int(L->ci - L->base_ci);
-
     StackFrame frame;
-    if (!luaG_getframe(L, 0, &frame))
-        return 0;
-
-    int depth = 1;
-    while (luaG_callerframe(L, &frame))
+    int depth = 0;
+    for (bool found = luaG_getframe(L, 0, &frame); found; found = luaG_callerframe(L, &frame))
         depth++;
 
     return depth;
@@ -336,7 +359,11 @@ static void neverinline(Proto* p)
 
 void luaG_getframeinfo(lua_State* L, const StackFrame* frame, const char* what, lua_Debug* ar)
 {
-    if (Closure* f = auxgetinfo(L, what, ar, ci_func(frame->ci), frame))
+    LUAU_ASSERT(ttisfunction(frame->ci->func));
+    const bool isshadow = frame->site != -1 || frame->elided;
+    Closure* f = isshadow ? NULL : clvalue(frame->ci->func);
+
+    if (auxgetinfo(L, what, ar, f, frame))
     {
         luaC_threadbarrier(L);
 
@@ -344,12 +371,15 @@ void luaG_getframeinfo(lua_State* L, const StackFrame* frame, const char* what, 
         if (Proto* p = getframeproto(frame))
             neverinline(p);
 
-        // the closure of an inlined function isn't kept: f is the function it was inlined into
-        if (frame->site != -1)
-            setnilvalue(L->top);
-        else
+        // the closure of a shadow frame isn't kept
+        if (f)
+        {
             setclvalue(L, L->top, f);
-
+        }
+        else
+        {
+            setnilvalue(L->top);
+        }
         incr_top(L);
     }
 }
@@ -362,7 +392,6 @@ int lua_getinfo(lua_State* L, int level, const char* what, lua_Debug* ar)
         if (!luaG_getframe(L, level, &frame))
             return 0;
 
-        LUAU_ASSERT(ttisfunction(frame.ci->func));
         luaG_getframeinfo(L, &frame, what, ar);
         return 1;
     }
@@ -377,11 +406,13 @@ int lua_getinfo(lua_State* L, int level, const char* what, lua_Debug* ar)
     if (!ttisfunction(func))
         return 0;
 
-    // auxgetinfo fills ar and optionally requests to put closure on stack
-    if (Closure* fcl = auxgetinfo(L, what, ar, clvalue(func), NULL))
+    Closure* f = clvalue(func);
+
+    // auxgetinfo fills ar and tells whether to put the closure on the stack
+    if (auxgetinfo(L, what, ar, f, NULL))
     {
         luaC_threadbarrier(L);
-        setclvalue(L, L->top, fcl);
+        setclvalue(L, L->top, f);
         incr_top(L);
     }
 
@@ -759,7 +790,7 @@ int luaG_getline(Proto* p, int pc)
 int luaG_isnative(lua_State* L, int level)
 {
     StackFrame frame;
-    if (!luaG_getframe(L, level, &frame))
+    if (!luaG_getframe(L, level, &frame) || frame.elided)
         return 0;
 
     return (frame.ci->flags & LUA_CALLINFO_NATIVE) != 0 ? 1 : 0;
@@ -771,7 +802,8 @@ int luaG_hasnative(lua_State* L, int level)
     if (!luaG_getframe(L, level, &frame))
         return 0;
 
-    Proto* proto = getluaproto(frame.ci);
+    // an inlined function runs as part of the function that ci called
+    Proto* proto = frame.elided ? frame.ci->tailp : getluaproto(frame.ci);
     if (proto == nullptr)
         return 0;
 
@@ -994,8 +1026,12 @@ const char* lua_debugtrace(lua_State* L)
     size_t offset = 0;
 
     lua_Debug ar;
-    for (int level = 0; lua_getinfo(L, level, "sln", &ar); ++level)
+    StackFrame frame;
+    bool found = luaG_getframe(L, 0, &frame);
+    for (int level = 0; found; ++level)
     {
+        luaG_getframeinfo(L, &frame, "slnt", &ar);
+
         if (ar.source)
             offset = append(buf, sizeof(buf), offset, ar.short_src);
 
@@ -1015,6 +1051,11 @@ const char* lua_debugtrace(lua_State* L)
 
         offset = append(buf, sizeof(buf), offset, "\n");
 
+        if (ar.istailcall)
+            offset = append(buf, sizeof(buf), offset, "(...tail calls...)\n");
+
+        found = luaG_callerframe(L, &frame);
+
         if (depth > limit1 + limit2 && level == limit1 - 1)
         {
             char skip[32];
@@ -1022,7 +1063,8 @@ const char* lua_debugtrace(lua_State* L)
 
             offset = append(buf, sizeof(buf), offset, skip);
 
-            level = depth - limit2 - 1;
+            for (; level < depth - limit2 - 1; ++level)
+                found = luaG_callerframe(L, &frame);
         }
     }
 
