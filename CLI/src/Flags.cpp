@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Common.h"
 #include "Luau/ExperimentalFlags.h"
+#include "Luau/FlagPresets.h"
 
 #include <string>
 #include <string_view>
@@ -103,6 +104,9 @@ void setLuauFlags(const char* list)
                 setLuauFlags(true);
             else if (element == "false" || element == "False")
                 setLuauFlags(false);
+            // Luwu: a preset's name turns on its flags, like luau_setfflagpreset
+            else if (Luau::FlagPreset preset; Luau::flagPresetFromName(std::string(element).c_str(), preset))
+                Luau::setFlagPreset(preset);
             else
                 setLuauFlag(element, true);
         }
