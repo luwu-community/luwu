@@ -2342,6 +2342,10 @@ void Normalizer::intersectExternTypes(NormalizedExternType& heres, const Normali
                 both = hereTy;
             else if (isSubclass(thereTy, hereTy))
                 both = thereTy;
+            else if (std::optional<TypeId> variant = variantFromTemplate(hereTy, thereTy))
+                both = *variant;
+            else if (std::optional<TypeId> variant = variantFromTemplate(thereTy, hereTy))
+                both = *variant;
             // Luwu Traits (rfcs/classes/traits.md): a class can implement two unrelated traits
             else if (isTraitLike(get<ExternType>(hereTy)) && isTraitLike(get<ExternType>(thereTy)))
                 both = intersectTraits(hereTy, thereTy);
@@ -2368,6 +2372,26 @@ void Normalizer::intersectExternTypes(NormalizedExternType& heres, const Normali
     }
 
     heres = std::move(result);
+}
+
+std::optional<TypeId> Normalizer::variantFromTemplate(TypeId enumTy, TypeId variantTemplate)
+{
+    const ExternType* generic = get<ExternType>(follow(variantTemplate));
+    if (!generic || !generic->isGenericTemplate())
+        return std::nullopt;
+
+    for (TypeId variant : enumVariants(NotNull{arena}, enumTy))
+    {
+        variant = follow(variant);
+        const ExternType* variantType = get<ExternType>(variant);
+        if (variantType && variantType->genericTemplate && follow(*variantType->genericTemplate) == follow(variantTemplate))
+            return variant;
+
+        // a variant can be an enum with variants inside it
+        if (std::optional<TypeId> inner = variantFromTemplate(variant, variantTemplate))
+            return inner;
+    }
+    return std::nullopt;
 }
 
 TypeId Normalizer::intersectTraits(TypeId here, TypeId there)
