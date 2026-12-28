@@ -5502,17 +5502,20 @@ TEST_CASE("TryExpressions")
         CAPTURE(level);
         luwu_CompileOptions copts = defaultOptions();
         copts.optimizationLevel = level;
-        runConformance(
-            "debug_rescue.luwu",
-            [](lua_State* L)
-            {
-                lua_pushcfunction(L, resumeerror, "resumeerror");
-                lua_setglobal(L, "resumeerror");
-            },
-            nullptr,
-            nullptr,
-            &copts
-        );
+        for (const char* name : {"debug_rescue.luwu", "rawpcall.luwu"})
+        {
+            runConformance(
+                name,
+                [](lua_State* L)
+                {
+                    lua_pushcfunction(L, resumeerror, "resumeerror");
+                    lua_setglobal(L, "resumeerror");
+                },
+                nullptr,
+                nullptr,
+                &copts
+            );
+        }
     }
     runConformance("try_variants.luwu", setcatchbugs);
     runConformance("try_inlined.luwu", setcatchbugs);
@@ -6182,6 +6185,18 @@ end
             }
         );
         CHECK(err == "open the result library (luaopen_result) before building an Ok, Err or Some");
+
+        err = classesCApiProtected(
+            bare,
+            [](lua_State* L)
+            {
+                luaopen_debug(L);
+                lua_getfield(L, -1, "rescue");
+                lua_pushvalue(L, -1);
+                lua_call(L, 1, 1);
+            }
+        );
+        CHECK(err == "open the result library (luaopen_result) before calling debug.rescue");
 
         lua_pushnumber(bare, 1);
         CHECK(lua_isresultok(bare, -1) == 0);

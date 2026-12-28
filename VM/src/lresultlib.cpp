@@ -3032,6 +3032,45 @@ static void addvariant(lua_State* L, LuauClass* enumdef, LuwuBuiltinClass kind, 
     addnested(L, enumdef, name);
 }
 
+// Luwu try expressions: `rawpcall(f, ...)` catches what debug.rescue does. It returns `true` and the results, or `false`,
+// the error and its traceback.
+static int rawpcally(lua_State* L)
+{
+    luaL_checkany(L, 1);
+
+    luaE_setcatcher(L->ci, LUWU_CATCHER_RAWPCALL);
+    return luaL_pcallyieldable(L, lua_gettop(L) - 1, LUA_MULTRET, 0);
+}
+
+static int rawpcallcont(lua_State* L, int status)
+{
+    lua_rawcheckstack(L, 2);
+    if (status == LUA_OK)
+    {
+        lua_pushboolean(L, true);
+        lua_insert(L, 1);
+        return lua_gettop(L);
+    }
+
+    // the protected call made an `Err`, unless there was no room for one
+    if (status == LUA_ERRRUN)
+    {
+        LuauObject* err = objectvalue(L->top - 1);
+        luaR_writeerrorigin(L, err);
+        const TValue* members = luaR_members(err);
+        setobj2s(L, L->top - 1, &members[kPayload]);
+        luaA_pushvalue(L, &members[kErrTraceback]);
+    }
+    else
+    {
+        lua_pushliteral(L, "");
+    }
+
+    lua_pushboolean(L, false);
+    lua_insert(L, -3);
+    return 3;
+}
+
 int luaopen_result(lua_State* L)
 {
     addclass(L, LUWU_BUILTIN_SOME, "Some", "some", kSomeMembers, payloadinit);
@@ -3100,6 +3139,8 @@ int luaopen_result(lua_State* L)
     lua_setglobal(L, "unreachable");
     lua_pushcfunction(L, luaR_todo, "todo");
     lua_setglobal(L, "todo");
+    lua_pushcclosurek(L, rawpcally, "rawpcall", 0, rawpcallcont);
+    lua_setglobal(L, "rawpcall");
 
     setnonemetatable(L);
     return 0;

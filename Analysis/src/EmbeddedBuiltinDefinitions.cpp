@@ -991,6 +991,10 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
         );
     result += debugSrc;
 
+    // Luwu try expressions: the results of the function when the first value is true, else the error and its traceback
+    if (resultLibraryEnabled())
+        result += "declare function rawpcall<A...>(f: (A...) -> ...unknown, ...: A...): (boolean, ...unknown)\n";
+
     return result;
 }
 
