@@ -471,14 +471,28 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
         luaL_addstring(&buf, "\n");
     }
 
-    // Luwu try expressions: a coroutine that died from an error raised again shows where the error was first raised
     char saved[4096];
-    size_t firstraise = level == 0 ? luaG_firstraisetrace(L1, saved, sizeof(saved)) : 0;
-    luaL_addlstring(&buf, saved, firstraise);
+    const LuauObject* err = NULL;
+    CallInfo* raising = NULL;
 
     lua_Debug ar;
-    for (int i = level; firstraise == 0 && lua_getinfo(L1, i, "sln", &ar); ++i)
+    for (int i = level; lua_getinfo(L1, i, "sln", &ar); ++i)
     {
+        // Luwu try expressions: the frames of the first raise replace the ones that raise the error again
+        const LuauObject* again = err ? NULL : luaG_errraisedagain(L1, L1->ci - i);
+        if (again)
+        {
+            err = again;
+            raising = L1->ci - i;
+            luaL_addlstring(&buf, saved, luaG_firstraisetrace(err, saved, sizeof(saved), 0));
+            if (!luaR_raisedbytry(raising))
+                break;
+
+            // the callers of the function that has the `try` aren't in the saved frames but are still on the stack
+            ++i;
+            continue;
+        }
+
         if (strcmp(ar.what, "C") == 0)
             continue;
 
@@ -507,7 +521,7 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
     }
 
     // Luwu try expressions: then each `try` that the error passed
-    luaL_addlstring(&buf, saved, luaG_passedtriestrace(L1, saved, sizeof(saved), 0));
+    luaL_addlstring(&buf, saved, luaG_passedtriestrace(L1, err, raising, saved, sizeof(saved), 0));
 
     luaL_pushresult(&buf);
 }
