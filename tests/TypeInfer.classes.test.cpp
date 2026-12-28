@@ -3139,6 +3139,18 @@ local either = first(Dog(true))
     CHECK_EQ(toString(requireType("either")), "boolean | string");
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): code that reads a `never` can't run. Its positions aren't reported.
+TEST_CASE_FIXTURE(ClassesFixture, "positions_of_never")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}};
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+local function f(nothing: never)
+    const .(first) = nothing
+    return first, nothing.1
+end
+    )"));
+}
+
 // Luwu Destructuring (rfcs/destructuring.md): `x.1` reads a position, and only objects have positions
 TEST_CASE_FIXTURE(ClassesFixture, "positions_are_read_from_objects_only")
 {
