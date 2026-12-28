@@ -604,7 +604,7 @@ LUAI_FUNC LuauClass* luaR_newnativewith(
 LUAI_FUNC void luaR_setnativedefault(lua_State* L, LuauClass* classdef, const char* name, const TValue* value);
 
 // Luwu builtin classes: a member listed with this as its method is the value `false` on every object instead of a
-// method. Luwu ok operators: `Err` and the error variants give `__ok` this way, so testing them calls nothing.
+// method. Luwu ok operators: `Err` gives `__ok` this way, and testing one calls nothing.
 LUAI_FUNC int luaR_falsemember(lua_State* L);
 
 // Luwu builtin classes: prints a builtin class, trait, or enum value by kind and name, like "builtin class Vec". A
@@ -653,16 +653,29 @@ LUAI_FUNC LuauObject* luaR_newcaughterr(
 // blame of an `Error`. Any other value is a failure. An error that implements `Error.Uncatchable` never is.
 LUAI_FUNC bool luaR_raisedfailure(lua_State* L, const TValue* error);
 
-// Luwu try expressions: the trace of the first raise of an `error` that's raised again: its text, or NULL when only the
-// saved frames and notes are there. Without a first raise there are no frames either. Allocates nothing.
-LUAI_FUNC const TString* luaR_firsttrace(
-    lua_State* L,
-    const TValue* error,
-    const TValue** frames,
-    int* levels,
-    const TValue** notes,
-    int* numnotes
-);
+// Luwu try expressions: the trace an `Err` holds. It's `text` once the `Err` has a traceback string, and the saved frames
+// and notes until then.
+struct LuwuFirstTrace
+{
+    const TString* text;
+    const TValue* frames;
+    // the depth of the stack that `frames` was saved from (luaG_saveframes)
+    int levels;
+    const TValue* notes;
+    int numnotes;
+};
+LUAI_FUNC LuwuFirstTrace luaR_firsttrace(const LuauObject* err);
+
+// Luwu try expressions: the `Err` with the first raise of `error` when the frame `ci` raises it again, or NULL for the first
+// raise. `error` can be NULL when it isn't known. Allocates nothing for an unknown error.
+LUAI_FUNC LuauObject* luaR_firsterr(lua_State* L, CallInfo* ci, const TValue* error);
+
+// Luwu try expressions: whether the frame `ci` raises an error again for a `try` that didn't catch it
+LUAI_FUNC bool luaR_raisedbytry(CallInfo* ci);
+
+// Luwu try expressions: when a `try` raised the error on top of the stack again and `pcall` gives that error as a string,
+// records the error as it was recorded for the first raise and replaces it with the record's sentinel
+LUAI_FUNC void luaR_recordagain(lua_State* L);
 
 // Luwu try expressions: whether an arm of a `try` tried to catch the `Error.Uncatchable` at `value`
 LUAI_FUNC bool luaR_wascatchattempted(lua_State* L, const TValue* value);

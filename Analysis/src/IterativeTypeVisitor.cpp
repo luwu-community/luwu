@@ -611,6 +611,10 @@ bool IterativeTypeVisitor::isCyclic(TID ty) const
 
 void IterativeTypeVisitor::processWorkQueue()
 {
+    // Luwu: isCyclic() walks up every ancestor, and calling it for every type made a deeply nested type take quadratic
+    // time. process() already returns early for an ancestor.
+    const bool findCycles = !visitOnce || !ignoresCycles;
+
     while (workCursor < workQueue.size())
     {
         const WorkItem& item = workQueue[workCursor];
@@ -618,14 +622,14 @@ void IterativeTypeVisitor::processWorkQueue()
 
         if (const TypeId* ty = item.asType())
         {
-            if (reportsCycles && isCyclic(*ty))
+            if (findCycles && isCyclic(*ty))
                 cycle(*ty);
             else
                 process(*ty);
         }
         else if (const TypePackId* tp = item.asTypePack())
         {
-            if (reportsCycles && isCyclic(*tp))
+            if (findCycles && isCyclic(*tp))
                 cycle(*tp);
             else
                 process(*tp);

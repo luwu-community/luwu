@@ -607,6 +607,161 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "ok_operators_narrow_away_values_whose_ok_is_
     CHECK_EQ(toString(requireType("kept")), "Maybe | number");
 }
 
+// Luwu ok operators: `Error` has a `private final __ok = false`. Every error narrows away like `Error.NotFound` does.
+TEST_CASE_FIXTURE(BuiltinsFixture, "classes_that_implement_error_are_not_ok")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuOkOperators, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        class ParseError(const text: string) implements Error
+            blame = Error.Blame.Failure
+        end
+        trait Coded needs Error
+            code = 7
+        end
+        class CodedError implements Error, Coded
+            blame = Error.Blame.Failure
+        end
+        class FatalError implements Error, Error.Uncatchable("Restart the server")
+            blame = Error.Blame.Failure
+        end
+
+        local function fallbacks(
+            missing: string | Error.NotFound<string>,
+            parse: string | ParseError,
+            anyError: string | Error,
+            coded: string | CodedError,
+            trait: string | Coded,
+            fatal: string | FatalError
+        )
+            return missing ? 0, parse ? 0, anyError ? 0, coded ? 0, trait ? 0, fatal ? 0
+        end
+        local function numbers(a: string | Error.Fractional<number>, b: string | Error.NaN<number>, c: string | Error.Infinite<number>, d: string | Error.Negative<number>)
+            return a ? 0, b ? 0, c ? 0, d ? 0
+        end
+        local function alone(err: ParseError, any: Error)
+            return err ? 0, any ? 0
+        end
+
+        local function tested(parse: string | ParseError, anyError: string | Error)
+            if parse? then
+                local text: string = parse
+            else
+                local err: ParseError = parse
+            end
+            if not anyError? then
+                local err: Error = anyError
+                return
+            end
+            local text: string = anyError
+        end
+        local function chained(parse: string | ParseError)
+            return parse?:upper()
+        end
+        local function assigned(parse: string | ParseError)
+            parse ?= "default"
+            local text: string = parse
+        end
+        local classValue = ParseError ? 0
+        local missing, parse, anyError, coded, trait, fatal = fallbacks("", "", "", "", "", "")
+        local fractional, nan, infinite, negative = numbers("", "", "", "")
+        local err, any = alone(ParseError("x"), ParseError("x"))
+        local upper = chained("")
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    for (const char* name : {"missing", "parse", "anyError", "coded", "trait", "fatal", "fractional", "nan", "infinite", "negative"})
+    {
+        CAPTURE(name);
+        CHECK_EQ(toString(requireType(name)), "number | string");
+    }
+    CHECK_EQ(toString(requireType("err")), "number");
+    CHECK_EQ(toString(requireType("any")), "number");
+    CHECK_EQ(toString(requireType("upper")), "ParseError | string");
+    CHECK_NE(toString(requireType("classValue")), "number");
+}
+
+// Luwu ok operators: the `__ok` of `Error` is final. Each error is reported on `implements Error` and on the member, and
+// nowhere else.
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_class_that_implements_error_cant_declare_ok")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuOkOperators, true},
+    };
+
+    const std::string final = "'__ok' is final in trait 'Error' and can't be overridden";
+    const char* members[] = {
+        "private __ok = false",
+        "private const __ok = false",
+        "private __ok: boolean",
+        "private shared __ok = false",
+        "private static __ok = false",
+        "private function __ok(self): boolean return true end",
+        "private static function __ok(): boolean return true end",
+    };
+    for (const char* member : members)
+    {
+        CAPTURE(member);
+        CheckResult result = check(
+            "class Bad implements Error\n"
+            "    public blame = Error.Blame.Failure\n    " +
+            std::string(member) + "\nend"
+        );
+
+        LUAU_REQUIRE_ERROR_COUNT(2, result);
+        CHECK_EQ(toString(result.errors[0]), final);
+        CHECK_EQ(toString(result.errors[1]), final);
+        CHECK_EQ(result.errors[0].location.begin.line, 0);
+        CHECK_EQ(result.errors[1].location.begin.line, 2);
+    }
+
+    CheckResult parameter = check("class Bad(private __ok: boolean) implements Error\n    public blame = Error.Blame.Failure\nend");
+    LUAU_REQUIRE_ERROR_COUNT(2, parameter);
+    CHECK_EQ(toString(parameter.errors[0]), final);
+    CHECK_EQ(toString(parameter.errors[1]), final);
+
+    // A trait that needs `Error` is reported where it declares `__ok`, and an unrelated one where the class implements both
+    CheckResult needs = check(R"(
+        trait Extra needs Error
+            private function __ok(self): boolean
+                return true
+            end
+        end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, needs);
+    CHECK_EQ(toString(needs.errors[0]), final);
+    CHECK_EQ(needs.errors[0].location.begin.line, 2);
+
+    CheckResult unrelated = check(R"(
+        trait Other
+            private __ok = true
+        end
+        class Bad implements Error, Other
+            blame = Error.Blame.Failure
+        end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, unrelated);
+    CHECK_EQ(toString(unrelated.errors[0]), final);
+    CHECK_EQ(unrelated.errors[0].location.begin.line, 4);
+}
+
 // Luwu ok operators: `x?` is a boolean that narrows x like a truthiness test: to the ok part when it's true, and to the
 // part that isn't ok when it's false
 TEST_CASE_FIXTURE(BuiltinsFixture, "the_ok_test_narrows_both_ways")

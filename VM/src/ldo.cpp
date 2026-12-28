@@ -172,8 +172,12 @@ int luaD_rawrunprotected(lua_State* L, Pfunc f, void* ud)
 
 int luaD_finisherror(lua_State* L, int status)
 {
-    if (status == LUA_ERRRUN && luaG_iserrorrecord(L, L->top - 1))
-        return luaG_replaceerrorrecord(L, L->top - 1);
+    if (status == LUA_ERRRUN)
+    {
+        luaR_recordagain(L);
+        if (luaG_iserrorrecord(L, L->top - 1))
+            return luaG_replaceerrorrecord(L, L->top - 1);
+    }
 
     // an error that isn't the recorded one ends it: running out of memory while raising it, for one
     luaG_clearerrorrecord(L->global);
@@ -993,6 +997,8 @@ static int resume_finish(lua_State* L, int status, int oldnCcalls, bool keepreco
 
     if (status != LUA_OK)
     {
+        if (keeprecord && status == LUA_ERRRUN)
+            luaR_recordagain(L);
         if (!keeprecord || !luaG_iserrorrecord(L, L->top - 1))
             status = luaD_finisherror(L, status);
 
@@ -1159,6 +1165,8 @@ static const LuauTryRange* findtryrange(lua_State* L, CallInfo* ci)
 // native code keeps running native code because the run's next luau_execute enters it at the handler.
 static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, const TryRun& run)
 {
+    bool recorded = false;
+
     // Luwu structured runtime errors: a recorded error becomes an object of its variant, or its message when the result
     // library that has the variants isn't open
     if (luaG_iserrorrecord(L, L->top - 1))
@@ -1166,7 +1174,7 @@ static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, c
         if (LuauObject* variant = luaR_newerrorvariant(L))
         {
             setobjectvalue(L, L->top - 1, variant);
-            luaG_clearerrorrecord(L->global);
+            recorded = true;
         }
         else
         {
@@ -1182,9 +1190,13 @@ static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, c
     if (range.flags & LBC_TRYRANGE_NEEDSERR)
     {
         TValue notes[LUWU_MAXTRYNOTES];
-        int numnotes = luaG_savepassedtries(L, ci, &range, notes);
+        int numnotes = luaG_savepassedtries(L, L->ci, ci, &range, notes);
         err = luaR_newcaughterr(L, &error, luaG_levelsdownto(L, ci, int(range.handlerpc)), notes, numnotes);
     }
+
+    // the `Err` keeps what the error's object doesn't have
+    if (recorded)
+        luaG_clearerrorrecord(L->global);
 
     StkId target = ci->base + range.target;
     luaF_close(L, target);

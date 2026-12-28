@@ -42,6 +42,7 @@
 #include <sstream>
 #include <chrono>
 #include <functional>
+#include <algorithm>
 #include <set>
 #include <tuple>
 #include <thread>
@@ -8264,6 +8265,13 @@ TEST_CASE("OkOperators")
         {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::DebugLuwuOkOperators, true},
     };
+
+    {
+        const int previousLevel = optimizationLevel;
+        optimizationLevel = 2;
+        runConformance("ok_operators.luwu");
+        optimizationLevel = previousLevel;
+    }
 
     runConformance("ok_operators.luwu");
 }

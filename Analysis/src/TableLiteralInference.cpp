@@ -37,6 +37,7 @@ struct FindFunctionTypeIn : IterativeTypeVisitor
         : IterativeTypeVisitor("FindFunctionTypeIn", true, true)
         , numberOfLambdaParameters(numberOfLambdaParameters)
     {
+        ignoresCycles = true;
     }
 
     bool visit(TypeId) override

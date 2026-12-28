@@ -10033,7 +10033,10 @@ struct Compiler
 
         // the call never returns, but a function's code has to end in a RETURN
         if (okTaken)
+        {
+            closeLocals(0);
             bytecode.emitABC(LOP_RETURN, raise, 1, 0);
+        }
     }
 
     void noteChainIsinstanceProof(const AstArray<AstIfClause>& clauses, size_t index, AstNode* branch, std::vector<AssertProof>& proofs)

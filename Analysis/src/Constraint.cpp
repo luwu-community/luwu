@@ -25,7 +25,7 @@ ReferenceCountInitializer::ReferenceCountInitializer(
     , mutatedTypes(mutatedTypes)
     , mutatedTypePacks(mutatedTypePacks.get())
 {
-    reportsCycles = false;
+    ignoresCycles = true;
 }
 
 bool ReferenceCountInitializer::visit(TypeId ty)
