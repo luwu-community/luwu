@@ -5051,10 +5051,74 @@ void ConstraintGenerator::applyOrLeaveRefinements(const ScopePtr& scope, const A
 
 ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatAssign* assign)
 {
-    std::vector<std::optional<TypeId>> expectedTypes;
-    for (size_t i = 0; i < assign->vars.size && i < assign->values.size; ++i)
-        expectedTypes.push_back(expectedTypeOfAssignedBundle(scope, assign->vars.data[i], assign->values.data[i]));
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): a call on the right makes the type that the left side holds.
+    // An annotated local's type is known here. A property's or indexer's type is looked up when the constraints are solved.
+    std::vector<std::optional<TypeId>> expectedTypes(assign->values.size);
+    std::vector<std::optional<TypeId>> objectTypes(assign->vars.size);
+    std::vector<NotNull<Constraint>> assignedTypeLookups;
+
+    for (size_t i = 0; i < std::min(assign->vars.size, assign->values.size); ++i)
+    {
+        AstExprCall* call = unwrapGroup(assign->values.data[i])->as<AstExprCall>();
+        if (!call)
+            continue;
+
+        if (isBundlePackCall(call))
+        {
+            expectedTypes[i] = expectedTypeOfAssignedBundle(scope, assign->vars.data[i], assign->values.data[i]);
+            continue;
+        }
+
+        if (!FFlag::LuwuGenericNominals)
+            continue;
+
+        AstExpr* target = assign->vars.data[i];
+        AstExpr* object = nullptr;
+        std::optional<std::string> propName;
+
+        if (auto local = target->as<AstExprLocal>(); local && local->local->annotation)
+            expectedTypes[i] = scope->lookup(local->local);
+        else if (auto indexName = target->as<AstExprIndexName>(); indexName && !indexName->qualifiedTrait)
+        {
+            object = indexName->expr;
+            propName = indexName->index.value;
+        }
+        else if (auto indexExpr = target->as<AstExprIndexExpr>())
+        {
+            object = indexExpr->expr;
+            if (auto name = indexExpr->index->as<AstExprConstantString>())
+                propName = std::string{name->value.data, name->value.size};
+        }
+
+        if (object)
+        {
+            objectTypes[i] = check(scope, object).ty;
+            assignedTypeLookups.push_back(
+                addConstraint(scope, target->location, ExpectAssignedTypeConstraint{*objectTypes[i], std::move(propName), NotNull{call}})
+            );
+        }
+    }
+
+    Checkpoint valuesBegin = checkpoint(this);
     TypePackId resultPack = checkPack(scope, assign->values, expectedTypes).tp;
+    Checkpoint valuesEnd = checkpoint(this);
+
+    for (NotNull<Constraint> lookup : assignedTypeLookups)
+    {
+        const AstExprCall* call = get<ExpectAssignedTypeConstraint>(*lookup)->call;
+        forEachConstraint(
+            valuesBegin,
+            valuesEnd,
+            this,
+            [&](const ConstraintPtr& constraint)
+            {
+                const FunctionCheckConstraint* argumentCheck = get<FunctionCheckConstraint>(*constraint);
+                if (argumentCheck && argumentCheck->callSite == call)
+                    cgraph->addDependencyOf(lookup, constraint.get());
+            }
+        );
+    }
+
     applyOrLeaveRefinements(scope, assign->values);
 
     std::vector<TypeId> valueTypes;
@@ -5085,7 +5149,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatAssign* ass
 
     for (size_t i = 0; i < assign->vars.size; ++i)
     {
-        visitLValue(scope, assign->vars.data[i], valueTypes[i]);
+        visitLValue(scope, assign->vars.data[i], valueTypes[i], objectTypes[i]);
     }
 
     return ControlFlow::None;
@@ -8680,16 +8744,16 @@ std::tuple<TypeId, TypeId, RefinementId> ConstraintGenerator::checkBinary(
     }
 }
 
-void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExpr* expr, TypeId rhsType)
+void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExpr* expr, TypeId rhsType, std::optional<TypeId> objectType)
 {
     if (auto e = expr->as<AstExprLocal>())
         visitLValue(scope, e, rhsType);
     else if (auto e = expr->as<AstExprGlobal>())
         visitLValue(scope, e, rhsType);
     else if (auto e = expr->as<AstExprIndexName>())
-        visitLValue(scope, e, rhsType);
+        visitLValue(scope, e, rhsType, objectType);
     else if (auto e = expr->as<AstExprIndexExpr>())
-        visitLValue(scope, e, rhsType);
+        visitLValue(scope, e, rhsType, objectType);
     else if (auto e = expr->as<AstExprError>())
     {
         // If we end up with some sort of error expression in an lvalue
@@ -8785,7 +8849,12 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprGlobal* glob
     }
 }
 
-void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexName* expr, TypeId rhsType)
+void ConstraintGenerator::visitLValue(
+    const ScopePtr& scope,
+    AstExprIndexName* expr,
+    TypeId rhsType,
+    std::optional<TypeId> objectType
+)
 {
     // Luwu Traits (rfcs/classes/traits.md): `obj:Trait.name = value` has the scoped field's type, which TypeChecker2 checks
     // the value against
@@ -8795,7 +8864,7 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexName* e
         return;
     }
 
-    TypeId lhsTy = check(scope, expr->expr).ty;
+    TypeId lhsTy = objectType ? *objectType : check(scope, expr->expr).ty;
     TypeId propTy = arena->addType(BlockedType{});
     module->astTypes[expr] = propTy;
 
@@ -8830,11 +8899,17 @@ void ConstraintGenerator::forgetPropertyTests(const ScopePtr& scope, AstExpr* as
     updateRValueRefinements(scope, *propertyDef, declared);
 }
 
-void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexExpr* expr, TypeId rhsType)
+void ConstraintGenerator::visitLValue(
+    const ScopePtr& scope,
+    AstExprIndexExpr* expr,
+    TypeId rhsType,
+    std::optional<TypeId> objectType
+)
 {
+    TypeId lhsTy = objectType ? *objectType : check(scope, expr->expr).ty;
+
     if (auto constantString = expr->index->as<AstExprConstantString>())
     {
-        TypeId lhsTy = check(scope, expr->expr).ty;
         TypeId propTy = arena->addType(BlockedType{});
         module->astTypes[expr] = propTy;
         module->astTypes[expr->index] = builtinTypes->stringType; // FIXME? Singleton strings exist.
@@ -8851,7 +8926,6 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexExpr* e
         return;
     }
 
-    TypeId lhsTy = check(scope, expr->expr).ty;
     TypeId indexTy = check(scope, expr->index).ty;
     TypeId propTy = arena->addType(BlockedType{});
     module->astTypes[expr] = propTy;
