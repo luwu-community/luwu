@@ -2503,6 +2503,36 @@ do
     assert(not ok and string.find(err, "class 'C' gets 'F.f' from both 'A' and 'B'; implement it in the class to choose", 1, true), err)
 end
 
+-- a class has to name a needed trait with parameters after `implements`. Defaults don't change that.
+do
+    local function creates(source, ...)
+        local ok, err = pcall(assert(loadstring(source)))
+        assert(not ok, source)
+        for _, part in { ... } do
+            assert(string.find(err, part, 1, true), err)
+        end
+    end
+
+    creates("trait Named(name) end trait Pet needs Named end class Cat implements Pet end", "'Cat'", "'Named(...)'", "'Pet'")
+    creates("trait Named(name = 1) end trait Pet needs Named end class Cat implements Pet end", "'Cat'", "'Named(...)'", "'Pet'")
+    creates(
+        "trait Named(name) end trait Pet needs Named end trait Tame needs Pet end class Cat implements Tame end",
+        "'Cat'",
+        "'Named(...)'",
+        "'Pet'"
+    )
+
+    local cat = assert(loadstring([[
+        trait Named(name) end
+        trait Pet needs Named
+            function call(self) return self.name end
+        end
+        class Cat implements Pet, Named("Taz") end
+        return Cat():call()
+    ]]))
+    assert(cat() == "Taz")
+end
+
 -- `own` in a class means `static`: the class value has the member, and objects don't
 trait OwnKind
     expect scoped static label: string
