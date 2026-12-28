@@ -1428,7 +1428,7 @@ TEST_CASE_FIXTURE(Fixture, "assigning_an_optional_none_value_where_it_is_uncheck
     )");
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK_EQ("this 'string' value is optional and may be 'none', use an if condition to check", toString(result.errors[0]));
+    CHECK_EQ("this 'string' value may be 'none', use an if condition to check", toString(result.errors[0]));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "calling_a_method_on_an_optional_none_value_reports_a_friendly_error")
@@ -1439,7 +1439,47 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "calling_a_method_on_an_optional_none_value_r
     )");
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK_EQ("this 'string' value is optional and may be 'none', use an if condition to check", toString(result.errors[0]));
+    CHECK_EQ("this 'string' value may be 'none', use an if condition to check", toString(result.errors[0]));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "an_argument_that_can_be_none_but_not_nil_is_required")
+{
+    CheckResult result = check(R"(
+        --!strict
+        local function find(id: number, name: string | none)
+            return name
+        end
+        find(1)
+        find(1, none)
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<CountMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 5);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "an_argument_that_accepts_nil_can_be_left_out_when_it_can_be_none")
+{
+    CheckResult result = check(R"(
+        --!strict
+        local function find(name: (string | none)?, extra: any, more: unknown)
+            return name, extra, more
+        end
+        find()
+    )");
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_field_that_can_be_none_but_not_nil_is_required")
+{
+    CheckResult result = check(R"(
+        --!strict
+        type Row = { id: number, name: string | none, note: string? }
+        local complete: Row = { id = 1, name = none }
+        local missing: Row = { id = 1 }
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 4);
+    CHECK(toString(result.errors[0]).find("name") != std::string::npos);
 }
 
 // Luwu: an optional argument that's wrong in a member other than its `none` is a mismatch of the whole argument, not the
@@ -1459,7 +1499,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "an_optional_argument_wrong_beyond_its_none_i
     REQUIRE(mismatch);
     CHECK_EQ("number", toString(mismatch->wantedType));
     CHECK_EQ("none | string", toString(mismatch->givenType));
-    CHECK_EQ("this 'number' value is optional and may be 'none', use an if condition to check", toString(result.errors[1]));
+    CHECK_EQ("this 'number' value may be 'none', use an if condition to check", toString(result.errors[1]));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "mm_comparisons_must_return_a_boolean")
@@ -1496,6 +1536,38 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "mm_comparisons_must_return_a_boolean")
     CHECK(toString(result.errors[1]) == "Metamethod '__lt' must return a boolean");
     CHECK(toString(result.errors[3]) == "Metamethod '__lt' must return a boolean");
 #endif
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "greater_than_is_checked_against_lt")
+{
+    CheckResult result = check(R"(
+        --!strict
+        local M = {}
+        function M.__lt(left, right) return true end
+        local a = setmetatable({}, M)
+        local less = a < a
+        local greater = a > a
+        local atLeast = a >= a
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "greater_or_equal_is_checked_against_le")
+{
+    CheckResult result = check(R"(
+        --!strict
+        local M = {}
+        function M.__le(left, right) return true end
+
+        local a = setmetatable({}, M)
+        local atMost = a <= a
+        local atLeast = a >= a
+        local greater = a > a -- line 8
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(8, result.errors[0].location.begin.line);
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "reworked_and")

@@ -404,7 +404,18 @@ ConstraintGenerator::ConstraintGenerator(
 
 ConstraintSet ConstraintGenerator::run(AstStatBlock* block)
 {
-    visitModuleRoot(block);
+    // Luwu: past a recursion limit, `run` reports CodeTooComplex and returns an empty constraint set.
+    // Upstream raises an internal compiler error.
+    try
+    {
+        visitModuleRoot(block);
+    }
+    catch (const RecursionLimitException&)
+    {
+        reportCodeTooComplex(block->location);
+        hitRecursionLimitException = true;
+        return ConstraintSet{NotNull{rootScope}, {}, {}, DenseHashMap<Scope*, TypeId>{nullptr}, std::move(errors)};
+    }
 
     if (FFlag::DebugLuauCyclicRequireTypeInference)
         return ConstraintSet{NotNull{rootScope}, {}, {}, DenseHashMap<Scope*, TypeId>{nullptr}, std::move(errors)};
@@ -439,6 +450,8 @@ void ConstraintGenerator::visitModuleRoot(AstStatBlock* block)
     localTypeFunctionScope->location = block->location;
     typeFunctionRuntime->rootScope = localTypeFunctionScope;
 
+    // A module can be given any arguments. A value read from `...` would get an error type once narrowed if the pack had no type.
+    rootScope->varargPack = builtinTypes->anyTypePack;
     rootScope->returnType = freshTypePack(scope, Polarity::Positive);
     TypeId moduleFnTy = arena->addType(FunctionType{TypeLevel{}, builtinTypes->anyTypePack, rootScope->returnType});
 
@@ -848,6 +861,7 @@ struct FindSimplificationBlockers : IterativeTypeVisitor
     FindSimplificationBlockers()
         : IterativeTypeVisitor("FindSimplificationBlockers", /* skipBoundTypes */ true)
     {
+        ignoresCycles = true;
     }
 
     bool visit(TypeId) override
@@ -4851,7 +4865,7 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
 
     const FunctionType* expectedFunction = expectedType ? get<FunctionType>(*expectedType) : nullptr;
     // This check ensures that expectedType is precisely optional and not any (since any is also an optional type)
-    if (expectedType && isOptional(*expectedType) && !get<AnyType>(*expectedType))
+    if (expectedType && mayBeNilOrNone(*expectedType) && !get<AnyType>(*expectedType))
     {
         if (auto ut = get<UnionType>(*expectedType))
         {

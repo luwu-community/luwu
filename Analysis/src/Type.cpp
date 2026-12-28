@@ -241,7 +241,7 @@ bool isNone(TypeId ty)
 
 bool isOptional(TypeId ty)
 {
-    if (isNil(ty) || isNone(ty))
+    if (isNil(ty))
         return true;
 
     ty = follow(ty);
@@ -254,6 +254,15 @@ bool isOptional(TypeId ty)
         return false;
 
     return std::any_of(begin(utv), end(utv), isOptional);
+}
+
+bool mayBeNilOrNone(TypeId ty)
+{
+    if (isOptional(ty) || isNone(ty))
+        return true;
+
+    auto utv = get<UnionType>(follow(ty));
+    return utv && std::any_of(begin(utv), end(utv), mayBeNilOrNone);
 }
 
 bool isTableIntersection(TypeId ty)
