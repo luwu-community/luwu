@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon b7b95af398221c5885987734a0dc297b50cc7a7f4b2f25202578d83365fde540
+c_api.luwon dc1735e821ccdc1f8c7c7d7225aa0fd1f49974ce69f7f4a50e8d177e5058e1ef
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -227,6 +227,18 @@ LUA_API l_noret lua_error(lua_State* L);
 LUA_API int lua_raise(lua_State* L) LUA_NODISCARD;
 LUA_API int lua_next(lua_State* L, int idx);
 LUA_API int lua_rawiter(lua_State* L, int idx, int iter);
+typedef struct lua_Scalar
+{
+int type;
+int boolean;
+double number;
+int64_t integer;
+const char* string;
+size_t length;
+} lua_Scalar;
+LUA_API int lua_rawiterscalars(lua_State* L, int idx, int iter, lua_Scalar* key, lua_Scalar* value);
+LUA_API int lua_rawgetiscalar(lua_State* L, int idx, int n, lua_Scalar* value);
+LUA_API int lua_arraylength(lua_State* L, int idx);
 LUA_API void lua_concat(lua_State* L, int n);
 LUA_API void lua_setpointerencodekey(lua_State* L, uint64_t a, uint64_t b, uint64_t c, uint64_t d);
 LUA_API uintptr_t lua_encodepointer(lua_State* L, uintptr_t p);
@@ -383,6 +395,13 @@ LUA_API int lua_isnativeobject(lua_State* L, int idx, const char* namespacename,
 LUA_API void lua_packbundle(lua_State* L, int n);
 LUA_API int lua_unpackbundle(lua_State* L, int idx);
 LUA_API int lua_isbundle(lua_State* L, int idx);
+enum lua_ClassDataShape
+{
+LUA_CLASSDATA_NONE = 0,
+LUA_CLASSDATA_POSITIONAL,
+LUA_CLASSDATA_TABLE,
+};
+LUA_API int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods);
 LUA_API int lua_getbuffermode(lua_State* L, int idx);
 LUA_API void* lua_getbufferuserdata(lua_State* L, int idx);
 LUA_API int lua_isstringexternal(lua_State* L, int idx);
@@ -654,6 +673,23 @@ LUACODEGEN_API void luau_codegen_compile(lua_State* L, int idx);
 typedef struct lua_State lua_State;
 LUAJITINLINER_API void luau_enable_jit_inliner(lua_State* L);
 LUAJITINLINER_API void luau_disable_jit_inliner(lua_State* L);
+== Serialization/include/luwon.h
+#pragma once
+#include <stddef.h>
+typedef struct lua_State lua_State;
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+int luwon_load(lua_State* L, const char* chunkname, const char* source, size_t size);
+#ifdef __cplusplus
+}
+#endif
+== Serialization/include/luwuserialization.h
+#pragma once
+#include "lua.h"
+#define LUA_SERIALIZATIONLIBNAME "serialization"
+LUALIB_API int luaopen_serialization(lua_State* L);
 == Require/include/Luau/Require.h
 #pragma once
 #include "lua.h"

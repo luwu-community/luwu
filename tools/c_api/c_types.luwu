@@ -62,6 +62,7 @@ export enum c needs CType, serialization.Luwon
     tag DataCFunction, RawFunction, ThreadStateChangeCb
     tag CategoryName, DumpCategoryName
     tag VecView, ClassMember
+    tag Scalar
     tag UserdataMark, EmbedderMark, EmbedderGc
     tag UserdataDirectAccess, UserdataDirectNamecall, UserdataDirectFieldGet
     tag Debug, Hook, Coverage, CounterFunction, CounterValue, Callbacks
