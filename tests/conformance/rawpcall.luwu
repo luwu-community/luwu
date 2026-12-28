@@ -1,0 +1,138 @@
+--!nocheck
+-- Luwu try expressions: `rawpcall` catches what `debug.rescue` does and returns the error and its traceback unwrapped
+print("testing rawpcall")
+
+const function mentions(text: string?, part: string): boolean
+    return text ~= nil and string.find(text, part, 1, true) ~= nil
+end
+
+const function index_nil(...: unknown)
+    const missing = nil
+    return missing.port
+end
+const index_line = debug.info(index_nil, "l") + 2
+
+-- a function that returns gives `true` and every result
+do
+    const function same(...)
+        return ...
+    end
+    const several = table.pack(rawpcall(same, 1, nil, "three", nil))
+    assert(several.n == 5 and several[1] == true and several[2] == 1 and several[3] == nil and several[4] == "three")
+    assert(select("#", rawpcall(same)) == 1)
+    assert(select("#", rawpcall(same, table.unpack(table.create(500, 1)))) == 501)
+    assert(select(2, rawpcall(math.max, 4, 9)) == 9)
+    assert(not pcall(rawpcall))
+
+    -- a returned `Err` is a result
+    const ok, returned = rawpcall(same, Err("inner"))
+    assert(ok and class.isinstance(returned, Err))
+end
+
+-- bugs keep their objects and have a traceback
+do
+    assert(select("#", rawpcall(index_nil)) == 3)
+    const ok, err, trace = rawpcall(index_nil)
+    assert(ok == false and class.isinstance(err, Error.NotIndexable), tostring(err))
+    assert(mentions(trace, `:{index_line}`) and mentions(trace, "index_nil"), trace)
+
+    const _, impossible, impossible_trace = rawpcall(unreachable, "no way")
+    assert(class.isinstance(impossible, Error.Unreachable) and #impossible_trace > 0)
+
+    const _, uncalled = rawpcall(nil)
+    assert(class.isinstance(uncalled, Error.NotCallable))
+end
+
+-- failures, and values that aren't an `Error`
+do
+    const missing = Error.NotFound("a")
+    assert(select(2, rawpcall(error, missing)) == missing)
+
+    const ok, text, trace = rawpcall(error, "text", 0)
+    assert(not ok and text == "text" and #trace > 0)
+
+    const none_raised = table.pack(rawpcall(error, nil))
+    assert(none_raised.n == 3 and none_raised[2] == nil and type(none_raised[3]) == "string")
+
+    const inner = Err("inner")
+    assert(select(2, rawpcall(error, inner)) == inner)
+end
+
+-- running out of stack
+do
+    const function forever(): number
+        return 1 + forever()
+    end
+    for _ = 1, 3 do
+        const ok, err, trace = rawpcall(forever)
+        assert(not ok and mentions(tostring(err), "stack overflow") and #trace > 0, tostring(err))
+    end
+end
+
+-- an error raised again keeps the traceback of its first raise
+do
+    const _, first = rawpcall(index_nil)
+    const function raise_again()
+        error(first)
+    end
+    const _, second, trace = rawpcall(raise_again)
+    assert(second == first)
+    assert(mentions(trace, "index_nil") and mentions(trace, "raise_again"), trace)
+    assert(mentions(trace, "(reraise: defect caught by rawpcall)"), trace)
+
+    -- the inner of two calls catches it
+    const outer_ok, inner_ok, err = rawpcall(rawpcall, index_nil)
+    assert(outer_ok and inner_ok == false and class.isinstance(err, Error.NotIndexable))
+end
+
+-- a function that yields
+do
+    const co = coroutine.wrap(function()
+        return rawpcall(function(a)
+            const b = coroutine.yield(a)
+            return a + b, "second"
+        end, 1)
+    end)
+    assert(co() == 1)
+    const ok, sum, second = co(2)
+    assert(ok == true and sum == 3 and second == "second")
+
+    const failing = coroutine.wrap(function()
+        coroutine.yield(rawpcall(function()
+            coroutine.yield()
+            index_nil()
+        end))
+        return "finished"
+    end)
+    failing()
+    const failed, err, trace = failing()
+    assert(failed == false and class.isinstance(err, Error.NotIndexable))
+    assert(mentions(trace, "index_nil"), trace)
+    assert(failing() == "finished")
+end
+
+-- an error the host raises into a suspended coroutine
+do
+    local result = nil
+    const co = coroutine.create(function()
+        result = table.pack(rawpcall(coroutine.yield))
+    end)
+    coroutine.resume(co)
+    if resumeerror then
+        resumeerror(co, "from the host")
+        assert(result.n == 3 and result[1] == false and result[2] == "from the host")
+    end
+end
+
+-- a loop with collections in between
+do
+    for i = 1, 200 do
+        const ok, _, trace = rawpcall(if i % 2 == 0 then index_nil else error, i)
+        if i % 20 == 0 then
+            collectgarbage("collect")
+        end
+        assert(not ok and #trace > 0)
+    end
+end
+
+return "OK"

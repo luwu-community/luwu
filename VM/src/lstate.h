@@ -79,7 +79,49 @@ typedef struct CallInfo
 #define LUA_CALLINFO_HANDLE (1 << 1) // should the error thrown during execution get handled by continuation from this callinfo? func must be C
 #define LUA_CALLINFO_NATIVE (1 << 2) // should this function be executed using execution callback for native code
 #define LUA_CALLINFO_OPYIELD (1 << 3) // call frame has yielded on a non-call opcode and requires luaV_finishop
-#define LUA_CALLINFO_TAIL (1 << 4)   // frame was reached via a tail call
+// Luwu try expressions: the first frame of a luau_execute run that hasn't rethrown the error being raised
+#define LUA_CALLINFO_TRYRUN (1 << 4)
+#define LUA_CALLINFO_TAIL (1 << 5) // frame was reached via a tail call
+// Luwu try expressions: a C function that raises an error for the call level in its second stack slot (luaG_raiseatlevel)
+#define LUA_CALLINFO_RAISELEVEL (1 << 6)
+// Luwu try expressions: a C function that raises the error of the `Err` in its first stack slot again (raiseerr)
+#define LUA_CALLINFO_RAISEERR (1 << 7)
+// Luwu try expressions: where the flags have the LuwuCatcher that a protected call belongs to
+#define LUA_CALLINFO_CATCHERSHIFT 8
+
+// Luwu try expressions: the functions that catch every error. The traceback of an error raised again names the one that
+// caught it.
+enum LuwuCatcher
+{
+    LUWU_CATCHER_NONE,
+    LUWU_CATCHER_PCALL,
+    LUWU_CATCHER_XPCALL,
+    LUWU_CATCHER_RESUME,
+    LUWU_CATCHER_RESCUE,
+    LUWU_CATCHER_RAWPCALL,
+    LUWU_CATCHER__COUNT,
+};
+
+// Luwu try expressions: what the `Err` that luaD_savedeath made has
+enum LuwuDeathTrace
+{
+    LUWU_DEATHTRACE_NONE,
+    // the first raise of the error, inside the coroutine
+    LUWU_DEATHTRACE_FIRST,
+    // an earlier raise, then the coroutine's frames
+    LUWU_DEATHTRACE_AGAIN,
+};
+
+inline LuwuCatcher luaE_catcher(const CallInfo* ci)
+{
+    return LuwuCatcher((ci->flags >> LUA_CALLINFO_CATCHERSHIFT) & 7);
+}
+
+// Marks the running C function as `catcher`, before its protected call
+inline void luaE_setcatcher(CallInfo* ci, LuwuCatcher catcher)
+{
+    ci->flags |= unsigned(catcher) << LUA_CALLINFO_CATCHERSHIFT;
+}
 
 #define curr_func(L) (clvalue(L->ci->func))
 #define ci_func(ci) (clvalue((ci)->func))
@@ -212,8 +254,155 @@ enum LuwuBuiltinClass
     LUWU_BUILTIN_VECDEQUE,
     // Luwu collections: what `v:groups(n)` gives
     LUWU_BUILTIN_GROUPS,
+    // Luwu try expressions: the enums `Option` and `Result`, then their variants
+    LUWU_BUILTIN_OPTION,
+    LUWU_BUILTIN_RESULT,
+    LUWU_BUILTIN_SOME,
+    LUWU_BUILTIN_OK,
+    LUWU_BUILTIN_ERR,
+    // Luwu structured runtime errors: `Error.Context`, what an error is about, which isn't a variant
+    LUWU_BUILTIN_ERRORCONTEXT,
+    // Luwu structured runtime errors: the variants of the global `Error`, in the order of kErrorVariants in
+    // lresultlib.cpp. The VM raises the ones up to LUWU_BUILTIN_ERR_STACKOVERFLOW, the libraries the ones up to
+    // LUWU_BUILTIN_ERR_POSITIVE, and the rest are for user code.
+    LUWU_BUILTIN_ERR_RUNTIME,
+    LUWU_BUILTIN_ERR_NOTINDEXABLE,
+    LUWU_BUILTIN_ERR_INVALIDKEY,
+    LUWU_BUILTIN_ERR_NOTCALLABLE,
+    LUWU_BUILTIN_ERR_INVALIDOPERATION,
+    LUWU_BUILTIN_ERR_MISSINGMEMBER,
+    LUWU_BUILTIN_ERR_READONLY,
+    LUWU_BUILTIN_ERR_DIVISIONBYZERO,
+    LUWU_BUILTIN_ERR_NOTYIELDABLE,
+    LUWU_BUILTIN_ERR_STACKOVERFLOW,
+    LUWU_BUILTIN_ERR_INVALIDVALUE,
+    LUWU_BUILTIN_ERR_INVALIDTYPE,
+    LUWU_BUILTIN_ERR_ASSERTIONFAILED,
+    LUWU_BUILTIN_ERR_OVERFLOW,
+    LUWU_BUILTIN_ERR_UNDERFLOW,
+    LUWU_BUILTIN_ERR_CANNOTBEPARSED,
+    LUWU_BUILTIN_ERR_FRACTIONAL,
+    LUWU_BUILTIN_ERR_NAN,
+    LUWU_BUILTIN_ERR_INFINITE,
+    LUWU_BUILTIN_ERR_NEGATIVE,
+    LUWU_BUILTIN_ERR_POSITIVE,
+    LUWU_BUILTIN_ERR_UNREACHABLE,
+    LUWU_BUILTIN_ERR_UNIMPLEMENTED,
+    LUWU_BUILTIN_ERR_UNSUPPORTED,
+    LUWU_BUILTIN_ERR_NOTFOUND,
+    LUWU_BUILTIN_ERR_ALREADYEXISTS,
+    LUWU_BUILTIN_ERR_PERMISSIONDENIED,
+    LUWU_BUILTIN_ERR_OUTOFRANGE,
+    LUWU_BUILTIN_ERR_INVALIDSTATE,
+    LUWU_BUILTIN_ERR_INTERRUPT,
+    LUWU_BUILTIN_ERR_TIMEDOUT,
 
     LUWU_BUILTIN__COUNT
+};
+
+// Luwu structured runtime errors: whose fault an error is, `Error.Blame`
+enum LuwuErrorBlame
+{
+    // an expected failure
+    LUWU_BLAME_FAILURE,
+    // the caller's bug
+    LUWU_BLAME_MISUSE,
+    // a bug in the code that raises the error
+    LUWU_BLAME_DEFECT,
+    // nobody's: something outside the program asked it to stop
+    LUWU_BLAME_INTERRUPT,
+
+    LUWU_BLAME__COUNT
+};
+
+#define LUWU_BUILTIN_ERR_FIRST LUWU_BUILTIN_ERR_RUNTIME
+#define LUWU_BUILTIN_ERR_LAST LUWU_BUILTIN_ERR_TIMEDOUT
+
+// Luwu structured runtime errors: the `kind` of an `Error.Runtime`, the errors that have no variant of their own yet.
+// Their names are kRuntimeKindNames in lresultlib.cpp.
+enum LuwuRuntimeKind
+{
+    LUWU_RUNTIME_OTHER,
+    LUWU_RUNTIME_TYPE,
+    LUWU_RUNTIME_MEMBER,
+    LUWU_RUNTIME_LIBRARY,
+
+    LUWU_RUNTIME__COUNT
+};
+
+// Luwu structured runtime errors: how the value a NotIndexable or NotCallable error is about was reached, read from the
+// bytecode that loaded it. Their names are kNameKindNames in lresultlib.cpp.
+enum LuwuNameKind
+{
+    LUWU_NAME_NONE,
+    LUWU_NAME_LOCAL,
+    LUWU_NAME_GLOBAL,
+    LUWU_NAME_FIELD,
+    LUWU_NAME_UPVALUE,
+    LUWU_NAME_METHOD,
+    // a function's name: the value is what a call to it returned
+    LUWU_NAME_RESULT,
+};
+
+// Luwu structured runtime errors: the fields of an `Error.Context`, in order
+enum LuwuContextField
+{
+    LUWU_CONTEXT_OPERATION,
+    LUWU_CONTEXT_SUBJECT,
+    LUWU_CONTEXT_KIND,
+    LUWU_CONTEXT_VALUE,
+    LUWU_CONTEXT_LABEL,
+
+    LUWU_CONTEXT__COUNT
+};
+
+// Luwu structured runtime errors: marks the value of an error's context as not given. The marker is a light userdata with
+// an address that no program can get. It never equals a value that caused an error.
+inline void luaR_setnovalue(TValue* o)
+{
+    setpvalue(o, const_cast<TValue*>(luaO_nilobject), 0);
+}
+
+inline bool luaR_isnovalue(const TValue* o)
+{
+    return ttislightuserdata(o) && pvalue(o) == luaO_nilobject;
+}
+
+// Luwu structured runtime errors: the most values an error record holds: a context's fields, then up to four of the
+// variant's own (NotIndexable's name, kind, indexed and index)
+#define LUWU_ERROR_MAXFIELDS (LUWU_CONTEXT__COUNT + 4)
+
+// Luwu structured runtime errors: an error the VM or a library raised, recorded instead of formatted. The raise site
+// fills it and throws a sentinel (luaG_iserrorrecord). The catch decides what the error becomes: `try` builds the
+// variant (luaR_newerrorvariant), and so do `pcall` and the other protected calls, unless `stringified` is set. There's
+// one per global state: at most one recorded error is in flight, from its raise to the first catch, and no Luwu code
+// runs in between. Its values are GC roots.
+struct LuwuErrorRecord
+{
+    // whether an error is recorded
+    bool active;
+    // the variant, a LUWU_BUILTIN_ERR_* class
+    uint8_t variant;
+    // what the variant's positions don't say (see luaR_fillerrorsubkind): a Runtime's LuwuRuntimeKind, the LuwuNameKind
+    // of a NotIndexable or a NotCallable, an InvalidOperation's TMS, and which message a few others give
+    uint8_t subkind;
+    // whether `pcall` and the other protected calls get the message instead of the variant: Luau code expects a string from
+    // the errors that Luau raises itself
+    bool stringified;
+    // the number of values in `fields`
+    uint8_t count;
+    // The fields of the error's context, then the values the variant holds besides them: a NotFound's `subject` is the
+    // context's value and only its reason follows. A context field that isn't set is nil. An unset value is
+    // luaR_setnovalue's marker instead: nil and `none` can both be the value that caused the error. The values that
+    // `subkind` gives are written from it once the error is caught.
+    TValue fields[LUWU_ERROR_MAXFIELDS];
+    // the type names of fields that hold opaque values, NULL for the others
+    TString* opaquetypes[LUWU_ERROR_MAXFIELDS];
+    // the chunk the error was raised in, NULL when it wasn't raised by Luwu code
+    TString* source;
+    int line;
+    // what `coroutine.wrap` adds in front of the message, NULL for nothing
+    TString* prefix;
 };
 
 typedef struct global_State
@@ -254,6 +443,12 @@ typedef struct global_State
     // Luwu builtin classes: each builtin class once its library has built it, NULL until then. A GC root, so a class
     // lives as long as the state even when no library table holds it. Native methods check `self` against these.
     struct LuauClass* builtinclasses[LUWU_BUILTIN__COUNT];
+    LuwuErrorRecord errorrecord; // Luwu structured runtime errors: the error in flight, see LuwuErrorRecord
+    // Luwu structured runtime errors: the value of each `Error.Blame`, nil until the result library is open. GC roots.
+    TValue errorblames[LUWU_BLAME__COUNT];
+    LuauClass* errortrait; // Luwu structured runtime errors: the trait `Error`, NULL until the result library is open. GC root.
+    LuauClass* uncatchabletrait; // Luwu try expressions: the trait `Error.Uncatchable`, NULL until the result library is open. GC root.
+    LuaTable* opaqueplaceholder; // Luwu opaque values: what an error record holds in place of an opaque value
     TString* tmname[TM_N]; // array with tag-method names
 
     TValue pseudotemp; // storage for temporary values used in pseudo2addr
@@ -351,6 +546,9 @@ struct lua_State
 
     void* userdata;
     lua_ThreadStateChangeCb statechangecb; // when lua_resume finishes, this cb will be called if defined
+
+    uint8_t deathtrace;  // Luwu try expressions: a LuwuDeathTrace
+    uint8_t recordblame; // Luwu try expressions: the LuwuErrorBlame of the last error record that became a string in this thread
 };
 // clang-format on
 
