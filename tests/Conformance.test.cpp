@@ -92,6 +92,8 @@ LUAU_FASTFLAG(LuwuFastStringHash)
 LUAU_FASTFLAG(LuauBytecodeFold)
 LUAU_FASTINT(CodegenHeuristicsInstructionLimit)
 LUAU_FASTFLAG(DebugLuwuIntegers)
+LUAU_FASTFLAG(DebugLuwuTags)
+LUAU_FASTFLAG(LuwuManagedReferences2)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuauCodegenBufferInteger)
@@ -4203,6 +4205,429 @@ TEST_CASE("ApiType")
     CHECK(lua_type(L, -1) == LUA_TUSERDATA);
 }
 
+// Luwu Tags (rfcs/tags.md): the representation, through the C API
+// Luwu Tags (rfcs/tags.md): lua_newobject builds tags from a tag class declared in a function
+TEST_CASE("ApiConstructsLocalTags")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = R"(
+        local function f()
+            tag Step(n: number = 5)
+            return Step, Step(7)
+        end
+        return f()
+    )";
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    REQUIRE(luau_load(L, "=localtag", bytecode, bytecodeSize, 0) == 0);
+    free(bytecode);
+    REQUIRE(lua_pcall(L, 0, 2, 0) == LUA_OK);
+
+    lua_pushvalue(L, 1);
+    lua_pushnumber(L, 7);
+    lua_newobject(L, 3);
+    CHECK(lua_istag(L, -1));
+    CHECK(lua_rawequal(L, -1, 2));
+
+    // without an argument the field takes its default
+    lua_pushvalue(L, 1);
+    lua_newobject(L, 4);
+    CHECK(lua_gettop(L) == 4);
+    CHECK(strcmp(luaL_tolstring(L, -1, NULL), "Step(5)") == 0);
+}
+
+TEST_CASE("ApiClassOfTag")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = R"(
+        trait Named
+            function label(self): string
+                return "named"
+            end
+        end
+        tag Plain
+        tag Labeled implements Named
+        tag class Score(count: number) end
+        return Score, Score(3), Plain, Labeled
+    )";
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    REQUIRE(luau_load(L, "=classof", bytecode, bytecodeSize, 0) == 0);
+    free(bytecode);
+    REQUIRE(lua_pcall(L, 0, 4, 0) == LUA_OK);
+
+    CHECK(lua_classof(L, 2) == 1);
+    CHECK(lua_rawequal(L, 1, -1));
+    lua_settop(L, 4);
+
+    CHECK(lua_classof(L, 1) == 0); // a class
+    CHECK(lua_classof(L, 3) == 0);
+    CHECK(lua_classof(L, 4) == 0);
+    CHECK(lua_gettop(L) == 4);
+}
+
+TEST_CASE("ApiPushNewTag")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    lua_pushnewtag(L, "Common", nullptr); // 1
+    lua_pushnewtag(L, "Score", "count");  // 2: the constructor
+    CHECK(lua_gettop(L) == 2);
+    CHECK(strcmp(lua_gettagname(L, 1), "Common") == 0);
+    CHECK(lua_gettagfield(L, 1) == nullptr);
+    CHECK(strcmp(lua_gettagfield(L, 2), "count") == 0);
+
+    lua_pushvalue(L, 2);
+    lua_pushnumber(L, 3);
+    lua_call(L, 1, 1); // 3: Score(3)
+    CHECK(strcmp(luaL_tolstring(L, 3, NULL), "Score(3)") == 0);
+    CHECK(strcmp(lua_gettagfield(L, 3), "count") == 0);
+    lua_settop(L, 3);
+
+    // two declarations with one name are different tags
+    lua_pushnewtag(L, "Common", nullptr);
+    CHECK(!lua_rawequal(L, 1, 4));
+    lua_settop(L, 3);
+
+    // the GC reuses the ids of declarations nothing holds, and keeps the ones on the stack
+    int highest = 0;
+    for (int i = 0; i < 2000; i++)
+    {
+        lua_pushnewtag(L, "Temporary", "value");
+        highest = lua_tagid(L, -1) > highest ? lua_tagid(L, -1) : highest;
+        lua_pop(L, 1);
+        if (i % 100 == 0)
+            lua_gc(L, LUA_GCCOLLECT, 0);
+    }
+    CHECK(highest < 1000);
+    CHECK(strcmp(luaL_tolstring(L, 3, NULL), "Score(3)") == 0);
+    CHECK(strcmp(lua_gettagname(L, 1), "Common") == 0);
+
+    lua_pushnumber(L, 1);
+    CHECK(lua_gettagfield(L, -1) == nullptr);
+}
+
+TEST_CASE("ApiTags")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    int wins = lua_newtagtype(L, "Wins", "count");
+
+    // the constructor is a tag too, holds nothing, and is called to make one
+    CHECK(lua_istag(L, -1));
+    CHECK(lua_tagid(L, -1) == wins);
+    CHECK(lua_gettagpayload(L, -1) == LUA_TNONE);
+    CHECK(strcmp(luaL_typename(L, -1), "tag") == 0);
+    lua_pushnumber(L, 40);
+    lua_call(L, 1, 1);
+    CHECK(strcmp(luaL_tolstring(L, -1, NULL), "Wins(40)") == 0);
+    lua_settop(L, 0);
+
+    int losses = lua_newtagtype(L, "Losses", "count");
+    lua_settop(L, 0);
+    int cont = lua_newtag(L, "Continue"); // 1
+    lua_pushnil(L); // 2 and 3 keep the indices below
+    lua_pushnil(L);
+    CHECK(wins != losses);
+
+    CHECK(lua_istag(L, 1));
+    CHECK(lua_type(L, 1) == LUA_TTAG);
+    CHECK(strcmp(luaL_typename(L, 1), "tag") == 0);
+    CHECK(lua_toboolean(L, 1)); // tags are truthy
+    CHECK(strcmp(luaL_tolstring(L, 1, NULL), "Continue") == 0);
+    lua_pop(L, 1);
+
+    // Equality: the same declaration and raw-equal payloads
+    lua_pushnumber(L, 40);
+    lua_pushtag(L, wins, -1); // 5: Wins(40)
+    lua_pushtag(L, wins, 4);  // 6: Wins(40)
+    lua_pushtag(L, losses, 4); // 7: Losses(40)
+    CHECK(lua_rawequal(L, 5, 6));
+    CHECK(lua_equal(L, 5, 6));
+    CHECK(!lua_rawequal(L, 5, 7));
+    CHECK(!lua_rawequal(L, 5, 4)); // a tag never equals its payload
+    CHECK(strcmp(luaL_tolstring(L, 5, NULL), "Wins(40)") == 0);
+    lua_pop(L, 1);
+
+    // An absent payload differs from a nil one
+    lua_pushnil(L);
+    lua_pushtag(L, wins, -1); // 9: Wins(nil)
+    CHECK(lua_gettagpayload(L, 9) == LUA_TNIL);
+    CHECK(lua_gettagpayload(L, 1) == LUA_TNONE);
+    lua_settop(L, 7);
+
+    // Pushing a payload into a field-less tag raises
+    lua_pushcfunction(
+        L,
+        [](lua_State* L) -> int
+        {
+            lua_pushtag(L, int(lua_tointeger(L, 1)), 1);
+            return 0;
+        },
+        "pushcontinue"
+    );
+    lua_pushinteger(L, cont);
+    CHECK(lua_pcall(L, 1, 0, 0) != LUA_OK);
+    lua_pop(L, 1);
+
+    // Payloads of every kind come back unchanged: GC objects, integers keep their mode, boxed vectors and tags
+    lua_pushstring(L, "name");
+    lua_pushtag(L, wins, -1);
+    CHECK(lua_type(L, -1) == LUA_TGCTAG);
+    CHECK(strcmp(luaL_tolstring(L, -1, NULL), "Wins(\"name\")") == 0);
+    lua_pop(L, 3);
+
+    lua_pushinteger64(L, -7);
+    lua_pushtag(L, wins, -1);
+    CHECK(lua_gettagpayload(L, -1) == LUA_TINTEGER);
+    CHECK(lua_tointeger64(L, -1, NULL) == -7);
+    lua_pop(L, 3);
+
+    lua_pushvector(L, 1, 2, 3);
+    lua_pushtag(L, wins, -1);
+    lua_pushvector(L, 1, 2, 3);
+    lua_pushtag(L, wins, -1);
+    CHECK(lua_rawequal(L, -1, -3)); // boxed payloads compare by value
+    CHECK(lua_gettagpayload(L, -1) == LUA_TVECTOR);
+    CHECK(lua_tovector(L, -1)[2] == 3);
+    lua_pop(L, 5);
+
+    lua_pushtag(L, losses, 6); // Losses(Wins(40))
+    lua_pushtag(L, losses, 6);
+    CHECK(lua_rawequal(L, -1, -2));
+    CHECK(strcmp(luaL_tolstring(L, -1, NULL), "Losses(Wins(40))") == 0);
+    lua_settop(L, 7);
+
+    // Table keys hash by the same rule as equality
+    lua_newtable(L); // 8
+    lua_pushvalue(L, 5);
+    lua_pushstring(L, "won");
+    lua_rawset(L, 8);
+    lua_pushtag(L, wins, 4); // a separately built Wins(40)
+    lua_rawget(L, 8);
+    CHECK(strcmp(lua_tostring(L, -1), "won") == 0);
+    lua_pop(L, 1);
+    lua_pushvalue(L, 7); // Losses(40)
+    lua_rawget(L, 8);
+    CHECK(lua_isnil(L, -1));
+    lua_settop(L, 7);
+}
+
+// Luwu Tags (rfcs/tags.md): a tag holding a GC object keeps it alive, and dead keys keep their declaration
+TEST_CASE("ApiTagsGc")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    int wins = lua_newtagtype(L, "Wins", "count");
+    int losses = lua_newtagtype(L, "Losses", "count");
+    lua_settop(L, 0);
+
+    // The tag is the only reference to its table
+    lua_newtable(L);
+    lua_pushstring(L, "kept");
+    lua_setfield(L, -2, "value");
+    lua_pushtag(L, wins, -1);
+    lua_remove(L, 1);
+    for (int i = 0; i < 4; i++)
+        lua_gc(L, LUA_GCCOLLECT, 0);
+    CHECK(lua_gettagpayload(L, 1) == LUA_TTABLE);
+    lua_getfield(L, -1, "value");
+    CHECK(strcmp(lua_tostring(L, -1), "kept") == 0);
+    lua_settop(L, 0);
+
+    // `Wins(t)` and `Losses(t)` are different keys of one table, and `next` tells them apart after one is removed
+    lua_newtable(L); // 1: the map
+    lua_newtable(L); // 2: t
+    lua_pushtag(L, wins, 2);
+    lua_pushnumber(L, 1);
+    lua_rawset(L, 1);
+    lua_pushtag(L, losses, 2);
+    lua_pushnumber(L, 2);
+    lua_rawset(L, 1);
+
+    int seen = 0;
+    lua_pushnil(L);
+    while (lua_next(L, 1))
+    {
+        seen++;
+        lua_pop(L, 1);
+        // clear the entry we're on: its key becomes dead once the GC runs
+        lua_pushvalue(L, -1);
+        lua_pushnil(L);
+        lua_rawset(L, 1);
+        lua_gc(L, LUA_GCCOLLECT, 0);
+    }
+    CHECK(seen == 2);
+}
+
+// An allocator that overwrites every block it frees, so a read through a stale pointer reads garbage
+static void* poisonFreedBlocks(void* ud, void* ptr, size_t osize, size_t nsize)
+{
+    void* block = nsize > 0 ? malloc(nsize) : nullptr;
+    if (nsize > 0 && !block)
+        return nullptr;
+
+    if (ptr)
+    {
+        if (block)
+            memcpy(block, ptr, osize < nsize ? osize : nsize);
+        memset(ptr, 0xff, osize);
+        free(ptr);
+    }
+
+    return block;
+}
+
+// Luwu Tags (rfcs/tags.md): lua_pushtag reads its payload after growing the stack, and a tag in the ref pool
+// keeps its declaration through a collection that was already running when the ref was taken
+TEST_CASE("ApiTagsKeepPayloadsAndDeclarations")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::LuwuManagedReferences2, true},
+    };
+
+    // Where upstream's LuauAutoStack flag still exists, the C API grows the stack only with it on
+    struct AutoStack
+    {
+        Luau::FValue<bool>* flag = nullptr;
+        bool old = false;
+
+        AutoStack()
+        {
+            for (Luau::FValue<bool>* f = Luau::FValue<bool>::list; f; f = f->next)
+            {
+                if (strcmp(f->name, "LuauAutoStack") == 0)
+                    flag = f;
+            }
+            if (flag)
+            {
+                old = flag->value;
+                flag->value = true;
+            }
+        }
+
+        ~AutoStack()
+        {
+            if (flag)
+                flag->value = old;
+        }
+    } autoStack;
+
+    {
+        StateRef globalState(lua_newstate(poisonFreedBlocks, nullptr), lua_close);
+        lua_State* L = globalState.get();
+        luaL_openlibs(L);
+
+        // the outer function grows the stack past the sizes the allocator's pages hold, so freeing it reaches the allocator;
+        // the inner one fills its frame, so pushing the tag grows the stack again and moves it
+        lua_pushcfunction(
+            L,
+            [](lua_State* L) -> int
+            {
+                lua_checkstack(L, 300);
+                lua_pushcfunction(
+                    L,
+                    [](lua_State* L) -> int
+                    {
+                        int wrapped = lua_newtagtype(L, "Wrapped", "value");
+                        lua_newtable(L);
+                        int payload = lua_gettop(L);
+
+                        while (L->stack_last - L->top > 2)
+                        {
+                            lua_checkstack(L, 1);
+                            lua_pushnil(L);
+                        }
+                        lua_checkstack(L, 1);
+                        lua_pushvalue(L, payload);
+
+                        lua_pushtag(L, wrapped, -1);
+                        bool same = lua_gettagpayload(L, -1) == LUA_TTABLE && lua_rawequal(L, -1, payload);
+                        lua_pushboolean(L, same);
+                        return 1;
+                    },
+                    "pushtag"
+                );
+                lua_call(L, 0, 1);
+                return 1;
+            },
+            "grow"
+        );
+        REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+        CHECK(lua_toboolean(L, -1));
+    }
+
+    {
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+        luaL_openlibs(L);
+        lua_gc(L, LUA_GCSETSTEPSIZE, 1);
+
+        // enough garbage that marking takes many steps
+        lua_newtable(L);
+        for (int i = 1; i <= 20000; i++)
+        {
+            lua_newtable(L);
+            lua_rawseti(L, -2, i);
+        }
+        lua_setglobal(L, "ballast");
+
+        // the declaration is reachable only through the value once the chunk is collected
+        const char* source = "tag Done\nreturn Done";
+        luwu_CompileOptions options = defaultOptions();
+        size_t bytecodeSize = 0;
+        char* bytecode = luwu_compile(source, strlen(source), &options, &bytecodeSize);
+        REQUIRE(luau_load(L, "=tag", bytecode, bytecodeSize, 0) == 0);
+        free(bytecode);
+        lua_call(L, 0, 1);
+        lua_newtable(L);
+        lua_insert(L, -2);
+        lua_rawseti(L, -2, 1);
+        lua_setglobal(L, "holder");
+        lua_gc(L, LUA_GCCOLLECT, 0);
+
+        while (L->global->gcstate != GCSpropagate)
+            lua_gc(L, LUA_GCSTEP, 0);
+
+        // move the tag from `holder` into the ref pool while the collection marks
+        lua_getglobal(L, "holder");
+        lua_rawgeti(L, -1, 1);
+        int ref = lua_refpool(L, -1);
+        int id = lua_tagid(L, -1);
+        lua_pop(L, 1);
+        lua_pushnil(L);
+        lua_rawseti(L, -2, 1);
+        lua_settop(L, 0);
+
+        while (L->global->gcstate != GCSpause)
+            lua_gc(L, LUA_GCSTEP, 0);
+
+        // a freed declaration has no name, and a new one would reuse its id
+        lua_getrefpool(L, ref);
+        CHECK(lua_tagid(L, -1) == id);
+        CHECK(strcmp(luaL_tolstring(L, -1, nullptr), "Done") == 0);
+    }
+}
+
 TEST_CASE("ApiBuffer")
 {
     StateRef globalState(luaL_newstate(), lua_close);
@@ -6570,6 +6995,37 @@ TEST_CASE("OptionAndResult")
     runConformance("option_result.luwu", setcatchbugs);
 }
 
+// Luwu Tags (rfcs/tags.md): `Some` and `Ok` are tags. The scripts read the `tags` global where that shows.
+TEST_CASE("OptionAndResultTags")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    auto setup = [](lua_State* L)
+    {
+        lua_pushboolean(L, 1);
+        lua_setglobal(L, "tags");
+        lua_pushcfunction(L, resumeerror, "resumeerror");
+        lua_setglobal(L, "resumeerror");
+        setcatchbugs(L);
+    };
+
+    runConformance("option_result.luwu", setup);
+    runConformance("try.luwu", setup);
+    runConformance("try_variants.luwu", setup);
+    runConformance("try_inlined.luwu", setup);
+    runConformance("try_errors.luwu", setup);
+}
+
 TEST_CASE("CollectionsFastPaths")
 {
     ScopedFastFlag sffs[] = {
@@ -8158,6 +8614,67 @@ static int runNativeClassSource(lua_State* L, const char* source, int nresults)
     if (loadResult != 0)
         return loadResult;
     return lua_pcall(L, 0, nresults, 0);
+}
+
+// Luwu Tags (rfcs/tags.md): lua_implementtraits on a tag from lua_newtag, as `tag Idle implements Named` declares
+TEST_CASE("ApiTagImplementsTraits")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = R"(
+        trait Named
+            function label(self)
+                return "tag " .. class.name(self)
+            end
+        end
+        return Named
+    )";
+    REQUIRE(runNativeClassSource(L, source, 1) == LUA_OK);
+    lua_setglobal(L, "Named");
+
+    lua_newtag(L, "Idle");
+    lua_getglobal(L, "Named");
+    lua_implementtraits(L, -2, 1);
+    CHECK(lua_istag(L, -1));
+    lua_getglobal(L, "Named");
+    CHECK(lua_classimplements(L, -2, -1));
+    lua_pop(L, 1);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    lua_setglobal(L, "Idle");
+
+    REQUIRE(runNativeClassSource(L, "return Idle:label(), class.of(Idle) == Idle, class.implements(Idle, Named)", 3) == LUA_OK);
+    CHECK(strcmp(lua_tostring(L, -3), "tag Idle") == 0);
+    CHECK(lua_toboolean(L, -2));
+    CHECK(lua_toboolean(L, -1));
+
+    // a tag can implement a trait built from C and has its functions and metamethods
+    auto describe = [](lua_State* L) -> int
+    {
+        lua_pushfstring(L, "described %s", lua_gettagname(L, 1));
+        return 1;
+    };
+    const lua_ClassMember members[] = {
+        {"describe", LUA_CLASSMEMBER_METHOD},
+        {"__tostring", LUA_CLASSMEMBER_METHOD},
+    };
+    lua_newtag(L, "Busy");
+    lua_pushcfunction(L, describe, "describe");
+    lua_pushcfunction(L, describe, "__tostring");
+    lua_newtrait(L, "@test/tags", "Described", members, 2);
+    lua_implementtraits(L, -2, 1);
+    lua_setglobal(L, "Busy");
+
+    REQUIRE(runNativeClassSource(L, "return Busy:describe(), tostring(Busy)", 2) == LUA_OK);
+    CHECK(strcmp(lua_tostring(L, -2), "described Busy") == 0);
+    CHECK(strcmp(lua_tostring(L, -1), "described Busy") == 0);
 }
 
 TEST_CASE("ClassesNativeData")
@@ -10531,6 +11048,63 @@ TEST_CASE("DoExpressionsCursed")
     };
 
     runConformance("do_expr_cursed.luwu");
+}
+
+// Luwu Tags (rfcs/tags.md): bodyless tags that implement traits, as variants or with `implements`
+TEST_CASE("TagVariants")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    runConformance("tag_variants.luwu");
+}
+
+// Luwu Tags (rfcs/tags.md)
+TEST_CASE("Tags")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::LuwuDefaultArguments, true},
+    };
+
+    runConformance("tags.luwu");
+}
+
+// Luwu Tags (rfcs/tags.md): `validate_gc` checks the heap, which includes every live tag's declaration
+TEST_CASE("TagsGc")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuDefaultArguments, true},
+    };
+
+    auto setup = [](lua_State* L)
+    {
+        lua_pushcfunction(
+            L,
+            [](lua_State* L)
+            {
+                luaC_validate(L);
+                return 0;
+            },
+            "validate_gc"
+        );
+        lua_setglobal(L, "validate_gc");
+    };
+
+    runConformance("tags_gc.luwu", setup);
 }
 
 TEST_CASE("None")
