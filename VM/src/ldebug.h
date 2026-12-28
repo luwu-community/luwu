@@ -254,5 +254,21 @@ LUAI_FUNC bool luaG_callerframe(lua_State* L, StackFrame* frame);
 // lua_getinfo for a frame
 LUAI_FUNC void luaG_getframeinfo(lua_State* L, const StackFrame* frame, const char* what, lua_Debug* ar);
 
+// The number of stack levels that level walks can see: the frames above the sandbox boundary
+inline int luaG_visiblelevels(lua_State* L)
+{
+    int visible = int(L->ci - L->base_ci) - L->sandboxboundary;
+    return visible > 0 ? visible : 0;
+}
+
+// The frame at `level`, or NULL past the sandbox boundary. Every API that takes a stack level finds its frame here.
+inline CallInfo* luaG_levelci(lua_State* L, int level)
+{
+    if (unsigned(level) >= unsigned(luaG_visiblelevels(L)))
+        return NULL;
+
+    return L->ci - level;
+}
+
 LUAI_FUNC int luaG_isnative(lua_State* L, int level);
 LUAI_FUNC int luaG_hasnative(lua_State* L, int level);
