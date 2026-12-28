@@ -19,6 +19,7 @@
 
 LUAU_FASTFLAGVARIABLE(LuauBidirectionalInferenceVariadics)
 LUAU_FASTFLAG(LuauRelaxConstraintOrderingForFunctionCheck)
+LUAU_FASTFLAG(LuwuGenericNominals)
 
 namespace Luau
 {
@@ -111,6 +112,23 @@ bool isCheckableExpr(const AstExpr* expr)
     return isLiteral(expr) || expr->is<AstExprGroup>() || expr->is<AstExprIfElse>() || (call && isBundlePackCall(call)) || checkableLuwuExpr;
 }
 
+// Finds the `return` statements of one function and skips the functions written inside it
+struct ReturnFinder : AstVisitor
+{
+    std::vector<const AstStatReturn*> returns;
+
+    bool visit(AstExprFunction*) override
+    {
+        return false;
+    }
+
+    bool visit(AstStatReturn* ret) override
+    {
+        returns.push_back(ret);
+        return false;
+    }
+};
+
 struct BidirectionalTypePusher
 {
 
@@ -146,9 +164,28 @@ struct BidirectionalTypePusher
     {
     }
 
+    void pushReturnTypes(TypePackId expectedReturns, const AstExprFunction* function)
+    {
+        ReturnFinder finder;
+        function->body->visit(&finder);
+
+        for (const AstStatReturn* ret : finder.returns)
+        {
+            const std::vector<TypeId> expected = extendTypePack(*solver->arena, solver->builtinTypes, expectedReturns, ret->list.size).head;
+            for (size_t i = 0; i < ret->list.size && i < expected.size(); ++i)
+                pushType(expected[i], ret->list.data[i]);
+        }
+    }
+
     TypeId pushType(TypeId expectedType, const AstExpr* expr)
     {
         (*astExpectedTypes)[expr] = expectedType;
+
+        // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): `f(Box(1))` makes the `Box` that `f` takes. The call
+        // reads this type when it is solved.
+        if (const AstExprCall* call = expr->as<AstExprCall>())
+            solver->expectCallResult(call, expectedType, genericTypesAndPacks);
+
         // We may not have a type here if this is the last argument
         // passed to a function call: this is potentially expected
         // behavior.
@@ -341,6 +378,14 @@ struct BidirectionalTypePusher
                     !containsGeneric(expectedLambdaTy->retTypes, NotNull{genericTypesAndPacks}))
                     solver->bind(NotNull{constraint}, lambdaTy->retTypes, expectedLambdaTy->retTypes);
             }
+
+            // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): a returned value takes the type that a return
+            // annotation on the callback would give it. A callback that another callback returns has no function type yet,
+            // and its returned values can still take theirs.
+            const bool takesReturnType = FFlag::LuwuGenericNominals && expectedLambdaTy && !ffti.ambiguous && !exprLambda->returnAnnotation &&
+                                         !containsGeneric(expectedLambdaTy->retTypes, NotNull{genericTypesAndPacks});
+            if (takesReturnType)
+                pushReturnTypes(expectedLambdaTy->retTypes, exprLambda);
         }
 
 
