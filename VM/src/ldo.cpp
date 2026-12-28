@@ -6,6 +6,7 @@
 #include "lfunc.h"
 #include "lgc.h"
 #include "lmem.h"
+#include "ltable.h"
 #include "lvm.h"
 #include "ldebug.h"
 #include "lclass.h"
@@ -525,6 +526,149 @@ void luaD_seterrorobj_multi(lua_State* L, int errcode, StkId oldtop, int num_err
         break;
     }
     }
+}
+
+/*
+** Calls a function in protected mode from a C function that has a continuation.
+** Returns C_CALL_YIELD when the call yielded (the continuation runs once it finishes) or the status of the finished call.
+*/
+int luaD_pcallyieldable(lua_State* L, int nargs, int nresults, int errfunc)
+{
+    L->ci->errfunc = errfunc; // 0 means no error function
+    L->ci->flags |= LUA_CALLINFO_HANDLE;
+
+    struct CallContext
+    {
+        StkId func;
+        int nresults;
+
+        static void run(lua_State* L, void* ud)
+        {
+            CallContext* ctx = (CallContext*)ud;
+
+            luaD_callint(L, ctx->func, ctx->nresults, lua_isyieldable(L) != 0);
+        }
+    } ctx = {L->top - (nargs + 1), nresults};
+
+    ptrdiff_t savedfunc = savestack(L, ctx.func);
+    ptrdiff_t savederrfunc = errfunc != 0 ? savestack(L, L->base + (errfunc - 1)) : 0;
+
+    int status = luaD_pcall(L, &CallContext::run, &ctx, savedfunc, savederrfunc);
+
+    // necessary to accommodate functions that return lots of values
+    expandstacklimit(L, L->top);
+
+    if (status == LUA_OK && isyielded(L))
+        return C_CALL_YIELD;
+
+    // the called function has completed synchronously, the caller can use non-protected calls again
+    L->ci->flags &= ~LUA_CALLINFO_HANDLE;
+
+    return status;
+}
+
+// Pushes what luaD_runfinalizers reads: the list of callbacks, how many are left to call and how `co` ended
+void luaD_preparefinalizestate(lua_State* L, lua_State* co, FinallyResult finresult)
+{
+    LUAU_ASSERT(co->finalizers);
+
+    luaC_threadbarrier(L);
+
+    sethvalue(L, L->top, co->finalizers);
+    L->top++;
+    setnvalue(L->top, double(luaH_getn(co->finalizers)));
+    L->top++;
+    setnvalue(L->top, double(finresult));
+    L->top++;
+
+    co->finalizers = NULL; // we have taken the list for processing
+}
+
+// Does the same for a coroutine that finished or failed, whose results or error the callbacks receive
+void luaD_preparefinalize(lua_State* L, lua_State* co, FinallyResult finresult)
+{
+    int nres = finresult == FinallyResult::Finished ? cast_int(co->top - co->base) : 1;
+
+    // more results than coroutine.resume can return: the callbacks are told the resume failed
+    if (finresult == FinallyResult::Finished && nres > LUAI_MAXCSTACK - 2)
+    {
+        lua_settop(co, 0);
+        lua_pushstring(co, "too many results to resume");
+        finresult = FinallyResult::Error;
+        nres = 1;
+    }
+
+    // the results and the callbacks' copy of them can pass the LUAI_MAXCSTACK limit of lua_checkstack
+    lua_rawcheckstack(L, nres + 3);
+
+    luaD_preparefinalizestate(L, co, finresult);
+    lua_xmove(co, L, nres);
+}
+
+// Returns false and the callback error on top of the stack, as coroutine.resume and coroutine.close do
+int luaD_finalizererror(lua_State* L)
+{
+    // the coroutine's results are still on the stack, and can fill it past the LUAI_MAXCSTACK limit of lua_pushboolean
+    lua_rawcheckstack(L, 1);
+
+    lua_pushboolean(L, 0);
+    lua_insert(L, -2);
+    return 2;
+}
+
+/*
+** Calls the callbacks of a coroutine that ended, last registered first, from a C function with a continuation.
+** The continuation calls this again after a callback that yielded.
+** The stack holds the thread, the values luaD_preparefinalizestate pushed, and the coroutine's results.
+**
+** Upstream starts each callback from the continuation of the one before it. Callbacks that finish without yielding then
+** nest on the C stack. The loop here returns to the same depth before each callback.
+*/
+int luaD_runfinalizers(lua_State* L, bool returnstatus)
+{
+    int results = lua_gettop(L) - 4;
+    int position = lua_tointeger(L, 3);
+    int finresult = lua_tointeger(L, 4);
+
+    for (; position != 0; position--)
+    {
+        lua_rawcheckstack(L, results + 2);
+
+        // a callback that yields continues from the next position
+        lua_pushinteger(L, position - 1);
+        lua_replace(L, 3);
+
+        lua_rawgeti(L, 2, position);
+        lua_pushstring(L, finresult == FinallyResult::Cancelled ? "cancelled" : (finresult == FinallyResult::Finished ? "finished" : "error"));
+
+        for (int i = 0; i < results; i++)
+            lua_pushvalue(L, 5 + i);
+
+        int status = luaD_pcallyieldable(L, results + 1, 0, 0);
+
+        if (status == C_CALL_YIELD)
+            return C_CALL_YIELD;
+
+        // an error in a callback replaces the coroutine's result and skips the callbacks that are left
+        if (status != LUA_OK)
+        {
+            if (!returnstatus)
+                luaD_throw(L, status);
+
+            return luaD_finalizererror(L);
+        }
+    }
+
+    if (returnstatus)
+    {
+        setbvalue(L->base + (4 - 1), finresult != FinallyResult::Error); // replace the numerical status with a boolean
+        return results + 1;
+    }
+
+    if (finresult == FinallyResult::Error)
+        lua_error(L);
+
+    return results;
 }
 
 static void resume_continue(lua_State* L)
