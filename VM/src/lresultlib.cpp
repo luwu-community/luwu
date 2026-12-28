@@ -40,8 +40,22 @@ static const uint32_t kWrittenOnReadField = LBC_CLASSMEMBER_CONST | LBC_CLASSMEM
 static const int kErrModule = 1;
 static const int kErrLine = 2;
 static const int kErrTraceback = 3;
-// The fields of an `Err`. One that `try` made has its saved frames after them (luaR_newcaughterr).
+// The fields of an `Err`. One that `try` made has the members below after them, then its saved frames (luaR_newcaughterr).
 static const int kErrFields = 4;
+
+// How the error was raised, as a number: the flags below, and the error record's `subkind`
+static const int kErrRaise = 4;
+// The record's `source` and `prefix`. Both can be nil. The value of `source` has the record's `line` in `extra`.
+static const int kErrSource = 5;
+static const int kErrPrefix = 6;
+// A table with the record's `opaquetypes` by index, or nil without any
+static const int kErrOpaqueTypes = 7;
+static const int kErrFrames = 8;
+
+// The error was recorded as `stringified`, and nothing but a `try` raised it again since
+static const int kRaiseStringified = 1 << 8;
+// A `try` whose arms didn't take the error raises it again with this `Err`. Code never gets such an `Err`.
+static const int kRaiseByTry = 1 << 9;
 
 template<LuwuBuiltinClass Kind>
 static LuauObject* checkpayload(lua_State* L, const char* method)
@@ -137,10 +151,22 @@ static LuauObject* newerr(lua_State* L, uint32_t nummembers, uint8_t storagekind
     return object;
 }
 
-// The `Err` whose `raise` raises the current error, or NULL. It's the C function's first argument (raiseerr).
-static LuauObject* raisederr(lua_State* L)
+// The `Err` whose `raise` runs in the frame `ci`, or NULL. It's the C function's first argument (raiseerr).
+static LuauObject* raisederr(CallInfo* ci)
 {
-    return (L->ci->flags & LUA_CALLINFO_RAISEERR) ? objectvalue(L->ci->base) : NULL;
+    return (ci->flags & LUA_CALLINFO_RAISEERR) ? objectvalue(ci->base) : NULL;
+}
+
+// The flags and subkind in an `Err`, 0 for one that code made
+static int raiseflags(const LuauObject* err)
+{
+    return int(err->numberofmembers) >= kErrFrames ? int(nvalue(&luaR_members(err)[kErrRaise])) : 0;
+}
+
+bool luaR_raisedbytry(CallInfo* ci)
+{
+    const LuauObject* raised = raisederr(ci);
+    return raised && (raiseflags(raised) & kRaiseByTry);
 }
 
 // Whether an `Err` says where its error was raised. One that code made with only an error doesn't.
@@ -150,12 +176,13 @@ static bool hasorigin(const LuauObject* err)
     return !ttisnil(&members[kErrModule]) || !ttisnil(&members[kErrLine]) || !ttisnil(&members[kErrTraceback]);
 }
 
-// The `Err` that has the origin of an `error` raised again, or NULL when the running code raises it for the first time
-static LuauObject* firsterr(lua_State* L, const TValue* error)
+LuauObject* luaR_firsterr(lua_State* L, CallInfo* ci, const TValue* error)
 {
-    LuauObject* raised = raisederr(L);
+    LuauObject* raised = raisederr(ci);
     if (raised && hasorigin(raised))
         return raised;
+    if (!error)
+        return NULL;
 
     const TValue* caught = errorfield(L, error, "caught");
     return caught && ttisobject(caught) ? objectvalue(caught) : NULL;
@@ -175,28 +202,35 @@ static void setcaught(lua_State* L, const TValue* error, LuauObject* err)
 // Where the notes of an `Err` with saved frames start. The count is nil for one that's finished.
 static int firstnote(const LuauObject* err)
 {
-    return kErrFields + luaG_savedframecount(int(nvalue(&luaR_members(err)[kErrTraceback])));
+    return kErrFrames + luaG_savedframecount(int(nvalue(&luaR_members(err)[kErrTraceback])));
 }
 
 // A traceback this long gets no more notes. It keeps a loop that raises one error again and again from making it grow.
 static const size_t kTracebackLimit = 4096;
 
-// A copy of `first` that holds `error` and has `numnotes` more notes at the end of its traceback. Doesn't run the collector.
+// A copy of `first` that holds `error`. Its traceback also has the `callers` frames from call level 2 down, and `numnotes`
+// more notes at the end. Doesn't run the collector.
 static LuauObject* copyerr(
     lua_State* L,
     const LuauObject* first,
     const TValue* error,
+    int callers,
     const TValue* notes,
     int numnotes
 )
 {
     bool saved = first->storagekind == LUAR_STORAGE_SAVEDFRAMES;
     int existing = int(first->numberofmembers);
+    int start = existing;
+    int levels = 0;
+    int numframes = 0;
     int added = 0;
     if (saved)
     {
+        start = firstnote(first);
+        levels = int(nvalue(&luaR_members(first)[kErrTraceback]));
+        numframes = luaG_savedframecount(levels + callers);
         // nothing is added after the same note, as when a loop raises the error again
-        int start = firstnote(first);
         bool repeated = numnotes > 0 && existing > start && luaG_equaltrynotes(&luaR_members(first)[existing - 1], &notes[0]);
         if (repeated)
         {
@@ -209,23 +243,81 @@ static LuauObject* copyerr(
 
     TValue traceback;
     setobj(L, &traceback, &luaR_members(first)[kErrTraceback]);
-    if (!saved && numnotes > 0)
+    if (saved)
+    {
+        setnvalue(&traceback, levels + callers);
+    }
+    else if (numnotes > 0 || callers > 0)
     {
         const TString* text = ttisstring(&traceback) ? tsvalue(&traceback) : NULL;
         if (!text || text->len < kTracebackLimit)
-            setsvalue(L, &traceback, luaG_addtrynotes(L, text, notes, numnotes));
+        {
+            TValue frames[LUWU_MAXSAVEDFRAMES];
+            luaG_saveframes(L, 2, callers, frames);
+            setsvalue(L, &traceback, luaG_addtotraceback(L, text, frames, callers, notes, numnotes));
+        }
     }
 
-    LuauObject* object = newerr(L, uint32_t(existing + added), first->storagekind);
+    // the text has everything that an `Err` with a finished traceback had in saved frames
+    int oldnotes = saved ? existing - start : 0;
+    LuauObject* object = newerr(L, uint32_t(kErrFrames + numframes + oldnotes + added), first->storagekind);
     TValue* members = luaR_members(object);
     // Storing into a new object needs no barrier because it's white
-    for (int i = 0; i < existing; i++)
-        setobj(L, &members[i], &luaR_members(first)[i]);
+    for (int i = 0; i < kErrFrames; i++)
+    {
+        if (i < existing)
+        {
+            setobj(L, &members[i], &luaR_members(first)[i]);
+        }
+        else
+        {
+            setnilvalue(&members[i]);
+        }
+    }
+    setnvalue(&members[kErrRaise], raiseflags(first) & ~kRaiseByTry);
+    if (saved)
+        luaG_addsavedframes(L, &luaR_members(first)[kErrFrames], levels, 2, callers, &members[kErrFrames]);
+    TValue* newnotes = &members[kErrFrames + numframes];
+    for (int i = 0; i < oldnotes; i++)
+        setobj(L, &newnotes[i], &luaR_members(first)[start + i]);
     for (int i = 0; i < added; i++)
-        setobj(L, &members[existing + i], &notes[i]);
+        setobj(L, &newnotes[oldnotes + i], &notes[i]);
     setobj(L, &members[kPayload], error);
     setobj(L, &members[kErrTraceback], &traceback);
     return object;
+}
+
+// Writes what the current error record has and the variant made from it doesn't to `members`, the members of a new `Err`
+static void saverecord(lua_State* L, TValue* members)
+{
+    for (int i = kErrSource; i < kErrFrames; i++)
+        setnilvalue(&members[i]);
+    setnvalue(&members[kErrRaise], 0);
+
+    const LuwuErrorRecord& record = L->global->errorrecord;
+    if (!record.active || !record.stringified)
+        return;
+
+    setnvalue(&members[kErrRaise], record.subkind | kRaiseStringified);
+    if (record.source)
+    {
+        setsvalue(L, &members[kErrSource], record.source);
+        members[kErrSource].extra[0] = record.line;
+    }
+    if (record.prefix)
+        setsvalue(L, &members[kErrPrefix], record.prefix);
+
+    for (int i = 0; i < LUWU_ERROR_MAXFIELDS; i++)
+    {
+        if (!record.opaquetypes[i])
+            continue;
+        if (ttisnil(&members[kErrOpaqueTypes]))
+            sethvalue(L, &members[kErrOpaqueTypes], luaH_new(L, LUWU_ERROR_MAXFIELDS, 0));
+        LuaTable* types = hvalue(&members[kErrOpaqueTypes]);
+        TValue* type = luaH_setnum(L, types, i + 1);
+        setsvalue(L, type, record.opaquetypes[i]);
+        luaC_barriert(L, types, type);
+    }
 }
 
 LuauObject* luaR_newcaughterr(
@@ -239,16 +331,21 @@ LuauObject* luaR_newcaughterr(
     if (!builtinclass(L, LUWU_BUILTIN_ERR))
         return NULL;
 
-    if (const LuauObject* first = firsterr(L, error))
+    if (const LuauObject* first = luaR_firsterr(L, L->ci, error))
     {
-        LuauObject* object = copyerr(L, first, error, notes, numnotes);
+        bool raisedbytry = luaR_raisedbytry(L->ci);
+        // the saved frames end with the function whose `try` raised the error again, at call level 1
+        LuauObject* object = copyerr(L, first, error, raisedbytry ? levels - 2 : 0, notes, numnotes);
+        // `pcall` gets the object when code raises an error that it caught
+        if (!raisedbytry)
+            setnvalue(&luaR_members(object)[kErrRaise], 0);
         if (numnotes > 0)
             setcaught(L, error, object);
         return object;
     }
 
     int numframes = luaG_savedframecount(levels);
-    LuauObject* object = newerr(L, uint32_t(kErrFields + numframes + numnotes), LUAR_STORAGE_SAVEDFRAMES);
+    LuauObject* object = newerr(L, uint32_t(kErrFrames + numframes + numnotes), LUAR_STORAGE_SAVEDFRAMES);
 
     // Until luaR_writeerrorigin runs, `traceback` holds the number of frames. `module` holds the raising frame unless the
     // error already stores the module of its first raise.
@@ -269,38 +366,32 @@ LuauObject* luaR_newcaughterr(
     }
     setnvalue(&members[kErrTraceback], levels);
 
-    luaG_saveframes(L, levels, &members[kErrFields]);
+    luaG_saveframes(L, 0, levels, &members[kErrFrames]);
     for (int i = 0; i < numnotes; i++)
-        setobj(L, &members[kErrFields + numframes + i], &notes[i]);
+        setobj(L, &members[kErrFrames + numframes + i], &notes[i]);
+    saverecord(L, members);
 
-    // firsterr finds the `Err` here when the `Error` is raised again
+    // luaR_firsterr finds the `Err` here when the `Error` is raised again
     setcaught(L, error, object);
     return object;
 }
 
-const TString* luaR_firsttrace(
-    lua_State* L,
-    const TValue* error,
-    const TValue** frames,
-    int* levels,
-    const TValue** notes,
-    int* numnotes
-)
+LuwuFirstTrace luaR_firsttrace(const LuauObject* err)
 {
-    const LuauObject* first = builtinclass(L, LUWU_BUILTIN_ERR) ? firsterr(L, error) : NULL;
-    if (!first)
-        return NULL;
+    LuwuFirstTrace trace = {NULL, NULL, 0, NULL, 0};
+    const TValue* members = luaR_members(err);
+    if (err->storagekind != LUAR_STORAGE_SAVEDFRAMES)
+    {
+        trace.text = ttisstring(&members[kErrTraceback]) ? tsvalue(&members[kErrTraceback]) : NULL;
+        return trace;
+    }
 
-    const TValue* members = luaR_members(first);
-    if (first->storagekind != LUAR_STORAGE_SAVEDFRAMES)
-        return ttisstring(&members[kErrTraceback]) ? tsvalue(&members[kErrTraceback]) : NULL;
-
-    int start = firstnote(first);
-    *frames = &members[kErrFields];
-    *levels = int(nvalue(&members[kErrTraceback]));
-    *notes = &members[start];
-    *numnotes = int(first->numberofmembers) - start;
-    return NULL;
+    int start = firstnote(err);
+    trace.frames = &members[kErrFrames];
+    trace.levels = int(nvalue(&members[kErrTraceback]));
+    trace.notes = &members[start];
+    trace.numnotes = int(err->numberofmembers) - start;
+    return trace;
 }
 
 void luaR_writeerrorigin(lua_State* L, LuauObject* object)
@@ -311,7 +402,7 @@ void luaR_writeerrorigin(lua_State* L, LuauObject* object)
 
     int start = firstnote(object);
     int numnotes = int(object->numberofmembers) - start;
-    TString* traceback = luaG_savedtraceback(L, &members[kErrFields], int(nvalue(&members[kErrTraceback])), &members[start], numnotes);
+    TString* traceback = luaG_savedtraceback(L, &members[kErrFrames], int(nvalue(&members[kErrTraceback])), &members[start], numnotes);
     if (!ttisstring(&members[kErrModule]))
     {
         TString* module = luaG_savedmodule(L, &members[kErrModule]);
@@ -374,33 +465,44 @@ bool luaR_raisedfailure(lua_State* L, const TValue* error)
     return isfailure(L, error);
 }
 
-// A copy of `err` whose traceback also has a note for the `try` that the running instruction belongs to
+// The `Err` that the `try` of the running instruction raises the error of `err` again with: a copy with a note for that `try`
 static LuauObject* noteerr(lua_State* L, const LuauObject* err, LuwuTryNote kind)
 {
     TValue note;
     luaG_savetrynote(L, L->ci, pcRel(L->ci->savedpc, clvalue(L->ci->func)->l.p), kind, &note);
 
     const TValue* error = &luaR_members(err)[kPayload];
-    LuauObject* noted = copyerr(L, err, error, &note, 1);
+    LuauObject* noted = copyerr(L, err, error, 0, &note, 1);
+    TValue* flags = &luaR_members(noted)[kErrRaise];
+    setnvalue(flags, int(nvalue(flags)) | kRaiseByTry);
     setcaught(L, error, noted);
     return noted;
+}
+
+// Writes a call of `Err.raise` to `func` and `func + 1`. It raises the error of `err` again with a note of the `kind`.
+static void writeraise(lua_State* L, StkId func, const LuauObject* err, LuwuTryNote kind)
+{
+    LuauObject* noted = noteerr(L, err, kind);
+    const LuauClass* classdef = noted->lclass;
+    const TValue* raise = luaH_getstr(classdef->memberstooffset, luaS_newliteral(L, "raise"));
+    LUAU_ASSERT(ttisnumber(raise));
+    setobj2s(L, func, &classdef->staticmembers[int(nvalue(raise)) - int(classdef->numberofinstancemembers)]);
+    setobjectvalue(L, func + 1, noted);
 }
 
 // Raises the uncatchable error in `err` again because an arm tried to catch it
 static l_noret raiseuncatchable(lua_State* L, const LuauObject* err)
 {
-    TValue error;
-    setobj(L, &error, &luaR_members(err)[kPayload]);
-    TValue* attempted = luaR_scopedobjectfield(L, objectvalue(&error), L->global->uncatchabletrait, luaS_newliteral(L, "attempted"));
+    LuauObject* error = objectvalue(&luaR_members(err)[kPayload]);
+    TValue* attempted = luaR_scopedobjectfield(L, error, L->global->uncatchabletrait, luaS_newliteral(L, "attempted"));
     LUAU_ASSERT(attempted);
     setbvalue(attempted, 1);
 
-    noteerr(L, err, LUWU_TRYNOTE_UNCATCHABLE);
-
-    luaD_checkstack(L, 1);
-    setobj2s(L, L->top, &error);
-    L->top++;
-    luaD_throw(L, LUA_ERRRUN);
+    luaD_checkstack(L, 2);
+    writeraise(L, L->top, err, LUWU_TRYNOTE_UNCATCHABLE);
+    L->top += 2;
+    luaD_call(L, L->top - 2, 0);
+    LUAU_UNREACHABLE();
 }
 
 void luaR_wrapresult(lua_State* L, StkId ra, int form)
@@ -429,25 +531,17 @@ void luaR_wrapresult(lua_State* L, StkId ra, int form)
         setobjectvalue(L, ra, err);
         break;
     case LBC_WRAPRESULT_TAKEFAILURE:
+        setbvalue(ra, isfailure(L, error));
+        break;
     case LBC_WRAPRESULT_TAKEANY:
-    {
         if (isuncatchable(L, error))
             raiseuncatchable(L, err);
 
-        bool takes = form == LBC_WRAPRESULT_TAKEANY || isfailure(L, error);
-        setbvalue(ra, takes);
+        setbvalue(ra, 1);
         break;
-    }
     case LBC_WRAPRESULT_RERAISE:
-    {
-        LuauObject* noted = noteerr(L, err, isfailure(L, error) ? LUWU_TRYNOTE_FAILURE : LUWU_TRYNOTE_BUG);
-        const LuauClass* classdef = err->lclass;
-        const TValue* raise = luaH_getstr(classdef->memberstooffset, luaS_newliteral(L, "raise"));
-        LUAU_ASSERT(ttisnumber(raise));
-        setobj2s(L, ra, &classdef->staticmembers[int(nvalue(raise)) - int(classdef->numberofinstancemembers)]);
-        setobjectvalue(L, ra + 1, noted);
+        writeraise(L, ra, err, isfailure(L, error) ? LUWU_TRYNOTE_FAILURE : LUWU_TRYNOTE_BUG);
         break;
-    }
     default:
         LUAU_ASSERT(!"unknown WRAPRESULT form");
     }
@@ -2099,6 +2193,48 @@ void luaR_adderrorrecord(luaL_Strbuf* b, const LuwuErrorRecord& record)
     LuwuBuiltinClass kind = LuwuBuiltinClass(record.variant);
     VariantFields fields = {record.fields, record.count, record.subkind, record.opaquetypes, variantinfo(kind).blame};
     addvariantmessage(b, kind, fields);
+}
+
+void luaR_recordagain(lua_State* L)
+{
+    const LuauObject* err = raisederr(L->ci);
+    const int flags = err ? raiseflags(err) : 0;
+    if (!(flags & kRaiseByTry) || !(flags & kRaiseStringified))
+        return;
+
+    // raising the error can end in another one, like running out of memory
+    const TValue* members = luaR_members(err);
+    if (L->top <= L->base || !luaO_rawequalObj(L->top - 1, &members[kPayload]))
+        return;
+
+    const ErrorVariant* variant = variantof(L, &members[kPayload]);
+    LUAU_ASSERT(variant);
+
+    luaG_clearerrorrecord(L->global);
+    LuwuErrorRecord& record = L->global->errorrecord;
+    record.variant = uint8_t(variant->kind);
+    record.subkind = uint8_t(flags);
+    record.stringified = true;
+    record.count = LUWU_ERROR_MAXFIELDS;
+    flattenvariant(L, *variant, objectvalue(&members[kPayload]), record.fields);
+    if (ttisstring(&members[kErrSource]))
+    {
+        record.source = tsvalue(&members[kErrSource]);
+        record.line = members[kErrSource].extra[0];
+    }
+    if (ttisstring(&members[kErrPrefix]))
+        record.prefix = tsvalue(&members[kErrPrefix]);
+    if (ttistable(&members[kErrOpaqueTypes]))
+    {
+        for (int i = 0; i < LUWU_ERROR_MAXFIELDS; i++)
+        {
+            const TValue* type = luaH_getnum(hvalue(&members[kErrOpaqueTypes]), i + 1);
+            record.opaquetypes[i] = ttisstring(type) ? tsvalue(type) : NULL;
+        }
+    }
+
+    record.active = true;
+    setpvalue(L->top - 1, &record, 0);
 }
 
 LuauObject* luaR_newerrorvariant(lua_State* L)
