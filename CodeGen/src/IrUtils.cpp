@@ -66,6 +66,7 @@ int getOpLength(LuauOpcode op)
     case LOP_SETOBJECTMEMBER:
     case LOP_GETQUALIFIED:
     case LOP_SETQUALIFIED:
+    case LOP_GLOBDESTRUCTURE:
         return 2;
 
     default:
@@ -396,6 +397,7 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::FALLBACK_INITTRAITS:
     case IrCmd::FALLBACK_GETQUALIFIED:
     case IrCmd::FALLBACK_SETQUALIFIED:
+    case IrCmd::FALLBACK_GETPOSITIONAL:
         return IrValueKind::None;
     case IrCmd::SUBSTITUTE:
         return IrValueKind::Unknown;

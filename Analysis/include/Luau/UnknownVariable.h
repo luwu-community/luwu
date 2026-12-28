@@ -36,6 +36,10 @@ public:
     // The name in scope that `use` is probably a misspelling of, with no other explanation.
     std::optional<std::string> misspelledName(const AstExprGlobal* use, const std::vector<std::string>& globals);
 
+    // Luwu Destructuring (rfcs/destructuring.md): whether `use` is where a `.{ * }` was meant to declare names. Those
+    // names aren't reported as unknown: the error for the `.{ * }` already says how to declare them all.
+    bool isBelowGlobDestructure(const AstExprGlobal* use);
+
     // The global names of the module `scope` is in and of the scopes around it, collected once per module
     const std::vector<std::string>& globalsOf(const Scope& scope);
 
@@ -66,6 +70,8 @@ private:
     DenseHashMap<AstName, std::vector<size_t>> declarationsByName{AstName()};
     // The block each statement is in
     DenseHashMap<const AstNode*, const AstStatBlock*> parentBlocks{nullptr};
+    // The code after each `.{ * }` in its block
+    std::vector<Location> belowGlobs;
     DenseHashMap<const Scope*, std::vector<std::string>> globalsByModuleScope{nullptr};
     // The nodes from the root down to each declaration, for the inner-scope search
     DenseHashMap<const AstLocal*, std::vector<AstNode*>> declarationAncestries{nullptr};
