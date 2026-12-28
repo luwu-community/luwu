@@ -12,6 +12,8 @@
 #include "ScopedFlags.h"
 #include "doctest.h"
 
+#include <set>
+
 #include <cstring>
 #include <sstream>
 
@@ -2134,6 +2136,45 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "table_intersected_against_extern_type_2")
     )"));
 
     CHECK_EQ("(number) -> { PlayerData: { Settings: { Audio: Folder & {  } } } }", toString(requireType("Spread")));
+}
+
+TEST_CASE_FIXTURE(Fixture, "extern_type_generics_take_the_expected_type")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuExternTypeUseDefinitionScope, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    loadDefinition(R"(
+        declare extern type Box<T> with
+            value: T
+        end
+
+        declare Box: {
+            new: <T>(value: T) -> Box<T>,
+            list: <T>(value: T) -> Box<{ T }>
+        }
+    )");
+
+    CheckResult result = check(R"(
+        type Num = string | number
+        local function take(_box: Box<Num>) end
+        local function run(_cb: () -> Box<Num>) end
+
+        take(Box.new("x"))
+        run(function()
+            return Box.new("x")
+        end)
+        local _list: Box<{ Num }> = Box.list("x")
+        take(Box.new(true))
+        local _wrong: Box<{ Num }> = Box.list(true)
+    )");
+
+    std::set<unsigned> lines;
+    for (const TypeError& error : result.errors)
+        lines.insert(error.location.begin.line);
+    CHECK(lines == std::set<unsigned>{10, 11});
 }
 
 TEST_SUITE_END();
