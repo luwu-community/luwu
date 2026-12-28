@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon 2e55b6ec3f113d3ef9188987ae02db42c42b383725b69cd298e13063c6ad2efa
+c_api.luwon 27376eb5b99b95b417046ab0cb6558fd8a4cc10a199260d06301bfce0449916e
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -173,6 +173,7 @@ LUA_API int lua_rawget(lua_State* L, int idx);
 LUA_API int lua_rawgeti(lua_State* L, int idx, int n);
 LUA_API int lua_rawgetptagged(lua_State* L, int idx, void* p, int tag);
 LUA_API void lua_createtable(lua_State* L, int narr, int nrec);
+LUA_API void lua_createstringarray(lua_State* L, const char* const* data, const size_t* lens, int n);
 LUA_API void lua_setreadonly(lua_State* L, int idx, int enabled);
 LUA_API int lua_getreadonly(lua_State* L, int idx);
 LUA_API void lua_setsafeenv(lua_State* L, int idx, int enabled);
