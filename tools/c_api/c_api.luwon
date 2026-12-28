@@ -1,0 +1,4243 @@
+--[=[
+    The public C API. The public C headers are generated from this file. To add or change an API, edit this file and run:
+
+        seal tools/c_api/main.luwu
+
+    The build fails when a header and this file disagree.
+
+    An entry is written to `lua.h` unless its `header` field has the name of another header. A header has its entries in file order.
+    `docs` becomes the comment above a declaration. A `--` comment is a note for maintainers and stays in this file.
+
+    A new function needs a `contract`: read its implementation and list what callers have to know that the C types don't
+    say. `contract = {}` means there's nothing to list. Nobody has checked a function without the field.
+    `seal tools/c_api/main.luwu contracts` lists those.
+]=]
+
+--- C types. The headers define the types that start with an uppercase letter: `c.Debug` is `lua_Debug`.
+declare enum c
+    tag void, char, int, unsigned, ulonglong, float, double, va_list
+    tag size_t, int16_t, int64_t, uint8_t, uint16_t, uint64_t, uintptr_t
+
+    tag LuwuState, CFunction, Continuation, VectorComponent
+    tag Alloc, Destructor, StringFree, BufferFree, ClosureWithDataFree
+    tag DataCFunction, RawFunction, ThreadStateChangeCb
+    tag CategoryName, DumpCategoryName
+    tag VecView, ClassMember
+    tag UserdataMark, EmbedderMark, EmbedderGc
+    tag UserdataDirectAccess, UserdataDirectNamecall, UserdataDirectFieldGet
+    tag Debug, Hook, Coverage, CounterFunction, CounterValue, Callbacks
+    tag Reg, Strbuf, Buffer
+    tag CompileOptions, LuwuCompileOptions, CompileConstant
+    tag RequireConfiguration, RequireConfigurationInit
+
+    --- `T*`
+    tag class Ptr(to: unknown) end
+    --- `const T*`
+    tag class ConstPtr(to: unknown) end
+    --- `const T name[]`, for a parameter
+    tag class ConstArray(of: unknown) end
+end
+
+-- The types `Pops` and `Pushes` take. `any` is a value of any type.
+tag i64, any, boolean, number, string, table, vector, buffer, thread, userdata, object
+
+--- Something that must be true when the function is called
+tag Precondition(rule: string)
+--- The values taken off the stack: one value's type, a count, or an expression such as `"nargs"`
+tag Pops(what: unknown)
+--- The values put on the stack: one value's type, a count, or an expression such as `"nresults"`
+tag Pushes(what: unknown)
+--- When the function raises an error
+tag Raises(when: string)
+--- The code the function can run before it returns, such as a metamethod
+tag Calls(what: string)
+--- The function always raises, and its declaration says that it doesn't return
+tag NeverReturns
+
+declare class Param(name: string, type: unknown) end
+
+--- A function embedders can call
+declare class Function
+    header = string?
+    name: string
+    docs = string?
+    --[=[
+        The parameters. `{}` declares `(void)`. Without this field it declares `()`, the C spelling of
+        unknown parameters.
+    ]=]
+    params = { Param }?
+    returns: unknown
+    --- declares `...` after `params`
+    variadic = boolean?
+    --- the position of the format string and of the first formatted argument
+    printf = .(number, number)?
+    --- compilers warn about a call that ignores the returned value
+    nodiscard = boolean?
+    --- a short remark written after the declaration
+    note = string?
+    contract = { unknown }?
+end
+
+--- A type that points to a C function
+declare class FunctionPointer
+    header = string?
+    name: string
+    docs = string?
+    params = { Param }?
+    returns: unknown
+    --- the header has no typedef for the type, and each parameter of the type spells it out
+    inlined = boolean?
+end
+
+--- A `#define`
+declare class Macro
+    header = string?
+    docs = string?
+    code: string
+end
+
+declare class Struct
+    header = string?
+    docs = string?
+    code: string
+end
+
+declare class Enum
+    header = string?
+    docs = string?
+    code: string
+end
+
+--- A typedef of anything but a function pointer
+declare class Typedef
+    header = string?
+    docs = string?
+    code: string
+end
+
+--- Lines that declare nothing: includes, `#if`, and comments about no single declaration
+declare class Code
+    header = string?
+    code: string
+end
+
+--- A boxed comment above the declarations it introduces
+declare class Section
+    header = string?
+    title: string
+end
+
+--- An empty line in the header of the entry above it
+tag BlankLine
+
+-- Rules many contracts share
+
+-- an index past the top value reads as none, but one past the reserved stack space reads other memory
+const index_in_frame = Precondition("each index is a pseudo-index or within the stack space of the running function")
+const stack_full = Raises("the stack is full and can't grow")
+const out_of_memory = Raises("there's no memory left")
+const collects_garbage = Calls("the `interrupt` callback and the destructors of dead values when it runs a step of the garbage collector")
+
+const lua_compat = {
+    -- lua.h
+    Code {
+        code = [[
+            // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+            // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
+            #pragma once
+
+            #include <stdarg.h>
+            #include <stddef.h>
+            #include <stdint.h>
+
+            #include "luaconf.h"
+        ]],
+    },
+    BlankLine,
+    BlankLine,
+    BlankLine,
+    Macro {
+        docs = [[ option for multiple returns in `lua_pcall' and `lua_call' ]],
+        code = [[ #define LUA_MULTRET (-1) ]],
+    },
+    BlankLine,
+    Section {
+        title = [[ pseudo-indices ]],
+    },
+    Macro {
+        code = [[ #define LUA_REGISTRYINDEX (-LUAI_MAXCSTACK - 2000) ]],
+    },
+    Macro {
+        code = [[ #define LUA_ENVIRONINDEX (-LUAI_MAXCSTACK - 2001) ]],
+    },
+    Macro {
+        code = [[ #define LUA_GLOBALSINDEX (-LUAI_MAXCSTACK - 2002) ]],
+    },
+    Macro {
+        code = [[ #define lua_upvalueindex(i) (LUA_GLOBALSINDEX - (i)) ]],
+    },
+    Macro {
+        code = [[ #define lua_ispseudo(i) ((i) <= LUA_REGISTRYINDEX) ]],
+    },
+    BlankLine,
+    Enum {
+        docs = [[ thread status; 0 is OK ]],
+        code = [[
+            enum lua_Status
+            {
+                LUA_OK = 0,
+                LUA_YIELD,
+                LUA_ERRRUN,
+                LUA_ERRSYNTAX, // legacy error code, preserved for compatibility
+                LUA_ERRMEM,
+                LUA_ERRERR,
+                LUA_BREAK, // yielded for a debug breakpoint
+            };
+        ]],
+    },
+    BlankLine,
+    Enum {
+        code = [[
+            enum lua_CoStatus
+            {
+                LUA_CORUN = 0, // running
+                LUA_COSUS,     // suspended
+                LUA_CONOR,     // 'normal' (it resumed another coroutine)
+                LUA_COFIN,     // finished
+                LUA_COERR,     // finished with error
+            };
+        ]],
+    },
+    BlankLine,
+    Typedef {
+        code = [[ typedef struct lua_State lua_State; ]],
+    },
+    BlankLine,
+    FunctionPointer {
+        name = "lua_CFunction",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    FunctionPointer {
+        name = "lua_Continuation",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("status", c.int) },
+        returns = c.int,
+    },
+    FunctionPointer {
+        name = "lua_ThreadStateChangeCb",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("status", c.int) },
+        returns = c.void,
+    },
+    BlankLine,
+    Section {
+        title = [[ prototype for memory-allocation functions ]],
+    },
+    BlankLine,
+    FunctionPointer {
+        name = "lua_Alloc",
+        params = {
+            Param("ud", c.Ptr(c.void)),
+            Param("ptr", c.Ptr(c.void)),
+            Param("osize", c.size_t),
+            Param("nsize", c.size_t),
+        },
+        returns = c.Ptr(c.void),
+    },
+    BlankLine,
+    Section {
+        title = [[ prototype for userdata destructor ]],
+    },
+    BlankLine,
+    FunctionPointer {
+        name = "lua_Destructor",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("userdata", c.Ptr(c.void)) },
+        returns = c.void,
+    },
+    BlankLine,
+    Macro {
+        docs = [[ non-return type ]],
+        code = [[ #define l_noret void LUA_NORETURN ]],
+    },
+    BlankLine,
+    Section {
+        title = [[ basic types ]],
+    },
+    Macro {
+        code = [[ #define LUA_TNONE (-1) ]],
+    },
+    BlankLine,
+    Code {
+        code = [[
+            /*
+             * WARNING: if you change the order of this enumeration,
+             * grep "ORDER TYPE"
+             */
+            // clang-format off
+        ]],
+    },
+    Enum {
+        code = [[
+            enum lua_Type
+            {
+                LUA_TNIL = 0,     // must be 0 due to lua_isnoneornil
+                LUA_TBOOLEAN = 1, // must be 1 due to l_isfalse
+
+                LUA_TLIGHTUSERDATA,
+                LUA_TNUMBER,
+                LUA_TINTEGER,
+
+                // When vector components are 'float', vector fits into the TValue
+            #if LUA_VECTOR_DOUBLE == 0
+                LUA_TVECTOR,
+            #endif
+                LUA_TSYMNONE,
+
+                LUA_TSTRING, // all types above this must be value types, all types below this must be GC types - see iscollectable
+
+                LUA_TTABLE,
+                LUA_TFUNCTION,
+                LUA_TUSERDATA,
+                LUA_TTHREAD,
+                LUA_TBUFFER,
+                LUA_TCLASS,
+                LUA_TOBJECT,
+                LUA_THEAPINTEGER,
+
+                // When vector components are 'double', it is a GCObject with heap-allocated data
+            #if LUA_VECTOR_DOUBLE == 1
+                LUA_TVECTOR,
+            #endif
+
+                // values below this line are used in GCObject tags but may never show up in TValue type tags
+
+                // LUA_TDEADKEY is used in TKey to identify Luau table entries that have the value set to nil,
+                // so that we can remove the strong reference to the key.
+                LUA_TDEADKEY,
+
+                // These values should never show up in TValue tag types.
+                LUA_TPROTO,
+                LUA_TUPVAL,
+
+                // the count of TValue type tags
+                LUA_T_COUNT = LUA_TDEADKEY
+            };
+        ]],
+    },
+    Code {
+        code = [[ // clang-format on ]],
+    },
+    BlankLine,
+    Typedef {
+        docs = [[ type of numbers in Luau ]],
+        code = [[ typedef double lua_Number; ]],
+    },
+    BlankLine,
+    Typedef {
+        docs = [[ type for integer functions ]],
+        code = [[ typedef int lua_Integer; ]],
+    },
+    BlankLine,
+    Typedef {
+        docs = [[ unsigned integer type ]],
+        code = [[ typedef unsigned lua_Unsigned; ]],
+    },
+    BlankLine,
+    Section {
+        title = [[ state manipulation ]],
+    },
+    Function {
+        name = "lua_newstate",
+        params = { Param("f", c.Alloc), Param("ud", c.Ptr(c.void)) },
+        returns = c.Ptr(c.LuwuState),
+    },
+    Function {
+        name = "lua_close",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_newthread",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.Ptr(c.LuwuState),
+    },
+    Function {
+        name = "lua_mainthread",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.Ptr(c.LuwuState),
+    },
+    Function {
+        name = "lua_resetthread",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_isthreadreset",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Section {
+        title = [[ basic stack manipulation ]],
+    },
+    Function {
+        name = "lua_absindex",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { Precondition("`idx` is a pseudo-index or the index of a value on the stack") },
+    },
+    Function {
+        name = "lua_gettop",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+        contract = {},
+    },
+    Function {
+        name = "lua_settop",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+        contract = {
+            Precondition("a negative `idx` is at least `-lua_gettop(L) - 1`"),
+            Pops("the values above `idx`"),
+            Pushes("a nil for each index up to `idx` that has no value"),
+            stack_full,
+        },
+    },
+    Function {
+        name = "lua_pushvalue",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+        contract = { index_in_frame, Pushes("the value at `idx`, or nil when there is none"), stack_full },
+    },
+    Function {
+        name = "lua_remove",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+        contract = {
+            Precondition("the stack has a value at `idx`"),
+            Precondition("`idx` isn't a pseudo-index"),
+            Pops("the value at `idx`"),
+        },
+    },
+    Function {
+        name = "lua_insert",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+        contract = {
+            Precondition("the stack has a value at `idx`"),
+            Precondition("`idx` isn't a pseudo-index"),
+            Pops(any),
+            Pushes("the popped value, at `idx`"),
+        },
+    },
+    Function {
+        name = "lua_replace",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+        contract = {
+            Precondition("there's a value at `idx`, and one on top of the stack"),
+            Precondition("the top value is a table when `idx` is LUA_ENVIRONINDEX or LUA_GLOBALSINDEX"),
+            Precondition("a C function is running when `idx` is LUA_ENVIRONINDEX"),
+            Pops(any),
+        },
+    },
+    Function {
+        name = "lua_checkstack",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("sz", c.int) },
+        returns = c.int,
+        contract = { Precondition("`sz` is at least 0") },
+    },
+    Function {
+        name = "lua_rawcheckstack",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("sz", c.int) },
+        returns = c.void,
+        note = [[ allows for unlimited stack frames ]],
+        contract = { Precondition("`sz` is at least 0"), Raises("there's no memory left to grow the stack") },
+    },
+    BlankLine,
+    Function {
+        name = "lua_xmove",
+        params = { Param("from", c.Ptr(c.LuwuState)), Param("to", c.Ptr(c.LuwuState)), Param("n", c.int) },
+        returns = c.void,
+        contract = {
+            Precondition("`from` and `to` belong to the same VM"),
+            Precondition("`n` is at least 0 and at most the number of values on the stack of `from`"),
+            Pops("`n` values from `from`"),
+            Pushes("the popped values to `to`"),
+            Raises("the stack of `to` is full. The error is raised in `from`."),
+        },
+    },
+    Function {
+        name = "lua_xpush",
+        params = { Param("from", c.Ptr(c.LuwuState)), Param("to", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+        contract = {
+            Precondition("`from` and `to` belong to the same VM"),
+            index_in_frame,
+            Pushes("the value at `idx` to `to`, or nil when there is none"),
+            Raises("the stack of `to` is full. The error is raised in `from`."),
+        },
+    },
+    BlankLine,
+    Section {
+        title = [[ access functions (stack -> C) ]],
+    },
+    BlankLine,
+    Function {
+        name = "lua_isnumber",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_isstring",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    -- no library defines this function: only the lua_isinteger64 macro works
+    Function {
+        name = "lua_isinteger64",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+    },
+    -- no library defines this function: only the lua_isheapinteger macro works
+    Function {
+        name = "lua_isheapinteger",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_iscfunction",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_isLfunction",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_isuserdata",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_type",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_typename",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("tp", c.int) },
+        returns = c.ConstPtr(c.char),
+        contract = { Precondition("`tp` is LUA_TNONE or a type `lua_type` can return") },
+    },
+    BlankLine,
+    Function {
+        name = "lua_equal",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx1", c.int), Param("idx2", c.int) },
+        returns = c.int,
+        contract = { index_in_frame, Calls("the `__eq` metamethod"), Raises("`__eq` raises, or can't be called") },
+    },
+    Function {
+        name = "lua_rawequal",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx1", c.int), Param("idx2", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_lessthan",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx1", c.int), Param("idx2", c.int) },
+        returns = c.int,
+        contract = {
+            index_in_frame,
+            Calls("the `__lt` metamethod"),
+            Raises("the values can't be compared, or `__lt` raises"),
+        },
+    },
+    BlankLine,
+    Function {
+        name = "lua_tonumberx",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("isnum", c.Ptr(c.int)) },
+        returns = c.double,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_tointegerx",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("isnum", c.Ptr(c.int)) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_tounsignedx",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("isnum", c.Ptr(c.int)) },
+        returns = c.unsigned,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_tovector",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.ConstPtr(c.VectorComponent),
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_toboolean",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_tointeger64",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("isinteger", c.Ptr(c.int)) },
+        returns = c.int64_t,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_tolstring",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("len", c.Ptr(c.size_t)) },
+        returns = c.ConstPtr(c.char),
+        contract = {
+            index_in_frame,
+            Precondition("the value isn't a key that `lua_next` still needs. A number turns into a string in place."),
+            Raises("there's no memory left to turn a number into a string"),
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_tostringatom",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("atom", c.Ptr(c.int)) },
+        returns = c.ConstPtr(c.char),
+        contract = {
+            index_in_frame,
+            Calls("the `useratom` callback for a string without an atom, unless `atom` is NULL"),
+        },
+    },
+    Function {
+        name = "lua_tolstringatom",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("idx", c.int),
+            Param("len", c.Ptr(c.size_t)),
+            Param("atom", c.Ptr(c.int)),
+        },
+        returns = c.ConstPtr(c.char),
+        contract = {
+            index_in_frame,
+            Calls("the `useratom` callback for a string without an atom, unless `atom` is NULL"),
+        },
+    },
+    Function {
+        name = "lua_namecallatom",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("atom", c.Ptr(c.int)) },
+        returns = c.ConstPtr(c.char),
+        contract = { Calls("the `useratom` callback for a string without an atom, unless `atom` is NULL") },
+    },
+    Function {
+        name = "lua_objlen",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_tocfunction",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.CFunction,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_tolightuserdata",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.Ptr(c.void),
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_tolightuserdatatagged",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("tag", c.int) },
+        returns = c.Ptr(c.void),
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_touserdata",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.Ptr(c.void),
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_touserdatatagged",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("tag", c.int) },
+        returns = c.Ptr(c.void),
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_userdatatag",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_lightuserdatatag",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_tothread",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.Ptr(c.LuwuState),
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_tobuffer",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("len", c.Ptr(c.size_t)) },
+        returns = c.Ptr(c.void),
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_topointer",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.ConstPtr(c.void),
+        contract = { index_in_frame },
+    },
+    BlankLine,
+    Section {
+        title = [[ push functions (C -> stack) ]],
+    },
+    Function {
+        name = "lua_pushnil",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.void,
+        contract = { Pushes("nil"), stack_full },
+    },
+    Function {
+        name = "lua_pushsymnone",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.void,
+        contract = { Precondition("the flag LuwuNonePrimitive is on"), Pushes("none"), stack_full },
+    },
+    Function {
+        name = "lua_pushnumber",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("n", c.double) },
+        returns = c.void,
+        contract = { Pushes(number), stack_full },
+    },
+    Function {
+        name = "lua_pushinteger",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("n", c.int) },
+        returns = c.void,
+        contract = { Pushes(number), stack_full },
+    },
+    Function {
+        name = "lua_pushinteger64",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("n", c.int64_t) },
+        returns = c.void,
+        contract = { Pushes(i64), stack_full },
+    },
+    Function {
+        name = "lua_pushunsigned",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("n", c.unsigned) },
+        returns = c.void,
+        contract = { Pushes(number), stack_full },
+    },
+    Code {
+        code = [[ #if LUA_VECTOR_SIZE == 4 ]],
+    },
+    Function {
+        name = "lua_pushvector",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("x", c.VectorComponent),
+            Param("y", c.VectorComponent),
+            Param("z", c.VectorComponent),
+            Param("w", c.VectorComponent),
+        },
+        returns = c.void,
+        contract = {
+            Pushes(vector),
+            stack_full,
+            Raises("there's no memory left, when LUA_VECTOR_DOUBLE is 1"),
+            Calls("what a garbage collection step calls, when LUA_VECTOR_DOUBLE is 1"),
+        },
+    },
+    Code {
+        code = [[ #else ]],
+    },
+    Function {
+        name = "lua_pushvector",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("x", c.VectorComponent),
+            Param("y", c.VectorComponent),
+            Param("z", c.VectorComponent),
+        },
+        returns = c.void,
+        contract = {
+            Pushes(vector),
+            stack_full,
+            Raises("there's no memory left, when LUA_VECTOR_DOUBLE is 1"),
+            Calls("what a garbage collection step calls, when LUA_VECTOR_DOUBLE is 1"),
+        },
+    },
+    Code {
+        code = [[ #endif ]],
+    },
+    Function {
+        name = "lua_pushlstring",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("s", c.ConstPtr(c.char)), Param("l", c.size_t) },
+        returns = c.void,
+        contract = {
+            Precondition("`s` isn't NULL, even when `l` is 0"),
+            Pushes(string),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_pushstring",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("s", c.ConstPtr(c.char)) },
+        returns = c.void,
+        contract = { Pushes("a string, or nil when `s` is NULL"), stack_full, out_of_memory, collects_garbage },
+    },
+    FunctionPointer {
+        name = "lua_StringFree",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("data", c.ConstPtr(c.char)),
+            Param("sz", c.size_t),
+            Param("userdata", c.Ptr(c.void)),
+        },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_pushexternalstring",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("data", c.ConstPtr(c.char)),
+            Param("len", c.size_t),
+            Param("userdata", c.Ptr(c.void)),
+            Param("free_cb", c.StringFree),
+        },
+        returns = c.ConstPtr(c.char),
+        contract = {
+            Precondition("the flag LuwuExternalString is on"),
+            Precondition("`data[len]` is 0"),
+            Pushes(string),
+            stack_full,
+            Raises("there's no memory left, or `len` is over the longest string. `free_cb` has freed `data` by then."),
+            Calls("`free_cb` before it returns, when the VM already has an equal string"),
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_pushvfstring",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("fmt", c.ConstPtr(c.char)), Param("argp", c.va_list) },
+        returns = c.ConstPtr(c.char),
+        contract = { Pushes("a string, cut off after LUA_BUFFERSIZE - 1 bytes"), out_of_memory, collects_garbage },
+    },
+    Function {
+        name = "lua_pushfstringL",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("fmt", c.ConstPtr(c.char)) },
+        returns = c.ConstPtr(c.char),
+        variadic = true,
+        printf = .(2, 3),
+        contract = { Pushes("a string, cut off after LUA_BUFFERSIZE - 1 bytes"), out_of_memory, collects_garbage },
+    },
+    Function {
+        name = "lua_pushcclosurek",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("fn", c.CFunction),
+            Param("debugname", c.ConstPtr(c.char)),
+            Param("nup", c.int),
+            Param("cont", c.Continuation),
+        },
+        returns = c.void,
+        contract = {
+            Precondition("`fn` isn't NULL"),
+            Precondition("the stack has at least `nup` values"),
+            Precondition("`nup` is from 0 to 255"),
+            Precondition("`debugname` is NULL or stays valid as long as the function"),
+            Pops("`nup` values"),
+            Pushes("a function"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    BlankLine,
+    FunctionPointer {
+        name = "lua_ClosureWithDataFree",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("data", c.Ptr(c.void)), Param("sz", c.size_t) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_pushcclosurewithdatak",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("fn", c.CFunction),
+            Param("debugname", c.ConstPtr(c.char)),
+            Param("cont", c.Continuation),
+            Param("size", c.size_t),
+            Param("dtor", c.ClosureWithDataFree),
+        },
+        returns = c.Ptr(c.void),
+        contract = {
+            Precondition("the flag LuwuFatCClosure is on"),
+            Precondition("`fn` isn't NULL"),
+            Precondition("`debugname` is NULL or stays valid as long as the function"),
+            Pushes("a function"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    FunctionPointer {
+        name = "lua_DataCFunction",
+        docs = [[
+            Luwu: a C function that gets its closure's data and its argument count passed in, so it needs no
+            lua_getcclosuredata or lua_gettop call to find them
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("data", c.Ptr(c.void)), Param("nargs", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_pushdatacfunctionk",
+        docs = [[ Luwu: lua_pushcclosurewithdatak with a lua_DataCFunction. The closure is an ordinary C function everywhere else. ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("fn", c.DataCFunction),
+            Param("debugname", c.ConstPtr(c.char)),
+            Param("cont", c.Continuation),
+            Param("size", c.size_t),
+            Param("dtor", c.ClosureWithDataFree),
+        },
+        returns = c.Ptr(c.void),
+        contract = {
+            Precondition("the flag LuwuFatCClosure is on"),
+            Precondition("`fn` isn't NULL"),
+            Precondition("`debugname` is NULL or stays valid as long as the function"),
+            Pushes("a function"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_getcclosuredata",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.Ptr(c.void),
+        contract = { Precondition("the flag LuwuFatCClosure is on"), Precondition("a C function is running") },
+    },
+    Function {
+        name = "lua_pushboolean",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("b", c.int) },
+        returns = c.void,
+        contract = { Pushes(boolean), stack_full },
+    },
+    Function {
+        name = "lua_pushthread",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+        contract = { Pushes(thread), stack_full },
+    },
+    BlankLine,
+    Function {
+        name = "lua_pushlightuserdatatagged",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("p", c.Ptr(c.void)), Param("tag", c.int) },
+        returns = c.void,
+        contract = { Precondition("`tag` is from 0 to LUA_LUTAG_LIMIT - 1"), Pushes("a light userdata"), stack_full },
+    },
+    Function {
+        name = "lua_newuserdatatagged",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("sz", c.size_t), Param("tag", c.int) },
+        returns = c.Ptr(c.void),
+    },
+    Function {
+        name = "lua_newuserdatataggedwithmetatable",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("sz", c.size_t), Param("tag", c.int) },
+        returns = c.Ptr(c.void),
+        note = [[ metatable fetched with lua_getuserdatametatable ]],
+    },
+    Function {
+        name = "lua_newuserdatadtor",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("sz", c.size_t), Param("dtor", c.Destructor) },
+        returns = c.Ptr(c.void),
+    },
+    BlankLine,
+    Function {
+        name = "lua_newbuffer",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("sz", c.size_t) },
+        returns = c.Ptr(c.void),
+    },
+    BlankLine,
+    Macro {
+        code = [[ #define LUA_BLUAU 0 ]],
+    },
+    Macro {
+        code = [[ #define LUA_BHOST_IMMUTABLE 1 ]],
+    },
+    Macro {
+        code = [[ #define LUA_BHOST_MUTABLE 2 ]],
+    },
+    BlankLine,
+    FunctionPointer {
+        name = "lua_BufferFree",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("data", c.Ptr(c.void)),
+            Param("sz", c.size_t),
+            Param("userdata", c.Ptr(c.void)),
+        },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_newexternalbuffer",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("sz", c.size_t),
+            Param("data", c.Ptr(c.void)),
+            Param("userdata", c.Ptr(c.void)),
+            Param("free_cb", c.BufferFree),
+            Param("mode", c.int),
+        },
+        returns = c.Ptr(c.void),
+    },
+    BlankLine,
+    Section {
+        title = [[ get functions (Lua -> stack) ]],
+    },
+    Function {
+        name = "lua_gettable",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_getfield",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("k", c.ConstPtr(c.char)) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_rawgetfield",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("k", c.ConstPtr(c.char)) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_rawget",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_rawgeti",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("n", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_rawgetptagged",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("p", c.Ptr(c.void)), Param("tag", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_createtable",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("narr", c.int), Param("nrec", c.int) },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        name = "lua_setreadonly",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("enabled", c.int) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_getreadonly",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_setsafeenv",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("enabled", c.int) },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        name = "lua_getmetatable",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("objindex", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_getfenv",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+    },
+    BlankLine,
+    Section {
+        title = [[ set functions (stack -> Lua) ]],
+    },
+    Function {
+        name = "lua_settable",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_setfield",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("k", c.ConstPtr(c.char)) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_rawsetfield",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("k", c.ConstPtr(c.char)) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_rawset",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_rawseti",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("n", c.int) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_rawsetptagged",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("p", c.Ptr(c.void)), Param("tag", c.int) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_setmetatable",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("objindex", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_setfenv",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+    },
+    BlankLine,
+    Section {
+        title = [[ `load' and `call' functions (load and run Luau bytecode) ]],
+    },
+    Function {
+        name = "luau_load",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("chunkname", c.ConstPtr(c.char)),
+            Param("data", c.ConstPtr(c.char)),
+            Param("size", c.size_t),
+            Param("env", c.int),
+        },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_call",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("nargs", c.int), Param("nresults", c.int) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_pcall",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("nargs", c.int),
+            Param("nresults", c.int),
+            Param("errfunc", c.int),
+        },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_pcallmulti",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("nargs", c.int),
+            Param("nresults", c.int),
+            Param("errfunc", c.int),
+        },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_cpcall",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("func", c.CFunction), Param("ud", c.Ptr(c.void)) },
+        returns = c.int,
+    },
+    FunctionPointer {
+        name = "lua_RawFunction",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("ud", c.Ptr(c.void)) },
+        returns = c.void,
+        inlined = true,
+    },
+    Function {
+        name = "lua_rawpcall",
+        docs = [[
+            Luwu: runs `func(L, ud)` on the current stack and catches any error, without a call frame. On an error it removes the
+            `nargs` values below the top that `func` was given, pushes the error object and returns the status, as lua_pcall would.
+            `func` works on the caller's stack: positive indices and lua_gettop count from the caller's frame.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("nargs", c.int),
+            Param("func", c.RawFunction),
+            Param("ud", c.Ptr(c.void)),
+        },
+        returns = c.int,
+    },
+    BlankLine,
+    Section {
+        title = [[ coroutine functions ]],
+    },
+    Function {
+        name = "lua_yield",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("nresults", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_break",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_resume",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("from", c.Ptr(c.LuwuState)), Param("narg", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_resumeerror",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("from", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_status",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_isyieldable",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_getthreaddata",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.Ptr(c.void),
+    },
+    Function {
+        name = "lua_setthreaddata",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("data", c.Ptr(c.void)) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_getthreadstatechangecb",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.ThreadStateChangeCb,
+        note = [[ gets called when L returns from lua_resume) ]],
+    },
+    Function {
+        name = "lua_setthreadstatechangecb",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("cb", c.ThreadStateChangeCb) },
+        returns = c.void,
+        note = [[ gets called when L returns from lua_resume) ]],
+    },
+    Function {
+        name = "lua_costatus",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("co", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Section {
+        title = [[ garbage-collection function and options ]],
+    },
+    BlankLine,
+    Enum {
+        code = [[
+            enum lua_GCOp
+            {
+                // stop and resume incremental garbage collection
+                LUA_GCSTOP,
+                LUA_GCRESTART,
+
+                // run a full GC cycle; not recommended for latency sensitive applications
+                LUA_GCCOLLECT,
+
+                // return the heap size in KB and the remainder in bytes
+                LUA_GCCOUNT,
+                LUA_GCCOUNTB,
+
+                // return 1 if GC is active (not stopped); note that GC may not be actively collecting even if it's running
+                LUA_GCISRUNNING,
+
+                /*
+                ** perform an explicit GC step, with the step size specified in KB
+                **
+                ** garbage collection is handled by 'assists' that perform some amount of GC work matching pace of allocation
+                ** explicit GC steps allow to perform some amount of work at custom points to offset the need for GC assists
+                ** note that GC might also be paused for some duration (until bytes allocated meet the threshold)
+                ** if an explicit step is performed during this pause, it will trigger the start of the next collection cycle
+                */
+                LUA_GCSTEP,
+
+                /*
+                ** tune GC parameters G (goal), S (step multiplier) and step size (usually best left ignored)
+                **
+                ** garbage collection is incremental and tries to maintain the heap size to balance memory and performance overhead
+                ** this overhead is determined by G (goal) which is the ratio between total heap size and the amount of live data in it
+                ** G is specified in percentages; by default G=200% which means that the heap is allowed to grow to ~2x the size of live data.
+                **
+                ** collector tries to collect S% of allocated bytes by interrupting the application after step size bytes were allocated.
+                ** when S is too small, collector may not be able to catch up and the effective goal that can be reached will be larger.
+                ** S is specified in percentages; by default S=200% which means that collector will run at ~2x the pace of allocations.
+                **
+                ** it is recommended to set S in the interval [100 / (G - 100), 100 + 100 / (G - 100))] with a minimum value of 150%; for example:
+                ** - for G=200%, S should be in the interval [150%, 200%]
+                ** - for G=150%, S should be in the interval [200%, 300%]
+                ** - for G=125%, S should be in the interval [400%, 500%]
+                */
+                LUA_GCSETGOAL,
+                LUA_GCSETSTEPMUL,
+                LUA_GCSETSTEPSIZE,
+
+                // return 1 if GC is in a paused state; making a GC step in a paused state will unpause the GC
+                LUA_GCISPAUSED,
+            };
+        ]],
+    },
+    BlankLine,
+    Function {
+        name = "lua_gc",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("what", c.int), Param("data", c.int) },
+        returns = c.int,
+    },
+    BlankLine,
+    FunctionPointer {
+        name = "lua_CategoryName",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("memcat", c.uint8_t) },
+        returns = c.ConstPtr(c.char),
+    },
+    BlankLine,
+    Function {
+        name = "lua_memorydump",
+        docs = [[
+            write a Luau memory dump to a FILE in JSON format
+            categoryName callback, when provided, will be called to record a name associated with the category
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("file", c.Ptr(c.void)), Param("categoryName", c.CategoryName) },
+        returns = c.void,
+    },
+    BlankLine,
+    Section {
+        title = [[
+            memory statistics
+            all allocated bytes are attributed to the memory category of the running thread (0..LUA_MEMORY_CATEGORIES-1)
+        ]],
+    },
+    BlankLine,
+    Function {
+        name = "lua_setmemcat",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("category", c.int) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_totalbytes",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("category", c.int) },
+        returns = c.size_t,
+    },
+    BlankLine,
+    Function {
+        name = "lua_allocationrate",
+        docs = [[
+            measure the allocation rate in bytes/sec
+            returns -1 if allocation rate cannot be measured
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int64_t,
+    },
+    BlankLine,
+    Section {
+        title = [[ miscellaneous functions ]],
+    },
+    BlankLine,
+    Function {
+        name = "lua_error",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.void,
+        contract = {
+            NeverReturns,
+            Pops(any),
+            Raises("always. The error is the popped value."),
+        },
+    },
+    BlankLine,
+    Function {
+        name = "lua_raise",
+        docs = [[
+            Raises the value on top of the stack from a C function or a continuation. Return the result right away:
+            `return lua_raise(L);`. Builds with LUA_USE_RAISE_BY_RETURN raise it without a C++ exception.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+        nodiscard = true,
+        contract = {
+            Precondition("a C function or a continuation is running, and it returns the result right away"),
+            Precondition("the stack has at least one value"),
+            Raises("always. The error is the top value. With LUA_USE_RAISE_BY_RETURN the VM raises it once the C function returns."),
+        },
+    },
+    BlankLine,
+    Function {
+        name = "lua_next",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_rawiter",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("iter", c.int) },
+        returns = c.int,
+    },
+    BlankLine,
+    Function {
+        name = "lua_concat",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("n", c.int) },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        name = "lua_setpointerencodekey",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("a", c.uint64_t),
+            Param("b", c.uint64_t),
+            Param("c", c.uint64_t),
+            Param("d", c.uint64_t),
+        },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_encodepointer",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("p", c.uintptr_t) },
+        returns = c.uintptr_t,
+    },
+    BlankLine,
+    Function {
+        name = "lua_clock",
+        returns = c.double,
+    },
+    BlankLine,
+    Function {
+        name = "lua_setuserdatatag",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("tag", c.int) },
+        returns = c.void,
+    },
+    BlankLine,
+    FunctionPointer {
+        name = "lua_Destructor",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("userdata", c.Ptr(c.void)) },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        name = "lua_setuserdatadtor",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("tag", c.int), Param("dtor", c.Destructor) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_getuserdatadtor",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("tag", c.int) },
+        returns = c.Destructor,
+    },
+    BlankLine,
+    FunctionPointer {
+        name = "lua_UserdataMark",
+        docs = [[
+            Embedder GC integration APIs
+
+            Luau -> embedder (lua_setuserdatamark): when the GC marks a tagged userdata,
+            the registered callback fires so the embedder can mark the corresponding
+            native object as reachable.
+
+            Embedder -> Luau (lua_setembeddergc): the GC calls this each cycle.
+            Two cases:
+            1. Cycle reset (markref == NULL): clear accumulated information about marked
+                 native objects.
+            2. Mark phase (markref != NULL): embedder must call markref for each new ref
+                 that is reachable from a marked native object.
+
+            Together, these are used to implement a fixed-point reachability algorithm
+            across both heaps.
+
+            Note: because these functions are called during garbage collection, they
+            must not perform any reentrant operations on the lua_State. Only truly
+            read-only APIs like lua_getthreaddata are safe to call from here.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("ud", c.Ptr(c.void)) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_setuserdatamark",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("tag", c.int), Param("markfn", c.UserdataMark) },
+        returns = c.void,
+    },
+    FunctionPointer {
+        name = "lua_EmbedderMark",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("ref", c.int) },
+        returns = c.void,
+    },
+    FunctionPointer {
+        name = "lua_EmbedderGc",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("markref", c.EmbedderMark) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_setembeddergc",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("fn", c.EmbedderGc) },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        name = "lua_weakref",
+        docs = [[
+            APIs for interacting with embedder-managed weak references.
+
+            Unlike lua_ref, these do not prevent collection on their own; the embedder
+            must call markref(L, ref) inside lua_EmbedderGc to keep them alive. If the
+            lua_getweakref API returns nil when the embedder expects the object to be
+            alive, it indicates a bug in the embedder's logic.
+
+            Bugs in the embedder's marking logic can manifest in two ways:
+            - the native object owning a ref was not marked (Luau -> embedder), or
+            - if the native object was marked, the ref was not marked (embedder -> Luau).
+
+            Otherwise, a non-marking-related bug could simply be that the embedder is
+            trying to access a ref that was correctly collected. Specifically, if a
+            native object that logically owns a ref is destroyed, then the embedder
+            should not be trying to access that ref anymore.
+
+            In any case, asserting on the return value of lua_getweakref is a good way
+            for embedders to catch bugs in their own marking logic.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_weakunref",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("ref", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_getweakref",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("ref", c.int) },
+        returns = c.int,
+        note = [[ returns the type of the value pushed onto the stack ]],
+    },
+    BlankLine,
+    Function {
+        name = "lua_setuserdatametatable",
+        docs = [[
+            alternative access for metatables already registered with luaL_newmetatable (remove this restriction with FFlagLuauUdataMetatablePinned)
+            used by lua_newuserdatataggedwithmetatable to create tagged userdata with the associated metatable assigned
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("tag", c.int) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_getuserdatametatable",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("tag", c.int) },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        name = "lua_getuserdataname",
+        docs = [[ Returns the name of a userdata tag - `__type` from the metatable or "userdata" if it is not set ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("tag", c.int) },
+        returns = c.ConstPtr(c.char),
+    },
+    BlankLine,
+    FunctionPointer {
+        name = "lua_UserdataDirectAccess",
+        docs = [[
+            NOTE: experimental API and is subject to breaking changes
+            registration of callbacks for direct userdata __index, __newindex and __namecall access with string keys assigned with an atom
+            cachedslot is initially 0 and can be set to a custom value to help with data lookup inside the userdata
+            IMPORTANT: cachedslot values are shared between all userdata, callbacks function of one userdata tag has to correctly handle values set by another
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("data", c.Ptr(c.void)),
+            Param("atom", c.int),
+            Param("cachedslot", c.Ptr(c.uint16_t)),
+            Param("utag", c.int),
+        },
+        returns = c.void,
+    },
+    FunctionPointer {
+        name = "lua_UserdataDirectNamecall",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("data", c.Ptr(c.void)),
+            Param("atom", c.int),
+            Param("cachedslot", c.Ptr(c.uint16_t)),
+            Param("utag", c.int),
+        },
+        returns = c.int,
+    },
+    BlankLine,
+    Function {
+        name = "lua_registeruserdatadirectaccess",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("tag", c.int),
+            Param("get", c.UserdataDirectAccess),
+            Param("set", c.UserdataDirectAccess),
+            Param("namecall", c.UserdataDirectNamecall),
+        },
+        returns = c.int,
+    },
+    BlankLine,
+    Section {
+        title = [[
+            Direct field API
+
+            lua_registeruserdatadirectfieldget registers a per-field, per-userdata-type
+            handler that is invoked directly without allocating a Luau call frame.
+
+            tag:   userdata tag (0..LUA_UTAG_LIMIT-1)
+            field: field name string (will be interned and pinned)
+            fn:    handler — receives raw userdata data pointer and result TValue slot
+        ]],
+    },
+    FunctionPointer {
+        name = "lua_UserdataDirectFieldGet",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("ud", c.Ptr(c.void)), Param("result", c.Ptr(c.void)) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_registeruserdatadirectfieldget",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("tag", c.int),
+            Param("field", c.ConstPtr(c.char)),
+            Param("fn", c.UserdataDirectFieldGet),
+        },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        name = "lua_userdatadirectfield_setnumber",
+        docs = [[ Helpers for writing result values from a direct field handler. ]],
+        params = { Param("result", c.Ptr(c.void)), Param("n", c.double) },
+        returns = c.void,
+    },
+    Code {
+        code = [[ #if LUA_VECTOR_SIZE == 4 ]],
+    },
+    Function {
+        name = "lua_userdatadirectfield_setvector",
+        params = {
+            Param("result", c.Ptr(c.void)),
+            Param("x", c.VectorComponent),
+            Param("y", c.VectorComponent),
+            Param("z", c.VectorComponent),
+            Param("w", c.VectorComponent),
+        },
+        returns = c.void,
+    },
+    Code {
+        code = [[ #else ]],
+    },
+    Function {
+        name = "lua_userdatadirectfield_setvector",
+        params = {
+            Param("result", c.Ptr(c.void)),
+            Param("x", c.VectorComponent),
+            Param("y", c.VectorComponent),
+            Param("z", c.VectorComponent),
+        },
+        returns = c.void,
+    },
+    Code {
+        code = [[ #endif ]],
+    },
+    Function {
+        name = "lua_userdatadirectfield_setboolean",
+        params = { Param("result", c.Ptr(c.void)), Param("b", c.int) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_userdatadirectfield_setinteger64",
+        params = { Param("result", c.Ptr(c.void)), Param("n", c.int64_t) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_userdatadirectfield_setnil",
+        params = { Param("result", c.Ptr(c.void)) },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        name = "lua_setlightuserdataname",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("tag", c.int), Param("name", c.ConstPtr(c.char)) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_getlightuserdataname",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("tag", c.int) },
+        returns = c.ConstPtr(c.char),
+    },
+    BlankLine,
+    Function {
+        name = "lua_clonefunction",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        name = "lua_cleartable",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_clonetable",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        name = "lua_getallocf",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("ud", c.Ptr(c.Ptr(c.void))) },
+        returns = c.Alloc,
+    },
+    BlankLine,
+    Section {
+        title = [[ reference system, can be used to pin objects ]],
+    },
+    Macro {
+        code = [[ #define LUA_NOREF (-2) ]],
+    },
+    Macro {
+        code = [[ #define LUA_REFNIL (-1) ]],
+    },
+    BlankLine,
+    Function {
+        name = "lua_ref",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_unref",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("ref", c.int) },
+        returns = c.int,
+    },
+    Macro {
+        code = [[ #define lua_getref(L, ref) lua_rawgeti(L, LUA_REGISTRYINDEX, (ref)) ]],
+    },
+    BlankLine,
+    Function {
+        name = "lua_refpool",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_unrefpool",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("ref", c.int) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_getrefpool",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("ref", c.int) },
+        returns = c.int,
+    },
+    BlankLine,
+    Section {
+        title = [[
+            ===============================================================
+            some useful macros
+            ===============================================================
+        ]],
+    },
+    Macro {
+        code = [[ #define lua_tonumber(L, i) lua_tonumberx(L, i, NULL) ]],
+    },
+    Macro {
+        code = [[ #define lua_tointeger(L, i) lua_tointegerx(L, i, NULL) ]],
+    },
+    Macro {
+        code = [[ #define lua_tounsigned(L, i) lua_tounsignedx(L, i, NULL) ]],
+    },
+    BlankLine,
+    Macro {
+        code = [[ #define lua_pop(L, n) lua_settop(L, -(n)-1) ]],
+    },
+    BlankLine,
+    Macro {
+        code = [[ #define lua_newtable(L) lua_createtable(L, 0, 0) ]],
+    },
+    Macro {
+        code = [[ #define lua_newuserdata(L, s) lua_newuserdatatagged(L, s, 0) ]],
+    },
+    BlankLine,
+    Macro {
+        code = [[ #define lua_strlen(L, i) lua_objlen(L, (i)) ]],
+    },
+    BlankLine,
+    Macro {
+        code = [[ #define lua_isfunction(L, n) (lua_type(L, (n)) == LUA_TFUNCTION) ]],
+    },
+    Macro {
+        code = [[ #define lua_istable(L, n) (lua_type(L, (n)) == LUA_TTABLE) ]],
+    },
+    Macro {
+        code = [[ #define lua_islightuserdata(L, n) (lua_type(L, (n)) == LUA_TLIGHTUSERDATA) ]],
+    },
+    Macro {
+        code = [[ #define lua_isnil(L, n) (lua_type(L, (n)) == LUA_TNIL) ]],
+    },
+    Macro {
+        code = [[ #define lua_isboolean(L, n) (lua_type(L, (n)) == LUA_TBOOLEAN) ]],
+    },
+    Macro {
+        code = [[ #define lua_isinteger64(L, n) (lua_type(L, (n)) == LUA_TINTEGER) ]],
+    },
+    Macro {
+        code = [[ #define lua_isheapinteger(L, n) (lua_type(L, (n)) == LUA_THEAPINTEGER) ]],
+    },
+    Macro {
+        code = [[ #define lua_isvector(L, n) (lua_type(L, (n)) == LUA_TVECTOR) ]],
+    },
+    Macro {
+        code = [[ #define lua_isthread(L, n) (lua_type(L, (n)) == LUA_TTHREAD) ]],
+    },
+    Macro {
+        code = [[ #define lua_isbuffer(L, n) (lua_type(L, (n)) == LUA_TBUFFER) ]],
+    },
+    Macro {
+        code = [[ #define lua_isnone(L, n) (lua_type(L, (n)) == LUA_TNONE) ]],
+    },
+    Macro {
+        code = [[ #define lua_issymnone(L, n) (lua_type(L, (n)) == LUA_TSYMNONE) ]],
+    },
+    Macro {
+        code = [[ #define lua_isnoneornil(L, n) (lua_type(L, (n)) <= LUA_TNIL) ]],
+    },
+    Macro {
+        code = [[ #define lua_isclass(L, n) (lua_type(L, (n)) == LUA_TCLASS) ]],
+    },
+    Macro {
+        code = [[ #define lua_isobject(L, n) (lua_type(L, (n)) == LUA_TOBJECT) ]],
+    },
+    BlankLine,
+    Enum {
+        docs = [[ Luwu Classes (rfcs/classes) ]],
+        code = [[
+            enum lua_MemberAccess
+            {
+                LUA_MEMBERMISSING = 0,
+                LUA_MEMBERPUBLIC,
+                LUA_MEMBERPRIVATE,
+            };
+        ]],
+    },
+    BlankLine,
+    Function {
+        name = "lua_newobject",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_istrait",
+        docs = [[ Luwu Traits (rfcs/classes/traits.md): whether the value at `idx` is a trait. A trait's lua_type is LUA_TCLASS. ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_classimplements",
+        docs = [[
+            Luwu Traits (rfcs/classes/traits.md): `class.implements` for embedders. Returns 1 if the value at `idx` is an object whose
+            class implements the trait at `traitidx`, directly or through `needs`, or a class or trait value that has everything the
+            trait gives (see `class.implements`), and 0 otherwise. Raises if the value at `traitidx` isn't a trait.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("traitidx", c.int) },
+        returns = c.int,
+        contract = {
+            index_in_frame,
+            Calls("the code in a trait's `needs` list, the first time a class or trait is checked against that trait"),
+            Raises("the value at `traitidx` isn't a trait"),
+            Raises("a trait's `needs` list raises, or the traits in it can't be combined"),
+            out_of_memory,
+        },
+    },
+    Function {
+        name = "lua_getmemberaccess",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("membername", c.ConstPtr(c.char)) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_ismemberconst",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("membername", c.ConstPtr(c.char)) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_ismemberfinal",
+        docs = [[
+            Luwu Traits (rfcs/classes/traits.md): whether `membername` of the trait, class or object at `idx` is `final`. Returns 0
+            if the member doesn't exist. Raises if the value at `idx` isn't a trait, class or object.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("membername", c.ConstPtr(c.char)) },
+        returns = c.int,
+        contract = {
+            index_in_frame,
+            Precondition("`membername` isn't NULL"),
+            Raises("the value at `idx` isn't a trait, class or object"),
+            out_of_memory,
+        },
+    },
+    Function {
+        name = "lua_getclassname",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.ConstPtr(c.char),
+    },
+    Function {
+        name = "lua_getclasstypeof",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): what `typeof` gives for objects of the class at `idx`, or of the object
+            at `idx`, when it isn't the class's name: a builtin class's (`vec`) or a native class's (`seal.FileSize`). NULL for
+            a class written in Luwu, whose objects' `typeof` is `object`, and for any other value.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.ConstPtr(c.char),
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_classof",
+        docs = [[
+            Luwu Classes (rfcs/classes): `class.of` for embedders. Pushes the class of the object at `idx` and returns 1. Returns 0
+            and pushes nothing for any other value, a class included.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_classis",
+        docs = [[
+            Luwu Classes (rfcs/classes): `class.is` for embedders. Returns 1 if the value at `idx` is an object of exactly the class
+            at `classidx`, 0 otherwise. Raises if the value at `classidx` isn't a class.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("classidx", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_setclassopaque",
+        docs = [[
+            Luwu opaque values: marks the class at `idx`, or the class of the object at `idx`, opaque. Its objects then never
+            appear in error records, `class.fields` raises on it, and reading a private member from outside raises the error a
+            missing member gives. A mark can't be removed. Raises if the value isn't a class or object.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+        contract = { index_in_frame, Raises("the value at `idx` isn't a class or object") },
+    },
+    BlankLine,
+    Function {
+        name = "lua_pushsome",
+        docs = [[
+            Luwu try expressions: options and results for embedders. Building one raises if the result library (luaopen_result)
+            isn't open. lua_pushsome pushes `Some(v)` for the value at `idx`, which can be nil or none. An empty option is
+            lua_pushsymnone.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Pushes("a `Some`"),
+            Raises("the result library isn't open"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_pushresultok",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Pushes("an `Ok`"),
+            Raises("the result library isn't open"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_pushresulterr",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Pushes("an `Err`"),
+            Raises("the result library isn't open"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_issome",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_isresultok",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_isresulterr",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_getpayload",
+        docs = [[
+            Pushes the value a `Some`, `Ok` or `Err` at `idx` holds and returns its type. Pushes nothing and returns LUA_TNONE for
+            any other value.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame, Pushes("the value inside, or nothing when it returns LUA_TNONE"), stack_full },
+    },
+    BlankLine,
+    Macro {
+        docs = [[
+            Luwu collections: element types the host reads and writes directly in a `Vec` or `VecDeque`. Each entry is a C value
+            of the type in the comment, with no tag.
+        ]],
+        code = [[ #define LUA_VECNUMBER 0 // double ]],
+    },
+    BlankLine,
+    Struct {
+        docs = [[ Luwu collections: a host's read of a container's entries that stays valid while Luwu code runs (lua_vecview) ]],
+        code = [[
+            typedef struct lua_VecView
+            {
+                const void* data;
+                int count;
+                void* block; // private: released by lua_releasevecview
+            } lua_VecView;
+        ]],
+    },
+    BlankLine,
+    Function {
+        name = "lua_newvec",
+        docs = [[
+            Luwu collections: pushes an empty `Vec` of `kind` (LUA_VEC*) with room for `capacity` entries, and returns its entries.
+            The host writes up to `capacity` entries there and then sets how many it wrote with lua_setveccount. Returns NULL
+            and pushes nothing when the collections library isn't open, `kind` isn't one of LUA_VEC*, or `capacity` is more
+            than a container holds.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("kind", c.int), Param("capacity", c.int) },
+        returns = c.Ptr(c.void),
+        contract = {
+            Pushes("a `Vec`, unless it returns NULL"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_vecdata",
+        docs = [[
+            Luwu collections: the entries of the `Vec` or `VecDeque` at `idx` as one writable run, with room for `capacity`
+            entries, growing the container when needed. `*count` gets its count. An empty container without an element type gets
+            `kind`. Returns NULL when the value isn't a container of `kind` or `capacity` is more than a container holds. The
+            entries stay where they are until Luwu code or another call changes the container: the host writes past the count
+            and then calls lua_setveccount.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("idx", c.int),
+            Param("kind", c.int),
+            Param("capacity", c.int),
+            Param("count", c.Ptr(c.int)),
+        },
+        returns = c.Ptr(c.void),
+        contract = { index_in_frame, out_of_memory },
+    },
+    Function {
+        name = "lua_setveccount",
+        docs = [[
+            Luwu collections: sets the count of the container at `idx` after the host wrote its entries through lua_newvec or
+            lua_vecdata, with no Luwu code run since. `count` is at most the capacity the host asked for.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("count", c.int) },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Precondition("the value at `idx` is a `Vec` or `VecDeque`"),
+            Precondition("`count` is at least 0 and at most the capacity passed to `lua_newvec` or `lua_vecdata`"),
+            Precondition("nothing used the container after `lua_newvec` or `lua_vecdata` returned, and it has no views"),
+        },
+    },
+    Function {
+        name = "lua_vecview",
+        docs = [[
+            Luwu collections: reads the entries of the `Vec` or `VecDeque` at `idx` without copying them. The view's data stays
+            as it is while Luwu code runs: a change to the container copies its entries first, like the buffers `v:buffer()`
+            gives. An empty container without an element type gives a view of no entries. Returns 0 when the value isn't a
+            container of `kind`. Each view is released with lua_releasevecview on a thread of the same VM.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("idx", c.int),
+            Param("kind", c.int),
+            Param("view", c.Ptr(c.VecView)),
+        },
+        returns = c.int,
+        contract = { index_in_frame, Precondition("`view` isn't NULL"), out_of_memory },
+    },
+    Function {
+        name = "lua_releasevecview",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("view", c.Ptr(c.VecView)) },
+        returns = c.void,
+        contract = { Precondition("`view` was filled by `lua_vecview` on a thread of the same VM") },
+    },
+    BlankLine,
+    Struct {
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): a member of a class or trait an embedder builds. A member with
+            LUA_CLASSMEMBER_METHOD, LUA_CLASSMEMBER_FUNCTION or LUA_CLASSMEMBER_CLASSMETHOD is a function, and any other member is
+            a field.
+        ]],
+        code = [[
+            typedef struct lua_ClassMember
+            {
+                const char* name;
+                int flags; // LUA_CLASSMEMBER_*
+            } lua_ClassMember;
+        ]],
+    },
+    BlankLine,
+    Macro {
+        docs = [[ What a member is. A member with none of these is a field. ]],
+        code = [[ #define LUA_CLASSMEMBER_FIELD 0 ]],
+    },
+    Macro {
+        docs = [[ a function its objects call with themselves as `self` (`function f(self)`) ]],
+        code = [[ #define LUA_CLASSMEMBER_METHOD (1 << 0) ]],
+    },
+    Macro {
+        docs = [[ a function without `self` (`function f()`) ]],
+        code = [[ #define LUA_CLASSMEMBER_FUNCTION (1 << 1) ]],
+    },
+    Macro {
+        docs = [[ a function called with the class value as `Self` (`function f(Self)`), as `Cls:f()` ]],
+        code = [[ #define LUA_CLASSMEMBER_CLASSMETHOD (1 << 8) ]],
+    },
+    BlankLine,
+    Macro {
+        docs = [[ How a member behaves ]],
+        code = [[ #define LUA_CLASSMEMBER_CONST (1 << 2) ]],
+    },
+    Macro {
+        code = [[ #define LUA_CLASSMEMBER_PRIVATE (1 << 3) ]],
+    },
+    Macro {
+        docs = [[ traits only: implementing classes can't override it ]],
+        code = [[ #define LUA_CLASSMEMBER_FINAL (1 << 4) ]],
+    },
+    Macro {
+        docs = [[ traits only: implementing classes define it, so no function is passed for it ]],
+        code = [[ #define LUA_CLASSMEMBER_EXPECTED (1 << 5) ]],
+    },
+    Macro {
+        docs = [[ traits only, with LUA_CLASSMEMBER_EXPECTED: implementing classes may leave it out ]],
+        code = [[ #define LUA_CLASSMEMBER_OPTIONAL (1 << 6) ]],
+    },
+    Macro {
+        docs = [[
+            traits only, on a function: implementing classes don't get it as a member, and code reaches it through the trait, as
+            `obj:Trait:name()` or `Cls:Trait:name()` (`scoped function name`)
+        ]],
+        code = [[ #define LUA_CLASSMEMBER_SCOPED (1 << 9) ]],
+    },
+    BlankLine,
+    Macro {
+        docs = [[
+            Which values have a member: the words of `inherit(...)`, joined with `|` instead of `&`. A member with none of them gets
+            the language's default for its kind: a field is OBJECTS, a METHOD is SHARED, and any other function is STATIC.
+            the class or trait value that declares it
+        ]],
+        code = [[ #define LUA_CLASSMEMBER_OWN (1 << 7) ]],
+    },
+    Macro {
+        docs = [[ the class values of the classes that implement the trait; in a class, the same as OWN ]],
+        code = [[ #define LUA_CLASSMEMBER_CLASSES (1 << 10) ]],
+    },
+    Macro {
+        docs = [[ the objects of those classes, or of the class ]],
+        code = [[ #define LUA_CLASSMEMBER_OBJECTS (1 << 11) ]],
+    },
+    Macro {
+        docs = [[ traits only: each trait that needs this one, which gets the member as OWN ]],
+        code = [[ #define LUA_CLASSMEMBER_TRAITS (1 << 12) ]],
+    },
+    Macro {
+        docs = [[ the placements the language spells with a keyword ]],
+        code = [[ #define LUA_CLASSMEMBER_STATIC (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES) ]],
+    },
+    Macro {
+        code = [[ #define LUA_CLASSMEMBER_SHARED (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES | LUA_CLASSMEMBER_OBJECTS) ]],
+    },
+    BlankLine,
+    Function {
+        name = "lua_newclass",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): builds a class and pushes it. The functions of its function members are
+            on the stack in member order, one for each member that isn't expected, and are popped. `__init`, a METHOD, is the
+            constructor; without one, the class constructs like a class without `__init`. Each object gets `nativesize` bytes of
+            zeroed native data (lua_tonativeobject). `typeof` of its objects is `namespacename .. "." .. name`, which a VM
+            registers once. The namespace is a require-by-string path (`@std/fs/path`, `zune.fs`) and the name an identifier.
+            Raises for a bad name, namespace or member.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("namespacename", c.ConstPtr(c.char)),
+            Param("name", c.ConstPtr(c.char)),
+            Param("members", c.ConstPtr(c.ClassMember)),
+            Param("count", c.int),
+            Param("nativesize", c.size_t),
+        },
+        returns = c.void,
+        contract = {
+            Precondition("`namespacename`, `name`, and each member's name aren't NULL"),
+            Precondition("`members` has `count` items"),
+            Pops("a function for each function member without LUA_CLASSMEMBER_EXPECTED"),
+            Pushes("a class"),
+            Raises("a name, the namespace, or a member's flags are wrong, two members clash, or the VM has a native class or trait of that name"),
+            Raises("a value it pops isn't a function"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_newtrait",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): lua_newclass for a trait, which classes written in Luwu or C implement.
+            The members' placements say which values get them, as in a trait body. `__implemented`, an OWN FUNCTION, is called with
+            each implementing class once it's built. lua_traitneeds says which traits it needs.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("namespacename", c.ConstPtr(c.char)),
+            Param("name", c.ConstPtr(c.char)),
+            Param("members", c.ConstPtr(c.ClassMember)),
+            Param("count", c.int),
+        },
+        returns = c.void,
+        contract = {
+            Precondition("`namespacename`, `name`, and each member's name aren't NULL"),
+            Precondition("`members` has `count` items"),
+            Pops("a function for each function member without LUA_CLASSMEMBER_EXPECTED"),
+            Pushes("a trait"),
+            Raises("a name, the namespace, or a member's flags are wrong, two members clash, or the VM has a native class or trait of that name"),
+            Raises("a value it pops isn't a function"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_traitneeds",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops `n` traits, written in Luwu or C, and makes the trait at `idx`, which
+            lua_newtrait built, need them, as a trait's `needs` list does. Call it once, before anything implements or needs the
+            trait.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("n", c.int) },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Precondition("`n` is at least 0, and the stack has at least `n` values"),
+            Pops("`n` traits"),
+            Raises("the value at `idx` isn't a trait from `lua_newtrait`, or one of the popped values isn't a trait"),
+            Raises("the trait already says what it needs, or something already implements or needs it"),
+            out_of_memory,
+        },
+    },
+    Function {
+        name = "lua_setmemberdefault",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops a value into the field `name` of the class or trait at `idx`. A field
+            each object holds gets it as its default, copied into each object as it's constructed. A field with OWN or CLASSES gets
+            it as its one value. Call it before anything constructs or implements the class or trait.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("name", c.ConstPtr(c.char)) },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Precondition("`name` isn't NULL"),
+            Precondition("the stack has at least one value"),
+            Pops(any),
+            Raises("the value at `idx` isn't a class or trait from `lua_newclass` or `lua_newtrait`, or it has no field `name`"),
+            out_of_memory,
+        },
+    },
+    Function {
+        name = "lua_implementtraits",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops `n` traits and makes the class at `idx`, which lua_newclass built,
+            implement them, as a class statement's `implements` list does. Call it once, before constructing any object. Raises
+            for a class that has constructed an object, and for a trait that takes parameters or computes a field's value.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("n", c.int) },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Precondition("`n` is at least 0, and the stack has at least `n` values"),
+            Pops("`n` traits"),
+            Calls("the code in the traits' `needs` lists and their `__implemented` functions"),
+            Raises("the value at `idx` isn't a class from `lua_newclass`, or it already implements traits or has constructed an object"),
+            Raises("the class can't implement the traits, or one of the functions it calls raises"),
+            stack_full,
+            out_of_memory,
+        },
+    },
+    Function {
+        name = "lua_setqualified",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops a function and makes it the class at `idx`'s implementation of the
+            function `name` of the trait at `traitidx`, like `function Trait.name` in a class body. Call it before
+            lua_implementtraits, which the class then needs before it constructs anything. Raises for a class that has constructed an
+            object.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("idx", c.int),
+            Param("traitidx", c.int),
+            Param("name", c.ConstPtr(c.char)),
+        },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Precondition("`name` isn't NULL"),
+            Precondition("the stack has at least one value"),
+            Pops("a function"),
+            Raises("the value at `idx` isn't a class from `lua_newclass`, or it already implements traits or has constructed an object"),
+            Raises("the popped value isn't a function, the value at `traitidx` isn't a trait, or `name` is a scoped field of the trait"),
+            out_of_memory,
+        },
+    },
+    Function {
+        name = "lua_getqualified",
+        docs = [[
+            Luwu Traits (rfcs/classes/traits.md): pushes the object or class at `idx`'s version of the member `name` of the trait at
+            `traitidx`, which `obj:Trait:name()` calls. Raises when it doesn't implement the trait, or the trait has no such member.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("idx", c.int),
+            Param("traitidx", c.int),
+            Param("name", c.ConstPtr(c.char)),
+        },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Precondition("`name` isn't NULL"),
+            Pushes(any),
+            Raises("the value at `traitidx` isn't a trait the value at `idx` implements, or the trait has no function or scoped field `name`"),
+            Raises("the member is one that the running function can't read"),
+            stack_full,
+            out_of_memory,
+        },
+    },
+    Function {
+        name = "lua_getfieldcount",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the number of field slots of the class or object at `idx`, private fields
+            and the fields its traits give it included, or 0 for any other value. Slots are numbered from 1 in the class's layout,
+            its own fields first in the order it declares them. This function and the three after it work on classes written in
+            Luwu and native classes, and raise for builtin classes (bundles, collections, `Some`, ...), whose layout is the VM's.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame, Raises("the value at `idx` is a builtin class or an object of one") },
+    },
+    Function {
+        name = "lua_getfieldinfo",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pushes the name of field slot `slot` of the class or object at `idx` and
+            returns its LUA_CLASSMEMBER_* flags (CONST, PRIVATE, FINAL). Returns -1 and pushes nothing for a slot without a name
+            (where a class keeps a trait's scoped field) or out of range.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("slot", c.int) },
+        returns = c.int,
+        contract = {
+            index_in_frame,
+            Pushes("a string, unless it returns -1"),
+            Raises("the value at `idx` is a builtin class or an object of one"),
+            stack_full,
+        },
+    },
+    Function {
+        name = "lua_getfieldslot",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pushes the value in field slot `slot` of the object at `idx` and returns
+            its type. Like every C read, it ignores `private`.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("slot", c.int) },
+        returns = c.int,
+        contract = {
+            index_in_frame,
+            Pushes(any),
+            Raises("the value at `idx` isn't an object, it's an object of a builtin class, or its class has no field slot `slot`"),
+            stack_full,
+        },
+    },
+    Function {
+        name = "lua_setfieldslot",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops a value into field slot `slot` of the object at `idx`. Like every C
+            write, it ignores `private` and `const`.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("slot", c.int) },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Precondition("the stack has at least one value"),
+            Pops(any),
+            Raises("the value at `idx` isn't an object, it's an object of a builtin class, or its class has no field slot `slot`"),
+        },
+    },
+    Function {
+        name = "lua_isopaque",
+        docs = [[
+            Luwu opaque values: whether the value at `idx` is opaque (`class.Opaque`, lua_setclassopaque, or a metatable's
+            `__opaque`), which formats and other reflection refuse
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame, out_of_memory },
+    },
+    Function {
+        name = "lua_setnativeobjectdtor",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the destructor of the objects of the class at `idx` constructed from now
+            on, called with their native data once, when each is freed. Like a userdata destructor, it must not call back into Luwu.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("dtor", c.Destructor) },
+        returns = c.void,
+        contract = { index_in_frame, Raises("the value at `idx` isn't a class from `lua_newclass`") },
+    },
+    Function {
+        name = "lua_tonativeobject",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the native data of the object at `idx`, or NULL for any other value. An
+            object of a builtin class or of a class written in Luwu has none.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.Ptr(c.void),
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_isnativeobject",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): whether the value at `idx` is an object of a class lua_newclass built,
+            and, for each one that isn't NULL, of that namespace and that class name
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("idx", c.int),
+            Param("namespacename", c.ConstPtr(c.char)),
+            Param("name", c.ConstPtr(c.char)),
+        },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    BlankLine,
+    Function {
+        name = "lua_packbundle",
+        docs = [[
+            Luwu bundles: lua_packbundle pops `n` values and pushes a bundle of them, as `bundle.pack` does; it raises past 1024
+            values or when the bundle library (luaopen_bundle) isn't open. lua_unpackbundle pushes the values of the bundle at
+            `idx` and returns how many, or pushes nothing and returns -1 for any other value. lua_isbundle says whether the value
+            at `idx` is a bundle.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("n", c.int) },
+        returns = c.void,
+        contract = {
+            Precondition("`n` is at least 0, and the stack has at least `n` values"),
+            Pops("`n` values"),
+            Pushes("a bundle"),
+            Raises("`n` is more than 1024, or the bundle library isn't open"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_unpackbundle",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame, Pushes("the values of the bundle, or nothing when it returns -1"), stack_full },
+    },
+    Function {
+        name = "lua_isbundle",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    BlankLine,
+    Function {
+        name = "lua_getbuffermode",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_getbufferuserdata",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.Ptr(c.void),
+    },
+    BlankLine,
+    Function {
+        name = "lua_isstringexternal",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_getstringexternaluserdata",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.Ptr(c.void),
+    },
+    BlankLine,
+    Macro {
+        code = [[ #define lua_pushliteral(L, s) lua_pushlstring(L, "" s, (sizeof(s) / sizeof(char)) - 1) ]],
+    },
+    Macro {
+        code = [[ #define lua_pushcfunction(L, fn, debugname) lua_pushcclosurek(L, fn, debugname, 0, NULL) ]],
+    },
+    Macro {
+        code = [[ #define lua_pushcclosure(L, fn, debugname, nup) lua_pushcclosurek(L, fn, debugname, nup, NULL) ]],
+    },
+    Macro {
+        code = [[ #define lua_pushcclosurewithdata(L, fn, debugname, size, dtor) lua_pushcclosurewithdatak(L, fn, debugname, NULL, size, dtor) ]],
+    },
+    Macro {
+        code = [[ #define lua_pushlightuserdata(L, p) lua_pushlightuserdatatagged(L, p, 0) ]],
+    },
+    BlankLine,
+    Macro {
+        code = [[ #define lua_rawgetp(L, idx, p) lua_rawgetptagged(L, idx, p, 0) ]],
+    },
+    Macro {
+        code = [[ #define lua_rawsetp(L, idx, p) lua_rawsetptagged(L, idx, p, 0) ]],
+    },
+    BlankLine,
+    Macro {
+        code = [[ #define lua_setglobal(L, s) lua_setfield(L, LUA_GLOBALSINDEX, (s)) ]],
+    },
+    Macro {
+        code = [[ #define lua_getglobal(L, s) lua_getfield(L, LUA_GLOBALSINDEX, (s)) ]],
+    },
+    BlankLine,
+    Macro {
+        code = [[ #define lua_tostring(L, i) lua_tolstring(L, (i), NULL) ]],
+    },
+    BlankLine,
+    Macro {
+        code = [[ #define lua_pushfstring(L, fmt, ...) lua_pushfstringL(L, fmt, ##__VA_ARGS__) ]],
+    },
+    BlankLine,
+    Section {
+        title = [[
+            {======================================================================
+            Debug API
+            =======================================================================
+        ]],
+    },
+    BlankLine,
+    Typedef {
+        code = [[ typedef struct lua_Debug lua_Debug; // activation record ]],
+    },
+    BlankLine,
+    FunctionPointer {
+        name = "lua_Hook",
+        docs = [[ Functions to be called by the debugger in specific events ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("ar", c.Ptr(c.Debug)) },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        name = "lua_callhook",
+        docs = [[
+            invoke a debug hook on a thread in break/yield state
+            userdata is passed to hook through lua_Debug::userdata field
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("hook", c.Hook), Param("userdata", c.Ptr(c.void)) },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        name = "lua_stackdepth",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_getinfo",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("level", c.int),
+            Param("what", c.ConstPtr(c.char)),
+            Param("ar", c.Ptr(c.Debug)),
+        },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_getargument",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("level", c.int), Param("n", c.int) },
+        returns = c.int,
+    },
+    Function {
+        name = "lua_getlocal",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("level", c.int), Param("n", c.int) },
+        returns = c.ConstPtr(c.char),
+    },
+    Function {
+        name = "lua_setlocal",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("level", c.int), Param("n", c.int) },
+        returns = c.ConstPtr(c.char),
+    },
+    Function {
+        name = "lua_getupvalue",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("funcindex", c.int), Param("n", c.int) },
+        returns = c.ConstPtr(c.char),
+    },
+    Function {
+        name = "lua_setupvalue",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("funcindex", c.int), Param("n", c.int) },
+        returns = c.ConstPtr(c.char),
+    },
+    BlankLine,
+    Function {
+        name = "lua_hascustomexecution",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("level", c.int) },
+        returns = c.int,
+        note = [[ function has custom execution data set ]],
+    },
+    Function {
+        name = "lua_incustomexecution",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("level", c.int) },
+        returns = c.int,
+        note = [[ function is running using custom execution ]],
+    },
+    BlankLine,
+    Function {
+        name = "lua_singlestep",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("enabled", c.int) },
+        returns = c.void,
+    },
+    Function {
+        name = "lua_breakpoint",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("funcindex", c.int),
+            Param("line", c.int),
+            Param("enabled", c.int),
+        },
+        returns = c.int,
+    },
+    BlankLine,
+    Function {
+        name = "lua_atbreakpoint",
+        docs = [[ returns 1 if execution is currently at a breakpoint; should only be called from debug callbacks ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Function {
+        name = "lua_debugtrace",
+        docs = [[ Warning: this function is not thread-safe since it stores the result in a shared global array! Only use for debugging. ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.ConstPtr(c.char),
+    },
+    BlankLine,
+    Struct {
+        code = [[
+            struct lua_Debug
+            {
+                const char* name;      // (n)
+                const char* what;      // (s) `Lua', `C', `main', `tail'
+                const char* source;    // (s)
+                const char* short_src; // (s)
+                int linedefined;       // (s)
+                int currentline;       // (l)
+                unsigned char nupvals; // (u) number of upvalues
+                unsigned char nparams; // (a) number of parameters
+                char isvararg;         // (a)
+                char istailcall;       // (t) this function was reached through a tail call
+                char iselided;         // (e) a tail call replaced this function
+                void* userdata; // only valid in lua_callhook
+
+                char ssbuf[LUA_IDSIZE];
+            };
+        ]],
+    },
+    BlankLine,
+    FunctionPointer {
+        name = "lua_Coverage",
+        params = {
+            Param("context", c.Ptr(c.void)),
+            Param("function", c.ConstPtr(c.char)),
+            Param("linedefined", c.int),
+            Param("depth", c.int),
+            Param("hits", c.ConstPtr(c.int)),
+            Param("size", c.size_t),
+        },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        name = "lua_getcoverage",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("funcindex", c.int),
+            Param("context", c.Ptr(c.void)),
+            Param("callback", c.Coverage),
+        },
+        returns = c.void,
+    },
+    BlankLine,
+    FunctionPointer {
+        name = "lua_CounterFunction",
+        params = { Param("context", c.Ptr(c.void)), Param("function", c.ConstPtr(c.char)), Param("linedefined", c.int) },
+        returns = c.void,
+    },
+    FunctionPointer {
+        name = "lua_CounterValue",
+        params = {
+            Param("context", c.Ptr(c.void)),
+            Param("kind", c.int),
+            Param("line", c.int),
+            Param("hits", c.uint64_t),
+        },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        name = "lua_getcounters",
+        docs = [[
+            Unlike 'lua_getcoverage', counters are customizable in ways which prevent merging them together
+            'lua_getcounters' will visit the specified function and all nested functions
+            'functionvisit' is called first to establish a function, then multiple calls of 'countervisit' are made for each counter in that function
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("funcindex", c.int),
+            Param("context", c.Ptr(c.void)),
+            Param("functionvisit", c.CounterFunction),
+            Param("countervisit", c.CounterValue),
+        },
+        returns = c.void,
+    },
+    BlankLine,
+    Code {
+        code = [[
+            // }======================================================================
+
+            /* Callbacks that can be used to reconfigure behavior of the VM dynamically.
+             * These are shared between all coroutines.
+             *
+             * Note: interrupt is safe to set from an arbitrary thread but all other callbacks
+             * can only be changed when the VM is not running any code */
+        ]],
+    },
+    Struct {
+        code = [[
+            struct lua_Callbacks
+            {
+                void* userdata; // arbitrary userdata pointer that is never overwritten by Luau
+
+                void (*interrupt)(lua_State* L, int gc);  // gets called at safepoints (loop back edges, call/ret, gc) if set
+                void (*panic)(lua_State* L, int errcode); // gets called when an unprotected error is raised (if longjmp is used)
+
+                void (*userthread)(lua_State* LP, lua_State* L); // gets called when L is created (LP == parent) or destroyed (LP == NULL)
+                int16_t (*useratom)(lua_State* L, const char* s, size_t l); // gets called when a string is created to assign an atom id
+
+                void (*debugbreak)(lua_State* L, lua_Debug* ar);     // gets called when BREAK instruction is encountered
+                void (*debugstep)(lua_State* L, lua_Debug* ar);      // gets called after each instruction in single step mode
+                void (*debuginterrupt)(lua_State* L, lua_Debug* ar); // gets called when thread execution is interrupted by break in another thread
+                void (*debugprotectederror)(lua_State* L);           // gets called when protected call results in an error
+
+                void (*onallocate)(lua_State* L, size_t osize, size_t nsize); // gets called when memory is allocated
+            };
+        ]],
+    },
+    Typedef {
+        code = [[ typedef struct lua_Callbacks lua_Callbacks; ]],
+    },
+    BlankLine,
+    Function {
+        name = "lua_callbacks",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.Ptr(c.Callbacks),
+    },
+    BlankLine,
+    Code {
+        code = [[
+            /******************************************************************************
+             * Copyright (c) 2026 Luwu contributors
+             * Copyright (c) 2019-2023 Roblox Corporation
+             * Copyright (C) 1994-2008 Lua.org, PUC-Rio.  All rights reserved.
+             *
+             * Permission is hereby granted, free of charge, to any person obtaining
+             * a copy of this software and associated documentation files (the
+             * "Software"), to deal in the Software without restriction, including
+             * without limitation the rights to use, copy, modify, merge, publish,
+             * distribute, sublicense, and/or sell copies of the Software, and to
+             * permit persons to whom the Software is furnished to do so, subject to
+             * the following conditions:
+             *
+             * The above copyright notice and this permission notice shall be
+             * included in all copies or substantial portions of the Software.
+             *
+             * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+             * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+             * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+             * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+             * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+             * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+             * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+             ******************************************************************************/
+        ]],
+    },
+
+    -- lualib.h
+    Code {
+        header = "lualib.h",
+        code = [[
+            // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+            // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
+            #pragma once
+
+            #include "lua.h"
+        ]],
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define luaL_error(L, fmt, ...) luaL_errorL(L, fmt, ##__VA_ARGS__) ]],
+    },
+    Macro {
+        header = "lualib.h",
+        code = [[ #define luaL_typeerror(L, narg, tname) luaL_typeerrorL(L, narg, tname) ]],
+    },
+    Macro {
+        header = "lualib.h",
+        code = [[ #define luaL_argerror(L, narg, extramsg) luaL_argerrorL(L, narg, extramsg) ]],
+    },
+    BlankLine,
+    Struct {
+        header = "lualib.h",
+        code = [[
+            struct luaL_Reg
+            {
+                const char* name;
+                lua_CFunction func;
+            };
+        ]],
+    },
+    Typedef {
+        header = "lualib.h",
+        code = [[ typedef struct luaL_Reg luaL_Reg; ]],
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaL_register",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("libname", c.ConstPtr(c.char)), Param("l", c.ConstPtr(c.Reg)) },
+        returns = c.void,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_getmetafield",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("obj", c.int), Param("e", c.ConstPtr(c.char)) },
+        returns = c.int,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_callmeta",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("obj", c.int), Param("e", c.ConstPtr(c.char)) },
+        returns = c.int,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_typeerrorL",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("narg", c.int), Param("tname", c.ConstPtr(c.char)) },
+        returns = c.void,
+        contract = {
+            NeverReturns,
+            Precondition("`narg` is at least 1 and within the stack space of the running function"),
+            Raises("always. The message starts with the line of the running code."),
+        },
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_argerrorL",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("narg", c.int), Param("extramsg", c.ConstPtr(c.char)) },
+        returns = c.void,
+        contract = {
+            NeverReturns,
+            Raises("always. The message starts with the line of the running code."),
+        },
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_checklstring",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("numArg", c.int), Param("l", c.Ptr(c.size_t)) },
+        returns = c.ConstPtr(c.char),
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_optlstring",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("numArg", c.int),
+            Param("def", c.ConstPtr(c.char)),
+            Param("l", c.Ptr(c.size_t)),
+        },
+        returns = c.ConstPtr(c.char),
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_checknumber",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("numArg", c.int) },
+        returns = c.double,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_optnumber",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("nArg", c.int), Param("def", c.double) },
+        returns = c.double,
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaL_checkboolean",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("narg", c.int) },
+        returns = c.int,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_optboolean",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("narg", c.int), Param("def", c.int) },
+        returns = c.int,
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaL_checkinteger",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("numArg", c.int) },
+        returns = c.int,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_checkinteger64",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("numArg", c.int) },
+        returns = c.int64_t,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_optinteger",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("nArg", c.int), Param("def", c.int) },
+        returns = c.int,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_optinteger64",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("nArg", c.int), Param("def", c.int64_t) },
+        returns = c.int64_t,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_checkunsigned",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("numArg", c.int) },
+        returns = c.unsigned,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_optunsigned",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("numArg", c.int), Param("def", c.unsigned) },
+        returns = c.unsigned,
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaL_checkvector",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("narg", c.int) },
+        returns = c.ConstPtr(c.VectorComponent),
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_optvector",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("narg", c.int), Param("def", c.ConstPtr(c.VectorComponent)) },
+        returns = c.ConstPtr(c.VectorComponent),
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaL_checkstack",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("sz", c.int), Param("msg", c.ConstPtr(c.char)) },
+        returns = c.void,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_checktype",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("narg", c.int), Param("t", c.int) },
+        returns = c.void,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_checkany",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("narg", c.int) },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaL_newmetatable",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("tname", c.ConstPtr(c.char)) },
+        returns = c.int,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_checkudata",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("ud", c.int), Param("tname", c.ConstPtr(c.char)) },
+        returns = c.Ptr(c.void),
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_checkudatatagged",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("ud", c.int), Param("tag", c.int) },
+        returns = c.Ptr(c.void),
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaL_checkbuffer",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("narg", c.int), Param("len", c.Ptr(c.size_t)) },
+        returns = c.Ptr(c.void),
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_checknativeobject",
+        docs = [[
+            Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the native data of argument `narg`, raising unless it's an object of the
+            native class `name` of `namespacename` (lua_isnativeobject). Raises for a NULL namespace or name, and for a class built
+            without native data.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("narg", c.int),
+            Param("namespacename", c.ConstPtr(c.char)),
+            Param("name", c.ConstPtr(c.char)),
+        },
+        returns = c.Ptr(c.void),
+        contract = {
+            index_in_frame,
+            Raises("argument `narg` isn't an object of that class, the class has no native data, or `namespacename` or `name` is NULL"),
+        },
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_checkbuffermutable",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("narg", c.int), Param("len", c.Ptr(c.size_t)) },
+        returns = c.Ptr(c.void),
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaL_where",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("lvl", c.int) },
+        returns = c.void,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_errorL",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("fmt", c.ConstPtr(c.char)) },
+        returns = c.void,
+        variadic = true,
+        printf = .(2, 3),
+        contract = {
+            NeverReturns,
+            Raises("always. The message starts with the line of the running code."),
+        },
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaL_checkoption",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("narg", c.int),
+            Param("def", c.ConstPtr(c.char)),
+            Param("lst", c.ConstArray(c.ConstPtr(c.char))),
+        },
+        returns = c.int,
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaL_tolstring",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int), Param("len", c.Ptr(c.size_t)) },
+        returns = c.ConstPtr(c.char),
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaL_newstate",
+        params = {},
+        returns = c.Ptr(c.LuwuState),
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaL_findtable",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("idx", c.int),
+            Param("fname", c.ConstPtr(c.char)),
+            Param("szhint", c.int),
+        },
+        returns = c.ConstPtr(c.char),
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaL_typename",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.ConstPtr(c.char),
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaL_callyieldable",
+        docs = [[ wrapper for making calls from yieldable C functions ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("nargs", c.int), Param("nresults", c.int) },
+        returns = c.int,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_pcallyieldable",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("nargs", c.int),
+            Param("nresults", c.int),
+            Param("errfunc", c.int),
+        },
+        returns = c.int,
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaL_traceback",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("L1", c.Ptr(c.LuwuState)),
+            Param("msg", c.ConstPtr(c.char)),
+            Param("level", c.int),
+        },
+        returns = c.void,
+    },
+    BlankLine,
+    Section {
+        header = "lualib.h",
+        title = [[
+            ===============================================================
+            some useful macros
+            ===============================================================
+        ]],
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define luaL_argcheck(L, cond, arg, extramsg) ((void)((cond) ? (void)0 : luaL_argerror(L, arg, extramsg))) ]],
+    },
+    Macro {
+        header = "lualib.h",
+        code = [[ #define luaL_argexpected(L, cond, arg, tname) ((void)((cond) ? (void)0 : luaL_typeerror(L, arg, tname))) ]],
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define luaL_checkstring(L, n) (luaL_checklstring(L, (n), NULL)) ]],
+    },
+    Macro {
+        header = "lualib.h",
+        code = [[ #define luaL_optstring(L, n, d) (luaL_optlstring(L, (n), (d), NULL)) ]],
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define luaL_getmetatable(L, n) (lua_getfield(L, LUA_REGISTRYINDEX, (n))) ]],
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define luaL_opt(L, f, n, d) (lua_isnoneornil(L, (n)) ? (d) : f(L, (n))) ]],
+    },
+    BlankLine,
+    Code {
+        header = "lualib.h",
+        code = [[ // generic buffer manipulation ]],
+    },
+    BlankLine,
+    Struct {
+        header = "lualib.h",
+        code = [[
+            struct luaL_Strbuf
+            {
+                char* p;   // current position in buffer
+                char* end; // end of the current buffer
+                lua_State* L;
+                struct TString* storage;
+                char buffer[LUA_BUFFERSIZE];
+            };
+        ]],
+    },
+    Typedef {
+        header = "lualib.h",
+        code = [[ typedef struct luaL_Strbuf luaL_Strbuf; ]],
+    },
+    BlankLine,
+    Typedef {
+        header = "lualib.h",
+        docs = [[
+            compatibility typedef: this type is called luaL_Buffer in Lua headers
+            renamed to luaL_Strbuf to reduce confusion with internal VM buffer type
+        ]],
+        code = [[ typedef struct luaL_Strbuf luaL_Buffer; ]],
+    },
+    BlankLine,
+    Code {
+        header = "lualib.h",
+        code = [[
+            // when internal buffer storage is exhausted, a mutable string value 'storage' will be placed on the stack
+            // in general, functions expect the mutable string buffer to be placed on top of the stack (top-1)
+            // with the exception of luaL_addvalue that expects the value at the top and string buffer further away (top-2)
+        ]],
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define luaL_addchar(B, c) ((void)((B)->p < (B)->end || luaL_prepbuffsize(B, 1)), (*(B)->p++ = (char)(c))) ]],
+    },
+    Macro {
+        header = "lualib.h",
+        code = [[ #define luaL_addstring(B, s) luaL_addlstring(B, s, strlen(s)) ]],
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaL_buffinit",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("B", c.Ptr(c.Strbuf)) },
+        returns = c.void,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_buffinitsize",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("B", c.Ptr(c.Strbuf)), Param("size", c.size_t) },
+        returns = c.Ptr(c.char),
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_prepbuffsize",
+        params = { Param("B", c.Ptr(c.Buffer)), Param("size", c.size_t) },
+        returns = c.Ptr(c.char),
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_addlstring",
+        params = { Param("B", c.Ptr(c.Strbuf)), Param("s", c.ConstPtr(c.char)), Param("l", c.size_t) },
+        returns = c.void,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_addvalue",
+        params = { Param("B", c.Ptr(c.Strbuf)) },
+        returns = c.void,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_addvalueany",
+        params = { Param("B", c.Ptr(c.Strbuf)), Param("idx", c.int) },
+        returns = c.void,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_pushresult",
+        params = { Param("B", c.Ptr(c.Strbuf)) },
+        returns = c.void,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_pushresultsize",
+        params = { Param("B", c.Ptr(c.Strbuf)), Param("size", c.size_t) },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaopen_base",
+        docs = [[ builtin libraries ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define LUA_COLIBNAME "coroutine" ]],
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaopen_coroutine",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define LUA_TABLIBNAME "table" ]],
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaopen_table",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define LUA_OSLIBNAME "os" ]],
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaopen_os",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define LUA_STRLIBNAME "string" ]],
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaopen_string",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define LUA_BITLIBNAME "bit32" ]],
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaopen_bit32",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define LUA_BUFFERLIBNAME "buffer" ]],
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaopen_buffer",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define LUA_UTF8LIBNAME "utf8" ]],
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaopen_utf8",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define LUA_CLASSLIBNAME "class" ]],
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaopen_class",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define LUA_INTEGERLIBNAME "integer" ]],
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaopen_integer",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define LUA_COLLECTIONSLIBNAME "collections" ]],
+    },
+    Macro {
+        header = "lualib.h",
+        docs = [[ Luwu collections: `types`, the element types `v.type` gives. luaopen_collections opens it. ]],
+        code = [[ #define LUA_TYPESLIBNAME "types" ]],
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaopen_collections",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+        contract = {
+            Pushes("the library's table"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define LUA_BUNDLELIBNAME "bundle" ]],
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaopen_bundle",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+        contract = {
+            Pushes("the library's table"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaopen_result",
+        docs = [[ Luwu try expressions: the `Ok`, `Err`, `Some` and `None` globals ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+        contract = {
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define LUA_MATHLIBNAME "math" ]],
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaopen_math",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define LUA_DBLIBNAME "debug" ]],
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaopen_debug",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define LUA_VECBUILTINNAME "vector" ]],
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
+        code = [[ #define LUA_VECLIBNAME "vector" ]],
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaopen_vector",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaL_openlibs",
+        docs = [[ open all builtin libraries ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaL_sandbox",
+        docs = [[ sandbox libraries and globals ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.void,
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaL_sandboxthread",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.void,
+    },
+
+    -- lapix.h
+    Code {
+        header = "lapix.h",
+        code = [[
+            // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+            #pragma once
+            #include "lua.h"
+        ]],
+    },
+    BlankLine,
+    Function {
+        header = "lapix.h",
+        name = "lua_getmetatablepointer",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("objindex", c.int) },
+        returns = c.ConstPtr(c.void),
+    },
+    Function {
+        header = "lapix.h",
+        name = "lua_gcstatename",
+        params = { Param("state", c.int) },
+        returns = c.ConstPtr(c.char),
+    },
+    Function {
+        header = "lapix.h",
+        name = "lua_gcallocationrate",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int64_t,
+    },
+    FunctionPointer {
+        header = "lapix.h",
+        name = "lua_DumpCategoryName",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("memcat", c.uint8_t) },
+        returns = c.ConstPtr(c.char),
+        inlined = true,
+    },
+    Function {
+        header = "lapix.h",
+        name = "lua_gcdump",
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("file", c.Ptr(c.void)),
+            Param("categoryName", c.DumpCategoryName),
+        },
+        returns = c.void,
+    },
+    Function {
+        header = "lapix.h",
+        name = "luau_setfflag",
+        params = { Param("name", c.ConstPtr(c.char)), Param("value", c.int) },
+        returns = c.int,
+    },
+    Function {
+        header = "lapix.h",
+        name = "luau_getfflag",
+        params = { Param("name", c.ConstPtr(c.char)) },
+        returns = c.int,
+    },
+    Function {
+        header = "lapix.h",
+        name = "luau_setfflagpreset",
+        docs = [[
+            Luwu: turns on every flag of the preset named `preset` ("fixes", "recommended", "new" or "workinprogress", see FLAGS.md) and returns how
+            many it turned on, or -1 when no preset has that name. Call it before creating any state.
+        ]],
+        params = { Param("preset", c.ConstPtr(c.char)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Function {
+        header = "lapix.h",
+        name = "lua_findunuseduserdatatag",
+        docs = [[
+            Finds a userdata tag for which neither a metatable nor destructor is associated.
+            Returns -1 if none were found.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    Function {
+        header = "lapix.h",
+        name = "lua_findunusedlightuserdatatag",
+        docs = [[
+            Finds a light userdata tag that has not been associated with a name.
+            Returns -1 if none were found.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+
+    -- luacode.h
+    Code {
+        header = "luacode.h",
+        code = [[
+            // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+            #pragma once
+
+            #include <stddef.h>
+            #include <stdint.h>
+
+            // can be used to reconfigure visibility/exports for public APIs
+            #ifndef LUACODE_API
+        ]],
+    },
+    Macro {
+        header = "luacode.h",
+        code = [[ #define LUACODE_API extern ]],
+    },
+    Code {
+        header = "luacode.h",
+        code = [[ #endif ]],
+    },
+    BlankLine,
+    Typedef {
+        header = "luacode.h",
+        code = [[ typedef struct lua_CompileOptions lua_CompileOptions; ]],
+    },
+    Typedef {
+        header = "luacode.h",
+        code = [[ typedef struct luwu_CompileOptions luwu_CompileOptions; ]],
+    },
+    Typedef {
+        header = "luacode.h",
+        code = [[ typedef void* lua_CompileConstant; ]],
+    },
+    BlankLine,
+    FunctionPointer {
+        header = "luacode.h",
+        name = "lua_LibraryMemberTypeCallback",
+        docs = [[
+            return a type identifier for a global library member
+            values are defined by 'enum LuauBytecodeType' in Bytecode.h
+        ]],
+        params = { Param("library", c.ConstPtr(c.char)), Param("member", c.ConstPtr(c.char)) },
+        returns = c.int,
+    },
+    BlankLine,
+    FunctionPointer {
+        header = "luacode.h",
+        name = "lua_LibraryMemberConstantCallback",
+        docs = [[
+            setup a value of a constant for a global library member
+            use luau_set_compile_constant_*** set of functions for values
+        ]],
+        params = {
+            Param("library", c.ConstPtr(c.char)),
+            Param("member", c.ConstPtr(c.char)),
+            Param("constant", c.Ptr(c.CompileConstant)),
+        },
+        returns = c.void,
+    },
+    BlankLine,
+    FunctionPointer {
+        header = "luacode.h",
+        name = "luwu_CompileBudgetCallback",
+        docs = [[ Luwu: called with the work luwu_compile has spent so far; a nonzero result stops the compile (luwu_CompileOptions::budget) ]],
+        params = { Param("context", c.Ptr(c.void)), Param("work", c.ulonglong) },
+        returns = c.int,
+    },
+    BlankLine,
+    Struct {
+        header = "luacode.h",
+        code = [[
+            struct lua_CompileOptions
+            {
+                // 0 - no optimization
+                // 1 - baseline optimization level that doesn't prevent debuggability
+                // 2 - includes optimizations that harm debuggability such as inlining
+                int optimizationLevel; // default=1
+
+                // 0 - no debugging support
+                // 1 - line info & function names only; sufficient for backtraces
+                // 2 - full debug info with local & upvalue names; necessary for debugger
+                int debugLevel; // default=1
+
+                // type information is used to guide native code generation decisions
+                // information includes testable types for function arguments, locals, upvalues and some temporaries
+                // 0 - generate for native modules
+                // 1 - generate for all modules
+                int typeInfoLevel; // default=0
+
+                // 0 - no code coverage support
+                // 1 - statement coverage
+                // 2 - statement and expression coverage (verbose)
+                int coverageLevel; // default=0
+
+                // alternative global builtin to construct vectors, in addition to default builtin 'vector.create'
+                const char* vectorLib;
+                const char* vectorCtor;
+
+                // alternative vector type name for type tables, in addition to default type 'vector'
+                const char* vectorType;
+
+                // null-terminated array of globals that are mutable; disables the import optimization for fields accessed through these
+                const char* const* mutableGlobals;
+
+                // null-terminated array of userdata types that will be included in the type information
+                const char* const* userdataTypes;
+
+                // null-terminated array of globals which act as libraries and have members with known type and/or constant value
+                // when an import of one of these libraries is accessed, callbacks below will be called to receive that information
+                const char* const* librariesWithKnownMembers;
+                lua_LibraryMemberTypeCallback libraryMemberTypeCb;
+                lua_LibraryMemberConstantCallback libraryMemberConstantCb;
+
+                // null-terminated array of library functions that should not be compiled into a built-in fastcall ("name" "lib.name")
+                const char* const* disabledBuiltins;
+            };
+        ]],
+    },
+    BlankLine,
+    Struct {
+        header = "luacode.h",
+        docs = [[
+            Luwu: the options luwu_compile takes. The fields up to `disabledBuiltins` mean what they mean in lua_CompileOptions;
+            the rest are Luwu's, and new options are only ever added at the end. Fill the struct with
+            luwu_init_compile_options before setting fields, so the options a program doesn't set get Luwu's defaults.
+
+            Upstream's luau_compile takes lua_CompileOptions exactly as upstream Luau 0.730 lays it out and always compiles Luau,
+            so an embedder written against upstream keeps working. luwu_compile is the entry point for Luwu code.
+        ]],
+        code = [[
+            struct luwu_CompileOptions
+            {
+                int optimizationLevel; // default=1
+                int debugLevel;        // default=1
+                // Luwu: 1 by default (upstream's default is 0), so native code gets type information for every module
+                int typeInfoLevel;
+                int coverageLevel; // default=0
+
+                const char* vectorLib;
+                const char* vectorCtor;
+                const char* vectorType;
+
+                const char* const* mutableGlobals;
+                const char* const* userdataTypes;
+
+                const char* const* librariesWithKnownMembers;
+                lua_LibraryMemberTypeCallback libraryMemberTypeCb;
+                lua_LibraryMemberConstantCallback libraryMemberConstantCb;
+
+                const char* const* disabledBuiltins;
+
+                // 0 - 32-bit float vector components
+                // 1 - 64-bit double vector components
+                int vectorPrecision; // default=0
+
+                // the language the source is written in, a lua_Language. Luwu syntax in Luau or Lua source is a compile error,
+                // even when its FFlag is on.
+                int language; // default=LUA_LANGUAGE_LUWU
+
+                // called every 1024 units of work with the work spent so far. Each token lexed, statement compiled, call inlined
+                // and loop iteration unrolled is a unit. A nonzero result stops the compile, and luwu_compile returns bytecode
+                // holding the error "Parsing was stopped by the embedder" or "Compiling was stopped by the embedder". The callback
+                // must return normally: a longjmp or a Rust panic through the compiler's frames is undefined behavior.
+                luwu_CompileBudgetCallback budget; // default=NULL
+                void* budgetContext;               // passed to budget
+            };
+        ]],
+    },
+    BlankLine,
+    Enum {
+        header = "luacode.h",
+        docs = [[ Luwu: the language a module is written in (luwu_CompileOptions::language) ]],
+        code = [[
+            enum lua_Language
+            {
+                LUA_LANGUAGE_LUWU = 0,
+                LUA_LANGUAGE_LUAU = 1, // a `.luau` file
+                LUA_LANGUAGE_LUA = 2,  // a `.lua` file
+            };
+        ]],
+    },
+    BlankLine,
+    Function {
+        header = "luacode.h",
+        name = "luau_compile",
+        docs = [[
+            compile source to bytecode; when source compilation fails, the resulting bytecode contains the encoded error. use free() to destroy
+            Luwu: the source is always Luau, as in upstream; use luwu_compile for Luwu code
+        ]],
+        params = {
+            Param("source", c.ConstPtr(c.char)),
+            Param("size", c.size_t),
+            Param("options", c.Ptr(c.CompileOptions)),
+            Param("outsize", c.Ptr(c.size_t)),
+        },
+        returns = c.Ptr(c.char),
+    },
+    BlankLine,
+    Function {
+        header = "luacode.h",
+        name = "luwu_init_compile_options",
+        docs = [[ Luwu: fills `options` with Luwu's defaults (see luwu_CompileOptions) ]],
+        params = { Param("options", c.Ptr(c.LuwuCompileOptions)) },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        header = "luacode.h",
+        name = "luwu_compile",
+        docs = [[
+            Luwu: compile source to bytecode like luau_compile, with Luwu's options. Null options use luwu_init_compile_options's
+            defaults, which compile Luwu.
+        ]],
+        params = {
+            Param("source", c.ConstPtr(c.char)),
+            Param("size", c.size_t),
+            Param("options", c.ConstPtr(c.LuwuCompileOptions)),
+            Param("outsize", c.Ptr(c.size_t)),
+        },
+        returns = c.Ptr(c.char),
+    },
+    BlankLine,
+    Function {
+        header = "luacode.h",
+        name = "luau_set_compile_constant_nil",
+        docs = [[
+            when libraryMemberConstantCb is called, these methods can be used to set a value of the opaque lua_CompileConstant struct
+            vector component 'w' is not visible to VM runtime configured with LUA_VECTOR_SIZE == 3, but can affect constant folding during compilation
+            string storage must outlive the invocation of 'luau_compile' which used the callback
+        ]],
+        params = { Param("constant", c.Ptr(c.CompileConstant)) },
+        returns = c.void,
+    },
+    Function {
+        header = "luacode.h",
+        name = "luau_set_compile_constant_boolean",
+        params = { Param("constant", c.Ptr(c.CompileConstant)), Param("b", c.int) },
+        returns = c.void,
+    },
+    Function {
+        header = "luacode.h",
+        name = "luau_set_compile_constant_number",
+        params = { Param("constant", c.Ptr(c.CompileConstant)), Param("n", c.double) },
+        returns = c.void,
+    },
+    Function {
+        header = "luacode.h",
+        name = "luau_set_compile_constant_integer64",
+        params = { Param("constant", c.Ptr(c.CompileConstant)), Param("l", c.int64_t) },
+        returns = c.void,
+    },
+    Function {
+        header = "luacode.h",
+        name = "luau_set_compile_constant_vector",
+        params = {
+            Param("constant", c.Ptr(c.CompileConstant)),
+            Param("x", c.float),
+            Param("y", c.float),
+            Param("z", c.float),
+            Param("w", c.float),
+        },
+        returns = c.void,
+    },
+    Function {
+        header = "luacode.h",
+        name = "luau_set_compile_constant_vectord",
+        params = {
+            Param("constant", c.Ptr(c.CompileConstant)),
+            Param("x", c.double),
+            Param("y", c.double),
+            Param("z", c.double),
+            Param("w", c.double),
+        },
+        returns = c.void,
+    },
+    Function {
+        header = "luacode.h",
+        name = "luau_set_compile_constant_string",
+        params = { Param("constant", c.Ptr(c.CompileConstant)), Param("s", c.ConstPtr(c.char)), Param("l", c.size_t) },
+        returns = c.void,
+    },
+
+    -- luacodegen.h
+    Code {
+        header = "luacodegen.h",
+        code = [[
+            // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+            #pragma once
+
+            // Can be used to reconfigure visibility/exports for public APIs
+            #ifndef LUACODEGEN_API
+        ]],
+    },
+    Macro {
+        header = "luacodegen.h",
+        code = [[ #define LUACODEGEN_API extern ]],
+    },
+    Code {
+        header = "luacodegen.h",
+        code = [[ #endif ]],
+    },
+    BlankLine,
+    Typedef {
+        header = "luacodegen.h",
+        code = [[ typedef struct lua_State lua_State; ]],
+    },
+    BlankLine,
+    Function {
+        header = "luacodegen.h",
+        name = "luau_codegen_supported",
+        docs = [[ returns 1 if Luau code generator is supported, 0 otherwise ]],
+        params = {},
+        returns = c.int,
+    },
+    BlankLine,
+    Function {
+        header = "luacodegen.h",
+        name = "luau_codegen_create",
+        docs = [[ create an instance of Luau code generator. you must check that this feature is supported using luau_codegen_supported(). ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        header = "luacodegen.h",
+        name = "luau_codegen_compile",
+        docs = [[ build target function and all inner functions ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+    },
+
+    -- luajitinliner.h
+    Code {
+        header = "luajitinliner.h",
+        code = [[
+            // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+            #pragma once
+
+            // Can be used to reconfigure visibility/exports for public APIs
+            #ifndef LUAJITINLINER_API
+        ]],
+    },
+    Macro {
+        header = "luajitinliner.h",
+        code = [[ #define LUAJITINLINER_API extern ]],
+    },
+    Code {
+        header = "luajitinliner.h",
+        code = [[ #endif ]],
+    },
+    BlankLine,
+    Typedef {
+        header = "luajitinliner.h",
+        code = [[ typedef struct lua_State lua_State; ]],
+    },
+    BlankLine,
+    Function {
+        header = "luajitinliner.h",
+        name = "luau_enable_jit_inliner",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        header = "luajitinliner.h",
+        name = "luau_disable_jit_inliner",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.void,
+    },
+
+    -- Require.h
+    Code {
+        header = "Require.h",
+        code = [[
+            // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+            #pragma once
+
+            #include "lua.h"
+
+            #include <stdbool.h>
+            #include <stddef.h>
+
+            ////////////////////////////////////////////////////////////////////////////////
+            //
+            // Require-by-string assumes that the context in which it is embedded adheres to
+            // a particular structure.
+            //
+            // Each component in a require path either represents a module or a directory.
+            // Modules contain Luau code, whereas directories serve solely as organizational
+            // units. For the purposes of navigation, both modules and directories are
+            // functionally identical: modules and directories can both have children, which
+            // could themselves be modules or directories, and both types can have at most
+            // one parent, which could also be either a module or a directory.
+            //
+            // Without more context, it is impossible to tell which components in a given
+            // path "./foo/bar/baz" are modules and which are directories. To provide this
+            // context, the require-by-string runtime library must be opened with a
+            // luarequire_Configuration object, which defines the navigation behavior of the
+            // context in which Luau is embedded.
+            //
+            // Calls to to_parent and to_child signal a move up or down the context's
+            // hierarchy. The context is expected to maintain an internal state so that
+            // when is_module_present is called, require-by-string can determine whether it
+            // is currently pointing at a module or a directory.
+            //
+            // In a conventional filesystem context, "modules" map either to *.luau files or
+            // to directories on disk containing an init.luau file, whereas "directories"
+            // map to directories on disk not containing an init.luau file. In a more
+            // abstract context, a module and a directory could be represented by any
+            // nestable code unit and organizational unit, respectively.
+            //
+            // Require-by-string's runtime behavior can be additionally be configured in
+            // configuration files, such as .luaurc or .config.luau files in a filesystem
+            // context. The presence of a configuration file in the current context is
+            // signaled by the get_config_status function. Both modules and directories can
+            // contain configuration files; however, note that a given configuration file's
+            // scope is limited to the descendants of the module or directory in which it
+            // resides. In other words, when searching for a relevant configuration file for
+            // a given module, the search begins at the module's parent context and proceeds
+            // up the hierarchy from there, resolving to the first configuration file found.
+            //
+            ////////////////////////////////////////////////////////////////////////////////
+        ]],
+    },
+    BlankLine,
+    Enum {
+        header = "Require.h",
+        code = [[
+            typedef enum luarequire_NavigateResult
+            {
+                NAVIGATE_SUCCESS,
+                NAVIGATE_AMBIGUOUS,
+                NAVIGATE_NOT_FOUND
+            } luarequire_NavigateResult;
+        ]],
+    },
+    BlankLine,
+    Enum {
+        header = "Require.h",
+        docs = [[
+            Functions returning WRITE_SUCCESS are expected to set their size_out argument
+            to the number of bytes written to the buffer. If WRITE_BUFFER_TOO_SMALL is
+            returned, size_out should be set to the required buffer size.
+        ]],
+        code = [[
+            typedef enum luarequire_WriteResult
+            {
+                WRITE_SUCCESS,
+                WRITE_BUFFER_TOO_SMALL,
+                WRITE_FAILURE
+            } luarequire_WriteResult;
+        ]],
+    },
+    BlankLine,
+    Enum {
+        header = "Require.h",
+        docs = [[ Represents whether a configuration file is present, and if so, its syntax. ]],
+        code = [[
+            typedef enum luarequire_ConfigStatus
+            {
+                CONFIG_ABSENT,
+                CONFIG_AMBIGUOUS, // Signals the presence of multiple configuration files.
+                CONFIG_PRESENT_JSON,
+                CONFIG_PRESENT_LUAU,
+            } luarequire_ConfigStatus;
+        ]],
+    },
+    BlankLine,
+    Struct {
+        header = "Require.h",
+        code = [[
+            typedef struct luarequire_Configuration
+            {
+                // Returns whether requires are permitted from the given chunkname.
+                bool (*is_require_allowed)(lua_State* L, void* ctx, const char* requirer_chunkname);
+
+                // Resets the internal state to point at the requirer module.
+                luarequire_NavigateResult (*reset)(lua_State* L, void* ctx, const char* requirer_chunkname);
+
+                // Resets the internal state to point at an aliased module, given its exact
+                // path from a configuration file. This function is only called when an
+                // alias's path cannot be resolved relative to its configuration file.
+                luarequire_NavigateResult (*jump_to_alias)(lua_State* L, void* ctx, const char* path);
+
+                // Provides an initial alias override opportunity prior to searching for
+                // configuration files. If NAVIGATE_SUCCESS is returned, the internal state
+                // must be updated to point at the aliased location. Can be left undefined.
+                luarequire_NavigateResult (*to_alias_override)(lua_State* L, void* ctx, const char* alias_unprefixed);
+
+                // Provides a final opportunity to resolve an alias if it cannot be found in
+                // configuration files. If NAVIGATE_SUCCESS is returned, the internal state
+                // must be updated to point at the aliased location. Can be left undefined.
+                luarequire_NavigateResult (*to_alias_fallback)(lua_State* L, void* ctx, const char* alias_unprefixed);
+
+                // Navigates through the context by making mutations to the internal state.
+                luarequire_NavigateResult (*to_parent)(lua_State* L, void* ctx);
+                luarequire_NavigateResult (*to_child)(lua_State* L, void* ctx, const char* name);
+
+                // Returns whether the context is currently pointing at a module.
+                bool (*is_module_present)(lua_State* L, void* ctx);
+
+                // Provides a chunkname for the current module. This will be accessible
+                // through the debug library. This function is only called if
+                // is_module_present returns true.
+                luarequire_WriteResult (*get_chunkname)(lua_State* L, void* ctx, char* buffer, size_t buffer_size, size_t* size_out);
+
+                // Provides a loadname that identifies the current module and is passed to
+                // load. This function is only called if is_module_present returns true.
+                luarequire_WriteResult (*get_loadname)(lua_State* L, void* ctx, char* buffer, size_t buffer_size, size_t* size_out);
+
+                // Provides a cache key representing the current module. This function is
+                // only called if is_module_present returns true.
+                luarequire_WriteResult (*get_cache_key)(lua_State* L, void* ctx, char* buffer, size_t buffer_size, size_t* size_out);
+
+                // Returns whether a configuration file is present in the current context,
+                // and if so, its syntax. If not present, require-by-string will call
+                // to_parent until either a configuration file is present or
+                // NAVIGATE_FAILURE is returned (at root).
+                luarequire_ConfigStatus (*get_config_status)(lua_State* L, void* ctx);
+
+                // Parses the configuration file in the current context for the given alias
+                // and returns its value or WRITE_FAILURE if not found. This function is
+                // only called if get_config_status returns true. If this function pointer
+                // is set, get_config must not be set. Opting in to this function pointer
+                // disables parsing configuration files internally and can be used for finer
+                // control over the configuration file parsing process.
+                luarequire_WriteResult (*get_alias)(lua_State* L, void* ctx, const char* alias, char* buffer, size_t buffer_size, size_t* size_out);
+
+                // Provides the contents of the configuration file in the current context.
+                // This function is only called if get_config_status does not return
+                // CONFIG_ABSENT. If this function pointer is set, get_alias must not be
+                // set. Opting in to this function pointer enables parsing configuration
+                // files internally.
+                luarequire_WriteResult (*get_config)(lua_State* L, void* ctx, char* buffer, size_t buffer_size, size_t* size_out);
+
+                // Returns the maximum number of milliseconds to allow for executing a given
+                // Luau-syntax configuration file. This function is only called if
+                // get_config_status returns CONFIG_PRESENT_LUAU and can be left undefined
+                // if support for Luau-syntax configuration files is not needed. A default
+                // value of 2000ms is used. Negative values are treated as infinite.
+                int (*get_luau_config_timeout)(lua_State* L, void* ctx);
+
+                // Executes the module and places the result on the stack. Returns the
+                // number of results placed on the stack. Returning -1 directs the requiring
+                // thread to yield. In this case, this thread should be resumed with the
+                // module result pushed onto its stack.
+                //
+                // When this callback is invoked, the module's require table is at stack index 6.
+                // Pass it as the first argument (...) to the module chunk to support cyclic requires.
+                int (*load)(lua_State* L, void* ctx, const char* path, const char* chunkname, const char* loadname);
+            } luarequire_Configuration;
+        ]],
+    },
+    BlankLine,
+    FunctionPointer {
+        header = "Require.h",
+        name = "luarequire_Configuration_init",
+        docs = [[ Populates function pointers in the given luarequire_Configuration. ]],
+        params = { Param("config", c.Ptr(c.RequireConfiguration)) },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        header = "Require.h",
+        name = "luarequire_pushrequire",
+        docs = [[
+            Initializes and pushes the require closure onto the stack without
+            registration.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("config_init", c.RequireConfigurationInit),
+            Param("ctx", c.Ptr(c.void)),
+        },
+        returns = c.int,
+    },
+    BlankLine,
+    Function {
+        header = "Require.h",
+        name = "luaopen_require",
+        docs = [[ Initializes the require library and registers it globally. ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("config_init", c.RequireConfigurationInit),
+            Param("ctx", c.Ptr(c.void)),
+        },
+        returns = c.void,
+    },
+    BlankLine,
+    Function {
+        header = "Require.h",
+        name = "luarequire_pushproxyrequire",
+        docs = [[
+            Initializes and pushes a "proxyrequire" closure onto the stack. This function
+            takes two parameters: the string path to resolve and the chunkname of an
+            existing module. The path is resolved as if it were being required from the
+            module that the chunkname represents.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("config_init", c.RequireConfigurationInit),
+            Param("ctx", c.Ptr(c.void)),
+        },
+        returns = c.int,
+    },
+    BlankLine,
+    Function {
+        header = "Require.h",
+        name = "luarequire_registermodule",
+        docs = [[
+            Registers an aliased require path to a result. After registration, the given
+            result will always be immediately returned when the given path is required.
+            Expects the path and table to be passed as arguments on the stack.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Function {
+        header = "Require.h",
+        name = "luarequire_clearcacheentry",
+        docs = [[
+            Clears the entry associated with the given cache key from the require cache.
+            Expects the cache key to be passed as an argument on the stack.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Function {
+        header = "Require.h",
+        name = "luarequire_clearcache",
+        docs = [[ Clears all entries from the require cache. ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+}
+
+return .{
+    c_api = {}, -- TODO: luwu's redesigned c api
+    lua_compat,
+}
