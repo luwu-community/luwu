@@ -10,9 +10,16 @@
 
 #include "doctest.h"
 
+#include <algorithm>
+#include <chrono>
+
 using namespace Luau;
 
 LUAU_FASTFLAG(DebugLuauForceOldSolver);
+LUAU_FASTFLAG(DebugLuwuMatchExpressions)
+LUAU_FASTFLAG(LuwuIfLocal)
+LUAU_FASTFLAG(LuwuDoExpr)
+LUAU_FASTFLAG(LuwuTableComprehensions)
 
 struct DataFlowGraphFixture
 {
@@ -720,6 +727,79 @@ TEST_CASE_FIXTURE(DataFlowGraphFixture, "dfg_captured_local_is_assigned_a_functi
     CHECK(f2phi->operands.at(0) == f3);
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the value from before the `match` also reaches the code
+// after it when only some arms assign a new one
+TEST_CASE_FIXTURE(DataFlowGraphFixture, "match_arms_join_with_the_values_from_before_the_match")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+    };
+
+    dfg(R"(
+        local x = 1
+        local t = {}
+        t.x = 1
+        match v
+        when a then t.x = 2
+        when b then x = 2
+        when c then t.x = 3
+        when d then x = 3
+        when e then return
+        else
+        end
+        print(x)
+        print(t.x)
+    )");
+
+    DefId x1 = getDef<AstExprLocal, 1>({nth<AstStatAssign>(3), nth<AstExprLocal>()});
+    DefId x2 = getDef<AstExprLocal, 1>({nth<AstStatAssign>(5), nth<AstExprLocal>()});
+    const Phi* x = get<Phi>(graph->getDef(query<AstExprLocal>(module, {nth<AstStatExpr>(1), nth<AstExprLocal>()})));
+    REQUIRE(x);
+    CHECK_EQ(x->operands.size(), 3);
+    CHECK(std::find(x->operands.begin(), x->operands.end(), x1) != x->operands.end());
+    CHECK(std::find(x->operands.begin(), x->operands.end(), x2) != x->operands.end());
+
+    DefId before = getDef<AstExprIndexName, 1>();
+    DefId first = getDef<AstExprIndexName, 2>();
+    DefId second = getDef<AstExprIndexName, 3>();
+    const Phi* field = get<Phi>(getDef<AstExprIndexName, 4>());
+    REQUIRE(field);
+    checkOperands(field, {before, first, second});
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm reads a property that no arm before it read
+TEST_CASE_FIXTURE(DataFlowGraphFixture, "joining_many_match_arms_does_not_take_cubic_time")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+    };
+
+    static constexpr int kSmallArms = 250;
+    static constexpr int kLargeArms = 8 * kSmallArms;
+    // Between the growth with the cache of enclosing scopes (about 60x) and without it (about 520x)
+    static constexpr double kMaxGrowth = 150.0;
+
+    auto secondsToBuild = [&](int arms)
+    {
+        std::string source = "local v = {}\nmatch v\n";
+        for (int i = 0; i < arms; ++i)
+            source += "when v.a" + std::to_string(i) + " then print(v.x)\n";
+        source += "else\nend\n";
+
+        auto start = std::chrono::steady_clock::now();
+        dfg(source);
+        std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+        return elapsed.count();
+    };
+
+    double small = secondsToBuild(kSmallArms);
+    double large = secondsToBuild(kLargeArms);
+    INFO("building the graph of " << kSmallArms << " arms took " << small << "s, and " << kLargeArms << " took " << large << "s");
+    CHECK(large < kMaxGrowth * small);
+}
+
 TEST_CASE_FIXTURE(DataFlowGraphFixture, "a_branch_keeps_the_properties_of_its_locals_to_itself")
 {
     dfg(R"(
@@ -758,6 +838,30 @@ TEST_CASE_FIXTURE(DataFlowGraphFixture, "a_branch_passes_on_the_properties_of_an
     CHECK(graph->countModulePropertyOwners() == 1);
     // The read after the branch sees the assignment
     CHECK(getDef<AstExprIndexName, 1>() == getDef<AstExprIndexName, 2>());
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm's locals go out of scope with the arm
+TEST_CASE_FIXTURE(DataFlowGraphFixture, "match_arms_and_do_expressions_keep_the_properties_of_their_locals_to_themselves")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuTableComprehensions, true},
+    };
+
+    dfg(R"(
+        local v = 0
+        match v
+        when v then
+            local t = {}
+            print(t.x)
+        when do local t = {} give t.x then
+            print({ for _, it in v do give it.x })
+        else
+        end
+    )");
+
+    CHECK(graph->countModulePropertyOwners() == 0);
 }
 
 TEST_SUITE_END();

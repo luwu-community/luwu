@@ -46,12 +46,19 @@ struct DataFlowGraph
     DefId getDef(const AstStatDeclareFunction* func) const;
 
     const RefinementKey* getRefinementKey(const AstExpr* expr) const;
+    // Luwu If Local (rfcs/control-flow/if-local.md): the key that refines a `when` chain's binding to truthy in the clauses after
+    // it and in its branch. Null for any other local.
+    const RefinementKey* getRefinementKey(const AstLocal* local) const;
 
     std::optional<Symbol> getSymbolFromDef(const Def* def) const;
 
     // Luwu never-returning calls: whether a call statement ends its code path. The constraint generator asks this
     // instead of `callNeverReturns` so that it decides every call the way the graph did.
     bool callNeverReturns(const AstExprCall* call) const;
+
+    // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): whether `right` is the right side of an `and` or `or` and holds a
+    // `do` that assigns. The code after such a right side reads the join of running it and not running it
+    bool isAssigningRightSide(const AstExpr* right) const;
 
     // Luwu: how many values the module's scope holds the properties of. Tests read it.
     size_t countModulePropertyOwners() const;
@@ -77,6 +84,10 @@ private:
     size_t modulePropertyOwners = 0;
 
     DenseHashMap<const AstExpr*, const RefinementKey*> astRefinementKeys{nullptr};
+    DenseHashMap<const AstLocal*, const RefinementKey*> ifBindingRefinementKeys{nullptr};
+
+    // The expressions `isAssigningRightSide` is true for
+    DenseHashSet<const AstExpr*> assigningRightSides{nullptr};
 
     // Luwu never-returning calls: the calls found from declared types, owned by the module. Null when the graph was
     // built without them, which leaves only `error` and `assert(false)`.
@@ -84,6 +95,8 @@ private:
 
     friend struct DataFlowGraphBuilder;
 };
+
+struct OuterDefCache;
 
 struct DfgScope
 {
@@ -96,6 +109,8 @@ struct DfgScope
 
     DfgScope* parent;
     ScopeType scopeType;
+    // How many scopes enclose this one
+    size_t depth = parent ? parent->depth + 1 : 0;
 
     using Bindings = DenseHashMap<Symbol, const Def*>;
     using Props = DenseHashMap<const Def*, std::unordered_map<std::string, const Def*>>;
@@ -112,7 +127,34 @@ struct DfgScope
     std::optional<DefId> lookup(Symbol symbol) const;
     std::optional<DefId> lookup(DefId def, const std::string& key) const;
 
-    void inherit(const DfgScope* childScope);
+    void inherit(const DfgScope* childScope, OuterDefCache* outerDefs = nullptr);
+};
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): remembers what the scopes around a `match` arm hold. Each arm
+// of a `match` is visited in a scope nested inside the scope of the arm before it. The arms are then joined from the innermost
+// scope to the outermost. Searching every enclosing scope at each join would take cubic time in the number of arms.
+//
+// A lookup reuses the last result for the same symbol or property. The caller has to follow two rules
+// for that result to be right. Each lookup is for the same scope as the last one or for a scope around it. The scopes around
+// the one being looked up don't change between lookups.
+struct OuterDefCache
+{
+    std::optional<DefId> lookup(const DfgScope* scope, Symbol symbol);
+    std::optional<DefId> lookup(const DfgScope* scope, DefId def, const std::string& key);
+
+private:
+    // The nearest enclosing scope that holds a def. A null `scope` means that no enclosing scope does.
+    struct Entry
+    {
+        const DfgScope* scope = nullptr;
+        const Def* def = nullptr;
+    };
+
+    template<typename Find>
+    static void search(Entry& entry, const DfgScope* from, Find find);
+
+    DenseHashMap<Symbol, Entry> bindings{Symbol{}};
+    DenseHashMap<const Def*, std::unordered_map<std::string, Entry>> props{nullptr};
 };
 
 struct DataFlowResult
@@ -166,9 +208,21 @@ private:
 
     DfgScope* makeChildScope(DfgScope::ScopeType scopeType = DfgScope::Linear);
 
-    void join(DfgScope* p, DfgScope* a, DfgScope* b);
-    void joinBindings(DfgScope* p, const DfgScope& a, const DfgScope& b);
-    void joinProps(DfgScope* result, const DfgScope& a, const DfgScope& b);
+    // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): the `do` expressions being visited, innermost last. `outer` is the
+    // scope around the expression; `joined` merges what each `give` so far saw, relative to `outer`.
+    struct GiveExit
+    {
+        DfgScope* outer;
+        DfgScope* joined;
+    };
+    std::vector<GiveExit> giveExits;
+
+    // How many `do` expressions have been visited. An expression held one if visiting it raised the count
+    size_t doCount = 0;
+
+    void join(DfgScope* p, DfgScope* a, DfgScope* b, OuterDefCache* outerDefs = nullptr);
+    void joinBindings(DfgScope* p, const DfgScope& a, const DfgScope& b, OuterDefCache* outerDefs);
+    void joinProps(DfgScope* result, const DfgScope& a, const DfgScope& b, OuterDefCache* outerDefs);
 
     DefId lookup(Symbol symbol, Location location);
     DefId lookup(DefId def, const std::string& key, Location location);
@@ -178,6 +232,18 @@ private:
 
     ControlFlow visit(AstStat* s);
     ControlFlow visit(AstStatIf* i);
+    ControlFlow joinBranches(
+        DfgScope* thenScope,
+        DfgScope* elseScope,
+        ControlFlow thencf,
+        ControlFlow elsecf,
+        OuterDefCache* outerDefs = nullptr
+    );
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
+    ControlFlow visit(AstStatMatch* m);
+    void visitMatchSubject(const AstMatchSubject& subject);
+    ControlFlow visitMatchArmBlocks(const AstArray<AstMatchArm>& arms);
+    void visitMatchArmValues(const AstArray<AstMatchArm>& arms);
     ControlFlow visit(AstStatWhile* w);
     ControlFlow visit(AstStatRepeat* r);
     ControlFlow visit(AstStatBreak* b);
@@ -185,6 +251,9 @@ private:
     ControlFlow visit(AstStatReturn* r);
     ControlFlow visit(AstStatExpr* e);
     ControlFlow visit(AstStatLocal* l);
+    void visitIfClauses(const AstArray<AstIfClause>& clauses);
+    ControlFlow visit(AstStatGive* g);
+    ControlFlow visit(AstStatComprehensionItem* i);
     ControlFlow visit(AstStatFor* f);
     ControlFlow visit(AstStatForIn* f);
     ControlFlow visit(AstStatAssign* a);
@@ -217,6 +286,9 @@ private:
     DataFlowResult visitExpr(AstExprBinary* b);
     DataFlowResult visitExpr(AstExprTypeAssertion* t);
     DataFlowResult visitExpr(AstExprIfElse* i);
+    DataFlowResult visitExpr(AstExprDo* d);
+    DataFlowResult visitExpr(AstExprMatch* m);
+    DataFlowResult visitExpr(AstExprTableComprehension* c);
     DataFlowResult visitExpr(AstExprInterpString* i);
     DataFlowResult visitExpr(AstExprInstantiate* i);
     DataFlowResult visitExpr(AstExprError* error);
