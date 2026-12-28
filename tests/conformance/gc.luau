@@ -240,6 +240,34 @@ do
     setblockallocations(false)
 end
 
+-- closing a coroutine should be robust against an OOM while its stacks shrink
+do
+    local function recurse(n)
+        if n > 0 then
+            return 1 + recurse(n - 1)
+        end
+        coroutine.yield()
+        return 0
+    end
+
+    local count = 400
+    local threads, closed = {}, table.create(count, false)
+    for i = 1,count do threads[i] = coroutine.create(recurse) end
+    for i = 1,count do assert(coroutine.resume(threads[i], 50)) end
+
+    local pcall, close = pcall, coroutine.close
+    setblockallocations(true)
+    for i = 1,count do closed[i] = pcall(close, threads[i]) end
+    setblockallocations(false)
+
+    for i = 1,count do
+        assert(closed[i])
+        assert(coroutine.status(threads[i]) == "dead")
+        local ok, message = coroutine.resume(threads[i], 1)
+        assert(not ok and message == "cannot resume dead coroutine")
+    end
+end
+
 -- testing userdata
 collectgarbage("stop")   -- stop collection
 local u = newproxy(true)
