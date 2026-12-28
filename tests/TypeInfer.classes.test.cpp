@@ -10,6 +10,7 @@
 
 using namespace Luau;
 
+LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuGenericNominals)
@@ -717,9 +718,42 @@ end
 
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ("Point", toString(requireTypeAtPosition({7, 18})));
-    CHECK_EQ(
-        "((object & ~Point) | boolean | buffer | function | integer | none | number | string | table | thread)?", toString(requireTypeAtPosition({9, 18}))
-    );
+    CHECK_EQ("~Point", toString(requireTypeAtPosition({9, 18})));
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "isinstance_chain_on_unknown_leaves_out_each_class")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+class Point
+    public x
+end
+
+class Line
+    public length
+end
+
+class Circle
+    public radius
+end
+
+local function f(v: unknown)
+    if class.isinstance(v, Point) then
+        return
+    elseif class.isinstance(v, Line) then
+        return
+    elseif class.isinstance(v, Circle) then
+        local s = v
+    else
+        local s = v
+    end
+end
+)");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Circle", toString(requireTypeAtPosition({19, 18})));
+    CHECK_EQ("~Circle & ~Line & ~Point", toString(requireTypeAtPosition({21, 18})));
 }
 
 TEST_CASE_FIXTURE(ClassesFixture, "isinstance_refines_union_value")

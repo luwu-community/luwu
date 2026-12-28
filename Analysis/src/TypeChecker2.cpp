@@ -4842,6 +4842,20 @@ static TypePath::Path narrationPath(const TypePath::Path& path, std::optional<Ty
     return TypePath::Path{std::move(result)};
 }
 
+// Luwu: the path up to the first step into a negated type. It ends at the negation itself.
+static TypePath::Path withoutNegatedLeaf(const TypePath::Path& path)
+{
+    std::vector<TypePath::Component> result;
+    for (const TypePath::Component& component : path.components)
+    {
+        const TypePath::TypeField* field = get_if<TypePath::TypeField>(&component);
+        if (field && *field == TypePath::TypeField::Negated)
+            break;
+        result.push_back(component);
+    }
+    return TypePath::Path{std::move(result)};
+}
+
 template<typename TID>
 Reasonings TypeChecker2::explainReasonings_(TID subTy, TID superTy, Location location, const SubtypingResult& r)
 {
@@ -4857,9 +4871,14 @@ Reasonings TypeChecker2::explainReasonings_(TID subTy, TID superTy, Location loc
         if (reasoning.subPath.empty() && reasoning.superPath.empty())
             continue;
 
-        std::optional<TypeOrPack> optSubLeaf = traverse(subTy, reasoning.subPath, builtinTypes, subtyping->arena);
+        // Luwu: `~nil` isn't a `number` because it can be anything else, not because `nil` isn't a `number`. The two
+        // types to compare are the negation and `number`. The paths stop before the negated type.
+        const TypePath::Path subPath = withoutNegatedLeaf(reasoning.subPath);
+        const TypePath::Path superPath = withoutNegatedLeaf(reasoning.superPath);
 
-        std::optional<TypeOrPack> optSuperLeaf = traverse(superTy, reasoning.superPath, builtinTypes, subtyping->arena);
+        std::optional<TypeOrPack> optSubLeaf = traverse(subTy, subPath, builtinTypes, subtyping->arena);
+
+        std::optional<TypeOrPack> optSuperLeaf = traverse(superTy, superPath, builtinTypes, subtyping->arena);
 
         if (!optSubLeaf || !optSuperLeaf)
         {
@@ -4905,7 +4924,7 @@ Reasonings TypeChecker2::explainReasonings_(TID subTy, TID superTy, Location loc
         std::optional<std::string> optionalSubLeaf;
         if (subLeafTy && superLeafTy && isNil(*subLeafTy) && !isNil(*superLeafTy))
         {
-            TypePath::Path enclosingPath = reasoning.subPath;
+            TypePath::Path enclosingPath = subPath;
             if (!enclosingPath.components.empty() && get_if<TypePath::Index>(&enclosingPath.components.back()))
             {
                 enclosingPath.components.pop_back();
@@ -4938,8 +4957,8 @@ Reasonings TypeChecker2::explainReasonings_(TID subTy, TID superTy, Location loc
 
         std::stringstream reason;
 
-        TypePath::Path subNarration = narrationPath(reasoning.subPath, commonContext);
-        TypePath::Path superNarration = narrationPath(reasoning.superPath, commonContext);
+        TypePath::Path subNarration = narrationPath(subPath, commonContext);
+        TypePath::Path superNarration = narrationPath(superPath, commonContext);
 
         if (reasoning.isAccessModifierViolation)
         {
@@ -5030,7 +5049,11 @@ Reasonings TypeChecker2::explainReasonings_(TID subTy, TID superTy, Location loc
             }
         }
 
-        reasons.push_back(reason.str());
+        // Luwu: With no path left, the reason would only repeat the types in the message's first line.
+        const bool hasNegatedLeaf = subPath != reasoning.subPath || superPath != reasoning.superPath;
+        const bool repeatsHeader = hasNegatedLeaf && !commonContext && subNarration.empty() && superNarration.empty();
+        if (!repeatsHeader)
+            reasons.push_back(reason.str());
 
         // if we haven't already proved this isn't suppressing, we have to keep checking.
         if (suppressed)

@@ -1876,6 +1876,130 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "refine_unknowns")
     }
 }
 
+// Luwu: a local set from a call is refined after its type is known, by another type function than a parameter is
+TEST_CASE_FIXTURE(BuiltinsFixture, "refining_an_unknown_local_gives_a_negation")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local function make(): unknown
+            return nil
+        end
+
+        local v = make()
+        if type(v) == "string" then
+            local a = v
+        else
+            local b = v
+            if v ~= true then
+                local c = v
+                if type(v) == "number" then
+                    local d = v
+                end
+            end
+        end
+    )");
+
+    CHECK_EQ("string", toString(requireTypeAtPosition({8, 22})));
+    CHECK_EQ("~string", toString(requireTypeAtPosition({10, 22})));
+    CHECK_EQ("~string & ~true", toString(requireTypeAtPosition({12, 26})));
+    CHECK_EQ("number", toString(requireTypeAtPosition({14, 30})));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_negation_only_accepts_what_it_holds")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local function make(): unknown
+            return nil
+        end
+
+        local v = make()
+        if type(v) ~= "string" then
+            local anything: unknown = v
+            v = 5
+            v = { 1 }
+            local n: number = v
+        end
+
+        local function takes_rest(v: unknown)
+            if type(v) ~= "string" and type(v) ~= "number" then
+                local either: number | string = v
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(11, result.errors[0].location.begin.line);
+    CHECK_EQ(16, result.errors[1].location.begin.line);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "using_a_negation_as_one_kind_of_value_is_an_error")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local function f(v: unknown)
+            if type(v) ~= "string" then
+                for _ in v do
+                end
+                v()
+            end
+            if type(v) ~= "string" and v ~= nil then
+                v()
+                print(#v)
+                print(v + 1)
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(5, result);
+    CHECK(get<OptionalValueAccess>(result.errors[0]));
+    CHECK(get<OptionalValueAccess>(result.errors[1]));
+    CHECK(get<CannotCallNonFunction>(result.errors[2]));
+    CHECK_EQ(10, result.errors[3].location.begin.line);
+    CHECK_EQ(11, result.errors[4].location.begin.line);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_mismatch_says_what_a_negation_leaves_out")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local function make(): unknown
+            return nil
+        end
+
+        local v = make()
+        if v ~= nil then
+            local n: number = v
+        end
+        if type(v) ~= "string" and type(v) ~= "table" then
+            local n: number = v
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+
+    const TypeMismatch* first = get<TypeMismatch>(result.errors[0]);
+    REQUIRE(first);
+    CHECK_EQ("~nil", toString(first->givenType));
+    CHECK(first->reason.empty());
+
+    const std::string one = toString(result.errors[0]);
+    CHECK_MESSAGE(one.find("anything except 'nil'") != std::string::npos, one);
+
+    const std::string two = toString(result.errors[1]);
+    CHECK_MESSAGE(two.find("'string'") != std::string::npos, two);
+    CHECK_MESSAGE(two.find("'table'") != std::string::npos, two);
+    CHECK_MESSAGE(two.find('\n') == std::string::npos, two);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "refine_boolean")
 {
     CheckResult result = check(R"(
