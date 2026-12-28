@@ -1920,4 +1920,50 @@ TypeId enumAsUnion(NotNull<TypeArena> arena, TypeId ty)
     return arena->addType(UnionType{std::move(variants)});
 }
 
+static bool mayHaveAnyKey(TypeId ty, DenseHashSet<TypeId>& seen)
+{
+    ty = follow(ty);
+    if (seen.contains(ty))
+        return false;
+    seen.insert(ty);
+
+    if (const UnionType* options = get<UnionType>(ty))
+    {
+        return std::any_of(
+            begin(options),
+            end(options),
+            [&](TypeId option)
+            {
+                return mayHaveAnyKey(option, seen);
+            }
+        );
+    }
+
+    // each part of an intersection adds what it knows
+    if (const IntersectionType* parts = get<IntersectionType>(ty))
+    {
+        return std::all_of(
+            begin(parts),
+            end(parts),
+            [&](TypeId part)
+            {
+                return mayHaveAnyKey(part, seen);
+            }
+        );
+    }
+
+    if (const TableType* table = get<TableType>(ty))
+        return table->state == TableState::Free || table->state == TableState::Generic;
+    if (const PrimitiveType* primitive = get<PrimitiveType>(ty))
+        return primitive->type == PrimitiveType::Table;
+
+    return !is<MetatableType, ExternType, FunctionType, SingletonType, NeverType>(ty);
+}
+
+bool mayHaveAnyKey(TypeId ty)
+{
+    DenseHashSet<TypeId> seen{nullptr};
+    return mayHaveAnyKey(ty, seen);
+}
+
 } // namespace Luau

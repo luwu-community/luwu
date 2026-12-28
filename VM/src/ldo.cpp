@@ -929,6 +929,7 @@ struct ResumeUnwindGuard
         L->nCcalls = oldnCcalls - 1;
         L->baseCcalls = L->nCcalls;
         L->isactive = false;
+        L->resumer = NULL;
 
         // a failed coroutine has its error on top: nil stands for the host's exception
         L->status = LUA_ERRRUN;
@@ -1230,7 +1231,7 @@ static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, c
     {
         TValue notes[LUWU_MAXTRYNOTES];
         int numnotes = luaG_savepassedtries(L, L->ci, ci, &range, notes);
-        err = luaR_newcaughterr(L, &error, int(L->ci - ci) + 1, notes, numnotes);
+        err = luaR_newcaughterr(L, &error, luaG_levelsdownto(L, ci, int(range.handlerpc)), notes, numnotes);
     }
 
     // the `Err` keeps what the error's object doesn't have
@@ -1397,6 +1398,7 @@ struct PcallUnwindGuard
     ptrdiff_t oldci;
     unsigned short oldnCcalls;
     unsigned short oldbaseCcalls;
+    int oldsandboxboundary;
     bool oldactive;
     bool returned = false;
 
@@ -1406,6 +1408,7 @@ struct PcallUnwindGuard
         , oldci(saveci(L, L->ci))
         , oldnCcalls(L->nCcalls)
         , oldbaseCcalls(L->baseCcalls)
+        , oldsandboxboundary(L->sandboxboundary)
         , oldactive(L->isactive)
     {
     }
@@ -1424,6 +1427,7 @@ struct PcallUnwindGuard
         L->isactive = oldactive;
         L->nCcalls = oldnCcalls;
         L->baseCcalls = oldbaseCcalls;
+        L->sandboxboundary = oldsandboxboundary;
 
         StkId top = restorestack(L, oldtop);
         luaF_close(L, top);

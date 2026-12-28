@@ -1,0 +1,215 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Tags (rfcs/tags.md): `is` patterns on tags
+print("testing tag patterns")
+
+tag class Wins(count: number) end
+tag class Losses(count: number) end
+tag Continue
+
+tag class Meters(value: number)
+    function double(self): Meters
+        return Meters(self.value * 2)
+    end
+end
+
+const w = Wins(40)
+
+-- `is` with a tag class and with a bodyless tag, whether the compiler knows the name or not
+const values: { unknown } = { w, Losses(1), Continue, Meters(2), 40 }
+local function classify(value: unknown): string
+    return match value
+        case is Wins(count) then `wins {count}`
+        case is Losses then "losses"
+        case is Continue then "continue"
+        case is Meters(m) then `meters {m}`
+        else "other"
+end
+
+assert(classify(values[1]) == "wins 40")
+assert(classify(values[2]) == "losses")
+assert(classify(values[3]) == "continue")
+assert(classify(values[4]) == "meters 2")
+assert(classify(values[5]) == "other")
+
+local kinds = { Wins, Continue }
+for _, kind in kinds do
+    assert((w is kind) == (kind == Wins))
+end
+
+if w is Wins(n) then
+    assert(n == 40)
+else
+    error("Wins(40) should match Wins(n)")
+end
+
+assert(not (Wins(1) is Losses))
+assert(not (Continue is Wins))
+
+-- A tag class's pattern matches and gives the field whatever the tag holds: a plain value, a GC object, nil, or a tag,
+-- which is kept in a table
+tag class Holder(value: unknown) end
+tag class Hidden private (private value: unknown)
+    public static function make(value: unknown): Hidden
+        return Hidden(value)
+    end
+end
+
+local function held(value: unknown): (boolean, unknown)
+    if value is Holder(inner) then
+        return true, inner
+    end
+    return false, nil
+end
+
+const table_payload = { 1 }
+for _ = 1, 3 do
+    for _, expected in { 1, false, "text", table_payload, vector.create(1, 2, 3), Wins(3), Holder("deep") } do
+        const matched, inner = held(Holder(expected))
+        assert(matched and inner == expected)
+        assert(not held(expected) or expected == Holder("deep"))
+        assert(not (Holder(expected) is Wins))
+    end
+
+    const matched, inner = held(Holder(nil))
+    assert(matched and inner == nil)
+    assert(not held(nil) and not held(Hidden.make(1)) and not held(Holder))
+
+    -- the field is private, so the pattern can test the tag but not read it here
+    const hidden: unknown = Hidden.make("secret")
+    assert(hidden is Hidden)
+    const read, problem = pcall(function()
+        return (hidden :: any).0
+    end)
+    assert(not read and string.find(tostring(problem), "private", 1, true))
+end
+
+-- `tag Some(value: T)` has no class: its constructor matches the tags it makes
+tag Some(value: unknown)
+tag Other(value: unknown)
+
+const payload = { 1 }
+const text = "text"
+for _, value in { 1, true, text, payload, vector.create(1, 2, 3), Some(5), Continue } do
+    const some = Some(value)
+    assert(some is Some)
+    assert(not (some is Other))
+    assert(not (some is Wins))
+    assert(some is not Continue)
+
+    if some is Some(inner) then
+        assert(inner == value)
+    else
+        error("Some(value) should match Some(inner)")
+    end
+
+    -- a tag never matches as the value it holds
+    assert(not (value is Other))
+end
+assert(Some(nil) is Some)
+assert(not (payload is Some))
+assert(not (nil is Some))
+
+-- the constructor isn't one of the tags it makes
+assert(not (Some is Some))
+assert(not (Some is Other))
+
+-- a name holding a tag with a value compares with that tag
+const five = Some(5)
+assert(Some(5) is five)
+assert(not (Some(6) is five))
+assert(not (Some is five))
+
+-- a constructor the compiler can't see: a parameter, a field, and an upvalue
+local function matches(value: unknown, kind: any): boolean
+    return value is kind
+end
+const kinds_by_name = { some = Some, other = Other }
+assert(matches(Some(1), Some))
+assert(matches(Some(payload), Some))
+assert(not matches(Some(1), Other))
+assert(not matches(Some, Some))
+assert(not matches(1, Some))
+assert(not matches(Wins(1), Some))
+assert(matches(Some(text), kinds_by_name.some))
+assert(not matches(Some(text), kinds_by_name.other))
+
+local function unwrap_or(value: unknown, fallback: unknown): unknown
+    return match value
+        case is kinds_by_name.other(inner) then inner
+        case is Some(inner) then inner
+        case is Continue then "continue"
+        else fallback
+end
+assert(unwrap_or(Some("a"), "b") == "a")
+assert(unwrap_or(Other(payload), "b") == payload)
+assert(unwrap_or(Continue, "b") == "continue")
+assert(unwrap_or("a", "b") == "b")
+assert(unwrap_or(Some, "b") == "b")
+
+-- patterns nested in a tag's field
+local function nested(value: unknown): string
+    return match value
+        case is Some(is Some(is string)) then "string twice"
+        case is Some(is Wins(count)) then `wins {count}`
+        case is Some(is number) then "number"
+        case is Some | Other then "something"
+        else "nothing"
+end
+assert(nested(Some(Some("a"))) == "string twice")
+assert(nested(Some(Wins(3))) == "wins 3")
+assert(nested(Some(3)) == "number")
+assert(nested(Other(3)) == "something")
+assert(nested(3) == "nothing")
+
+-- a tag declared in a function is new in each call: one call's tags never match another's
+local function declare(value: unknown)
+    tag Local(value: unknown)
+    tag Done
+
+    local function kind(tested: unknown): string
+        return match tested
+            case is Local(inner) then `local {tostring(inner)}`
+            case is Done then "done"
+            else "other"
+    end
+    return Local(value), Done, kind
+end
+const first, first_done, first_kind = declare(1)
+const second, second_done, second_kind = declare(payload)
+assert(first_kind(first) == "local 1")
+assert(first_kind(first_done) == "done")
+assert(first_kind(second) == "other")
+assert(first_kind(second_done) == "other")
+assert(second_kind(second) == `local {tostring(payload)}`)
+assert(second_kind(second_done) == "done")
+assert(second_kind(first) == "other")
+
+-- a default is read when the constructor is only known at runtime
+tag Defaulted(value: number = 7)
+local function make(constructor: any): unknown
+    return constructor()
+end
+if make(Defaulted) is Defaulted(seven) then
+    assert(seven == 7)
+else
+    error("a call without a value should use the default")
+end
+
+-- a tag that implements a trait has a class for its functions, and patterns still match its constructor
+trait Named
+    function label(self): string
+        return "named"
+    end
+end
+tag Titled(value: string) implements Named
+const titled: unknown = Titled("x")
+assert(titled is Titled)
+if titled is Titled(title) then
+    assert(title == "x")
+else
+    error("Titled(title) should match")
+end
+assert(titled implements Named)
+assert(not (Some("x") implements Named))
+
+return "OK"
