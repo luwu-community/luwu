@@ -84,6 +84,7 @@
 //   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK are the method builtins of `Vec` and `VecDeque`.
 //   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
 //   Luwu Enums (rfcs/nested-declarations.md): the ENUM, SEALED, and VARIANT shape flags.
+//   Luwu string.format fastcall: LBF_STRING_FORMAT, including after the format string of an interpolated string.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -1338,6 +1339,9 @@ enum LuauBuiltinFunction
     LBF_VECDEQUE_POPFRONT,
     LBF_COLLECTION_FRONT,
     LBF_COLLECTION_BACK,
+
+    // Luwu: string.format(format, ...) -> string, which interpolated strings compile to
+    LBF_STRING_FORMAT,
 };
 
 // Capture type, used in LOP_CAPTURE
