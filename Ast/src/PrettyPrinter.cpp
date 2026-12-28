@@ -879,11 +879,13 @@ struct Printer
         }
         else if (const auto& a = expr.as<AstExprIfElse>())
         {
+            visualizeAttributesBefore(a->attributes, a->ifLocation);
             writer.keyword("if");
             visualizeElseIfExpr(*a);
         }
         else if (const auto& a = expr.as<AstExprMatch>())
         {
+            visualizeAttributesBefore(a->attributes, a->matchLocation);
             visualizeMatchSubject(a->subject);
             for (const AstMatchArm& arm : a->arms)
             {
@@ -1179,11 +1181,13 @@ struct Printer
         }
         else if (const auto& a = program.as<AstStatIf>())
         {
+            visualizeAttributesBefore(a->attributes, a->ifLocation);
             writer.keyword("if");
             visualizeElseIf(*a);
         }
         else if (const auto& a = program.as<AstStatMatch>())
         {
+            visualizeAttributesBefore(a->attributes, a->matchLocation);
             visualizeMatchSubject(a->subject);
             for (const AstMatchArm& arm : a->arms)
             {
@@ -1246,6 +1250,7 @@ struct Printer
         {
             const auto cstNode = lookupCstNode<CstStatReturn>(a);
 
+            visualizeAttributesBefore(a->attributes, a->returnLocation);
             writer.keyword("return");
 
             CommaSeparatorInserter comma(writer, cstNode ? cstNode->commaPositions.begin() : nullptr);
@@ -2751,6 +2756,17 @@ struct Printer
             for (const auto& attribute : attributes)
                 visualizeAttribute(*attribute);
         }
+    }
+
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the attributes of a node that starts at
+    // them, up to its `keyword`
+    void visualizeAttributesBefore(const AstArray<AstAttr*>& attributes, const Location& keyword)
+    {
+        if (attributes.size == 0)
+            return;
+
+        visualizeAttributesOf(attributes, nullptr);
+        advance(keyword.begin);
     }
 
     void visualizeAttributes(const AstArray<AstAttr*>& attributes, const AstArray<CstAttrList*>* attrLists)

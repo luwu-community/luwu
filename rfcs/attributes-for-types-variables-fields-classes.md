@@ -264,6 +264,7 @@ allowed:
 | `@checked`, `@native` | functions |
 | [`@noinline`](./noinline-attribute.md) | functions the compiler can inline: local and const functions, class methods and function expressions |
 | `@deprecated` | every position in this RFC |
+| [`@nonexhaustive`](./control-flow/pattern-matching.md#missing-cases) | `if`, `match`, and a local, assignment, table property, or `return` of one |
 
 ```luau
 -- Attribute '@native' can only be applied to functions

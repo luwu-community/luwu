@@ -2472,6 +2472,22 @@ TEST_CASE("prettyPrint_attributes_beyond_functions")
     )";
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 
+    // `if`, `match`, and `return`, as statements and as values.
+    ScopedFastFlag matchExpressions{FFlag::DebugLuwuMatchExpressions, true};
+    code = R"(
+        @nonexhaustive
+        if x then f() end
+        @nonexhaustive
+        match x
+        case is 1 then f()
+        end
+        local a = @nonexhaustive if x then 1 else 2
+        local b = @nonexhaustive match x case is 1 then 1 else 2
+        @nonexhaustive
+        return if x then a else b
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+
     // Table constructor entries, of all three kinds.
     code = R"(
         local pet_sounds = {

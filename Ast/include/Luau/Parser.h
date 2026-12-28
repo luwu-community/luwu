@@ -285,6 +285,14 @@ private:
     // declare Name '{' Name ':' attributes `(' [parlist] `)' [`:` Type] '}'
     AstStat* parseAttributeStat();
 
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): an `if`, `match`, or `return` statement with
+    // the attributes in front of it
+    AstStat* parseAttributedIf(const AstArray<AstAttr*>& attributes);
+    AstStat* parseAttributedMatch(const AstArray<AstAttr*>& attributes);
+    AstStat* parseAttributedReturn(const AstArray<AstAttr*>& attributes);
+    // Reports the current token as nothing the attributes before it can be written on
+    AstStat* reportMissingAttributed();
+
     // local function Name funcbody |
     // local namelist [`=' explist]
     AstStat* parseLocal(
@@ -553,7 +561,7 @@ private:
     // simpleexp -> NUMBER | STRING | NIL | true | false | ... | constructor | [attributes] FUNCTION body | primaryexp
     AstExpr* parseSimpleExpr();
 
-    AstExpr* parseAttributedFunction(const Location& start);
+    AstExpr* parseAttributedValue(const Location& start);
 
     std::tuple<AstArray<AstExpr*>, Location, Location> parseCallList(TempVector<Position>* commaPositions, Position* closeParenPosition = nullptr);
     // args ::=  `(' [explist] `)' | tableconstructor | String

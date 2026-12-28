@@ -88,6 +88,31 @@ static void forEachAttributeList(const std::vector<AstNode*>& ancestry, Visit vi
             if (visit(assign->attributes, AstAttr::Context::Assignment))
                 return;
         }
+        else if (AstStatIf* chain = node->as<AstStatIf>())
+        {
+            if (visit(chain->attributes, AstAttr::Context::Chain))
+                return;
+        }
+        else if (AstStatMatch* chain = node->as<AstStatMatch>())
+        {
+            if (visit(chain->attributes, AstAttr::Context::Chain))
+                return;
+        }
+        else if (AstExprIfElse* chain = node->as<AstExprIfElse>())
+        {
+            if (visit(chain->attributes, AstAttr::Context::Chain))
+                return;
+        }
+        else if (AstExprMatch* chain = node->as<AstExprMatch>())
+        {
+            if (visit(chain->attributes, AstAttr::Context::Chain))
+                return;
+        }
+        else if (AstStatReturn* ret = node->as<AstStatReturn>())
+        {
+            if (visit(ret->attributes, AstAttr::Context::Return))
+                return;
+        }
         else if (AstExprTable* table = node->as<AstExprTable>())
         {
             for (const AstExprTable::Item& item : table->items)
