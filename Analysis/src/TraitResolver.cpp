@@ -737,6 +737,9 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
     if (!classType)
         return expectedFieldTypes;
 
+    // Luwu Tags (rfcs/tags.md): a tag class's values are tags, whose type has the `tag` root as its parent
+    const bool valuesAreTags = classType->parent && follow(*classType->parent) == builtinTypes->tagType;
+
     const std::string className = cls->declaredName();
 
     // The listed traits, then the traits without parameters they need, each once (the runtime's rule)
@@ -1213,9 +1216,13 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
         if (finalOk && getsStaticOk)
             reportOnMember("__ok", location, format("'__ok' is final in trait '%s' and can't be overridden", traitType->name.c_str()));
 
+        // Luwu Tags (rfcs/tags.md): a tag class's values are tags: they read the trait's members for `tags` in place of the ones
+        // for `objects`
+        const std::set<Name>& notOnValues = valuesAreTags ? info.notOnTags : info.notOnObjects;
+
         for (const auto& [name, prop] : traitType->props())
         {
-            if (!provide(name, prop))
+            if (notOnValues.count(name) || !provide(name, prop))
                 continue;
 
             SelfSubstitution self = selfFieldSubstitution(info, name, record->ty);
@@ -1270,7 +1277,7 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
         {
             for (const auto& [name, prop] : traitMetatable->props)
             {
-                if (provide(name, prop))
+                if (!notOnValues.count(name) && provide(name, prop))
                     classMetatable->props[name] = instantiateMemberOf(trait, traitType, name, prop, location);
             }
         }

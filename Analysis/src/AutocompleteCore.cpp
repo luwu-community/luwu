@@ -37,6 +37,7 @@ LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(DebugLuwuLiteralTypes)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAGVARIABLE(DebugLuauMagicVariableNames)
 LUAU_FASTFLAGVARIABLE(LuauAutocompleteExport)
 LUAU_FASTFLAG(LuauExportValueSyntax)
@@ -789,16 +790,16 @@ static void autocompleteProps(
     };
 
     // Luwu Traits (rfcs/classes/traits.md): `__create` and `__implemented` run on the trait itself (`Trait(...)`, and
-    // when a class implements it). A value typed by the trait is an object, which has neither.
-    const char* rootKind = luwuNominalKind(rootTy);
-    bool onObject = rootKind && std::string_view(rootKind) == "object";
+    // when a class implements it). A value typed by the trait is an object, which has neither. Luwu Tags (rfcs/tags.md): a
+    // tag class's `__wrap` runs on the class too, before its tag exists.
+    bool onObject = isMadeByClass(rootTy);
 
     auto fillProps = [&](const ExternType::Props& props, const ExternType* owner)
     {
         for (const auto& [name, prop] : props)
         {
             const ClassMemberName* special = onObject ? findClassMemberName(name.c_str()) : nullptr;
-            if (special && special->kind == ClassMemberNameKind::TraitHook)
+            if (special && (special->kind == ClassMemberNameKind::TraitHook || special->kind == ClassMemberNameKind::TagFactory))
                 continue;
 
             // We are walking up the class hierarchy, so if we encounter a property that we have
@@ -1089,6 +1090,8 @@ static bool holdsTrait(const ScopePtr& scope, const std::string& path)
 // Luwu Nested Declarations (rfcs/nested-declarations.md): the keywords a declaration in a class, trait, or enum body starts with
 static std::vector<std::string> nestedDeclarationKeywords()
 {
+    if (FFlag::DebugLuwuTags)
+        return {"class", "trait", "enum", "tag", "tag class"};
     return {"class", "trait", "enum"};
 }
 
