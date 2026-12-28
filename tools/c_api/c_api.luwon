@@ -745,6 +745,40 @@ const lua_compat = {
         contract = { Pushes(i64), stack_full },
     },
     Function {
+        name = "lua_pushintegerliteral",
+        docs = [[
+            Luwu Integers (rfcs/integers.md): integers of every mode as source text, for serializers. lua_pushintegerliteral
+            pushes the literal that reads back as the integer at `idx`, which `string.format("%q")` writes: `300u16`, `-5int`, or
+            `integer.dynamic.max` for a limit. It returns 0 and pushes nothing for any other value.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = {
+            index_in_frame,
+            Pushes("a string, unless it returns 0"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_pushparsedinteger",
+        docs = [[
+            Pushes the integer the `len` bytes at `s` write: a literal lua_pushintegerliteral writes, or any string
+            `integer.cast(s)` reads. Raises what `integer.cast` raises for any other text.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("s", c.ConstPtr(c.char)), Param("len", c.size_t) },
+        returns = c.void,
+        contract = {
+            Precondition("`s` has `len` bytes"),
+            Pushes("an integer"),
+            Raises("the text isn't an integer that `integer.cast` reads"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
         name = "lua_pushunsigned",
         params = { Param("L", c.Ptr(c.LuwuState)), Param("n", c.unsigned) },
         returns = c.void,
@@ -1534,6 +1568,40 @@ const lua_compat = {
         name = "lua_concat",
         params = { Param("L", c.Ptr(c.LuwuState)), Param("n", c.int) },
         returns = c.void,
+    },
+    BlankLine,
+    Enum {
+        docs = [[
+            Luwu: Lua 5.3's lua_arith, which upstream Luau doesn't have. Replaces the two values on top (one for LUA_OPUNM) with
+            `a op b`, computed as the VM computes it: integers, vectors and metamethods included. Raises what the VM raises.
+        ]],
+        code = [[
+            enum lua_ArithOp
+            {
+                LUA_OPADD,
+                LUA_OPSUB,
+                LUA_OPMUL,
+                LUA_OPDIV,
+                LUA_OPIDIV,
+                LUA_OPMOD,
+                LUA_OPPOW,
+                LUA_OPUNM,
+            };
+        ]],
+    },
+    Function {
+        name = "lua_arith",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("op", c.int) },
+        returns = c.void,
+        contract = {
+            Precondition("`op` is one of the values of `lua_ArithOp`"),
+            Precondition("the stack has at least two values, or one for LUA_OPUNM"),
+            Pops("the two operands, or the one operand of LUA_OPUNM"),
+            Pushes("the result"),
+            Calls("the operator's metamethod"),
+            Raises("the operands don't support the operator, or the metamethod raises"),
+            out_of_memory,
+        },
     },
     BlankLine,
     Function {
@@ -2425,6 +2493,44 @@ const lua_compat = {
         params = { Param("L", c.Ptr(c.LuwuState)), Param("view", c.Ptr(c.VecView)) },
         returns = c.void,
         contract = { Precondition("`view` was filled by `lua_vecview` on a thread of the same VM") },
+    },
+    BlankLine,
+    Function {
+        name = "lua_newtext",
+        docs = [[
+            Luwu collections: pushes a new `Text` holding a copy of the `len` bytes at `s`, which must be valid UTF-8. Returns 0
+            and pushes nothing when the collections library isn't open, the bytes aren't valid UTF-8 or there are more than a Text
+            holds.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("s", c.ConstPtr(c.char)), Param("len", c.size_t) },
+        returns = c.int,
+        contract = {
+            Precondition("`s` has `len` bytes"),
+            Pushes("a `Text`, unless it returns 0"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_textpush",
+        docs = [[
+            Luwu collections: appends a copy of the `len` bytes at `s` to the `Text` at `idx`, like `text:push(s)`. Returns 0 and
+            leaves the Text as it was when the value isn't a Text, the bytes aren't valid UTF-8 or the Text would hold more than it
+            can.
+        ]],
+        params = {
+            Param("L", c.Ptr(c.LuwuState)),
+            Param("idx", c.int),
+            Param("s", c.ConstPtr(c.char)),
+            Param("len", c.size_t),
+        },
+        returns = c.int,
+        contract = {
+            index_in_frame,
+            Precondition("`s` has `len` bytes"),
+            out_of_memory,
+        },
     },
     BlankLine,
     Struct {
@@ -3763,11 +3869,6 @@ const lua_compat = {
     Macro {
         header = "lualib.h",
         code = [[ #define LUA_COLLECTIONSLIBNAME "collections" ]],
-    },
-    Macro {
-        header = "lualib.h",
-        docs = [[ Luwu collections: `types`, the element types `v.type` gives. luaopen_collections opens it. ]],
-        code = [[ #define LUA_TYPESLIBNAME "types" ]],
     },
     Function {
         header = "lualib.h",

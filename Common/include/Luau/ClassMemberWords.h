@@ -15,7 +15,7 @@ namespace Luau
 static const uint32_t kClassMemberStatic = LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CLASSES;
 static const uint32_t kClassMemberShared = kClassMemberStatic | LBC_CLASSMEMBER_OBJECTS;
 
-// The words an `inherit(...)` pattern can list. The canonical pattern has this order: `inherit(own & classes & objects & traits)`.
+// The words an `inherit(...)` pattern can list. The canonical pattern has this order: `inherit(own & classes & objects & traits & tags)`.
 static const struct
 {
     uint32_t bit;
@@ -25,7 +25,17 @@ static const struct
     {LBC_CLASSMEMBER_CLASSES, "classes"},
     {LBC_CLASSMEMBER_OBJECTS, "objects"},
     {LBC_CLASSMEMBER_TRAITS, "traits"},
+    {LBC_CLASSMEMBER_TAGS, "tags"},
 };
+
+// Luwu Tags (rfcs/tags.md): the placement that reflection reports for the bits `placement`. A tag reads a member as an
+// object does, so `tags` is only named for a member that no object reads. That keeps a trait's `shared` member `shared`.
+static inline uint32_t classMemberReportedPlacement(uint32_t placement)
+{
+    if (placement & LBC_CLASSMEMBER_OBJECTS)
+        return placement & ~LBC_CLASSMEMBER_TAGS;
+    return placement;
+}
 
 // The placement bits that `text` names: `own`, `static`, `shared`, or a canonical `inherit(...)` pattern. 0 for other text.
 static inline uint32_t parseClassMemberPlacement(const char* text)
@@ -60,7 +70,7 @@ static inline uint32_t parseClassMemberPlacement(const char* text)
         placement |= word.bit;
         rest = start + length;
     }
-    return strcmp(rest, ")") == 0 ? placement : 0;
+    return strcmp(rest, ")") == 0 ? classMemberReportedPlacement(placement) : 0;
 }
 
 // The placement bits `placement` stands for in a class. Both `own` and `classes` place a member on the class value there.

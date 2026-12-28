@@ -1030,6 +1030,7 @@ struct ResumeUnwindGuard
         L->nCcalls = oldnCcalls - 1;
         L->baseCcalls = L->nCcalls;
         L->isactive = false;
+        L->resumer = NULL;
 
         // a failed coroutine has its error on top: nil stands for the host's exception
         L->status = LUA_ERRRUN;
@@ -1489,6 +1490,7 @@ struct PcallUnwindGuard
     ptrdiff_t oldci;
     unsigned short oldnCcalls;
     unsigned short oldbaseCcalls;
+    int oldsandboxboundary;
     bool oldactive;
     bool returned = false;
 
@@ -1498,6 +1500,7 @@ struct PcallUnwindGuard
         , oldci(saveci(L, L->ci))
         , oldnCcalls(L->nCcalls)
         , oldbaseCcalls(L->baseCcalls)
+        , oldsandboxboundary(L->sandboxboundary)
         , oldactive(L->isactive)
     {
     }
@@ -1516,6 +1519,7 @@ struct PcallUnwindGuard
         L->isactive = oldactive;
         L->nCcalls = oldnCcalls;
         L->baseCcalls = oldbaseCcalls;
+        L->sandboxboundary = oldsandboxboundary;
 
         StkId top = restorestack(L, oldtop);
         luaF_close(L, top);

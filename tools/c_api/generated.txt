@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon ca8b591bd59837d525df121d4ef06a02a2816abc3fabe3a7c5ee2ac5164931dc
+c_api.luwon 75aa737ee2ac727b3ae693cdf848adbe927b474ac20277f54de054b025345d94
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -49,6 +49,7 @@ LUA_TINTEGER,
 LUA_TVECTOR,
 #endif
 LUA_TSYMNONE,
+LUA_TTAG,
 LUA_TSTRING,
 LUA_TTABLE,
 LUA_TFUNCTION,
@@ -57,6 +58,8 @@ LUA_TTHREAD,
 LUA_TBUFFER,
 LUA_TCLASS,
 LUA_TOBJECT,
+LUA_THEAPINTEGER,
+LUA_TGCTAG,
 #if LUA_VECTOR_DOUBLE == 1
 LUA_TVECTOR,
 #endif
@@ -88,6 +91,7 @@ LUA_API void lua_xpush(lua_State* from, lua_State* to, int idx);
 LUA_API int lua_isnumber(lua_State* L, int idx);
 LUA_API int lua_isstring(lua_State* L, int idx);
 LUA_API int lua_isinteger64(lua_State* L, int idx);
+LUA_API int lua_isheapinteger(lua_State* L, int idx);
 LUA_API int lua_iscfunction(lua_State* L, int idx);
 LUA_API int lua_isLfunction(lua_State* L, int idx);
 LUA_API int lua_isuserdata(lua_State* L, int idx);
@@ -122,6 +126,8 @@ LUA_API void lua_pushsymnone(lua_State* L);
 LUA_API void lua_pushnumber(lua_State* L, double n);
 LUA_API void lua_pushinteger(lua_State* L, int n);
 LUA_API void lua_pushinteger64(lua_State* L, int64_t n);
+LUA_API int lua_pushintegerliteral(lua_State* L, int idx);
+LUA_API void lua_pushparsedinteger(lua_State* L, const char* s, size_t len);
 LUA_API void lua_pushunsigned(lua_State* L, unsigned n);
 #if LUA_VECTOR_SIZE == 4
 LUA_API void lua_pushvector(lua_State* L, LUA_VECTOR_TYPE x, LUA_VECTOR_TYPE y, LUA_VECTOR_TYPE z, LUA_VECTOR_TYPE w);
@@ -173,6 +179,7 @@ LUA_API int lua_rawget(lua_State* L, int idx);
 LUA_API int lua_rawgeti(lua_State* L, int idx, int n);
 LUA_API int lua_rawgetptagged(lua_State* L, int idx, void* p, int tag);
 LUA_API void lua_createtable(lua_State* L, int narr, int nrec);
+LUA_API void lua_createstringarray(lua_State* L, const char* const* data, const size_t* lens, int n);
 LUA_API void lua_setreadonly(lua_State* L, int idx, int enabled);
 LUA_API int lua_getreadonly(lua_State* L, int idx);
 LUA_API void lua_setsafeenv(lua_State* L, int idx, int enabled);
@@ -203,6 +210,9 @@ LUA_API void lua_setthreaddata(lua_State* L, void* data);
 LUA_API lua_ThreadStateChangeCb lua_getthreadstatechangecb(lua_State* L);
 LUA_API void lua_setthreadstatechangecb(lua_State* L, lua_ThreadStateChangeCb cb);
 LUA_API int lua_costatus(lua_State* L, lua_State* co);
+LUA_API int lua_hasfinalizers(lua_State* L);
+LUA_API void lua_pushfinalizerfunction(lua_State* L, lua_State* co, int toclose);
+LUA_API void lua_addfinalizer(lua_State* L, lua_State* co, int idx);
 enum lua_GCOp
 {
 LUA_GCSTOP,
@@ -224,9 +234,34 @@ LUA_API void lua_setmemcat(lua_State* L, int category);
 LUA_API size_t lua_totalbytes(lua_State* L, int category);
 LUA_API int64_t lua_allocationrate(lua_State* L);
 LUA_API l_noret lua_error(lua_State* L);
+LUA_API int lua_raise(lua_State* L) LUA_NODISCARD;
 LUA_API int lua_next(lua_State* L, int idx);
 LUA_API int lua_rawiter(lua_State* L, int idx, int iter);
+typedef struct lua_Scalar
+{
+int type;
+int boolean;
+double number;
+int64_t integer;
+const char* string;
+size_t length;
+} lua_Scalar;
+LUA_API int lua_rawiterscalars(lua_State* L, int idx, int iter, lua_Scalar* key, lua_Scalar* value);
+LUA_API int lua_rawgetiscalar(lua_State* L, int idx, int n, lua_Scalar* value);
+LUA_API int lua_arraylength(lua_State* L, int idx);
 LUA_API void lua_concat(lua_State* L, int n);
+enum lua_ArithOp
+{
+LUA_OPADD,
+LUA_OPSUB,
+LUA_OPMUL,
+LUA_OPDIV,
+LUA_OPIDIV,
+LUA_OPMOD,
+LUA_OPPOW,
+LUA_OPUNM,
+};
+LUA_API void lua_arith(lua_State* L, int op);
 LUA_API void lua_setpointerencodekey(lua_State* L, uint64_t a, uint64_t b, uint64_t c, uint64_t d);
 LUA_API uintptr_t lua_encodepointer(lua_State* L, uintptr_t p);
 LUA_API double lua_clock();
@@ -292,6 +327,7 @@ LUA_API int lua_getrefpool(lua_State* L, int ref);
 #define lua_isnil(L, n) (lua_type(L, (n)) == LUA_TNIL)
 #define lua_isboolean(L, n) (lua_type(L, (n)) == LUA_TBOOLEAN)
 #define lua_isinteger64(L, n) (lua_type(L, (n)) == LUA_TINTEGER)
+#define lua_isheapinteger(L, n) (lua_type(L, (n)) == LUA_THEAPINTEGER)
 #define lua_isvector(L, n) (lua_type(L, (n)) == LUA_TVECTOR)
 #define lua_isthread(L, n) (lua_type(L, (n)) == LUA_TTHREAD)
 #define lua_isbuffer(L, n) (lua_type(L, (n)) == LUA_TBUFFER)
@@ -316,7 +352,28 @@ LUA_API const char* lua_getclassname(lua_State* L, int idx);
 LUA_API const char* lua_getclasstypeof(lua_State* L, int idx);
 LUA_API int lua_classof(lua_State* L, int idx);
 LUA_API int lua_classis(lua_State* L, int idx, int classidx);
+LUA_API int lua_getpositionalcount(lua_State* L, int idx);
+LUA_API int lua_getpositionalname(lua_State* L, int idx, int position);
+LUA_API int lua_getposition(lua_State* L, int idx, int position);
+LUA_API int lua_getconstructorcount(lua_State* L, int idx);
+LUA_API int lua_getconstructorname(lua_State* L, int idx, int param);
 LUA_API void lua_setclassopaque(lua_State* L, int idx);
+LUA_API void lua_pushsome(lua_State* L, int idx);
+LUA_API void lua_pushresultok(lua_State* L, int idx);
+LUA_API void lua_pushresulterr(lua_State* L, int idx);
+LUA_API int lua_issome(lua_State* L, int idx);
+LUA_API int lua_isresultok(lua_State* L, int idx);
+LUA_API int lua_isresulterr(lua_State* L, int idx);
+LUA_API int lua_getpayload(lua_State* L, int idx);
+LUA_API int lua_newtag(lua_State* L, const char* name);
+LUA_API int lua_newtagtype(lua_State* L, const char* name, const char* field);
+LUA_API void lua_pushtag(lua_State* L, int id, int idx);
+LUA_API int lua_istag(lua_State* L, int idx);
+LUA_API int lua_tagid(lua_State* L, int idx);
+LUA_API int lua_gettagpayload(lua_State* L, int idx);
+LUA_API const char* lua_gettagname(lua_State* L, int idx);
+LUA_API const char* lua_gettagfield(lua_State* L, int idx);
+LUA_API void lua_pushnewtag(lua_State* L, const char* name, const char* field);
 #define LUA_VECNUMBER 0
 typedef struct lua_VecView
 {
@@ -329,10 +386,13 @@ LUA_API void* lua_vecdata(lua_State* L, int idx, int kind, int capacity, int* co
 LUA_API void lua_setveccount(lua_State* L, int idx, int count);
 LUA_API int lua_vecview(lua_State* L, int idx, int kind, lua_VecView* view);
 LUA_API void lua_releasevecview(lua_State* L, lua_VecView* view);
+LUA_API int lua_newtext(lua_State* L, const char* s, size_t len);
+LUA_API int lua_textpush(lua_State* L, int idx, const char* s, size_t len);
 typedef struct lua_ClassMember
 {
 const char* name;
 int flags;
+int position;
 } lua_ClassMember;
 #define LUA_CLASSMEMBER_FIELD 0
 #define LUA_CLASSMEMBER_METHOD (1 << 0)
@@ -348,6 +408,7 @@ int flags;
 #define LUA_CLASSMEMBER_CLASSES (1 << 10)
 #define LUA_CLASSMEMBER_OBJECTS (1 << 11)
 #define LUA_CLASSMEMBER_TRAITS (1 << 12)
+#define LUA_CLASSMEMBER_POSITIONAL (1 << 13)
 #define LUA_CLASSMEMBER_STATIC (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES)
 #define LUA_CLASSMEMBER_SHARED (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES | LUA_CLASSMEMBER_OBJECTS)
 LUA_API void lua_newclass(lua_State* L, const char* namespacename, const char* name, const lua_ClassMember* members, int count, size_t nativesize);
@@ -368,6 +429,13 @@ LUA_API int lua_isnativeobject(lua_State* L, int idx, const char* namespacename,
 LUA_API void lua_packbundle(lua_State* L, int n);
 LUA_API int lua_unpackbundle(lua_State* L, int idx);
 LUA_API int lua_isbundle(lua_State* L, int idx);
+enum lua_ClassDataShape
+{
+LUA_CLASSDATA_NONE = 0,
+LUA_CLASSDATA_POSITIONAL,
+LUA_CLASSDATA_TABLE,
+};
+LUA_API int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods);
 LUA_API int lua_getbuffermode(lua_State* L, int idx);
 LUA_API void* lua_getbufferuserdata(lua_State* L, int idx);
 LUA_API int lua_isstringexternal(lua_State* L, int idx);
@@ -410,6 +478,8 @@ int currentline;
 unsigned char nupvals;
 unsigned char nparams;
 char isvararg;
+char istailcall;
+char iselided;
 void* userdata;
 char ssbuf[LUA_IDSIZE];
 };
@@ -430,6 +500,7 @@ void (*debugstep)(lua_State* L, lua_Debug* ar);
 void (*debuginterrupt)(lua_State* L, lua_Debug* ar);
 void (*debugprotectederror)(lua_State* L);
 void (*onallocate)(lua_State* L, size_t osize, size_t nsize);
+void (*userfinalizer)(lua_State* L, lua_State* co);
 };
 typedef struct lua_Callbacks lua_Callbacks;
 LUA_API lua_Callbacks* lua_callbacks(lua_State* L);
@@ -526,19 +597,22 @@ LUALIB_API int luaopen_buffer(lua_State* L);
 LUALIB_API int luaopen_utf8(lua_State* L);
 #define LUA_CLASSLIBNAME "class"
 LUALIB_API int luaopen_class(lua_State* L);
+#define LUA_INTEGERLIBNAME "integer"
+LUALIB_API int luaopen_integer(lua_State* L);
 #define LUA_COLLECTIONSLIBNAME "collections"
-#define LUA_TYPESLIBNAME "types"
 LUALIB_API int luaopen_collections(lua_State* L);
 #define LUA_BUNDLELIBNAME "bundle"
 LUALIB_API int luaopen_bundle(lua_State* L);
+LUALIB_API int luaopen_result(lua_State* L);
+#define LUA_TYPESLIBNAME "types"
+LUALIB_API int luaopen_types(lua_State* L);
 #define LUA_MATHLIBNAME "math"
 LUALIB_API int luaopen_math(lua_State* L);
 #define LUA_DBLIBNAME "debug"
 LUALIB_API int luaopen_debug(lua_State* L);
+#define LUA_VECBUILTINNAME "vector"
 #define LUA_VECLIBNAME "vector"
 LUALIB_API int luaopen_vector(lua_State* L);
-#define LUA_INTLIBNAME "integer"
-LUALIB_API int luaopen_integer(lua_State* L);
 LUALIB_API void luaL_openlibs(lua_State* L);
 LUALIB_API void luaL_sandbox(lua_State* L);
 LUALIB_API void luaL_sandboxthread(lua_State* L);
@@ -628,14 +702,152 @@ typedef struct lua_State lua_State;
 LUACODEGEN_API int luau_codegen_supported(void);
 LUACODEGEN_API void luau_codegen_create(lua_State* L);
 LUACODEGEN_API void luau_codegen_compile(lua_State* L, int idx);
-== Inliner/include/luajitinliner.h
+== Inliner/include/luaruntimeinliner.h
 #pragma once
-#ifndef LUAJITINLINER_API
-#define LUAJITINLINER_API extern
+#ifndef LUARUNTIMEINLINER_API
+#define LUARUNTIMEINLINER_API extern
 #endif
 typedef struct lua_State lua_State;
-LUAJITINLINER_API void luau_enable_jit_inliner(lua_State* L);
-LUAJITINLINER_API void luau_disable_jit_inliner(lua_State* L);
+LUARUNTIMEINLINER_API void luwu_disable_runtime_inlining(lua_State* L);
+== AnalysisApi/include/luaanalysis.h
+#pragma once
+#include <stddef.h>
+#ifndef LUAANALYSIS_API
+#define LUAANALYSIS_API extern
+#endif
+typedef struct lua_State lua_State;
+typedef struct luwu_CompileOptions luwu_CompileOptions;
+typedef struct luwu_Analysis luwu_Analysis;
+typedef struct luwu_Cancellation luwu_Cancellation;
+enum luwu_DiagnosticSeverity
+{
+LUWU_DIAGNOSTIC_ERROR,
+LUWU_DIAGNOSTIC_WARNING,
+LUWU_DIAGNOSTIC_NOTE,
+};
+typedef struct luwu_Diagnostic
+{
+const char* module;
+const char* kind;
+const char* message;
+int severity;
+int beginline;
+int begincolumn;
+int endline;
+int endcolumn;
+} luwu_Diagnostic;
+LUAANALYSIS_API luwu_Analysis* luwu_analysis_new(void);
+LUAANALYSIS_API void luwu_analysis_free(luwu_Analysis* analysis);
+LUAANALYSIS_API void luwu_analysis_settimelimit(luwu_Analysis* analysis, double seconds);
+LUAANALYSIS_API int luwu_analysis_registerdefinitions(
+luwu_Analysis* analysis,
+const char* name,
+const char* source,
+size_t length,
+const luwu_CompileOptions* options
+);
+LUAANALYSIS_API void luwu_analysis_setresolver(luwu_Analysis* analysis, lua_State* L, int ref);
+LUAANALYSIS_API void luwu_analysis_setrequiretop(luwu_Analysis* analysis, const char* path);
+enum luwu_ConfigFormat
+{
+LUWU_CONFIG_NONE,
+LUWU_CONFIG_LUAURC,
+LUWU_CONFIG_LUAU,
+};
+typedef struct luwu_ModuleOptions
+{
+const luwu_CompileOptions* compile;
+int config;
+} luwu_ModuleOptions;
+LUAANALYSIS_API int luwu_analysis_registermodule(
+luwu_Analysis* analysis,
+const char* path,
+const char* source,
+size_t length,
+const luwu_ModuleOptions* options
+);
+LUAANALYSIS_API size_t luwu_analysis_modulecount(luwu_Analysis* analysis);
+LUAANALYSIS_API const char* luwu_analysis_getmodule(luwu_Analysis* analysis, size_t index);
+typedef struct luwu_FlagSetting
+{
+const char* name;
+int value;
+} luwu_FlagSetting;
+typedef struct luwu_AnalyzeOptions
+{
+double moduletimelimit;
+luwu_Cancellation* cancellation;
+const luwu_FlagSetting* fflags;
+size_t fflagcount;
+const char* fflagpreset;
+} luwu_AnalyzeOptions;
+LUAANALYSIS_API int luwu_analysis_analyzemodule(luwu_Analysis* analysis, const char* path, const luwu_AnalyzeOptions* options);
+LUAANALYSIS_API luwu_Cancellation* luwu_analysis_newcancellation(void);
+LUAANALYSIS_API void luwu_analysis_cancel(luwu_Cancellation* cancellation);
+LUAANALYSIS_API void luwu_analysis_freecancellation(luwu_Cancellation* cancellation);
+LUAANALYSIS_API size_t luwu_analysis_diagnosticcount(luwu_Analysis* analysis);
+LUAANALYSIS_API int luwu_analysis_getdiagnostic(luwu_Analysis* analysis, size_t index, luwu_Diagnostic* out);
+typedef struct luwu_MissingModule
+{
+const char* requirer;
+const char* require;
+const char* path;
+int line;
+int column;
+} luwu_MissingModule;
+LUAANALYSIS_API size_t luwu_analysis_missingmodulecount(luwu_Analysis* analysis);
+LUAANALYSIS_API int luwu_analysis_getmissingmodule(luwu_Analysis* analysis, size_t index, luwu_MissingModule* out);
+LUAANALYSIS_API const char* luwu_analysis_legend(luwu_Analysis* analysis);
+LUAANALYSIS_API const char* luwu_analysis_lasterror(luwu_Analysis* analysis);
+LUAANALYSIS_API const char* luwu_analysis_typeat(luwu_Analysis* analysis, const char* path, int line, int column);
+enum luwu_CompletionKind
+{
+LUWU_COMPLETION_PROPERTY,
+LUWU_COMPLETION_BINDING,
+LUWU_COMPLETION_KEYWORD,
+LUWU_COMPLETION_STRING,
+LUWU_COMPLETION_TYPE,
+LUWU_COMPLETION_MODULE,
+LUWU_COMPLETION_GENERATEDFUNCTION,
+LUWU_COMPLETION_REQUIREPATH,
+LUWU_COMPLETION_HOTCOMMENT,
+};
+enum luwu_CompletionMatch
+{
+LUWU_COMPLETION_ANYTYPE,
+LUWU_COMPLETION_EXPECTEDTYPE,
+LUWU_COMPLETION_EXPECTEDCALL,
+};
+typedef struct luwu_Completion
+{
+const char* label;
+int kind;
+int match;
+int deprecated;
+const char* type;
+const char* inserttext;
+} luwu_Completion;
+LUAANALYSIS_API int luwu_analysis_completemodule(luwu_Analysis* analysis, const char* path, int line, int column);
+LUAANALYSIS_API size_t luwu_analysis_completioncount(luwu_Analysis* analysis);
+LUAANALYSIS_API int luwu_analysis_getcompletion(luwu_Analysis* analysis, size_t index, luwu_Completion* out);
+LUAANALYSIS_API luwu_Analysis* luwu_analysis_extendtypes(lua_State* L);
+== Serialization/include/luwon.h
+#pragma once
+#include <stddef.h>
+typedef struct lua_State lua_State;
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+int luwon_load(lua_State* L, const char* chunkname, const char* source, size_t size);
+#ifdef __cplusplus
+}
+#endif
+== Serialization/include/luwuserialization.h
+#pragma once
+#include "lua.h"
+#define LUA_SERIALIZATIONLIBNAME "serialization"
+LUALIB_API int luaopen_serialization(lua_State* L);
 == Require/include/Luau/Require.h
 #pragma once
 #include "lua.h"

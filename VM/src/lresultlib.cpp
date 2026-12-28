@@ -40,13 +40,14 @@ static LuauClass* builtinclass(lua_State* L, LuwuBuiltinClass kind)
     return L->global->builtinclasses[kind];
 }
 
-// The value of a `Some`, `Ok` or `Err`, readable as `value` (`error` for `Err`)
-static const uint32_t kPayloadField = LBC_CLASSMEMBER_CONST;
+// The value of a `Some`, `Ok` or `Err`, readable as `value` (`error` for `Err`). Luwu Destructuring
+// (rfcs/destructuring.md): `.(a, b)` reads it, and the rest of an `Err`'s fields, by position.
+static const uint32_t kPayloadField = LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_POSITIONAL;
 
 // The first field of a `Some`, `Ok` or `Err`
 static const int kPayload = 0;
 // The flags of an `Err`'s module and traceback. They make every read call luaR_checkobjectread.
-static const uint32_t kWrittenOnReadField = LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_UNREADABLE;
+static const uint32_t kWrittenOnReadField = kPayloadField | LBC_CLASSMEMBER_UNREADABLE;
 
 // `Err`'s position fields, after its error
 static const int kErrModule = 1;
@@ -3224,6 +3225,8 @@ static int rawpcallcont(lua_State* L, int status)
 
 int luaopen_result(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     addclass(L, LUWU_BUILTIN_SOME, "Some", "some", kSomeMembers, payloadinit);
     addclass(L, LUWU_BUILTIN_OK, "Ok", "ok", kOkMembers, payloadinit);
 
