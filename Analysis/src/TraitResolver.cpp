@@ -1202,6 +1202,14 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
                 continue;
             }
 
+            // TypeChecker2 doesn't compare the types of a field and a function (checkTraitFieldExpectations)
+            std::optional<bool> providedAsField = isProvidedAsField(*cls, *classType, member);
+            if (providedAsField && *providedAsField != member.isField())
+            {
+                reportRequirement(name, member.isField() ? "a field" : "a function", traitType, location);
+                continue;
+            }
+
             // TypeChecker2 checks a static one
             if (!onObjects)
                 continue;
@@ -1239,6 +1247,36 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
     }
 
     return expectedFieldTypes;
+}
+
+std::optional<bool> isProvidedAsField(const AstStatClass& cls, const ExternType& classType, const ExternType::Member& expected)
+{
+    for (const AstClassMember& member : cls.members)
+    {
+        const AstClassMemberModifiers& modifiers = member.modifiers();
+        bool provides = !modifiers.expectLocation && !modifiers.qualifiedTrait && modifiers.placement.isPlacedOn(expected.placement);
+        if (provides && expected.name == member.name().value)
+            return member.get_if<AstClassProperty>() != nullptr;
+    }
+
+    if (cls.primaryConstructor && expected.isPlacedOn(PlacementWord::Objects))
+    {
+        for (const AstLocal* parameter : cls.primaryConstructor->args)
+        {
+            if (expected.name == parameter->name.value)
+                return true;
+        }
+    }
+
+    for (TypeId trait : classType.implementedTraits)
+    {
+        const ExternType* traitType = get<ExternType>(follow(trait));
+        const ExternType::Member* provided = traitType && traitType->traitInfo ? traitType->traitInfo->find(expected.name, expected.placement) : nullptr;
+        if (provided && !provided->hasModifiers(ExternType::Member::Expected))
+            return provided->isField();
+    }
+
+    return std::nullopt;
 }
 
 } // namespace Luau

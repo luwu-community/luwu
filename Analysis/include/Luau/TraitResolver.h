@@ -134,4 +134,8 @@ GenericError finalMemberError(const std::string& name, const ExternType* trait);
 // Luwu Traits (rfcs/classes/traits.md): a qualifier (`Json` in `function Json.name`) as the entry `implements Json` would be
 AstClassTraitRef qualifierTraitRef(AstExpr* qualifier);
 
+// Luwu Traits (rfcs/classes/traits.md): whether a field, not a function, meets a trait's `expected` member in the class that `cls`
+// declares. The class body or another implemented trait may provide the member. The result is nullopt when neither does.
+std::optional<bool> isProvidedAsField(const AstStatClass& cls, const ExternType& classType, const ExternType::Member& expected);
+
 } // namespace Luau

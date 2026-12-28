@@ -2575,6 +2575,11 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
             if (expectedOf == ExpectedOf::OwnOfClassOrTrait && traitDefinesOwnMember(classType, traitType, name))
                 continue;
 
+            // TraitResolver::implementTraits reports a field in place of a function, or the reverse
+            std::optional<bool> providedAsField = isProvidedAsField(*stat, *classType, member);
+            if (providedAsField && *providedAsField != member.isField())
+                continue;
+
             // A static member is on the class value only: objects don't read it
             const Property* expected = expectedProperty(traitType, member);
             bool onObjects = member.isPlacedOn(PlacementWord::Objects);

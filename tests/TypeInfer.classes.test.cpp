@@ -7961,6 +7961,46 @@ TEST_CASE_FIXTURE(ClassesFixture, "expected_member_leaves_other_members_of_its_n
     CHECK_EQ(missing.errors[1].location.begin.line, 7);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a function doesn't meet an expected field, nor a field an expected function, whatever
+// their types are
+TEST_CASE_FIXTURE(ClassesFixture, "expected_member_is_a_field_or_a_function")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Built
+            expect static make: (number) -> number
+            expect static function plan(n: number): number
+        end
+        class House implements Built
+            static function make(n: number): number return n end
+            static plan = function(n: number): number return n end
+        end
+    )");
+    // each is reported on the trait and on the member
+    LUAU_REQUIRE_ERROR_COUNT(4, result);
+    std::string text;
+    for (const TypeError& error : result.errors)
+        text += toString(error) + "\n";
+    CHECK(text.find("'make' must be a field") != std::string::npos);
+    CHECK(text.find("'plan' must be a function") != std::string::npos);
+
+    CheckResult met = check(R"(
+        trait Built
+            expect static make: (number) -> number
+            expect static function plan(n: number): number
+            inherit(objects) function make(self): string return "" end
+        end
+        trait Planned needs Built
+            static function plan(n: number): number return n end
+        end
+        class House implements Planned
+            static make = function(n: number): number return n end
+        end
+    )");
+    LUAU_REQUIRE_NO_ERRORS(met);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): who may provide an expected member is about that member only
 TEST_CASE_FIXTURE(ClassesFixture, "expect_target_applies_to_one_member_of_its_name")
 {
