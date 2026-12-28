@@ -3,6 +3,7 @@
 #include "Luau/ApplyTypeFunction.h"
 
 #include "Luau/ClassMemberNames.h"
+#include "Luau/BuiltinTypeFunctions.h"
 #include "Luau/Common.h"
 #include "Luau/IterativeTypeVisitor.h"
 #include "Luau/Normalize.h"
@@ -598,6 +599,10 @@ ErrorSuppression shouldSuppressErrors(NotNull<Normalizer> normalizer, TypeId ty)
 {
     if (auto tfit = get<TypeFunctionInstanceType>(follow(ty)))
     {
+        // Luwu Negation Types
+        if (isInvalidNegation(ty))
+            return ErrorSuppression::Suppress;
+
         for (auto ty : tfit->typeArguments)
         {
             std::shared_ptr<const NormalizedType> normType = normalizer->normalize(ty);

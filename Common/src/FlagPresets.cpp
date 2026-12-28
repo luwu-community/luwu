@@ -101,6 +101,7 @@ const FlagPresetEntry kEntries[] = {
     {"DebugLuwuUnicodeIdentifiers", FlagPreset::WorkInProgress},
     {"DebugLuwuUnicodeText", FlagPreset::WorkInProgress},
     {"DebugLuwuUserDefinedRefinements", FlagPreset::WorkInProgress},
+    {"DebugLuwuNegationTypes", FlagPreset::WorkInProgress},
 };
 
 // Turns on the boolean flag `name`; false when the build has no such flag

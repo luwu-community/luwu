@@ -15,6 +15,7 @@ using namespace Luau;
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuDestructuring)
+LUAU_FASTFLAG(DebugLuwuNegationTypes)
 
 struct JsonEncoderFixture
 {
@@ -652,6 +653,19 @@ TEST_CASE_FIXTURE(JsonEncoderFixture, "encode_AstTypeOptional")
 
     std::string_view expected =
         R"({"type":"AstStatTypeAlias","location":"1,12 - 1,30","name":"Foo","generics":[],"genericPacks":[],"value":{"type":"AstTypeUnion","location":"1,23 - 1,30","types":[{"type":"AstTypeReference","location":"1,23 - 1,29","name":"string","nameLocation":"1,23 - 1,29","parameters":[]},{"type":"AstTypeOptional","location":"1,29 - 1,30"}]},"exported":false})";
+
+    CHECK(toJson(root->body.data[0]) == expected);
+}
+
+TEST_CASE_FIXTURE(JsonEncoderFixture, "encode_AstTypeNegation")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, true};
+
+    AstStatBlock* root = expectParse("type T = ~nil");
+    REQUIRE(1 == root->body.size);
+
+    std::string_view expected =
+        R"({"type":"AstStatTypeAlias","location":"0,0 - 0,13","name":"T","generics":[],"genericPacks":[],"value":{"type":"AstTypeNegation","location":"0,9 - 0,13","inner":{"type":"AstTypeReference","location":"0,10 - 0,13","name":"nil","nameLocation":"0,10 - 0,13","parameters":[]}},"exported":false})";
 
     CHECK(toJson(root->body.data[0]) == expected);
 }
