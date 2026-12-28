@@ -439,6 +439,8 @@ void ConstraintGenerator::visitModuleRoot(AstStatBlock* block)
     localTypeFunctionScope->location = block->location;
     typeFunctionRuntime->rootScope = localTypeFunctionScope;
 
+    // A module can be given any arguments. A value read from `...` would get an error type once narrowed if the pack had no type.
+    rootScope->varargPack = builtinTypes->anyTypePack;
     rootScope->returnType = freshTypePack(scope, Polarity::Positive);
     TypeId moduleFnTy = arena->addType(FunctionType{TypeLevel{}, builtinTypes->anyTypePack, rootScope->returnType});
 
@@ -4851,7 +4853,7 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
 
     const FunctionType* expectedFunction = expectedType ? get<FunctionType>(*expectedType) : nullptr;
     // This check ensures that expectedType is precisely optional and not any (since any is also an optional type)
-    if (expectedType && isOptional(*expectedType) && !get<AnyType>(*expectedType))
+    if (expectedType && mayBeNilOrNone(*expectedType) && !get<AnyType>(*expectedType))
     {
         if (auto ut = get<UnionType>(*expectedType))
         {
