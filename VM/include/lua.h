@@ -312,6 +312,11 @@ LUA_API void lua_setthreaddata(lua_State* L, void* data);
 LUA_API lua_ThreadStateChangeCb lua_getthreadstatechangecb(lua_State* L); // gets called when L returns from lua_resume)
 LUA_API void lua_setthreadstatechangecb(lua_State* L, lua_ThreadStateChangeCb cb); // gets called when L returns from lua_resume)
 LUA_API int lua_costatus(lua_State* L, lua_State* co);
+// A host that resumes a thread itself also runs the thread's coroutine.finally callbacks once it ends.
+// lua_pushfinalizerfunction pushes the function that calls the callbacks. A nonzero `toclose` cancels a suspended thread.
+LUA_API int lua_hasfinalizers(lua_State* L);
+LUA_API void lua_pushfinalizerfunction(lua_State* L, lua_State* co, int toclose);
+LUA_API void lua_addfinalizer(lua_State* L, lua_State* co, int idx);
 
 /*
 ** garbage-collection function and options
@@ -976,6 +981,8 @@ struct lua_Callbacks
     void (*debugprotectederror)(lua_State* L);           // gets called when protected call results in an error
 
     void (*onallocate)(lua_State* L, size_t osize, size_t nsize); // gets called when memory is allocated
+
+    void (*userfinalizer)(lua_State* L, lua_State* co); // gets called before L registers a coroutine.finally callback on co
 };
 typedef struct lua_Callbacks lua_Callbacks;
 
