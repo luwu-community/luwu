@@ -191,6 +191,20 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "if_local_chain_refinements_hold_after_the_if
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_very_long_when_chain_does_not_overflow_the_stack")
+{
+    ScopedFastFlag luwuIfLocal{FFlag::LuwuIfLocal, true};
+
+    std::string source = "--!strict\nlocal x: number? = nil\nif x";
+    for (int i = 0; i < 20000; i++)
+        source += " when x";
+    source += " then\n    local y: number = x\nelse\n    local z: nil = x\nend\n";
+
+    CheckResult result = check(source);
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "if_local_in_the_old_solver")
 {
     ScopedFastFlag sffs[] = {

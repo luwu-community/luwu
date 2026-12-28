@@ -1042,14 +1042,33 @@ void ConstraintGenerator::computeRefinement(
         return computeRefinement(scope, location, negation->refinement, refis, !sense, eq, constraints);
     else if (auto conjunction = get<Conjunction>(refinement))
     {
+        // Luwu If Local (rfcs/control-flow/if-local.md): a `when` chain nests one conjunction per clause on the
+        // left, and the parser doesn't limit the number of clauses. Walk the left side in a loop.
+        std::vector<const Conjunction*> chain{conjunction};
+        while (auto inner = chain.back()->lhs ? get<Conjunction>(chain.back()->lhs) : nullptr)
+            chain.push_back(inner);
+
+        // a negated conjunction collects each side apart from `refis` and unions the two
         RefinementContext lhsRefis;
-        RefinementContext rhsRefis;
+        computeRefinement(scope, location, chain.back()->lhs, sense ? refis : &lhsRefis, sense, eq, constraints);
 
-        computeRefinement(scope, location, conjunction->lhs, sense ? refis : &lhsRefis, sense, eq, constraints);
-        computeRefinement(scope, location, conjunction->rhs, sense ? refis : &rhsRefis, sense, eq, constraints);
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it)
+        {
+            RefinementContext rhsRefis;
+            computeRefinement(scope, location, (*it)->rhs, sense ? refis : &rhsRefis, sense, eq, constraints);
 
-        if (!sense)
-            unionRefinements(scope, location, lhsRefis, rhsRefis, *refis, constraints);
+            if (sense)
+                continue;
+
+            if (*it == conjunction)
+                unionRefinements(scope, location, lhsRefis, rhsRefis, *refis, constraints);
+            else
+            {
+                RefinementContext joined;
+                unionRefinements(scope, location, lhsRefis, rhsRefis, joined, constraints);
+                lhsRefis = std::move(joined);
+            }
+        }
     }
     else if (auto disjunction = get<Disjunction>(refinement))
     {
