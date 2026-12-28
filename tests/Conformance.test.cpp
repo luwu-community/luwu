@@ -86,7 +86,7 @@ LUAU_FASTFLAG(LuauCodegenDseRestoreHints)
 LUAU_FASTFLAG(DebugLuauAbortingChecks)
 LUAU_FASTFLAG(LuauBytecodeFold)
 LUAU_FASTINT(CodegenHeuristicsInstructionLimit)
-LUAU_FASTFLAG(LuauIntegerLibrary)
+LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuauCodegenBufferInteger)
@@ -5605,7 +5605,8 @@ static std::optional<Luau::TypeId> declaredClassValue(const Luau::TableType* lib
 
 // Luwu collections, bundles and try expressions: the builtin definitions declare each class the VM builds, with exactly
 // its public members. The collections classes are in the `collections` table, and `Some`, `Ok` and `Err` are globals.
-// A bundle class is a type the `bundle` library exports, since the library's table holds only functions.
+// A bundle class is a type the `bundle` library exports, since the library's table holds only functions. The error
+// variants are in the `Error` table, and `integer.Mode` in the `integer` library.
 TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
 {
     ScopedFastFlag sffs[] = {
@@ -5619,6 +5620,8 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::LuwuTraits, true},
         {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuauIntegerType2, true},
+        {FFlag::DebugLuwuIntegers, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
@@ -5629,10 +5632,12 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
 
     const Luau::TableType* library = Luau::get<Luau::TableType>(Luau::follow(Luau::getGlobalBinding(frontend.globals, "collections")));
     REQUIRE(library);
-    const auto& bundleTypes = frontend.globals.globalScope->importedTypeBindings["bundle"];
     // `Error` is a trait whose `own const` members are its variants and `Context`
     const Luau::ExternType* errors = Luau::get<Luau::ExternType>(Luau::follow(Luau::getGlobalBinding(frontend.globals, "Error")));
     REQUIRE(errors);
+    const Luau::TableType* integers = Luau::get<Luau::TableType>(Luau::follow(Luau::getGlobalBinding(frontend.globals, "integer")));
+    REQUIRE(integers);
+    const auto& bundleTypes = frontend.globals.globalScope->importedTypeBindings["bundle"];
     auto declaredErrorMember = [&](const std::string& name) -> std::optional<Luau::TypeId>
     {
         auto member = errors->props().find(name);
@@ -5685,6 +5690,8 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
             declared = Luau::getGlobalBinding(frontend.globals, name.c_str());
         else if (inError)
             declared = declaredErrorMember(name);
+        else if (kind == LUWU_BUILTIN_INTEGERMODE)
+            declared = declaredClassValue(integers, name);
         else
             declared = declaredClassValue(library, name);
         REQUIRE(declared);
@@ -5772,6 +5779,140 @@ TEST_CASE("TryExpressions")
     );
 }
 
+TEST_CASE("Integers")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuIntegers, true},
+    };
+
+    runConformance("integers.luwu", setcatchbugs);
+    runConformance("integer_library.luwu", setcatchbugs);
+}
+
+TEST_CASE("IntegersInterrupt")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuIntegers, true},
+    };
+
+    // for easy access in no-capture lambdas
+    static int calls = 0;
+    static int limit = 0;
+
+    auto run = [](const char* source, void (*interrupt)(lua_State*, int)) -> std::string
+    {
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+        luaL_openlibs(L);
+
+        size_t bytecodeSize = 0;
+        char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+        int loaded = luau_load(L, "=IntegersInterrupt", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loaded == LUA_OK);
+
+        calls = 0;
+        lua_callbacks(L)->interrupt = interrupt;
+        int status = lua_pcall(L, 0, 1, 0);
+        lua_callbacks(L)->interrupt = nullptr;
+
+        // a collection raises an error object instead of a string
+        std::string result = luaL_tolstring(L, -1, nullptr);
+        return status == LUA_OK ? result : "error: " + result;
+    };
+
+    // a callback that collects garbage and grows the stack can't break the operation it interrupts
+    auto disruptive = [](lua_State* L, int gc)
+    {
+        if (gc >= 0)
+            return;
+
+        calls++;
+        lua_gc(L, LUA_GCCOLLECT, 0);
+        lua_checkstack(L, 2000);
+        for (int i = 0; i < 2000; i++)
+            lua_pushnil(L);
+        lua_pop(L, 2000);
+    };
+
+    // each script is a few VM instructions, so most of the calls come from inside bigint arithmetic
+    CHECK(run("return tostring(7int ^ 300000int % 1000000007int)", disruptive) == "347822114");
+    CHECK(calls > 10);
+    CHECK(run("return tostring((7int ^ 300000int) // -(3int ^ 10000int) % 1000000007int)", disruptive) == "523000271");
+    CHECK(calls > 10);
+    CHECK(run("return #tostring(7int ^ 30000int)", disruptive) == "25353");
+    CHECK(calls > 10);
+    CHECK(run("return tostring(integer.sqrt(7int ^ 30000int) % 1000000007int)", disruptive) == "110057669");
+    CHECK(calls > 10);
+    CHECK(run("return tostring(integer.lrotate(1u32, 7int ^ 30000int + 5int))", disruptive) == "64");
+    CHECK(calls > 10);
+    CHECK(run("return tostring(integer.cast(string.rep('7', 60000)) % 1000000007int)", disruptive) == "416941782");
+    CHECK(calls > 10);
+
+    // a timeout stops an operation that would otherwise run for minutes
+    auto timeout = [](lua_State* L, int gc)
+    {
+        if (gc >= 0)
+            return;
+
+        if (++calls == limit)
+            luaL_error(L, "timeout");
+    };
+
+    limit = 20;
+    CHECK(run("return 9223372036854775807int ^ 1000000int", timeout).find("timeout") != std::string::npos);
+    CHECK(run("return tostring(7int ^ 100000int)", timeout).find("timeout") != std::string::npos);
+    CHECK(run("local x = 7int ^ 200000int return x * x", timeout).find("timeout") != std::string::npos);
+    CHECK(run("return integer.cast(string.rep('7', 200000))", timeout).find("timeout") != std::string::npos);
+
+    // a dividend 2^31 bits longer than its divisor, the size where a bit count no longer fits in an `int`
+    CHECK(run("return tostring(integer.lshift(1int, 2147483648int) % 1000000007int)", nullptr) == "829787081");
+
+    // a callback that runs Lua while Vec:concat formats a bigint can empty the Vec, and concat raises instead of reading
+    // the entries the callback freed
+    auto emptiesVec = [](lua_State* L, int gc)
+    {
+        if (gc >= 0 || calls > 0)
+            return;
+
+        lua_Debug ar;
+        if (!lua_getinfo(L, 0, "sn", &ar) || strcmp(ar.what, "C") != 0 || !ar.name || !strstr(ar.name, "concat"))
+            return;
+
+        calls++;
+        lua_getglobal(L, "on_interrupt");
+        lua_call(L, 0, 0);
+    };
+
+    const char* concatSource = R"(
+local big = 2int ^ 40000int
+local v = collections.Vec()
+for i = 1, 200 do
+    v:push(big + 1int)
+end
+function on_interrupt()
+    v:clear()
+    v:shrink()
+end
+return v:concat(",")
+)";
+    CHECK(run(concatSource, emptiesVec).find("the interrupt callback changed the container") != std::string::npos);
+    CHECK(calls == 1);
+}
+
 TEST_CASE("ProtectedCallErrorObjects")
 {
     ScopedFastFlag sffs[] = {
@@ -5823,6 +5964,7 @@ TEST_CASE("OptionAndResult")
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     runConformance("option_result.luwu", setcatchbugs);
