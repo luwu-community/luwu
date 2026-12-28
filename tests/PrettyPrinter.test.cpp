@@ -27,6 +27,7 @@ LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuDeclareStatements)
+LUAU_FASTFLAG(DebugLuwuNegationTypes)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
@@ -3848,6 +3849,22 @@ TEST_CASE_FIXTURE(Fixture, "rehydrating_a_recursive_alias_honours_banned_names")
 
     options.bannedNames.insert("Tree");
     CHECK(toString(rehydrateAnnotation(follow(tree->type), &allocator, options)).find("*CYCLE*") != std::string::npos);
+}
+
+TEST_CASE("type_negation")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, true};
+
+    for (
+        const char* code : {
+            "type T = (~ vector)",
+            "type T = ~string | ~ number",
+            "type T = ~( string | number )?",
+            "type T = ~~\"a\"",
+            "type T = ~(string) -> number",
+        }
+    )
+        CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
 TEST_SUITE_END();
