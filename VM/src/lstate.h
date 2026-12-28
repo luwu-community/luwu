@@ -294,6 +294,7 @@ enum LuwuBuiltinClass
     LUWU_BUILTIN_ERR_PERMISSIONDENIED,
     LUWU_BUILTIN_ERR_OUTOFRANGE,
     LUWU_BUILTIN_ERR_INVALIDSTATE,
+    LUWU_BUILTIN_ERR_INTERRUPT,
     LUWU_BUILTIN_ERR_TIMEDOUT,
     // Luwu Integers (rfcs/integers.md): `integer.Mode`
     LUWU_BUILTIN_INTEGERMODE,
@@ -310,6 +311,8 @@ enum LuwuErrorBlame
     LUWU_BLAME_MISUSE,
     // a bug in the code that raises the error
     LUWU_BLAME_DEFECT,
+    // nobody's: something outside the program asked it to stop
+    LUWU_BLAME_INTERRUPT,
 
     LUWU_BLAME__COUNT
 };

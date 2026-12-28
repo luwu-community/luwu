@@ -757,30 +757,30 @@ static bool isFailureVariant(const AstName& name)
     return false;
 }
 
-bool raisesBug(const AstExprCall* call)
+bool raisesFailure(const AstExprCall* call)
 {
     const AstExprCall* raised = call->args.size > 0 ? call->args.data[0]->as<AstExprCall>() : nullptr;
     while (raised)
     {
         const AstExprIndexName* callee = raised->func->as<AstExprIndexName>();
         if (!callee)
-            return false;
+            return true;
 
         if (!raised->self)
         {
             const AstExprGlobal* library = callee->expr->as<AstExprGlobal>();
-            return library && library->name == "Error" && !isFailureVariant(callee->index);
+            return !library || library->name != "Error" || isFailureVariant(callee->index);
         }
 
         if (callee->index == "failure")
-            return false;
-        if (callee->index == "misuse" || callee->index == "defect")
             return true;
+        if (callee->index == "misuse" || callee->index == "defect" || callee->index == "interrupt")
+            return false;
 
         // `:message(...)` returns the same error
         raised = callee->index == "message" ? callee->expr->as<AstExprCall>() : nullptr;
     }
-    return false;
+    return true;
 }
 
 } // namespace Luau

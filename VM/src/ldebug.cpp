@@ -1861,17 +1861,20 @@ int luaG_mergenotes(
 size_t luaG_appendnotes(char* buf, size_t bufsize, size_t offset, const TValue* notes, int numnotes, int level)
 {
     static const char* const kTexts[] = {
-        // prose: user's wording
+        // prose: user's wording, apart from the plain `try` and `reraise` texts for an interrupt
         "catch arms skip this failure",
         "try skips misuse bugs by default",
         "try skips bugs by default; this is a defect",
+        "try skips interrupts by default",
         "try bypass: '%s' only catches failures; this is a misuse",
         "try bypass: '%s' only catches failures; this is a defect",
+        "try bypass: '%s' only catches failures; this is an interrupt",
         "try bypass: code entered an unreachable state",
         "catch reraise: attempt to catch an uncatchable error",
         "reraise: failure caught by %s",
         "reraise: misuse bug caught by %s",
         "reraise: defect caught by %s",
+        "reraise: interrupt caught by %s",
     };
     static_assert(sizeof(kTexts) / sizeof(kTexts[0]) == LUWU_TRYNOTE__COUNT, "a text for every note");
     static const char* const kCatchers[] = {"", "pcall", "xpcall", "coroutine.resume", "debug.rescue", "rawpcall"};
