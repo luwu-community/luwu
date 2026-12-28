@@ -5209,6 +5209,54 @@ TEST_CASE_FIXTURE(ClassesFixture, "generic_trait_needs_pass_their_type_arguments
     CHECK_EQ("(Mut<string>) -> string?", toString(requireType("viaTrait")));
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "needed_traits_with_parameters_have_to_be_listed")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+    ScopedFastFlag generics{FFlag::LuwuGenericNominals, true};
+    ScopedFastFlag defaultArguments{FFlag::LuwuDefaultArguments, true};
+
+    CheckResult result = check(R"(
+        trait Named(name: string)
+        end
+        trait Counted<T>(count = 0)
+            expect item: T
+        end
+        trait Pet needs Named
+        end
+        trait Tame needs Pet, Counted<string>
+        end
+
+        class Dog implements Pet
+        end
+        class Hamster implements Tame
+            item = "wheel"
+        end
+        class Cat implements Tame, Named("Taz"), Counted<string>(9)
+            item = "yarn"
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+
+    const UnlistedNeededTrait* dog = get<UnlistedNeededTrait>(result.errors[0]);
+    REQUIRE(dog);
+    CHECK_EQ(dog->className, "Dog");
+    CHECK_EQ(dog->traitName, "Named");
+    CHECK_EQ(dog->neededBy, "Pet");
+    CHECK_EQ(result.errors[0].location, Location{{11, 29}, {11, 32}});
+
+    std::set<std::string> missing;
+    for (size_t i = 1; i < result.errors.size(); ++i)
+    {
+        const UnlistedNeededTrait* hamster = get<UnlistedNeededTrait>(result.errors[i]);
+        REQUIRE(hamster);
+        CHECK_EQ(hamster->className, "Hamster");
+        CHECK_EQ(result.errors[i].location, Location{{13, 33}, {13, 37}});
+        missing.insert(hamster->traitName);
+    }
+    CHECK_EQ(missing, std::set<std::string>{"Counted", "Named"});
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "generic_trait_needs_must_agree_with_the_implemented_instantiation")
 {
     ScopedFastFlag traits{FFlag::LuwuTraits, true};
