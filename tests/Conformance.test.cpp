@@ -5424,7 +5424,7 @@ TEST_CASE("Integers")
         {FFlag::DebugLuwuIntegers, true},
     };
 
-    runConformance("integers.luwu");
+    runConformance("integers.luwu", setcatchbugs);
     runConformance("integer_library.luwu");
 }
 

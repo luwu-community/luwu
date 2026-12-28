@@ -1,6 +1,9 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 print("testing integers")
 
+-- a plain `try` doesn't catch the bugs that this raises
+catchbugs()
+
 -- Luwu Integers (rfcs/integers.md): the operators, comparisons, conversions and formatting of every mode
 
 -- values from a function, so constant folding can't compute what the runtime has to
