@@ -3502,4 +3502,24 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "refine_not_nil_waits_for_blocked_target")
     CHECK_EQ("string", toString(requireTypeAtPosition({13, 22})));
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "narrowing_a_modules_own_varargs")
+{
+    CheckResult result = check(R"(
+        --!strict
+        local pair, other = ...
+        if pair then
+            print(pair.value)
+        end
+        if type(other) == "string" then
+            local upper = other:upper()
+        end
+        local first = (...)
+        if first ~= nil then
+            print(first.value)
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 TEST_SUITE_END();
