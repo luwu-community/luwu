@@ -275,8 +275,8 @@ static const char* getfuncname(Closure* cl)
 /*
 ** Luwu structured runtime errors: the VM and the libraries record an error (global_State::errorrecord) and throw a
 ** sentinel in its place. Nothing is formatted at the raise. The first catch turns the record into what its catcher
-** gets: a message for `pcall` and the other protected calls (luaG_pusherrorrecord), or a variant object for `try`
-** (luaR_newerrorvariant).
+** gets: a variant object (luaR_newerrorvariant), or a message when `pcall` or another protected call catches an error that
+** Luau raises too (LuwuErrorRecord::stringified).
 */
 
 void luaG_clearerrorrecord(global_State* g)
@@ -285,6 +285,7 @@ void luaG_clearerrorrecord(global_State* g)
     record.active = false;
     record.variant = 0;
     record.subkind = 0;
+    record.stringified = false;
     record.count = 0;
     for (int i = 0; i < LUWU_ERROR_MAXFIELDS; i++)
     {
@@ -417,6 +418,7 @@ static l_noret raiseruntime(lua_State* L, CallInfo* ci, LuwuRuntimeKind kind, TS
 {
     LuwuErrorRecord& record = beginerrorrecord(L, LUWU_BUILTIN_ERR_RUNTIME, ci);
     record.subkind = uint8_t(kind);
+    record.stringified = true;
 
     adderrorcontext(L, record, NULL);
     // the `kind` position is written from `subkind` at the catch
@@ -470,6 +472,27 @@ l_noret luaG_runerrorcallerv(lua_State* L, LuwuRuntimeKind kind, const char* fmt
     raiseruntime(L, errorframe(L, LUWU_ERRORAT_CALLER), kind, message);
 }
 
+static l_noret raiseerror(
+    lua_State* L,
+    LuwuBuiltinClass variant,
+    uint8_t subkind,
+    LuwuErrorAt at,
+    const TValue* context,
+    const TValue* own,
+    int count,
+    bool stringified
+)
+{
+    LUAU_ASSERT(variant >= LUWU_BUILTIN_ERR_FIRST && variant <= LUWU_BUILTIN_ERR_LAST);
+    LuwuErrorRecord& record = beginerrorrecord(L, variant, errorframe(L, at));
+    record.subkind = subkind;
+    record.stringified = stringified;
+    adderrorcontext(L, record, context);
+    for (int i = 0; i < count; i++)
+        adderrorfield(L, record, &own[i]);
+    throwerrorrecord(L);
+}
+
 l_noret luaG_raiseerror(
     lua_State* L,
     LuwuBuiltinClass variant,
@@ -480,13 +503,20 @@ l_noret luaG_raiseerror(
     int count
 )
 {
-    LUAU_ASSERT(variant >= LUWU_BUILTIN_ERR_FIRST && variant <= LUWU_BUILTIN_ERR_LAST);
-    LuwuErrorRecord& record = beginerrorrecord(L, variant, errorframe(L, at));
-    record.subkind = subkind;
-    adderrorcontext(L, record, context);
-    for (int i = 0; i < count; i++)
-        adderrorfield(L, record, &own[i]);
-    throwerrorrecord(L);
+    raiseerror(L, variant, subkind, at, context, own, count, /* stringified= */ false);
+}
+
+l_noret luaG_raiseluauerror(
+    lua_State* L,
+    LuwuBuiltinClass variant,
+    uint8_t subkind,
+    LuwuErrorAt at,
+    const TValue* context,
+    const TValue* own,
+    int count
+)
+{
+    raiseerror(L, variant, subkind, at, context, own, count, /* stringified= */ true);
 }
 
 // The Luwu function at call level `level`, or NULL for a C function and past the end of the stack
@@ -758,7 +788,7 @@ static l_noret raisenamederror(lua_State* L, LuwuBuiltinClass variant, const TVa
         count = 4;
     }
 
-    luaG_raiseerror(L, variant, uint8_t(name ? kind : LUWU_NAME_NONE), LUWU_ERRORAT_RUNNING, NULL, fields, count);
+    luaG_raiseluauerror(L, variant, uint8_t(name ? kind : LUWU_NAME_NONE), LUWU_ERRORAT_RUNNING, NULL, fields, count);
 }
 
 void luaG_prefixerrorrecord(lua_State* L)
@@ -778,11 +808,23 @@ void luaG_prefixerrorrecord(lua_State* L)
     L->top--;
 }
 
-// Formats the recorded error's message (luaG_replaceerrorrecord) and pushes it. Formatting can run Luwu code through
+// Pushes the recorded error's variant, or its message (luaG_replaceerrorrecord). Formatting can run Luwu code through
 // `__tostring`, which can raise, so the record's values move onto the stack first and the record is cleared.
 static void pusherrorrecord(lua_State* L, void* ud)
 {
     global_State* g = L->global;
+    if (!g->errorrecord.stringified)
+    {
+        // the result library that has the variants may not be open, which leaves the message
+        if (LuauObject* variant = luaR_newerrorvariant(L))
+        {
+            luaD_checkstack(L, 1);
+            setobjectvalue(L, L->top, variant);
+            L->top++;
+            return;
+        }
+    }
+
     luaR_fillerrorsubkind(L, g->errorrecord);
     LuwuErrorRecord record = g->errorrecord;
 
@@ -859,7 +901,7 @@ static l_noret operationerror(lua_State* L, TMS op, const TValue* left, const TV
         setobj(L, &fields[2], right);
         count = 3;
     }
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_INVALIDOPERATION, uint8_t(op), LUWU_ERRORAT_RUNNING, NULL, fields, count);
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_INVALIDOPERATION, uint8_t(op), LUWU_ERRORAT_RUNNING, NULL, fields, count);
 }
 
 l_noret luaG_typeerrorL(lua_State* L, const TValue* o, const char* op)
@@ -926,7 +968,7 @@ l_noret luaG_invalidkeyerror(lua_State* L, const TValue* indexed, const TValue* 
     TValue fields[2];
     setobj(L, &fields[0], indexed);
     setobj(L, &fields[1], key);
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_INVALIDKEY, 0, LUWU_ERRORAT_RUNNING, NULL, fields, 2);
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_INVALIDKEY, 0, LUWU_ERRORAT_RUNNING, NULL, fields, 2);
 }
 
 // Luwu Classes (rfcs/classes): a name the value does not have. The RFC's glossary splits the two
@@ -997,7 +1039,7 @@ l_noret luaG_readonlyerror(lua_State* L, const TValue* target)
 {
     TValue fields[1];
     setoptionalobj(L, &fields[0], target);
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_READONLY, 0, LUWU_ERRORAT_RUNNING, NULL, fields, 1);
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_READONLY, 0, LUWU_ERRORAT_RUNNING, NULL, fields, 1);
 }
 
 l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const TString* className)
@@ -1028,12 +1070,12 @@ l_noret luaG_constassignnotselferror(lua_State* L, const TValue* object, const T
 
 l_noret luaG_stackoverflowerror(lua_State* L, bool cstack)
 {
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_STACKOVERFLOW, uint8_t(cstack ? 1 : 0), LUWU_ERRORAT_RUNNING, NULL, NULL, 0);
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_STACKOVERFLOW, uint8_t(cstack ? 1 : 0), LUWU_ERRORAT_RUNNING, NULL, NULL, 0);
 }
 
 l_noret luaG_notyieldableerror(lua_State* L)
 {
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_NOTYIELDABLE, 0, LUWU_ERRORAT_RUNNING, NULL, NULL, 0);
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_NOTYIELDABLE, 0, LUWU_ERRORAT_RUNNING, NULL, NULL, 0);
 }
 
 // The context of an error about argument `narg` of the function `fname`: its position and value, with no label
@@ -1061,7 +1103,7 @@ l_noret luaG_argumenterror(lua_State* L, int narg, const char* fname, const char
     setargumentcontext(L, context, narg, fname);
     TValue expected;
     setsvalue(L, &expected, luaS_new(L, extramsg));
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_INVALIDVALUE, 0, LUWU_ERRORAT_CALLER, context, &expected, 1);
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_INVALIDVALUE, 0, LUWU_ERRORAT_CALLER, context, &expected, 1);
 }
 
 l_noret luaG_invalidtypeerror(lua_State* L, int narg, const char* fname, const char* tname)
@@ -1070,12 +1112,12 @@ l_noret luaG_invalidtypeerror(lua_State* L, int narg, const char* fname, const c
     setargumentcontext(L, context, narg, fname);
     TValue expected;
     setsvalue(L, &expected, luaS_new(L, tname));
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_INVALIDTYPE, 0, LUWU_ERRORAT_CALLER, context, &expected, 1);
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_INVALIDTYPE, 0, LUWU_ERRORAT_CALLER, context, &expected, 1);
 }
 
 l_noret luaG_assertionerror(lua_State* L, const TValue* message)
 {
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_ASSERTIONFAILED, 0, LUWU_ERRORAT_CALLER, NULL, message, 1);
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_ASSERTIONFAILED, 0, LUWU_ERRORAT_CALLER, NULL, message, 1);
 }
 
 l_noret luaG_blockedinitaccesserror(lua_State* L, const TString* className)
@@ -1097,7 +1139,7 @@ l_noret luaG_indexerroratlua(lua_State* L, const TValue* p1, const TValue* p2)
     setnilvalue(&fields[1]);
     setobj(L, &fields[2], p1);
     setobj(L, &fields[3], p2);
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_NOTINDEXABLE, LUWU_NAME_NONE, LUWU_ERRORAT_NEARESTLUA, NULL, fields, 4);
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_NOTINDEXABLE, LUWU_NAME_NONE, LUWU_ERRORAT_NEARESTLUA, NULL, fields, 4);
 }
 // Luwu Classes (rfcs/classes): raised by construction, which may be running in the class's C
 // constructor (`pcall(C)`), so the location is the Lua code constructing rather than the running frame.
