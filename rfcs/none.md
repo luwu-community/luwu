@@ -29,6 +29,15 @@ When `LuwuNonePrimitive` is enabled, `none` is exposed as a built-in global valu
 2. **Type Function:**
    The standard library `type(none)` returns the string value `"none"`. `typeof(none)` also returns `"none"`.
 
+### Spelling
+
+Write the value as `None`. The name is PascalCase like `Some`, `Ok`, and `Err` because `None` is the variant of the enum `Option<T>` that has no
+value. It is also the name of the type.
+
+`none` is the primitive behind `None`. The global `none` holds the same value and stays available for existing code. `None == none` is
+`true`. The value prints as `None` while `type(None)` returns `"none"`. The rest of this RFC writes `none` for the
+primitive.
+
 ### Runtime Semantics and Comparison
 
 1. **Falsiness:**
@@ -101,7 +110,7 @@ LUA_API void lua_pushsymnone(lua_State* L);
 
 1. **Basic Library:**
    - `type(none)` and `typeof(none)` return `"none"`.
-   - `tostring(none)` returns `"none"`.
+   - `tostring(none)` returns `"None"`.
 
 ## Drawbacks
 
