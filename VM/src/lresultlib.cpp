@@ -83,29 +83,110 @@ LuauObject* luaR_newpayload(lua_State* L, LuwuBuiltinClass kind, const TValue* v
     return object;
 }
 
-LuauObject* luaR_newcaughterr(lua_State* L, const TValue* error, int levels)
+// The slot of trait `Error`'s scoped field `name` in `value`, or NULL when `value` isn't an `Error`
+static TValue* errorfield(lua_State* L, const TValue* value, const char* name)
+{
+    LuauClass* error = L->global->errortrait;
+    if (!error || !ttisobject(value))
+        return NULL;
+    return luaR_scopedobjectfield(L, objectvalue(value), error, luaS_new(L, name));
+}
+
+// Writes where the error `value` was first raised, unless that's written already. `module` can be NULL and `line` 0.
+static void setfirstraise(lua_State* L, const TValue* value, TString* module, int line)
+{
+    TValue* modulefield = errorfield(L, value, "module");
+    if (!modulefield || !ttisnil(modulefield))
+        return;
+
+    if (module)
+    {
+        setsvalue(L, modulefield, module);
+        luaC_barrier(L, objectvalue(value), modulefield);
+    }
+    if (line > 0)
+        setnvalue(errorfield(L, value, "line"), line);
+}
+
+void luaR_writefirstraise(lua_State* L, const TValue* value)
+{
+    const TValue* module = errorfield(L, value, "module");
+    if (!module || !ttisnil(module))
+        return;
+
+    TValue frame;
+    int line = luaG_saveraisingframe(L, &frame);
+    setfirstraise(L, value, luaG_savedmodule(L, &frame), line);
+}
+
+// An `Err` with room for `nummembers` members. The caller has to fill every member before anything runs the collector.
+static LuauObject* newerr(lua_State* L, uint32_t nummembers, uint8_t storagekind)
 {
     LuauClass* classdef = builtinclass(L, LUWU_BUILTIN_ERR);
-    if (!classdef)
-        return NULL;
-
-    LUAU_ASSERT(classdef->numberofinstancemembers == uint32_t(kErrFields));
-    uint32_t nummembers = uint32_t(kErrFields + luaG_savedframecount(levels));
+    LUAU_ASSERT(classdef->numberofinstancemembers == uint32_t(kErrFields) && nummembers >= uint32_t(kErrFields));
     LuauObject* object = luaM_newgco(L, LuauObject, luaR_objectsize(nummembers), L->activememcat);
     luaC_init(L, object, LUA_TOBJECT);
-    object->storagekind = LUAR_STORAGE_SAVEDFRAMES;
+    object->storagekind = storagekind;
     object->lclass = classdef;
     object->numberofmembers = nummembers;
+    return object;
+}
 
-    // Until luaR_writeerrorigin runs, `module` holds the frame that raised the error and `traceback` the number of frames
+// The `Err` that has the origin of an `error` raised again, or NULL when the running code raises it for the first time
+static LuauObject* firsterr(lua_State* L, const TValue* error)
+{
+    // the C function's first argument is the `Err` (raiseerr)
+    if (L->ci->flags & LUA_CALLINFO_RAISEERR)
+        return objectvalue(L->ci->base);
+
+    const TValue* caught = errorfield(L, error, "caught");
+    return caught && ttisobject(caught) ? objectvalue(caught) : NULL;
+}
+
+LuauObject* luaR_newcaughterr(lua_State* L, const TValue* error, int levels)
+{
+    if (!builtinclass(L, LUWU_BUILTIN_ERR))
+        return NULL;
+
+    if (const LuauObject* first = firsterr(L, error))
+    {
+        LuauObject* object = newerr(L, first->numberofmembers, first->storagekind);
+        TValue* members = luaR_members(object);
+        setobj(L, &members[kPayload], error);
+        // Storing into a new object needs no barrier because it's white
+        for (int i = kPayload + 1; i < int(first->numberofmembers); i++)
+            setobj(L, &members[i], &luaR_members(first)[i]);
+        return object;
+    }
+
+    LuauObject* object = newerr(L, uint32_t(kErrFields + luaG_savedframecount(levels)), LUAR_STORAGE_SAVEDFRAMES);
+
+    // Until luaR_writeerrorigin runs, `traceback` holds the number of frames. `module` holds the raising frame unless the
+    // error already stores the module of its first raise.
     TValue* members = luaR_members(object);
     setobj(L, &members[kPayload], error);
-    int line = luaG_saveraisingframe(L, &members[kErrModule]);
-    setnilvalue(&members[kErrLine]);
-    if (line > 0)
-        setnvalue(&members[kErrLine], line);
+    const TValue* module = errorfield(L, error, "module");
+    if (module && ttisstring(module))
+    {
+        setobj(L, &members[kErrModule], module);
+        setobj(L, &members[kErrLine], errorfield(L, error, "line"));
+    }
+    else
+    {
+        int line = luaG_saveraisingframe(L, &members[kErrModule]);
+        setnilvalue(&members[kErrLine]);
+        if (line > 0)
+            setnvalue(&members[kErrLine], line);
+    }
     setnvalue(&members[kErrTraceback], levels);
     luaG_saveframes(L, levels, &members[kErrFields]);
+
+    // firsterr finds the `Err` here when the `Error` is raised again
+    if (TValue* caught = errorfield(L, error, "caught"))
+    {
+        setobjectvalue(L, caught, object);
+        luaC_barrier(L, objectvalue(error), caught);
+    }
     return object;
 }
 
@@ -116,16 +197,19 @@ void luaR_writeerrorigin(lua_State* L, LuauObject* object)
         return;
 
     TString* traceback = luaG_savedtraceback(L, &members[kErrFields], int(nvalue(&members[kErrTraceback])));
-    TString* module = luaG_savedmodule(L, &members[kErrModule]);
+    if (!ttisstring(&members[kErrModule]))
+    {
+        TString* module = luaG_savedmodule(L, &members[kErrModule]);
+        setnilvalue(&members[kErrModule]);
+        if (module)
+        {
+            setsvalue(L, &members[kErrModule], module);
+            luaC_barrier(L, object, &members[kErrModule]);
+        }
+    }
 
     setsvalue(L, &members[kErrTraceback], traceback);
     luaC_barrier(L, object, &members[kErrTraceback]);
-    setnilvalue(&members[kErrModule]);
-    if (module)
-    {
-        setsvalue(L, &members[kErrModule], module);
-        luaC_barrier(L, object, &members[kErrModule]);
-    }
 
     // Last: an allocation above can raise, and the next read then writes the fields
     object->storagekind = LUAR_STORAGE_NONE;
@@ -247,16 +331,36 @@ static int errerr(lua_State* L)
     return 1;
 }
 
+// Raises the error in `failed` again with the module, line, and traceback stored in `failed`. `failed` has to be the first
+// argument of the running C function. This is the first raise when no `try` made the `Err`.
+static int raiseerr(lua_State* L, const LuauObject* failed)
+{
+    LUAU_ASSERT(ttisobject(L->base) && objectvalue(L->base) == failed);
+    const TValue* members = luaR_members(failed);
+    bool hasorigin = !ttisnil(&members[kErrModule]) || !ttisnil(&members[kErrLine]) || !ttisnil(&members[kErrTraceback]);
+    if (hasorigin)
+        L->ci->flags |= LUA_CALLINFO_RAISEERR;
+
+    luaA_pushvalue(L, &members[kPayload]);
+    return lua_raise(L);
+}
+
+// `failed:raise()` of an `Err`: raises the error again. The error can be any value.
+static int errraise(lua_State* L)
+{
+    return raiseerr(L, checkpayload<LUWU_BUILTIN_ERR>(L, "raise"));
+}
+
 // `expect` of an `Err` raises: the message and the error, or without a message the error itself, which keeps an error
 // that isn't a string intact
 static int errexpect(lua_State* L)
 {
     LuauObject* failed = checkpayload<LUWU_BUILTIN_ERR>(L, "expect");
     const char* message = luaL_optstring(L, 2, NULL);
-    luaA_pushvalue(L, &luaR_members(failed)[kPayload]);
     if (!message)
-        return lua_raise(L);
+        return raiseerr(L, failed);
 
+    luaA_pushvalue(L, &luaR_members(failed)[kPayload]);
     luaL_error(L, "%s: %s", message, luaL_tolstring(L, -1, NULL));
 }
 
@@ -308,6 +412,7 @@ static const luaR_NativeMember kErrMembers[] = {
     {"traceback", NULL, kWrittenOnReadField},
     {"ok", errok, 0, nonefast},
     {"expect", errexpect, 0},
+    {"raise", errraise, 0},
     {"err", errerr, 0, payloadgetfast},
     {"__eq", payloadeq<LUWU_BUILTIN_ERR>, 0},
     {"__tostring", payloadtostring<LUWU_BUILTIN_ERR>, 0},
@@ -1689,8 +1794,9 @@ static int varianttostring(lua_State* L)
 {
     LuauObject* object = luaR_checknativeself(L, builtinclass(L, Kind), "__tostring");
     const ErrorVariant& variant = variantinfo(Kind);
+    // a Runtime has no replacement: its blame is followed by the scoped fields of `Error`
     int replacement = variant.blameoffset() + 1;
-    if (replacement < int(object->numberofmembers) && !ttisnil(&luaR_members(object)[replacement]))
+    if (variant.kind != LUWU_BUILTIN_ERR_RUNTIME && !ttisnil(&luaR_members(object)[replacement]))
     {
         luaA_pushvalue(L, &luaR_members(object)[replacement]);
         luaL_tolstring(L, -1, NULL);
@@ -1796,6 +1902,10 @@ LuauObject* luaR_newerrorvariant(lua_State* L)
     for (int i = variant.blameoffset() + 1; i < int(object->numberofmembers); i++)
         setnilvalue(&members[i]);
     L->top--;
+
+    TValue error;
+    setobjectvalue(L, &error, object);
+    setfirstraise(L, &error, record.source ? luaG_chunkmodule(L, record.source) : NULL, record.line);
     return object;
 }
 
@@ -2385,6 +2495,11 @@ int luaopen_result(lua_State* L)
         {"misuse", errorblame<LUWU_BLAME_MISUSE>, 0},
         {"defect", errorblame<LUWU_BLAME_DEFECT>, 0},
         {"raise", errorraise, 0},
+        // `module` and `line` say where the error was first raised. `caught` is the first `Err` that a `try` made for it.
+        // All three are scoped to let a class that implements `Error` declare a `line` too.
+        {"module", NULL, LBC_CLASSMEMBER_SCOPED | LBC_CLASSMEMBER_CONST},
+        {"line", NULL, LBC_CLASSMEMBER_SCOPED | LBC_CLASSMEMBER_CONST},
+        {"caught", NULL, LBC_CLASSMEMBER_SCOPED | LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_PRIVATE},
     };
     const int providedcount = int(sizeof(provided) / sizeof(provided[0]));
     luaR_NativeMember errormembers[providedcount + variantcount + 2];
