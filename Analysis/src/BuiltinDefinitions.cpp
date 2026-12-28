@@ -3141,7 +3141,8 @@ bool MagicMemberIs::typeCheck(const MagicFunctionTypeCheckContext& context)
     for (AstExpr* argument : context.callSite->args)
     {
         std::optional<std::string> word = memberWord(*context.typechecker, argument);
-        if (!word)
+        // the signature reports a word with a zero byte, and comparing it as a C string would cut it short
+        if (!word || word->find('\0') != std::string::npos)
             continue;
 
         for (const std::string& earlier : words)
