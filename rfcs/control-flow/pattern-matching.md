@@ -201,6 +201,7 @@ A name is taken when it's one of these:
   can extend.
 
 The rule covers a name alone and a name before `is`. It applies after `case` and inside nested patterns. `const` and `local` bind the name on purpose.
+Either keyword needs a name after it: `case const then` and `Some(local)` are syntax errors.
 `_` is never taken. The short form of a field, `Cat {name}`, can reuse a name because it names the field. It gets the `LocalShadow` lint instead.
 
 A `case` name that shadows a global gets a lint with the same suggestion: `BuiltinShadow` for a builtin and `LocalShadow` for a global the module

@@ -634,6 +634,9 @@ private:
     bool parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain);
     bool patternWithoutKeywordFollows();
     bool patternBindingKeywordFollows();
+    Name parsePatternBindingAfterKeyword();
+    void reportAlternativesOfBinding(const Name& name, bool hasKeyword, bool afterCase);
+    void skipCaseAlternatives(AstLocal* subject);
     std::optional<std::string> nameTakenInPattern(AstName name);
     bool checkPatternName(const Name& name, bool afterCase);
     void reportTakenPatternName(const PatternName& written, const std::string& kind);

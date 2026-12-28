@@ -273,6 +273,15 @@ TEST_CASE_FIXTURE(Fixture, "match_mistakes_get_one_error")
                  "local x = 1\nlocal z = x is not\n",
                  "Expected a type, class or literal after 'is', got <eof>",
              },
+             // a name that binds has no alternatives
+             Case{
+                 "local x = 1\nmatch x\ncase other | nil then\n    print(x)\nend\n",
+                 "Did you mean 'case is other | ...'? Without 'is', 'other' is a new variable that matches any value",
+             },
+             Case{
+                 "local x = 1\nmatch x\ncase const n | other | nil then\n    print(n)\nend\n",
+                 "'n' binds every value and can't have alternatives",
+             },
              // types are erased at runtime, so a pattern has no generic arguments to test
              Case{
                  "class Box<T>(inner: T)\nend\nconst b = Box('hi')\nlocal ok = b is Box<string>\n",
@@ -1090,6 +1099,159 @@ TEST_CASE_FIXTURE(ClassesFixture, "a_case_name_that_is_taken_is_an_error")
     CHECK_EQ(tryParse("match 1\ncase Vector3 then\n    print(1)\nend\n").errors.size(), 0);
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is` is optional after `case`, and a pattern written with
+// it means the same
+TEST_CASE_FIXTURE(ClassesFixture, "patterns_with_is_narrow_like_the_ones_without")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    for (const char* is : {"is ", ""})
+    {
+        std::string source = R"(
+            --!strict
+            trait Named
+                label = "named"
+            end
+            class Point(public x: number)
+            end
+            class Cat implements Named
+            end
+            const kinds = { point = Point }
+
+            local function describe(v: string | number | boolean | Point | Cat | nil): string
+                match v
+                case @"a" | "b" then
+                    return "letter"
+                case @string then
+                    return v
+                case @kinds.point then
+                    return tostring(v.x)
+                case n is number then
+                    return tostring(n + 1)
+                case implements Named then
+                    return v.label
+                case @nil then
+                    return "nothing"
+                case @true then
+                    return "yes"
+                else
+                    return "no"
+                end
+            end
+
+            local function first(v: string | Point): number
+                if v is Point then
+                    return v.x
+                end
+                return match v
+                    case @"one" then 1
+                    case is string when #v > 3 then 2
+                    else 3
+            end
+        )";
+        for (size_t at = source.find('@'); at != std::string::npos; at = source.find('@'))
+            source.replace(at, 1, is);
+
+        INFO(source);
+        CheckResult result = check(source);
+        LUAU_REQUIRE_NO_ERRORS(result);
+    }
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `const` or `local` with no name after it is one error on
+// the keyword. The rest of the arm and the arms after it are still checked.
+TEST_CASE_FIXTURE(ClassesFixture, "a_case_keyword_without_its_name_is_one_error")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    for (const char* keyword : {"const", "local"})
+    {
+        for (const char* rest : {"", " is number", " is number | string", " when v", " | nil"})
+        {
+            std::string arm = std::string("case ") + keyword + rest + " then";
+            for (const std::string& source :
+                 {"local v: unknown = 1\nmatch v\n" + arm + "\n    print(v)\ncase is string then\n    print(v)\nend\nprint(v)\n",
+                  "local v: unknown = 1\nlocal s = match v\n    " + arm + " 1\n    else 2\nprint(s)\n"})
+            {
+                INFO(source);
+                CheckResult result = check(source);
+                LUAU_REQUIRE_ERROR_COUNT(1, result);
+                const SyntaxError* error = get<SyntaxError>(result.errors[0]);
+                REQUIRE(error);
+                CHECK_NE(error->message.find(std::string("'") + keyword + "'"), std::string::npos);
+                CHECK_NE(error->message.find("forget"), std::string::npos);
+                CHECK_EQ(result.errors[0].location.begin.line, 2);
+                CHECK_EQ(result.errors[0].location.end.column - result.errors[0].location.begin.column, 5);
+            }
+        }
+    }
+
+    // `const` can still be a value's name
+    CHECK_EQ(tryParse("local const = { field = 1 }\nmatch 1\ncase const.field then\n    print(1)\nend\n").errors.size(), 0);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case Cat` is one error that asks for `case is Cat`. The
+// arm's body and the code after the `match` add no more errors.
+TEST_CASE_FIXTURE(ClassesFixture, "a_class_after_case_without_is_does_not_cascade")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    const std::string before = "class Cat\n    lives = 9\nend\nclass Dog end\nlocal animals: Cat | Dog | nil = Cat {}\n";
+    struct Case
+    {
+        const char* source;
+        size_t errors;
+    };
+    for (const Case& c : {
+             Case{"match animals\ncase Cat then\nend\n", 1},
+             Case{"match animals\ncase Cat then\n    print(animals)\nelse\n    print('other')\nend\nprint(animals)\n", 1},
+             Case{"match animals\ncase Cat then\n    print('cat')\ncase is Dog then\n    print('dog')\nend\n", 1},
+             Case{"match animals\ncase Cat when animals then\n    print('cat')\nend\n", 1},
+             Case{"match animals\ncase Cat | Dog then\n    print('pet')\nend\n", 1},
+             Case{"match animals\ncase Cat | Dog | nil then\n    print('pet')\ncase is string then\n    print('text')\nend\n", 1},
+             Case{"match animals\ncase Cat | is Dog then\n    print('pet')\nend\n", 1},
+             Case{"local s = match animals\n    case Cat then 'cat'\n    else 'other'\nprint(s)\n", 1},
+             // one for each arm with the mistake
+             Case{"match animals\ncase Cat then\n    print('cat')\ncase Dog then\n    print('dog')\nend\n", 2},
+         })
+    {
+        std::string source = before + c.source;
+        INFO(source);
+        CheckResult result = check(source);
+        LUAU_REQUIRE_ERROR_COUNT(c.errors, result);
+        for (const TypeError& reported : result.errors)
+        {
+            const SyntaxError* error = get<SyntaxError>(reported);
+            REQUIRE(error);
+            CHECK_NE(error->message.find("'case is "), std::string::npos);
+        }
+
+        ParseResult parsed = tryParse(source);
+        REQUIRE_EQ(parsed.errors.size(), c.errors);
+        REQUIRE(!parsed.errors[0].getFixes().empty());
+        CHECK_EQ(parsed.errors[0].getFixes().front().replacement, "is ");
+
+        for (size_t at = source.find("case Cat"); at != std::string::npos; at = source.find("case Cat"))
+            source.replace(at, 8, "case is Cat");
+        for (size_t at = source.find("case Dog"); at != std::string::npos; at = source.find("case Dog"))
+            source.replace(at, 8, "case is Dog");
+        CHECK_EQ(tryParse(source).errors.size(), 0);
+    }
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "typing_patterns_without_is")
 {
     ScopedFastFlag sffs[] = {
@@ -1107,6 +1269,12 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_patterns_without_is")
         *this,
         kTypewriterBefore,
         "match maybe()\ncase nil then\n    print(1)\ncase local n is number then\n    n += 1\n    print(n)\nend",
+        kTypewriterAfter
+    );
+    checkTypewriting(
+        *this,
+        kTypewriterBefore,
+        "match maybe()\ncase const n when n then\n    print(n)\ncase const other then\n    print(other)\nend",
         kTypewriterAfter
     );
 }

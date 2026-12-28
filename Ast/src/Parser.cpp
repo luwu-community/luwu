@@ -11379,8 +11379,7 @@ bool Parser::parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain)
     bool expression = after == '[' || after == ':';
     if (hasKeyword)
     {
-        nextLexeme(); // const / local
-        name = parseName("variable name");
+        name = parsePatternBindingAfterKeyword();
     }
     else if (next.type == Lexeme::Name && !isPatternKeyword(next) && !patternWithoutKeywordFollows() && !expression)
     {
@@ -11390,12 +11389,7 @@ bool Parser::parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain)
         // a name meant as a test binds nothing, so nothing after it reports the binding too
         if (!checkPatternName(written, /* afterCase= */ true) && !isPatternKeyword(lexer.current()))
         {
-            // still parses the rest of `case Cat | Dog`, to reach the arm after it
-            if (lexer.current().type == '|')
-            {
-                nextLexeme();
-                parseCasePattern(subject);
-            }
+            skipCaseAlternatives(subject);
 
             AstIfClause rejected;
             rejected.expr = allocator.alloc<AstExprConstantBool>(written.location, true);
@@ -11405,6 +11399,12 @@ bool Parser::parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain)
         }
 
         name = written;
+    }
+
+    if (name && lexer.current().type == '|')
+    {
+        reportAlternativesOfBinding(*name, hasKeyword, /* afterCase= */ true);
+        skipCaseAlternatives(subject);
     }
 
     AstIfClause test;
@@ -11443,8 +11443,8 @@ bool Parser::parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain)
     return hasPattern;
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `const name` or `local name` where a pattern binds.
-// `const` is the name in `case const then`, `case const is Cat`, and `case const when ...`.
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `const` or `local` where a pattern binds, even when the
+// name after it is missing. `const` is a value's name in an expression like `const.field` or `const(x)`.
 bool Parser::patternBindingKeywordFollows()
 {
     if (lexer.current().type == Lexeme::ReservedLocal)
@@ -11452,8 +11452,57 @@ bool Parser::patternBindingKeywordFollows()
     if (lexer.current().type != Lexeme::Name || AstName(lexer.current().name) != "const")
         return false;
 
-    const Lexeme& next = lexer.lookahead();
-    return next.type == Lexeme::Name && !isPatternKeyword(next) && AstName(next.name) != "when";
+    Lexeme::Type next = lexer.lookahead().type;
+    return next != '.' && next != '(' && next != '{' && next != '[' && next != ':';
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): reads the name a pattern binds after its `const` or
+// `local`. A missing name is reported on the keyword, and the pattern goes on without it.
+Parser::Name Parser::parsePatternBindingAfterKeyword()
+{
+    Location keyword = lexer.current().location;
+    const char* written = lexer.current().type == Lexeme::ReservedLocal ? "local" : "const";
+    nextLexeme(); // const / local
+
+    const Lexeme& next = lexer.current();
+    bool nameFollows = next.type == Lexeme::Name && !isPatternKeyword(next) && AstName(next.name) != "when";
+    if (nameFollows)
+        return parseName("variable name");
+
+    report(keyword, "Did you forget the variable name after '%s'?", written);
+    return Name(nameError, Location(keyword.end, keyword.end));
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case cat | dog`, at the `|`. A name that binds can't
+// have alternatives. Without `const` or `local` it was probably meant as a test. A missing name was already reported.
+void Parser::reportAlternativesOfBinding(const Name& name, bool hasKeyword, bool afterCase)
+{
+    if (name.name == nameError)
+        return;
+
+    const char* text = name.name.value;
+    if (hasKeyword)
+    {
+        report(lexer.current().location, "'%s' binds every value and can't have alternatives", text);
+        return;
+    }
+
+    const char* before = afterCase ? "case " : "";
+    // prose: quick fix added
+    report(name.location, "Did you mean '%sis %s | ...'? Without 'is', '%s' is a new variable that matches any value", before, text, text);
+    addEditToReported(name.location, Location(name.location.begin, name.location.begin), "is ");
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): reads the `| Dog` left after the name of a `case` that has
+// already been reported, to reach the arm after it. An alternative without `is` isn't reported again.
+void Parser::skipCaseAlternatives(AstLocal* subject)
+{
+    LUAU_ASSERT(!parseErrors.empty());
+    while (lexer.current().type == '|')
+    {
+        nextLexeme();
+        parseCaseAlternative(subject, /* reportMissingIs= */ false);
+    }
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): describes what `name` already is when a pattern has to
