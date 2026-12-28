@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon 3faadb7daa750a4d3f8b74542d92eb7bdd263cdeddd068dbcf6b02148dfa9f46
+c_api.luwon 57dd9edef3f9bfcf7aa65480430c0404c49684c0efa1628fc7b0696e4d205dd6
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -565,14 +565,13 @@ typedef struct lua_State lua_State;
 LUACODEGEN_API int luau_codegen_supported(void);
 LUACODEGEN_API void luau_codegen_create(lua_State* L);
 LUACODEGEN_API void luau_codegen_compile(lua_State* L, int idx);
-== Inliner/include/luajitinliner.h
+== Inliner/include/luaruntimeinliner.h
 #pragma once
-#ifndef LUAJITINLINER_API
-#define LUAJITINLINER_API extern
+#ifndef LUARUNTIMEINLINER_API
+#define LUARUNTIMEINLINER_API extern
 #endif
 typedef struct lua_State lua_State;
-LUAJITINLINER_API void luau_enable_jit_inliner(lua_State* L);
-LUAJITINLINER_API void luau_disable_jit_inliner(lua_State* L);
+LUARUNTIMEINLINER_API void luwu_disable_runtime_inlining(lua_State* L);
 == Require/include/Luau/Require.h
 #pragma once
 #include "lua.h"
