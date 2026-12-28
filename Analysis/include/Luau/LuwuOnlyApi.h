@@ -23,13 +23,27 @@ inline bool isLuwuOnlyMember(std::string_view library, std::string_view member)
     if (library == "string")
         return member == "trim" || member == "trimstart" || member == "trimend" || member == "cutstart" || member == "cutend" ||
                member == "startswith" || member == "endswith" || member == "contains" || member == "replace";
+    // Luwu try expressions
+    if (library == "types")
+        return member == "raises";
+    if (library == "debug")
+        return member == "rescue";
     return false;
 }
 
-// Luwu: whether `name` is a global library or function only Luwu has, such as `collections`. The LuwuOnlyApi lint
+// Luwu: whether `name` is a global library, class or value only Luwu has, such as `collections`. The LuwuOnlyApi lint
 // reports it in Luau and Lua modules, and autocomplete doesn't offer it there.
 inline bool isLuwuOnlyGlobal(std::string_view name)
 {
+    // Luwu try expressions: options and results
+    if (name == "Ok" || name == "Err" || name == "Some" || name == "None" || name == "Option" || name == "Result")
+        return true;
+    // Luwu structured runtime errors: the error variants and the globals that raise them
+    if (name == "Error" || name == "unreachable" || name == "todo")
+        return true;
+    // Luwu try expressions: `pcall` with the error's object and traceback
+    if (name == "rawpcall")
+        return true;
     return name == "collections" || name == "bundle";
 }
 

@@ -1,0 +1,328 @@
+--!nocheck
+-- Luwu try expressions: a `try` without arms catches failures. A misuse or a defect passes it, and the traceback says so.
+print("testing the errors that try catches")
+
+--- Whether `text` has `part` in it.
+const function mentions(text: string?, part: string): boolean
+    return text ~= nil and string.find(text, part, 1, true) ~= nil
+end
+
+--- How many times `text` has `part` in it.
+const function count(text: string, part: string): number
+    return #string.split(text, part) - 1
+end
+
+--- The `Err` of a `try` that has to fail.
+const function failure(result: unknown): Err<unknown>
+    assert(class.isinstance(result, Err))
+    return result
+end
+
+--- What `f` raises past a `try`.
+const function passes(f: () -> ()): unknown
+    const ok, message = pcall(function()
+        const result = try f()
+        return result
+    end)
+    assert(not ok, "the try caught the error")
+    return message
+end
+
+const SKIPS_MISUSE = "(try skips misuse bugs by default)"
+const SKIPS_DEFECT = "(try skips bugs by default; this is a defect)"
+const ENTERED = "(try bypass: code entered an unreachable state)"
+
+--- An error class whose blame is an argument.
+class AppError(text: string, blame: Error.Blame) implements Error
+    function __tostring(self): string
+        return self.text
+    end
+end
+
+const FAILURE = Error.NotFound("a").blame
+const MISUSE = Error.InvalidState("a").blame
+const DEFECT = Error.DivisionByZero().blame
+
+--- An error that no arm can catch.
+class Corrupted(what: string, blame: Error.Blame = FAILURE) implements Error, Error.Uncatchable("Restart the server")
+    function __tostring(self): string
+        return `{self.what} is corrupted`
+    end
+end
+
+-- failures
+do
+    assert(failure(try error("a")).error ~= nil)
+    assert(failure(try error(true)).error == true)
+    assert(failure(try error(nil)).error == nil)
+    assert(class.isinstance(failure(try error(Error.NotFound("a"))).error, Error.NotFound))
+    assert(class.isinstance(failure(try error(Error.InvalidState("a"):failure())).error, Error.InvalidState))
+    assert(class.isinstance(failure(try error(AppError("a", FAILURE))).error, AppError))
+end
+
+-- bugs
+do
+    assert(mentions(passes(function()
+        assert(false, "nope")
+    end), "nope"))
+    passes(function()
+        const missing = nil
+        return missing.field
+    end)
+    passes(function()
+        return {} + 1
+    end)
+    passes(function()
+        error(Error.InvalidState("closed"))
+    end)
+    passes(function()
+        error(Error.NotFound("a"):defect())
+    end)
+    passes(function()
+        error(AppError("a", MISUSE))
+    end)
+    passes(function()
+        error(AppError("a", DEFECT))
+    end)
+    passes(function()
+        unreachable("no way")
+    end)
+    passes(function()
+        string.rep(nil, 1)
+    end)
+end
+
+-- an error can pass more than one `try`
+do
+    const function inner()
+        const result = try error(Error.InvalidState("closed"))
+        return result
+    end
+    const function middle()
+        const result = try inner()
+        return result
+    end
+    passes(function()
+        middle()
+    end)
+    assert(class.isinstance(passes(middle), Error.InvalidState))
+end
+
+-- a loop can leave and enter a `try` that an error passed
+do
+    local passed = 0
+    for i = 1, 50 do
+        const ok = pcall(function()
+            const result = try error(if i % 2 == 0 then Error.InvalidState("closed") else "failed")
+            return result
+        end)
+        if not ok then
+            passed += 1
+        end
+    end
+    assert(passed == 25)
+end
+
+-- a caught failure that is raised again as a bug keeps where it was first raised
+do
+    const function raise_missing()
+        error(Error.NotFound("a"))
+    end
+    const missing_line = debug.info(raise_missing, "l") + 1
+
+    const failed = failure(try raise_missing())
+    const missing = failed.error
+    assert(class.isinstance(missing, Error.NotFound))
+    missing:defect()
+    assert(passes(function()
+        failed:raise()
+    end) == missing)
+    assert(passes(function()
+        missing:raise()
+    end) == missing)
+    assert(failed.line == missing_line and missing:Error.line == missing_line)
+
+    -- and back
+    const again = failure(try missing
+        :failure()
+        :raise()
+    )
+    assert(again.line == missing_line and again.error == missing)
+    assert(mentions(again.traceback, `:{missing_line}`))
+
+    -- a string has no blame and is a failure each time it's raised
+    const made = Err("made")
+    assert(failure(try made:raise()).error == "made")
+end
+
+-- the line of each `try` that the error passed says so in the traceback
+do
+    const co = coroutine.create(function()
+        const outer = try pcall_free()
+        return outer
+    end)
+    function pcall_free()
+        const inner = try error(Error.InvalidState("closed"))
+        return inner
+    end
+    const first = debug.info(pcall_free, "l") + 1
+    assert(not coroutine.resume(co))
+    const trace = debug.traceback(co)
+    assert(count(trace, SKIPS_MISUSE) == 2, trace)
+    assert(mentions(trace, `:{first} function pcall_free {SKIPS_MISUSE}\n`), trace)
+end
+
+--- The traceback of a coroutine that ended with an error in `f`.
+const function trace_of(f: () -> ()): string
+    const co = coroutine.create(f)
+    const ok = coroutine.resume(co)
+    assert(not ok, "nothing was raised")
+    return debug.traceback(co)
+end
+
+-- the note says what kind of bug the `try` skipped
+do
+    const function skipped(f: () -> ()): string
+        return trace_of(function()
+            const result = try f()
+            return result
+        end)
+    end
+    const closed = skipped(function()
+        error(Error.InvalidState("closed"))
+    end)
+    assert(count(closed, SKIPS_MISUSE) == 1, closed)
+
+    const indexed = skipped(function()
+        const config = nil
+        return config.port
+    end)
+    assert(count(indexed, SKIPS_DEFECT) == 1, indexed)
+
+    const entered = skipped(function()
+        unreachable("corrupted")
+    end)
+    assert(count(entered, ENTERED) == 1 and count(entered, "(try") == 1, entered)
+end
+
+-- raising a caught error again says what caught it and keeps the first traceback
+do
+    const errors = {
+        ["failure"] = Error.NotFound,
+        ["misuse bug"] = Error.InvalidState,
+        ["defect"] = Error.OutOfRange,
+    }
+    const catchers = {
+        ["pcall"] = function(f: () -> ())
+            const _, err = pcall(f)
+            error(err)
+        end,
+        ["xpcall"] = function(f: () -> ())
+            const _, err = xpcall(f, function(err)
+                return err
+            end)
+            error(err)
+        end,
+        ["coroutine.resume"] = function(f: () -> ())
+            const _, err = coroutine.resume(coroutine.create(f))
+            error(err)
+        end,
+        ["debug.rescue"] = function(f: () -> ())
+            error(debug.rescue(f):err())
+        end,
+        ["rawpcall"] = function(f: () -> ())
+            const _, err = rawpcall(f)
+            error(err)
+        end,
+    }
+    for kind, variant in errors do
+        for catcher, raise_again in catchers do
+            const function first_raise()
+                error(variant("a", 1, 2))
+            end
+            const trace = trace_of(function()
+                raise_again(first_raise)
+            end)
+            assert(count(trace, `(reraise: {kind} caught by {catcher})\n`) == 1, trace)
+            assert(count(trace, "(") == 1 and count(trace, "function first_raise") == 1, trace)
+        end
+    end
+
+    -- a string has no note
+    const plain = trace_of(function()
+        const _, err = pcall(error, "plain")
+        error(err)
+    end)
+    assert(not mentions(plain, "reraise"), plain)
+end
+
+-- a loop that raises the same error again adds each frame and note once
+do
+    const function closed()
+        error(Error.InvalidState("closed"))
+    end
+    const function retry()
+        local last: unknown = nil
+        for i = 1, 10 do
+            const ok, err = pcall(function()
+                if last then
+                    error(last)
+                end
+                closed()
+            end)
+            assert(not ok)
+            last = err
+        end
+        error(last)
+    end
+    const trace = trace_of(retry)
+    assert(count(trace, `:{debug.info(closed, "l") + 1}`) == 1, trace)
+    assert(count(trace, "reraise") <= 3, trace)
+end
+
+-- the traceback of a coroutine that raised a failure again has the line of the first raise
+do
+    const function raise_missing()
+        error(Error.NotFound("a"))
+    end
+    const co = coroutine.create(function()
+        const failed = failure(try raise_missing())
+        const missing = failed.error
+        assert(class.isinstance(missing, Error.NotFound))
+        missing
+            :defect()
+            :raise()
+    end)
+    assert(not coroutine.resume(co))
+    assert(mentions(debug.traceback(co), `:{debug.info(raise_missing, "l") + 1}`), debug.traceback(co))
+end
+
+-- a trait that needs `Error` marks an error that no arm can catch
+do
+    -- its blame doesn't matter
+    const corrupted = Corrupted("cache")
+    assert(class.implements(corrupted, Error) and class.implements(corrupted, Error.Uncatchable))
+    passes(function()
+        error(corrupted)
+    end)
+    -- no arm tried to catch it
+    assert(tostring(corrupted) == "cache is corrupted")
+
+    passes(function()
+        error(corrupted:failure())
+    end)
+    assert(class.implements(Error.Unreachable("a"), Error.Uncatchable))
+    assert(not class.implements(Error.NotFound("a"), Error.Uncatchable))
+end
+
+-- `unreachable` names the function that called it
+do
+    const function choose()
+        unreachable("no such color")
+    end
+    const message = passes(choose)
+    assert(mentions(tostring(message), "choose"), tostring(message))
+    assert(mentions(tostring(message), "no such color"), tostring(message))
+end
+
+return "OK"
