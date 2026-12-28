@@ -210,13 +210,12 @@ static int load(lua_State* L, void* ctx, const char* path, const char* chunkname
         {
             luaL_error(L, "module can not yield");
         }
-        else if (!lua_isstring(ML, -1))
-        {
-            luaL_error(L, "unknown error while running module");
-        }
         else
         {
-            luaL_error(L, "error while running module: %s", lua_tostring(ML, -1));
+            // the error can be an object with a `__tostring` method
+            lua_xmove(ML, L, 1);
+            // TODO: replace with Error.Host in try-expressions
+            luaL_error(L, "error while running module: %s", luaL_tolstring(L, -1, nullptr));
         }
     }
     else

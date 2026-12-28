@@ -5544,6 +5544,46 @@ return v:concat(",")
     CHECK(calls == 1);
 }
 
+TEST_CASE("ProtectedCallErrorObjects")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+    };
+
+    runConformance("try_pcall.luwu");
+    {
+        // inlining changes which frames raise and catch
+        const int previousLevel = optimizationLevel;
+        optimizationLevel = 2;
+        runConformance("try_pcall.luwu");
+        optimizationLevel = previousLevel;
+    }
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    // an error only Luwu has is an object, whose `tostring` is its message
+    lua_getglobal(L, "unreachable");
+    lua_pushstring(L, "foo");
+    REQUIRE(lua_pcall(L, 1, 0, 0) == LUA_ERRRUN);
+    CHECK(lua_type(L, -1) == LUA_TOBJECT);
+    CHECK(std::string(luaL_tolstring(L, -1, nullptr)) == "reached code that should be unreachable: foo");
+    lua_settop(L, 0);
+
+    // an error Luau raises too is a string
+    lua_getglobal(L, "assert");
+    lua_pushboolean(L, 0);
+    REQUIRE(lua_pcall(L, 1, 0, 0) == LUA_ERRRUN);
+    REQUIRE(lua_type(L, -1) == LUA_TSTRING);
+    CHECK(std::string(lua_tostring(L, -1)) == "assertion failed!");
+}
+
 TEST_CASE("OptionAndResult")
 {
     ScopedFastFlag sffs[] = {
