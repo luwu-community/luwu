@@ -1,6 +1,7 @@
 --[=[
     `try` expressions (rfcs/error-handling): `try e` gives an `Ok` holding `e`'s value or an `Err` holding the error it
-    raised, from `error`, from the VM (indexing `nil`), from deep in a call chain or after a yield.
+    raised, from `error`, from deep in a call chain or after a yield. Indexing `nil` is a bug, which passes a `try` and
+    reaches the `pcall` around it.
 
     `fztry_or(try e, fallback)` reads the `Ok`'s value or gives `fallback`, which is an argument and so always runs. The
     model evaluates `e` up to where it raises, keeping the ticks before the error, then the fallback.
@@ -32,6 +33,17 @@ local function fztry_fail_if(v, m)
 end
 
 local fztry_missing = nil
+
+-- gives `v` if the `try` catches the bug, and raises a failure otherwise
+local function fztry_index(v)
+    local caught, message = pcall(function()
+        return try fztry_missing[v]
+    end)
+    if caught then
+        return v
+    end
+    error(message, 0)
+end
 
 -- `try (e)` would call a global named `try`, so tried code goes in a call
 local function fztry_id(v)
@@ -66,7 +78,7 @@ local function tried(gen: Gen, depth: number): (string, Attempt)
         end
     elseif kind == 3 then
         -- the VM raises: `nil` is indexed after the key is evaluated
-        return `fztry_missing[{value.code}]`, function(env)
+        return `fztry_index({value.code})`, function(env)
             value.eval(env)
             return nil
         end
