@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon fa4f77fbe712185a9ffc44efa97a2bc27d0b487d5a7eadd039c2fbbda4a682a8
+c_api.luwon a1ab00ce8692124a5a542073c30c1b14a124a3a02a60f92a602ada5dfade3d75
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -317,6 +317,8 @@ LUA_API const char* lua_getclassname(lua_State* L, int idx);
 LUA_API const char* lua_getclasstypeof(lua_State* L, int idx);
 LUA_API int lua_classof(lua_State* L, int idx);
 LUA_API int lua_classis(lua_State* L, int idx, int classidx);
+LUA_API int lua_getpositionalcount(lua_State* L, int idx);
+LUA_API int lua_getpositionalslot(lua_State* L, int idx, int position);
 LUA_API void lua_setclassopaque(lua_State* L, int idx);
 LUA_API void lua_pushsome(lua_State* L, int idx);
 LUA_API void lua_pushresultok(lua_State* L, int idx);
