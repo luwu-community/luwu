@@ -435,36 +435,11 @@ int luaL_pcallyieldable(lua_State* L, int nargs, int nresults, int errfunc)
     api_check(L, nargs + 1 <= L->top - L->base);
     api_check(L, errfunc >= 0 && errfunc <= L->top - L->base);
 
-    L->ci->errfunc = errfunc; // 0 means no error function
-    L->ci->flags |= LUA_CALLINFO_HANDLE;
-
-    struct CallContext
-    {
-        StkId func;
-        int nresults;
-
-        static void run(lua_State* L, void* ud)
-        {
-            CallContext* ctx = (CallContext*)ud;
-
-            luaD_callint(L, ctx->func, ctx->nresults, lua_isyieldable(L) != 0);
-        }
-    } ctx = {L->top - (nargs + 1), nresults};
-
-    ptrdiff_t savedfunc = savestack(L, ctx.func);
-    ptrdiff_t savederrfunc = errfunc != 0 ? savestack(L, L->base + (errfunc - 1)) : 0;
-
-    int status = luaD_pcall(L, &CallContext::run, &ctx, savedfunc, savederrfunc);
-
-    // necessary to accommodate functions that return lots of values
-    expandstacklimit(L, L->top);
+    int status = luaD_pcallyieldable(L, nargs, nresults, errfunc);
 
     // yielding means we need to propagate yield; resume will call continuation function later
-    if (status == 0 && isyielded(L))
+    if (status == C_CALL_YIELD)
         return C_CALL_YIELD;
-
-    // the called function has completed synchronously, continuation can use non-protected calls again
-    L->ci->flags &= ~LUA_CALLINFO_HANDLE;
 
     return cl->c.cont(L, status);
 }
@@ -487,22 +462,24 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
     CallInfo* raising = NULL;
 
     lua_Debug ar;
-    for (int i = level; lua_getinfo(L1, i, "slnt", &ar); ++i)
+    StackFrame frame;
+    for (bool found = luaG_getframe(L1, level, &frame); found; found = luaG_callerframe(L1, &frame))
     {
         // Luwu try expressions: the frames of the first raise replace the ones that raise the error again
-        const LuauObject* again = err ? NULL : luaG_errraisedagain(L1, L1->ci - i);
+        const LuauObject* again = err ? NULL : luaG_errraisedagain(L1, frame.ci);
         if (again)
         {
             err = again;
-            raising = L1->ci - i;
+            raising = frame.ci;
             luaL_addlstring(&buf, saved, luaG_firstraisetrace(err, saved, sizeof(saved), 0));
-            if (!luaR_raisedbytry(raising))
+            // the callers of the function that has the `try` aren't in the saved frames but are still on the stack
+            if (!luaR_raisedbytry(raising) || !luaG_callerframe(L1, &frame))
                 break;
 
-            // the callers of the function that has the `try` aren't in the saved frames but are still on the stack
-            ++i;
             continue;
         }
+
+        luaG_getframeinfo(L1, &frame, "slnt", &ar);
 
         if (strcmp(ar.what, "C") == 0)
             continue;
