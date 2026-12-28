@@ -1542,12 +1542,105 @@ static size_t appendskipped(char* buf, size_t bufsize, size_t offset, int depth)
     return append(buf, bufsize, offset, skip);
 }
 
+int luaG_savedframecount(int levels)
+{
+    return levels > kTraceFirst + kTraceLast ? kTraceFirst + kTraceLast : levels;
+}
+
+static size_t appendtrynotes(char* buf, size_t bufsize, size_t offset, const TValue* notes, int numnotes)
+{
+    static const char* const kTexts[] = {
+        " try: no arm catches this failure\n",
+        " try: this error is a bug, and 'try' doesn't catch bugs\n",
+        " try: attempt to catch an uncatchable error\n",
+    };
+    static_assert(sizeof(kTexts) / sizeof(kTexts[0]) == LUWU_TRYNOTE__COUNT, "a text for every note");
+
+    for (int i = 0; i < numnotes; i++)
+    {
+        const TString* source = gco2p(gcvalue(&notes[i]))->source;
+        char sourcebuf[LUA_IDSIZE];
+        offset = append(buf, bufsize, offset, luaO_chunkid(sourcebuf, sizeof(sourcebuf), getstr(source), source->len));
+
+        int line = notes[i].extra[0] / LUWU_TRYNOTE__COUNT;
+        if (line > 0)
+        {
+            char text[32];
+            snprintf(text, sizeof(text), ":%d", line);
+            offset = append(buf, bufsize, offset, text);
+        }
+
+        offset = append(buf, bufsize, offset, kTexts[notes[i].extra[0] % LUWU_TRYNOTE__COUNT]);
+    }
+    return offset;
+}
+
+static size_t appendsavedframes(char* buf, size_t bufsize, size_t offset, const TValue* frames, int levels)
+{
+    int count = luaG_savedframecount(levels);
+    for (int i = 0; i < count; i++)
+    {
+        const TValue* frame = &frames[i];
+        if (ttisfunction(frame))
+        {
+            offset = appendframe(buf, bufsize, offset, "[C]", 0, getfuncname(clvalue(frame)));
+        }
+        else
+        {
+            Proto* p = gco2p(gcvalue(frame));
+            char sourcebuf[LUA_IDSIZE];
+            const char* name = p->debugname ? getstr(p->debugname) : NULL;
+            const char* source = luaO_chunkid(sourcebuf, sizeof(sourcebuf), getstr(p->source), p->source->len);
+            offset = appendframe(buf, bufsize, offset, source, frame->extra[0], name);
+        }
+
+        if (levels > count && i == kTraceFirst - 1)
+            offset = appendskipped(buf, bufsize, offset, levels);
+    }
+    return offset;
+}
+
+size_t luaG_passedtriestrace(lua_State* L, char* buf, size_t bufsize, size_t offset)
+{
+    if (L->status != LUA_ERRRUN)
+        return offset;
+
+    TValue notes[LUWU_MAXTRYNOTES];
+    int numnotes = luaG_savepassedtries(L, NULL, NULL, notes);
+    return appendtrynotes(buf, bufsize, offset, notes, numnotes);
+}
+
+size_t luaG_firstraisetrace(lua_State* L, char* buf, size_t bufsize)
+{
+    if (L->status != LUA_ERRRUN || L->top <= L->base)
+        return 0;
+
+    const TValue* frames = NULL;
+    const TValue* notes = NULL;
+    int levels = 0;
+    int numnotes = 0;
+    const TString* traceback = luaR_firsttrace(L, L->top - 1, &frames, &levels, &notes, &numnotes);
+    if (traceback)
+        return append(buf, bufsize, append(buf, bufsize, 0, getstr(traceback)), "\n");
+
+    size_t offset = appendsavedframes(buf, bufsize, 0, frames, levels);
+    return appendtrynotes(buf, bufsize, offset, notes, numnotes);
+}
+
 const char* lua_debugtrace(lua_State* L)
 {
     static char buf[4096];
 
+    // Luwu try expressions: only the frames of the last raise are left on the stack
+    size_t offset = luaG_firstraisetrace(L, buf, sizeof(buf));
+    if (offset > 0)
+    {
+        offset = luaG_passedtriestrace(L, buf, sizeof(buf), offset);
+        buf[offset] = '\0';
+        return buf;
+    }
+
     int depth = int(L->ci - L->base_ci);
-    size_t offset = 0;
 
     lua_Debug ar;
     for (int level = 0; lua_getinfo(L, level, "sln", &ar); ++level)
@@ -1561,15 +1654,12 @@ const char* lua_debugtrace(lua_State* L)
         }
     }
 
+    offset = luaG_passedtriestrace(L, buf, sizeof(buf), offset);
+
     LUAU_ASSERT(offset < sizeof(buf));
     buf[offset] = '\0';
 
     return buf;
-}
-
-int luaG_savedframecount(int levels)
-{
-    return levels > kTraceFirst + kTraceLast ? kTraceFirst + kTraceLast : levels;
 }
 
 // Gives the frame's line, or 0
@@ -1648,35 +1738,81 @@ TString* luaG_chunkmodule(lua_State* L, const TString* source)
     return luaS_new(L, luaO_chunkid(buf, sizeof(buf), getstr(source), source->len));
 }
 
-TString* luaG_savedtraceback(lua_State* L, const TValue* frames, int levels)
+void luaG_savetrynote(lua_State* L, CallInfo* ci, int pc, LuwuTryNote kind, TValue* note)
+{
+    LUAU_ASSERT(isLua(ci));
+    // the frame's closure has the instruction because a function with a `try` is never inlined at runtime
+    Proto* p = clvalue(ci->func)->l.p;
+    note->value.gc = obj2gco(p);
+    note->extra[0] = luaG_getline(p, pc) * LUWU_TRYNOTE__COUNT + kind;
+    note->tt = LUA_TPROTO;
+}
+
+bool luaG_equaltrynotes(const TValue* a, const TValue* b)
+{
+    return gcvalue(a) == gcvalue(b) && a->extra[0] == b->extra[0];
+}
+
+int luaG_savepassedtries(lua_State* L, CallInfo* catcher, const LuauTryRange* range, TValue* notes)
+{
+    int count = 0;
+    CallInfo* last = catcher ? catcher : L->base_ci + 1;
+    for (CallInfo* ci = L->ci; ci >= last; ci--)
+    {
+        if (!isLua(ci))
+            continue;
+
+        const Proto* p = clvalue(ci->func)->l.p;
+        uint32_t pc = uint32_t(pcRel(ci->savedpc, p));
+        for (int i = 0; i < p->sizetryranges; i++)
+        {
+            const LuauTryRange& passed = p->tryranges[i];
+            if (pc < passed.startpc || pc >= passed.endpc)
+                continue;
+            // the ranges around an instruction are in order, innermost first
+            if (&passed == range)
+                return count;
+
+            // an error only passes a `try` without arms, and only when it isn't a failure
+            TValue note;
+            luaG_savetrynote(L, ci, int(passed.handlerpc), LUWU_TRYNOTE_BUG, &note);
+            if (count > 0 && luaG_equaltrynotes(&note, &notes[count - 1]))
+                continue;
+            if (count == LUWU_MAXTRYNOTES)
+                return count;
+            setobj(L, &notes[count], &note);
+            count++;
+        }
+    }
+    return count;
+}
+
+// A string of the `size` characters in `buf` without the last line's newline
+static TString* newtraceback(lua_State* L, const char* buf, size_t size)
+{
+    if (size > 0 && buf[size - 1] == '\n')
+        size--;
+
+    return luaS_newlstr(L, buf, size);
+}
+
+TString* luaG_savedtraceback(lua_State* L, const TValue* frames, int levels, const TValue* notes, int numnotes)
+{
+    char buf[4096];
+    size_t offset = appendsavedframes(buf, sizeof(buf), 0, frames, levels);
+    offset = appendtrynotes(buf, sizeof(buf), offset, notes, numnotes);
+    return newtraceback(L, buf, offset);
+}
+
+TString* luaG_addtrynotes(lua_State* L, const TString* traceback, const TValue* notes, int numnotes)
 {
     char buf[4096];
     size_t offset = 0;
-
-    int count = luaG_savedframecount(levels);
-    for (int i = 0; i < count; i++)
+    if (traceback && traceback->len > 0)
     {
-        const TValue* frame = &frames[i];
-        if (ttisfunction(frame))
-        {
-            offset = appendframe(buf, sizeof(buf), offset, "[C]", 0, getfuncname(clvalue(frame)));
-        }
-        else
-        {
-            Proto* p = gco2p(gcvalue(frame));
-            char sourcebuf[LUA_IDSIZE];
-            const char* name = p->debugname ? getstr(p->debugname) : NULL;
-            const char* source = luaO_chunkid(sourcebuf, sizeof(sourcebuf), getstr(p->source), p->source->len);
-            offset = appendframe(buf, sizeof(buf), offset, source, frame->extra[0], name);
-        }
-
-        if (levels > count && i == kTraceFirst - 1)
-            offset = appendskipped(buf, sizeof(buf), offset, levels);
+        offset = append(buf, sizeof(buf), 0, getstr(traceback));
+        offset = append(buf, sizeof(buf), offset, "\n");
     }
-
-    // without the last line's newline
-    if (offset > 0 && buf[offset - 1] == '\n')
-        offset--;
-
-    return luaS_newlstr(L, buf, offset);
+    offset = appendtrynotes(buf, sizeof(buf), offset, notes, numnotes);
+    return newtraceback(L, buf, offset);
 }

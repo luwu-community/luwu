@@ -450,15 +450,15 @@ struct FeedbackVectorSlot
 };
 
 // Luwu try expressions: when the function raises an error while it runs [startpc, endpc), the VM resumes it at handlerpc.
-// Register target holds the error. The register after it holds the `Err` if needserr is set, and nil otherwise (see
-// LOP_WRAPRESULT).
+// Register target holds the error. The register after it holds the `Err` if flags has LBC_TRYRANGE_NEEDSERR, and nil
+// otherwise (see LOP_WRAPRESULT).
 struct LuauTryRange
 {
     uint32_t startpc;
     uint32_t endpc;
     uint32_t handlerpc;
     uint8_t target;
-    bool needserr;
+    uint8_t flags; // LuauTryRangeFlags
 };
 
 /*
