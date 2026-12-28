@@ -1877,7 +1877,7 @@ int luaG_mergenotes(
 size_t luaG_appendnotes(char* buf, size_t bufsize, size_t offset, const TValue* notes, int numnotes, int level)
 {
     static const char* const kTexts[] = {
-        // prose: user's wording, apart from the plain `try` and `reraise` texts for an interrupt
+        // prose: user's wording, except in the texts that say `interrupts by default` or `interrupt caught`
         "catch arms skip this failure",
         "try skips misuse bugs by default",
         "try skips bugs by default; this is a defect",
