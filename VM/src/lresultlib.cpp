@@ -41,9 +41,7 @@ static const int kErrModule = 1;
 static const int kErrLine = 2;
 static const int kErrTraceback = 3;
 // The fields of an `Err`. One that `try` made has its saved frames after them (luaR_newcaughterr).
-static const int kErrFields = 5;
-// The private field with the blame that `Err:defect()` and the methods like it give an error with none of its own
-static const int kErrBlame = 4;
+static const int kErrFields = 4;
 
 template<LuwuBuiltinClass Kind>
 static LuauObject* checkpayload(lua_State* L, const char* method)
@@ -89,7 +87,6 @@ static bool startsasfailure(const ErrorVariant& variant);
 // The variant that `value` is an object of, or NULL when it isn't one
 static const ErrorVariant* variantof(lua_State* L, const TValue* value);
 static int blameoffsetof(lua_State* L, const TValue* value);
-static void setvariantmember(lua_State* L, LuauObject* object, int member, const TValue* value);
 
 // The slot of trait `Error`'s scoped field `name` in `value`, or NULL when `value` isn't an `Error`
 static TValue* errorfield(lua_State* L, const TValue* value, const char* name)
@@ -271,9 +268,7 @@ LuauObject* luaR_newcaughterr(
             setnvalue(&members[kErrLine], line);
     }
     setnvalue(&members[kErrTraceback], levels);
-    // an `Err` that code made and marked as a bug has no origin, but the mark stays
-    const LuauObject* raised = raisederr(L);
-    setobj(L, &members[kErrBlame], raised ? &luaR_members(raised)[kErrBlame] : luaO_nilobject);
+
     luaG_saveframes(L, levels, &members[kErrFields]);
     for (int i = 0; i < numnotes; i++)
         setobj(L, &members[kErrFields + numframes + i], &notes[i]);
@@ -352,19 +347,15 @@ static bool isuncatchable(lua_State* L, const TValue* error)
     return trait && ttisobject(error) && luaR_implements(objectvalue(error)->lclass, trait);
 }
 
-// Whether `error` is a failure. `err` is the `Err` that holds or raises it, or NULL.
-static bool isfailure(lua_State* L, const TValue* error, const LuauObject* err)
+static bool isfailure(lua_State* L, const TValue* error)
 {
     if (isuncatchable(L, error))
         return false;
 
+    // a string, or any other value that has no blame, is a failure
     int offset = blameoffsetof(L, error);
     if (offset < 0)
-    {
-        // a string, or any other value that has no blame
-        int blame = err ? blameindex(L, &luaR_members(err)[kErrBlame]) : LUWU_BLAME__COUNT;
-        return blame == LUWU_BLAME_FAILURE || blame == LUWU_BLAME__COUNT;
-    }
+        return true;
 
     int blame = blameindex(L, &luaR_members(objectvalue(error))[offset]);
     if (blame != LUWU_BLAME__COUNT)
@@ -380,7 +371,7 @@ bool luaR_raisedfailure(lua_State* L, const TValue* error)
     if (luaG_iserrorrecord(L, error))
         return startsasfailure(variantinfo(LuwuBuiltinClass(L->global->errorrecord.variant)));
 
-    return isfailure(L, error, raisederr(L));
+    return isfailure(L, error);
 }
 
 // A copy of `err` whose traceback also has a note for the `try` that the running instruction belongs to
@@ -443,13 +434,13 @@ void luaR_wrapresult(lua_State* L, StkId ra, int form)
         if (isuncatchable(L, error))
             raiseuncatchable(L, err);
 
-        bool takes = form == LBC_WRAPRESULT_TAKEANY || isfailure(L, error, err);
+        bool takes = form == LBC_WRAPRESULT_TAKEANY || isfailure(L, error);
         setbvalue(ra, takes);
         break;
     }
     case LBC_WRAPRESULT_RERAISE:
     {
-        LuauObject* noted = noteerr(L, err, isfailure(L, error, err) ? LUWU_TRYNOTE_FAILURE : LUWU_TRYNOTE_BUG);
+        LuauObject* noted = noteerr(L, err, isfailure(L, error) ? LUWU_TRYNOTE_FAILURE : LUWU_TRYNOTE_BUG);
         const LuauClass* classdef = err->lclass;
         const TValue* raise = luaH_getstr(classdef->memberstooffset, luaS_newliteral(L, "raise"));
         LUAU_ASSERT(ttisnumber(raise));
@@ -622,29 +613,6 @@ static int raiseerr(lua_State* L, const LuauObject* failed)
     return lua_raise(L);
 }
 
-// `failed:failure()`, `failed:misuse()`, and `failed:defect()` of an `Err`: changes the blame of its error and returns the
-// `Err`. For an error that isn't an `Error`, such as a string, the `Err` holds the blame.
-template<LuwuErrorBlame Blame>
-static int errblame(lua_State* L)
-{
-    static const char* const kBlameMethods[LUWU_BLAME__COUNT] = {"failure", "misuse", "defect"};
-    LuauObject* failed = luaR_checknativeself(L, builtinclass(L, LUWU_BUILTIN_ERR), kBlameMethods[Blame]);
-    const TValue* error = &luaR_members(failed)[kPayload];
-    int offset = blameoffsetof(L, error);
-    if (offset >= 0)
-        setvariantmember(L, objectvalue(error), offset, &L->global->errorblames[Blame]);
-    else
-        setvariantmember(L, failed, kErrBlame, &L->global->errorblames[Blame]);
-    lua_settop(L, 1);
-    return 1;
-}
-
-// `Err(error, module, line, traceback)`
-static int errinit(lua_State* L)
-{
-    lua_settop(L, 1 + kErrBlame);
-    return luaR_fieldsinit(L);
-}
 
 // `failed:raise()` of an `Err`: raises the error again. The error can be any value.
 static int errraise(lua_State* L)
@@ -711,10 +679,6 @@ static const luaR_NativeMember kErrMembers[] = {
     {"module", NULL, kWrittenOnReadField},
     {"line", NULL, kPayloadField},
     {"traceback", NULL, kWrittenOnReadField},
-    {"blame", NULL, LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_PRIVATE},
-    {"failure", errblame<LUWU_BLAME_FAILURE>, 0},
-    {"misuse", errblame<LUWU_BLAME_MISUSE>, 0},
-    {"defect", errblame<LUWU_BLAME_DEFECT>, 0},
     {"ok", errok, 0, nonefast},
     {"expect", errexpect, 0},
     {"raise", errraise, 0},
@@ -2797,7 +2761,7 @@ int luaopen_result(lua_State* L)
 {
     addclass(L, LUWU_BUILTIN_SOME, "Some", "some", kSomeMembers, payloadinit);
     addclass(L, LUWU_BUILTIN_OK, "Ok", "ok", kOkMembers, payloadinit);
-    addclass(L, LUWU_BUILTIN_ERR, "Err", "err", kErrMembers, errinit);
+    addclass(L, LUWU_BUILTIN_ERR, "Err", "err", kErrMembers, luaR_fieldsinit);
 
     LuauClass* option = addenum(L, LUWU_BUILTIN_OPTION, "Option", kOptionMembers);
     addvariant(L, option, LUWU_BUILTIN_SOME, "Some");

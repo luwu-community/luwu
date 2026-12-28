@@ -615,11 +615,7 @@ declare enum Result<T, E>
         public function expect(self, message: string?): never
         -- Raises the error again with the module, line, and traceback of its first raise.
         public function raise(self): never
-        -- Change whose fault the error is and return the `Err`. They change the `blame` of an `Error`. For any other error,
-        -- such as a string, the `Err` holds the blame. `failed:defect():raise()` raises a caught failure as a bug.
-        @nodiscard public function failure(self): Err<E>
-        @nodiscard public function misuse(self): Err<E>
-        @nodiscard public function defect(self): Err<E>
+
         public function err(self): E
         public function __eq(self, other: Err<E>): boolean
         public function __tostring(self): string

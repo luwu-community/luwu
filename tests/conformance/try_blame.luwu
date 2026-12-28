@@ -121,44 +121,36 @@ do
     assert(passed == 25)
 end
 
--- `Err:defect()` turns a failure into a bug, and raising it again keeps where it was first raised
+-- a caught failure that is raised again as a bug keeps where it was first raised
 do
-    const function raise_string()
-        error("dep broke")
+    const function raise_missing()
+        error(Error.NotFound("a"))
     end
-    const string_line = debug.info(raise_string, "l") + 1
+    const missing_line = debug.info(raise_missing, "l") + 1
 
-    const failed = failure(try raise_string())
-    assert(failed:defect() == failed)
-    assert(mentions(tostring(passes(function()
+    const failed = failure(try raise_missing())
+    const missing = failed.error
+    assert(class.isinstance(missing, Error.NotFound))
+    missing:defect()
+    assert(passes(function()
         failed:raise()
-    end)), "dep broke"))
-    assert(failed.line == string_line)
+    end) == missing)
+    assert(passes(function()
+        missing:raise()
+    end) == missing)
+    assert(failed.line == missing_line and missing:Error.line == missing_line)
 
     -- and back
-    const again = failure(try failed
+    const again = failure(try missing
         :failure()
         :raise()
     )
-    assert(again.line == string_line and again.error == failed.error)
-    assert(mentions(again.traceback, `:{string_line}`))
+    assert(again.line == missing_line and again.error == missing)
+    assert(mentions(again.traceback, `:{missing_line}`))
 
-    -- the blame of an `Error` is written to the object
-    const missing = failure(try error(Error.NotFound("a")))
-    missing:defect()
-    assert(missing.error.blame == DEFECT)
-    passes(function()
-        missing:raise()
-    end)
-    missing:misuse()
-    assert(missing.error.blame == MISUSE)
-
-    -- an `Err` that code made has no origin, but its mark counts
+    -- a string has no blame, so it's a failure each time it is raised
     const made = Err("made")
     assert(failure(try made:raise()).error == "made")
-    passes(function()
-        made:defect():raise()
-    end)
 end
 
 -- each `try` that the error passed has a line in the traceback, innermost first
@@ -184,8 +176,10 @@ do
         error(Error.NotFound("a"))
     end
     const co = coroutine.create(function()
-        const failed = try raise_missing()
-        failed:defect():raise()
+        const failed = failure(try raise_missing())
+        const missing = failed.error
+        assert(class.isinstance(missing, Error.NotFound))
+        missing:defect():raise()
     end)
     assert(not coroutine.resume(co))
     assert(mentions(debug.traceback(co), `:{debug.info(raise_missing, "l") + 1}`), debug.traceback(co))

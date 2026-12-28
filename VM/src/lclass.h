@@ -594,8 +594,7 @@ LUAI_FUNC LuauObject* luaR_newcaughterr(
 );
 
 // Luwu try expressions: whether the error being raised is a failure. A `try` without arms catches only those. That goes by the
-// blame of an `Error`. Any other value is a failure unless the `Err` that raises it again says otherwise. An error that
-// implements `Error.Uncatchable` never is.
+// blame of an `Error`. Any other value is a failure. An error that implements `Error.Uncatchable` never is.
 LUAI_FUNC bool luaR_raisedfailure(lua_State* L, const TValue* error);
 
 // Luwu try expressions: the trace of the first raise of an `error` that's raised again: its text, or NULL when only the
