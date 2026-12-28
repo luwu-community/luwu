@@ -5209,6 +5209,54 @@ TEST_CASE_FIXTURE(ClassesFixture, "generic_trait_needs_pass_their_type_arguments
     CHECK_EQ("(Mut<string>) -> string?", toString(requireType("viaTrait")));
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "needed_traits_with_parameters_have_to_be_listed")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+    ScopedFastFlag generics{FFlag::LuwuGenericNominals, true};
+    ScopedFastFlag defaultArguments{FFlag::LuwuDefaultArguments, true};
+
+    CheckResult result = check(R"(
+        trait Named(name: string)
+        end
+        trait Counted<T>(count = 0)
+            expect item: T
+        end
+        trait Pet needs Named
+        end
+        trait Tame needs Pet, Counted<string>
+        end
+
+        class Dog implements Pet
+        end
+        class Hamster implements Tame
+            item = "wheel"
+        end
+        class Cat implements Tame, Named("Taz"), Counted<string>(9)
+            item = "yarn"
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+
+    const UnlistedNeededTrait* dog = get<UnlistedNeededTrait>(result.errors[0]);
+    REQUIRE(dog);
+    CHECK_EQ(dog->className, "Dog");
+    CHECK_EQ(dog->traitName, "Named");
+    CHECK_EQ(dog->neededBy, "Pet");
+    CHECK_EQ(result.errors[0].location, Location{{11, 29}, {11, 32}});
+
+    std::set<std::string> missing;
+    for (size_t i = 1; i < result.errors.size(); ++i)
+    {
+        const UnlistedNeededTrait* hamster = get<UnlistedNeededTrait>(result.errors[i]);
+        REQUIRE(hamster);
+        CHECK_EQ(hamster->className, "Hamster");
+        CHECK_EQ(result.errors[i].location, Location{{13, 33}, {13, 37}});
+        missing.insert(hamster->traitName);
+    }
+    CHECK_EQ(missing, std::set<std::string>{"Counted", "Named"});
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "generic_trait_needs_must_agree_with_the_implemented_instantiation")
 {
     ScopedFastFlag traits{FFlag::LuwuTraits, true};
@@ -10299,20 +10347,73 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "try_types_its_error_from_the_callees_hint")
     CHECK_EQ(toString(requireType("read")), "(string) -> string ! NotFound");
     CHECK_EQ(toString(requireType("wrap")), "() -> string");
 
-    // the last statement's `error` doesn't count
     std::string meow = toString(requireType("meow"));
     CHECK_MESSAGE(meow.find("! string") != std::string::npos, meow);
-    CHECK_MESSAGE(meow.find("unreachable") == std::string::npos, meow);
 
-    // `error(v)` raises v's type as a local would hold it, and `assert` a string
+    // `error(v)` raises v's type as a local would hold it. A failed `assert` is a bug, and a hint has only failures.
     std::string parse = toString(requireType("parse"));
     CHECK_MESSAGE(parse.find("{ line: number }") != std::string::npos, parse);
     CHECK_MESSAGE(parse.find("\"meow\"") != std::string::npos, parse);
-    CHECK_MESSAGE(parse.find("| string") != std::string::npos, parse);
+    CHECK_MESSAGE(parse.find("| string") == std::string::npos, parse);
 
     CHECK_EQ(toString(requireType("r")), "Result<string, NotFound | unknown>");
     CHECK_EQ(toString(requireType("s")), "Result<number, unknown>");
     CHECK_EQ(toString(requireType("w")), "Result<string, unknown>");
+}
+
+// Luwu try expressions: an inferred hint has the failures that a body raises with `error`, and none of its bugs
+TEST_CASE_FIXTURE(BuiltinsFixture, "inferred_error_hints_have_only_failures")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local function text()
+            error("no")
+        end
+        local function asserted(x: number)
+            assert(x > 1)
+        end
+        local function missing()
+            error(Error.NotFound("a"))
+        end
+        local function misused()
+            error(Error.InvalidState("closed"))
+        end
+        local function marked()
+            error(Error.NotFound("a"):message("b"):defect())
+        end
+        local function expected()
+            error(Error.InvalidState("closed"):failure())
+        end
+        local function hinted(): number ! "a"
+            error(Error.InvalidState("closed"))
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    auto hintOf = [&](const char* name)
+    {
+        std::string type = toString(requireType(name));
+        size_t hint = type.find(" ! ");
+        return hint == std::string::npos ? std::string() : type.substr(hint + 3);
+    };
+    CHECK_EQ(hintOf("text"), "string");
+    CHECK_EQ(hintOf("asserted"), "");
+    CHECK(hintOf("missing").find("NotFound") != std::string::npos);
+    CHECK_EQ(hintOf("misused"), "");
+    CHECK_EQ(hintOf("marked"), "");
+    CHECK(hintOf("expected").find("InvalidState") != std::string::npos);
 }
 
 // Luwu try expressions: calling an object runs its `__call`, so `try` gets that method's hint

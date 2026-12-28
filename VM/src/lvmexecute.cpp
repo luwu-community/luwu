@@ -4257,12 +4257,13 @@ reentry:
 
             VM_CASE(LOP_WRAPRESULT)
             {
-                // Luwu try expressions: the value of a `try` expression, or the error its protected range caught
+                // Luwu try expressions: the value of a `try` expression, the error its protected range caught, or what its
+                // arms do with that error
                 Instruction insn = *pc++;
                 StkId ra = VM_REG(LUAU_INSN_A(insn));
 
-                VM_PROTECT_PC(); // raises when the result library isn't open, and allocates
-                luaR_wrapresult(L, ra, LUAU_INSN_B(insn) == LBC_WRAPRESULT_ERR);
+                VM_PROTECT_PC(); // can raise, and allocates
+                luaR_wrapresult(L, ra, LUAU_INSN_B(insn));
                 VM_PROTECT(luaC_checkGC(L));
                 VM_NEXT();
             }

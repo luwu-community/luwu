@@ -2867,6 +2867,36 @@ void TypeChecker2::checkNeededTraitArguments(AstStatClass* stat)
     }
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a needed trait with parameters isn't implied and the class has to list it
+void TypeChecker2::checkNeededTraitsAreListed(AstStatClass* stat)
+{
+    NotNull<Scope> scope{findInnermostScope(stat->location)};
+    std::optional<TypeFun> classTypeFun = scope->lookupType(stat->name->name.value);
+    const ExternType* classType = classTypeFun ? get<ExternType>(follow(classTypeFun->type)) : nullptr;
+    if (!classType)
+        return;
+
+    std::vector<const ExternType*> implemented;
+    for (TypeId trait : classType->implementedTraits)
+    {
+        if (const ExternType* traitType = get<ExternType>(traitTemplateOf(trait)))
+            implemented.push_back(traitType);
+    }
+
+    // The implied traits are implemented too, so this only visits the traits the class is missing
+    forEachNeededTrait(
+        implemented,
+        NeededTraitOrder::BreadthFirst,
+        [&](TypeId listed, const ExternType* needing) -> const ExternType*
+        {
+            const ExternType* needed = get<ExternType>(traitTemplateOf(listed));
+            if (needed->traitInfo && needed->traitInfo->hasParameters)
+                reportError(UnlistedNeededTrait{classType->name, needed->name, needing->name}, traitRefLocation(scope, stat, needing));
+            return nullptr;
+        }
+    );
+}
+
 void TypeChecker2::checkTraitArguments(AstStatClass* stat)
 {
     NotNull<Scope> scope{findInnermostScope(stat->location)};
@@ -3533,6 +3563,7 @@ void TypeChecker2::visit(AstStatClass* stat)
         checkTraitFieldExpectations(stat, members);
         checkTraitArguments(stat);
         checkNeededTraitArguments(stat);
+        checkNeededTraitsAreListed(stat);
     }
 
     for (const auto& member : stat->members)
@@ -4666,7 +4697,7 @@ void TypeChecker2::checkRaisedError(AstExprCall* call)
         return;
 
     const AstExprFunction* fn = enclosingFunctions.back();
-    if (!fn->errorHint || call == finalErrorCall(fn))
+    if (!fn->errorHint || raisesBug(call))
         return;
 
     const TypeId* signature = module->astTypes.find(fn);
