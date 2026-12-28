@@ -581,6 +581,8 @@ struct AstJsonEncoder : public AstVisitor
         write("value", subject.value);
         if (subject.declaration)
             write("declaration", subject.declaration);
+        if (subject.tried)
+            write("tried", true);
         popComma(c);
         writeRaw("}");
     }
@@ -601,6 +603,18 @@ struct AstJsonEncoder : public AstVisitor
             break;
         case AstMatchArm::Else:
             write("kind", std::string_view("else"));
+            break;
+        case AstMatchArm::Catch:
+            write("kind", std::string_view("catch"));
+            break;
+        case AstMatchArm::TryThen:
+            write("kind", std::string_view("tryThen"));
+            break;
+        case AstMatchArm::TryElse:
+            write("kind", std::string_view("tryElse"));
+            break;
+        case AstMatchArm::TryOk:
+            write("kind", std::string_view("tryOk"));
             break;
         }
         if (arm.condition)
@@ -640,6 +654,16 @@ struct AstJsonEncoder : public AstVisitor
         case AstPatternAlternative::Trait:
             write("kind", std::string_view("trait"));
             break;
+        case AstPatternAlternative::Bundle:
+            write("kind", std::string_view("bundle"));
+            if (alternative.openEnded)
+                write("openEnded", alternative.openEnded);
+            if (alternative.rest)
+                write("rest", alternative.rest);
+            break;
+        case AstPatternAlternative::Table:
+            write("kind", std::string_view("table"));
+            break;
         }
         write("location", alternative.location);
         if (alternative.operand)
@@ -664,6 +688,8 @@ struct AstJsonEncoder : public AstVisitor
                 PROP(keywordLocation);
                 PROP(negated);
                 PROP(implements);
+                if (node->implicit)
+                    PROP(implicit);
                 PROP(alternatives);
             }
         );
