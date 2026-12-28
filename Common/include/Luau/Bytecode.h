@@ -77,7 +77,7 @@
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
 //   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK are the method builtins of `Vec` and `VecDeque`.
 //   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
-//   Luwu Enums (rfcs/nested-declarations.md): the ENUM, SEALED, and VARIANT shape flags.
+//   Luwu Enums (rfcs/nested-declarations.md): the ENUM and VARIANT shape flags.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -790,14 +790,9 @@ enum LuwuBytecodeTag
 #define LBC_CLASSMEMBER_CLASSES (1 << 9)
 #define LBC_CLASSMEMBER_OBJECTS (1 << 10)
 #define LBC_CLASSMEMBER_TRAITS (1 << 11)
-// The pattern bits together, and the two that mean the class or trait value
+// The pattern bits together, and the two that mean the class or trait value. Luau/Placement.h answers what a placement means.
 #define LBC_CLASSMEMBER_PLACEMENT (LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CLASSES | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_TRAITS)
 #define LBC_CLASSMEMBER_ONVALUE (LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CLASSES)
-// Whether a member is read through the class value only (`static`, `own`)
-#define LBC_CLASSMEMBER_ISCLASSONLY(flags) (((flags) & LBC_CLASSMEMBER_ONVALUE) != 0 && ((flags) & LBC_CLASSMEMBER_OBJECTS) == 0)
-// Whether implementing classes don't get a trait's member: neither `classes` nor `objects` reads it (`own`,
-// `inherit(traits)`, and the trait's `__create` and `__implemented`)
-#define LBC_CLASSMEMBER_ISTRAITONLY(flags) (((flags) & (LBC_CLASSMEMBER_CLASSES | LBC_CLASSMEMBER_OBJECTS)) == 0)
 
 // Set on the `__init` a primary constructor implies (`class Cat(name: string)`). Such an `__init`
 // only assigns fields from its parameters, which is what lets a construction site initialize the
@@ -906,15 +901,13 @@ enum LuauClassExpectTarget
 //   reach the class.
 // - EXPECTTARGETS: after the members, the trait lists who may provide its expected members: a count, then a member
 //   index (counting properties, then methods) and a LuauClassExpectTarget for each.
-// - Luwu Enums (rfcs/nested-declarations.md): ENUM: the trait is an enum, which only changes how it's printed.
-// - SEALED: only the trait's variants can implement or need it. Set on an enum.
+// - Luwu Enums (rfcs/nested-declarations.md): ENUM: the trait is an enum. Only its variants can implement or need it.
 // - VARIANT: the class is a variant of the trait or enum it's declared in. That trait is the first entry of its
-//   `implements` list, or of its `needs` for a variant trait, and the only one it may implement or need while sealed.
+//   `implements` list, or of its `needs` for a variant trait, and the only enum it may implement or need.
 #define LBC_CLASSSHAPE_TRAIT (1 << 0)
 #define LBC_CLASSSHAPE_IMPLEMENTS (1 << 1)
 #define LBC_CLASSSHAPE_EXPECTTARGETS (1 << 2)
 #define LBC_CLASSSHAPE_ENUM (1 << 3)
-#define LBC_CLASSSHAPE_SEALED (1 << 4)
 #define LBC_CLASSSHAPE_VARIANT (1 << 5)
 
 // Luwu Classes (rfcs/classes): operand B of LOP_CHECKSELFCLASS. Instead of naming a register

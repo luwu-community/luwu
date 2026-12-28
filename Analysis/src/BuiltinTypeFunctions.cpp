@@ -2793,11 +2793,8 @@ std::optional<TypeId> scopedMemberOf(TypeId traitValue, const std::string& name)
     if (!trait)
         return std::nullopt;
 
-    auto scoped = trait->traitInfo->scopedMembers.find(name);
-    if (scoped == trait->traitInfo->scopedMembers.end())
-        return std::nullopt;
-
-    return scoped->second;
+    const ExternType::Member* scoped = trait->traitInfo->findScoped(name);
+    return scoped ? scoped->prop.readTy : std::nullopt;
 }
 
 // Luwu Traits (rfcs/classes/traits.md): `qualified<V, "name">`, the trait's scoped member `name`, or `V.name` for one of

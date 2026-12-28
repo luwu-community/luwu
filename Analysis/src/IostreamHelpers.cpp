@@ -256,8 +256,8 @@ static void errorToString(std::ostream& stream, const T& err)
         stream << "UnlistedNeededTrait { className = " << err.className << ", traitName = " << err.traitName << ", neededBy = " << err.neededBy << " }";
     else if constexpr (std::is_same_v<T, LoopVariableMistake>)
         stream << "LoopVariableMistake { " << err.message << " }";
-    else if constexpr (std::is_same_v<T, SealedTraitImplemented>)
-        stream << "SealedTraitImplemented { user = " << err.user << ", trait = " << err.trait << " }";
+    else if constexpr (std::is_same_v<T, EnumImplemented>)
+        stream << "EnumImplemented { user = " << err.user << ", enumName = " << err.enumName << " }";
     else if constexpr (std::is_same_v<T, UninstantiableClass>)
         stream << "UninstantiableClass { classTy = " << toString(err.classTy) << " }";
     else if constexpr (std::is_same_v<T, CheckedFunctionIncorrectArgs>)

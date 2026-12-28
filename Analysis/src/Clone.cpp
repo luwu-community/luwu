@@ -393,44 +393,13 @@ private:
         for (TypeId& trait : t->implementedTraits)
             trait = shallowClone(trait);
 
-        if (t->traitInfo && t->traitInfo->implementorClass)
-            t->traitInfo->implementorClass = shallowClone(*t->traitInfo->implementorClass);
-
         if (t->traitInfo)
         {
-            for (auto& [trait, arguments] : t->traitInfo->neededTypeArguments)
+            auto cloneType = [&](TypeId& type, ExternType::TraitInfo::HeldBy)
             {
-                trait = shallowClone(trait);
-                for (TypeId& argument : arguments)
-                    argument = shallowClone(argument);
-            }
-
-            for (TypeId& variant : t->traitInfo->variants)
-                variant = shallowClone(variant);
-
-            if (t->traitInfo->implementorTrait)
-                t->traitInfo->implementorTrait = shallowClone(*t->traitInfo->implementorTrait);
-            for (auto* props : {&t->traitInfo->classesOnlyProps, &t->traitInfo->classValueMetamethods, &t->traitInfo->forTraitsProps})
-            {
-                for (auto& [_, p] : *props)
-                    p = shallowClone(p);
-            }
-
-            if (t->traitInfo->selfMarker)
-                t->traitInfo->selfMarker = shallowClone(*t->traitInfo->selfMarker);
-            for (auto& [_, field] : t->traitInfo->selfFieldTemplates)
-                field = shallowClone(field);
-            for (auto& [_, function] : t->traitInfo->scopedMembers)
-                function = shallowClone(function);
-            for (auto* functions : {&t->traitInfo->selfFunctions, &t->traitInfo->scopedSelfFunctions})
-            {
-                for (auto& [_, function] : *functions)
-                {
-                    function.generic = shallowClone(function.generic);
-                    if (function.selfType)
-                        function.selfType = shallowClone(function.selfType);
-                }
-            }
+                type = shallowClone(type);
+            };
+            ExternType::TraitInfo::forEachType(*t->traitInfo, cloneType);
         }
 
         for (TypeId& trait : t->traitIntersection)

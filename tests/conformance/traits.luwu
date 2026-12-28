@@ -2272,8 +2272,8 @@ class ValueBroken
 end
 
 trait ValueLabels
-    own function __tostring(trait)
-        return `trait {class.name(trait)}`
+    own function __tostring(Self)
+        return `trait {class.name(Self)}`
     end
 end
 
@@ -2783,6 +2783,67 @@ chunk([[
         assert(thing:describe() == "object" and thing:kind() == "object")
         assert(NeedsHomonym.label == "trait" and NeedsHomonym.title == "trait")
         assert(NeedsHomonym.describe() == "trait" and NeedsHomonym.kind() == "trait")
+    end
+]])
+
+-- a scoped member goes where its `inherit(...)` pattern puts it, even when no keyword spells the pattern
+chunk([[
+    trait Counted
+        scoped inherit(classes) items = {}
+        scoped inherit(classes) limit = 5
+        scoped inherit(classes & objects) label = tostring(1 + 1)
+        scoped inherit(objects) own_items = {}
+        scoped inherit(classes & objects) function twice(x) return x * 2 end
+    end
+
+    class CountedDefaults implements Counted end
+
+    class CountedValues implements Counted
+        static Counted.items = { "class" }
+        inherit(classes) Counted.limit = 9
+        shared Counted.label = "class"
+        inherit(objects) Counted.own_items = { "object" }
+    end
+
+    for _ = 1, 3 do
+        local a, b = CountedDefaults(), CountedDefaults()
+        assert(#CountedDefaults:Counted.items == 0 and CountedDefaults:Counted.limit == 5)
+        assert(a:Counted.label == "2" and CountedDefaults:Counted.label == "2")
+        assert(not rawequal(a:Counted.own_items, b:Counted.own_items))
+        assert(a:Counted.twice(2) == 4 and CountedDefaults:Counted.twice(3) == 6)
+        assert(not pcall(function() return a:Counted.items end))
+        assert(not pcall(function() return CountedDefaults:Counted.own_items end))
+
+        local c = CountedValues()
+        assert(CountedValues:Counted.items[1] == "class" and CountedValues:Counted.limit == 9)
+        assert(c:Counted.label == "class" and c:Counted.own_items[1] == "object")
+    end
+]])
+
+-- two members of a trait can share a name, and making one of them `final` or expected doesn't change the other
+chunk([[
+    trait NamedTwice
+        scoped final function hi() return 1 end
+        function hi(self) return 2 end
+        inherit(traits) final function make() return 1 end
+        inherit(objects) function make(self) return 2 end
+        expect static function plan()
+        inherit(objects) function plan(self) return "object" end
+    end
+    trait NeedsNamedTwice needs NamedTwice
+        own function hi() return "own" end
+    end
+    class OverridesOne implements NeedsNamedTwice
+        function hi(self) return 3 end
+        inherit(objects) function make(self) return 4 end
+        static function plan() return "static" end
+    end
+
+    for _ = 1, 3 do
+        local object = OverridesOne()
+        assert(object:hi() == 3 and OverridesOne:NamedTwice.hi() == 1 and NeedsNamedTwice.hi() == "own")
+        assert(object:make() == 4 and NeedsNamedTwice.make() == 1)
+        assert(OverridesOne.plan() == "static" and object:plan() == "object")
     end
 ]])
 
