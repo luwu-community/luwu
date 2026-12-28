@@ -213,6 +213,10 @@ uint32_t BytecodeBuilder::beginFunction(uint8_t numparams, bool isvararg)
     currentInlinedDumpScope = 0;
     inlinedDumpScopeChanges.clear();
 
+    inlineSites.clear();
+    inlineRanges.clear();
+    currentInlineSite = -1;
+
     return id;
 }
 
@@ -568,6 +572,13 @@ void BytecodeBuilder::undoEmit(LuauOpcode op)
     // Remove the instruction
     insns.pop_back();
     lines.pop_back();
+
+    if (!inlineRanges.empty() && inlineRanges.back().first > insns.size())
+    {
+        int site = inlineRanges.back().second;
+        inlineRanges.pop_back();
+        startInlineRange(site);
+    }
 }
 
 unsigned BytecodeBuilder::lastInstruction()
@@ -691,6 +702,8 @@ void BytecodeBuilder::stubFunction(uint32_t fid)
     // Luwu try expressions: WIP bytecode has a count of protected ranges after the feedback slots
     if (getVersion() == LWBC_VERSION_WIP)
         writeVarInt(ss, 0);
+    if (getVersion() == LWBC_VERSION_WIP)
+        writeVarInt(ss, 0); // inline sites
 }
 
 void BytecodeBuilder::setFunctionTypeInfo(std::string value)
@@ -837,6 +850,39 @@ void BytecodeBuilder::addDebugRemark(const char* format, ...)
     debugRemarks.emplace_back(uint32_t(insns.size()), uint32_t(offset));
     dumpRemarks.emplace_back(debugLine, debugRemarkBuffer.c_str() + offset);
     debugRemarkScopes.push_back(currentInlinedDumpScope);
+}
+
+void BytecodeBuilder::setListsInlineSites()
+{
+    LUAU_ASSERT(functions.empty());
+    listsInlineSites = true;
+}
+
+void BytecodeBuilder::pushInlineSite(uint32_t fid, int callLine)
+{
+    inlineSites.push_back({fid, callLine, currentInlineSite});
+    currentInlineSite = int(inlineSites.size()) - 1;
+    startInlineRange(currentInlineSite);
+}
+
+void BytecodeBuilder::popInlineSite()
+{
+    LUAU_ASSERT(currentInlineSite != -1);
+    currentInlineSite = inlineSites[currentInlineSite].parent;
+    startInlineRange(currentInlineSite);
+}
+
+void BytecodeBuilder::startInlineRange(int site)
+{
+    uint32_t pc = uint32_t(insns.size());
+
+    // a range that got no instructions is replaced
+    while (!inlineRanges.empty() && inlineRanges.back().first >= pc)
+        inlineRanges.pop_back();
+
+    int previous = inlineRanges.empty() ? -1 : inlineRanges.back().second;
+    if (previous != site)
+        inlineRanges.emplace_back(pc, site);
 }
 
 void BytecodeBuilder::pushInlinedDumpScope(int firstLine, int lastLine)
@@ -1164,6 +1210,36 @@ void BytecodeBuilder::writeFunction(std::string& ss, uint32_t id, uint8_t flags,
     else
     {
         LUAU_ASSERT(tryRanges.empty());
+    }
+
+    writeInlineSites(ss);
+}
+
+void BytecodeBuilder::writeInlineSites(std::string& ss) const
+{
+    if (getVersion() != LWBC_VERSION_WIP)
+    {
+        LUAU_ASSERT(inlineSites.empty());
+        return;
+    }
+
+    writeVarInt(ss, inlineSites.size());
+    if (inlineSites.empty())
+        return;
+
+    // parents and range sites can be -1 and are written plus one because writeVarInt takes unsigned values
+    for (const InlineSite& site : inlineSites)
+    {
+        writeVarInt(ss, site.function);
+        writeVarInt(ss, site.callLine);
+        writeVarInt(ss, site.parent + 1);
+    }
+
+    writeVarInt(ss, inlineRanges.size());
+    for (const std::pair<uint32_t, int>& range : inlineRanges)
+    {
+        writeVarInt(ss, range.first);
+        writeVarInt(ss, range.second + 1);
     }
 }
 
@@ -1592,6 +1668,10 @@ std::vector<uint32_t> BytecodeBuilder::expandJumps(bool& hasLongJumpError)
     for (uint32_t& pc : fbSlots)
         pc = remap[pc];
 
+    // the last range can start after the last instruction
+    for (std::pair<uint32_t, int>& range : inlineRanges)
+        range.first = range.first < remap.size() ? remap[range.first] : uint32_t(insns.size());
+
     // Luwu pretty bytecode dumps: a scope can start or end after the last instruction
     for (std::pair<uint32_t, uint32_t>& change : inlinedDumpScopeChanges)
         change.first = change.first < remap.size() ? remap[change.first] : uint32_t(insns.size());
@@ -1617,8 +1697,12 @@ std::string BytecodeBuilder::getError(const std::string& message)
     return result;
 }
 
-uint8_t BytecodeBuilder::getVersion()
+uint8_t BytecodeBuilder::getVersion() const
 {
+    // Luwu: only WIP bytecode lists inlined calls
+    if (listsInlineSites)
+        return LWBC_VERSION_WIP;
+
     // Luwu Classes (rfcs/classes) and Luwu try expressions: work-in-progress formats
     if (FFlag::LuwuClasses || FFlag::DebugLuwuTryExpressions)
         return LWBC_VERSION_WIP;
@@ -1707,6 +1791,8 @@ void BytecodeBuilder::validateInstructions() const
         {
         case LOP_LOADNIL:
             VREG(LUAU_INSN_A(insn));
+            if (int name = getFoldedName(insn).constant; name >= 0)
+                VCONST(name, String);
             break;
 
         case LOP_LOADB:
@@ -2146,9 +2232,9 @@ void BytecodeBuilder::validateInstructions() const
             break;
 
         case LOP_WRAPRESULT:
-            // the register after A holds the `Err` object: ERR reads it and RERAISE writes it
+            // every form but OK uses the register after A
             LUAU_ASSERT(LUAU_INSN_B(insn) <= LBC_WRAPRESULT_RERAISE);
-            VREG(LUAU_INSN_A(insn) + (LUAU_INSN_B(insn) == LBC_WRAPRESULT_ERR || LUAU_INSN_B(insn) == LBC_WRAPRESULT_RERAISE ? 1 : 0));
+            VREG(LUAU_INSN_A(insn) + (LUAU_INSN_B(insn) == LBC_WRAPRESULT_OK ? 0 : 1));
             break;
 
         case LOP_RESULTGET:
@@ -2526,7 +2612,14 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
     switch (LUAU_INSN_OP(insn))
     {
     case LOP_LOADNIL:
-        formatAppend(result, "LOADNIL R%d\n", LUAU_INSN_A(insn));
+        formatAppend(result, "LOADNIL R%d", LUAU_INSN_A(insn));
+        if (int name = getFoldedName(insn).constant; name >= 0)
+        {
+            formatAppend(result, " [");
+            dumpConstant(result, name, false);
+            result.append("]");
+        }
+        result.append("\n");
         break;
 
     case LOP_LOADB:
@@ -3065,7 +3158,7 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
 
     case LOP_WRAPRESULT:
     {
-        static const char* const kForms[] = {"OK", "ERR", "TAKEFAILURE", "TAKEANY", "RERAISE"};
+        static const char* const kForms[] = {"OK", "ERR", "TAKEFAILURE", "TAKETESTED", "RERAISE"};
         LUAU_ASSERT(LUAU_INSN_B(insn) <= LBC_WRAPRESULT_RERAISE);
         formatAppend(result, "WRAPRESULT R%d %s\n", LUAU_INSN_A(insn), kForms[LUAU_INSN_B(insn)]);
         break;
