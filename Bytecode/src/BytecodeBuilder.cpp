@@ -1702,6 +1702,8 @@ void BytecodeBuilder::validateInstructions() const
         {
         case LOP_LOADNIL:
             VREG(LUAU_INSN_A(insn));
+            if (int name = getFoldedName(insn).constant; name >= 0)
+                VCONST(name, String);
             break;
 
         case LOP_LOADB:
@@ -2141,9 +2143,9 @@ void BytecodeBuilder::validateInstructions() const
             break;
 
         case LOP_WRAPRESULT:
-            // the register after A holds the `Err` object: ERR reads it and RERAISE writes it
+            // every form but OK uses the register after A
             LUAU_ASSERT(LUAU_INSN_B(insn) <= LBC_WRAPRESULT_RERAISE);
-            VREG(LUAU_INSN_A(insn) + (LUAU_INSN_B(insn) == LBC_WRAPRESULT_ERR || LUAU_INSN_B(insn) == LBC_WRAPRESULT_RERAISE ? 1 : 0));
+            VREG(LUAU_INSN_A(insn) + (LUAU_INSN_B(insn) == LBC_WRAPRESULT_OK ? 0 : 1));
             break;
 
         case LOP_RESULTGET:
@@ -2516,7 +2518,14 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
     switch (LUAU_INSN_OP(insn))
     {
     case LOP_LOADNIL:
-        formatAppend(result, "LOADNIL R%d\n", LUAU_INSN_A(insn));
+        formatAppend(result, "LOADNIL R%d", LUAU_INSN_A(insn));
+        if (int name = getFoldedName(insn).constant; name >= 0)
+        {
+            formatAppend(result, " [");
+            dumpConstant(result, name, false);
+            result.append("]");
+        }
+        result.append("\n");
         break;
 
     case LOP_LOADB:
@@ -3055,7 +3064,7 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
 
     case LOP_WRAPRESULT:
     {
-        static const char* const kForms[] = {"OK", "ERR", "TAKEFAILURE", "TAKEANY", "RERAISE"};
+        static const char* const kForms[] = {"OK", "ERR", "TAKEFAILURE", "TAKETESTED", "RERAISE"};
         LUAU_ASSERT(LUAU_INSN_B(insn) <= LBC_WRAPRESULT_RERAISE);
         formatAppend(result, "WRAPRESULT R%d %s\n", LUAU_INSN_A(insn), kForms[LUAU_INSN_B(insn)]);
         break;

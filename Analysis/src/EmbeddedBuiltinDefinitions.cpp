@@ -693,12 +693,12 @@ declare trait Error
         public static function with<U>(context: Error.Context<U>, kind: "other" | "type" | "member" | "library", message: string): Error.Runtime
     end
 
-    variant class NotIndexable(public const name: string?, public const kind: ("local" | "global" | "field" | "upvalue" | "method")?, public const indexed: unknown, public const index: unknown)
+    variant class NotIndexable(public const name: string?, public const kind: ("local" | "global" | "field" | "upvalue" | "method" | "result")?, public const indexed: unknown, public const index: unknown)
         public const context: Error.Context<unknown>?
         public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.NotIndexable
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, name: string?, kind: ("local" | "global" | "field" | "upvalue" | "method")?, indexed: unknown, index: unknown): Error.NotIndexable
+        public static function with<U>(context: Error.Context<U>, name: string?, kind: ("local" | "global" | "field" | "upvalue" | "method" | "result")?, indexed: unknown, index: unknown): Error.NotIndexable
     end
 
     variant class InvalidKey(public const indexed: unknown, public const key: unknown)
@@ -709,12 +709,12 @@ declare trait Error
         public static function with<U>(context: Error.Context<U>, indexed: unknown, key: unknown): Error.InvalidKey
     end
 
-    variant class NotCallable(public const name: string?, public const kind: ("local" | "global" | "field" | "upvalue" | "method")?, public const called: unknown)
+    variant class NotCallable(public const name: string?, public const kind: ("local" | "global" | "field" | "upvalue" | "method" | "result")?, public const called: unknown)
         public const context: Error.Context<unknown>?
         public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.NotCallable
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, name: string?, kind: ("local" | "global" | "field" | "upvalue" | "method")?, called: unknown): Error.NotCallable
+        public static function with<U>(context: Error.Context<U>, name: string?, kind: ("local" | "global" | "field" | "upvalue" | "method" | "result")?, called: unknown): Error.NotCallable
     end
 
     variant class InvalidOperation(public const operator: string, public const left: unknown, public const right: unknown)
@@ -954,7 +954,6 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     }
     result += tableSrc;
 
-    result += kBuiltinDefinitionDebugSrc;
     result += kBuiltinDefinitionUtf8Src;
     result += kBuiltinDefinitionBufferSrcCore;
     if (FFlag::LuauIntegerType2 && FFlag::LuauIntegerLibrary)
@@ -981,6 +980,16 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
 
     if (resultLibraryEnabled())
         result += kBuiltinDefinitionResultSrc;
+
+    // Luwu try expressions: it's declared after `Result`. `Ok` has the first result of the function, and nil when it returns nothing
+    std::string debugSrc = kBuiltinDefinitionDebugSrc;
+    if (resultLibraryEnabled())
+        debugSrc.insert(
+            debugSrc.rfind("}"),
+            "    rescue: (<T, A...>(f: (A...) -> (T, ...unknown), A...) -> Result<T, unknown>)\n"
+            "        & (<A...>(f: (A...) -> (), A...) -> Result<nil, unknown>),\n"
+        );
+    result += debugSrc;
 
     return result;
 }

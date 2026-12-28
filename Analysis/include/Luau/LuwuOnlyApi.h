@@ -22,6 +22,8 @@ inline bool isLuwuOnlyMember(std::string_view library, std::string_view member)
     // Luwu try expressions
     if (library == "types")
         return member == "raises";
+    if (library == "debug")
+        return member == "rescue";
     return false;
 }
 

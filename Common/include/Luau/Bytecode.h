@@ -99,6 +99,7 @@ enum LuauOpcode
 
     // LOADNIL: sets register to nil
     // A: target register
+    // D: the folded variable that errors about indexing or calling the nil name (see getFoldedName), 0 for none
     LOP_LOADNIL,
 
     // LOADB: sets register to boolean and jumps to a given short offset (used to compile comparison results into a boolean)
@@ -607,7 +608,8 @@ enum LuauOpcode
     // and its protected range's handler starts with the `Err` form: when the VM resumes there, it has put the caught
     // error in A and the `Err` holding it in A + 1, or nil there when the range doesn't need the `Err`.
     // A: register holding the value, and receiving the result
-    // The other forms are for the arms after a `try`. They read its result in A. LBC_WRAPRESULT_RERAISE also writes A + 1.
+    // The other forms are for the arms after a `try`. They read its result in A. The two TAKE forms read the arm's source text in
+    // A + 1. LBC_WRAPRESULT_RERAISE also writes A + 1.
     // B: LuauWrapResultForm
     LOP_WRAPRESULT,
 
@@ -694,10 +696,11 @@ enum LuauWrapResultForm
     LBC_WRAPRESULT_ERR = 1,
     // Whether an arm whose pattern doesn't test the error takes it, as a boolean: only a failure. An error that implements
     // `Error.Uncatchable` never is one. An `Ok` gives `true` because it has no error.
+    // A + 1 has the source text of the arm as a string, for the traceback of a bug that the arm skips.
     LBC_WRAPRESULT_TAKEFAILURE = 2,
-    // The same for an arm that tests the error, once the error passed the test: `true` for any error. An error that
-    // implements `Error.Uncatchable` is raised again instead.
-    LBC_WRAPRESULT_TAKEANY = 3,
+    // The same for an arm that tests the error, once the error passed the test. An error that implements
+    // `Error.Uncatchable` is raised again instead.
+    LBC_WRAPRESULT_TAKETESTED = 3,
     // No arm took the result. For an `Err` this lays out the call that raises the error again: `Err.raise` in A and the
     // `Err` in A + 1. For an `Ok` it puts `false` in A.
     LBC_WRAPRESULT_RERAISE = 4,

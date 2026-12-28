@@ -3,6 +3,7 @@
 
 #include "Luau/Ast.h"
 #include "Luau/BytecodeBuilder.h"
+#include "Luau/BytecodeUtils.h"
 #include "Luau/CollectionMethods.h"
 #include "Luau/Common.h"
 #include "Luau/Parser.h"
@@ -4929,6 +4930,7 @@ struct Compiler
                 selfreg = regs;
 
                 compileExprTempTop(fi->expr, selfreg);
+                nameFoldedReceiver(fi->expr);
             }
 
             // Luwu Traits (rfcs/classes/traits.md): the trait of `obj:Trait:name(...)` goes in the function's register
@@ -4940,6 +4942,7 @@ struct Compiler
         else if (bfid < 0)
         {
             compileExprTempTop(expr->func, regs);
+            nameFoldedReceiver(expr->func);
         }
 
         bool multCall = false;
@@ -8468,9 +8471,12 @@ struct Compiler
         if (int localReg = getExprLocalReg(expr->expr); localReg >= 0) // Locals can be indexed directly
             reg = uint8_t(localReg);
         else if (targetTemp) // If target is a temp register, we can compute the result directly into it
+        {
             reg = compileExprAutoTemp(expr->expr, target);
+            nameFoldedReceiver(expr->expr);
+        }
         else
-            reg = compileExprAuto(expr->expr, rs);
+            reg = compileReceiver(expr->expr, rs);
 
         setDebugLine(expr->indexLocation);
 
@@ -8504,7 +8510,7 @@ struct Compiler
         {
             uint8_t i = uint8_t(int(cv.valueNumber) - 1);
 
-            uint8_t rt = compileExprAuto(expr->expr, rs);
+            uint8_t rt = compileReceiver(expr->expr, rs);
 
             setDebugLine(expr->index);
 
@@ -8519,7 +8525,7 @@ struct Compiler
             if (cid < 0)
                 CompileError::raise(expr->location, "Exceeded constant limit; simplify the code to compile");
 
-            uint8_t rt = compileExprAuto(expr->expr, rs);
+            uint8_t rt = compileReceiver(expr->expr, rs);
 
             setDebugLine(expr->index);
 
@@ -8530,7 +8536,7 @@ struct Compiler
         }
         else if (AstExprCall* key = bundleKeyLiteral(expr->index))
         {
-            uint8_t rt = compileExprAuto(expr->expr, rs);
+            uint8_t rt = compileReceiver(expr->expr, rs);
             uint8_t values = compileBundleKeyValues(key);
 
             setDebugLine(expr->index);
@@ -8541,7 +8547,7 @@ struct Compiler
         }
         else
         {
-            uint8_t rt = compileExprAuto(expr->expr, rs);
+            uint8_t rt = compileReceiver(expr->expr, rs);
             uint8_t ri = compileExprAuto(expr->index, rs);
 
             bytecode.emitABC(LOP_GETTABLE, target, rt, ri);
@@ -8903,6 +8909,41 @@ struct Compiler
         return compileExprAutoTemp(node, reg);
     }
 
+    // Luwu structured runtime errors: `object` was just compiled to be indexed or called. When it's a variable folded into
+    // nil, its LOADNIL gets the variable's name for the error.
+    void nameFoldedReceiver(AstExpr* object)
+    {
+        AstExprLocal* local = getExprLocal(object);
+        // the parser puts the names of hidden locals in parentheses
+        if (!local || local->local->name.value[0] == '(' || options.debugLevel < 1)
+            return;
+
+        const Constant* constant = constants.find(object);
+        if (!constant || constant->type != Constant::Type_Nil)
+            return;
+
+        unsigned insn = bytecode.lastInstruction();
+        LUAU_ASSERT(LUAU_INSN_OP(insn) == LOP_LOADNIL);
+
+        int32_t name = bytecode.addConstantString(sref(local->local->name));
+        if (name < 0)
+            return;
+
+        bytecode.undoEmit(LOP_LOADNIL);
+        bytecode.emitAD(LOP_LOADNIL, LUAU_INSN_A(insn), encodeFoldedName(name, local->upvalue));
+    }
+
+    // The register of a value that the next instructions index
+    uint8_t compileReceiver(AstExpr* object, RegScope& rs)
+    {
+        if (int reg = getExprLocalReg(object); reg >= 0)
+            return uint8_t(reg);
+
+        uint8_t reg = compileExprAuto(object, rs);
+        nameFoldedReceiver(object);
+        return reg;
+    }
+
     void compileExprSide(AstExpr* node)
     {
         // Optimization: some expressions never carry side effects so we don't need to emit any code
@@ -9148,7 +9189,7 @@ struct Compiler
             // Luwu Traits (rfcs/classes/traits.md): a primary constructor storing a per-object scoped value. Its prologue's
             // CHECKSELFCLASS proved `self` is an object of the class, whose own slots are where the compiler put them.
             LValue result = {LValue::Kind_IndexName};
-            result.reg = compileExprAuto(expr->expr, rs);
+            result.reg = compileReceiver(expr->expr, rs);
             result.name = sref(expr->index);
             result.location = node->location;
             result.objectMember = int(scopedValueTargets[expr]);
@@ -9158,7 +9199,7 @@ struct Compiler
         else if (AstExprIndexName* expr = node->as<AstExprIndexName>(); expr && expr->qualifiedTrait)
         {
             LValue result = {LValue::Kind_Qualified};
-            result.reg = compileExprAuto(expr->expr, rs);
+            result.reg = compileReceiver(expr->expr, rs);
             result.index = expr->selfQualified ? result.reg : compileExprAuto(expr->qualifiedTrait, rs);
             result.name = sref(expr->index);
             result.location = node->location;
@@ -9168,7 +9209,7 @@ struct Compiler
         else if (AstExprIndexName* expr = node->as<AstExprIndexName>())
         {
             LValue result = {LValue::Kind_IndexName};
-            result.reg = compileExprAuto(expr->expr, rs);
+            result.reg = compileReceiver(expr->expr, rs);
             result.name = sref(expr->index);
             result.location = node->location;
             result.objectMember = provenSelfMemberOffset(expr->expr, expr->index, /* forWrite= */ true);
@@ -9177,7 +9218,7 @@ struct Compiler
         }
         else if (AstExprIndexExpr* expr = node->as<AstExprIndexExpr>())
         {
-            uint8_t reg = compileExprAuto(expr->expr, rs);
+            uint8_t reg = compileReceiver(expr->expr, rs);
 
             return compileLValueIndex(reg, expr->index, rs);
         }

@@ -305,6 +305,7 @@ static int luaB_pcally(lua_State* L)
 {
     luaL_checkany(L, 1);
 
+    luaE_setcatcher(L->ci, LUWU_CATCHER_PCALL);
     return luaL_pcallyieldable(L, lua_gettop(L) - 1, LUA_MULTRET, 0);
 }
 
@@ -337,6 +338,7 @@ static int luaB_xpcally(lua_State* L)
     lua_replace(L, 2);
     // at this point the stack looks like err, f, args
 
+    luaE_setcatcher(L->ci, LUWU_CATCHER_XPCALL);
     return luaL_pcallyieldable(L, lua_gettop(L) - 2, LUA_MULTRET, 1);
 }
 

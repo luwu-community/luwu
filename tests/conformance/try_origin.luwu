@@ -20,6 +20,11 @@ const function mentions(text: string?, part: string): boolean
     return text ~= nil and string.find(text, part, 1, true) ~= nil
 end
 
+--- How many times `text` has `part` in it.
+const function count(text: string, part: string): number
+    return #string.split(text, part) - 1
+end
+
 --- Raises a string, the way Luau libraries do.
 const function raise_string()
     error("dep broke")
@@ -123,10 +128,11 @@ do
     end
     const again = failure(try raise_again())
     assert(again.error == first.error and again.line == string_line and again.module == first.module)
-    assert(again.traceback == first.traceback and mentions(again.traceback, "raise_string"))
+    assert(string.find(again.traceback, first.traceback, 1, true) == 1 and mentions(first.traceback, "raise_string"))
+    assert(count(again.traceback, "raise_again") == 1)
 
     const third = failure(try again:raise())
-    assert(third.line == string_line and third.traceback == first.traceback)
+    assert(third.line == string_line and string.find(third.traceback, first.traceback, 1, true) == 1)
 
     const ok, message = pcall(raise_again)
     assert(not ok and message == first.error)

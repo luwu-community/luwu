@@ -473,7 +473,11 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
 
     char saved[4096];
     const LuauObject* err = NULL;
-    CallInfo* raising = NULL;
+    // Luwu try expressions: a coroutine that died keeps the frames that its error passed
+    TValue notes[LUWU_MAXTRYNOTES];
+    int numnotes = 0;
+    if (L1->status == LUA_ERRRUN && L1->top > L1->base)
+        numnotes = luaG_savepassedtries(L1, L1->ci, NULL, NULL, L1->top - 1, notes);
 
     lua_Debug ar;
     for (int i = level; lua_getinfo(L1, i, "sln", &ar); ++i)
@@ -483,13 +487,12 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
         if (again)
         {
             err = again;
-            raising = L1->ci - i;
-            luaL_addlstring(&buf, saved, luaG_firstraisetrace(err, saved, sizeof(saved), 0));
-            if (!luaR_raisedbytry(raising))
-                break;
+            numnotes = luaG_savelivenotes(L1, L1->ci - i, i, err, notes);
+            int start = luaG_firstaddedlevel(L1, i, err);
+            luaL_addlstring(&buf, saved, luaG_firstraisetrace(err, notes, numnotes, start, saved, sizeof(saved), 0));
+            // the frames after the saved ones are still on the stack
+            i = start - 1;
 
-            // the callers of the function that has the `try` aren't in the saved frames but are still on the stack
-            ++i;
             continue;
         }
 
@@ -517,11 +520,9 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
             luaL_addstring(&buf, ar.name);
         }
 
+        luaL_addlstring(&buf, saved, luaG_appendnotes(saved, sizeof(saved), 0, notes, numnotes, i));
         luaL_addchar(&buf, '\n');
     }
-
-    // Luwu try expressions: then each `try` that the error passed
-    luaL_addlstring(&buf, saved, luaG_passedtriestrace(L1, err, raising, saved, sizeof(saved), 0));
 
     luaL_pushresult(&buf);
 }

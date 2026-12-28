@@ -102,6 +102,9 @@ LUAI_FUNC int luaD_rawrunprotectedrecorded(lua_State* L, Pfunc f, void* ud);
 // the stack after a protected call failed with `status`: a recorded error becomes its message. Returns the status to
 // report.
 LUAI_FUNC int luaD_finisherror(lua_State* L, int status);
+// Luwu try expressions: makes the error that ended the coroutine remember its traceback, for when it's raised again after
+// coroutine.resume gave it to Luwu code
+LUAI_FUNC void luaD_savedeath(lua_State* co);
 // Luwu structured runtime errors: lua_resume for coroutine.wrap, which raises a coroutine's error again; a recorded error
 // stays recorded
 LUAI_FUNC int luaD_resumerecorded(lua_State* L, lua_State* from, int nargs);

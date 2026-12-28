@@ -220,8 +220,11 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
         visitor.defRange(vmRegOp(OP_C(inst)), 2 + function.intOp(OP_D(inst)));
         break;
     case IrCmd::FALLBACK_WRAPRESULT:
-        // the ERR form also reads the `Err` object
-        visitor.useRange(vmRegOp(OP_B(inst)), function.intOp(OP_C(inst)) == LBC_WRAPRESULT_ERR ? 2 : 1);
+        // the ERR form also reads the `Err` object, and the TAKE forms the arm's text
+        visitor.useRange(
+            vmRegOp(OP_B(inst)),
+            function.intOp(OP_C(inst)) == LBC_WRAPRESULT_OK || function.intOp(OP_C(inst)) == LBC_WRAPRESULT_RERAISE ? 1 : 2
+        );
         // the RERAISE form writes a function and its argument
         visitor.defRange(vmRegOp(OP_B(inst)), function.intOp(OP_C(inst)) == LBC_WRAPRESULT_RERAISE ? 2 : 1);
         break;

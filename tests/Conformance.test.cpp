@@ -5497,6 +5497,23 @@ TEST_CASE("TryExpressions")
             lua_setglobal(L, "resumeerror");
         }
     );
+    for (int level = 0; level <= 2; ++level)
+    {
+        CAPTURE(level);
+        luwu_CompileOptions copts = defaultOptions();
+        copts.optimizationLevel = level;
+        runConformance(
+            "debug_rescue.luwu",
+            [](lua_State* L)
+            {
+                lua_pushcfunction(L, resumeerror, "resumeerror");
+                lua_setglobal(L, "resumeerror");
+            },
+            nullptr,
+            nullptr,
+            &copts
+        );
+    }
     runConformance("try_variants.luwu", setcatchbugs);
     runConformance("try_inlined.luwu", setcatchbugs);
     runConformance("try_errors.luwu", setcatchbugs);
