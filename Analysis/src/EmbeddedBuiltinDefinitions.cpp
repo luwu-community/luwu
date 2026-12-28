@@ -647,6 +647,9 @@ declare trait Error
         class Misuse end
         -- A bug in the code that raises the error
         class Defect end
+        -- Something outside the program asked it to stop, like Ctrl+C. An arm of a `try` only catches one by the name of its
+        -- class, like `catch Error.Interrupt`.
+        class Interrupt end
     end
 
     -- An error that no arm of a `try` can catch. An arm that takes one raises it again with `why` at the end of its message.
@@ -660,6 +663,7 @@ declare trait Error
     @nodiscard public function failure(self): Self
     @nodiscard public function misuse(self): Self
     @nodiscard public function defect(self): Self
+    @nodiscard public function interrupt(self): Self
     public function raise(self, level: number?): never
 
     -- Where the error was first raised, or nil before that. Raising it again doesn't change either field. They're read as
@@ -930,6 +934,16 @@ declare trait Error
         @nodiscard public function message(self, text: string): Error.TimedOut
         public function __tostring(self): string
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.TimedOut
+    end
+
+    -- Raised to stop a program from outside, like when you press Ctrl+C in the REPL. `catch Error.Interrupt` and `pcall` catch
+    -- it, and `catch err` doesn't.
+    public variant class Interrupt(public const reason = string?)
+        public const context: Error.Context<unknown>?
+        public blame: Error.Blame
+        @nodiscard public function message(self, text: string): Error.Interrupt
+        public function __tostring(self): string
+        public static function with<U>(context: Error.Context<U>, reason: string?): Error.Interrupt
     end
 
 end

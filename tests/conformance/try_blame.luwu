@@ -1,5 +1,5 @@
 --!nocheck
--- Luwu try expressions: a `try` without arms catches failures. A misuse or a defect passes it, and the traceback says so.
+-- Luwu try expressions: a `try` without arms catches failures. Any other blame passes it, and the traceback says so.
 print("testing the errors that try catches")
 
 --- Whether `text` has `part` in it.
@@ -30,6 +30,7 @@ end
 
 const SKIPS_MISUSE = "(try skips misuse bugs by default)"
 const SKIPS_DEFECT = "(try skips bugs by default; this is a defect)"
+const SKIPS_INTERRUPT = "(try skips interrupts by default)"
 const ENTERED = "(try bypass: code entered an unreachable state)"
 
 --- An error class whose blame is an argument.
@@ -42,6 +43,7 @@ end
 const FAILURE = Error.NotFound("a").blame
 const MISUSE = Error.InvalidState("a").blame
 const DEFECT = Error.DivisionByZero().blame
+const INTERRUPT = Error.Interrupt().blame
 
 --- An error that no arm can catch.
 class Corrupted(what: string, blame: Error.Blame = FAILURE) implements Error, Error.Uncatchable("Restart the server")
@@ -90,6 +92,43 @@ do
     passes(function()
         string.rep(nil, 1)
     end)
+end
+
+-- interrupts
+do
+    const stop = Error.Interrupt("closing")
+    assert(passes(function()
+        error(stop)
+    end) == stop)
+    assert(passes(function()
+        stop:raise()
+    end) == stop)
+
+    -- the blame decides, whatever the class is
+    passes(function()
+        error(AppError("a", INTERRUPT))
+    end)
+    passes(function()
+        error(Error.NotFound("a"):interrupt())
+    end)
+    assert(failure(try error(Error.Interrupt():failure())).error ~= nil)
+end
+
+-- everything but `try` catches an interrupt and gives the error itself
+do
+    const stop = Error.Interrupt("closing")
+    const function interrupted()
+        error(stop)
+    end
+
+    const _, from_pcall = pcall(interrupted)
+    const _, from_xpcall = xpcall(interrupted, function(err)
+        return err
+    end)
+    const _, from_resume = coroutine.resume(coroutine.create(interrupted))
+    const _, from_rawpcall = rawpcall(interrupted)
+    assert(from_pcall == stop and from_xpcall == stop and from_resume == stop and from_rawpcall == stop)
+    assert(debug.rescue(interrupted):err() == stop)
 end
 
 -- an error can pass more than one `try`
@@ -180,7 +219,7 @@ const function trace_of(f: () -> ()): string
     return debug.traceback(co)
 end
 
--- the note says what kind of bug the `try` skipped
+-- the note says what kind of error the `try` skipped
 do
     const function skipped(f: () -> ()): string
         return trace_of(function()
@@ -199,6 +238,11 @@ do
     end)
     assert(count(indexed, SKIPS_DEFECT) == 1, indexed)
 
+    const stopped = skipped(function()
+        error(Error.Interrupt())
+    end)
+    assert(count(stopped, SKIPS_INTERRUPT) == 1 and count(stopped, "(try") == 1, stopped)
+
     const entered = skipped(function()
         unreachable("corrupted")
     end)
@@ -211,6 +255,7 @@ do
         ["failure"] = Error.NotFound,
         ["misuse bug"] = Error.InvalidState,
         ["defect"] = Error.OutOfRange,
+        ["interrupt"] = Error.Interrupt,
     }
     const catchers = {
         ["pcall"] = function(f: () -> ())
