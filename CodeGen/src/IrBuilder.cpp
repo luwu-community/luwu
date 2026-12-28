@@ -12,6 +12,8 @@
 
 #include <string.h>
 
+LUAU_FASTFLAG(DebugLuwuTags)
+
 namespace Luau
 {
 namespace CodeGen
@@ -842,6 +844,21 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
         );
         break;
 
+    case LOP_NEWTAG:
+        translateInstNewTag(*this, pc, i);
+        break;
+
+    case LOP_MAKETAG:
+        translateInstMakeTag(*this, pc, i);
+        break;
+
+    case LOP_DECLARETAG:
+    {
+        IrOp fielddefault = (LUAU_INSN_B(*pc) & LBC_DECLARETAG_DEFAULT) ? vmReg(LUAU_INSN_C(*pc)) : undef();
+        inst(IrCmd::FALLBACK_DECLARETAG, constUint(i), vmReg(LUAU_INSN_A(*pc)), fielddefault, constInt(LUAU_INSN_B(*pc)));
+        break;
+    }
+
     case LOP_GETQUALIFIED:
         inst(IrCmd::FALLBACK_GETQUALIFIED, constUint(i), vmReg(LUAU_INSN_A(*pc)), vmReg(LUAU_INSN_B(*pc)), vmReg(LUAU_INSN_C(*pc)));
         break;
@@ -941,6 +958,32 @@ void IrBuilder::beginBlock(IrOp block)
 void IrBuilder::loadAndCheckTag(IrOp loc, uint8_t tag, IrOp fallback)
 {
     inst(IrCmd::CHECK_TAG, inst(IrCmd::LOAD_TAG, loc), constTag(tag), fallback);
+}
+
+void IrBuilder::jumpIfTagValue(IrOp valueTag, IrOp value, IrOp classLoc, IrOp matched, IrOp unmatched, int pcpos)
+{
+    if (!FFlag::DebugLuwuTags)
+        return;
+
+    IrOp tagValue = block(IrBlockKind::Internal);
+    IrOp notPlainTag = block(IrBlockKind::Internal);
+    IrOp notTag = block(IrBlockKind::Internal);
+    IrOp otherClass = fallbackBlock(pcpos);
+
+    inst(IrCmd::JUMP_EQ_TAG, valueTag, constTag(LUA_TTAG), tagValue, notPlainTag);
+    beginBlock(notPlainTag);
+    inst(IrCmd::JUMP_EQ_TAG, valueTag, constTag(LUA_TGCTAG), tagValue, notTag);
+
+    // A constructor's id is never a class value's: its hidden class isn't given to code (luaY_declaration)
+    beginBlock(tagValue);
+    IrOp extra = inst(IrCmd::LOAD_EXTRA, value);
+    inst(IrCmd::CHECK_TAG_CLASS, extra, inst(IrCmd::LOAD_POINTER, classLoc), otherClass);
+    inst(IrCmd::JUMP, matched);
+
+    beginBlock(otherClass);
+    inst(IrCmd::JUMP, unmatched);
+
+    beginBlock(notTag);
 }
 
 void IrBuilder::checkSafeEnv(int pcpos)
