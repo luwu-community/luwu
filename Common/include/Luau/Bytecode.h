@@ -80,6 +80,7 @@
 //   a varint count, then for each range the varints start pc, end pc (exclusive), and handler pc, a byte for the target
 //   register, and a byte of LuauTryRangeFlags.
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
+//   Luwu Destructuring: GETPOSITIONAL, GLOBDESTRUCTURE, and LBC_CLASSMEMBER_POSITIONAL with its position in LBC_CONSTANT_CLASS_SHAPE.
 //   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK are the method builtins of `Vec` and `VecDeque`.
 //   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
 //   Luwu Enums (rfcs/nested-declarations.md): the ENUM, SEALED, and VARIANT shape flags.
