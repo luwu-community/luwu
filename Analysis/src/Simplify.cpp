@@ -69,6 +69,8 @@ struct TypeSimplifier
     std::optional<TypeId> intersectOne(TypeId target, TypeId discriminant) const;
 
     std::optional<TypeId> subtractOne(TypeId target, TypeId discriminant) const;
+    std::optional<TypeId> subtractFromEnum(TypeId target, TypeId discriminant, Relation relation) const;
+    TypeId variantInEnum(TypeId target, TypeId discriminant) const;
 
     std::optional<Property> intersectProperty(const Property& target, const Property& discriminant, DenseHashSet<TypeId>& seen) const;
 
@@ -1795,8 +1797,35 @@ bool isSimpleDiscriminant(TypeId ty)
 
 } // namespace
 
+// Luwu Enums (rfcs/nested-declarations.md): a check for a variant of a generic enum names the variant without type
+// arguments. When `target` is an instantiation of the enum, gives the variant with the enum's arguments: `Ok<number>` for
+// `Ok` in a `Result<number, string>`. Gives any other `discriminant` back.
+TypeId TypeSimplifier::variantInEnum(TypeId target, TypeId discriminant) const
+{
+    const ExternType* enumType = get<ExternType>(follow(target));
+    const ExternType* variant = get<ExternType>(follow(discriminant));
+    if (!enumType || !enumType->genericTemplate || !variant || !variant->isGenericTemplate())
+        return discriminant;
+
+    for (TypeId candidate : enumVariants(arena, target))
+    {
+        const ExternType* candidateType = get<ExternType>(follow(candidate));
+        if (candidateType && candidateType->genericTemplate && follow(*candidateType->genericTemplate) == follow(discriminant))
+            return candidate;
+
+        // a variant of an enum that is a variant itself
+        TypeId inner = variantInEnum(candidate, discriminant);
+        if (inner != discriminant)
+            return inner;
+    }
+
+    return discriminant;
+}
+
 std::optional<TypeId> TypeSimplifier::intersectOne(TypeId target, TypeId discriminant) const
 {
+    discriminant = variantInEnum(target, discriminant);
+
     switch (relate(target, discriminant))
     {
     case Relation::Disjoint: // No A is a B or vice versa
@@ -1821,7 +1850,10 @@ std::optional<TypeId> TypeSimplifier::subtractOne(TypeId target, TypeId discrimi
     if (auto nt = get<NegationType>(discriminant))
         return intersectOne(target, nt->ty);
 
-    switch (relate(target, discriminant))
+    discriminant = variantInEnum(target, discriminant);
+
+    Relation relation = relate(target, discriminant);
+    switch (relation)
     {
     case Relation::Disjoint: // A v B is empty => A - B is equivalent to A
         return target;
@@ -1831,8 +1863,29 @@ std::optional<TypeId> TypeSimplifier::subtractOne(TypeId target, TypeId discrimi
     case Relation::Superset:
     case Relation::Intersects:
     default:
-        return std::nullopt;
+        return subtractFromEnum(target, discriminant, relation);
     }
+}
+
+// Luwu Enums (rfcs/nested-declarations.md): an enum without some of its objects is the union of what's left of each variant.
+// `Shape & ~Circle` is `Square | Triangle`. Gives nullopt when `target` isn't an enum or no variant is ruled out.
+std::optional<TypeId> TypeSimplifier::subtractFromEnum(TypeId target, TypeId discriminant, Relation relation) const
+{
+    const std::vector<TypeId> variants = enumVariants(arena, target);
+    if (variants.empty())
+        return std::nullopt;
+
+    // A subtype of the enum is a variant or implements a variant trait. The enum is split even when that trait stays.
+    bool narrows = relation == Relation::Superset;
+    UnionBuilder rest{arena, builtinTypes};
+    for (TypeId variant : variants)
+    {
+        std::optional<TypeId> left = subtractOne(variant, discriminant);
+        narrows |= left && is<NeverType>(follow(*left));
+        rest.add(left ? *left : arena->addType(IntersectionType{{variant, mkNegation(discriminant)}}));
+    }
+
+    return narrows ? std::optional<TypeId>{rest.build()} : std::nullopt;
 }
 
 std::optional<Property> TypeSimplifier::intersectProperty(const Property& target, const Property& discriminant, DenseHashSet<TypeId>& seen) const
