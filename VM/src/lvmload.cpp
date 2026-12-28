@@ -1255,6 +1255,8 @@ static int loadsafe(
                         LUAU_ASSERT(range.site < int(sitecount));
                     }
                 }
+
+                L->global->hasinlinedcode = true;
             }
         }
 
