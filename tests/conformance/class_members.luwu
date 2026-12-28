@@ -354,6 +354,28 @@ assert(named(Error, "associated") == "Context Blame")
 assert(class.member(Error, "NotFound"):is("public", "own", "const", "field", "nested", "variant"))
 assert(named(Error.Blame, "variant") ~= "" and named(Error.Blame, "associated") == "")
 
+--- class.members lists the current value of a field that can be reassigned
+class Reassigned
+    static count: number = 1
+    static const limit: number = 10
+end
+
+--- The value `class.members` lists for `Reassigned.count`
+local function listedcount()
+    -- allow(loop-when): loops with `when` are on another branch
+    for _, member in class.members(Reassigned) do
+        if member.name == "count" then
+            return member.value
+        end
+    end
+    error("count isn't listed")
+end
+
+assert(listedcount() == Some(1))
+Reassigned.count = 5
+assert(listedcount() == Some(5))
+assert(table.isfrozen(class.members(Reassigned)))
+
 --- A field on the class value that can be reassigned gives a member with its current value each time
 class Counter
     public static count = 0
