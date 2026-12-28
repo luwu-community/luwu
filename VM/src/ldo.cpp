@@ -1088,8 +1088,8 @@ static bool catchintry(lua_State* L, const TryRun& run, int status)
 
 // Resumes a suspended coroutine frame at the handler of the innermost range around the error, when that frame is above
 // the handler resume_findhandler found. After a resume, only the coroutine's top run is on the C stack. The frames below
-// it continue from resume_continue, so no catch in luaD_executetry reaches them. The frames of runs whose catch
-// rethrew have no range that catches the error. Searching them again finds nothing.
+// it continue from resume_continue, where no catch in luaD_executetry can see their errors. The frames of runs whose
+// catch rethrew have no range that catches the error. Searching them again finds nothing.
 static bool catchinsuspendedtry(lua_State* L, int status, CallInfo* handler, int nCcalls)
 {
     if (status != LUA_ERRRUN)

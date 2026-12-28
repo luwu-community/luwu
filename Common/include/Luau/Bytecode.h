@@ -80,9 +80,9 @@
 //   LuauTryRangeFlags.
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
 //   Luwu Destructuring: GETPOSITIONAL, GLOBDESTRUCTURE, and LBC_CLASSMEMBER_POSITIONAL with its position in LBC_CONSTANT_CLASS_SHAPE.
-//   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK, the `Vec` and `VecDeque` method builtins.
+//   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK are the method builtins of `Vec` and `VecDeque`.
 //   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
-//   Luwu Enums (rfcs/nested-declarations.md): the ENUM, SEALED and VARIANT shape flags.
+//   Luwu Enums (rfcs/nested-declarations.md): the ENUM, SEALED, and VARIANT shape flags.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
