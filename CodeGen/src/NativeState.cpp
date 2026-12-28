@@ -90,6 +90,7 @@ void initFunctions(NativeContext& context)
     context.libm_tanh = tanh;
 
     context.forgLoopTableIter = forgLoopTableIter;
+    context.barrierTag = barrierTag;
     context.forgLoopNodeIter = forgLoopNodeIter;
     context.forgLoopNonTableFallback = forgLoopNonTableFallback;
     context.forgLoopNonTableFallback_DEPRECATED = forgLoopNonTableFallback_DEPRECATED;
@@ -114,6 +115,7 @@ void initFunctions(NativeContext& context)
     context.executeNEWCLASSMEMBER = executeNEWCLASSMEMBER;
     context.executeINITTRAITS = executeINITTRAITS;
     context.executePRESIZETABLE = executePRESIZETABLE;
+    context.executeDECLARETAG = executeDECLARETAG;
     context.executeGETQUALIFIED = executeGETQUALIFIED;
     context.executeGETPOSITIONAL = executeGETPOSITIONAL;
     context.executeTABLEBUNDLE = executeTABLEBUNDLE;
