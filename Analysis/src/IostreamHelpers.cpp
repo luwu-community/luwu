@@ -257,6 +257,11 @@ static void errorToString(std::ostream& stream, const T& err)
         stream << "ClassTypeofSpelling { className = " << err.className << ", written = " << err.written << " }";
     else if constexpr (std::is_same_v<T, ScopedFieldPlacement>)
         stream << "ScopedFieldPlacement { member = " << err.traitName << "." << err.field << ", className = " << err.className << " }";
+    else if constexpr (std::is_same_v<T, MetamethodMissingSelf>)
+        stream << "MetamethodMissingSelf { metamethod = " << err.metamethod << ", parameter = " << err.parameter << " }";
+    else if constexpr (std::is_same_v<T, ImpossiblePattern>)
+        stream << "ImpossiblePattern { value = " << err.value << ", className = " << err.className
+               << ", valueType = " << toString(err.valueType) << " }";
     else if constexpr (std::is_same_v<T, ExpandingTraitEntry>)
         stream << "ExpandingTraitEntry { name = " << err.name << ", entry = " << err.entry << ", param = " << err.param << " }";
     else if constexpr (std::is_same_v<T, UnlistedNeededTrait>)
