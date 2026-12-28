@@ -21,6 +21,7 @@ LUAU_FASTINT(LuauTypeInferTypePackLoopLimit)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuauImproveUniqueTableWidthSubtyping)
 
 TEST_SUITE_BEGIN("ProvisionalTests");
@@ -900,7 +901,12 @@ TEST_CASE_FIXTURE(Fixture, "expected_type_should_be_a_helpful_deduction_guide_fo
         local x: Ref<number?> = useRef(nil)
     )");
 
-    if (!FFlag::DebugLuauForceOldSolver)
+    if (FFlag::LuwuGenericNominals)
+    {
+        // The expected type chooses `T`, so the call returns `Ref<number?>`
+        LUAU_REQUIRE_NO_ERRORS(result);
+    }
+    else if (!FFlag::DebugLuauForceOldSolver)
     {
         // This bug is fixed in the new solver.
         LUAU_REQUIRE_ERROR_COUNT(1, result);
