@@ -498,12 +498,7 @@ public:
     }
     AstType* operator()(const NegationType& ntv)
     {
-        AstArray<AstTypeOrPack> params;
-        params.size = 1;
-        params.data = static_cast<AstTypeOrPack*>(allocator->allocate(sizeof(AstTypeOrPack)));
-        params.data[0] = AstTypeOrPack{Luau::visit(*this, ntv.ty->ty), nullptr};
-
-        return allocator->alloc<AstTypeReference>(Location(), std::nullopt, AstName("negate"), std::nullopt, Location(), true, params);
+        return allocator->alloc<AstTypeNegation>(Location(), Luau::visit(*this, ntv.ty->ty));
     }
     AstType* operator()(const TypeFunctionInstanceType& tfit)
     {

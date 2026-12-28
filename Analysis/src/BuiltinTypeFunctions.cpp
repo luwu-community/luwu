@@ -2721,6 +2721,156 @@ TypeFunctionReductionResult<TypeId> unlessneverTypeFunction(
     return {refined, Reduction::MaybeOk, {}, {}};
 }
 
+// The types that make up `ty` through unions, intersections, and negations, `ty` included.
+static std::vector<TypeId> collectNegatedParts(TypeId ty)
+{
+    // This walk doesn't recurse because a script can nest unions as deep as it likes
+    std::vector<TypeId> parts;
+    std::vector<TypeId> queue{ty};
+    DenseHashSet<TypeId> seen{nullptr};
+
+    while (!queue.empty())
+    {
+        TypeId current = follow(queue.back());
+        queue.pop_back();
+
+        if (seen.contains(current))
+            continue;
+        seen.insert(current);
+        parts.push_back(current);
+
+        if (auto u = get<UnionType>(current))
+            queue.insert(queue.end(), begin(u), end(u));
+        else if (auto i = get<IntersectionType>(current))
+            queue.insert(queue.end(), begin(i), end(i));
+        else if (auto n = get<NegationType>(current))
+            queue.push_back(n->ty);
+    }
+
+    return parts;
+}
+
+static bool isNonNegatable(TypeId ty)
+{
+    return is<TableType, MetatableType, FunctionType>(ty);
+}
+
+std::optional<TypeId> findNonNegatableType(TypeId ty)
+{
+    for (TypeId part : collectNegatedParts(ty))
+    {
+        if (isNonNegatable(part))
+            return part;
+    }
+
+    return std::nullopt;
+}
+
+// The `T` of an unreduced `~T`
+static std::optional<TypeId> getNegatedType(TypeId ty)
+{
+    const TypeFunctionInstanceType* instance = get<TypeFunctionInstanceType>(follow(ty));
+    if (instance && instance->function->name == "negate" && instance->typeArguments.size() == 1)
+        return follow(instance->typeArguments[0]);
+    return std::nullopt;
+}
+
+bool isInvalidNegation(TypeId ty)
+{
+    std::optional<TypeId> negated = getNegatedType(ty);
+    return negated && (findNonNegatableType(*negated) || negatesItself(ty));
+}
+
+bool negatesItself(TypeId ty)
+{
+    ty = follow(ty);
+    std::optional<TypeId> negated = getNegatedType(ty);
+    if (!negated)
+        return false;
+
+    std::vector<TypeId> queue{*negated};
+    DenseHashSet<TypeId> seen{nullptr};
+
+    while (!queue.empty())
+    {
+        TypeId current = queue.back();
+        queue.pop_back();
+
+        for (TypeId part : collectNegatedParts(current))
+        {
+            if (part == ty)
+                return true;
+            if (seen.contains(part))
+                continue;
+            seen.insert(part);
+
+            if (std::optional<TypeId> inner = getNegatedType(part))
+                queue.push_back(*inner);
+        }
+    }
+
+    return false;
+}
+
+std::optional<TypeId> findNegatedGeneric(TypeId ty, const std::vector<GenericTypeDefinition>& allowed)
+{
+    for (TypeId part : collectNegatedParts(ty))
+    {
+        auto isPart = [part](const GenericTypeDefinition& parameter)
+        {
+            return follow(parameter.ty) == part;
+        };
+
+        if (is<GenericType>(part) && std::none_of(allowed.begin(), allowed.end(), isPart))
+            return part;
+    }
+
+    return std::nullopt;
+}
+
+static TypeFunctionReductionResult<TypeId> negateTypeFunction(
+    TypeId instance,
+    const std::vector<TypeId>& typeParams,
+    const std::vector<TypePackId>& packParams,
+    NotNull<TypeFunctionContext> ctx
+)
+{
+    if (typeParams.size() != 1 || !packParams.empty())
+    {
+        ctx->ice->ice("negate type function: encountered a type function instance without the required argument structure");
+        LUAU_ASSERT(false);
+    }
+
+    TypeId ty = follow(typeParams.at(0));
+
+    // `type T = ~T` has no answer
+    if (negatesItself(instance))
+        return {std::nullopt, Reduction::Erroneous, {}, {}};
+
+    for (TypeId part : collectNegatedParts(ty))
+    {
+        if (isNonNegatable(part))
+            return {std::nullopt, Reduction::Erroneous, {}, {}};
+
+        if (isPending(part, ctx->solver))
+            return {std::nullopt, Reduction::MaybeOk, {part}, {}};
+    }
+
+    if (is<AnyType, ErrorType>(ty))
+        return {ty, Reduction::MaybeOk, {}, {}};
+
+    if (is<UnknownType>(ty))
+        return {ctx->builtins->neverType, Reduction::MaybeOk, {}, {}};
+
+    if (is<NeverType>(ty))
+        return {ctx->builtins->unknownType, Reduction::MaybeOk, {}, {}};
+
+    if (auto negation = get<NegationType>(ty))
+        return {negation->ty, Reduction::MaybeOk, {}, {}};
+
+    return {ctx->arena->addType(NegationType{ty}), Reduction::MaybeOk, {}, {}};
+}
+
 BuiltinTypeFunctions::BuiltinTypeFunctions()
     : userFunc{"user", userDefinedTypeFunction}
     , notFunc{"not", notTypeFunction}
@@ -2738,6 +2888,7 @@ BuiltinTypeFunctions::BuiltinTypeFunctions()
     , orFunc{"or", orTypeFunction, /*canReduceGenerics*/ true}
     , ltFunc{"lt", ltTypeFunction}
     , leFunc{"le", leTypeFunction}
+    , negateFunc{"negate", negateTypeFunction}
     , refineFunc{"refine", refineTypeFunction, /*canReduceGenerics*/ true}
     , singletonFunc{"singleton", singletonTypeFunction}
     , unionFunc{"union", unionTypeFunction}

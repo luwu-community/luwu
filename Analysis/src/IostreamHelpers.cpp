@@ -325,6 +325,8 @@ static void errorToString(std::ostream& stream, const T& err)
                << ", functionType = " << toString(err.functionType) << ", providedTypes = " << err.providedTypes
                << ", maximumTypes = " << err.maximumTypes << ", providedTypePacks = " << err.providedTypePacks
                << ", maximumTypePacks = " << err.maximumTypePacks << " }";
+    else if constexpr (std::is_same_v<T, CannotNegateGeneric>)
+        stream << "CannotNegateGeneric { " << toString(err.generic) << " }";
     else if constexpr (std::is_same_v<T, UnappliedTypeFunction>)
         stream << "UnappliedTypeFunction {}";
     else if constexpr (std::is_same_v<T, AmbiguousFunctionCall>)

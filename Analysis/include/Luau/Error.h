@@ -945,6 +945,18 @@ struct UnappliedTypeFunction
     bool operator==(const UnappliedTypeFunction& rhs) const;
 };
 
+// Luwu Negation Types: a generic was negated outside of a type alias's parameters.
+//
+//  local function f<T>(x: ~T) end
+//                         ^^ `T` could be a table or a function
+//
+struct CannotNegateGeneric
+{
+    TypeId generic;
+
+    bool operator==(const CannotNegateGeneric& rhs) const;
+};
+
 // Error when we have an ambiguous overload and cannot determine the correct
 // function call.
 //
@@ -1025,6 +1037,7 @@ using TypeErrorData = Variant<
     RecursiveRestraintViolation,
     GenericBoundsMismatch,
     UnappliedTypeFunction,
+    CannotNegateGeneric,
     InstantiateGenericsOnNonFunction,
     TypeInstantiationCountMismatch,
     AmbiguousFunctionCall,

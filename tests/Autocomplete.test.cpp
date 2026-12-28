@@ -18,6 +18,7 @@
 LUAU_DYNAMIC_FASTINT(LuauSubtypingRecursionLimit)
 
 LUAU_FASTINT(LuauTypeInferRecursionLimit)
+LUAU_FASTFLAG(DebugLuwuNegationTypes)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
@@ -5745,6 +5746,26 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_on_nonexistent_table")
 
     auto ac = autocomplete('1');
     CHECK(ac.entryMap.count("Animator"));
+}
+
+TEST_CASE_FIXTURE(ACFixture, "types_are_suggested_after_a_negation")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, true};
+
+    check(R"(
+        type Pet = "cat" | "dog"
+        local a: ~@1
+        local b: ~P@2 = 1
+        local c: string & ~P@3 = "fish"
+    )");
+
+    for (char marker : {'1', '2', '3'})
+    {
+        auto ac = autocomplete(marker);
+        CHECK(ac.entryMap.count("Pet"));
+        CHECK(ac.entryMap.count("string"));
+        CHECK_EQ(ac.context, AutocompleteContext::Type);
+    }
 }
 
 TEST_SUITE_END();

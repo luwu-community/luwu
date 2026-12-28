@@ -5240,7 +5240,9 @@ TypeId ConstraintGenerator::resolveReferenceType(
             result = freshType(scope, Polarity::Mixed);
     }
 
-    if (is<TypeFunctionInstanceType>(follow(result)))
+    // Luwu Negation Types: an alias of `~string` is a `negate` type function until it's reduced, and takes no parameters.
+    auto typeFunction = get<TypeFunctionInstanceType>(follow(result));
+    if (typeFunction && typeFunction->function != &builtinTypes->typeFunctions->negateFunc)
     {
         reportError(ty->location, UnappliedTypeFunction{});
         addConstraint(scope, ty->location, ReduceConstraint{result});
@@ -5490,6 +5492,16 @@ TypeId ConstraintGenerator::resolveType_(const ScopePtr& scope, AstType* ty, boo
 
             result = arena->addType(IntersectionType{std::move(parts)});
         }
+    }
+    // Luwu Negation Types: `negate<T>` waits until `T` is known.
+    else if (auto negationAnnotation = ty->as<AstTypeNegation>())
+    {
+        Polarity outer = polarity;
+        polarity = invert(polarity);
+        TypeId inner = resolveType_(scope, negationAnnotation->inner, inTypeArguments);
+        polarity = outer;
+
+        result = createTypeFunctionInstance(builtinTypes->typeFunctions->negateFunc, {inner}, {}, scope, ty->location);
     }
     else if (auto typeGroupAnnotation = ty->as<AstTypeGroup>())
     {

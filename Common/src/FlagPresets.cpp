@@ -76,6 +76,7 @@ const FlagPresetEntry kEntries[] = {
 
     // The DebugLuwu flags the rest of the language needs
     {"DebugLuwuEncourageInline", FlagPreset::WorkInProgress},
+    {"DebugLuwuNegationTypes", FlagPreset::WorkInProgress},
 };
 
 // Turns on the boolean flag `name`; false when the build has no such flag

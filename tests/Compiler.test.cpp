@@ -26,6 +26,7 @@ LUAU_FASTINT(LuwuCompileInlineBudget)
 LUAU_FASTINT(LuwuCompileInlineCallCost)
 LUAU_FASTINT(LuwuCompileInlineFewCallSites)
 LUAU_FASTINT(LuauRecursionLimit)
+LUAU_FASTFLAG(DebugLuwuNegationTypes)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuauIntegerFastcalls)
 LUAU_FASTFLAG(LuauIntegerBufferFastcalls)
@@ -14145,6 +14146,28 @@ LOADB R1 0 +1
 L2: LOADB R1 1
 L3: RETURN R0 2
 )");
+}
+
+TEST_CASE("negation_types_do_not_change_the_code")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, true};
+
+    auto compiled = [](const char* source)
+    {
+        Luau::BytecodeBuilder bcb;
+        bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code);
+        Luau::CompileOptions options;
+        options.typeInfoLevel = 1;
+        Luau::ParseOptions parseOptions;
+        parseOptions.language = Luau::Language::Luwu;
+        Luau::compileOrThrow(bcb, source, options, parseOptions);
+        return bcb.dumpEverything();
+    };
+
+    CHECK_EQ(
+        compiled("local function f(a: ~string, b: number): ~nil local c: ~(string | nil) = a return c :: ~nil end return f"),
+        compiled("local function f(a: any, b: number): any local c: any = a return c :: any end return f")
+    );
 }
 
 TEST_SUITE_END();

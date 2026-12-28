@@ -36,6 +36,7 @@ LUAU_FASTFLAGVARIABLE(LuauCstAttr)
 LUAU_FASTFLAGVARIABLE(LuwuDefaultArguments)
 LUAU_FASTFLAGVARIABLE(LuwuExternTypeGenericMethods)
 LUAU_FASTFLAGVARIABLE(LuwuGenericNominals)
+LUAU_FASTFLAGVARIABLE(DebugLuwuNegationTypes)
 
 // Clip with DebugLuauReportReturnTypeVariadicWithTypeSuffix
 bool luau_telemetry_parsed_return_type_variadic_with_type_suffix = false;
@@ -93,6 +94,7 @@ namespace
 // Users have read that as "my Luwu build is broken", so say what is actually wrong.
 const LuwuFeature kClassesFeature{"classes", /* plural= */ true, "LuwuClasses"};
 const LuwuFeature kDefaultArgumentsFeature{"default arguments", /* plural= */ true, "LuwuDefaultArguments"};
+const LuwuFeature kNegationTypesFeature{"negation types", /* plural= */ true, "DebugLuwuNegationTypes"};
 
 // Luwu Classes (rfcs/classes): class members may not be named after the keywords that appear in the
 // class header or in front of a member. This keeps those positions unambiguous, and leaves room to give
@@ -4391,6 +4393,20 @@ AstTypeOrPack Parser::parseSimpleType(bool allowPack, bool inDeclarationContext)
             attributes = Parser::parseAttributes();
             return parseFunctionType(allowPack, attributes);
         }
+    }
+    // Luwu Negation Types: `~` applies to the simple type right after it: `~T | U` is `(~T) | U`
+    else if (lexer.current().type == '~' || (FFlag::DebugLuwuNegationTypes && lexer.current().type == Lexeme::NotEqual))
+    {
+        checkLuwuFeature(start, kNegationTypesFeature, FFlag::DebugLuwuNegationTypes);
+
+        // `local x: ~= 1` is a `~` with no type after it. The `=` still starts the value.
+        if (lexer.current().type == Lexeme::NotEqual)
+            lexer.splitNotEqual();
+        else
+            nextLexeme();
+
+        AstType* inner = parseSimpleType(/* allowPack= */ false, inDeclarationContext).type;
+        return {allocator.alloc<AstTypeNegation>(Location(start, inner->location), inner), {}};
     }
     else if (lexer.current().type == Lexeme::ReservedNil)
     {

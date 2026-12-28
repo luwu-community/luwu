@@ -26,14 +26,13 @@ We plan on improving, adapting, or superseding these RFCs with our own design.
 | [Key destructuring (`local {.a, .b} = t`)](https://github.com/luau-lang/rfcs/blob/364425c5185166a2f0fc1b97e1e7b6924d0c241d/docs/syntax-key-destructuring.md) | 2024-05-20 | Reverted; never implemented by Luau. |
 | [Safe navigation postfix operator `?`](https://github.com/luau-lang/rfcs/blob/1ddb4755189f4a7399a293f009e80ad7c978e714/docs/syntax-safe-navigation-operator.md) | 2021-12-20 | Reverted; never implemented by Luau. |
 
-## Accepted but not implemented in Luwu (3)
+## Accepted but not implemented in Luwu (2)
 
 No `Status: Implemented` marker upstream and no implementation found in our source code.
 
 | RFC | Accepted | Notes |
 | --- | --- | --- |
 | [Relax the recursive type restriction](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/relax-recursive-type-restriction.md) | 2025-03-05 | |
-| [Negation types](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/negation-types.md) | 2025-02-24 | Negation types exist inside the type solver, but there is no user-facing negation type syntax. |
 | [Expanded Subtyping for Generic Function Types](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/generic-function-subtyping.md) | 2022-09-19 | |
 
 ## Reverted by Luau (5)
@@ -57,7 +56,7 @@ RFCs Luau accepted and later withdrew. We may replace some of these with our own
 | [Disallow `name T` and `name(T)` in future syntactic extensions for type annotations](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/disallow-proposals-leading-to-ambiguity-in-grammar.md) | 2022-07-28 | Grammar policy for future syntax. |
 | [Lower Bounds Calculation](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/lower-bounds-calculation.md) | 2022-03-29 | Marked upstream as abandoned in favor of local type inference. |
 
-## Implemented in Luwu (79)
+## Implemented in Luwu (80)
 
 Rows without notes are marked `**Status**: Implemented` in luau-lang/rfcs as of the snapshot. Rows with notes had no such marker upstream, usually because the feature was still behind a flag at 0.730; the note says where the implementation lives here. Flags named below are Luau fast flags and default to off.
 
@@ -75,6 +74,7 @@ Rows without notes are marked `**Status**: Implemented` in luau-lang/rfcs as of 
 | [types.optional](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/types-library-optional.md) | 2025-04-25 | |
 | [Abstract module paths and `init.luau`](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/abstract-module-paths-and-init-dot-luau.md) | 2025-04-08 | |
 | [type:issubtypeof](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/method-type-issubtypeof.md) | 2025-04-02 | Behind `LuauUdtfTypeIsSubtypeOf`. |
+| [Negation types](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/negation-types.md) | 2025-02-24 | Behind `DebugLuwuNegationTypes`. Upstream has no release with the syntax. Based on two open upstream pull requests: [#2196](https://github.com/luau-lang/luau/pull/2196) by 5-erin (the parser, the type resolution, and most tests) and [#2242](https://github.com/luau-lang/luau/pull/2242) by alexmccord (the AST encoder). |
 | [Explicit type parameter instantiation](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/explicit-type-parameter-instantiation.md) | 2025-02-21 | |
 | [Metatable Type Functions](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/metatable-type-functions.md) | 2025-02-04 | |
 | [Support for Generic Types and Packs in User-Defined Type Functions](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/support-for-generic-function-types-in-user-defined-type-functions.md) | 2025-01-08 | |

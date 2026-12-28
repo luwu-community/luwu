@@ -14,6 +14,7 @@ LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauCstAttr)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuwuDefaultArguments)
+LUAU_FASTFLAG(DebugLuwuNegationTypes)
 LUAU_FASTFLAG(LuwuGenericNominals)
 
 using namespace Luau;
@@ -2769,6 +2770,22 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "attach_types_to_a_function_whose_generics_ar
 
     std::string decorated = decorateWithTypes(code);
     CHECK(decorated.find("local a:") != std::string::npos);
+}
+
+TEST_CASE("type_negation")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, true};
+
+    for (
+        const char* code : {
+            "type T = (~ vector)",
+            "type T = ~string | ~ number",
+            "type T = ~( string | number )?",
+            "type T = ~~\"a\"",
+            "type T = ~(string) -> number",
+        }
+    )
+        CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
 TEST_SUITE_END();
