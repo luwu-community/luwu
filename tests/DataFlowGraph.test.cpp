@@ -864,4 +864,18 @@ TEST_CASE_FIXTURE(DataFlowGraphFixture, "match_arms_and_do_expressions_keep_the_
     CHECK(graph->countModulePropertyOwners() == 0);
 }
 
+TEST_CASE_FIXTURE(DataFlowGraphFixture, "an_if_chain_keeps_one_copy_of_the_properties_its_branches_read")
+{
+    std::string source = "local c = 0\nif c == 0 then\n";
+    constexpr int kBranches = 100;
+    for (int i = 1; i < kBranches; ++i)
+        source += "elseif c == " + std::to_string(i) + " then\n    print(math.pi)\n";
+    source += "end\n";
+
+    dfg(source);
+
+    // Each branch reads `math.pi` through its own def of `math`
+    CHECK(graph->countScopePropertyOwners() < 4 * kBranches);
+}
+
 TEST_SUITE_END();
