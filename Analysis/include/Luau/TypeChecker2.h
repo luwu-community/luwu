@@ -405,6 +405,7 @@ private:
     void visit(AstExprFunction* fn);
     void visit(AstExprTable* expr);
     void visit(AstExprUnary* expr);
+    TypeId checkBinaryOperator(AstExprBinary* expr, AstNode* overrideKey);
     TypeId visit(AstExprBinary* expr, AstNode* overrideKey = nullptr);
     // Luwu Integers (rfcs/integers.md): reports an integer next to a number (`n < 0`) with how to fix it, when it is one
     bool reportIntegerNumberMix(AstExprBinary* expr, TypeId leftType, TypeId rightType);
