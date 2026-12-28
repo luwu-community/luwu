@@ -2084,10 +2084,22 @@ static int luaR_collecttraits(lua_State* L, LuauClass* classdef, ptrdiff_t liste
             if (!ttisnil(luaH_get(seen, needed)))
                 continue;
 
-            // A needed trait with parameters has to be listed by the class, with its arguments. Only Analysis reports
-            // one that isn't; at runtime the members it would have provided are simply missing.
+            // Only a class can pass a trait's arguments. The implementing class has to name both traits after
+            // `implements` when one needs another with parameters.
             if (luaR_traithasparameters(L, classvalue(needed)))
-                continue;
+            {
+                if (classdef->istrait)
+                    continue;
+
+                // TODO: replace with Error.InvalidState in try-expressions
+                luaG_runerror(
+                    L,
+                    "class '%s' has to write '%s(...)' after 'implements' to pass the arguments of a trait that '%s' needs",
+                    getstr(classdef->name),
+                    getstr(classvalue(needed)->name),
+                    getstr(classvalue(L->base + cur)->name)
+                );
+            }
 
             setbvalue(luaH_set(L, seen, needed), 1);
             luaC_barriert(L, seen, needed);
@@ -3006,7 +3018,7 @@ static void luaR_pushtraitinitorder(lua_State* L, LuaTable* edges, LuaTable* don
         {
             const TValue* next = luaH_getnum(needed, i);
 
-            // a needed trait with parameters isn't implemented (see luaR_collecttraits)
+            // a trait doesn't imply the traits with parameters that it needs (see luaR_collecttraits)
             bool pending = !ttisnil(luaH_get(implemented, next)) && ttisnil(luaH_get(done, next));
             if (pending)
                 luaR_pushtraitinitorder(L, edges, done, implemented, classvalue(next));

@@ -827,6 +827,19 @@ struct ExpandingTraitEntry
     bool operator==(const ExpandingTraitEntry& rhs) const;
 };
 
+// Luwu Traits (rfcs/classes/traits.md): a class that leaves out a trait with parameters that one of its traits needs.
+// Only the class can pass the arguments.
+struct UnlistedNeededTrait
+{
+    std::string className;
+    // the trait that has parameters
+    std::string traitName;
+    // the trait that needs it
+    std::string neededBy;
+
+    bool operator==(const UnlistedNeededTrait& rhs) const;
+};
+
 // Luwu: a remark on code that an error elsewhere explains. It isn't an error (it changes no error count), so it is kept
 // in `Module::notes`; editors show it less prominently.
 struct DiagnosticNote
@@ -1140,7 +1153,8 @@ using TypeErrorData = Variant<
     SealedTraitImplemented,
     ClassTypeofSpelling,
     ScopedFieldPlacement,
-    ExpandingTraitEntry>;
+    ExpandingTraitEntry,
+    UnlistedNeededTrait>;
 
 struct TypeErrorSummary
 {
