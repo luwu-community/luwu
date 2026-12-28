@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon 2e55b6ec3f113d3ef9188987ae02db42c42b383725b69cd298e13063c6ad2efa
+c_api.luwon 3faadb7daa750a4d3f8b74542d92eb7bdd263cdeddd068dbcf6b02148dfa9f46
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -354,6 +354,8 @@ int currentline;
 unsigned char nupvals;
 unsigned char nparams;
 char isvararg;
+char istailcall;
+char iselided;
 void* userdata;
 char ssbuf[LUA_IDSIZE];
 };
