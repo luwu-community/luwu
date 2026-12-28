@@ -171,8 +171,7 @@ static int db_rescuecont(lua_State* L, int status)
 
     if (status != LUA_OK)
     {
-        LuauObject* err = luaR_newpayload(L, LUWU_BUILTIN_ERR, L->top - 1);
-        setobjectvalue(L, L->top - 1, err);
+        luaR_setpayload(L, L->top - 1, LUWU_BUILTIN_ERR, L->top - 1);
         return 1;
     }
 
@@ -182,8 +181,7 @@ static int db_rescuecont(lua_State* L, int status)
         lua_pushnil(L);
     }
 
-    LuauObject* ok = luaR_newpayload(L, LUWU_BUILTIN_OK, L->base);
-    setobjectvalue(L, L->base, ok);
+    luaR_setpayload(L, L->base, LUWU_BUILTIN_OK, L->base);
     L->top = L->base + 1;
     return 1;
 }
