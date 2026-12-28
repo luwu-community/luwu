@@ -485,6 +485,10 @@ struct CostModel
         {
             return model(index, children.take(expr->classOf));
         }
+        else if (AstExprGlobDestructure* expr = node->as<AstExprGlobDestructure>())
+        {
+            return model(expr->value) + 1;
+        }
         else
         {
             // An expression kind this model doesn't know costs one for each node in it
