@@ -8,7 +8,7 @@
 -- An upvalue of the inlined function is a local of its caller, so the two errors would name the same variable
 -- differently. try_inlined.luwu tests `try` with inlining.
 
--- An error can only name a local that has a register. The compiler gives no register to a local holding a constant.
+-- An error can only name a local that has a register or always holds nil. A local holding another constant has no register.
 -- The tests below get one by reading parameters or calling `nothing`.
 
 -- a plain `try` doesn't catch the bugs that this raises
@@ -104,6 +104,70 @@ do
     e = caught(callmethod)
     assert(e.name == "run" and e.kind == "method")
     assert(tostring(e) == "attempt to call a number value (method 'run')")
+end
+
+-- a value nothing keeps in a variable is named by where it came from
+do
+    const foldedoutside = nil
+    const function get()
+        return nil
+    end
+    const function pick(n: number)
+        if n == 1 then
+            return nil
+        end
+        return nil
+    end
+    const box = { get = get }
+    chain = { inner = {} }
+
+    const function names(f: () -> (), kind: string?, name: string?, message: string)
+        const e = caught(f)
+        assert(e.kind == kind and e.name == name, `{e.kind} {e.name}: {message}`)
+        assert(tostring(e) == message, tostring(e))
+    end
+
+    -- one instruction reads a dotted path that starts at a global
+    names(function() return missingglobal.meow end, "global", "missingglobal", "attempt to index nil (global 'missingglobal') with 'meow'")
+    names(function() return math.missing.meow end, "field", "missing", "attempt to index nil (field 'missing') with 'meow'")
+    names(function() return chain.meow.meow end, "field", "meow", "attempt to index nil (field 'meow') with 'meow'")
+    names(function() missingglobal.meow = 1 end, "global", "missingglobal", "attempt to index nil (global 'missingglobal') with 'meow'")
+
+    -- variables the compiler folds into nil
+    names(function()
+        const t = nil
+        return t.meow
+    end, "local", "t", "attempt to index nil (local 't') with 'meow'")
+    names(function()
+        const t = nil
+        t.meow = 1
+    end, "local", "t", "attempt to index nil (local 't') with 'meow'")
+    names(function()
+        const t = nil
+        return t[1]
+    end, "local", "t", "attempt to index nil (local 't') with number")
+    names(function()
+        const t = nil
+        t:meow()
+    end, "local", "t", "attempt to index nil (local 't') with 'meow'")
+    names(function()
+        const t = nil
+        t()
+    end, "local", "t", "attempt to call a nil value (local 't')")
+    names(function() return foldedoutside.meow end, "upvalue", "foldedoutside", "attempt to index nil (upvalue 'foldedoutside') with 'meow'")
+
+    -- results of calls
+    names(function() return get().meow end, "result", "get", "attempt to index nil (returned by 'get') with 'meow'")
+    names(function() return pick(1).meow end, "result", "pick", "attempt to index nil (returned by 'pick') with 'meow'")
+    names(function() return box:get().meow end, "result", "get", "attempt to index nil (returned by 'get') with 'meow'")
+    names(function() return box.get().meow end, "result", "get", "attempt to index nil (returned by 'get') with 'meow'")
+    names(function() return tonumber("x").meow end, "result", "tonumber", "attempt to index nil (returned by 'tonumber') with 'meow'")
+    names(function() get()() end, "result", "get", "attempt to call a nil value (returned by 'get')")
+
+    -- no name when there isn't one, or when either of two values could be the nil one
+    names(function() return (function() return nil end)().meow end, nil, nil, "attempt to index nil with 'meow'")
+    const no = tonumber("x")
+    names(function() return (no or get()).meow end, nil, nil, "attempt to index nil with 'meow'")
 end
 
 -- operators on operands they don't take
