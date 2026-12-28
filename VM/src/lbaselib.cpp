@@ -3,8 +3,9 @@
 #include "lualib.h"
 
 #include "lstate.h"
-#include "lapi.h"
 #include "ldebug.h"
+#include "lapi.h"
+#include "lclass.h"
 #include "ldo.h"
 #include "ludata.h"
 
@@ -73,7 +74,9 @@ static int luaB_tonumber(lua_State* L)
 
 static int luaB_error(lua_State* L)
 {
-    int level = luaL_optinteger(L, 2, 1);
+    luaL_checkstack(L, 3, NULL);
+    // without a level, an error variant's blame decides whose line it points at
+    int level = lua_isnoneornil(L, 2) ? luaR_errorlevel(L, 1) : luaL_checkinteger(L, 2);
     lua_settop(L, 1);
     if (lua_isstring(L, 1) && level > 0)
     { // add extra information?
@@ -81,7 +84,11 @@ static int luaB_error(lua_State* L)
         lua_pushvalue(L, 1);
         lua_concat(L, 2);
     }
-    return lua_raise(L);
+    else if (level > 0)
+    {
+        luaR_nameerror(L, 1, level);
+    }
+    return luaG_raiseatlevel(L, level);
 }
 
 static int luaB_getmetatable(lua_State* L)
@@ -274,7 +281,12 @@ static int luaB_assert(lua_State* L)
 {
     luaL_checkany(L, 1);
     if (!lua_toboolean(L, 1))
-        luaL_error(L, "%s", luaL_optstring(L, 2, "assertion failed!"));
+    {
+        // Luwu structured runtime errors: raised as an `Error.AssertionFailed`, whose message `pcall` gets
+        luaL_optstring(L, 2, NULL);
+        lua_settop(L, 2);
+        luaG_assertionerror(L, L->base + 1);
+    }
     return lua_gettop(L);
 }
 
@@ -302,6 +314,7 @@ static int luaB_pcally(lua_State* L)
 {
     luaL_checkany(L, 1);
 
+    luaE_setcatcher(L->ci, LUWU_CATCHER_PCALL);
     return luaL_pcallyieldable(L, lua_gettop(L) - 1, LUA_MULTRET, 0);
 }
 
@@ -334,6 +347,7 @@ static int luaB_xpcally(lua_State* L)
     lua_replace(L, 2);
     // at this point the stack looks like err, f, args
 
+    luaE_setcatcher(L->ci, LUWU_CATCHER_XPCALL);
     return luaL_pcallyieldable(L, lua_gettop(L) - 2, LUA_MULTRET, 1);
 }
 
@@ -423,6 +437,9 @@ int luaopen_base(lua_State* L)
 
     if (FFlag::LuwuNonePrimitive)
     {
+        // `None` is how code spells the value. `none` is the name of its primitive type and gives the same value.
+        lua_pushsymnone(L);
+        lua_setglobal(L, "None");
         lua_pushsymnone(L);
         lua_setglobal(L, "none");
     }

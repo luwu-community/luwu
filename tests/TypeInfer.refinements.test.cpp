@@ -700,7 +700,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "lvalue_is_not_none_truthy_refinement")
     LUAU_REQUIRE_NO_ERRORS(result);
 
     CHECK_EQ("string", toString(requireTypeAtPosition({3, 28})));
-    CHECK_EQ("none", toString(requireTypeAtPosition({5, 28})));
+    CHECK_EQ("None", toString(requireTypeAtPosition({5, 28})));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "truthy_refined_none_union_hover_type_does_not_expand")
@@ -748,10 +748,10 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "lvalue_typeof_none_refinement")
 
     LUAU_REQUIRE_NO_ERRORS(result);
 
-    CHECK_EQ("none", toString(requireTypeAtPosition({3, 28})));
+    CHECK_EQ("None", toString(requireTypeAtPosition({3, 28})));
     CHECK_EQ("string", toString(requireTypeAtPosition({5, 28})));
     CHECK_EQ("string", toString(requireTypeAtPosition({9, 28})));
-    CHECK_EQ("none", toString(requireTypeAtPosition({11, 28})));
+    CHECK_EQ("None", toString(requireTypeAtPosition({11, 28})));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "boolean_optional_truthy_refinement_unaffected_by_none")
@@ -786,7 +786,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "lvalue_is_equal_to_none_refinement")
 
     LUAU_REQUIRE_NO_ERRORS(result);
 
-    CHECK_EQ("none", toString(requireTypeAtPosition({3, 26})));
+    CHECK_EQ("None", toString(requireTypeAtPosition({3, 26})));
     CHECK_EQ("{ b: string }", toString(requireTypeAtPosition({5, 26})));
 }
 
