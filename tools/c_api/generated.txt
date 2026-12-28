@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon 2e55b6ec3f113d3ef9188987ae02db42c42b383725b69cd298e13063c6ad2efa
+c_api.luwon a90104b36a81e26d362e3857fdb0ca77426098d3123abe57f01f96ea88877a53
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -224,6 +224,7 @@ LUA_API void lua_setmemcat(lua_State* L, int category);
 LUA_API size_t lua_totalbytes(lua_State* L, int category);
 LUA_API int64_t lua_allocationrate(lua_State* L);
 LUA_API l_noret lua_error(lua_State* L);
+LUA_API int lua_raise(lua_State* L) LUA_NODISCARD;
 LUA_API int lua_next(lua_State* L, int idx);
 LUA_API int lua_rawiter(lua_State* L, int idx, int iter);
 LUA_API void lua_concat(lua_State* L, int n);
