@@ -485,10 +485,10 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "call_to_undefined_method_is_not_a_refinement
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
 
-    auto unknownProp = get<UnknownProperty>(result.errors[0]);
-    REQUIRE_MESSAGE(unknownProp, "Expected UnknownProperty but got " << result.errors[0]);
-    CHECK("foo" == unknownProp->key);
-    CHECK("table" == toString(unknownProp->table));
+    // Luwu: a key of a value narrowed to `table` holds an unknown value. An unknown value can't be called.
+    const OptionalValueAccess* calledUnknown = get<OptionalValueAccess>(result.errors[0]);
+    REQUIRE_MESSAGE(calledUnknown, "Expected OptionalValueAccess but got " << result.errors[0]);
+    CHECK("unknown" == toString(calledUnknown->optional));
 
     CHECK(Position{3, 19} == result.errors[0].location.begin);
     CHECK(Position{3, 24} == result.errors[0].location.end);
@@ -1876,6 +1876,130 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "refine_unknowns")
     }
 }
 
+// Luwu: a local set from a call is refined after its type is known, by another type function than a parameter is
+TEST_CASE_FIXTURE(BuiltinsFixture, "refining_an_unknown_local_gives_a_negation")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local function make(): unknown
+            return nil
+        end
+
+        local v = make()
+        if type(v) == "string" then
+            local a = v
+        else
+            local b = v
+            if v ~= true then
+                local c = v
+                if type(v) == "number" then
+                    local d = v
+                end
+            end
+        end
+    )");
+
+    CHECK_EQ("string", toString(requireTypeAtPosition({8, 22})));
+    CHECK_EQ("~string", toString(requireTypeAtPosition({10, 22})));
+    CHECK_EQ("~string & ~true", toString(requireTypeAtPosition({12, 26})));
+    CHECK_EQ("number", toString(requireTypeAtPosition({14, 30})));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_negation_only_accepts_what_it_holds")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local function make(): unknown
+            return nil
+        end
+
+        local v = make()
+        if type(v) ~= "string" then
+            local anything: unknown = v
+            v = 5
+            v = { 1 }
+            local n: number = v
+        end
+
+        local function takes_rest(v: unknown)
+            if type(v) ~= "string" and type(v) ~= "number" then
+                local either: number | string = v
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(11, result.errors[0].location.begin.line);
+    CHECK_EQ(16, result.errors[1].location.begin.line);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "using_a_negation_as_one_kind_of_value_is_an_error")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local function f(v: unknown)
+            if type(v) ~= "string" then
+                for _ in v do
+                end
+                v()
+            end
+            if type(v) ~= "string" and v ~= nil then
+                v()
+                print(#v)
+                print(v + 1)
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(5, result);
+    CHECK(get<OptionalValueAccess>(result.errors[0]));
+    CHECK(get<OptionalValueAccess>(result.errors[1]));
+    CHECK(get<CannotCallNonFunction>(result.errors[2]));
+    CHECK_EQ(10, result.errors[3].location.begin.line);
+    CHECK_EQ(11, result.errors[4].location.begin.line);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_mismatch_says_what_a_negation_leaves_out")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local function make(): unknown
+            return nil
+        end
+
+        local v = make()
+        if v ~= nil then
+            local n: number = v
+        end
+        if type(v) ~= "string" and type(v) ~= "table" then
+            local n: number = v
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+
+    const TypeMismatch* first = get<TypeMismatch>(result.errors[0]);
+    REQUIRE(first);
+    CHECK_EQ("~nil", toString(first->givenType));
+    CHECK(first->reason.empty());
+
+    const std::string one = toString(result.errors[0]);
+    CHECK_MESSAGE(one.find("anything except 'nil'") != std::string::npos, one);
+
+    const std::string two = toString(result.errors[1]);
+    CHECK_MESSAGE(two.find("'string'") != std::string::npos, two);
+    CHECK_MESSAGE(two.find("'table'") != std::string::npos, two);
+    CHECK_MESSAGE(two.find('\n') == std::string::npos, two);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "refine_boolean")
 {
     CheckResult result = check(R"(
@@ -3169,11 +3293,13 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "foo_call_should_not_refine")
 
         if typeof(x) == "table" then
             foo(typeof(x.transform) == "function")
+            local y = x
         end
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK_EQ("Type 'table' does not have key 'transform'", toString(result.errors[0]));
+    // Luwu: a key of a value narrowed to `table` holds an unknown value
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("table", toString(requireTypeAtPosition({8, 22})));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "assert_call_should_not_refine_despite_typeof")
@@ -3189,12 +3315,14 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "assert_call_should_not_refine_despite_typeof
         local function f(x: unknown)
             if typeof(x) == "table" then
                 assert(foo(typeof(x.bar)))
+                local y = x
             end
         end
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK_EQ("Type 'table' does not have key 'bar'", toString(result.errors[0]));
+    // Luwu: a key of a value narrowed to `table` holds an unknown value
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("table", toString(requireTypeAtPosition({9, 26})));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "non_conditional_context_in_if_should_not_refine")
@@ -3206,12 +3334,79 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "non_conditional_context_in_if_should_not_ref
         local function foobar(x: unknown)
             assert(typeof(x) == "table")
             if bing(x.foo) then
+                local y = x
             end
         end
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK_EQ("Type 'table' does not have key 'foo'", toString(result.errors[0]));
+    // Luwu: a key of a value narrowed to `table` holds an unknown value
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("table", toString(requireTypeAtPosition({5, 26})));
+}
+
+// Luwu: branches that read a property give it a merged definition. That definition has no type after the branches.
+TEST_CASE_FIXTURE(BuiltinsFixture, "refine_a_property_that_earlier_branches_read")
+{
+    CheckResult result = check(R"(
+        local event: unknown, c: boolean = ...
+        if c then
+            if type(event) == "table" and event.kind == "Jump" then
+                print(event.kind)
+            end
+        else
+            if type(event) == "table" and event.kind == "Crouch" then
+                print(event.kind)
+            end
+        end
+        if type(event) == "table" and type(event.kind) == "string" then
+            local kind = event.kind
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("string", toString(requireTypeAtPosition({12, 32})));
+}
+
+// Luwu: a key of a value narrowed to `table` holds an unknown value
+TEST_CASE_FIXTURE(BuiltinsFixture, "read_a_key_of_a_value_narrowed_to_table")
+{
+    CheckResult result = check(R"(
+        local t: unknown, key: string = ...
+        if type(t) == "table" then
+            local name = t.name
+            local first = t[1]
+            local other = t[key]
+            print(name, first, other)
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("unknown", toString(requireTypeAtPosition({6, 18})));
+    CHECK_EQ("unknown", toString(requireTypeAtPosition({6, 24})));
+    CHECK_EQ("unknown", toString(requireTypeAtPosition({6, 31})));
+}
+
+// Luwu: branches that read a property give it a merged definition. That definition has no type after the branches.
+TEST_CASE_FIXTURE(BuiltinsFixture, "refine_a_property_that_earlier_branches_read")
+{
+    CheckResult result = check(R"(
+        local event: unknown, c: boolean = ...
+        if c then
+            if type(event) == "table" and event.kind == "Jump" then
+                print(event.kind)
+            end
+        else
+            if type(event) == "table" and event.kind == "Crouch" then
+                print(event.kind)
+            end
+        end
+        if type(event) == "table" and type(event.kind) == "string" then
+            local kind = event.kind
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("string", toString(requireTypeAtPosition({12, 32})));
 }
 
 TEST_CASE_FIXTURE(Fixture, "type_function_reduction_with_union_type_application" * doctest::timeout(0.5))

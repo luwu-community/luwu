@@ -8028,6 +8028,152 @@ struct Compiler
         }
     }
 
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the registers of the names bound by a pattern with
+    // several alternatives (AstExprMatchPattern::bound). Name `i` is in register `firstReg + i`.
+    struct BoundNames
+    {
+        const AstArray<AstLocal*>& locals;
+        uint8_t firstReg;
+
+        std::optional<uint8_t> regOf(AstLocal* local) const
+        {
+            for (size_t i = 0; i < locals.size; ++i)
+            {
+                if (locals.data[i] == local)
+                    return uint8_t(firstReg + i);
+            }
+            return std::nullopt;
+        }
+    };
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): sets `binds[i]` for each of `names` that `alternative`
+    // binds, at any depth
+    static void markBoundNames(const AstPatternAlternative& alternative, const BoundNames& names, std::vector<bool>& binds)
+    {
+        if (alternative.rest)
+        {
+            if (std::optional<uint8_t> reg = names.regOf(alternative.rest))
+                binds[*reg - names.firstReg] = true;
+        }
+        if (alternative.fields)
+            markBoundNames(*alternative.fields, names, binds);
+    }
+
+    static void markBoundNames(const AstDestructurePattern& fields, const BoundNames& names, std::vector<bool>& binds)
+    {
+        for (const AstDestructureField& field : fields.fields)
+        {
+            const AstDestructurePattern& target = field.target;
+            if (std::optional<uint8_t> reg = names.regOf(target.local))
+                binds[*reg - names.firstReg] = true;
+            markBoundNames(target, names, binds);
+            if (!target.test)
+                continue;
+            for (const AstPatternAlternative& alternative : target.test->alternatives)
+                markBoundNames(alternative, names, binds);
+        }
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern whose alternatives bind (`Cat {name} |
+    // Dog {name}`). The jumps taken when it doesn't match are added to `failed`. Each alternative reads a field into
+    // the register of its name before testing it. A match then reads every field once. The caller has a register scope
+    // open for the names, and pops the locals.
+    void compileBoundAlternatives(AstExprMatchPattern* pattern, std::vector<size_t>& failed)
+    {
+        uint32_t allocpc = bytecode.getDebugPC();
+        BoundNames names{pattern->bound, allocReg(pattern, unsigned(pattern->bound.size))};
+        {
+            RegScope rs(this);
+            uint8_t value = compilePatternValue(pattern, rs);
+            compileBoundPattern(pattern, value, names, failed);
+        }
+
+        for (AstLocal* local : pattern->bound)
+            pushLocal(local, *names.regOf(local), allocpc);
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): compileBoundAlternatives for `pattern` itself or a
+    // pattern nested in its fields, on the value in register `value`
+    void compileBoundPattern(AstExprMatchPattern* pattern, uint8_t value, const BoundNames& names, std::vector<size_t>& failed)
+    {
+        std::vector<bool> boundByAny(names.locals.size);
+        for (const AstPatternAlternative& alternative : pattern->alternatives)
+            markBoundNames(alternative, names, boundByAny);
+
+        bool bindsNames = std::find(boundByAny.begin(), boundByAny.end(), true) != boundByAny.end();
+        if (!bindsNames)
+        {
+            compilePatternJumpsOn(pattern, value, failed, /* whenMatched= */ false);
+            return;
+        }
+
+        std::vector<size_t> matched;
+        for (size_t i = 0; i < pattern->alternatives.size; ++i)
+        {
+            const AstPatternAlternative& alternative = pattern->alternatives.data[i];
+            bool last = i + 1 == pattern->alternatives.size;
+            std::vector<size_t> next;
+            compileAlternativeItselfJump(pattern, value, alternative, /* whenMatched= */ false, next);
+            if (alternative.fields)
+                compileBoundFields(pattern, value, *alternative.fields, names, next);
+            if (alternative.rest)
+                compileBoundRest(pattern, value, alternative, names);
+
+            // the names that only other alternatives bind
+            std::vector<bool> binds(names.locals.size);
+            markBoundNames(alternative, names, binds);
+            for (size_t name = 0; name < binds.size(); ++name)
+            {
+                if (boundByAny[name] && !binds[name])
+                    bytecode.emitABC(LOP_LOADNIL, uint8_t(names.firstReg + name), 0, 0);
+            }
+
+            if (last)
+            {
+                failed.insert(failed.end(), next.begin(), next.end());
+                break;
+            }
+            matched.push_back(bytecode.emitLabel());
+            bytecode.emitAD(LOP_JUMP, 0, 0);
+            patchJumps(pattern, next, bytecode.emitLabel());
+        }
+        patchJumps(pattern, matched, bytecode.emitLabel());
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): reads each of `fields` from `value` once, into the
+    // register of the name it binds, then tests it
+    void compileBoundFields(
+        AstExprMatchPattern* pattern,
+        uint8_t value,
+        const AstDestructurePattern& fields,
+        const BoundNames& names,
+        std::vector<size_t>& failed
+    )
+    {
+        for (size_t i = 0; i < fields.fields.size; ++i)
+        {
+            RegScope rs(this);
+            const AstDestructurePattern& target = fields.fields.data[i].target;
+            std::optional<uint8_t> name = names.regOf(target.local);
+            uint8_t fieldValue = name ? *name : allocReg(pattern, 1u);
+            compilePatternFieldRead(pattern, value, fields, i, fieldValue);
+
+            if (target.test)
+                compileBoundPattern(target.test, fieldValue, names, failed);
+            compileBoundFields(pattern, fieldValue, target, names, failed);
+        }
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `.. as rest` in a bundle pattern means
+    // `bundle.sub(value, count + 1)`
+    void compileBoundRest(AstExprMatchPattern* pattern, uint8_t value, const AstPatternAlternative& alternative, const BoundNames& names)
+    {
+        RegScope rs(this);
+        AstExprConstantNumber after(alternative.location, double(alternative.fields->fields.size + 1));
+        uint8_t values = compileLibraryCall(this->names.getOrAdd("bundle"), this->names.getOrAdd("sub"), value, &after, pattern, rs);
+        bytecode.emitABC(LOP_MOVE, *names.regOf(alternative.rest), values, 0);
+    }
+
     // Luwu Destructuring (rfcs/destructuring.md): field `i` of `fields`, read from `value` into `target` the way the
     // pattern binds it: by name, by position, by index or by a written key
     // Luwu Destructuring (rfcs/destructuring.md): the most elements a pattern can test. LOP_GETPOSITIONAL
@@ -8041,6 +8187,8 @@ struct Compiler
 
         double position = double(i + 1);
         AstExprConstantNumber* written = field.keyExpr ? field.keyExpr->as<AstExprConstantNumber>() : nullptr;
+        // `["max hp"] as hp` reads the key the way a name does
+        AstExprConstantString* writtenName = field.keyExpr ? field.keyExpr->as<AstExprConstantString>() : nullptr;
         if (written && field.keyIsPosition)
             position = written->value;
 
@@ -8067,7 +8215,7 @@ struct Compiler
             uint8_t key = compilePatternLocal(pattern, field.keyLocal, rs);
             bytecode.emitABC(LOP_GETTABLE, target, value, key);
         }
-        else if (field.keyExpr)
+        else if (field.keyExpr && !writtenName)
         {
             RegScope rs(this);
             uint8_t key = compileExprAuto(field.keyExpr, rs);
@@ -8075,7 +8223,7 @@ struct Compiler
         }
         else
         {
-            BytecodeBuilder::StringRef name = sref(field.key);
+            BytecodeBuilder::StringRef name = writtenName ? sref(writtenName->value) : sref(field.key);
             int32_t cid = bytecode.addConstantString(name);
             if (cid < 0)
                 CompileError::raise(pattern->location, "Exceeded constant limit; simplify the code to compile");
@@ -8112,6 +8260,15 @@ struct Compiler
         case AstPatternAlternative::Bundle:
         {
             compileBundleJump(pattern, value, alternative, whenMatched, jumps);
+            return;
+        }
+
+        // The value is a plain table because objects have a separate type. Reading any key of a table works.
+        case AstPatternAlternative::Table:
+        {
+            jumps.push_back(bytecode.emitLabel());
+            bytecode.emitAD(LOP_JUMPXTYPE, value, 0);
+            bytecode.emitAux(LBC_TYPE_TABLE | notFlag);
             return;
         }
 
@@ -9936,6 +10093,19 @@ struct Compiler
             if (tryResult)
             {
                 compileStatLocalTryInRegisters(clause.declaration, tryResult);
+                continue;
+            }
+
+            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the clauses after a pattern whose
+            // alternatives bind declare the names that the pattern has read. A result kept in registers has no fields
+            // to read again: its names are read by their clauses.
+            AstExprMatchPattern* pattern = clause.local ? nullptr : clause.expr->as<AstExprMatchPattern>();
+            bool readsNames = pattern && pattern->bound.size > 0 && !tryResultLocals.contains(pattern->subject);
+            if (readsNames)
+            {
+                LUAU_ASSERT(i + pattern->bound.size < clauses.size);
+                compileBoundAlternatives(pattern, elseJumps);
+                i += pattern->bound.size;
                 continue;
             }
 

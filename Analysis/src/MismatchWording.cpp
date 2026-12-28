@@ -100,16 +100,26 @@ std::string ordinal(size_t n)
     return std::to_string(n) + suffix;
 }
 
-std::string joinedWithAnd(const std::vector<std::string>& items)
+static std::string joinedWithWord(const std::vector<std::string>& items, const char* word)
 {
     std::string result;
     for (size_t i = 0; i < items.size(); ++i)
     {
         if (i > 0)
-            result += i + 1 == items.size() ? " and " : ", ";
+            result += i + 1 == items.size() ? word : ", ";
         result += items[i];
     }
     return result;
+}
+
+std::string joinedWithAnd(const std::vector<std::string>& items)
+{
+    return joinedWithWord(items, " and ");
+}
+
+std::string joinedWithOr(const std::vector<std::string>& items)
+{
+    return joinedWithWord(items, " or ");
 }
 
 std::string joined(const std::vector<std::string>& items, std::string_view separator)

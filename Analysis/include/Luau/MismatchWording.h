@@ -221,6 +221,8 @@ std::string quoted(std::string_view s);
 std::string ordinal(size_t n);
 // `a`, `a and b`, `a, b and c`.
 std::string joinedWithAnd(const std::vector<std::string>& items);
+// `a`, `a or b`, `a, b or c`.
+std::string joinedWithOr(const std::vector<std::string>& items);
 std::string joined(const std::vector<std::string>& items, std::string_view separator);
 // `an incompatible path`, `3 incompatible paths`.
 std::string countedPaths(size_t count);

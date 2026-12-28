@@ -273,13 +273,39 @@ bool isOptional(TypeId ty)
     return std::any_of(begin(utv), end(utv), isOptional);
 }
 
+// `answers` holds the types visited so far. An entry is false until the visit of that type ends, for types that contain
+// themselves.
+static bool mayBeNilOrNone(TypeId ty, DenseHashMap<TypeId, bool>& answers)
+{
+    ty = follow(ty);
+
+    if (const bool* answer = answers.find(ty))
+        return *answer;
+    answers[ty] = false;
+
+    auto partMayBeNilOrNone = [&answers](TypeId part)
+    {
+        return mayBeNilOrNone(part, answers);
+    };
+
+    bool result = isOptional(ty) || isNone(ty) || hasNoneVariant(ty);
+
+    // Luwu: `~string` can be nil, and `~string & ~nil` can't
+    if (const NegationType* negation = get<NegationType>(ty))
+        result = !isOptional(negation->ty);
+    else if (const IntersectionType* itv = get<IntersectionType>(ty))
+        result = std::all_of(begin(itv), end(itv), partMayBeNilOrNone);
+    else if (const UnionType* utv = get<UnionType>(ty); utv && !result)
+        result = std::any_of(begin(utv), end(utv), partMayBeNilOrNone);
+
+    answers[ty] = result;
+    return result;
+}
+
 bool mayBeNilOrNone(TypeId ty)
 {
-    if (isOptional(ty) || isNone(ty) || hasNoneVariant(ty))
-        return true;
-
-    auto utv = get<UnionType>(follow(ty));
-    return utv && std::any_of(begin(utv), end(utv), mayBeNilOrNone);
+    DenseHashMap<TypeId, bool> answers{nullptr};
+    return mayBeNilOrNone(ty, answers);
 }
 
 bool isTableIntersection(TypeId ty)

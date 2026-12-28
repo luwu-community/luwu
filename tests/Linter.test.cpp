@@ -12,6 +12,7 @@
 #include "doctest.h"
 
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(DebugLuwuOkOperators)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuauIntegerType2)
@@ -3691,6 +3692,500 @@ return f, none
     REQUIRE_EQ(warnings.size(), 2);
     CHECK_EQ(warnings[0].text, "'none' in a pattern always checks against the 'none' primitive, not the local declared at line 2");
     CHECK_EQ(warnings[0].location, Location(Position(3, 16), Position(3, 20)));
+}
+
+// The message of each NonExhaustive warning in `source`, checked with every flag the lint's syntax needs
+static std::vector<LintWarning> nonExhaustiveWarnings(Fixture& fixture, const std::string& source)
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+    return warningsWithCode(fixture.lint(source), LintWarning::Code_NonExhaustive);
+}
+
+static bool mentions(const LintWarning& warning, const std::string& text)
+{
+    return warning.text.find(text) != std::string::npos;
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "NonExhaustiveIfChains")
+{
+    std::vector<LintWarning> warnings = nonExhaustiveWarnings(*this, R"(
+type Kind = "Join" | "Leave" | "Kick" | "Ban"
+type Event = { kind: Kind, ready: boolean }
+local function f(event: Event)
+    if event.kind == "Join" then
+        print(1)
+    elseif "Leave" == event.kind or event.kind == "Kick" then
+        print(2)
+    end
+    local label = if event.kind == "Join" and event.ready then 1 elseif event.kind == "Leave" then 2 elseif event.kind == "Ban" then 3 else 4
+    if event.kind == "Join" then
+        print(1)
+    elseif event.kind == "Leave" then
+        print(2)
+    elseif event.kind == "Kick" then
+        print(3)
+    elseif event.kind == "Ban" then
+        print(4)
+    end
+    return label
+end
+return f
+)");
+
+    REQUIRE_EQ(warnings.size(), 2);
+    CHECK(mentions(warnings[0], "\"Ban\""));
+    CHECK(mentions(warnings[0], "'event.kind'"));
+    CHECK(!mentions(warnings[0], "\"Join\""));
+    CHECK_EQ(warnings[0].location, Location(Position(4, 4), Position(4, 17)));
+    // an arm with a second condition still names a member
+    CHECK(mentions(warnings[1], "\"Kick\""));
+    CHECK(!mentions(warnings[1], "\"Join\""));
+    CHECK_EQ(warnings[1].location.begin, Position(9, 18));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "NonExhaustiveMatch")
+{
+    std::vector<LintWarning> warnings = nonExhaustiveWarnings(*this, R"(
+class Cat(public name: string)
+end
+class Dog(public name: string)
+end
+class Fish(public name: string)
+end
+local function f(pet: Cat | Dog | Fish | nil, mode: "a" | "b" | "c", busy: boolean)
+    match pet
+    case is Cat then
+        print(1)
+    case is Dog when busy then
+        print(2)
+    end
+    match pet
+    case is nil then
+        print(0)
+    case is Cat | Dog then
+        print(1)
+    case is Fish then
+        print(2)
+    end
+    return match mode
+        case is "a" then 1
+        when mode == "b" then 2
+        else 3
+end
+return f
+)");
+
+    REQUIRE_EQ(warnings.size(), 2);
+    CHECK(mentions(warnings[0], "'Fish'"));
+    CHECK(!mentions(warnings[0], "Dog"));
+    CHECK(!mentions(warnings[0], "nil"));
+    CHECK_EQ(warnings[0].location, Location(Position(8, 4), Position(8, 13)));
+    CHECK(mentions(warnings[1], "\"c\""));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "NonExhaustiveNamesOnlyTheFirstMissing")
+{
+    std::string type = "type Letter = \"z0\"";
+    std::string chain = "    if letter == \"z0\" then\n        print(0)\n";
+    for (int i = 1; i < 32; ++i)
+    {
+        std::string name = "\"z" + std::to_string(i) + "\"";
+        type += " | " + name;
+        if (i < 24)
+            chain += "    elseif letter == " + name + " then\n        print(1)\n";
+    }
+
+    std::vector<LintWarning> warnings =
+        nonExhaustiveWarnings(*this, type + "\nlocal function f(letter: Letter)\n" + chain + "    end\nend\nreturn f\n");
+    REQUIRE_EQ(warnings.size(), 1);
+    CHECK(mentions(warnings[0], "3 more"));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "NonExhaustiveSilent")
+{
+    std::vector<LintWarning> warnings = nonExhaustiveWarnings(*this, R"(
+trait Named
+    name: string
+end
+class Cat(public name: string) implements Named
+end
+class Dog(public name: string) implements Named
+end
+class Fish(public length: number)
+end
+class Rock(public weight: number)
+end
+type Kind = "a" | "b" | "c" | "d" | "e"
+local function f(kind: Kind, other: Kind, pet: Cat | Dog | Fish | Rock, loose: string, ready: boolean, maybe: "a" | "b" | nil)
+    -- different values
+    if kind == "a" then
+        print(1)
+    elseif other == "b" then
+        print(2)
+    elseif kind == "c" then
+        print(3)
+    elseif kind == "d" then
+        print(4)
+    end
+    -- an arm about something else
+    if kind == "a" or kind == "b" then
+        print(1)
+    elseif ready then
+        print(2)
+    elseif kind == "c" or kind == "d" then
+        print(3)
+    end
+    -- most members left out
+    if kind == "a" then
+        print(1)
+    elseif kind == "b" then
+        print(2)
+    end
+    -- a trait several members implement
+    match pet
+    case implements Named then
+        print(1)
+    case is Fish then
+        print(2)
+    end
+    -- an arm for all but one member
+    if kind ~= "a" then
+        print(1)
+    elseif kind == "b" then
+        print(2)
+    end
+    -- any string
+    if loose == "a" then
+        print(1)
+    elseif loose == "b" then
+        print(2)
+    end
+    -- only nil is left out
+    if maybe == "a" then
+        print(1)
+    elseif maybe == "b" then
+        print(2)
+    end
+    -- one arm
+    if kind == "a" or kind == "b" or kind == "c" or kind == "d" then
+        print(1)
+    end
+end
+return f
+)");
+    CHECK_EQ(warnings.size(), 0);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "NonExhaustiveOpenStringUnion")
+{
+    std::vector<LintWarning> warnings = nonExhaustiveWarnings(*this, R"(
+return function(os: "Linux" | "Windows" | "Mac" | string, short: "Linux" | "Windows" | string)
+    if short == "Linux" then
+        print(1)
+    elseif short == "Windows" then
+        print(2)
+    end
+    if os == "Linux" then
+        print(1)
+    elseif os == "Windows" then
+        print(2)
+    end
+end
+)");
+    REQUIRE_EQ(1, warnings.size());
+    CHECK(mentions(warnings[0], "\"Mac\""));
+    CHECK(!mentions(warnings[0], "string"));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "NonExhaustiveAttribute")
+{
+    std::vector<LintWarning> warnings = nonExhaustiveWarnings(*this, R"(
+type Kind = "a" | "b" | "c"
+local function f(kind: Kind)
+    @nonexhaustive
+    if kind == "a" then
+        print(1)
+    elseif kind == "b" then
+        print(2)
+    end
+    @nonexhaustive
+    match kind
+    case is "a" then
+        print(1)
+    case is "b" then
+        print(2)
+    end
+    @nonexhaustive
+    local first = (if kind == "a" then 1 elseif kind == "b" then 2 else 3) :: number
+    @nonexhaustive
+    first = if kind == "a" then 1 elseif kind == "b" then 2 else 3
+    print(@nonexhaustive if kind == "a" then 1 elseif kind == "b" then 2 else 3)
+    print({
+        @nonexhaustive
+        label = if kind == "a" then 1 elseif kind == "b" then 2 else 3,
+    })
+    @nonexhaustive
+    return match kind case is "a" then first case is "b" then 2 else 3
+end
+return f
+)");
+    CHECK_EQ(warnings.size(), 0);
+}
+
+// The source with the first fix of its one NonExhaustive warning applied
+static std::string fixNonExhaustive(Fixture& fixture, const std::string& source)
+{
+    std::vector<LintWarning> warnings = nonExhaustiveWarnings(fixture, source);
+    REQUIRE_EQ(warnings.size(), 1);
+    REQUIRE_EQ(warnings[0].fixes.size(), 1);
+    REQUIRE_EQ(warnings[0].fixes[0].edits.size(), 1);
+
+    const auto& edit = warnings[0].fixes[0].edits[0];
+    size_t offset = 0;
+    for (unsigned line = 0; line < edit.range.begin.line; ++line)
+        offset = source.find('\n', offset) + 1;
+    offset += edit.range.begin.column;
+
+    std::string result = source;
+    result.insert(offset, edit.replacement);
+    // What the fix adds covers every member
+    CHECK_EQ(nonExhaustiveWarnings(fixture, result).size(), 0);
+    return result;
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "NonExhaustiveFix")
+{
+    const std::string kind = "type Kind = \"a\" | \"b\" | \"c\"\n";
+
+    CHECK_EQ(
+        fixNonExhaustive(*this, kind + R"(local function f(kind: Kind)
+    if kind == "a" then
+        print(1)
+    elseif kind == "b" then
+        print(2)
+    end
+end
+return f
+)"),
+        kind + R"(local function f(kind: Kind)
+    if kind == "a" then
+        print(1)
+    elseif kind == "b" then
+        print(2)
+    elseif kind == "c" then
+        error("TODO")
+    end
+end
+return f
+)"
+    );
+
+    CHECK_EQ(
+        fixNonExhaustive(*this, kind + "local function f(kind: Kind)\n\treturn if kind == \"a\" then 1 elseif kind == \"b\" then 2 else 3\nend\nreturn f\n"),
+        kind + "local function f(kind: Kind)\n\treturn if kind == \"a\" then 1 elseif kind == \"b\" then 2 elseif kind == \"c\" then error(\"TODO\") else 3\nend\n"
+               "return f\n"
+    );
+
+    CHECK_EQ(
+        fixNonExhaustive(*this, kind + "local function f(kind: Kind)\n\tif kind == \"a\" then\n\t\tprint(1)\n\telseif kind == \"b\" then\n\t\tprint(2)\n\telse\n"
+                                       "\t\tprint(3)\n\tend\nend\nreturn f\n"),
+        kind + "local function f(kind: Kind)\n\tif kind == \"a\" then\n\t\tprint(1)\n\telseif kind == \"b\" then\n\t\tprint(2)\n\telseif kind == \"c\" then\n"
+               "\t\terror(\"TODO\")\n\telse\n\t\tprint(3)\n\tend\nend\nreturn f\n"
+    );
+
+    const std::string classes = "class Cat(public name: string)\nend\nclass Dog(public name: string)\nend\nclass Fish(public name: string)\nend\n";
+    CHECK_EQ(
+        fixNonExhaustive(*this, classes + R"(local function f(pet: Cat | Dog | Fish)
+    return match pet
+        case is Cat then 1
+        case is Dog then 2
+        else 3
+end
+return f
+)"),
+        classes + R"(local function f(pet: Cat | Dog | Fish)
+    return match pet
+        case is Cat then 1
+        case is Dog then 2
+        case is Fish then error("TODO")
+        else 3
+end
+return f
+)"
+    );
+
+    // new arms call `todo` where the code can name it
+    const std::string todo = "local function todo(): never\n    error(1)\nend\n";
+    CHECK_EQ(
+        fixNonExhaustive(*this, kind + todo + "return function(kind: Kind)\n    return if kind == \"a\" then 1 elseif kind == \"b\" then 2 else 3\nend\n"),
+        kind + todo + "return function(kind: Kind)\n    return if kind == \"a\" then 1 elseif kind == \"b\" then 2 elseif kind == \"c\" then todo() else 3\nend\n"
+    );
+}
+
+// Luwu Enums (rfcs/nested-declarations.md): the members of an enum are its variants
+TEST_CASE_FIXTURE(BuiltinsFixture, "NonExhaustiveEnums")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuDefaultArguments, true},
+    };
+
+    const std::string shapes = R"(
+enum Shape
+    class Circle(radius: number) end
+    class Square(side: number) end
+    variant enum Polygon
+        class Triangle end
+        class Hexagon end
+    end
+end
+class Dog(name: string) end
+)";
+
+    const std::string source = shapes + R"(local function f(shape: Shape, pet: Shape | Dog | string): number
+    match shape
+    case is Shape.Circle then
+        return 1
+    case is Shape.Square then
+        return 2
+    case is Shape.Polygon.Triangle then
+        return 3
+    end
+    match shape
+    case is Shape.Circle then
+        return 1
+    case is Shape.Square then
+        return 2
+    case implements Shape.Polygon then
+        return 3
+    end
+    return match pet
+        case implements Shape then 1
+        case is Dog then 2
+        else 3
+end
+return f
+)";
+    std::vector<LintWarning> warnings = nonExhaustiveWarnings(*this, source);
+    REQUIRE_EQ(2, warnings.size());
+    CHECK(mentions(warnings[0], "'Shape.Polygon.Hexagon'"));
+    CHECK(!mentions(warnings[0], "Triangle"));
+    CHECK(mentions(warnings[1], "'string'"));
+    REQUIRE_EQ(1, warnings[0].fixes.size());
+    REQUIRE_EQ(1, warnings[0].fixes[0].edits.size());
+    CHECK(warnings[0].fixes[0].edits[0].replacement.find("case is Shape.Polygon.Hexagon then") != std::string::npos);
+
+    warnings = nonExhaustiveWarnings(*this, R"(
+enum Result<T>
+    class Done(value: T) end
+    class Waiting(on: string) end
+    class Failed(why: string) end
+end
+return function(result: Result<number>)
+    if result is Result.Done then
+        print(1)
+    elseif result is Result.Waiting then
+        print(2)
+    end
+end
+)");
+    REQUIRE_EQ(1, warnings.size());
+    CHECK(mentions(warnings[0], "'Result.Failed'"));
+    CHECK(!mentions(warnings[0], "Done"));
+}
+
+// Luwu Tags (rfcs/tags.md)
+TEST_CASE_FIXTURE(BuiltinsFixture, "NonExhaustiveTags")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    std::vector<LintWarning> warnings = nonExhaustiveWarnings(*this, R"(
+tag class Wins(count: number) end
+tag Continue
+tag Stop
+return function(step: Wins | Continue | Stop)
+    match step
+    case is Wins then
+        print(1)
+    case is Continue then
+        print(2)
+    end
+    if step == Continue then
+        print(1)
+    elseif step == Stop then
+        print(2)
+    end
+end
+)");
+    REQUIRE_EQ(2, warnings.size());
+    CHECK(mentions(warnings[0], "'Stop'"));
+    CHECK(mentions(warnings[1], "'Wins'"));
+    REQUIRE_EQ(1, warnings[0].fixes.size());
+    REQUIRE_EQ(1, warnings[0].fixes[0].edits.size());
+    CHECK(warnings[0].fixes[0].edits[0].replacement.find("case is Stop then") != std::string::npos);
+}
+
+// Luwu ok operators: `value ? case ...` gives back every ok member without an arm
+TEST_CASE_FIXTURE(BuiltinsFixture, "NonExhaustiveSkipsOkMatches")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuOkOperators, true},
+    };
+
+    const std::string arms = R"( case is Missing then 1
+        case is Denied then 2
+        else 3
+end
+)";
+    const std::string start = R"(
+class Missing(name: string)
+    private const __ok = false
+end
+class Denied(name: string)
+    private const __ok = false
+end
+return function(value: number | Missing | Denied)
+    return )";
+
+    CHECK_EQ(1, nonExhaustiveWarnings(*this, start + "match value" + arms).size());
+    CHECK_EQ(0, nonExhaustiveWarnings(*this, start + "value ?" + arms).size());
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "NonExhaustiveNoFixWithoutAName")
+{
+    // no code here can name `Fish`: it is out of scope
+    std::vector<LintWarning> warnings = nonExhaustiveWarnings(*this, R"(
+class Cat(public name: string)
+end
+class Dog(public name: string)
+end
+local function catch()
+    class Fish(public name: string)
+    end
+    return Fish("a")
+end
+local function f(pet: Cat | Dog | typeof(catch()))
+    match pet
+    case is Cat then
+        print(1)
+    case is Dog then
+        print(2)
+    end
+end
+return f
+)");
+    REQUIRE_EQ(warnings.size(), 1);
+    CHECK_EQ(warnings[0].fixes.size(), 0);
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "IsComparison")

@@ -363,6 +363,7 @@ public:
     std::optional<TypePackId> intersectionOfTypePacks(TypePackId here, TypePackId there);
 
 private:
+    std::optional<TypeId> typeFromExclusions(const NormalizedType& norm);
     std::optional<TypePackId> intersectionOfTypePacks_INTERNAL(TypePackId here, TypePackId there);
 
     // ------- Cached TypeIds

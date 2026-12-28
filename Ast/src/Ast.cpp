@@ -898,6 +898,7 @@ void AstExprIfElse::visit(AstVisitor* visitor)
     AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
+        visitAttributes(attributes, visitor);
         visitCondition(visitor);
         trueExpr->visit(visitor);
         falseExpr->visit(visitor);
@@ -1045,7 +1046,10 @@ void AstExprMatch::visit(AstVisitor* visitor)
 {
     AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
+    {
+        visitAttributes(attributes, visitor);
         visitMatch(subject, arms, visitor);
+    }
 }
 
 AstStatMatch::AstStatMatch(const Location& location, const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms, bool hasEnd)
@@ -1060,7 +1064,10 @@ void AstStatMatch::visit(AstVisitor* visitor)
 {
     AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
+    {
+        visitAttributes(attributes, visitor);
         visitMatch(subject, arms, visitor);
+    }
 }
 
 bool AstExprDo::alwaysLeaves() const
@@ -1410,6 +1417,7 @@ void AstStatIf::visit(AstVisitor* visitor)
     AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
+        visitAttributes(attributes, visitor);
         visitCondition(visitor);
         thenbody->visit(visitor);
 
@@ -1552,6 +1560,8 @@ void AstStatReturn::visit(AstVisitor* visitor)
     AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
+        visitAttributes(attributes, visitor);
+
         for (AstExpr* expr : list)
             expr->visit(visitor);
     }
@@ -3029,6 +3039,18 @@ void AstTypeIntersection::visit(AstVisitor* visitor)
         for (AstType* type : types)
             type->visit(visitor);
     }
+}
+
+AstTypeNegation::AstTypeNegation(const Location& location, AstType* inner)
+    : AstType(ClassIndex(), location)
+    , inner(inner)
+{
+}
+
+void AstTypeNegation::visit(AstVisitor* visitor)
+{
+    if (visitor->visit(this))
+        inner->visit(visitor);
 }
 
 AstTypeSingletonBool::AstTypeSingletonBool(const Location& location, bool value)

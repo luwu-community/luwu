@@ -27,7 +27,6 @@ struct LintWarning
     enum Code
     {
         Code_Unknown = 0,
-
         Code_UnknownGlobal = 1, // superseded by type checker
         Code_DeprecatedGlobal = 2,
         Code_GlobalUsedAsLocal = 3,
@@ -61,6 +60,7 @@ struct LintWarning
         Code_VarargCast = 31,        // Luwu: `f(... :: T)` passes only the first value
         Code_DeclareMismatch = 32,   // Luwu: `declare x: T` gives a global from the loaded definitions a different type
         Code_OptimizationHint = 33,  // Luwu: code the compiler could optimize better if it were written differently
+
         // Luwu: parts of OptimizationHint that can be turned off on their own. Turning OptimizationHint off turns these off too.
         Code_LoopConcat = 34,              // `s ..= x` in a loop
         Code_InefficientTableInsert = 35,  // `table.insert(t, 1, v)` in a loop
@@ -116,26 +116,28 @@ struct LintWarning
         Code_MisleadingIndentation = 79,   // Luwu: a `do` expression's block reaching lines indented like the code after it
         Code_AmbiguousContinuation = 80,   // Luwu: a line starting with `-` or a string that continues the expression above it
         Code_UnflippedGuard = 81,          // Luwu: `x == nil or return` followed by code using `x`, which is always nil there
-        Code_LuaStringHelper = 82,         // Luwu: `s:sub(1, #p) == p` and the like, which `s:startswith(p)` and friends do
-        Code_StringOperations = 83,        // Luwu: a string library call that `""` makes pointless or wrong (`s:startswith("")`)
-        Code_ConfusingGuard = 84,          // Luwu: `x and return`, a long or chained guard statement, or one returning several values
-        Code_IsComparison = 85,            // Luwu: `x is "meow"`, a pattern with one value that reads better as `x == "meow"`
-        Code_UnneededPlaceholder = 86,     // Luwu: `case _ is P` or `Cat(_ is P)`, where the `_` before `is` can go
-        Code_PlacementKeyword = 87,        // Luwu: `inherit(own & classes)`, a pattern a keyword spells (`static`) or no modifier at all
-        Code_NestedShadow = 88,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
-        Code_UncaughtErrors = 89,          // Luwu: a call to a function with error hints outside a `try`. Off by default.
-        Code_ErrorStrings = 90,            // Luwu: `error("unreachable")` or `error("TODO")`, which `unreachable()` and `todo()` raise as variants
-        Code_Todo = 91,                    // Luwu: every `todo()` call, to find the code still to write. Off by default.
-        Code_LuaIntegerUse = 92,           // Luwu: Lua 5.3's integer functions in a Lua module or a `--!nocheck` one
-        Code_UnprovenInteger = 93,         // Luwu: a nested bit method call on a receiver the compiler can't prove is an integer (part of OptimizationHint)
-        Code_RecursiveTag = 94,            // Luwu Tags: a recursive function returning or storing a tag it declares, which is new in each call
-        Code_TryTruthiness = 95,           // Luwu: `if try f() then`, which is always true since `Ok` and `Err` are both truthy
-        Code_ArmPositionRead = 96,         // Luwu: `case err is NotFound then err.1`, a position the pattern could bind
-        Code_MatchTry = 97,                // Luwu: `match try e case ...`, where `try e case ...` matches already
-        Code_MatchTryField = 98,           // Luwu: `match (try e).value`, which can match on the `try` instead
-        Code_BroadCatch = 99,              // Luwu: `catch err then`, which takes every failure and no bug
-        Code_CatchNotExhaustive = 100,     // Luwu: `catch err implements Error then` without an arm for the values that aren't an `Error`
-        Code_CatchUncatchable = 101,       // Luwu: an arm for a class that implements `Error.Uncatchable`, which never runs
+        Code_ConfusingGuard = 82,          // Luwu: `x and return`, a long or chained guard statement, or one returning several values
+        Code_IsComparison = 83,            // Luwu: `x is "meow"`, a pattern with one value that reads better as `x == "meow"`
+        Code_UnneededPlaceholder = 84,     // Luwu: `case _ is P` or `Cat(_ is P)`, where the `_` before `is` can go
+        Code_PlacementKeyword = 85,        // Luwu: `inherit(own & classes)`, a pattern a keyword spells (`static`) or no modifier at all
+        Code_NonExhaustive = 86,           // Luwu: an `if` or `match` testing a value for the members of its union type, all but a few
+        Code_UnreachableArm = 87,          // Luwu: an arm of an `if` or `match` that never runs because earlier arms take every value it matches
+        Code_LuaStringHelper = 88,         // Luwu: `s:sub(1, #p) == p` and the like, which `s:startswith(p)` and friends do
+        Code_StringOperations = 89,        // Luwu: a string library call that `""` makes pointless or wrong (`s:startswith("")`)
+        Code_NestedShadow = 90,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
+        Code_UncaughtErrors = 91,          // Luwu: a call to a function with error hints outside a `try`. Off by default.
+        Code_ErrorStrings = 92,            // Luwu: `error("unreachable")` or `error("TODO")`, which `unreachable()` and `todo()` raise as variants
+        Code_Todo = 93,                    // Luwu: every `todo()` call, to find the code still to write. Off by default.
+        Code_TryTruthiness = 94,           // Luwu: `if try f() then`, which is always true since `Ok` and `Err` are both truthy
+        Code_LuaIntegerUse = 95,           // Luwu: Lua 5.3's integer functions in a Lua module or a `--!nocheck` one
+        Code_UnprovenInteger = 96,         // Luwu: a nested bit method call on a receiver the compiler can't prove is an integer (part of OptimizationHint)
+        Code_RecursiveTag = 97,            // Luwu Tags: a recursive function returning or storing a tag it declares, which is new in each call
+        Code_ArmPositionRead = 98,         // Luwu: `case err is NotFound then err.1`, a position the pattern could bind
+        Code_MatchTry = 99,                // Luwu: `match try e case ...`, where `try e case ...` matches already
+        Code_MatchTryField = 100,          // Luwu: `match (try e).value`, which can match on the `try` instead
+        Code_BroadCatch = 101,             // Luwu: `catch err then`, which takes every failure and no bug
+        Code_CatchNotExhaustive = 102,     // Luwu: `catch err implements Error then` without an arm for the values that aren't an `Error`
+        Code_CatchUncatchable = 103,       // Luwu: an arm for a class that implements `Error.Uncatchable`, which never runs
 
         Code__Count
     };
@@ -283,20 +285,22 @@ inline constexpr const char* kWarningNames[] = {
     "MisleadingIndentation",
     "AmbiguousContinuation",
     "UnflippedGuard",
-    "LuaStringHelper",
-    "StringOperations",
     "ConfusingGuard",
     "IsComparison",
     "UnneededPlaceholder",
     "PlacementKeyword",
+    "NonExhaustive",
+    "UnreachableArm",
+    "LuaStringHelper",
+    "StringOperations",
     "NestedShadow",
     "UncaughtErrors",
     "ErrorStrings",
     "Todo",
+    "TryTruthiness",
     "LuaIntegerUse",
     "UnprovenInteger",
     "RecursiveTag",
-    "TryTruthiness",
     "ArmPositionRead",
     "MatchTry",
     "MatchTryField",

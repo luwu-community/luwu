@@ -388,7 +388,7 @@ struct Printer
         visualizeDestructureFields(pattern);
 
         // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `name is <pattern>`
-        if (pattern.test)
+        if (pattern.test && !pattern.test->implicit)
             visualize(*pattern.test);
 
         if (writeTypes && pattern.local->annotation)
@@ -1114,11 +1114,13 @@ struct Printer
         }
         else if (const auto& a = expr.as<AstExprIfElse>())
         {
+            visualizeAttributesBefore(a->attributes, a->ifLocation);
             writer.keyword("if");
             visualizeElseIfExpr(*a);
         }
         else if (const auto& a = expr.as<AstExprMatch>())
         {
+            visualizeAttributesBefore(a->attributes, a->matchLocation);
             // Luwu ok operators: `value ? case ...`
             if (a->okPosition)
             {
@@ -1465,11 +1467,13 @@ struct Printer
         }
         else if (const auto& a = program.as<AstStatIf>())
         {
+            visualizeAttributesBefore(a->attributes, a->ifLocation);
             writer.keyword("if");
             visualizeElseIf(*a);
         }
         else if (const auto& a = program.as<AstStatMatch>())
         {
+            visualizeAttributesBefore(a->attributes, a->matchLocation);
             visualizeMatchSubject(a->subject, a->arms);
             for (const AstMatchArm& arm : a->arms)
             {
@@ -1532,6 +1536,7 @@ struct Printer
         {
             const auto cstNode = lookupCstNode<CstStatReturn>(a);
 
+            visualizeAttributesBefore(a->attributes, a->returnLocation);
             writer.keyword("return");
 
             CommaSeparatorInserter comma(writer, cstNode ? cstNode->commaPositions.begin() : nullptr);
@@ -2997,7 +3002,7 @@ struct Printer
         // Luwu Destructuring (rfcs/destructuring.md): what the alternative binds, `.(a, b)` for a bundle
         if (alternative.fields)
         {
-            bool dot = alternative.kind == AstPatternAlternative::Bundle;
+            bool dot = alternative.kind == AstPatternAlternative::Bundle || alternative.dotted;
             visualizeDestructureFields(*alternative.fields, dot, alternative.openEnded, alternative.rest);
         }
     }
@@ -3288,6 +3293,17 @@ struct Printer
             for (const auto& attribute : attributes)
                 visualizeAttribute(*attribute);
         }
+    }
+
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): the attributes of a node that starts at
+    // them, up to its `keyword`
+    void visualizeAttributesBefore(const AstArray<AstAttr*>& attributes, const Location& keyword)
+    {
+        if (attributes.size == 0)
+            return;
+
+        visualizeAttributesOf(attributes, nullptr);
+        advance(keyword.begin);
     }
 
     void visualizeAttributes(const AstArray<AstAttr*>& attributes, const AstArray<CstAttrList*>* attrLists)
@@ -3796,6 +3812,23 @@ struct Printer
                 if (wrap)
                     writer.symbol(")");
             }
+        }
+        else if (const auto& a = typeAnnotation.as<AstTypeNegation>())
+        {
+            writer.symbol("~");
+
+            // In source code, a union or intersection has an AstTypeGroup around it and a function type has a CST node.
+            // A type made by the type checker has neither.
+            bool wrap = !lookupCstNode<CstTypeFunction>(a->inner) &&
+                        (a->inner->is<AstTypeUnion>() || a->inner->is<AstTypeIntersection>() || a->inner->is<AstTypeFunction>());
+
+            if (wrap)
+                writer.symbol("(");
+
+            visualizeTypeAnnotation(*a->inner);
+
+            if (wrap)
+                writer.symbol(")");
         }
         else if (const auto& a = typeAnnotation.as<AstTypeGroup>())
         {

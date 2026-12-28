@@ -1390,6 +1390,7 @@ void ConstraintGenerator::unionRefinements(
         dest.insert(def, {});
         dest.get(def)->discriminantTypes.push_back(makeUnion(scope, location, leftDiscriminantTy, rightDiscriminantTy));
         dest.get(def)->shouldAppendNilType |= partition.shouldAppendNilType || rhsIt->second.shouldAppendNilType;
+        dest.get(def)->isProperty = partition.isProperty;
     }
 }
 
@@ -1469,6 +1470,7 @@ void ConstraintGenerator::computeRefinement(
         {
             refis->insert(key->def, {});
             refis->get(key->def)->discriminantTypes.push_back(discriminantTy);
+            refis->get(key->def)->isProperty = key->propName.has_value();
             if (testsProperty)
             {
                 refis->get(key->def)->propertyTests.emplace_back(propertyPath, propertyDiscriminantTy);
@@ -1635,12 +1637,17 @@ void ConstraintGenerator::applyRefinements(const ScopePtr& scope, Location locat
         // in. A condition checks some of its parts in separate scopes (the right side of `and`, an if-else expression's
         // condition), which the branch being refined isn't inside, so its type is looked up by its definition too. Upstream
         // has only property reads, which are refined through the table they're read from instead.
-        std::optional<TypeId> defTy = lookup(scope, location, def);
+        // Luwu: branches that read a property give it a merged definition. Refining the table covers the property when the
+        // merged definition has no type in this scope. Upstream makes a type up from the branches and gives `never`.
+        std::optional<TypeId> defTy = lookup(scope, location, def, /* prototype */ !partition.isProperty);
         if (const TypeId* positionRead = defTy ? nullptr : positionReadTypes.find(def))
             defTy = *positionRead;
 
         if (defTy)
         {
+            if (!unrefinedTypes.contains(def))
+                unrefinedTypes[def] = *defTy;
+
             TypeId ty = *defTy;
             // Intersect ty with every discriminant type. If either type is not
             // sufficiently solved, we queue the intersection up via an
@@ -7964,7 +7971,8 @@ Inference ConstraintGenerator::checkIndexName(
     const RefinementKey* key,
     AstExpr* indexee,
     const std::string& index,
-    Location indexLocation
+    Location indexLocation,
+    std::optional<TypeId> patternSubject
 )
 {
     TypeId obj = check(scope, indexee).ty;
@@ -7998,7 +8006,9 @@ Inference ConstraintGenerator::checkIndexName(
     {
         result = arena->addType(BlockedType{});
 
-        auto c = addConstraint(scope, indexee->location, HasPropConstraint{result, obj, index, ValueContext::RValue, inConditional(typeContext)});
+        HasPropConstraint hasProp{result, obj, index, ValueContext::RValue, inConditional(typeContext)};
+        hasProp.patternSubject = patternSubject;
+        auto c = addConstraint(scope, indexee->location, std::move(hasProp));
         getMutable<BlockedType>(result)->setOwner(c);
         propIndexPairsSeen[{obj, index}] = result;
     }
@@ -8097,7 +8107,23 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIndexName* in
     }
 
     const RefinementKey* key = dfg->getRefinementKey(indexName);
-    return checkIndexName(scope, key, indexName->expr, indexName->index.value, indexName->indexLocation);
+    std::optional<TypeId> patternSubject = recordPatternSubject(scope, indexName, indexName->expr, indexName->patternRead);
+    return checkIndexName(scope, key, indexName->expr, indexName->index.value, indexName->indexLocation, patternSubject);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the type `table` had before any pattern refined it,
+// when `read` reads a table pattern's key from it. The refined type can hold only what an earlier arm tested (`{ read
+// kind: ~"Join" }`). That can't tell a misspelled key from one the type never knew about.
+std::optional<TypeId> ConstraintGenerator::recordPatternSubject(const ScopePtr& scope, AstExpr* read, AstExpr* table, AstPatternRead patternRead)
+{
+    if (patternRead == AstPatternRead::None)
+        return std::nullopt;
+
+    const RefinementKey* key = dfg->getRefinementKey(table);
+    const TypeId* unrefined = key ? unrefinedTypes.find(key->def) : nullptr;
+    TypeId subject = unrefined ? *unrefined : check(scope, table).ty;
+    module->astPatternSubjects[read] = subject;
+    return subject;
 }
 
 Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIndexExpr* indexExpr)
@@ -8106,8 +8132,11 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIndexExpr* in
     {
         module->astTypes[indexExpr->index] = builtinTypes->stringType;
         const RefinementKey* key = dfg->getRefinementKey(indexExpr);
-        return checkIndexName(scope, key, indexExpr->expr, constantString->value.data, indexExpr->location);
+        std::optional<TypeId> patternSubject = recordPatternSubject(scope, indexExpr, indexExpr->expr, indexExpr->patternRead);
+        return checkIndexName(scope, key, indexExpr->expr, constantString->value.data, indexExpr->location, patternSubject);
     }
+
+    recordPatternSubject(scope, indexExpr, indexExpr->expr, indexExpr->patternRead);
 
     TypeId obj = check(scope, indexExpr->expr).ty;
     TypeId indexType = check(scope, indexExpr->index).ty;
@@ -8136,7 +8165,8 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIndexExpr* in
             position = number->value >= 1 ? size_t(number->value) - 1 : 0;
     }
 
-    auto c = addConstraint(scope, indexExpr->expr->location, HasIndexerConstraint{result, obj, indexType, position});
+    bool inTablePattern = indexExpr->patternRead != AstPatternRead::None;
+    auto c = addConstraint(scope, indexExpr->expr->location, HasIndexerConstraint{result, obj, indexType, position, inTablePattern});
     getMutable<BlockedType>(result)->setOwner(c);
 
     if (key)
@@ -10968,6 +10998,16 @@ TypeId ConstraintGenerator::resolveType_(const ScopePtr& scope, AstType* ty, boo
 
             result = arena->addType(IntersectionType{std::move(parts)});
         }
+    }
+    // Luwu Negation Types: `negate<T>` waits until `T` is known.
+    else if (auto negationAnnotation = ty->as<AstTypeNegation>())
+    {
+        Polarity outer = polarity;
+        polarity = invert(polarity);
+        TypeId inner = resolveType_(scope, negationAnnotation->inner, inTypeArguments);
+        polarity = outer;
+
+        result = createTypeFunctionInstance(builtinTypes->typeFunctions->negateFunc, {inner}, {}, scope, ty->location);
     }
     else if (auto typeGroupAnnotation = ty->as<AstTypeGroup>())
     {

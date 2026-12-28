@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Frontend.h"
 
+#include "Luau/ArmChain.h"
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/Common.h"
 #include "Luau/Clone.h"
@@ -55,6 +56,7 @@ LUAU_FASTFLAG(DebugLuauCFG)
 LUAU_FASTFLAG(LuwuInLuwuDocs)
 LUAU_FASTFLAG(DebugLuauLogCFG)
 LUAU_FASTFLAG(DebugLuauDumpCFGJson)
+LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAGVARIABLE(DebugLuauCyclicRequireTypeInference)
 
@@ -1381,6 +1383,7 @@ void Frontend::checkBuildQueueItem(BuildQueueItem& item)
         module->astResolvedTypes.clear();
         module->astResolvedTypePacks.clear();
         module->astCompoundAssignResultTypes.clear();
+        module->astPatternSubjects.clear();
         module->skipPathTypes.clear();
         module->astScopes.clear();
         module->upperBoundContributors.clear();
@@ -1974,6 +1977,10 @@ ModulePtr check(
         {
             module->cancelled = true;
         }
+
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the UnreachableArm lint reports these arms
+        if (FFlag::DebugLuwuMatchExpressions && mode != Mode::NoCheck)
+            dropErrorsInUnreachableArms(sourceModule.root, *module);
 
         // Luwu Tags (rfcs/tags.md): the compiler refuses these comparisons in every mode because they can't match
         if (FFlag::DebugLuwuTags && mode != Mode::NoCheck)

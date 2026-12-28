@@ -21,6 +21,7 @@ LUAU_DYNAMIC_FASTINT(LuauSubtypingRecursionLimit)
 LUAU_FASTINT(LuauTypeInferRecursionLimit)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(DebugLuwuNegationTypes)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
@@ -7308,6 +7309,47 @@ TEST_CASE_FIXTURE(ACFixture, "type_test_pattern_keys_complete_the_class_fields")
     CHECK(ac.entryMap.count("y"));
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a table pattern completes the keys of the tested value
+TEST_CASE_FIXTURE(ACFixture, "table_pattern_autocomplete_offers_keys")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    check(R"(
+        type Event = { kind: string, pos: { x: number, y: number } }
+        local function f(event: Event)
+            if event is {@1} then end
+            if event is { kind, @2} then end
+            if event is { pos.{@3} } then end
+            local _ = match event
+                case {@4} then 1
+                else 2
+        end
+    )");
+
+    for (char marker : {'1', '4'})
+    {
+        CAPTURE(marker);
+        AutocompleteResult ac = autocomplete(marker);
+        CHECK_EQ(ac.context, AutocompleteContext::Property);
+        CHECK(ac.entryMap.count("kind"));
+        CHECK(ac.entryMap.count("pos"));
+        CHECK(!ac.entryMap.count("event"));
+    }
+
+    AutocompleteResult ac = autocomplete('2');
+    CHECK(!ac.entryMap.count("kind"));
+    CHECK(ac.entryMap.count("pos"));
+
+    ac = autocomplete('3');
+    CHECK(ac.entryMap.count("x"));
+    CHECK(!ac.entryMap.count("kind"));
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): an element of a type test's `.(...)` declares a local, so nothing is offered there, and a
 // `.{...}` nested in one completes the field it destructures
 TEST_CASE_FIXTURE(ACFixture, "type_test_positional_pattern_elements_complete_nothing")
@@ -7589,6 +7631,26 @@ end
                 autocomplete(line, column);
             }
         }
+    }
+}
+
+TEST_CASE_FIXTURE(ACFixture, "types_are_suggested_after_a_negation")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, true};
+
+    check(R"(
+        type Pet = "cat" | "dog"
+        local a: ~@1
+        local b: ~P@2 = 1
+        local c: string & ~P@3 = "fish"
+    )");
+
+    for (char marker : {'1', '2', '3'})
+    {
+        auto ac = autocomplete(marker);
+        CHECK(ac.entryMap.count("Pet"));
+        CHECK(ac.entryMap.count("string"));
+        CHECK_EQ(ac.context, AutocompleteContext::Type);
     }
 }
 

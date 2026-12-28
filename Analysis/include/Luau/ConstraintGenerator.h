@@ -207,6 +207,9 @@ struct ConstraintGenerator final : TraitConstraints
     // Luwu Destructuring (rfcs/destructuring.md): the type of each position read (`b.1`) the first time it's checked,
     // by its definition (applyRefinements)
     DenseHashMap<const Def*, TypeId> positionReadTypes{nullptr};
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the type each refined definition had before its first
+    // refinement (recordPatternSubject)
+    DenseHashMap<const Def*, TypeId> unrefinedTypes{nullptr};
 
     // Luwu try expressions: the failures that the functions being checked raise with `error`, innermost last.
     // checkFunctionBody joins a function's onto its error hint.
@@ -475,6 +478,9 @@ private:
 
         // Sometimes the type we're discriminating against is implicitly nil.
         bool shouldAppendNilType = false;
+
+        // Luwu: the refined value is a table's property (`event.kind`)
+        bool isProperty = false;
 
         // Luwu: the tests on properties that refine this def: the path from it to the property (`enc` for `h` in
         // `not h.enc`, empty for `h.enc` itself) and the property's discriminant (`falsy`)
@@ -765,7 +771,15 @@ private:
     Inference check(const ScopePtr& scope, AstExprConstantBool* boolExpr, std::optional<TypeId> expectedType, bool forceSingleton);
     Inference check(const ScopePtr& scope, AstExprLocal* local);
     Inference check(const ScopePtr& scope, AstExprGlobal* global);
-    Inference checkIndexName(const ScopePtr& scope, const RefinementKey* key, AstExpr* indexee, const std::string& index, Location indexLocation);
+    Inference checkIndexName(
+        const ScopePtr& scope,
+        const RefinementKey* key,
+        AstExpr* indexee,
+        const std::string& index,
+        Location indexLocation,
+        std::optional<TypeId> patternSubject = std::nullopt
+    );
+    std::optional<TypeId> recordPatternSubject(const ScopePtr& scope, AstExpr* read, AstExpr* table, AstPatternRead patternRead);
     Inference check(const ScopePtr& scope, AstExprIndexName* indexName);
     TypeId qualifiedMemberFor(
         const ScopePtr& scope,

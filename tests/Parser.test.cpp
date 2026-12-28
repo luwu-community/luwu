@@ -48,6 +48,7 @@ LUAU_FASTFLAG(DebugLuwuNamelessFields)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(DebugLuwuNegationTypes)
 LUAU_FASTFLAG(LuwuExternTypeGenericMethods)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
@@ -2229,11 +2230,9 @@ TEST_CASE_FIXTURE(Fixture, "merge_conflict_markers_are_reported_and_skipped")
         "Unresolved merge conflict: keep the code you want from each side, then remove the '<<<<<<<', '|||||||', '=======' and '>>>>>>>' lines";
 
     ParseResult result = tryParse(R"(local function f()
-<<<<<<< HEAD
     return 1
 ||||||| base
     return 0
-=======
     return 2
 >>>>>>> feature
 end
@@ -10367,19 +10366,18 @@ TEST_CASE_FIXTURE(Fixture, "dont_parse_attributes_on_non_function_stat")
     // Luwu: with LuwuAttributesEverywhere, attributes are also allowed before `type`, `class` and assignments,
     // and the error lists them.
     const std::string expectedAfterAttribute = FFlag::LuwuAttributesEverywhere
-        ? "Expected 'function', 'local function', 'const function', 'declare function', 'type', 'class', an assignment or a function type "
-          "declaration after attribute, but got "
+        ? "Expected 'function', 'local function', 'const function', 'declare function', 'type', 'class', 'if', 'match', 'return', an "
+          "assignment or a function type declaration after attribute, but got "
         : "Expected 'function', 'local function', 'const function', 'declare function' or a function type declaration after attribute, but got ";
 
     ParseResult pr1 = tryParse(R"(
 @checked
 if a<0 then a = 0 end)");
-    checkFirstErrorForAttributes(
-        pr1.errors,
-        1,
-        Location(Position(2, 0), Position(2, 2)),
-        expectedAfterAttribute + "'if' instead"
-    );
+    // `@native` only goes on functions
+    if (FFlag::LuwuAttributesEverywhere)
+        checkFirstErrorForAttributes(pr1.errors, 1, Location(Position(1, 0), Position(1, 8)), "Attribute '@checked' can only be applied to functions");
+    else
+        checkFirstErrorForAttributes(pr1.errors, 1, Location(Position(2, 0), Position(2, 2)), expectedAfterAttribute + "'if' instead");
 
     ParseResult pr2 = tryParse(R"(
 local i = 1
@@ -10481,12 +10479,15 @@ end
     ParseResult pr9 = tryParse(R"(
 function foo1 () @checked return 'a' end
 )");
-    checkFirstErrorForAttributes(
-        pr9.errors,
-        1,
-        Location(Position(1, 26), Position(1, 32)),
-        expectedAfterAttribute + "'return' instead"
-    );
+    // Luwu: `return` takes attributes too, but `@checked` only goes on functions
+    if (FFlag::LuwuAttributesEverywhere)
+        checkFirstErrorForAttributes(
+            pr9.errors, 1, Location(Position(1, 17), Position(1, 25)), "Attribute '@checked' can only be applied to functions"
+        );
+    else
+        checkFirstErrorForAttributes(
+            pr9.errors, 1, Location(Position(1, 26), Position(1, 32)), expectedAfterAttribute + "'return' instead"
+        );
 }
 
 TEST_CASE_FIXTURE(Fixture, "dont_parse_attribute_on_argument_non_function")
@@ -10500,8 +10501,81 @@ invoker(function(x) return (x + 2) end, @checked 1)
 )");
 
     checkFirstErrorForAttributes(
-        pr.errors, 1, Location(Position(5, 40), Position(5, 48)), "Expected 'function' declaration after attribute, but got '1' instead"
+        pr.errors,
+        1,
+        Location(Position(5, 40), Position(5, 48)),
+        FFlag::LuwuAttributesEverywhere ? "Expected 'function', 'if', or 'match' after attribute, but got '1' instead"
+                                        : "Expected 'function' declaration after attribute, but got '1' instead"
     );
+}
+
+TEST_CASE_FIXTURE(Fixture, "parse_attributes_on_if_match_and_return")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    AstStatBlock* block = parse(R"(
+@nonexhaustive
+if x then end
+@nonexhaustive
+match x
+case is 1 then
+end
+--@[nonexhaustive]
+if x then end
+local a = @nonexhaustive if x then 1 else 2
+local b = @nonexhaustive match x case is 1 then 1 else 2
+@nonexhaustive
+return a, b
+)");
+    REQUIRE_EQ(block->body.size, 6);
+
+    AstStatIf* first = block->body.data[0]->as<AstStatIf>();
+    REQUIRE(first);
+    CHECK_EQ(first->attributes.size, 1);
+    CHECK_EQ(first->location.begin, Position(1, 0));
+    CHECK_EQ(first->ifLocation.begin, Position(2, 0));
+
+    AstStatMatch* match = block->body.data[1]->as<AstStatMatch>();
+    REQUIRE(match);
+    CHECK_EQ(match->attributes.size, 1);
+    CHECK_EQ(match->location.begin, Position(3, 0));
+    CHECK_EQ(match->matchLocation, Location(Position(4, 0), Position(4, 5)));
+
+    // a comment is outside the statement
+    AstStatIf* commented = block->body.data[2]->as<AstStatIf>();
+    REQUIRE(commented);
+    CHECK_EQ(commented->attributes.size, 1);
+    CHECK_EQ(commented->location.begin, Position(8, 0));
+
+    AstExprIfElse* ifElse = block->body.data[3]->as<AstStatLocal>()->values.data[0]->as<AstExprIfElse>();
+    REQUIRE(ifElse);
+    CHECK_EQ(ifElse->attributes.size, 1);
+    AstExprMatch* matchExpr = block->body.data[4]->as<AstStatLocal>()->values.data[0]->as<AstExprMatch>();
+    REQUIRE(matchExpr);
+    CHECK_EQ(matchExpr->attributes.size, 1);
+
+    AstStatReturn* ret = block->body.data[5]->as<AstStatReturn>();
+    REQUIRE(ret);
+    CHECK_EQ(ret->attributes.size, 1);
+}
+
+TEST_CASE_FIXTURE(Fixture, "nonexhaustive_attribute_errors")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuAttributesEverywhere, true}};
+
+    ParseResult onFunction = tryParse("@nonexhaustive\nlocal function f() end");
+    REQUIRE_EQ(onFunction.errors.size(), 1);
+    CHECK(onFunction.errors[0].getMessage().find("@nonexhaustive") != std::string::npos);
+
+    ParseResult withArguments = tryParse("@[nonexhaustive(1)]\nif x then end");
+    REQUIRE_EQ(withArguments.errors.size(), 1);
+    CHECK(withArguments.errors[0].getMessage().find("no arguments") != std::string::npos);
+
+    ParseResult otherOnIf = tryParse("@native\nif x then end");
+    REQUIRE_EQ(otherOnIf.errors.size(), 1);
 }
 
 TEST_CASE_FIXTURE(Fixture, "parse_attribute_on_function_type_declaration")
@@ -18008,7 +18082,6 @@ TEST_CASE_FIXTURE(Fixture, "destructuring_is_an_error_in_a_luau_module")
     CHECK_EQ(result.errors[0].getMessage(), "attempt to use a Luwu-only feature in a Luau module: destructuring");
 }
 
-
 TEST_CASE_FIXTURE(Fixture, "for_in_bindings_can_be_destructured")
 {
     ScopedFastFlag sffs[] = {
@@ -18221,6 +18294,115 @@ TEST_CASE_FIXTURE(Fixture, "push_and_pop_are_errors_in_a_luau_module")
     ParseResult pop = tryParse("local x = <-t", luau);
     REQUIRE(!pop.errors.empty());
     CHECK_EQ(pop.errors[0].getMessage(), "attempt to use a Luwu-only feature in a Luau module: pop operator '<-'");
+}
+
+// TODO unit tests for various parse errors.
+TEST_CASE_FIXTURE(Fixture, "type_negation_syntax")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, true};
+
+    AstStatBlock* block = parse("type T = ~number");
+    REQUIRE(block->body.size == 1);
+
+    AstStatTypeAlias* alias = block->body.data[0]->as<AstStatTypeAlias>();
+    REQUIRE(alias);
+    CHECK_EQ(alias->location, Location{{0, 0}, {0, 16}});
+
+    AstTypeNegation* negation = alias->type->as<AstTypeNegation>();
+    REQUIRE(negation);
+    CHECK_EQ(negation->location, Location{{0, 9}, {0, 16}});
+
+    AstTypeReference* inner = negation->inner->as<AstTypeReference>();
+    REQUIRE(inner);
+    CHECK_EQ(inner->name, "number");
+}
+
+TEST_CASE_FIXTURE(Fixture, "type_negation_applies_to_the_next_simple_type")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, true};
+
+    AstStatBlock* block = parse(R"(
+        type A = ~string | number
+        type B = ~string & ~number
+        type C = ~string?
+        type D = ~(string | number)
+        type E = ~(string) -> number
+    )");
+    REQUIRE(block->body.size == 5);
+
+    auto aliasType = [block](size_t index)
+    {
+        return block->body.data[index]->as<AstStatTypeAlias>()->type;
+    };
+
+    AstTypeUnion* a = aliasType(0)->as<AstTypeUnion>();
+    REQUIRE(a);
+    REQUIRE(a->types.size == 2);
+    CHECK(a->types.data[0]->is<AstTypeNegation>());
+    CHECK(a->types.data[1]->is<AstTypeReference>());
+
+    AstTypeIntersection* b = aliasType(1)->as<AstTypeIntersection>();
+    REQUIRE(b);
+    REQUIRE(b->types.size == 2);
+    CHECK(b->types.data[0]->is<AstTypeNegation>());
+    CHECK(b->types.data[1]->is<AstTypeNegation>());
+
+    AstTypeUnion* c = aliasType(2)->as<AstTypeUnion>();
+    REQUIRE(c);
+    REQUIRE(c->types.size == 2);
+    CHECK(c->types.data[0]->is<AstTypeNegation>());
+    CHECK(c->types.data[1]->is<AstTypeOptional>());
+
+    AstTypeNegation* d = aliasType(3)->as<AstTypeNegation>();
+    REQUIRE(d);
+    CHECK(d->inner->is<AstTypeGroup>());
+
+    AstTypeNegation* e = aliasType(4)->as<AstTypeNegation>();
+    REQUIRE(e);
+    CHECK(e->inner->is<AstTypeFunction>());
+}
+
+TEST_CASE_FIXTURE(Fixture, "type_negation_without_a_type_is_one_error")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, true};
+
+    for (
+        const char* source : {
+            "type T = ~",
+            "type T = ~\nlocal x = 1",
+            "local x: ~ = 1",
+            "local x: ~= 1",
+            "local function f(x: ~) end",
+            "local function f(x: ~, y: number) end",
+            "local function f(): ~ end",
+            "type T = { x: ~ }",
+            "type T = ~ | string",
+            "type T = ~?",
+        }
+    )
+    {
+        INFO(std::string(source));
+        ParseResult result = tryParse(source);
+        CHECK(result.errors.size() == 1);
+    }
+}
+
+TEST_CASE_FIXTURE(Fixture, "type_negation_nested_too_deep_is_an_error")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, true};
+
+    ParseResult result = tryParse("type T = " + std::string(5000, '~') + "string");
+    REQUIRE(result.errors.size() == 1);
+    CHECK(result.errors[0].getMessage().find("Exceeded allowed recursion depth") == 0);
+}
+
+TEST_CASE_FIXTURE(Fixture, "type_negation_needs_its_flag")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, false};
+
+    ParseResult result = tryParse("local x: ~string = 1");
+    REQUIRE(result.errors.size() == 1);
+    CHECK(result.errors[0].getMessage().find("DebugLuwuNegationTypes") != std::string::npos);
 }
 
 TEST_SUITE_END();

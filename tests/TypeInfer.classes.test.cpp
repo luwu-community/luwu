@@ -20,6 +20,7 @@ using namespace Luau;
 LUAU_FASTFLAG(DebugLuwuLuauClassCompat)
 LUAU_FASTFLAG(LuauHigherOrderGenericInference)
 LUAU_FASTFLAG(LuauSubtypingMissingPropertiesAsNil)
+LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(DebugLuwuTags)
@@ -801,10 +802,42 @@ end
 
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ("Point", toString(requireTypeAtPosition({7, 18})));
-    CHECK_EQ(
-        std::string("((object & ~Point) | None | boolean | buffer | class | function | integer | number | string | table | thread | ") + (FFlag::LuwuTraits ? "trait | " : "") + "userdata | vector)?",
-        toString(requireTypeAtPosition({9, 18}))
-    );
+    CHECK_EQ("~Point", toString(requireTypeAtPosition({9, 18})));
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "isinstance_chain_on_unknown_leaves_out_each_class")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+class Point
+    public x
+end
+
+class Line
+    public length
+end
+
+class Circle
+    public radius
+end
+
+local function f(v: unknown)
+    if class.isinstance(v, Point) then
+        return
+    elseif class.isinstance(v, Line) then
+        return
+    elseif class.isinstance(v, Circle) then
+        local s = v
+    else
+        local s = v
+    end
+end
+)");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Circle", toString(requireTypeAtPosition({19, 18})));
+    CHECK_EQ("~Circle & ~Line & ~Point", toString(requireTypeAtPosition({21, 18})));
 }
 
 TEST_CASE_FIXTURE(ClassesFixture, "isinstance_refines_union_value")
@@ -3073,6 +3106,18 @@ local either = first(Dog(true))
     CHECK_EQ(toString(requireType("frame_size")), "number");
     CHECK_EQ(toString(requireType("a")), "string");
     CHECK_EQ(toString(requireType("either")), "boolean | string");
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): code that reads a `never` can't run. Its positions aren't reported.
+TEST_CASE_FIXTURE(ClassesFixture, "positions_of_never")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}};
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+local function f(nothing: never)
+    const .(first) = nothing
+    return first, nothing.1
+end
+    )"));
 }
 
 // Luwu Destructuring (rfcs/destructuring.md): `x.1` reads a position, and only objects have positions

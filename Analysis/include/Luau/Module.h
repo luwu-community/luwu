@@ -174,6 +174,10 @@ struct Module
     // actually compatible with the left-side operand.
     DenseHashMap<const AstStat*, TypeId> astCompoundAssignResultTypes{nullptr};
 
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the type of the value each key of a table pattern is
+    // read from, before any pattern refined it
+    DenseHashMap<const AstExpr*, TypeId> astPatternSubjects{nullptr};
+
     DenseHashMap<TypeId, std::vector<std::pair<Location, TypeId>>> upperBoundContributors{nullptr};
 
     // Luwu: the return packs of functions whose return type was inferred value by value from their `return` statements

@@ -56,6 +56,7 @@ spot. A pattern is made of alternatives joined by `|`, and each alternative is o
 - `nil` or `none`, compared with `==`;
 - a literal string, number or boolean, compared with `==`;
 - a class, given as a name or a dotted path such as `geometry.Point` (`class.isinstance`);
+- a table pattern, `{ kind is "Join", player }`;
 - a bundle pattern, `.(a, b)`.
 
 A pattern has at most one `is`, before its first alternative. A name that binds the tested value goes in front of that `is`:
@@ -108,6 +109,41 @@ A field taken apart without a test uses destructuring's `.{}` and `.()`, as in `
 can be any pattern, so `Cat(name, age is not nil)` and `Event {kind is "join" | "leave"}` work too.
 
 A vector's components are fields, so `is vector {x, y, z}` tests for a vector and binds them (and `w` where vectors have four).
+
+### Table patterns
+
+You can match a plain table by the values of its keys. Put the keys to test in braces after `is` or `case`:
+
+```luwu
+match event
+case { kind is "Join", player } then
+    greet(player)
+case { kind is "Move", pos.{ x, y } } then
+    move_to(x, y)
+case { kind is "Leave", player, reason is string | nil } then
+    say_goodbye(player, reason)
+end
+```
+
+- A key without a test means `is not nil`. `{ player }` matches a table whose `player` is `false` and doesn't match a table without a `player`.
+- A key with a test gives the test whatever the key holds. `{ reason is nil }` and `{ reason is string | nil }` match a table without a `reason`.
+- Keys that the pattern doesn't name are ignored.
+- `as` renames a key (`{ player as who }`) or names a computed one (`{ ["max hp"] as hp }`, `{ [1] as first }`). With `as _`, the pattern tests a key
+  without binding it.
+- `pos.{ x, y }` matches when `pos` holds a table that matches the nested pattern. It binds `pos`, `x`, and `y`. `pos as .{ x, y }` binds only `x`
+  and `y`.
+
+A table pattern matches only plain tables, including frozen ones and ones with a metatable. Objects, vectors, userdata, and every other value don't
+match. A nested pattern on a value that isn't a table doesn't match either, and none of these raise an error. Match an object by its class instead.
+
+Each key is read once per alternative, and the value that was tested is the value that's bound. A table's `__index` can run code or give another
+value the next time.
+
+Class patterns treat a missing value differently. `Task(name, status)` matches a `Task` whose `status` is `nil`, and a misspelled field raises an
+error. A table can't tell a misspelled key from a missing one.
+
+A table pattern needs at least one key and can't match array elements by their order. `{}`, `{ "a", "b" }`, and `{ kind = "Join" }` are syntax
+errors. The last one suggests `kind is "Join"`.
 
 ### Bundle patterns
 
@@ -244,6 +280,63 @@ alternatives bind gets the union of the types they give it, and is optional when
 `Cat(name, lives) | Dog(name)`, `name` is a `string` and `lives` a `number?`. A pattern that no value of the matched type can match is a type
 error at the pattern.
 
+A table pattern narrows a union of tables to the members that can match it. It narrows `unknown` to a table with a `read` property for each key:
+`v is { kind is "Join" }` makes `v` a `{ read kind: "Join" }`. When the type of the value is known, a key that no member of it has is a type error.
+On `unknown`, any key is allowed.
+
+Reading a key of a value narrowed to `table` gives an `unknown` value, as in `case t is table when const .{ name } = t then`.
+
+### Arms that never run
+
+The `UnreachableArm` lint warns about an arm or an `elseif` that never runs because earlier ones take every value it matches:
+
+```luwu
+match event
+case { kind is "Jump" } then
+    jump()
+case { kind } then
+    print(`unknown event {kind}`)
+case { kind is "Crouch" } then -- This arm never runs because the arm on line 4 takes every value this one matches
+    crouch()
+end
+```
+
+- The lint covers a repeated pattern, a literal after its type (`case is "a"` after `case is string`), a class after a trait it implements, a pattern
+  that tests more than an earlier one (`Cat(name is "Taz")` after `Cat(name)`), and every arm after `case other`.
+- Several earlier arms can take the values together: `case is Cat | Dog` never runs after `case is Cat` and `case is Dog`.
+- An arm with a `when` doesn't take every value that its pattern matches. Later arms can still run.
+- The lint replaces the type errors in such an arm. The names it misspells are still reported.
+
+### Missing cases
+
+The `NonExhaustive` lint warns when a `match` or an `if`/`elseif` chain tests one value for the members of its union type and leaves some out:
+
+```luwu
+type Kind = "Join" | "Leave" | "Kick"
+
+-- 'kind' can also be "Kick". Add a case for it or put '@nonexhaustive' above this 'match'.
+match kind
+case is "Join" then
+    greet()
+case is "Leave" then
+    say_goodbye()
+else
+    print("unknown event")
+end
+```
+
+- The members it checks are singletons, classes, traits, and the types `type()` names. It never asks for `nil` or `none`. In
+  `"Linux" | "Windows" | string` it never asks for `string` either.
+- An `else` doesn't count as a case for the members left out. A member added to the union later would reach the `else` with no warning.
+- It only warns about a chain that lists the members one by one. Every arm has to test the same value for one or a few members. Together the
+  arms have to name at least 75% of the union, or all of it but one member. A test for a trait that several members implement turns the lint
+  off for the chain.
+- An arm with another condition (`case is "Kick" when is_admin`) counts as naming "Kick".
+- `@nonexhaustive` above the chain turns the lint off there. The attribute can also go above a local, an assignment, a table property, or a
+  `return` with the chain as the value.
+
+A `match` expression needs an `else` even when the cases name every member. A value of another type can still reach the `match` at runtime.
+
 ### Editor support
 
 luwu-lsp highlights `match`, `case`, `is` and `implements` in the positions the parser accepts them, and indents `case` arms one level under `match`.
@@ -253,7 +346,7 @@ A tag after `is` or `is not` colors as part of the keyword, and in `is Cat(name)
 
 The operators and `match` are Luwu-only and parse only in Luwu files. In Luau files, `local a = x is = 1` and `local a = match b = 1` keep their
 Luau meaning. In Luwu files `is`, `implements`, `case` and `match` stay valid names wherever the operator reading can't apply: `match` is a match
-expression only when a `case` or `when` arm follows its subject, and `is` starts a pattern only before a name, `not`, a literal or
+expression only when a `case` or `when` arm follows its subject, and `is` starts a pattern only before a name, `not`, a literal, `{` or
 `function`. A statement that starts with `match` followed on the same line by anything but an assignment, an index or call arguments
 is a `match` statement.
 
@@ -283,7 +376,6 @@ A pattern whose alternatives bind names tests the alternatives again for each na
 
 ## Future work
 
-- Exhaustiveness checking over unions of classes and singletons.
 - Narrowing a bundle pattern of more than six values to the bundles of its size.
 - Testing the alternatives of a pattern that binds once, instead of once for the test and again for each name.
 - Computing `typeof` once per `match` instead of once per arm, and jump tables for many literal arms.

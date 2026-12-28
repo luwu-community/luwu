@@ -26,6 +26,7 @@ LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuDeclareStatements)
+LUAU_FASTFLAG(DebugLuwuNegationTypes)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
@@ -2596,6 +2597,22 @@ TEST_CASE("prettyPrint_attributes_beyond_functions")
     )";
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 
+    // `if`, `match`, and `return`, as statements and as values.
+    ScopedFastFlag matchExpressions{FFlag::DebugLuwuMatchExpressions, true};
+    code = R"(
+        @nonexhaustive
+        if x then f() end
+        @nonexhaustive
+        match x
+        case is 1 then f()
+        end
+        local a = @nonexhaustive if x then 1 else 2
+        local b = @nonexhaustive match x case is 1 then 1 else 2
+        @nonexhaustive
+        return if x then a else b
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+
     // Table constructor entries, of all three kinds.
     code = R"(
         local pet_sounds = {
@@ -3887,6 +3904,22 @@ TEST_CASE_FIXTURE(Fixture, "rehydrating_a_recursive_alias_honours_banned_names")
 
     options.bannedNames.insert("Tree");
     CHECK(toString(rehydrateAnnotation(follow(tree->type), &allocator, options)).find("*CYCLE*") != std::string::npos);
+}
+
+TEST_CASE("type_negation")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, true};
+
+    for (
+        const char* code : {
+            "type T = (~ vector)",
+            "type T = ~string | ~ number",
+            "type T = ~( string | number )?",
+            "type T = ~~\"a\"",
+            "type T = ~(string) -> number",
+        }
+    )
+        CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
 TEST_SUITE_END();

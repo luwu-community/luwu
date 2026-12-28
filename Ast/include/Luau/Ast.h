@@ -293,6 +293,9 @@ public:
         Nodiscard,
         // Luwu: `@[inline(reason)]`, which asks the compiler to inline every call it can (DebugLuwuEncourageInline)
         Inline,
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `@nonexhaustive` on an `if`/`elseif` chain or a
+        // `match` that leaves members of its value's union out on purpose, for the NonExhaustive lint
+        Nonexhaustive,
         Unknown
     };
 
@@ -318,6 +321,9 @@ public:
         // `function f()` is not one -- a global is never resolved statically -- and neither is a
         // declared function or a function type, which have no body at all.
         InlinableFunction = 1 << 10,
+        // An `if` or a `match`. Either is a statement or an expression.
+        Chain = 1 << 11,
+        Return = 1 << 12,
 
         AnyFunction = Function | InlinableFunction,
 
@@ -333,10 +339,13 @@ public:
         // entry `{ @native function() end }` they belong to the function.
         TableEntry = TableField | InlinableFunction,
 
+        // The values that take attributes in front of them: `@native function() end`, `@nonexhaustive match k ...`
+        Value = InlinableFunction | Chain,
+
         // Every position a statement-level attribute could still turn out to be. Attributes are
         // parsed before the statement that follows them is known, so they are checked against this
         // set first and against the exact position once the statement has been identified.
-        Statement = AnyFunction | Local | TypeAlias | Class | Assignment,
+        Statement = AnyFunction | Local | TypeAlias | Class | Assignment | Chain | Return,
 
         Any = AnyFunction | Local | TypeAlias | TableField | TableTypeField | TableIndexer | Class | ClassField | Parameter | Assignment,
     };
@@ -676,6 +685,16 @@ public:
     bool fromPattern = false;
 };
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a read of a table pattern's key in the plain code the
+// pattern means (AstExprMatchPattern::checked and the clauses after it). That code reads a key several times where the
+// source names it once. Only the First read reports what's wrong with the key.
+enum class AstPatternRead
+{
+    None,
+    First,
+    Again,
+};
+
 class AstExprIndexName : public AstExpr
 {
 public:
@@ -697,6 +716,7 @@ public:
     Location indexLocation;
     Position opPosition;
     char op = '.';
+    AstPatternRead patternRead = AstPatternRead::None;
     // Luwu Traits (rfcs/classes/traits.md): the trait in a qualified read, `obj:Trait:name` or `Class:Trait.name`, which
     // reads the class's version of the trait's member `name`. `op` is the second operator. nullptr for a plain index.
     AstExpr* qualifiedTrait = nullptr;
@@ -731,6 +751,7 @@ public:
     // constant position `index`. For an object, that's the member its class's primary constructor takes at that position
     // (LOP_GETPOSITIONAL); for anything else it's `expr[index]`.
     bool positional = false;
+    AstPatternRead patternRead = AstPatternRead::None;
 };
 
 class AstExprFunction : public AstExpr
@@ -881,6 +902,8 @@ public:
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the size test of a bundle pattern (`#value == 2`),
     // which narrows `value` to the bundles of that size
     bool fromBundlePattern = false;
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the test of a table pattern, `type(value) == "table"`
+    bool fromTablePattern = false;
 };
 
 std::string toString(AstExprBinary::Op op);
@@ -982,6 +1005,9 @@ public:
     // Only set for a literal `else` token: an `elseif` clause carries its own keyword as the
     // ifLocation of the nested AstExprIfElse it parses into, and leaves this unset.
     std::optional<Location> elseLocation;
+
+    // Attributes written in front of it, like `@nonexhaustive`. Empty when there are none.
+    AstArray<AstAttr*> attributes{nullptr, 0};
 
     // Luwu If Local (rfcs/control-flow/if-local.md): the condition's `when` chain. Empty for an ordinary condition. When
     // it is set, `condition` is the first clause's expression, and code that evaluates or checks the
@@ -1188,6 +1214,9 @@ public:
     // Location of the leading 'if' or 'elseif' keyword token only (not the whole clause).
     Location ifLocation;
 
+    // Attributes written in front of it, like `@nonexhaustive`. Empty when there are none.
+    AstArray<AstAttr*> attributes{nullptr, 0};
+
     // Luwu If Local (rfcs/control-flow/if-local.md): the condition's `when` chain. Empty for an ordinary condition. When
     // it is set, `condition` is the first clause's expression, and code that evaluates or checks the
     // condition has to go through the clauses instead.
@@ -1351,6 +1380,9 @@ public:
 
     // Location of the leading 'return' keyword token only.
     Location returnLocation;
+
+    // Attributes written in front of it, like `@nonexhaustive`. Empty when there are none.
+    AstArray<AstAttr*> attributes{nullptr, 0};
 };
 
 class AstStatExpr : public AstStat
@@ -2699,6 +2731,8 @@ struct AstPatternAlternative
         Trait,
         // Luwu bundles: `.(a, b)`, a bundle of exactly that many values (or at least that many, ending in `..`)
         Bundle,
+        // `{ kind is "Join", player }`, a plain table whose keys match. Its keys are in `fields`.
+        Table,
     };
 
     Kind kind = Value;
@@ -2716,6 +2750,8 @@ struct AstPatternAlternative
     // `.. as rest` binds the values after them
     bool openEnded = false;
     AstLocal* rest = nullptr;
+    // A Table written `.{x}` after the key it's nested in (`pos.{x}`), which means `pos is { x }`
+    bool dotted = false;
 };
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `value is <pattern>`, `value is not <pattern>` or
@@ -2753,10 +2789,17 @@ public:
     bool negated;
     // `implements`: every alternative is a Trait
     bool implements;
+    // The `is not nil` that the parser adds to a key without a test in a table pattern (`{ player }`)
+    bool implicit = false;
     AstArray<AstPatternAlternative> alternatives;
     // Luwu Destructuring (rfcs/destructuring.md): the patterns nested in its fields (`Cat(name is string)`) are clauses of
     // their own after it, so matching it only tests each alternative itself. Otherwise matching it tests them too.
     bool nestedPatternsAreClauses = false;
+    // The names bound by a pattern with several alternatives (`Cat {name} | Dog {name}`). The clauses after the pattern
+    // declare the names in this order. For the type checker, a clause's value finds the alternative that matched and
+    // reads the name from it. The compiler reads each field once, into the local of its name, while it tests the
+    // alternatives.
+    AstArray<AstLocal*> bound{nullptr, 0};
 
     // What the pattern means as plain code, which the type checker checks: `x is 1 | string` is
     // `x == 1 or type(x) == "string"`, and `x is Point` is `class.isinstance(x, Point)`. The value is read in it once for
@@ -2869,6 +2912,12 @@ public:
 
     AstMatchSubject subject;
     AstArray<AstMatchArm> arms;
+
+    // Location of the `match` keyword only. The location of the node starts at the attributes.
+    Location matchLocation;
+
+    // Attributes written in front of it, like `@nonexhaustive`. Empty when there are none.
+    AstArray<AstAttr*> attributes{nullptr, 0};
     // Luwu ok operators: the `?` of `value ? case ...`, which matches on a value that isn't ok. An ok value skips the
     // arms and is the match's value.
     std::optional<Position> okPosition;
@@ -2893,6 +2942,12 @@ public:
     bool hasEnd;
     // The `end` that closes arms indented under `match`, when a second `end` at the `match`'s column closes the statement
     std::optional<Location> armsEndLocation;
+
+    // Location of the `match` keyword only. The location of the node starts at the attributes.
+    Location matchLocation;
+
+    // Attributes written in front of it, like `@nonexhaustive`. Empty when there are none.
+    AstArray<AstAttr*> attributes{nullptr, 0};
 };
 
 // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): `expr` without the parentheses around it.
@@ -2960,6 +3015,19 @@ public:
     void visit(AstVisitor* visitor) override;
 
     AstExpr* expr;
+};
+
+// Luwu Negation Types (https://github.com/luau-lang/rfcs/blob/master/docs/negation-types.md): `~T`
+class AstTypeNegation : public AstType
+{
+public:
+    LUAU_RTTI(AstTypeNegation)
+
+    AstTypeNegation(const Location& location, AstType* inner);
+
+    void visit(AstVisitor* visitor) override;
+
+    AstType* inner;
 };
 
 class AstExprError : public AstExpr
@@ -3424,6 +3492,10 @@ public:
         return visit(static_cast<AstType*>(node));
     }
     virtual bool visit(class AstTypeIntersection* node)
+    {
+        return visit(static_cast<AstType*>(node));
+    }
+    virtual bool visit(class AstTypeNegation* node)
     {
         return visit(static_cast<AstType*>(node));
     }

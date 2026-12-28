@@ -313,6 +313,7 @@ struct ShadowingTypeNames
             AstTypeOptional,
             AstTypeUnion,
             AstTypeIntersection,
+            AstTypeNegation,
             AstTypeSingletonBool,
             AstTypeSingletonString,
             AstTypeGroup,

@@ -91,6 +91,7 @@ Luau::FValue<bool> LuwuDecimalsNeedLeadingZero("LuwuDecimalsNeedLeadingZero", tr
 }
 LUAU_FASTFLAG(DebugLuwuNamelessFields)
 LUAU_FASTFLAGVARIABLE(LuwuComparisonChaining)
+LUAU_FASTFLAGVARIABLE(DebugLuwuNegationTypes)
 
 // Clip with DebugLuauReportReturnTypeVariadicWithTypeSuffix
 bool luau_telemetry_parsed_return_type_variadic_with_type_suffix = false;
@@ -265,6 +266,7 @@ const char* const kDotTableMissingBraceError = "Expected '{' after '.': '.{x, y}
 const char* const kDotTableFieldError = "Fields in '.{...}' are names or 'key = value'; use '{...}' for list items and '[key]' fields";
 const LuwuFeature kOctalLiteralsFeature{"octal number literals", /* plural= */ true, "LuwuOctalLiterals"};
 const LuwuFeature kUnicodeNamesFeature{"Unicode names", /* plural= */ true, "DebugLuwuUnicodeIdentifiers"};
+const LuwuFeature kNegationTypesFeature{"negation types", /* plural= */ true, "DebugLuwuNegationTypes"};
 
 // Luwu Classes (rfcs/classes): class members may not be named after the keywords that appear in the
 // class header or in front of a member. This keeps those positions unambiguous, and leaves room to give
@@ -521,6 +523,10 @@ static const char* attributeContextName(AstAttr::Context context)
         return "a parameter";
     case AstAttr::Context::Assignment:
         return "an assignment";
+    case AstAttr::Context::Chain:
+        return "an 'if' or a 'match'";
+    case AstAttr::Context::Return:
+        return "a 'return'";
     default:
         return "this";
     }
@@ -588,6 +594,15 @@ std::vector<std::pair<Location, std::string>> nodiscardArgsValidator(Location at
     return {};
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `@nonexhaustive` takes no arguments
+std::vector<std::pair<Location, std::string>> nonexhaustiveArgsValidator(Location attrLoc, const AstArray<AstExpr*>& args)
+{
+    if (args.size != 0)
+        return {{attrLoc, "@nonexhaustive takes no arguments"}};
+
+    return {};
+}
+
 // Luwu: `@[lint]` has to name what it turns on. "Every lint" would include the ones the type checking mode turns off
 // because the checker already reports them, such as UnknownGlobal in strict mode.
 std::vector<std::pair<Location, std::string>> lintOnArgsValidator(Location attrLoc, const AstArray<AstExpr*>& args)
@@ -629,6 +644,13 @@ std::vector<std::pair<Location, std::string>> inlineArgsValidator(Location attrL
     return {};
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): where `@nonexhaustive` may be written: on an `if` or a
+// `match`, or on what holds one's value
+const AstAttr::Context kNonexhaustiveContexts = AstAttr::Context(
+    unsigned(AstAttr::Context::Chain) | unsigned(AstAttr::Context::Local) | unsigned(AstAttr::Context::Assignment) |
+    unsigned(AstAttr::Context::TableField) | unsigned(AstAttr::Context::Return)
+);
+
 AttributeEntry kAttributeEntries[] = {
     {"checked", AstAttr::Type::Checked, AstAttr::Context::AnyFunction, "functions", nullptr, {}},
     {"native", AstAttr::Type::Native, AstAttr::Context::AnyFunction, "functions", nullptr, {}},
@@ -636,6 +658,12 @@ AttributeEntry kAttributeEntries[] = {
     {"nolint", AstAttr::Type::Nolint, kLintScopeContexts, "functions, classes, class fields and locals", nullptr, lintNamesArgsValidator, "()"},
     {"lint", AstAttr::Type::Lint, kLintScopeContexts, "functions, classes, class fields and locals", nullptr, lintOnArgsValidator, "()"},
     {"nodiscard", AstAttr::Type::Nodiscard, AstAttr::Context::AnyFunction, "functions", nullptr, nodiscardArgsValidator},
+    {"nonexhaustive",
+     AstAttr::Type::Nonexhaustive,
+     kNonexhaustiveContexts,
+     "'if' and 'match', or a local, assignment, table property, or 'return' with one as the value",
+     nullptr,
+     nonexhaustiveArgsValidator},
     {nullptr, AstAttr::Type::Checked, AstAttr::Context::None, nullptr, nullptr, {}}
 };
 
@@ -1532,8 +1560,7 @@ AstStat* Parser::parseStat()
     switch (lexer.current().type)
     {
     case Lexeme::ReservedIf:
-        reportStatementAttributes(commentAttributes);
-        return parseIf();
+        return parseAttributedIf(commentAttributes);
     case Lexeme::ReservedWhile:
         reportStatementAttributes(commentAttributes);
         return parseWhile();
@@ -1555,8 +1582,7 @@ AstStat* Parser::parseStat()
         return parseLocal(start, start, commentAttributes, false);
     }
     case Lexeme::ReservedReturn:
-        reportStatementAttributes(commentAttributes);
-        return parseReturn();
+        return parseAttributedReturn(commentAttributes);
     case Lexeme::ReservedBreak:
         reportStatementAttributes(commentAttributes);
         return parseBreak();
@@ -1587,7 +1613,7 @@ AstStat* Parser::parseStat()
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `match` with arms where a statement goes
     if (matchExpressionFollows() || matchStatementFollows())
-        return parseMatchStat();
+        return parseAttributedMatch(commentAttributes);
 
     // Luwu try expressions: a statement that starts with a `try` expression, such as `try e` with arms whose bodies are blocks
     if (matchExpressionsAvailable() && tryExpressionFollows())
@@ -3573,6 +3599,40 @@ Location Parser::getAttributeStartLocation(
         return defaultLocation;
 }
 
+AstStat* Parser::parseAttributedIf(const AstArray<AstAttr*>& attributes)
+{
+    validateAttributeContexts(attributes, AstAttr::Context::Chain);
+
+    AstStat* node = parseIf();
+    if (AstStatIf* stat = node->as<AstStatIf>())
+        stat->attributes = attributes;
+    return node;
+}
+
+AstStat* Parser::parseAttributedMatch(const AstArray<AstAttr*>& attributes)
+{
+    validateAttributeContexts(attributes, AstAttr::Context::Chain);
+
+    AstStat* node = parseMatchStat();
+    if (AstStatMatch* stat = node->as<AstStatMatch>())
+        stat->attributes = attributes;
+    return node;
+}
+
+AstStat* Parser::parseAttributedReturn(const AstArray<AstAttr*>& attributes)
+{
+    validateAttributeContexts(attributes, AstAttr::Context::Return);
+
+    AstStat* node = parseReturn();
+
+    // Luwu Guards (rfcs/control-flow/guards.md): `return x if c` is an `if` around the `return`
+    AstStatIf* guard = node->as<AstStatIf>();
+    AstStat* written = guard && guard->thenbody->body.size == 1 ? guard->thenbody->body.data[0] : node;
+    if (AstStatReturn* stat = written->as<AstStatReturn>())
+        stat->attributes = attributes;
+    return node;
+}
+
 // attributes local function Name funcbody
 // attributes function funcname funcbody
 // attributes `declare function' Name`(' [parlist] `)' [`:` Type]
@@ -3597,8 +3657,24 @@ AstStat* Parser::parseAttributeStat()
         return parseFunctionStat(attributes, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
     case Lexeme::Type::ReservedLocal:
         return parseLocal(attributeStart, lexer.current().location, attributes, false, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
+    case Lexeme::Type::ReservedIf:
+    case Lexeme::Type::ReservedReturn:
+        if (FFlag::LuwuAttributesEverywhere)
+        {
+            AstStat* node = type == Lexeme::Type::ReservedIf ? parseAttributedIf(attributes) : parseAttributedReturn(attributes);
+            node->location.begin = attributeStart.begin;
+            return node;
+        }
+        return reportMissingAttributed();
     case Lexeme::Type::Name:
     {
+        if (FFlag::LuwuAttributesEverywhere && (matchExpressionFollows() || matchStatementFollows()))
+        {
+            AstStat* node = parseAttributedMatch(attributes);
+            node->location.begin = attributeStart.begin;
+            return node;
+        }
+
         if (FFlag::LuauExportValueSyntax && AstName(lexer.current().name) == "export")
         {
             Location keywordLoc = lexer.current().location;
@@ -3685,7 +3761,8 @@ AstStat* Parser::parseAttributeStat()
                 expr->location,
                 copy({expr}),
                 {},
-                "Expected 'function', 'local function', 'const function', 'declare function', 'type', 'class' or an assignment after attribute"
+                "Expected 'function', 'local function', 'const function', 'declare function', 'type', 'class', 'if', 'match', 'return' or an "
+                "assignment after attribute"
             );
         }
 
@@ -3693,18 +3770,23 @@ AstStat* Parser::parseAttributeStat()
         LUAU_FALLTHROUGH;
     }
     default:
-        return reportStatError(
-            lexer.current().location,
-            {},
-            {},
-            FFlag::LuwuAttributesEverywhere
-                ? "Expected 'function', 'local function', 'const function', 'declare function', 'type', 'class', an assignment or a function "
-                  "type declaration after attribute, but got %s instead"
-                : "Expected 'function', 'local function', 'const function', 'declare function' or a function type declaration after attribute, "
-                  "but got %s instead",
-            lexer.current().toString().c_str()
-        );
+        return reportMissingAttributed();
     }
+}
+
+AstStat* Parser::reportMissingAttributed()
+{
+    return reportStatError(
+        lexer.current().location,
+        {},
+        {},
+        FFlag::LuwuAttributesEverywhere
+            ? "Expected 'function', 'local function', 'const function', 'declare function', 'type', 'class', 'if', 'match', 'return', an "
+              "assignment or a function type declaration after attribute, but got %s instead"
+            : "Expected 'function', 'local function', 'const function', 'declare function' or a function type declaration after attribute, "
+              "but got %s instead",
+        lexer.current().toString().c_str()
+    );
 }
 
 bool isEnoughValues(TempVector<AstExpr*>& values, size_t expected)
@@ -4098,6 +4180,8 @@ void Parser::parseDestructurePattern(DestructureTarget& target)
     if (lexer.current().type == '.')
         nextLexeme();
 
+    const char* kind = target.table ? "key" : "field";
+
     if (lexer.current().type == '(' || lexer.current().type == '[')
     {
         parseDestructureElements(target);
@@ -4107,6 +4191,7 @@ void Parser::parseDestructurePattern(DestructureTarget& target)
     }
 
     Lexeme open = lexer.current();
+    size_t errorsBefore = parseErrors.size();
 
     // `name.` with no `{` yet: the fields aren't parsed from the code after it, which is usually the next line
     if (!consumeExpected(Lexeme::Type('{'), "destructuring"))
@@ -4117,10 +4202,12 @@ void Parser::parseDestructurePattern(DestructureTarget& target)
         return;
     }
 
-    if (lexer.current().type == '}')
+    if (lexer.current().type == '}' && target.table)
+        reportEmptyTablePattern(Location(begin, lexer.current().location));
+    else if (lexer.current().type == '}')
         report(Location(begin, lexer.current().location), "A destructuring pattern needs at least one field");
 
-    while (lexer.current().type != '}' && lexer.current().type != Lexeme::Eof)
+    while (lexer.current().type != '}' && lexer.current().type != Lexeme::Eof && !blockKeywordFollows())
     {
         bool startsField = lexer.current().type == Lexeme::Name || lexer.current().type == '[' || lexer.current().type == Lexeme::Number ||
                            (parsingPattern && patternBindingKeywordFollows());
@@ -4132,21 +4219,31 @@ void Parser::parseDestructurePattern(DestructureTarget& target)
 
             // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
             if (parsingPattern)
-                report(star, "Name the fields to read: a pattern after 'is' can't use '*'");
+                report(star, "Name the %ss to read: a pattern after 'is' can't use '*'", kind);
             else if (target.starLocation)
                 report(star, "A pattern can have only one '*'");
             else
                 target.starLocation = star;
         }
+        else if (target.table && arrayElementFollows())
+        {
+            report(
+                lexer.current().location,
+                "Table patterns match keys, not array elements. Read an element by its index, like '[1] as first'"
+            );
+            skipArrayElements();
+        }
         else if (!startsField)
         {
-            reportDestructureKeyError();
+            reportDestructureKeyError(target.table);
             skipDestructureField();
         }
         else
         {
             // `{const}` was reported for its missing name and has no field to look up
-            DestructureField field = parseDestructureField();
+            DestructureField field = parseDestructureField(target.table);
+            if (target.table)
+                requireTableKey(field);
             if (field.key.name != nameError)
                 target.fields.push_back(std::move(field));
         }
@@ -4158,27 +4255,107 @@ void Parser::parseDestructurePattern(DestructureTarget& target)
         }
 
         // A `)` or `]` here closes something outside the pattern, which skipping a field never moves past
-        if (lexer.current().type == '}' || lexer.current().type == Lexeme::Eof || isClosingBracket(lexer.current().type))
+        bool ended = lexer.current().type == Lexeme::Eof || isClosingBracket(lexer.current().type) || blockKeywordFollows();
+        if (ended)
             break;
 
         // Two fields with no comma between them: report it and carry on with the next field
         if (lexer.current().type == Lexeme::Name)
         {
-            report(lexer.current().location, "Expected ',' between destructured fields, got '%s'", lexer.current().name);
+            report(lexer.current().location, "Expected ',' between destructured %ss, got '%s'", kind, lexer.current().name);
             continue;
         }
 
-        report(lexer.current().location, "Expected ',' or '}' after a destructured field, got %s", lexer.current().toString().c_str());
+        report(lexer.current().location, "Expected ',' or '}' after a destructured %s, got %s", kind, lexer.current().toString().c_str());
         skipDestructureField();
 
         if (lexer.current().type == ',')
             nextLexeme();
     }
 
+    // an unclosed pattern that already has an error doesn't need another
+    bool alreadyReported = blockKeywordFollows() && parseErrors.size() > errorsBefore;
     target.patternLocation = Location(begin, lexer.current().location);
-    target.closed = expectMatchAndConsume('}', open);
+    target.closed = !alreadyReported && expectMatchAndConsume('}', open);
 
     recursionCounter = oldRecursionCount;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether a keyword that can't be part of a pattern
+// follows, like the `then` in `if x is { kind then`. It ends a pattern that isn't closed.
+bool Parser::blockKeywordFollows() const
+{
+    if (!parsingPattern)
+        return false;
+
+    switch (lexer.current().type)
+    {
+    case Lexeme::ReservedThen:
+    case Lexeme::ReservedDo:
+    case Lexeme::ReservedEnd:
+    case Lexeme::ReservedElse:
+    case Lexeme::ReservedElseif:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x is {}`. `location` is the braces.
+void Parser::reportEmptyTablePattern(const Location& location)
+{
+    // prose: quick fix added
+    report(location, "Did you mean 'table'? A table pattern needs at least one key, and 'is table' matches every table");
+    addEditToReported(location, location, "table");
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether a value that names no key starts here, as in
+// `x is { "a", "b" }`
+bool Parser::arrayElementFollows()
+{
+    const Lexeme& next = lexer.lookahead();
+    bool endsAfterOne = next.type == ',' || next.type == '}';
+    Lexeme::Type type = lexer.current().type;
+    if (type == Lexeme::QuotedString || type == Lexeme::RawString || type == Lexeme::Number)
+        return endsAfterOne;
+
+    return type == Lexeme::ReservedNil || literalPatternFollows();
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): skips the rest of a table pattern written like an array,
+// up to its `}`
+void Parser::skipArrayElements()
+{
+    LUAU_ASSERT(!parseErrors.empty());
+    skipDestructureField();
+    while (lexer.current().type == ',')
+    {
+        nextLexeme();
+        skipDestructureField();
+    }
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a key without a test (`{ player }`) is tested with `is
+// not nil` because it only matches a table that has the key
+void Parser::requireTableKey(DestructureField& field)
+{
+    DestructureTarget& target = field.target;
+    if (target.test || !(target.name || target.placeholder))
+        return;
+
+    // nothing in the source stands for the test
+    Location location(field.key.location.end, 0);
+    PatternAlternative missing;
+    missing.location = location;
+    missing.operand = allocator.alloc<AstExprConstantNil>(location);
+
+    Pattern present;
+    present.location = location;
+    present.keywordLocation = location;
+    present.negated = true;
+    present.implicit = true;
+    present.alternatives.push_back(std::move(missing));
+    target.test = std::make_shared<Pattern>(std::move(present));
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): reports a binding in a pattern named like a keyword, or
@@ -4209,6 +4386,7 @@ bool Parser::reportPatternBindingName(const Name& binding)
 void Parser::parseDestructureElements(DestructureTarget& target)
 {
     Lexeme open = lexer.current();
+    size_t errorsBefore = parseErrors.size();
     nextLexeme(); // ( or [
 
     bool array = open.type == '[';
@@ -4221,7 +4399,7 @@ void Parser::parseDestructureElements(DestructureTarget& target)
     if (lexer.current().type == close)
         report(Location(open.location, lexer.current().location), "A%s %s pattern needs at least one element", array ? "n" : "", kind);
 
-    while (lexer.current().type != close && lexer.current().type != Lexeme::Eof)
+    while (lexer.current().type != close && lexer.current().type != Lexeme::Eof && !blockKeywordFollows())
     {
         bool startsPattern = parsingPattern && (patternWithoutKeywordFollows() || patternBindingKeywordFollows());
         bool startsElement = lexer.current().type == Lexeme::Name || lexer.current().type == '.' || startsPattern;
@@ -4287,7 +4465,7 @@ void Parser::parseDestructureElements(DestructureTarget& target)
         }
 
         // A closer that isn't this pattern's closes something outside it, which skipping an element never moves past
-        if (lexer.current().type == Lexeme::Eof || isClosingBracket(lexer.current().type))
+        if (lexer.current().type == Lexeme::Eof || isClosingBracket(lexer.current().type) || blockKeywordFollows())
             break;
 
         if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "as")
@@ -4329,8 +4507,10 @@ void Parser::parseDestructureElements(DestructureTarget& target)
             nextLexeme();
     }
 
+    // an unclosed pattern that already has an error doesn't need another
+    bool alreadyReported = blockKeywordFollows() && parseErrors.size() > errorsBefore;
     target.patternLocation = Location(open.location, lexer.current().location);
-    target.closed = expectMatchAndConsume(char(close), open);
+    target.closed = !alreadyReported && expectMatchAndConsume(char(close), open);
 }
 
 // target ::= Name [pattern] [`:' Type] | pattern [`:' Type]
@@ -4443,10 +4623,10 @@ void Parser::parsePatternBindingName(DestructureTarget& target)
 }
 
 // field ::= Name [`.' `{' fieldlist `}'] | Name `as' target | `[' exp `]' `as' target | Number `as' target
-Parser::DestructureField Parser::parseDestructureField()
+Parser::DestructureField Parser::parseDestructureField(bool inTablePattern)
 {
     if (lexer.current().type == '[' || lexer.current().type == Lexeme::Number)
-        return parseDestructureKeyField();
+        return parseDestructureKeyField(inTablePattern);
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `{local name}`. In `{const as name}` the field's
     // name is `const`.
@@ -4524,7 +4704,7 @@ Parser::DestructureField Parser::parseDestructureField()
     }
 
     if (lexer.current().type == '.')
-        parseDestructurePattern(field.target);
+        parseNestedPattern(field.target, field.key.location, inTablePattern);
 
     parseBindingTest(field.target);
 
@@ -4560,7 +4740,12 @@ Parser::DestructureField Parser::parseDestructureField()
         }
     }
 
-    if (lexer.current().type == '=')
+    bool testsWithEquals = inTablePattern && (lexer.current().type == '=' || lexer.current().type == Lexeme::Equal);
+    if (testsWithEquals)
+    {
+        parseTestWithEquals(field);
+    }
+    else if (lexer.current().type == '=')
     {
         // A default value, which destructuring doesn't have: parse it so it doesn't cascade into more errors
         Location equals = lexer.current().location;
@@ -4579,7 +4764,7 @@ Parser::DestructureField Parser::parseDestructureField()
 }
 
 // `[key] as target` or `position as target`, which bind under a name of their own since the key isn't one
-Parser::DestructureField Parser::parseDestructureKeyField()
+Parser::DestructureField Parser::parseDestructureKeyField(bool inTablePattern)
 {
     Lexeme open = lexer.current();
     DestructureField field{Name(AstName(), open.location), std::nullopt, {}};
@@ -4629,7 +4814,7 @@ Parser::DestructureField Parser::parseDestructureKeyField()
         report(lexer.current().location, "Expected a name or '.{' after 'as', got %s", lexer.current().toString().c_str());
 
     if (lexer.current().type == '.')
-        parseDestructurePattern(field.target);
+        parseNestedPattern(field.target, field.key.location, inTablePattern);
 
     parseBindingTest(field.target);
 
@@ -4677,7 +4862,7 @@ void Parser::parseBindingTest(DestructureTarget& target)
         target.name.reset();
     }
 
-    bool unnamed = !target.name && !target.placeholder && !target.patternLocation;
+    bool unnamed = !target.name && !target.placeholder && !target.patternLocation && !target.test;
     if (parsingPattern && (isPatternKeyword(lexer.current()) || (unnamed && patternWithoutKeywordFollows())))
     {
         std::string subject = target.name ? target.name->name.value : "";
@@ -4724,7 +4909,7 @@ unsigned Parser::parsePositionNumber(const Location& location, const std::string
 }
 
 // Something other than a name, a key in brackets or a position where a field's key goes.
-void Parser::reportDestructureKeyError()
+void Parser::reportDestructureKeyError(bool inTablePattern)
 {
     const Lexeme& current = lexer.current();
 
@@ -4733,6 +4918,8 @@ void Parser::reportDestructureKeyError()
 
     if (current.type == Lexeme::Dot3)
         report(current.location, "Destructuring has no rest pattern; bind the value with a name to keep the rest: 'local t.{x} = ...'");
+    else if (nestedWithoutField && inTablePattern)
+        report(current.location, "A nested pattern needs the key it's for: 'key.{...}' or 'key as .{...}'");
     else if (nestedWithoutField)
         report(current.location, "A nested pattern needs the field it destructures: 'field.{...}' or 'field as .{...}'");
     else if (stringKey)
@@ -4743,7 +4930,10 @@ void Parser::reportDestructureKeyError()
             addEditToReported(current.location, current.location, "[" + sourceAt(current.location) + "]");
     }
     else
-        report(current.location, "Expected a field name in the destructuring pattern, got %s", current.toString().c_str());
+    {
+        const char* expected = inTablePattern ? "a key in the table pattern" : "a field name in the destructuring pattern";
+        report(current.location, "Expected %s, got %s", expected, current.toString().c_str());
+    }
 }
 
 // Skips to the `,`, `}`, `)` or `]` that ends the current field or element, stepping over anything bracketed inside it.
@@ -4756,7 +4946,7 @@ void Parser::skipDestructureField()
     {
         Lexeme::Type type = lexer.current().type;
 
-        if (depth == 0 && (type == ',' || type == '}' || type == ')' || type == ']'))
+        if (depth == 0 && (type == ',' || type == '}' || type == ')' || type == ']' || blockKeywordFollows()))
             return;
 
         if (type == '{' || type == '(' || type == '[')
@@ -4774,7 +4964,8 @@ AstDestructurePattern Parser::desugarDestructuring(
     const Location& location,
     const Location& equalsLocation,
     bool isConst,
-    std::vector<AstStat*>& out
+    std::vector<AstStat*>& out,
+    bool tested
 )
 {
     AstLocal* local = nullptr;
@@ -4805,7 +4996,7 @@ AstDestructurePattern Parser::desugarDestructuring(
 
     AstDestructurePattern pattern = desugarDestructureFields(target, local, isConst, out);
     if (target.test)
-        pattern.test = appendPatternTest(*target.test, local, out, local->location);
+        pattern.test = appendPatternTest(*target.test, local, out, local->location, tested);
     return pattern;
 }
 
@@ -4853,8 +5044,13 @@ AstDestructurePattern Parser::desugarDestructureFields(const DestructureTarget& 
         // `local` is an upvalue when a pattern tests a local of an enclosing function
         AstExpr* object = allocator.alloc<AstExprLocal>(keyLocation, local, local->functionDepth != functionStack.size() - 1);
         AstExpr* read = nullptr;
+        const bool tested = testedByTable(target, field);
 
-        if (target.positional || target.array)
+        if (canRefineKey(target, field))
+        {
+            read = readTableKey(object, field);
+        }
+        else if (target.positional || target.array)
         {
             // The position or index isn't written in the source, so its location is empty
             AstExpr* position = allocator.alloc<AstExprConstantNumber>(Location(keyLocation.end, 0), double(i + 1));
@@ -4866,7 +5062,7 @@ AstDestructurePattern Parser::desugarDestructureFields(const DestructureTarget& 
         {
             AstExprIndexExpr* element = allocator.alloc<AstExprIndexExpr>(keyLocation, object, field.keyExpr);
             element->positional = field.keyIsPosition;
-            read = element;
+            read = target.table ? markKeyRead(element, field) : element;
         }
         else
         {
@@ -4881,7 +5077,8 @@ AstDestructurePattern Parser::desugarDestructureFields(const DestructureTarget& 
         else if (field.target.name)
             end = field.target.name->location.end;
 
-        AstDestructurePattern fieldTarget = desugarDestructuring(field.target, read, Location(keyLocation.begin, end), keyLocation, isConst, out);
+        AstDestructurePattern fieldTarget =
+            desugarDestructuring(field.target, read, Location(keyLocation.begin, end), keyLocation, isConst, out, tested);
         fields.push_back(AstDestructureField{field.key.name, keyLocation, field.asLocation, fieldTarget, field.keyExpr, field.keyIsPosition});
     }
 
@@ -12238,6 +12435,20 @@ AstTypeOrPack Parser::parseSimpleType(bool allowPack, bool inDeclarationContext)
             return parseFunctionType(allowPack, attributes);
         }
     }
+    // Luwu Negation Types: `~` applies to the simple type right after it: `~T | U` is `(~T) | U`
+    else if (lexer.current().type == '~' || (FFlag::DebugLuwuNegationTypes && lexer.current().type == Lexeme::NotEqual))
+    {
+        checkLuwuFeature(start, kNegationTypesFeature, FFlag::DebugLuwuNegationTypes);
+
+        // `local x: ~= 1` is a `~` with no type after it. The `=` still starts the value.
+        if (lexer.current().type == Lexeme::NotEqual)
+            lexer.splitNotEqual();
+        else
+            nextLexeme();
+
+        AstType* inner = parseSimpleType(/* allowPack= */ false, inDeclarationContext).type;
+        return {allocator.alloc<AstTypeNegation>(Location(start, inner->location), inner), {}};
+    }
     else if (lexer.current().type == Lexeme::ReservedNil)
     {
         nextLexeme();
@@ -13958,17 +14169,50 @@ static ConstantNumberParseResult parseDouble(double& result, const char* data)
 }
 
 // LUAU_NOINLINE is used to limit the stack cost of parseSimpleExpr which is on the recursive expression-parsing path
-LUAU_NOINLINE AstExpr* Parser::parseAttributedFunction(const Location& start)
+LUAU_NOINLINE AstExpr* Parser::parseAttributedValue(const Location& start)
 {
     AstArray<AstAttr*> attributes{nullptr, 0};
     TempVector<CstAttrList*> cstAttrLists(scratchCstAttrList);
 
-    attributes = parseAttributes(AstAttr::Context::InlinableFunction, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
+    const bool chainsAllowed = FFlag::LuwuAttributesEverywhere;
+    const AstAttr::Context context = chainsAllowed ? AstAttr::Context::Value : AstAttr::Context::InlinableFunction;
+    attributes = parseAttributes(context, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
+
+    if (chainsAllowed && lexer.current().type == Lexeme::ReservedIf)
+    {
+        validateAttributeContexts(attributes, AstAttr::Context::Chain);
+        AstExpr* node = parseIfElseExpr();
+        node->location.begin = start.begin;
+        if (AstExprIfElse* chain = node->as<AstExprIfElse>())
+            chain->attributes = attributes;
+        return node;
+    }
+
+    if (chainsAllowed && matchExpressionFollows())
+    {
+        validateAttributeContexts(attributes, AstAttr::Context::Chain);
+        AstExpr* node = parseMatchExpr();
+        node->location.begin = start.begin;
+        if (AstExprMatch* chain = node->as<AstExprMatch>())
+            chain->attributes = attributes;
+        return node;
+    }
 
     if (lexer.current().type != Lexeme::ReservedFunction)
     {
-        return reportExprError(start, {}, "Expected 'function' declaration after attribute, but got %s instead", lexer.current().toString().c_str());
+        const char* expected = chainsAllowed ? "'function', 'if', or 'match'" : "'function' declaration";
+        AstExprError* error = reportExprError(start, {}, "Expected %s after attribute, but got %s instead", expected, lexer.current().toString().c_str());
+
+        // Names on the attribute's line are an `if` or a `match` being typed (`@nonexhaustive match ki`), not the next
+        // statement
+        const unsigned line = lexer.previousLocation().end.line;
+        while (chainsAllowed && lexer.current().type == Lexeme::Name && lexer.current().location.begin.line == line)
+            nextLexeme();
+        return error;
     }
+
+    if (chainsAllowed)
+        validateAttributeContexts(attributes, AstAttr::Context::InlinableFunction);
 
     Lexeme matchFunction = lexer.current();
     nextLexeme();
@@ -13983,7 +14227,7 @@ AstExpr* Parser::parseSimpleExpr()
 
     if (lexer.current().type == Lexeme::Attribute || lexer.current().type == Lexeme::AttributeOpen)
     {
-        return parseAttributedFunction(start);
+        return parseAttributedValue(start);
     }
 
     if (lexer.current().type == Lexeme::ReservedNil)
@@ -15729,11 +15973,11 @@ static bool startsPattern(const Lexeme& next)
     bool literal = next.type == Lexeme::QuotedString || next.type == Lexeme::RawString || next.type == Lexeme::Number ||
                    next.type == Lexeme::ReservedTrue || next.type == Lexeme::ReservedFalse || next.type == '-';
     return literal || next.type == Lexeme::Name || next.type == Lexeme::ReservedNot || next.type == Lexeme::ReservedFunction ||
-           next.type == Lexeme::ReservedNil;
+           next.type == Lexeme::ReservedNil || next.type == '{';
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is` or `implements` after an operand, followed by a
-// name, `not`, `function`, `nil` or a literal. Anything else after it (`is = 1`, `is(f)`, `is.x`) is a statement using
+// name, `not`, `function`, `nil`, a literal, or `{`. Anything else after it (`is = 1`, `is(f)`, `is.x`) is a statement using
 // a variable named `is`, which Luau code may have on the same line, so it's never a pattern. Only Luwu files have
 // patterns, so `x is "s"` is one there even though `is "s"` would call a function named `is` in Luau.
 bool Parser::patternFollows()
@@ -15742,22 +15986,24 @@ bool Parser::patternFollows()
         return false;
 
     const Lexeme& next = lexer.lookahead();
-    // Luwu bundles: `x is .(a, b)` tests for a bundle. `is.(` can't be a field of a variable named `is`.
-    bool bundlePattern = next.type == '.' && lexer.lookaheadSecond().type == '(';
+    // Luwu bundles: `x is .(a, b)` tests for a bundle. `is.(` can't be a field of a variable named `is`. Neither can `is.{`,
+    // a table pattern with a `.` it shouldn't have.
+    Lexeme::Type afterDot = next.type == '.' ? lexer.lookaheadSecond().type : Lexeme::Eof;
+    bool bundlePattern = afterDot == '(' || afterDot == '{';
     // Luwu Integers (rfcs/integers.md): `x is in` is `is int` or `is integer` being typed
     bool typingInteger = next.type == Lexeme::ReservedIn && next.location.begin.line == lexer.current().location.begin.line;
     return bundlePattern || typingInteger || startsPattern(next);
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is` or `implements` and a pattern where a value goes,
-// like `Ok(is true)`. A string or `-` after it is still a call or arithmetic on a variable named `is`.
+// like `Ok(is true)`. A string, a table, or `-` after it is still a call or arithmetic on a variable named `is`.
 bool Parser::patternWithoutValueFollows()
 {
     if (!patternFollows())
         return false;
 
     Lexeme::Type next = lexer.lookahead().type;
-    return next != Lexeme::QuotedString && next != Lexeme::RawString && next != '-';
+    return next != Lexeme::QuotedString && next != Lexeme::RawString && next != '{' && next != '-';
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): reports a pattern with no value on its left, then parses
@@ -15891,11 +16137,12 @@ AstExpr* Parser::parseMatchPatternExpr(AstExpr* value, AstLocal* subject, const 
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether a pattern written without its `is` starts at
 // a place that can also bind a name. A literal, `nil`, `none`, a primitive tag, `int`, and a name with a `.`, `(`, or `{`
-// after it start one, and a bundle pattern does after `case`. Any other name binds. A tag before `is` (`string is Cat`) is a name that checkPatternName reports.
+// after it start one. So does a `{`, and a bundle pattern after `case`. Any other name binds. A tag before `is`
+// (`string is Cat`) is a name that checkPatternName reports.
 bool Parser::patternWithoutKeywordFollows()
 {
     const Lexeme& current = lexer.current();
-    if (current.type == Lexeme::ReservedNil || literalPatternFollows())
+    if (current.type == Lexeme::ReservedNil || current.type == '{' || literalPatternFollows())
         return true;
 
     const Lexeme& next = lexer.lookahead();
@@ -15907,7 +16154,8 @@ bool Parser::patternWithoutKeywordFollows()
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern from its `is` or `implements`, or from its
 // first alternative when it has neither (patternWithoutKeywordFollows). After `is` come alternatives joined by `|`:
-// `nil`, `none`, a literal, a primitive tag, a class, or a bundle pattern. After `implements` come traits joined by `|`.
+// `nil`, `none`, a literal, a primitive tag, a class, a table pattern, or a bundle pattern. After `implements` come traits
+// joined by `|`.
 // `subject` is the tested value as written, for messages that suggest a rewrite.
 Parser::Pattern Parser::parsePattern(const std::string& subject, bool ofExpression)
 {
@@ -16101,11 +16349,112 @@ void Parser::parsePatternFields(DestructureTarget& target)
     parsingPattern = outer;
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `.{x, y}` or `.(a, b)` after `key`. A table pattern
+// tests the value (`pos is { x, y }`) and turns down one of another type. Anywhere else this reads the value's fields.
+void Parser::parseNestedPattern(DestructureTarget& target, const Location& key, bool inTablePattern)
+{
+    if (!inTablePattern)
+    {
+        parseDestructurePattern(target);
+        return;
+    }
+
+    if (arrayPatternFollows())
+    {
+        Location start = lexer.current().location;
+        DestructureTarget array;
+        size_t errorsBefore = parseErrors.size();
+        parseDestructurePattern(array);
+        if (parseErrors.size() == errorsBefore)
+        {
+            Location location(start, lexer.previousLocation());
+            std::string name = quotableSource(key, kGlobSubjectLimit);
+            report(
+                location,
+                "Table patterns can't have array patterns. Read an element by its index, like '%s.{ [1] as first }'",
+                name.empty() ? "key" : name.c_str()
+            );
+        }
+        return;
+    }
+
+    PatternAlternative nested;
+    nested.isTable = !positionalPatternFollows();
+    nested.destructure = std::make_shared<DestructureTarget>();
+    nested.destructure->table = nested.isTable;
+    nested.destructure->dotted = nested.isTable;
+    nested.destructure->bundle = !nested.isTable;
+    Location start = lexer.current().location;
+    parsePatternFields(*nested.destructure);
+    nested.location = Location(start, lexer.previousLocation());
+
+    Pattern pattern;
+    pattern.location = nested.location;
+    pattern.keywordLocation = Location(start.begin, start.begin);
+    pattern.alternatives.push_back(std::move(nested));
+    target.test = std::make_shared<Pattern>(std::move(pattern));
+
+    if (!isPatternKeyword(lexer.current()))
+        return;
+
+    // `pos.{ x } is Point`
+    Location second = lexer.current().location;
+    size_t errorsBefore = parseErrors.size();
+    parsePattern("", /* ofExpression= */ false);
+    if (parseErrors.size() == errorsBefore)
+        report(Location(second, lexer.previousLocation()), "A key takes one pattern, and the '.{...}' before this is one already");
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `= value` after a key of a table pattern written like
+// a table (`{ kind = "Join" }`)
+void Parser::parseTestWithEquals(const DestructureField& field)
+{
+    Location equals = lexer.current().location;
+    nextLexeme(); // = or ==
+    bool inPattern = parsingPattern;
+    parsingPattern = false;
+    AstExpr* value = parseExpr();
+    parsingPattern = inPattern;
+
+    std::string key = quotableSource(field.key.location, kGlobSubjectLimit);
+    std::string written = quotableSource(value->location, kGlobSubjectLimit);
+    bool isLiteral = value->is<AstExprConstantString>() || value->is<AstExprConstantNumber>() || value->is<AstExprConstantBool>() ||
+                     value->is<AstExprConstantNil>();
+    bool canBePattern = isLiteral || dottedName(value);
+    if (!canBePattern || key.empty() || written.empty())
+    {
+        report(equals, "Table patterns test a key with 'is' and a type, class, or literal, like 'kind is \"Join\"'");
+        return;
+    }
+
+    Location location(field.key.location, value->location);
+    // prose: quick fix added
+    report(location, "Did you mean '%s is %s'? Table patterns test a key with 'is'", key.c_str(), written.c_str());
+    addEditToReported(location, Location(equals.begin, value->location.begin), "is ");
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): one alternative of a pattern
 Parser::PatternAlternative Parser::parsePatternAlternative(const std::optional<std::string>& subject)
 {
     PatternAlternative alternative;
     Location start = lexer.current().location;
+
+    if (dotTableFollows())
+    {
+        // `is .{ kind }`, destructuring's spelling
+        report(start, "Remove the '.': a table pattern is written '{ key is \"value\" }'");
+        addEditToReported(start, start, "");
+        nextLexeme(); // .
+    }
+    if (lexer.current().type == '{')
+    {
+        alternative.isTable = true;
+        alternative.destructure = std::make_shared<DestructureTarget>();
+        alternative.destructure->table = true;
+        parsePatternFields(*alternative.destructure);
+        alternative.location = Location(start, lexer.previousLocation());
+        return alternative;
+    }
 
     // Luwu bundles: `.(a, b)` is a bundle of exactly two values
     if (positionalPatternFollows())
@@ -16415,7 +16764,10 @@ const Parser::PatternAlternative* Parser::bindingAlternative(const Pattern& patt
     {
         const DestructureTarget& target = *binding->destructure;
         const char* kind = target.positional ? "elements" : "fields";
-        report(binding->location, "'is not' has no %s to bind; remove the '%s'", kind, patternForm(target.bundle, target.positional));
+        if (target.table)
+            report(binding->location, "'is not' can't bind the keys of a table pattern. Test a key without binding it with 'as _', like 'kind as _'");
+        else
+            report(binding->location, "'is not' has no %s to bind; remove the '%s'", kind, patternForm(target.bundle, target.positional));
         if (binding->operand)
             addEditToReported(binding->location, Location(binding->operand->location.end, binding->location.end), "");
         return nullptr;
@@ -16451,6 +16803,7 @@ AstExprMatchPattern* Parser::makeMatchPattern(AstExpr* value, AstLocal* subject,
         location, value, subject, pattern.keywordLocation, pattern.negated, pattern.implements, patternAlternatives(pattern)
     );
     node->checked = checked;
+    node->implicit = pattern.implicit;
     return node;
 }
 
@@ -16483,11 +16836,7 @@ AstExprMatchPattern* Parser::makeFieldTestPattern(AstExpr* value, AstLocal* subj
     AstExprMatchPattern* node = allocator.alloc<AstExprMatchPattern>(
         location, value, subject, pattern.keywordLocation, pattern.negated, pattern.implements, patternAlternatives(pattern)
     );
-    for (size_t i = 0; i < pattern.alternatives.size(); ++i)
-    {
-        if (const DestructureTarget* target = pattern.alternatives[i].destructure.get())
-            node->alternatives.data[i].fields = allocator.alloc<AstDestructurePattern>(sourceDestructurePattern(*target, {}));
-    }
+    addSourceFields(node, pattern, {});
 
     unsigned int localsBegin = saveLocals();
     AstStatLocal* declaration = nullptr;
@@ -16497,11 +16846,7 @@ AstExprMatchPattern* Parser::makeFieldTestPattern(AstExpr* value, AstLocal* subj
     else if (value)
         tested = hideTestedValue(value, declaration);
 
-    Pattern matched = pattern;
-    matched.negated = false;
-    AstExpr* test = patternCondition(tested, matched, location);
-    if (pattern.negated)
-        test = allocator.alloc<AstExprUnary>(location, AstExprUnary::Op::Not, allocator.alloc<AstExprGroup>(location, test));
+    AstExpr* test = patternCondition(readLocal(location, tested), pattern, location);
 
     restoreLocals(localsBegin);
     node->checked = declareBefore(declaration, test, location);
@@ -16536,6 +16881,11 @@ AstArray<AstPatternAlternative> Parser::patternAlternatives(const Pattern& patte
             alternative.kind = AstPatternAlternative::Bundle;
             alternative.openEnded = parsed.destructure->openEnded;
         }
+        else if (parsed.isTable)
+        {
+            alternative.kind = AstPatternAlternative::Table;
+            alternative.dotted = parsed.destructure->dotted;
+        }
         alternatives.push_back(alternative);
     }
     return copy(alternatives.data(), alternatives.size());
@@ -16554,8 +16904,10 @@ AstExpr* Parser::makePatternCheck(AstExpr* value, const Pattern& pattern, const 
     if (pattern.alternatives.size() == 1)
         return test;
 
-    // Each alternative reads the value, so anything but a local or a constant is read once into a hidden local
-    bool readOnce = value->is<AstExprLocal>() || value->is<AstExprConstantString>() || value->is<AstExprConstantNumber>() ||
+    // Each alternative reads the value. Only a local, a table pattern's key, or a constant can be read again: anything
+    // else is read once into a hidden local.
+    bool isTableKey = isPatternRead(value);
+    bool readOnce = isTableKey || value->is<AstExprLocal>() || value->is<AstExprConstantString>() || value->is<AstExprConstantNumber>() ||
                     value->is<AstExprConstantBool>() || value->is<AstExprConstantNil>();
     unsigned int localsBegin = saveLocals();
     AstStatLocal* declaration = nullptr;
@@ -16571,7 +16923,8 @@ AstExpr* Parser::makePatternCheck(AstExpr* value, const Pattern& pattern, const 
     for (size_t i = 1; i < pattern.alternatives.size(); ++i)
     {
         const PatternAlternative& alternative = pattern.alternatives[i];
-        AstExpr* next = makeAlternativeTest(tested, alternative, pattern.negated, alternative.location);
+        AstExpr* operand = isTableKey ? readAgain(value, value->location) : tested;
+        AstExpr* next = makeAlternativeTest(operand, alternative, pattern.negated, alternative.location);
         test = allocator.alloc<AstExprBinary>(Location(test->location, next->location), join, test, next);
     }
 
@@ -16614,8 +16967,9 @@ AstExpr* Parser::declareBefore(AstStatLocal* declaration, AstExpr* test, const L
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the test of one alternative, without its bindings:
-// `value == 1`, `type(value) == "string"`, `class.isinstance(value, Point)`, `class.implements(value, Named)`, or for a
-// bundle pattern `typeof(value) == "bundle" and #value == 2`. `negated` gives the `is not` test. The type checker
+// `value == 1`, `type(value) == "string"`, `class.isinstance(value, Point)`, `class.implements(value, Named)`,
+// `type(value) == "table"` for a table pattern, or for a bundle pattern
+// `typeof(value) == "bundle" and #value == 2`. `negated` gives the `is not` test. The type checker
 // narrows `class.isinstance(value, LIMIT)` like `==` when `LIMIT` holds something other than a class. Without classes,
 // a name is checked as `==`.
 AstExpr* Parser::makeAlternativeTest(AstExpr* value, const PatternAlternative& alternative, bool negated, const Location& start)
@@ -16623,11 +16977,15 @@ AstExpr* Parser::makeAlternativeTest(AstExpr* value, const PatternAlternative& a
     AstExprBinary::Op compare = negated ? AstExprBinary::CompareNe : AstExprBinary::CompareEq;
     Location location(start, alternative.location);
 
-    if (alternative.tag)
+    if (alternative.tag || alternative.isTable)
     {
         AstName function = alternative.tagIsTypeof ? nameTypeof : nameType;
-        AstExpr* typeName = allocator.alloc<AstExprConstantString>(location, copy(*alternative.tag), AstExprConstantString::QuoteStyle::Unquoted);
-        return allocator.alloc<AstExprBinary>(location, compare, makeGlobalCall(function, std::nullopt, location, {value}), typeName);
+        std::string tag = alternative.tag.value_or("table");
+        AstExpr* typeName = allocator.alloc<AstExprConstantString>(location, copy(tag), AstExprConstantString::QuoteStyle::Unquoted);
+        AstExpr* typeOf = makeGlobalCall(function, std::nullopt, location, {value});
+        AstExprBinary* test = allocator.alloc<AstExprBinary>(location, compare, typeOf, typeName);
+        test->fromTablePattern = alternative.isTable;
+        return test;
     }
 
     AstExpr* test = nullptr;
@@ -16646,11 +17004,12 @@ AstExpr* Parser::makeAlternativeTest(AstExpr* value, const PatternAlternative& a
         AstExpr* typeOf = makeGlobalCall(nameTypeof, std::nullopt, location, {value});
         test = allocator.alloc<AstExprBinary>(location, AstExprBinary::CompareEq, typeOf, bundleName);
 
-        // the size reads the value again, which only a local can be read as; anything else already reported an error
-        if (AstExprLocal* local = value->as<AstExprLocal>())
+        // the size reads the value again, and only a local or a table pattern's key can be read twice. Anything else
+        // already reported an error.
+        if (value->is<AstExprLocal>() || isPatternRead(value))
         {
             const DestructureTarget& target = *alternative.destructure;
-            AstExpr* again = allocator.alloc<AstExprLocal>(local->location, local->local, local->upvalue);
+            AstExpr* again = readAgain(value, value->location);
             AstExpr* size = allocator.alloc<AstExprUnary>(location, AstExprUnary::Op::Len, again);
             AstExpr* count = allocator.alloc<AstExprConstantNumber>(location, double(target.fields.size()));
             AstExprBinary::Op atLeast = target.openEnded ? AstExprBinary::CompareGe : AstExprBinary::CompareEq;
@@ -16744,12 +17103,23 @@ AstExpr* Parser::bindPattern(AstExpr* value, AstLocal* subject, const Pattern& p
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `local` matched against `pattern`, appended to `out` as an
 // AstStatExpr of its node, then one `const` per name the pattern binds, with the pattern of any binding that has one
 // right after it (`Box { inner is Some(value) }`). The statements stand for the clauses of a condition (bindPattern).
-AstExprMatchPattern* Parser::appendPatternTest(const Pattern& pattern, AstLocal* local, std::vector<AstStat*>& out, const Location& location)
+// `tested` says the condition of the table pattern around it has the test already (testedByTable).
+AstExprMatchPattern* Parser::appendPatternTest(
+    const Pattern& pattern,
+    AstLocal* local,
+    std::vector<AstStat*>& out,
+    const Location& location,
+    bool tested
+)
 {
-    const PatternAlternative* binding = bindingAlternative(pattern);
+    bool testsFields = pattern.negated && testsWithoutBinding(pattern);
+    const PatternAlternative* binding = testsFields ? nullptr : bindingAlternative(pattern);
     if (!binding)
     {
-        AstExprMatchPattern* node = makeMatchPattern(/* value= */ nullptr, local, pattern, location);
+        AstExprMatchPattern* node = testsFields ? makeFieldTestPattern(/* value= */ nullptr, local, pattern, location)
+                                                : makeMatchPattern(/* value= */ nullptr, local, pattern, location);
+        if (tested)
+            node->checked = allocator.alloc<AstExprConstantBool>(location, true);
         out.push_back(allocator.alloc<AstStatExpr>(location, node));
         return node;
     }
@@ -16761,7 +17131,8 @@ AstExprMatchPattern* Parser::appendPatternTest(const Pattern& pattern, AstLocal*
     AstExprMatchPattern* node = allocator.alloc<AstExprMatchPattern>(
         location, nullptr, local, pattern.keywordLocation, /* negated= */ false, /* implements= */ false, patternAlternatives(pattern)
     );
-    node->checked = makeAlternativeTest(value, *binding, /* negated= */ false, location);
+    node->checked = tested ? allocator.alloc<AstExprConstantBool>(location, true)
+                           : alternativeCondition(value, *binding, location, FieldTests::OfTableKeys);
     node->nestedPatternsAreClauses = true;
     out.push_back(allocator.alloc<AstStatExpr>(location, node));
 
@@ -16771,7 +17142,7 @@ AstExprMatchPattern* Parser::appendPatternTest(const Pattern& pattern, AstLocal*
     if (target.rest)
     {
         Location restLocation = target.rest->location;
-        AstExpr* read = makeBundleRest(local, target.fields.size(), restLocation);
+        AstExpr* read = makeBundleRest(readLocal(restLocation, local), target.fields.size(), restLocation);
         AstLocal* rest = pushLocal(Binding(*target.rest, /* annotation= */ nullptr, Position{0, 0}, !target.restIsMutable));
         rest->hasPatternKeyword = target.restHasKeyword;
         out.push_back(allocator.alloc<AstStatLocal>(restLocation, copy({rest}), copy({read}), std::nullopt, !target.restIsMutable));
@@ -16783,9 +17154,9 @@ AstExprMatchPattern* Parser::appendPatternTest(const Pattern& pattern, AstLocal*
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `.. as rest` after `count` elements, which is
 // `bundle.sub(bundle, count + 1) :: .(...unknown)`: the values after the elements, as a bundle
-AstExpr* Parser::makeBundleRest(AstLocal* bundle, size_t count, const Location& location)
+AstExpr* Parser::makeBundleRest(AstExpr* bundle, size_t count, const Location& location)
 {
-    AstExpr* read = readLocal(location, bundle);
+    AstExpr* read = readAgain(bundle, location);
     AstExpr* after = allocator.alloc<AstExprConstantNumber>(location, double(count + 1));
     AstExpr* values = makeGlobalCall(nameBundle, nameBundleSub, location, {read, after});
     AstType* unknown = allocator.alloc<AstTypeReference>(location, std::nullopt, nameUnknown, std::nullopt, location);
@@ -16844,12 +17215,93 @@ AstExpr* Parser::cloneOperand(AstExpr* operand)
     return operand;
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `do const field = <local's field i>; give body(field)`.
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether the type checker can refine what the key of
+// `field` holds through a read of it (`value.kind`). Tests of such a key read the key itself. Only a table pattern's
+// key can be read that way, and only when it's a name or a string.
+bool Parser::canRefineKey(const DestructureTarget& target, const DestructureField& field)
+{
+    return target.table && (!field.keyExpr || field.keyExpr->is<AstExprConstantString>());
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether the test of `field` is part of the condition
+// of the table pattern `target`. That condition refines the whole table: `type(value) == "table" and value.kind ==
+// "Join"`. Other tests are separate clauses after the one that declares the tested field. A test with several
+// alternatives that bind is a separate clause too: its keys can need locals (appendPatternKeys).
+bool Parser::testedByTable(const DestructureTarget& target, const DestructureField& field)
+{
+    const std::shared_ptr<Pattern>& test = field.target.test;
+    if (!test || !canRefineKey(target, field))
+        return false;
+
+    bool hasOneAlternative = test->alternatives.size() == 1;
+    if (hasOneAlternative || test->implements || test->negated)
+        return true;
+
+    for (const PatternAlternative& alternative : test->alternatives)
+    {
+        if (alternative.destructure)
+            return false;
+    }
+    return true;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): marks `read`, a read of `field`'s key, as the First or
+// Again (AstPatternRead)
+template<typename IndexNode>
+IndexNode* Parser::markKeyRead(IndexNode* read, const DestructureField& field)
+{
+    read->patternRead = field.keyRead ? AstPatternRead::Again : AstPatternRead::First;
+    field.keyRead = true;
+    return read;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `value.key` for a key that canRefineKey
+AstExpr* Parser::readTableKey(AstExpr* value, const DestructureField& field)
+{
+    Location location = field.key.location;
+    if (field.keyExpr)
+        return markKeyRead(allocator.alloc<AstExprIndexExpr>(location, value, useOperand(field.keyExpr)), field);
+    return markKeyRead(allocator.alloc<AstExprIndexName>(location, value, field.key.name, location, location.begin, '.'), field);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether `value` is a read built by readTableKey
+bool Parser::isPatternRead(AstExpr* value)
+{
+    if (AstExprIndexName* index = value->as<AstExprIndexName>())
+        return index->patternRead != AstPatternRead::None;
+    AstExprIndexExpr* index = value->as<AstExprIndexExpr>();
+    return index && index->patternRead != AstPatternRead::None;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): another read of `value`. It's a local, or a key that
+// readTableKey read from one.
+AstExpr* Parser::readAgain(AstExpr* value, const Location& location)
+{
+    if (AstExprLocal* local = value->as<AstExprLocal>())
+        return readLocal(location, local->local);
+
+    LUAU_ASSERT(isPatternRead(value));
+    if (AstExprIndexName* index = value->as<AstExprIndexName>())
+    {
+        AstExpr* object = readAgain(index->expr, location);
+        AstExprIndexName* read =
+            allocator.alloc<AstExprIndexName>(index->location, object, index->index, index->indexLocation, index->opPosition, index->op);
+        read->patternRead = AstPatternRead::Again;
+        return read;
+    }
+
+    AstExprIndexExpr* index = value->as<AstExprIndexExpr>();
+    AstExprIndexExpr* read = allocator.alloc<AstExprIndexExpr>(index->location, readAgain(index->expr, location), cloneOperand(index->index));
+    read->patternRead = AstPatternRead::Again;
+    return read;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `do const field = <value's field i>; give body(field)`.
 // A field is read into a hidden local before it's tested, so the test narrows a local, which every test can.
-AstExpr* Parser::withField(AstLocal* local, const DestructureTarget& target, size_t i, const Location& location, const FieldBody& body)
+AstExpr* Parser::withField(AstExpr* value, const DestructureTarget& target, size_t i, const Location& location, const FieldBody& body)
 {
     const DestructureField& field = target.fields[i];
-    AstExpr* object = readLocal(location, local);
+    AstExpr* object = readAgain(value, location);
     AstExpr* read = nullptr;
     if (target.positional || target.array || field.keyIsPosition)
     {
@@ -16870,7 +17322,8 @@ AstExpr* Parser::withField(AstLocal* local, const DestructureTarget& target, siz
     {
         AstLocal** key = patternKeyLocals.find(field.keyExpr);
         AstExpr* index = key ? readLocal(location, *key) : cloneOperand(field.keyExpr);
-        read = allocator.alloc<AstExprIndexExpr>(location, object, index);
+        AstExprIndexExpr* element = allocator.alloc<AstExprIndexExpr>(location, object, index);
+        read = target.table ? markKeyRead(element, field) : element;
     }
     else
     {
@@ -16882,69 +17335,87 @@ AstExpr* Parser::withField(AstLocal* local, const DestructureTarget& target, siz
     );
     AstStatLocal* declaration = allocator.alloc<AstStatLocal>(location, copy({hidden}), copy({read}), std::nullopt, true);
     declaration->luwuOnly = true;
-    AstExpr* value = body(hidden);
-    AstStatGive* give = allocator.alloc<AstStatGive>(value->location, value);
+    AstExpr* result = body(hidden);
+    AstStatGive* give = allocator.alloc<AstStatGive>(result->location, result);
     AstExprDo* node = allocator.alloc<AstExprDo>(location, allocator.alloc<AstStatBlock>(location, copy<AstStat*>({declaration, give})));
     node->luwuOnly = true;
     node->fromPattern = true;
     return node;
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `local` matches `pattern`, its fields' tests included
-AstExpr* Parser::patternCondition(AstLocal* local, const Pattern& pattern, const Location& location)
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `value` matches `pattern`, its fields' tests included.
+// `value` has to be a local or a table pattern's key (readTableKey) because later tests read it again.
+AstExpr* Parser::patternCondition(AstExpr* value, const Pattern& pattern, const Location& location, FieldTests tests)
 {
-    AstExpr* value = readLocal(location, local);
-    if (pattern.implements || pattern.negated)
+    bool hasFields = false;
+    for (const PatternAlternative& alternative : pattern.alternatives)
+        hasFields = hasFields || alternative.destructure;
+
+    if (pattern.implements || (pattern.negated && !hasFields))
         return makePatternCheck(value, pattern, location);
 
     AstExpr* test = nullptr;
     for (const PatternAlternative& alternative : pattern.alternatives)
     {
-        AstExpr* next = alternativeCondition(local, alternative, location);
+        AstExpr* tested = test ? readAgain(value, location) : value;
+        AstExpr* next = alternativeCondition(tested, alternative, location, tests);
         test = test ? allocator.alloc<AstExprBinary>(location, AstExprBinary::Or, test, next) : next;
     }
+
+    if (pattern.negated)
+        return allocator.alloc<AstExprUnary>(location, AstExprUnary::Op::Not, allocator.alloc<AstExprGroup>(location, test));
     return test;
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `local` matches `alternative`, its fields' tests included
-AstExpr* Parser::alternativeCondition(AstLocal* local, const PatternAlternative& alternative, const Location& location)
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `value` matches `alternative`, its fields' tests included
+AstExpr* Parser::alternativeCondition(AstExpr* value, const PatternAlternative& alternative, const Location& location, FieldTests tests)
 {
-    AstExpr* value = readLocal(location, local);
     AstExpr* test = makeAlternativeTest(value, alternative, /* negated= */ false, location);
     if (!alternative.destructure)
         return test;
 
     // in parentheses, so `(A and fields) or B` isn't read as the `a and b or c` idiom
-    if (AstExpr* fields = fieldsCondition(local, *alternative.destructure, location))
+    if (AstExpr* fields = fieldsCondition(value, *alternative.destructure, location, tests))
         test = allocator.alloc<AstExprGroup>(location, allocator.alloc<AstExprBinary>(location, AstExprBinary::And, test, fields));
     return test;
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the tests of `target`'s fields, read from `local`, joined
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the tests of `target`'s fields, read from `value`, joined
 // by `and`, or nullptr when no field is tested
-AstExpr* Parser::fieldsCondition(AstLocal* local, const DestructureTarget& target, const Location& location)
+AstExpr* Parser::fieldsCondition(AstExpr* value, const DestructureTarget& target, const Location& location, FieldTests tests)
 {
     AstExpr* test = nullptr;
     for (size_t i = 0; i < target.fields.size(); ++i)
     {
         const DestructureTarget& field = target.fields[i].target;
-        if (!field.test && !fieldsHaveTests(field))
+        bool hasTest = field.test || fieldsHaveTests(field);
+        bool isClause = tests == FieldTests::OfTableKeys && !testedByTable(target, target.fields[i]);
+        if (!hasTest || isClause)
             continue;
 
-        AstExpr* next = withField(
-            local,
-            target,
-            i,
-            location,
-            [&](AstLocal* value) -> AstExpr*
-            {
-                AstExpr* tested = field.test ? patternCondition(value, *field.test, location) : nullptr;
-                AstExpr* inner = fieldsCondition(value, field, location);
-                if (tested && inner)
-                    return allocator.alloc<AstExprBinary>(location, AstExprBinary::And, tested, inner);
-                return tested ? tested : inner;
-            }
-        );
+        AstExpr* next = nullptr;
+        if (field.test && canRefineKey(target, target.fields[i]))
+        {
+            AstExpr* key = readTableKey(readAgain(value, location), target.fields[i]);
+            next = patternCondition(key, *field.test, location, tests);
+        }
+        else
+        {
+            next = withField(
+                value,
+                target,
+                i,
+                location,
+                [&](AstLocal* local) -> AstExpr*
+                {
+                    AstExpr* tested = field.test ? patternCondition(readLocal(location, local), *field.test, location) : nullptr;
+                    AstExpr* inner = fieldsCondition(readLocal(location, local), field, location, FieldTests::All);
+                    if (tested && inner)
+                        return allocator.alloc<AstExprBinary>(location, AstExprBinary::And, tested, inner);
+                    return tested ? tested : inner;
+                }
+            );
+        }
         test = test ? allocator.alloc<AstExprBinary>(location, AstExprBinary::And, test, next) : next;
     }
     return test;
@@ -17004,7 +17475,7 @@ AstExpr* Parser::makeUnreachable(const Location& location)
 // known to match it: an if-else expression over its alternatives, in order. An alternative that matched gives the value
 // it binds, or `nil` when it doesn't bind `name`. The test of each alternative is repeated so that it narrows what the
 // value is read from; the last `else` can't run, and is `error(...)` so its type is `never`.
-AstExpr* Parser::patternValue(AstLocal* local, const Pattern& pattern, AstName name, const Location& location)
+AstExpr* Parser::patternValue(AstExpr* value, const Pattern& pattern, AstName name, const Location& location)
 {
     AstExpr* chain = makeUnreachable(location);
 
@@ -17012,18 +17483,18 @@ AstExpr* Parser::patternValue(AstLocal* local, const Pattern& pattern, AstName n
     {
         const PatternAlternative& alternative = pattern.alternatives[i - 1];
         bool binds = alternative.destructure && targetBinds(*alternative.destructure, name);
-        AstExpr* value = binds ? targetValue(local, *alternative.destructure, name, location) : allocator.alloc<AstExprConstantNil>(location);
-        AstExpr* condition = alternativeCondition(local, alternative, location);
-        chain = allocator.alloc<AstExprIfElse>(location, condition, true, value, true, chain, location, location, location);
+        AstExpr* bound = binds ? targetValue(value, *alternative.destructure, name, location) : allocator.alloc<AstExprConstantNil>(location);
+        AstExpr* condition = alternativeCondition(readAgain(value, location), alternative, location, FieldTests::All);
+        chain = allocator.alloc<AstExprIfElse>(location, condition, true, bound, true, chain, location, location, location);
     }
     return chain;
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the value `target`, read from `local`, binds to `name`
-AstExpr* Parser::targetValue(AstLocal* local, const DestructureTarget& target, AstName name, const Location& location)
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the value `target`, read from `value`, binds to `name`
+AstExpr* Parser::targetValue(AstExpr* value, const DestructureTarget& target, AstName name, const Location& location)
 {
     if (target.rest && target.rest->name == name)
-        return makeBundleRest(local, target.fields.size(), location);
+        return makeBundleRest(value, target.fields.size(), location);
 
     for (size_t i = 0; i < target.fields.size(); ++i)
     {
@@ -17034,25 +17505,32 @@ AstExpr* Parser::targetValue(AstLocal* local, const DestructureTarget& target, A
         if (!binds)
             continue;
 
+        if (canRefineKey(target, target.fields[i]))
+        {
+            // the test of the alternative around it narrows the key
+            AstExpr* key = readTableKey(readAgain(value, location), target.fields[i]);
+            return inTest && !direct ? patternValue(key, *field.test, name, location) : key;
+        }
+
         return withField(
-            local,
+            value,
             target,
             i,
             location,
-            [&](AstLocal* value) -> AstExpr*
+            [&](AstLocal* local) -> AstExpr*
             {
-                AstExpr* read = readLocal(location, value);
+                AstExpr* read = readLocal(location, local);
                 if (direct && field.test)
                 {
                     // the field's test narrows it: `if <test> then field else error(...)`
-                    AstExpr* condition = patternCondition(value, *field.test, location);
+                    AstExpr* condition = patternCondition(readLocal(location, local), *field.test, location);
                     return allocator.alloc<AstExprIfElse>(location, condition, true, read, true, makeUnreachable(location), location, location, location);
                 }
                 if (direct)
                     return read;
                 if (inTest)
-                    return patternValue(value, *field.test, name, location);
-                return targetValue(value, field, name, location);
+                    return patternValue(read, *field.test, name, location);
+                return targetValue(read, field, name, location);
             }
         );
     }
@@ -17086,25 +17564,41 @@ AstExprMatchPattern* Parser::appendAlternativesTest(const Pattern& pattern, AstL
     AstExprMatchPattern* node = allocator.alloc<AstExprMatchPattern>(
         location, nullptr, local, pattern.keywordLocation, /* negated= */ false, /* implements= */ false, patternAlternatives(pattern)
     );
-    node->checked = patternCondition(local, pattern, location);
+    node->checked = patternCondition(readLocal(location, local), pattern, location);
     out.push_back(allocator.alloc<AstStatExpr>(location, node));
 
     std::vector<AstLocal*> bound;
     for (const PatternBinding& binding : bindings)
     {
-        AstExpr* value = patternValue(local, pattern, binding.name.name, location);
+        AstExpr* value = patternValue(readLocal(location, local), pattern, binding.name.name, location);
         AstLocal* name = pushLocal(Binding(binding.name, /* annotation= */ nullptr, Position{0, 0}, !binding.isMutable));
         name->hasPatternKeyword = binding.hasKeyword;
         out.push_back(allocator.alloc<AstStatLocal>(binding.name.location, copy({name}), copy({value}), std::nullopt, !binding.isMutable));
         bound.push_back(name);
     }
+    node->bound = copy(bound.data(), bound.size());
+    addSourceFields(node, pattern, bound);
+    return node;
+}
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): sets the fields of each of `node`'s alternatives to what
+// `pattern` has, as written. `bound` holds the locals of the names it binds.
+void Parser::addSourceFields(AstExprMatchPattern* node, const Pattern& pattern, const std::vector<AstLocal*>& bound)
+{
     for (size_t i = 0; i < pattern.alternatives.size(); ++i)
     {
-        if (const DestructureTarget* target = pattern.alternatives[i].destructure.get())
-            node->alternatives.data[i].fields = allocator.alloc<AstDestructurePattern>(sourceDestructurePattern(*target, bound));
+        const DestructureTarget* target = pattern.alternatives[i].destructure.get();
+        if (!target)
+            continue;
+
+        AstPatternAlternative& alternative = node->alternatives.data[i];
+        alternative.fields = allocator.alloc<AstDestructurePattern>(sourceDestructurePattern(*target, bound));
+        for (AstLocal* local : bound)
+        {
+            if (target->rest && local->name == target->rest->name)
+                alternative.rest = local;
+        }
     }
-    return node;
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a hidden `const` for each key of `target`'s fields, at any
@@ -17118,7 +17612,7 @@ void Parser::appendPatternKeys(const DestructureTarget& target, const std::vecto
         for (const Name& name : names)
             binds = binds || fieldBinds(field.target, name.name);
         bool tested = field.target.test || fieldsHaveTests(field.target);
-        bool copyable = !field.keyExpr || cloneOperand(field.keyExpr) != field.keyExpr;
+        bool copyable = canRefineKey(target, field) || !field.keyExpr || cloneOperand(field.keyExpr) != field.keyExpr;
 
         if ((binds || tested) && !copyable && !byPosition && !field.keyIsPosition)
         {
@@ -17195,12 +17689,8 @@ AstExprMatchPattern* Parser::sourcePattern(const Pattern& pattern, AstLocal* loc
     AstExprMatchPattern* node = allocator.alloc<AstExprMatchPattern>(
         pattern.location, nullptr, local, pattern.keywordLocation, pattern.negated, pattern.implements, patternAlternatives(pattern)
     );
-
-    for (size_t i = 0; i < pattern.alternatives.size(); ++i)
-    {
-        if (const DestructureTarget* target = pattern.alternatives[i].destructure.get())
-            node->alternatives.data[i].fields = allocator.alloc<AstDestructurePattern>(sourceDestructurePattern(*target, bound));
-    }
+    node->implicit = pattern.implicit;
+    addSourceFields(node, pattern, bound);
     return node;
 }
 
@@ -17419,13 +17909,13 @@ static bool caseStartsArm(const Lexeme& next, const Lexeme& second)
     switch (int(next.type))
     {
     case '.':
-        // Luwu bundles: `case .(a, b)` is a bundle pattern missing its `is`; `case.(` can't be a field
-        return second.type == '(';
+        // Luwu bundles: `case .(a, b)` is a bundle pattern missing its `is`; `case.(` can't be a field. `case .{` is a
+        // table pattern with a `.` it shouldn't have.
+        return second.type == '(' || second.type == '{';
     case '=':
     case '(':
     case '[':
     case ':':
-    case '{':
     case ',':
         return false;
     default:
@@ -17932,6 +18422,7 @@ AstExpr* Parser::parseMatchExpr(
     recordArmContinues(stored, continues);
 
     AstExprMatch* node = allocator.alloc<AstExprMatch>(Location(start, lexer.previousLocation()), subject, stored);
+    node->matchLocation = start;
     node->luwuOnly = true;
     node->okPosition = okPosition;
     return node;
@@ -18066,6 +18557,7 @@ AstStat* Parser::parseMatchStat(AstExprTry* tried, const TryBinding* binding, bo
     }
 
     AstStatMatch* node = allocator.alloc<AstStatMatch>(Location(start, lexer.previousLocation()), subject, copy(arms.data(), arms.size()), hasEnd);
+    node->matchLocation = start;
     node->armsEndLocation = armsEndLocation;
     node->luwuOnly = true;
     return node;
@@ -18364,7 +18856,10 @@ AstExpr* Parser::parseCasePattern(AstLocal* subject, const char* arm)
 AstExpr* Parser::parseCaseAlternative(AstLocal* subject, bool reportMissingIs, const char* arm)
 {
     Location start = lexer.current().location;
-    if (isPatternKeyword(lexer.current()) || patternWithoutKeywordFollows() || positionalPatternFollows())
+    // parsePatternAlternative reports the `.` of `case .{ key }`
+    bool startsPattern =
+        isPatternKeyword(lexer.current()) || patternWithoutKeywordFollows() || positionalPatternFollows() || dotTableFollows();
+    if (startsPattern)
         return parseMatchPatternExpr(/* value= */ nullptr, subject, start, "");
 
     // still parsed, so the arm after it is too

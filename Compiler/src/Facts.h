@@ -111,6 +111,7 @@ struct NodeKinds
     X(AstTypeOptional) \
     X(AstTypeUnion) \
     X(AstTypeIntersection) \
+    X(AstTypeNegation) \
     X(AstTypeSingletonBool) \
     X(AstTypeSingletonString) \
     X(AstTypeGroup) \
@@ -145,6 +146,7 @@ using TypeNodeKinds = NodeKinds<
     AstTypeOptional,
     AstTypeUnion,
     AstTypeIntersection,
+    AstTypeNegation,
     AstTypeSingletonBool,
     AstTypeSingletonString,
     AstTypeGroup,

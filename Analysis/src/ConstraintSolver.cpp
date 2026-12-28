@@ -2819,8 +2819,15 @@ bool ConstraintSolver::tryDispatch(const HasPropConstraint& c, NotNull<const Con
         }
     }
 
+    if (c.patternSubject && isBlocked(*c.patternSubject))
+        return block(*c.patternSubject, constraint);
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): in a table pattern, the members of a known union that
+    // have the key say what it holds
+    bool inConditional = c.patternSubject ? mayHaveAnyKey(*c.patternSubject) : c.inConditional;
+
     // It doesn't matter whether this type came from an indexer or not.
-    auto [blocked, result, _isIndex] = lookupTableProp(constraint, subjectType, c.prop, c.context, c.inConditional, c.suppressSimplification);
+    auto [blocked, result, _isIndex] = lookupTableProp(constraint, subjectType, c.prop, c.context, inConditional, c.suppressSimplification);
     if (!blocked.empty())
     {
         for (TypeId blocked : blocked)
@@ -2829,7 +2836,28 @@ bool ConstraintSolver::tryDispatch(const HasPropConstraint& c, NotNull<const Con
         return false;
     }
 
-    TypeId found = result.value_or(builtinTypes->anyType);
+    // The test of a key can add the key to the members that don't have it (`Join & { read reason: ~nil }`).
+    // Intersecting with what the type said about the key before the test removes that.
+    if (c.patternSubject && result && !inConditional && follow(*c.patternSubject) != subjectType)
+    {
+        TablePropLookupResult declared =
+            lookupTableProp(constraint, follow(*c.patternSubject), c.prop, c.context, inConditional, c.suppressSimplification);
+        if (!declared.blockedTypes.empty())
+        {
+            for (TypeId blocked : declared.blockedTypes)
+                block(blocked, constraint);
+
+            return false;
+        }
+
+        if (declared.propType)
+            result = simplifyIntersection(constraint->scope, constraint->location, *declared.propType, *result);
+    }
+
+    // Luwu: nothing says what the keys of a value narrowed to `table` hold
+    bool isPlainTable = isPrim(subjectType, PrimitiveType::Table) && c.context == ValueContext::RValue;
+    bool holdsUnknown = c.patternSubject || isPlainTable;
+    TypeId found = result.value_or(holdsUnknown ? builtinTypes->unknownType : builtinTypes->anyType);
     if (std::optional<TypeId> signature = methodSignatureInItsBody(found, constraint))
         found = *signature;
 
@@ -2886,6 +2914,9 @@ bool ConstraintSolver::tryDispatchHasIndexer(
     LUAU_ASSERT(get<BlockedType>(resultType));
     LUAU_ASSERT(canMutate(resultType, constraint));
 
+    const HasIndexerConstraint* indexerRead = get<HasIndexerConstraint>(*constraint);
+    const bool inTablePattern = indexerRead && indexerRead->inTablePattern;
+
     if (get<AnyType>(subjectType))
     {
         bind(constraint, resultType, builtinTypes->anyType);
@@ -2928,6 +2959,12 @@ bool ConstraintSolver::tryDispatchHasIndexer(
         {
             unify(constraint, indexType, indexer->indexType);
             bind(constraint, resultType, indexer->indexResultType);
+            return true;
+        }
+
+        if (inTablePattern)
+        {
+            bind(constraint, resultType, builtinTypes->unknownType);
             return true;
         }
 
@@ -3031,6 +3068,12 @@ bool ConstraintSolver::tryDispatchHasIndexer(
         else
             bind(constraint, resultType, builtinTypes->errorType);
 
+        return true;
+    }
+    else if (isPrim(subjectType, PrimitiveType::Table) || inTablePattern)
+    {
+        // Luwu: nothing says what the keys of a value narrowed to `table` hold
+        bind(constraint, resultType, get<NeverType>(subjectType) ? builtinTypes->neverType : builtinTypes->unknownType);
         return true;
     }
 
@@ -4777,6 +4820,12 @@ TablePropLookupResult ConstraintSolver::lookupTableProp(
             if (res.propType)
                 return res;
         }
+
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a table pattern tests whether the key is
+        // there. It doesn't make a parameter without an annotation a table with that key.
+        const HasPropConstraint* read = get<HasPropConstraint>(*constraint);
+        if (read && read->patternSubject)
+            return {{}, builtinTypes->unknownType};
 
         NotNull<Scope> scope{ft->scope};
 

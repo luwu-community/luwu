@@ -241,6 +241,8 @@ private:
     std::optional<StackPusher> pushStack(AstNode* node);
     void checkForInternalTypeFunction(TypeId ty, Location location);
     TypeId checkForTypeFunctionInhabitance(TypeId instance, Location location);
+    // Luwu Negation Types: whether an annotation is this `~T`, and not a type alias such as `Not<T>` that made it
+    bool isWrittenNegation(TypeId negation);
     TypePackId lookupPack(AstExpr* expr) const;
     TypeId lookupType(AstExpr* expr);
     TypeId lookupAnnotation(AstType* annotation);
@@ -430,6 +432,13 @@ private:
     void visit(AstTypeTypeof* ty);
     void visit(AstTypeUnion* ty);
     void visit(AstTypeIntersection* ty);
+    void visit(AstTypeNegation* ty);
+
+    // Luwu Negation Types: the parameters of the type alias being visited
+    std::vector<GenericTypeDefinition> aliasParameters;
+    // Luwu Negation Types: the types of the `~T` annotations. Only filled in when a negation is invalid.
+    std::optional<DenseHashSet<TypeId>> writtenNegations;
+
     void visit(AstTypePack* pack);
     void visit(AstTypePackExplicit* tp);
     void visit(AstTypePackVariadic* tp);
@@ -533,6 +542,8 @@ private:
     // Luwu Classes (rfcs/classes): reports reading `__init` from a class or object; true if it did.
     bool checkConstructorReadByName(TypeId tableTy, const std::string& prop, ValueContext context, const Location& location);
     bool checkPositionalElement(AstExprIndexExpr* indexExpr);
+    void checkTablePatternKey(AstExpr* read, AstExpr* table, const std::optional<std::string>& key);
+    void reportNeverATable(AstExpr* value, TypeId valueTy, const Location& location);
     PropertyType hasIndexTypeFromType(
         TypeId ty,
         const std::string& prop,

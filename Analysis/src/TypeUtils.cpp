@@ -3,6 +3,7 @@
 #include "Luau/ApplyTypeFunction.h"
 
 #include "Luau/ClassMemberNames.h"
+#include "Luau/BuiltinTypeFunctions.h"
 #include "Luau/Common.h"
 #include "Luau/IterativeTypeVisitor.h"
 #include "Luau/Normalize.h"
@@ -598,6 +599,10 @@ ErrorSuppression shouldSuppressErrors(NotNull<Normalizer> normalizer, TypeId ty)
 {
     if (auto tfit = get<TypeFunctionInstanceType>(follow(ty)))
     {
+        // Luwu Negation Types
+        if (isInvalidNegation(ty))
+            return ErrorSuppression::Suppress;
+
         for (auto ty : tfit->typeArguments)
         {
             std::shared_ptr<const NormalizedType> normType = normalizer->normalize(ty);
@@ -1913,6 +1918,52 @@ TypeId enumAsUnion(NotNull<TypeArena> arena, TypeId ty)
     if (variants.size() == 1)
         return follow(variants[0]);
     return arena->addType(UnionType{std::move(variants)});
+}
+
+static bool mayHaveAnyKey(TypeId ty, DenseHashSet<TypeId>& seen)
+{
+    ty = follow(ty);
+    if (seen.contains(ty))
+        return false;
+    seen.insert(ty);
+
+    if (const UnionType* options = get<UnionType>(ty))
+    {
+        return std::any_of(
+            begin(options),
+            end(options),
+            [&](TypeId option)
+            {
+                return mayHaveAnyKey(option, seen);
+            }
+        );
+    }
+
+    // each part of an intersection adds what it knows
+    if (const IntersectionType* parts = get<IntersectionType>(ty))
+    {
+        return std::all_of(
+            begin(parts),
+            end(parts),
+            [&](TypeId part)
+            {
+                return mayHaveAnyKey(part, seen);
+            }
+        );
+    }
+
+    if (const TableType* table = get<TableType>(ty))
+        return table->state == TableState::Free || table->state == TableState::Generic;
+    if (const PrimitiveType* primitive = get<PrimitiveType>(ty))
+        return primitive->type == PrimitiveType::Table;
+
+    return !is<MetatableType, ExternType, FunctionType, SingletonType, NeverType>(ty);
+}
+
+bool mayHaveAnyKey(TypeId ty)
+{
+    DenseHashSet<TypeId> seen{nullptr};
+    return mayHaveAnyKey(ty, seen);
 }
 
 } // namespace Luau

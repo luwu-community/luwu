@@ -93,6 +93,31 @@ static void forEachAttributeList(const std::vector<AstNode*>& ancestry, Visit vi
             if (visit(assign->attributes, AstAttr::Context::Assignment))
                 return;
         }
+        else if (AstStatIf* chain = node->as<AstStatIf>())
+        {
+            if (visit(chain->attributes, AstAttr::Context::Chain))
+                return;
+        }
+        else if (AstStatMatch* chain = node->as<AstStatMatch>())
+        {
+            if (visit(chain->attributes, AstAttr::Context::Chain))
+                return;
+        }
+        else if (AstExprIfElse* chain = node->as<AstExprIfElse>())
+        {
+            if (visit(chain->attributes, AstAttr::Context::Chain))
+                return;
+        }
+        else if (AstExprMatch* chain = node->as<AstExprMatch>())
+        {
+            if (visit(chain->attributes, AstAttr::Context::Chain))
+                return;
+        }
+        else if (AstStatReturn* ret = node->as<AstStatReturn>())
+        {
+            if (visit(ret->attributes, AstAttr::Context::Return))
+                return;
+        }
         else if (AstExprTable* table = node->as<AstExprTable>())
         {
             for (const AstExprTable::Item& item : table->items)
@@ -2285,25 +2310,27 @@ static const AstExpr* testedByArm(const AstMatchSubject& subject, const AstArray
     return subject.value;
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the type of the value a pattern tests, when the last
-// node of `ancestry` is one of its alternatives: the value in `x is ...`, or the match's subject for a `case` arm. A
-// fragment's type check records types only for what the pattern stands for, so a tested name is looked up in `scope`.
-static std::optional<TypeId> patternTestedType(const Module& module, const std::vector<AstNode*>& ancestry, const ScopePtr& scope)
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the type of the value tested by the pattern
+// `ancestry[depth]`: the value in `x is ...`, or the match's subject for a `case` arm. A tested name is looked up in
+// `scope` because a fragment's type check records types only for what the pattern stands for.
+static std::optional<TypeId> patternTestedType(
+    const Module& module,
+    const std::vector<AstNode*>& ancestry,
+    size_t depth,
+    const ScopePtr& scope
+)
 {
-    if (ancestry.size() < 2)
-        return std::nullopt;
-
-    const AstExprMatchPattern* pattern = ancestry[ancestry.size() - 2]->as<AstExprMatchPattern>();
+    const AstExprMatchPattern* pattern = ancestry[depth]->as<AstExprMatchPattern>();
     if (!pattern)
         return std::nullopt;
 
     const AstExpr* tested = pattern->value;
     const AstLocal* testedLocal = pattern->subject;
-    for (auto it = ancestry.rbegin() + 2; !tested && it != ancestry.rend(); ++it)
+    for (size_t i = depth; !tested && i > 0; --i)
     {
-        if (const AstStatMatch* statMatch = (*it)->as<AstStatMatch>())
+        if (const AstStatMatch* statMatch = ancestry[i - 1]->as<AstStatMatch>())
             tested = testedByArm(statMatch->subject, statMatch->arms, testedLocal);
-        else if (const AstExprMatch* exprMatch = (*it)->as<AstExprMatch>())
+        else if (const AstExprMatch* exprMatch = ancestry[i - 1]->as<AstExprMatch>())
             tested = testedByArm(exprMatch->subject, exprMatch->arms, testedLocal);
     }
 
@@ -3014,6 +3041,8 @@ struct DestructureCursor
     // in, which are in `clauseDeclarations`.
     const AstPatternAlternative* alternative = nullptr;
     std::vector<const AstStatLocal*> clauseDeclarations;
+    // Where the pattern with that alternative is in the ancestry
+    size_t patternDepth = 0;
 };
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the declarations in the `when` chains of the conditions around the cursor
@@ -3047,6 +3076,25 @@ static bool patternHolds(const Location& location, bool closed, Position positio
     return closed ? location.contains(position) : location.containsClosed(position);
 }
 
+static std::optional<DestructureCursor> findDestructureCursorInPattern(const AstDestructurePattern& pattern, Position position);
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the cursor in a table pattern that tests what a key holds,
+// like `pos.{ x }` or `pos is { x }`
+static std::optional<DestructureCursor> findCursorInKeyTest(const AstDestructurePattern& target, Position position)
+{
+    if (!target.test)
+        return std::nullopt;
+
+    for (const AstPatternAlternative& alternative : target.test->alternatives)
+    {
+        if (alternative.kind != AstPatternAlternative::Table || !alternative.fields)
+            continue;
+        if (std::optional<DestructureCursor> cursor = findDestructureCursorInPattern(*alternative.fields, position))
+            return cursor;
+    }
+    return std::nullopt;
+}
+
 static std::optional<DestructureCursor> findDestructureCursorInPattern(const AstDestructurePattern& pattern, Position position)
 {
     if (!pattern.location || !patternHolds(*pattern.location, pattern.closed, position))
@@ -3057,6 +3105,8 @@ static std::optional<DestructureCursor> findDestructureCursorInPattern(const Ast
         const AstDestructurePattern& target = field.target;
 
         if (std::optional<DestructureCursor> inner = findDestructureCursorInPattern(target, position))
+            return inner;
+        if (std::optional<DestructureCursor> inner = findCursorInKeyTest(target, position))
             return inner;
 
         // An annotation is a type position, and a key in brackets an expression; the ordinary completion handles both
@@ -3093,6 +3143,7 @@ static std::optional<DestructureCursor> findDestructureCursor(const std::vector<
                 {
                     cursor->alternative = &alternative;
                     cursor->clauseDeclarations = clauseDeclarationsIn(ancestry);
+                    cursor->patternDepth = size_t(ancestry.rend() - it) - 1;
                     return cursor;
                 }
             }
@@ -3202,15 +3253,35 @@ static std::optional<TypeId> patternLevelType(const AstDestructurePattern& level
 
         if (std::optional<TypeId> found = patternLevelType(field.target, *fieldType, target))
             return found;
+        if (!field.target.test)
+            continue;
+
+        for (const AstPatternAlternative& alternative : field.target.test->alternatives)
+        {
+            bool isTablePattern = alternative.kind == AstPatternAlternative::Table && alternative.fields;
+            std::optional<TypeId> found = isTablePattern ? patternLevelType(*alternative.fields, *fieldType, target) : std::nullopt;
+            if (found)
+                return found;
+        }
     }
     return std::nullopt;
 }
 
-static std::optional<TypeId> patternValueType(const Module& module, NotNull<BuiltinTypes> builtinTypes, const DestructureCursor& cursor)
+// The type of the value at `cursor`'s level of a pattern. The whole pattern takes the objects of the tested class, or
+// for a table pattern the tested value itself. A nested level takes the value of the key before it.
+static std::optional<TypeId> patternValueType(
+    const Module& module,
+    NotNull<BuiltinTypes> builtinTypes,
+    const DestructureCursor& cursor,
+    const std::vector<AstNode*>& ancestry,
+    const ScopePtr& scope
+)
 {
     const AstPatternAlternative& alternative = *cursor.alternative;
     const TypeId* classValue = alternative.operand ? module.astTypes.find(alternative.operand) : nullptr;
     std::optional<TypeId> testedType = classValue ? objectTypeOfClassValue(builtinTypes, *classValue) : std::nullopt;
+    if (alternative.kind == AstPatternAlternative::Table)
+        testedType = patternTestedType(module, ancestry, cursor.patternDepth, scope);
     if (testedType)
     {
         if (std::optional<TypeId> levelType = patternLevelType(*alternative.fields, *testedType, cursor.level))
@@ -3236,13 +3307,14 @@ static std::optional<TypeId> destructuredValueType(
     const Module& module,
     NotNull<BuiltinTypes> builtinTypes,
     const DestructureCursor& cursor,
+    const std::vector<AstNode*>& ancestry,
     const ScopePtr& scope
 )
 {
     const AstDestructurePattern& level = *cursor.level;
 
     if (cursor.alternative)
-        return patternValueType(module, builtinTypes, cursor);
+        return patternValueType(module, builtinTypes, cursor, ancestry, scope);
 
     if (level.local->annotation)
     {
@@ -3402,7 +3474,7 @@ AutocompleteResult autocomplete_(
             return {{}, ancestry, AutocompleteContext::Unknown};
 
         AutocompleteEntryMap props;
-        if (std::optional<TypeId> valueType = destructuredValueType(*module, builtinTypes, *cursor, scopeAtPosition))
+        if (std::optional<TypeId> valueType = destructuredValueType(*module, builtinTypes, *cursor, ancestry, scopeAtPosition))
             props = autocompleteProps(*module, typeArena, builtinTypes, *valueType, PropIndexType::Point, ancestry);
 
         // Keys already in the pattern, except the one being written. A field read by position or a computed key has no name.
@@ -3770,7 +3842,9 @@ AutocompleteResult autocomplete_(
         if (auto it = module->astExpectedTypes.find(node->asExpr()))
             autocompleteStringSingleton(*it, false, node, position, result);
 
-        if (std::optional<TypeId> tested = patternTestedType(*module, ancestry, scopeAtPosition))
+        std::optional<TypeId> tested =
+            ancestry.size() >= 2 ? patternTestedType(*module, ancestry, ancestry.size() - 2, scopeAtPosition) : std::nullopt;
+        if (tested)
             autocompleteStringSingleton(*tested, false, node, position, result);
 
         // Luwu bundles: a string in a bundle literal `.(a, b)` completes what its position of the bundle's expected type

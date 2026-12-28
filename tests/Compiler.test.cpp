@@ -33,6 +33,7 @@ LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(DebugLuwuPoperators)
+LUAU_FASTFLAG(DebugLuwuNegationTypes)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuauIntegerBufferFastcalls)
 LUAU_FASTFLAG(LuauCompileStringInterpTargetTop)
@@ -16259,6 +16260,38 @@ RETURN R1 1
 )");
 }
 
+// Table patterns read each key into a register without making a table or calling anything
+TEST_CASE("MatchOnATablePattern")
+{
+    ScopedFastFlag match{FFlag::DebugLuwuMatchExpressions, true};
+    ScopedFastFlag destructuring{FFlag::LuwuDestructuring, true};
+
+    const char* source = R"(
+local function f(v)
+    return match v
+        case { kind is "Join", pos.{ x, y is number } } then x + y
+        else 0
+end
+return f
+)";
+
+    CHECK_EQ("\n" + compileFunction(source, 0, 2), R"(
+JUMPXTYPE R0 L0 NOT ['table']
+GETTABLEKS R2 R0 K0 ['kind']
+JUMPXEQKS R2 K1 L0 NOT ['Join']
+GETTABLEKS R3 R0 K2 ['pos']
+JUMPXTYPE R3 L0 NOT ['table']
+GETTABLEKS R4 R3 K3 ['x']
+JUMPXEQKNIL R4 L0
+GETTABLEKS R5 R3 K4 ['y']
+JUMPXTYPE R5 L0 NOT ['number']
+ADD R1 R4 R5
+RETURN R1 1
+L0: LOADN R1 0
+RETURN R1 1
+)");
+}
+
 TEST_CASE("OpenEndedBundlePatternLoadsAFarCountConstant")
 {
     ScopedFastFlag sffs[] = {
@@ -16794,6 +16827,28 @@ LOADB R1 0 +1
 L2: LOADB R1 1
 L3: RETURN R0 2
 )");
+}
+
+TEST_CASE("negation_types_do_not_change_the_code")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuNegationTypes, true};
+
+    auto compiled = [](const char* source)
+    {
+        Luau::BytecodeBuilder bcb;
+        bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code);
+        Luau::CompileOptions options;
+        options.typeInfoLevel = 1;
+        Luau::ParseOptions parseOptions;
+        parseOptions.language = Luau::Language::Luwu;
+        Luau::compileOrThrow(bcb, source, options, parseOptions);
+        return bcb.dumpEverything();
+    };
+
+    CHECK_EQ(
+        compiled("local function f(a: ~string, b: number): ~nil local c: ~(string | nil) = a return c :: ~nil end return f"),
+        compiled("local function f(a: any, b: number): any local c: any = a return c :: any end return f")
+    );
 }
 
 // A result bound by `if const` is kept in registers like `local r = try e`: the binding always passes, and the test in

@@ -3,6 +3,7 @@
 #include "Luau/LuaIntegers.h"
 
 #include "Luau/BuiltinDefinitions.h"
+#include "Luau/BuiltinTypeFunctions.h"
 #include "Luau/Clone.h"
 #include "Luau/Common.h"
 #include "Luau/FileResolver.h"
@@ -717,6 +718,56 @@ static std::string shownType(const std::string& type)
     return indentContinuationLines(type, "    ");
 }
 
+// Luwu (helpful subtyping errors): adds the types that `ty` leaves out to `result`: `Cat` and `Dog` for `~Cat & ~Dog`.
+// Returns false when `ty` says anything else about a value.
+static bool collectExceptions(TypeId ty, DenseHashSet<TypeId>& seen, std::vector<TypeId>& result)
+{
+    ty = follow(ty);
+    if (seen.contains(ty))
+        return false;
+    seen.insert(ty);
+
+    if (const NegationType* negation = get<NegationType>(ty))
+    {
+        const TypeId negated = follow(negation->ty);
+        if (const UnionType* options = get<UnionType>(negated))
+            result.insert(result.end(), begin(options), end(options));
+        else
+            result.push_back(negated);
+        return true;
+    }
+
+    const IntersectionType* intersection = get<IntersectionType>(ty);
+    if (!intersection)
+        return false;
+
+    for (TypeId part : intersection)
+    {
+        if (!collectExceptions(part, seen, result))
+            return false;
+    }
+    return true;
+}
+
+// Luwu (helpful subtyping errors): what a type made only of negations leaves out, as in `'Cat' and 'Dog'`.
+static std::optional<std::string> describeExceptions(TypeId ty, ToStringOptions options)
+{
+    DenseHashSet<TypeId> seen{nullptr};
+    std::vector<TypeId> exceptions;
+    if (!collectExceptions(ty, seen, exceptions) || exceptions.empty())
+        return std::nullopt;
+
+    const size_t shown = std::min(exceptions.size(), MismatchWording::kMaxListedFields);
+    std::vector<std::string> names;
+    names.reserve(shown + 1);
+    for (size_t i = 0; i < shown; ++i)
+        names.push_back("'" + toString(exceptions[i], options) + "'");
+    if (shown < exceptions.size())
+        names.push_back(std::to_string(exceptions.size() - shown) + " more");
+
+    return MismatchWording::joinedWithAnd(names);
+}
+
 // Luwu (helpful subtyping errors): a `where` line. A table printed a field per line is laid out the same way,
 // indented under `type X = {`.
 static std::string whereDeclaration(const NamedTypeDeclaration& declaration)
@@ -1125,6 +1176,11 @@ struct ErrorConverter
         else if (explained && aboutReturns)
             butGot = "but it returns";
 
+        // Luwu (helpful subtyping errors): a type that only says what a value isn't, like `~Cat`, reads as a sentence
+        const std::optional<std::string> exceptions = hasContextDisplay ? std::nullopt : describeExceptions(tm.givenType, typeOptions);
+        if (exceptions)
+            butGot = "but it can be anything except";
+
         // A qualifier is rendered already formatted (" from 'a.luau'", " defined on line 3") because
         // the two kinds of qualifier don't read the same way after the type name.
         // Luwu (helpful subtyping errors): a message calls a value by its name, as in `Expected 'totals' to be`. The two
@@ -1154,6 +1210,8 @@ struct ErrorConverter
             std::string preamble = tm.contextVerb ? ("Expected " + *tm.contextVerb) : "Expected " + subject + " to be";
 
             std::string given = givenQualifier ? shownType(givenType) + *givenQualifier : shownType(givenType);
+            if (exceptions)
+                given = *exceptions;
             std::string wanted = wantedQualifier ? shownType(wantedType) + *wantedQualifier : shownType(wantedType);
             size_t luauIndentTypeMismatchMaxTypeLength = size_t(FInt::LuauIndentTypeMismatchMaxTypeLength);
             // Luwu (helpful subtyping errors): two types go on lines of their own when one is printed a field per
@@ -1929,6 +1987,24 @@ struct ErrorConverter
         if (!tfit)
             return "Internal error: Unexpected type " + Luau::toString(e.ty) + " flagged as an uninhabited type function.";
 
+        // Luwu Negation Types
+        if (tfit->function->name == "negate" && tfit->typeArguments.size() == 1)
+        {
+            TypeId negated = follow(tfit->typeArguments[0]);
+            std::optional<TypeId> found = findNonNegatableType(negated);
+
+            if (!found)
+                return "A type can't be the negation of itself";
+
+            // `types.negationof` words it the same way
+            std::string result = "Cannot perform negation on `" + Luau::toString(negated) + "` type";
+            if (*found != negated)
+                result += " that holds `" + Luau::toString(*found) + "` type";
+
+            std::string kind = get<FunctionType>(*found) ? "function" : "table";
+            return result + "; values can't be tested for a specific " + kind + " type at runtime";
+        }
+
         // unary operators
         if (auto unaryString = kUnaryOps.find(tfit->function->name); unaryString != kUnaryOps.end())
         {
@@ -2626,6 +2702,12 @@ struct ErrorConverter
         result += ".";
 
         return result;
+    }
+
+    std::string operator()(const CannotNegateGeneric& e) const
+    {
+        std::string generic = Luau::toString(e.generic);
+        return "Cannot perform negation on generic `" + generic + "`; it could be a table or function type and those can't be negated";
     }
 
     std::string operator()(const UnappliedTypeFunction&) const
@@ -3349,6 +3431,11 @@ bool GenericBoundsMismatch::operator==(const GenericBoundsMismatch& rhs) const
     return genericName == rhs.genericName && lowerBounds == rhs.lowerBounds && upperBounds == rhs.upperBounds;
 }
 
+bool CannotNegateGeneric::operator==(const CannotNegateGeneric& rhs) const
+{
+    return generic == rhs.generic;
+}
+
 bool UnappliedTypeFunction::operator==(const UnappliedTypeFunction& rhs) const
 {
     return true;
@@ -3662,6 +3749,10 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     }
     else if constexpr (std::is_same_v<T, UnappliedTypeFunction>)
     {
+    }
+    else if constexpr (std::is_same_v<T, CannotNegateGeneric>)
+    {
+        e.generic = clone(e.generic);
     }
     else if constexpr (std::is_same_v<T, AmbiguousFunctionCall>)
     {

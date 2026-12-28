@@ -661,6 +661,9 @@ struct AstJsonEncoder : public AstVisitor
             if (alternative.rest)
                 write("rest", alternative.rest);
             break;
+        case AstPatternAlternative::Table:
+            write("kind", std::string_view("table"));
+            break;
         }
         write("location", alternative.location);
         if (alternative.operand)
@@ -685,6 +688,8 @@ struct AstJsonEncoder : public AstVisitor
                 PROP(keywordLocation);
                 PROP(negated);
                 PROP(implements);
+                if (node->implicit)
+                    PROP(implicit);
                 PROP(alternatives);
             }
         );
@@ -698,6 +703,8 @@ struct AstJsonEncoder : public AstVisitor
             "AstExprMatch",
             [&]()
             {
+                if (node->attributes.size != 0)
+                    PROP(attributes);
                 PROP(subject);
                 PROP(arms);
             }
@@ -712,6 +719,8 @@ struct AstJsonEncoder : public AstVisitor
             "AstStatMatch",
             [&]()
             {
+                if (node->attributes.size != 0)
+                    PROP(attributes);
                 PROP(subject);
                 PROP(arms);
                 PROP(hasEnd);
@@ -726,6 +735,8 @@ struct AstJsonEncoder : public AstVisitor
             "AstExprIfElse",
             [&]()
             {
+                if (node->attributes.size != 0)
+                    PROP(attributes);
                 PROP(condition);
                 if (node->clauses.size != 0)
                     PROP(clauses);
@@ -1002,6 +1013,8 @@ struct AstJsonEncoder : public AstVisitor
             "AstStatIf",
             [&]()
             {
+                if (node->attributes.size != 0)
+                    PROP(attributes);
                 PROP(condition);
                 if (node->clauses.size != 0)
                     PROP(clauses);
@@ -1120,6 +1133,8 @@ struct AstJsonEncoder : public AstVisitor
             "AstStatReturn",
             [&]()
             {
+                if (node->attributes.size != 0)
+                    PROP(attributes);
                 PROP(list);
             }
         );
@@ -1636,6 +1651,18 @@ struct AstJsonEncoder : public AstVisitor
         );
     }
 
+    void write(class AstTypeNegation* node)
+    {
+        writeNode(
+            node,
+            "AstTypeNegation",
+            [&]()
+            {
+                PROP(inner);
+            }
+        );
+    }
+
     void write(class AstTypeError* node)
     {
         writeNode(
@@ -2128,6 +2155,12 @@ struct AstJsonEncoder : public AstVisitor
     }
 
     bool visit(class AstTypeIntersection* node) override
+    {
+        write(node);
+        return false;
+    }
+
+    bool visit(class AstTypeNegation* node) override
     {
         write(node);
         return false;

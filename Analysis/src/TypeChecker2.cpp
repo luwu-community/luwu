@@ -902,9 +902,34 @@ TypeId TypeChecker2::checkForTypeFunctionInhabitance(TypeId instance, Location l
     context.reportedApplications = &reportedTypeFunctionApplications;
 
     ErrorVec errors = reduceTypeFunctions(instance, location, NotNull{&context}, true, &typeFunctionAbsenceCache).errors;
-    if (!isErrorSuppressing(location, instance))
+    // Luwu Negation Types: `visit(AstTypeNegation*)` reports a negation the user wrote. Each type around it, such as the
+    // table in `{ x: ~{ y: number } }`, would report it again.
+    auto isWritten = [this](const TypeError& error)
+    {
+        const UninhabitedTypeFunction* uninhabited = get<UninhabitedTypeFunction>(error);
+        return uninhabited && isInvalidNegation(uninhabited->ty) && isWrittenNegation(uninhabited->ty);
+    };
+    errors.erase(std::remove_if(errors.begin(), errors.end(), isWritten), errors.end());
+
+    // Luwu Negation Types: this is the report that an invalid negation's other errors are left out for
+    if (isInvalidNegation(instance) || !isErrorSuppressing(location, instance))
         reportErrors(std::move(errors));
     return instance;
+}
+
+bool TypeChecker2::isWrittenNegation(TypeId negation)
+{
+    if (!writtenNegations)
+    {
+        writtenNegations.emplace(nullptr);
+        for (const auto& [annotation, ty] : module->astResolvedTypes)
+        {
+            if (annotation->is<AstTypeNegation>())
+                writtenNegations->insert(follow(ty));
+        }
+    }
+
+    return writtenNegations->contains(follow(negation));
 }
 
 TypePackId TypeChecker2::lookupPack(AstExpr* expr) const
@@ -2530,9 +2555,16 @@ void TypeChecker2::visit(AstStatTypeAlias* stat)
     if (const Scope* scope = findInnermostScope(stat->location); scope && importedGenericOfDestructuredAlias(*scope, stat))
         return;
 
+
+    std::vector<GenericTypeDefinition> outerParameters = std::move(aliasParameters);
+    aliasParameters.clear();
+    if (std::optional<TypeFun> alias = (*module->astScopes.find(stat))->lookupType(stat->name.value))
+        aliasParameters = std::move(alias->typeParams);
+
     visit(stat->type);
     if (stat->errorHint)
         visit(stat->errorHint);
+    aliasParameters = std::move(outerParameters);
 }
 
 void TypeChecker2::visit(AstStatTypeFunction* stat)
@@ -5659,8 +5691,9 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
         const ClassFieldUserData* data = getClassFieldUserData(option);
         if (!data)
         {
-            // only objects have positions; `any` and an earlier error read as anything
-            bool readsAnything = get<AnyType>(option) || get<ErrorType>(option);
+            // only objects have positions; `any` and an earlier error read as anything, and code that reads a `never`
+            // can't run
+            bool readsAnything = is<AnyType, ErrorType, NeverType>(option);
             if (readsAnything)
                 continue;
 
@@ -5699,6 +5732,65 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
     }
 
     return true;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the first read of a table pattern's key from `table`.
+// `key` is the key's name when the source spells it out. A key that no table in the type has is reported, unless the
+// type can be a table with unknown keys. The type is the one from before any pattern refined `table`.
+void TypeChecker2::checkTablePatternKey(AstExpr* read, AstExpr* table, const std::optional<std::string>& key)
+{
+    const TypeId* subject = module->astPatternSubjects.find(read);
+    if (!subject || mayHaveAnyKey(*subject))
+        return;
+
+    TypeId subjectTy = follow(*subject);
+    std::vector<TypeId> options{subjectTy};
+    if (const UnionType* union_ = get<UnionType>(subjectTy))
+        options.assign(begin(union_), end(union_));
+
+    std::vector<TypeId> tables;
+    for (TypeId option : options)
+    {
+        if (get<NeverType>(follow(option)))
+            return;
+        if (normalizer.isIntersectionInhabited(option, builtinTypes->tableType) != NormalizationResult::False)
+            tables.push_back(option);
+    }
+
+    if (tables.empty())
+    {
+        reportNeverATable(table, subjectTy, read->location);
+        return;
+    }
+    if (!key)
+        return;
+
+    std::vector<TypeError> lookupErrors;
+    for (TypeId option : tables)
+    {
+        DenseHashSet<TypeId> seen{nullptr};
+        PropertyType found =
+            hasIndexTypeFromType(follow(option), *key, ValueContext::RValue, read->location, seen, builtinTypes->stringType, lookupErrors);
+        if (found.present != NormalizationResult::False)
+            return;
+    }
+
+    TypeId known = tables.size() == 1 ? tables[0] : module->internalTypes->addType(UnionType{std::move(tables)});
+    reportMissingProperty(UnknownProperty{known, *key}, known, *key, /* receiver= */ "", read->location);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a table pattern on `value`, whose type `valueTy` has no
+// tables. Every key of the pattern gets here, and the first one reports it.
+void TypeChecker2::reportNeverATable(AstExpr* value, TypeId valueTy, const Location& location)
+{
+    ImpossiblePattern error{patternOperandName(bindingName(value), "This value"), "a table", valueTy};
+    const TypeError* last = module->errors.empty() ? nullptr : &module->errors.back();
+    const ImpossiblePattern* reported = last ? get<ImpossiblePattern>(*last) : nullptr;
+    if (!reported || !(*reported == error))
+        reportError(std::move(error), location);
+
+    if (const AstExprLocal* tested = value->as<AstExprLocal>())
+        improperlyUsedLocals.insert(tested->local);
 }
 
 void TypeChecker2::checkPrivatePropertyAccess(TypeId tableTy, const std::string& prop, const Location& location)
@@ -6198,6 +6290,15 @@ static bool isOtherLanguagesClassMember(Language language, std::string_view memb
 
 void TypeChecker2::visit(AstExprIndexName* indexName, ValueContext context)
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a table pattern's key can be missing
+    if (indexName->patternRead != AstPatternRead::None)
+    {
+        visit(indexName->expr, ValueContext::RValue);
+        if (indexName->patternRead == AstPatternRead::First)
+            checkTablePatternKey(indexName, indexName->expr, indexName->index.value);
+        return;
+    }
+
     // Luwu Traits (rfcs/classes/traits.md): `obj:Trait:name` reads `Trait.name`, or the trait's scoped function `name`, which
     // the trait's value may not have
     if (indexName->qualifiedTrait)
@@ -6276,6 +6377,20 @@ void TypeChecker2::indexExprMetatableHelper(AstExprIndexExpr* indexExpr, const M
 
 void TypeChecker2::visit(AstExprIndexExpr* indexExpr, ValueContext context)
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a table pattern's key can be missing
+    if (indexExpr->patternRead != AstPatternRead::None)
+    {
+        visit(indexExpr->expr, ValueContext::RValue);
+        if (indexExpr->patternRead != AstPatternRead::First)
+            return;
+
+        visit(indexExpr->index, ValueContext::RValue);
+        const AstExprConstantString* name = indexExpr->index->as<AstExprConstantString>();
+        std::optional<std::string> key = name ? std::optional<std::string>{std::string(name->value.data, name->value.size)} : std::nullopt;
+        checkTablePatternKey(indexExpr, indexExpr->expr, key);
+        return;
+    }
+
     // CLI-169235: This should probably all be the same logic as `index`, we
     // do some really weird stuff here.
     if (auto str = indexExpr->index->as<AstExprConstantString>())
@@ -6373,6 +6488,11 @@ void TypeChecker2::visit(AstExprIndexExpr* indexExpr, ValueContext context)
         }
     }
     else if (get<NeverType>(exprType) || isErrorSuppressing(indexExpr->location, exprType))
+    {
+        // Nothing
+    }
+    // Luwu: nothing says what the keys of a value narrowed to `table` hold
+    else if (isPrim(exprType, PrimitiveType::Table) && context == ValueContext::RValue)
     {
         // Nothing
     }
@@ -7289,6 +7409,10 @@ void TypeChecker2::checkLuwuNominalTypeComparison(AstExprBinary* expr)
     if (!kind || comparedName == kind)
         return;
 
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): reportNeverATable reports it at the pattern's keys
+    if (expr->fromTablePattern)
+        return;
+
     // Luwu builtin classes: `typeof` names an object or tag of a builtin class after its class ("bundle", "vec",
     // "some"), not "object" or "tag"
     bool builtinClassTypeof =
@@ -8011,6 +8135,8 @@ void TypeChecker2::visit(AstType* ty)
         return visit(t);
     else if (auto t = ty->as<AstTypeIntersection>())
         return visit(t);
+    else if (auto t = ty->as<AstTypeNegation>())
+        return visit(t);
     else if (auto t = ty->as<AstTypeGroup>())
         return visit(t->type);
 }
@@ -8307,6 +8433,19 @@ void TypeChecker2::visit(AstTypeIntersection* ty)
         visit(type);
 }
 
+void TypeChecker2::visit(AstTypeNegation* ty)
+{
+    TypeId negation = lookupAnnotation(ty);
+    if (isInvalidNegation(negation))
+        reportError(UninhabitedTypeFunction{negation}, ty->location);
+
+    // Luwu Negation Types: in `type Not<T> = ~T`, `T` is checked wherever `Not` is used
+    if (std::optional<TypeId> generic = findNegatedGeneric(lookupAnnotation(ty->inner), aliasParameters))
+        reportError(CannotNegateGeneric{*generic}, ty->location);
+
+    visit(ty->inner);
+}
+
 void TypeChecker2::visit(AstTypePack* pack)
 {
     if (auto p = pack->as<AstTypePackExplicit>())
@@ -8444,6 +8583,20 @@ static std::string traitSelfMismatchReason(const std::string& given)
            "` may be a different class, so this has to be `Self` too: `self`, or `class.of(self)(...)` for a new object of its class";
 }
 
+// Luwu: the path up to the first step into a negated type. It ends at the negation itself.
+static TypePath::Path withoutNegatedLeaf(const TypePath::Path& path)
+{
+    std::vector<TypePath::Component> result;
+    for (const TypePath::Component& component : path.components)
+    {
+        const TypePath::TypeField* field = get_if<TypePath::TypeField>(&component);
+        if (field && *field == TypePath::TypeField::Negated)
+            break;
+        result.push_back(component);
+    }
+    return TypePath::Path{std::move(result)};
+}
+
 template<typename TID>
 Reasonings TypeChecker2::explainReasonings_(TID subTy, TID superTy, Location location, const SubtypingResult& r)
 {
@@ -8459,9 +8612,14 @@ Reasonings TypeChecker2::explainReasonings_(TID subTy, TID superTy, Location loc
         if (reasoning.subPath.empty() && reasoning.superPath.empty())
             continue;
 
-        std::optional<TypeOrPack> optSubLeaf = traverse(subTy, reasoning.subPath, builtinTypes, subtyping->arena);
+        // Luwu: `~nil` isn't a `number` because it can be anything else, not because `nil` isn't a `number`. The two
+        // types to compare are the negation and `number`. The paths stop before the negated type.
+        const TypePath::Path subPath = withoutNegatedLeaf(reasoning.subPath);
+        const TypePath::Path superPath = withoutNegatedLeaf(reasoning.superPath);
 
-        std::optional<TypeOrPack> optSuperLeaf = traverse(superTy, reasoning.superPath, builtinTypes, subtyping->arena);
+        std::optional<TypeOrPack> optSubLeaf = traverse(subTy, subPath, builtinTypes, subtyping->arena);
+
+        std::optional<TypeOrPack> optSuperLeaf = traverse(superTy, superPath, builtinTypes, subtyping->arena);
 
         if (!optSubLeaf || !optSuperLeaf)
         {
@@ -8507,7 +8665,7 @@ Reasonings TypeChecker2::explainReasonings_(TID subTy, TID superTy, Location loc
         std::optional<std::string> optionalSubLeaf;
         if (subLeafTy && superLeafTy && isNil(*subLeafTy) && !isNil(*superLeafTy))
         {
-            TypePath::Path enclosingPath = reasoning.subPath;
+            TypePath::Path enclosingPath = subPath;
             if (!enclosingPath.components.empty() && get_if<TypePath::Index>(&enclosingPath.components.back()))
             {
                 enclosingPath.components.pop_back();
@@ -8552,8 +8710,8 @@ Reasonings TypeChecker2::explainReasonings_(TID subTy, TID superTy, Location loc
 
         std::stringstream reason;
 
-        TypePath::Path subNarration = narrationPath(reasoning.subPath, commonContext);
-        TypePath::Path superNarration = narrationPath(reasoning.superPath, commonContext);
+        TypePath::Path subNarration = narrationPath(subPath, commonContext);
+        TypePath::Path superNarration = narrationPath(superPath, commonContext);
 
         if (reasoning.isAccessModifierViolation)
         {
@@ -8644,7 +8802,11 @@ Reasonings TypeChecker2::explainReasonings_(TID subTy, TID superTy, Location loc
             }
         }
 
-        reasons.push_back(reason.str());
+        // Luwu: With no path left, the reason would only repeat the types in the message's first line.
+        const bool hasNegatedLeaf = subPath != reasoning.subPath || superPath != reasoning.superPath;
+        const bool repeatsHeader = hasNegatedLeaf && !commonContext && subNarration.empty() && superNarration.empty();
+        if (!repeatsHeader)
+            reasons.push_back(reason.str());
 
         // if we haven't already proved this isn't suppressing, we have to keep checking.
         if (suppressed)
@@ -10523,6 +10685,11 @@ bool TypeChecker2::checkIndexTypeFromType(
     bool methodCall
 )
 {
+    // Luwu: nothing says what the keys of a value narrowed to `table` hold
+    bool readsPlainTable = isPrim(follow(tableTy), PrimitiveType::Table) && context == ValueContext::RValue;
+    if (readsPlainTable)
+        return false;
+
     std::shared_ptr<const NormalizedType> norm = normalizer.normalize(tableTy);
     if (!norm)
     {

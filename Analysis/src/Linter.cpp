@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Linter.h"
 
+#include "Luau/ArmChain.h"
 #include "Luau/AstQuery.h"
 #include "Luau/AstUtils.h"
 #include "Luau/BuiltinDefinitions.h"
@@ -9,6 +10,7 @@
 #include "Luau/IntegerModes.h"
 #include "Luau/LinterConfig.h"
 #include "Luau/LuwuOnlyApi.h"
+#include "Luau/MismatchWording.h"
 #include "Luau/LuaIntegers.h"
 #include "Luau/Module.h"
 #include "Luau/NeverReturns.h"
@@ -225,7 +227,7 @@ static void emitWarningWithNote(
     context.result.push_back(std::move(warning));
 }
 
-static bool similar(AstExpr* lhs, AstExpr* rhs)
+bool similar(AstExpr* lhs, AstExpr* rhs)
 {
     if (lhs->classIndex != rhs->classIndex)
         return false;
@@ -1462,6 +1464,9 @@ private:
 
     DenseHashMap<AstLocal*, Local> locals;
     std::vector<AstStatForIn*> forInLoops;
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): see collectTestedNames
+    DenseHashSet<AstLocal*> testedNames{nullptr};
+    DenseHashSet<AstLocal*> bareKeys{nullptr};
     DenseHashMap<AstName, AstLocal*> imports;
     // Luwu Destructuring (rfcs/destructuring.md): locals read from a field, `local Cat = animals.Cat`, which bring a
     // class's type along when the field is one
@@ -1823,6 +1828,10 @@ private:
         if (local->isExported)
             return;
 
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `{ kind is "Join" }` has to name the key it tests
+        if (testedNames.contains(local))
+            return;
+
         if (info.function)
             if (info.softUsed)
                 emitWarning(
@@ -1847,6 +1856,17 @@ private:
         else if (AstExprMatch** okMatch = okArmBindings.find(local))
         {
             reportUnusedOkArmBinding(local, *okMatch);
+        }
+        else if (bareKeys.contains(local))
+        {
+            emitWarning(
+                *context,
+                LintWarning::Code_LocalUnused,
+                local->location,
+                "Variable '%s' is never used; write '%s as _' to test the key without binding it",
+                local->name.value,
+                local->name.value
+            );
         }
         else
         {
@@ -2079,7 +2099,56 @@ private:
             if (global && global->name == "none")
                 nonePatterns.push_back(global);
         }
+
+        std::vector<AstLocal*> tested;
+        for (const AstPatternAlternative& alternative : node->alternatives)
+        {
+            if (alternative.fields)
+                collectTestedNames(*alternative.fields, alternative.kind == AstPatternAlternative::Table, tested);
+        }
+        for (AstLocal* local : tested)
+            testedNames.insert(local);
+
+        // the clauses declare the names of several alternatives, each once for the whole pattern
+        for (AstLocal* bound : node->bound)
+        {
+            bool isTested = std::any_of(
+                tested.begin(),
+                tested.end(),
+                [&](AstLocal* local)
+                {
+                    return local->name == bound->name;
+                }
+            );
+            if (isTested)
+                testedNames.insert(bound);
+        }
         return true;
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the names in `pattern` that have a test
+    // (`kind is "Join"`), at any depth. A table pattern's bare key (`{ player }`) goes to bareKeys instead.
+    void collectTestedNames(const AstDestructurePattern& pattern, bool isTable, std::vector<AstLocal*>& tested)
+    {
+        for (const AstDestructureField& field : pattern.fields)
+        {
+            const AstDestructurePattern& target = field.target;
+            bool isBareKey = isTable && target.test && target.test->implicit;
+            if (isBareKey && target.local && !field.asLocation)
+                bareKeys.insert(target.local);
+            else if (target.test && !isBareKey && target.local)
+                tested.push_back(target.local);
+
+            collectTestedNames(target, /* isTable= */ false, tested);
+            if (!target.test)
+                continue;
+
+            for (const AstPatternAlternative& alternative : target.test->alternatives)
+            {
+                if (alternative.fields)
+                    collectTestedNames(*alternative.fields, alternative.kind == AstPatternAlternative::Table, tested);
+            }
+        }
     }
 
     bool visit(AstExprGlobal* node) override
@@ -12674,6 +12743,723 @@ private:
     }
 };
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): an `if` or a `match` that tests one value for the members
+// of its union type and leaves some out. Only a chain whose every arm tests that value for one or a few members is
+// reported, once its arms name most of the union. `@nonexhaustive` turns the lint off for a chain.
+class LintNonExhaustive : ArmChainVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        // Every member comes from the type checker
+        if (!context.module)
+            return;
+
+        LintNonExhaustive pass;
+        pass.context = &context;
+
+        context.root->visit(&pass);
+    }
+
+private:
+    // The arms have to name at least this many members, and this share of them unless only one is left out
+    static constexpr size_t kMinNamed = 2;
+    static constexpr size_t kMinNamedPercent = 75;
+    // A message names this many missing members and counts the rest
+    static constexpr size_t kMaxShown = 5;
+
+    // One member of the tested value's type
+    struct Member
+    {
+        // How code writes it: `"Leave"`, `true`, `string`, or a class's or trait's name
+        std::string text;
+        // What it is: one of these, or a primitive `type()` names when both are null
+        const SingletonType* singleton = nullptr;
+        const ExternType* nominal = nullptr;
+        bool named = false;
+
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): how code reaches the class or trait (`Shape.Circle`)
+        const Name& path() const
+        {
+            return nominal->path.empty() ? nominal->name : nominal->path;
+        }
+
+        std::string shown() const
+        {
+            return singleton ? text : "'" + text + "'";
+        }
+    };
+
+    // The indices of the members a condition tests the chain's value for
+    using Test = std::vector<size_t>;
+
+    using ArmChainVisitor::visit;
+
+    LintContext* context = nullptr;
+    // The chains whose `@nonexhaustive` is on the statement or table property using their value
+    DenseHashSet<AstExpr*> allowed{nullptr};
+    // Luwu Enums (rfcs/nested-declarations.md): holds the variants of generic enums with their type arguments
+    TypeArena variantTypes;
+
+    static bool isNonexhaustive(const AstArray<AstAttr*>& attributes)
+    {
+        for (AstAttr* attribute : attributes)
+        {
+            if (attribute->type == AstAttr::Type::Nonexhaustive)
+                return true;
+        }
+        return false;
+    }
+
+    static AstExpr* withoutGroupsAndCasts(AstExpr* expr)
+    {
+        while (true)
+        {
+            expr = unwrapGroup(expr);
+            AstExprTypeAssertion* cast = expr->as<AstExprTypeAssertion>();
+            if (!cast)
+                return expr;
+            expr = cast->expr;
+        }
+    }
+
+    void allowValues(const AstArray<AstAttr*>& attributes, const AstArray<AstExpr*>& values)
+    {
+        if (!isNonexhaustive(attributes))
+            return;
+
+        for (AstExpr* value : values)
+            allowed.insert(withoutGroupsAndCasts(value));
+    }
+
+    // Adds the members of `ty`. Gives false when a test can't name one.
+    bool addMembers(TypeId ty, std::vector<Member>& members)
+    {
+        ty = follow(ty);
+
+        if (const UnionType* options = get<UnionType>(ty))
+        {
+            for (TypeId option : options)
+            {
+                if (!addMembers(option, members))
+                    return false;
+            }
+            return true;
+        }
+
+        // Luwu Enums (rfcs/nested-declarations.md): the members of an enum are its variants
+        const std::vector<TypeId> variants = enumVariants(NotNull{&variantTypes}, ty);
+        if (!variants.empty())
+        {
+            for (TypeId variant : variants)
+            {
+                if (!addMembers(variant, members))
+                    return false;
+            }
+            return true;
+        }
+
+        Member member;
+        if (const SingletonType* singleton = get<SingletonType>(ty))
+        {
+            member.singleton = singleton;
+            if (const StringSingleton* string = get<StringSingleton>(singleton))
+                member.text = "\"" + escape(string->value) + "\"";
+            else if (const BooleanSingleton* boolean = get<BooleanSingleton>(singleton))
+                member.text = boolean->value ? "true" : "false";
+        }
+        else if (const ExternType* nominal = get<ExternType>(ty))
+        {
+            member.nominal = nominal;
+            member.text = member.path();
+        }
+        else if (const PrimitiveType* primitive = get<PrimitiveType>(ty))
+        {
+            switch (primitive->type)
+            {
+            // A chain can leave these out: code usually handles "no value" before it or in its `else`
+            case PrimitiveType::NilType:
+            case PrimitiveType::NoneType:
+                return true;
+            case PrimitiveType::Boolean:
+            {
+                static const SingletonType kTrue{BooleanSingleton{true}};
+                static const SingletonType kFalse{BooleanSingleton{false}};
+                members.push_back(Member{"true", &kTrue});
+                members.push_back(Member{"false", &kFalse});
+                return true;
+            }
+            default:
+                member.text = toString(ty);
+            }
+        }
+        else if (get<TableType>(ty) || get<MetatableType>(ty))
+        {
+            member.text = "table";
+        }
+        else if (get<FunctionType>(ty))
+        {
+            member.text = "function";
+        }
+        else
+        {
+            return false;
+        }
+
+        // A test can't tell two table types apart
+        for (const Member& known : members)
+        {
+            if (known.text == member.text && !known.nominal && !member.nominal)
+                return true;
+        }
+        members.push_back(std::move(member));
+        return true;
+    }
+
+    // The members a test for `ty` names: none for `nil`. Nothing when it isn't a test for one member, like a trait several
+    // of them implement.
+    static std::optional<Test> testFor(TypeId ty, const std::vector<Member>& members)
+    {
+        ty = follow(ty);
+        if (const PrimitiveType* primitive = get<PrimitiveType>(ty))
+        {
+            if (primitive->type == PrimitiveType::NilType || primitive->type == PrimitiveType::NoneType)
+                return Test{};
+        }
+
+        const SingletonType* singleton = get<SingletonType>(ty);
+        const ExternType* nominal = get<ExternType>(ty);
+        if (nominal && nominal->relation)
+        {
+            // A class value stands for its objects
+            if (const Obj* object = nominal->relation->get_if<Obj>())
+                nominal = get<ExternType>(follow(object->ty));
+        }
+
+        Test test;
+        bool exact = false;
+        for (size_t i = 0; i < members.size(); ++i)
+        {
+            const Member& member = members[i];
+            const bool sameSingleton = singleton && member.singleton && *singleton == *member.singleton;
+            const bool related = nominal && member.nominal && (isSubclass(member.nominal, nominal) || isSubclass(nominal, member.nominal));
+            if (sameSingleton || related)
+                test.push_back(i);
+            exact |= related && isSubclass(member.nominal, nominal) && isSubclass(nominal, member.nominal);
+        }
+
+        // Luwu Enums (rfcs/nested-declarations.md): `is Shape` lists every variant of `Shape`
+        const bool isEnum = nominal && nominal->traitInfo && nominal->traitInfo->isEnum;
+        const bool namesOne = test.size() == 1 || ((exact || isEnum) && !test.empty());
+        return namesOne ? std::optional<Test>(test) : std::nullopt;
+    }
+
+    static std::optional<Test> testForTag(AstName tag, const std::vector<Member>& members)
+    {
+        const std::string_view name = tag.value;
+        const bool isBoolean = name == "boolean";
+
+        Test test;
+        for (size_t i = 0; i < members.size(); ++i)
+        {
+            const Member& member = members[i];
+            const bool boolean = member.singleton && get<BooleanSingleton>(member.singleton);
+            const bool string = member.singleton && !boolean;
+            const bool matches = member.singleton ? (boolean ? isBoolean : name == "string" && string) : !member.nominal && member.text == name;
+            if (matches)
+                test.push_back(i);
+        }
+
+        const bool namesOne = test.size() == 1 || (isBoolean && !test.empty());
+        return namesOne ? std::optional<Test>(test) : std::nullopt;
+    }
+
+    std::optional<Test> testForOperand(AstExpr* operand, const std::vector<Member>& members)
+    {
+        operand = unwrapGroup(operand);
+        if (operand->is<AstExprConstantNil>())
+            return Test{};
+
+        if (AstExprConstantString* string = operand->as<AstExprConstantString>())
+        {
+            SingletonType singleton{StringSingleton{std::string(string->value.data, string->value.size)}};
+            return testForSingleton(singleton, members);
+        }
+        if (AstExprConstantBool* boolean = operand->as<AstExprConstantBool>())
+            return testForSingleton(SingletonType{BooleanSingleton{boolean->value}}, members);
+
+        std::optional<TypeId> type = isStablePath(operand) ? context->getType(operand) : std::nullopt;
+        return type ? testFor(*type, members) : std::nullopt;
+    }
+
+    static std::optional<Test> testForSingleton(const SingletonType& singleton, const std::vector<Member>& members)
+    {
+        for (size_t i = 0; i < members.size(); ++i)
+        {
+            if (members[i].singleton && *members[i].singleton == singleton)
+                return Test{i};
+        }
+        return std::nullopt;
+    }
+
+    std::optional<Test> testOfPattern(AstExprMatchPattern* pattern, const std::vector<Member>& members)
+    {
+        if (pattern->negated)
+            return std::nullopt;
+
+        Test test;
+        for (const AstPatternAlternative& alternative : pattern->alternatives)
+        {
+            const bool isTag = alternative.kind == AstPatternAlternative::Tag;
+            if (!isTag && !alternative.operand)
+                return std::nullopt;
+
+            std::optional<Test> named = isTag ? testForTag(alternative.tag, members) : testForOperand(alternative.operand, members);
+            if (!named)
+                return std::nullopt;
+            test.insert(test.end(), named->begin(), named->end());
+        }
+        return test;
+    }
+
+    // The members `condition` tests `subject` for, or nothing when it asks anything else. `x == "a" and ready` still
+    // names "a".
+    std::optional<Test> testOf(AstExpr* condition, AstExpr* subject, AstLocal* matchedLocal, const std::vector<Member>& members)
+    {
+        condition = unwrapGroup(condition);
+
+        if (AstExprMatchPattern* pattern = condition->as<AstExprMatchPattern>())
+        {
+            const bool testsSubject = pattern->value && readsSubject(pattern->value, subject, matchedLocal);
+            return testsSubject ? testOfPattern(pattern, members) : std::nullopt;
+        }
+
+        if (AstExprUnary* unary = condition->as<AstExprUnary>())
+        {
+            const bool isFalsy = unary->op == AstExprUnary::Op::Not && readsSubject(unary->expr, subject, matchedLocal);
+            if (!isFalsy)
+                return std::nullopt;
+            std::optional<Test> falseTest = testForSingleton(SingletonType{BooleanSingleton{false}}, members);
+            return falseTest ? falseTest : Test{};
+        }
+
+        AstExprBinary* binary = condition->as<AstExprBinary>();
+        if (!binary)
+            return std::nullopt;
+
+        if (binary->op == AstExprBinary::CompareEq)
+        {
+            if (readsSubject(binary->left, subject, matchedLocal))
+                return testForOperand(binary->right, members);
+            if (readsSubject(binary->right, subject, matchedLocal))
+                return testForOperand(binary->left, members);
+            return std::nullopt;
+        }
+
+        const bool joins = binary->op == AstExprBinary::And || binary->op == AstExprBinary::Or;
+        if (!joins)
+            return std::nullopt;
+
+        std::optional<Test> left = testOf(binary->left, subject, matchedLocal, members);
+        std::optional<Test> right = testOf(binary->right, subject, matchedLocal, members);
+        if (binary->op == AstExprBinary::And)
+            return left ? left : right;
+        if (!left || !right)
+            return std::nullopt;
+
+        left->insert(left->end(), right->begin(), right->end());
+        return left;
+    }
+
+    std::optional<Test> testOf(const ChainArm& arm, AstExpr* subject, AstLocal* matchedLocal, const std::vector<Member>& members)
+    {
+        if (arm.isCase)
+        {
+            AstExprMatchPattern* pattern = arm.casePattern ? arm.casePattern->as<AstExprMatchPattern>() : nullptr;
+            return pattern ? testOfPattern(pattern, members) : std::nullopt;
+        }
+
+        if (arm.clauses.size == 0)
+            return arm.condition ? testOf(arm.condition, subject, matchedLocal, members) : std::nullopt;
+
+        for (const AstIfClause& clause : arm.clauses)
+        {
+            if (clause.declaration || !clause.expr)
+                continue;
+            if (std::optional<Test> test = testOf(clause.expr, subject, matchedLocal, members))
+                return test;
+        }
+        return std::nullopt;
+    }
+
+    // The values `condition` tests. The chain could be about any of these.
+    static void collectSubjects(AstExpr* condition, std::vector<AstExpr*>& subjects)
+    {
+        condition = unwrapGroup(condition);
+
+        if (AstExprMatchPattern* pattern = condition->as<AstExprMatchPattern>())
+        {
+            if (pattern->value && isStablePath(pattern->value))
+                subjects.push_back(pattern->value);
+        }
+        else if (AstExprUnary* unary = condition->as<AstExprUnary>())
+        {
+            if (unary->op == AstExprUnary::Op::Not && isStablePath(unary->expr))
+                subjects.push_back(unary->expr);
+        }
+        else if (AstExprBinary* binary = condition->as<AstExprBinary>())
+        {
+            if (binary->op == AstExprBinary::And || binary->op == AstExprBinary::Or)
+            {
+                collectSubjects(binary->left, subjects);
+                collectSubjects(binary->right, subjects);
+            }
+            else if (binary->op == AstExprBinary::CompareEq)
+            {
+                for (AstExpr* side : {binary->left, binary->right})
+                {
+                    if (isStablePath(side))
+                        subjects.push_back(side);
+                }
+            }
+        }
+    }
+
+    void check(const ArmChain& chain)
+    {
+        if (chain.arms.size() < 2)
+            return;
+
+        std::vector<AstExpr*> subjects;
+        if (chain.matched)
+        {
+            subjects.push_back(chain.matched);
+        }
+        else
+        {
+            const ChainArm& first = chain.arms.front();
+            if (first.clauses.size == 0 && first.condition)
+                collectSubjects(first.condition, subjects);
+            for (const AstIfClause& clause : first.clauses)
+            {
+                if (!clause.declaration && clause.expr)
+                    collectSubjects(clause.expr, subjects);
+            }
+        }
+
+        for (AstExpr* subject : subjects)
+        {
+            if (check(chain, subject))
+                return;
+        }
+    }
+
+    // Whether `subject` is what the chain tests. Its type is read where the first arm tests it: later arms see it narrowed.
+    bool check(const ArmChain& chain, AstExpr* subject)
+    {
+        std::optional<TypeId> type = context->getType(subject);
+        std::vector<Member> members;
+        if (!type || !addMembers(*type, members))
+            return false;
+
+        // The `string` in `"Linux" | "Windows" | string` stands for strings nobody listed. No arm can name those.
+        const auto isStringSingleton = [](const Member& member)
+        {
+            return member.singleton && get<StringSingleton>(member.singleton);
+        };
+        if (std::any_of(members.begin(), members.end(), isStringSingleton))
+        {
+            const auto isString = [](const Member& member)
+            {
+                return !member.singleton && !member.nominal && member.text == "string";
+            };
+            members.erase(std::remove_if(members.begin(), members.end(), isString), members.end());
+        }
+
+        if (members.size() <= kMinNamed)
+            return false;
+
+        size_t namingArms = 0;
+        for (const ChainArm& arm : chain.arms)
+        {
+            std::optional<Test> test = testOf(arm, subject, chain.matchedLocal, members);
+            if (!test)
+                return false;
+
+            for (size_t index : (*test))
+                members[index].named = true;
+            namingArms += !test->empty();
+        }
+
+        std::vector<const Member*> missing;
+        for (const Member& member : members)
+        {
+            if (!member.named)
+                missing.push_back(&member);
+        }
+
+        const size_t named = members.size() - missing.size();
+        const bool namesMost = missing.size() == 1 || named * 100 >= members.size() * kMinNamedPercent;
+        const bool listsMembers = namingArms >= 2 && named >= kMinNamed && namesMost;
+        if (listsMembers && !missing.empty())
+            report(chain, subject, missing);
+        return true;
+    }
+
+    void report(const ArmChain& chain, AstExpr* subject, const std::vector<const Member*>& missing)
+    {
+        std::vector<std::string> names;
+        for (const Member* member : missing)
+        {
+            if (names.size() == kMaxShown)
+            {
+                names.push_back(std::to_string(missing.size() - kMaxShown) + " more");
+                break;
+            }
+            names.push_back(member->shown());
+        }
+
+        const bool isMatch = chain.matched != nullptr;
+        const bool single = missing.size() == 1;
+        const char* arm = isMatch ? (single ? "a case for it" : "cases for these") : (single ? "a branch for it" : "branches for these");
+        const char* attribute = context->module->language == Language::Luwu ? "@nonexhaustive" : "--@[nonexhaustive]";
+        std::string value = describe(subject, "The value");
+
+        Location head{chain.keywordLocation.begin, chain.keywordLocation.end};
+        if (subject->location.begin.line == head.begin.line)
+            head.end = subject->location.end;
+
+        LintWarning* warning = emitWarning(
+            *context,
+            LintWarning::Code_NonExhaustive,
+            head,
+            "%s can also be %s. Add %s or put '%s' above this '%s'.",
+            value.c_str(),
+            MismatchWording::joinedWithOr(names).c_str(),
+            arm,
+            attribute,
+            chain.keyword
+        );
+        if (warning)
+            addFix(*warning, chain, subject, missing);
+    }
+
+    // The code naming the class or trait of `member`. It is spelled like the names already in the chain (`Shapes.Circle`).
+    std::optional<std::string> nominalCode(const ArmChain& chain, const Member& member)
+    {
+        for (const ChainArm& arm : chain.arms)
+        {
+            AstExprMatchPattern* pattern = arm.isCase ? arm.casePattern->as<AstExprMatchPattern>() : nullptr;
+            if (!pattern && arm.condition)
+                pattern = unwrapGroup(arm.condition)->as<AstExprMatchPattern>();
+            if (!pattern)
+                continue;
+
+            for (const AstPatternAlternative& alternative : pattern->alternatives)
+            {
+                AstExprIndexName* path = alternative.operand ? alternative.operand->as<AstExprIndexName>() : nullptr;
+                std::optional<TypeId> holder = path ? context->getType(path->expr) : std::nullopt;
+                std::optional<TypeId> value = holder ? memberOf(*holder, member.nominal->name) : std::nullopt;
+                if (value && isValueOf(*value, member))
+                    return toString(path->expr) + "." + member.nominal->name;
+            }
+        }
+
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): read `Shape.Circle` from the `Shape` in scope
+        const std::vector<std::string_view> names = split(member.path(), '.');
+        ScopePtr scope = findScopeAtPosition(*context->module, chain.keywordLocation.begin);
+        std::optional<Binding> binding = scope ? scope->linearSearchForBinding(std::string(names.front())) : std::nullopt;
+        std::optional<TypeId> value = binding ? std::optional<TypeId>(binding->typeId) : std::nullopt;
+        for (size_t i = 1; value && i < names.size(); ++i)
+            value = memberOf(*value, Name(names[i]));
+
+        if (value && isValueOf(*value, member))
+            return member.path();
+        return std::nullopt;
+    }
+
+    // The type `holder.name` reads
+    static std::optional<TypeId> memberOf(TypeId holder, const Name& name)
+    {
+        if (const ExternType* nominal = get<ExternType>(follow(holder)))
+        {
+            const Property* nested = lookupExternTypeProp(nominal, name);
+            return nested ? nested->readTy : std::nullopt;
+        }
+
+        const TableType* table = getTableType(holder);
+        if (!table)
+            return std::nullopt;
+
+        auto prop = table->props.find(name);
+        return prop != table->props.end() ? prop->second.readTy : std::nullopt;
+    }
+
+    // Whether `value` is the class or trait whose objects `member` is
+    static bool isValueOf(TypeId value, const Member& member)
+    {
+        const ExternType* nominal = get<ExternType>(follow(value));
+        // Luwu Tags (rfcs/tags.md): the name of a bodyless tag (`tag Stop`) holds the tag itself
+        if (nominal && luwuNominalKindOf(value) == LuwuNominalKind::Tag)
+            return nominal == member.nominal;
+
+        const Obj* object = nominal && nominal->relation ? nominal->relation->get_if<Obj>() : nullptr;
+        const ExternType* objectType = object ? get<ExternType>(follow(object->ty)) : nullptr;
+        return objectType && isSubclass(member.nominal, objectType);
+    }
+
+    // The header of an arm for `member`, or nothing when the code here has no name for it
+    std::optional<std::string> newHeader(const ArmChain& chain, AstExpr* subject, const Member& member)
+    {
+        std::string code = member.text;
+        if (member.nominal)
+        {
+            std::optional<std::string> name = nominalCode(chain, member);
+            if (!name)
+                return std::nullopt;
+            code = *name;
+        }
+
+        const char* test = member.nominal && isTraitLike(member.nominal) ? "implements" : "is";
+        if (chain.matched)
+            return std::string("case ") + test + " " + code + " then";
+        return "elseif " + toString(subject) + " " + (member.singleton ? "==" : test) + " " + code + " then";
+    }
+
+    void addFix(LintWarning& warning, const ArmChain& chain, AstExpr* subject, const std::vector<const Member*>& missing)
+    {
+        const ChainArm& last = chain.arms.back();
+        if (!chain.newArmAt || !last.body)
+            return;
+
+        const Position at = *chain.newArmAt;
+        const unsigned armColumn = last.keyword.begin.column;
+        const unsigned bodyColumn = last.body->location.begin.column;
+        const bool bodyOnOwnLine = last.body->location.begin.line > last.keyword.begin.line;
+        const bool armOnOwnLine = at.line > last.body->location.end.line;
+
+        // A tab counts as one column: a body one column in is indented with tabs
+        const char indent = bodyOnOwnLine && bodyColumn == armColumn + 1 ? '\t' : ' ';
+        const std::string armIndent(armColumn, indent);
+        const std::string bodyBreak = bodyOnOwnLine ? "\n" + std::string(bodyColumn, indent) : " ";
+        const std::string armBreak = armOnOwnLine ? "\n" + std::string(at.column, indent) : " ";
+
+        // `todo` is a global where the try expressions library is loaded
+        ScopePtr scope = findScopeAtPosition(*context->module, chain.keywordLocation.begin);
+        const char* body = scope && scope->linearSearchForBinding("todo") ? "todo()" : "error(\"TODO\")";
+
+        std::string arms;
+        for (const Member* member : missing)
+        {
+            std::optional<std::string> header = newHeader(chain, subject, *member);
+            if (!header)
+                return;
+
+            const bool continues = !arms.empty() && armOnOwnLine;
+            if (continues)
+                arms += "\n" + armIndent;
+            else if (!arms.empty())
+                arms += " ";
+            else if (armOnOwnLine && at.column < armColumn)
+                arms += std::string(armColumn - at.column, indent);
+            arms += *header + bodyBreak + body;
+        }
+        arms += armBreak;
+
+        const char* arm = chain.matched ? "case" : "branch";
+        const std::string title = missing.size() == 1 ? std::string("Add a ") + arm + " for " + missing[0]->shown()
+                                                      : std::string("Add the missing ") + (chain.matched ? "cases" : "branches");
+        warning.fixes.push_back({title, {{Location{at, at}, arms}}});
+    }
+
+    void visitChain(const ArmChain& chain) override
+    {
+        if (!isNonexhaustive(chain.attributes) && !allowed.contains(chain.expr))
+            check(chain);
+    }
+
+    bool visit(AstStatLocal* node) override
+    {
+        allowValues(node->attributes, node->values);
+        return true;
+    }
+
+    bool visit(AstStatAssign* node) override
+    {
+        allowValues(node->attributes, node->values);
+        return true;
+    }
+
+    bool visit(AstStatReturn* node) override
+    {
+        allowValues(node->attributes, node->list);
+        return true;
+    }
+
+    bool visit(AstExprTable* node) override
+    {
+        for (const AstExprTable::Item& item : node->items)
+        {
+            if (isNonexhaustive(item.attributes))
+                allowed.insert(withoutGroupsAndCasts(item.value));
+        }
+        return true;
+    }
+};
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): an arm of a `match` or an `if` that never runs because
+// earlier arms take every value it matches, such as a repeated `case is Cat` or anything after `case other`
+class LintUnreachableArm : ArmChainVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        LintUnreachableArm pass;
+        pass.context = &context;
+
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context = nullptr;
+
+    static std::string linesOf(const std::vector<Location>& arms)
+    {
+        std::vector<std::string> lines;
+        for (const Location& arm : arms)
+        {
+            std::string line = std::to_string(arm.begin.line + 1);
+            if (lines.empty() || lines.back() != line)
+                lines.push_back(std::move(line));
+        }
+        return (lines.size() == 1 ? "line " : "lines ") + MismatchWording::joinedWithAnd(lines);
+    }
+
+    void visitChain(const ArmChain& chain) override
+    {
+        for (const UnreachableArm& unreachable : findUnreachableArms(chain, context->module))
+        {
+            const ChainArm& arm = *unreachable.arm;
+            const bool single = unreachable.takenBy.size() == 1;
+            const std::string kind = chain.matched ? "arm" : "branch";
+            const std::string earlier = kind + (single ? "" : chain.matched ? "s" : "es");
+            const std::string verb = single ? "takes" : "take";
+            const std::string values = unreachable.afterCatchAll ? "every value" : "every value this one matches";
+            AstExpr* test = arm.casePattern ? arm.casePattern : arm.condition;
+
+            std::string message = "This " + kind + " never runs because the " + earlier + " on " + linesOf(unreachable.takenBy) + " " + verb + " " + values;
+            emitWarningWithNote(
+                *context,
+                LintWarning::Code_UnreachableArm,
+                test ? Location{arm.keyword.begin, test->location.end} : arm.keyword,
+                std::move(message),
+                unreachable.takenBy.front(),
+                "This " + kind + " takes those values first"
+            );
+        }
+    }
+};
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x is "meow"` or `x is not LIMIT`, a pattern with one
 // value that reads better as `x == "meow"` or `x ~= LIMIT`. A union of values (`x is "Meow" | "meow"`) saves repeating `x`
 // and isn't reported, and neither is a `case` arm.
@@ -15123,6 +15909,12 @@ std::vector<LintWarning> lint(
 
     if (FFlag::LuwuDoExpr && context.warningEnabled(LintWarning::Code_OrReturnComma))
         LintOrReturnComma::process(context);
+
+    if (context.warningEnabled(LintWarning::Code_NonExhaustive))
+        LintNonExhaustive::process(context);
+
+    if (context.warningEnabled(LintWarning::Code_UnreachableArm))
+        LintUnreachableArm::process(context);
 
     if (FFlag::DebugLuwuMatchExpressions && context.warningEnabled(LintWarning::Code_IsComparison))
         LintIsComparison::process(context);

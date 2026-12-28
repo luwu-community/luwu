@@ -711,13 +711,9 @@ public:
         if (!writing.insert(&ntv).second)
             return cycle();
 
-        AstArray<AstTypeOrPack> params;
-        params.size = 1;
-        params.data = static_cast<AstTypeOrPack*>(allocator->allocate(sizeof(AstTypeOrPack)));
-        params.data[0] = AstTypeOrPack{Luau::visit(*this, ntv.ty->ty), nullptr};
+        AstType* inner = Luau::visit(*this, ntv.ty->ty);
         writing.erase(&ntv);
-
-        return allocator->alloc<AstTypeReference>(Location(), std::nullopt, AstName("negate"), std::nullopt, Location(), true, params);
+        return allocator->alloc<AstTypeNegation>(Location(), inner);
     }
     AstType* operator()(const TypeFunctionInstanceType& tfit)
     {

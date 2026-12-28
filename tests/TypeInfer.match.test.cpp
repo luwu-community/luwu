@@ -13,6 +13,7 @@
 #include <pthread.h>
 #endif
 
+LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(LuwuIfLocal)
 LUAU_FASTFLAG(LuwuDoExpr)
@@ -732,6 +733,23 @@ const char* const kTypewriterAfter = R"(
 local unrelated = 1
 print(unrelated + 1)
 )";
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_chains_that_leave_members_out")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    const std::string kind = std::string(kTypewriterBefore) + "local kind: \"a\" | \"b\" | \"c\" = \"a\"\n";
+    checkTypewriting(
+        *this, kind, "@nonexhaustive\nmatch kind\ncase is \"a\" then\n    print(1)\ncase is \"b\" then\n    print(2)\nend", kTypewriterAfter
+    );
+    checkTypewriting(*this, kind, "if kind == \"a\" then\n    print(1)\nelseif kind == \"b\" then\n    print(2)\nend", kTypewriterAfter);
+    checkTypewriting(*this, kind, "local label = @nonexhaustive match kind case is \"a\" then 1 case is \"b\" then 2 else 3", kTypewriterAfter);
+}
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "typing_match_expressions")
 {

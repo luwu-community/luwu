@@ -294,6 +294,14 @@ private:
     // declare Name '{' Name ':' attributes `(' [parlist] `)' [`:` Type] '}'
     AstStat* parseAttributeStat();
 
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): an `if`, `match`, or `return` statement with
+    // the attributes in front of it
+    AstStat* parseAttributedIf(const AstArray<AstAttr*>& attributes);
+    AstStat* parseAttributedMatch(const AstArray<AstAttr*>& attributes);
+    AstStat* parseAttributedReturn(const AstArray<AstAttr*>& attributes);
+    // Reports the current token as nothing the attributes before it can be written on
+    AstStat* reportMissingAttributed();
+
     // local function Name funcbody |
     // local namelist [`=' explist]
     AstStat* parseLocal(
@@ -337,19 +345,28 @@ private:
     AstExpr* parseDestructuringDeclaration(const Location& start, DestructureTarget& target, Location& equalsLocation);
     void parseDestructurePattern(DestructureTarget& target);
     struct DestructureField;
-    DestructureField parseDestructureField();
-    DestructureField parseDestructureKeyField();
+    DestructureField parseDestructureField(bool inTablePattern);
+    DestructureField parseDestructureKeyField(bool inTablePattern);
+    void parseNestedPattern(DestructureTarget& target, const Location& key, bool inTablePattern);
+    bool arrayElementFollows();
+    void skipArrayElements();
+    void parseTestWithEquals(const DestructureField& field);
+    void requireTableKey(DestructureField& field);
     // The position `written` names, or 0 after reporting why it isn't one. `example` is a position written right.
     unsigned parsePositionNumber(const Location& location, const std::string& written, const char* example);
-    void reportDestructureKeyError();
+    void reportEmptyTablePattern(const Location& location);
+    void reportDestructureKeyError(bool inTablePattern);
     void skipDestructureField();
+    bool blockKeywordFollows() const;
+    // `tested`: the condition of the table pattern the binding is in has its test already (testedByTable)
     AstDestructurePattern desugarDestructuring(
         const DestructureTarget& target,
         AstExpr* value,
         const Location& location,
         const Location& equalsLocation,
         bool isConst,
-        std::vector<AstStat*>& out
+        std::vector<AstStat*>& out,
+        bool tested = false
     );
     AstDestructurePattern desugarDestructureFields(const DestructureTarget& target, AstLocal* local, bool isConst, std::vector<AstStat*>& out);
 
@@ -753,7 +770,7 @@ private:
     // simpleexp -> NUMBER | STRING | NIL | true | false | ... | constructor | [attributes] FUNCTION body | primaryexp
     AstExpr* parseSimpleExpr();
 
-    AstExpr* parseAttributedFunction(const Location& start);
+    AstExpr* parseAttributedValue(const Location& start);
 
     std::tuple<AstArray<AstExpr*>, Location, Location> parseCallList(TempVector<Position>* commaPositions, Position* closeParenPosition = nullptr);
     // args ::=  `(' [explist] `)' | tableconstructor | String
@@ -796,6 +813,8 @@ private:
         // The name `type(value)` (or `typeof(value)` for a builtin class) gives
         std::optional<std::string> tag;
         bool tagIsTypeof = false;
+        // `{ kind is "Join" }`, whose keys are in `destructure`
+        bool isTable = false;
         // The fields or elements a class pattern binds (`Cat(name)`, `Pod {x}`), or a bundle pattern's elements
         std::shared_ptr<DestructureTarget> destructure;
     };
@@ -809,6 +828,8 @@ private:
         bool implements = false;
         // Whether it tests an expression on its left (`x is Point`). No name can bind the tested value there.
         bool ofExpression = false;
+        // The `is not nil` that a key without a test has in a table pattern (`{ player }`)
+        bool implicit = false;
         std::vector<PatternAlternative> alternatives;
     };
 
@@ -859,25 +880,46 @@ private:
     AstExpr* makePatternCheck(AstExpr* value, const Pattern& pattern, const Location& start);
     AstExpr* makeAlternativeTest(AstExpr* value, const PatternAlternative& alternative, bool negated, const Location& start);
     AstExpr* bindPattern(AstExpr* value, AstLocal* subject, const Pattern& pattern, const PatternAlternative& binding, const Location& location);
-    AstExprMatchPattern* appendPatternTest(const Pattern& pattern, AstLocal* local, std::vector<AstStat*>& out, const Location& location);
-    AstExpr* makeBundleRest(AstLocal* bundle, size_t count, const Location& location);
+    AstExprMatchPattern* appendPatternTest(
+        const Pattern& pattern,
+        AstLocal* local,
+        std::vector<AstStat*>& out,
+        const Location& location,
+        bool tested = false
+    );
+    AstExpr* makeBundleRest(AstExpr* bundle, size_t count, const Location& location);
     AstExpr* cloneOperand(AstExpr* operand);
     AstExpr* useOperand(AstExpr* operand);
     AstDestructurePattern sourceDestructurePattern(const DestructureTarget& target, const std::vector<AstLocal*>& bound);
     AstExprMatchPattern* sourcePattern(const Pattern& pattern, AstLocal* local, const std::vector<AstLocal*>& bound);
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): alternatives that bind (appendAlternativesTest)
     using FieldBody = std::function<AstExpr*(AstLocal*)>;
-    AstExpr* withField(AstLocal* local, const DestructureTarget& target, size_t i, const Location& location, const FieldBody& body);
-    AstExpr* patternCondition(AstLocal* local, const Pattern& pattern, const Location& location);
-    AstExpr* alternativeCondition(AstLocal* local, const PatternAlternative& alternative, const Location& location);
-    AstExpr* fieldsCondition(AstLocal* local, const DestructureTarget& target, const Location& location);
+    // Which field tests go in a pattern's condition: all of them, or those that aren't separate clauses (testedByTable)
+    enum class FieldTests
+    {
+        All,
+        OfTableKeys,
+    };
+
+    AstExpr* readTableKey(AstExpr* value, const DestructureField& field);
+    static bool isPatternRead(AstExpr* value);
+    void addSourceFields(AstExprMatchPattern* node, const Pattern& pattern, const std::vector<AstLocal*>& bound);
+    AstExpr* readAgain(AstExpr* value, const Location& location);
+    template<typename IndexNode>
+    IndexNode* markKeyRead(IndexNode* read, const DestructureField& field);
+    AstExpr* withField(AstExpr* value, const DestructureTarget& target, size_t i, const Location& location, const FieldBody& body);
+    AstExpr* patternCondition(AstExpr* value, const Pattern& pattern, const Location& location, FieldTests tests = FieldTests::All);
+    AstExpr* alternativeCondition(AstExpr* value, const PatternAlternative& alternative, const Location& location, FieldTests tests);
+    AstExpr* fieldsCondition(AstExpr* value, const DestructureTarget& target, const Location& location, FieldTests tests);
+    static bool canRefineKey(const DestructureTarget& target, const DestructureField& field);
+    bool testedByTable(const DestructureTarget& target, const DestructureField& field);
     bool fieldsHaveTests(const DestructureTarget& target);
     bool targetBinds(const DestructureTarget& target, AstName name);
     bool fieldBinds(const DestructureTarget& field, AstName name);
     bool patternBinds(const Pattern& pattern, AstName name);
     AstExpr* makeUnreachable(const Location& location);
-    AstExpr* patternValue(AstLocal* local, const Pattern& pattern, AstName name, const Location& location);
-    AstExpr* targetValue(AstLocal* local, const DestructureTarget& target, AstName name, const Location& location);
+    AstExpr* patternValue(AstExpr* value, const Pattern& pattern, AstName name, const Location& location);
+    AstExpr* targetValue(AstExpr* value, const DestructureTarget& target, AstName name, const Location& location);
     AstExprMatchPattern* appendAlternativesTest(const Pattern& pattern, AstLocal* local, std::vector<AstStat*>& out, const Location& location);
     void collectBoundNames(const DestructureTarget& target, std::vector<PatternBinding>& names);
     void appendPatternKeys(const DestructureTarget& target, const std::vector<Name>& names, std::vector<AstStat*>& out);
@@ -1269,6 +1311,10 @@ private:
         // allows more, and `.. as rest` binds them as a bundle.
         bool bundle = false;
         bool openEnded = false;
+        // `{ kind is "Join", player }` after `is` or `case` matches a plain table. `dotted` when it's written `.{`
+        // after the key it's nested in.
+        bool table = false;
+        bool dotted = false;
         std::optional<Name> rest;
         bool restHasKeyword = false;
         bool restIsMutable = false;
@@ -1289,6 +1335,8 @@ private:
         // `[key] as name` reads `value[key]`, and `5 as name` reads position 5 (keyIsPosition)
         AstExpr* keyExpr = nullptr;
         bool keyIsPosition = false;
+        // Whether plain code that reads the key was built already (markKeyRead)
+        mutable bool keyRead = false;
     };
     // Luwu try expressions: `try const target = e`, up to the end of `e`
     struct TryBinding
