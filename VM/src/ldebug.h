@@ -115,6 +115,8 @@ LUAI_FUNC int luaG_saveraisingframe(lua_State* L, TValue* frame);
 LUAI_FUNC TString* luaG_savedtraceback(lua_State* L, const TValue* frames, int levels);
 // The name of the module a frame luaG_saveraisingframe saved is in, or NULL
 LUAI_FUNC TString* luaG_savedmodule(lua_State* L, const TValue* frame);
+// The module name that errors show for the chunk named `source`
+LUAI_FUNC TString* luaG_chunkmodule(lua_State* L, const TString* source);
 
 LUAI_FUNC int luaG_isnative(lua_State* L, int level);
 LUAI_FUNC int luaG_hasnative(lua_State* L, int level);

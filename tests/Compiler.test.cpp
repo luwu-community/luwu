@@ -14850,7 +14850,12 @@ return r:ok(), r:err()
     CHECK(methods.find(" R0 OK\n") != std::string::npos);
     CHECK(methods.find(" R0 ERR\n") != std::string::npos);
     CHECK(methods.find("WRAPRESULT") == std::string::npos);
-    CHECK(methods.find("needs Err") == std::string::npos);
+
+    // every way of reading the error makes the `Err` that holds the traceback of the first raise
+    CHECK(methods.find("needs Err") != std::string::npos);
+    CHECK(compileFunction0("local r = try f() return r.error").find("needs Err") != std::string::npos);
+    CHECK(compileFunction0("local r = try f() return r:expect()").find("needs Err") != std::string::npos);
+    CHECK(compileFunction0("local r = try f() return r:ok()").find("needs Err") == std::string::npos);
 
     // passing the result anywhere needs the object
     std::string escaping = compileFunction0(R"(

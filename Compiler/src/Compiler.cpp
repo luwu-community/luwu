@@ -8034,6 +8034,10 @@ struct Compiler
     // ok's value, and on an err builds the object and calls its `expect`, which raises.
     void compileTryResultMethod(AstExprCall* call, AstExprIndexName* method, uint8_t reg, uint8_t target)
     {
+        // The error that `err` returns and `expect` raises needs the `Err` to keep the traceback of the first raise
+        if (method->index != "ok")
+            bytecode.requireTryErr(reg);
+
         if (method->index != "expect")
         {
             bytecode.emitABC(LOP_RESULTGET, target, reg, method->index == "ok" ? LBC_RESULTGET_OK : LBC_RESULTGET_ERR);
@@ -8103,9 +8107,9 @@ struct Compiler
         uint8_t okFlag = uint8_t(reg + kTryResultOkFlag);
         bool inRegister = field == 0;
 
-        // reading `value` of an err raises an error that holds the `Err`
-        if (okField || !inRegister)
-            bytecode.requireTryErr(reg);
+        // Every field needs the `Err` of a caught error. The origin fields are stored there. An error read from `error` only
+        // keeps the traceback of its first raise when the catch made an `Err`. Reading `value` raises an error that holds it.
+        bytecode.requireTryErr(reg);
 
         // The field is read before the check when target is a temporary, so the right variant takes one jump. A local's
         // register must still hold its value when the read raises.
