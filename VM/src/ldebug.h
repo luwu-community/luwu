@@ -48,7 +48,7 @@ LUAI_FUNC l_noret luaG_globdestructureerror(lua_State* L, const TValue* value, c
 LUAI_FUNC l_noret luaG_readonlyerror(lua_State* L, const TValue* target = NULL);
 LUAI_FUNC l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const TString* className);
 LUAI_FUNC l_noret luaG_constassignerror(lua_State* L, const TValue* object, const TValue* key);
-LUAI_FUNC l_noret luaG_blockedinitaccesserror(lua_State* L, const TString* className);
+LUAI_FUNC l_noret luaG_blockedinitaccesserror(lua_State* L, const LuauClass* classdef);
 LUAI_FUNC l_noret luaG_constassignnotselferror(lua_State* L, const TValue* object, const TValue* key);
 // Luwu structured runtime errors: the errors the VM and the base libraries raise as variants of `Error`
 LUAI_FUNC l_noret luaG_invalidkeyerror(lua_State* L, const TValue* indexed, const TValue* key);
