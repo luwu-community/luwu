@@ -414,6 +414,9 @@ static StateRef runConformance(
     lua_setglobal(L, "limitedstack");
 #endif
 
+    lua_pushinteger(L, LUAI_MAXCSTACK);
+    lua_setglobal(L, "maxcstack");
+
     // Extra test-specific setup
     if (setup)
         setup(L);
@@ -2501,6 +2504,73 @@ TEST_CASE("UTF8")
 TEST_CASE("Coroutine")
 {
     runConformance("coroutine.luau");
+}
+
+static int runFinalizers(lua_State* L, bool toclose)
+{
+    lua_State* co = lua_tothread(L, 1);
+    lua_State* NL = lua_newthread(L);
+    lua_pushfinalizerfunction(NL, co, toclose ? 1 : 0);
+
+    int status = lua_resume(NL, nullptr, 0);
+    int results = status == LUA_OK ? lua_gettop(NL) : 1;
+
+    lua_pushboolean(L, status == LUA_OK ? 1 : 0);
+    lua_xmove(NL, L, results);
+    return results + 1;
+}
+
+TEST_CASE("CoroutineHost")
+{
+    runConformance(
+        "coroutinehost.luau",
+        [](lua_State* L)
+        {
+            lua_pushcclosurek(
+                L,
+                [](lua_State* L) -> int
+                {
+                    luaL_checktype(L, 1, LUA_TTHREAD);
+                    lua_State* co = lua_tothread(L, 1);
+
+                    int status = lua_resume(co, nullptr, 0);
+
+                    if (status == LUA_YIELD || status == LUA_BREAK)
+                        return 0;
+
+                    if (lua_hasfinalizers(co))
+                        return runFinalizers(L, /* toclose */ false);
+
+                    // no need to handle 'co' results here, test cases here all use finalizers
+                    return 0;
+                },
+                "hostresume",
+                0,
+                nullptr
+            );
+            lua_setglobal(L, "hostresume");
+
+            lua_pushcclosurek(
+                L,
+                [](lua_State* L) -> int
+                {
+                    luaL_checktype(L, 1, LUA_TTHREAD);
+                    lua_State* co = lua_tothread(L, 1);
+
+                    if (lua_hasfinalizers(co))
+                        return runFinalizers(L, true);
+
+                    lua_resetthread(co);
+                    lua_pushboolean(L, true);
+                    return 1;
+                },
+                "hostcancel",
+                0,
+                nullptr
+            );
+            lua_setglobal(L, "hostcancel");
+        }
+    );
 }
 
 static int cxxthrow(lua_State* L)
