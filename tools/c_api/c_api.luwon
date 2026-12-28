@@ -4274,43 +4274,49 @@ const lua_compat = {
         returns = c.void,
     },
 
-    -- luajitinliner.h
+    -- luaruntimeinliner.h
     Code {
-        header = "luajitinliner.h",
+        header = "luaruntimeinliner.h",
         code = [[
             // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
             #pragma once
 
             // Can be used to reconfigure visibility/exports for public APIs
-            #ifndef LUAJITINLINER_API
+            #ifndef LUARUNTIMEINLINER_API
         ]],
     },
     Macro {
-        header = "luajitinliner.h",
-        code = [[ #define LUAJITINLINER_API extern ]],
+        header = "luaruntimeinliner.h",
+        code = [[ #define LUARUNTIMEINLINER_API extern ]],
     },
     Code {
-        header = "luajitinliner.h",
+        header = "luaruntimeinliner.h",
         code = [[ #endif ]],
     },
     BlankLine,
     Typedef {
-        header = "luajitinliner.h",
+        header = "luaruntimeinliner.h",
         code = [[ typedef struct lua_State lua_State; ]],
     },
     BlankLine,
     Function {
-        header = "luajitinliner.h",
-        name = "luau_enable_jit_inliner",
+        header = "luaruntimeinliner.h",
+        name = "luwu_disable_runtime_inlining",
+        docs = [[
+            Turns off runtime inlining. Runtime inlining replaces hot calls of small functions with their code. It only happens in code
+            compiled at optimization level 2. Call this before running anything: calls that were already inlined stay inlined.
+
+            Functions declared as globals are never inlined.
+
+            Errors, tracebacks, and breakpoints treat an inlined function like a called one. Three things differ:
+            - lua_getinfo with "f" gives nil for an inlined function. Asking for a function that way stops later inlining of it.
+            - lua_getlocal and lua_setlocal find nothing in an inlined function or in the function it was inlined into. lua_getargument finds
+              nothing in an inlined function.
+            - A caller keeps using the environment an inlined function had: a later setfenv on that function has no effect there.
+        ]],
         params = { Param("L", c.Ptr(c.LuwuState)) },
         returns = c.void,
-    },
-    BlankLine,
-    Function {
-        header = "luajitinliner.h",
-        name = "luau_disable_jit_inliner",
-        params = { Param("L", c.Ptr(c.LuwuState)) },
-        returns = c.void,
+        contract = {},
     },
 
     -- luaanalysis.h
