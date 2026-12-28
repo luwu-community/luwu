@@ -72,8 +72,8 @@
 //   and constant field defaults in LBC_CONSTANT_CLASS_SHAPE, LBC_TYPE_CLASS/LBC_TYPE_OBJECT and
 //   LBF_CLASS_ISINSTANCE.
 //   Luwu Traits (rfcs/classes/traits.md): the shape flags varint in LBC_CONSTANT_CLASS_SHAPE (LBC_CLASSSHAPE_TRAIT,
-//   LBC_CLASSSHAPE_IMPLEMENTS, LBC_CLASSSHAPE_EXPECTTARGETS), the placement, EXPECTED, OPTIONAL and FINAL member
-//   flags, NEWCLASSMEMBER's IMPLEMENTS form and LBF_CLASS_OF.
+//   LBC_CLASSSHAPE_IMPLEMENTS, LBC_CLASSSHAPE_EXPECTTARGETS), the placement, EXPECTED, OPTIONAL, and FINAL member
+//   flags, NEWCLASSMEMBER's IMPLEMENTS form, and LBF_CLASS_OF.
 //   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
 //   Luwu Enums (rfcs/nested-declarations.md): the ENUM, SEALED, and VARIANT shape flags.
 
