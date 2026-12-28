@@ -146,7 +146,7 @@ TEST_CASE_FIXTURE(IrAssemblyFixture, "PreserveIntChainedFromDoubleVmReg")
         R"(
 ; align 32 using ud2
 bb_0:
-.L11:
+.L12:
   %0 = LOAD_DOUBLE R1
  vmovsd      xmm0,qword ptr [r14+010h]
   %1 = NUM_TO_INT %0
@@ -154,8 +154,8 @@ bb_0:
   INTERRUPT 0u
  mov         rax,qword ptr [r15+<offset>]
  cmp         qword ptr [rax+<offset>],0
- jne         .L12
-.L13:
+ jne         .L13
+.L14:
   STORE_INT R0, %1
  vcvttsd2si  eax,qword ptr [r14+010h]
  mov         dword ptr [r14],eax
@@ -166,7 +166,7 @@ bb_0:
  vmovups     xmmword ptr [r14-010h],xmm0
  mov         rdi,r14
  mov         ecx,1
- jmp         .L7
+ jmp         .L8
 
 )"
     );
@@ -193,7 +193,7 @@ TEST_CASE_FIXTURE(IrAssemblyFixture, "PreserveIntChainedFromDoubleVmRegBoth")
         R"(
 ; align 32 using ud2
 bb_0:
-.L11:
+.L12:
   %0 = LOAD_DOUBLE R2
  vmovsd      xmm0,qword ptr [r14+020h]
   %1 = NUM_TO_INT %0
@@ -201,8 +201,8 @@ bb_0:
   INTERRUPT 0u
  mov         rax,qword ptr [r15+<offset>]
  cmp         qword ptr [rax+<offset>],0
- jne         .L12
-.L13:
+ jne         .L13
+.L14:
   STORE_INT R0, %1
  vcvttsd2si  eax,qword ptr [r14+020h]
  mov         dword ptr [r14],eax
@@ -221,7 +221,7 @@ bb_0:
  vmovups     xmmword ptr [rdi+010h],xmm0
  add         rdi,20h
  mov         ecx,2
- jmp         .L7
+ jmp         .L8
 
 )"
     );
@@ -247,7 +247,7 @@ TEST_CASE_FIXTURE(IrAssemblyFixture, "PreserveIntWithoutChainSpillsToStack")
         R"(
 ; align 32 using ud2
 bb_0:
-.L11:
+.L12:
   %0 = LOAD_DOUBLE R1
  vmovsd      xmm0,qword ptr [r14+010h]
   %2 = ADD_NUM %0, R2
@@ -258,15 +258,15 @@ bb_0:
  mov         dword ptr [rsp+048h],eax
  mov         rax,qword ptr [r15+<offset>]
  cmp         qword ptr [rax+<offset>],0
- jne         .L12
-.L13:
+ jne         .L13
+.L14:
   STORE_INT R3, %3
  mov         eax,dword ptr [rsp+048h]
  mov         dword ptr [r14+030h],eax
   RETURN R0, 0i
  lea         rdi,[r14-010h]
  xor         ecx,ecx
- jmp         .L7
+ jmp         .L8
 
 )"
     );
@@ -306,7 +306,7 @@ TEST_CASE_FIXTURE(IrAssemblyFixture, "DseHintMaterializesIntIntoDeadVmReg")
         R"(
 ; align 32 using ud2
 bb_0:
-.L11:
+.L12:
   %0 = LOAD_DOUBLE R1
  vmovsd      xmm0,qword ptr [r14+010h]
   %1 = NUM_TO_INT %0
@@ -324,8 +324,8 @@ bb_0:
  mov         dword ptr [r14+04Ch],0
  mov         rax,qword ptr [r15+<offset>]
  cmp         qword ptr [rax+<offset>],0
- jne         .L12
-.L13:
+ jne         .L13
+.L14:
   STORE_DOUBLE R2, %5
  vmovsd      xmm0,qword ptr [r14+040h]
  vmovsd      qword ptr [r14+020h],xmm0
@@ -339,7 +339,7 @@ bb_0:
  vmovups     xmmword ptr [rdi+010h],xmm0
  add         rdi,20h
  mov         ecx,2
- jmp         .L7
+ jmp         .L8
 
 )"
     );
@@ -382,13 +382,13 @@ TEST_CASE_FIXTURE(IrAssemblyFixture, "DseHintCorruptsTagOnPartialValueKill")
         R"(
 ; align 32 using ud2
 bb_0:
-.L11:
+.L12:
   CHECK_TAG R1, tnumber, exit(0)
  cmp         dword ptr [r14+01Ch],3
- jne         .L12
+ jne         .L13
   CHECK_TAG R2, tnumber, exit(0)
  cmp         dword ptr [r14+02Ch],3
- jne         .L12
+ jne         .L13
   %4 = LOAD_DOUBLE R1
  vmovsd      xmm0,qword ptr [r14+010h]
   %6 = ADD_NUM %4, R2
@@ -397,8 +397,8 @@ bb_0:
  vmovsd      qword ptr [rsp+048h],xmm0
  mov         rax,qword ptr [r15+<offset>]
  cmp         qword ptr [rax+<offset>],0
- jne         .L13
-.L14:
+ jne         .L14
+.L15:
   STORE_DOUBLE R3, %6
  vmovsd      xmm0,qword ptr [rsp+048h]
  vmovsd      qword ptr [r14+030h],xmm0
@@ -407,7 +407,7 @@ bb_0:
   CHECK_TAG R4, tnumber, bb_exit_1
    ; exit sync: R1, {%6}
  cmp         dword ptr [r14+04Ch],3
- jne         .L15
+ jne         .L16
   %14 = LOAD_DOUBLE R4
  vmovsd      xmm0,qword ptr [r14+040h]
   STORE_DOUBLE R1, %14
@@ -422,7 +422,7 @@ bb_0:
  vmovups     xmmword ptr [rdi+020h],xmm0
  add         rdi,30h
  mov         ecx,3
- jmp         .L7
+ jmp         .L8
 
 )"
     );
@@ -459,7 +459,7 @@ TEST_CASE_FIXTURE(IrAssemblyFixture, "MultiNumToXSharedSourceStrandsRestore")
         R"(
 ; align 32 using ud2
 bb_0:
-.L11:
+.L12:
   %0 = LOAD_DOUBLE R1
  vmovsd      xmm0,qword ptr [r14+010h]
   %1 = NUM_TO_INT %0
@@ -477,8 +477,8 @@ bb_0:
  mov         dword ptr [rsp+04Ch],edx
  mov         rax,qword ptr [r15+<offset>]
  cmp         qword ptr [rax+<offset>],0
- jne         .L12
-.L13:
+ jne         .L13
+.L14:
   %7 = INT_TO_NUM %1
  mov         eax,dword ptr [rsp+048h]
  vcvtsi2sd   xmm0,xmm0,eax
@@ -504,7 +504,7 @@ bb_0:
  vmovups     xmmword ptr [rdi+020h],xmm0
  add         rdi,30h
  mov         ecx,3
- jmp         .L7
+ jmp         .L8
 
 )"
     );
@@ -543,7 +543,7 @@ TEST_CASE_FIXTURE(IrAssemblyFixture, "IntStackSpillIgnoresConvertedRestoreLocati
         R"(
 ; align 32 using ud2
 bb_0:
-.L11:
+.L12:
   %0 = LOAD_DOUBLE R1
  vmovsd      xmm0,qword ptr [r14+010h]
   ; %0 can be restored from R1
@@ -552,23 +552,23 @@ bb_0:
   ; %1 can be restored from R1 as int
   JUMP_IF_TRUTHY R2, bb_1, bb_2
  cmp         dword ptr [r14+02Ch],0
- je          .L12
+ je          .L13
  cmp         dword ptr [r14+02Ch],6
- je          .L12
+ je          .L13
  cmp         dword ptr [r14+02Ch],1
- jne         .L13
+ jne         .L14
  cmp         dword ptr [r14+020h],0
- jne         .L13
- jmp         .L12
+ jne         .L14
+ jmp         .L13
 bb_1:
-.L13:
+.L14:
   INTERRUPT 0u
  mov         dword ptr [rsp+048h],eax
   ; spill %1 (int eax) to slot 0
  mov         rax,qword ptr [r15+<offset>]
  cmp         qword ptr [rax+<offset>],0
- jne         .L14
-.L15:
+ jne         .L15
+.L16:
   STORE_INT R0, %1
  mov         eax,dword ptr [rsp+048h]
   ; restore %1 (int eax) from slot 0
@@ -580,13 +580,13 @@ bb_1:
  vmovups     xmmword ptr [r14-010h],xmm0
  mov         rdi,r14
  mov         ecx,1
- jmp         .L7
+ jmp         .L8
 bb_2:
-.L12:
+.L13:
   RETURN R0, 0i
  lea         rdi,[r14-010h]
  xor         ecx,ecx
- jmp         .L7
+ jmp         .L8
 
 )"
     );
@@ -636,7 +636,7 @@ TEST_CASE_FIXTURE(IrAssemblyFixture, "ExitSyncRestoreConflictedRegisters")
         "\n" + result,
         R"(
 bb_exit_1:
-.L15:
+.L16:
   ; %2 can be restored from R3
   STORE_DOUBLE R3, 5
  vmovsd      xmm0,qword ptr [r14+030h]
@@ -649,17 +649,17 @@ bb_exit_1:
   STORE_DOUBLE R1, %2
  vmovsd      qword ptr [r14+010h],xmm0
   JUMP exit(0)
- jmp         .L12
+ jmp         .L13
 ; interrupt handlers
-.L13:
+.L14:
  mov         eax,1
- lea         rbx,.L14
- jmp         .L5
+ lea         rbx,.L15
+ jmp         .L6
 ; exit handlers
-.L12:
+.L13:
  mov         edx,0
  jmp         .L1
-.L18:
+.L19:
  ud2
 
 )"
@@ -704,7 +704,7 @@ TEST_CASE_FIXTURE(IrAssemblyFixture, "LazyHintNotMaterializedInsideScopedSpills"
         R"(
 ; align 32 using ud2
 bb_0:
-.L11:
+.L12:
   %0 = LOAD_DOUBLE R1
  vmovsd      xmm0,qword ptr [r14+010h]
   ; %0 can be restored from R1
@@ -726,7 +726,7 @@ bb_0:
  mov         rax,qword ptr [r15+<offset>]
  mov         rdx,qword ptr [rax+<offset>]
  cmp         rdx,qword ptr [rax+<offset>]
- jb          .L12
+ jb          .L13
  mov         rcx,r15
  mov         edx,1
  vmovsd      qword ptr [r14+040h],xmm0
@@ -736,15 +736,15 @@ bb_0:
  mov         r14,qword ptr [r15+<offset>]
  vmovsd      xmm0,qword ptr [r14+040h]
   ; restore %5 (double xmm0) from R4
-.L12:
+.L13:
   INTERRUPT 0u
  vmovsd      qword ptr [r14+040h],xmm0
  mov         dword ptr [r14+04Ch],0
   ; evict %5 (double xmm0) into R4 [lazy]
  mov         rax,qword ptr [r15+<offset>]
  cmp         qword ptr [rax+<offset>],0
- jne         .L13
-.L14:
+ jne         .L14
+.L15:
   STORE_DOUBLE R2, %5
  vmovsd      xmm0,qword ptr [r14+040h]
   ; restore %5 (double xmm0) from R4
@@ -759,7 +759,7 @@ bb_0:
  vmovups     xmmword ptr [rdi+010h],xmm0
  add         rdi,20h
  mov         ecx,2
- jmp         .L7
+ jmp         .L8
 
 )"
     );
