@@ -2045,6 +2045,47 @@ TEST_CASE_FIXTURE(ClassesFixture, "misspelled_field_is_one_typo")
 
 // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): a declared generic class's member typed by a type function
 // of the class's generics (`keyof<T>`) is reduced in each instantiation, which builds the member on its first read
+// Luwu Traits (rfcs/classes/traits.md): a definition file's module is freed once its types are copied into the globals
+TEST_CASE_FIXTURE(BuiltinsFixture, "declared_trait_keeps_no_types_of_its_definition_file")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuTraits, true},
+    };
+
+    loadDefinition(R"(
+        trait type Codec
+            inherit(traits) function encode(Self, value: unknown): string
+            inherit(classes) function decode(text: string): unknown
+            inherit(classes) function __len(cls: unknown): number
+        end
+    )");
+
+    GlobalTypes& globals = getFrontend().globals;
+    std::optional<TypeFun> codec = globals.globalScope->lookupType("Codec");
+    REQUIRE(codec);
+
+    const ExternType* trait = get<ExternType>(follow(codec->type));
+    REQUIRE(trait);
+    REQUIRE(trait->traitInfo);
+
+    const ExternType::TraitInfo& info = *trait->traitInfo;
+    REQUIRE(info.implementorTrait);
+    CHECK(isInArena(*info.implementorTrait, globals.globalTypes));
+
+    for (const ExternType::Props* props : {&info.classesOnlyProps, &info.classValueMetamethods, &info.forTraitsProps})
+    {
+        CHECK(!props->empty());
+        for (const auto& [name, prop] : *props)
+        {
+            INFO(name);
+            REQUIRE(prop.readTy);
+            CHECK(isInArena(*prop.readTy, globals.globalTypes));
+        }
+    }
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "declared_generic_class_member_typed_by_a_type_function_of_its_generics")
 {
     ScopedFastFlag sffs[] = {
@@ -6913,7 +6954,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "trait_metamethods_follow_their_placement")
             static function __le(a, b): boolean
                 return true
             end
-            inherit(classes) function __len(cls): number
+            inherit(classes) function __len(cls: unknown): number
                 return 1
             end
         end
