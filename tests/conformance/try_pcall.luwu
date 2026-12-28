@@ -123,7 +123,7 @@ do
     const counts = collections.Vec()
     counts:push(1)
     gives_objects(function()
-        -- allow(cast, any): the Vec holds numbers, so this value has the wrong type on purpose
+        -- allow(cast, any): this value has the wrong type on purpose because the Vec holds numbers
         counts:push("two" :: any)
     end, Error.InvalidType, function(err)
         assert(err.context.operation == "Vec:push" and err.context.subject == "value")
