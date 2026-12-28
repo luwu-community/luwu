@@ -2230,9 +2230,11 @@ TEST_CASE_FIXTURE(Fixture, "merge_conflict_markers_are_reported_and_skipped")
         "Unresolved merge conflict: keep the code you want from each side, then remove the '<<<<<<<', '|||||||', '=======' and '>>>>>>>' lines";
 
     ParseResult result = tryParse(R"(local function f()
+<<<<<<< HEAD
     return 1
 ||||||| base
     return 0
+=======
     return 2
 >>>>>>> feature
 end
