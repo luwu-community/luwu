@@ -1252,6 +1252,8 @@ static int loadsafe(
                         InlineRange& range = p->inlineranges[j];
                         range.startpc = readVarInt(data, size, offset);
                         range.site = int(readVarInt(data, size, offset)) - 1;
+                        range.originsite = -1;
+                        range.originpc = range.startpc;
                         LUAU_ASSERT(range.site < int(sitecount));
                     }
 
