@@ -148,9 +148,11 @@ enum LuwuTryNote : uint8_t
     // a `try` where no arm tests for the error or takes every failure
     LUWU_TRYNOTE_MISUSE,
     LUWU_TRYNOTE_DEFECT,
-    // the arm in the note's value matches the error, but the error is a bug
+    LUWU_TRYNOTE_INTERRUPT,
+    // the arm in the note's value matches the error, but doesn't take errors with this blame
     LUWU_TRYNOTE_ARMMISUSE,
     LUWU_TRYNOTE_ARMDEFECT,
+    LUWU_TRYNOTE_ARMINTERRUPT,
     LUWU_TRYNOTE_UNREACHABLE,
     // an arm takes the error, but the error implements `Error.Uncatchable`
     LUWU_TRYNOTE_UNCATCHABLE,
@@ -158,6 +160,7 @@ enum LuwuTryNote : uint8_t
     LUWU_TRYNOTE_RAISEDFAILURE,
     LUWU_TRYNOTE_RAISEDMISUSE,
     LUWU_TRYNOTE_RAISEDDEFECT,
+    LUWU_TRYNOTE_RAISEDINTERRUPT,
     LUWU_TRYNOTE__COUNT,
 };
 

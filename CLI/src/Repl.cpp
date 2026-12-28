@@ -57,6 +57,10 @@ static bool jitInliner = false;
 static int program_argc = 0;
 char** program_argv = nullptr;
 
+// The registry field with the class `Error.Interrupt`, or nil in a state without `Error`. The registry keeps Ctrl+C working
+// after a script changes the global `Error`.
+static const char* const kInterruptField = "luwu.repl.interrupt";
+
 // Ctrl-C handling
 static void sigintCallback(lua_State* L, int gc)
 {
@@ -65,8 +69,17 @@ static void sigintCallback(lua_State* L, int gc)
 
     lua_callbacks(L)->interrupt = NULL;
 
-    lua_rawcheckstack(L, 1); // reserve space for error string
-    luaL_error(L, "Execution interrupted");
+    lua_rawcheckstack(L, 2); // reserve space for the class and its argument, or for the error string
+    lua_getfield(L, LUA_REGISTRYINDEX, kInterruptField);
+    if (lua_isnil(L, -1))
+    {
+        lua_pop(L, 1);
+        luaL_error(L, "Execution interrupted");
+    }
+
+    lua_pushliteral(L, "Ctrl+C");
+    lua_call(L, 1, 1);
+    lua_error(L);
 }
 
 static lua_State* replState = NULL;
@@ -575,6 +588,24 @@ static void runReplImpl(lua_State* L)
     }
 }
 
+void setupInterrupt(lua_State* L)
+{
+    lua_getglobal(L, "Error");
+    if (!lua_isnil(L, -1))
+    {
+        lua_getfield(L, -1, "Interrupt");
+        lua_setfield(L, LUA_REGISTRYINDEX, kInterruptField);
+    }
+    lua_pop(L, 1);
+
+    replState = L;
+#ifdef _WIN32
+    SetConsoleCtrlHandler(sigintHandler, TRUE);
+#else
+    signal(SIGINT, sigintHandler);
+#endif
+}
+
 static void runRepl()
 {
     std::unique_ptr<lua_State, void (*)(lua_State*)> globalState(luaL_newstate(), lua_close);
@@ -582,13 +613,7 @@ static void runRepl()
 
     setupState(L);
 
-    // setup Ctrl+C handling
-    replState = L;
-#ifdef _WIN32
-    SetConsoleCtrlHandler(sigintHandler, TRUE);
-#else
-    signal(SIGINT, sigintHandler);
-#endif
+    setupInterrupt(L);
 
     luaL_sandboxthread(L);
     runReplImpl(L);
