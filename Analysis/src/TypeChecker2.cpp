@@ -4859,8 +4859,9 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
         const ClassFieldUserData* data = getClassFieldUserData(option);
         if (!data)
         {
-            // only objects have positions; `any` and an earlier error read as anything
-            bool readsAnything = get<AnyType>(option) || get<ErrorType>(option);
+            // only objects have positions; `any` and an earlier error read as anything, and code that reads a `never`
+            // can't run
+            bool readsAnything = is<AnyType, ErrorType, NeverType>(option);
             if (readsAnything)
                 continue;
 
