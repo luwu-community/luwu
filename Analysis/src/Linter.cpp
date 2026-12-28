@@ -1255,7 +1255,7 @@ private:
 
             // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case` name over another binding was meant as a
             // test, which says more than the binding being unused or shadowing
-            if (l.first->isCaseBinding && reportCaseBindingShadow(l.first))
+            if (l.first->isCaseBinding && !l.first->hasPatternKeyword && reportCaseBindingShadow(l.first))
                 continue;
 
             if (l.first->isComprehensionTable)
@@ -1311,25 +1311,11 @@ private:
             );
     }
 
-    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case limit` where `limit` is a local, or a global this
-    // module assigns. BuiltinShadow reports a builtin, and the parser a class, a trait, a const or a builtin tag.
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case limit` where `limit` is a global this module
+    // assigns. BuiltinShadow reports a builtin. The parser reports a local, a class, a trait, and a builtin tag.
     bool reportCaseBindingShadow(AstLocal* local)
     {
         const char* name = local->name.value;
-        if (AstLocal* shadow = local->shadow)
-        {
-            emitWarning(
-                *context,
-                LintWarning::Code_LocalShadow,
-                local->location,
-                "Did you mean 'case is %s'? A name after 'case' binds the value, and '%s' is already a local declared at line %d",
-                name,
-                name,
-                shadow->location.begin.line + 1
-            );
-            return true;
-        }
-
         Global* global = globals.find(local->name);
         if (!global || global->builtin || !global->assigned)
             return global && global->builtin;
@@ -4955,7 +4941,7 @@ private:
     {
         for (AstLocal* local : node->vars)
         {
-            if (local->isCaseBinding)
+            if (local->isCaseBinding && !local->hasPatternKeyword)
                 checkCaseBinding(local);
             else
                 check(local->name, local->location);

@@ -126,6 +126,7 @@ public:
 private:
     struct Name;
     struct Binding;
+    struct PatternName;
 
     Parser(const char* buffer, std::size_t bufferSize, AstNameTable& names, Allocator& allocator, const ParseOptions& options);
 
@@ -592,7 +593,7 @@ private:
     struct Pattern
     {
         Location location;
-        // The `is` or `implements`
+        // The `is` or `implements`, empty for a pattern written without one (`case Name(foo)`)
         Location keywordLocation;
         bool negated = false;
         bool implements = false;
@@ -607,6 +608,7 @@ private:
     AstExpr* parsePatternWithoutValue();
     AstExpr* parseMatchPatternExpr(AstExpr* value, AstLocal* subject, const Location& start);
     Pattern parsePattern();
+    void parsePatternAlternatives(Pattern& pattern);
     PatternAlternative parsePatternAlternative();
     PatternAlternative parseTraitAlternative();
     bool patternAlternativeFollows(const char* expected);
@@ -630,7 +632,12 @@ private:
     bool skipArmBeingTyped(bool report, const char* message);
     void recordArmContinues(AstArray<AstMatchArm>& arms, const std::vector<size_t>& continues);
     bool parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain);
-    bool checkCaseBindingName(const Name& name);
+    bool patternWithoutKeywordFollows();
+    bool patternBindingKeywordFollows();
+    std::optional<std::string> nameTakenInPattern(AstName name);
+    bool checkPatternName(const Name& name, bool afterCase);
+    void reportTakenPatternName(const PatternName& written, const std::string& kind);
+    void reportPatternNamesOfLaterClasses();
     AstLocal* hideTestedValue(AstExpr* value, AstStatLocal*& declaration);
     AstExprLocal* readLocal(const Location& location, AstLocal* local);
     AstExpr* declareBefore(AstStatLocal* declaration, AstExpr* test, const Location& start);
@@ -881,6 +888,16 @@ private:
         }
     };
 
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a name a pattern binds without `const` or `local`
+    struct PatternName
+    {
+        Name name;
+        // After `case`, not in a pattern's fields
+        bool afterCase;
+        // `name is <pattern>`
+        bool tested;
+    };
+
     struct Binding
     {
         Name name;
@@ -1028,6 +1045,10 @@ private:
     DenseHashMap<AstName, AstLocal*> localMap;
     std::vector<AstLocal*> localStack;
     DenseHashMap<AstName, AstStatClass*> classesWithinModule{{}};
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the names patterns have bound without `const` or
+    // `local`, checked again once every class in the module is known
+    std::vector<PatternName> patternNames;
 
     // Luwu Traits (rfcs/classes/traits.md): the class or trait whose body is being parsed, which `Self` refers to
     struct SelfClassContext

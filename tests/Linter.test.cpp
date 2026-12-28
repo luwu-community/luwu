@@ -3369,14 +3369,15 @@ return f, g
     );
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case` name over a local or a builtin was meant as a
-// test. LocalShadow reports the local and BuiltinShadow the builtin, each instead of the usual message.
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case` name over a global was meant as a test.
+// LocalShadow reports one the module assigns and BuiltinShadow a builtin, each instead of the usual message. With
+// `const`, the name shadows on purpose and gets the usual message.
 TEST_CASE_FIXTURE(BuiltinsFixture, "CaseBindingShadows")
 {
     ScopedFastFlag matchExpressions{FFlag::DebugLuwuMatchExpressions, true};
 
     LintResult result = lint(R"(
-local limit = 5
+limit = 5
 local function f(v)
     return match v
         case limit then 1
@@ -3388,7 +3389,7 @@ return f, limit
 
     std::vector<LintWarning> local = warningsWithCode(result, LintWarning::Code_LocalShadow);
     REQUIRE_EQ(local.size(), 1);
-    CHECK_EQ(local[0].text, "Did you mean 'case is limit'? A name after 'case' binds the value, and 'limit' is already a local declared at line 2");
+    CHECK_EQ(local[0].text, "Did you mean 'case is limit'? A name after 'case' binds the value, and 'limit' is already a global");
 
     std::vector<LintWarning> builtin = warningsWithCode(result, LintWarning::Code_BuiltinShadow);
     REQUIRE_EQ(builtin.size(), 1);
@@ -3396,6 +3397,19 @@ return f, limit
 
     // the names meant as tests aren't also reported unused
     CHECK(warningsWithCode(result, LintWarning::Code_LocalUnused).empty());
+
+    result = lint(R"(
+local function f(v)
+    local limit = 5
+    print(limit)
+    return match v
+        case const limit then limit
+end
+return f
+)");
+    local = warningsWithCode(result, LintWarning::Code_LocalShadow);
+    REQUIRE_EQ(local.size(), 1);
+    CHECK_EQ(local[0].text.find("Did you mean"), std::string::npos);
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): DuplicateCondition compares every condition of an `if`

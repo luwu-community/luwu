@@ -3342,6 +3342,29 @@ end
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern prints with its `is` only when it was written,
+// and a binding with its `const` or `local`
+TEST_CASE("prettyPrint_patterns_without_is_and_binding_keywords")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    std::string code = R"(
+local function f(v)
+    return match v
+        case 1 | "uno" | is "one" then 1
+        case nil | kinds.point | string then 2
+        case const n is number then n
+        case local  other when other then other
+        case const rest then rest
+end
+)";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case is A | is B` prints its `|` back, not an `or`
 TEST_CASE("prettyPrint_case_arm_alternatives")
 {

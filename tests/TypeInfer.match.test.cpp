@@ -248,21 +248,8 @@ TEST_CASE_FIXTURE(Fixture, "match_mistakes_get_one_error")
                  "Not all cases evaluate to a value.\n\nHelp (unmatched cases):\n  • Add 'else' to handle every case no arm matches\n  • Or end with 'case other then' to also bind the unmatched value to 'other'",
              },
              Case{
-                 "local x = 1\nlocal y = match x\n    case 1 | 2 then 'small'\n    else 'other'\n",
+                 "local x = 1\nlocal y = match x\n    case x[1] then 'small'\n    else 'other'\n",
                  "Write 'is' before a 'case' pattern: 'case is <pattern>'",
-             },
-             // a name after `case` binds, so one that's a builtin, a class or a const was meant as a test
-             Case{
-                 "local x = 1\nlocal y = match x\n    case string then 'text'\n    else 'other'\n",
-                 "Did you mean 'case is string'? A name after 'case' binds the value, and 'string' is a builtin",
-             },
-             Case{
-                 "class Cat\nend\nlocal x: unknown = 1\nlocal y = match x\n    case Cat then 'cat'\n    else 'other'\n",
-                 "Did you mean 'case is Cat'? A name after 'case' binds the value, and 'Cat' is a class",
-             },
-             Case{
-                 "const LIMIT = 2\nlocal x = 1\nlocal y = match x\n    case LIMIT then 'limit'\n    else 'other'\n",
-                 "Did you mean 'case is LIMIT'? A name after 'case' binds the value, and 'LIMIT' is already a const",
              },
              // a `match` statement ends with `end`
              Case{
@@ -989,6 +976,139 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_case_binding_is_found_at_its_name")
     ExprOrLocal found = findExprOrLocalAtPosition(*sourceModule, Position{5, 18});
     REQUIRE(found.getLocal());
     CHECK_EQ(found.getLocal()->name, "reason");
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern narrows the same way with or without `is`.
+// `const` and `local` say that a name binds. A `local` one can be assigned.
+TEST_CASE_FIXTURE(ClassesFixture, "patterns_without_is_and_bindings_with_a_keyword")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        class Point(public x: number)
+        end
+        const kinds = { point = Point }
+
+        local function describe(v: string | number | boolean | Point | nil): string
+            match v
+            case "a" | "b" then
+                return "letter"
+            case string then
+                return v
+            case kinds.point then
+                return tostring(v.x)
+            case const n is number then
+                return tostring(n + 1)
+            case nil then
+                return "nothing"
+            case local other then
+                other = false
+                return tostring(other)
+            end
+        end
+    )");
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    ParseResult constant = tryParse("local v = 1\nmatch v\ncase const n is number then\n    n = 2\nend\n");
+    CHECK_EQ(constant.errors.size(), 1);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a name a pattern would bind can't be one that's taken.
+// `const` and `local` bind it on purpose.
+TEST_CASE_FIXTURE(ClassesFixture, "a_case_name_that_is_taken_is_an_error")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    struct Case
+    {
+        const char* before;
+        // the name and what follows it, up to `then`
+        const char* name;
+        const char* rest;
+        const char* after;
+        size_t fixes;
+    };
+    const Case cases[] = {
+        {"const LIMIT = 2\n", "LIMIT", "", "", 2},
+        {"local limit = 2\n", "limit", "", "", 2},
+        {"local limit = 2\n", "limit", " when v", "", 2},
+        {"class Cat\nend\n", "Cat", "", "", 2},
+        {"class Cat\nend\n", "Cat", " | string", "", 2},
+        {"trait Named\nend\n", "Named", "", "", 2},
+        // a class can be declared after the arm that names it
+        {"", "Cat", "", "class Cat\nend\n", 2},
+        {"", "None", "", "", 2},
+        {"", "Some", "", "", 2},
+        // before `is`, the name can only be a binding
+        {"local limit = 2\n", "limit", " is number", "", 1},
+        {"", "string", " is number", "", 1},
+        {"", "Cat", " is number", "class Cat\nend\n", 1},
+    };
+    for (const Case& c : cases)
+    {
+        auto source = [&](const char* keyword)
+        {
+            return std::string(c.before) + "local v: unknown = 1\nmatch v\ncase " + keyword + c.name + c.rest + " then\n    print(1)\nend\n" + c.after;
+        };
+        INFO(source(""));
+
+        ParseResult result = tryParse(source(""));
+        REQUIRE_EQ(result.errors.size(), 1);
+        const ParseError& error = result.errors[0];
+        CHECK_NE(error.getMessage().find(c.name), std::string::npos);
+        CHECK_EQ(error.getLocation().begin.column, 5);
+        REQUIRE_EQ(error.getFixes().size(), c.fixes);
+        CHECK_EQ(error.getFixes().back().replacement, "const ");
+        if (c.fixes == 2)
+            CHECK_EQ(error.getFixes().front().replacement, std::string_view(c.name) == "Named" ? "implements " : "is ");
+
+        if (std::string_view(c.rest).find('|') == std::string_view::npos)
+        {
+            CHECK_EQ(tryParse(source("const ")).errors.size(), 0);
+            CHECK_EQ(tryParse(source("local ")).errors.size(), 0);
+        }
+    }
+
+    // a local that has gone out of scope, and `_`
+    CHECK_EQ(tryParse("do\n    local x = 1\nend\nmatch 1\ncase x then\n    print(x)\nend\n").errors.size(), 0);
+    CHECK_EQ(tryParse("for _, v in {1} do\n    match v\n    case _ then\n        print(v)\n    end\nend\n").errors.size(), 0);
+
+    // names an embedder reserves
+    ParseOptions options;
+    options.reservedPatternNames.push_back("Vector3");
+    CHECK_EQ(tryParse("match 1\ncase Vector3 then\n    print(1)\nend\n", options).errors.size(), 1);
+    CHECK_EQ(tryParse("match 1\ncase Vector3 then\n    print(1)\nend\n").errors.size(), 0);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_patterns_without_is")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    checkTypewriting(
+        *this,
+        kTypewriterBefore,
+        "local label = match maybe()\n    case 1 | 2 then \"small\"\n    case number then \"big\"\n    case const other then tostring(other)",
+        kTypewriterAfter
+    );
+    checkTypewriting(
+        *this,
+        kTypewriterBefore,
+        "match maybe()\ncase nil then\n    print(1)\ncase local n is number then\n    n += 1\n    print(n)\nend",
+        kTypewriterAfter
+    );
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "typing_case_bindings")

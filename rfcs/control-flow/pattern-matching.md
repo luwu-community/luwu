@@ -85,6 +85,20 @@ if b is Box { inner as _ is Some(inner is string) } then
 end
 ```
 
+A nested pattern needs no `is` where a name can't bind: `r is Ok(Some(value))` is the same as `r is Ok(is Some(value))`. A nested name binds
+when it stands alone or comes before a nested `is`. The bindings are `const`. Write `local` before a name to be able to assign it, or `const` to
+say that it binds:
+
+```luwu
+if res is Ok(Some(local count)) then
+    count += 1
+end
+```
+
+Use a pattern after a field's `as` to test the field without binding it: `Box { inner as Some(x) }` binds only `x`.
+
+A nested name can't be one that's [already taken](#names-that-are-taken).
+
 A field taken apart without a test uses destructuring's `.{}` and `.()`, as in `is Branch {left.{value as left_value}, right}`. A binding's test
 can be any pattern, so `Cat(name, age is not nil)` and `Event {kind is "join" | "leave"}` work too.
 
@@ -142,15 +156,17 @@ print(match foo()
 ```
 
 - The header is `match <subject>`, or `match const <name> = <subject>` (also `local`) to name the subject in every arm and guard.
-- Each arm is `case [<name>] [is <pattern>] [when <condition> ...] then <value>`, or `when <condition> [when <condition> ...] then <value>`
-  for an arm that only tests conditions. With a named subject, `when n > 10 then` reads better than `case n when n > 10 then`. The pattern is the pattern of `is` (and `is not` and `implements`),
-  literals included: `case is "p" | "patch"`, `case is Point {x, y}`, `case implements Named`. A pattern always comes after `is`, as it does
-  outside a `match`. A `when` chain after the pattern works as in [If Local](if-local.md).
+- Each arm is `case <pattern>`, `case [const | local] <name> [is <pattern>]`, or `when <condition>`. Any number of `when <condition>` clauses
+  can follow before `then <value>`. With a named subject, `when n > 10 then` reads better than `case n when n > 10 then`. The pattern is the
+  pattern of `is` (and `is not` and `implements`), literals included: `case is "p" | "patch"`, `case is Point {x, y}`,
+  `case implements Named`. A `when` chain after the pattern works as in [If Local](if-local.md).
+- `is` can be left out where a name can't bind: before a literal, `nil`, `none`, a primitive tag, or a name followed by `.`, `(`, or `{`.
+  `case "p" | "patch"`, `case string`, `case Error.NotFound`, and `case Point(x, y)` are patterns. A class name alone needs `is`
+  (`case is Point`), because `case point` binds.
 - A name before `is` is always a new binding. It holds the subject's value, narrowed by the pattern, for the arm's guards and value:
   `case n is number when n > 10 then ...`. With no pattern, `case other` matches every value, `nil` and `false` included.
-- A name that's already taken was meant as a test, which is Python's footgun of `case FOO:` binding a new `FOO`. The name of a builtin
-  (`case string`, `case None`, `case Some`), a class, a trait or a `const` is a syntax error that asks for `case is ...`. A name that shadows a
-  `local` gets the `LocalShadow` lint and one that shadows another builtin global gets `BuiltinShadow`, with the same suggestion.
+- A binding is `const`. Write `case local n is number` to be able to assign `n` in the arm. Assigning it doesn't change the subject.
+  `case const n` is the same as `case n` except that it also binds a name that's taken.
 - The last arm is `else <value>`, or a `case <name>` with no `when`, which matches everything. A `match` always gives a value. Because a nested
   `match` ends at its last arm, the arms after it belong to the outer `match`.
 - An arm's value can leave instead, as an if-else expression's can: `case is nil then return`, `case is 0 then continue`.
@@ -159,6 +175,36 @@ print(match foo()
 - A `match` expression has no `end`: it ends at its last arm's value.
 
 The arms are tested in order, like the branches of an if-else chain, and the subject is evaluated once before the first arm.
+
+### Names that are taken
+
+`case FOO:` in Python binds a new `FOO` when a test against `FOO` was meant. Luwu reports that
+mistake as a syntax error. A pattern can't bind a name that's already taken:
+
+```luwu
+const LIMIT = 10
+
+match count
+case LIMIT then        -- error: did you mean 'case is LIMIT'?
+case is LIMIT then     -- tests that 'count' is 10
+case const LIMIT then  -- binds a new 'LIMIT'
+end
+```
+
+A name is taken when it's one of these:
+
+- a local or parameter that's in scope at the pattern;
+- a class or trait of the module, even one declared after the pattern;
+- a primitive tag, `int`, or `none`;
+- a builtin class's tag, like `vec`, while its library is on. `text` can still bind;
+- `Some`, `None`, `Ok`, or `Err`. The parser doesn't know which globals exist. It gets these names from a list in its options that an embedder
+  can extend.
+
+The rule covers a name alone and a name before `is`. It applies after `case` and inside nested patterns. `const` and `local` bind the name on purpose.
+`_` is never taken. The short form of a field, `Cat {name}`, can reuse a name because it names the field. It gets the `LocalShadow` lint instead.
+
+A `case` name that shadows a global gets a lint with the same suggestion: `BuiltinShadow` for a builtin and `LocalShadow` for a global the module
+assigns.
 
 ### `match` statements
 
@@ -220,13 +266,13 @@ A pattern whose alternatives bind names tests the alternatives again for each na
 - **Other layouts for the `match` statement.** Every layout has a cost: with the arms indented under `match`, the last arm hangs without its
   own `end`; an `end` per arm, or `end end`, is noise. The statement uses one `end` at the `match`'s indentation.
 - **`or` between alternatives** (`case "p" or "patch"`) is already an expression that evaluates to `"p"`.
-- **Patterns without `is`** (`case "p" | "patch"`, `case .(name)`). A bare `.(name)` reads as a bundle now that `.(a, b)` builds one, and
-  patterns that only worked after `case` made `match` a second pattern language next to `is`.
+- **Requiring `is` before every pattern** (`case is Ok(is Some(name))`). It tells a pattern from a binding, but `Some(name)` and
+  `Error.NotFound` can't be bindings in the first place.
 - **A dot in class patterns** (`is Cat.(name, age)`, `is Pod.{x, y}`). Patterns used to be written like destructuring
   (`const Cat.(name) = c`), and the dot told a pattern apart from constructing a `Cat`. The dot was removed once every pattern moved behind `is`,
   where `Cat(name)` can't be a call. Bundle patterns keep it because `.(a, b)` is how a bundle is written everywhere.
-- **Binding a bare name that's already taken** (Python's `case FOO:`) silently shadows `FOO`. A `case` name binds, and the names that are
-  always meant as tests are errors.
+- **Binding a bare name that's already taken** (Python's `case FOO:`) silently shadows `FOO`. Testing against `FOO` instead would make
+  adding a local change what a pattern below it means. An error that asks for `is` or `const` avoids both.
 - **`:` as a runtime check** in patterns was rejected. `:` is a static, erased annotation everywhere else.
 - **An optional `else`** when the type checker proves the arms exhaustive is open. Requiring `else` keeps nested matches safe.
 

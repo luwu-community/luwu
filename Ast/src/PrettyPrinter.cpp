@@ -902,8 +902,11 @@ struct Printer
             if (a->value)
                 visualize(*a->value);
 
-            advance(a->keywordLocation.begin);
-            writer.keyword(a->implements ? "implements" : "is");
+            if (a->hasKeyword())
+            {
+                advance(a->keywordLocation.begin);
+                writer.keyword(a->implements ? "implements" : "is");
+            }
             if (a->negated)
                 writer.keyword("not");
 
@@ -2583,7 +2586,14 @@ struct Printer
         if (placeholder && withoutPlaceholders)
             skipPlaceholder(*placeholder, arm.pattern()->location.begin);
         else if (arm.binding)
+        {
+            if (arm.binding->hasPatternKeyword)
+            {
+                writer.keyword(arm.binding->isConst ? "const" : "local");
+                advance(arm.binding->location.begin);
+            }
             writer.identifier(arm.binding->name.value);
+        }
     }
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): leaves out a `_` and the space after it, up to `next`.
