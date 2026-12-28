@@ -104,6 +104,8 @@ static void validatestack(global_State* g, lua_State* l)
         LUAU_ASSERT(l->stack <= ci->base);
         LUAU_ASSERT(ci->func <= ci->base && ci->base <= ci->top);
         LUAU_ASSERT(ci->top <= l->stack_last);
+        if (ci > l->base_ci && (ci->flags & LUA_CALLINFO_TAIL) && ci->tailp)
+            LUAU_ASSERT(!isdead(g, obj2gco(ci->tailp)));
     }
 
     // note: stack refs can violate gc invariant so we only check for liveness
