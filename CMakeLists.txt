@@ -101,6 +101,24 @@ include(Sources.cmake)
 target_compile_features(Luwu.Common PUBLIC cxx_std_17)
 target_include_directories(Luwu.Common PUBLIC Common/include)
 
+# checks that the public C headers match tools/c_api/c_api.luwon. A copy of the sources without tools/ skips it.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/c_api/check.cmake")
+    file(GLOB LUWU_PUBLIC_HEADERS CONFIGURE_DEPENDS */include/*.h */include/*/*.h)
+    add_custom_command(
+        OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/c_api.stamp"
+        COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/c_api/check.cmake"
+        COMMAND ${CMAKE_COMMAND} -E touch "${CMAKE_CURRENT_BINARY_DIR}/c_api.stamp"
+        DEPENDS
+            ${LUWU_PUBLIC_HEADERS}
+            tools/c_api/c_api.luwon
+            tools/c_api/generated.txt
+            tools/c_api/check.cmake
+        VERBATIM
+    )
+    add_custom_target(Luwu.CApiCheck DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/c_api.stamp")
+    add_dependencies(Luwu.Common Luwu.CApiCheck)
+endif()
+
 target_compile_features(Luwu.CLI.lib PUBLIC cxx_std_17)
 target_include_directories(Luwu.CLI.lib PUBLIC CLI/include)
 target_link_libraries(Luwu.CLI.lib PRIVATE Luwu.Common Luwu.Config)
