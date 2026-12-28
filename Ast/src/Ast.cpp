@@ -8,6 +8,7 @@
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuVisitPatternClauses)
+LUAU_FASTFLAG(DebugLuwuTags)
 
 namespace Luau
 {
@@ -1836,6 +1837,18 @@ const char* AstStatClass::memberName() const
     return dot ? dot + 1 : name->name.value;
 }
 
+const AstClassProperty* AstStatClass::tagField() const
+{
+    for (const AstClassMember& member : members)
+    {
+        const AstClassProperty* prop = member.get_if<AstClassProperty>();
+        if (prop && prop->placement == AstClassMemberPlacement::Default && !prop->inheritPattern)
+            return prop;
+    }
+
+    return nullptr;
+}
+
 bool AstStatClass::isSealed() const
 {
     return isEnum;
@@ -1845,6 +1858,9 @@ const char* AstStatClass::kindName() const
 {
     if (isEnum)
         return "enum";
+    // Luwu Tags (rfcs/tags.md)
+    if (tagKind != AstTagKind::None)
+        return tagKind == AstTagKind::Class ? "tag class" : "tag";
     return isTrait ? "trait" : "class";
 }
 
@@ -1911,6 +1927,8 @@ const char* toString(AstClassInheritWord word)
         return "objects";
     case AstClassInherit_Traits:
         return "traits";
+    case AstClassInherit_Tags:
+        return "tags";
     }
 
     return nullptr;
@@ -1937,6 +1955,40 @@ AstClassMemberPlacement classMemberPlacementIn(bool isTrait, AstClassMemberPlace
     if (!isTrait && placement == AstClassMemberPlacement::TraitOnly)
         return AstClassMemberPlacement::Static;
     return placement;
+}
+
+bool isInlineIntegerConstant(const AstExprConstantInteger* literal, bool negated)
+{
+    bool negatedUnsigned = negated && isUnsignedIntegerMode(IntegerMode(literal->mode));
+    return literal->parseResult != ConstantNumberParseResult::HeapInteger && !negatedUnsigned;
+}
+
+bool isConstantClassDefault(AstExpr* expr)
+{
+    while (AstExprGroup* group = expr->as<AstExprGroup>())
+        expr = group->expr;
+
+    if (expr->is<AstExprConstantNil>() || expr->is<AstExprConstantBool>() || expr->is<AstExprConstantNumber>() ||
+        expr->is<AstExprConstantString>())
+        return true;
+
+    if (AstExprConstantInteger* literal = expr->as<AstExprConstantInteger>())
+        return isInlineIntegerConstant(literal, /* negated= */ false);
+
+    // `-1` parses as a unary op over a literal. Numeric literals only: `-"5"` is coerced and `-true`
+    // raises when the code runs. Neither is a constant the class can hold.
+    if (AstExprUnary* unary = expr->as<AstExprUnary>(); unary && unary->op == AstExprUnary::Op::Minus)
+    {
+        AstExpr* operand = unary->expr;
+
+        while (AstExprGroup* group = operand->as<AstExprGroup>())
+            operand = group->expr;
+
+        AstExprConstantInteger* literal = operand->as<AstExprConstantInteger>();
+        return operand->is<AstExprConstantNumber>() || (literal && isInlineIntegerConstant(literal, /* negated= */ true));
+    }
+
+    return false;
 }
 
 bool hasSelfParameter(const AstExprFunction& fn)
@@ -1989,6 +2041,8 @@ uint8_t classPlacementBits(AstClassMemberPlacement placement, const AstClassInhe
         return pattern->bits;
 
     const uint8_t onValue = AstClassInherit_Own | AstClassInherit_Classes;
+    // Luwu Tags (rfcs/tags.md): `shared` is `inherit(own & classes & objects & tags)`
+    const uint8_t values = AstClassInherit_Objects | (FFlag::DebugLuwuTags ? AstClassInherit_Tags : 0);
 
     switch (placement)
     {
@@ -1997,12 +2051,12 @@ uint8_t classPlacementBits(AstClassMemberPlacement placement, const AstClassInhe
     case AstClassMemberPlacement::TraitOnly:
         return AstClassInherit_Own;
     case AstClassMemberPlacement::Shared:
-        return onValue | AstClassInherit_Objects;
+        return onValue | values;
     case AstClassMemberPlacement::Default:
         break;
     }
 
-    return isField ? AstClassInherit_Objects : onValue | AstClassInherit_Objects;
+    return isField ? AstClassInherit_Objects : onValue | values;
 }
 
 uint8_t classPlacementBits(const AstClassProperty& prop)
@@ -2044,7 +2098,7 @@ uint8_t valueMetamethodBits(const AstClassMethod& method)
 bool isValueMetamethod(const AstClassMethod& method, bool inTrait)
 {
     uint8_t valueBits = valueMetamethodBits(method);
-    if (valueBits == 0 || (classPlacementBits(method) & (AstClassInherit_Objects | AstClassInherit_Traits)) != 0)
+    if (valueBits == 0 || (classPlacementBits(method) & (AstClassInherit_Objects | AstClassInherit_Traits | AstClassInherit_Tags)) != 0)
         return false;
 
     // in a class, `own` and `classes` both mean the class value
@@ -2237,6 +2291,8 @@ AstClassMemberIndex::AstClassMemberIndex(const AstStatClass& cls)
         }
         else if (method && method->functionName == "__create" && !expected)
             definesCreate = true;
+        else if (method && method->functionName == "__wrap")
+            definesWrap = true;
 
         bool qualified = prop ? prop->qualifiedTrait != nullptr : method->qualifiedTrait != nullptr;
         if (qualified)

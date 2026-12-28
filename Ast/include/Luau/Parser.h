@@ -136,7 +136,7 @@ private:
 
     static ParseResult finishParse(Parser& p, AstStatBlock* root, const char* buffer, size_t bufferSize);
 
-    bool blockFollow(const Lexeme& l);
+    static bool blockFollow(const Lexeme& l);
     // Luwu: extra `end` recovery (see Parser::parse)
     static ParseResult parseOnce(
         const char* buffer,
@@ -410,6 +410,7 @@ private:
 
     // `declared` parses the shape of a `declare class` (see AstStatDeclareClass) and returns the AstStatClass for it.
     // Luwu Traits (rfcs/classes/traits.md): `isTrait` parses `trait Name ... end`, which is a class with trait members.
+    // Luwu Tags (rfcs/tags.md): `tagKind` parses a bodyless `tag Name` or a tag class.
     AstStat* parseClassStat(
         const Location& start,
         bool exported,
@@ -417,10 +418,38 @@ private:
         const AstArray<AstAttr*>& classAttributes = {nullptr, 0},
         bool declared = false,
         bool isTrait = false,
+        AstTagKind tagKind = AstTagKind::None,
         AstLocal* outerClassLocal = nullptr,
         const std::optional<Name>& memberName = std::nullopt,
         bool isEnum = false
     );
+
+    // Luwu Tags (rfcs/tags.md): parses what follows `tag` in `tag Name`, `tag A, B`, `tag Name(value: T)`, or
+    // `tag class Name ... end`
+    AstStat* parseTagStat(const Location& start, bool exported, const Location& tagLocation, const AstArray<AstAttr*>& attributes);
+    // Luwu Tags (rfcs/tags.md): gives every tag of `tag A, B implements C` the traits written after the last one
+    void shareTagListTraits(const std::vector<AstStatClass*>& tags);
+    AstExpr* copyTraitPath(AstExpr* path);
+    // Luwu Tags (rfcs/tags.md): reports a tag with a field in a comma list
+    void reportFieldInTagList(const std::vector<AstStatClass*>& tags);
+    // Luwu Tags (rfcs/tags.md): consumes the `class` of `tag class Name` and returns which kind of tag is declared
+    AstTagKind parseTagKind();
+    // Luwu Tags (rfcs/tags.md): what comes after the `)` that ends `tag Name(value: T)`
+    enum class OneValueTagTail
+    {
+        // code of the enclosing block or body
+        Enclosing,
+        // an `end` that closes nothing else
+        ExtraEnd,
+        // members indented under the tag, and an `end` in its column
+        Body,
+    };
+    OneValueTagTail oneValueTagTail(const Location& start);
+    // Whether the token after `end` is indented as part of the body around the declaration
+    bool enclosingBodyContinuesAfter(const Location& end, const Lexeme& next) const;
+    // Luwu Tags (rfcs/tags.md): reports the unmatched `end` the chunk stopped at when it follows a tag without a body and
+    // functions. That `end` most likely meant to close a tag class. Returns whether it reported one.
+    bool reportEndAfterBodylessTag(AstStatBlock* chunk);
 
     // Luwu Traits (rfcs/classes/traits.md): the entries of an `implements` or `needs` list, after the keyword.
     AstArray<AstClassTraitRef> parseClassTraitRefs(bool allowArgs, AstClassPrimaryConstructor* primaryConstructor);
@@ -1163,6 +1192,9 @@ private:
 
     // Luwu: where the statement being parsed starts (see nextLineStartsStatement)
     Position statementStart{0, 0};
+
+    // Luwu: where the statement or declaration whose body is being parsed starts, or nullopt at the top level
+    std::optional<Position> enclosingBodyStart;
 
     unsigned int recursionCounter;
     // Luwu Nested Declarations (rfcs/nested-declarations.md): how many class bodies the declaration being parsed is in
