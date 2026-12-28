@@ -156,7 +156,7 @@ end
 
 const function enum_declaration(enum: schema.Enum): string
     -- the union lists a name once when several C++ values share it
-    const seen: { [string]: boolean } = {}
+    const seen: { [string]: true? } = {}
     const values = {
         for _, value in enum.values
         when not seen[value.luwu] do
