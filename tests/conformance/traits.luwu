@@ -2773,7 +2773,7 @@ chunk([[
     end
 ]])
 
--- a scoped member goes where its `inherit(...)` pattern puts it, whether or not a keyword spells the pattern
+-- a scoped member goes where its `inherit(...)` pattern puts it, even when no keyword spells the pattern
 chunk([[
     trait Counted
         scoped inherit(classes) items = {}
@@ -2807,7 +2807,7 @@ chunk([[
     end
 ]])
 
--- two members of a trait with one name are apart: overriding, expecting or a `final` one says nothing about the other
+-- two members of a trait can share a name, and making one of them `final` or expected doesn't change the other
 chunk([[
     trait NamedTwice
         scoped final function hi() return 1 end

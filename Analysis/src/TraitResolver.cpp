@@ -26,7 +26,7 @@ bool belongsToTraitAlone(const std::string& name)
 // allow(generic-error): the class or the trait has to change its design, so there is no quick fix that needs the names
 GenericError finalMemberError(const std::string& name, const ExternType* trait)
 {
-    return GenericError{format("'%s' is final in trait '%s' and can't be overridden", name.c_str(), trait->name.c_str())};
+    return GenericError{format(kFinalMemberErrorFormat, name.c_str(), trait->name.c_str())};
 }
 
 AstClassTraitRef qualifierTraitRef(AstExpr* qualifier)

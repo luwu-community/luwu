@@ -1448,6 +1448,13 @@ l_noret luaR_traitconstructionerror(lua_State* L, const LuauClass* trait)
     luaG_runerror(L, "trait '%s' can't be called: it has no '__create'", getstr(trait->name));
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a class or trait overrides `name`, a final member of `trait`
+static l_noret luaR_finalmembererror(lua_State* L, const TString* name, const LuauClass* trait)
+{
+    // TODO: replace with Error.RequirementsNotMet in try-expressions
+    luaG_runerror(L, Luau::kFinalMemberErrorFormat, getstr(name), getstr(trait->name));
+}
+
 // The static member of `classdef` named `name`, or NULL when it has none.
 static const TValue* luaR_findstaticmember(lua_State* L, const LuauClass* classdef, const char* name)
 {
@@ -2363,7 +2370,7 @@ static LuauClass* luaR_overridingtrait(
             );
 
         if (flags & LBC_CLASSMEMBER_FINAL)
-            luaG_runerror(L, "'%s' is final in trait '%s' and can't be overridden", getstr(name), getstr(overridden->name));
+            luaR_finalmembererror(L, name, overridden);
 
         if (!luaR_sameplacement(overridden, off, winner, winneroff))
             luaG_runerror(
@@ -2784,7 +2791,7 @@ void luaR_addqualified(lua_State* L, LuauClass* classdef, const TValue* trait, T
 
     // A trait's version is checked here, since nothing checks it later against the trait's own declaration
     if (classdef->istrait && (traitdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FINAL))
-        luaG_runerror(L, "'%s' is final in trait '%s' and can't be overridden", getstr(name), getstr(traitdef->name));
+        luaR_finalmembererror(L, name, traitdef);
 
     // the compiler gives each per-object value an unnamed slot of the class's own fields
     LUAU_ASSERT(form != LBC_NEWCLASSMEMBER_QUALIFIEDFIELD || (uint32_t(nvalue(value)) < classdef->numberofinstancemembers &&
@@ -2999,7 +3006,7 @@ static void luaR_implementqualified(lua_State* L, LuauClass* classdef, int first
                 luaG_runerror(L, "trait '%s' has no function '%s' for class '%s' to implement", getstr(trait->name), getstr(name), getstr(classdef->name));
 
             if (trait->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FINAL)
-                luaG_runerror(L, "'%s' is final in trait '%s' and can't be overridden", getstr(name), getstr(trait->name));
+                luaR_finalmembererror(L, name, trait);
         }
     }
 
@@ -3245,7 +3252,7 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
                     );
 
                 if (flags & LBC_CLASSMEMBER_FINAL)
-                    luaG_runerror(L, "'%s' is final in trait '%s' and can't be overridden", getstr(name), getstr(trait->name));
+                    luaR_finalmembererror(L, name, trait);
 
                 // a member is redeclared where the trait put it: on each object, shared or static
                 if (!luaR_sameplacement(trait, off, classdef, ownoff))

@@ -663,8 +663,8 @@ typedef struct LuauClass
     uint32_t numberofallmembers;
 
     // Luwu Traits (rfcs/classes/traits.md): the members an object of this class can read, from offset 0 up to this one.
-    // The static slots past it hold the members only the class value can read (Placement::isValueOnly), so an object's
-    // slot check against this count leaves them out at no extra cost.
+    // The static slots past it hold the members only the class value can read (Placement::isValueOnly). An object's slot
+    // check against this count leaves them out at no extra cost.
     uint32_t numberofobjectmembers;
 
     // Set when this class defines a user `__init` method. When true, the

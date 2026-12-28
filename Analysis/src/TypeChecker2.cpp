@@ -2411,8 +2411,8 @@ static std::string conflictingTraitFunctionsMessage(
     return message;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): a trait function as `classTy` has it, with the class for `Self`. `member` is
-// the function in the trait, and `function` its type.
+// Luwu Traits (rfcs/classes/traits.md): the type `classTy` gets for the trait function `member`. The class replaces `Self`
+// in `function`, the member's type in the trait.
 TypeId TypeChecker2::traitFunctionFor(const ExternType* traitType, TypeId classTy, const ExternType::Member& member, TypeId function)
 {
     SelfSubstitution self = selfSubstitution(*traitType->traitInfo, &member, classTy);
@@ -2455,8 +2455,8 @@ static const Property* classValueMember(const ExternType* objectType, const Name
     return classValue ? findNominalMember(classValue, name) : nullptr;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): an expected member as code reads it from the trait. Objects read it from the trait's
-// type, with the trait's type arguments in. A value's member is as declared, since the trait's value may not have it.
+// Luwu Traits (rfcs/classes/traits.md): the property of an expected member. The trait's type has the ones objects read and fills in
+// its type arguments. The trait's value may lack the ones only values read. Those use the declared property.
 static const Property* expectedProperty(const ExternType* traitType, const ExternType::Member& member)
 {
     return member.isPlacedOn(PlacementWord::Objects) ? findNominalMember(traitType, member.name) : &member.prop;
@@ -6346,6 +6346,8 @@ void TypeChecker2::visit(AstTypePackVariadic* tp)
     visit(tp->variadicType);
 }
 
+// allow(copied-code): this upstream function calls methods of its checker class, and the strict and nonstrict checkers share
+// no base class
 void TypeChecker2::visit(AstTypePackGeneric* tp)
 {
     Scope* scope = findInnermostScope(tp->location);

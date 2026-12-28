@@ -9,6 +9,10 @@
 namespace Luau
 {
 
+// Luwu Traits (rfcs/classes/traits.md): the type checker and the VM both raise this error for overriding a trait's final member.
+// Its arguments are the member's name and the trait's name.
+constexpr char kFinalMemberErrorFormat[] = "'%s' is final in trait '%s' and can't be overridden";
+
 // Luwu Classes (rfcs/classes): what a member name the language gives a meaning is for. Every such name starts with `__`.
 enum class ClassMemberNameKind : uint8_t
 {
