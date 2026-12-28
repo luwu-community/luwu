@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon fa4f77fbe712185a9ffc44efa97a2bc27d0b487d5a7eadd039c2fbbda4a682a8
+c_api.luwon 671dfcb7d07a2a784ea7687d07d8f32691a0826e806e233e17201ea9d12ce7fe
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -57,6 +57,7 @@ LUA_TTHREAD,
 LUA_TBUFFER,
 LUA_TCLASS,
 LUA_TOBJECT,
+LUA_THEAPINTEGER,
 #if LUA_VECTOR_DOUBLE == 1
 LUA_TVECTOR,
 #endif
@@ -88,6 +89,7 @@ LUA_API void lua_xpush(lua_State* from, lua_State* to, int idx);
 LUA_API int lua_isnumber(lua_State* L, int idx);
 LUA_API int lua_isstring(lua_State* L, int idx);
 LUA_API int lua_isinteger64(lua_State* L, int idx);
+LUA_API int lua_isheapinteger(lua_State* L, int idx);
 LUA_API int lua_iscfunction(lua_State* L, int idx);
 LUA_API int lua_isLfunction(lua_State* L, int idx);
 LUA_API int lua_isuserdata(lua_State* L, int idx);
@@ -293,6 +295,7 @@ LUA_API int lua_getrefpool(lua_State* L, int ref);
 #define lua_isnil(L, n) (lua_type(L, (n)) == LUA_TNIL)
 #define lua_isboolean(L, n) (lua_type(L, (n)) == LUA_TBOOLEAN)
 #define lua_isinteger64(L, n) (lua_type(L, (n)) == LUA_TINTEGER)
+#define lua_isheapinteger(L, n) (lua_type(L, (n)) == LUA_THEAPINTEGER)
 #define lua_isvector(L, n) (lua_type(L, (n)) == LUA_TVECTOR)
 #define lua_isthread(L, n) (lua_type(L, (n)) == LUA_TTHREAD)
 #define lua_isbuffer(L, n) (lua_type(L, (n)) == LUA_TBUFFER)
@@ -536,6 +539,8 @@ LUALIB_API int luaopen_buffer(lua_State* L);
 LUALIB_API int luaopen_utf8(lua_State* L);
 #define LUA_CLASSLIBNAME "class"
 LUALIB_API int luaopen_class(lua_State* L);
+#define LUA_INTEGERLIBNAME "integer"
+LUALIB_API int luaopen_integer(lua_State* L);
 #define LUA_COLLECTIONSLIBNAME "collections"
 #define LUA_TYPESLIBNAME "types"
 LUALIB_API int luaopen_collections(lua_State* L);
@@ -546,10 +551,9 @@ LUALIB_API int luaopen_result(lua_State* L);
 LUALIB_API int luaopen_math(lua_State* L);
 #define LUA_DBLIBNAME "debug"
 LUALIB_API int luaopen_debug(lua_State* L);
+#define LUA_VECBUILTINNAME "vector"
 #define LUA_VECLIBNAME "vector"
 LUALIB_API int luaopen_vector(lua_State* L);
-#define LUA_INTLIBNAME "integer"
-LUALIB_API int luaopen_integer(lua_State* L);
 LUALIB_API void luaL_openlibs(lua_State* L);
 LUALIB_API void luaL_sandbox(lua_State* L);
 LUALIB_API void luaL_sandboxthread(lua_State* L);

@@ -301,6 +301,7 @@ const lua_compat = {
                 LUA_TBUFFER,
                 LUA_TCLASS,
                 LUA_TOBJECT,
+                LUA_THEAPINTEGER,
 
                 // When vector components are 'double', it is a GCObject with heap-allocated data
             #if LUA_VECTOR_DOUBLE == 1
@@ -498,6 +499,13 @@ const lua_compat = {
         name = "lua_isinteger64",
         params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
         returns = c.int,
+    },
+    -- no library defines this function: only the lua_isheapinteger macro works
+    Function {
+        name = "lua_isheapinteger",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
     },
     Function {
         name = "lua_iscfunction",
@@ -1788,6 +1796,9 @@ const lua_compat = {
     },
     Macro {
         code = [[ #define lua_isinteger64(L, n) (lua_type(L, (n)) == LUA_TINTEGER) ]],
+    },
+    Macro {
+        code = [[ #define lua_isheapinteger(L, n) (lua_type(L, (n)) == LUA_THEAPINTEGER) ]],
     },
     Macro {
         code = [[ #define lua_isvector(L, n) (lua_type(L, (n)) == LUA_TVECTOR) ]],
@@ -3375,6 +3386,17 @@ const lua_compat = {
     BlankLine,
     Macro {
         header = "lualib.h",
+        code = [[ #define LUA_INTEGERLIBNAME "integer" ]],
+    },
+    Function {
+        header = "lualib.h",
+        name = "luaopen_integer",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
         code = [[ #define LUA_COLLECTIONSLIBNAME "collections" ]],
     },
     Macro {
@@ -3449,6 +3471,11 @@ const lua_compat = {
     BlankLine,
     Macro {
         header = "lualib.h",
+        code = [[ #define LUA_VECBUILTINNAME "vector" ]],
+    },
+    BlankLine,
+    Macro {
+        header = "lualib.h",
         code = [[ #define LUA_VECLIBNAME "vector" ]],
     },
     Function {
@@ -3458,16 +3485,6 @@ const lua_compat = {
         returns = c.int,
     },
     BlankLine,
-    Macro {
-        header = "lualib.h",
-        code = [[ #define LUA_INTLIBNAME "integer" ]],
-    },
-    Function {
-        header = "lualib.h",
-        name = "luaopen_integer",
-        params = { Param("L", c.Ptr(c.LuwuState)) },
-        returns = c.int,
-    },
     BlankLine,
     Function {
         header = "lualib.h",
