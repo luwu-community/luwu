@@ -954,7 +954,6 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     }
     result += tableSrc;
 
-    result += kBuiltinDefinitionDebugSrc;
     result += kBuiltinDefinitionUtf8Src;
     result += kBuiltinDefinitionBufferSrcCore;
     if (FFlag::LuauIntegerType2 && FFlag::LuauIntegerLibrary)
@@ -981,6 +980,16 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
 
     if (resultLibraryEnabled())
         result += kBuiltinDefinitionResultSrc;
+
+    // Luwu try expressions: it's declared after `Result`. `Ok` has the first result of the function, and nil when it returns nothing
+    std::string debugSrc = kBuiltinDefinitionDebugSrc;
+    if (resultLibraryEnabled())
+        debugSrc.insert(
+            debugSrc.rfind("}"),
+            "    rescue: (<T, A...>(f: (A...) -> (T, ...unknown), A...) -> Result<T, unknown>)\n"
+            "        & (<A...>(f: (A...) -> (), A...) -> Result<nil, unknown>),\n"
+        );
+    result += debugSrc;
 
     return result;
 }
