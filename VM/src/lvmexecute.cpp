@@ -101,10 +101,9 @@ LUAU_FASTFLAGVARIABLE(LuauPromoteProto)
 
 #define VM_INTERRUPT() \
     { \
-        void (*interrupt)(lua_State*, int) = L->global->cb.interrupt; \
-        if (LUAU_UNLIKELY(!!interrupt)) \
+        if (LUAU_UNLIKELY(!!L->global->cb.interrupt)) \
         { /* the interrupt hook is called right before we advance pc */ \
-            VM_PROTECT(L->ci->savedpc++; interrupt(L, -1)); \
+            VM_PROTECT(L->ci->savedpc++; luaD_callinterrupt(L)); \
             if (L->status != 0) \
             { \
                 L->ci->savedpc--; \
