@@ -2122,6 +2122,19 @@ struct TypeStringifier
 
     void operator()(TypeId, const TypeFunctionInstanceType& tfitv)
     {
+        // Luwu Negation Types: `~T` is how `negate<T>` is written
+        if (!tfitv.userFuncName && tfitv.function->name == "negate" && tfitv.typeArguments.size() == 1)
+        {
+            TypeId negated = follow(tfitv.typeArguments[0]);
+            bool parens = is<UnionType, IntersectionType, FunctionType>(negated);
+
+            state.emit(parens ? "~(" : "~");
+            stringify(negated);
+            if (parens)
+                state.emit(")");
+            return;
+        }
+
         if (tfitv.userFuncName) // Special stringification for user-defined type functions
             state.emit(tfitv.userFuncName->value);
         else
