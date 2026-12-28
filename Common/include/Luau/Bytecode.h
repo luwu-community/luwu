@@ -75,6 +75,10 @@
 //   LBC_CLASSSHAPE_IMPLEMENTS, LBC_CLASSSHAPE_EXPECTTARGETS), the placement, EXPECTED, OPTIONAL and FINAL member
 //   flags, NEWCLASSMEMBER's IMPLEMENTS form and LBF_CLASS_OF.
 //   Luwu Destructuring: GETPOSITIONAL, GLOBDESTRUCTURE, and LBC_CLASSMEMBER_POSITIONAL with its position in LBC_CONSTANT_CLASS_SHAPE.
+//   Luwu try expressions: LBF_OPTION_SOME to LBF_RESULT_ERR.
+//   Luwu try expressions: WRAPRESULT, RESULTGET, and each function's protected ranges after its inlining cost: a varint count,
+//   then per range the varints start pc, end pc (exclusive) and handler pc, then a byte for the target register and a byte of
+//   LuauTryRangeFlags.
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
 //   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK are the method builtins of `Vec` and `VecDeque`.
 //   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
@@ -627,6 +631,21 @@ enum LuauOpcode
     // C: register holding the element count so far
     LOP_APPENDTABLE,
 
+    // WRAPRESULT: Luwu try expressions: wraps a value in an `Ok` or an `Err`. A `try` expression ends with the `Ok` form,
+    // and its protected range's handler starts with the `Err` form: when the VM resumes there, it has put the caught
+    // error in A and the `Err` holding it in A + 1, or nil there when the range doesn't need the `Err`.
+    // A: register holding the value, and receiving the result
+    // The other forms are for the arms after a `try`. They read its result in A. LBC_WRAPRESULT_RERAISE also writes A + 1.
+    // B: LuauWrapResultForm
+    LOP_WRAPRESULT,
+
+    // RESULTGET: Luwu try expressions: `r:ok()` or `r:err()` of a `try` result the compiler keeps in registers instead of
+    // an object: its value or error at B, and at B + LBC_TRYRESULT_OKFLAG whether it's an `ok`
+    // A: target register
+    // B: the result's first register
+    // C: LBC_RESULTGET_OK (the value of an ok, else none) or LBC_RESULTGET_ERR (the error of an err, else none)
+    LOP_RESULTGET,
+
     // GETQUALIFIED: Luwu Traits (rfcs/classes/traits.md): reads the class's version of a trait's member, for
     // `obj:Trait:name(...)` and `Class:Trait.name`: the class's qualified implementation, its copy of a scoped default, or
     // else the class's member of that name (luaR_getqualified). Raises when B's class doesn't implement the trait.
@@ -743,6 +762,44 @@ enum LuauOpcode
 // Used in LOP_JUMPXEQK* instructions
 #define LUAU_INSN_AUX_NOT(aux) ((aux) >> 31)
 
+// Luwu try expressions: operand B of LOP_WRAPRESULT
+enum LuauWrapResultForm
+{
+    LBC_WRAPRESULT_OK = 0,
+    // The error in A and its `Err` in A + 1. The result is that `Err`. When A + 1 is nil, it's a new `Err` that doesn't
+    // know where the error was raised.
+    LBC_WRAPRESULT_ERR = 1,
+    // Whether an arm whose pattern doesn't test the error takes it, as a boolean: only a failure. An error that implements
+    // `Error.Uncatchable` never is one. An `Ok` gives `true` because it has no error.
+    LBC_WRAPRESULT_TAKEFAILURE = 2,
+    // The same for an arm that tests the error, once the error passed the test: `true` for any error. An error that
+    // implements `Error.Uncatchable` is raised again instead.
+    LBC_WRAPRESULT_TAKEANY = 3,
+    // No arm took the result. For an `Err` this lays out the call that raises the error again: `Err.raise` in A and the
+    // `Err` in A + 1. For an `Ok` it puts `false` in A.
+    LBC_WRAPRESULT_RERAISE = 4,
+};
+
+// Luwu try expressions: the flags of a protected range
+enum LuauTryRangeFlags
+{
+    // The handler needs the `Err` object
+    LBC_TRYRANGE_NEEDSERR = 1 << 0,
+    // A `try` without arms: it catches failures, and the other errors pass it
+    LBC_TRYRANGE_FAILURESONLY = 1 << 1,
+};
+
+// Luwu try expressions: operand C of LOP_RESULTGET
+enum LuauResultGetForm
+{
+    LBC_RESULTGET_OK = 0,
+    LBC_RESULTGET_ERR = 1,
+};
+
+// Luwu try expressions: a result kept in registers holds its value or error, the `Err` or nil that LOP_WRAPRESULT's `err`
+// form reads, then whether it's an `ok`
+#define LBC_TRYRESULT_OKFLAG 2
+
 // Luwu Classes (rfcs/classes): JUMPXISA aux flags (see LOP_JUMPXISA)
 // Jump when the value is an instance of the class, rather than when it is not
 #define LBC_JUMPXISA_JUMPIFINSTANCE (1u << 31)
@@ -833,7 +890,8 @@ enum LuwuBytecodeTag
 // Never serialized: the VM sets this on a member that nothing may read by name. Every class's `__init` has it, since
 // calling `__init` on a constructed object would re-run construction, which may reassign its `const` fields.
 // Construction finds `__init` through LuauClass::initoffset, so it is unaffected. A trait's members other than its
-// functions have it too (luaR_sealclassshape). Lives here so no compiler-emitted bit can collide with it.
+// functions have it too (luaR_sealclassshape). So do the fields of an `Err` that are written when they're first read
+// (luaR_writeerrorigin). Lives here so no compiler-emitted bit can collide with it.
 #define LBC_CLASSMEMBER_UNREADABLE (1 << 3)
 
 // Bits 4 and 5 mean one thing on a field and another on a function (LBC_CLASSMEMBER_FIELD tells them apart).
@@ -1256,6 +1314,11 @@ enum LuauBuiltinFunction
     LBF_STRING_STARTSWITH,
     LBF_STRING_ENDSWITH,
     LBF_STRING_CONTAINS,
+
+    // Luwu try expressions: constructing a `Some`, `Ok` or `Err` without a call frame
+    LBF_OPTION_SOME,
+    LBF_RESULT_OK,
+    LBF_RESULT_ERR,
 
     // Luwu bundles: `bundle.pack` and `bundle.unpack` without a call frame
     LBF_BUNDLE_PACK,
