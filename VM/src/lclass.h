@@ -628,7 +628,7 @@ LUAI_FUNC LuwuTryNote luaR_raisednote(lua_State* L, const TValue* error);
 // Luwu try expressions: the LuwuErrorBlame that the error of `record` gets
 LUAI_FUNC uint8_t luaR_recordblame(const LuwuErrorRecord& record);
 
-// Luwu try expressions: whether `error` is an `Error`, which remembers the `Err` it was caught in
+// Luwu try expressions: whether `error` is an `Error`. Only those remember the `Err` they were caught in.
 LUAI_FUNC bool luaR_rememberserr(lua_State* L, const TValue* error);
 
 // Luwu try expressions: the `Err` with the first raise of `error` when the frame `ci` raises it again, or NULL for the first

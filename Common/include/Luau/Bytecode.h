@@ -99,6 +99,7 @@ enum LuauOpcode
 
     // LOADNIL: sets register to nil
     // A: target register
+    // D: the folded variable that errors about indexing or calling the nil name (see getFoldedName), 0 for none
     LOP_LOADNIL,
 
     // LOADB: sets register to boolean and jumps to a given short offset (used to compile comparison results into a boolean)

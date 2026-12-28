@@ -62,8 +62,8 @@ static const int kRaiseByTry = 1 << 9;
 // Where the LuwuCatcher that caught the error is
 static const int kRaiseCatcherShift = 10;
 static const int kRaiseCatcherMask = 7;
-// Code raised the error again from a frame that the traceback already has. The frames after it aren't added a second time,
-// so a loop that raises one error doesn't make the traceback longer.
+// Code raised the error again from a frame that the traceback already has. The frames after it aren't added a second time:
+// a loop that raises one error would make the traceback longer each time.
 static const int kRaiseRepeated = 1 << 13;
 
 template<LuwuBuiltinClass Kind>
@@ -473,7 +473,7 @@ void luaR_writeerrorigin(lua_State* L, LuauObject* object)
     setsvalue(L, &members[kErrTraceback], traceback);
     luaC_barrier(L, object, &members[kErrTraceback]);
 
-    // the object already references the frame, so this needs no barrier
+    // no barrier: the object already references the frame
     if (start > kErrFrames)
         setobj(L, &members[kErrFrames], &members[start - 1]);
 
@@ -554,7 +554,7 @@ static LuauObject* noteerr(lua_State* L, const LuauObject* err, LuwuTryNote kind
     if (arm)
         setsvalue(L, &note, tsvalue(arm));
 
-    // The trace of a caught error ends with the running function. An `Err` that code made has no trace, so it gets one.
+    // The trace of a caught error ends with the running function. This is the first trace of an `Err` that code made.
     int start = hasorigin(err) ? 1 : 0;
     const TValue* error = &luaR_members(err)[kPayload];
     int repeated = raiseflags(err) & kRaiseRepeated;
@@ -978,6 +978,7 @@ static const char* const kNameKindNames[] = {
     "field",
     "upvalue",
     "method",
+    "result",
 };
 
 // The position `index` of the `count` values at `fields`, or nil past them
@@ -1060,7 +1061,7 @@ struct VariantFields
     }
 };
 
-// Adds " (local 'foo')" when position `nameindex` holds a name and the next one how it was reached
+// Adds " (local 'foo')" or " (returned by 'foo')" when position `nameindex` holds a name and the next one how it was reached
 static void addvariantname(luaL_Strbuf* b, const VariantFields& fields, int nameindex)
 {
     const TValue* name = fields.own(nameindex);
@@ -1068,8 +1069,9 @@ static void addvariantname(luaL_Strbuf* b, const VariantFields& fields, int name
     if (!ttisstring(name) || !ttisstring(kind) || tsvalue(kind)->len == 0)
         return;
 
+    bool isresult = strcmp(svalue(kind), kNameKindNames[LUWU_NAME_RESULT]) == 0;
     luaL_addstring(b, " (");
-    luaL_addstring(b, svalue(kind));
+    luaL_addstring(b, isresult ? "returned by" : svalue(kind));
     luaL_addstring(b, " '");
     luaL_addstring(b, svalue(name));
     luaL_addstring(b, "')");

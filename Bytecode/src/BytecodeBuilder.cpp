@@ -1702,6 +1702,8 @@ void BytecodeBuilder::validateInstructions() const
         {
         case LOP_LOADNIL:
             VREG(LUAU_INSN_A(insn));
+            if (int name = getFoldedName(insn).constant; name >= 0)
+                VCONST(name, String);
             break;
 
         case LOP_LOADB:
@@ -2516,7 +2518,14 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
     switch (LUAU_INSN_OP(insn))
     {
     case LOP_LOADNIL:
-        formatAppend(result, "LOADNIL R%d\n", LUAU_INSN_A(insn));
+        formatAppend(result, "LOADNIL R%d", LUAU_INSN_A(insn));
+        if (int name = getFoldedName(insn).constant; name >= 0)
+        {
+            formatAppend(result, " [");
+            dumpConstant(result, name, false);
+            result.append("]");
+        }
+        result.append("\n");
         break;
 
     case LOP_LOADB:

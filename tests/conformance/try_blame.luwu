@@ -252,7 +252,7 @@ do
     assert(not mentions(plain, "reraise"), plain)
 end
 
--- a loop that raises the same error again adds its frames and note once
+-- a loop that raises the same error again adds each frame and note once
 do
     const function closed()
         error(Error.InvalidState("closed"))

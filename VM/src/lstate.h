@@ -101,7 +101,7 @@ enum LuwuCatcher
 enum LuwuDeathTrace
 {
     LUWU_DEATHTRACE_NONE,
-    // the first raise of the error, which is in the coroutine
+    // the first raise of the error, inside the coroutine
     LUWU_DEATHTRACE_FIRST,
     // an earlier raise, then the coroutine's frames
     LUWU_DEATHTRACE_AGAIN,
@@ -332,6 +332,8 @@ enum LuwuNameKind
     LUWU_NAME_FIELD,
     LUWU_NAME_UPVALUE,
     LUWU_NAME_METHOD,
+    // a function's name: the value is what a call to it returned
+    LUWU_NAME_RESULT,
 };
 
 // Luwu structured runtime errors: the fields of an `Error.Context`, in order

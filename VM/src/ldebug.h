@@ -172,7 +172,7 @@ LUAI_FUNC int luaG_savepassedtries(
 // Adds a note at the front of the `numnotes` notes when `pcall` or another function caught the error of `err` and the frame
 // at `level` raises it again. Gives the new number of notes.
 LUAI_FUNC int luaG_addraisednote(lua_State* L, const LuauObject* err, int level, TValue* notes, int numnotes);
-// Adds `added` to the `numnotes` notes of a trace, without repeating one. The frame at the level `start` on the stack is at
+// Adds `added` to the `numnotes` notes of a trace, except the ones it already has. The frame at the level `start` on the stack is at
 // `base` in the trace. The notes of the frames above it go to the frame before `base`. Gives the new number of notes, up to
 // LUWU_MAXTRYNOTES.
 LUAI_FUNC int luaG_mergenotes(

@@ -675,7 +675,8 @@ static int findsetreg(const Proto* p, int lastpc, int reg)
         LuauOpcode op = opcodeat(p, pc);
         uint32_t insn = (p->code[pc] & ~0xffu) | uint32_t(op);
 
-        int target = Luau::getJumpTarget(insn, uint32_t(pc));
+        // every path through a builtin's fast call writes the call's result
+        int target = Luau::isFastCall(op) ? -1 : Luau::getJumpTarget(insn, uint32_t(pc));
         if (target > pc && target <= lastpc && target > jumptarget)
             jumptarget = target;
 
@@ -727,6 +728,24 @@ static TString* getobjname(const Proto* p, int pc, int reg, LuwuNameKind* kind)
     uint32_t aux = setpc + 1 < p->sizecode ? p->code[setpc + 1] : 0;
     switch (opcodeat(p, setpc))
     {
+    case LOP_LOADNIL:
+    {
+        Luau::FoldedName folded = Luau::getFoldedName(insn);
+        if (folded.constant < 0)
+            return NULL;
+        *kind = folded.isUpvalue ? LUWU_NAME_UPVALUE : LUWU_NAME_LOCAL;
+        return stringconstant(p, uint32_t(folded.constant));
+    }
+    case LOP_CALL:
+    case LOP_CALLFB:
+    {
+        // the function was in the register that has the first result
+        if (reg != int(LUAU_INSN_A(insn)))
+            return NULL;
+        TString* function = getobjname(p, setpc, reg, kind);
+        *kind = LUWU_NAME_RESULT;
+        return function;
+    }
     case LOP_MOVE:
     {
         int source = LUAU_INSN_B(insn);
@@ -764,6 +783,29 @@ static TString* getobjname(const Proto* p, int pc, int reg, LuwuNameKind* kind)
     }
 }
 
+// The name of the value in register `reg` that the GETIMPORT at `pc` failed to index with `index`: the part of its path before
+// `index`. NULL when it can't be named.
+static TString* getimportname(const Proto* p, int pc, int reg, const TValue* index, LuwuNameKind* kind)
+{
+    uint32_t path = p->code[pc + 1];
+    int length = int(path >> 30);
+    if (reg != int(LUAU_INSN_A(p->code[pc])) || length < 2 || !ttisstring(index))
+        return NULL;
+
+    TString* root = stringconstant(p, (path >> 20) & 1023);
+    TString* first = stringconstant(p, (path >> 10) & 1023);
+    TString* second = length == 3 ? stringconstant(p, path & 1023) : NULL;
+
+    bool failedfirst = first == tsvalue(index);
+    bool failedsecond = second == tsvalue(index);
+    // in `a.b.b` either one could have failed
+    if (failedfirst == failedsecond)
+        return NULL;
+
+    *kind = failedfirst ? LUWU_NAME_GLOBAL : LUWU_NAME_FIELD;
+    return failedfirst ? root : first;
+}
+
 // Raises a NotIndexable or NotCallable error about `value`, named when it's a register of the running Luwu code
 static l_noret raisenamederror(lua_State* L, LuwuBuiltinClass variant, const TValue* value, const TValue* index)
 {
@@ -773,7 +815,12 @@ static l_noret raisenamederror(lua_State* L, LuwuBuiltinClass variant, const TVa
     if (isLua(ci) && value >= ci->base && value < ci->top)
     {
         const Proto* p = getluaproto(ci);
-        name = getobjname(p, instructionstart(p, currentpc(L, ci)), int(value - ci->base), &kind);
+        int pc = instructionstart(p, currentpc(L, ci));
+        int reg = int(value - ci->base);
+        if (index && opcodeat(p, pc) == LOP_GETIMPORT)
+            name = getimportname(p, pc, reg, index, &kind);
+        else
+            name = getobjname(p, pc, reg, &kind);
     }
 
     TValue fields[4];
@@ -1739,7 +1786,7 @@ int luaG_firstaddedlevel(lua_State* L, int level, const LuauObject* err)
     if (hassaveddeath(L, raising))
         return lua_stackdepth(L);
 
-    // the saved frames end with the function whose `try` raises the error, which is the caller of `Err.raise`
+    // the last saved frame is the function whose `try` raises the error: the caller of `Err.raise`
     if (luaR_raisedbytry(raising))
         return level + 2;
 
@@ -1896,7 +1943,7 @@ static bool sameframe(const TValue* a, const TValue* b)
     return ttisnil(a) || (gcvalue(a) == gcvalue(b) && a->extra[0] == b->extra[0]);
 }
 
-// Whether `traceback` has `line` as one of its lines, with or without notes
+// Whether `traceback` has `line` on a line. Notes don't count.
 static bool hasline(const TString* traceback, const char* line, size_t length)
 {
     const char* text = getstr(traceback);
