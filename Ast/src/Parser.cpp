@@ -4258,11 +4258,14 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         Location qualifierStart = name.location;
         AstExpr* qualifier = nameExpr(name);
 
+        unsigned int oldRecursionCount = recursionCounter;
         while (lexer.current().type == '.' && lexer.lookahead().type == Lexeme::Name)
         {
             Position opPosition = lexer.current().location.begin;
             nextLexeme();
             Name next = parseName(context);
+            // each name nests the qualifier one level deeper in the AST, as in parsePrimaryExpr
+            incrementRecursionCounter("expression");
 
             if (lexer.current().type == '.' && lexer.lookahead().type == Lexeme::Name)
                 qualifier =
@@ -4271,6 +4274,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (lexer.current().type != '.')
                 name = next;
         }
+        recursionCounter = oldRecursionCount;
 
         if (qualifierTraits().size == 0)
             report(
@@ -5961,6 +5965,7 @@ AstArray<AstClassTraitRef> Parser::parseClassTraitRefs(bool allowArgs, AstClassP
         else
             trait = parseNameExpr("trait name");
 
+        unsigned int oldRecursionCount = recursionCounter;
         // no class member starts with `.`, so one without a name after it is a path still being typed
         while (lexer.current().type == '.')
         {
@@ -5973,7 +5978,10 @@ AstArray<AstClassTraitRef> Parser::parseClassTraitRefs(bool allowArgs, AstClassP
             else
                 index = parseIndexName("trait name", opPosition);
             trait = allocator.alloc<AstExprIndexName>(Location(start, index.location), trait, index.name, index.location, opPosition, '.');
+            // each name nests the path one level deeper in the AST, as in parsePrimaryExpr
+            incrementRecursionCounter("expression");
         }
+        recursionCounter = oldRecursionCount;
 
         if (!allowArgs)
             functionStack.pop_back();
@@ -6721,6 +6729,7 @@ AstStat* Parser::reportOpenClass(const Location& openLocation, AstStat* stat)
 AstExpr* Parser::parseClassRefExpr()
 {
     AstExpr* expr = parseNameExpr("base class name");
+    unsigned int oldRecursionCount = recursionCounter;
     while (true)
     {
         Position opPosition = lexer.current().location.begin;
@@ -6738,8 +6747,13 @@ AstExpr* Parser::parseClassRefExpr()
             expr = allocator.alloc<AstExprIndexExpr>(Location(expr->location, lexer.previousLocation()), expr, key);
         }
         else
-            return expr;
+            break;
+
+        // each lookup nests the expression one level deeper in the AST, as in parsePrimaryExpr
+        incrementRecursionCounter("expression");
     }
+    recursionCounter = oldRecursionCount;
+    return expr;
 }
 
 // Luwu Declare Statements (rfcs/declare-statements.md): `class type Name ... end` (or `trait type`, `enum type`), a class's type with no
