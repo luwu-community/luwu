@@ -1458,6 +1458,80 @@ do end
     )"));
 }
 
+TEST_CASE_FIXTURE(NormalizeFixture, "deeply_nested_type_functions_do_not_overflow_the_stack")
+{
+    ScopedFastFlag _{FFlag::DebugLuauForceOldSolver, false};
+
+    // Recursing once per level would need more than an 8 MB stack.
+    constexpr int kDepth = 200'000;
+
+    const TypeFunction& refineFunc = getBuiltinTypeFunctions().refineFunc;
+
+    auto nestInTypeArguments = [&](TypeId ty)
+    {
+        for (int i = 0; i < kDepth; ++i)
+            ty = arena.addType(TypeFunctionInstanceType{refineFunc, {ty, getBuiltins()->truthyType}});
+        return ty;
+    };
+
+    auto nestInPackArguments = [&](TypeId ty)
+    {
+        for (int i = 0; i < kDepth; ++i)
+            ty = arena.addType(TypeFunctionInstanceType{refineFunc, {}, {arena.addTypePack({ty})}});
+        return ty;
+    };
+
+    auto isCacheable = [&](TypeId ty)
+    {
+        std::shared_ptr<const NormalizedType> norm = normalize(ty);
+        REQUIRE(norm);
+        return norm->isCacheable;
+    };
+
+    CHECK(isCacheable(nestInTypeArguments(getBuiltins()->stringType)));
+    CHECK(isCacheable(nestInPackArguments(getBuiltins()->stringType)));
+
+    TypeId blocked = arena.addType(BlockedType{});
+    CHECK(!isCacheable(nestInTypeArguments(blocked)));
+    CHECK(!isCacheable(nestInPackArguments(blocked)));
+}
+
+TEST_CASE_FIXTURE(NormalizeFixture, "a_type_function_with_an_unsolved_argument_is_not_cached")
+{
+    ScopedFastFlag _{FFlag::DebugLuauForceOldSolver, false};
+
+    const TypeFunction& refineFunc = getBuiltinTypeFunctions().refineFunc;
+    TypeId stringType = getBuiltins()->stringType;
+
+    auto isCacheable = [&](std::vector<TypeId> typeArguments, std::vector<TypePackId> packArguments)
+    {
+        TypeId ty = arena.addType(TypeFunctionInstanceType{refineFunc, std::move(typeArguments), std::move(packArguments)});
+        std::shared_ptr<const NormalizedType> norm = normalize(ty);
+        REQUIRE(norm);
+        return norm->isCacheable;
+    };
+
+    TypeId blocked = arena.addType(BlockedType{});
+    TypeId boundToBlocked = arena.addType(BoundType{blocked});
+    CHECK(!isCacheable({stringType, blocked}, {}));
+    CHECK(!isCacheable({blocked, stringType}, {}));
+    CHECK(!isCacheable({boundToBlocked}, {}));
+
+    TypePackId blockedTail = arena.addTypePack(TypePackVar{BlockedTypePack{}});
+    TypePackId variadicTail = arena.addTypePack(TypePackVar{VariadicTypePack{stringType}});
+    CHECK(!isCacheable({}, {arena.addTypePack({stringType, blocked})}));
+    CHECK(!isCacheable({}, {arena.addTypePack({stringType}, blockedTail)}));
+    CHECK(!isCacheable({stringType}, {arena.addTypePack({stringType}), blockedTail}));
+    CHECK(isCacheable({stringType}, {arena.addTypePack({stringType}, variadicTail)}));
+
+    // An argument can reduce to an unsolved type after its outer type function was accepted.
+    TypeId inner = arena.addType(TypeFunctionInstanceType{refineFunc, {stringType, getBuiltins()->truthyType}});
+    TypeId outer = arena.addType(TypeFunctionInstanceType{refineFunc, {inner, getBuiltins()->truthyType}});
+    CHECK(isCacheable({outer}, {}));
+    emplaceType<BoundType>(asMutable(inner), blocked);
+    CHECK(!isCacheable({outer}, {}));
+}
+
 #if 0
 TEST_CASE_FIXTURE(BuiltinsFixture, "fuzz_union_type_pack_cycle")
 {

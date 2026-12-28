@@ -903,62 +903,41 @@ Normalizer::Normalizer(
 {
 }
 
-static bool isCacheable(TypeId ty, Set<TypeId>& seen);
-
-static bool isCacheable(TypePackId tp, Set<TypeId>& seen)
-{
-    tp = follow(tp);
-
-    auto it = begin(tp);
-    auto endIt = end(tp);
-    for (; it != endIt; ++it)
-    {
-        if (!isCacheable(*it, seen))
-            return false;
-    }
-
-    if (auto tail = it.tail())
-    {
-        if (get<FreeTypePack>(*tail) || get<BlockedTypePack>(*tail) || get<TypeFunctionInstanceTypePack>(*tail))
-            return false;
-    }
-
-    return true;
-}
-
-static bool isCacheable(TypeId ty, Set<TypeId>& seen)
-{
-    if (seen.contains(ty))
-        return true;
-    seen.insert(ty);
-
-    ty = follow(ty);
-
-    if (get<FreeType>(ty) || get<BlockedType>(ty) || get<PendingExpansionType>(ty))
-        return false;
-
-    if (auto tfi = get<TypeFunctionInstanceType>(ty))
-    {
-        for (TypeId t : tfi->typeArguments)
-        {
-            if (!isCacheable(t, seen))
-                return false;
-        }
-
-        for (TypePackId tp : tfi->packArguments)
-        {
-            if (!isCacheable(tp, seen))
-                return false;
-        }
-    }
-
-    return true;
-}
-
+// Luwu: this visits a type function's arguments in a loop. Refining a value many times nests one type function per
+// refinement. Upstream recurses into the arguments and overflows the native stack when the nesting is deep enough.
 static bool isCacheable(TypeId ty)
 {
     Set<TypeId> seen{nullptr};
-    return isCacheable(ty, seen);
+    std::vector<TypeId> toCheck{ty};
+
+    while (!toCheck.empty())
+    {
+        TypeId current = follow(toCheck.back());
+        toCheck.pop_back();
+
+        if (!seen.insert(current))
+            continue;
+
+        if (get<FreeType>(current) || get<BlockedType>(current) || get<PendingExpansionType>(current))
+            return false;
+
+        auto tfi = get<TypeFunctionInstanceType>(current);
+        if (!tfi)
+            continue;
+
+        toCheck.insert(toCheck.end(), tfi->typeArguments.begin(), tfi->typeArguments.end());
+
+        for (TypePackId tp : tfi->packArguments)
+        {
+            auto [head, tail] = flatten(tp);
+            if (tail && (get<FreeTypePack>(*tail) || get<BlockedTypePack>(*tail) || get<TypeFunctionInstanceTypePack>(*tail)))
+                return false;
+
+            toCheck.insert(toCheck.end(), head.begin(), head.end());
+        }
+    }
+
+    return true;
 }
 
 std::shared_ptr<const NormalizedType> Normalizer::normalize(TypeId ty)
