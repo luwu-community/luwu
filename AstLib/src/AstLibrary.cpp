@@ -4414,10 +4414,10 @@ private:
     }
 };
 
-// Moves the objects of a tree onto a new parse. The walk goes through the two trees together, so the new parse bounds its
-// work. It checks that every object has a match and fills the new parse's tables, which nothing reads yet. It only queues
-// its writes to the tree, and `commit` makes them without allocating. An update that raises, a memory error included,
-// leaves the tree as it was. It never runs the host's interrupt, which could change the tree during the walk.
+// Moves the objects of a tree onto a new parse. The new parse bounds the work of the walk through both trees. The walk
+// checks that every object has a match and fills tables for the new parse that nothing reads yet. Writes to the tree are
+// queued for `commit`. `commit` makes them without allocating. An update that raises an error leaves the tree as it was,
+// running out of memory included. The host's interrupt never runs here because it could change the tree during the walk.
 struct Rebinder
 {
     lua_State* L;
@@ -4517,8 +4517,8 @@ struct Rebinder
         return result;
     }
 
-    // `old`'s comments become `fresh`'s, which the new parse attached. They go into the identity table, so a query gives
-    // these objects, with their owner.
+    // Gives `old` the comments the new parse attached to `fresh`. A query finds these objects and their owner through
+    // the identity table.
     void comments(LuauObject* old, LuauObject* fresh)
     {
         const TValue* attached = member(fresh, kCommentsSlot);

@@ -102,8 +102,8 @@ do
     assert(args:at(2):location().line == 4)
 end
 
--- an allocation that fails while nodes or a list are built, or inside `update`, leaves none of them half built
--- and a document that still works
+-- A failed allocation while nodes or a list are built leaves none of them half built. One inside `update` leaves a
+-- document that still works.
 do
     const code = [=[
 -- above
@@ -177,7 +177,7 @@ type T = { a: number }
     end
 end
 
--- after `update`, a query gives each attached comment the object its node holds, with its owner
+-- after `update`, a query gives the comment objects that nodes hold, and each has its owner
 do
     const doc = ast.parse("-- above\nlocal x = 1 -- after\n"):expect("parses")
     doc
