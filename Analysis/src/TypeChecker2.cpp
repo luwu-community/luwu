@@ -3067,10 +3067,8 @@ void TypeChecker2::checkTraitOverrides(AstStatClass* stat, const AstClassMemberI
     std::vector<Declared> declared;
     for (const AstClassMember& member : stat->members)
     {
-        if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && !prop->expectLocation && !prop->qualifiedTrait)
-            declared.push_back({prop->name.value, prop->nameLocation, /* isField */ true});
-        else if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && !method->expectLocation && !method->qualifiedTrait)
-            declared.push_back({method->functionName.value, method->nameLocation, /* isField */ false});
+        if (!member.modifiers().expectLocation && !member.modifiers().qualifiedTrait)
+            declared.push_back({member.name().value, member.nameLocation(), /* isField */ member.get_if<AstClassProperty>() != nullptr});
     }
 
     if (stat->primaryConstructor)

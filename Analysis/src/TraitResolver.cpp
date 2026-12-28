@@ -41,13 +41,8 @@ static bool definesOwnMember(const AstStatClass* trait, const std::string& name)
 {
     for (const AstClassMember& member : trait->members)
     {
-        const AstClassProperty* prop = member.get_if<AstClassProperty>();
-        const AstClassMethod* method = member.get_if<AstClassMethod>();
-        bool expected = prop ? prop->expectLocation.has_value() : method->expectLocation.has_value();
-        const char* memberName = prop ? prop->name.value : method->functionName.value;
-        Placement placement = prop ? prop->placement : method->placement;
-
-        if (!expected && name == memberName && placement.isPlacedOn(PlacementWord::Own))
+        const AstClassMemberModifiers& modifiers = member.modifiers();
+        if (!modifiers.expectLocation && name == member.name().value && modifiers.placement.isPlacedOn(PlacementWord::Own))
             return true;
     }
 
@@ -625,11 +620,9 @@ void TraitResolver::checkScopedExpectations(const ScopePtr& scope, AstStatClass*
             qualified.emplace();
             for (const AstClassMember& member : cls->members)
             {
-                const AstClassMethod* method = member.get_if<AstClassMethod>();
-                const AstClassProperty* prop = member.get_if<AstClassProperty>();
-                const char* memberName = method ? method->functionName.value : prop->name.value;
-                bool isScoped = method ? method->scopedLocation.has_value() : prop->scopedLocation.has_value();
-                AstExpr* qualifiedTrait = method ? method->qualifiedTrait : prop->qualifiedTrait;
+                const char* memberName = member.name().value;
+                bool isScoped = member.modifiers().scopedLocation.has_value();
+                AstExpr* qualifiedTrait = member.modifiers().qualifiedTrait;
 
                 // a class's `scoped` member is a syntax error that names the qualified spelling, so it isn't reported again
                 if (isScoped)

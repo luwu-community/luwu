@@ -1369,14 +1369,40 @@ bool isValueMetamethod(const AstClassMethod& method, bool inTrait)
     return !inTrait || values == PlacementWord::Own;
 }
 
-// The name and location of the name of `member`
-static std::pair<const char*, Location> classMemberName(const AstClassMember& member)
+const AstClassMemberModifiers& AstClassMember::modifiers() const
 {
-    if (const AstClassProperty* prop = member.get_if<AstClassProperty>())
-        return {prop->name.value, prop->nameLocation};
+    auto asModifiers = [](const auto& member) -> const AstClassMemberModifiers*
+    {
+        return &member;
+    };
+    return *Luau::visit(asModifiers, *this);
+}
 
-    const AstClassMethod* method = member.get_if<AstClassMethod>();
-    return {method->functionName.value, method->nameLocation};
+AstName AstClassMember::name() const
+{
+    // each kind is named here, and a new one that isn't fails to build
+    return Luau::visit(
+        overloaded{
+            [](const AstClassProperty& prop)
+            {
+                return prop.name;
+            },
+            [](const AstClassMethod& method)
+            {
+                return method.functionName;
+            },
+        },
+        *this
+    );
+}
+
+const Location& AstClassMember::nameLocation() const
+{
+    auto location = [](const auto& member)
+    {
+        return &member.nameLocation;
+    };
+    return *Luau::visit(location, *this);
 }
 
 AstClassMemberIndex::AstClassMemberIndex(const AstStatClass& cls)
@@ -1388,7 +1414,7 @@ AstClassMemberIndex::AstClassMemberIndex(const AstStatClass& cls)
     {
         const AstClassProperty* prop = member.get_if<AstClassProperty>();
         const AstClassMethod* method = member.get_if<AstClassMethod>();
-        bool expected = prop ? prop->expectLocation.has_value() : method->expectLocation.has_value();
+        bool expected = member.modifiers().expectLocation.has_value();
 
         if (method && method->functionName == "__init")
         {
@@ -1398,11 +1424,10 @@ AstClassMemberIndex::AstClassMemberIndex(const AstStatClass& cls)
         else if (method && method->functionName == "__create" && !expected)
             definesCreate = true;
 
-        bool qualified = prop ? prop->qualifiedTrait != nullptr : method->qualifiedTrait != nullptr;
-        if (qualified)
+        if (member.modifiers().qualifiedTrait)
             continue;
 
-        Entry& entry = entries[classMemberName(member).first];
+        Entry& entry = entries[member.name().value];
         if (!entry.member)
             entry.member = &member;
         if (!entry.provided && !expected)
@@ -1436,7 +1461,7 @@ std::optional<Location> AstClassMemberIndex::location(std::string_view name) con
 {
     const Entry* entry = find(name);
     if (entry && entry->member)
-        return classMemberName(*entry->member).second;
+        return entry->member->nameLocation();
 
     if (primaryConstructor && name == "__init")
         return primaryConstructor->argLocation;
@@ -1451,7 +1476,7 @@ std::optional<Location> AstClassMemberIndex::providedLocation(std::string_view n
 {
     const Entry* entry = find(name);
     if (entry && entry->provided)
-        return classMemberName(*entry->provided).second;
+        return entry->provided->nameLocation();
 
     return std::nullopt;
 }

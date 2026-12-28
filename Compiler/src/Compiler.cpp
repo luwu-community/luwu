@@ -5555,13 +5555,9 @@ struct Compiler
     {
         for (const AstClassMember& member : trait->members)
         {
-            const AstClassProperty* prop = member.get_if<AstClassProperty>();
-            const AstClassMethod* method = member.get_if<AstClassMethod>();
-            Placement placement = prop ? prop->placement : method->placement;
-            AstClassExpectTarget target = prop ? prop->expectTarget : method->expectTarget;
-
-            bool ownExpectation = target == AstClassExpectTarget::Trait && placement == kOwnPlacement;
-            if (placement.isPlacedOn(PlacementWord::Traits) || ownExpectation)
+            const AstClassMemberModifiers& modifiers = member.modifiers();
+            bool ownExpectation = modifiers.expectTarget == AstClassExpectTarget::Trait && modifiers.placement == kOwnPlacement;
+            if (modifiers.placement.isPlacedOn(PlacementWord::Traits) || ownExpectation)
                 return true;
         }
 
@@ -6177,7 +6173,7 @@ struct Compiler
             {
                 const AstClassMethod* method = member.get_if<AstClassMethod>();
                 const AstClassProperty* prop = member.get_if<AstClassProperty>();
-                AstExpr* trait = method ? method->qualifiedTrait : prop->qualifiedTrait;
+                AstExpr* trait = member.modifiers().qualifiedTrait;
                 if (!trait)
                     continue;
 
@@ -6219,9 +6215,8 @@ struct Compiler
 
                 compileExprTemp(trait, uint8_t(qualifiedRegs + 1));
 
-                AstName name = method ? method->functionName : prop->name;
-                int nameCid = bytecode.addConstantString(sref(name));
-                checkConstant(nameCid, method ? method->nameLocation : prop->nameLocation);
+                int nameCid = bytecode.addConstantString(sref(member.name()));
+                checkConstant(nameCid, member.nameLocation());
 
                 if (form != LBC_NEWCLASSMEMBER_QUALIFIEDFIELD && form != LBC_NEWCLASSMEMBER_QUALIFIED && !decl->isTrait)
                     staticFieldValues.push_back({prop, nameCid, trait});

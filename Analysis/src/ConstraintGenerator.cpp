@@ -173,11 +173,10 @@ static void recordTraitMemberReaders(const AstStatClass* trait, ExternType::Trai
     for (const AstClassMember& member : trait->members)
     {
         const AstClassMethod* method = member.get_if<AstClassMethod>();
-        const AstClassProperty* prop = member.get_if<AstClassProperty>();
         if (method && belongsToTraitAlone(method->functionName.value))
             continue;
 
-        Placement placement = method ? method->placement : prop->placement;
+        Placement placement = member.modifiers().placement;
         bool takesSelf = method && hasSelfParameter(*method->function);
         info.needsObject |= needsOtherThan(placement, takesSelf, classesAndObjects, PlacementWord::Classes);
         info.notOnTraitValues |= needsOtherThan(placement, takesSelf, classesAndObjects | PlacementWord::Traits, PlacementWord::Traits);
@@ -1716,37 +1715,34 @@ void ConstraintGenerator::prototypeClass(
         std::set<Name> inheritedNames;
         for (const AstClassMember& member : classDecl->members)
         {
-            const AstClassProperty* field = member.get_if<AstClassProperty>();
-            const AstClassMethod* method = member.get_if<AstClassMethod>();
-            if (method && !method->qualifiedTrait && !method->scopedLocation && method->placement.isPlacedOn(PlacementWord::Classes))
-                onClassValues.insert(method->functionName.value);
+            const AstClassMemberModifiers& modifiers = member.modifiers();
+            if (modifiers.qualifiedTrait || modifiers.scopedLocation)
+                continue;
 
-            Placement placement = field ? field->placement : method->placement;
-            bool separate = field ? field->qualifiedTrait || field->scopedLocation : method->qualifiedTrait || method->scopedLocation;
-            if (!separate && !placement.isTraitAlone())
-                inheritedNames.insert(field ? field->name.value : method->functionName.value);
+            if (member.get_if<AstClassMethod>() && modifiers.placement.isPlacedOn(PlacementWord::Classes))
+                onClassValues.insert(member.name().value);
+            if (!modifiers.placement.isTraitAlone())
+                inheritedNames.insert(member.name().value);
         }
 
         for (const AstClassMember& member : classDecl->members)
         {
             const AstClassProperty* written = member.get_if<AstClassProperty>();
-            const AstClassMethod* writtenMethod = member.get_if<AstClassMethod>();
-            if ((written && written->qualifierLocation) || (writtenMethod && writtenMethod->qualifierLocation))
-                info.hasAccessSpecifiers = true;
+            const AstClassMemberModifiers& modifiers = member.modifiers();
+            info.hasAccessSpecifiers |= modifiers.qualifierLocation.has_value();
 
-            AstName memberName = written ? written->name : writtenMethod->functionName;
-            Placement placement = written ? written->placement : writtenMethod->placement;
-            bool qualified = written ? written->qualifiedTrait != nullptr : writtenMethod->qualifiedTrait != nullptr;
+            AstName memberName = member.name();
+            Placement placement = modifiers.placement;
+            bool qualified = modifiers.qualifiedTrait != nullptr;
             if (!qualified && placement.isTraitAlone() && !inheritedNames.count(memberName.value))
                 info.traitOnly.insert(memberName.value);
             else if (!qualified && placement.isPlacedOn(PlacementWord::Objects) && !placement.isPlacedOn(PlacementWord::Classes) && !onClassValues.count(memberName.value))
                 info.notOnClassValues.insert(memberName.value);
 
-            bool expected = written ? written->expectLocation.has_value() : writtenMethod->expectLocation.has_value();
-            if (expected && placement.isPlacedOn(PlacementWord::Traits))
+            if (modifiers.expectLocation && placement.isPlacedOn(PlacementWord::Traits))
                 info.forTraitsExpectations.insert(memberName.value);
 
-            AstClassExpectTarget target = written ? written->expectTarget : writtenMethod->expectTarget;
+            AstClassExpectTarget target = modifiers.expectTarget;
             if (target != AstClassExpectTarget::Any)
                 info.expectTargets[memberName.value] = target == AstClassExpectTarget::Class ? ExternType::TraitInfo::Provider::Class
                                                                                                : ExternType::TraitInfo::Provider::Trait;

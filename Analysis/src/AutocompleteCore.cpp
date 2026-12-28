@@ -2290,9 +2290,7 @@ static bool usesAccessSpecifiers(const AstStatClass* classStat)
 
     for (const auto& member : classStat->members)
     {
-        if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && method->qualifierLocation)
-            return true;
-        if (const AstClassProperty* field = member.get_if<AstClassProperty>(); field && field->qualifierLocation)
+        if (member.modifiers().qualifierLocation)
             return true;
     }
 

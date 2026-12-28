@@ -1424,10 +1424,47 @@ enum class AstClassExpectTarget
 template<>
 std::optional<AstClassMemberVisibility> fromString<AstClassMemberVisibility>(std::string_view s);
 
-struct AstClassProperty
+// Luwu Classes (rfcs/classes): the modifiers a class's or trait's fields and functions both take. What only one of them takes,
+// like a field's `const`, is on its own struct.
+struct AstClassMemberModifiers
 {
+    // Location of `public` or `private`; nullopt when neither is written.
     std::optional<Location> qualifierLocation = std::nullopt;
     AstClassMemberVisibility visibility = AstClassMemberVisibility::Public;
+    // Luwu Traits (rfcs/classes/traits.md): location of `expect` in a trait's `expect name: T` or `expect function name(self)`,
+    // a member every implementing class must declare itself. An expected function's `function` is a signature with an empty
+    // body. nullopt for a provided member, and always in a class.
+    std::optional<Location> expectLocation = std::nullopt;
+    // Luwu Traits (rfcs/classes/traits.md): who may provide an expected member, and the `class to implement` or
+    // `trait to implement` phrase that says so
+    AstClassExpectTarget expectTarget = AstClassExpectTarget::Any;
+    std::optional<Location> expectTargetLocation = std::nullopt;
+    // Luwu Traits (rfcs/classes/traits.md): location of `scoped` in a trait's `scoped species = value` or `scoped function
+    // name`. A scoped member is in the trait's slot of each implementing class, and only `obj:Trait.name` and
+    // `Class:Trait.name` reach it. Its placement says where a field is: on each object by default, or on the class when
+    // `shared` or `static`.
+    std::optional<Location> scopedLocation = std::nullopt;
+    // Luwu Traits (rfcs/classes/traits.md): who reads the member, whether or not a modifier says so
+    Placement placement;
+    // Luwu Traits (rfcs/classes/traits.md): the `shared`, `static` or `own` it's written with. `None` for no modifier and for
+    // an `inherit(...)` pattern.
+    PlacementKeyword placementKeyword = PlacementKeyword::None;
+    // Luwu Traits (rfcs/classes/traits.md): the placement written as `inherit(...)`, or nullptr
+    AstClassInheritPattern* inheritPattern = nullptr;
+    // Luwu Traits (rfcs/classes/traits.md): the keyword's or the pattern's location; nullopt without a placement modifier
+    std::optional<Location> placementLocation = std::nullopt;
+    // Luwu Traits (rfcs/classes/traits.md): location of `final` in a trait's `final function`, which no implementing class may
+    // define itself, or `final name = value`: a const field only the trait sets, from its default; not even an implementing
+    // class's `__init` can write it. nullopt in a class.
+    std::optional<Location> finalLocation = std::nullopt;
+    // Luwu Traits (rfcs/classes/traits.md): the trait in a class's `Animal.species = value`, which gives that trait's scoped
+    // field `species` its value for the class, or in `function Json.name`, an implementation of that trait's `name`. Neither
+    // is a member of the class. nullptr otherwise.
+    AstExpr* qualifiedTrait = nullptr;
+};
+
+struct AstClassProperty : AstClassMemberModifiers
+{
     AstName name;
     Location nameLocation;
     std::optional<Location> typeColonLocation = std::nullopt;
@@ -1443,74 +1480,30 @@ struct AstClassProperty
     // Attributes written above the field, e.g. `@deprecated`. A method's attributes live on its
     // AstExprFunction instead, since that is where a function's attributes already are.
     AstArray<AstAttr*> attributes{nullptr, 0};
-    // Luwu Traits (rfcs/classes/traits.md): location of `expect` in a trait's `expect name: T`, a field every implementing
-    // class must declare itself. nullopt for a provided field, and always in a class.
-    std::optional<Location> expectLocation = std::nullopt;
-    // Luwu Traits (rfcs/classes/traits.md): location of `final` in a trait's `final name = value`: a const field only the
-    // trait sets, from its default; not even an implementing class's `__init` can write it. nullopt in a class.
-    std::optional<Location> finalLocation = std::nullopt;
-    // Luwu Traits (rfcs/classes/traits.md): who may provide an expected field, and the `class to implement` or
-    // `trait to implement` phrase that says so
-    AstClassExpectTarget expectTarget = AstClassExpectTarget::Any;
-    std::optional<Location> expectTargetLocation = std::nullopt;
-    // Luwu Traits (rfcs/classes/traits.md): who reads the member, whether or not a modifier says so
-    Placement placement;
-    // Luwu Traits (rfcs/classes/traits.md): the `shared`, `static` or `own` it's written with. `None` for no modifier and for
-    // an `inherit(...)` pattern.
-    PlacementKeyword placementKeyword = PlacementKeyword::None;
-    // Luwu Traits (rfcs/classes/traits.md): the placement written as `inherit(...)`, or nullptr
-    AstClassInheritPattern* inheritPattern = nullptr;
-    // Luwu Traits (rfcs/classes/traits.md): the keyword's or the pattern's location; nullopt without a placement modifier
-    std::optional<Location> placementLocation = std::nullopt;
-    // Luwu Traits (rfcs/classes/traits.md): location of `scoped` in a trait's `scoped species = value`. A scoped field is
-    // in the trait's slot of each implementing class, and only `obj:Trait.name` and `Class:Trait.name` reach it. Its
-    // placement says where: on each object by default, or on the class when `shared` or `static`.
-    std::optional<Location> scopedLocation = std::nullopt;
-    // Luwu Traits (rfcs/classes/traits.md): the trait in a class's `Animal.species = value`, which gives that trait's scoped
-    // field `species` its value for the class. nullptr otherwise.
-    AstExpr* qualifiedTrait = nullptr;
 };
 
-struct AstClassMethod
+struct AstClassMethod : AstClassMemberModifiers
 {
-    std::optional<Location> qualifierLocation;
-    AstClassMemberVisibility visibility = AstClassMemberVisibility::Public;
     Location keywordLocation;
     AstName functionName;
     Location nameLocation;
-    AstExprFunction* function;
+    AstExprFunction* function = nullptr;
     bool hasSemicolon = false;
-    // Luwu Traits (rfcs/classes/traits.md): location of `expect` in a trait's `expect function name(self)`, a function every
-    // implementing class must define. Its `function` is a signature with an empty body. nullopt in a class.
-    std::optional<Location> expectLocation = std::nullopt;
     // Luwu Traits (rfcs/classes/traits.md): `expect function name?(self)`, an expected function a class may leave out; reading
     // it on such a class gives nil. Only set together with expectLocation.
     bool isOptional = false;
-    // Luwu Traits (rfcs/classes/traits.md): location of `final` in a trait's `final function`, which no implementing class may
-    // define itself. nullopt in a class.
-    std::optional<Location> finalLocation = std::nullopt;
-    // Luwu Traits (rfcs/classes/traits.md): who may provide an expected function, and the `class to implement` or
-    // `trait to implement` phrase that says so
-    AstClassExpectTarget expectTarget = AstClassExpectTarget::Any;
-    std::optional<Location> expectTargetLocation = std::nullopt;
-    // Luwu Traits (rfcs/classes/traits.md): who reads the member, whether or not a modifier says so
-    Placement placement;
-    // Luwu Traits (rfcs/classes/traits.md): the `shared`, `static` or `own` it's written with. `None` for no modifier and for
-    // an `inherit(...)` pattern.
-    PlacementKeyword placementKeyword = PlacementKeyword::None;
-    // Luwu Traits (rfcs/classes/traits.md): the placement written as `inherit(...)`, or nullptr
-    AstClassInheritPattern* inheritPattern = nullptr;
-    // Luwu Traits (rfcs/classes/traits.md): the keyword's or the pattern's location; nullopt without a placement modifier
-    std::optional<Location> placementLocation = std::nullopt;
-    // Luwu Traits (rfcs/classes/traits.md): location of `scoped` in a trait's `scoped function name`. A scoped function
-    // isn't a member of implementing classes: `obj:Trait:name()` and `Class:Trait.name()` reach it.
-    std::optional<Location> scopedLocation = std::nullopt;
-    // Luwu Traits (rfcs/classes/traits.md): the trait in a class's `function Json.name`, a qualified implementation of that
-    // trait's member `name`. It isn't a member of the class. nullptr otherwise.
-    AstExpr* qualifiedTrait = nullptr;
 };
 
-using AstClassMember = Variant<AstClassProperty, AstClassMethod>;
+// Luwu Classes (rfcs/classes): a field or a function in a class's or trait's body
+class AstClassMember : public Variant<AstClassProperty, AstClassMethod>
+{
+public:
+    using Variant::Variant;
+
+    const AstClassMemberModifiers& modifiers() const;
+    AstName name() const;
+    const Location& nameLocation() const;
+};
 
 // Luwu Traits (rfcs/classes/traits.md): where a function lives when it's written without a placement modifier: a name the
 // language gives a meaning has its own placement (ClassMemberNames.h), a method (`self`) is shared, and any other function,

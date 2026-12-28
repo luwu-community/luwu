@@ -4058,6 +4058,25 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             return inheritPattern ? classInheritPatternText(*inheritPattern) : toString(placementKeyword);
         };
 
+        // The modifiers of the member, once its kind says which readers it has without a placement modifier
+        auto memberModifiers = [&](Placement readers, AstExpr* qualifiedTrait)
+        {
+            return AstClassMemberModifiers{
+                qualifierLocation,
+                visibility,
+                expectLocation,
+                expectTarget,
+                expectTargetLocation,
+                scopedLocation,
+                readers,
+                placementKeyword,
+                inheritPattern,
+                placementLocation,
+                finalLocation,
+                qualifiedTrait,
+            };
+        };
+
         // `private local x`
         auto localFollows = [&]()
         {
@@ -4178,8 +4197,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 }
 
                 Location phrase(location, end);
-                const char* text = target == AstClassExpectTarget::Class ? "class to implement" : "trait to implement";
-                written.push_back({WrittenClassModifier::Target, text, phrase});
+                written.push_back({WrittenClassModifier::Target, classExpectTargetText(target), phrase});
 
                 if (!expectTargetLocation)
                 {
@@ -4725,8 +4743,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 LUAU_ASSERT((bool)propType == (bool)typeColonLocation || (declared && equalsLocation && !typeColonLocation));
                 declarations.push_back(
                     AstClassProperty{
-                        qualifierLocation,
-                        visibility,
+                        memberModifiers(fieldPlacement, qualifiedTrait),
                         propName->name,
                         propName->location,
                         typeColonLocation,
@@ -4737,16 +4754,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                         equalsLocation,
                         defaultValue,
                         attributes,
-                        expectLocation,
-                        finalLocation,
-                        expectTarget,
-                        expectTargetLocation,
-                        fieldPlacement,
-                        placementKeyword,
-                        inheritPattern,
-                        placementLocation,
-                        scopedLocation,
-                        qualifiedTrait,
                     }
                 );
             }
@@ -5093,24 +5100,13 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
                 declarations.push_back(
                     AstClassMethod{
-                        qualifierLocation,
-                        visibility,
+                        memberModifiers(functionPlacement, qualifiedTrait),
                         matchFunction.location,
                         name.name,
                         name.location,
                         body,
                         hasSemicolon,
-                        expectLocation,
                         isOptional,
-                        finalLocation,
-                        expectTarget,
-                        expectTargetLocation,
-                        functionPlacement,
-                        placementKeyword,
-                        inheritPattern,
-                        placementLocation,
-                        scopedLocation,
-                        qualifiedTrait,
                     }
                 );
             }
