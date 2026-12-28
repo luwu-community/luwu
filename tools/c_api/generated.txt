@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon a1ab00ce8692124a5a542073c30c1b14a124a3a02a60f92a602ada5dfade3d75
+c_api.luwon b7b95af398221c5885987734a0dc297b50cc7a7f4b2f25202578d83365fde540
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -318,7 +318,10 @@ LUA_API const char* lua_getclasstypeof(lua_State* L, int idx);
 LUA_API int lua_classof(lua_State* L, int idx);
 LUA_API int lua_classis(lua_State* L, int idx, int classidx);
 LUA_API int lua_getpositionalcount(lua_State* L, int idx);
-LUA_API int lua_getpositionalslot(lua_State* L, int idx, int position);
+LUA_API int lua_getpositionalname(lua_State* L, int idx, int position);
+LUA_API int lua_getposition(lua_State* L, int idx, int position);
+LUA_API int lua_getconstructorcount(lua_State* L, int idx);
+LUA_API int lua_getconstructorname(lua_State* L, int idx, int param);
 LUA_API void lua_setclassopaque(lua_State* L, int idx);
 LUA_API void lua_pushsome(lua_State* L, int idx);
 LUA_API void lua_pushresultok(lua_State* L, int idx);
@@ -343,6 +346,7 @@ typedef struct lua_ClassMember
 {
 const char* name;
 int flags;
+int position;
 } lua_ClassMember;
 #define LUA_CLASSMEMBER_FIELD 0
 #define LUA_CLASSMEMBER_METHOD (1 << 0)
@@ -358,6 +362,7 @@ int flags;
 #define LUA_CLASSMEMBER_CLASSES (1 << 10)
 #define LUA_CLASSMEMBER_OBJECTS (1 << 11)
 #define LUA_CLASSMEMBER_TRAITS (1 << 12)
+#define LUA_CLASSMEMBER_POSITIONAL (1 << 13)
 #define LUA_CLASSMEMBER_STATIC (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES)
 #define LUA_CLASSMEMBER_SHARED (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES | LUA_CLASSMEMBER_OBJECTS)
 LUA_API void lua_newclass(lua_State* L, const char* namespacename, const char* name, const lua_ClassMember* members, int count, size_t nativesize);
