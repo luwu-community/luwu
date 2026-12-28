@@ -480,21 +480,25 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
         numnotes = luaG_savepassedtries(L1, L1->ci, NULL, NULL, L1->top - 1, notes);
 
     lua_Debug ar;
-    for (int i = level; lua_getinfo(L1, i, "sln", &ar); ++i)
+    StackFrame frame;
+    for (bool found = luaG_getframe(L1, level, &frame); found; found = luaG_callerframe(L1, &frame), level++)
     {
         // Luwu try expressions: the frames of the first raise replace the ones that raise the error again
-        const LuauObject* again = err ? NULL : luaG_errraisedagain(L1, L1->ci - i);
+        const LuauObject* again = err ? NULL : luaG_errraisedagain(L1, frame.ci);
         if (again)
         {
             err = again;
-            numnotes = luaG_savelivenotes(L1, L1->ci - i, i, err, notes);
-            int start = luaG_firstaddedlevel(L1, i, err);
+            numnotes = luaG_savelivenotes(L1, frame.ci, level, err, notes);
+            int start = luaG_firstaddedlevel(L1, level, err);
             luaL_addlstring(&buf, saved, luaG_firstraisetrace(err, notes, numnotes, start, saved, sizeof(saved), 0));
             // the frames after the saved ones are still on the stack
-            i = start - 1;
+            for (; level < start - 1; level++)
+                luaG_callerframe(L1, &frame);
 
             continue;
         }
+
+        luaG_getframeinfo(L1, &frame, "slnt", &ar);
 
         if (strcmp(ar.what, "C") == 0)
             continue;
@@ -520,8 +524,11 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
             luaL_addstring(&buf, ar.name);
         }
 
-        luaL_addlstring(&buf, saved, luaG_appendnotes(saved, sizeof(saved), 0, notes, numnotes, i));
+        luaL_addlstring(&buf, saved, luaG_appendnotes(saved, sizeof(saved), 0, notes, numnotes, level));
         luaL_addchar(&buf, '\n');
+
+        if (ar.istailcall)
+            luaL_addstring(&buf, "(...tail calls...)\n");
     }
 
     luaL_pushresult(&buf);

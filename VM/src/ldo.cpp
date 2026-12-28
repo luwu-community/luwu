@@ -645,7 +645,7 @@ static void makerescued(lua_State* L, void* ud)
 
     TValue notes[LUWU_MAXTRYNOTES];
     int numnotes = luaG_savepassedtries(L, L->ci, ci, NULL, &error, notes);
-    LuauObject* err = luaR_newcaughterr(L, &error, int(L->ci - ci) + 1, notes, numnotes, LUWU_CATCHER_RESCUE);
+    LuauObject* err = luaR_newcaughterr(L, &error, luaG_levelsdownto(L, ci, -1), notes, numnotes, LUWU_CATCHER_RESCUE);
     LUAU_ASSERT(err); // debug.rescue is only there with the result library
     setobjectvalue(L, L->top - 1, err);
 
@@ -667,7 +667,7 @@ static void remembercaught(lua_State* L, void* ud)
     bool raisedagain = luaR_firsterr(L, L->ci, &error) != NULL;
     TValue notes[LUWU_MAXTRYNOTES];
     int numnotes = luaG_savepassedtries(L, L->ci, ci, NULL, &error, notes);
-    int levels = ci ? int(L->ci - ci) + 1 : lua_stackdepth(L);
+    int levels = ci ? luaG_levelsdownto(L, ci, -1) : lua_stackdepth(L);
     luaR_newcaughterr(L, &error, levels, notes, numnotes, ci ? luaE_catcher(ci) : LUWU_CATCHER_RESUME);
     if (!ci)
         L->deathtrace = raisedagain ? LUWU_DEATHTRACE_AGAIN : LUWU_DEATHTRACE_FIRST;
@@ -1163,7 +1163,7 @@ static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, c
     {
         TValue notes[LUWU_MAXTRYNOTES];
         int numnotes = luaG_savepassedtries(L, L->ci, ci, &range, &error, notes);
-        err = luaR_newcaughterr(L, &error, int(L->ci - ci) + 1, notes, numnotes, LUWU_CATCHER_NONE);
+        err = luaR_newcaughterr(L, &error, luaG_levelsdownto(L, ci, int(range.handlerpc)), notes, numnotes, LUWU_CATCHER_NONE);
     }
 
     // the `Err` keeps what the error's object doesn't have

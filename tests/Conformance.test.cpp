@@ -5859,6 +5859,87 @@ TEST_CASE("CallStackInlining")
     jitInliner = wasJitInliner;
 }
 
+TEST_CASE("CompilerInliningTryOrigin")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuBundles, true},
+    };
+
+    bool wasCodegen = codegen;
+    SUBCASE("Interpreted")
+    {
+        codegen = false;
+    }
+    SUBCASE("Native")
+    {
+        codegen = true;
+    }
+
+    luwu_CompileOptions copts = defaultOptions();
+    copts.optimizationLevel = 2;
+    runConformance("try_origin.luwu", setcatchbugs, nullptr, nullptr, &copts);
+
+    codegen = wasCodegen;
+}
+
+static bool optimizedCallStack = false;
+
+TEST_CASE("CompilerInliningCallStack")
+{
+    for (int level : {1, 2})
+    {
+        for (int debugLevel : {1, 2})
+        {
+            CAPTURE(level);
+            CAPTURE(debugLevel);
+            luwu_CompileOptions copts = defaultOptions();
+            copts.optimizationLevel = level;
+            copts.debugLevel = debugLevel;
+
+            auto setup = [](lua_State* L)
+            {
+                lua_pushboolean(L, optimizedCallStack);
+                lua_setglobal(L, "inlined");
+            };
+            optimizedCallStack = level == 2;
+            runConformance("compiler_inlining_call_stack.luau", setup, nullptr, nullptr, &copts);
+        }
+    }
+}
+
+// Sets up the frame that a tail call leaves behind
+static int markTailCall(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    Proto* p = clvalue(L->base)->l.p;
+
+    CallInfo* ci = L->ci - 1;
+    ci->tailp = p;
+    ci->tailsavedpc = p->code + 1;
+    ci->flags |= LUA_CALLINFO_TAIL;
+    return 0;
+}
+
+TEST_CASE("TailCallShadowFrame")
+{
+    // the script counts levels, and -O2 would inline some of them
+    luwu_CompileOptions copts = defaultOptions();
+    copts.optimizationLevel = 1;
+
+    auto setup = [](lua_State* L)
+    {
+        lua_pushcfunction(L, markTailCall, "marktailcall");
+        lua_setglobal(L, "marktailcall");
+    };
+    runConformance("tail_call_shadow_frame.luau", setup, nullptr, nullptr, &copts);
+}
+
 TEST_CASE("ClassesFixesVm")
 {
     runClassesFixesConformance("classes_fixes_vm.luwu");
