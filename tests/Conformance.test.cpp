@@ -102,6 +102,7 @@ LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(LuauDirectFieldGet)
 LUAU_FASTFLAG(LuwuPcallMulti)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuauCIProto)
 LUAU_FASTFLAG(LuauPromoteProto)
 
@@ -4976,6 +4977,37 @@ TEST_CASE("Traits")
     };
 
     runConformance("traits.luwu");
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): classes and traits declared in class and trait bodies
+TEST_CASE("NestedDeclarations")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuDefaultArguments, true},
+    };
+
+    luwu_CompileOptions optimized = defaultOptions();
+    optimized.optimizationLevel = 2;
+
+    runConformance("nested_declarations.luwu");
+    // methods are inlined into code outside their class
+    runConformance("nested_declarations.luwu", nullptr, nullptr, nullptr, &optimized);
+}
+
+// Luwu Enums (rfcs/nested-declarations.md): enums, which only their variants implement, and `variant` in traits
+TEST_CASE("Enums")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    runConformance("enums.luwu");
 }
 
 // Luwu Traits (rfcs/classes/traits.md): private access survives inlining, which only -O2 does
