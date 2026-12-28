@@ -1416,6 +1416,8 @@ private:
     // Luwu: the line of the last "Incomplete statement" error. A word still being typed (`n o` on the way to `n or`)
     // splits into several statements on one line, and only the first is reported.
     std::optional<unsigned> incompleteStatementLine;
+    // Luwu: how many incomplete statements became an AstStatError without an error in `parseErrors`
+    size_t unreportedIncompleteStatements = 0;
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a lexer at the bracket that closes each bracket a
     // `match` probe scanned, by the offset after the opening bracket. Later probes jump over the span, so nested `match`
