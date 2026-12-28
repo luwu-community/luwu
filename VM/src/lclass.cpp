@@ -4475,6 +4475,10 @@ static uint32_t luaR_nativememberflags(const luaR_NativeMember& member)
     bool isfield = !member.method && !member.isfunction;
     uint32_t flags = member.flags | (isfield ? LBC_CLASSMEMBER_FIELD : 0);
 
+    // Luwu Traits (rfcs/classes/traits.md): a final field is also const, as the compiler marks one written in Luwu
+    if (isfield && (flags & LBC_CLASSMEMBER_FINAL))
+        flags |= LBC_CLASSMEMBER_CONST;
+
     if (!(flags & LBC_CLASSMEMBER_PLACEMENT))
         flags |= isfield ? LBC_CLASSMEMBER_OBJECTS : LBC_CLASSMEMBER_ONVALUE | LBC_CLASSMEMBER_OBJECTS;
     return flags;

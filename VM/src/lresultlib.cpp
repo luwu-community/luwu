@@ -2790,7 +2790,7 @@ int luaopen_result(lua_State* L)
     const luaR_NativeMember provided[] = {
         {"blame", NULL, LBC_CLASSMEMBER_EXPECTED},
         // Luwu ok operators: `private final __ok = false` on each object. The class itself is ok.
-        {"__ok", NULL, LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_FINAL | LBC_CLASSMEMBER_CONST},
+        {"__ok", NULL, LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_FINAL},
         {"failure", errorblame<LUWU_BLAME_FAILURE>, 0},
         {"misuse", errorblame<LUWU_BLAME_MISUSE>, 0},
         {"defect", errorblame<LUWU_BLAME_DEFECT>, 0},
