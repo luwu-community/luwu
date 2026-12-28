@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Frontend.h"
 
+#include "Luau/ArmChain.h"
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/Common.h"
 #include "Luau/Clone.h"
@@ -51,6 +52,7 @@ LUAU_FASTFLAGVARIABLE(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuauCFG)
 LUAU_FASTFLAG(DebugLuauLogCFG)
 LUAU_FASTFLAG(DebugLuauDumpCFGJson)
+LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAGVARIABLE(DebugLuauCyclicRequireTypeInference)
 
 namespace Luau
@@ -1820,6 +1822,10 @@ ModulePtr check(
         {
             module->cancelled = true;
         }
+
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the UnreachableArm lint reports these arms
+        if (FFlag::DebugLuwuMatchExpressions && mode != Mode::NoCheck)
+            dropErrorsInUnreachableArms(sourceModule.root, *module);
 
         if (FFlag::LuauExportValueSyntax && FFlag::LuauExportValueTypecheck && !module->timeout && !module->cancelled)
             synthesizeExportReturn(builtinTypes, NotNull{module.get()});

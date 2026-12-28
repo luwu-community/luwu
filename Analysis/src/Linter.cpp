@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Linter.h"
 
+#include "Luau/ArmChain.h"
 #include "Luau/AstQuery.h"
 #include "Luau/AstUtils.h"
 #include "Luau/Helpifier.h"
@@ -209,7 +210,7 @@ static void emitWarningWithNote(
     context.result.push_back(std::move(warning));
 }
 
-static bool similar(AstExpr* lhs, AstExpr* rhs)
+bool similar(AstExpr* lhs, AstExpr* rhs)
 {
     if (lhs->classIndex != rhs->classIndex)
         return false;
@@ -10889,7 +10890,7 @@ private:
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): an `if` or a `match` that tests one value for the members
 // of its union type and leaves some out. Only a chain whose every arm tests that value for one or a few members is
 // reported, once its arms name most of the union. `@nonexhaustive` turns the lint off for a chain.
-class LintNonExhaustive : AstVisitor
+class LintNonExhaustive : ArmChainVisitor
 {
 public:
     LUAU_NOINLINE static void process(LintContext& context)
@@ -10927,35 +10928,10 @@ private:
         }
     };
 
-    struct Arm
-    {
-        AstExpr* condition;
-        AstArray<AstIfClause> clauses;
-        // A `case` arm: its pattern tests the value of the `match`
-        bool isCase = false;
-        AstExpr* casePattern = nullptr;
-        Location keyword;
-        // The first statement or the value the arm runs, or null when it's empty
-        AstNode* body = nullptr;
-    };
-
-    struct Chain
-    {
-        // `if` or `match`
-        const char* keyword;
-        Location keywordLocation;
-        // A `match`'s value and the local its arms read it from. Null for an `if`.
-        AstExpr* matched = nullptr;
-        AstLocal* matchedLocal = nullptr;
-        // The arms that test something. An `else` isn't one.
-        std::vector<Arm> arms;
-        // Where a new arm goes: at the `else` or the `end`
-        std::optional<Position> newArmAt;
-        bool isStatement = false;
-    };
-
     // The indices of the members a condition tests the chain's value for
     using Test = std::vector<size_t>;
+
+    using ArmChainVisitor::visit;
 
     LintContext* context = nullptr;
     // The chains whose `@nonexhaustive` is on the statement or table property using their value
@@ -10990,24 +10966,6 @@ private:
 
         for (AstExpr* value : values)
             allowed.insert(withoutGroupsAndCasts(value));
-    }
-
-    // Whether `expr` is a variable or a property or element of one. Those read the same value in every arm.
-    static bool isPath(AstExpr* expr)
-    {
-        expr = unwrapGroup(expr);
-        if (expr->is<AstExprLocal>() || expr->is<AstExprGlobal>())
-            return true;
-        if (AstExprIndexName* field = expr->as<AstExprIndexName>())
-            return isPath(field->expr);
-
-        AstExprIndexExpr* element = expr->as<AstExprIndexExpr>();
-        if (!element)
-            return false;
-
-        AstExpr* index = unwrapGroup(element->index);
-        const bool sameIndex = index->is<AstExprConstantString>() || index->is<AstExprConstantNumber>() || isPath(index);
-        return sameIndex && isPath(element->expr);
     }
 
     // Adds the members of `ty`. Gives false when a test can't name one.
@@ -11152,7 +11110,7 @@ private:
         if (AstExprConstantBool* boolean = operand->as<AstExprConstantBool>())
             return testForSingleton(SingletonType{BooleanSingleton{boolean->value}}, members);
 
-        std::optional<TypeId> type = isPath(operand) ? context->getType(operand) : std::nullopt;
+        std::optional<TypeId> type = isStablePath(operand) ? context->getType(operand) : std::nullopt;
         return type ? testFor(*type, members) : std::nullopt;
     }
 
@@ -11164,15 +11122,6 @@ private:
                 return Test{i};
         }
         return std::nullopt;
-    }
-
-    static bool reads(AstExpr* expr, AstExpr* subject, AstLocal* matchedLocal)
-    {
-        expr = unwrapGroup(expr);
-        AstExprLocal* local = expr->as<AstExprLocal>();
-        if (local && matchedLocal && local->local == matchedLocal)
-            return true;
-        return isPath(expr) && similar(expr, unwrapGroup(subject));
     }
 
     std::optional<Test> testOfPattern(AstExprMatchPattern* pattern, const std::vector<Member>& members)
@@ -11203,13 +11152,13 @@ private:
 
         if (AstExprMatchPattern* pattern = condition->as<AstExprMatchPattern>())
         {
-            const bool testsSubject = pattern->value && reads(pattern->value, subject, matchedLocal);
+            const bool testsSubject = pattern->value && readsSubject(pattern->value, subject, matchedLocal);
             return testsSubject ? testOfPattern(pattern, members) : std::nullopt;
         }
 
         if (AstExprUnary* unary = condition->as<AstExprUnary>())
         {
-            const bool isFalsy = unary->op == AstExprUnary::Op::Not && reads(unary->expr, subject, matchedLocal);
+            const bool isFalsy = unary->op == AstExprUnary::Op::Not && readsSubject(unary->expr, subject, matchedLocal);
             if (!isFalsy)
                 return std::nullopt;
             std::optional<Test> falseTest = testForSingleton(SingletonType{BooleanSingleton{false}}, members);
@@ -11222,9 +11171,9 @@ private:
 
         if (binary->op == AstExprBinary::CompareEq)
         {
-            if (reads(binary->left, subject, matchedLocal))
+            if (readsSubject(binary->left, subject, matchedLocal))
                 return testForOperand(binary->right, members);
-            if (reads(binary->right, subject, matchedLocal))
+            if (readsSubject(binary->right, subject, matchedLocal))
                 return testForOperand(binary->left, members);
             return std::nullopt;
         }
@@ -11244,7 +11193,7 @@ private:
         return left;
     }
 
-    std::optional<Test> testOf(const Arm& arm, AstExpr* subject, AstLocal* matchedLocal, const std::vector<Member>& members)
+    std::optional<Test> testOf(const ChainArm& arm, AstExpr* subject, AstLocal* matchedLocal, const std::vector<Member>& members)
     {
         if (arm.isCase)
         {
@@ -11272,12 +11221,12 @@ private:
 
         if (AstExprMatchPattern* pattern = condition->as<AstExprMatchPattern>())
         {
-            if (pattern->value && isPath(pattern->value))
+            if (pattern->value && isStablePath(pattern->value))
                 subjects.push_back(pattern->value);
         }
         else if (AstExprUnary* unary = condition->as<AstExprUnary>())
         {
-            if (unary->op == AstExprUnary::Op::Not && isPath(unary->expr))
+            if (unary->op == AstExprUnary::Op::Not && isStablePath(unary->expr))
                 subjects.push_back(unary->expr);
         }
         else if (AstExprBinary* binary = condition->as<AstExprBinary>())
@@ -11291,14 +11240,14 @@ private:
             {
                 for (AstExpr* side : {binary->left, binary->right})
                 {
-                    if (isPath(side))
+                    if (isStablePath(side))
                         subjects.push_back(side);
                 }
             }
         }
     }
 
-    void check(const Chain& chain)
+    void check(const ArmChain& chain)
     {
         if (chain.arms.size() < 2)
             return;
@@ -11310,7 +11259,7 @@ private:
         }
         else
         {
-            const Arm& first = chain.arms.front();
+            const ChainArm& first = chain.arms.front();
             if (first.clauses.size == 0 && first.condition)
                 collectSubjects(first.condition, subjects);
             for (const AstIfClause& clause : first.clauses)
@@ -11328,7 +11277,7 @@ private:
     }
 
     // Whether `subject` is what the chain tests. Its type is read where the first arm tests it: later arms see it narrowed.
-    bool check(const Chain& chain, AstExpr* subject)
+    bool check(const ArmChain& chain, AstExpr* subject)
     {
         std::optional<TypeId> type = context->getType(subject);
         std::vector<Member> members;
@@ -11353,7 +11302,7 @@ private:
             return false;
 
         size_t namingArms = 0;
-        for (const Arm& arm : chain.arms)
+        for (const ChainArm& arm : chain.arms)
         {
             std::optional<Test> test = testOf(arm, subject, chain.matchedLocal, members);
             if (!test)
@@ -11379,7 +11328,7 @@ private:
         return true;
     }
 
-    void report(const Chain& chain, AstExpr* subject, const std::vector<const Member*>& missing)
+    void report(const ArmChain& chain, AstExpr* subject, const std::vector<const Member*>& missing)
     {
         std::vector<std::string> names;
         for (const Member* member : missing)
@@ -11418,9 +11367,9 @@ private:
     }
 
     // The code naming the class or trait of `member`. It is spelled like the names already in the chain (`Shapes.Circle`).
-    std::optional<std::string> nominalCode(const Chain& chain, const Member& member)
+    std::optional<std::string> nominalCode(const ArmChain& chain, const Member& member)
     {
-        for (const Arm& arm : chain.arms)
+        for (const ChainArm& arm : chain.arms)
         {
             AstExprMatchPattern* pattern = arm.isCase ? arm.casePattern->as<AstExprMatchPattern>() : nullptr;
             if (!pattern && arm.condition)
@@ -11466,7 +11415,7 @@ private:
     }
 
     // The header of an arm for `member`, or nothing when the code here has no name for it
-    std::optional<std::string> newHeader(const Chain& chain, AstExpr* subject, const Member& member)
+    std::optional<std::string> newHeader(const ArmChain& chain, AstExpr* subject, const Member& member)
     {
         std::string code = member.text;
         if (member.nominal)
@@ -11483,9 +11432,9 @@ private:
         return "elseif " + toString(subject) + " " + (member.singleton ? "==" : test) + " " + code + " then";
     }
 
-    void addFix(LintWarning& warning, const Chain& chain, AstExpr* subject, const std::vector<const Member*>& missing)
+    void addFix(LintWarning& warning, const ArmChain& chain, AstExpr* subject, const std::vector<const Member*>& missing)
     {
-        const Arm& last = chain.arms.back();
+        const ChainArm& last = chain.arms.back();
         if (!chain.newArmAt || !last.body)
             return;
 
@@ -11529,118 +11478,10 @@ private:
         warning.fixes.push_back({title, {{Location{at, at}, arms}}});
     }
 
-    static AstNode* firstOf(AstStatBlock* block)
+    void visitChain(const ArmChain& chain) override
     {
-        return block && block->body.size > 0 ? block->body.data[0] : nullptr;
-    }
-
-    // The `end` closing a statement at `location`
-    static Position endKeyword(const Location& location)
-    {
-        const unsigned length = 3;
-        return Position{location.end.line, location.end.column - std::min(length, location.end.column)};
-    }
-
-    template<typename Match>
-    Chain chainOfMatch(Match* node)
-    {
-        Chain chain;
-        chain.keyword = "match";
-        chain.keywordLocation = node->matchLocation;
-        chain.matched = node->subject.value;
-        chain.matchedLocal = node->subject.local;
-
-        for (const AstMatchArm& arm : node->arms)
-        {
-            if (arm.kind == AstMatchArm::Else || arm.catchAll)
-            {
-                chain.newArmAt = arm.keywordLocation.begin;
-                break;
-            }
-
-            AstNode* body = arm.value ? static_cast<AstNode*>(arm.value) : firstOf(arm.body);
-            const bool isCase = arm.kind == AstMatchArm::Case;
-            chain.arms.push_back(Arm{arm.condition, arm.clauses, isCase, arm.pattern(), arm.keywordLocation, body});
-        }
-        return chain;
-    }
-
-    bool visit(AstExprMatch* node) override
-    {
-        if (!isNonexhaustive(node->attributes) && !allowed.contains(node))
-            check(chainOfMatch(node));
-        return true;
-    }
-
-    bool visit(AstStatMatch* node) override
-    {
-        if (isNonexhaustive(node->attributes))
-            return true;
-
-        Chain chain = chainOfMatch(node);
-        if (!chain.newArmAt && node->hasEnd)
-            chain.newArmAt = node->armsEndLocation ? node->armsEndLocation->begin : endKeyword(node->location);
-        check(chain);
-        return true;
-    }
-
-    bool visit(AstStatIf* node) override
-    {
-        if (continued.contains(node))
-            return true;
-
-        Chain chain;
-        chain.keyword = "if";
-        chain.keywordLocation = node->ifLocation;
-
-        AstStatIf* link = node;
-        while (true)
-        {
-            chain.arms.push_back(Arm{link->condition, link->clauses, false, nullptr, link->ifLocation, firstOf(link->thenbody)});
-            AstStatIf* next = link->elsebody ? link->elsebody->as<AstStatIf>() : nullptr;
-            if (!next)
-                break;
-            // The links are part of this chain
-            continued.insert(next);
-            link = next;
-        }
-
-        AstStatBlock* lastBlock = link->elsebody ? link->elsebody->as<AstStatBlock>() : link->thenbody;
-        if (link->elsebody && link->elseLocation)
-            chain.newArmAt = link->elseLocation->begin;
-        else if (lastBlock && lastBlock->hasEnd)
-            chain.newArmAt = endKeyword(node->location);
-
-        if (!isNonexhaustive(node->attributes))
+        if (!isNonexhaustive(chain.attributes) && !allowed.contains(chain.expr))
             check(chain);
-        return true;
-    }
-
-    bool visit(AstExprIfElse* node) override
-    {
-        if (continued.contains(node))
-            return true;
-
-        Chain chain;
-        chain.keyword = "if";
-        chain.keywordLocation = node->ifLocation;
-
-        AstExprIfElse* link = node;
-        while (true)
-        {
-            chain.arms.push_back(Arm{link->condition, link->clauses, false, nullptr, link->ifLocation, link->trueExpr});
-            AstExprIfElse* next = link->elseLocation ? nullptr : link->falseExpr->as<AstExprIfElse>();
-            if (!next)
-                break;
-            continued.insert(next);
-            link = next;
-        }
-        if (link->elseLocation)
-            chain.newArmAt = link->elseLocation->begin;
-
-        if (!isNonexhaustive(node->attributes) && !allowed.contains(node))
-            check(chain);
-        return true;
     }
 
     bool visit(AstStatLocal* node) override
@@ -11670,9 +11511,59 @@ private:
         }
         return true;
     }
+};
 
-    // The `elseif`s of chains already visited
-    DenseHashSet<AstNode*> continued{nullptr};
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): an arm of a `match` or an `if` that never runs because
+// earlier arms take every value it matches, such as a repeated `case is Cat` or anything after `case other`
+class LintUnreachableArm : ArmChainVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        LintUnreachableArm pass;
+        pass.context = &context;
+
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context = nullptr;
+
+    static std::string linesOf(const std::vector<Location>& arms)
+    {
+        std::vector<std::string> lines;
+        for (const Location& arm : arms)
+        {
+            std::string line = std::to_string(arm.begin.line + 1);
+            if (lines.empty() || lines.back() != line)
+                lines.push_back(std::move(line));
+        }
+        return (lines.size() == 1 ? "line " : "lines ") + MismatchWording::joinedWithAnd(lines);
+    }
+
+    void visitChain(const ArmChain& chain) override
+    {
+        for (const UnreachableArm& unreachable : findUnreachableArms(chain, context->module))
+        {
+            const ChainArm& arm = *unreachable.arm;
+            const bool single = unreachable.takenBy.size() == 1;
+            const std::string kind = chain.matched ? "arm" : "branch";
+            const std::string earlier = kind + (single ? "" : chain.matched ? "s" : "es");
+            const std::string verb = single ? "takes" : "take";
+            const std::string values = unreachable.afterCatchAll ? "every value" : "every value this one matches";
+            AstExpr* test = arm.casePattern ? arm.casePattern : arm.condition;
+
+            std::string message = "This " + kind + " never runs because the " + earlier + " on " + linesOf(unreachable.takenBy) + " " + verb + " " + values;
+            emitWarningWithNote(
+                *context,
+                LintWarning::Code_UnreachableArm,
+                test ? Location{arm.keyword.begin, test->location.end} : arm.keyword,
+                std::move(message),
+                unreachable.takenBy.front(),
+                "This " + kind + " takes those values first"
+            );
+        }
+    }
 };
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x is "meow"` or `x is not LIMIT`, a pattern with one
@@ -12775,6 +12666,9 @@ std::vector<LintWarning> lint(
 
     if (context.warningEnabled(LintWarning::Code_NonExhaustive))
         LintNonExhaustive::process(context);
+
+    if (context.warningEnabled(LintWarning::Code_UnreachableArm))
+        LintUnreachableArm::process(context);
 
     if (FFlag::DebugLuwuMatchExpressions && context.warningEnabled(LintWarning::Code_IsComparison))
         LintIsComparison::process(context);

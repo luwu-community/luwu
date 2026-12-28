@@ -245,6 +245,27 @@ alternatives bind gets the union of the types they give it, and is optional when
 `Cat(name, lives) | Dog(name)`, `name` is a `string` and `lives` a `number?`. A pattern that no value of the matched type can match is a type
 error at the pattern.
 
+### Arms that never run
+
+The `UnreachableArm` lint warns about an arm or an `elseif` that never runs because earlier ones take every value it matches:
+
+```luwu
+match event
+case { kind is "Jump" } then
+    jump()
+case { kind } then
+    print(`unknown event {kind}`)
+case { kind is "Crouch" } then -- This arm never runs because the arm on line 4 takes every value this one matches
+    crouch()
+end
+```
+
+- The lint covers a repeated pattern, a literal after its type (`case is "a"` after `case is string`), a class after a trait it implements, a pattern
+  that tests more than an earlier one (`Cat(name is "Taz")` after `Cat(name)`), and every arm after `case other`.
+- Several earlier arms can take the values together: `case is Cat | Dog` never runs after `case is Cat` and `case is Dog`.
+- An arm with a `when` doesn't take every value that its pattern matches. Later arms can still run.
+- The lint replaces the type errors in such an arm. The names it misspells are still reported.
+
 ### Missing cases
 
 The `NonExhaustive` lint warns when a `match` or an `if`/`elseif` chain tests one value for the members of its union type and leaves some out:

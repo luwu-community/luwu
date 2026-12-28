@@ -51,4 +51,8 @@ bool returnsOnlySelf(AstExprFunction* fn, AstLocal* self);
 // Luwu Traits (rfcs/classes/traits.md): `class.of(self)` or `Self` called in a trait method, the `self` it is the class of
 AstLocal* newOfClassOf(AstExprCall* call);
 
+// Luwu: whether two expressions are written alike. Two such expressions read the same value when nothing changes that
+// value between the reads.
+bool similar(AstExpr* lhs, AstExpr* rhs);
+
 } // namespace Luau
