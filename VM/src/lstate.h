@@ -346,8 +346,8 @@ inline bool luaR_isnovalue(const TValue* o)
 #define LUWU_ERROR_MAXFIELDS (LUWU_CONTEXT__COUNT + 4)
 
 // Luwu structured runtime errors: an error the VM or a library raised, recorded instead of formatted. The raise site
-// fills it and throws a sentinel (luaG_iserrorrecord). The catch decides what the error becomes: `pcall` and the other
-// protected calls format a message (luaG_pusherrorrecord), and `try` builds the variant (luaR_newerrorvariant). There's
+// fills it and throws a sentinel (luaG_iserrorrecord). The catch decides what the error becomes: `try` builds the
+// variant (luaR_newerrorvariant), and so do `pcall` and the other protected calls, unless `stringified` is set. There's
 // one per global state: at most one recorded error is in flight, from its raise to the first catch, and no Luwu code
 // runs in between. Its values are GC roots.
 struct LuwuErrorRecord
@@ -359,6 +359,9 @@ struct LuwuErrorRecord
     // what the variant's positions don't say (see luaR_fillerrorsubkind): a Runtime's LuwuRuntimeKind, the LuwuNameKind
     // of a NotIndexable or a NotCallable, an InvalidOperation's TMS, and which message a few others give
     uint8_t subkind;
+    // whether `pcall` and the other protected calls get the message instead of the variant: Luau code expects a string from
+    // the errors that Luau raises itself
+    bool stringified;
     // the number of values in `fields`
     uint8_t count;
     // The fields of the error's context, then the values the variant holds besides them: a NotFound's `subject` is the
@@ -434,6 +437,7 @@ typedef struct global_State
     // Luwu structured runtime errors: the value of each `Error.Blame`, nil until the result library is open. GC roots.
     TValue errorblames[LUWU_BLAME__COUNT];
     LuauClass* errortrait; // Luwu structured runtime errors: the trait `Error`, NULL until the result library is open. GC root.
+    LuauClass* uncatchabletrait; // Luwu try expressions: the trait `Error.Uncatchable`, NULL until the result library is open. GC root.
     LuaTable* opaqueplaceholder; // Luwu opaque values: what an error record holds in place of an opaque value
     TString* tmname[TM_N]; // array with tag-method names
 

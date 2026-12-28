@@ -2273,6 +2273,18 @@ static bool stringPartOfInterpString(const AstNode* node, Position position)
     return true;
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): what the pattern of an arm tests, `local`: the subject, or
+// the error that a `catch` reads out of it
+static const AstExpr* testedByArm(const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms, const AstLocal* local)
+{
+    for (const AstMatchArm& arm : arms)
+    {
+        if (arm.kind == AstMatchArm::Catch && arm.clauses.data[1].local == local)
+            return arm.clauses.data[1].expr;
+    }
+    return subject.value;
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the type of the value a pattern tests, when the last
 // node of `ancestry` is one of its alternatives: the value in `x is ...`, or the match's subject for a `case` arm. A
 // fragment's type check records types only for what the pattern stands for, so a tested name is looked up in `scope`.
@@ -2290,9 +2302,9 @@ static std::optional<TypeId> patternTestedType(const Module& module, const std::
     for (auto it = ancestry.rbegin() + 2; !tested && it != ancestry.rend(); ++it)
     {
         if (const AstStatMatch* statMatch = (*it)->as<AstStatMatch>())
-            tested = statMatch->subject.value;
+            tested = testedByArm(statMatch->subject, statMatch->arms, testedLocal);
         else if (const AstExprMatch* exprMatch = (*it)->as<AstExprMatch>())
-            tested = exprMatch->subject.value;
+            tested = testedByArm(exprMatch->subject, exprMatch->arms, testedLocal);
     }
 
     if (const TypeId* ty = tested ? module.astTypes.find(tested) : nullptr)
@@ -2727,8 +2739,17 @@ static const AstMatchArm* matchArmHeadAt(const std::vector<AstNode*>& ancestry, 
 
         for (const AstMatchArm& arm : arms)
         {
+            // Luwu try expressions: a `try`'s `else`, and an arm that isn't written, have a test but no `then`
+            if (arm.kind == AstMatchArm::TryElse || arm.kind == AstMatchArm::TryOk)
+                continue;
+
+            bool madeByParser = arm.kind == AstMatchArm::Catch || arm.kind == AstMatchArm::TryThen;
+            const AstExpr* test = madeByParser ? arm.clauses.data[arm.clauses.size - 1].expr : arm.condition;
             bool onThen = arm.thenLocation && arm.thenLocation->containsClosed(position);
-            bool thenMissing = !arm.thenLocation && arm.condition && !arm.condition->is<AstExprError>() && position > arm.condition->location.end;
+            bool thenMissing = !arm.thenLocation && test && !test->is<AstExprError>() && position > test->location.end;
+            // the arms of `try const x = e` can follow `e` without a `then`
+            if (arm.kind == AstMatchArm::TryThen && thenMissing)
+                thenMissing = arms.size == 1 || position < arms.data[1].keywordLocation.begin;
             if (onThen || thenMissing)
                 return &arm;
         }

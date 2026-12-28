@@ -88,4 +88,14 @@ const function after(values: unknown): unknown
 end
 assert(after(.(1, 2, 3)) == 2)
 
+-- a pattern can bind the names `typeof` gives the builtin classes' objects
+const function named(value: unknown): unknown
+    return match value
+        case Box(bundle is number | string) then bundle
+        case Pair(vec, orderedmap) then .(vec, orderedmap)
+        case vecdeque then vecdeque
+end
+assert(named(Box(3)) == 3 and named(Box("a")) == "a" and named(4) == 4)
+assert(named(Pair(1, 2)) == .(1, 2))
+
 return "OK"

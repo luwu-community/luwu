@@ -7454,12 +7454,51 @@ TEST_CASE_FIXTURE(ACFixture, "match_arm_then_completes_the_keyword")
     CHECK(ac.entryMap.count("when"));
 }
 
+// Luwu try expressions: the `then` of a `catch` arm and of `try const x = e` completes as the keyword too
+TEST_CASE_FIXTURE(ACFixture, "try_arm_then_completes_the_keyword")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    check(R"(
+        local thenable = 1
+        local function load(): number
+            return thenable
+        end
+        try load()
+        catch is string then@1
+            print(thenable)
+        catch err @2
+        end
+        try const loaded = load() then@3
+            print(loaded)
+        catch err then
+            print(err)
+        end
+    )");
+
+    for (char marker : {'1', '2', '3'})
+    {
+        CAPTURE(marker);
+        auto ac = autocomplete(marker);
+        CHECK_EQ(ac.context, AutocompleteContext::Keyword);
+        CHECK(ac.entryMap.count("then"));
+        CHECK(!ac.entryMap.count("thenable"));
+    }
+    CHECK(autocomplete('2').entryMap.count("when"));
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): every query an editor's hover, docs and autocomplete
-// make answers at every position of `match` expressions and statements, finished or still being typed, without crashing
+// make answers at every position of a `match` or a `try` with arms, finished or still being typed, without crashing
 TEST_CASE_FIXTURE(ACFixture, "every_query_at_every_position_of_a_match")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::LuwuIfLocal, true},
         {FFlag::LuwuDoExpr, true},
     };
@@ -7498,6 +7537,28 @@ print(f(1))
         "local x = 1\nlocal y = match x\n    case is 1 then\n",
         "match\n",
         "local x = 1\nmatch x\nend\n",
+        R"(local function load(): number
+    return 4
+end
+const label = try const n = load() when n > 2 then "big" else "small" catch is string then "raised" catch err then "failed"
+try load()
+catch err is string when err ~= "" then
+    print(err, label)
+catch other then
+    print(other)
+end
+try const n = load()
+catch err implements Error then
+    print(err)
+end
+)",
+        "try f()\ncatch err\n",
+        "try f()\ncatch\n",
+        "try const\n",
+        "try const n = f()\n",
+        "try const n = f() when\n",
+        "local y = try const n = f() when n then n\n",
+        "local y = try f() catch\n",
     };
 
     for (const char* source : sources)

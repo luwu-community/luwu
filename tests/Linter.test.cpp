@@ -3740,7 +3740,7 @@ end
 local function f(x: unknown)
     return match x
         case _ is Cat then 1
-        case _ is string | is number when x ~= 0 then 2
+        case _ is string | number when x ~= 0 then 2
         -- not reported: a placeholder with no pattern after it, and a name that binds
         case _ when x == 3 then 3
         case n is boolean then n
@@ -3759,7 +3759,7 @@ return f, g
     REQUIRE_EQ(warnings.size(), 3);
     CHECK_EQ(warnings[0].text, "This placeholder isn't needed here; you can write 'case is Cat'");
     CHECK_EQ(warnings[0].location, Location(Position(5, 13), Position(5, 14)));
-    CHECK_EQ(warnings[1].text, "This placeholder isn't needed here; you can write 'case is string | is number'");
+    CHECK_EQ(warnings[1].text, "This placeholder isn't needed here; you can write 'case is string | number'");
     CHECK_EQ(warnings[2].text, "This placeholder isn't needed here; you can write 'case is nil'");
     CHECK_EQ(warnings[2].location, Location(Position(14, 13), Position(14, 14)));
 }
@@ -4030,33 +4030,29 @@ local function f(): number
 end
 local function g(mode: string)
     local a = match mode
-        case is "indented" then try f()
-            case is Ok(n) then n
-            else 0
-        case is "one line" then try f() case is Ok(n) then n else 0
-        case is "own lines" then
-            try f()
-            case is Ok(n) then n
-            else 0
         case is "parentheses" then (try f())
         case is "both" then (try f()
             case is Ok(n) then n
-            else 0)
+            catch err then 0)
         case is "a call" then tostring(try f()
         case is Ok(n) then n
-        else 0)
+        catch err then 0)
+        case is "the last arm" then
+            try f()
+            case is Ok(n) then n
+            catch err then 0
         else 3
     match mode
     case is "statement" then
-        a = try f()
+        a = (try f()
             case is Ok(n) then n
-            else 0
+            catch err then 0)
     case is "own lines" then
         a = try f()
         case is Ok(n) then n
-        else 0
+        catch err then 0
     end
-    local b = match mode case is "a" then try f() case is Ok(n) then n else 0 else 1
+    local b = match mode case is "a" then try f() case is Ok(n) then n catch err then 0 else 1
     return a, b
 end
 return g
@@ -8695,7 +8691,9 @@ local function guess(path: string): string ! unknown
     return path
 end
 local function check(path: string)
-    assert(#path > 0)
+    if #path == 0 then
+        error("empty path")
+    end
     return path
 end
 local function run(f: () -> string)
@@ -8721,10 +8719,10 @@ return load, outside
     std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_UncaughtErrors);
     REQUIRE_EQ(found.size(), 3);
     CHECK_EQ(found[0].text, "'read' can raise NotFound; write 'try' before the call to handle it");
-    CHECK_EQ(found[0].location.begin.line, 18);
+    CHECK_EQ(found[0].location.begin.line, 20);
     CHECK_EQ(found[1].text, "'check' can raise string; write 'try' before the call to handle it");
     // a `try` around the call that creates a function doesn't cover the function's body
-    CHECK_EQ(found[2].location.begin.line, 23);
+    CHECK_EQ(found[2].location.begin.line, 25);
 }
 
 // Luwu try expressions: a condition that is only a `try` never fails because `Ok` and `Err` are both truthy

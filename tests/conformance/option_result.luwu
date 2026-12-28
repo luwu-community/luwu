@@ -1,5 +1,7 @@
 --!nocheck
--- Luwu try expressions: options and results, the builtin classes `Some`, `Ok` and `Err` and the `None` global.
+-- Luwu try expressions: options and results, the builtin classes `Some`, `Ok`, and `Err`, and the global `None`.
+-- a plain `try` doesn't catch the bugs that this raises
+catchbugs()
 print("testing options and results")
 
 local function raises(f: () -> (), message: string)

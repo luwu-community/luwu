@@ -325,6 +325,15 @@ private:
     bool dotTableMissingBraceFollows();
     bool destructuringAvailable();
     AstStat* parseDestructuring(const Location& start, const Location& keywordLocation, bool isConst, std::optional<Name> name = {});
+    std::vector<AstStat*> declareDestructured(
+        const DestructureTarget& target,
+        AstExpr* value,
+        const Location& location,
+        const Location& keywordLocation,
+        const Location& equalsLocation,
+        bool isConst,
+        AstExpr* source = nullptr
+    );
     AstExpr* parseDestructuringDeclaration(const Location& start, DestructureTarget& target, Location& equalsLocation);
     void parseDestructurePattern(DestructureTarget& target);
     struct DestructureField;
@@ -798,6 +807,8 @@ private:
         Location keywordLocation;
         bool negated = false;
         bool implements = false;
+        // Whether it tests an expression on its left (`x is Point`). No name can bind the tested value there.
+        bool ofExpression = false;
         std::vector<PatternAlternative> alternatives;
     };
 
@@ -807,15 +818,29 @@ private:
     bool inheritsPatternFollows();
     bool patternWithoutValueFollows();
     bool reportPatternBindingName(const Name& binding);
+    void skipBindingAlternatives();
     bool testWithoutNameFollows();
     void parsePatternBindingName(DestructureTarget& target);
     AstExpr* parsePatternWithoutValue();
     AstExpr* parseMatchPatternExpr(AstExpr* value, AstLocal* subject, const Location& start, const std::string& written);
-    Pattern parsePattern(const std::string& subject);
+    Pattern parsePattern(const std::string& subject, bool ofExpression);
     void parsePatternAlternatives(Pattern& pattern, const std::string& subject);
     PatternAlternative parsePatternAlternative(const std::optional<std::string>& subject);
     PatternAlternative parseTraitAlternative();
-    bool patternAlternativeFollows(const char* expected);
+    bool patternAlternativeFollows(const Pattern& pattern, bool& implements);
+    bool nameBeforePatternFollows();
+    void skipNameAfterPipe(const Pattern& pattern, const Location& pipe);
+    void skipKeywordAfterPipe(const Pattern& pattern, bool reported);
+    void declareNamesAfterPipe(std::vector<AstIfClause>& chain, const std::vector<Name>& names);
+    void appendSkippedAlternatives(std::vector<AstIfClause>& chain, AstLocal* subject);
+    AstIfClause makeCaseBinding(
+        const Name& name,
+        AstExpr* value,
+        bool isConst,
+        bool hasKeyword
+    );
+    // Set while skipping the alternatives of a pattern that was already reported
+    bool skippingAlternatives = false;
     void parsePatternFields(DestructureTarget& target);
     void parseBindingTest(DestructureTarget& target);
     void rejectPatternAnnotation(DestructureTarget& target);
@@ -869,32 +894,45 @@ private:
         PatternBindingsFrame outer
     );
     bool matchExpressionFollows();
-    AstExpr* parseMatchExpr(AstExprTry* tried = nullptr, AstExpr* okSubject = nullptr, std::optional<Position> okPosition = std::nullopt);
+    struct TryBinding;
+    AstExpr* parseMatchExpr(
+        AstExprTry* tried = nullptr,
+        AstExpr* okSubject = nullptr,
+        std::optional<Position> okPosition = std::nullopt,
+        const TryBinding* binding = nullptr,
+        bool writtenAsMatch = false
+    );
     // Luwu try expressions: the openBracketDepth a `match` subject is parsed at, so a `try` there leaves the `case` arms
     // to the `match`. A `try` inside brackets in the subject takes its own arms.
     std::optional<unsigned int> matchSubjectBracketDepth;
     bool inMatchSubject() const;
-    AstStat* parseMatchStat(AstExprTry* tried = nullptr);
+    bool isUnfinished(const TryBinding& binding);
+    AstStat* parseMatchStat(AstExprTry* tried = nullptr, const TryBinding* binding = nullptr, bool writtenAsMatch = false);
     bool matchStatementFollows();
     bool matchArmFollows();
     AstMatchSubject parseMatchSubject(const Location& start, AstExprTry* tried = nullptr, AstExpr* okSubject = nullptr);
-    AstMatchArm parseMatchArmHead(AstLocal* subject);
+    AstMatchArm parseMatchArmHead(const AstMatchSubject& subject);
+    void parseWhenClauses(std::vector<AstIfClause>& chain);
+    void storeArmClauses(AstMatchArm& arm, const std::vector<AstIfClause>& chain, bool tried);
     AstExpr* parseMatchArmValue(const char* introducer, bool& isContinue);
     AstStatBlock* parseMatchArmBlock(bool isElse);
     bool skipArmBeingTyped(bool report, const char* message);
     void recordArmContinues(AstArray<AstMatchArm>& arms, const std::vector<size_t>& continues);
-    bool parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain);
+    bool parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain, const char* arm);
     bool patternWithoutKeywordFollows();
     bool patternBindingKeywordFollows();
+    Name parsePatternBindingAfterKeyword();
+    void reportAlternativesOfBinding(const Name& name, bool hasKeyword, const char* arm);
+    void skipCaseAlternatives(AstLocal* subject);
     std::optional<std::string> nameTakenInPattern(AstName name);
-    bool checkPatternName(const Name& name, bool afterCase);
+    bool checkPatternName(const Name& name, const char* arm);
     void reportTakenPatternName(const PatternName& written, const std::string& kind);
     void reportPatternNamesOfLaterClasses();
     AstLocal* hideTestedValue(AstExpr* value, AstStatLocal*& declaration);
     AstExprLocal* readLocal(const Location& location, AstLocal* local);
     AstExpr* declareBefore(AstStatLocal* declaration, AstExpr* test, const Location& start);
-    AstExpr* parseCasePattern(AstLocal* subject);
-    AstExpr* parseCaseAlternative(AstLocal* subject, bool reportMissingIs);
+    AstExpr* parseCasePattern(AstLocal* subject, const char* arm);
+    AstExpr* parseCaseAlternative(AstLocal* subject, bool reportMissingIs, const char* arm = "case");
     AstExprCall* makeGlobalCall(AstName library, std::optional<AstName> function, const Location& location, std::initializer_list<AstExpr*> args);
     // Luwu: a missing `then`/`else` in an if-else expression is reported on its keyword (see parseIfElseExpr)
     enum class IfElseKeyword
@@ -927,9 +965,23 @@ private:
 
     // Luwu try expressions
     bool tryExpressionFollows();
-    AstExpr* parseTryExpr(bool startsStatement = false);
+    AstExpr* parseTryExpr();
+    Location parseTryKeyword();
+    AstExprTry* parseTried(const Location& tryLocation, bool startsStatement);
     AstStat* parseTryStat();
     bool armKeywordBeingTyped();
+    bool catchArmFollows();
+
+    TryBinding parseTryBinding(const Location& tryLocation);
+    bool leaveNextDeclaration(const Location& tryLocation, const TryBinding& binding);
+    AstIfClause testResult(AstLocal* result, AstName variant, const Location& location);
+    AstExpr* readResult(AstLocal* result, AstName field, const Location& location);
+    void bindTriedValue(const TryBinding& binding, AstLocal* result, std::vector<AstIfClause>& chain);
+    void classifyTryArm(AstMatchArm& arm);
+    void checkTryArm(const AstMatchArm& arm, const std::vector<AstMatchArm>& before, const TryBinding* binding);
+    AstMatchArm parseTryThenHead(const TryBinding& binding, AstLocal* result, bool blockMayBeMissing);
+    std::optional<AstMatchArm> parseTryElseHead(const AstMatchArm& then, AstLocal* result, bool isStatement);
+    AstMatchArm makeTryOkArm(AstExprTry* tried, AstLocal* result);
 
     // stringinterp ::= <INTERP_BEGIN> exp {<INTERP_MID> exp} <INTERP_END>
     AstExpr* parseInterpString();
@@ -1155,8 +1207,8 @@ private:
     struct PatternName
     {
         Name name;
-        // After `case`, not in a pattern's fields
-        bool afterCase;
+        // The `case` or `catch` the name follows, or empty for a name in a pattern's fields
+        const char* arm;
         // `name is <pattern>`
         bool tested;
     };
@@ -1237,6 +1289,22 @@ private:
         // `[key] as name` reads `value[key]`, and `5 as name` reads position 5 (keyIsPosition)
         AstExpr* keyExpr = nullptr;
         bool keyIsPosition = false;
+    };
+    // Luwu try expressions: `try const target = e`, up to the end of `e`
+    struct TryBinding
+    {
+        // `e` with the `try` around it. A NULL one stands for `local x` without a value, on the line after the `try`.
+        AstExprTry* tried = nullptr;
+        DestructureTarget target;
+        // The names and values after the first of a declaration
+        std::vector<Binding> otherNames;
+        std::vector<AstExpr*> otherValues;
+        // The `const` or `local`
+        Location keywordLocation;
+        Location equalsLocation;
+        bool isConst = true;
+        // Whether `e` is missing. That's reported already.
+        bool withoutValue = false;
     };
 
     ParseOptions options;
@@ -1344,6 +1412,11 @@ private:
     AstName nameIsinstance;
     AstName nameImplements;
     AstName nameMatched;
+    // Luwu try expressions: the classes `Ok` and `Err` and the names of their fields `value` and `error`
+    AstName nameOk;
+    AstName nameErr;
+    AstName nameValue;
+    AstName nameErrorField;
     AstName nameNone;
     AstName nameNoneGlobal;
 
@@ -1365,6 +1438,8 @@ private:
     {
         bool allowed = false;
         std::optional<PatternBindings> bindings;
+        // The names a pattern wrongly binds after a `|`. Each was reported when it was read.
+        std::vector<Name> namesAfterPipe;
     };
     PatternBindingsFrame patternBindings;
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): set while parsing the fields or elements of a pattern

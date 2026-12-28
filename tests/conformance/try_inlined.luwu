@@ -1,5 +1,8 @@
 --!optimize 2
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- a plain `try` doesn't catch the bugs that this raises
+catchbugs()
+
 print("testing try expressions next to inlined functions")
 
 -- `double` is inlined at both calls, so its proto is a stub. WIP bytecode loads the stub with the protected range count

@@ -2838,10 +2838,9 @@ TEST_CASE_FIXTURE(Fixture, "try_stays_a_name_where_luau_reads_one")
         local f = try { 1 }
         local g = try[1]
         local h = try
-        local i = 1
     )");
     REQUIRE(block);
-    REQUIRE_EQ(block->body.size, 9);
+    REQUIRE_EQ(block->body.size, 8);
 
     for (size_t i = 0; i < block->body.size; i++)
         CHECK_MESSAGE(!tryExprOf(block, i), "statement " << i << " parsed as a try expression");
@@ -2884,7 +2883,7 @@ TEST_CASE_FIXTURE(Fixture, "try_followed_by_case_arms_is_a_match")
     ParseResult result = tryParse(R"(
 local r = try f()
     case is 1 then "one"
-    else "other"
+    case other then "other"
 local s = match try f()
     case is 1 then "one"
     else "other"
@@ -2920,9 +2919,9 @@ TEST_CASE_FIXTURE(Fixture, "try_in_brackets_in_a_match_subject_takes_its_own_arm
     };
 
     ParseResult result = tryParse(R"(
-local r = match (try f() case is 1 then 1 else 2) case is 1 then "one" else "other"
-local s = match g(try f() case is 1 then 1 else 2) case is 1 then "one" else "other"
-local t = match { try f() case is 1 then 1 else 2 } case is 1 then "one" else "other"
+local r = match (try f() case is 1 then 1 catch err then 2) case is 1 then "one" else "other"
+local s = match g(try f() case is 1 then 1 catch err then 2) case is 1 then "one" else "other"
+local t = match { try f() case is 1 then 1 catch err then 2 } case is 1 then "one" else "other"
 )");
     CHECK(result.errors.empty());
     REQUIRE(result.root);
@@ -3055,10 +3054,9 @@ TEST_CASE_FIXTURE(Fixture, "typing_try_before_match")
     }
 }
 
-// Luwu try expressions: `try e` with arms where a statement goes asks for `match try` and is parsed as that statement, so
-// the arms' blocks don't cascade. `try match e` there gets the same one error, and a `try` without arms is an incomplete
-// statement.
-TEST_CASE_FIXTURE(Fixture, "try_statement_with_arms_asks_for_match_try")
+// Luwu try expressions: `try e` with arms is a statement that ends in `end`. `try match e` asks for `match try` and is
+// parsed as that to keep the arms' blocks from cascading. A `try` without arms is an incomplete statement.
+TEST_CASE_FIXTURE(Fixture, "try_statement_with_arms")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::DebugLuwuTryExpressions, true},
@@ -3070,22 +3068,22 @@ TEST_CASE_FIXTURE(Fixture, "try_statement_with_arms_asks_for_match_try")
 try f()
 case is 1 then
     g()
-else
+catch err then
     h()
 end
 try match f()
 case is 1 then
     g()
+else
+    h()
 end
 try f()
 )");
     REQUIRE(result.root);
-    REQUIRE_EQ(result.errors.size(), 3);
-    CHECK_EQ(result.errors[0].getLocation(), Location(Position(1, 0), Position(1, 3)));
+    REQUIRE_EQ(result.errors.size(), 2);
+    CHECK_EQ(result.errors[0].getLocation(), Location(Position(7, 0), Position(7, 9)));
     CHECK(result.errors[0].getMessage().find("Write 'match try' here") != std::string::npos);
-    CHECK_EQ(result.errors[1].getLocation(), Location(Position(7, 0), Position(7, 9)));
-    CHECK(result.errors[1].getMessage().find("Write 'match try' here") != std::string::npos);
-    CHECK_EQ(result.errors[2].getLocation().begin, Position(11, 0));
+    CHECK_EQ(result.errors[1].getLocation().begin, Position(13, 0));
     REQUIRE_EQ(result.root->body.size, 3);
 
     for (size_t i = 0; i < 2; i++)
@@ -3096,31 +3094,6 @@ try f()
     }
 }
 
-// Luwu try expressions: writing a match statement as `try e case ...` reports one error while the arms are typed
-TEST_CASE_FIXTURE(Fixture, "typing_try_statement_with_arms")
-{
-    ScopedFastFlag sffs[] = {
-        {FFlag::DebugLuwuTryExpressions, true},
-        {FFlag::DebugLuwuMatchExpressions, true},
-        {FFlag::LuwuDoExpr, true},
-    };
-
-    for (bool autocompleteEnd : {true, false})
-    {
-        INFO("autocompleteEnd " << autocompleteEnd);
-        CHECK_EQ(
-            "",
-            typewrite(
-                *this,
-                "local function f(): number\n    return 1\nend\n",
-                "try f()\ncase v then\n    local _ = v\nend",
-                "\nlocal unrelated = 1\nreturn unrelated + 1\n",
-                autocompleteEnd,
-                {"Write 'match try' here"}
-            )
-        );
-    }
-}
 
 TEST_CASE("parse_error_fixes_try")
 {
@@ -3143,22 +3116,7 @@ TEST_CASE("parse_error_fixes_try")
         end
     )"
     );
-    checkParseFix("Replace 'try match' with 'try'", "local x = try match f() case is Err then 1 else 2", "local x = try f() case is Err then 1 else 2");
-    checkParseFix(
-        "Insert 'match'",
-        R"(
-        try f()
-        case is Err then
-            print(1)
-        end
-    )",
-        R"(
-        match try f()
-        case is Err then
-            print(1)
-        end
-    )"
-    );
+    checkParseFix("Replace 'try match' with 'try'", "local x = try match f() case is Err then 1", "local x = try f() case is Err then 1");
 }
 
 TEST_CASE_FIXTURE(Fixture, "try_expressions_are_gated_and_luwu_only")
@@ -12047,6 +12005,32 @@ end
     CHECK_EQ(result.errors[1].getLocation().begin, Position(18, 4));
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a statement after a match expression can start with a
+// variable named `c` or `w`. A name alone there can be a `case` or `when` being typed.
+TEST_CASE_FIXTURE(Fixture, "a_name_after_a_match_expression_starts_the_next_statement")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    for (const char* statement : {"c(x)", "c = 1", "e.x = 1", "w:m()", "ca[1] = 2", "c 'x'"})
+    {
+        CAPTURE(statement);
+        ParseResult complete = tryParse(std::string("local a = match x case 1 then 2 case other then other\n") + statement);
+        CHECK(complete.errors.empty());
+        CHECK_EQ(complete.root->body.size, 2);
+
+        ParseResult unfinished = tryParse(std::string("local a = match x case 1 then 2\n") + statement);
+        CHECK_EQ(unfinished.errors.size(), 1);
+        CHECK_EQ(unfinished.root->body.size, 2);
+    }
+
+    CHECK_EQ(tryParse("local a = match x case 1 then 2\nca\nlocal b = 1").errors.size(), 1);
+    // after complete arms, the name is an incomplete statement
+    CHECK_EQ(tryParse("local a = match x case other then other\nca\nlocal b = 1").errors.size(), 1);
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match` with no arms has no last arm to take a `case`
 // written after its `end`
 TEST_CASE_FIXTURE(Fixture, "a_case_after_the_end_of_a_match_with_no_arms")
@@ -18318,10 +18302,228 @@ TEST_CASE_FIXTURE(Fixture, "parse_error_with_too_many_pattern_alternatives")
     const char* error = "Exceeded allowed recursion depth; simplify your expression to make the code compile";
     matchParseError("local r = v is " + alternatives(100000, "\"a\""), error);
     matchParseError("local r = v is not " + alternatives(1001, "\"a\""), error);
-    matchParseError("local r = match v\ncase " + alternatives(1001, "is 1") + " then 1\nelse 0", error);
+    matchParseError("local r = match v\ncase is " + alternatives(1001, "1") + " then 1\nelse 0", error);
 
     // the limit applies to each expression separately
     std::string wide = alternatives(900, "\"a\"");
     parse("local r = v is " + wide + "\nlocal s = v is " + wide + "\nlocal t = match v\ncase is " + wide + " then 1\ncase is " + wide +
           " then 2\nelse 0");
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern has one `is`, before its first alternative. A
+// test or a name after `|` is one error, and the pattern keeps every alternative.
+TEST_CASE_FIXTURE(Fixture, "a_test_after_a_pattern_s_pipe_is_one_error")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    const char* takesOneIs = "Remove the 'is' after '|'. A pattern takes one 'is' at most, before its first alternative";
+    const char* takesOneImplements =
+        "Remove the 'implements' after '|'. A pattern takes one 'implements' at most, before its first alternative";
+    struct Case
+    {
+        const char* pattern;
+        const char* message;
+        // the pattern after its quick fix, or null when it has none
+        const char* fixed;
+    };
+
+    for (const Case& c : {
+             Case{"is A | is B", takesOneIs, "is A | B"},
+             Case{"1 | is B", takesOneIs, "1 | B"},
+             Case{"is A | B | is 1", takesOneIs, "is A | B | 1"},
+             Case{"n is A | is B", takesOneIs, "n is A | B"},
+             Case{"implements A | implements B", takesOneImplements, "implements A | B"},
+             Case{"is A | is not B", "'is not' can't follow '|'. Write the 'is not' test in a separate 'case' or condition", nullptr},
+             Case{"is not A | is B", "'is' can't follow '|'. Write the 'is' test in a separate 'case' or condition", nullptr},
+             Case{"is A | implements B", "'implements' can't follow '|'. Write the 'implements' test in a separate 'case' or condition", nullptr},
+             Case{"is A | n is B", "'n' can't bind after '|'. Write the name before the first alternative, like 'n is A | B'", nullptr},
+             Case{"is A | const n is B", "'n' can't bind after '|'. Write the name before the first alternative, like 'n is A | B'", nullptr},
+             Case{"is A | local n | B", "'n' can't bind after '|'. Write the name before the first alternative, like 'n is A | B'", nullptr},
+             Case{"is A | n is not B", "'n' can't bind after '|'. Write the name before the first alternative, like 'n is A | B'", nullptr},
+             // the name before the `|` is the mistake here
+             Case{"n | is B", "Did you mean 'case is n | ...'? Without 'is', 'n' is a new variable that matches any value", "is n | is B"},
+         })
+    {
+        std::string before = "local v = 1\nlocal r = match v\ncase ";
+        std::string after = " then 1\nelse 0\nlocal last = r";
+        std::string source = before + c.pattern + after;
+        INFO(source);
+        ParseResult result = tryParse(source);
+        REQUIRE_EQ(result.errors.size(), 1);
+        CHECK_EQ(result.errors[0].getMessage(), c.message);
+        REQUIRE_EQ(result.root->body.size, 3);
+
+        REQUIRE_EQ(result.errors[0].getFixes().size(), c.fixed ? 1 : 0);
+        if (c.fixed)
+        {
+            const ParseError::Fix& fix = result.errors[0].getFixes()[0];
+            REQUIRE_EQ(fix.range.begin.line, 2);
+            std::string line = std::string("case ") + c.pattern;
+            line.replace(fix.range.begin.column, fix.range.end.column - fix.range.begin.column, fix.replacement);
+            CHECK_EQ(line, std::string("case ") + c.fixed);
+        }
+    }
+
+    for (const Case& c : {
+             Case{"x is A | is B", takesOneIs, "x is A | B"},
+             Case{"x is A | is not B", "'is not' can't follow '|'. Join two tests with 'or', like 'x is A or x is not B'", nullptr},
+             Case{"x is not A | is B", "'is' can't follow '|'. Join two tests with 'or', like 'x is not A or x is B'", nullptr},
+             Case{"x is A | implements B", "'implements' can't follow '|'. Join two tests with 'or', like 'x is A or x implements B'", nullptr},
+             Case{"x is A | y is B",
+                  "Did you mean 'or'? '|' only joins the alternatives of one pattern. 'y is' starts another test",
+                  "x is A or y is B"},
+             Case{"x is A | const n is B", "'n' can't bind after '|'", nullptr},
+         })
+    {
+        std::string line = std::string("if ") + c.pattern + " then";
+        std::string source = "local x, y = 1, 2\n" + line + " print(x) end\nlocal last = y";
+        INFO(source);
+        ParseResult result = tryParse(source);
+        REQUIRE_EQ(result.errors.size(), 1);
+        CHECK_EQ(result.errors[0].getMessage(), c.message);
+        REQUIRE_EQ(result.root->body.size, 3);
+
+        REQUIRE_EQ(result.errors[0].getFixes().size(), c.fixed ? 1 : 0);
+        if (c.fixed)
+        {
+            const ParseError::Fix& fix = result.errors[0].getFixes()[0];
+            REQUIRE_EQ(fix.range.begin.line, 1);
+            line.replace(fix.range.begin.column, fix.range.end.column - fix.range.begin.column, fix.replacement);
+            CHECK_EQ(line, std::string("if ") + c.fixed + " then");
+        }
+    }
+
+    ParseResult kept = tryParse("local x = 1\nlocal ok = x is 1 | is 2 | 3");
+    REQUIRE_EQ(kept.errors.size(), 1);
+    AstStatLocal* ok = kept.root->body.data[1]->as<AstStatLocal>();
+    REQUIRE(ok);
+    REQUIRE_EQ(ok->values.size, 1);
+    AstExprMatchPattern* pattern = ok->values.data[0]->as<AstExprMatchPattern>();
+    REQUIRE(pattern);
+    CHECK_EQ(pattern->alternatives.size, 3);
+
+    // a declaration on the next line isn't an alternative
+    ParseResult unfinished = tryParse("local x = 1\nlocal ok = x is 1 |\nlocal last = ok");
+    REQUIRE_EQ(unfinished.errors.size(), 1);
+    CHECK_EQ(unfinished.errors[0].getMessage(), "Expected a pattern after '|'");
+    CHECK_EQ(unfinished.root->body.size, 3);
+
+    // a statement on the next line can use a variable named `is`
+    CHECK_EQ(tryParse("local is, x, y = 1, 2, 3\nlocal ok = x is 1 | y\nis = 3").errors.size(), 0);
+
+    // typing the alternatives never passes through a state that reports a repeated `is`
+    checkTypewriting(*this, "local x = 1\n", "local ok = x is 1 | nil | 2", "\nreturn x\n");
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is` goes only where a pattern can bind a name. No name can
+// bind after a nested pattern's `|`.
+TEST_CASE_FIXTURE(Fixture, "a_test_after_a_nested_pattern_s_pipe_is_one_error")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuClasses, true},
+    };
+
+    struct Case
+    {
+        const char* pattern;
+        // the pattern after its quick fix, or null when it has none
+        const char* fixed;
+    };
+
+    for (const Case& c : {
+             Case{"Ok(is A | is B)", "Ok(is A | B)"},
+             Case{"Ok(n is A | is B)", "Ok(n is A | B)"},
+             Case{"Ok(is Some(n) | is None)", "Ok(is Some(n) | None)"},
+             Case{"Ok {value as n is A | is B}", "Ok {value as n is A | B}"},
+             Case{".(n is A | is B, _)", ".(n is A | B, _)"},
+             Case{"Foo(a) | is Bar(a)", "Foo(a) | Bar(a)"},
+             Case{"Ok(is A | n is B)", nullptr},
+             Case{"Ok(is A | n is .(1, 2))", nullptr},
+             Case{"Ok(is A | is not B)", nullptr},
+             Case{"Ok(is A | implements B)", nullptr},
+         })
+    {
+        for (std::string head : {"if v is ", "match v\ncase is ", "match v\ncase "})
+        {
+            std::string arm = head + c.pattern + " then\n    print(1)\nend";
+            INFO(arm);
+            ParseResult result = tryParse("local v = 1\n" + arm + "\nlocal last = v");
+            REQUIRE_EQ(result.errors.size(), 1);
+            CHECK_EQ(result.root->body.size, 3);
+
+            REQUIRE_EQ(result.errors[0].getFixes().size(), c.fixed ? 1 : 0);
+            if (!c.fixed)
+                continue;
+
+            const ParseError::Fix& fix = result.errors[0].getFixes()[0];
+            REQUIRE_EQ(fix.range.begin.line, fix.range.end.line);
+            size_t lineBegin = fix.range.begin.line == 1 ? 0 : arm.find('\n') + 1;
+            arm.replace(lineBegin + fix.range.begin.column, fix.range.end.column - fix.range.begin.column, fix.replacement);
+            CHECK_EQ(arm, head + c.fixed + " then\n    print(1)\nend");
+            CHECK_EQ(tryParse("local v = 1\n" + arm + "\nlocal last = v").errors.size(), 0);
+        }
+    }
+
+    for (const char* pattern : {"case obj is Foo(a) | Bar(a)", "case is A | B", "case Ok(is Some(n) | None)", "case Name(const n is string | nil)"})
+    {
+        INFO(pattern);
+        CHECK_EQ(tryParse(std::string("local v = 1\nmatch v\n") + pattern + " then\n    print(1)\nend").errors.size(), 0);
+    }
+
+}
+
+TEST_CASE_FIXTURE(Fixture, "parse_error_with_too_long_pattern_class_path")
+{
+    ScopedFastFlag patterns{FFlag::DebugLuwuMatchExpressions, true};
+
+    auto path = [](int names)
+    {
+        std::string result = "a";
+        for (int i = 1; i < names; ++i)
+            result += ".a";
+        return result;
+    };
+
+    const char* error = "Exceeded allowed recursion depth; simplify your expression to make the code compile";
+    matchParseError("local r = v is " + path(100000), error);
+    matchParseError("local r = v is not " + path(1002), error);
+    matchParseError("local r = v is nil | " + path(1002), error);
+    matchParseError("local r = v implements " + path(1002), error);
+    matchParseError("local r = match v\ncase is " + path(1002) + " then 1\nelse 0", error);
+
+    // the limit applies to each path separately
+    std::string deep = path(900);
+    parse("local r = v is " + deep + "\nlocal s = v is " + deep + "\nlocal t = v implements " + deep + " | " + deep);
+}
+
+TEST_CASE_FIXTURE(Fixture, "parse_error_with_too_long_dotted_name_in_a_class_declaration")
+{
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+
+    auto path = [](int names)
+    {
+        std::string result = "a";
+        for (int i = 1; i < names; ++i)
+            result += ".a";
+        return result;
+    };
+
+    const char* error = "Exceeded allowed recursion depth; simplify your expression to make the code compile";
+    matchParseError("class K implements " + path(100000) + "\nend", error);
+    matchParseError("trait T needs " + path(1002) + "\nend", error);
+    matchParseError("class K extends " + path(1002) + "\nend", error);
+    matchParseError("class K\n    function " + path(1002) + ".f(self) end\nend", error);
+
+    // the limit applies to each name separately
+    parse("local a\nclass K implements " + path(900) + ", " + path(900) + "\nend");
 }

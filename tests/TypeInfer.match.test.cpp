@@ -282,6 +282,15 @@ TEST_CASE_FIXTURE(Fixture, "match_mistakes_get_one_error")
                  "local x = 1\nlocal z = x is not\n",
                  "Expected a type, class or literal after 'is', got <eof>",
              },
+             // a name that binds has no alternatives
+             Case{
+                 "local x = 1\nmatch x\ncase other | nil then\n    print(x)\nend\n",
+                 "Did you mean 'case is other | ...'? Without 'is', 'other' is a new variable that matches any value",
+             },
+             Case{
+                 "local x = 1\nmatch x\ncase const n | other | nil then\n    print(n)\nend\n",
+                 "'n' binds every value and can't have alternatives",
+             },
              // types are erased at runtime, so a pattern has no generic arguments to test
              Case{
                  "class Box<T>(inner: T)\nend\nconst b = Box('hi')\nlocal ok = b is Box<string>\n",
@@ -1291,12 +1300,510 @@ TEST_CASE_FIXTURE(ClassesFixture, "typing_nested_patterns_without_is")
         {FFlag::LuwuDestructuring, true},
     };
 
-    checkTypewriting(
-        *this,
-        "class Box(public value: unknown) end\nlocal pair = ...\n",
-        "if pair is Box(Box(const first)) then print(first) end",
-        "\nreturn pair\n"
-    );
+    for (const char* line : {"if pair is Box(Box(const first)) then print(first) end", "if pair is Box {const value} then print(value) end"})
+        checkTypewriting(*this, "class Box(public value: unknown) end\nlocal pair: unknown = ...\n", line, "\nreturn pair\n");
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is` is optional inside a pattern, and a pattern written
+// with it means the same
+TEST_CASE_FIXTURE(ClassesFixture, "nested_patterns_with_is_narrow_like_the_ones_without")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    for (const char* is : {"is ", ""})
+    {
+        std::string source = R"(
+            --!strict
+            class Name(public first: string)
+            end
+            class Cat(public name: Name, public age: number?)
+            end
+
+            local function describe(v: Cat | Name | nil): string
+                match v
+                case @Cat(@Name(first), age is number) then
+                    return first .. tostring(age + 1)
+                case @Cat {name as @Name(const first), age as @nil} then
+                    return first
+                case is Name(local first) then
+                    first = first .. "!"
+                    return first
+                else
+                    return "none"
+                end
+            end
+
+            local function first_name(v: Cat | Name): string
+                if v is Name(first is string) then
+                    return first
+                elseif v is Cat(@Name(first)) then
+                    return first
+                end
+                return ""
+            end
+        )";
+        for (size_t at = source.find('@'); at != std::string::npos; at = source.find('@'))
+            source.replace(at, 1, is);
+
+        INFO(source);
+        CheckResult result = check(source);
+        LUAU_REQUIRE_NO_ERRORS(result);
+    }
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `const` or `local` with no name after it is one error on
+// the keyword, wherever a pattern can bind. So is a name with alternatives.
+TEST_CASE_FIXTURE(ClassesFixture, "a_nested_keyword_without_its_name_is_one_error")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    const std::string classes = "class Name(public first: string)\nend\nclass Cat(public name: Name, public age: number)\nend\nlocal x: unknown = 1\n";
+    for (const char* keyword : {"const", "local"})
+    {
+        for (const char* pattern :
+             {"Name(@)",
+              "Cat(@, const age)",
+              "Cat(const name, @)",
+              "Cat(Name(@), age)",
+              "Name(@ is string)",
+              "Name(@ | nil)",
+              "Name(@ | is nil | Cat)",
+              "Name(@ other | nil)",
+              "Name {@}",
+              "Cat {@, age}",
+              "Name {first as @}",
+              "Cat {name as @, age as const years}"})
+        {
+            std::string written = pattern;
+            written.replace(written.find('@'), 1, keyword);
+            for (const std::string& source :
+                 {classes + "if x is " + written + " then\n    print('yes')\nend\nprint(x)\n",
+                  classes + "match x\ncase " + written + " then\n    print('yes')\nelse\n    print('no')\nend\nprint(x)\n",
+                  classes + "local ok = match x\n    case is " + written + " then 1\n    else 2\nprint(ok)\n"})
+            {
+                INFO(source);
+                CheckResult result = check(source);
+                LUAU_REQUIRE_ERROR_COUNT(1, result);
+                const SyntaxError* error = get<SyntaxError>(result.errors[0]);
+                REQUIRE(error);
+                bool named = written.find("other") != std::string::npos;
+                std::string expected = named ? "'other' binds every value" : std::string("name after '") + keyword + "'";
+                CHECK_NE(error->message.find(expected), std::string::npos);
+            }
+        }
+    }
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a test or a name after a nested pattern's `|` is one
+// syntax error. The body can still use every name without a type error.
+TEST_CASE_FIXTURE(ClassesFixture, "a_test_after_a_nested_pattern_s_pipe_does_not_cascade")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuTraits, true},
+    };
+
+    const char* remove = "Remove the 'is' after '|'";
+    const char* bind = "'n' can't bind after '|'. Write the name before the first alternative";
+    const char* separate = "test in a separate 'case' or condition";
+    struct Case
+    {
+        const char* pattern;
+        const char* message;
+        // the local the body reads
+        const char* used;
+    };
+    const std::string before = "--!strict\ntrait Loud end\nclass Cat\nend\nclass Dog implements Loud end\n"
+                               "class Name(public first: unknown)\nend\nclass Pair(public first: unknown, public second: unknown)\nend\n"
+                               "local x: unknown = 1\n";
+    for (const Case& c : {
+             Case{"Name(is Cat | is Dog)", remove, "x"},
+             Case{"Name(n is Cat | is Dog)", remove, "n"},
+             Case{"Name(const n is Cat | is nil)", remove, "n"},
+             Case{"Name(nil | is Dog)", remove, "x"},
+             Case{"Name {first as n is Cat | is Dog}", remove, "n"},
+             Case{"Name(n) | is Pair(n, _)", remove, "n"},
+             Case{"Name(is Cat | is not Dog)", separate, "x"},
+             Case{"Name(is Cat | implements Loud)", separate, "x"},
+             Case{"Name(is Cat | n is Dog)", bind, "n"},
+             Case{"Name(is Cat | const n is Dog)", bind, "n"},
+             Case{"Name(is Cat | local n)", bind, "n"},
+             Case{"Name(n is Cat | n is Dog)", bind, "n"},
+         })
+    {
+        for (std::string head : {"if x is ", "match x\ncase is ", "match x\ncase "})
+        {
+            std::string source = before + head + c.pattern + " then\n    print(" + c.used + ")\nend\nprint(x)\n";
+            INFO(source);
+            CheckResult result = check(source);
+            LUAU_REQUIRE_ERROR_COUNT(1, result);
+            const SyntaxError* error = get<SyntaxError>(result.errors[0]);
+            REQUIRE(error);
+            CHECK_NE(error->message.find(c.message), std::string::npos);
+        }
+    }
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern can bind the names `typeof` gives the builtin
+// classes' objects. A local, class, or tag with one of those names is still taken. So are the reserved names.
+TEST_CASE_FIXTURE(ClassesFixture, "patterns_bind_the_names_of_builtin_class_tags")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    const std::string before = "--!strict\nlocal x: unknown = 1\n";
+    for (std::string name : {"vec", "bundle", "vecdeque", "orderedmap", "text"})
+    {
+        const std::string holder = before + "class Holder(public " + name + ": unknown)\nend\n";
+        const std::string body = " then\n    print(" + name + ")\nend\n";
+        for (const std::string& arm : {
+                 "match x\ncase " + name + body,
+                 "match x\ncase Holder(" + name + ")" + body,
+                 "match x\ncase Holder {" + name + "}" + body,
+                 "if x is Holder(" + name + ")" + body,
+             })
+        {
+            const std::string source = holder + arm;
+            INFO(source);
+            LUAU_REQUIRE_NO_ERRORS(check(source));
+        }
+
+        // still a test after `is`
+        if (name != "text")
+            LUAU_REQUIRE_NO_ERRORS(check(before + "print(x is " + name + ")\n"));
+
+        const std::string arm = "match x\ncase " + name + " then\n    print(x)\nend\n";
+        for (const std::string& declaration : {"local " + name + " = 1\n", "class " + name + "\nend\n", "tag " + name + "\n"})
+        {
+            INFO(declaration);
+            CheckResult taken = check(before + declaration + arm);
+            LUAU_REQUIRE_ERROR_COUNT(1, taken);
+            const SyntaxError* error = get<SyntaxError>(taken.errors[0]);
+            REQUIRE(error);
+            CHECK_NE(error->message.find("Write 'case const " + name + "'"), std::string::npos);
+        }
+    }
+
+    for (std::string name : {"Some", "None", "Ok", "Err"})
+    {
+        CheckResult reserved = check(before + "match x\ncase " + name + " then\n    print(x)\nend\n");
+        LUAU_REQUIRE_ERROR_COUNT(1, reserved);
+        CHECK(get<SyntaxError>(reserved.errors[0]));
+    }
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): in `Name(limit is string)`, a `limit` that's already taken
+// is one error. Uses of `limit` after it have the type the pattern tests.
+TEST_CASE_FIXTURE(ClassesFixture, "a_taken_name_with_a_test_does_not_cascade")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    const std::string before = "--!strict\nclass Name(public first: unknown)\nend\nlocal limit = 5\nlocal x: unknown = 1\n";
+    for (const char* source :
+         {"if x is Name(limit is string) then\n    local text: string = limit\n    print(text)\nend\nprint(limit + 1)\n",
+          "if x is Name {first as limit is string} then\n    local text: string = limit\n    print(text)\nend\nprint(limit + 1)\n",
+          "match x\ncase Name(limit is string) then\n    local text: string = limit\n    print(text)\nend\nprint(limit + 1)\n",
+          "match x\ncase limit is string then\n    local text: string = limit\n    print(text)\nend\nprint(limit + 1)\n",
+          "local ok = x is Name(limit is string)\nprint(ok, limit + 1)\n"})
+    {
+        INFO(source);
+        CheckResult result = check(before + source);
+        LUAU_REQUIRE_ERROR_COUNT(1, result);
+        const SyntaxError* error = get<SyntaxError>(result.errors[0]);
+        REQUIRE(error);
+        CHECK_NE(error->message.find("const limit"), std::string::npos);
+    }
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): names bound by a pattern inside an `and` are one error, and
+// reading them adds no type errors. A name that's also taken is a second mistake and gets a second error.
+TEST_CASE_FIXTURE(ClassesFixture, "names_bound_inside_an_and_do_not_cascade")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    struct Case
+    {
+        const char* condition;
+        size_t errors;
+    };
+    const std::string before = "--!strict\nclass Name(public first: unknown)\nend\nclass Box(public value: unknown)\nend\n"
+                               "local function get(): unknown\n    return 1\nend\nlocal limit = 5\nlocal x: unknown = 1\n";
+    for (const Case& c : {
+             Case{"limit > 1 and x is Name(n)", 1},
+             Case{"limit > 1 and x is Name(const n)", 1},
+             Case{"limit > 1 and x is Name(n is string)", 1},
+             Case{"limit > 1 and x is Name {first as n}", 1},
+             Case{"limit > 1 and x is Box(Name(n))", 1},
+             Case{"limit > 1 and get() is Name(n)", 1},
+             Case{"limit > 1 and x is Name(limit is string)", 2},
+         })
+    {
+        INFO(c.condition);
+        std::string name = c.errors == 1 ? "n" : "limit";
+        CheckResult result = check(before + "if " + c.condition + " then\n    print(" + name + ")\nend\n");
+        REQUIRE_EQ(result.errors.size(), c.errors);
+        for (const TypeError& error : result.errors)
+            CHECK(get<SyntaxError>(error));
+    }
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `Box(Cat)` is one error that asks for `is Cat`
+TEST_CASE_FIXTURE(ClassesFixture, "a_nested_class_without_is_does_not_cascade")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    for (const char* pattern : {"Box(Cat)", "Box(Cat | Dog)", "Box(Cat, const other)", "Box {value as Cat}"})
+    {
+        std::string source = "class Cat end\nclass Dog end\nclass Box(public value: unknown, public other: unknown)\nend\nlocal x: unknown = 1\nmatch x\n";
+        source += std::string("case ") + pattern + " then\n    print('yes')\ncase is Dog then\n    print('dog')\nend\nprint(x)\n";
+        INFO(source);
+        CheckResult result = check(source);
+        LUAU_REQUIRE_ERROR_COUNT(1, result);
+        const SyntaxError* error = get<SyntaxError>(result.errors[0]);
+        REQUIRE(error);
+        CHECK_NE(error->message.find("is Cat"), std::string::npos);
+    }
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is` is optional after `case`, and a pattern written with
+// it means the same
+TEST_CASE_FIXTURE(ClassesFixture, "patterns_with_is_narrow_like_the_ones_without")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    for (const char* is : {"is ", ""})
+    {
+        std::string source = R"(
+            --!strict
+            trait Named
+                label = "named"
+            end
+            class Point(public x: number)
+            end
+            class Cat implements Named
+            end
+            const kinds = { point = Point }
+
+            local function describe(v: string | number | boolean | Point | Cat | nil): string
+                match v
+                case @"a" | "b" then
+                    return "letter"
+                case @string then
+                    return v
+                case @kinds.point then
+                    return tostring(v.x)
+                case n is number then
+                    return tostring(n + 1)
+                case implements Named then
+                    return v.label
+                case @nil then
+                    return "nothing"
+                case @true then
+                    return "yes"
+                else
+                    return "no"
+                end
+            end
+
+            local function first(v: string | Point): number
+                if v is Point then
+                    return v.x
+                end
+                return match v
+                    case @"one" then 1
+                    case is string when #v > 3 then 2
+                    else 3
+            end
+        )";
+        for (size_t at = source.find('@'); at != std::string::npos; at = source.find('@'))
+            source.replace(at, 1, is);
+
+        INFO(source);
+        CheckResult result = check(source);
+        LUAU_REQUIRE_NO_ERRORS(result);
+    }
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `const` or `local` with no name after it is one error on
+// the keyword. The rest of the arm and the arms after it are still checked.
+TEST_CASE_FIXTURE(ClassesFixture, "a_case_keyword_without_its_name_is_one_error")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    for (const char* keyword : {"const", "local"})
+    {
+        for (const char* rest : {"", " is number", " is number | string", " when v", " | nil"})
+        {
+            std::string arm = std::string("case ") + keyword + rest + " then";
+            for (const std::string& source :
+                 {"local v: unknown = 1\nmatch v\n" + arm + "\n    print(v)\ncase is string then\n    print(v)\nend\nprint(v)\n",
+                  "local v: unknown = 1\nlocal s = match v\n    " + arm + " 1\n    else 2\nprint(s)\n"})
+            {
+                INFO(source);
+                CheckResult result = check(source);
+                LUAU_REQUIRE_ERROR_COUNT(1, result);
+                const SyntaxError* error = get<SyntaxError>(result.errors[0]);
+                REQUIRE(error);
+                CHECK_NE(error->message.find(std::string("'") + keyword + "'"), std::string::npos);
+                CHECK_NE(error->message.find("forget"), std::string::npos);
+                CHECK_EQ(result.errors[0].location.begin.line, 2);
+                CHECK_EQ(result.errors[0].location.end.column - result.errors[0].location.begin.column, 5);
+            }
+        }
+    }
+
+    // `const` can still be a value's name
+    CHECK_EQ(tryParse("local const = { field = 1 }\nmatch 1\ncase const.field then\n    print(1)\nend\n").errors.size(), 0);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case Cat` is one error that asks for `case is Cat`. The
+// arm's body and the code after the `match` add no more errors.
+TEST_CASE_FIXTURE(ClassesFixture, "a_class_after_case_without_is_does_not_cascade")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    const std::string before = "class Cat\n    lives = 9\nend\nclass Dog end\nlocal animals: Cat | Dog | nil = Cat {}\n";
+    struct Case
+    {
+        const char* source;
+        size_t errors;
+    };
+    for (const Case& c : {
+             Case{"match animals\ncase Cat then\nend\n", 1},
+             Case{"match animals\ncase Cat then\n    print(animals)\nelse\n    print('other')\nend\nprint(animals)\n", 1},
+             Case{"match animals\ncase Cat then\n    print('cat')\ncase is Dog then\n    print('dog')\nend\n", 1},
+             Case{"match animals\ncase Cat when animals then\n    print('cat')\nend\n", 1},
+             Case{"match animals\ncase Cat | Dog then\n    print('pet')\nend\n", 1},
+             Case{"match animals\ncase Cat | Dog | nil then\n    print('pet')\ncase is string then\n    print('text')\nend\n", 1},
+             Case{"local s = match animals\n    case Cat then 'cat'\n    else 'other'\nprint(s)\n", 1},
+             // one for each arm with the mistake
+             Case{"match animals\ncase Cat then\n    print('cat')\ncase Dog then\n    print('dog')\nend\n", 2},
+         })
+    {
+        std::string source = before + c.source;
+        INFO(source);
+        CheckResult result = check(source);
+        LUAU_REQUIRE_ERROR_COUNT(c.errors, result);
+        for (const TypeError& reported : result.errors)
+        {
+            const SyntaxError* error = get<SyntaxError>(reported);
+            REQUIRE(error);
+            CHECK_NE(error->message.find("'case is "), std::string::npos);
+        }
+
+        ParseResult parsed = tryParse(source);
+        REQUIRE_EQ(parsed.errors.size(), c.errors);
+        REQUIRE(!parsed.errors[0].getFixes().empty());
+        CHECK_EQ(parsed.errors[0].getFixes().front().replacement, "is ");
+
+        for (size_t at = source.find("case Cat"); at != std::string::npos; at = source.find("case Cat"))
+            source.replace(at, 8, "case is Cat");
+        for (size_t at = source.find("case Dog"); at != std::string::npos; at = source.find("case Dog"))
+            source.replace(at, 8, "case is Dog");
+        CHECK_EQ(tryParse(source).errors.size(), 0);
+    }
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a test or a name after `|` is one syntax error. The arm's
+// body can still use the name without a type error.
+TEST_CASE_FIXTURE(ClassesFixture, "a_test_after_a_pattern_s_pipe_does_not_cascade")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    const std::string before = "trait Loud end\nclass Cat\n    lives = 9\nend\nclass Dog(public name: string) implements Loud end\n"
+                               "local animals: Cat | Dog | nil = Cat {}\nlocal other: Cat | Dog = Cat {}\n";
+    for (const char* source : {
+             "match animals\ncase is Cat | is Dog then\n    print(animals)\nend\n",
+             "match animals\ncase is Cat | is not Dog then\n    print(animals)\nend\n",
+             "match animals\ncase is Cat | implements Loud then\n    print(animals)\nend\n",
+             "match animals\ncase implements Loud | is Cat then\n    print(animals)\nend\n",
+             "match animals\ncase pet is Cat | is Dog then\n    print(pet)\nend\n",
+             "match animals\ncase is Cat | pet is Dog then\n    print(pet)\nend\n",
+             "match animals\ncase is Cat | const pet is Dog then\n    print(pet.lives)\nend\n",
+             "match animals\ncase pet is Cat | pet is Dog then\n    print(pet)\nend\n",
+             "match animals\ncase Cat | is Dog then\n    print('pet')\nend\n",
+             "match animals\ncase Cat | nil | pet is Dog then\n    print(pet)\nend\n",
+             "match animals\ncase Cat | Dog(name) then\n    print(name)\nend\n",
+             "match animals\ncase pet | Dog(name) then\n    print(pet, name)\nend\n",
+             "if animals is Cat | is Dog then\n    print(animals)\nend\n",
+             "if animals is Cat | is not Dog then\n    print(animals)\nend\n",
+             "if animals is Cat | implements Loud then\n    print(animals)\nend\n",
+             "if animals is Cat | other is Dog then\n    print(animals, other)\nend\n",
+         })
+    {
+        INFO(source);
+        CheckResult result = check(before + source + "print(animals)\n");
+        LUAU_REQUIRE_ERROR_COUNT(1, result);
+        CHECK(get<SyntaxError>(result.errors[0]));
+    }
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "typing_nested_alternatives")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuClasses, true},
+    };
+
+    const std::string before = "class Box(public value: unknown)\nend\nlocal x: unknown = 1\n";
+    checkTypewriting(*this, before, "local ok = x is Box(is 1 | nil | 2)", "\nreturn x\n");
+    checkTypewriting(*this, before, "if x is Box(n is 1 | nil) then\n    print(n)\nend", "\nreturn x\n");
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "typing_patterns_without_is")
@@ -1316,6 +1823,12 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_patterns_without_is")
         *this,
         kTypewriterBefore,
         "match maybe()\ncase nil then\n    print(1)\ncase local n is number then\n    n += 1\n    print(n)\nend",
+        kTypewriterAfter
+    );
+    checkTypewriting(
+        *this,
+        kTypewriterBefore,
+        "match maybe()\ncase const n when n then\n    print(n)\ncase const other then\n    print(other)\nend",
         kTypewriterAfter
     );
 }
@@ -1768,7 +2281,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "alternatives_bind_names")
         class Box(public inner: unknown)
         end
 
-        local function lives(v: Cat | Dog | string): number
+        local function countlives(v: Cat | Dog | string): number
             if v is Cat(name, lives) | Dog(name) then
                 local n: string = name
                 local l: number? = lives

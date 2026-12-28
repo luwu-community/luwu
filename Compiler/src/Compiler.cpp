@@ -9883,6 +9883,13 @@ struct Compiler
         }
     }
 
+    // Luwu try expressions: an arm after a `try`, and the subject that holds the result it matches
+    struct TriedArm
+    {
+        const AstMatchSubject& subject;
+        const AstMatchArm& arm;
+    };
+
     void compileExprIfElseAndOr(bool and_, uint8_t creg, AstExpr* other, uint8_t target)
     {
         int32_t cid = getConstantIndex(other);
@@ -9907,16 +9914,21 @@ struct Compiler
     // A plain `class.isinstance(c, C)` clause proves `c` for the clauses after it and for `branch`, as the condition
     // of an ordinary `if` proves it for its body (matchIsinstanceProvenLocal), unless one of them writes `c`. The
     // proofs go to `proofs`, and the caller puts the previous entries back after compiling the branch.
+    //
+    // Luwu try expressions: `triedArm` is set for the clauses of an arm after a `try`
     void compileIfClauses(
         const AstArray<AstIfClause>& clauses,
         std::vector<size_t>& elseJumps,
         AstNode* branch = nullptr,
-        std::vector<AssertProof>* proofs = nullptr
+        std::vector<AssertProof>* proofs = nullptr,
+        const TriedArm* triedArm = nullptr
     )
     {
         for (size_t i = 0; i < clauses.size; ++i)
         {
             const AstIfClause& clause = clauses.data[i];
+            if (triedArm && i == triedArm->arm.headClauses)
+                compileTakesError(*triedArm, elseJumps);
 
             // Luwu try expressions: a result kept in registers (tryResultLocals) is an `Ok` or an `Err`, which are truthy,
             // so its binding always passes
@@ -9949,6 +9961,79 @@ struct Compiler
                     noteChainIsinstanceProof(clauses, i, branch, *proofs);
             }
         }
+
+        if (triedArm && clauses.size == triedArm->arm.headClauses)
+            compileTakesError(*triedArm, elseJumps);
+    }
+
+
+    // Luwu try expressions: copies the `Err` of a failed result into `target`. In registers, the caller has checked that the
+    // result is an error.
+    void compileResultErr(AstLocal* result, uint8_t target)
+    {
+        int reg = getLocalReg(result);
+        LUAU_ASSERT(reg >= 0);
+        bytecode.emitABC(LOP_MOVE, target, uint8_t(tryResultLocals.contains(result) ? reg + 1 : reg), 0);
+    }
+
+    // Luwu try expressions: once the pattern of an arm has matched, jumps to `elseJumps` when the result is an error that the
+    // arm leaves alone (AstMatchArm::errors), before any `when` of the arm runs
+    void compileTakesError(const TriedArm& tried, std::vector<size_t>& elseJumps)
+    {
+        if (tried.arm.errors == AstMatchArm::NoErrors)
+            return;
+
+        RegScope rs(this);
+        AstLocal* result = tried.subject.local;
+        setDebugLine(tried.arm.keywordLocation);
+
+        // a `catch` has tested for an `Err` already
+        std::optional<size_t> okJump;
+        if (tryResultLocals.contains(result) && tried.arm.kind != AstMatchArm::Catch)
+        {
+            okJump = bytecode.emitLabel();
+            bytecode.emitAD(LOP_JUMPIF, uint8_t(getLocalReg(result) + kTryResultOkFlag), 0);
+        }
+
+        uint8_t takes = allocReg(tried.subject.tried, 1u);
+        compileResultErr(result, takes);
+        bool any = tried.arm.errors == AstMatchArm::AnyError;
+        bytecode.emitABC(LOP_WRAPRESULT, takes, any ? LBC_WRAPRESULT_TAKEANY : LBC_WRAPRESULT_TAKEFAILURE, 0);
+        elseJumps.push_back(bytecode.emitLabel());
+        bytecode.emitAD(LOP_JUMPIFNOT, takes, 0);
+
+        if (okJump)
+            patchJump(tried.subject.tried, *okJump, bytecode.emitLabel());
+    }
+
+    // Luwu try expressions: raises the error again after the arms of a `try`. With `okTaken`, some arm takes every `Ok` and
+    // only an error gets here. Otherwise an `Ok` jumps to `endJumps`.
+    void compileRaiseUntaken(const AstMatchSubject& subject, bool okTaken, std::vector<size_t>& endJumps)
+    {
+        RegScope rs(this);
+        setDebugLine(subject.tried);
+
+        bool inRegisters = tryResultLocals.contains(subject.local);
+        if (inRegisters && !okTaken)
+        {
+            endJumps.push_back(bytecode.emitLabel());
+            bytecode.emitAD(LOP_JUMPIF, uint8_t(getLocalReg(subject.local) + kTryResultOkFlag), 0);
+        }
+
+        // `Err.raise` and the `Err`
+        uint8_t raise = allocReg(subject.tried, 2u);
+        compileResultErr(subject.local, raise);
+        bytecode.emitABC(LOP_WRAPRESULT, raise, LBC_WRAPRESULT_RERAISE, 0);
+        if (!inRegisters && !okTaken)
+        {
+            endJumps.push_back(bytecode.emitLabel());
+            bytecode.emitAD(LOP_JUMPIFNOT, raise, 0);
+        }
+        bytecode.emitABC(LOP_CALL, raise, 2, 1);
+
+        // the call never returns, but a function's code has to end in a RETURN
+        if (okTaken)
+            bytecode.emitABC(LOP_RETURN, raise, 1, 0);
     }
 
     void noteChainIsinstanceProof(const AstArray<AstIfClause>& clauses, size_t index, AstNode* branch, std::vector<AssertProof>& proofs)
@@ -10000,7 +10085,8 @@ struct Compiler
         AstNode* branch,
         bool loopHeader,
         bool closeAfter,
-        CompileBranch&& compileBranch
+        CompileBranch&& compileBranch,
+        const TriedArm* triedArm = nullptr
     )
     {
         size_t oldLocals = localStack.size();
@@ -10009,7 +10095,7 @@ struct Compiler
         std::vector<AssertProof> proofs;
         if (loopHeader)
             loops.back().compilingHeader = true;
-        compileIfClauses(clauses, elseJumps, branch, &proofs);
+        compileIfClauses(clauses, elseJumps, branch, &proofs, triedArm);
         if (loopHeader)
             loops.back().compilingHeader = false;
 
@@ -10065,7 +10151,13 @@ struct Compiler
     // arm; a passing one runs `compileBranch` and jumps to the end of the `match` (into `endJumps`) unless the arm's block
     // always leaves. A statement arm with a plain `class.isinstance` test proves the class in its block, as an `if` does.
     template<typename CompileBranch>
-    void compileMatchArm(AstNode* match, const AstMatchArm& arm, std::vector<size_t>& endJumps, CompileBranch&& compileBranch)
+    void compileMatchArm(
+        AstNode* match,
+        const AstMatchSubject& subject,
+        const AstMatchArm& arm,
+        std::vector<size_t>& endJumps,
+        CompileBranch&& compileBranch
+    )
     {
         LUAU_ASSERT(arm.condition);
         AstNode* branch = arm.value ? static_cast<AstNode*>(arm.value) : arm.body;
@@ -10075,7 +10167,10 @@ struct Compiler
         int closeReg = -1;
         if (arm.clauses.size != 0)
         {
-            closeReg = compileGuardedBranch(arm.clauses, elseJump, branch, /* loopHeader */ false, /* closeAfter */ !terminates, compileBranch);
+            TriedArm tried{subject, arm};
+            closeReg = compileGuardedBranch(
+                arm.clauses, elseJump, branch, /* loopHeader */ false, /* closeAfter */ !terminates, compileBranch, subject.tried ? &tried : nullptr
+            );
         }
         else
         {
@@ -10170,12 +10265,14 @@ struct Compiler
             };
 
             if (arm.condition)
-                compileMatchArm(expr, arm, endJumps, compileValue);
+                compileMatchArm(expr, expr->subject, arm, endJumps, compileValue);
             else
                 compileValue();
         }
 
-        if (!matchesEveryValue(expr->arms))
+        if (expr->subject.tried)
+            compileRaiseUntaken(expr->subject, matchesEveryValue(expr->subject, expr->arms), endJumps);
+        else if (!matchesEveryValue(expr->subject, expr->arms))
             bytecode.emitABC(LOP_LOADNIL, target, 0, 0);
 
         patchJumps(expr, endJumps, bytecode.emitLabel());
@@ -10199,10 +10296,13 @@ struct Compiler
             };
 
             if (arm.condition)
-                compileMatchArm(stat, arm, endJumps, compileBody);
+                compileMatchArm(stat, stat->subject, arm, endJumps, compileBody);
             else
                 compileBody();
         }
+
+        if (stat->subject.tried)
+            compileRaiseUntaken(stat->subject, matchesEveryValue(stat->subject, stat->arms), endJumps);
 
         patchJumps(stat, endJumps, bytecode.emitLabel());
         closeLocals(oldLocals);
@@ -10782,6 +10882,7 @@ struct Compiler
     // (see LOP_WRAPRESULT), or with `inRegisters` the flag in reg + kTryResultOkFlag.
     void compileTryRange(AstExprTry* expr, uint8_t reg, bool inRegisters)
     {
+
         // The registers after reg are free while expr runs: the VM writes them only once expr has raised, and the flag
         // is written once it hasn't. So expr computes at reg as if it were the top, which spares a call's result a move.
         size_t startLabel = bytecode.emitLabel();
@@ -10795,8 +10896,12 @@ struct Compiler
             // LOADB's jump skips the handler, which is the next instruction
             bytecode.emitABC(LOP_LOADB, uint8_t(reg + kTryResultOkFlag), 1, 1);
             size_t handlerLabel = bytecode.emitLabel();
+            // the traceback of an error that passes this `try` has the handler's line
+            setDebugLine(expr);
             bytecode.emitABC(LOP_LOADB, uint8_t(reg + kTryResultOkFlag), 0, 0);
-            bytecode.pushTryRange(uint32_t(startLabel), uint32_t(endLabel), uint32_t(handlerLabel), reg, /* needsErr= */ false);
+            // arms choose which errors they take, and read the `Err` for it
+            uint8_t flags = expr->hasArms ? LBC_TRYRANGE_NEEDSERR : LBC_TRYRANGE_FAILURESONLY;
+            bytecode.pushTryRange(uint32_t(startLabel), uint32_t(endLabel), uint32_t(handlerLabel), reg, flags);
             return;
         }
 
@@ -10805,11 +10910,13 @@ struct Compiler
         bytecode.emitAD(LOP_JUMP, 0, 0);
 
         size_t handlerLabel = bytecode.emitLabel();
+        setDebugLine(expr);
         bytecode.emitABC(LOP_WRAPRESULT, reg, LBC_WRAPRESULT_ERR, 0);
 
         size_t doneLabel = bytecode.emitLabel();
         patchJump(expr, jumpLabel, doneLabel);
-        bytecode.pushTryRange(uint32_t(startLabel), uint32_t(endLabel), uint32_t(handlerLabel), reg, /* needsErr= */ true);
+        uint8_t flags = expr->hasArms ? LBC_TRYRANGE_NEEDSERR : LBC_TRYRANGE_NEEDSERR | LBC_TRYRANGE_FAILURESONLY;
+        bytecode.pushTryRange(uint32_t(startLabel), uint32_t(endLabel), uint32_t(handlerLabel), reg, flags);
     }
 
     // Luwu try expressions: `try expr` evaluates expr in fresh registers, so that nothing the range writes is live outside

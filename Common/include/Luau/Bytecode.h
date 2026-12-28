@@ -77,17 +77,17 @@
 //   Luwu Destructuring: GETPOSITIONAL, GLOBDESTRUCTURE, and LBC_CLASSMEMBER_POSITIONAL with its position in LBC_CONSTANT_CLASS_SHAPE.
 //   Luwu try expressions: LBF_OPTION_SOME to LBF_RESULT_ERR.
 //   Luwu try expressions: WRAPRESULT, RESULTGET, and each function's protected ranges after its inlining cost: a varint count,
-//   then per range the varints start pc, end pc (exclusive) and handler pc, a byte for the target register, and a byte that
-//   is 1 when the handler needs the `Err` object.
+//   then per range the varints start pc, end pc (exclusive) and handler pc, then a byte for the target register and a byte of
+//   LuauTryRangeFlags.
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
-//   Luwu string.format fastcall: LBF_STRING_FORMAT, including after the format string of an interpolated string.
 //   Luwu ok operators: OKTEST.
-//   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK, the `Vec` and `VecDeque` method builtins.
+//   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK are the method builtins of `Vec` and `VecDeque`.
 //   Luwu Integers (rfcs/integers.md): LBF_INTEGER_MODE, LBF_INTEGER_CAST, and LBF_INTEGER_BAND to LBF_INTEGER_BSWAP.
 //   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
-//   Luwu Enums (rfcs/nested-declarations.md): the ENUM, SEALED and VARIANT shape flags.
+//   Luwu Enums (rfcs/nested-declarations.md): the ENUM, SEALED, and VARIANT shape flags.
+//   Luwu string.format fastcall: LBF_STRING_FORMAT, including after the format string of an interpolated string.
 //   Inlined calls: code compiled at -O2 lists the calls the compiler inlined and the instructions that came from each call.
-//   The list follows a proto's protected ranges. No flag turns the list off.
+//   The list follows the inlining cost of a proto. No flag turns the list off.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -644,7 +644,8 @@ enum LuauOpcode
     // and its protected range's handler starts with the `Err` form: when the VM resumes there, it has put the caught
     // error in A and the `Err` holding it in A + 1, or nil there when the range doesn't need the `Err`.
     // A: register holding the value, and receiving the result
-    // B: LBC_WRAPRESULT_OK or LBC_WRAPRESULT_ERR
+    // The other forms are for the arms after a `try`. They read its result in A. LBC_WRAPRESULT_RERAISE also writes A + 1.
+    // B: LuauWrapResultForm
     LOP_WRAPRESULT,
 
     // RESULTGET: Luwu try expressions: `r:ok()` or `r:err()` of a `try` result the compiler keeps in registers instead of
@@ -829,6 +830,23 @@ enum LuauWrapResultForm
     // The error in A and its `Err` in A + 1. The result is that `Err`. When A + 1 is nil, it's a new `Err` that doesn't
     // know where the error was raised.
     LBC_WRAPRESULT_ERR = 1,
+    // Whether an arm whose pattern doesn't test the error takes it, as a boolean: only a failure. An error that implements
+    // `Error.Uncatchable` is raised again instead. An `Ok` gives `true` because it has no error.
+    LBC_WRAPRESULT_TAKEFAILURE = 2,
+    // The same for an arm that tests the error: `true` for any error that can be caught
+    LBC_WRAPRESULT_TAKEANY = 3,
+    // No arm took the result. For an `Err` this lays out the call that raises the error again: `Err.raise` in A and the
+    // `Err` in A + 1. For an `Ok` it puts `false` in A.
+    LBC_WRAPRESULT_RERAISE = 4,
+};
+
+// Luwu try expressions: the flags of a protected range
+enum LuauTryRangeFlags
+{
+    // The handler needs the `Err` object
+    LBC_TRYRANGE_NEEDSERR = 1 << 0,
+    // A `try` without arms: it catches failures, and the other errors pass it
+    LBC_TRYRANGE_FAILURESONLY = 1 << 1,
 };
 
 // Luwu try expressions: operand C of LOP_RESULTGET
@@ -1361,9 +1379,6 @@ enum LuauBuiltinFunction
     LBF_BUNDLE_PACK,
     LBF_BUNDLE_UNPACK,
 
-    // Luwu: string.format(format, ...) -> string, which interpolated strings compile to
-    LBF_STRING_FORMAT,
-
     // Luwu collections: `Vec` and `VecDeque` methods (Luau/CollectionMethods.h). FASTCALL names the receiver's
     // register, and the builtin runs only for a receiver of the builtin class; anything else falls back to the method
     // call.
@@ -1378,6 +1393,9 @@ enum LuauBuiltinFunction
     LBF_VECDEQUE_POPFRONT,
     LBF_COLLECTION_FRONT,
     LBF_COLLECTION_BACK,
+
+    // Luwu: string.format(format, ...) -> string, which interpolated strings compile to
+    LBF_STRING_FORMAT,
 
     // Luwu Integers (rfcs/integers.md): `integer.mode(i)` and `integer.cast(from, mode)` without a call frame
     LBF_INTEGER_MODE,
@@ -1421,14 +1439,14 @@ enum LuauProtoFlag
     LPF_NATIVE_FUNCTION = 1 << 2,
     // function can be inlined
     LPF_INLINABLE = 1 << 3,
-    // function that reads upvalues and can be inlined only by runtime inlining
-    LPF_INLINABLE_WITH_UPVALUES = 1 << 5,
-    // inlinable function marked `@[inline(reason)]`: runtime inlining allows it a larger size
-    LPF_INLINE_ENCOURAGED = 1 << 6,
     // Luwu Classes (rfcs/classes): a function only the VM calls, such as a class's `__defaults` or `__implements`. The
     // debug library never hands it out (lua_getinfo), since its code trusts what construction passes it. Set by the
     // VM when the class registers it; never serialized.
     LPF_VM_INTERNAL = 1 << 7,
+    // function that reads upvalues and can be inlined only by runtime inlining
+    LPF_INLINABLE_WITH_UPVALUES = 1 << 5,
+    // inlinable function marked `@[inline(reason)]`: runtime inlining allows it a larger size
+    LPF_INLINE_ENCOURAGED = 1 << 6,
 };
 
 enum LuauFeedbackType

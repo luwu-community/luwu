@@ -1,6 +1,9 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 print("testing try expressions around do expressions")
 
+-- the test harness defines catchbugs: a plain `try` doesn't catch the bugs below
+catchbugs()
+
 -- a local the range writes before a call raises keeps that value: native code doesn't drop the store
 do
     local function written(g: () -> (), i: number)

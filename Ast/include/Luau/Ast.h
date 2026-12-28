@@ -1041,6 +1041,9 @@ public:
     // The `try` keyword
     Location tryLocation;
     AstExpr* expr;
+    // Whether `case` or `catch` arms follow (AstMatchSubject::tried). Without arms, bugs pass the `try`. With arms, each
+    // arm decides which errors it takes.
+    bool hasArms = false;
 };
 
 // Luwu ok operators: `x?` before the `.`, `:` or `[` of a chain step (`x?.y`, `x?:m()`, `x?[k]`). The step runs only
@@ -2772,6 +2775,9 @@ struct AstMatchSubject
     AstLocal* local = nullptr;
     // The declaration of `local` that runs before the arms, or null when `value` is a local tested as itself
     AstStatLocal* declaration = nullptr;
+    // Luwu try expressions: `value` as the `try` of `try e case ...`, null for a `match`. `try` raises an error again after
+    // the arms when none of them matches it.
+    AstExprTry* tried = nullptr;
 };
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): one arm of a `match`
@@ -2785,10 +2791,40 @@ struct AstMatchArm
         When,
         // `else`
         Else,
+        // Luwu try expressions: `catch err then`, the same as `case is Err(err) then`. The parser writes the first two clauses:
+        // one tests for an `Err` and one declares a hidden local with the error. The pattern tests that local.
+        Catch,
+        // Luwu try expressions: `then` after `try const x = e`. The clauses are the test for an `Ok`, the binding, then the
+        // `when`s.
+        TryThen,
+        // Luwu try expressions: `else` after that `then`, for an `Ok` that a `when` turned down
+        TryElse,
+        // Luwu try expressions: the last arm of an expression whose other arms don't take every `Ok`. It gives the value of the
+        // `Ok` and isn't in the source.
+        TryOk,
+    };
+
+    // Luwu try expressions: which errors an arm after a `try` takes when its pattern matches
+    enum ErrorTest
+    {
+        // The arm never matches an error, or doesn't belong to a `try`
+        NoErrors,
+        // The pattern doesn't test the error (`catch err`, `case other`). Bugs pass the arm.
+        Failures,
+        // The pattern tests the error (`catch err is string`). The arm takes whatever passes the test.
+        AnyError,
     };
 
     Kind kind = Case;
-    // The `case`, `when` or `else` that opens the arm
+    ErrorTest errors = NoErrors;
+    // How many of `clauses` come before the first `when`. The compiler asks whether the arm takes the error before that
+    // `when` runs. Set for the arms of a `try`.
+    size_t headClauses = 0;
+    // Luwu try expressions: whether the arm of a `try` takes every `Ok`
+    bool takesEveryOk = false;
+    // Luwu try expressions: whether the arm of a `try` takes every failure, as `catch err` does
+    bool takesEveryFailure = false;
+    // The keyword that opens the arm: `case`, `when`, `catch`, or `else`
     Location keywordLocation;
     // The arm's test of the subject followed by its `when` chain, in AstStatIf's convention: `condition` is the first
     // clause's expression and `clauses` is the whole chain when it has more than one clause. Null for `else`.
@@ -2811,13 +2847,14 @@ struct AstMatchArm
     // The `_` in `case _ is P` that `case is P` can do without, or nothing when the arm has no such `_`
     std::optional<Location> unneededPlaceholder() const;
 
-    // The arm's pattern: the test after `case [name]`, with alternatives joined by `|` (`case is A | is B`), or null
+    // The arm's pattern: the test after `case [name]` and all its alternatives (`is A | B`), or null
     AstExpr* pattern() const;
 };
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): does the last of `arms` match every value? It does when it's
-// an `else`, or a `case name` with no `when`.
-bool matchesEveryValue(const AstArray<AstMatchArm>& arms);
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): does an arm run for every value that reaches the code
+// after `arms`? The last arm of a `match` has to be an `else`, or a `case name` with no `when`. The arms of a `try` only
+// have to take every `Ok`. `try` raises an error again when none of them matches it.
+bool matchesEveryValue(const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms);
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `match subject case ... then value ... else value`. The
 // arms are tested in order and the first that matches gives the value. The last arm is an `else` or a catch-all.
@@ -2835,6 +2872,9 @@ public:
     // Luwu ok operators: the `?` of `value ? case ...`, which matches on a value that isn't ok. An ok value skips the
     // arms and is the match's value.
     std::optional<Position> okPosition;
+
+    // Luwu try expressions: `arms` without a last arm that isn't written (AstMatchArm::TryOk)
+    AstArray<AstMatchArm> writtenArms() const;
 };
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `match subject case ... then block ... end`. The first arm

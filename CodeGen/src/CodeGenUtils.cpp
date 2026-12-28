@@ -1607,8 +1607,8 @@ const Instruction* executeWRAPRESULT(lua_State* L, const Instruction* pc, StkId 
     Instruction insn = *pc++;
     StkId ra = VM_REG(LUAU_INSN_A(insn));
 
-    VM_PROTECT_PC(); // raises when the result library isn't open, and allocates
-    luaR_wrapresult(L, ra, LUAU_INSN_B(insn) == LBC_WRAPRESULT_ERR);
+    VM_PROTECT_PC(); // can raise, and allocates
+    luaR_wrapresult(L, ra, LUAU_INSN_B(insn));
     VM_PROTECT(luaC_checkGC(L));
     return pc;
 }

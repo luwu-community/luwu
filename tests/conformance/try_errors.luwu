@@ -1,8 +1,8 @@
 --!nocheck
 --!optimize 1
 -- Luwu structured runtime errors: the VM and the libraries record their errors as variants of `Error`. `try` gets an object
--- of the variant, and `pcall` and the other protected calls get the message they always got, as a string with the
--- position in front. Values raised with `error` stay what they were.
+-- of the variant. `pcall` and the other protected calls get the message as a string with the position in front when Luau
+-- raises the error too, and the object otherwise (try_pcall.luwu). Values raised with `error` stay what they were.
 
 -- The file is compiled at O1 because O2 inlines a function passed to `caught` into `try f()` but not into `pcall(f)`.
 -- An upvalue of the inlined function is a local of its caller, so the two errors would name the same variable
@@ -11,15 +11,21 @@
 -- An error can only name a local that has a register. The compiler gives no register to a local holding a constant.
 -- The tests below get one by reading parameters or calling `nothing`.
 
+-- a plain `try` doesn't catch the bugs that this raises
+catchbugs()
+
 --- Returns a nil that the compiler can't treat as a constant.
 local function nothing(): unknown
     return nil
 end
 
---- The message `pcall` gives for `f` once the `file:line: ` prefix is removed.
+--- The message of what `pcall` gives for `f`, without a string's `file:line: ` prefix.
 local function pcallmessage(f: () -> ()): string
     local ok, message = pcall(f)
-    assert(not ok and type(message) == "string")
+    assert(not ok)
+    if type(message) ~= "string" then
+        return tostring(message)
+    end
     local stripped = string.gsub(message, "^[^:]*:%d+: ", "")
     return stripped
 end
@@ -282,10 +288,10 @@ do
     const r = try check(-1)
     assert(class.isinstance(r.error, Error.Unreachable) and r.error.reason == "n is checked by the caller")
     assert(r.error.invariants.n == -1)
-    assert(tostring(r.error) == "reached code that should be unreachable: n is checked by the caller\ninvariants:\n    \"n\" = -1")
+    assert(tostring(r.error) == "check: reached code that should be unreachable: n is checked by the caller\ninvariants:\n    \"n\" = -1")
 
-    local ok, message = pcall(check, -1)
-    assert(not ok and string.find(message, "^[^:]*:%d+: reached code that should be unreachable"))
+    local ok, raised = pcall(check, -1)
+    assert(not ok and class.isinstance(raised, Error.Unreachable) and tostring(raised) == tostring(r.error))
     assert(r.line == debug.info(check, "l") + 4)
 
     const later = try todo("parse octal")
@@ -736,7 +742,7 @@ do
     assert(class.isinstance(r.error, Error.Unreachable) and class.isinstance(r.error.blame, Error.Blame.Defect))
     assert(class.isinstance(r.error.reason, Error.NotFound) and class.isinstance(r.error.reason.blame, Error.Blame.Failure))
     assert(r.error.invariants.tries == 2)
-    assert(string.find(tostring(r.error), 'reached code that should be unreachable: "a.txt" was not found', 1, true) == 1)
+    assert(string.find(tostring(r.error), 'load: reached code that should be unreachable: "a.txt" was not found', 1, true) == 1)
 
     assert(pcallmessage(function()
         -- allow(cast, any): the argument has the wrong type on purpose

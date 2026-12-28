@@ -31,6 +31,9 @@ end
 
 assert(has_inlined_version(outer))
 
+-- the test harness defines catchbugs: a plain `try` doesn't catch the bugs below
+catchbugs()
+
 --- Raises a Misuse. It has to be reported at the caller's line with and without inlining.
 const function checked(n: number)
     error(Error.Negative("n", n))
@@ -48,7 +51,7 @@ end
 
 for _ = 1, 100 do
     const line = misuse_line()
-    assert(line == 40, `expected the line of the call to 'checked', got {line}`)
+    assert(line == 43, `expected the line of the call to 'checked', got {line}`)
 end
 
 assert(has_inlined_version(calls_checked))

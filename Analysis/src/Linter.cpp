@@ -1070,15 +1070,28 @@ private:
         checkStart(node->location);
         node->subject.value->visit(this);
 
-        for (const AstMatchArm& arm : node->arms)
+        for (const AstMatchArm& arm : node->writtenArms())
         {
-            checkStart(arm.keywordLocation);
-            if (arm.condition)
-                visitCondition(arm.condition, arm.clauses);
+            // Luwu try expressions: the arms of a `try` can line up with the statement around it, as a `catch` block does
+            bool alignedWithTry = node->subject.tried && arm.keywordLocation.begin.column == stack.back().start.begin.column;
+            if (!alignedWithTry)
+                checkStart(arm.keywordLocation);
+            visitArmCondition(arm);
             arm.value->visit(this);
         }
 
         return false;
+    }
+
+    void visitArmCondition(const AstMatchArm& arm)
+    {
+        // Luwu try expressions: the clauses that a `catch` or an `else` stands for are where the keyword is
+        AstArray<AstIfClause> written = arm.clauses;
+        while (written.size > 0 && written.data->expr->location.begin == arm.keywordLocation.begin)
+            written = {written.data + 1, written.size - 1};
+
+        if (written.size > 0 || (arm.condition && arm.clauses.size == 0))
+            visitCondition(arm.condition, written);
     }
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match` statement's arms hold blocks, like an `if`'s
@@ -1088,8 +1101,7 @@ private:
 
         for (const AstMatchArm& arm : node->arms)
         {
-            if (arm.condition)
-                visitCondition(arm.condition, arm.clauses);
+            visitArmCondition(arm);
             arm.body->visit(this);
         }
 
@@ -2392,7 +2404,7 @@ private:
             for (const AstMatchArm& arm : stat->arms)
                 arms = std::min(arms, analyze(arm.body));
 
-            return matchesEveryValue(stat->arms) ? arms : Unknown;
+            return matchesEveryValue(stat->subject, stat->arms) ? arms : Unknown;
         }
         else if (AstStatWhile* stat = node->as<AstStatWhile>())
         {
@@ -6691,7 +6703,7 @@ private:
         else
             node->subject.value->visit(this);
 
-        for (const AstMatchArm& arm : node->arms)
+        for (const AstMatchArm& arm : node->writtenArms())
         {
             statementStarts.push_back(arm.keywordLocation.begin);
             arm.visitCondition(this);
@@ -6833,9 +6845,22 @@ private:
         case AstMatchArm::When:
             return "when";
         case AstMatchArm::Else:
+        case AstMatchArm::TryElse:
             return "else";
+        case AstMatchArm::Catch:
+            return "catch";
+        case AstMatchArm::TryThen:
+            return "then";
+        case AstMatchArm::TryOk:
+            break;
         }
         return "case";
+    }
+
+    // The keyword that starts the statement around some arms
+    static const char* armsOpener(const AstStatMatch* node)
+    {
+        return node->subject.tried ? "try" : "match";
     }
 
     // Where an `end` balancing the last arm would go, one line up: the arms' indent on the last arm's last line, as wide as
@@ -6855,7 +6880,15 @@ private:
 
         Position matchBegin = node->location.begin;
         unsigned int matchColumn = startLineColumn(matchBegin);
-        const AstMatchArm& first = node->arms.data[0];
+
+        // Luwu try expressions: the block after the `then` of `try const x = e then` is indented past the `try`
+        bool startsWithThen = node->arms.data[0].kind == AstMatchArm::TryThen;
+        if (startsWithThen)
+            checkMatchArmBody(node->arms.data[0], node->location);
+        if (startsWithThen && node->arms.size == 1)
+            return;
+
+        const AstMatchArm& first = node->arms.data[startsWithThen ? 1 : 0];
         // arms written on the `match`'s line have no indent to compare
         if (first.keywordLocation.begin.line == matchBegin.line)
             return;
@@ -6877,7 +6910,8 @@ private:
                     *context,
                     LintWarning::Code_MisleadingIndentation,
                     *node->armsEndLocation,
-                    "This 'end' closes the arms of the 'match' on line %d; line it up with the arms",
+                    "This 'end' closes the arms of the '%s' on line %d; line it up with the arms",
+                    armsOpener(node),
                     matchBegin.line + 1
                 );
         }
@@ -6888,7 +6922,8 @@ private:
                 LintWarning::Code_MisleadingIndentation,
                 balancingEndAbove(node->arms.data[node->arms.size - 1], armsColumn),
                 "Consider putting an extra 'end' under here to visually balance the last case when indented or unindent all cases to "
-                "align with the 'match' keyword on line %d",
+                "align with the '%s' keyword on line %d",
+                armsOpener(node),
                 matchBegin.line + 1
             );
         }
@@ -6898,8 +6933,10 @@ private:
                 *context,
                 LintWarning::Code_MisleadingIndentation,
                 endKeyword,
-                "This 'end' closes the 'match' on line %d; add another 'end' below it at the indent of the 'match', or unindent this one",
-                matchBegin.line + 1
+                "This 'end' closes the '%s' on line %d; add another 'end' below it at the indent of the '%s', or unindent this one",
+                armsOpener(node),
+                matchBegin.line + 1,
+                armsOpener(node)
             );
         }
         else if (endColumn != matchColumn)
@@ -6908,8 +6945,10 @@ private:
                 *context,
                 LintWarning::Code_MisleadingIndentation,
                 endKeyword,
-                "This 'end' closes the 'match' on line %d; line it up with the 'match'",
-                matchBegin.line + 1
+                "This 'end' closes the '%s' on line %d; line it up with the '%s'",
+                armsOpener(node),
+                matchBegin.line + 1,
+                armsOpener(node)
             );
         }
     }
@@ -6922,6 +6961,9 @@ private:
         bool aligned = true;
         for (const AstMatchArm& arm : node->arms)
         {
+            if (arm.kind == AstMatchArm::TryThen)
+                continue;
+
             Position armBegin = arm.keywordLocation.begin;
             if (armBegin.column < matchColumn)
             {
@@ -6930,9 +6972,11 @@ private:
                     *context,
                     LintWarning::Code_MisleadingIndentation,
                     arm.keywordLocation,
-                    "This '%s' is left of the 'match' on line %d; indent it to the column of the 'match' or one level past it",
+                    "This '%s' is left of the '%s' on line %d; indent it to the column of the '%s' or one level past it",
                     armKeyword(arm),
-                    matchLine + 1
+                    armsOpener(node),
+                    matchLine + 1,
+                    armsOpener(node)
                 );
             }
             else if (armBegin.column != armsColumn)
@@ -6942,23 +6986,25 @@ private:
                     *context,
                     LintWarning::Code_MisleadingIndentation,
                     arm.keywordLocation,
-                    "This '%s' isn't lined up with the first arm of the 'match' on line %d; indent it like that arm",
+                    "This '%s' isn't lined up with the first arm of the '%s' on line %d; indent it like that arm",
                     armKeyword(arm),
+                    armsOpener(node),
                     matchLine + 1
                 );
             }
 
-            checkMatchArmBody(arm);
+            checkMatchArmBody(arm, arm.keywordLocation);
         }
         return aligned;
     }
 
-    void checkMatchArmBody(const AstMatchArm& arm)
+    // `opener` is where the arm starts, or the `try` for the arm after `try const x = e`
+    void checkMatchArmBody(const AstMatchArm& arm, const Location& opener)
     {
         if (!arm.body)
             return;
 
-        Position armBegin = arm.keywordLocation.begin;
+        Position armBegin = opener.begin;
         for (AstStat* stat : arm.body->body)
         {
             Position begin = stat->location.begin;
@@ -8174,7 +8220,7 @@ private:
         // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): every arm leaves, and some arm always matches
         if (AstStatMatch* stat = node->as<AstStatMatch>())
         {
-            if (!matchesEveryValue(stat->arms))
+            if (!matchesEveryValue(stat->subject, stat->arms))
                 return false;
 
             for (const AstMatchArm& arm : stat->arms)
@@ -12899,20 +12945,6 @@ private:
         }
     }
 
-    // The `_`s in a `case` arm's pattern, `case is A | is B` joining several
-    static void collectPlaceholders(AstExpr* armPattern, std::vector<Location>& placeholders)
-    {
-        if (AstExprBinary* joined = armPattern->as<AstExprBinary>())
-        {
-            collectPlaceholders(joined->left, placeholders);
-            collectPlaceholders(joined->right, placeholders);
-        }
-        else if (AstExprMatchPattern* pattern = armPattern->as<AstExprMatchPattern>())
-        {
-            collectPlaceholders(*pattern, placeholders);
-        }
-    }
-
     void reportArms(const AstArray<AstMatchArm>& arms)
     {
         for (const AstMatchArm& arm : arms)
@@ -12921,7 +12953,7 @@ private:
             if (std::optional<Location> binding = arm.unneededPlaceholder())
                 placeholders.push_back(*binding);
             if (AstExpr* pattern = arm.pattern())
-                collectPlaceholders(pattern, placeholders);
+                collectPlaceholders(*pattern->as<AstExprMatchPattern>(), placeholders);
 
             if (!placeholders.empty())
                 report(placeholders, toStringCaseHead(arm));
@@ -12943,7 +12975,7 @@ private:
 
     bool visit(AstExprMatch* node) override
     {
-        reportArms(node->arms);
+        reportArms(node->writtenArms());
         return true;
     }
 
@@ -13080,7 +13112,7 @@ private:
             elements[position - 1] = (*names)[position - 1];
         }
 
-        std::string head = "case ";
+        std::string head = arm.kind == AstMatchArm::Catch ? "catch " : "case ";
         if (uses.otherUses)
             head += std::string(arm.binding->name.value) + " ";
         head += "is " + toString(cls) + "(" + join(elements, ", ") + ")";
@@ -13160,13 +13192,7 @@ private:
 
     std::vector<OpenMatch> openMatches;
 
-    // `try e case ...`, which starts where the `try` does
-    static AstExprTry* triedWithArms(const AstExprMatch* node)
-    {
-        AstExprTry* tried = node->subject.value->as<AstExprTry>();
-        bool startsAtTry = tried && !node->okPosition && node->location.begin == tried->tryLocation.begin;
-        return startsAtTry ? tried : nullptr;
-    }
+
 
     // Whether arm `i` is the first thing on its line, after a subject ending at `subjectEnd`
     static bool startsLine(const AstArray<AstMatchArm>& arms, size_t i, Position subjectEnd)
@@ -13194,7 +13220,7 @@ private:
     // after it. Arms written for the `try` are indented past the arm it's in.
     void checkTakenArms(const AstExprMatch* node, const AstExprTry* tried)
     {
-        for (size_t i = 0; i < node->arms.size; ++i)
+        for (size_t i = 0; i < node->writtenArms().size; ++i)
         {
             const AstMatchArm& arm = node->arms.data[i];
             if (!startsLine(node->arms, i, tried->location.end))
@@ -13255,7 +13281,7 @@ private:
     {
         checkSubjectField(node->subject);
 
-        AstExprTry* takesArms = triedWithArms(node);
+        AstExprTry* takesArms = node->subject.tried;
         if (enabled.misleadingIndentation && takesArms)
             checkTakenArms(node, takesArms);
 
@@ -13265,7 +13291,9 @@ private:
         // a named subject (`match const r = try e`) needs its `match`
         AstExprTry* tried = node->subject.value->as<AstExprTry>();
         bool named = node->subject.declaration && node->subject.declaration->keywordLocation;
-        if (enabled.matchTry && tried && !takesArms && !named && !node->okPosition)
+        // the arms of a `try` can't end in an `else`
+        bool hasElse = node->arms.size > 0 && node->arms.data[node->arms.size - 1].kind == AstMatchArm::Else;
+        if (enabled.matchTry && tried && !takesArms && !named && !hasElse && !node->okPosition)
         {
             Position begin = node->location.begin;
             Location keyword(begin, Position(begin.line, begin.column + unsigned(sizeof("match") - 1)));
@@ -13279,12 +13307,266 @@ private:
         return true;
     }
 
-    // A match statement needs its `match`: `try e case ...` has no form whose arms are blocks
     bool visit(AstStatMatch* node) override
     {
         checkSubjectField(node->subject);
-        openMatches.push_back({node, &node->arms, "match", node->subject.value->location.end});
+        openMatches.push_back({node, &node->arms, node->subject.tried ? "try" : "match", node->subject.value->location.end});
         return true;
+    }
+};
+
+// Luwu try expressions: `catch` arms that take more or fewer errors than they seem to. `catch err then` takes every
+// failure and no bug (BroadCatch), `catch err implements Error then` leaves out raised strings (CatchNotExhaustive), and an
+// arm for a class that implements `Error.Uncatchable` never runs (CatchUncatchable).
+class LintCatchArms : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        LintCatchArms pass;
+        pass.context = &context;
+
+        std::optional<TypeFun> uncatchable = context.scope ? context.scope->lookupImportedType("Error", "Uncatchable") : std::nullopt;
+        if (uncatchable)
+            pass.uncatchable = get<ExternType>(follow(uncatchable->type));
+
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context;
+    // The trait `Error.Uncatchable`, or null when no types are known
+    const ExternType* uncatchable = nullptr;
+
+    // The most errors that BroadCatch offers to catch by name
+    static constexpr size_t kMaxNamedErrors = 4;
+
+    static bool hasGuard(const AstMatchArm& arm)
+    {
+        return arm.clauses.size > arm.headClauses;
+    }
+
+
+    // `catch err implements Error then`
+    static bool takesEveryErrorObject(const AstMatchArm& arm)
+    {
+        AstExprMatchPattern* pattern = arm.kind == AstMatchArm::Catch && arm.pattern() ? arm.pattern()->as<AstExprMatchPattern>() : nullptr;
+        bool oneTrait = pattern && pattern->implements && !pattern->negated && pattern->alternatives.size == 1;
+        if (!oneTrait || hasGuard(arm))
+            return false;
+
+        const AstPatternAlternative& alternative = pattern->alternatives.data[0];
+        AstExprGlobal* trait = alternative.operand ? alternative.operand->as<AstExprGlobal>() : nullptr;
+        return trait && trait->name == "Error" && !alternative.fields;
+    }
+
+    // The name an arm binds, `err` in `catch err then`
+    static const AstLocal* boundName(const AstMatchArm& arm)
+    {
+        const AstIfClause& last = arm.clauses.data[arm.headClauses - 1];
+        return last.local && last.local->isCaseBinding ? last.local : nullptr;
+    }
+
+    // The code for a new arm, `catch err implements Error then todo()`. The `todo()` raises until the arm is written. A
+    // statement with one arm per line gets it on a line below, one level in from `column`.
+    static std::string newArm(const std::string& head, unsigned int column, bool ownLines)
+    {
+        std::string separator = ownLines ? "\n" + std::string(column + 4, ' ') : " ";
+        return head + " then" + separator + "todo()";
+    }
+
+    // The errors that the type of `error` names: `Error.NotFound` and `string` for `Error.NotFound | string`
+    std::vector<std::string> namedErrors(AstExpr* error) const
+    {
+        std::optional<TypeId> type = context->getType(error);
+        if (!type)
+            return {};
+
+        std::vector<TypeId> options;
+        if (const UnionType* choices = get<UnionType>(follow(*type)))
+            options.assign(begin(choices), end(choices));
+        else
+            options.push_back(follow(*type));
+
+        std::vector<std::string> names;
+        for (TypeId option : options)
+        {
+            option = follow(option);
+            const PrimitiveType* primitive = get<PrimitiveType>(option);
+            const ExternType* cls = get<ExternType>(option);
+            // A pattern names a class by its path without type arguments. The path's first name has to be in scope.
+            std::string name = primitive ? toString(option) : "";
+            if (cls && context->scope)
+            {
+                const std::string& path = cls->path.empty() ? cls->name : cls->path;
+                if (context->scope->linearSearchForBinding(path.substr(0, path.find('.')), /* traverseScopeChain= */ true))
+                    name = path;
+            }
+            bool usable = isNamePath(name) && name != "nil" && name != "Error" && std::find(names.begin(), names.end(), name) == names.end();
+            if (usable && names.size() < kMaxNamedErrors)
+                names.push_back(name);
+        }
+        return names;
+    }
+
+    void checkBroadCatch(const AstMatchArm& arm, bool isStatement)
+    {
+        const AstLocal* name = boundName(arm);
+        if (!name)
+            return;
+
+        std::string message = "Are you sure you want to catch all and only failures?";
+        Helpifier{}.appendTo(
+            message,
+            "catch err",
+            {"'catch' is for catching specific failures, and doesn't catch misuses or defects (bugs)",
+             "Consider naming explicit variants instead, like 'catch err is Error.NotFound' or 'catch err is string'",
+             "If you absolutely must catch bugs, name explicit Error variants or use 'catch err implements Error'",
+             "Use 'pcall', not 'try', if you must ensure code does not raise"}
+        );
+
+        Location head(arm.keywordLocation.begin, name->location.end);
+        LintWarning* warning = emitWarning(*context, LintWarning::Code_BroadCatch, head, "%s", message.c_str());
+        if (!warning)
+            return;
+
+        for (const std::string& error : namedErrors(arm.clauses.data[1].expr))
+            warning->fixes.push_back({"Catch only '" + error + "'", {{Location(name->location.end, name->location.end), " is " + error}}});
+
+        Position start = arm.keywordLocation.begin;
+        bool bodyBelow = isStatement && arm.thenLocation && arm.body && arm.body->body.size > 0 &&
+                         arm.body->body.data[0]->location.begin.line > arm.thenLocation->end.line;
+        std::string added = newArm("catch " + std::string(name->name.value) + " implements Error", start.column, bodyBelow);
+        added += "\n" + std::string(start.column, ' ');
+        warning->fixes.push_back({"Add 'catch " + std::string(name->name.value) + " implements Error' above", {{Location(start, start), added}}});
+    }
+
+    // `end` is where the arms end: at a statement's `end`, or after the last value of an expression
+    void checkErrorObjectsOnly(const AstMatchArm& arm, Position end, bool isStatement)
+    {
+        std::string message = "Did you forget a 'catch err then' branch to handle non-Error raises?";
+        Helpifier{}.appendTo(
+            message,
+            "catch not exhaustive",
+            {"Luau code often raises strings which 'catch err implements Error' does not catch",
+             "Wrap this in 'pcall' if you must ensure code does not raise"}
+        );
+
+        Position headEnd = arm.pattern()->location.end;
+        LintWarning* warning =
+            emitWarning(*context, LintWarning::Code_CatchNotExhaustive, Location(arm.keywordLocation.begin, headEnd), "%s", message.c_str());
+        if (!warning)
+            return;
+
+        unsigned int column = arm.keywordLocation.begin.column;
+        std::string head = "catch err";
+        std::string added;
+        if (!isStatement)
+        {
+            added = "\n" + std::string(column, ' ') + newArm(head, column, /* ownLines= */ false);
+        }
+        else
+        {
+            // The new arm goes before the statement's `end` and only needs the spaces an arm has past that column
+            bool ownLines = end.line > arm.keywordLocation.begin.line;
+            unsigned int indent = ownLines && column > end.column ? column - end.column : 0;
+            added = std::string(indent, ' ') + newArm(head, column, ownLines);
+            added += ownLines ? "\n" + std::string(end.column, ' ') : " ";
+        }
+        warning->fixes.push_back({"Add a 'catch err then' arm", {{Location(end, end), added}}});
+    }
+
+    // The pattern alternatives of an arm that name a class whose errors can't be caught
+    struct UncatchableFinder : AstVisitor
+    {
+        LintContext* context = nullptr;
+        const ExternType* uncatchable = nullptr;
+
+        bool visit(AstExprFunction*) override
+        {
+            return false;
+        }
+
+        bool visit(AstExprMatchPattern* pattern) override
+        {
+            for (const AstPatternAlternative& alternative : pattern->alternatives)
+            {
+                std::optional<TypeId> type = alternative.operand ? context->getType(alternative.operand) : std::nullopt;
+                const ExternType* value = type ? get<ExternType>(follow(*type)) : nullptr;
+                const Obj* object = value && value->relation ? value->relation->get_if<Obj>() : nullptr;
+                const ExternType* named = object ? get<ExternType>(follow(object->ty)) : nullptr;
+                if (pattern->negated || !named || !isSubclass(named, uncatchable))
+                    continue;
+
+                emitWarning(
+                    *context,
+                    LintWarning::Code_CatchUncatchable,
+                    alternative.location,
+                    "This arm never runs because errors of '%s' can't be caught. Report the bug to the maintainer of the code that raised it, "
+                    "or use 'pcall' if this code can't stop",
+                    toString(follow(object->ty)).c_str()
+                );
+            }
+            return true;
+        }
+    };
+
+    void checkArms(const AstArray<AstMatchArm>& arms, Position end, bool isStatement)
+    {
+        const AstMatchArm* errorObjects = nullptr;
+        bool failuresTaken = false;
+
+        for (const AstMatchArm& arm : arms)
+        {
+            if (arm.errors == AstMatchArm::NoErrors)
+                continue;
+
+            UncatchableFinder finder;
+            finder.context = context;
+            finder.uncatchable = uncatchable;
+            for (size_t i = 0; uncatchable && i < arm.headClauses; ++i)
+            {
+                if (arm.clauses.data[i].expr)
+                    arm.clauses.data[i].expr->visit(&finder);
+            }
+
+            if (takesEveryErrorObject(arm) && !errorObjects)
+                errorObjects = &arm;
+            if (!arm.takesEveryFailure)
+                continue;
+
+            // after `catch err implements Error`, `catch err` is for the values that aren't an `Error`
+            if (arm.kind == AstMatchArm::Catch && !errorObjects)
+                checkBroadCatch(arm, isStatement);
+            failuresTaken = true;
+        }
+
+        if (errorObjects && !failuresTaken)
+            checkErrorObjectsOnly(*errorObjects, end, isStatement);
+    }
+
+    bool visit(AstExprMatch* node) override
+    {
+        AstArray<AstMatchArm> arms = node->writtenArms();
+        if (node->subject.tried && arms.size > 0)
+            checkArms(arms, arms.data[arms.size - 1].value->location.end, /* isStatement= */ false);
+        return true;
+    }
+
+    bool visit(AstStatMatch* node) override
+    {
+        Position end = node->location.end;
+        if (node->hasEnd && end.column >= 3)
+            end.column -= 3;
+        if (node->subject.tried && node->arms.size > 0)
+            checkArms(node->arms, end, /* isStatement= */ true);
+        return true;
+    }
+
+    // Types can hold expressions (`typeof(...)`), but no arms that run
+    bool visit(AstType*) override
+    {
+        return false;
     }
 };
 
@@ -14861,6 +15143,11 @@ std::vector<LintWarning> lint(
     bool lintsMatchTry = matchTry.matchTry || matchTry.matchTryField || matchTry.misleadingIndentation;
     if (FFlag::DebugLuwuMatchExpressions && FFlag::DebugLuwuTryExpressions && lintsMatchTry)
         LintMatchTry::process(context, matchTry);
+
+    bool lintsCatchArms =
+        context.anyWarningEnabled({LintWarning::Code_BroadCatch, LintWarning::Code_CatchNotExhaustive, LintWarning::Code_CatchUncatchable});
+    if (FFlag::DebugLuwuMatchExpressions && FFlag::DebugLuwuTryExpressions && lintsCatchArms)
+        LintCatchArms::process(context);
 
     // UnflippedGuard also checks plain `if` guards, so it runs without do expressions
     LintDoExpressions::Enabled doExpressions;

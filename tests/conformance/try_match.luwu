@@ -2,6 +2,9 @@
 -- `try e case ...` matches on the result of `try e`, like `match try e case ...`
 print("testing try with case arms")
 
+-- the test harness defines catchbugs: a plain `try` doesn't catch the bugs below
+catchbugs()
+
 local function read(path: string): string
     if path == "" then
         error({ kind = "NotFound" })

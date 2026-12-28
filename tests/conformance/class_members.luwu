@@ -4,6 +4,9 @@
 --!nocheck
 print("testing class members")
 
+-- a plain `try` doesn't catch the bugs that this raises
+catchbugs()
+
 local function expectfail(s, expected, f, ...)
     local ok, err = pcall(f, ...)
     assert(not ok, `{s}: succeeded`)
@@ -350,7 +353,7 @@ assert(named(Holder, "variant") == "" and named(Holder, "nested", "associated") 
 
 -- the builtin enums and `Error` mark their variants too
 assert(named(Option, "variant") == "Some None" and named(Result, "variant") == "Ok Err")
-assert(named(Error, "associated") == "Context Blame")
+assert(named(Error, "associated") == "Context Blame Uncatchable")
 assert(class.member(Error, "NotFound"):is("public", "own", "const", "field", "nested", "variant"))
 assert(named(Error.Blame, "variant") ~= "" and named(Error.Blame, "associated") == "")
 

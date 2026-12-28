@@ -1,6 +1,9 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 --!optimize 2
-print("testing type tests on try results kept in registers")
+print("testing patterns on try results kept in registers")
+
+-- the test harness defines catchbugs: a plain `try` doesn't catch the bugs below
+catchbugs()
 
 -- At O2, `r is Ok(v)` on a result kept in registers reads its registers. These compare each answer with the object's,
 -- which passing the result to a function gets.

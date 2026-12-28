@@ -326,6 +326,7 @@ private:
     // Luwu Traits (rfcs/classes/traits.md): the class implements the instantiation of each trait its traits need with
     // the type arguments their `needs` entries give it
     void checkNeededTraitArguments(AstStatClass* stat);
+    void checkNeededTraitsAreListed(AstStatClass* stat);
     void checkTraitRefs(AstStatClass* stat, const AstArray<AstClassTraitRef>& refs);
     void checkTraitOverrides(AstStatClass* stat, const AstClassMemberIndex& members);
     // Luwu Traits (rfcs/classes/traits.md): the members a class is missing, reported on one `implements` entry

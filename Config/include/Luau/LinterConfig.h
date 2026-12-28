@@ -133,6 +133,9 @@ struct LintWarning
         Code_ArmPositionRead = 96,         // Luwu: `case err is NotFound then err.1`, a position the pattern could bind
         Code_MatchTry = 97,                // Luwu: `match try e case ...`, where `try e case ...` matches already
         Code_MatchTryField = 98,           // Luwu: `match (try e).value`, which can match on the `try` instead
+        Code_BroadCatch = 99,              // Luwu: `catch err then`, which takes every failure and no bug
+        Code_CatchNotExhaustive = 100,     // Luwu: `catch err implements Error then` without an arm for the values that aren't an `Error`
+        Code_CatchUncatchable = 101,       // Luwu: an arm for a class that implements `Error.Uncatchable`, which never runs
 
         Code__Count
     };
@@ -297,6 +300,9 @@ inline constexpr const char* kWarningNames[] = {
     "ArmPositionRead",
     "MatchTry",
     "MatchTryField",
+    "BroadCatch",
+    "CatchNotExhaustive",
+    "CatchUncatchable",
 };
 // clang-format on
 

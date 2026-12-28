@@ -236,6 +236,7 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
     for (int i = 0; i <= IntegerMode_U64; i++)
         g->integermodes[i] = NULL;
     g->errortrait = NULL;
+    g->uncatchabletrait = NULL;
     for (int i = 0; i < LUWU_BLAME__COUNT; i++)
         setnilvalue(&g->errorblames[i]);
     luaG_clearerrorrecord(g);

@@ -1166,6 +1166,8 @@ enum class FallthroughKind
     IfWithoutElse,
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match` statement with no `else` or catch-all arm
     MatchWithoutElse,
+    // Luwu try expressions: a `try` statement whose arms don't take every `Ok`
+    TryWithoutOk,
     Loop,
     CodePath,
 };
@@ -1194,6 +1196,9 @@ static FallthroughSite classifyFallthrough(const AstStat* fallthrough)
         return Location{statement.begin, Position{statement.begin.line, statement.begin.column + length}};
     };
 
+    if (const AstStatMatch* match = fallthrough->as<AstStatMatch>(); match && match->subject.tried)
+        return {FallthroughKind::TryWithoutOk, match->subject.tried->tryLocation};
+
     if (fallthrough->is<AstStatMatch>())
         return {FallthroughKind::MatchWithoutElse, keyword(fallthrough->location, matchKeywordLength)};
 
@@ -1220,6 +1225,8 @@ static std::string describeFallthrough(FallthroughKind kind, TypePackId expected
         appendMatchCatchAllHelp(message, helpifier);
         return message;
     }
+    case FallthroughKind::TryWithoutOk:
+        return "Nothing returns " + expected + " when this 'try' succeeds.";
     case FallthroughKind::Loop:
         return "Nothing returns " + expected + " if this loop doesn't run.";
     case FallthroughKind::CodePath:
@@ -3250,6 +3257,36 @@ void TypeChecker2::checkNeededTraitArguments(AstStatClass* stat)
     }
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a needed trait with parameters isn't implied and the class has to list it
+void TypeChecker2::checkNeededTraitsAreListed(AstStatClass* stat)
+{
+    NotNull<Scope> scope{findInnermostScope(stat->location)};
+    std::optional<TypeFun> classTypeFun = scope->lookupType(stat->name->name.value);
+    const ExternType* classType = classTypeFun ? get<ExternType>(follow(classTypeFun->type)) : nullptr;
+    if (!classType)
+        return;
+
+    std::vector<const ExternType*> implemented;
+    for (TypeId trait : classType->implementedTraits)
+    {
+        if (const ExternType* traitType = get<ExternType>(traitTemplateOf(trait)))
+            implemented.push_back(traitType);
+    }
+
+    // The implied traits are implemented too, so this only visits the traits the class is missing
+    forEachNeededTrait(
+        implemented,
+        NeededTraitOrder::BreadthFirst,
+        [&](TypeId listed, const ExternType* needing) -> const ExternType*
+        {
+            const ExternType* needed = get<ExternType>(traitTemplateOf(listed));
+            if (needed->traitInfo && needed->traitInfo->hasParameters)
+                reportError(UnlistedNeededTrait{classType->name, needed->name, needing->name}, traitRefLocation(scope, stat, needing));
+            return nullptr;
+        }
+    );
+}
+
 void TypeChecker2::checkTraitArguments(AstStatClass* stat)
 {
     NotNull<Scope> scope{findInnermostScope(stat->location)};
@@ -4011,6 +4048,7 @@ void TypeChecker2::visit(AstStatClass* stat)
         checkTraitFieldExpectations(stat, members);
         checkTraitArguments(stat);
         checkNeededTraitArguments(stat);
+        checkNeededTraitsAreListed(stat);
     }
 
     for (const auto& member : stat->members)
@@ -5412,7 +5450,7 @@ void TypeChecker2::checkRaisedError(AstExprCall* call)
         return;
 
     const AstExprFunction* fn = enclosingFunctions.back();
-    if (!fn->errorHint || call == finalErrorCall(fn))
+    if (!fn->errorHint || raisesBug(call))
         return;
 
     const TypeId* signature = module->astTypes.find(fn);
@@ -11049,6 +11087,10 @@ bool TypeChecker2::reportImproperUse(AstExpr* subject, TypeId subjectType, Impro
     if (noTypeRootsReported.contains(cause.root))
         return true;
     noTypeRootsReported.insert(cause.root);
+
+    // An error on the local's name where it's declared already says what is wrong with it
+    if (cause.origin && *cause.origin == local->local->location)
+        return true;
 
     noTypeUsesReported.insert(local);
     std::string originMessage = cause.origin ? errorMessageAt(*cause.origin) : "";

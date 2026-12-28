@@ -10,7 +10,6 @@
 #include "ltable.h"
 #include "lapi.h"
 #include "lclass.h"
-#include "ldebug.h"
 #include "lgc.h"
 #include "lnumutils.h"
 #include "ldebug.h"
@@ -458,9 +457,14 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
         luaL_addstring(&buf, "\n");
     }
 
+    // Luwu try expressions: a coroutine that died from an error raised again shows where the error was first raised
+    char saved[4096];
+    size_t firstraise = level == 0 ? luaG_firstraisetrace(L1, saved, sizeof(saved)) : 0;
+    luaL_addlstring(&buf, saved, firstraise);
+
     lua_Debug ar;
     StackFrame frame;
-    for (bool found = luaG_getframe(L1, level, &frame); found; found = luaG_callerframe(L1, &frame))
+    for (bool found = firstraise == 0 && luaG_getframe(L1, level, &frame); found; found = luaG_callerframe(L1, &frame))
     {
         luaG_getframeinfo(L1, &frame, "slnt", &ar);
 
@@ -493,6 +497,9 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
         if (ar.istailcall)
             luaL_addstring(&buf, "(...tail calls...)\n");
     }
+
+    // Luwu try expressions: then each `try` that the error passed
+    luaL_addlstring(&buf, saved, luaG_passedtriestrace(L1, saved, sizeof(saved), 0));
 
     luaL_pushresult(&buf);
 }
@@ -722,7 +729,7 @@ static void pushtagstring(lua_State* L, int idx)
     L->nCcalls--;
 }
 
-const char* luaL_tolstring(lua_State* L, int idx, size_t* len)
+static const char* tolstring(lua_State* L, int idx, size_t* len)
 {
     // Luwu Classes (rfcs/classes): a private `__tostring` only gives its text to code inside its class. Everywhere else the
     // value gets the default text. An index past the top has no value, so nothing to hide.
@@ -793,5 +800,18 @@ const char* luaL_tolstring(lua_State* L, int idx, size_t* len)
         break;
     }
     }
+    return lua_tolstring(L, -1, len);
+}
+
+const char* luaL_tolstring(lua_State* L, int idx, size_t* len)
+{
+    // Luwu try expressions: the text of an uncatchable error says so once an arm has tried to catch it
+    const TValue* o = luaA_toobject(L, idx);
+    if (LUAU_LIKELY(!o || !luaR_wascatchattempted(L, o)))
+        return tolstring(L, idx, len);
+
+    idx = lua_absindex(L, idx);
+    tolstring(L, idx, NULL);
+    luaR_adduncatchable(L, idx);
     return lua_tolstring(L, -1, len);
 }

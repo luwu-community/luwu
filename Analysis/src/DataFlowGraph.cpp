@@ -648,7 +648,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatMatch* m)
     {
         PushScope ps{scopeStack, matchScope};
         visitMatchSubject(m->subject);
-        cf = visitMatchArmBlocks(m->arms);
+        cf = visitMatchArmBlocks(m->subject, m->arms);
     }
 
     outer->inherit(matchScope);
@@ -657,7 +657,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatMatch* m)
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm and the arms after it run as an `if` whose `else`
 // is the rest. This loops over the arms because recursing once per arm overflows the stack on a long `match`.
-ControlFlow DataFlowGraphBuilder::visitMatchArmBlocks(const AstArray<AstMatchArm>& arms)
+ControlFlow DataFlowGraphBuilder::visitMatchArmBlocks(const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms)
 {
     struct Branch
     {
@@ -667,7 +667,9 @@ ControlFlow DataFlowGraphBuilder::visitMatchArmBlocks(const AstArray<AstMatchArm
     };
 
     std::vector<Branch> branches;
-    ControlFlow cf = ControlFlow::None;
+    // Luwu try expressions: `try` raises the errors that reach the end of arms that take every `Ok`
+    bool raisesAfterArms = subject.tried && matchesEveryValue(subject, arms);
+    ControlFlow cf = raisesAfterArms ? ControlFlow::Throws : ControlFlow::None;
 
     for (const AstMatchArm& arm : arms)
     {
@@ -1727,7 +1729,7 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprMatch* m)
     {
         PushScope ps{scopeStack, matchScope};
         visitMatchSubject(m->subject);
-        visitMatchArmValues(m->arms);
+        visitMatchArmValues(m->subject, m->arms);
     }
 
     outer->inherit(matchScope);
@@ -1737,7 +1739,7 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprMatch* m)
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm and the arms after it run as an if-else expression
 // whose `else` is the rest. A last arm that matches every value is the only way out of the rest. This loops over the arms
 // because recursing once per arm overflows the stack on a long `match`.
-void DataFlowGraphBuilder::visitMatchArmValues(const AstArray<AstMatchArm>& arms)
+void DataFlowGraphBuilder::visitMatchArmValues(const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms)
 {
     struct Branch
     {
@@ -1766,7 +1768,8 @@ void DataFlowGraphBuilder::visitMatchArmValues(const AstArray<AstMatchArm>& arms
             visitExpr(arm.value);
         }
 
-        if (index + 1 == arms.size && arm.catchAll)
+        // Luwu try expressions: nothing continues past the last arm because `try` raises the error again there
+        if (index + 1 == arms.size && (arm.catchAll || subject.tried))
         {
             currentScope()->inherit(thenScope);
             break;

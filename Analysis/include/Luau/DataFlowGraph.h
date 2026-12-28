@@ -246,8 +246,8 @@ private:
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
     ControlFlow visit(AstStatMatch* m);
     void visitMatchSubject(const AstMatchSubject& subject);
-    ControlFlow visitMatchArmBlocks(const AstArray<AstMatchArm>& arms);
-    void visitMatchArmValues(const AstArray<AstMatchArm>& arms);
+    ControlFlow visitMatchArmBlocks(const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms);
+    void visitMatchArmValues(const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms);
     ControlFlow visit(AstStatWhile* w);
     ControlFlow visit(AstStatRepeat* r);
     ControlFlow visit(AstStatBreak* b);

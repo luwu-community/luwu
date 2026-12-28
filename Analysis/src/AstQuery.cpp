@@ -822,16 +822,51 @@ bool isErrorCall(const AstExprCall* call)
     return callee && callee->name == "error";
 }
 
-AstExprCall* finalErrorCall(const AstExprFunction* fn)
+// Whether `Error.<name>` is a variant whose errors start out as failures (kErrorVariants in lresultlib.cpp)
+static bool isFailureVariant(const AstName& name)
 {
-    if (fn->body->body.size == 0)
-        return nullptr;
+    static const char* const kFailures[] = {
+        "Overflow",
+        "Underflow",
+        "CannotBeParsed",
+        "Unsupported",
+        "NotFound",
+        "AlreadyExists",
+        "PermissionDenied",
+        "TimedOut",
+    };
+    for (const char* failure : kFailures)
+    {
+        if (name == failure)
+            return true;
+    }
+    return false;
+}
 
-    AstStatExpr* expr = fn->body->body.data[fn->body->body.size - 1]->as<AstStatExpr>();
-    AstExprCall* call = expr ? expr->expr->as<AstExprCall>() : nullptr;
-    if (!call || !isErrorCall(call))
-        return nullptr;
-    return call;
+bool raisesBug(const AstExprCall* call)
+{
+    const AstExprCall* raised = call->args.size > 0 ? call->args.data[0]->as<AstExprCall>() : nullptr;
+    while (raised)
+    {
+        const AstExprIndexName* callee = raised->func->as<AstExprIndexName>();
+        if (!callee)
+            return false;
+
+        if (!raised->self)
+        {
+            const AstExprGlobal* library = callee->expr->as<AstExprGlobal>();
+            return library && library->name == "Error" && !isFailureVariant(callee->index);
+        }
+
+        if (callee->index == "failure")
+            return false;
+        if (callee->index == "misuse" || callee->index == "defect")
+            return true;
+
+        // `:message(...)` returns the same error
+        raised = callee->index == "message" ? callee->expr->as<AstExprCall>() : nullptr;
+    }
+    return false;
 }
 
 } // namespace Luau

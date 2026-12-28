@@ -972,17 +972,14 @@ void AstMatchArm::visitCondition(AstVisitor* visitor) const
 
 AstExpr* AstMatchArm::pattern() const
 {
-    if (kind != Case || !condition)
+    if ((kind != Case && kind != Catch) || !condition)
         return nullptr;
 
-    // the first alternative of `case is A | is B` is the left end of the `or`s joining them
-    AstExpr* first = condition;
-    while (AstExprBinary* joined = first->as<AstExprBinary>())
-        first = joined->left;
-
-    AstExprMatchPattern* test = first->as<AstExprMatchPattern>();
+    // Luwu try expressions: a `catch` arm's pattern follows the two clauses that read the error
+    AstExpr* written = kind == Catch ? clauses.data[2].expr : condition;
+    AstExprMatchPattern* test = written->as<AstExprMatchPattern>();
     bool testsSubject = test && !test->value;
-    return testsSubject ? condition : nullptr;
+    return testsSubject ? written : nullptr;
 }
 
 std::optional<Location> AstMatchArm::unneededPlaceholder() const
@@ -1012,10 +1009,26 @@ static void visitMatch(const AstMatchSubject& subject, const AstArray<AstMatchAr
     }
 }
 
-bool matchesEveryValue(const AstArray<AstMatchArm>& arms)
+AstArray<AstMatchArm> AstExprMatch::writtenArms() const
+{
+    bool lastIsWritten = arms.size == 0 || arms.data[arms.size - 1].kind != AstMatchArm::TryOk;
+    return {arms.data, lastIsWritten ? arms.size : arms.size - 1};
+}
+
+bool matchesEveryValue(const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms)
 {
     if (arms.size == 0)
         return false;
+
+    if (subject.tried)
+    {
+        for (const AstMatchArm& arm : arms)
+        {
+            if (arm.takesEveryOk)
+                return true;
+        }
+        return false;
+    }
 
     const AstMatchArm& last = arms.data[arms.size - 1];
     return last.kind == AstMatchArm::Else || last.catchAll;

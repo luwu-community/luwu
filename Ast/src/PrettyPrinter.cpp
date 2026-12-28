@@ -1040,14 +1040,8 @@ struct Printer
         {
             visualize(*a->left);
 
-            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case is A | is B` joins its alternatives with an `or`
-            AstExprMatchPattern* alternative = a->right->as<AstExprMatchPattern>();
-            bool joinsCaseAlternatives = a->op == AstExprBinary::Or && alternative && !alternative->value;
-
             if (const auto cstNode = lookupCstNode<CstExprOp>(a))
                 advance(cstNode->opPosition);
-            else if (joinsCaseAlternatives)
-                writer.maybeSpace(a->right->location.begin, 2);
             else
             {
                 switch (a->op)
@@ -1079,7 +1073,7 @@ struct Printer
                 }
             }
 
-            writer.symbol(joinsCaseAlternatives ? "|" : toString(a->op));
+            writer.symbol(toString(a->op));
 
             visualize(*a->right);
         }
@@ -1134,10 +1128,10 @@ struct Printer
             }
             else
             {
-                visualizeMatchSubject(a->subject);
+                visualizeMatchSubject(a->subject, a->arms);
             }
 
-            for (const AstMatchArm& arm : a->arms)
+            for (const AstMatchArm& arm : a->writtenArms())
             {
                 visualizeMatchArmHead(arm);
                 visualize(*arm.value);
@@ -1476,7 +1470,7 @@ struct Printer
         }
         else if (const auto& a = program.as<AstStatMatch>())
         {
-            visualizeMatchSubject(a->subject);
+            visualizeMatchSubject(a->subject, a->arms);
             for (const AstMatchArm& arm : a->arms)
             {
                 visualizeMatchArmHead(arm);
@@ -2943,9 +2937,38 @@ struct Printer
         return guard->thenbody;
     }
 
-    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `match value` or `match const name = value`
-    void visualizeMatchSubject(const AstMatchSubject& subject)
+    // Luwu try expressions: `try const target = e`, from the declaration that binds the target to the value of the result
+    void visualizeTryBinding(const AstExprTry& tried, const AstMatchArm& then)
     {
+        AstStatLocal* declaration = then.clauses.data[1].declaration;
+        LUAU_ASSERT(declaration);
+
+        writer.keyword("try");
+        advance(then.keywordLocation.begin);
+        writer.keyword(declaration->isConst ? "const" : "local");
+        if (declaration->destructure)
+            visualizeDestructuring(*declaration->destructure);
+        else
+            visualize(*declaration->vars.data[0], Position{0, 0});
+        if (declaration->equalsSignLocation)
+            advance(declaration->equalsSignLocation->begin);
+        writer.symbol("=");
+        visualize(*tried.expr);
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `match value` or `match const name = value`
+    // Luwu try expressions: `try e` or `try const name = e`
+    void visualizeMatchSubject(const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms)
+    {
+        if (subject.tried)
+        {
+            if (arms.size > 0 && arms.data[0].kind == AstMatchArm::TryThen)
+                visualizeTryBinding(*subject.tried, arms.data[0]);
+            else
+                visualize(*subject.value);
+            return;
+        }
+
         writer.keyword("match");
 
         AstStatLocal* declaration = subject.declaration;
@@ -2981,16 +3004,29 @@ struct Printer
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): an arm up to its value or block, as written:
     // `case [name] [pattern] [when ...] then`, `when ... then` or `else`
+    // Luwu try expressions: `catch [name] [pattern] [when ...] then`, or `[when ...] then` after `try const x = e`
     void visualizeMatchArmHead(const AstMatchArm& arm)
     {
+        if (arm.kind == AstMatchArm::TryThen)
+        {
+            visualizeClauses(arm.clauses, arm.headClauses);
+            // the arms can follow the value directly in a statement
+            if (arm.thenLocation)
+            {
+                advance(arm.thenLocation->begin);
+                writer.keyword("then");
+            }
+            return;
+        }
+
         advance(arm.keywordLocation.begin);
-        if (arm.kind == AstMatchArm::Else)
+        if (arm.kind == AstMatchArm::Else || arm.kind == AstMatchArm::TryElse)
         {
             writer.keyword("else");
             return;
         }
 
-        if (arm.kind == AstMatchArm::Case)
+        if (arm.kind == AstMatchArm::Case || arm.kind == AstMatchArm::Catch)
             visualizeCaseBinding(arm);
 
         if (arm.clauses.size == 0)
@@ -3009,10 +3045,10 @@ struct Printer
         writer.keyword("then");
     }
 
-    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case` and the name after it, if any
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case` or `catch` and the name after it, if any
     void visualizeCaseBinding(const AstMatchArm& arm)
     {
-        writer.keyword("case");
+        writer.keyword(arm.kind == AstMatchArm::Catch ? "catch" : "case");
 
         std::optional<Location> placeholder = arm.unneededPlaceholder();
         if (placeholder && withoutPlaceholders)
@@ -3046,8 +3082,14 @@ struct Printer
             return;
         }
 
-        for (const AstIfClause& clause : clauses)
+        visualizeClauses(clauses, /* first= */ 0);
+    }
+
+    void visualizeClauses(const AstArray<AstIfClause>& clauses, size_t first)
+    {
+        for (size_t i = first; i < clauses.size; ++i)
         {
+            const AstIfClause& clause = clauses.data[i];
             // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): what a pattern made isn't written
             if (clause.fromPattern)
                 continue;

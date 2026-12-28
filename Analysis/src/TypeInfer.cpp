@@ -368,7 +368,7 @@ const AstStat* getFallthrough(
         }
 
         // Luwu exhaustive fallthrough: the arms cover every value of the subject's type
-        if (matchesEveryValue(stat->arms) || (exhaustiveStatements && exhaustiveStatements->contains(stat)))
+        if (matchesEveryValue(stat->subject, stat->arms) || (exhaustiveStatements && exhaustiveStatements->contains(stat)))
             return nullptr;
 
         return stat;

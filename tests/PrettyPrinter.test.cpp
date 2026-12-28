@@ -3684,7 +3684,7 @@ TEST_CASE("prettyPrint_patterns_without_is_and_binding_keywords")
     std::string code = R"(
 local function f(v)
     return match v
-        case 1 | "uno" | is "one" then 1
+        case 1 | "uno" | "one" then 1
         case nil | kinds.point | string then 2
         case const n is number then n
         case local  other when other then other
@@ -3694,7 +3694,7 @@ end
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case is A | is B` prints its `|` back, not an `or`
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case` arm's alternatives print with their `|`
 TEST_CASE("prettyPrint_case_arm_alternatives")
 {
     ScopedFastFlag sffs[] = {
@@ -3706,8 +3706,8 @@ TEST_CASE("prettyPrint_case_arm_alternatives")
     std::string code = R"(
 local function f(v)
     return match v
-        case _ is 1 | "uno" | is "one" then 1
-        case _ is string | is number when v ~= 0 then 2
+        case _ is 1 | "uno" | "one" then 1
+        case _ is string | number when v ~= 0 then 2
         else 2
 end
 )";

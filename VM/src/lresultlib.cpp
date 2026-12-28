@@ -101,6 +101,14 @@ void luaR_setpayload(lua_State* L, TValue* out, LuwuBuiltinClass kind, const TVa
     setobjectvalue(L, out, object);
 }
 
+struct ErrorVariant;
+static const ErrorVariant& variantinfo(LuwuBuiltinClass kind);
+// Whether the errors of `variant` start out as failures
+static bool startsasfailure(const ErrorVariant& variant);
+// The variant that `value` is an object of, or NULL when it isn't one
+static const ErrorVariant* variantof(lua_State* L, const TValue* value);
+static int blameoffsetof(lua_State* L, const TValue* value);
+
 // The slot of trait `Error`'s scoped field `name` in `value`, or NULL when `value` isn't an `Error`
 static TValue* errorfield(lua_State* L, const TValue* value, const char* name)
 {
@@ -150,34 +158,118 @@ static LuauObject* newerr(lua_State* L, uint32_t nummembers, uint8_t storagekind
     return object;
 }
 
+// The `Err` whose `raise` raises the current error, or NULL. It's the C function's first argument (raiseerr).
+static LuauObject* raisederr(lua_State* L)
+{
+    return (L->ci->flags & LUA_CALLINFO_RAISEERR) ? objectvalue(L->ci->base) : NULL;
+}
+
+// Whether an `Err` says where its error was raised. One that code made with only an error doesn't.
+static bool hasorigin(const LuauObject* err)
+{
+    const TValue* members = luaR_members(err);
+    return !ttisnil(&members[kErrModule]) || !ttisnil(&members[kErrLine]) || !ttisnil(&members[kErrTraceback]);
+}
+
 // The `Err` that has the origin of an `error` raised again, or NULL when the running code raises it for the first time
 static LuauObject* firsterr(lua_State* L, const TValue* error)
 {
-    // the C function's first argument is the `Err` (raiseerr)
-    if (L->ci->flags & LUA_CALLINFO_RAISEERR)
-        return objectvalue(L->ci->base);
+    LuauObject* raised = raisederr(L);
+    if (raised && hasorigin(raised))
+        return raised;
 
     const TValue* caught = errorfield(L, error, "caught");
     return caught && ttisobject(caught) ? objectvalue(caught) : NULL;
 }
 
-LuauObject* luaR_newcaughterr(lua_State* L, const TValue* error, int levels)
+// Makes the `Err` that raising `error` again finds. Does nothing for a value that isn't an `Error`.
+static void setcaught(lua_State* L, const TValue* error, LuauObject* err)
+{
+    TValue* caught = errorfield(L, error, "caught");
+    if (!caught)
+        return;
+
+    setobjectvalue(L, caught, err);
+    luaC_barrier(L, objectvalue(error), caught);
+}
+
+// Where the notes of an `Err` with saved frames start. The count is nil for one that's finished.
+static int firstnote(const LuauObject* err)
+{
+    return kErrFields + luaG_savedframecount(int(nvalue(&luaR_members(err)[kErrTraceback])));
+}
+
+// A traceback this long gets no more notes. It keeps a loop that raises one error again and again from making it grow.
+static const size_t kTracebackLimit = 4096;
+
+// A copy of `first` that holds `error` and has `numnotes` more notes at the end of its traceback. Doesn't run the collector.
+static LuauObject* copyerr(
+    lua_State* L,
+    const LuauObject* first,
+    const TValue* error,
+    const TValue* notes,
+    int numnotes
+)
+{
+    bool saved = first->storagekind == LUAR_STORAGE_SAVEDFRAMES;
+    int existing = int(first->numberofmembers);
+    int added = 0;
+    if (saved)
+    {
+        // nothing is added after the same note, as when a loop raises the error again
+        int start = firstnote(first);
+        bool repeated = numnotes > 0 && existing > start && luaG_equaltrynotes(&luaR_members(first)[existing - 1], &notes[0]);
+        if (repeated)
+        {
+            notes++;
+            numnotes--;
+        }
+        int room = LUWU_MAXTRYNOTES - (existing - start);
+        added = numnotes < room ? numnotes : room;
+    }
+
+    TValue traceback;
+    setobj(L, &traceback, &luaR_members(first)[kErrTraceback]);
+    if (!saved && numnotes > 0)
+    {
+        const TString* text = ttisstring(&traceback) ? tsvalue(&traceback) : NULL;
+        if (!text || text->len < kTracebackLimit)
+            setsvalue(L, &traceback, luaG_addtrynotes(L, text, notes, numnotes));
+    }
+
+    LuauObject* object = newerr(L, uint32_t(existing + added), first->storagekind);
+    TValue* members = luaR_members(object);
+    // Storing into a new object needs no barrier because it's white
+    for (int i = 0; i < existing; i++)
+        setobj(L, &members[i], &luaR_members(first)[i]);
+    for (int i = 0; i < added; i++)
+        setobj(L, &members[existing + i], &notes[i]);
+    setobj(L, &members[kPayload], error);
+    setobj(L, &members[kErrTraceback], &traceback);
+    return object;
+}
+
+LuauObject* luaR_newcaughterr(
+    lua_State* L,
+    const TValue* error,
+    int levels,
+    const TValue* notes,
+    int numnotes
+)
 {
     if (!builtinclass(L, LUWU_BUILTIN_ERR))
         return NULL;
 
     if (const LuauObject* first = firsterr(L, error))
     {
-        LuauObject* object = newerr(L, first->numberofmembers, first->storagekind);
-        TValue* members = luaR_members(object);
-        setobj(L, &members[kPayload], error);
-        // Storing into a new object needs no barrier because it's white
-        for (int i = kPayload + 1; i < int(first->numberofmembers); i++)
-            setobj(L, &members[i], &luaR_members(first)[i]);
+        LuauObject* object = copyerr(L, first, error, notes, numnotes);
+        if (numnotes > 0)
+            setcaught(L, error, object);
         return object;
     }
 
-    LuauObject* object = newerr(L, uint32_t(kErrFields + luaG_savedframecount(levels)), LUAR_STORAGE_SAVEDFRAMES);
+    int numframes = luaG_savedframecount(levels);
+    LuauObject* object = newerr(L, uint32_t(kErrFields + numframes + numnotes), LUAR_STORAGE_SAVEDFRAMES);
 
     // Until luaR_writeerrorigin runs, `traceback` holds the number of frames. `module` holds the raising frame unless the
     // error already stores the module of its first raise.
@@ -197,15 +289,39 @@ LuauObject* luaR_newcaughterr(lua_State* L, const TValue* error, int levels)
             setnvalue(&members[kErrLine], line);
     }
     setnvalue(&members[kErrTraceback], levels);
+
     luaG_saveframes(L, levels, &members[kErrFields]);
+    for (int i = 0; i < numnotes; i++)
+        setobj(L, &members[kErrFields + numframes + i], &notes[i]);
 
     // firsterr finds the `Err` here when the `Error` is raised again
-    if (TValue* caught = errorfield(L, error, "caught"))
-    {
-        setobjectvalue(L, caught, object);
-        luaC_barrier(L, objectvalue(error), caught);
-    }
+    setcaught(L, error, object);
     return object;
+}
+
+const TString* luaR_firsttrace(
+    lua_State* L,
+    const TValue* error,
+    const TValue** frames,
+    int* levels,
+    const TValue** notes,
+    int* numnotes
+)
+{
+    const LuauObject* first = builtinclass(L, LUWU_BUILTIN_ERR) ? firsterr(L, error) : NULL;
+    if (!first)
+        return NULL;
+
+    const TValue* members = luaR_members(first);
+    if (first->storagekind != LUAR_STORAGE_SAVEDFRAMES)
+        return ttisstring(&members[kErrTraceback]) ? tsvalue(&members[kErrTraceback]) : NULL;
+
+    int start = firstnote(first);
+    *frames = &members[kErrFields];
+    *levels = int(nvalue(&members[kErrTraceback]));
+    *notes = &members[start];
+    *numnotes = int(first->numberofmembers) - start;
+    return NULL;
 }
 
 void luaR_writeerrorigin(lua_State* L, LuauObject* object)
@@ -214,7 +330,9 @@ void luaR_writeerrorigin(lua_State* L, LuauObject* object)
     if (object->storagekind != LUAR_STORAGE_SAVEDFRAMES)
         return;
 
-    TString* traceback = luaG_savedtraceback(L, &members[kErrFields], int(nvalue(&members[kErrTraceback])));
+    int start = firstnote(object);
+    int numnotes = int(object->numberofmembers) - start;
+    TString* traceback = luaG_savedtraceback(L, &members[kErrFields], int(nvalue(&members[kErrTraceback])), &members[start], numnotes);
     if (!ttisstring(&members[kErrModule]))
     {
         TString* module = luaG_savedmodule(L, &members[kErrModule]);
@@ -233,17 +351,174 @@ void luaR_writeerrorigin(lua_State* L, LuauObject* object)
     object->storagekind = LUAR_STORAGE_NONE;
 }
 
-void luaR_wrapresult(lua_State* L, StkId ra, bool caught)
+// The blame that the value `blame` is, or LUWU_BLAME__COUNT for any other value
+static int blameindex(lua_State* L, const TValue* blame)
 {
-    if (caught && !ttisnil(ra + 1))
+    for (int i = 0; i < LUWU_BLAME__COUNT; i++)
     {
-        LUAU_ASSERT(ttisobject(ra + 1) && objectvalue(ra + 1)->lclass == builtinclass(L, LUWU_BUILTIN_ERR));
-        setobj2s(L, ra, ra + 1);
+        if (luaO_rawequalObj(blame, &L->global->errorblames[i]))
+            return i;
+    }
+    return LUWU_BLAME__COUNT;
+}
+
+static bool isuncatchable(lua_State* L, const TValue* error)
+{
+    const LuauClass* trait = L->global->uncatchabletrait;
+    return trait && ttisobject(error) && luaR_implements(objectvalue(error)->lclass, trait);
+}
+
+static bool isfailure(lua_State* L, const TValue* error)
+{
+    if (isuncatchable(L, error))
+        return false;
+
+    // a string, or any other value that has no blame, is a failure
+    int offset = blameoffsetof(L, error);
+    if (offset < 0)
+        return true;
+
+    int blame = blameindex(L, &luaR_members(objectvalue(error))[offset]);
+    if (blame != LUWU_BLAME__COUNT)
+        return blame == LUWU_BLAME_FAILURE;
+
+    // a variant whose `blame` isn't an `Error.Blame` any more counts as what it started with
+    const ErrorVariant* variant = variantof(L, error);
+    return !variant || startsasfailure(*variant);
+}
+
+bool luaR_raisedfailure(lua_State* L, const TValue* error)
+{
+    if (luaG_iserrorrecord(L, error))
+        return startsasfailure(variantinfo(LuwuBuiltinClass(L->global->errorrecord.variant)));
+
+    return isfailure(L, error);
+}
+
+// A copy of `err` whose traceback also has a note for the `try` that the running instruction belongs to
+static LuauObject* noteerr(lua_State* L, const LuauObject* err, LuwuTryNote kind)
+{
+    TValue note;
+    luaG_savetrynote(L, L->ci, pcRel(L->ci->savedpc, clvalue(L->ci->func)->l.p), kind, &note);
+
+    const TValue* error = &luaR_members(err)[kPayload];
+    LuauObject* noted = copyerr(L, err, error, &note, 1);
+    setcaught(L, error, noted);
+    return noted;
+}
+
+// Raises the uncatchable error in `err` again because an arm tried to catch it
+static l_noret raiseuncatchable(lua_State* L, const LuauObject* err)
+{
+    TValue error;
+    setobj(L, &error, &luaR_members(err)[kPayload]);
+    TValue* attempted = luaR_scopedobjectfield(L, objectvalue(&error), L->global->uncatchabletrait, luaS_newliteral(L, "attempted"));
+    LUAU_ASSERT(attempted);
+    setbvalue(attempted, 1);
+
+    noteerr(L, err, LUWU_TRYNOTE_UNCATCHABLE);
+
+    luaD_checkstack(L, 1);
+    setobj2s(L, L->top, &error);
+    L->top++;
+    luaD_throw(L, LUA_ERRRUN);
+}
+
+void luaR_wrapresult(lua_State* L, StkId ra, int form)
+{
+    if (form == LBC_WRAPRESULT_OK || (form == LBC_WRAPRESULT_ERR && ttisnil(ra + 1)))
+    {
+        luaR_setpayload(L, ra, form == LBC_WRAPRESULT_ERR ? LUWU_BUILTIN_ERR : LUWU_BUILTIN_OK, ra);
         return;
     }
 
-    luaR_setpayload(L, ra, caught ? LUWU_BUILTIN_ERR : LUWU_BUILTIN_OK, ra);
+    const TValue* caught = form == LBC_WRAPRESULT_ERR ? ra + 1 : ra;
+    if (!ttisobject(caught) || objectvalue(caught)->lclass != builtinclass(L, LUWU_BUILTIN_ERR))
+    {
+        LUAU_ASSERT(form != LBC_WRAPRESULT_ERR);
+        setbvalue(ra, form != LBC_WRAPRESULT_RERAISE);
+        return;
+    }
+
+    LuauObject* err = objectvalue(caught);
+    const TValue* error = &luaR_members(err)[kPayload];
+
+    switch (form)
+    {
+    case LBC_WRAPRESULT_ERR:
+        setobjectvalue(L, ra, err);
+        break;
+    case LBC_WRAPRESULT_TAKEFAILURE:
+    case LBC_WRAPRESULT_TAKEANY:
+    {
+        if (isuncatchable(L, error))
+            raiseuncatchable(L, err);
+
+        bool takes = form == LBC_WRAPRESULT_TAKEANY || isfailure(L, error);
+        setbvalue(ra, takes);
+        break;
+    }
+    case LBC_WRAPRESULT_RERAISE:
+    {
+        LuauObject* noted = noteerr(L, err, isfailure(L, error) ? LUWU_TRYNOTE_FAILURE : LUWU_TRYNOTE_BUG);
+        const LuauClass* classdef = err->lclass;
+        const TValue* raise = luaH_getstr(classdef->memberstooffset, luaS_newliteral(L, "raise"));
+        LUAU_ASSERT(ttisnumber(raise));
+        setobj2s(L, ra, &classdef->staticmembers[int(nvalue(raise)) - int(classdef->numberofinstancemembers)]);
+        setobjectvalue(L, ra + 1, noted);
+        break;
+    }
+    default:
+        LUAU_ASSERT(!"unknown WRAPRESULT form");
+    }
 }
+
+bool luaR_wascatchattempted(lua_State* L, const TValue* value)
+{
+    if (LUAU_LIKELY(!isuncatchable(L, value)))
+        return false;
+
+    const TValue* attempted = luaR_scopedobjectfield(L, objectvalue(value), L->global->uncatchabletrait, luaS_newliteral(L, "attempted"));
+    return attempted && ttisboolean(attempted) && bvalue(attempted);
+}
+
+void luaR_adduncatchable(lua_State* L, int idx)
+{
+    const LuauObject* object = objectvalue(luaA_toobject(L, idx));
+    const TValue* why = luaR_scopedobjectfield(L, objectvalue(luaA_toobject(L, idx)), L->global->uncatchabletrait, luaS_newliteral(L, "why"));
+
+    luaL_checkstack(L, LUA_MINSTACK, "error message");
+    // the text starts a new line after a list, such as the invariants of an `Unreachable`
+    const char* message = lua_tostring(L, -1);
+    lua_pushstring(L, message && strchr(message, '\n') ? "\n" : ". ");
+    if (object->lclass == builtinclass(L, LUWU_BUILTIN_ERR_UNREACHABLE))
+        lua_pushliteral(L, "This is a bug in the code that raised it, so report it to the maintainer instead of catching it");
+    else if (why && ttisstring(why))
+        luaA_pushvalue(L, why);
+    else
+        lua_pushfstring(L, "Errors of class %s should not be caught", getstr(object->lclass->name));
+    lua_concat(L, 3);
+}
+
+// `Error.Uncatchable`'s `__traitinit`: `why` is the text that the class writes after the trait in its `implements` list
+static int uncatchableinit(lua_State* L)
+{
+    luaL_checkany(L, 1);
+    lua_settop(L, 2);
+    LUAU_ASSERT(isuncatchable(L, L->base));
+    LuauObject* object = objectvalue(L->base);
+    TValue* why = luaR_scopedobjectfield(L, object, L->global->uncatchabletrait, luaS_newliteral(L, "why"));
+    setobj(L, why, L->base + 1);
+    luaC_barrier(L, object, why);
+    return 0;
+}
+
+static const luaR_NativeMember kUncatchableMembers[] = {
+    {"why", NULL, LBC_CLASSMEMBER_SCOPED | LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_PRIVATE},
+    // whether an arm of a `try` has tried to catch the error
+    {"attempted", NULL, LBC_CLASSMEMBER_SCOPED | LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_PRIVATE},
+    {"__traitinit", uncatchableinit, LBC_CLASSMEMBER_OWN},
+};
 
 bool luaR_getpayload(lua_State* L, const TValue* value, TValue* out)
 {
@@ -375,14 +650,11 @@ static int errerr(lua_State* L)
 static int raiseerr(lua_State* L, const LuauObject* failed)
 {
     LUAU_ASSERT(ttisobject(L->base) && objectvalue(L->base) == failed);
-    const TValue* members = luaR_members(failed);
-    bool hasorigin = !ttisnil(&members[kErrModule]) || !ttisnil(&members[kErrLine]) || !ttisnil(&members[kErrTraceback]);
-    if (hasorigin)
-        L->ci->flags |= LUA_CALLINFO_RAISEERR;
-
-    luaA_pushvalue(L, &members[kPayload]);
+    L->ci->flags |= LUA_CALLINFO_RAISEERR;
+    luaA_pushvalue(L, &luaR_members(failed)[kPayload]);
     return lua_raise(L);
 }
+
 
 // `failed:raise()` of an `Err`: raises the error again. The error can be any value.
 static int errraise(lua_State* L)
@@ -512,8 +784,9 @@ static void setnonemetatable(lua_State* L)
 // Luwu structured runtime errors: the builtin error classes in the global `Error`, such as `Error.NotIndexable`.
 // `Error` is a frozen table until enums and nested classes exist. Each variant's fields are its positions, so
 // `Error.Overflow(value, info)` matches `is Error.Overflow(got, mode)`. The VM and the libraries raise them through the
-// error record (luaG_raiseerror), which `try` turns into an object of the variant and `pcall` into the variant's
-// message. `__tostring` gives that message without the position.
+// error record (luaG_raiseerror). `try` and `pcall` turn it into an object of the variant, except that `pcall` gives the
+// variant's message for an error that Luau raises too (luaG_raiseluauerror). `__tostring` gives that message without the
+// position.
 
 // The `kind` of an `Error.Runtime`, by LuwuRuntimeKind
 static const char* const kRuntimeKindNames[] = {
@@ -1643,9 +1916,7 @@ struct ErrorVariant
     }
 };
 
-static const ErrorVariant& variantinfo(LuwuBuiltinClass kind);
-// The variant that `value` is an object of, or NULL when it isn't one
-static const ErrorVariant* variantof(lua_State* L, const TValue* value);
+
 
 // Where an error record holds position `position` of `variant`: in the context's fields or after them
 static int recordindex(const ErrorVariant& variant, int position)
@@ -1843,13 +2114,8 @@ static void flattenvariant(lua_State* L, const ErrorVariant& variant, const Luau
 // The blame of `object`, an object of `variant`
 static LuwuErrorBlame blameof(lua_State* L, const ErrorVariant& variant, const LuauObject* object)
 {
-    const TValue* blame = &luaR_members(object)[variant.blameoffset()];
-    for (int i = 0; i < LUWU_BLAME__COUNT; i++)
-    {
-        if (luaO_rawequalObj(blame, &L->global->errorblames[i]))
-            return LuwuErrorBlame(i);
-    }
-    return variant.blame;
+    int blame = blameindex(L, &luaR_members(object)[variant.blameoffset()]);
+    return blame == LUWU_BLAME__COUNT ? variant.blame : LuwuErrorBlame(blame);
 }
 
 template<LuwuBuiltinClass Kind>
@@ -2308,6 +2574,11 @@ static const ErrorVariant& variantinfo(LuwuBuiltinClass kind)
     return kErrorVariants[kind - LUWU_BUILTIN_ERR_FIRST];
 }
 
+static bool startsasfailure(const ErrorVariant& variant)
+{
+    return variant.blame == LUWU_BLAME_FAILURE;
+}
+
 static const ErrorVariant* variantof(lua_State* L, const TValue* value)
 {
     if (!ttisobject(value))
@@ -2386,16 +2657,24 @@ l_noret luaR_raisevariant(
     luaG_raiseerror(L, kind, 0, LUWU_ERRORAT_NEARESTLUA, context, L->top - nargs, nargs);
 }
 
-// `unreachable(reason, invariants?)` raises `Error.Unreachable(reason, invariants)` at the caller. The error's position
-// says where it was raised, so it has no context to name the function. `reason` can be an error, and its blame doesn't
-// change: `unreachable(Error.NotFound(path))` raises a defect that holds a failure.
+// `unreachable(reason, invariants?)` raises `Error.Unreachable(reason, invariants)` at the caller. Its context has the
+// caller's name, as `error` would give it. `reason` can be an error, and its blame doesn't change:
+// `unreachable(Error.NotFound(path))` raises a defect that holds a failure.
 static int luaR_unreachable(lua_State* L)
 {
     luaL_checkany(L, 1);
     if (!lua_isstring(L, 1) && blameoffsetof(L, L->base) < 0)
         luaL_typeerror(L, 1, "string or Error");
     lua_settop(L, 2);
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_UNREACHABLE, 0, LUWU_ERRORAT_CALLER, NULL, L->base, 2);
+
+    TValue context[LUWU_CONTEXT__COUNT];
+    for (int i = 0; i < LUWU_CONTEXT__COUNT; i++)
+        setnilvalue(&context[i]);
+    luaR_setnovalue(&context[LUWU_CONTEXT_VALUE]);
+    // the stack keeps the name alive
+    luaG_pushlevelname(L, 1);
+    setobj(L, &context[LUWU_CONTEXT_OPERATION], L->top - 1);
+    luaG_raiseerror(L, LUWU_BUILTIN_ERR_UNREACHABLE, 0, LUWU_ERRORAT_CALLER, context, L->base, 2);
 }
 
 // `todo(reason?)` raises `Error.Unimplemented(reason)` at the caller, without a context like `unreachable`
@@ -2460,17 +2739,28 @@ static void addnested(lua_State* L, LuauClass* outer, const char* name)
     L->top--;
 }
 
-// Makes `classdef` implement `trait`, which takes no arguments. `classdef` is a class built from C.
+// Makes `classdef`, a class built from C, implement `trait` and then `second` when it isn't NULL. Neither gets arguments.
+static void implementtraits(lua_State* L, LuauClass* classdef, LuauClass* trait, LuauClass* second)
+{
+    LuauClass* traits[] = {trait, second};
+    int count = second ? 2 : 1;
+
+    luaD_checkstack(L, 2 * count);
+    for (int i = 0; i < count; i++)
+    {
+        setclassvalue(L, L->top + i, traits[i]);
+        // the number of arguments passed to the trait
+        setnvalue(L->top + count + i, 0);
+    }
+    L->top += 2 * count;
+    classdef->traitspending = true;
+    luaR_implementtraits(L, classdef, L->top - 2 * count, uint32_t(count));
+    L->top -= 2 * count;
+}
+
 static void implementtrait(lua_State* L, LuauClass* classdef, LuauClass* trait)
 {
-    luaD_checkstack(L, 2);
-    setclassvalue(L, L->top, trait);
-    // the number of arguments the trait takes
-    setnvalue(L->top + 1, 0);
-    L->top += 2;
-    classdef->traitspending = true;
-    luaR_implementtraits(L, classdef, L->top - 2, 1);
-    L->top -= 2;
+    implementtraits(L, classdef, trait, NULL);
 }
 
 static const char* const kBlameNames[] = {"Failure", "Misuse", "Defect"};
@@ -2535,6 +2825,19 @@ static void addblame(lua_State* L, LuauClass* error, uint32_t nestedflags)
     blame->isenum = true;
     blame->issealed = true;
     addnested(L, error, "Blame");
+}
+
+// Builds `Error.Uncatchable`, a trait that needs `Error`
+static void adduncatchable(lua_State* L, LuauClass* error)
+{
+    LuauClass* trait = luaR_newnativetrait(L, "Uncatchable", kUncatchableMembers, int(sizeof(kUncatchableMembers) / sizeof(kUncatchableMembers[0])));
+    L->global->uncatchabletrait = trait;
+
+    luaD_checkstack(L, 1);
+    setclassvalue(L, L->top, error);
+    L->top++;
+    luaR_setneeds(L, trait, 1);
+    addnested(L, error, "Uncatchable");
 }
 
 static const uint32_t kNestedFlags = LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_NESTED;
@@ -2623,7 +2926,7 @@ int luaopen_result(lua_State* L)
         {"caught", NULL, LBC_CLASSMEMBER_SCOPED | LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_PRIVATE},
     };
     const int providedcount = int(sizeof(provided) / sizeof(provided[0]));
-    luaR_NativeMember errormembers[providedcount + variantcount + 2];
+    luaR_NativeMember errormembers[providedcount + variantcount + 3];
     for (int i = 0; i < providedcount; i++)
         errormembers[i] = provided[i];
 
@@ -2631,9 +2934,11 @@ int luaopen_result(lua_State* L)
         errormembers[providedcount + i] = {kErrorVariants[i].name, NULL, kNestedFlags, NULL};
     errormembers[providedcount + variantcount] = {"Context", NULL, kNestedFlags, NULL};
     errormembers[providedcount + variantcount + 1] = {"Blame", NULL, kNestedFlags, NULL};
-    LuauClass* error = luaR_newnativetrait(L, "Error", errormembers, providedcount + variantcount + 2);
+    errormembers[providedcount + variantcount + 2] = {"Uncatchable", NULL, kNestedFlags, NULL};
+    LuauClass* error = luaR_newnativetrait(L, "Error", errormembers, providedcount + variantcount + 3);
     L->global->errortrait = error;
     addblame(L, error, kNestedFlags);
+    adduncatchable(L, error);
 
     for (const ErrorVariant& variant : kErrorVariants)
     {
@@ -2642,7 +2947,7 @@ int luaopen_result(lua_State* L)
         classdef->typeofname = luaS_new(L, variant.typeofname);
         L->global->builtinclasses[variant.kind] = classdef;
         classdef->isvariant = true;
-        implementtrait(L, classdef, error);
+        implementtraits(L, classdef, error, variant.kind == LUWU_BUILTIN_ERR_UNREACHABLE ? L->global->uncatchabletrait : NULL);
         addnested(L, error, variant.name);
     }
 

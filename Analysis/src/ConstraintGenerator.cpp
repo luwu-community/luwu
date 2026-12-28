@@ -610,7 +610,7 @@ static void findTailBranches(const AstStat* stat, const AstStatIf* chainHead, De
         for (const AstMatchArm& arm : match->arms)
             findTailBranches(arm.body, nullptr, branches);
 
-        if (!matchesEveryValue(match->arms))
+        if (!matchesEveryValue(match->subject, match->arms))
             branches[match] = nullptr;
     }
 }
@@ -1077,6 +1077,8 @@ void ConstraintGenerator::visitModuleRoot(AstStatBlock* block)
     localTypeFunctionScope->location = block->location;
     typeFunctionRuntime->rootScope = localTypeFunctionScope;
 
+    // A module can be given any arguments. A value read from `...` would get an error type once narrowed if the pack had no type.
+    rootScope->varargPack = builtinTypes->anyTypePack;
     rootScope->returnType = freshTypePack(scope, Polarity::Positive);
     TypeId moduleFnTy = arena->addType(FunctionType{TypeLevel{}, builtinTypes->anyTypePack, rootScope->returnType});
 
@@ -5702,7 +5704,9 @@ ScopePtr ConstraintGenerator::matchRestScope(
         location = Location{arms.data[index + 1].keywordLocation, matchLocation};
 
     ScopePtr rest = childScope(location, scope);
-    applyRefinements(rest, location, refinementArena.negation(refinement));
+    // Luwu try expressions: an `Err` can still reach the arms after one that only takes failures
+    if (arms.data[index].errors != AstMatchArm::Failures)
+        applyRefinements(rest, location, refinementArena.negation(refinement));
     return rest;
 }
 
@@ -5745,7 +5749,9 @@ ControlFlow ConstraintGenerator::visitMatchArms(const ScopePtr& scope, AstStatMa
 
     std::vector<Branch> branches;
     ScopePtr armScope = scope;
-    ControlFlow flow = ControlFlow::None;
+    // Luwu try expressions: `try` raises the errors that reach the end of arms that take every `Ok`
+    bool raisesAfterArms = match->subject.tried && matchesEveryValue(match->subject, match->arms);
+    ControlFlow flow = raisesAfterArms ? ControlFlow::Throws : ControlFlow::None;
 
     for (size_t index = 0; index < match->arms.size; ++index)
     {
@@ -10215,7 +10221,7 @@ void ConstraintGenerator::checkFunctionBody(const ScopePtr& scope, AstExprFuncti
     if (FFlag::DebugLuwuTryExpressions)
     {
         RaisedErrors raised;
-        raised.unreachableError = finalErrorCall(fn);
+
         TypeId* signature = module->astTypes.find(fn);
         const FunctionType* function = signature ? get<FunctionType>(follow(*signature)) : nullptr;
         if (function && fn->errorHint)
@@ -10295,13 +10301,13 @@ TypeId ConstraintGenerator::raisedErrorType(
 // is what it raises
 std::optional<TypeId> ConstraintGenerator::annotatedHintFor(AstExprCall* call, size_t index)
 {
-    if (index != 0 || raisedErrors.empty() || call == raisedErrors.back().unreachableError || !isErrorCall(call))
+    if (index != 0 || raisedErrors.empty() || !isErrorCall(call) || raisesBug(call))
         return std::nullopt;
     return raisedErrors.back().declared;
 }
 
-// Luwu try expressions: `error(v)` raises v's type, and `assert(...)` raises a string. Each joins the inferred hint of the
-// function the call is in, when that function's hint isn't annotated.
+// Luwu try expressions: adds v's type in `error(v)` to the error hint of the function around the call unless that hint is
+// annotated. Misuses and defects, such as a failed `assert`, aren't added.
 void ConstraintGenerator::recordRaisedError(
     const ScopePtr& scope,
     AstExprCall* call,
@@ -10310,17 +10316,11 @@ void ConstraintGenerator::recordRaisedError(
 )
 {
     // an annotated hint is the function's whole hint
-    if (raisedErrors.empty() || raisedErrors.back().declared || call == raisedErrors.back().unreachableError)
+    if (raisedErrors.empty() || raisedErrors.back().declared)
         return;
 
-    AstExprGlobal* callee = call->func->as<AstExprGlobal>();
-    if (!callee)
-        return;
-
-    if (callee->name == "error")
+    if (isErrorCall(call) && !raisesBug(call))
         raisedErrors.back().types.push_back(raisedErrorType(scope, call, args, argTail));
-    else if (callee->name == "assert")
-        raisedErrors.back().types.push_back(builtinTypes->stringType);
 }
 
 // Luwu try expressions: the alias a return annotation is, when it's exactly one alias reference (`(): Result<string>`)

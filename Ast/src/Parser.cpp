@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <unordered_set>
+#include <utility>
 
 #include <ctype.h>
 #include <errno.h>
@@ -232,7 +233,10 @@ const char* const kDeclareExportValueError =
 const char* const kDeclareExportClassError = "Globals can't be exported; to export the type, write 'export %s type %s'";
 const char* const kIncompleteStatement = "Incomplete statement: expected assignment or a function call";
 // Luwu try expressions: `try e` with arms that hold statements, see parseTryStat
-const char* const kTryStatementNeedsMatch = "Write 'match try' here: only a 'match' statement can have 'case' arms with blocks";
+const char* const kTryStatementNeedsMatch = "Write 'match try' here: a 'try' can't protect the blocks of a 'match' statement";
+// Luwu try expressions: `try const x = e then v` with nothing to do about an error
+const char* const kExpectedTriedExpression = "Expected an expression after 'try'";
+const char* const kExpectedCatchArm = "Expected a 'catch' arm for the errors that 'try' catches";
 // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): an expression statement can also end in a leave form, and in a `do`
 // expression a value where a statement goes was usually meant as the result.
 const char* const kOrLeaveIncompleteStatement =
@@ -1065,6 +1069,10 @@ Parser::Parser(const char* buffer, size_t bufferSize, AstNameTable& names, Alloc
     nameIsinstance = names.getOrAdd("isinstance");
     nameImplements = names.getOrAdd("implements");
     nameMatched = names.getOrAdd(kMatchedLocalName);
+    nameOk = names.getOrAdd("Ok");
+    nameErr = names.getOrAdd("Err");
+    nameValue = names.getOrAdd("value");
+    nameErrorField = names.getOrAdd("error");
     nameNone = names.getOrAdd("none");
     nameNoneGlobal = names.getOrAdd("None");
     nameBundle = names.getOrAdd("bundle");
@@ -1446,7 +1454,7 @@ AstStatBlock* Parser::parseBlockNoScope(bool doExprBody)
     enclosingBodyStart = recursionCounter == 0 ? std::nullopt : std::optional<Position>(statementStart);
 
     while (!blockEnds() && !(inDoExpr && doExprBodyFollow(lexer.current())) && !closesOpenBracket(lexer.current()) &&
-           !(matchArm && matchArmFollows()))
+           !(matchArm && (matchArmFollows() || catchArmFollows())))
     {
         unsigned int oldRecursionCount = recursionCounter;
 
@@ -3973,16 +3981,35 @@ AstStat* Parser::parseDestructuring(const Location& start, const Location& keywo
     AstExpr* value = parseDestructuringDeclaration(start, target, equalsLocation);
     Location location(start, value->location);
 
+    std::vector<AstStat*> statements = declareDestructured(target, value, location, keywordLocation, equalsLocation, isConst);
+    pendingStatements.insert(pendingStatements.end(), statements.begin() + 1, statements.end());
+
+    return statements.front();
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): the declarations that bind `target` to `value`, the first with the pattern.
+// Errors about a glob in the pattern name `source` as what it reads from, or `value` when `source` is NULL.
+std::vector<AstStat*> Parser::declareDestructured(
+    const DestructureTarget& target,
+    AstExpr* value,
+    const Location& location,
+    const Location& keywordLocation,
+    const Location& equalsLocation,
+    bool isConst,
+    AstExpr* source
+)
+{
     std::vector<AstStat*> statements;
     size_t globsBefore = globs.size();
     AstDestructurePattern pattern = desugarDestructuring(target, value, location, equalsLocation, isConst, statements);
     if (globs.size() > globsBefore)
-        describeDeclaredGlobs(pattern, value, location);
+        describeDeclaredGlobs(pattern, source ? source : value, location);
 
     AstStatLocal* first = statements.front()->as<AstStatLocal>();
     LUAU_ASSERT(first);
     first->keywordLocation = keywordLocation;
-    first->destructure = allocator.alloc<AstDestructurePattern>(pattern);
+    if (target.patternLocation)
+        first->destructure = allocator.alloc<AstDestructurePattern>(pattern);
 
     // Upstream's destructuring RFC (luau-lang/rfcs#260) is still open, so none of this is Luau syntax yet.
     for (AstStat* statement : statements)
@@ -3992,10 +4019,7 @@ AstStat* Parser::parseDestructuring(const Location& start, const Location& keywo
         if (statement != first)
             statement->as<AstStatLocal>()->destructuredFrom = first;
     }
-
-    pendingStatements.insert(pendingStatements.end(), statements.begin() + 1, statements.end());
-
-    return first;
+    return statements;
 }
 
 // Parses everything after the `local`/`const` keyword of a destructuring binding: the optional name (unless the
@@ -4121,7 +4145,10 @@ void Parser::parseDestructurePattern(DestructureTarget& target)
         }
         else
         {
-            target.fields.push_back(parseDestructureField());
+            // `{const}` was reported for its missing name and has no field to look up
+            DestructureField field = parseDestructureField();
+            if (field.key.name != nameError)
+                target.fields.push_back(std::move(field));
         }
 
         if (lexer.current().type == ',')
@@ -4168,7 +4195,7 @@ bool Parser::reportPatternBindingName(const Name& binding)
         return true;
     }
 
-    if (binding.name == "continue" || binding.name == "give" || binding.name == "const")
+    if (binding.name == "continue" || binding.name == "give")
     {
         report(binding.location, "'%s' is a keyword and can't name a variable in a pattern", name);
         return true;
@@ -4213,11 +4240,8 @@ void Parser::parseDestructureElements(DestructureTarget& target)
                 nextLexeme();
                 target.restHasKeyword = patternBindingKeywordFollows();
                 target.restIsMutable = lexer.current().type == Lexeme::ReservedLocal;
-                if (target.restHasKeyword)
-                    nextLexeme();
-
-                Name rest = parseName("variable name");
-                if (target.restHasKeyword || checkPatternName(rest, /* afterCase= */ false))
+                Name rest = target.restHasKeyword ? parsePatternBindingAfterKeyword() : parseName("variable name");
+                if (target.restHasKeyword || checkPatternName(rest, /* arm= */ ""))
                     target.rest = rest;
             }
         }
@@ -4349,9 +4373,30 @@ bool Parser::testWithoutNameFollows()
     return afterDot != '{' && afterDot != '(' && afterDot != '[';
 }
 
+static bool isPatternKeyword(const Lexeme& lexeme);
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): reads the `| Dog` left after a name in a pattern that has
+// already been reported, to reach the element after it
+void Parser::skipBindingAlternatives()
+{
+    LUAU_ASSERT(!parseErrors.empty());
+    bool outer = std::exchange(skippingAlternatives, true);
+    while (lexer.current().type == '|')
+    {
+        nextLexeme();
+        if (isPatternKeyword(lexer.current()))
+            nextLexeme();
+
+        Pattern rest;
+        parsePatternAlternatives(rest, "");
+    }
+    skippingAlternatives = outer;
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `[const | local] name` in an element of a pattern or
 // after a field's `as`. It leaves `target` without a name when a test starts here instead. A name that's reported binds
-// nothing, and then the pattern doesn't also report a binding where none is allowed.
+// nothing, and then the pattern doesn't also report a binding where none is allowed. A reported name before `is` still
+// binds where it can. Otherwise each use of it would be another error.
 void Parser::parsePatternBindingName(DestructureTarget& target)
 {
     if (testWithoutNameFollows())
@@ -4361,8 +4406,12 @@ void Parser::parsePatternBindingName(DestructureTarget& target)
     {
         target.hasKeyword = true;
         target.isMutable = lexer.current().type == Lexeme::ReservedLocal;
-        nextLexeme(); // const / local
-        target.name = parseName("variable name");
+        target.name = parsePatternBindingAfterKeyword();
+        if (lexer.current().type == '|')
+        {
+            reportAlternativesOfBinding(*target.name, /* hasKeyword= */ true, /* arm= */ "");
+            skipBindingAlternatives();
+        }
         return;
     }
 
@@ -4375,18 +4424,17 @@ void Parser::parsePatternBindingName(DestructureTarget& target)
     if (lexer.current().type == '|')
     {
         // `Some(Cat | Dog)`: a name that binds has no alternatives
-        const char* text = name.name.value;
-        report(name.location, "Did you mean 'is %s | ...'? Without 'is', '%s' binds the value instead of testing it", text, text);
-        addEditToReported(name.location, Location(name.location.begin, name.location.begin), "is ");
-
-        nextLexeme();
-        Pattern rest;
-        parsePatternAlternatives(rest, "");
+        reportAlternativesOfBinding(name, /* hasKeyword= */ false, /* arm= */ "");
+        skipBindingAlternatives();
     }
-    else if (!reported && checkPatternName(name, /* afterCase= */ false))
+    else if (!reported)
     {
-        target.name = name;
-        return;
+        bool testedBinding = patternBindings.allowed && isPatternKeyword(lexer.current());
+        if (checkPatternName(name, /* arm= */ "") || testedBinding)
+        {
+            target.name = name;
+            return;
+        }
     }
 
     // a test after the name stands on its own, like `Some(is number)`
@@ -4405,10 +4453,7 @@ Parser::DestructureField Parser::parseDestructureField()
     bool constField = lexer.lookahead().type == Lexeme::Name && AstName(lexer.lookahead().name) == "as";
     bool hasKeyword = parsingPattern && patternBindingKeywordFollows() && !constField;
     Lexeme keyword = lexer.current();
-    if (hasKeyword)
-        nextLexeme(); // const / local
-
-    DestructureField field{parseName("field name"), std::nullopt, {}};
+    DestructureField field{hasKeyword ? parsePatternBindingAfterKeyword() : parseName("field name"), std::nullopt, {}};
     field.target.hasKeyword = hasKeyword;
     field.target.isMutable = hasKeyword && keyword.type == Lexeme::ReservedLocal;
     const char* key = field.key.name.value;
@@ -4621,8 +4666,6 @@ void Parser::rejectPatternAnnotation(DestructureTarget& target)
     target.annotation = nullptr;
 }
 
-static bool isPatternKeyword(const Lexeme& lexeme);
-
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is <pattern>` after a binding in a pattern after `is`
 // (`Cat(name, age is number)`), which tests the bound value
 void Parser::parseBindingTest(DestructureTarget& target)
@@ -4638,7 +4681,7 @@ void Parser::parseBindingTest(DestructureTarget& target)
     if (parsingPattern && (isPatternKeyword(lexer.current()) || (unnamed && patternWithoutKeywordFollows())))
     {
         std::string subject = target.name ? target.name->name.value : "";
-        target.test = std::make_shared<Pattern>(parsePattern(subject));
+        target.test = std::make_shared<Pattern>(parsePattern(subject, /* ofExpression= */ false));
     }
 }
 
@@ -7336,11 +7379,14 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         Location qualifierStart = name.location;
         AstExpr* qualifier = nameExpr(name);
 
+        unsigned int oldRecursionCount = recursionCounter;
         while (lexer.current().type == '.' && lexer.lookahead().type == Lexeme::Name)
         {
             Position opPosition = lexer.current().location.begin;
             nextLexeme();
             Name next = parseName(context);
+            // each name nests the qualifier one level deeper in the AST, as in parsePrimaryExpr
+            incrementRecursionCounter("expression");
 
             if (lexer.current().type == '.' && lexer.lookahead().type == Lexeme::Name)
                 qualifier =
@@ -7349,6 +7395,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (lexer.current().type != '.')
                 name = next;
         }
+        recursionCounter = oldRecursionCount;
 
         if (qualifierTraits().size == 0)
             report(
@@ -9214,6 +9261,7 @@ AstArray<AstClassTraitRef> Parser::parseClassTraitRefs(bool allowArgs, AstClassP
         else
             trait = parseNameExpr("trait name");
 
+        unsigned int oldRecursionCount = recursionCounter;
         // no class member starts with `.`, so one without a name after it is a path still being typed
         while (lexer.current().type == '.')
         {
@@ -9226,7 +9274,10 @@ AstArray<AstClassTraitRef> Parser::parseClassTraitRefs(bool allowArgs, AstClassP
             else
                 index = parseIndexName("trait name", opPosition);
             trait = allocator.alloc<AstExprIndexName>(Location(start, index.location), trait, index.name, index.location, opPosition, '.');
+            // each name nests the path one level deeper in the AST, as in parsePrimaryExpr
+            incrementRecursionCounter("expression");
         }
+        recursionCounter = oldRecursionCount;
 
         if (!allowArgs)
             functionStack.pop_back();
@@ -9979,6 +10030,7 @@ AstStat* Parser::reportOpenClass(const Location& openLocation, AstStat* stat)
 AstExpr* Parser::parseClassRefExpr()
 {
     AstExpr* expr = parseNameExpr("base class name");
+    unsigned int oldRecursionCount = recursionCounter;
     while (true)
     {
         Position opPosition = lexer.current().location.begin;
@@ -9996,8 +10048,13 @@ AstExpr* Parser::parseClassRefExpr()
             expr = allocator.alloc<AstExprIndexExpr>(Location(expr->location, lexer.previousLocation()), expr, key);
         }
         else
-            return expr;
+            break;
+
+        // each lookup nests the expression one level deeper in the AST, as in parsePrimaryExpr
+        incrementRecursionCounter("expression");
     }
+    recursionCounter = oldRecursionCount;
+    return expr;
 }
 
 // Luwu Declare Statements (rfcs/declare-statements.md): `class type Name ... end` (or `trait type`, `enum type`), a class's type with no
@@ -14072,6 +14129,9 @@ bool Parser::tryExpressionFollows()
     // An int, since '#' is a character rather than a named token
     switch (int(next.type))
     {
+    case Lexeme::ReservedLocal:
+        // `try local x = e then`, and not the declaration `local function f()` after a variable named `try`
+        return luwuFile && lexer.lookaheadSecond().type != Lexeme::ReservedFunction;
     case Lexeme::Number:
     case Lexeme::ReservedNil:
     case Lexeme::ReservedTrue:
@@ -14100,16 +14160,48 @@ bool Parser::tryExpressionFollows()
     }
 }
 
-// Luwu try expressions: `try` takes the whole expression after it, so `try a + b` protects both operands
 static bool caseStartsArm(const Lexeme& next, const Lexeme& second);
 
-// Luwu try expressions: with `startsStatement`, the `try` begins a statement (parseTryStat)
-AstExpr* Parser::parseTryExpr(bool startsStatement)
+// Luwu try expressions: consumes the `try` and returns where it was
+Location Parser::parseTryKeyword()
 {
     Location tryLocation = lexer.current().location;
     checkLuwuFeature(tryLocation, kTryExpressionsFeature, FFlag::DebugLuwuTryExpressions);
     nextLexeme();
+    return tryLocation;
+}
 
+// Luwu try expressions: `try e`, `try e case ... then value catch ... then value`, or
+// `try const x = e then value catch ... then value`
+AstExpr* Parser::parseTryExpr()
+{
+    Location tryLocation = parseTryKeyword();
+    if (ifBindingFollows())
+    {
+        TryBinding binding = parseTryBinding(tryLocation);
+        if (leaveNextDeclaration(tryLocation, binding))
+            return reportExprError(tryLocation, {}, "%s", kExpectedTriedExpression);
+        if (isUnfinished(binding))
+            return binding.tried;
+        return parseMatchExpr(binding.tried, /* okSubject= */ nullptr, /* okPosition= */ std::nullopt, &binding);
+    }
+
+    bool writtenAsMatch = matchExpressionFollows();
+    AstExprTry* tried = parseTried(tryLocation, /* startsStatement= */ false);
+
+    // A `when` here can be the next clause of the condition around the `try`. Only a `case` or a `catch` is an arm.
+    const Lexeme& next = lexer.current();
+    bool caseFollows = next.type == Lexeme::Name && AstName(next.name) == "case" && caseStartsArm(lexer.lookahead(), lexer.lookaheadSecond());
+    bool armFollows = matchExpressionsAvailable() && !inMatchSubject() && (caseFollows || catchArmFollows());
+    if (armFollows)
+        return parseMatchExpr(tried, /* okSubject= */ nullptr, /* okPosition= */ std::nullopt, /* binding= */ nullptr, writtenAsMatch);
+    return tried;
+}
+
+// Luwu try expressions: `try e` after its `try`. It takes the whole expression: `try a + b` protects both operands. With
+// `startsStatement`, the `try` begins a statement (parseTryStat).
+AstExprTry* Parser::parseTried(const Location& tryLocation, bool startsStatement)
+{
     // Luwu try expressions: `try match e case ...` protects the whole match, so its arms test `e` and not the result.
     // That's usually a `try` put in front of a `match` that already had arms. Unless the subject is named, the arms are
     // read as matching on the result, like `try e case ...`, so they don't cascade. A statement's arms are blocks,
@@ -14134,67 +14226,451 @@ AstExpr* Parser::parseTryExpr(bool startsStatement)
     }
 
     AstExpr* expr = parseExpr();
-    AstExprTry* node = allocator.alloc<AstExprTry>(Location(tryLocation, expr->location), tryLocation, expr);
-
-    // Luwu try expressions: `try e case ...` matches on the result, as `match try e case ...` does
-    const Lexeme& next = lexer.current();
-    bool armFollows = matchExpressionsAvailable() && !inMatchSubject() && next.type == Lexeme::Name && AstName(next.name) == "case" &&
-                      caseStartsArm(lexer.lookahead(), lexer.lookaheadSecond());
-    if (armFollows)
-        return parseMatchExpr(node);
-    return node;
+    return allocator.alloc<AstExprTry>(Location(tryLocation, expr->location), tryLocation, expr);
 }
 
-// Luwu try expressions: a `case` here belongs to the `match` whose subject is being parsed, outside any bracket the
-// subject opened
+// Luwu try expressions: `catch` starts an arm only before a pattern that can't continue a use of the name. `catch(err)`
+// and `catch = 1` use a variable named `catch`. Before a `then` it's an arm without its pattern.
+bool Parser::catchArmFollows()
+{
+    if (!matchExpressionsAvailable() || lexer.current().type != Lexeme::Name || AstName(lexer.current().name) != "catch")
+        return false;
+
+    Lexeme::Type next = lexer.lookahead().type;
+    return next == Lexeme::Name || next == Lexeme::ReservedLocal || next == Lexeme::ReservedThen;
+}
+
+// Luwu try expressions: `const x = e` or `local .{a, b} = e` after a `try`. The arms after `e` are left for the caller.
+// On a later line than the `try` it can also be the next declaration: leaveNextDeclaration decides that after this.
+Parser::TryBinding Parser::parseTryBinding(const Location& tryLocation)
+{
+    TryBinding binding;
+    binding.isConst = lexer.current().type != Lexeme::ReservedLocal;
+    binding.keywordLocation = lexer.current().location;
+    bool onLaterLine = binding.keywordLocation.begin.line > tryLocation.end.line;
+    const char* keyword = binding.isConst ? "const" : "local";
+    nextLexeme(); // const / local
+
+    std::optional<unsigned int> outerSubject = matchSubjectBracketDepth;
+    matchSubjectBracketDepth = openBracketDepth;
+
+    AstExpr* value = nullptr;
+    if (destructuringFollows())
+    {
+        value = parseDestructuringDeclaration(binding.keywordLocation, binding.target, binding.equalsLocation);
+    }
+    else
+    {
+        Binding written = parseBinding(binding.isConst);
+        binding.target.name = written.name;
+        binding.target.annotation = written.annotation;
+        binding.equalsLocation = lexer.current().location;
+        const char* name = written.name.name.value;
+
+        if (lexer.current().type == ',')
+        {
+            Location extra = lexer.current().location;
+            TempVector<Binding> rest(scratchBinding);
+            nextLexeme();
+            parseBindingList(rest, false, false, nullptr, nullptr, nullptr, binding.isConst);
+            binding.otherNames.assign(rest.begin(), rest.end());
+            if (!onLaterLine)
+                report(Location(extra, lexer.previousLocation()), "'try %s' binds one name", keyword);
+        }
+
+        if (lexer.current().type == '=')
+        {
+            nextLexeme();
+            value = parseExpr();
+            while (onLaterLine && lexer.current().type == ',')
+            {
+                nextLexeme();
+                binding.otherValues.push_back(parseExpr());
+            }
+        }
+        else if (!onLaterLine)
+        {
+            value = reportExprError(lexer.current().location, {}, "Expected '=' and a value after 'try %s %s'", keyword, name);
+        }
+    }
+
+    matchSubjectBracketDepth = outerSubject;
+
+    if (value)
+        binding.tried = allocator.alloc<AstExprTry>(Location(tryLocation, value->location), tryLocation, value);
+    binding.withoutValue = value && value->is<AstExprError>();
+    return binding;
+}
+
+// Luwu try expressions: error recovery for `try const x =` with nothing after it. Asking for its `then` and arms on the
+// next line would only add errors.
+bool Parser::isUnfinished(const TryBinding& binding)
+{
+    bool continues = lexer.current().type == Lexeme::ReservedThen || whenFollows() || matchArmFollows() || catchArmFollows();
+    return binding.withoutValue && !continues;
+}
+
+// Luwu try expressions: error recovery for a `try` whose expression isn't written yet. The parser read the declaration on
+// the next line as `binding`. When no `then`, `when`, or arm follows, it goes back in pendingStatements for
+// parseBlockNoScope and the caller reports the `try`.
+bool Parser::leaveNextDeclaration(const Location& tryLocation, const TryBinding& binding)
+{
+    bool onLaterLine = binding.keywordLocation.begin.line > tryLocation.end.line;
+    bool severalNames = !binding.otherNames.empty() || !binding.otherValues.empty();
+    bool continues = lexer.current().type == Lexeme::ReservedThen || whenFollows() || matchArmFollows() || catchArmFollows();
+    if (!onLaterLine || (binding.tried && !severalNames && continues))
+        return false;
+
+    Location location(binding.keywordLocation, lexer.previousLocation());
+    if (binding.target.patternLocation)
+    {
+        std::vector<AstStat*> statements =
+            declareDestructured(binding.target, binding.tried->expr, location, binding.keywordLocation, binding.equalsLocation, binding.isConst);
+        pendingStatements.insert(pendingStatements.end(), statements.begin(), statements.end());
+        return true;
+    }
+
+    TempVector<AstExpr*> values(scratchExpr);
+    if (binding.tried)
+        values.push_back(binding.tried->expr);
+    for (AstExpr* value : binding.otherValues)
+        values.push_back(value);
+
+    TempVector<AstLocal*> vars(scratchLocal);
+    vars.push_back(pushLocal(Binding(*binding.target.name, binding.target.annotation)));
+    for (const Binding& other : binding.otherNames)
+        vars.push_back(pushLocal(other));
+
+    std::optional<Location> equalsLocation;
+    if (binding.tried)
+        equalsLocation = binding.equalsLocation;
+    AstStatLocal* declaration = allocator.alloc<AstStatLocal>(location, copy(vars), copy(values), equalsLocation, binding.isConst);
+    declaration->keywordLocation = binding.keywordLocation;
+    pendingStatements.push_back(declaration);
+    return true;
+}
+
+// Luwu try expressions: a clause that passes when `result` is a `variant` (`Ok` or `Err`), for an arm that doesn't spell
+// out the test
+AstIfClause Parser::testResult(AstLocal* result, AstName variant, const Location& location)
+{
+    PatternAlternative alternative;
+    alternative.location = location;
+    alternative.operand = allocator.alloc<AstExprGlobal>(location, variant);
+    alternative.isClass = true;
+
+    Pattern pattern;
+    pattern.location = location;
+    pattern.alternatives.push_back(alternative);
+
+    AstIfClause clause;
+    clause.expr = makeMatchPattern(/* value= */ nullptr, result, pattern, location);
+    clause.fromPattern = true;
+    return clause;
+}
+
+// Luwu try expressions: `result.value` or `result.error`, for an arm that doesn't spell it out
+AstExpr* Parser::readResult(AstLocal* result, AstName field, const Location& location)
+{
+    return allocator.alloc<AstExprIndexName>(location, readLocal(location, result), field, location, location.begin, '.');
+}
+
+// Luwu try expressions: appends the clauses that bind the target of `try const target = e` to the value of `result`. An
+// earlier clause has tested that it's an `Ok`. The target binds any value, including `false` and nil.
+void Parser::bindTriedValue(const TryBinding& binding, AstLocal* result, std::vector<AstIfClause>& chain)
+{
+    // Read where it's bound: a mismatch with the target's annotation is then reported on the target
+    Position end = binding.keywordLocation.end;
+    if (binding.target.annotation)
+        end = binding.target.annotation->location.end;
+    else if (binding.target.patternLocation)
+        end = binding.target.patternLocation->end;
+    else if (binding.target.name)
+        end = binding.target.name->location.end;
+    Position begin = binding.target.name ? binding.target.name->location.begin : binding.keywordLocation.end;
+    AstExpr* value = readResult(result, nameValue, Location(begin, end));
+
+    Location location(binding.keywordLocation, binding.tried->location);
+    std::vector<AstStat*> statements = declareDestructured(
+        binding.target, value, location, binding.keywordLocation, binding.equalsLocation, binding.isConst, binding.tried->expr
+    );
+    for (AstStat* statement : statements)
+    {
+        AstStatLocal* declaration = statement->as<AstStatLocal>();
+        LUAU_ASSERT(declaration && declaration->vars.size == 1 && declaration->values.size == 1);
+
+        AstIfClause clause;
+        clause.declaration = declaration;
+        clause.local = declaration->vars.data[0];
+        clause.expr = declaration->values.data[0];
+        clause.tested = false;
+        chain.push_back(clause);
+    }
+}
+
+// Luwu try expressions: whether a pattern in the fields of `pattern` tests a value
+static bool testsField(const AstDestructurePattern& pattern)
+{
+    for (const AstDestructureField& field : pattern.fields)
+    {
+        if (field.target.test || testsField(field.target))
+            return true;
+    }
+    return false;
+}
+
+// Luwu try expressions: what the pattern of a `case` arm says about the result it tests
+struct ResultPattern
+{
+    // Where `Ok` is named, and whether some alternative takes every `Ok`
+    std::optional<Location> ok;
+    bool takesEveryOk = false;
+    // Whether an `Err` can match, and whether an alternative it matches says nothing about the error
+    bool matchesErr = false;
+    bool ignoresError = false;
+    // Whether some alternative takes every `Err`
+    bool takesEveryErr = false;
+};
+
+static void readResultPattern(AstExpr* pattern, AstName nameOk, AstName nameErr, ResultPattern& result)
+{
+    if (AstExprBinary* joined = pattern->as<AstExprBinary>())
+    {
+        readResultPattern(joined->left, nameOk, nameErr, result);
+        readResultPattern(joined->right, nameOk, nameErr, result);
+        // `and` takes what both sides take
+        if (joined->op == AstExprBinary::And)
+        {
+            result.takesEveryOk = false;
+            result.takesEveryErr = false;
+        }
+        return;
+    }
+
+    AstExprMatchPattern* test = pattern->as<AstExprMatchPattern>();
+    if (!test || test->negated || test->implements)
+    {
+        result.matchesErr = true;
+        result.ignoresError = true;
+        return;
+    }
+
+    for (const AstPatternAlternative& alternative : test->alternatives)
+    {
+        bool tested = alternative.fields && testsField(*alternative.fields);
+        AstExprGlobal* name = alternative.operand ? alternative.operand->as<AstExprGlobal>() : nullptr;
+        if (name && name->name == nameOk)
+        {
+            result.ok = alternative.location;
+            result.takesEveryOk = result.takesEveryOk || !tested;
+            continue;
+        }
+
+        result.matchesErr = true;
+        result.ignoresError = result.ignoresError || !tested;
+        result.takesEveryErr = result.takesEveryErr || (name && name->name == nameErr && !tested);
+    }
+}
+
+// Luwu try expressions: fills in what an arm of a `try` takes, once its head is parsed
+void Parser::classifyTryArm(AstMatchArm& arm)
+{
+    bool guarded = arm.clauses.size > arm.headClauses;
+    if (arm.kind == AstMatchArm::Catch)
+    {
+        arm.errors = arm.pattern() ? AstMatchArm::AnyError : AstMatchArm::Failures;
+        arm.takesEveryFailure = !arm.pattern() && !guarded;
+        return;
+    }
+
+    AstExpr* pattern = arm.pattern();
+    if (!pattern)
+    {
+        // `case other` and `when` see an `Ok` and an `Err` alike
+        arm.errors = AstMatchArm::Failures;
+        arm.takesEveryOk = arm.catchAll;
+        arm.takesEveryFailure = arm.catchAll;
+        return;
+    }
+
+    ResultPattern result;
+    readResultPattern(pattern, nameOk, nameErr, result);
+    if (result.matchesErr)
+        arm.errors = result.ignoresError ? AstMatchArm::Failures : AstMatchArm::AnyError;
+    arm.takesEveryOk = result.takesEveryOk && !guarded;
+    arm.takesEveryFailure = result.takesEveryErr && !guarded;
+}
+
+// Luwu try expressions: reports an arm of a `try` that can't run. `binding` is set after `try const x = e`, whose `then`
+// has every `Ok`.
+void Parser::checkTryArm(const AstMatchArm& arm, const std::vector<AstMatchArm>& before, const TryBinding* binding)
+{
+    if (AstExpr* pattern = binding && arm.kind == AstMatchArm::Case ? arm.pattern() : nullptr)
+    {
+        ResultPattern result;
+        readResultPattern(pattern, nameOk, nameErr, result);
+        if (result.ok)
+        {
+            // `before` starts with the `then` block, and an `else` block comes right after it
+            bool hasElse = before.size() > 1 && before[1].kind == AstMatchArm::TryElse;
+            const char* handles = "handles every success in its 'then' block";
+            if (hasElse)
+                handles = "handles every success in its 'then' and 'else' blocks";
+            else if (!before.empty() && !before[0].takesEveryOk)
+                handles = "runs only its 'then' block for a success";
+
+            // an arm like `case Ok(y) | Err(e)` still runs for an error
+            const char* subject = result.matchesErr ? "This 'Ok'" : "This arm";
+            const char* never = result.matchesErr ? "matches" : "runs";
+            const char* keyword = binding->isConst ? "const" : "local";
+            const char* name = binding->target.name ? binding->target.name->name.value : ".{...}";
+            report(
+                *result.ok,
+                "%s never %s because 'try %s %s = ...' %s. Remove '%s %s =' to match the result with 'case Ok(...)'",
+                subject,
+                never,
+                keyword,
+                name,
+                handles,
+                keyword,
+                name
+            );
+        }
+    }
+
+    // an arm that tests the error can still take a bug that the arms before it left alone
+    if (arm.kind != AstMatchArm::Catch || arm.errors != AstMatchArm::Failures)
+        return;
+
+    for (const AstMatchArm& earlier : before)
+    {
+        if (earlier.takesEveryFailure)
+        {
+            unsigned int line = earlier.keywordLocation.begin.line + 1;
+            report(arm.keywordLocation, "This 'catch' never runs because the arm on line %d takes every failure", line);
+            return;
+        }
+    }
+}
+
+// Luwu try expressions: parses the first arm of `try const x = e [when ...] then` through the `then`. With
+// `blockMayBeMissing`, an arm can follow `e` directly.
+AstMatchArm Parser::parseTryThenHead(const TryBinding& binding, AstLocal* result, bool blockMayBeMissing)
+{
+    AstMatchArm arm;
+    arm.kind = AstMatchArm::TryThen;
+    arm.keywordLocation = binding.keywordLocation;
+
+    std::vector<AstIfClause> chain{testResult(result, nameOk, binding.tried->location)};
+    bindTriedValue(binding, result, chain);
+    arm.headClauses = chain.size();
+    parseWhenClauses(chain);
+    arm.takesEveryOk = chain.size() == arm.headClauses;
+    storeArmClauses(arm, chain, /* tried= */ true);
+
+    if (lexer.current().type == Lexeme::ReservedThen)
+        arm.thenLocation = lexer.current().location;
+    bool withoutBlock = blockMayBeMissing && arm.takesEveryOk && (matchArmFollows() || catchArmFollows());
+    if (!withoutBlock)
+        expectAndConsume(Lexeme::ReservedThen, binding.isConst ? "'try const'" : "'try local'");
+    return arm;
+}
+
+// Luwu try expressions: the `else` between the `then` of `try const x = e when c then` and the arms, for a value that a
+// `when` turned down. Without a `when`, an expression leaves the `else` to the code around it.
+std::optional<AstMatchArm> Parser::parseTryElseHead(const AstMatchArm& then, AstLocal* result, bool isStatement)
+{
+    bool elseFollows = lexer.current().type == Lexeme::ReservedElse;
+    if (!elseFollows || (!isStatement && then.takesEveryOk))
+        return std::nullopt;
+
+    AstMatchArm arm;
+    arm.kind = AstMatchArm::TryElse;
+    arm.keywordLocation = lexer.current().location;
+    if (then.takesEveryOk)
+        report(arm.keywordLocation, "This 'else' never runs. It needs a 'when' before the 'then'; errors go to a 'catch' arm");
+    nextLexeme(); // else
+
+    arm.headClauses = 1;
+    arm.takesEveryOk = true;
+    storeArmClauses(arm, {testResult(result, nameOk, arm.keywordLocation)}, /* tried= */ true);
+    return arm;
+}
+
+// Luwu try expressions: the last arm of a `try` expression none of whose arms takes every `Ok`. It gives the value.
+AstMatchArm Parser::makeTryOkArm(AstExprTry* tried, AstLocal* result)
+{
+    AstMatchArm arm;
+    arm.kind = AstMatchArm::TryOk;
+    arm.keywordLocation = Location(tried->location.end, 0);
+    arm.headClauses = 1;
+    arm.takesEveryOk = true;
+    storeArmClauses(arm, {testResult(result, nameOk, arm.keywordLocation)}, /* tried= */ true);
+    arm.value = readResult(result, nameValue, arm.keywordLocation);
+    return arm;
+}
+
+// Luwu try expressions: an arm here belongs to the `match` or `try` statement whose subject is being parsed, outside any
+// bracket the subject opened
 bool Parser::inMatchSubject() const
 {
     return matchSubjectBracketDepth == openBracketDepth;
 }
 
-// Luwu try expressions: the start of `case` or `when` (`c`, `whe`) on a line after the code before it
+// Luwu try expressions: a name that starts like `case`, `catch`, `when`, or `else` (`c`, `whe`) and doesn't start a
+// statement. `c(x)` and `c = 1` are statements.
 bool Parser::armKeywordBeingTyped()
 {
     const Lexeme& next = lexer.current();
-    if (next.type != Lexeme::Name || next.location.begin.line <= lexer.previousLocation().end.line)
+    if (next.type != Lexeme::Name)
+        return false;
+
+    Lexeme::Type after = lexer.lookahead().type;
+    bool isKeyword = after >= Lexeme::Reserved_BEGIN && after < Lexeme::Reserved_END;
+    bool joins = after == Lexeme::ReservedAnd || after == Lexeme::ReservedOr;
+    if (after != Lexeme::Eof && after != Lexeme::Name && (!isKeyword || joins))
         return false;
 
     std::string_view typed = next.name;
-    return std::string_view("case").substr(0, typed.size()) == typed || std::string_view("when").substr(0, typed.size()) == typed;
+    auto starts = [typed](std::string_view keyword)
+    {
+        return keyword.substr(0, typed.size()) == typed;
+    };
+    return starts("case") || starts("catch") || starts("when") || starts("else");
 }
 
-// Luwu try expressions: a statement that starts with a `try` expression. With `case` arms after it, it's a match statement
-// missing its `match`: `try e case ... then <block>` only exists as an expression, whose arms give values. Anything else
-// is a value where a statement goes, like `x or return v`.
+// Luwu try expressions: a statement that starts with a `try`. With arms after it or a binding, the arms hold blocks:
+// `try e case ... then <block> catch ... then <block> end`. Anything else is a value where a statement goes, like
+// `x or return v`.
 AstStat* Parser::parseTryStat()
 {
     size_t errorsBefore = parseErrors.size();
+    Location tryLocation = parseTryKeyword();
+    if (ifBindingFollows())
+    {
+        TryBinding binding = parseTryBinding(tryLocation);
+        if (leaveNextDeclaration(tryLocation, binding))
+            return reportStatError(tryLocation, {}, {}, "%s", kExpectedTriedExpression);
+        if (isUnfinished(binding))
+            return parseOrLeaveStatement(binding.tried, errorsBefore);
+        return parseMatchStat(binding.tried, &binding);
+    }
 
     // the arms are left for the statement, as they are for a `match` subject
     std::optional<unsigned int> outerSubject = matchSubjectBracketDepth;
     matchSubjectBracketDepth = openBracketDepth;
-    AstExpr* expr = parseTryExpr(/* startsStatement= */ true);
+    bool writtenAsMatch = matchExpressionFollows();
+    AstExprTry* tried = parseTried(tryLocation, /* startsStatement= */ true);
     matchSubjectBracketDepth = outerSubject;
 
-    AstExprTry* tried = expr->as<AstExprTry>();
-    if (tried && matchArmFollows())
-    {
-        // `try match e` has said this already, and a disabled `try` has an error of its own
-        bool reportedAtTry = parseErrors.size() > errorsBefore && parseErrors[errorsBefore].getLocation().begin == tried->tryLocation.begin;
-        if (!reportedAtTry)
-        {
-            Position start = tried->tryLocation.begin;
-            report(tried->tryLocation, "%s", kTryStatementNeedsMatch);
-            addEditToReported(tried->tryLocation, Location(start, start), "match ");
-        }
-        return parseMatchStat(tried);
-    }
+    if (matchArmFollows() || catchArmFollows())
+        return parseMatchStat(tried, /* binding= */ nullptr, writtenAsMatch);
 
     // an arm being typed on the next line belongs to this incomplete statement
-    if (tried && armKeywordBeingTyped())
+    if (armKeywordBeingTyped())
         nextLexeme();
 
-    return parseOrLeaveStatement(expr, errorsBefore);
+    return parseOrLeaveStatement(tried, errorsBefore);
 }
 
 std::tuple<AstArray<AstExpr*>, Location, Location> Parser::parseCallList(TempVector<Position>* commaPositions, Position* closeParenPosition)
@@ -15246,6 +15722,16 @@ bool Parser::literalPatternFollows()
            (current.type == '-' && lexer.lookahead().type == Lexeme::Number);
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether `next` can start a pattern after an `is` or
+// `implements`
+static bool startsPattern(const Lexeme& next)
+{
+    bool literal = next.type == Lexeme::QuotedString || next.type == Lexeme::RawString || next.type == Lexeme::Number ||
+                   next.type == Lexeme::ReservedTrue || next.type == Lexeme::ReservedFalse || next.type == '-';
+    return literal || next.type == Lexeme::Name || next.type == Lexeme::ReservedNot || next.type == Lexeme::ReservedFunction ||
+           next.type == Lexeme::ReservedNil;
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is` or `implements` after an operand, followed by a
 // name, `not`, `function`, `nil` or a literal. Anything else after it (`is = 1`, `is(f)`, `is.x`) is a statement using
 // a variable named `is`, which Luau code may have on the same line, so it's never a pattern. Only Luwu files have
@@ -15256,14 +15742,11 @@ bool Parser::patternFollows()
         return false;
 
     const Lexeme& next = lexer.lookahead();
-    bool literal = next.type == Lexeme::QuotedString || next.type == Lexeme::RawString || next.type == Lexeme::Number ||
-                   next.type == Lexeme::ReservedTrue || next.type == Lexeme::ReservedFalse || next.type == '-';
     // Luwu bundles: `x is .(a, b)` tests for a bundle. `is.(` can't be a field of a variable named `is`.
     bool bundlePattern = next.type == '.' && lexer.lookaheadSecond().type == '(';
     // Luwu Integers (rfcs/integers.md): `x is in` is `is int` or `is integer` being typed
     bool typingInteger = next.type == Lexeme::ReservedIn && next.location.begin.line == lexer.current().location.begin.line;
-    return literal || bundlePattern || typingInteger || next.type == Lexeme::Name || next.type == Lexeme::ReservedNot ||
-           next.type == Lexeme::ReservedFunction || next.type == Lexeme::ReservedNil;
+    return bundlePattern || typingInteger || startsPattern(next);
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is` or `implements` and a pattern where a value goes,
@@ -15402,7 +15885,7 @@ AstExpr* Parser::parseMatchPatternExpr(AstExpr* value, AstLocal* subject, const 
     // a `case` arm's pattern is inside a `match`, which already said when the feature is off
     if (!subject)
         checkLuwuFeature(lexer.current().location, kPatternFeature, FFlag::DebugLuwuMatchExpressions);
-    Pattern pattern = parsePattern(written);
+    Pattern pattern = parsePattern(written, /* ofExpression= */ value != nullptr);
     return buildMatchPattern(value, subject, pattern, start);
 }
 
@@ -15426,9 +15909,10 @@ bool Parser::patternWithoutKeywordFollows()
 // first alternative when it has neither (patternWithoutKeywordFollows). After `is` come alternatives joined by `|`:
 // `nil`, `none`, a literal, a primitive tag, a class, or a bundle pattern. After `implements` come traits joined by `|`.
 // `subject` is the tested value as written, for messages that suggest a rewrite.
-Parser::Pattern Parser::parsePattern(const std::string& subject)
+Parser::Pattern Parser::parsePattern(const std::string& subject, bool ofExpression)
 {
     Pattern pattern;
+    pattern.ofExpression = ofExpression;
     Location start = lexer.current().location;
     if (!patternFollows())
     {
@@ -15442,17 +15926,7 @@ Parser::Pattern Parser::parsePattern(const std::string& subject)
     pattern.implements = AstName(lexer.current().name) == "implements";
     nextLexeme(); // is / implements
 
-    if (pattern.implements)
-    {
-        pattern.alternatives.push_back(parseTraitAlternative());
-        while (patternAlternativeFollows("a trait"))
-            pattern.alternatives.push_back(parseTraitAlternative());
-
-        pattern.location = Location(start, lexer.previousLocation());
-        return pattern;
-    }
-
-    if (lexer.current().type == Lexeme::ReservedNot)
+    if (!pattern.implements && lexer.current().type == Lexeme::ReservedNot)
     {
         pattern.negated = true;
         pattern.keywordLocation = Location(start, lexer.current().location);
@@ -15472,32 +15946,139 @@ void Parser::parsePatternAlternatives(Pattern& pattern, const std::string& subje
     if (!pattern.negated)
         rewriteSubject = subject;
 
-    pattern.alternatives.push_back(parsePatternAlternative(rewriteSubject));
-    while (patternAlternativeFollows("a pattern"))
-        pattern.alternatives.push_back(parsePatternAlternative(rewriteSubject));
+    bool implements = pattern.implements;
+    do
+    {
+        pattern.alternatives.push_back(implements ? parseTraitAlternative() : parsePatternAlternative(rewriteSubject));
+    } while (patternAlternativeFollows(pattern, implements));
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether a `|` and another alternative follow, skipping
-// the `|`. `expected` names what should come after it, for the error when nothing does.
-bool Parser::patternAlternativeFollows(const char* expected)
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): skips a `|` and says whether another alternative of
+// `pattern` follows it. A keyword before that alternative (`is A | is B`) is reported and skipped too. So is a name
+// (`is A | n is B`). Sets `implements` to whether the alternative is a trait.
+bool Parser::patternAlternativeFollows(const Pattern& pattern, bool& implements)
 {
-    // `case is A | is B` joins two patterns, which the `case` parser does
-    if (lexer.current().type != '|' || isPatternKeyword(lexer.lookahead()))
-        return false;
-
-    nextLexeme(); // |
-
-    // each alternative nests the pattern's test one level deeper, as a binary operator does. The expression the pattern
-    // is part of restores the counter
-    incrementRecursionCounter("expression");
-
-    // `n is 1 |` with nothing after it yet: the next line's statement isn't an alternative
-    if (valueEnds(lexer.current()) || nextLineStartsStatement(cantFollowValueName))
+    while (lexer.current().type == '|')
     {
-        report(lexer.previousLocation(), "Expected %s after '|'", expected);
-        return false;
+        Location pipe = lexer.current().location;
+        nextLexeme(); // |
+
+        // each alternative nests the pattern's test one level deeper, as a binary operator does. The expression the pattern
+        // is part of restores the counter
+        incrementRecursionCounter("expression");
+
+        // `n is 1 |` with nothing after it yet: the next line's statement isn't an alternative
+        bool bindingFollows = patternBindingKeywordFollows() && lexer.current().location.begin.line == pipe.begin.line;
+        bool patternEnds = !bindingFollows && valueEnds(lexer.current());
+        if (patternEnds || nextLineStartsStatement(cantFollowValueName))
+        {
+            report(lexer.previousLocation(), "Expected %s after '|'", pattern.implements ? "a trait" : "a pattern");
+            return false;
+        }
+
+        implements = pattern.implements;
+        bool named = bindingFollows || nameBeforePatternFollows();
+        if (named)
+            skipNameAfterPipe(pattern, pipe);
+
+        bool keywordFollows = patternFollows() || (isPatternKeyword(lexer.current()) && valueEnds(lexer.lookahead()));
+        if (keywordFollows)
+        {
+            implements = AstName(lexer.current().name) == "implements";
+            skipKeywordAfterPipe(pattern, /* reported= */ named);
+            return !valueEnds(lexer.current());
+        }
+
+        // `| const n` has no alternative after its name, but another `|` can follow
+        if (!named)
+            return true;
     }
-    return true;
+    return false;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether a name and then a pattern's keyword start here,
+// like `n is Point`. A statement on the next line that uses a variable named `is` (`is = 1`) isn't a pattern.
+bool Parser::nameBeforePatternFollows()
+{
+    const Lexeme& keyword = lexer.lookahead();
+    if (lexer.current().type != Lexeme::Name || isPatternKeyword(lexer.current()) || !isPatternKeyword(keyword))
+        return false;
+
+    // Luwu bundles: `n is .(a, b)`. A statement on the next line can start with `is.field`.
+    Lexeme second = lexer.lookaheadSecond();
+    bool bundlePattern = second.type == '.' && keyword.location.begin.line == lexer.current().location.begin.line;
+    return bundlePattern || startsPattern(second);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): reports and skips the name in `is A | n is B`. After an
+// expression's pattern (`x is A | y is B`) the name is a value, and the `|` was meant as `or`.
+void Parser::skipNameAfterPipe(const Pattern& pattern, const Location& pipe)
+{
+    bool hasKeyword = patternBindingKeywordFollows();
+    Name name = hasKeyword ? parsePatternBindingAfterKeyword() : parseName("variable name");
+    if (name.name == nameError)
+        return;
+
+    bool startsTest = pattern.ofExpression && !hasKeyword;
+    if (!pattern.ofExpression && patternBindings.allowed)
+        patternBindings.namesAfterPipe.push_back(name);
+    if (skippingAlternatives)
+        return;
+
+    const char* text = name.name.value;
+    if (startsTest)
+    {
+        // prose: quick fix added
+        report(pipe, "Did you mean 'or'? '|' only joins the alternatives of one pattern. '%s %s' starts another test", text, lexer.current().name);
+        addEditToReported(pipe, pipe, "or");
+    }
+    else if (pattern.ofExpression)
+    {
+        report(name.location, "'%s' can't bind after '|'", text);
+    }
+    else
+    {
+        report(name.location, "'%s' can't bind after '|'. Write the name before the first alternative, like '%s is A | B'", text, text);
+    }
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): skips the second keyword of `is A | is B`. It's an error
+// unless the name before it was `reported`. Removing it is only a fix when the pattern already tests every alternative
+// that way.
+void Parser::skipKeywordAfterPipe(const Pattern& pattern, bool reported)
+{
+    Location location = lexer.current().location;
+    std::string written = lexer.current().name;
+    bool implements = written == "implements";
+    nextLexeme(); // is / implements
+
+    bool negated = !implements && lexer.current().type == Lexeme::ReservedNot;
+    if (negated)
+    {
+        written += " not";
+        location = Location(location, lexer.current().location);
+        nextLexeme(); // not
+    }
+
+    if (reported || skippingAlternatives)
+        return;
+
+    const char* text = written.c_str();
+    bool repeatsTest = !negated && !pattern.negated && implements == pattern.implements;
+    if (repeatsTest)
+    {
+        report(location, "Remove the '%s' after '|'. A pattern takes one '%s' at most, before its first alternative", text, text);
+        addEditToReported(location, location, "");
+    }
+    else if (pattern.ofExpression)
+    {
+        const char* first = pattern.implements ? "implements" : pattern.negated ? "is not" : "is";
+        report(location, "'%s' can't follow '|'. Join two tests with 'or', like 'x %s A or x %s B'", text, first, text);
+    }
+    else
+    {
+        report(location, "'%s' can't follow '|'. Write the '%s' test in a separate 'case' or condition", text, text);
+    }
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): one trait after `implements`
@@ -15619,6 +16200,7 @@ AstExpr* Parser::parsePatternClass(bool implements, const std::optional<std::str
 
     Location start = lexer.current().location;
     AstExpr* path = parseNameExpr("class name");
+    unsigned int oldRecursionCount = recursionCounter;
     // a `.` with no name after it (`x is kinds.` while typing) is reported once, as in an expression
     while (lexer.current().type == '.' && lexer.lookahead().type != '(' && lexer.lookahead().type != '{')
     {
@@ -15626,7 +16208,10 @@ AstExpr* Parser::parsePatternClass(bool implements, const std::optional<std::str
         nextLexeme();
         Name index = parseIndexName(nullptr, opPosition);
         path = allocator.alloc<AstExprIndexName>(Location(start, index.location), path, index.name, index.location, opPosition, '.');
+        // each name nests the path one level deeper in the AST, as in parsePrimaryExpr
+        incrementRecursionCounter("expression");
     }
+    recursionCounter = oldRecursionCount;
 
     // `Box<string>` is reported and its arguments skipped, so the test after it is still `is Box`
     if (lexer.current().type == '<' && lexer.current().location.begin.line == path->location.end.line)
@@ -16754,6 +17339,7 @@ void Parser::appendConditionClauses(
 )
 {
     std::optional<PatternBindings> bindings = std::move(patternBindings.bindings);
+    std::vector<Name> namesAfterPipe = std::move(patternBindings.namesAfterPipe);
     patternBindings = std::move(outer);
 
     AstIfClause plain;
@@ -16763,6 +17349,7 @@ void Parser::appendConditionClauses(
     if (!bindings)
     {
         chain.push_back(plain);
+        declareNamesAfterPipe(chain, namesAfterPipe);
         return;
     }
 
@@ -16775,6 +17362,7 @@ void Parser::appendConditionClauses(
                 clause.whenLocation = whenLocation;
         }
         chain.insert(chain.end(), bindings->clauses.begin(), bindings->clauses.end());
+        declareNamesAfterPipe(chain, namesAfterPipe);
         return;
     }
 
@@ -16807,6 +17395,20 @@ void Parser::appendConditionClauses(
     plain.whenLocation.reset();
     chain.push_back(plain);
     chain[firstAdded].whenLocation = whenLocation;
+
+    // The names were read from a value that nothing narrowed. Checking those reads would add type errors to the one above.
+    AstExprMatchPattern* test = bindings->test->as<AstExprMatchPattern>();
+    for (size_t i = firstAdded; i + 1 < chain.size(); i++)
+    {
+        AstExpr*& read = chain[i].declaration->values.data[0];
+        bool isTestedValue = test && read == test->value;
+        if (isTestedValue || read->is<AstExprError>())
+            continue;
+
+        read = allocator.alloc<AstExprError>(read->location, AstArray<AstExpr*>{nullptr, 0}, unsigned(parseErrors.size() - 1));
+        chain[i].expr = read;
+    }
+    declareNamesAfterPipe(chain, namesAfterPipe);
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether `lexeme`, a `case` after a `match` subject,
@@ -17017,6 +17619,9 @@ AstMatchSubject Parser::parseMatchSubject(const Location& start, AstExprTry* tri
 
     AstMatchSubject subject;
     subject.value = tried;
+    subject.tried = tried;
+    if (tried)
+        tried->hasArms = true;
     if (okSubject)
         subject.value = okSubject;
     if (!subject.value)
@@ -17048,20 +17653,72 @@ AstMatchSubject Parser::parseMatchSubject(const Location& start, AstExprTry* tri
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): an arm up to and including its `then`:
 // `case [[const | local] name] [[is] pattern] [when clause ...] then` or `when clause [when clause ...] then`
-AstMatchArm Parser::parseMatchArmHead(AstLocal* subject)
+// Luwu try expressions: `catch <pattern> then` reads the error of an `Err` into a hidden local and matches that
+AstMatchArm Parser::parseMatchArmHead(const AstMatchSubject& subject)
 {
     AstMatchArm arm;
     arm.keywordLocation = lexer.current().location;
-    arm.kind = whenFollows() ? AstMatchArm::When : AstMatchArm::Case;
 
     std::vector<AstIfClause> chain;
-    if (arm.kind == AstMatchArm::Case)
+    if (catchArmFollows())
+    {
+        Location keyword = arm.keywordLocation;
+        if (!subject.tried)
+            report(keyword, "A 'catch' arm needs a 'try'. In a 'match', write 'case is Err(...)'");
+
+        arm.kind = AstMatchArm::Catch;
+        nextLexeme(); // catch
+
+        chain.push_back(testResult(subject.local, nameErr, keyword));
+
+        AstLocal* error = allocator.alloc<AstLocal>(
+            nameDestructured,
+            keyword,
+            /* shadow= */ nullptr,
+            functionStack.size() - 1,
+            functionStack.back().loopDepth,
+            /* annotation= */ nullptr,
+            /* isConst= */ true
+        );
+        AstExpr* value = readResult(subject.local, nameErrorField, keyword);
+        AstIfClause read;
+        read.declaration = allocator.alloc<AstStatLocal>(keyword, copy({error}), copy({value}), std::nullopt, true);
+        read.declaration->luwuOnly = true;
+        read.local = error;
+        read.expr = value;
+        read.tested = false;
+        read.fromPattern = true;
+        chain.push_back(read);
+
+        parseCaseHead(error, chain, "catch");
+    }
+    else if (whenFollows())
+    {
+        arm.kind = AstMatchArm::When;
+    }
+    else
     {
         nextLexeme(); // case
-        bool hasPattern = parseCaseHead(subject, chain);
+        bool hasPattern = parseCaseHead(subject.local, chain, "case");
         arm.catchAll = !hasPattern && !whenFollows();
     }
 
+    if (subject.tried)
+        arm.headClauses = chain.size();
+    parseWhenClauses(chain);
+    storeArmClauses(arm, chain, subject.tried != nullptr);
+    if (subject.tried)
+        classifyTryArm(arm);
+
+    if (lexer.current().type == Lexeme::ReservedThen)
+        arm.thenLocation = lexer.current().location;
+    expectAndConsume(Lexeme::ReservedThen, arm.kind == AstMatchArm::Catch ? "'catch' arm" : "match arm");
+    return arm;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the `when` clauses of an arm
+void Parser::parseWhenClauses(std::vector<AstIfClause>& chain)
+{
     while (whenFollows())
     {
         Location whenLocation = lexer.current().location;
@@ -17076,23 +17733,23 @@ AstMatchArm Parser::parseMatchArmHead(AstLocal* subject)
         PatternBindingsFrame outerWhen = allowPatternBindings();
         appendConditionClauses(chain, parseExpr(), whenLocation, std::move(outerWhen));
     }
+}
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): keeps the clauses of an arm's head in `arm`. An arm of a
+// `try` always has a chain. AstMatchArm::headClauses says where the `when`s in it start.
+void Parser::storeArmClauses(AstMatchArm& arm, const std::vector<AstIfClause>& chain, bool tried)
+{
     LUAU_ASSERT(!chain.empty());
     arm.condition = chain.front().expr;
     // A lone plain condition is `arm.condition` alone. A binding needs its clause, which holds the local's declaration.
     // Visitors only skip a `case` head's made-up clauses in a chain (AstIfClause::fromPattern).
-    if (chain.size() > 1 || chain.front().fromPattern || chain.front().declaration)
+    if (tried || chain.size() > 1 || chain.front().fromPattern || chain.front().declaration)
         arm.clauses = copy(chain.data(), chain.size());
     for (const AstIfClause& clause : chain)
     {
         if (clause.local && clause.local->isCaseBinding)
             arm.binding = clause.local;
     }
-
-    if (lexer.current().type == Lexeme::ReservedThen)
-        arm.thenLocation = lexer.current().location;
-    expectAndConsume(Lexeme::ReservedThen, "match arm");
-    return arm;
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): an expression arm's value after `then` or `else`
@@ -17131,8 +17788,7 @@ bool Parser::skipArmBeingTyped(bool report, const char* message)
     if (!startsLine && !endsLine)
         return false;
 
-    std::string_view typed = next.name;
-    if (!armKeywordBeingTyped() && std::string_view("else").substr(0, typed.size()) != typed)
+    if (!armKeywordBeingTyped())
         return false;
 
     if (report)
@@ -17146,7 +17802,10 @@ bool Parser::skipArmBeingTyped(bool report, const char* message)
 void Parser::recordArmContinues(AstArray<AstMatchArm>& arms, const std::vector<size_t>& continues)
 {
     for (size_t i : continues)
-        recordOrContinue(&arms.data[i].value, arms.data[i].kind == AstMatchArm::Else ? "else" : "then");
+    {
+        bool afterElse = arms.data[i].kind == AstMatchArm::Else || arms.data[i].kind == AstMatchArm::TryElse;
+        recordOrContinue(&arms.data[i].value, afterElse ? "else" : "then");
+    }
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md):
@@ -17158,8 +17817,17 @@ void Parser::recordArmContinues(AstArray<AstMatchArm>& arms, const std::vector<s
 //       else value
 //
 // The last arm is an `else`, or a `case name` with no `when`, which matches every value.
-// Luwu try expressions: `tried` is the `try` expression of `try e case ...`, already parsed, which this matches on
-AstExpr* Parser::parseMatchExpr(AstExprTry* tried, AstExpr* okSubject, std::optional<Position> okPosition)
+// Luwu try expressions: `tried` is the `try` expression of `try e case ...`, already parsed. The arms match on it and
+// don't have to match everything: `try` raises any other error again and gives the value of any other `Ok`. With
+// `binding`, the `then` of `try const x = e then` is the first arm. With `writtenAsMatch`, the code was the `try match e`
+// that parseTried reported, whose `else` is read as an arm.
+AstExpr* Parser::parseMatchExpr(
+    AstExprTry* tried,
+    AstExpr* okSubject,
+    std::optional<Position> okPosition,
+    const TryBinding* binding,
+    bool writtenAsMatch
+)
 {
     Location start = lexer.current().location;
     if (tried)
@@ -17177,47 +17845,83 @@ AstExpr* Parser::parseMatchExpr(AstExprTry* tried, AstExpr* okSubject, std::opti
 
     std::vector<AstMatchArm> arms;
     std::vector<size_t> continues;
-    while (matchArmFollows())
+    auto parseValue = [&](AstMatchArm& arm, const char* introducer)
+    {
+        bool isContinue = false;
+        arm.value = parseMatchArmValue(introducer, isContinue);
+        if (isContinue)
+            continues.push_back(arms.size());
+        arms.push_back(arm);
+    };
+
+    if (binding)
+    {
+        unsigned int armLocalsBegin = saveLocals();
+        AstMatchArm then = parseTryThenHead(*binding, subject.local, /* blockMayBeMissing= */ false);
+        parseValue(then, "then");
+        restoreLocals(armLocalsBegin);
+
+        if (std::optional<AstMatchArm> otherwise = parseTryElseHead(then, subject.local, /* isStatement= */ false))
+            parseValue(*otherwise, "else");
+        else if (!then.takesEveryOk && parseErrors.size() == errorsBefore)
+            report(binding->tried->tryLocation, "A 'when' needs an 'else' value before the 'catch' arms, for when it isn't true");
+    }
+
+    size_t armsBefore = arms.size();
+    // a `catch` in the value of a `match` that a `try` protects belongs to that `try`
+    while (matchArmFollows() || (catchArmFollows() && (tried || !inMatchSubject())))
     {
         // the arm's `case` and `when` bindings end with its value
         unsigned int armLocalsBegin = saveLocals();
-        AstMatchArm arm = parseMatchArmHead(subject.local);
-
-        bool isContinue = false;
-        arm.value = parseMatchArmValue("then", isContinue);
-        if (isContinue)
-            continues.push_back(arms.size());
-
+        AstMatchArm arm = parseMatchArmHead(subject);
+        if (tried)
+            checkTryArm(arm, arms, binding);
+        parseValue(arm, "then");
         restoreLocals(armLocalsBegin);
-        arms.push_back(arm);
     }
 
     // An unfinished header or arm has already said what's missing, so it gets no second error
-    std::string missingArm = arms.empty() ? "Expected a 'case' arm after the 'match' value" : "Not all cases evaluate to a value.";
-    if (!arms.empty())
+    bool needsArm = arms.size() == armsBefore;
+    std::string missingArm = "Not all cases evaluate to a value.";
+    if (binding)
+        missingArm = kExpectedCatchArm;
+    else if (needsArm)
+        missingArm = "Expected a 'case' arm after the 'match' value";
+    else
         appendMatchCatchAllHelp(missingArm, Helpifier{});
-    bool endsInCatchAll = !arms.empty() && arms.back().catchAll;
+    bool endsInCatchAll = !needsArm && (tried || arms.back().catchAll);
     bool reportMissingArm = parseErrors.size() == errorsBefore && !endsInCatchAll;
-    if (skipArmBeingTyped(reportMissingArm, missingArm.c_str()))
+    // a name after complete arms is the next statement's
+    bool isUnfinished = reportMissingArm || parseErrors.size() > errorsBefore;
+    if (isUnfinished && skipArmBeingTyped(reportMissingArm, missingArm.c_str()))
         reportMissingArm = false;
     // with no arms, the missing `case` goes at the end of the line being typed rather than on the next one
-    if (reportMissingArm && arms.empty())
+    if (reportMissingArm && needsArm)
         report(lexer.previousLocation(), "%s", missingArm.c_str());
 
-    if (lexer.current().type == Lexeme::ReservedElse)
+    if (tried && !writtenAsMatch)
+    {
+        // an `else` here belongs to the code around the `try`
+        bool everyOkTaken = std::any_of(
+            arms.begin(),
+            arms.end(),
+            [](const AstMatchArm& arm)
+            {
+                return arm.takesEveryOk;
+            }
+        );
+        if (!everyOkTaken)
+            arms.push_back(makeTryOkArm(tried, subject.local));
+    }
+    else if (lexer.current().type == Lexeme::ReservedElse)
     {
         AstMatchArm arm;
         arm.kind = AstMatchArm::Else;
         arm.keywordLocation = lexer.current().location;
         nextLexeme(); // else
-
-        bool isContinue = false;
-        arm.value = parseMatchArmValue("else", isContinue);
-        if (isContinue)
-            continues.push_back(arms.size());
-        arms.push_back(arm);
+        parseValue(arm, "else");
     }
-    else if (reportMissingArm && !arms.empty())
+    else if (reportMissingArm && !needsArm)
     {
         report(start, "%s", missingArm.c_str());
     }
@@ -17244,8 +17948,10 @@ AstExpr* Parser::parseMatchExpr(AstExprTry* tried, AstExpr* okSubject, std::opti
 //
 // The first arm that matches runs; with no `else`, a value no arm matches runs nothing. Arms indented under `match` may
 // end with an `end` at their indent before the `match`'s `end`.
-// Luwu try expressions: `tried` is the subject of `try e case ...` written as a statement, already parsed
-AstStat* Parser::parseMatchStat(AstExprTry* tried)
+// Luwu try expressions: `tried` is the subject of `try e case ...` written as a statement, already parsed. With `binding`,
+// the block after the `then` of `try const x = e then` is the first arm. With `writtenAsMatch`, the code was the
+// `try match e` that parseTried reported, whose `else` gets no second error.
+AstStat* Parser::parseMatchStat(AstExprTry* tried, const TryBinding* binding, bool writtenAsMatch)
 {
     Location start = tried ? tried->location : lexer.current().location;
     // the missing `end` names the last block's `then` or `else`, like an `if`'s (see blockOpener)
@@ -17260,13 +17966,34 @@ AstStat* Parser::parseMatchStat(AstExprTry* tried)
 
     std::vector<AstMatchArm> arms;
     bool hasEnd = false;
+    if (binding)
+    {
+        unsigned int armLocalsBegin = saveLocals();
+        AstMatchArm then = parseTryThenHead(*binding, subject.local, /* blockMayBeMissing= */ true);
+        if (then.thenLocation)
+            opener = Lexeme(*then.thenLocation, Lexeme::ReservedThen);
+        then.body = parseMatchArmBlock(/* isElse= */ false);
+        restoreLocals(armLocalsBegin);
+        arms.push_back(then);
+
+        opener = lexer.current().type == Lexeme::ReservedElse ? lexer.current() : opener;
+        if (std::optional<AstMatchArm> otherwise = parseTryElseHead(then, subject.local, /* isStatement= */ true))
+        {
+            otherwise->body = parseMatchArmBlock(/* isElse= */ false);
+            arms.push_back(*otherwise);
+        }
+    }
+
+    size_t armsBefore = arms.size();
     while (true)
     {
-        while (matchArmFollows())
+        while (matchArmFollows() || catchArmFollows())
         {
             // the arm's `case` and `when` bindings end with its block
             unsigned int armLocalsBegin = saveLocals();
-            AstMatchArm arm = parseMatchArmHead(subject.local);
+            AstMatchArm arm = parseMatchArmHead(subject);
+            if (tried)
+                checkTryArm(arm, arms, binding);
             if (arm.thenLocation)
                 opener = Lexeme(*arm.thenLocation, Lexeme::ReservedThen);
             arm.body = parseMatchArmBlock(/* isElse= */ false);
@@ -17274,8 +18001,8 @@ AstStat* Parser::parseMatchStat(AstExprTry* tried)
             arms.push_back(arm);
         }
 
-        const char* missingArm = "Expected a 'case' arm after the 'match' value";
-        bool reportMissingArm = parseErrors.size() == errorsBefore && arms.empty();
+        const char* missingArm = binding ? kExpectedCatchArm : "Expected a 'case' arm after the 'match' value";
+        bool reportMissingArm = parseErrors.size() == errorsBefore && arms.size() == armsBefore;
         if (skipArmBeingTyped(reportMissingArm, missingArm))
             reportMissingArm = false;
         if (reportMissingArm)
@@ -17290,6 +18017,8 @@ AstStat* Parser::parseMatchStat(AstExprTry* tried)
             arm.kind = AstMatchArm::Else;
             arm.keywordLocation = lexer.current().location;
             opener = lexer.current();
+            if (tried && !writtenAsMatch)
+                report(arm.keywordLocation, "The arms of a 'try' don't end in an 'else'. Write 'catch err then' for the failures that are left");
             nextLexeme(); // else
             arm.body = parseMatchArmBlock(/* isElse= */ true);
             arms.push_back(arm);
@@ -17301,7 +18030,7 @@ AstStat* Parser::parseMatchStat(AstExprTry* tried)
         // keeps it from failing as a statement and closing the blocks around the match early. When this match is in an arm of
         // another one, the arm is the other match's.
         bool armOnNextLine = lexer.current().location.begin.line > lexer.previousLocation().end.line;
-        bool armAfterEnd = hasEnd && !inArmBeforeAnother && armOnNextLine && matchArmFollows();
+        bool armAfterEnd = hasEnd && !inArmBeforeAnother && armOnNextLine && (matchArmFollows() || catchArmFollows());
         if (!armAfterEnd)
             break;
 
@@ -17345,8 +18074,8 @@ AstStat* Parser::parseMatchStat(AstExprTry* tried)
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case <pattern>` or
 // `case [const | local] name [is <pattern>]`. The pattern's test is the arm's first clause, `true` without one. A name
 // binds the subject's value for the rest of the arm, whatever that value is, as a second clause with no truthiness test.
-// Returns whether the arm has a pattern.
-bool Parser::parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain)
+// Returns whether the arm has a pattern. `arm` is the keyword before it: `case` or `catch`.
+bool Parser::parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain, const char* arm)
 {
     std::optional<Name> name;
     bool hasKeyword = patternBindingKeywordFollows();
@@ -17357,8 +18086,7 @@ bool Parser::parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain)
     bool expression = after == '[' || after == ':';
     if (hasKeyword)
     {
-        nextLexeme(); // const / local
-        name = parseName("variable name");
+        name = parsePatternBindingAfterKeyword();
     }
     else if (next.type == Lexeme::Name && !isPatternKeyword(next) && !patternWithoutKeywordFollows() && !expression)
     {
@@ -17366,23 +18094,24 @@ bool Parser::parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain)
         nextLexeme();
 
         // a name meant as a test binds nothing, so nothing after it reports the binding too
-        if (!checkPatternName(written, /* afterCase= */ true) && !isPatternKeyword(lexer.current()))
+        if (!checkPatternName(written, arm) && !isPatternKeyword(lexer.current()))
         {
-            // still parses the rest of `case Cat | Dog`, to reach the arm after it
-            if (lexer.current().type == '|')
-            {
-                nextLexeme();
-                parseCasePattern(subject);
-            }
-
             AstIfClause rejected;
             rejected.expr = allocator.alloc<AstExprConstantBool>(written.location, true);
             rejected.fromPattern = true;
             chain.push_back(rejected);
+            appendSkippedAlternatives(chain, subject);
             return true;
         }
 
         name = written;
+    }
+
+    std::vector<AstIfClause> skipped;
+    if (name && lexer.current().type == '|')
+    {
+        reportAlternativesOfBinding(*name, hasKeyword, arm);
+        appendSkippedAlternatives(skipped, subject);
     }
 
     bool hasPattern = !name || isPatternKeyword(lexer.current());
@@ -17390,7 +18119,7 @@ bool Parser::parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain)
     {
         // Luwu Destructuring (rfcs/destructuring.md): a pattern's bindings (`case is Cat {name}`) are clauses after its test
         PatternBindingsFrame outer = allowPatternBindings();
-        AstExpr* pattern = parseCasePattern(subject);
+        AstExpr* pattern = parseCasePattern(subject, arm);
         appendConditionClauses(chain, pattern, std::nullopt, std::move(outer));
     }
     else
@@ -17401,16 +18130,40 @@ bool Parser::parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain)
         chain.push_back(test);
     }
 
-    if (!name)
-        return hasPattern;
+    if (name)
+        chain.push_back(makeCaseBinding(*name, readLocal(name->location, subject), isConst, hasKeyword));
+    chain.insert(chain.end(), skipped.begin(), skipped.end());
+    return hasPattern;
+}
 
-    Binding binding(*name, /* annotation= */ nullptr, Position{0, 0}, isConst);
-    AstExpr* value = readLocal(name->location, subject);
-    AstLocal* local = pushLocal(binding);
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): skips the alternatives after the reported name of a
+// `case` (skipCaseAlternatives). Adding the names they bind to `chain` lets the arm use them without more errors.
+void Parser::appendSkippedAlternatives(std::vector<AstIfClause>& chain, AstLocal* subject)
+{
+    PatternBindingsFrame outer = allowPatternBindings();
+    skipCaseAlternatives(subject);
+    PatternBindingsFrame skipped = std::move(patternBindings);
+    patternBindings = std::move(outer);
+
+    if (skipped.bindings)
+        chain.insert(chain.end(), skipped.bindings->clauses.begin(), skipped.bindings->clauses.end());
+    declareNamesAfterPipe(chain, skipped.namesAfterPipe);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the clause that binds `name` to `value` for the rest of
+// a `case` arm
+AstIfClause Parser::makeCaseBinding(
+    const Name& name,
+    AstExpr* value,
+    bool isConst,
+    bool hasKeyword
+)
+{
+    AstLocal* local = pushLocal(Binding(name, /* annotation= */ nullptr, Position{0, 0}, isConst));
     local->isCaseBinding = true;
     local->hasPatternKeyword = hasKeyword;
 
-    AstStatLocal* declaration = allocator.alloc<AstStatLocal>(name->location, copy({local}), copy({value}), std::nullopt, isConst);
+    AstStatLocal* declaration = allocator.alloc<AstStatLocal>(name.location, copy({local}), copy({value}), std::nullopt, isConst);
     declaration->luwuOnly = true;
 
     AstIfClause clause;
@@ -17419,13 +18172,22 @@ bool Parser::parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain)
     clause.expr = value;
     clause.tested = false;
     clause.fromPattern = true;
-    chain.push_back(clause);
-
-    return hasPattern;
+    return clause;
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `const name` or `local name` where a pattern binds.
-// `const` is the name in `case const then`, `case const is Cat`, and `case const when ...`.
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): declares `names` with no value.
+// Without a declaration, each use of one would be another error.
+void Parser::declareNamesAfterPipe(std::vector<AstIfClause>& chain, const std::vector<Name>& names)
+{
+    for (const Name& name : names)
+    {
+        AstExpr* missing = allocator.alloc<AstExprError>(name.location, copy<AstExpr*>({}), unsigned(parseErrors.size() - 1));
+        chain.push_back(makeCaseBinding(name, missing, /* isConst= */ false, /* hasKeyword= */ false));
+    }
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `const` or `local` where a pattern binds, even when the
+// name after it is missing. `const` is a value's name in an expression like `const.field` or `const(x)`.
 bool Parser::patternBindingKeywordFollows()
 {
     if (lexer.current().type == Lexeme::ReservedLocal)
@@ -17433,8 +18195,58 @@ bool Parser::patternBindingKeywordFollows()
     if (lexer.current().type != Lexeme::Name || AstName(lexer.current().name) != "const")
         return false;
 
-    const Lexeme& next = lexer.lookahead();
-    return next.type == Lexeme::Name && !isPatternKeyword(next) && AstName(next.name) != "when";
+    Lexeme::Type next = lexer.lookahead().type;
+    return next != '.' && next != '(' && next != '{' && next != '[' && next != ':';
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): reads the name a pattern binds after its `const` or
+// `local`. A missing name is reported on the keyword, and the pattern goes on without it.
+Parser::Name Parser::parsePatternBindingAfterKeyword()
+{
+    Location keyword = lexer.current().location;
+    const char* written = lexer.current().type == Lexeme::ReservedLocal ? "local" : "const";
+    nextLexeme(); // const / local
+
+    const Lexeme& next = lexer.current();
+    bool nameFollows = next.type == Lexeme::Name && !isPatternKeyword(next) && AstName(next.name) != "when";
+    if (nameFollows)
+        return parseName("variable name");
+
+    report(keyword, "Did you forget the variable name after '%s'?", written);
+    return Name(nameError, Location(keyword.end, keyword.end));
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case cat | dog`, at the `|`. A name that binds can't
+// have alternatives. Without `const` or `local` it was probably meant as a test. A missing name was already reported.
+void Parser::reportAlternativesOfBinding(const Name& name, bool hasKeyword, const char* arm)
+{
+    if (name.name == nameError)
+        return;
+
+    const char* text = name.name.value;
+    if (hasKeyword)
+    {
+        report(lexer.current().location, "'%s' binds every value and can't have alternatives", text);
+        return;
+    }
+
+    // prose: quick fix added
+    report(name.location, "Did you mean '%s is %s | ...'? Without 'is', '%s' is a new variable that matches any value", arm, text, text);
+    addEditToReported(name.location, Location(name.location.begin, name.location.begin), "is ");
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): reads the `| Dog` left after the name of a `case` that has
+// already been reported, to reach the arm after it. An alternative without `is` isn't reported again.
+void Parser::skipCaseAlternatives(AstLocal* subject)
+{
+    LUAU_ASSERT(!parseErrors.empty());
+    bool outer = std::exchange(skippingAlternatives, true);
+    while (lexer.current().type == '|')
+    {
+        nextLexeme();
+        parseCaseAlternative(subject, /* reportMissingIs= */ false);
+    }
+    skippingAlternatives = outer;
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): describes what `name` already is when a pattern has to
@@ -17448,8 +18260,6 @@ std::optional<std::string> Parser::nameTakenInPattern(AstName name)
         builtin = builtin || name == tag;
     for (const std::string& reserved : options.reservedPatternNames)
         builtin = builtin || name == reserved.c_str();
-    // `text` is too common a name for a string to be taken
-    builtin = builtin || (name != "text" && builtinClassTagNamed(name.value));
     builtin = builtin || (FFlag::DebugLuwuIntegers && name == "int");
     if (builtin)
         return "a builtin";
@@ -17465,12 +18275,12 @@ std::optional<std::string> Parser::nameTakenInPattern(AstName name)
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a name a pattern binds without `const` or `local`, after
 // it was parsed. One that's taken is an error because it was probably meant as a test. Returns whether the name can bind.
-bool Parser::checkPatternName(const Name& name, bool afterCase)
+bool Parser::checkPatternName(const Name& name, const char* arm)
 {
     if (name.name == "_")
         return true;
 
-    PatternName written{name, afterCase, isPatternKeyword(lexer.current())};
+    PatternName written{name, arm, isPatternKeyword(lexer.current())};
     if (std::optional<std::string> kind = nameTakenInPattern(name.name))
     {
         reportTakenPatternName(written, *kind);
@@ -17487,7 +18297,8 @@ void Parser::reportTakenPatternName(const PatternName& written, const std::strin
 {
     const Location& location = written.name.location;
     const char* name = written.name.name.value;
-    const char* before = written.afterCase ? "case " : "";
+    std::string arm = *written.arm ? format("%s ", written.arm) : "";
+    const char* before = arm.c_str();
     const char* keyword = kind == "a trait" ? "implements" : "is";
     Location insertion(location.begin, location.begin);
 
@@ -17536,27 +18347,21 @@ void Parser::reportPatternNamesOfLaterClasses()
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case` pattern, alternatives joined by `|`, as a test of
 // the subject
-AstExpr* Parser::parseCasePattern(AstLocal* subject)
+AstExpr* Parser::parseCasePattern(AstLocal* subject, const char* arm)
 {
-    // a pattern written without `is` gets one error, however many alternatives it has
-    size_t errorsBefore = parseErrors.size();
     unsigned int oldRecursionCount = recursionCounter;
-    AstExpr* test = parseCaseAlternative(subject, /* reportMissingIs= */ true);
-    while (lexer.current().type == '|')
-    {
-        nextLexeme();
-        incrementRecursionCounter("expression");
-        AstExpr* next = parseCaseAlternative(subject, parseErrors.size() == errorsBefore);
-        test = allocator.alloc<AstExprBinary>(Location(test->location, next->location), AstExprBinary::Or, test, next);
-    }
-
+    AstExpr* test = parseCaseAlternative(subject, /* reportMissingIs= */ true, arm);
     recursionCounter = oldRecursionCount;
+
+    // parsePattern reads every alternative of a pattern. Any left here follow an expression that was reported.
+    if (lexer.current().type == '|')
+        skipCaseAlternatives(subject);
     return test;
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): one alternative of a `case` pattern. Anything that can't
 // start a pattern is reported and parsed as an expression.
-AstExpr* Parser::parseCaseAlternative(AstLocal* subject, bool reportMissingIs)
+AstExpr* Parser::parseCaseAlternative(AstLocal* subject, bool reportMissingIs, const char* arm)
 {
     Location start = lexer.current().location;
     if (isPatternKeyword(lexer.current()) || patternWithoutKeywordFollows() || positionalPatternFollows())
@@ -17568,7 +18373,7 @@ AstExpr* Parser::parseCaseAlternative(AstLocal* subject, bool reportMissingIs)
     if (!reportMissingIs)
         return allocator.alloc<AstExprError>(location, copy({bad}), unsigned(parseErrors.size() - 1));
 
-    AstExpr* node = reportExprError(location, copy({bad}), "Write 'is' before a 'case' pattern: 'case is <pattern>'");
+    AstExpr* node = reportExprError(location, copy({bad}), "Write 'is' before a '%s' pattern: '%s is <pattern>'", arm, arm);
     addEditToReported(location, Location(start.begin, start.begin), "is ");
     return node;
 }

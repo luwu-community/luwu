@@ -1184,6 +1184,14 @@ enum class IrCmd : uint16_t
     // D: int (form, LBC_PRESIZE_*)
     FALLBACK_PRESIZETABLE,
 
+    // Luwu try expressions: LOP_WRAPRESULT. Wraps B in an `Ok`, or in the ERR form takes the `Err` of the caught error in
+    // B + 1. The other forms read the result in B, and RERAISE also writes B + 1. Allocates, runs the collector, and can
+    // raise, but runs no Luau code.
+    // A: unsigned int (bytecode instruction index)
+    // B: Rn (the value, and the result)
+    // C: int (LuauWrapResultForm)
+    FALLBACK_WRAPRESULT,
+
     // Luwu bundles: LOP_GETTABLEBUNDLE or LOP_SETTABLEBUNDLE, a table read or write at a bundle key given by its values.
     // May run `__index` or `__newindex`.
     // A: unsigned int (bytecode instruction index)
@@ -1231,13 +1239,6 @@ enum class IrCmd : uint16_t
     // B: Rn (the target, written)
     // C: Rn (the container)
     FALLBACK_POP,
-
-    // Luwu try expressions: LOP_WRAPRESULT. Wraps B in an `Ok`, or in the ERR form wraps the caught error in B and where
-    // it was raised (B + 1 to B + 3) in an `Err`. Allocates and runs the collector, but runs no Luau code.
-    // A: unsigned int (bytecode instruction index)
-    // B: Rn (the value, and the result)
-    // C: int (LBC_WRAPRESULT_OK or LBC_WRAPRESULT_ERR)
-    FALLBACK_WRAPRESULT,
 
 
     // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): LOP_SETPOSITIONAL, through

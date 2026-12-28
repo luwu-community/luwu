@@ -522,8 +522,8 @@ static const char* getfuncname(Closure* cl)
 /*
 ** Luwu structured runtime errors: the VM and the libraries record an error (global_State::errorrecord) and throw a
 ** sentinel in its place. Nothing is formatted at the raise. The first catch turns the record into what its catcher
-** gets: a message for `pcall` and the other protected calls (luaG_pusherrorrecord), or a variant object for `try`
-** (luaR_newerrorvariant).
+** gets: a variant object (luaR_newerrorvariant), or a message when `pcall` or another protected call catches an error that
+** Luau raises too (LuwuErrorRecord::stringified).
 */
 
 void luaG_clearerrorrecord(global_State* g)
@@ -532,6 +532,7 @@ void luaG_clearerrorrecord(global_State* g)
     record.active = false;
     record.variant = 0;
     record.subkind = 0;
+    record.stringified = false;
     record.count = 0;
     for (int i = 0; i < LUWU_ERROR_MAXFIELDS; i++)
     {
@@ -668,6 +669,7 @@ static l_noret raiseruntime(lua_State* L, CallInfo* ci, LuwuRuntimeKind kind, TS
 {
     LuwuErrorRecord& record = beginerrorrecord(L, LUWU_BUILTIN_ERR_RUNTIME, ci);
     record.subkind = uint8_t(kind);
+    record.stringified = true;
 
     adderrorcontext(L, record, NULL);
     // the `kind` position is written from `subkind` at the catch
@@ -721,6 +723,27 @@ l_noret luaG_runerrorcallerv(lua_State* L, LuwuRuntimeKind kind, const char* fmt
     raiseruntime(L, errorframe(L, LUWU_ERRORAT_CALLER), kind, message);
 }
 
+static l_noret raiseerror(
+    lua_State* L,
+    LuwuBuiltinClass variant,
+    uint8_t subkind,
+    LuwuErrorAt at,
+    const TValue* context,
+    const TValue* own,
+    int count,
+    bool stringified
+)
+{
+    LUAU_ASSERT(variant >= LUWU_BUILTIN_ERR_FIRST && variant <= LUWU_BUILTIN_ERR_LAST);
+    LuwuErrorRecord& record = beginerrorrecord(L, variant, errorframe(L, at));
+    record.subkind = subkind;
+    record.stringified = stringified;
+    adderrorcontext(L, record, context);
+    for (int i = 0; i < count; i++)
+        adderrorfield(L, record, &own[i]);
+    throwerrorrecord(L);
+}
+
 l_noret luaG_raiseerror(
     lua_State* L,
     LuwuBuiltinClass variant,
@@ -731,13 +754,20 @@ l_noret luaG_raiseerror(
     int count
 )
 {
-    LUAU_ASSERT(variant >= LUWU_BUILTIN_ERR_FIRST && variant <= LUWU_BUILTIN_ERR_LAST);
-    LuwuErrorRecord& record = beginerrorrecord(L, variant, errorframe(L, at));
-    record.subkind = subkind;
-    adderrorcontext(L, record, context);
-    for (int i = 0; i < count; i++)
-        adderrorfield(L, record, &own[i]);
-    throwerrorrecord(L);
+    raiseerror(L, variant, subkind, at, context, own, count, /* stringified= */ false);
+}
+
+l_noret luaG_raiseluauerror(
+    lua_State* L,
+    LuwuBuiltinClass variant,
+    uint8_t subkind,
+    LuwuErrorAt at,
+    const TValue* context,
+    const TValue* own,
+    int count
+)
+{
+    raiseerror(L, variant, subkind, at, context, own, count, /* stringified= */ true);
 }
 
 // The Luwu function at call level `level`, or NULL for a C function and past the end of the stack
@@ -1044,7 +1074,7 @@ static l_noret raisenamederror(lua_State* L, LuwuBuiltinClass variant, const TVa
         count = 4;
     }
 
-    luaG_raiseerror(L, variant, uint8_t(name ? kind : LUWU_NAME_NONE), LUWU_ERRORAT_RUNNING, NULL, fields, count);
+    luaG_raiseluauerror(L, variant, uint8_t(name ? kind : LUWU_NAME_NONE), LUWU_ERRORAT_RUNNING, NULL, fields, count);
 }
 
 void luaG_prefixerrorrecord(lua_State* L)
@@ -1064,11 +1094,23 @@ void luaG_prefixerrorrecord(lua_State* L)
     L->top--;
 }
 
-// Formats the recorded error's message (luaG_replaceerrorrecord) and pushes it. Formatting can run Luwu code through
+// Pushes the recorded error's variant, or its message (luaG_replaceerrorrecord). Formatting can run Luwu code through
 // `__tostring`, which can raise, so the record's values move onto the stack first and the record is cleared.
 static void pusherrorrecord(lua_State* L, void* ud)
 {
     global_State* g = L->global;
+    if (!g->errorrecord.stringified)
+    {
+        // the result library that has the variants may not be open, which leaves the message
+        if (LuauObject* variant = luaR_newerrorvariant(L))
+        {
+            luaD_checkstack(L, 1);
+            setobjectvalue(L, L->top, variant);
+            L->top++;
+            return;
+        }
+    }
+
     luaR_fillerrorsubkind(L, g->errorrecord);
     LuwuErrorRecord record = g->errorrecord;
 
@@ -1145,7 +1187,7 @@ static l_noret operationerror(lua_State* L, TMS op, const TValue* left, const TV
         setobj(L, &fields[2], right);
         count = 3;
     }
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_INVALIDOPERATION, uint8_t(op), LUWU_ERRORAT_RUNNING, NULL, fields, count);
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_INVALIDOPERATION, uint8_t(op), LUWU_ERRORAT_RUNNING, NULL, fields, count);
 }
 
 l_noret luaG_typeerrorL(lua_State* L, const TValue* o, const char* op)
@@ -1212,7 +1254,7 @@ l_noret luaG_invalidkeyerror(lua_State* L, const TValue* indexed, const TValue* 
     TValue fields[2];
     setobj(L, &fields[0], indexed);
     setobj(L, &fields[1], key);
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_INVALIDKEY, 0, LUWU_ERRORAT_RUNNING, NULL, fields, 2);
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_INVALIDKEY, 0, LUWU_ERRORAT_RUNNING, NULL, fields, 2);
 }
 
 // Luwu Classes (rfcs/classes): a name the value does not have. The RFC's glossary splits the two
@@ -1310,7 +1352,7 @@ l_noret luaG_readonlyerror(lua_State* L, const TValue* target)
 {
     TValue fields[1];
     setoptionalobj(L, &fields[0], target);
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_READONLY, 0, LUWU_ERRORAT_RUNNING, NULL, fields, 1);
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_READONLY, 0, LUWU_ERRORAT_RUNNING, NULL, fields, 1);
 }
 
 l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const TString* className)
@@ -1341,12 +1383,12 @@ l_noret luaG_constassignnotselferror(lua_State* L, const TValue* object, const T
 
 l_noret luaG_stackoverflowerror(lua_State* L, bool cstack)
 {
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_STACKOVERFLOW, uint8_t(cstack ? 1 : 0), LUWU_ERRORAT_RUNNING, NULL, NULL, 0);
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_STACKOVERFLOW, uint8_t(cstack ? 1 : 0), LUWU_ERRORAT_RUNNING, NULL, NULL, 0);
 }
 
 l_noret luaG_notyieldableerror(lua_State* L)
 {
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_NOTYIELDABLE, 0, LUWU_ERRORAT_RUNNING, NULL, NULL, 0);
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_NOTYIELDABLE, 0, LUWU_ERRORAT_RUNNING, NULL, NULL, 0);
 }
 
 // The context of an error about argument `narg` of the function `fname`: its position and value, with no label
@@ -1374,7 +1416,7 @@ l_noret luaG_argumenterror(lua_State* L, int narg, const char* fname, const char
     setargumentcontext(L, context, narg, fname);
     TValue expected;
     setsvalue(L, &expected, luaS_new(L, extramsg));
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_INVALIDVALUE, 0, LUWU_ERRORAT_CALLER, context, &expected, 1);
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_INVALIDVALUE, 0, LUWU_ERRORAT_CALLER, context, &expected, 1);
 }
 
 l_noret luaG_invalidtypeerror(lua_State* L, int narg, const char* fname, const char* tname)
@@ -1383,12 +1425,12 @@ l_noret luaG_invalidtypeerror(lua_State* L, int narg, const char* fname, const c
     setargumentcontext(L, context, narg, fname);
     TValue expected;
     setsvalue(L, &expected, luaS_new(L, tname));
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_INVALIDTYPE, 0, LUWU_ERRORAT_CALLER, context, &expected, 1);
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_INVALIDTYPE, 0, LUWU_ERRORAT_CALLER, context, &expected, 1);
 }
 
 l_noret luaG_assertionerror(lua_State* L, const TValue* message)
 {
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_ASSERTIONFAILED, 0, LUWU_ERRORAT_CALLER, NULL, message, 1);
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_ASSERTIONFAILED, 0, LUWU_ERRORAT_CALLER, NULL, message, 1);
 }
 
 l_noret luaG_blockedinitaccesserror(lua_State* L, const LuauClass* classdef)
@@ -1417,7 +1459,7 @@ l_noret luaG_indexerroratlua(lua_State* L, const TValue* p1, const TValue* p2)
     setnilvalue(&fields[1]);
     setobj(L, &fields[2], p1);
     setobj(L, &fields[3], p2);
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_NOTINDEXABLE, LUWU_NAME_NONE, LUWU_ERRORAT_NEARESTLUA, NULL, fields, 4);
+    luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_NOTINDEXABLE, LUWU_NAME_NONE, LUWU_ERRORAT_NEARESTLUA, NULL, fields, 4);
 }
 // Luwu Classes (rfcs/classes): raised by construction, which may be running in the class's C
 // constructor (`pcall(C)`), so the location is the Lua code constructing rather than the running frame.
@@ -1914,12 +1956,110 @@ static size_t appendskipped(char* buf, size_t bufsize, size_t offset, int depth)
     return append(buf, bufsize, offset, skip);
 }
 
+int luaG_savedframecount(int levels)
+{
+    return levels > kTraceFirst + kTraceLast ? kTraceFirst + kTraceLast : levels;
+}
+
+static size_t appendtrynotes(char* buf, size_t bufsize, size_t offset, const TValue* notes, int numnotes)
+{
+    static const char* const kTexts[] = {
+        " try: no arm catches this failure\n",
+        " try: this error is a bug, and 'try' doesn't catch bugs\n",
+        " try: attempt to catch an uncatchable error\n",
+    };
+    static_assert(sizeof(kTexts) / sizeof(kTexts[0]) == LUWU_TRYNOTE__COUNT, "a text for every note");
+
+    for (int i = 0; i < numnotes; i++)
+    {
+        const TString* source = gco2p(gcvalue(&notes[i]))->source;
+        char sourcebuf[LUA_IDSIZE];
+        offset = append(buf, bufsize, offset, luaO_chunkid(sourcebuf, sizeof(sourcebuf), getstr(source), source->len));
+
+        int line = notes[i].extra[0] / LUWU_TRYNOTE__COUNT;
+        if (line > 0)
+        {
+            char text[32];
+            snprintf(text, sizeof(text), ":%d", line);
+            offset = append(buf, bufsize, offset, text);
+        }
+
+        offset = append(buf, bufsize, offset, kTexts[notes[i].extra[0] % LUWU_TRYNOTE__COUNT]);
+    }
+    return offset;
+}
+
+static size_t appendsavedframes(char* buf, size_t bufsize, size_t offset, const TValue* frames, int levels)
+{
+    int count = luaG_savedframecount(levels);
+    for (int i = 0; i < count; i++)
+    {
+        const TValue* frame = &frames[i];
+        bool istailcall = !ttisnil(frame) && frame->extra[0] < 0;
+        if (ttisfunction(frame))
+        {
+            offset = appendframe(buf, bufsize, offset, "[C]", 0, getfuncname(clvalue(frame)));
+        }
+        else if (ttype(frame) == LUA_TPROTO)
+        {
+            Proto* p = gco2p(gcvalue(frame));
+            int line = istailcall ? ~frame->extra[0] : frame->extra[0];
+            char sourcebuf[LUA_IDSIZE];
+            const char* name = p->debugname ? getstr(p->debugname) : NULL;
+            const char* source = luaO_chunkid(sourcebuf, sizeof(sourcebuf), getstr(p->source), p->source->len);
+            offset = appendframe(buf, bufsize, offset, source, line, name);
+        }
+
+        if (istailcall)
+            offset = append(buf, bufsize, offset, "(...tail calls...)\n");
+
+        if (levels > count && i == kTraceFirst - 1)
+            offset = appendskipped(buf, bufsize, offset, levels);
+    }
+    return offset;
+}
+
+size_t luaG_passedtriestrace(lua_State* L, char* buf, size_t bufsize, size_t offset)
+{
+    if (L->status != LUA_ERRRUN)
+        return offset;
+
+    TValue notes[LUWU_MAXTRYNOTES];
+    int numnotes = luaG_savepassedtries(L, NULL, NULL, notes);
+    return appendtrynotes(buf, bufsize, offset, notes, numnotes);
+}
+
+size_t luaG_firstraisetrace(lua_State* L, char* buf, size_t bufsize)
+{
+    if (L->status != LUA_ERRRUN || L->top <= L->base)
+        return 0;
+
+    const TValue* frames = NULL;
+    const TValue* notes = NULL;
+    int levels = 0;
+    int numnotes = 0;
+    const TString* traceback = luaR_firsttrace(L, L->top - 1, &frames, &levels, &notes, &numnotes);
+    if (traceback)
+        return append(buf, bufsize, append(buf, bufsize, 0, getstr(traceback)), "\n");
+
+    size_t offset = appendsavedframes(buf, bufsize, 0, frames, levels);
+    return appendtrynotes(buf, bufsize, offset, notes, numnotes);
+}
+
 const char* lua_debugtrace(lua_State* L)
 {
     static char buf[4096];
 
+    // Luwu try expressions: only the frames of the last raise are left on the stack
+    size_t offset = luaG_firstraisetrace(L, buf, sizeof(buf));
+    if (offset > 0)
+    {
+        offset = luaG_passedtriestrace(L, buf, sizeof(buf), offset);
+        buf[offset] = '\0';
+        return buf;
+    }
+
     int depth = lua_stackdepth(L);
-    size_t offset = 0;
 
     lua_Debug ar;
     for (int level = 0; lua_getinfo(L, level, "slnt", &ar); ++level)
@@ -1936,15 +2076,12 @@ const char* lua_debugtrace(lua_State* L)
         }
     }
 
+    offset = luaG_passedtriestrace(L, buf, sizeof(buf), offset);
+
     LUAU_ASSERT(offset < sizeof(buf));
     buf[offset] = '\0';
 
     return buf;
-}
-
-int luaG_savedframecount(int levels)
-{
-    return levels > kTraceFirst + kTraceLast ? kTraceFirst + kTraceLast : levels;
 }
 
 // Gives the frame's line, or 0
@@ -2055,40 +2192,81 @@ TString* luaG_chunkmodule(lua_State* L, const TString* source)
     return luaS_new(L, luaO_chunkid(buf, sizeof(buf), getstr(source), source->len));
 }
 
-TString* luaG_savedtraceback(lua_State* L, const TValue* frames, int levels)
+void luaG_savetrynote(lua_State* L, CallInfo* ci, int pc, LuwuTryNote kind, TValue* note)
+{
+    LUAU_ASSERT(isLua(ci));
+    // the frame's closure has the instruction because a function with a `try` is never inlined at runtime
+    Proto* p = clvalue(ci->func)->l.p;
+    note->value.gc = obj2gco(p);
+    note->extra[0] = luaG_getline(p, pc) * LUWU_TRYNOTE__COUNT + kind;
+    note->tt = LUA_TPROTO;
+}
+
+bool luaG_equaltrynotes(const TValue* a, const TValue* b)
+{
+    return gcvalue(a) == gcvalue(b) && a->extra[0] == b->extra[0];
+}
+
+int luaG_savepassedtries(lua_State* L, CallInfo* catcher, const LuauTryRange* range, TValue* notes)
+{
+    int count = 0;
+    CallInfo* last = catcher ? catcher : L->base_ci + 1;
+    for (CallInfo* ci = L->ci; ci >= last; ci--)
+    {
+        if (!isLua(ci))
+            continue;
+
+        const Proto* p = clvalue(ci->func)->l.p;
+        uint32_t pc = uint32_t(pcRel(ci->savedpc, p));
+        for (int i = 0; i < p->sizetryranges; i++)
+        {
+            const LuauTryRange& passed = p->tryranges[i];
+            if (pc < passed.startpc || pc >= passed.endpc)
+                continue;
+            // the ranges around an instruction are in order, innermost first
+            if (&passed == range)
+                return count;
+
+            // an error only passes a `try` without arms, and only when it isn't a failure
+            TValue note;
+            luaG_savetrynote(L, ci, int(passed.handlerpc), LUWU_TRYNOTE_BUG, &note);
+            if (count > 0 && luaG_equaltrynotes(&note, &notes[count - 1]))
+                continue;
+            if (count == LUWU_MAXTRYNOTES)
+                return count;
+            setobj(L, &notes[count], &note);
+            count++;
+        }
+    }
+    return count;
+}
+
+// A string of the `size` characters in `buf` without the last line's newline
+static TString* newtraceback(lua_State* L, const char* buf, size_t size)
+{
+    if (size > 0 && buf[size - 1] == '\n')
+        size--;
+
+    return luaS_newlstr(L, buf, size);
+}
+
+TString* luaG_savedtraceback(lua_State* L, const TValue* frames, int levels, const TValue* notes, int numnotes)
+{
+    char buf[4096];
+    size_t offset = appendsavedframes(buf, sizeof(buf), 0, frames, levels);
+    offset = appendtrynotes(buf, sizeof(buf), offset, notes, numnotes);
+    return newtraceback(L, buf, offset);
+}
+
+TString* luaG_addtrynotes(lua_State* L, const TString* traceback, const TValue* notes, int numnotes)
 {
     char buf[4096];
     size_t offset = 0;
-
-    int count = luaG_savedframecount(levels);
-    for (int i = 0; i < count; i++)
+    if (traceback && traceback->len > 0)
     {
-        const TValue* frame = &frames[i];
-        bool istailcall = !ttisnil(frame) && frame->extra[0] < 0;
-        if (ttisfunction(frame))
-        {
-            offset = appendframe(buf, sizeof(buf), offset, "[C]", 0, getfuncname(clvalue(frame)));
-        }
-        else if (ttype(frame) == LUA_TPROTO)
-        {
-            Proto* p = gco2p(gcvalue(frame));
-            int line = istailcall ? ~frame->extra[0] : frame->extra[0];
-            char sourcebuf[LUA_IDSIZE];
-            const char* name = p->debugname ? getstr(p->debugname) : NULL;
-            const char* source = luaO_chunkid(sourcebuf, sizeof(sourcebuf), getstr(p->source), p->source->len);
-            offset = appendframe(buf, sizeof(buf), offset, source, line, name);
-        }
-
-        if (istailcall)
-            offset = append(buf, sizeof(buf), offset, "(...tail calls...)\n");
-
-        if (levels > count && i == kTraceFirst - 1)
-            offset = appendskipped(buf, sizeof(buf), offset, levels);
+        offset = append(buf, sizeof(buf), 0, getstr(traceback));
+        offset = append(buf, sizeof(buf), offset, "\n");
     }
-
-    // without the last line's newline
-    if (offset > 0 && buf[offset - 1] == '\n')
-        offset--;
-
-    return luaS_newlstr(L, buf, offset);
+    offset = appendtrynotes(buf, sizeof(buf), offset, notes, numnotes);
+    return newtraceback(L, buf, offset);
 }
