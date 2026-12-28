@@ -1,0 +1,17 @@
+-- Every position a comparison chain holds code in, for the `AstWalkCoverage` conformance test.
+local function read(value)
+    return value
+end
+
+local low, high = read(1), read(10)
+
+if low < read(5) <= high then
+    print(low <= read(2) < read(3) < high)
+end
+
+local kept = read(high) > read(low) >= (function()
+    local inner = read(0)
+    return inner
+end)()
+
+return kept
