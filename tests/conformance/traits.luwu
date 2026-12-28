@@ -2773,4 +2773,38 @@ chunk([[
     end
 ]])
 
+-- a scoped member goes where its `inherit(...)` pattern puts it, whether or not a keyword spells the pattern
+chunk([[
+    trait Counted
+        scoped inherit(classes) items = {}
+        scoped inherit(classes) limit = 5
+        scoped inherit(classes & objects) label = tostring(1 + 1)
+        scoped inherit(objects) own_items = {}
+        scoped inherit(classes & objects) function twice(x) return x * 2 end
+    end
+
+    class CountedDefaults implements Counted end
+
+    class CountedValues implements Counted
+        static Counted.items = { "class" }
+        inherit(classes) Counted.limit = 9
+        shared Counted.label = "class"
+        inherit(objects) Counted.own_items = { "object" }
+    end
+
+    for _ = 1, 3 do
+        local a, b = CountedDefaults(), CountedDefaults()
+        assert(#CountedDefaults:Counted.items == 0 and CountedDefaults:Counted.limit == 5)
+        assert(a:Counted.label == "2" and CountedDefaults:Counted.label == "2")
+        assert(not rawequal(a:Counted.own_items, b:Counted.own_items))
+        assert(a:Counted.twice(2) == 4 and CountedDefaults:Counted.twice(3) == 6)
+        assert(not pcall(function() return a:Counted.items end))
+        assert(not pcall(function() return CountedDefaults:Counted.own_items end))
+
+        local c = CountedValues()
+        assert(CountedValues:Counted.items[1] == "class" and CountedValues:Counted.limit == 9)
+        assert(c:Counted.label == "class" and c:Counted.own_items[1] == "object")
+    end
+]])
+
 return 'OK'

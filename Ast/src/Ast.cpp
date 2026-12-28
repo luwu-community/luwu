@@ -1452,6 +1452,12 @@ bool isObjectField(const AstClassProperty& prop)
     return perObject && !prop.scopedLocation && !prop.qualifiedTrait;
 }
 
+bool isScopedPerObject(const AstClassProperty& prop)
+{
+    bool onValue = (classPlacementBits(prop) & (AstClassInherit_Own | AstClassInherit_Classes)) != 0;
+    return (prop.scopedLocation || prop.qualifiedTrait) && !onValue;
+}
+
 bool isClassOnlyPlacement(uint8_t bits)
 {
     return (bits & (AstClassInherit_Own | AstClassInherit_Classes)) != 0 && (bits & AstClassInherit_Objects) == 0;

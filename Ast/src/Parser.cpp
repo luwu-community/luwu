@@ -4569,8 +4569,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             // `private text` in the body, a reader couldn't trust either.
             // Luwu Traits (rfcs/classes/traits.md): a shared, static or trait-only field is one value, on the class or the
             // trait. A scoped field is in the trait's slot. Neither can be a constructor parameter's field.
-            bool onClassValue = (classPlacementBits(placement, inheritPattern, /* isField */ true) & (AstClassInherit_Own | AstClassInherit_Classes)) != 0 ||
-                                scopedLocation;
+            uint8_t valueBits = classPlacementBits(placement, inheritPattern, /* isField */ true) & (AstClassInherit_Own | AstClassInherit_Classes);
+            bool onClassValue = valueBits != 0 || scopedLocation;
             if (onClassValue && paramIndex >= 0)
             {
                 Location modifier = scopedLocation ? *scopedLocation : *placementLocation;
@@ -4626,11 +4626,11 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             }
 
             // Luwu Traits (rfcs/classes/traits.md): a trait's per-object scoped field, or a class's value for one
-            bool scopedValue = (qualifiedTrait || scopedLocation) && placement == AstClassMemberPlacement::Default;
+            bool scopedValue = (qualifiedTrait || scopedLocation) && valueBits == 0;
 
             // Luwu Traits (rfcs/classes/traits.md): a trait provides a needed trait's scoped field for its classes as one
             // value, not a value in each object
-            if (isTrait && qualifiedTrait && placement == AstClassMemberPlacement::Default)
+            if (isTrait && qualifiedTrait && valueBits == 0)
             {
                 report(
                     propName->location,

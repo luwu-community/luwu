@@ -1778,9 +1778,9 @@ void ConstraintGenerator::prototypeClass(
                     info.scopedMembers[fieldName] = *type;
                 info.scopedFields.insert(fieldName);
 
-                if (scopedField->placement == AstClassMemberPlacement::Default)
+                if (isScopedPerObject(*scopedField))
                     info.scopedObjectFields.insert(fieldName);
-                else if (scopedField->placement == AstClassMemberPlacement::Static)
+                else if (isClassOnlyPlacement(bits))
                     info.scopedStatics.insert(fieldName);
 
                 if (scopedField->isConst || scopedField->finalLocation)
@@ -1797,7 +1797,7 @@ void ConstraintGenerator::prototypeClass(
                 info.finals.insert(prop->name.value);
             else if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && method->scopedLocation)
             {
-                if (effectivePlacement(*method) == AstClassMemberPlacement::Static)
+                if (isClassOnlyPlacement(bits))
                     info.scopedStatics.insert(method->functionName.value);
 
                 TypeId* type = scopedMemberTypes.find(method->functionName);
@@ -2224,6 +2224,18 @@ void ConstraintGenerator::recordNeededTypeArguments(
         traitType->traitInfo->neededTypeArguments.emplace_back(needed, std::move(instantiation->args));
 }
 
+// Luwu Traits (rfcs/classes/traits.md): where a class or trait puts its value of a needed or implemented trait's scoped field:
+// `Default` in each object, `Static` or `Shared` on its classes, and `TraitOnly` on the trait alone, which no scoped field is
+static AstClassMemberPlacement scopedValuePlacement(const AstStatClass* cls, const AstClassProperty& prop)
+{
+    uint8_t bits = classPlacementBits(prop);
+    if (isScopedPerObject(prop))
+        return AstClassMemberPlacement::Default;
+    if (!isClassOnlyPlacement(bits))
+        return AstClassMemberPlacement::Shared;
+    return cls->isTrait && !(bits & AstClassInherit_Classes) ? AstClassMemberPlacement::TraitOnly : AstClassMemberPlacement::Static;
+}
+
 void ConstraintGenerator::checkQualifiedField(const ScopePtr& scope, AstStatClass* cls, ClassDeclRecord* record, const AstClassProperty& prop)
 {
     const char* name = prop.name.value;
@@ -2256,7 +2268,7 @@ void ConstraintGenerator::checkQualifiedField(const ScopePtr& scope, AstStatClas
     {
         reportError(prop.nameLocation, GenericError{format("'%s' is final in trait '%s' and can't be overridden", name, traitType->name.c_str())});
     }
-    else if (info && classMemberPlacementIn(cls->isTrait, prop.placement) != placement)
+    else if (info && scopedValuePlacement(cls, prop) != placement)
         reportError(
             prop.placementLocation ? *prop.placementLocation : prop.nameLocation,
             ScopedFieldPlacement{traitType->name, name, cls->name->name.value, placement}

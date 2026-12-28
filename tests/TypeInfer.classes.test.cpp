@@ -7823,6 +7823,53 @@ TEST_CASE_FIXTURE(ClassesFixture, "scoped_value_placements_are_checked")
     checkTypewriting(*this, "local a = 1\n", typed, kTraitTypewriterAfter);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a scoped member is where its `inherit(...)` pattern puts it, whether or not a keyword
+// spells the pattern
+TEST_CASE_FIXTURE(ClassesFixture, "scoped_members_follow_their_inherit_pattern")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Animal
+            scoped inherit(classes) items = 0
+            scoped inherit(classes & objects) label = "animal"
+            scoped inherit(classes & objects) function twice(x: number): number return x * 2 end
+        end
+
+        class Cat implements Animal
+            static Animal.items = 1
+            shared Animal.label = "cat"
+        end
+
+        local cat = Cat()
+        local a: number = Cat:Animal.items
+        local b: string = Cat:Animal.label
+        local c: string = cat:Animal.label
+        local d: number = cat:Animal.twice(1)
+        local e: number = Cat:Animal.twice(1)
+    )");
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    CheckResult misplaced = check(R"(
+        trait Animal
+            scoped inherit(classes) items = 0
+        end
+
+        class Cat implements Animal end
+        class Dog implements Animal
+            Animal.items = 1
+        end
+
+        local a = Cat():Animal.items
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(2, misplaced);
+
+    const ScopedFieldPlacement* items = get<ScopedFieldPlacement>(misplaced.errors[0]);
+    REQUIRE(items);
+    CHECK(items->placement == AstClassMemberPlacement::Static);
+    CHECK_EQ(misplaced.errors[1].location.begin.line, 10);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a class value's own `__tostring` is checked like its objects' one, with `Self` the
 // class, and the two don't clash
 TEST_CASE_FIXTURE(ClassesFixture, "value_metamethods_are_typed")

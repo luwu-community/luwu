@@ -216,7 +216,7 @@ static bool isTraitConstantField(const AstClassProperty& prop)
 // constant. Every object gets a fresh value, like a field default: the trait's `__traitinit` writes it, qualified.
 static bool isComputedScopedObjectField(const AstClassProperty& prop)
 {
-    bool perObject = prop.scopedLocation && prop.placement == AstClassMemberPlacement::Default;
+    bool perObject = prop.scopedLocation && isScopedPerObject(prop);
     return perObject && !prop.expectLocation && prop.defaultValue && !isConstantClassDefault(prop.defaultValue);
 }
 
@@ -238,7 +238,7 @@ static bool classBodyDeclaresProperty(AstStatClass* decl, AstName name)
 // default.
 static bool isScopedObjectValue(const AstClassProperty& prop)
 {
-    return prop.qualifiedTrait && prop.placement == AstClassMemberPlacement::Default;
+    return prop.qualifiedTrait && isScopedPerObject(prop);
 }
 
 // Luwu Classes (rfcs/classes): how many named fields of its own a class has: its body's fields, then the primary
@@ -5161,7 +5161,7 @@ struct Compiler
         {
             AstStatClass* trait = sameFileTrait(value->qualifiedTrait);
             const AstClassProperty* field = trait ? findScopedField(trait, value->name) : nullptr;
-            bool perObject = field && field->placement == AstClassMemberPlacement::Default;
+            bool perObject = field && isScopedPerObject(*field);
             bool known = perObject && std::find(attached.begin(), attached.end(), trait) != attached.end();
             if (!known)
                 return nullptr;
@@ -5174,7 +5174,7 @@ struct Compiler
             for (const AstClassMember& member : trait->members)
             {
                 const AstClassProperty* prop = member.get_if<AstClassProperty>();
-                bool perObject = prop && prop->scopedLocation && prop->placement == AstClassMemberPlacement::Default;
+                bool perObject = prop && prop->scopedLocation && isScopedPerObject(*prop);
                 if (perObject && !plan->scopedSlots.contains(prop))
                     plan->scopedSlots[prop] = nextSlot++;
             }
@@ -6241,7 +6241,9 @@ struct Compiler
                     else
                         bytecode.emitABC(LOP_LOADB, qualifiedRegs, 1, 0);
 
-                    bool isStatic = classMemberPlacementIn(decl->isTrait, prop->placement) == AstClassMemberPlacement::Static;
+                    // a trait's `own` value isn't one its classes have
+                    uint8_t bits = classPlacementBits(*prop);
+                    bool isStatic = isClassOnlyPlacement(bits) && (!decl->isTrait || (bits & AstClassInherit_Classes));
                     form = isStatic ? LBC_NEWCLASSMEMBER_QUALIFIEDSTATIC : LBC_NEWCLASSMEMBER_QUALIFIEDSHARED;
                 }
 

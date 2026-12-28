@@ -1567,6 +1567,10 @@ uint8_t classPlacementBits(const AstClassMethod& method);
 // and it isn't scoped to a trait or a class's value of a trait's scoped field
 bool isObjectField(const AstClassProperty& prop);
 
+// Luwu Traits (rfcs/classes/traits.md): whether each object has its own value of a trait's scoped field, or of the one a class
+// gives a value (`Animal.species = value`): neither `own` nor `classes` reads it
+bool isScopedPerObject(const AstClassProperty& prop);
+
 // Luwu Traits (rfcs/classes/traits.md): whether a class's function takes `self` first, as a method does
 bool hasSelfParameter(const AstExprFunction& fn);
 // Luwu Traits (rfcs/classes/traits.md): whether a class's function takes `Self` first, as a class method does
