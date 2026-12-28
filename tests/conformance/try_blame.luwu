@@ -64,11 +64,11 @@ do
         assert(false, "nope")
     end), "nope"))
     passes(function()
-        const missing: any = nil
+        const missing = nil
         return missing.field
     end)
     passes(function()
-        return ({} :: any) + 1
+        return {} + 1
     end)
     passes(function()
         error(Error.InvalidState("closed"))
@@ -86,7 +86,7 @@ do
         unreachable("no way")
     end)
     passes(function()
-        string.rep(nil :: any, 1)
+        string.rep(nil, 1)
     end)
 end
 
@@ -179,7 +179,9 @@ do
         const failed = failure(try raise_missing())
         const missing = failed.error
         assert(class.isinstance(missing, Error.NotFound))
-        missing:defect():raise()
+        missing
+            :defect()
+            :raise()
     end)
     assert(not coroutine.resume(co))
     assert(mentions(debug.traceback(co), `:{debug.info(raise_missing, "l") + 1}`), debug.traceback(co))
