@@ -1615,7 +1615,6 @@ static int resumeerror(lua_State* L)
     return 0;
 }
 
-// Raises the value it is given with lua_raise
 static void catchbugsin(Proto* p)
 {
     for (int i = 0; i < p->sizetryranges; i++)
@@ -1638,6 +1637,7 @@ static void setcatchbugs(lua_State* L)
     lua_setglobal(L, "catchbugs");
 }
 
+// Raises the value it is given with lua_raise
 static int raisevalue(lua_State* L)
 {
     luaL_checkany(L, 1);
