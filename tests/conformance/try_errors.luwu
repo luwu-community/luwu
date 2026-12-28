@@ -439,6 +439,8 @@ do
     assert(tostring(Error.Unsupported("on wasm")) == "not supported: on wasm")
     assert(tostring(Error.InvalidState("closed")) == "can't be used in this state: closed")
     assert(tostring(Error.TimedOut()) == "timed out")
+    assert(tostring(Error.Interrupt()) == "interrupted")
+    assert(tostring(Error.Interrupt("closing")) == "interrupted: closing")
     assert(tostring(Error.Unimplemented()) == "not implemented yet")
     assert(tostring(Error.AssertionFailed("it broke", "seen twice")) == "it broke: seen twice")
 
@@ -716,17 +718,23 @@ do
     assert(not ok and string.find(tostring(message), "class 'Excuse' can't implement enum 'Blame'", 1, true))
 end
 
--- Every error starts with its variant's blame. `failure`, `misuse`, and `defect` change it and give back the same error.
+-- Every error starts with its variant's blame. `failure`, `misuse`, `defect`, and `interrupt` change it and give back the same
+-- error.
 do
     local missing = Error.NotFound("a.txt")
     assert(class.implements(missing, Error) and class.implements(missing.blame, Error.Blame))
     assert(class.isinstance(missing.blame, Error.Blame.Failure) and tostring(missing.blame) == "Error.Blame.Failure")
     assert(class.isinstance(Error.Negative("count", -3).blame, Error.Blame.Misuse))
     assert(class.isinstance(Error.Unimplemented().blame, Error.Blame.Defect))
+    assert(class.isinstance(Error.Interrupt().blame, Error.Blame.Interrupt))
+    assert(tostring(Error.Interrupt().blame) == "Error.Blame.Interrupt")
+    assert(not class.implements(Error.Interrupt(), Error.Uncatchable))
     assert(class.isinstance(Error.NotFound.with(Error.Context { value = 1 }).blame, Error.Blame.Failure))
 
     assert(missing:defect() == missing and class.isinstance(missing.blame, Error.Blame.Defect))
     assert(missing:misuse() == missing and class.isinstance(missing.blame, Error.Blame.Misuse))
+    assert(missing:interrupt() == missing and class.isinstance(missing.blame, Error.Blame.Interrupt))
+    assert(tostring(missing) == '"a.txt" was not found')
     assert(missing:failure() == missing and class.isinstance(missing.blame, Error.Blame.Failure))
     assert(tostring(missing) == '"a.txt" was not found')
 
@@ -960,11 +968,13 @@ do
         "'load' unexpectedly timed out" .. bug
     )
 
-    -- unfinished and unreachable code reads the same for every blame
+    -- unfinished code, unreachable code, and an interrupt read the same for every blame
     const later = Error.Unimplemented("cats")
     assert(tostring(later:failure()) == tostring(later:defect()))
     const unreachable_error = Error.Unreachable("cats")
     assert(tostring(unreachable_error:misuse()) == tostring(unreachable_error:defect()))
+    const interrupted = Error.Interrupt("cats")
+    assert(tostring(interrupted:misuse()) == tostring(interrupted:interrupt()))
 end
 
 -- a context's `kind` says what its subject is, and a misuse without one works it out from the subject

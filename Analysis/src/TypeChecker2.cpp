@@ -4703,7 +4703,7 @@ void TypeChecker2::checkRaisedError(AstExprCall* call)
         return;
 
     const AstExprFunction* fn = enclosingFunctions.back();
-    if (!fn->errorHint || raisesBug(call))
+    if (!fn->errorHint || !raisesFailure(call))
         return;
 
     const TypeId* signature = module->astTypes.find(fn);
