@@ -1,0 +1,33 @@
+--!strict
+--!nolint BuiltinShadow
+--[=[
+    What a caller of a C API function has to know that its C types don't say. A function in `c_api.luwon` lists these tags
+    as its `contract`.
+]=]
+
+-- The type of a Luwu value on the stack. `any` is a value of any type.
+export tag i64, any, boolean, number, string, table, vector, buffer, thread, userdata, object
+
+--- Something that must be true when the function is called
+export tag Precondition(rule: string)
+--- The values taken off the stack: one value's type, a count, or an expression such as `"nargs"`
+export tag Pops(what: unknown)
+--- The values put on the stack: one value's type, a count, or an expression such as `"nresults"`
+export tag Pushes(what: unknown)
+--- When the function raises an error
+export tag Raises(when: string)
+--- The code the function can run before it returns, such as a metamethod
+export tag Calls(what: string)
+--- The function always raises, and its declaration says that it doesn't return
+export tag NeverReturns
+
+--- The tags a data file can name
+export TAGS = {
+    i64, any, boolean, number, string, table, vector, buffer, thread, userdata, object,
+    Precondition, Pops, Pushes, Raises, Calls, NeverReturns,
+}
+
+--- Whether `value` can be an item of a contract
+export function is_rule(value: unknown)
+    return value is Precondition | Pops | Pushes | Raises | Calls | NeverReturns
+end
