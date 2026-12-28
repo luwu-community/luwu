@@ -67,6 +67,8 @@ void translateInstForGPrep(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstForGLoopIpairs(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstGetTableN(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstSetTableN(IrBuilder& build, const Instruction* pc, int pcpos);
+void translateInstGetPositional(IrBuilder& build, const Instruction* pc, int pcpos);
+void translateInstGlobDestructure(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstGetTable(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstSetTable(IrBuilder& build, const Instruction* pc, int pcpos);
 void translateInstGetImport(IrBuilder& build, const Instruction* pc, int pcpos);
