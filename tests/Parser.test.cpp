@@ -6236,7 +6236,7 @@ TEST_CASE_FIXTURE(Fixture, "trait_scoped_functions_and_qualified_reads_parse")
         const AstClassMethod* method = member.get_if<AstClassMethod>();
         REQUIRE(method);
         CHECK(method->scopedLocation);
-        CHECK(method->placement == AstClassMemberPlacement::Default);
+        CHECK(!method->placementLocation);
         CHECK(!method->qualifiedTrait);
     }
 
@@ -6467,7 +6467,7 @@ TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
             static function __tostring(Self) return "Dog" end
         end
         trait Json
-            own function __tostring(trait) return "Json" end
+            own function __tostring(Self) return "Json" end
             function __tostring(self) return "json" end
         end
     )");
@@ -6494,20 +6494,76 @@ TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
     matchParseError(
         "class C function __call(Self) end end", "'__call' can't take 'Self': calling a class value constructs an object; write '__init' instead"
     );
-    matchParseError("trait T own function __lt(self, other) end end", "Rename 'self': an 'own' metamethod is passed the trait, not an object");
-    // objects pass themselves first, so their metamethods take `self`; values' metamethods take any name
+    matchParseError("trait T own function __lt(self, other) end end", "A trait value's '__lt' takes the trait as 'Self': name its first parameter 'Self'");
+    // objects pass themselves as `self`, and class and trait values as `Self`
     matchParseError("class C function __lt(cls) end end", "'__lt' takes the object first: name its first parameter 'self'");
     matchParseError("trait T inherit(objects) function __concat(a, b) end end", "'__concat' takes the object first: name its first parameter 'self'");
     matchParseError("class C function __len() end end", "'__len' takes the object first: name its first parameter 'self'");
-    CHECK_EQ(parse("trait T inherit(classes) function __len(cls) return 0 end end")->body.size, 1);
-    matchParseError("trait T own function __lt(Self, other) end end", "Rename 'Self': an 'own' metamethod is passed the trait, not a class");
+    CHECK_EQ(parse("trait T inherit(classes) function __len(Self) return 0 end end")->body.size, 1);
+    CHECK_EQ(parse("trait T own function __lt(Self, other) end end")->body.size, 1);
+    matchParseError(
+        "trait T inherit(classes) function __len(cls) end end", "A class value's '__len' takes the class as 'Self': name its first parameter 'Self'"
+    );
+    matchParseError("trait T static function __lt(a, b) end end", "A class value's '__lt' takes the class as 'Self': name its first parameter 'Self'");
+    matchParseError("trait T own function __len() end end", "A trait value's '__len' takes the trait as 'Self': name its first parameter 'Self'");
     matchParseError(
         "class C function __tostring(Self) end static function __tostring(Self) end end", "Duplicate class member 'Self.__tostring'"
     );
 }
 
-// Luwu Traits (rfcs/classes/traits.md): a trait's metamethod goes to every value its placement names, whatever its first
-// parameter is called, and without a placement it's its objects'
+// Luwu Traits (rfcs/classes/traits.md): an `own` function with a `self` parameter is an error because objects can't call it
+TEST_CASE_FIXTURE(Fixture, "own_function_cannot_take_self")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    matchParseError(
+        "class C own function f(self) end end", "Write 'own function f(Self)' to take the class, or remove 'self': objects can't call an own function"
+    );
+    matchParseError(
+        "trait T own function f(self) end end", "Write 'own function f(Self)' to take the trait, or remove 'self': objects can't call an own function"
+    );
+    matchParseError(
+        "trait T inherit(own) function f(self) end end",
+        "'inherit(own)' can't take 'self': objects can't call it. Write 'function f(Self)' for a class method, or add 'objects'"
+    );
+    CHECK_EQ(parse("trait T own function f(Self) end own function g() end end")->body.size, 1);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a trait can give class values and objects each a metamethod of one name. Only objects
+// read theirs by name then.
+TEST_CASE_FIXTURE(Fixture, "trait_value_and_object_metamethods_share_a_name")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    for (const char* placement : {"static", "inherit(classes)"})
+    {
+        std::string valueForm = std::string(placement) + " function __lt(Self, other) end ";
+        std::string objectForm = "function __lt(self, other) end ";
+        for (const std::string& body : {valueForm + objectForm, objectForm + valueForm})
+        {
+            AstStatBlock* block = parse("trait T " + body + "end");
+            REQUIRE(block);
+            AstStatClass* trait = block->body.data[0]->as<AstStatClass>();
+            REQUIRE(trait);
+            REQUIRE(trait->members.size == 2);
+            for (const AstClassMember& member : trait->members)
+            {
+                const AstClassMethod* method = member.get_if<AstClassMethod>();
+                REQUIRE(method);
+                CHECK_EQ(method->placement.isObjectsOnly(), hasSelfParameter(*method->function));
+            }
+        }
+    }
+
+    matchParseError(
+        "trait T static function __lt(Self, b) end shared function __lt(self, b) end end",
+        "Duplicate trait member '__lt': 'T.__lt' would read both members. Write 'inherit(objects)' in place of 'shared' to put the shared one on "
+        "objects only"
+    );
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a placement gives a trait's metamethod to every value it names. Without one, objects
+// get it.
 TEST_CASE_FIXTURE(Fixture, "trait_metamethods_follow_their_placement")
 {
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
@@ -6515,9 +6571,9 @@ TEST_CASE_FIXTURE(Fixture, "trait_metamethods_follow_their_placement")
     AstStatBlock* block = parse(R"(
         trait Ord
             function __lt(self, other) return true end
-            static function __le(a, b) return true end
-            own function __tostring(trait) return "Ord" end
-            inherit(classes) function __len(cls) return 0 end
+            static function __le(Self, b) return true end
+            own function __tostring(Self) return "Ord" end
+            inherit(classes) function __len(Self) return 0 end
             shared function __unm(self) return self end
             inherit(objects) function __concat(self, other) return "" end
             function __add(Self, other) return Self end
@@ -6530,14 +6586,14 @@ TEST_CASE_FIXTURE(Fixture, "trait_metamethods_follow_their_placement")
     REQUIRE(ord);
     REQUIRE(ord->members.size == 7);
 
-    const uint8_t own = AstClassInherit_Own;
-    const uint8_t classes = AstClassInherit_Classes;
-    const uint8_t expected[] = {0, own | classes, own, classes, own | classes, 0, own | classes};
+    const Placement none;
+    const Placement classes = PlacementWord::Classes;
+    const Placement expected[] = {none, kStaticPlacement, kOwnPlacement, classes, kStaticPlacement, none, kStaticPlacement};
     for (size_t i = 0; i < ord->members.size; ++i)
     {
         const AstClassMethod* method = ord->members.data[i].get_if<AstClassMethod>();
         REQUIRE(method);
-        CHECK_EQ(valueMetamethodBits(*method), expected[i]);
+        CHECK(valueMetamethodPlacement(*method) == expected[i]);
         // only `own` keeps it off implementing classes, so only it needs no member slot
         CHECK_EQ(isValueMetamethod(*method, /* inTrait */ true), i == 2);
     }
@@ -6820,7 +6876,7 @@ TEST_CASE_FIXTURE(Fixture, "member_placement_modifiers_parse")
     CHECK(species->expectLocation);
     CHECK(species->expectTarget == AstClassExpectTarget::Class);
     CHECK(species->expectTargetLocation);
-    CHECK(species->placement == AstClassMemberPlacement::Shared);
+    CHECK(species->placement == kSharedPlacement);
 
     const AstClassMethod* encode = animal->members.data[1].get_if<AstClassMethod>();
     REQUIRE(encode);
@@ -6829,11 +6885,11 @@ TEST_CASE_FIXTURE(Fixture, "member_placement_modifiers_parse")
 
     const AstClassProperty* hooks = animal->members.data[5].get_if<AstClassProperty>();
     REQUIRE(hooks);
-    CHECK(hooks->placement == AstClassMemberPlacement::TraitOnly);
+    CHECK(hooks->placement == kOwnPlacement);
 
     const AstClassMethod* describe = animal->members.data[7].get_if<AstClassMethod>();
     REQUIRE(describe);
-    CHECK(describe->placement == AstClassMemberPlacement::Shared);
+    CHECK(describe->placement == kSharedPlacement);
     CHECK(describe->finalLocation);
 
     AstStatClass* cat = block->body.data[1]->as<AstStatClass>();
@@ -6842,14 +6898,15 @@ TEST_CASE_FIXTURE(Fixture, "member_placement_modifiers_parse")
 
     const AstClassProperty* max = cat->members.data[1].get_if<AstClassProperty>();
     REQUIRE(max);
-    CHECK(max->placement == AstClassMemberPlacement::Static);
+    CHECK(max->placement == kStaticPlacement);
     CHECK(max->isConst);
 
     // a modifier word is a member's name where no member follows it
     const AstClassProperty* namedShared = cat->members.data[5].get_if<AstClassProperty>();
     REQUIRE(namedShared);
     CHECK_EQ(std::string(namedShared->name.value), "shared");
-    CHECK(namedShared->placement == AstClassMemberPlacement::Default);
+    CHECK(namedShared->placement == PlacementWord::Objects);
+    CHECK(!namedShared->placementLocation);
 
     const AstClassProperty* namedStatic = cat->members.data[6].get_if<AstClassProperty>();
     REQUIRE(namedStatic);
@@ -6869,7 +6926,7 @@ class Registry
     function __eq(Self, other) return true end
 end
 trait Things
-    own function __len(trait) return 1 end
+    own function __len(Self) return 1 end
 end
     )");
     CHECK(ok.errors.empty());
@@ -6945,7 +7002,7 @@ TEST_CASE_FIXTURE(Fixture, "member_modifier_exclusions")
     matchParseError("class C(n: number) shared n = 1 end", "'n' is a parameter, so it's a field of each object and can't be 'shared'");
 
     // the VM finds metamethods and constructors where they always are
-    matchParseError("class C static function __tostring(self) end end", "A class value's '__tostring' takes the class as 'Self': write 'function __tostring(Self)'");
+    matchParseError("class C static function __tostring(self) end end", "A class value's '__tostring' takes the class as 'Self': name its first parameter 'Self'");
     matchParseError("class C shared function __init(self) end end", "'__init' can't be 'shared': Luwu always looks it up in the same place");
     CHECK_EQ(parse("trait T own function __create() end end")->body.size, 1);
 }
@@ -6981,26 +7038,27 @@ TEST_CASE_FIXTURE(Fixture, "inherit_patterns_parse")
     const AstClassProperty* count = counter->members.data[0].get_if<AstClassProperty>();
     REQUIRE(count);
     REQUIRE(count->inheritPattern);
-    CHECK(count->inheritPattern->bits == (AstClassInherit_Own | AstClassInherit_Classes));
+    CHECK(count->inheritPattern->placement == kStaticPlacement);
     REQUIRE(count->inheritPattern->words.size == 2);
     CHECK(count->inheritPattern->words.data[1].ampersandLocation);
-    CHECK(count->placement == AstClassMemberPlacement::Static);
+    CHECK(count->placement == kStaticPlacement);
     CHECK(count->placementLocation == count->inheritPattern->location);
 
     const AstClassProperty* kind = counter->members.data[1].get_if<AstClassProperty>();
     REQUIRE(kind);
-    CHECK(kind->placement == AstClassMemberPlacement::Shared);
+    CHECK(kind->placement == kSharedPlacement);
 
     const AstClassMethod* registry = counter->members.data[2].get_if<AstClassMethod>();
     REQUIRE(registry);
-    CHECK(registry->placement == AstClassMemberPlacement::TraitOnly);
+    CHECK(registry->placement == kOwnPlacement);
 
     // `inherit(objects)` is a field's default placement
     const AstClassProperty* total = counter->members.data[3].get_if<AstClassProperty>();
     REQUIRE(total);
     REQUIRE(total->inheritPattern);
-    CHECK(total->placement == AstClassMemberPlacement::Default);
-    CHECK(!total->placementLocation);
+    CHECK(total->placement == PlacementWord::Objects);
+    CHECK(total->placementKeyword == PlacementKeyword::None);
+    CHECK(total->placementLocation == total->inheritPattern->location);
 
     const AstClassProperty* namedInherit = counter->members.data[4].get_if<AstClassProperty>();
     REQUIRE(namedInherit);
@@ -7015,11 +7073,11 @@ TEST_CASE_FIXTURE(Fixture, "inherit_patterns_parse")
 
     const AstClassProperty* catCount = cat->members.data[0].get_if<AstClassProperty>();
     REQUIRE(catCount);
-    CHECK(catCount->placement == AstClassMemberPlacement::Static);
+    CHECK(catCount->placement == kStaticPlacement);
 
     const AstClassProperty* label = cat->members.data[1].get_if<AstClassProperty>();
     REQUIRE(label);
-    CHECK(label->placement == AstClassMemberPlacement::Shared);
+    CHECK(label->placement == kSharedPlacement);
 
     const AstClassMethod* inheritMethod = cat->members.data[2].get_if<AstClassMethod>();
     REQUIRE(inheritMethod);
@@ -7052,7 +7110,6 @@ TEST_CASE_FIXTURE(Fixture, "inherit_pattern_errors")
         "trait T inherit(objects) function f(Self) end end",
         "Remove 'objects': an object calling a class method would be passed as 'Self' in place of the class"
     );
-    CHECK_EQ(parse("trait T inherit(own) function f(self) end end")->body.size, 1);
 
     // `inherit(...)` mistaken for inheritance or a parameter list, joined wrongly, or written without its parentheses
     const std::string placementWords = " one or more placement words 'own', 'classes', 'objects' or 'traits' separated by '&'";
@@ -7258,7 +7315,7 @@ TEST_CASE_FIXTURE(Fixture, "scoped_fields_parse")
     REQUIRE(kingdom->qualifiedTrait);
     CHECK(kingdom->qualifiedTrait->is<AstExprIndexName>());
     CHECK(kingdom->ty);
-    CHECK(catSpecies->placement == AstClassMemberPlacement::Default);
+    CHECK(catSpecies->placement == PlacementWord::Objects);
 
     // the class spells the placement of a value on the class
     AstStatBlock* placed = parse(R"(
@@ -7275,10 +7332,10 @@ TEST_CASE_FIXTURE(Fixture, "scoped_fields_parse")
     const AstClassProperty* registry = placedCat->members.data[1].get_if<AstClassProperty>();
     REQUIRE(kind);
     REQUIRE(registry);
-    CHECK(kind->placement == AstClassMemberPlacement::Shared);
+    CHECK(kind->placement == kSharedPlacement);
     CHECK(kind->placementLocation);
     CHECK(kind->qualifiedTrait);
-    CHECK(registry->placement == AstClassMemberPlacement::Static);
+    CHECK(registry->placement == kStaticPlacement);
 
     matchParseError("trait T end class C implements T T.x end", "'T.x' needs a value: write 'T.x = value'");
     matchParseError("trait T end class C implements T T.x = 1 T.x = 2 end", "Duplicate class member 'T.x'");
@@ -12106,7 +12163,7 @@ end
     const AstClassNestedDeclaration& cached = list->nestedDeclarations.data[1];
     REQUIRE(cached.typeAlias);
     CHECK(cached.visibility == AstClassMemberVisibility::Private);
-    CHECK(cached.placement == AstClassMemberPlacement::Static);
+    CHECK(cached.placement == kStaticPlacement);
 
     AstStatClass* node = list->nestedDeclarations.data[2].classDecl;
     REQUIRE(node);
@@ -12191,18 +12248,18 @@ end
     AstStatClass* health = block->body.data[0]->as<AstStatClass>();
     REQUIRE(health);
     REQUIRE_EQ(health->nestedDeclarations.size, 4);
-    CHECK_EQ(classPlacementBits(health->nestedDeclarations.data[0]), AstClassInherit_Own);
-    CHECK_EQ(classPlacementBits(health->nestedDeclarations.data[1]), AstClassInherit_Traits);
-    CHECK_EQ(classPlacementBits(health->nestedDeclarations.data[2]), AstClassInherit_Own | AstClassInherit_Classes | AstClassInherit_Objects);
-    CHECK(health->nestedDeclarations.data[3].placement == AstClassMemberPlacement::Static);
+    CHECK(health->nestedDeclarations.data[0].placement == PlacementWord::Own);
+    CHECK(health->nestedDeclarations.data[1].placement == PlacementWord::Traits);
+    CHECK(health->nestedDeclarations.data[2].placement == kSharedPlacement);
+    CHECK(health->nestedDeclarations.data[3].placement == kStaticPlacement);
     CHECK(reachesImplementingClasses(health->nestedDeclarations.data[3]));
     CHECK(!reachesImplementingClasses(health->nestedDeclarations.data[0]));
 
     AstStatClass* npc = block->body.data[1]->as<AstStatClass>();
     REQUIRE(npc);
     REQUIRE_EQ(npc->nestedDeclarations.size, 2);
-    CHECK(npc->nestedDeclarations.data[0].placement == AstClassMemberPlacement::TraitOnly);
-    CHECK_EQ(classPlacementBits(npc->nestedDeclarations.data[1]), AstClassInherit_Objects);
+    CHECK(npc->nestedDeclarations.data[0].placement == kOwnPlacement);
+    CHECK(npc->nestedDeclarations.data[1].placement == PlacementWord::Objects);
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class is `own const` by default, and a written placement
@@ -12293,7 +12350,6 @@ end
     REQUIRE(shape);
     CHECK(shape->isEnum);
     CHECK(shape->isTrait);
-    CHECK(shape->isSealed());
     REQUIRE_EQ(shape->nestedDeclarations.size, 3);
 
     AstStatClass* circle = shape->nestedDeclarations.data[0].classDecl;
@@ -12322,7 +12378,6 @@ end
     AstStatClass* error = block->body.data[1]->as<AstStatClass>();
     REQUIRE(error);
     CHECK(!error->isEnum);
-    CHECK(!error->isSealed());
     REQUIRE_EQ(error->nestedDeclarations.size, 2);
     CHECK_EQ(error->nestedDeclarations.data[0].classDecl->variantOf, nullptr);
     AstStatClass* io = error->nestedDeclarations.data[1].classDecl;
@@ -12439,7 +12494,6 @@ declare enum: number
     REQUIRE(shape);
     CHECK(shape->declareLocation);
     CHECK(shape->shape->isEnum);
-    CHECK(shape->shape->isSealed());
     REQUIRE_EQ(shape->shape->nestedDeclarations.size, 2);
     CHECK_EQ(shape->shape->nestedDeclarations.data[0].classDecl->variantOf, shape->shape);
     CHECK_EQ(shape->shape->nestedDeclarations.data[1].classDecl->variantOf, nullptr);

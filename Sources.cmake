@@ -14,6 +14,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/InsertionOrderedMap.h
     Common/include/Luau/SmallVector.h
     Common/include/Luau/NativeNames.h
+    Common/include/Luau/Placement.h
     Common/include/Luau/StringUtils.h
     Common/include/Luau/IntegerParsing.h
     Common/include/Luau/TimeTrace.h
@@ -24,6 +25,7 @@ target_sources(Luwu.Common PRIVATE
     Common/src/ClassMemberNames.cpp
     Common/src/FlagPresets.cpp
     Common/src/LuwuFlags.cpp
+    Common/src/Placement.cpp
     Common/src/StringUtils.cpp
     Common/src/TimeTrace.cpp
 )
@@ -640,6 +642,7 @@ if(TARGET Luwu.UnitTest)
         tests/TypeInfer.anyerror.test.cpp
         tests/TypeInfer.builtins.test.cpp
         tests/TypeInfer.cfa.test.cpp
+        tests/Placement.test.cpp
         tests/TypeInfer.classes.test.cpp
         tests/TypeInfer.integers.test.cpp
         tests/TypeInfer.nestedDeclarations.test.cpp

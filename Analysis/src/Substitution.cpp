@@ -343,46 +343,18 @@ void Tarjan::visitChildren(TypeId ty, int index)
         for (TypeId trait : etv->implementedTraits)
             visitChild(trait);
 
-        if (etv->traitInfo && etv->traitInfo->implementorClass)
-            visitChild(*etv->traitInfo->implementorClass);
-
-        // The arguments of a trait's `needs` entries are in its template's generics, and only read from the template. An
-        // instantiation has them substituted in `implementedTraits`. Visiting them here would reach every needed trait's
-        // template, and through it all that the template lists.
-        const bool visitsNeededArguments = !isInstantiation || substitutesGenericTemplates();
-        if (etv->traitInfo && visitsNeededArguments)
-        {
-            for (const auto& [trait, arguments] : etv->traitInfo->neededTypeArguments)
-            {
-                visitChild(trait);
-                for (TypeId argument : arguments)
-                    visitChild(argument);
-            }
-        }
-
+        // What a trait gives through its template is in the template's generics, and only read from the template: the arguments
+        // of its `needs` entries, for one, which an instantiation has substituted in `implementedTraits`. Visiting it here
+        // would reach every needed trait's template, and through it all that the template lists.
         if (etv->traitInfo)
         {
-            // Luwu Enums (rfcs/nested-declarations.md): enumVariants gives a generic enum's variants their type arguments
-            if (!etv->isGenericNominal() || substitutesGenericTemplates())
+            const bool visitsTemplateTypes = !isInstantiation || substitutesGenericTemplates();
+            auto visitType = [&](TypeId type, ExternType::TraitInfo::HeldBy holder)
             {
-                for (TypeId variant : etv->traitInfo->variants)
-                    visitChild(variant);
-            }
-            if (etv->traitInfo->selfMarker)
-                visitChild(*etv->traitInfo->selfMarker);
-            for (const auto& [_, field] : etv->traitInfo->selfFieldTemplates)
-                visitChild(field);
-            for (const auto& [_, function] : etv->traitInfo->scopedMembers)
-                visitChild(function);
-            for (const auto* functions : {&etv->traitInfo->selfFunctions, &etv->traitInfo->scopedSelfFunctions})
-            {
-                for (const auto& [_, function] : *functions)
-                {
-                    visitChild(function.generic);
-                    if (function.selfType)
-                        visitChild(function.selfType);
-                }
-            }
+                if (visitsTemplateTypes || holder == ExternType::TraitInfo::HeldBy::Instantiation)
+                    visitChild(type);
+            };
+            ExternType::TraitInfo::forEachType(*etv->traitInfo, visitType);
         }
 
         for (TypeId trait : etv->traitIntersection)
@@ -1045,42 +1017,15 @@ void Substitution::replaceChildren(TypeId ty)
         for (TypeId& trait : etv->implementedTraits)
             trait = replace(trait);
 
-        if (etv->traitInfo && etv->traitInfo->implementorClass)
-            etv->traitInfo->implementorClass = replace(*etv->traitInfo->implementorClass);
-
-        const bool visitsNeededArguments = !isInstantiation || substitutesGenericTemplates();
-        if (etv->traitInfo && visitsNeededArguments)
-        {
-            for (auto& [trait, arguments] : etv->traitInfo->neededTypeArguments)
-            {
-                trait = replace(trait);
-                for (TypeId& argument : arguments)
-                    argument = replace(argument);
-            }
-        }
-
         if (etv->traitInfo)
         {
-            if (!etv->isGenericNominal() || substitutesGenericTemplates())
+            const bool replacesTemplateTypes = !isInstantiation || substitutesGenericTemplates();
+            auto replaceType = [&](TypeId& type, ExternType::TraitInfo::HeldBy holder)
             {
-                for (TypeId& variant : etv->traitInfo->variants)
-                    variant = replace(variant);
-            }
-            if (etv->traitInfo->selfMarker)
-                etv->traitInfo->selfMarker = replace(*etv->traitInfo->selfMarker);
-            for (auto& [_, field] : etv->traitInfo->selfFieldTemplates)
-                field = replace(field);
-            for (auto& [_, function] : etv->traitInfo->scopedMembers)
-                function = replace(function);
-            for (auto* functions : {&etv->traitInfo->selfFunctions, &etv->traitInfo->scopedSelfFunctions})
-            {
-                for (auto& [_, function] : *functions)
-                {
-                    function.generic = replace(function.generic);
-                    if (function.selfType)
-                        function.selfType = replace(function.selfType);
-                }
-            }
+                if (replacesTemplateTypes || holder == ExternType::TraitInfo::HeldBy::Instantiation)
+                    type = replace(type);
+            };
+            ExternType::TraitInfo::forEachType(*etv->traitInfo, replaceType);
         }
 
         for (TypeId& trait : etv->traitIntersection)

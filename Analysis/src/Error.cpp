@@ -2014,12 +2014,12 @@ struct ErrorConverter
 
     std::string operator()(const ScopedFieldPlacement& e) const
     {
-        const char* modifier = toString(e.placement);
+        const char* modifier = toString(keywordOf(e.placement));
         const std::string member = e.traitName + "." + e.field;
         std::string requirement = "shared";
-        if (e.placement == AstClassMemberPlacement::Default)
+        if (e.placement == PlacementWord::Objects)
             requirement = "a field of each object";
-        else if (e.placement == AstClassMemberPlacement::Static)
+        else if (e.placement == kStaticPlacement)
             requirement = "static";
 
         return "'" + member + "' must be " + requirement + " for '" + e.className + "' to implement '" + e.traitName + "': write '" +
@@ -2043,14 +2043,13 @@ struct ErrorConverter
         return e.message;
     }
 
-    std::string operator()(const SealedTraitImplemented& e) const
+    std::string operator()(const EnumImplemented& e) const
     {
         return format(
-            "'%s' can't %s %s '%s': only the variants declared in its body can",
+            "'%s' can't %s enum '%s': only the variants declared in its body can",
             e.user.c_str(),
             e.userIsTrait ? "need" : "implement",
-            e.traitIsEnum ? "enum" : "trait",
-            e.trait.c_str()
+            e.enumName.c_str()
         );
     }
 
@@ -2620,9 +2619,9 @@ bool LoopVariableMistake::operator==(const LoopVariableMistake& rhs) const
     return message == rhs.message && fix == rhs.fix;
 }
 
-bool SealedTraitImplemented::operator==(const SealedTraitImplemented& rhs) const
+bool EnumImplemented::operator==(const EnumImplemented& rhs) const
 {
-    return user == rhs.user && userIsTrait == rhs.userIsTrait && trait == rhs.trait && traitIsEnum == rhs.traitIsEnum;
+    return user == rhs.user && userIsTrait == rhs.userIsTrait && enumName == rhs.enumName;
 }
 
 bool NoTypeUse::operator==(const NoTypeUse& rhs) const
@@ -3227,7 +3226,7 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     {
     }
     else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, ClassTypeofSpelling> ||
-                       std::is_same_v<T, ScopedFieldPlacement> || std::is_same_v<T, SealedTraitImplemented> ||
+                       std::is_same_v<T, ScopedFieldPlacement> || std::is_same_v<T, EnumImplemented> ||
                        std::is_same_v<T, ExpandingTraitEntry> || std::is_same_v<T, UnlistedNeededTrait>)
     {
     }
