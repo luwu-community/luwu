@@ -808,14 +808,14 @@ void luaG_prefixerrorrecord(lua_State* L)
     L->top--;
 }
 
-// Pushes the recorded error's variant, or its message (luaG_replaceerrorrecord). Formatting can run Luwu code through
-// `__tostring`, which can raise, so the record's values move onto the stack first and the record is cleared.
+// Pushes the recorded error's variant, or its message (luaG_replaceerrorrecord). The record's values move
+// onto the stack and the record is cleared before formatting because formatting can run a `__tostring` that raises.
 static void pusherrorrecord(lua_State* L, void* ud)
 {
     global_State* g = L->global;
     if (!g->errorrecord.stringified)
     {
-        // the result library that has the variants may not be open, which leaves the message
+        // no variant can be made when the result library isn't open: the message is pushed instead
         if (LuauObject* variant = luaR_newerrorvariant(L))
         {
             luaD_checkstack(L, 1);

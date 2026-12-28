@@ -739,7 +739,7 @@ static void setnonemetatable(lua_State* L)
 }
 
 // Luwu structured runtime errors: the builtin error classes in the global `Error`, such as `Error.NotIndexable`.
-// `Error` is a frozen table until enums and nested classes exist. Each variant's fields are its positions, so
+// `Error` is a frozen table until enums and nested classes exist. Each variant's fields are its positions:
 // `Error.Overflow(value, info)` matches `is Error.Overflow(got, mode)`. The VM and the libraries raise them through the
 // error record (luaG_raiseerror). `try` and `pcall` turn it into an object of the variant, except that `pcall` gives the
 // variant's message for an error that Luau raises too (luaG_raiseluauerror). `__tostring` gives that message without the
