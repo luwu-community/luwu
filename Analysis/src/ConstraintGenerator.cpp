@@ -670,7 +670,18 @@ ConstraintGenerator::ConstraintGenerator(
 
 ConstraintSet ConstraintGenerator::run(AstStatBlock* block)
 {
-    visitModuleRoot(block);
+    // Luwu: past a recursion limit, `run` reports CodeTooComplex and returns an empty constraint set.
+    // Upstream raises an internal compiler error.
+    try
+    {
+        visitModuleRoot(block);
+    }
+    catch (const RecursionLimitException&)
+    {
+        reportCodeTooComplex(block->location);
+        hitRecursionLimitException = true;
+        return ConstraintSet{NotNull{rootScope}, {}, {}, DenseHashMap<Scope*, TypeId>{nullptr}, std::move(errors)};
+    }
 
     if (FFlag::DebugLuauCyclicRequireTypeInference)
         return ConstraintSet{NotNull{rootScope}, {}, {}, DenseHashMap<Scope*, TypeId>{nullptr}, std::move(errors)};
@@ -1129,6 +1140,7 @@ struct FindSimplificationBlockers : IterativeTypeVisitor
     FindSimplificationBlockers()
         : IterativeTypeVisitor("FindSimplificationBlockers", /* skipBoundTypes */ true)
     {
+        ignoresCycles = true;
     }
 
     bool visit(TypeId) override
