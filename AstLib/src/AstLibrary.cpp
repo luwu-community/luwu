@@ -4414,8 +4414,10 @@ private:
     }
 };
 
-// Moves the objects of a tree onto a new parse. It never runs the host's interrupt, which could change the tree between
-// the walk that checks and the one that writes. Both walk the two trees together, so the new parse bounds their work.
+// Moves the objects of a tree onto a new parse. The walk goes through the two trees together, so the new parse bounds its
+// work. It checks that every object has a match and fills the new parse's tables, which nothing reads yet. It only queues
+// its writes to the tree, and `commit` makes them without allocating. An update that raises, a memory error included,
+// leaves the tree as it was. It never runs the host's interrupt, which could change the tree during the walk.
 struct Rebinder
 {
     lua_State* L;
@@ -4425,9 +4427,6 @@ struct Rebinder
     // its new identity table and originals table, which the walk fills
     LuaTable* nodes;
     LuaTable* originals;
-    // The walk runs twice. The first checks that every object has a match in the new parse and changes nothing, so a
-    // failed update leaves the tree as it was. The second, with `write`, moves the objects.
-    bool write = false;
     WalkLimit limit;
     // A field that points to a declaration elsewhere in the tree (`Identifier.binding`), and the object the new parse
     // built for that declaration
@@ -4438,6 +4437,34 @@ struct Rebinder
         TValue target;
     };
     std::vector<Reference> references;
+    // The writes `commit` makes: to an object's member, and to a NodeList's entry
+    struct Write
+    {
+        LuauObject* object;
+        int index;
+        TValue value;
+    };
+    std::vector<Write> members;
+    std::vector<Write> listentries;
+
+    void queue(LuauObject* object, int slot, const TValue* value)
+    {
+        members.push_back({object, slot, *value});
+    }
+
+    // Every queued value is held by the old tree or the new one until this writes it
+    void commit()
+    {
+        for (const Write& write : members)
+            setmember(L, write.object, write.index, &write.value);
+
+        for (const Write& write : listentries)
+        {
+            LuauStorage* storage = luaR_storage(write.object);
+            luaR_storagewrite(storage, luaR_storageslot(storage, uint32_t(write.index)), &write.value);
+            luaC_barrier(L, write.object, &write.value);
+        }
+    }
 
     l_noret fail(const std::string& path)
     {
@@ -4495,7 +4522,7 @@ struct Rebinder
     void comments(LuauObject* old, LuauObject* fresh)
     {
         const TValue* attached = member(fresh, kCommentsSlot);
-        setmember(L, old, kCommentsSlot, attached);
+        queue(old, kCommentsSlot, attached);
         if (!ttisobject(attached))
             return;
 
@@ -4523,28 +4550,25 @@ struct Rebinder
         if (old->lclass != fresh->lclass)
             fail(path);
 
-        LuaTable* values = NULL;
-        if (write)
-        {
-            TValue oldvalue;
-            setobjectvalue(L, &oldvalue, old);
-            setmember(L, old, kParseSlot, &parse);
-            setmember(L, old, kOriginSlot, member(fresh, kOriginSlot));
-            put(nodes, member(fresh, kOriginSlot), &oldvalue);
-            comments(old, fresh);
-            values = snapshot(old);
-        }
+        TValue oldvalue;
+        setobjectvalue(L, &oldvalue, old);
+        queue(old, kParseSlot, &parse);
+        queue(old, kOriginSlot, member(fresh, kOriginSlot));
+        put(nodes, member(fresh, kOriginSlot), &oldvalue);
+        comments(old, fresh);
+        LuaTable* values = snapshot(old);
 
         for (uint32_t slot = kFirstFieldSlot; slot < old->lclass->numberofinstancemembers; ++slot)
         {
             const TValue* now = member(old, int(slot));
             const TValue* parsed = member(fresh, int(slot));
             std::string fieldpath = path + "." + getstr(old->lclass->offsettomember[slot]);
+            // the value the field has after the update
+            TValue next = *now;
             if (isreference(library, old->lclass, slot))
             {
-                // `connect` sets it once every object has moved
-                if (write)
-                    references.push_back({old, int(slot), *parsed});
+                // `connect` sets it once every object is in the identity table
+                references.push_back({old, int(slot), *parsed});
                 continue;
             }
             else if (isnode(library, now) && isnode(library, parsed))
@@ -4553,9 +4577,8 @@ struct Rebinder
                 {
                     TValue holder;
                     setobjectvalue(L, &holder, old);
-                    TValue grouped = wrap(*now, group, holder, fieldpath, depth);
-                    if (write)
-                        setmember(L, old, int(slot), &grouped);
+                    next = wrap(*now, group, holder, fieldpath, depth);
+                    queue(old, int(slot), &next);
                 }
                 else
                 {
@@ -4570,14 +4593,14 @@ struct Rebinder
             {
                 fail(fieldpath);
             }
-            else if (write)
+            else
             {
                 // the value as the new parse reads it, which printing may have spelled differently
-                setmember(L, old, int(slot), parsed);
+                next = *parsed;
+                queue(old, int(slot), &next);
             }
 
-            if (write)
-                record(values, int(slot), member(old, int(slot)));
+            record(values, int(slot), &next);
         }
     }
 
@@ -4605,14 +4628,11 @@ struct Rebinder
 
         TValue grouped;
         setobjectvalue(L, &grouped, group);
-        if (write)
-        {
-            put(nodes, member(group, kOriginSlot), &grouped);
-            setmember(L, group, kParentSlot, &holder);
-            setmember(L, group, kSlot_Group_expr, &operand);
-            setmember(L, objectvalue(&operand), kParentSlot, &grouped);
-            record(snapshot(group), kSlot_Group_expr, &operand);
-        }
+        put(nodes, member(group, kOriginSlot), &grouped);
+        queue(group, kParentSlot, &holder);
+        queue(group, kSlot_Group_expr, &operand);
+        queue(objectvalue(&operand), kParentSlot, &grouped);
+        record(snapshot(group), kSlot_Group_expr, &operand);
         return grouped;
     }
 
@@ -4631,7 +4651,7 @@ struct Rebinder
                 else
                     target = moved;
             }
-            setmember(L, reference.holder, reference.slot, target);
+            queue(reference.holder, reference.slot, target);
         }
     }
 
@@ -4642,12 +4662,8 @@ struct Rebinder
         if (now.size() != parsed.size())
             fail(path);
 
-        LuaTable* values = NULL;
-        if (write)
-        {
-            setmember(L, old, kListParseSlot, &parse);
-            values = snapshot(old);
-        }
+        queue(old, kListParseSlot, &parse);
+        LuaTable* values = snapshot(old);
 
         for (size_t i = 0; i < now.size(); ++i)
         {
@@ -4658,19 +4674,13 @@ struct Rebinder
             if (LuauObject* group = addedgroup(&now[i], &parsed[i]))
             {
                 TValue grouped = wrap(now[i], group, *member(old, kListOwnerSlot), entrypath, depth);
-                if (write)
-                {
-                    LuauStorage* storage = luaR_storage(old);
-                    luaR_storagewrite(storage, luaR_storageslot(storage, uint32_t(i)), &grouped);
-                    luaC_barrier(L, old, &grouped);
-                    record(values, int(i + 1), &grouped);
-                }
+                listentries.push_back({old, int(i), grouped});
+                record(values, int(i + 1), &grouped);
                 continue;
             }
 
             node(objectvalue(&now[i]), objectvalue(&parsed[i]), entrypath, depth + 1);
-            if (write)
-                record(values, int(i + 1), &now[i]);
+            record(values, int(i + 1), &now[i]);
         }
     }
 };
@@ -4716,16 +4726,19 @@ static int document_update(lua_State* L)
     if (!isnode(library, member(scratch, kDocRootSlot)))
         rebinder.fail("root");
     rebinder.node(objectvalue(root), objectvalue(member(scratch, kDocRootSlot)), "root", 0);
-    rebinder.write = true;
-    rebinder.node(objectvalue(root), objectvalue(member(scratch, kDocRootSlot)), "root", 0);
-
     rebinder.connect();
+
+    // Everything that allocates comes before the tree changes
+    lua_newtable(L);
+    int emptyindex = lua_gettop(L);
+    pusherrors(L, library, scratch, errors);
+    int errorsindex = lua_gettop(L);
+
+    rebinder.commit();
 
     // The Document moves to the new parse. Nodes removed from the tree still hold the old one, whose identity table is
     // emptied because it holds the nodes that moved.
-    lua_newtable(L);
-    setmember(L, old, kParseNodesSlot, L->top - 1);
-    lua_pop(L, 1);
+    setmember(L, old, kParseNodesSlot, luaA_toobject(L, emptyindex));
     TValue documentvalue;
     setobjectvalue(L, &documentvalue, document);
     setmember(L, parse, kParseDocumentSlot, &documentvalue);
@@ -4733,8 +4746,7 @@ static int document_update(lua_State* L)
     setmember(L, parse, kParseOriginalsSlot, luaA_toobject(L, originalsindex));
     setmember(L, document, kDocParseSlot, &rebinder.parse);
     setmember(L, document, kDocOriginalTextSlot, member(scratch, kDocOriginalTextSlot));
-    pusherrors(L, library, document, errors);
-    setmember(L, document, kDocErrorsSlot, L->top - 1);
+    setmember(L, document, kDocErrorsSlot, luaA_toobject(L, errorsindex));
     lua_settop(L, 1);
     return 0;
 }

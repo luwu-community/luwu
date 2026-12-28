@@ -102,7 +102,8 @@ do
     assert(args:at(2):location().line == 4)
 end
 
--- an allocation that fails while nodes or a list are built leaves none of them half built
+-- an allocation that fails while nodes or a list are built, or inside `update`, leaves none of them half built
+-- and a document that still works
 do
     const code = [=[
 -- above
@@ -136,6 +137,18 @@ type T = { a: number }
 
     const expected = describe(parse())
     for name, work in {
+        update = function(doc)
+            doc:update()
+        end,
+        updatebuilt = function(doc)
+            doc
+                :query(ast.Node)
+                :all()
+            doc
+                :query(ast.Comment)
+                :all()
+            doc:update()
+        end,
         query = function(doc)
             doc
                 :query(ast.Node)
