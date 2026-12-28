@@ -10517,6 +10517,32 @@ end
     CHECK_EQ(result.errors[1].getLocation().begin, Position(18, 4));
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a statement after a match expression can start with a
+// variable named `c` or `w`. A name alone there can be a `case` or `when` being typed.
+TEST_CASE_FIXTURE(Fixture, "a_name_after_a_match_expression_starts_the_next_statement")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    for (const char* statement : {"c(x)", "c = 1", "e.x = 1", "w:m()", "ca[1] = 2", "c 'x'"})
+    {
+        CAPTURE(statement);
+        ParseResult complete = tryParse(std::string("local a = match x case 1 then 2 case other then other\n") + statement);
+        CHECK(complete.errors.empty());
+        CHECK_EQ(complete.root->body.size, 2);
+
+        ParseResult unfinished = tryParse(std::string("local a = match x case 1 then 2\n") + statement);
+        CHECK_EQ(unfinished.errors.size(), 1);
+        CHECK_EQ(unfinished.root->body.size, 2);
+    }
+
+    CHECK_EQ(tryParse("local a = match x case 1 then 2\nca\nlocal b = 1").errors.size(), 1);
+    // after complete arms, the name is an incomplete statement
+    CHECK_EQ(tryParse("local a = match x case other then other\nca\nlocal b = 1").errors.size(), 1);
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match` with no arms has no last arm to take a `case`
 // written after its `end`
 TEST_CASE_FIXTURE(Fixture, "a_case_after_the_end_of_a_match_with_no_arms")

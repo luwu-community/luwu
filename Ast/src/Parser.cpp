@@ -11262,6 +11262,12 @@ bool Parser::skipArmBeingTyped(bool report, const char* message)
     if (!startsLine && !endsLine)
         return false;
 
+    // `c(x)` and `c = 1` are statements that use a variable
+    bool isKeyword = after.type >= Lexeme::Reserved_BEGIN && after.type < Lexeme::Reserved_END;
+    bool joins = after.type == Lexeme::ReservedAnd || after.type == Lexeme::ReservedOr;
+    if (after.type != Lexeme::Eof && after.type != Lexeme::Name && (!isKeyword || joins))
+        return false;
+
     std::string_view typed = next.name;
     bool typingArm = std::string_view("case").substr(0, typed.size()) == typed || std::string_view("when").substr(0, typed.size()) == typed;
     if (!typingArm && std::string_view("else").substr(0, typed.size()) != typed)
@@ -11323,7 +11329,9 @@ AstExpr* Parser::parseMatchExpr()
         appendMatchCatchAllHelp(missingArm, Helpifier{});
     bool endsInCatchAll = !arms.empty() && arms.back().catchAll;
     bool reportMissingArm = parseErrors.size() == errorsBefore && !endsInCatchAll;
-    if (skipArmBeingTyped(reportMissingArm, missingArm.c_str()))
+    // a name after complete arms is the next statement's
+    bool isUnfinished = reportMissingArm || parseErrors.size() > errorsBefore;
+    if (isUnfinished && skipArmBeingTyped(reportMissingArm, missingArm.c_str()))
         reportMissingArm = false;
     // with no arms, the missing `case` goes at the end of the line being typed rather than on the next one
     if (reportMissingArm && arms.empty())
