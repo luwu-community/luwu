@@ -88,6 +88,7 @@ Luau::FValue<bool> LuwuDecimalsNeedLeadingZero("LuwuDecimalsNeedLeadingZero", tr
 }
 LUAU_FASTFLAG(DebugLuwuNamelessFields)
 LUAU_FASTFLAGVARIABLE(LuwuComparisonChaining)
+LUAU_FASTFLAGVARIABLE(DebugLuwuNegationTypes)
 
 // Clip with DebugLuauReportReturnTypeVariadicWithTypeSuffix
 bool luau_telemetry_parsed_return_type_variadic_with_type_suffix = false;
@@ -257,6 +258,7 @@ const char* const kDotTableMissingBraceError = "Expected '{' after '.': '.{x, y}
 const char* const kDotTableFieldError = "Fields in '.{...}' are names or 'key = value'; use '{...}' for list items and '[key]' fields";
 const LuwuFeature kOctalLiteralsFeature{"octal number literals", /* plural= */ true, "LuwuOctalLiterals"};
 const LuwuFeature kUnicodeNamesFeature{"Unicode names", /* plural= */ true, "DebugLuwuUnicodeIdentifiers"};
+const LuwuFeature kNegationTypesFeature{"negation types", /* plural= */ true, "DebugLuwuNegationTypes"};
 
 // Luwu Classes (rfcs/classes): class members may not be named after the keywords that appear in the
 // class header or in front of a member. This keeps those positions unambiguous, and leaves room to give
@@ -11969,6 +11971,20 @@ AstTypeOrPack Parser::parseSimpleType(bool allowPack, bool inDeclarationContext)
             attributes = Parser::parseAttributes(AstAttr::Context::Function);
             return parseFunctionType(allowPack, attributes);
         }
+    }
+    // Luwu Negation Types: `~` applies to the simple type right after it: `~T | U` is `(~T) | U`
+    else if (lexer.current().type == '~' || (FFlag::DebugLuwuNegationTypes && lexer.current().type == Lexeme::NotEqual))
+    {
+        checkLuwuFeature(start, kNegationTypesFeature, FFlag::DebugLuwuNegationTypes);
+
+        // `local x: ~= 1` is a `~` with no type after it. The `=` still starts the value.
+        if (lexer.current().type == Lexeme::NotEqual)
+            lexer.splitNotEqual();
+        else
+            nextLexeme();
+
+        AstType* inner = parseSimpleType(/* allowPack= */ false, inDeclarationContext).type;
+        return {allocator.alloc<AstTypeNegation>(Location(start, inner->location), inner), {}};
     }
     else if (lexer.current().type == Lexeme::ReservedNil)
     {
