@@ -1981,6 +1981,9 @@ SubtypingResult Subtyping::isCovariantWith(SubtypingEnvironment& env, const Type
         result = SubtypingResult::negate(isCovariantWith(env, p.first, p.second, scope));
     else if (get2<FunctionType, ExternType>(subTy, negatedTy))
         result = {true};
+    // Luwu Negation Types: a value like `"a"` or `nil` fits `~Cat` because it is never an object
+    else if (get<ExternType>(negatedTy) && is<PrimitiveType, SingletonType>(subTy))
+        result = {true};
     else if (is<ErrorType, FunctionType, TableType, MetatableType>(negatedTy))
         iceReporter->ice("attempting to negate a non-testable type");
     else
