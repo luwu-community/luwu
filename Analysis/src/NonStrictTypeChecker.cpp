@@ -1097,6 +1097,8 @@ struct NonStrictTypeChecker
             return visit(t);
         else if (auto t = ty->as<AstTypeIntersection>())
             return visit(t);
+        else if (auto t = ty->as<AstTypeNegation>())
+            return visit(t->inner);
         else if (auto t = ty->as<AstTypeGroup>())
             return visit(t->type);
     }
