@@ -412,6 +412,7 @@ private:
     // Luwu Classes (rfcs/classes): `type(x) == "table"` where `x` is an object, a class or a trait value, whose `type`
     // is always "object", "class" or "trait"
     void checkLuwuNominalTypeComparison(AstExprBinary* expr);
+    void visit(AstExprCompareChain* chain);
     void visit(AstExprTypeAssertion* expr);
     void visit(AstExprIfElse* expr);
     void visit(AstExprDo* expr);
