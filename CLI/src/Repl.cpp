@@ -238,6 +238,30 @@ void setupArguments(lua_State* L, int argc, char** argv)
         lua_pushstring(L, argv[i]);
 }
 
+static int errorToString(lua_State* L)
+{
+    luaL_tolstring(L, 1, nullptr);
+    return 1;
+}
+
+// The message of the error that stopped `thread`. `__tostring` runs on `L` to keep the frames on `thread` that the
+// backtrace is printed from.
+static std::string errorMessage(lua_State* L, lua_State* thread)
+{
+    if (const char* str = lua_tostring(thread, -1))
+        return str;
+
+    lua_pushcfunction(L, errorToString, "errorToString");
+    lua_pushvalue(thread, -1);
+    lua_xmove(thread, L, 1);
+    lua_pcall(L, 1, 1, 0);
+
+    const char* str = lua_tostring(L, -1);
+    std::string message = str ? str : "unknown error";
+    lua_pop(L, 1);
+    return message;
+}
+
 std::string runCode(lua_State* L, const std::string& source)
 {
     std::string bytecode = Luau::compile(source, copts());
@@ -290,9 +314,9 @@ std::string runCode(lua_State* L, const std::string& source)
         {
             error = "thread yielded unexpectedly";
         }
-        else if (const char* str = lua_tostring(T, -1))
+        else
         {
-            error = str;
+            error = errorMessage(L, T);
         }
 
         error += "\nstack backtrace:\n";
@@ -653,9 +677,9 @@ static bool runFile(const char* name, lua_State* GL, bool repl)
         {
             error = "thread yielded unexpectedly";
         }
-        else if (const char* str = lua_tostring(L, -1))
+        else
         {
-            error = str;
+            error = errorMessage(GL, L);
         }
 
         error += "\nstacktrace:\n";
