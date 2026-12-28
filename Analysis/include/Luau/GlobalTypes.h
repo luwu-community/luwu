@@ -24,6 +24,10 @@ struct GlobalTypes
     ScopePtr globalTypeFunctionScope; // shared by all modules
 
     SolverMode mode = SolverMode::Old;
+
+    // Luwu: the builtin modules registerBuiltinGlobals declared (`collections`, `ast`, ...), each as its definition module
+    // name (`@luau/ast`) and declaration source, so a language server can show their doc comments
+    std::vector<std::pair<std::string, std::string>> builtinModules;
 };
 
 } // namespace Luau
