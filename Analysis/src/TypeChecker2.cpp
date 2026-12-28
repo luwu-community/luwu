@@ -6351,8 +6351,6 @@ void TypeChecker2::visit(AstTypePackVariadic* tp)
     visit(tp->variadicType);
 }
 
-// allow(copied-code): this upstream function calls methods of its checker class, and the strict and nonstrict checkers share
-// no base class
 void TypeChecker2::visit(AstTypePackGeneric* tp)
 {
     Scope* scope = findInnermostScope(tp->location);
