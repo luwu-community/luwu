@@ -5845,7 +5845,9 @@ local function guess(path: string): string ! unknown
     return path
 end
 local function check(path: string)
-    assert(#path > 0)
+    if #path == 0 then
+        error("empty path")
+    end
     return path
 end
 local function run(f: () -> string)
@@ -5871,10 +5873,10 @@ return load, outside
     std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_UncaughtErrors);
     REQUIRE_EQ(found.size(), 3);
     CHECK_EQ(found[0].text, "'read' can raise NotFound; write 'try' before the call to handle it");
-    CHECK_EQ(found[0].location.begin.line, 18);
+    CHECK_EQ(found[0].location.begin.line, 20);
     CHECK_EQ(found[1].text, "'check' can raise string; write 'try' before the call to handle it");
     // a `try` around the call that creates a function doesn't cover the function's body
-    CHECK_EQ(found[2].location.begin.line, 23);
+    CHECK_EQ(found[2].location.begin.line, 25);
 }
 
 // Luwu try expressions: a condition that is only a `try` never fails because `Ok` and `Err` are both truthy

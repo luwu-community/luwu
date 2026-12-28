@@ -76,8 +76,8 @@
 //   flags, NEWCLASSMEMBER's IMPLEMENTS form and LBF_CLASS_OF.
 //   Luwu try expressions: LBF_OPTION_SOME to LBF_RESULT_ERR.
 //   Luwu try expressions: WRAPRESULT, RESULTGET, and each function's protected ranges after its inlining cost: a varint count,
-//   then per range the varints start pc, end pc (exclusive) and handler pc, a byte for the target register, and a byte that
-//   is 1 when the handler needs the `Err` object.
+//   then per range the varints start pc, end pc (exclusive) and handler pc, then a byte for the target register and a byte of
+//   LuauTryRangeFlags.
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
 //   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK, the `Vec` and `VecDeque` method builtins.
 //   Luwu Integers (rfcs/integers.md): LBF_INTEGER_MODE, LBF_INTEGER_CAST, and LBF_INTEGER_BAND to LBF_INTEGER_BSWAP.
@@ -608,7 +608,8 @@ enum LuauOpcode
     // and its protected range's handler starts with the `Err` form: when the VM resumes there, it has put the caught
     // error in A and the `Err` holding it in A + 1, or nil there when the range doesn't need the `Err`.
     // A: register holding the value, and receiving the result
-    // B: LBC_WRAPRESULT_OK or LBC_WRAPRESULT_ERR
+    // The other forms are for the arms after a `try`. They read its result in A. LBC_WRAPRESULT_RERAISE also writes A + 1.
+    // B: LuauWrapResultForm
     LOP_WRAPRESULT,
 
     // RESULTGET: Luwu try expressions: `r:ok()` or `r:err()` of a `try` result the compiler keeps in registers instead of
@@ -692,6 +693,23 @@ enum LuauWrapResultForm
     // The error in A and its `Err` in A + 1. The result is that `Err`. When A + 1 is nil, it's a new `Err` that doesn't
     // know where the error was raised.
     LBC_WRAPRESULT_ERR = 1,
+    // Whether an arm whose pattern doesn't test the error takes it, as a boolean: only a failure. An error that implements
+    // `Error.Uncatchable` is raised again instead. An `Ok` gives `true` because it has no error.
+    LBC_WRAPRESULT_TAKEFAILURE = 2,
+    // The same for an arm that tests the error: `true` for any error that can be caught
+    LBC_WRAPRESULT_TAKEANY = 3,
+    // No arm took the result. For an `Err` this lays out the call that raises the error again: `Err.raise` in A and the
+    // `Err` in A + 1. For an `Ok` it puts `false` in A.
+    LBC_WRAPRESULT_RERAISE = 4,
+};
+
+// Luwu try expressions: the flags of a protected range
+enum LuauTryRangeFlags
+{
+    // The handler needs the `Err` object
+    LBC_TRYRANGE_NEEDSERR = 1 << 0,
+    // A `try` without arms: it catches failures, and the other errors pass it
+    LBC_TRYRANGE_FAILURESONLY = 1 << 1,
 };
 
 // Luwu try expressions: operand C of LOP_RESULTGET

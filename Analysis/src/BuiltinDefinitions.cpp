@@ -1342,6 +1342,18 @@ static void addNoneVariant(GlobalTypes& globals)
     enumValue->props()["None"] = Property::readonly(globals.builtinTypes->noneType);
 }
 
+// Luwu try expressions: leaves the parameter `why` out of the members of `Error.Uncatchable`. It's a scoped field in the VM,
+// but a declaration can't say that. A class that implements the trait can have another member with the name `why`.
+static void hideUncatchableText(GlobalTypes& globals)
+{
+    std::optional<TypeFun> uncatchable = globals.globalScope->lookupImportedType("Error", "Uncatchable");
+    LUAU_ASSERT(uncatchable);
+
+    ExternType* trait = getMutable<ExternType>(follow(uncatchable->type));
+    LUAU_ASSERT(trait && trait->traitInfo);
+    trait->props().erase("why");
+}
+
 void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeCheckForAutocomplete)
 {
     LUAU_ASSERT(!globals.globalTypes.types.isFrozen());
@@ -1544,7 +1556,10 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
         registerBuiltinModule(frontend, globals, "collections", getCollectionsDefinitionSource(), typeCheckForAutocomplete);
     // Luwu structured runtime errors: `Error.NotIndexable` and the other variants are types too
     if (resultLibraryEnabled())
+    {
         registerBuiltinModule(frontend, globals, "Error", getErrorDefinitionSource(), typeCheckForAutocomplete);
+        hideUncatchableText(globals);
+    }
 
     // Luwu Integers (rfcs/integers.md): `integer.Mode` is a type too
     if (integerLibraryEnabled())

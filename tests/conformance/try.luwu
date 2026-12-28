@@ -1,4 +1,7 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- a plain `try` doesn't catch the bugs that this raises
+catchbugs()
+
 print("testing try expressions")
 
 -- `try e` gives an `Ok` holding e's value or an `Err` holding the error evaluating it raised
@@ -18,14 +21,14 @@ do
     const bad = try boom(2)
     assert(class.isinstance(bad, Err))
     assert(string.find(bad.error, "boom", 1, true))
-    assert(bad.line == 8 and string.find(bad.module, "try.luwu", 1, true))
+    assert(bad.line == 11 and string.find(bad.module, "try.luwu", 1, true))
 
     -- the traceback starts where the error was raised and stops at the frame with the `try`
     const lines = string.split(bad.traceback, "\n")
     assert(lines[1] == "[C] function error")
-    assert(string.find(lines[2], ":8 function boom", 1, true))
-    assert(string.find(lines[4], ":10 function boom", 1, true))
-    assert(#lines == 5 and string.find(lines[5], ":18", 1, true))
+    assert(string.find(lines[2], ":11 function boom", 1, true))
+    assert(string.find(lines[4], ":13 function boom", 1, true))
+    assert(#lines == 5 and string.find(lines[5], ":21", 1, true))
 end
 
 -- the frame's locals survive, and the value of the `try` lands where it's used
@@ -43,7 +46,7 @@ do
     assert(string.find(tostring(indexed.error), "attempt to index nil", 1, true))
 
     const fromc = try string.rep()
-    assert(class.isinstance(fromc.error, Error.InvalidType) and fromc.line == 45)
+    assert(class.isinstance(fromc.error, Error.InvalidType) and fromc.line == 48)
     assert(tostring(fromc.error) == "missing argument #1 to 'rep' (string expected)")
 end
 

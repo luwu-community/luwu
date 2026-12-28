@@ -103,8 +103,8 @@ std::optional<DocumentationSymbol> getDocumentationSymbolAtPosition(const Source
 // Luwu try expressions: whether `call` calls the global `error`
 bool isErrorCall(const AstExprCall* call);
 
-// Luwu try expressions: the `error(...)` call that is `fn`'s last statement, if there is one. Reaching it is a bug, not an
-// error the function raises.
-AstExprCall* finalErrorCall(const AstExprFunction* fn);
+// Luwu try expressions: whether the `error(...)` call `call` raises a misuse or a defect. Error hints leave those out. That
+// goes by the last `:failure()`, `:misuse()`, or `:defect()` on its argument, then by the builtin variant that it calls.
+bool raisesBug(const AstExprCall* call);
 
 } // namespace Luau

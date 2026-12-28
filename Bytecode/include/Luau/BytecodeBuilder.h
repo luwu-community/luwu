@@ -133,8 +133,9 @@ public:
     void pushDebugLocal(StringRef name, uint8_t reg, uint32_t startpc, uint32_t endpc);
     void pushDebugUpval(StringRef name);
 
-    // Luwu try expressions: an error raised while running [startpc, endpc) resumes at handlerpc, with the error in target
-    void pushTryRange(uint32_t startpc, uint32_t endpc, uint32_t handlerpc, uint8_t target, bool needsErr);
+    // Luwu try expressions: an error raised while running [startpc, endpc) resumes at handlerpc, with the error in target.
+    // `flags` holds LuauTryRangeFlags.
+    void pushTryRange(uint32_t startpc, uint32_t endpc, uint32_t handlerpc, uint8_t target, uint8_t flags);
     // Luwu try expressions: makes the last range pushed for `target` give its handler the `Err` object
     void requireTryErr(uint8_t target);
 
@@ -307,7 +308,7 @@ protected:
         uint32_t endpc;
         uint32_t handlerpc;
         uint8_t target;
-        bool needsErr;
+        uint8_t flags;
     };
 
     struct TypedLocal

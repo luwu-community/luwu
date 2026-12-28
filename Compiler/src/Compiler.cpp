@@ -8164,8 +8164,10 @@ struct Compiler
             // LOADB's jump skips the handler, which is the next instruction
             bytecode.emitABC(LOP_LOADB, uint8_t(reg + kTryResultOkFlag), 1, 1);
             size_t handlerLabel = bytecode.emitLabel();
+            // the traceback of an error that passes this `try` has the handler's line
+            setDebugLine(expr);
             bytecode.emitABC(LOP_LOADB, uint8_t(reg + kTryResultOkFlag), 0, 0);
-            bytecode.pushTryRange(uint32_t(startLabel), uint32_t(endLabel), uint32_t(handlerLabel), reg, /* needsErr= */ false);
+            bytecode.pushTryRange(uint32_t(startLabel), uint32_t(endLabel), uint32_t(handlerLabel), reg, LBC_TRYRANGE_FAILURESONLY);
             return;
         }
 
@@ -8174,11 +8176,14 @@ struct Compiler
         bytecode.emitAD(LOP_JUMP, 0, 0);
 
         size_t handlerLabel = bytecode.emitLabel();
+        setDebugLine(expr);
         bytecode.emitABC(LOP_WRAPRESULT, reg, LBC_WRAPRESULT_ERR, 0);
 
         size_t doneLabel = bytecode.emitLabel();
         patchJump(expr, jumpLabel, doneLabel);
-        bytecode.pushTryRange(uint32_t(startLabel), uint32_t(endLabel), uint32_t(handlerLabel), reg, /* needsErr= */ true);
+        bytecode.pushTryRange(
+            uint32_t(startLabel), uint32_t(endLabel), uint32_t(handlerLabel), reg, LBC_TRYRANGE_NEEDSERR | LBC_TRYRANGE_FAILURESONLY
+        );
     }
 
     // Luwu try expressions: `try expr` evaluates expr in fresh registers, so that nothing the range writes is live outside

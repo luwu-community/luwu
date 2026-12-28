@@ -1,5 +1,7 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 print("testing try with errors that C functions raise with lua_raise")
+-- a plain `try` doesn't catch the bugs that this raises
+catchbugs()
 
 const value = {}
 
