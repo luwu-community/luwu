@@ -13438,3 +13438,26 @@ TEST_CASE_FIXTURE(Fixture, "declared_function_with_attributes_starts_at_the_firs
 
 // TODO unit tests for various parse errors.
 TEST_SUITE_END();
+
+TEST_CASE_FIXTURE(Fixture, "parse_error_with_too_long_dotted_name_in_a_class_declaration")
+{
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+
+    auto path = [](int names)
+    {
+        std::string result = "a";
+        for (int i = 1; i < names; ++i)
+            result += ".a";
+        return result;
+    };
+
+    const char* error = "Exceeded allowed recursion depth; simplify your expression to make the code compile";
+    matchParseError("class K implements " + path(100000) + "\nend", error);
+    matchParseError("trait T needs " + path(1002) + "\nend", error);
+    matchParseError("class K extends " + path(1002) + "\nend", error);
+    matchParseError("class K\n    function " + path(1002) + ".f(self) end\nend", error);
+
+    // the limit applies to each name separately
+    parse("local a\nclass K implements " + path(900) + ", " + path(900) + "\nend");
+}
