@@ -44,6 +44,7 @@ static void stack_init(lua_State* L1, lua_State* L)
     // initialize first ci
     L1->ci->func = L1->top;
     L1->ci->p = nullptr;
+    L1->ci->flags = 0;
     setnilvalue(L1->top++); // `function' entry for this `ci'
     L1->base = L1->ci->base = L1->top;
     L1->ci->top = L1->top + LUA_MINSTACK;
@@ -166,6 +167,7 @@ void lua_resetthread(lua_State* L)
     // clear call frames
     CallInfo* ci = L->base_ci;
     ci->p = nullptr;
+    ci->flags = 0;
     ci->func = L->stack;
     ci->base = ci->func + 1;
     ci->top = ci->base + LUA_MINSTACK;
@@ -216,6 +218,12 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
     g->mainthread = L;
     for (int i = 0; i < LUWU_BUILTIN__COUNT; i++)
         g->builtinclasses[i] = NULL;
+    g->errortrait = NULL;
+    g->uncatchabletrait = NULL;
+    for (int i = 0; i < LUWU_BLAME__COUNT; i++)
+        setnilvalue(&g->errorblames[i]);
+    luaG_clearerrorrecord(g);
+    g->opaqueplaceholder = NULL;
     g->uvhead.u.open.prev = &g->uvhead;
     g->uvhead.u.open.next = &g->uvhead;
     g->GCthreshold = 0; // mark it as unfinished state

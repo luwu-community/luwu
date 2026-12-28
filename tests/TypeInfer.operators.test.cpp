@@ -1428,7 +1428,7 @@ TEST_CASE_FIXTURE(Fixture, "assigning_an_optional_none_value_where_it_is_uncheck
     )");
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK_EQ("this 'string' value may be 'none', use an if condition to check", toString(result.errors[0]));
+    CHECK_EQ("this 'string' value may be 'None', use an if condition to check", toString(result.errors[0]));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "calling_a_method_on_an_optional_none_value_reports_a_friendly_error")
@@ -1439,7 +1439,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "calling_a_method_on_an_optional_none_value_r
     )");
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK_EQ("this 'string' value may be 'none', use an if condition to check", toString(result.errors[0]));
+    CHECK_EQ("this 'string' value may be 'None', use an if condition to check", toString(result.errors[0]));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "an_argument_that_can_be_none_but_not_nil_is_required")
@@ -1498,8 +1498,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "an_optional_argument_wrong_beyond_its_none_i
     const TypeMismatch* mismatch = get<TypeMismatch>(result.errors[0]);
     REQUIRE(mismatch);
     CHECK_EQ("number", toString(mismatch->wantedType));
-    CHECK_EQ("none | string", toString(mismatch->givenType));
-    CHECK_EQ("this 'number' value may be 'none', use an if condition to check", toString(result.errors[1]));
+    CHECK_EQ("None | string", toString(mismatch->givenType));
+    CHECK_EQ("this 'number' value may be 'None', use an if condition to check", toString(result.errors[1]));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "mm_comparisons_must_return_a_boolean")
