@@ -1,0 +1,617 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+print("testing destructuring")
+
+-- the value is evaluated once, and each field is read from it
+do
+    local evaluations = 0
+    local function make()
+        evaluations += 1
+        return { x = 1, y = 2, z = 3 }
+    end
+
+    local .{x, y, z} = make()
+    assert(x == 1 and y == 2 and z == 3)
+    assert(evaluations == 1)
+end
+
+-- `name.{...}` also binds the whole value
+do
+    const serde.{json, base64} = { json = "json", base64 = "base64" }
+    assert(serde.json == "json" and json == "json" and base64 == "base64")
+end
+
+-- `as` renames; nesting binds the inner names, and `name.{...}` inside also binds the name
+do
+    const archive.{zip, tar as .{gz as targz}} = { zip = "zip", tar = { gz = "gz" } }
+    assert(archive.zip == "zip" and zip == "zip" and targz == "gz")
+
+    const .{tar.{gz, xz}, zip as z} = { zip = "zip", tar = { gz = "gz", xz = "xz" } }
+    assert(tar.gz == "gz" and gz == "gz" and xz == "xz" and z == "zip")
+end
+
+-- fields are read left to right, depth first
+do
+    local reads = {}
+    local function tracked(name, value)
+        return setmetatable({}, {
+            __index = function(_, key)
+                table.insert(reads, `{name}.{key}`)
+                return value[key]
+            end,
+        })
+    end
+
+    local .{a as .{b}, c} = tracked("v", { a = tracked("a", { b = 1 }), c = 2 })
+    assert(b == 1 and c == 2)
+    assert(table.concat(reads, " ") == "v.a a.b v.c")
+end
+
+-- a missing field reads as whatever indexing gives: nil for a table
+do
+    local .{missing} = {}
+    assert(missing == nil)
+end
+
+-- any indexable value destructures: vectors, strings through their metatable
+do
+    local .{x as vx, z as vz} = vector.create(1, 2, 3)
+    assert(vx == 1 and vz == 3)
+
+    local .{upper} = "text"
+    assert(upper == string.upper)
+end
+
+-- an object's missing member raises, like any read of it
+class Cat(public name: string, public age: number) end
+
+do
+    const .{name, age} = Cat("Taz", 12)
+    assert(name == "Taz" and age == 12)
+
+    local ok, err = pcall(function()
+        const .{nope} = Cat("Taz", 12)
+        return nope
+    end)
+    assert(not ok and string.find(err, "objects of class 'Cat' do not have a field", 1, true) and string.find(err, "named 'nope'", 1, true))
+end
+
+-- const bindings stay const
+do
+    local ok = loadstring("const .{x} = { x = 1 }; x = 2")
+    assert(ok == nil)
+end
+
+-- the name binds before its fields, so a field can shadow it
+do
+    local t = { t = "inner" }
+    local t.{t} = t
+    assert(t == "inner")
+end
+
+-- `const.x` is still an index into a global named `const`
+do
+    const = { x = 1 }
+    assert(const.x == 1)
+    const = nil
+end
+
+-- declarations work in nested functions, loops and with a trailing `;`
+do
+    local sum = 0
+    for i = 1, 3 do
+        local .{v} = { v = i }; sum += v
+    end
+    assert(sum == 6)
+
+    local function f(p)
+        const .{x, y} = p
+        return function()
+            return x + y
+        end
+    end
+    assert(f({ x = 1, y = 2 })() == 3)
+end
+
+-- destructured loop bindings
+do
+    local people = { { name = "ann", age = 20 }, { name = "bob", age = 10 }, { name = "cy", age = 30 } }
+
+    local names = {}
+    for _, .{name, age} in people do
+        if age > 15 then
+            table.insert(names, name)
+        end
+    end
+    assert(table.concat(names, ",") == "ann,cy")
+
+    -- a named pattern keeps the element, `as` renames, and a missing field is nil
+    local seen = {}
+    for i, p.{name as who, missing} in people do
+        assert(p == people[i])
+        assert(missing == nil)
+        table.insert(seen, who)
+    end
+    assert(table.concat(seen, ",") == "ann,bob,cy")
+
+    -- nested patterns and several patterns in one loop
+    local function pairs_of(t)
+        local i = 0
+        return function()
+            i += 1
+            local v = t[i]
+            if v then
+                return v, { tag = v.pos.x }
+            end
+            return nil
+        end
+    end
+
+    local pts = { { pos = { x = 1, y = 2 } }, { pos = { x = 3, y = 4 } } }
+    local total = 0
+    for .{pos as .{x, y}}, .{tag} in pairs_of(pts) do
+        assert(tag == x)
+        total += x * 10 + y
+    end
+    assert(total == 12 + 34)
+
+    -- fields are fresh each iteration, so closures capture their own
+    local fns = {}
+    for _, .{name} in people do
+        table.insert(fns, function()
+            return name
+        end)
+    end
+    assert(fns[1]() == "ann" and fns[3]() == "cy")
+
+    -- a field can be written in the body without touching the element
+    for _, .{age} in people do
+        age += 1
+    end
+    assert(people[1].age == 20)
+
+    -- an element that can't be indexed raises like any destructuring
+    local ok, err = pcall(function()
+        for _, .{x} in { 1 } do
+        end
+    end)
+    assert(not ok and string.find(err, "attempt to index number"))
+end
+-- `.{x, y = v}` builds `{x = x, y = v}`
+class Point
+    x: number
+    y: number
+end
+
+do
+    local name, age = "ann", 19
+    local person = .{name, age, id = 7}
+    assert(person.name == "ann" and person.age == 19 and person.id == 7)
+    assert(#person == 0)
+
+    -- and destructures back into the same names
+    local .{name as n, age as a} = .{name, age}
+    assert(n == "ann" and a == 19)
+
+    -- `f.{x}` calls `f` with it, so a POD class constructs from locals of its field names
+    local x, y = 3, 4
+    local p = Point.{x, y}
+    assert(p.x == 3 and p.y == 4)
+
+    local function wrap(t)
+        return t
+    end
+    local wrapped = wrap .{p, inner = .{x}}
+    assert(wrapped.p == p and wrapped.inner.x == 3)
+end
+
+-- `.(a, b)` reads by position: a class's primary constructor parameters. `.[a, b]` reads a table's array items.
+class Tabby(name: string, age: number)
+    mood = "happy"
+end
+
+-- the body restates the parameters in the other order, so member order isn't parameter order
+class Frame(name, position)
+    public position
+    public name
+end
+
+class Pod
+    x: number
+end
+
+class Custom
+    x: number
+    function __init(self, x)
+        self.x = x
+    end
+end
+
+class Key(public label: string, private secret: string)
+    public function both(self)
+        const .(l, s) = self
+        return l .. s
+    end
+end
+
+do
+    const .(name, age) = Tabby("Taz", 12)
+    assert(name == "Taz" and age == 12)
+
+    const f.(fname, fposition) = Frame("frame", 3)
+    assert(fname == "frame" and fposition == 3 and f.position == 3)
+
+    -- an array pattern reads a table's items, and a missing one is nil
+    const .[a, b, c] = { "Hi", "there" }
+    assert(a == "Hi" and b == "there" and c == nil)
+
+    -- nesting with field and positional patterns, both ways
+    const .[x, .[y, z], w.{mood}, .(tname)] = { 1, { 2, 3 }, Tabby("Meow", 2), Tabby("Tom", 3) }
+    assert(x == 1 and y == 2 and z == 3 and mood == "happy" and w.name == "Meow" and tname == "Tom")
+    const .{pair as .[p1, p2]} = { pair = { "l", "r" } }
+    assert(p1 == "l" and p2 == "r")
+
+    -- `x.1` reads a position outside a pattern too, and `.{ 2 as age }` reads one by name
+    const tabby = Tabby("Nanuk", 2)
+    assert(tabby.1 == "Nanuk" and tabby.2 == 2)
+    const .{2 as tabby_age} = tabby
+    assert(tabby_age == 2)
+    const nested = { inner = Frame("f", 7) }
+    assert(nested.inner.2 == 7)
+
+    -- a key in brackets reads any key
+    const key = "content-type"
+    const .{[key] as kind, ["x-y"] as xy, [1] as head} = { ["content-type"] = "json", ["x-y"] = 1, "first" }
+    assert(kind == "json" and xy == 1 and head == "first")
+
+    local total = 0
+    for _, .[word, count] in { { "a", 1 }, { "b", 2 } } do
+        assert(type(word) == "string")
+        total += count
+    end
+    assert(total == 3)
+
+    -- a proven class reads its fields by name, an unproven one by position: both give the same values
+    local function both(v)
+        local unproven = table.pack((function()
+            const .(n2, a2) = v
+            return n2, a2
+        end)())
+        if class.isinstance(v, Frame) then
+            const .(n3, a3) = v
+            assert(n3 == unproven[1] and a3 == unproven[2])
+        end
+        return unproven[1], unproven[2]
+    end
+    assert(both(Frame("g", 4)) == "g")
+
+    -- private fields are read with the class's own access rights
+    assert(Key("a", "b"):both() == "ab")
+end
+
+do
+    local function fails(f, message)
+        local ok, err = pcall(f)
+        assert(not ok and string.find(err, message, 1, true), err)
+    end
+
+    fails(function()
+        const .(q) = Pod { x = 1 }
+        return q
+    end, "can't destructure an object of class 'Pod' positionally: 'Pod' has no primary constructor")
+    fails(function()
+        const .(q) = Custom(1)
+        return q
+    end, "'Custom' has no primary constructor")
+    fails(function()
+        const .(n, a, extra) = Tabby("Taz", 12)
+        return extra
+    end, "can't destructure an object of class 'Tabby' at position 3: its primary constructor has 2 parameters")
+    fails(function()
+        const .(l, s) = Key("a", "b")
+        return s
+    end, "'secret' is a private member of 'Key'")
+    -- only objects have positions
+    fails(function()
+        const .(n) = 5
+        return n
+    end, "value of type number does not have a constant positional member at offset 1; did you mean to use runtime indexing syntax [1] instead?")
+    fails(function()
+        const .(first, second) = { 1, 2 }
+        return second
+    end, "value of type table does not have a constant positional member at offset 1")
+    fails(function()
+        const t = { 1, 2, 3 }
+        return t.3
+    end, "value of type table does not have a constant positional member at offset 3; did you mean to use runtime indexing syntax [3] instead?")
+    fails(function()
+        const .[.(inner), outer] = { 1, 2 }
+        return inner
+    end, "value of type number does not have a constant positional member at offset 1")
+    fails(function()
+        const .(n) = nil
+        return n
+    end, "value of type nil does not have a constant positional member at offset 1")
+end
+
+-- `.{ * }` always raises. The error writes the pattern that brings the value's names into scope.
+class Safe(public const label: string, private code: number)
+    public function open(self)
+        const .{ * } = self
+    end
+end
+
+class Kitten(public name: string, public age: number, private secret: string)
+    public function read_all(self)
+        const .(*) = self
+    end
+end
+
+do
+    const function glob_error(f: () -> ()): string
+        const ok, message = pcall(f)
+        assert(not ok, "a glob has to raise")
+        return (string.gsub(message, "^[^\n]-:%d+: ", "", 1))
+    end
+
+    const function check(f: () -> (), expected: string)
+        const message = glob_error(f)
+        assert(message == expected, message)
+    end
+
+    const foo = { c = 3, a = 1, b = 2 }
+
+    -- the error writes the statement again with the same keyword and names
+    check(function()
+        const .{ * } = foo
+    end, "glob destructure: paste this to bring all the values in 'foo' into scope:\nconst .{ a, b, c } = foo")
+    check(function()
+        local .{*} = foo
+    end, "glob destructure: paste this to bring all the values in 'foo' into scope:\nlocal .{ a, b, c } = foo")
+    check(function()
+        const copy.{ * }: any = foo
+    end, "glob destructure: paste this to bring all the values in 'foo' into scope:\nconst copy.{ a, b, c }: any = foo")
+
+    -- a declaration over several lines isn't quoted
+    check(function()
+        const .{
+            *
+        } = foo
+    end, "glob destructure: replace '.{ * }' with this to bring all the values in 'foo' into scope:\n.{ a, b, c }")
+
+    -- the value is evaluated once, before the error
+    local evaluations = 0
+    const function make()
+        evaluations += 1
+        return foo
+    end
+    check(function()
+        const .{ * } = make()
+    end, "glob destructure: paste this to bring all the values in 'make()' into scope:\nconst .{ a, b, c } = make()")
+    assert(evaluations == 1)
+
+    -- nested patterns
+    check(function()
+        const .{ inner as .{ *}, other } = { inner = foo, other = 1 }
+    end, "glob destructure: replace '.{ * }' with this to bring all the values into scope:\n.{ a, b, c }")
+    const nested = { inner = { deep = { print = 1, x = 2 } } }
+    check(function()
+        const .{ inner.{ deep as .{ * } } } = nested
+    end, "glob destructure: paste this to bring all the values in 'nested.inner.deep' into scope:\n"
+        .. "const .{ inner.{ deep as .{ print as deep_print, x } } } = nested")
+
+    -- loops know only the first item
+    const people = { { name = "Taz", age = 12 }, { color = "gray" } }
+    check(function()
+        for _, .{ * } in people do
+            error("the body can't run")
+        end
+    end, "glob destructure: paste this to bring all the values in the first item of 'people' into scope:\n"
+        .. "for _, .{ age, name } in people do\nlater items can have other names")
+
+    -- arrays
+    check(function()
+        const .{ * } = { "x", "y" }
+    end, "glob destructure: replace '.{ * }' with this to bring all the values into scope:\n.[a, b]")
+
+    -- fields written next to the `*` stay as they are, and only the rest is listed
+    check(function()
+        const .{ a, * } = foo
+    end, "glob destructure: paste this to bring the rest of the values in 'foo' into scope:\nconst .{ a, b, c } = foo")
+    check(function()
+        const .{ *, a as c } = foo
+    end, "glob destructure: paste this to bring the rest of the values in 'foo' into scope:\nconst .{ b, c as c_2, a as c } = foo")
+    check(function()
+        const .{ a, b, c, * } = foo
+    end, "glob destructure: the pattern already has all the values in 'foo'; remove the '*'")
+    check(function()
+        const .{
+            a,
+            *,
+        } = foo
+    end, "glob destructure: replace '*' with this to bring the rest of the values in 'foo' into scope:\nb, c")
+    const mixed = { "x", "y", ["content-type"] = 1, name = 2 }
+    check(function()
+        const .{ [1] as first, ["content-type"] as kind, * } = mixed
+    end, "glob destructure: paste this to bring the rest of the values in 'mixed' into scope:\n"
+        .. "const .{ [1] as first, [\"content-type\"] as kind, name, [2] as value_2 } = mixed")
+
+    -- a loop reads the items, not the table
+    const counts = { a = 2 }
+    check(function()
+        for _, .{ a, * } in counts do
+        end
+    end, "glob destructure: the first item of 'counts' has no values to bring into scope because it's a number\n"
+        .. "to read 'counts' itself, write 'const .{ * } = counts' outside the loop")
+
+    -- `.(*)` and `.[*]` list the values too, in the pattern that fits the value
+    const taz = Kitten("Taz", 12, "naps")
+    check(function()
+        const .(*) = taz
+    end, "glob destructure: paste this to bring all the values in 'taz' into scope:\nconst .(name, age) = taz")
+    check(function()
+        taz:read_all()
+    end, "glob destructure: paste this to bring all the values in 'self' into scope:\nconst .(name, age, secret) = self")
+    check(function()
+        const .(who, *) = taz
+    end, "glob destructure: paste this to bring the rest of the values in 'taz' into scope:\nconst .(who, age) = taz")
+    check(function()
+        const .(age, *) = taz
+    end, "glob destructure: paste this to bring the rest of the values in 'taz' into scope:\nconst .(age, age_2) = taz")
+    check(function()
+        const .(a, b, *) = taz
+    end, "glob destructure: the pattern already has all the values in 'taz'; remove the '*'")
+    check(function()
+        for _, .(*) in { taz } do
+        end
+    end, "glob destructure: replace '.(*)' with this to bring all the values in the first item into scope:\n.(name, age)\n"
+        .. "later items can have other names")
+    check(function()
+        const .(*) = foo
+    end, "glob destructure: paste this to bring all the values in 'foo' into scope:\nconst .{ a, b, c } = foo")
+
+    const letters = { "x", "y", "z" }
+    check(function()
+        const .[*] = letters
+    end, "glob destructure: paste this to bring all the values in 'letters' into scope:\nconst .[a, b, c] = letters")
+    check(function()
+        const .[b, *] = letters
+    end, "glob destructure: paste this to bring the rest of the values in 'letters' into scope:\nconst .[b, c, d] = letters")
+
+    -- the fields already written don't fit the value
+    check(function()
+        const .(a, *) = letters
+    end, "glob destructure: replace the whole pattern with this to bring all the values in 'letters' into scope:\n.[a, b, c]")
+    check(function()
+        const .[a, *] = foo
+    end, "glob destructure: replace the whole pattern with this to bring all the values in 'foo' into scope:\n.{ a, b, c }")
+
+    -- a table written in place isn't quoted, and values that can't be bound are counted after the pattern
+    const beans = { "meow" }
+    check(function()
+        local .{*} = { [beans] = true, b = "meow", beans, [foo] = beans }
+    end, "glob destructure: replace '.{ * }' with this to bring all the values into scope:\n.{ b, [1] as value_1 }\n"
+        .. "2 values are left out because their keys aren't short strings or whole numbers")
+    check(function()
+        for _, .{ * } in { { a = 1, [beans] = 2 } } do
+        end
+    end, "glob destructure: replace '.{ * }' with this to bring all the values in the first item into scope:\n.{ a }\n"
+        .. "1 value is left out because its key isn't a short string or a whole number\nlater items can have other names")
+    const long = table.create(1000, true)
+    check(function()
+        const .{ * } = long
+    end, "glob destructure: paste this to bring the first 5 values in 'long' into scope:\nconst .[a, b, c, d, e] = long\n995 more values are left out")
+
+    -- large tables
+    const large = {}
+    for i = 1, 1000 do
+        large[string.format("key%04d", i)] = i
+    end
+    const large_error = glob_error(function()
+        const .{ * } = large
+    end)
+    assert(string.find(large_error, "the first 64 values in 'large' into scope:\n", 1, true), large_error)
+    assert(string.find(large_error, "key0001, key0002", 1, true) and string.find(large_error, "key0064 } = large\n936 more values are left out", 1, true), large_error)
+
+    -- nothing to read
+    const nothing = {}
+    check(function()
+        const .{ * } = nil
+    end, "glob destructure: nil has no values to bring into scope")
+    check(function()
+        const .{ * } = foo.missing
+    end, "glob destructure: 'foo.missing' has no values to bring into scope because it's nil")
+    check(function()
+        const .{ * } = nothing
+    end, "glob destructure: 'nothing' has no values to bring into scope because it's an empty table")
+    check(function()
+        const .{ * } = #long
+    end, "glob destructure: '#long' has no values to bring into scope because it's a number")
+
+    -- private members are listed only for code inside the class
+    const safe = Safe("home", 1234)
+    check(function()
+        const .{ * } = safe
+    end, "glob destructure: paste this to bring all the values in 'safe' into scope:\nconst .{ label, open } = safe")
+    check(function()
+        safe:open()
+    end, "glob destructure: paste this to bring all the values in 'self' into scope:\nconst .{ code, label, open } = self")
+
+    -- names behind `__index` tables are listed, and no metamethod runs
+    const base = { greet = 1, own = 2 }
+    base.__index = base
+    const child = setmetatable({ own = 3 }, base)
+    check(function()
+        const .{ * } = child
+    end, "glob destructure: paste this to bring all the values in 'child' into scope:\nconst .{ greet, own } = child")
+    const dynamic = setmetatable({}, {
+        __index = function()
+            error("a glob ran __index")
+        end,
+        __iter = function()
+            error("a glob ran __iter")
+        end,
+    })
+    check(function()
+        const .{ * } = dynamic
+    end, "glob destructure: the names in 'dynamic' can't be listed because its '__index' is a function; write the ones you need in place of the '*'")
+    const locked = setmetatable({}, { __index = { hidden_name = 1 }, __metatable = "locked" })
+    assert(not string.find(glob_error(function()
+        const .{ * } = locked
+    end), "hidden_name", 1, true))
+
+    -- runs `source` with `value` as `chimera`, then again with the line the error writes in place of its last line
+    const function paste(setup: string, value: unknown, results: string): (string, ...unknown)
+        const before = "local chimera = ...\n" .. setup .. "\n"
+        const glob = assert(loadstring(before .. "const .{ * } = chimera", "=glob"))
+        const message = glob_error(function()
+            glob(value)
+        end)
+        const line = assert(string.match(message, ":\n(.*)$"), message)
+        const fixed = assert(loadstring(before .. line .. "\nreturn " .. results, "=fixed"), line)
+        return line, fixed(value)
+    end
+
+    -- renamed keys: not names, keywords, builtins, and keys that would get the same name
+    const odd = {
+        plain = 1,
+        ["content-type"] = 2,
+        ["content type"] = 3,
+        ["end"] = 4,
+        ["as"] = 5,
+        select = 6,
+        ["9lives"] = 7,
+        ["say \"hi\"\n\\{`'\0\r"] = 8,
+        [""] = 9,
+        [3] = 10,
+        ["caf\u{e9}"] = 11,
+    }
+    const line, a, b, c, d, e, f, g, h, i, j, k = paste(
+        "",
+        odd,
+        "plain, content_type_2, content_type, end_, as_, chimera_select, _9lives, say_hi, value, value_3, caf"
+    )
+    assert(a == 1 and b == 2 and c == 3 and d == 4 and e == 5 and f == 6, line)
+    assert(g == 7 and h == 8 and i == 9 and j == 10 and k == 11, line)
+
+    -- the new names are camelCase when the file's locals are
+    const camel_line, kind, picked = paste(
+        "local firstName, lastName = 1, 2",
+        { ["content-type"] = "text", select = "picked" },
+        "contentType, chimeraSelect"
+    )
+    assert(kind == "text" and picked == "picked", camel_line)
+
+    -- a key that already has the name keeps it
+    const taken_line, own, renamed = paste("", { ["a-b"] = 1, a_b = 2 }, "a_b, a_b_2")
+    assert(own == 2 and renamed == 1, taken_line)
+
+    -- contextual keywords are names
+    const contextual_line, t1, t2, t3 = paste("", { continue = 1, export = 2, const = 3 }, "continue, export, const")
+    assert(t1 == 1 and t2 == 2 and t3 == 3, contextual_line)
+
+    -- arrays
+    const array_line, first, third = paste("", { 10, 20, 30 }, "a, c")
+    assert(first == 10 and third == 30, array_line)
+end
+
+return "OK"

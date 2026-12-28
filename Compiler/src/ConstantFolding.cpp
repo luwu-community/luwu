@@ -739,6 +739,12 @@ struct TableEscapeFacts
         markEscaped(node->index);
     }
 
+    // Luwu Destructuring (rfcs/destructuring.md): the error for a `.{ * }` reads the whole table
+    void enter(AstExprGlobDestructure* node, WalkContext& context)
+    {
+        markEscaped(node->value);
+    }
+
     void enter(AstExprCall* node, WalkContext& context)
     {
         // Values passed in as arguments can escape
@@ -1195,6 +1201,10 @@ struct ConstantFolder
         else if (AstExprSelfClass* expr = node->as<AstExprSelfClass>())
         {
             analyze(index, children.take(expr->classOf));
+        }
+        else if (AstExprGlobDestructure* expr = node->as<AstExprGlobDestructure>())
+        {
+            analyze(index, children.take(expr->value));
         }
         else
         {
