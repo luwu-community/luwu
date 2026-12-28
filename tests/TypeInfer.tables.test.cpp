@@ -7580,8 +7580,8 @@ TEST_CASE_FIXTURE(Fixture, "variance_nil_widening_gets_its_own_message")
     LUAU_REQUIRE_ERROR_COUNT(2, result);
 
     CHECK_EQ(
-        "This array with non-optional elements cannot be passed where optional elements are allowed; doing so would allow "
-        "'nil' to be written into it.\n\n"
+        "The elements of this array can't be nil. Passing it where nil elements are allowed would let "
+        "'nil' be written into it.\n\n"
         "Help (read/write mismatch):\n"
         "  • Annotate the expected indexer as 'read' if nothing writes to it\n"
         "  • Cast this array to '{string?}' if you know 'nil' will not be written to it",
@@ -7608,8 +7608,8 @@ TEST_CASE_FIXTURE(Fixture, "variance_nil_widening_uses_map_and_property_wording"
 
     LUAU_REQUIRE_ERROR_COUNT(2, map);
     CHECK_EQ(
-        "This map with non-optional values cannot be passed where optional values are allowed; doing so would allow 'nil' "
-        "to be written into it.\n\n"
+        "The values of this map can't be nil. Passing it where nil values are allowed would let 'nil' "
+        "be written into it.\n\n"
         "Help (read/write mismatch):\n"
         "  • Annotate the expected indexer as 'read' if nothing writes to it\n"
         "  • Cast this map to '{ [string]: string? }' if you know 'nil' will not be written to it",
@@ -7625,7 +7625,7 @@ TEST_CASE_FIXTURE(Fixture, "variance_nil_widening_uses_map_and_property_wording"
 
     LUAU_REQUIRE_ERROR_COUNT(2, property);
     CHECK_EQ(
-        "Property 'name' is non-optional, so this cannot be passed where it is allowed to be optional; doing so would "
+        "Property 'name' can't be nil. Passing this where 'name' may be nil would "
         "allow 'nil' to be written into it.\n\n"
         "Help (read/write mismatch):\n"
         "  • Annotate 'name' as 'read' if nothing writes to it\n"
@@ -7647,8 +7647,8 @@ TEST_CASE_FIXTURE(Fixture, "variance_nil_widening_says_used_when_nothing_is_call
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     CHECK_EQ(
-        "This map with non-optional values cannot be used where optional values are allowed; doing so would allow 'nil' "
-        "to be written into it.\n\n"
+        "The values of this map can't be nil. Using it where nil values are allowed would let 'nil' "
+        "be written into it.\n\n"
         "Help (read/write mismatch):\n"
         "  • Annotate the expected indexer as 'read' if nothing writes to it\n"
         "  • Cast this map to '{ [string]: string? }' if you know 'nil' will not be written to it",
