@@ -27,6 +27,7 @@ struct ModuleHelpers
     // A64/X64
     Label exitContinueVm;
     Label exitNoContinueVm;
+    Label exitCFunction; // X64: a C function gave a negative result, in eax
     Label exitContinueVmClearNativeFlag;
     Label updatePcAndContinueInVm; // no reentry
     Label return_;
