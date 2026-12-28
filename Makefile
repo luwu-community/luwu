@@ -337,6 +337,17 @@ FLAGS_STAMP_UPDATE:=$(shell mkdir -p $(BUILD) && (echo '$(FLAGS_RECORD)' | cmp -
 
 $(OBJECTS): $(FLAGS_STAMP)
 
+# checks that the public C headers match tools/c_api/c_api.luwon
+ifneq ($(shell command -v $(CMAKE_PATH)),)
+C_API_STAMP:=$(BUILD)/c_api.stamp
+
+$(C_API_STAMP): $(wildcard */include/*.h */include/*/*.h tools/c_api/*.luwon tools/c_api/generated.txt tools/c_api/check.cmake)
+	$(CMAKE_PATH) -P tools/c_api/check.cmake
+	@mkdir -p $(@D) && touch $@
+
+$(OBJECTS): | $(C_API_STAMP)
+endif
+
 # protobuf fuzzer setup
 fuzz/luau.pb.cpp: fuzz/luau.proto $(MUTATOR_LIBS)
 	cd fuzz && $(EPROTOC) luau.proto --cpp_out=.
