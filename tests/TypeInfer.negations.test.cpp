@@ -392,4 +392,22 @@ TEST_CASE_FIXTURE(NegationSyntaxFixture, "refinements_reach_a_negated_annotation
     CHECK_EQ(result.errors[0].location.begin.line, 6);
 }
 
+TEST_CASE_FIXTURE(NegationSyntaxFixture, "values_that_are_not_objects_fit_a_negated_class")
+{
+    CheckResult result = check(R"(
+        class Cat(name: string) end
+        local function f(text: string, count: number, flag: boolean, word: "a")
+            local a: ~Cat = text
+            local b: ~Cat = count
+            local c: ~Cat = flag
+            local d: ~Cat = word
+            local e: ~Cat = nil
+            local g: ~Cat = Cat("a")
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 8);
+}
+
 TEST_SUITE_END();
