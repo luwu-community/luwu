@@ -1700,6 +1700,8 @@ void DataFlowGraphBuilder::visitMatchArmValues(const AstArray<AstMatchArm>& arms
     {
         scopeStack.pop_back();
         join(currentScope(), branch->thenScope, branch->restScope, &outerDefs);
+        branch->thenScope->props = DfgScope::Props{nullptr};
+        branch->restScope->props = DfgScope::Props{nullptr};
     }
 }
 
