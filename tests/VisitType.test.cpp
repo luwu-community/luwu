@@ -229,6 +229,43 @@ TEST_CASE_FIXTURE(Fixture, "visitOnce")
     }
 }
 
+struct CountingVisitor : IterativeTypeVisitor
+{
+    size_t visited = 0;
+
+    CountingVisitor()
+        : IterativeTypeVisitor("CountingVisitor", /*skipBoundTypes*/ true)
+    {
+        ignoresCycles = true;
+    }
+
+    bool visit(TypeId) override
+    {
+        visited++;
+        return true;
+    }
+};
+
+// Each table holds the one before it and a table they all share. The shared table holds the outermost one to make a
+// cycle. Walking the ancestors of every repeated type would take minutes at this depth.
+TEST_CASE_FIXTURE(Fixture, "a_deep_type_is_walked_in_linear_time_when_cycles_are_ignored")
+{
+    constexpr size_t kDepth = 200000;
+
+    TypeId shared = arena.addType(TableType{TableState::Sealed, TypeLevel{}});
+    TypeId outermost = shared;
+
+    for (size_t i = 0; i < kDepth; i++)
+        outermost = arena.addType(TableType{TableType::Props{{"next", outermost}, {"shared", shared}}, std::nullopt, TypeLevel{}, TableState::Sealed});
+
+    getMutable<TableType>(shared)->props["back"] = outermost;
+
+    CountingVisitor vis;
+    vis.run(outermost);
+
+    CHECK(kDepth + 1 == vis.visited);
+}
+
 // visitOnce
 // RecursionLimiter (and note that it doesn't trip for the iterative variation)
 

@@ -1148,6 +1148,7 @@ struct ContainsGenerics : public IterativeTypeVisitor
         : IterativeTypeVisitor("ContainsGenerics", /* skipBoundTypes */ true)
         , generics{generics}
     {
+        ignoresCycles = true;
     }
 
     bool found = false;
