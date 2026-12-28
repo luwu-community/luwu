@@ -73,6 +73,19 @@
 #define LUA_USE_LONGJMP 0
 #endif
 
+// Set to 1 to make `return lua_raise(L)` and the library's `error` return their error to the VM. The VM then throws a C++
+// exception only to get past a C function that called into the VM. Set to 0, lua_raise throws like lua_error.
+#ifndef LUA_USE_RAISE_BY_RETURN
+#define LUA_USE_RAISE_BY_RETURN 0
+#endif
+
+// Warns when the caller drops the function's result
+#if defined(__GNUC__)
+#define LUA_NODISCARD __attribute__((warn_unused_result))
+#else
+#define LUA_NODISCARD
+#endif
+
 // LUA_IDSIZE gives the maximum size for the description of the source
 #ifndef LUA_IDSIZE
 #define LUA_IDSIZE 256
