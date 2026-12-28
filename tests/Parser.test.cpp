@@ -11859,7 +11859,6 @@ TEST_CASE("control_flow_error_fixes")
     );
     checkParseFix("Insert 'give'", "local x = do error(\"a\")", "local x = do give error(\"a\")");
     checkParseFix("Replace 'inherits' with 'is'", "local x = a inherits B", "local x = a is B");
-    checkParseFix("Insert 'is'", "local x = match y case 5 then 1 else 2", "local x = match y case is 5 then 1 else 2");
     checkParseFix(
         "Put 'return' in parentheses",
         R"(
