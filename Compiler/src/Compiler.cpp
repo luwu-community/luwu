@@ -8,6 +8,7 @@
 #include "Luau/IntegerBuiltins.h"
 #include "Luau/Common.h"
 #include "Luau/Parser.h"
+#include "Luau/PrettyPrinter.h"
 #include "Luau/InsertionOrderedMap.h"
 #include "Luau/StringUtils.h"
 #include "Luau/TagIdentity.h"
@@ -4990,6 +4991,10 @@ struct Compiler
         if (!method || !importable || !isStringLibraryFunction(method->index))
             return nullptr;
 
+        // Luwu Traits (rfcs/classes/traits.md): `s:Trait:sub()` calls the trait's function, never the string library's
+        if (method->qualifiedTrait)
+            return nullptr;
+
         if (AstExprCall** cached = stringMethodCalls.find(expr))
             return *cached;
 
@@ -5012,7 +5017,7 @@ struct Compiler
         AstExprCall* call =
             synthesizedNodes.alloc<AstExprCall>(expr->location, function, callArgs, /* self= */ false, noTypeArguments, expr->argLocation);
 
-        analyzeBuiltins(builtins, globals, variables, options, call, names);
+        analyzeBuiltins(builtins, globals, variables, options, moduleIndex, call, names);
         stringMethodCalls[expr] = call;
         return call;
     }
@@ -5047,8 +5052,17 @@ struct Compiler
     // Luwu String Extensions (rfcs/string-extensions.md): `s:name(...)` where `name` is a string builtin, as that builtin's
     // fastcall with the method call as its fallback. The builtin takes only a string receiver, so a table or userdata with
     // its own `name` reaches the NAMECALL and runs that. The fastcall reads its operands from the registers it names, since
-    // the receiver isn't in the call's first argument register until NAMECALL has run.
-    void compileStringMethodFastcall(AstExprCall* expr, uint8_t target, uint8_t targetCount, bool targetTop, bool multRet, uint8_t regs, int bfid)
+    // the receiver isn't in the call's first argument register until NAMECALL has run. A `tailCall` falls back to a TAILCALL.
+    void compileStringMethodFastcall(
+        AstExprCall* expr,
+        uint8_t target,
+        uint8_t targetCount,
+        bool targetTop,
+        bool multRet,
+        bool tailCall,
+        uint8_t regs,
+        int bfid
+    )
     {
         AstExprIndexName* method = expr->func->as<AstExprIndexName>();
         LUAU_ASSERT(method && expr->args.size <= 2);
@@ -5089,6 +5103,9 @@ struct Compiler
         if (bytecode.needsDebugRemarks())
             bytecode.addDebugRemark("builtin string.%s/%d", method->index.value, int(operandCount));
 
+        if (tailCall)
+            closeLocals(0);
+
         size_t fastcallLabel = bytecode.emitLabel();
         emitFastcallN(opc, bfid, operands);
 
@@ -5108,6 +5125,15 @@ struct Compiler
         size_t callLabel = bytecode.emitLabel();
         if (!bytecode.patchSkipC(fastcallLabel, callLabel))
             CompileError::raise(expr->func->location, "Exceeded jump distance limit; simplify the code to compile");
+
+        if (tailCall)
+        {
+            // A fastcall that succeeds skips the TAILCALL and returns its results
+            bytecode.emitABC(LOP_TAILCALL, regs, uint8_t(operandCount + 1), 0);
+            bytecode.emitABC(LOP_RETURN, regs, 0, 0);
+            tailCallEmitted = true;
+            return;
+        }
 
         bytecode.emitABC(LOP_CALL, regs, uint8_t(operandCount + 1), multRet ? 0 : uint8_t(targetCount + 1));
 
@@ -5221,8 +5247,17 @@ struct Compiler
     // `x:name(...)` as the fastcall of the builtin `bfid`, with the method call as its fallback. The builtin runs only for
     // the receivers it was made for, so anything else reaches the NAMECALL and runs its own `name`. The fastcall reads its
     // operands from the registers it names, since the receiver isn't in the call's first argument register until NAMECALL
-    // has run.
-    void compileMethodFastcall(AstExprCall* expr, uint8_t target, uint8_t targetCount, bool targetTop, bool multRet, uint8_t regs, int bfid)
+    // has run. A `tailCall` falls back to a TAILCALL.
+    void compileMethodFastcall(
+        AstExprCall* expr,
+        uint8_t target,
+        uint8_t targetCount,
+        bool targetTop,
+        bool multRet,
+        bool tailCall,
+        uint8_t regs,
+        int bfid
+    )
     {
         AstExprIndexName* method = expr->func->as<AstExprIndexName>();
         LUAU_ASSERT(method && expr->args.size <= 2);
@@ -5263,6 +5298,9 @@ struct Compiler
         if (bytecode.needsDebugRemarks())
             bytecode.addDebugRemark("builtin method %s/%d", method->index.value, int(operandCount));
 
+        if (tailCall)
+            closeLocals(0);
+
         size_t fastcallLabel = bytecode.emitLabel();
         emitFastcallN(opc, bfid, operands);
 
@@ -5282,6 +5320,15 @@ struct Compiler
         size_t callLabel = bytecode.emitLabel();
         if (!bytecode.patchSkipC(fastcallLabel, callLabel))
             CompileError::raise(expr->func->location, "Exceeded jump distance limit; simplify the code to compile");
+
+        if (tailCall)
+        {
+            // A fastcall that succeeds skips the TAILCALL and returns its results
+            bytecode.emitABC(LOP_TAILCALL, regs, uint8_t(operandCount + 1), 0);
+            bytecode.emitABC(LOP_RETURN, regs, 0, 0);
+            tailCallEmitted = true;
+            return;
+        }
 
         bytecode.emitABC(LOP_CALL, regs, uint8_t(operandCount + 1), multRet ? 0 : uint8_t(targetCount + 1));
 
@@ -5486,16 +5533,16 @@ struct Compiler
             bool argsFit = expr->args.size <= 2 && (expr->args.size == 0 || !isExprMultRet(expr->args.data[expr->args.size - 1]));
 
             if (int methodBfid = stringMethodBuiltin(expr); methodBfid >= 0 && argsFit)
-                return compileStringMethodFastcall(expr, target, targetCount, targetTop, multRet, regs, methodBfid);
+                return compileStringMethodFastcall(expr, target, targetCount, targetTop, multRet, tailCall, regs, methodBfid);
         }
 
         // Luwu collections: a method call that may be on a `Vec` or `VecDeque` tries its builtin first
         if (options.optimizationLevel >= 1 && expr->self)
         {
             if (int methodBfid = collectionMethodBuiltin(expr); methodBfid >= 0)
-                return compileMethodFastcall(expr, target, targetCount, targetTop, multRet, regs, methodBfid);
+                return compileMethodFastcall(expr, target, targetCount, targetTop, multRet, tailCall, regs, methodBfid);
             if (int methodBfid = integerMethodBuiltin(expr); methodBfid >= 0)
-                return compileMethodFastcall(expr, target, targetCount, targetTop, multRet, regs, methodBfid);
+                return compileMethodFastcall(expr, target, targetCount, targetTop, multRet, tailCall && multRet, regs, methodBfid);
         }
 
         // A tail call to a builtin saves no stack frame. An ordinary call tells native code how many results to expect.
@@ -7170,7 +7217,8 @@ struct Compiler
         // otherwise. A trait's object positions are what it expects of the classes implementing it, so they may skip.
         // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the field each
         // parameter fills, for embedders that construct a class from its parameters (lua_getconstructorname)
-        if (decl->primaryConstructor && !decl->isTrait)
+        // Luwu Tags (rfcs/tags.md): a tag's field isn't at an offset
+        if (decl->primaryConstructor && !decl->isTrait && decl->tagKind == AstTagKind::None)
         {
             shape.parameterFields.emplace();
 
@@ -7182,7 +7230,8 @@ struct Compiler
             }
         }
 
-        if (AstClassPositions positions(*decl); !positions.objects.empty())
+        // Luwu Tags (rfcs/tags.md): a tag's field isn't at an offset, and the VM reads its first position
+        if (AstClassPositions positions(*decl); !positions.objects.empty() && decl->tagKind == AstTagKind::None)
         {
             shape.propertyPositions.assign(shape.propertyNames.size(), -1);
 
@@ -7926,18 +7975,319 @@ struct Compiler
         std::vector<size_t>& jumps
     )
     {
+        // Luwu Destructuring (rfcs/destructuring.md): an alternative whose fields have patterns of their own matches when
+        // it does and they all do, unless those are clauses of their own after the pattern
+        bool matchesFields = alternative.fields && !pattern->nestedPatternsAreClauses && hasNestedPatterns(*alternative.fields);
+        if (matchesFields)
+        {
+            std::vector<size_t> failed;
+            compileAlternativeItselfJump(pattern, value, alternative, /* whenMatched= */ false, failed);
+            compileNestedPatternJumps(pattern, value, *alternative.fields, failed);
+
+            if (!whenMatched)
+            {
+                jumps.insert(jumps.end(), failed.begin(), failed.end());
+                return;
+            }
+            jumps.push_back(bytecode.emitLabel());
+            bytecode.emitAD(LOP_JUMP, 0, 0);
+            patchJumps(pattern, failed, bytecode.emitLabel());
+            return;
+        }
+
+        compileAlternativeItselfJump(pattern, value, alternative, whenMatched, jumps);
+    }
+
+    // Luwu Destructuring (rfcs/destructuring.md): does a pattern in `fields`, at any depth, test its field?
+    static bool hasNestedPatterns(const AstDestructurePattern& fields)
+    {
+        if (fields.test)
+            return true;
+        for (const AstDestructureField& field : fields.fields)
+        {
+            if (hasNestedPatterns(field.target))
+                return true;
+        }
+        return false;
+    }
+
+    // Luwu Destructuring (rfcs/destructuring.md): jumps added to `failed` that are taken when a pattern nested in `fields`
+    // doesn't match the field it's in. Each field is read from `value` into a register first.
+    void compileNestedPatternJumps(AstExprMatchPattern* pattern, uint8_t value, const AstDestructurePattern& fields, std::vector<size_t>& failed)
+    {
+        for (size_t i = 0; i < fields.fields.size; ++i)
+        {
+            const AstDestructureField& field = fields.fields.data[i];
+            if (!hasNestedPatterns(field.target))
+                continue;
+
+            RegScope rs(this);
+            uint8_t fieldValue = allocReg(pattern, 1u);
+            compilePatternFieldRead(pattern, value, fields, i, fieldValue);
+
+            if (field.target.test)
+                compilePatternJumpsOn(field.target.test, fieldValue, failed, /* whenMatched= */ false);
+            compileNestedPatternJumps(pattern, fieldValue, field.target, failed);
+        }
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the registers of the names bound by a pattern with
+    // several alternatives (AstExprMatchPattern::bound). Name `i` is in register `firstReg + i`.
+    struct BoundNames
+    {
+        const AstArray<AstLocal*>& locals;
+        uint8_t firstReg;
+
+        std::optional<uint8_t> regOf(AstLocal* local) const
+        {
+            for (size_t i = 0; i < locals.size; ++i)
+            {
+                if (locals.data[i] == local)
+                    return uint8_t(firstReg + i);
+            }
+            return std::nullopt;
+        }
+    };
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): sets `binds[i]` for each of `names` that `alternative`
+    // binds, at any depth
+    static void markBoundNames(const AstPatternAlternative& alternative, const BoundNames& names, std::vector<bool>& binds)
+    {
+        if (alternative.rest)
+        {
+            if (std::optional<uint8_t> reg = names.regOf(alternative.rest))
+                binds[*reg - names.firstReg] = true;
+        }
+        if (alternative.fields)
+            markBoundNames(*alternative.fields, names, binds);
+    }
+
+    static void markBoundNames(const AstDestructurePattern& fields, const BoundNames& names, std::vector<bool>& binds)
+    {
+        for (const AstDestructureField& field : fields.fields)
+        {
+            const AstDestructurePattern& target = field.target;
+            if (std::optional<uint8_t> reg = names.regOf(target.local))
+                binds[*reg - names.firstReg] = true;
+            markBoundNames(target, names, binds);
+            if (!target.test)
+                continue;
+            for (const AstPatternAlternative& alternative : target.test->alternatives)
+                markBoundNames(alternative, names, binds);
+        }
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern whose alternatives bind (`Cat {name} |
+    // Dog {name}`). The jumps taken when it doesn't match are added to `failed`. Each alternative reads a field into
+    // the register of its name before testing it. A match then reads every field once. The caller has a register scope
+    // open for the names, and pops the locals.
+    void compileBoundAlternatives(AstExprMatchPattern* pattern, std::vector<size_t>& failed)
+    {
+        uint32_t allocpc = bytecode.getDebugPC();
+        BoundNames names{pattern->bound, allocReg(pattern, unsigned(pattern->bound.size))};
+        {
+            RegScope rs(this);
+            uint8_t value = compilePatternValue(pattern, rs);
+            compileBoundPattern(pattern, value, names, failed);
+        }
+
+        for (AstLocal* local : pattern->bound)
+            pushLocal(local, *names.regOf(local), allocpc);
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): compileBoundAlternatives for `pattern` itself or a
+    // pattern nested in its fields, on the value in register `value`
+    void compileBoundPattern(AstExprMatchPattern* pattern, uint8_t value, const BoundNames& names, std::vector<size_t>& failed)
+    {
+        std::vector<bool> boundByAny(names.locals.size);
+        for (const AstPatternAlternative& alternative : pattern->alternatives)
+            markBoundNames(alternative, names, boundByAny);
+
+        bool bindsNames = std::find(boundByAny.begin(), boundByAny.end(), true) != boundByAny.end();
+        if (!bindsNames)
+        {
+            compilePatternJumpsOn(pattern, value, failed, /* whenMatched= */ false);
+            return;
+        }
+
+        std::vector<size_t> matched;
+        for (size_t i = 0; i < pattern->alternatives.size; ++i)
+        {
+            const AstPatternAlternative& alternative = pattern->alternatives.data[i];
+            bool last = i + 1 == pattern->alternatives.size;
+            std::vector<size_t> next;
+            compileAlternativeItselfJump(pattern, value, alternative, /* whenMatched= */ false, next);
+            if (alternative.fields)
+                compileBoundFields(pattern, value, *alternative.fields, names, next);
+            if (alternative.rest)
+                compileBoundRest(pattern, value, alternative, names);
+
+            // the names that only other alternatives bind
+            std::vector<bool> binds(names.locals.size);
+            markBoundNames(alternative, names, binds);
+            for (size_t name = 0; name < binds.size(); ++name)
+            {
+                if (boundByAny[name] && !binds[name])
+                    bytecode.emitABC(LOP_LOADNIL, uint8_t(names.firstReg + name), 0, 0);
+            }
+
+            if (last)
+            {
+                failed.insert(failed.end(), next.begin(), next.end());
+                break;
+            }
+            matched.push_back(bytecode.emitLabel());
+            bytecode.emitAD(LOP_JUMP, 0, 0);
+            patchJumps(pattern, next, bytecode.emitLabel());
+        }
+        patchJumps(pattern, matched, bytecode.emitLabel());
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): reads each of `fields` from `value` once, into the
+    // register of the name it binds, then tests it
+    void compileBoundFields(
+        AstExprMatchPattern* pattern,
+        uint8_t value,
+        const AstDestructurePattern& fields,
+        const BoundNames& names,
+        std::vector<size_t>& failed
+    )
+    {
+        for (size_t i = 0; i < fields.fields.size; ++i)
+        {
+            RegScope rs(this);
+            const AstDestructurePattern& target = fields.fields.data[i].target;
+            std::optional<uint8_t> name = names.regOf(target.local);
+            uint8_t fieldValue = name ? *name : allocReg(pattern, 1u);
+            compilePatternFieldRead(pattern, value, fields, i, fieldValue);
+
+            if (target.test)
+                compileBoundPattern(target.test, fieldValue, names, failed);
+            compileBoundFields(pattern, fieldValue, target, names, failed);
+        }
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `.. as rest` in a bundle pattern means
+    // `bundle.sub(value, count + 1)`
+    void compileBoundRest(AstExprMatchPattern* pattern, uint8_t value, const AstPatternAlternative& alternative, const BoundNames& names)
+    {
+        RegScope rs(this);
+        AstExprConstantNumber after(alternative.location, double(alternative.fields->fields.size + 1));
+        uint8_t values = compileLibraryCall(this->names.getOrAdd("bundle"), this->names.getOrAdd("sub"), value, &after, pattern, rs);
+        bytecode.emitABC(LOP_MOVE, *names.regOf(alternative.rest), values, 0);
+    }
+
+    // Luwu Destructuring (rfcs/destructuring.md): field `i` of `fields`, read from `value` into `target` the way the
+    // pattern binds it: by name, by position, by index or by a written key
+    // Luwu Destructuring (rfcs/destructuring.md): the most elements a pattern can test. LOP_GETPOSITIONAL
+    // and LOP_GETTABLEN name the position in a one-byte operand. Luwu Tags (rfcs/tags.md): the last
+    // operand value of LOP_GETPOSITIONAL is `.0` (LBC_POSITION_ZERO).
+    static constexpr int kMaxPatternElements = 255;
+
+    void compilePatternFieldRead(AstExprMatchPattern* pattern, uint8_t value, const AstDestructurePattern& fields, size_t i, uint8_t target)
+    {
+        const AstDestructureField& field = fields.fields.data[i];
+
+        double position = double(i + 1);
+        AstExprConstantNumber* written = field.keyExpr ? field.keyExpr->as<AstExprConstantNumber>() : nullptr;
+        // `["max hp"] as hp` reads the key the way a name does
+        AstExprConstantString* writtenName = field.keyExpr ? field.keyExpr->as<AstExprConstantString>() : nullptr;
+        if (written && field.keyIsPosition)
+            position = written->value;
+
+        if ((fields.positional || field.keyIsPosition || fields.array) && position > kMaxPatternElements)
+            CompileError::raise(
+                field.keyLocation,
+                "A pattern can test at most %d elements; read element %d with '[%d]' instead",
+                kMaxPatternElements,
+                int(position),
+                int(position)
+            );
+
+        if (fields.positional || field.keyIsPosition)
+        {
+            bytecode.emitABC(LOP_GETPOSITIONAL, target, value, uint8_t(position - 1));
+        }
+        else if (fields.array)
+        {
+            bytecode.emitABC(LOP_GETTABLEN, target, value, uint8_t(position - 1));
+        }
+        else if (field.keyLocal)
+        {
+            RegScope rs(this);
+            uint8_t key = compilePatternLocal(pattern, field.keyLocal, rs);
+            bytecode.emitABC(LOP_GETTABLE, target, value, key);
+        }
+        else if (field.keyExpr && !writtenName)
+        {
+            RegScope rs(this);
+            uint8_t key = compileExprAuto(field.keyExpr, rs);
+            bytecode.emitABC(LOP_GETTABLE, target, value, key);
+        }
+        else
+        {
+            BytecodeBuilder::StringRef name = writtenName ? sref(writtenName->value) : sref(field.key);
+            int32_t cid = bytecode.addConstantString(name);
+            if (cid < 0)
+                CompileError::raise(pattern->location, "Exceeded constant limit; simplify the code to compile");
+            bytecode.emitABC(LOP_GETTABLEKS, target, value, uint8_t(BytecodeBuilder::getStringHash(name)));
+            bytecode.emitAux(cid);
+        }
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a jump added to `jumps` that's taken when `value`
+    // matches `alternative` itself (or with `whenMatched` false, when it doesn't), leaving any patterns in its fields out
+    void compileAlternativeItselfJump(
+        AstExprMatchPattern* pattern,
+        uint8_t value,
+        const AstPatternAlternative& alternative,
+        bool whenMatched,
+        std::vector<size_t>& jumps
+    )
+    {
         RegScope rs(this);
         setDebugLine(alternative.location);
         uint32_t notFlag = whenMatched ? 0 : 0x80000000;
 
+        // Luwu try expressions: a result kept in registers is `Ok` or `Err` by its flag
+        if (std::optional<bool> testsOk = tryResultVariantPattern(pattern, alternative))
+        {
+            AstLocal* result = pattern->subject ? pattern->subject : pattern->value->as<AstExprLocal>()->local;
+            jumps.push_back(bytecode.emitLabel());
+            bytecode.emitAD(*testsOk == whenMatched ? LOP_JUMPIF : LOP_JUMPIFNOT, uint8_t(getLocalReg(result) + kTryResultOkFlag), 0);
+            return;
+        }
+
         switch (alternative.kind)
         {
+        case AstPatternAlternative::Bundle:
+        {
+            compileBundleJump(pattern, value, alternative, whenMatched, jumps);
+            return;
+        }
+
+        // The value is a plain table because objects have a separate type. Reading any key of a table works.
+        case AstPatternAlternative::Table:
+        {
+            jumps.push_back(bytecode.emitLabel());
+            bytecode.emitAD(LOP_JUMPXTYPE, value, 0);
+            bytecode.emitAux(LBC_TYPE_TABLE | notFlag);
+            return;
+        }
+
         case AstPatternAlternative::Class:
         {
             // A name holding a constant (`const LIMIT = 10`) compares like the literal
             if (const Constant* cv = constants.find(alternative.operand); cv && cv->type != Constant::Type_Unknown)
             {
                 compileEqualityJump(value, alternative.operand, whenMatched, rs, jumps);
+                return;
+            }
+
+            // Luwu Integers (rfcs/integers.md): a mode of the `integer` library matches its integers, which `typeof` names
+            if (std::optional<IntegerMode> mode = integerModeNamedBy(alternative.operand))
+            {
+                compileTypeofJump(pattern, value, integerModeSuffix(*mode), alternative.location, notFlag, rs, jumps);
                 return;
             }
 
@@ -7970,7 +8320,8 @@ struct Compiler
 
         case AstPatternAlternative::Tag:
         {
-            if (std::optional<uint8_t> type = jumpxTypeFor(alternative.tag))
+            std::optional<uint8_t> type = alternative.tagIsTypeof ? std::nullopt : jumpxTypeFor(alternative.tag);
+            if (type)
             {
                 jumps.push_back(bytecode.emitLabel());
                 bytecode.emitAD(LOP_JUMPXTYPE, value, 0);
@@ -7978,7 +8329,13 @@ struct Compiler
                 return;
             }
 
-            // `class` and `trait`: the name `type()` gives
+            // `class` and `trait`: the name `type()` gives (or `typeof()`, for a builtin class)
+            if (alternative.tagIsTypeof)
+            {
+                compileTypeofJump(pattern, value, alternative.tag.value, alternative.location, notFlag, rs, jumps);
+                return;
+            }
+
             uint8_t name = compileLibraryCall(names.getOrAdd("type"), std::nullopt, value, nullptr, pattern, rs);
             int32_t cid = bytecode.addConstantString(sref(alternative.tag));
             if (cid < 0)
@@ -8007,6 +8364,28 @@ struct Compiler
             return;
         }
         }
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a jump taken when `typeof(value)` is `name` (or isn't,
+    // with `notFlag`)
+    void compileTypeofJump(
+        AstExprMatchPattern* pattern,
+        uint8_t value,
+        const char* name,
+        const Location& location,
+        uint32_t notFlag,
+        RegScope& rs,
+        std::vector<size_t>& jumps
+    )
+    {
+        uint8_t result = compileLibraryCall(names.getOrAdd("typeof"), std::nullopt, value, nullptr, pattern, rs);
+        int32_t cid = bytecode.addConstantString(sref(names.getOrAdd(name)));
+        if (cid < 0)
+            CompileError::raise(location, "Exceeded constant limit; simplify the code to compile");
+
+        jumps.push_back(bytecode.emitLabel());
+        bytecode.emitAD(LOP_JUMPXEQKS, result, 0);
+        bytecode.emitAux(uint32_t(cid) | notFlag);
     }
 
     // Luwu: the JUMPXEQK* that compares a register with the constant `operand` folds to, and its aux constant
@@ -8039,6 +8418,57 @@ struct Compiler
         if (cid < 0)
             CompileError::raise(operand->location, "Exceeded constant limit; simplify the code to compile");
         return {opc, cid};
+    }
+
+    // Luwu bundles: `.(a, b)` is `typeof(value) == "bundle" and #value == 2` (`>= 2` with `..`)
+    void compileBundleJump(
+        AstExprMatchPattern* pattern,
+        uint8_t value,
+        const AstPatternAlternative& alternative,
+        bool whenMatched,
+        std::vector<size_t>& jumps
+    )
+    {
+        RegScope rs(this);
+        std::vector<size_t> failed;
+
+        uint8_t name = compileLibraryCall(names.getOrAdd("typeof"), std::nullopt, value, nullptr, pattern, rs);
+        int32_t bundleName = bytecode.addConstantString(sref(names.getOrAdd("bundle")));
+        size_t count = alternative.fields ? alternative.fields->fields.size : 0;
+        int32_t countConstant = bytecode.addConstantNumber(double(count));
+        if (bundleName < 0 || countConstant < 0)
+            CompileError::raise(pattern->location, "Exceeded constant limit; simplify the code to compile");
+
+        failed.push_back(bytecode.emitLabel());
+        bytecode.emitAD(LOP_JUMPXEQKS, name, 0);
+        bytecode.emitAux(uint32_t(bundleName) | 0x80000000);
+
+        uint8_t size = allocReg(pattern, 1u);
+        bytecode.emitABC(LOP_LENGTH, size, value, 0);
+        if (alternative.openEnded)
+        {
+            // fewer values than the elements written
+            uint8_t least = allocReg(pattern, 1u);
+            emitLoadK(least, countConstant);
+            failed.push_back(bytecode.emitLabel());
+            bytecode.emitAD(LOP_JUMPIFLT, size, 0);
+            bytecode.emitAux(least);
+        }
+        else
+        {
+            failed.push_back(bytecode.emitLabel());
+            bytecode.emitAD(LOP_JUMPXEQKN, size, 0);
+            bytecode.emitAux(uint32_t(countConstant) | 0x80000000);
+        }
+
+        if (!whenMatched)
+        {
+            jumps.insert(jumps.end(), failed.begin(), failed.end());
+            return;
+        }
+        jumps.push_back(bytecode.emitLabel());
+        bytecode.emitAD(LOP_JUMP, 0, 0);
+        patchJumps(pattern, failed, bytecode.emitLabel());
     }
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether a JUMPXEQK* can compare a register with
@@ -8249,10 +8679,45 @@ struct Compiler
         return le->local;
     }
 
+    // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): the check in `type(x) == "string" or return` (or `break`, `continue`)
+    // written as a statement, a declaration's value or an assignment's value, which only completes when the check passes
+    static AstExpr* orLeaveCheck(AstStat* stat)
+    {
+        if (AstStatExpr* statExpr = stat->as<AstStatExpr>())
+        {
+            AstExprBinary* orLeave = asOrLeave(statExpr->expr);
+            return orLeave ? orLeave->left : nullptr;
+        }
+
+        const AstArray<AstExpr*>* values = nullptr;
+        if (AstStatLocal* local = stat->as<AstStatLocal>())
+            values = &local->values;
+        else if (AstStatAssign* assign = stat->as<AstStatAssign>())
+            values = &assign->values;
+
+        for (size_t i = 0; values && i < values->size; ++i)
+        {
+            if (AstExprBinary* orLeave = asOrLeave(values->data[i]))
+                return orLeave->left;
+        }
+
+        return nullptr;
+    }
+
     // `assert(type(x) == "string")` as a statement proves `x` for the rest of the block. Only the builtin `assert`
-    // counts: a module that reassigns the global gets no builtin id for it.
+    // counts: a module that reassigns the global gets no builtin id for it. `type(x) == "string" or return` proves the
+    // same (see orLeaveCheck).
     AstLocal* matchAssertStringProof(AstStat* stat, const AstArray<AstStat*>& body, size_t index)
     {
+        if (AstExpr* check = orLeaveCheck(stat))
+        {
+            AstLocal* local = matchTypeStringCheck(check);
+            if (!local || bodyWritesLocal(body, index, local))
+                return nullptr;
+
+            return local;
+        }
+
         AstStatExpr* statExpr = stat->as<AstStatExpr>();
         AstExprCall* call = statExpr ? statExpr->expr->as<AstExprCall>() : nullptr;
         const int* bfid = call ? builtins.find(call) : nullptr;
@@ -8649,6 +9114,9 @@ struct Compiler
     // the builtin `type`, or null
     AstExpr* integerTestedValue(AstExpr* expr)
     {
+        if (AstExprMatchPattern* pattern = expr->as<AstExprMatchPattern>())
+            return integerPatternValue(pattern);
+
         AstExprBinary* compare = expr->as<AstExprBinary>();
         if (!compare || compare->op != AstExprBinary::CompareEq)
             return nullptr;
@@ -8669,6 +9137,24 @@ struct Compiler
             return nullptr;
 
         return call->args.data[0];
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the value `value is integer` or `value is integer.u8`
+    // checks is an integer. Every alternative must be one of these, and the pattern must bind nothing.
+    AstExpr* integerPatternValue(AstExprMatchPattern* pattern)
+    {
+        if (pattern->negated || pattern->implements || !pattern->value || pattern->subject || pattern->alternatives.size == 0)
+            return nullptr;
+
+        for (const AstPatternAlternative& alternative : pattern->alternatives)
+        {
+            bool tag = alternative.kind == AstPatternAlternative::Tag && !alternative.tagIsTypeof && alternative.tag == "integer";
+            bool mode = alternative.kind == AstPatternAlternative::Class && integerModeNamedBy(alternative.operand);
+            if (alternative.fields || (!tag && !mode))
+                return nullptr;
+        }
+
+        return pattern->value;
     }
 
     // Luwu Integers (rfcs/integers.md): the local `expr` proves holds an integer (integerTestedValue) when it's a local of
@@ -9557,6 +10043,13 @@ struct Compiler
         }
     }
 
+    // Luwu try expressions: an arm after a `try`, and the subject that holds the result it matches
+    struct TriedArm
+    {
+        const AstMatchSubject& subject;
+        const AstMatchArm& arm;
+    };
+
     void compileExprIfElseAndOr(bool and_, uint8_t creg, AstExpr* other, uint8_t target)
     {
         int32_t cid = getConstantIndex(other);
@@ -9581,16 +10074,43 @@ struct Compiler
     // A plain `class.isinstance(c, C)` clause proves `c` for the clauses after it and for `branch`, as the condition
     // of an ordinary `if` proves it for its body (matchIsinstanceProvenLocal), unless one of them writes `c`. The
     // proofs go to `proofs`, and the caller puts the previous entries back after compiling the branch.
+    //
+    // Luwu try expressions: `triedArm` is set for the clauses of an arm after a `try`
     void compileIfClauses(
         const AstArray<AstIfClause>& clauses,
         std::vector<size_t>& elseJumps,
         AstNode* branch = nullptr,
-        std::vector<AssertProof>* proofs = nullptr
+        std::vector<AssertProof>* proofs = nullptr,
+        const TriedArm* triedArm = nullptr
     )
     {
         for (size_t i = 0; i < clauses.size; ++i)
         {
             const AstIfClause& clause = clauses.data[i];
+            if (triedArm && i == triedArm->arm.headClauses)
+                compileTakesError(*triedArm, elseJumps);
+
+            // Luwu try expressions: a result kept in registers (tryResultLocals) is an `Ok` or an `Err`, which are truthy,
+            // so its binding always passes
+            AstExprTry* tryResult = clause.declaration && tryResultLocals.contains(clause.local) ? clause.expr->as<AstExprTry>() : nullptr;
+            if (tryResult)
+            {
+                compileStatLocalTryInRegisters(clause.declaration, tryResult);
+                continue;
+            }
+
+            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the clauses after a pattern whose
+            // alternatives bind declare the names that the pattern has read. A result kept in registers has no fields
+            // to read again: its names are read by their clauses.
+            AstExprMatchPattern* pattern = clause.local ? nullptr : clause.expr->as<AstExprMatchPattern>();
+            bool readsNames = pattern && pattern->bound.size > 0 && !tryResultLocals.contains(pattern->subject);
+            if (readsNames)
+            {
+                LUAU_ASSERT(i + pattern->bound.size < clauses.size);
+                compileBoundAlternatives(pattern, elseJumps);
+                i += pattern->bound.size;
+                continue;
+            }
 
             if (clause.local)
             {
@@ -9613,6 +10133,109 @@ struct Compiler
                 if (proofs)
                     noteChainIsinstanceProof(clauses, i, branch, *proofs);
             }
+        }
+
+        if (triedArm && clauses.size == triedArm->arm.headClauses)
+            compileTakesError(*triedArm, elseJumps);
+    }
+
+
+    // Luwu try expressions: copies the `Err` of a failed result into `target`. In registers, the caller has checked that the
+    // result is an error.
+    void compileResultErr(AstLocal* result, uint8_t target)
+    {
+        int reg = getLocalReg(result);
+        LUAU_ASSERT(reg >= 0);
+        bytecode.emitABC(LOP_MOVE, target, uint8_t(tryResultLocals.contains(result) ? reg + 1 : reg), 0);
+    }
+
+    // Luwu try expressions: what an arm tests for as one line of source, such as `catch err is string`
+    std::string armText(const AstMatchArm& arm)
+    {
+        if (!arm.pattern())
+        {
+            std::string keyword = arm.kind == AstMatchArm::Catch ? "catch" : "case";
+            return arm.binding ? keyword + " " + arm.binding->name.value : keyword;
+        }
+
+        std::string text;
+        for (char c : toStringCaseHead(arm))
+        {
+            bool space = c == ' ' || c == '\n' || c == '\r' || c == '\t';
+            if (!space)
+                text += c;
+            else if (!text.empty() && text.back() != ' ')
+                text += ' ';
+        }
+        return text;
+    }
+
+    // Luwu try expressions: once the pattern of an arm has matched, jumps to `elseJumps` when the result is an error that the
+    // arm leaves alone (AstMatchArm::errors), before any `when` of the arm runs
+    void compileTakesError(const TriedArm& tried, std::vector<size_t>& elseJumps)
+    {
+        if (tried.arm.errors == AstMatchArm::NoErrors)
+            return;
+
+        RegScope rs(this);
+        AstLocal* result = tried.subject.local;
+        setDebugLine(tried.arm.keywordLocation);
+
+        // a `catch` has tested for an `Err` already
+        std::optional<size_t> okJump;
+        if (tryResultLocals.contains(result) && tried.arm.kind != AstMatchArm::Catch)
+        {
+            okJump = bytecode.emitLabel();
+            bytecode.emitAD(LOP_JUMPIF, uint8_t(getLocalReg(result) + kTryResultOkFlag), 0);
+        }
+
+        // the result, then the arm's text for the traceback of a skipped bug
+        uint8_t takes = allocReg(tried.subject.tried, 2u);
+        compileResultErr(result, takes);
+        AstName text = names.getOrAdd(armText(tried.arm).c_str());
+        int32_t cid = bytecode.addConstantString(sref(text));
+        if (cid < 0)
+            CompileError::raise(tried.arm.keywordLocation, "Exceeded constant limit; simplify the code to compile");
+        emitLoadK(uint8_t(takes + 1), cid);
+        bool tested = tried.arm.errors == AstMatchArm::TestedFailures;
+        bytecode.emitABC(LOP_WRAPRESULT, takes, tested ? LBC_WRAPRESULT_TAKETESTED : LBC_WRAPRESULT_TAKEFAILURE, 0);
+        elseJumps.push_back(bytecode.emitLabel());
+        bytecode.emitAD(LOP_JUMPIFNOT, takes, 0);
+
+        if (okJump)
+            patchJump(tried.subject.tried, *okJump, bytecode.emitLabel());
+    }
+
+    // Luwu try expressions: raises the error again after the arms of a `try`. With `okTaken`, some arm takes every `Ok` and
+    // only an error gets here. Otherwise an `Ok` jumps to `endJumps`.
+    void compileRaiseUntaken(const AstMatchSubject& subject, bool okTaken, std::vector<size_t>& endJumps)
+    {
+        RegScope rs(this);
+        setDebugLine(subject.tried);
+
+        bool inRegisters = tryResultLocals.contains(subject.local);
+        if (inRegisters && !okTaken)
+        {
+            endJumps.push_back(bytecode.emitLabel());
+            bytecode.emitAD(LOP_JUMPIF, uint8_t(getLocalReg(subject.local) + kTryResultOkFlag), 0);
+        }
+
+        // `Err.raise` and the `Err`
+        uint8_t raise = allocReg(subject.tried, 2u);
+        compileResultErr(subject.local, raise);
+        bytecode.emitABC(LOP_WRAPRESULT, raise, LBC_WRAPRESULT_RERAISE, 0);
+        if (!inRegisters && !okTaken)
+        {
+            endJumps.push_back(bytecode.emitLabel());
+            bytecode.emitAD(LOP_JUMPIFNOT, raise, 0);
+        }
+        bytecode.emitABC(LOP_CALL, raise, 2, 1);
+
+        // the call never returns, but a function's code has to end in a RETURN
+        if (okTaken)
+        {
+            closeLocals(0);
+            bytecode.emitABC(LOP_RETURN, raise, 1, 0);
         }
     }
 
@@ -9665,7 +10288,8 @@ struct Compiler
         AstNode* branch,
         bool loopHeader,
         bool closeAfter,
-        CompileBranch&& compileBranch
+        CompileBranch&& compileBranch,
+        const TriedArm* triedArm = nullptr
     )
     {
         size_t oldLocals = localStack.size();
@@ -9674,7 +10298,7 @@ struct Compiler
         std::vector<AssertProof> proofs;
         if (loopHeader)
             loops.back().compilingHeader = true;
-        compileIfClauses(clauses, elseJumps, branch, &proofs);
+        compileIfClauses(clauses, elseJumps, branch, &proofs, triedArm);
         if (loopHeader)
             loops.back().compilingHeader = false;
 
@@ -9730,7 +10354,13 @@ struct Compiler
     // arm; a passing one runs `compileBranch` and jumps to the end of the `match` (into `endJumps`) unless the arm's block
     // always leaves. A statement arm with a plain `class.isinstance` test proves the class in its block, as an `if` does.
     template<typename CompileBranch>
-    void compileMatchArm(AstNode* match, const AstMatchArm& arm, std::vector<size_t>& endJumps, CompileBranch&& compileBranch)
+    void compileMatchArm(
+        AstNode* match,
+        const AstMatchSubject& subject,
+        const AstMatchArm& arm,
+        std::vector<size_t>& endJumps,
+        CompileBranch&& compileBranch
+    )
     {
         LUAU_ASSERT(arm.condition);
         AstNode* branch = arm.value ? static_cast<AstNode*>(arm.value) : arm.body;
@@ -9740,7 +10370,10 @@ struct Compiler
         int closeReg = -1;
         if (arm.clauses.size != 0)
         {
-            closeReg = compileGuardedBranch(arm.clauses, elseJump, branch, /* loopHeader */ false, /* closeAfter */ !terminates, compileBranch);
+            TriedArm tried{subject, arm};
+            closeReg = compileGuardedBranch(
+                arm.clauses, elseJump, branch, /* loopHeader */ false, /* closeAfter */ !terminates, compileBranch, subject.tried ? &tried : nullptr
+            );
         }
         else
         {
@@ -9799,6 +10432,34 @@ struct Compiler
         compileMatchSubject(expr->subject);
 
         std::vector<size_t> endJumps;
+
+        // Luwu ok operators: an ok subject of `x ? case ...` is the match's value, and only the other values reach the arms
+        if (expr->okPosition)
+        {
+            // a subject the compiler folded to a constant has no register
+            int subjectReg = getLocalReg(expr->subject.local);
+            uint8_t subject = subjectReg >= 0 ? uint8_t(subjectReg) : allocReg(expr, 1u);
+            if (subjectReg < 0)
+            {
+                const Constant* cv = locstants.find(expr->subject.local);
+                if (cv && cv->type != Constant::Type_Unknown)
+                {
+                    compileExprConstant(expr, cv, subject);
+                }
+                else
+                {
+                    AstExprLocal read(expr->subject.value->location, expr->subject.local, /* upvalue= */ true);
+                    compileExprTemp(&read, subject);
+                }
+            }
+
+            size_t notOkLabel = compileOkTestJump(expr, subject, /* jumpWhenOk= */ false);
+            bytecode.emitABC(LOP_MOVE, target, subject, 0);
+            endJumps.push_back(bytecode.emitLabel());
+            bytecode.emitAD(LOP_JUMP, 0, 0);
+            patchJump(expr, notOkLabel, bytecode.emitLabel());
+        }
+
         for (const AstMatchArm& arm : expr->arms)
         {
             auto compileValue = [&]()
@@ -9807,12 +10468,14 @@ struct Compiler
             };
 
             if (arm.condition)
-                compileMatchArm(expr, arm, endJumps, compileValue);
+                compileMatchArm(expr, expr->subject, arm, endJumps, compileValue);
             else
                 compileValue();
         }
 
-        if (!matchesEveryValue(expr->arms))
+        if (expr->subject.tried)
+            compileRaiseUntaken(expr->subject, matchesEveryValue(expr->subject, expr->arms), endJumps);
+        else if (!matchesEveryValue(expr->subject, expr->arms))
             bytecode.emitABC(LOP_LOADNIL, target, 0, 0);
 
         patchJumps(expr, endJumps, bytecode.emitLabel());
@@ -9836,10 +10499,13 @@ struct Compiler
             };
 
             if (arm.condition)
-                compileMatchArm(stat, arm, endJumps, compileBody);
+                compileMatchArm(stat, stat->subject, arm, endJumps, compileBody);
             else
                 compileBody();
         }
+
+        if (stat->subject.tried)
+            compileRaiseUntaken(stat->subject, matchesEveryValue(stat->subject, stat->arms), endJumps);
 
         patchJumps(stat, endJumps, bytecode.emitLabel());
         closeLocals(oldLocals);
@@ -9879,7 +10545,7 @@ struct Compiler
     // `target`, closes the block's captured locals and jumps to the end, the way an inlined function's `return` does
     // (compileInlineReturn). `return`, `break` and `continue` leave through their usual paths: they close upvalues
     // from the local stack, which already holds the block's locals.
-    void compileExprDo(AstExprDo* expr, uint8_t target, bool targetTemp)
+    void compileExprDo(AstExprDo* expr, uint8_t target, bool targetTemp, unsigned bundleSize = 0)
     {
         RegScope rs(this);
 
@@ -9890,7 +10556,7 @@ struct Compiler
             return;
         }
 
-        giveFrames.push_back({target, targetTemp, localStack.size(), {}});
+        giveFrames.push_back({target, targetTemp, localStack.size(), {}, bundleSize});
 
         // The block always ends in a `give`, `return`, `break` or `continue`, so nothing falls through it
         LUAU_ASSERT(alwaysTerminates(expr->body));
@@ -10351,7 +11017,10 @@ struct Compiler
             // block still reads (`x = do ... give x + 1`), so it's never used as scratch before that
             RegScope rs(this);
             GiveFrame& frame = giveFrames.back();
-            compileExpr(stat->value, frame.target, frame.targetTemp);
+            if (frame.bundleSize > 0)
+                compileBundleElements(stat->value->as<AstExprCall>(), frame.target);
+            else
+                compileExpr(stat->value, frame.target, frame.targetTemp);
         }
 
         closeLocals(giveFrames.back().localOffset);
@@ -10416,10 +11085,13 @@ struct Compiler
     // (see LOP_WRAPRESULT), or with `inRegisters` the flag in reg + kTryResultOkFlag.
     void compileTryRange(AstExprTry* expr, uint8_t reg, bool inRegisters)
     {
+
         // The registers after reg are free while expr runs: the VM writes them only once expr has raised, and the flag
         // is written once it hasn't. So expr computes at reg as if it were the top, which spares a call's result a move.
         size_t startLabel = bytecode.emitLabel();
+        tryRangeDepth++;
         compileExprTempTop(expr->expr, reg);
+        tryRangeDepth--;
         size_t endLabel = bytecode.emitLabel();
 
         if (inRegisters)
@@ -10430,7 +11102,9 @@ struct Compiler
             // the traceback of an error that passes this `try` has the handler's line
             setDebugLine(expr);
             bytecode.emitABC(LOP_LOADB, uint8_t(reg + kTryResultOkFlag), 0, 0);
-            bytecode.pushTryRange(uint32_t(startLabel), uint32_t(endLabel), uint32_t(handlerLabel), reg, LBC_TRYRANGE_FAILURESONLY);
+            // arms choose which errors they take, and read the `Err` for it
+            uint8_t flags = expr->hasArms ? LBC_TRYRANGE_NEEDSERR : LBC_TRYRANGE_FAILURESONLY;
+            bytecode.pushTryRange(uint32_t(startLabel), uint32_t(endLabel), uint32_t(handlerLabel), reg, flags);
             return;
         }
 
@@ -10444,9 +11118,8 @@ struct Compiler
 
         size_t doneLabel = bytecode.emitLabel();
         patchJump(expr, jumpLabel, doneLabel);
-        bytecode.pushTryRange(
-            uint32_t(startLabel), uint32_t(endLabel), uint32_t(handlerLabel), reg, LBC_TRYRANGE_NEEDSERR | LBC_TRYRANGE_FAILURESONLY
-        );
+        uint8_t flags = expr->hasArms ? LBC_TRYRANGE_NEEDSERR : LBC_TRYRANGE_NEEDSERR | LBC_TRYRANGE_FAILURESONLY;
+        bytecode.pushTryRange(uint32_t(startLabel), uint32_t(endLabel), uint32_t(handlerLabel), reg, flags);
     }
 
     // Luwu try expressions: `try expr` evaluates expr in fresh registers, so that nothing the range writes is live outside
@@ -10542,6 +11215,17 @@ struct Compiler
         return builtinResultVariant(call->args.data[1]);
     }
 
+    // Luwu try expressions: whether `alternative` of `pattern` is `Ok` or `Err` matched against a result kept in registers,
+    // and if so, whether it's `Ok`
+    std::optional<bool> tryResultVariantPattern(AstExprMatchPattern* pattern, const AstPatternAlternative& alternative)
+    {
+        AstExprLocal* local = pattern->value ? pattern->value->as<AstExprLocal>() : nullptr;
+        AstLocal* result = pattern->subject ? pattern->subject : (local && !local->upvalue ? local->local : nullptr);
+        if (!result || !tryResultLocals.contains(result) || alternative.kind != AstPatternAlternative::Class)
+            return std::nullopt;
+        return builtinResultVariant(alternative.operand);
+    }
+
     // Luwu try expressions: a method call or a variant test that a result kept in registers answers itself
     bool isTryResultCall(AstExprCall* call)
     {
@@ -10624,6 +11308,29 @@ struct Compiler
             bytecode.emitAux(cid);
         };
         compileTryResultRead(expr, field, /* okField= */ expr->index == "value", reg, target, targetTemp, readObject);
+    }
+
+    // Luwu try expressions: how many fields a positional pattern can read from a try result kept in registers: an err's
+    // error, module, line and traceback. An ok has only its value.
+    static constexpr unsigned kTryResultFields = 4;
+
+    // Luwu try expressions: element `position` of a try result kept in registers, read by a positional pattern
+    // (`r is Ok(value)`). The first is an ok's value or an err's error, which share a register, so it needs no check. The
+    // rest are the module, line and traceback of the `Err` object.
+    void compileTryResultPositional(AstExpr* expr, size_t position, uint8_t reg, uint8_t target)
+    {
+        LUAU_ASSERT(position < kTryResultFields);
+        if (position == 0)
+        {
+            bytecode.emitABC(LOP_MOVE, target, reg, 0);
+            return;
+        }
+
+        auto readObject = [&](uint8_t object)
+        {
+            bytecode.emitABC(LOP_GETPOSITIONAL, target, object, uint8_t(position));
+        };
+        compileTryResultRead(expr, int(position), /* okField= */ false, reg, target, /* targetTemp= */ false, readObject);
     }
 
     // Luwu try expressions: reads field `field` (tryResultField) of a try result kept in registers, a field of the ok
@@ -11275,12 +11982,29 @@ struct Compiler
             cv.valueNumber = number->value;
         }
 
+        // Luwu Tags (rfcs/tags.md): `x.0` reads a tag's field, which the VM finds
+        if (expr->positional && cv.type == Constant::Type_Number && cv.valueNumber == 0)
+        {
+            uint8_t rt = compileReceiver(expr->expr, rs);
+            setDebugLine(expr);
+            bytecode.emitABC(LOP_GETPOSITIONAL, target, rt, LBC_POSITION_ZERO);
+            return;
+        }
+
         if (expr->positional)
         {
+            // Luwu collections: an element of a bundle this code built and destructured is already in a register
+            if (tryCompileUnfoldedBundleRead(expr, target))
+                return;
+
             // Luwu Destructuring (rfcs/destructuring.md): the parser writes the position as a constant, and a pattern has
             // fewer elements than a function has registers
-            LUAU_ASSERT(cv.type == Constant::Type_Number && cv.valueNumber >= 1 && cv.valueNumber <= 256);
+            LUAU_ASSERT(cv.type == Constant::Type_Number && cv.valueNumber >= 1 && cv.valueNumber <= 255);
             size_t position = size_t(cv.valueNumber) - 1;
+
+            // Luwu try expressions: an element of a try result kept in registers
+            if (AstExprLocal* local = expr->expr->as<AstExprLocal>(); local && tryResultLocals.contains(local->local))
+                return compileTryResultPositional(expr, position, getLocalReg(local->local), target);
 
             if (std::optional<ProvenPositionalField> proven = provenPositionalField(expr->expr, position))
             {
@@ -11288,7 +12012,7 @@ struct Compiler
                 return;
             }
 
-            uint8_t rt = compileExprAuto(expr->expr, rs);
+            uint8_t rt = compileReceiver(expr->expr, rs);
 
             setDebugLine(expr);
 
@@ -12084,7 +12808,7 @@ struct Compiler
             }
 
             LValue result = {LValue::Kind_Positional};
-            result.reg = compileExprAuto(expr->expr, rs);
+            result.reg = compileReceiver(expr->expr, rs);
             result.number = uint8_t(position);
             result.location = node->location;
 
@@ -12486,6 +13210,24 @@ struct Compiler
         compileStatIf(&guard);
     }
 
+    // Luwu ok operators: `x ? return v` as a statement runs the leave when x isn't ok
+    void compileStatOkLeave(AstExprOkCoalesce* expr)
+    {
+        AstExprDo* leave = asLeave(expr->right);
+        LUAU_ASSERT(leave);
+
+        size_t okLabel = 0;
+        {
+            RegScope rs(this);
+            uint8_t reg = allocReg(expr, 1u);
+            compileExprTemp(expr->left, reg);
+            okLabel = compileOkTestJump(expr, reg, /* jumpWhenOk= */ true);
+        }
+
+        compileStat(leave->body);
+        patchJump(expr, okLabel, bytecode.emitLabel());
+    }
+
     void compileStatWhile(AstStatWhile* stat)
     {
         if (stat->clauses.size != 0)
@@ -12661,8 +13403,8 @@ struct Compiler
             CompileError::raise(stat->location, "Exceeded return count limit; simplify the code to compile");
 
         AstExprCall* tailCallExpr = stat->list.size == 1 ? stat->list.data[0]->as<AstExprCall>() : nullptr;
-        if (FFlag::LuwuNoFenv && FFlag::DebugLuwuProperTailCalls && tailCallExpr && !isConstant(tailCallExpr) &&
-            inlineFrames.empty())
+        if (FFlag::LuwuNoFenv && FFlag::DebugLuwuProperTailCalls && tailCallExpr && !isConstant(tailCallExpr) && !isTryResultCall(tailCallExpr) &&
+            !valueTags.direct.contains(tailCallExpr) && inlineFrames.empty() && tryRangeDepth == 0)
         {
             RegScope rs(this);
 
@@ -12672,13 +13414,18 @@ struct Compiler
             uint8_t targetCount = multRet ? 0 : 1;
             uint8_t target = multRet ? regTop : allocReg(stat, 1u);
 
+            // A return inside the call's arguments (in a do expression or a match arm) compiles a tail call of its own and
+            // sets the flag. Restoring it on the way out keeps that return from answering for this one.
+            bool outerTailCallEmitted = tailCallEmitted;
             tailCallEmitted = false;
             compileExprCall(tailCallExpr, target, targetCount, /* targetTop= */ true, multRet, /* tailCall= */ true);
+            bool emitted = tailCallEmitted;
+            tailCallEmitted = outerTailCallEmitted;
 
-            if (multRet || tailCallEmitted)
+            if (multRet || emitted)
                 hasMultiRet = true;
 
-            if (!tailCallEmitted)
+            if (!emitted)
             {
                 closeLocals(0);
                 bytecode.emitABC(LOP_RETURN, target, multRet ? 0 : 2, 0);
@@ -12756,6 +13503,140 @@ struct Compiler
         return true;
     }
 
+    // Luwu bundles: the most values an unfolded bundle keeps in registers
+    static constexpr unsigned kMaxUnfoldedBundleValues = 12;
+
+    // Luwu bundles: whether the field `field` of a pattern reads a position of a bundle of `size`, as `.{ 2 as b }` does
+    static bool readsBundlePosition(const AstDestructureField& field, unsigned size)
+    {
+        AstExprConstantNumber* position = field.keyExpr ? field.keyExpr->as<AstExprConstantNumber>() : nullptr;
+        return field.keyIsPosition && position && position->value >= 1 && position->value <= double(size);
+    }
+
+    // Luwu collections: the size of the bundle every `give` of `expr` constructs, or 0 when one gives anything else or
+    // the sizes differ. Gives of nested `do` expressions belong to those, except the shorthand's (`x or give v`).
+    unsigned bundleSizeOfGives(AstExprDo* expr)
+    {
+        unsigned size = 0;
+        for (AstStatGive* give : expr->gives())
+        {
+            unsigned giveSize = bundleConstructionSize(give->value);
+            if (giveSize == 0 || (size != 0 && giveSize != size))
+                return 0;
+            size = giveSize;
+        }
+        return size;
+    }
+
+    // Luwu collections: the arguments of a bundle construction into consecutive registers from `target`, in order
+    void compileBundleElements(AstExprCall* call, uint8_t target)
+    {
+        LUAU_ASSERT(call);
+        for (size_t i = 0; i < call->args.size; i++)
+        {
+            RegScope rs(this);
+            compileExpr(call->args.data[i], uint8_t(target + i), /* targetTemp= */ true);
+        }
+    }
+
+    // Luwu bundles: `const .(a, b) = .(x, y)` creates no object. The hidden local a destructuring desugars to gets one
+    // register per value, and its position reads become those registers (see compileExprIndexExpr). A `do` expression
+    // unfolds the same way when every `give` builds a bundle of the same size. Like a fastcall, this assumes `bundle` is
+    // the builtin library when the module never assigns it; anything the pattern reads that isn't a position of the
+    // bundle keeps the object.
+    bool tryCompileUnfoldedBundle(AstStatLocal* stat)
+    {
+        AstDestructurePattern* pattern = stat->destructure;
+        if (!pattern || stat->vars.size != 1 || stat->values.size != 1 || stat->vars.data[0] != pattern->local)
+            return false;
+
+        AstLocal* local = pattern->local;
+        if (strcmp(local->name.value, kDestructuredLocalName) != 0)
+            return false;
+
+        AstExpr* value = stat->values.data[0];
+        while (AstExprGroup* group = value->as<AstExprGroup>())
+            value = group->expr;
+
+        AstExprDo* doExpr = value->as<AstExprDo>();
+        unsigned size = doExpr ? bundleSizeOfGives(doExpr) : bundleConstructionSize(value);
+        if (size == 0 || size > kMaxUnfoldedBundleValues)
+            return false;
+
+        // a position past the bundle's end raises, so the object stays
+        if (pattern->positional && pattern->fields.size > size)
+            return false;
+
+        for (const AstDestructureField& field : pattern->fields)
+        {
+            if (!pattern->positional && !readsBundlePosition(field, size))
+                return false;
+        }
+
+        uint8_t reg = allocReg(stat, size);
+        uint32_t allocpc = bytecode.getDebugPC();
+
+        if (doExpr)
+            compileExprDo(doExpr, reg, /* targetTemp= */ true, size);
+        else
+            compileBundleElements(value->as<AstExprCall>(), reg);
+
+        pushLocal(local, reg, allocpc);
+        unfoldedBundles[local] = {reg, size};
+        return true;
+    }
+
+    // Luwu collections: a local bound to an unfolded bundle's element (`local first = (destructured).1`) uses the
+    // element's register, the way `local a = b` reuses `b`'s. Only when nothing writes it, since two bindings can
+    // share an element.
+    bool tryBindBundleElement(AstStatLocal* stat)
+    {
+        if (stat->vars.size != 1 || stat->values.size != 1 || stat->vars.data[0]->isExported)
+            return false;
+
+        std::optional<uint8_t> source = unfoldedBundleElement(stat->values.data[0]);
+        if (!source)
+            return false;
+
+        Variable* lv = variables.find(stat->vars.data[0]);
+        if (lv && lv->written)
+            return false;
+
+        pushLocal(stat->vars.data[0], *source, kDefaultAllocPc);
+        return true;
+    }
+
+    // Luwu collections: the register holding the value `read` takes from an unfolded bundle by position (`.(a, b)`,
+    // `.{ 2 as b }`)
+    std::optional<uint8_t> unfoldedBundleElement(AstExpr* read)
+    {
+        AstExprIndexExpr* element = read->as<AstExprIndexExpr>();
+        if (!element || !element->positional)
+            return std::nullopt;
+
+        AstExprLocal* local = element->expr->as<AstExprLocal>();
+        const UnfoldedBundle* bundle = local ? unfoldedBundles.find(local->local) : nullptr;
+        if (!bundle)
+            return std::nullopt;
+
+        // tryCompileUnfoldedBundle only unfolds a bundle whose every read is one of its positions
+        AstExprConstantNumber* position = element->index->as<AstExprConstantNumber>();
+        LUAU_ASSERT(position && position->value >= 1 && unsigned(position->value) <= bundle->size);
+        return uint8_t(bundle->reg + unsigned(position->value) - 1);
+    }
+
+    // Luwu collections: an element of an unfolded bundle into `target`, a move from the register holding it
+    bool tryCompileUnfoldedBundleRead(AstExpr* read, uint8_t target)
+    {
+        std::optional<uint8_t> source = unfoldedBundleElement(read);
+        if (!source)
+            return false;
+
+        if (target != *source)
+            bytecode.emitABC(LOP_MOVE, target, *source, 0);
+        return true;
+    }
+
     void compileStatLocal(AstStatLocal* stat)
     {
         // Luwu try expressions: a result only ever read through its fields stays in registers
@@ -12767,6 +13648,9 @@ struct Compiler
 
         // Optimization: we don't need to allocate and assign const locals, since their uses will be constant-folded
         if (options.optimizationLevel >= 1 && options.debugLevel <= 1 && areLocalsRedundant(stat))
+            return;
+
+        if (options.optimizationLevel >= 1 && (tryCompileUnfoldedBundle(stat) || tryBindBundleElement(stat)))
             return;
 
         // Optimization: for 1-1 local assignments, we can reuse the register *if* neither local is mutated
@@ -13765,6 +14649,10 @@ struct Compiler
                     patchJumps(stat, assertSkip, bytecode.emitLabel());
                 }
             }
+            else if (AstExprOkCoalesce* okLeave = asOkLeave(stat->expr))
+            {
+                compileStatOkLeave(okLeave);
+            }
             else if (isLeaveStatement(stat->expr))
             {
                 compileStatLeave(stat, stat->expr->as<AstExprBinary>());
@@ -14333,8 +15221,11 @@ struct Compiler
         ReplayStep enter(const NodeIndex& index, uint32_t number, AstNode* parent)
         {
             AstNode* node = index.nodeAt(number);
-            if (parent && skipsChild(parent, node))
+            if (parent && (skipsChild(parent, node) || skipsMatchSubject(parent, node)))
                 return ReplayStep::Skip;
+
+            if (AstExprMatchPattern* pattern = node->as<AstExprMatchPattern>())
+                return enterPattern(pattern);
 
             if (AstStatLocal* local = node->as<AstStatLocal>())
             {
@@ -14348,6 +15239,16 @@ struct Compiler
                 AstExprLocal* local = read->expr->as<AstExprLocal>();
                 bool fieldRead = local && !local->upvalue && read->op == '.' && tryResultField(read->index) >= 0;
                 if (fieldRead)
+                    return ReplayStep::Skip;
+            }
+            // Luwu try expressions: an element of a positional pattern, at most the four a result has (compileTryResultPositional)
+            else if (AstExprIndexExpr* read = node->as<AstExprIndexExpr>())
+            {
+                // the local itself isn't entered, so it doesn't count as escaping
+                AstExprLocal* local = read->expr->as<AstExprLocal>();
+                AstExprConstantNumber* position = read->index->as<AstExprConstantNumber>();
+                bool element = read->positional && local && !local->upvalue && position && position->value <= kTryResultFields;
+                if (element)
                     return ReplayStep::Skip;
             }
             else if (AstExprCall* call = node->as<AstExprCall>())
@@ -14392,6 +15293,45 @@ struct Compiler
             AstExprCall* call = parent->as<AstExprCall>();
             AstExprLocal* local = nullptr;
             return call && node == call->func && tryResultMethodCall(call, local);
+        }
+
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `r is Ok(value)` reads its flag, so the result
+        // doesn't escape when every alternative is `Ok` or `Err`. Any other pattern needs the result's object, and a
+        // `case` arm's subject isn't read anywhere the replay goes, so it's marked here.
+        ReplayStep enterPattern(AstExprMatchPattern* pattern)
+        {
+            for (const AstPatternAlternative& alternative : pattern->alternatives)
+            {
+                bool variant = alternative.kind == AstPatternAlternative::Class && compiler.builtinResultVariant(alternative.operand);
+                // a pattern nested in the variant's fields (`Ok(_ is string)`) reads the field from the result's object
+                bool nested = alternative.fields && hasNestedPatterns(*alternative.fields);
+                if (variant && !nested)
+                    continue;
+
+                if (pattern->subject)
+                    escaped.insert(pattern->subject);
+                return ReplayStep::Descend;
+            }
+
+            AstExprLocal* local = pattern->value ? pattern->value->as<AstExprLocal>() : nullptr;
+            return local && !local->upvalue ? ReplayStep::Skip : ReplayStep::Descend;
+        }
+
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `match r` with no declaration tests `r` itself in
+        // every arm, so only the arms' patterns and bindings decide whether it escapes
+        static bool skipsMatchSubject(AstNode* parent, AstNode* node)
+        {
+            const AstMatchSubject* subject = nullptr;
+            if (AstExprMatch* match = parent->as<AstExprMatch>())
+                subject = &match->subject;
+            else if (AstStatMatch* match = parent->as<AstStatMatch>())
+                subject = &match->subject;
+
+            if (!subject || subject->declaration || node != subject->value)
+                return false;
+
+            AstExprLocal* local = subject->value->as<AstExprLocal>();
+            return local && !local->upvalue;
         }
 
 
@@ -15539,6 +16479,9 @@ struct Compiler
     bool hasRequire = false;
     // Luwu: the function being compiled calls debug.info or debug.traceback, or has a `.{ * }`
     bool readsCallStack = false;
+    // Luwu proper tail calls: how many try ranges enclose the code being compiled. A tail call there would replace the
+    // frame whose range catches the callee's errors.
+    unsigned int tryRangeDepth = 0;
     AstExprFunction* currentFunction = nullptr;
 
     // functions declared as `function name()`
@@ -15567,8 +16510,19 @@ struct Compiler
         bool targetTemp;
         size_t localOffset;
         std::vector<size_t> jumps;
+        // Luwu collections: when nonzero, every `give` constructs a bundle this size, and its elements go to
+        // `target` onward instead (see tryCompileUnfoldedBundle)
+        unsigned bundleSize = 0;
     };
     std::vector<GiveFrame> giveFrames;
+
+    // Luwu collections: a destructured bundle's elements, held in consecutive registers instead of an object
+    struct UnfoldedBundle
+    {
+        uint8_t reg;
+        unsigned size;
+    };
+    DenseHashMap<AstLocal*, UnfoldedBundle> unfoldedBundles{nullptr};
 
     // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): the comprehensions being compiled, innermost last
     struct ComprehensionFrame

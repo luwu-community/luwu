@@ -703,7 +703,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatMatch* m)
     {
         PushScope ps{scopeStack, matchScope};
         visitMatchSubject(m->subject);
-        cf = visitMatchArmBlocks(m->arms);
+        cf = visitMatchArmBlocks(m->subject, m->arms);
     }
 
     outer->inherit(matchScope);
@@ -712,7 +712,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatMatch* m)
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm and the arms after it run as an `if` whose `else`
 // is the rest. This loops over the arms because recursing once per arm overflows the stack on a long `match`.
-ControlFlow DataFlowGraphBuilder::visitMatchArmBlocks(const AstArray<AstMatchArm>& arms)
+ControlFlow DataFlowGraphBuilder::visitMatchArmBlocks(const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms)
 {
     struct Branch
     {
@@ -722,7 +722,9 @@ ControlFlow DataFlowGraphBuilder::visitMatchArmBlocks(const AstArray<AstMatchArm
     };
 
     std::vector<Branch> branches;
-    ControlFlow cf = ControlFlow::None;
+    // Luwu try expressions: `try` raises the errors that reach the end of arms that take every `Ok`
+    bool raisesAfterArms = subject.tried && matchesEveryValue(subject, arms);
+    ControlFlow cf = raisesAfterArms ? ControlFlow::Throws : ControlFlow::None;
 
     for (const AstMatchArm& arm : arms)
     {
@@ -1630,6 +1632,10 @@ DataFlowResult DataFlowGraphBuilder::visitFunction(AstExprFunction* f, NotNull<D
             visitType(attr->refinedType);
     }
 
+    // Luwu try expressions: the function runs when it's called, not in the `try` around it
+    std::vector<OpenTry> enclosingTries = std::move(openTries);
+    openTries.clear();
+
     if (FFlag::LuwuDefaultArguments)
     {
         for (AstExpr* paramDefault : f->argsDefaults)
@@ -1646,6 +1652,7 @@ DataFlowResult DataFlowGraphBuilder::visitFunction(AstExprFunction* f, NotNull<D
     // g() --> function: address
     // g() --> 5
     visit(f->body);
+    openTries = std::move(enclosingTries);
 
     return {defArena->freshCell(f->debugname, f->location), nullptr};
 }
@@ -1781,7 +1788,7 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprMatch* m)
     {
         PushScope ps{scopeStack, matchScope};
         visitMatchSubject(m->subject);
-        visitMatchArmValues(m->arms);
+        visitMatchArmValues(m->subject, m->arms);
     }
 
     outer->inherit(matchScope);
@@ -1791,7 +1798,7 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprMatch* m)
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm and the arms after it run as an if-else expression
 // whose `else` is the rest. A last arm that matches every value is the only way out of the rest. This loops over the arms
 // because recursing once per arm overflows the stack on a long `match`.
-void DataFlowGraphBuilder::visitMatchArmValues(const AstArray<AstMatchArm>& arms)
+void DataFlowGraphBuilder::visitMatchArmValues(const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms)
 {
     struct Branch
     {
@@ -1820,7 +1827,8 @@ void DataFlowGraphBuilder::visitMatchArmValues(const AstArray<AstMatchArm>& arms
             visitExpr(arm.value);
         }
 
-        if (index + 1 == arms.size && arm.catchAll)
+        // Luwu try expressions: nothing continues past the last arm because `try` raises the error again there
+        if (index + 1 == arms.size && (arm.catchAll || subject.tried))
         {
             currentScope()->inherit(thenScope);
             break;
@@ -1959,9 +1967,32 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatGive* g)
 
 DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprTry* t)
 {
+    DfgScope* outer = currentScope();
+    openTries.push_back(OpenTry{outer});
     visitExpr(t->expr);
 
+    OpenTry closed = std::move(openTries.back());
+    openTries.pop_back();
+
+    for (const auto& [symbol, versions] : closed.versions)
+        outer->bindings[symbol] = defArena->phi(versions);
+
     return {defArena->freshCell(Symbol{}, t->location), nullptr};
+}
+
+void DataFlowGraphBuilder::recordTryAssignment(Symbol symbol, DefId assigned)
+{
+    for (OpenTry& open : openTries)
+    {
+        std::optional<DefId> before = open.outer->lookup(symbol);
+        if (!before)
+            continue; // declared inside this `try`
+
+        std::vector<DefId>& versions = open.versions[symbol];
+        if (versions.empty())
+            versions.push_back(*before);
+        versions.push_back(assigned);
+    }
 }
 
 // Luwu ok operators: nothing refines through a chain or a `?`
@@ -2064,6 +2095,7 @@ DefId DataFlowGraphBuilder::visitLValue(AstExprLocal* l, DefId incomingDef)
         DefId updated = defArena->freshCell(l->local, l->location, containsSubscriptedDefinition(incomingDef));
         scope->bindings[l->local] = updated;
         captures[l->local].allVersions.push_back(updated);
+        recordTryAssignment(l->local, updated);
         return updated;
     }
     else
@@ -2077,6 +2109,7 @@ DefId DataFlowGraphBuilder::visitLValue(AstExprGlobal* g, DefId incomingDef)
     DefId updated = defArena->freshCell(g->name, g->location, containsSubscriptedDefinition(incomingDef));
     scope->bindings[g->name] = updated;
     captures[g->name].allVersions.push_back(updated);
+    recordTryAssignment(g->name, updated);
     return updated;
 }
 

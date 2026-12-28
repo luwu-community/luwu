@@ -1,0 +1,857 @@
+--!nocheck
+-- Luwu try expressions: the `catch` arms of a `try`, and `try const x = e then`
+print("testing catch arms")
+
+const function mentions(text: string?, part: string): boolean
+    return text ~= nil and string.find(text, part, 1, true) ~= nil
+end
+
+const function count(text: string, part: string): number
+    return #string.split(text, part) - 1
+end
+
+const UNCAUGHT = "(catch arms skip this failure)"
+const DEFECT = "(try skips bugs by default; this is a defect)"
+const UNREACHABLE = "(try bypass: code entered an unreachable state)"
+const UNCATCHABLE = "(catch reraise: attempt to catch an uncatchable error)"
+
+--- The note for a `try` with the arm `arm`, when that arm matches a bug of the `kind`.
+const function bypass(arm: string, kind: "misuse" | "defect"): string
+    return `(try bypass: '{arm}' only catches failures; this is a {kind})`
+end
+
+--- What `f` raises.
+const function raised(f: () -> ...unknown): unknown
+    const ok, message = pcall(f)
+    assert(not ok, "nothing was raised")
+    return message
+end
+
+--- The traceback of what `f` raises.
+const function traceback_of(f: () -> ...unknown): string
+    const co = coroutine.create(function()
+        const result = f()
+        return result
+    end)
+    assert(not coroutine.resume(co), "nothing was raised")
+    return debug.traceback(co)
+end
+
+const function not_found(): number
+    error(Error.NotFound("the key"))
+end
+
+const function bug(): number
+    error(Error.InvalidState("closed"))
+end
+
+const function text_error(): number
+    error("plain text", 0)
+end
+
+const function table_error(): number
+    error({ code = 7 })
+end
+
+const function two(): number
+    return 2
+end
+
+--- An error that no arm can catch.
+class Corrupted(what: string, blame: Error.Blame = Error.NotFound("a").blame) implements Error, Error.Uncatchable("Restart the server")
+    function __tostring(self): string
+        return `{self.what} is corrupted`
+    end
+end
+
+const function corrupted(): number
+    error(Corrupted("disk"))
+end
+
+-- every form of pattern, in an expression
+do
+    const function describe(f: () -> number): string
+        return try f()
+            case is Ok(n) then `ok {n}`
+            catch Error.NotFound(subject) then `missing {subject}`
+            catch err is string then `text {err}`
+            catch const err is table then `table {err.code}`
+            catch err implements Error then `error {class.isinstance(err, Error.AlreadyExists)}`
+            catch err then `other {tostring(err)}`
+    end
+    assert(describe(two) == "ok 2")
+    assert(describe(not_found) == "missing the key")
+    assert(describe(text_error) == "text plain text")
+    assert(describe(table_error) == "table 7")
+    assert(describe(function(): number
+        error(Error.AlreadyExists("the key"))
+    end) == "error true")
+    assert(raised(function()
+        return describe(bug)
+    end) is Error.InvalidState)
+    assert(describe(function(): number
+        error(nil)
+    end) == "other nil")
+    assert(describe(function(): number
+        error(false)
+    end) == "other false")
+end
+
+-- the same, in a statement
+do
+    const function describe(f: () -> number): string
+        try f()
+        case is Ok(n) then
+            return `ok {n}`
+        catch Error.NotFound(subject) then
+            return `missing {subject}`
+        catch local err is string then
+            err ..= "!"
+            return `text {err}`
+        catch is table then
+            return "table"
+        catch err then
+            return `other {tostring(err)}`
+        end
+    end
+    assert(describe(two) == "ok 2")
+    assert(describe(not_found) == "missing the key")
+    assert(describe(text_error) == "text plain text!")
+    assert(describe(table_error) == "table")
+    assert(describe(function(): number
+        error(12, 0)
+    end) == "other 12")
+end
+
+-- `catch P` is `case is Err(P)`
+do
+    const function with_case(f: () -> number): string | number
+        return try f()
+            case is Err(Error.NotFound(subject)) then subject
+            case is Err(is string) then "text"
+            case is Ok(n) then n
+    end
+    assert(with_case(two) == 2)
+    assert(with_case(not_found) == "the key")
+    assert(with_case(text_error) == "text")
+    assert(raised(function()
+        return with_case(table_error)
+    end).code == 7)
+end
+
+-- an expression gives the value of an `Ok` that no arm matches
+do
+    assert((try two() catch err then 0) == 2)
+    assert((try text_error() catch err then 0) == 0)
+    assert((try nil catch err then 1) == nil)
+    assert((try false catch err then 1) == false)
+    const sum = 1 + (try two() catch err then 0) + (try text_error() catch err then 10)
+    assert(sum == 13)
+    const list = { try two() catch err then 0, try text_error() catch err then 5 }
+    assert(list[1] == 2 and list[2] == 5)
+end
+
+-- `try` raises an error again when no arm matches it, from where it was first raised
+do
+    const function find(): number
+        error(Error.NotFound("x"))
+    end
+    const find_line = debug.info(find, "l") + 1
+
+    const function middle(): number
+        return try find()
+            catch err is string then 1
+    end
+
+    const failed = try middle()
+    assert(class.isinstance(failed, Err) and class.isinstance(failed.error, Error.NotFound))
+    assert(failed.line == find_line)
+    assert(mentions(failed.traceback, `:{find_line}`))
+    assert(count(failed.traceback, UNCAUGHT) == 1)
+
+    const function statement(): number
+        try find()
+        catch err is string then
+            return 1
+        end
+        return 2
+    end
+    const again = try statement()
+    assert(class.isinstance(again.error, Error.NotFound) and again.line == find_line)
+    assert(count(again.traceback, UNCAUGHT) == 1)
+
+    -- strings and other values are the same value after
+    assert(raised(function()
+        return try text_error()
+            catch Error.NotFound then 1
+    end) == "plain text")
+    const thrown = {}
+    assert(raised(function()
+        return try error(thrown)
+            catch err is string then 1
+    end) == thrown)
+    assert(raised(function()
+        return try error(nil)
+            catch err is string then 1
+    end) == nil)
+end
+
+-- blame: an arm without a test takes failures only
+do
+    const function plain(f: () -> number): string | number
+        return try f()
+            catch err then "caught"
+    end
+    assert(plain(text_error) == "caught" and plain(not_found) == "caught" and plain(table_error) == "caught")
+
+    raised(function()
+        return plain(bug)
+    end)
+    assert(count(traceback_of(function()
+        return plain(bug)
+    end), bypass("catch err", "misuse")) == 1)
+
+    const function failed_assert(): number
+        assert(false, "nope")
+        return 1
+    end
+    raised(function()
+        return plain(failed_assert)
+    end)
+
+    -- naming the variant or the trait doesn't catch a bug
+    assert(mentions(raised(function()
+        return try failed_assert()
+            catch Error.AssertionFailed(what) then `assert {what}`
+    end), "nope"))
+    assert(raised(function()
+        return try bug()
+            catch err implements Error then "bug"
+    end) is Error.InvalidState)
+    assert(raised(function()
+        return try bug()
+            catch Error.InvalidState then "bug"
+    end) is Error.InvalidState)
+
+    -- the same variant is caught when it's raised as a failure
+    const function closed_failure(): number
+        error(Error.InvalidState("closed"):failure())
+    end
+    assert((try closed_failure() catch Error.InvalidState then "failure") == "failure")
+    assert((try closed_failure() catch err implements Error then "failure") == "failure")
+
+    -- a `when` isn't a test
+    raised(function()
+        return try bug()
+            catch err when true then "caught"
+    end)
+    raised(function()
+        return try bug()
+            catch err when true then 1
+            catch Error.InvalidState then 2
+    end)
+
+    -- arms written with `case` follow the same rule
+    raised(function()
+        return try bug()
+            case is Err(err) then "caught"
+    end)
+    raised(function()
+        return try bug()
+            case is Err then "caught"
+    end)
+    raised(function()
+        return try bug()
+            case other then "caught"
+    end)
+    raised(function()
+        return try bug()
+            case is Err(is Error.InvalidState) then 3
+    end)
+    assert((try closed_failure() case is Err(is Error.InvalidState) then 3) == 3)
+
+    -- marking the caught error as a bug sends it past the arms after it
+    const function reported(): number
+        return try text_error()
+            catch err then error(Error.InvalidState("bad reply"))
+    end
+    const marked = pcall(function()
+        return try reported()
+            catch err then "caught"
+    end)
+    assert(not marked)
+end
+
+-- `when` runs with the arm's names and only for errors that the arm takes
+do
+    const seen = {}
+    const function guarded(f: () -> number): string
+        return try f()
+            case is Ok(n) when n > 5 then "big"
+            case is Ok then "small"
+            catch err is table when table.insert(seen, err.code) or err.code == 7 then "seven"
+            catch err is string when const first = string.match(err, "^%a+") then first
+            catch err then "rest"
+    end
+    assert(guarded(two) == "small")
+    assert(guarded(function(): number
+        return 6
+    end) == "big")
+    assert(guarded(table_error) == "seven" and seen[1] == 7)
+    assert(guarded(text_error) == "plain")
+    assert(guarded(function(): number
+        error("123", 0)
+    end) == "rest")
+    assert(guarded(function(): number
+        error({ code = 8 })
+    end) == "rest")
+    assert(#seen == 2)
+end
+
+-- an arm that tests for an `Error.Uncatchable` doesn't run, neither its `when` nor its body
+do
+    local ran = 0
+    const function touch(): boolean
+        ran += 1
+        return true
+    end
+
+    for _, attempt in {
+        function()
+            return try corrupted()
+                catch err is Corrupted when touch() then touch()
+        end,
+        function()
+            return try corrupted()
+                catch err implements Error then touch()
+        end,
+        function()
+            try corrupted()
+            catch is Corrupted then
+                touch()
+            end
+        end,
+        function()
+            try const n = corrupted() then
+                touch()
+            catch err implements Error when touch() then
+                touch()
+            end
+        end,
+    } do
+        const err = raised(attempt)
+        assert(count(tostring(err), "Restart the server") == 1, tostring(err))
+        assert(count(traceback_of(attempt), UNCATCHABLE) == 1)
+    end
+    -- an arm that takes only failures never matches it
+    const function not_attempts(f: () -> number): { () -> unknown }
+        return {
+            function()
+                return try f()
+                    catch err is string then touch()
+            end,
+            function()
+                return try f()
+                    catch err when touch() then touch()
+            end,
+            function()
+                return try f()
+                    case is Err(err) then touch()
+            end,
+            function()
+                return try f()
+                    case other then touch()
+            end,
+            function()
+                try const n = f() then
+                    touch()
+                catch err then
+                    touch()
+                end
+            end,
+        }
+    end
+    for _, f in { corrupted, function(): number
+        return unreachable("no way")
+    end } do
+        const plain = tostring(raised(f))
+        for _, attempt in not_attempts(f) do
+            assert(tostring(raised(attempt)) == plain)
+            const traceback = traceback_of(attempt)
+            assert(count(traceback, UNCATCHABLE) == 0 and count(traceback, "(") == 1, traceback)
+        end
+    end
+    assert(ran == 0)
+
+    -- each `try` that attempts it has its line, and the text is added once
+    const function attempt(): number
+        return try corrupted()
+            catch err is Corrupted then 1
+    end
+    const function nested(): number
+        return try attempt()
+            catch err implements Error then 2
+    end
+    assert(count(tostring(raised(nested)), "Restart the server") == 1)
+    assert(count(traceback_of(nested), UNCATCHABLE) == 2)
+
+    const err = raised(function()
+        return try unreachable("no way")
+            catch Error.Unreachable then 1
+    end)
+    assert(class.isinstance(err, Error.Unreachable) and mentions(tostring(err), "no way"))
+end
+
+-- `pcall`, `xpcall`, and coroutines get an error that no arm took as if it hadn't passed the `try`
+do
+    const function through(f: () -> ...unknown): unknown
+        return try f()
+            catch Error.NotFound then "missing"
+    end
+    const function through_statement(f: () -> ...unknown): unknown
+        try const v = f() then
+            return v
+        catch Error.NotFound then
+            return "missing"
+        end
+        return nil
+    end
+    const function through_both(f: () -> ...unknown): unknown
+        return try through(f)
+            catch Error.NotFound then "missing"
+    end
+    const function through_coroutine(f: () -> ...unknown): unknown
+        return coroutine.wrap(through)(f)
+    end
+
+    const function check_same(pass: (f: () -> ...unknown) -> unknown, f: () -> ...unknown, direct: unknown)
+        const function run()
+            const result = pass(f)
+            return result
+        end
+        assert(raised(run) == direct, tostring(raised(run)))
+
+        const _, handled = xpcall(run, function(err)
+            return err
+        end)
+        assert(handled == direct, tostring(handled))
+
+        const _, resumed = coroutine.resume(coroutine.create(run))
+        assert(resumed == direct, tostring(resumed))
+    end
+
+    const thrown = {}
+    const raises = {
+        function()
+            const t = nil
+            return t.x
+        end,
+        function()
+            assert(false, "no")
+            return 1
+        end,
+        function()
+            return 1 + {}
+        end,
+        function()
+            return string.rep()
+        end,
+        function()
+            error("text")
+        end,
+        function()
+            error("text", 0)
+        end,
+        function()
+            error(thrown)
+        end,
+    }
+    for _, f in raises do
+        const direct = raised(f)
+        for _, pass in { through, through_statement, through_both } do
+            check_same(pass, f, direct)
+        end
+        -- `coroutine.wrap` adds a position to a string whether or not a `try` is there
+        const wrapped = raised(function()
+            const result = coroutine.wrap(f)()
+            return result
+        end)
+        const wrapped_try = raised(function()
+            const result = through_coroutine(f)
+            return result
+        end)
+        if type(direct) == "string" then
+            assert(mentions(wrapped, direct) and mentions(wrapped_try, direct), tostring(wrapped_try))
+        else
+            assert(wrapped == direct and wrapped_try == direct)
+        end
+    end
+
+    -- an error raised as an object stays that object
+    const closed = Error.InvalidState("closed")
+    assert(raised(function()
+        return through_both(function()
+            error(closed)
+        end)
+    end) == closed)
+
+    -- raising a caught error by hand gives the object
+    assert(raised(function()
+        return try not_found()
+            catch err is Error.NotFound then error(err)
+    end) is Error.NotFound)
+end
+
+-- the traceback starts where the error was first raised and has each function once
+do
+    const function load_port(): number
+        const t = nil
+        return t.port
+    end
+    const function first()
+        const result = try load_port()
+            catch Error.NotFound then 0
+        return result
+    end
+    const function between()
+        const result = first()
+        return result
+    end
+    const function second()
+        const result = try between()
+            catch Error.NotFound then 0
+        return result
+    end
+    const load_line = debug.info(load_port, "l") + 2
+
+    const function check(traceback: string)
+        const lines = string.split(traceback, "\n")
+        assert(mentions(lines[1], `:{load_line}`) and mentions(lines[1], "load_port"), traceback)
+        for _, name in { "load_port", "function first", "between", "second" } do
+            assert(count(traceback, name) == 1, `{name} in {traceback}`)
+        end
+        assert(not mentions(traceback, "raise"), traceback)
+        assert(count(traceback, DEFECT) == 2, traceback)
+    end
+    check(traceback_of(second))
+
+    local handled = ""
+    xpcall(function()
+        const result = second()
+        return result
+    end, function()
+        handled = debug.traceback()
+    end)
+    assert(mentions(handled, `:{load_line}`) and count(handled, DEFECT) == 2, handled)
+    assert(count(handled, "between") == 1 and count(handled, "second") == 1, handled)
+
+    -- the `Err` of a failure has a line for the `try` that it passed
+    const function skipped(): number
+        const result = try not_found()
+            catch Error.TimedOut then 0
+        return result
+    end
+    try skipped()
+    case failed is Err(is Error.NotFound) then
+        assert(count(failed.traceback, UNCAUGHT) == 1 and count(failed.traceback, "not_found") == 1, failed.traceback)
+    case is Ok then
+        error("nothing was raised")
+    end
+end
+
+-- a loop that raises the same error from the same place doesn't add to its traceback each time
+do
+    const function deep(n: number, f: () -> unknown): unknown
+        if n == 0 then
+            return f()
+        end
+        const result = deep(n - 1, f)
+        return result
+    end
+    for _, readtraceback in { false, true } do
+        const same = Error.NotFound("same")
+        for i = 1, 20 do
+            const result = try deep(i % 3, function()
+                return try error(same)
+                    catch err is number then 1
+            end)
+            if readtraceback then
+                assert(result.traceback)
+            end
+        end
+        const traceback = (try error(same)).traceback
+        assert(count(traceback, UNCAUGHT) == 1, traceback)
+        assert(#string.split(traceback, "\n") <= 8, traceback)
+    end
+end
+
+-- the note names the arm that skipped a bug
+do
+    const function misuse(): number
+        error(Error.InvalidType("x", "a string", 5))
+    end
+    const function defect(): number
+        assert(false, "broken")
+        return 1
+    end
+    const function no_way(): number
+        return unreachable("no way")
+    end
+    --- Checks that `attempt` has the note once, and no other note.
+    const function has_note(attempt: () -> unknown, note: string)
+        const traceback = traceback_of(attempt)
+        assert(count(traceback, note) == 1 and count(traceback, "(") == count(note, "("), traceback)
+    end
+
+    has_note(function()
+        return try misuse()
+            catch err then 1
+    end, bypass("catch err", "misuse"))
+    has_note(function()
+        return try misuse()
+            catch Error.NotFound then 1
+            catch Error.InvalidType then 2
+            catch err then 3
+    end, bypass("catch Error.InvalidType", "misuse"))
+    has_note(function()
+        return try defect()
+            catch err implements Error then 1
+    end, bypass("catch err implements Error", "defect"))
+    has_note(function()
+        return try defect()
+            catch Error.AssertionFailed then 1
+    end, bypass("catch Error.AssertionFailed", "defect"))
+
+    -- arms that name other errors say nothing about this one
+    has_note(function()
+        return try misuse()
+            catch Error.NotFound then 1
+    end, "(try skips misuse bugs by default)")
+    has_note(function()
+        return try defect()
+            catch Error.NotFound then 1
+    end, DEFECT)
+    has_note(function()
+        return try no_way()
+            catch err then 1
+    end, UNREACHABLE)
+    has_note(function()
+        return try no_way()
+            catch Error.Unreachable then 1
+    end, UNCATCHABLE)
+end
+
+-- try const
+do
+    const function load(f: () -> number): string
+        try const n = f() then
+            return `loaded {n}`
+        catch Error.NotFound then
+            return "missing"
+        catch err then
+            return "failed"
+        end
+    end
+    assert(load(two) == "loaded 2" and load(not_found) == "missing" and load(text_error) == "failed")
+
+    -- every value that wasn't raised is bound
+    for _, value in { false, 0, "" } do
+        local bound: unknown = "nothing"
+        try const v = value then
+            bound = v
+        catch err then
+            bound = "caught"
+        end
+        assert(bound == value)
+    end
+    local ran = false
+    try const v = nil then
+        ran = v == nil
+    catch err then
+    end
+    assert(ran)
+
+    -- the binding can change
+    try local n = two() then
+        n += 1
+        assert(n == 3)
+    catch err then
+        error("not reached")
+    end
+
+    -- without a block
+    local caught: unknown = nil
+    try const _ = text_error()
+    catch err then
+        caught = err
+    end
+    assert(caught == "plain text")
+
+    -- destructuring
+    try const .{ a, b } = { a = 1, b = 2 } then
+        assert(a == 1 and b == 2)
+    catch err then
+        error("not reached")
+    end
+
+    -- expressions
+    assert((try const n = two() then n * 2 catch err then 0) == 4)
+    assert((try const n = text_error() then n * 2 catch err then 0) == 0)
+end
+
+-- when and else
+do
+    const function pick(f: () -> number?): string
+        try const n = f() when n when n > 1 then
+            return "big"
+        else
+            return "small"
+        catch err then
+            return "failed"
+        end
+    end
+    assert(pick(two) == "big")
+    assert(pick(function()
+        return nil
+    end) == "small")
+    assert(pick(function()
+        return 1
+    end) == "small")
+    assert(pick(text_error) == "failed")
+
+    -- without an `else` the statement does nothing for it
+    local ran = false
+    try const n = two() when n > 5 then
+        ran = true
+    catch err then
+        ran = true
+    end
+    assert(not ran)
+
+    assert((try const n = two() when n > 5 then "big" else "small" catch err then "failed") == "small")
+    assert((try const n = text_error() when n > 5 then "big" else "small" catch err then "failed") == "failed")
+end
+
+-- the arms don't catch errors from the `when`, the block, the `else`, or another arm
+do
+    const function not_caught(f: () -> ...unknown)
+        assert(raised(f) == "inner")
+    end
+    const function inner(): number
+        error("inner", 0)
+    end
+    not_caught(function()
+        try const n = two() when inner() then
+        catch err then
+        end
+    end)
+    not_caught(function()
+        try const n = two() then
+            inner()
+        catch err then
+        end
+    end)
+    not_caught(function()
+        try const n = two() when n > 5 then
+        else
+            inner()
+        catch err then
+        end
+    end)
+    not_caught(function()
+        try text_error()
+        catch err is string then
+            inner()
+        catch err then
+        end
+    end)
+    not_caught(function()
+        return try const n = two() then inner() catch err then 0
+    end)
+    not_caught(function()
+        return try two()
+            case is Ok(n) then inner()
+            catch err then 0
+    end)
+end
+
+-- loops, closures, and arms that leave
+do
+    const captured = {}
+    local total = 0
+    for i = 1, 6 do
+        try const n = (if i % 3 == 0 then text_error() else i) then
+            table.insert(captured, function()
+                return n
+            end)
+            if n == 5 then
+                break
+            end
+        catch err then
+            total += 100
+            continue
+        end
+        total += i
+    end
+    assert(total == 107)
+    assert(#captured == 4 and captured[1]() == 1 and captured[4]() == 5)
+
+    const errors = {}
+    for i = 1, 3 do
+        try error(i, 0)
+        catch err then
+            table.insert(errors, function()
+                return err
+            end)
+        end
+    end
+    assert(errors[1]() == 1 and errors[3]() == 3)
+
+    const function leave(f: () -> number): string
+        const n = try f()
+            catch err is string then return "left"
+        return `stayed {n}`
+    end
+    assert(leave(two) == "stayed 2" and leave(text_error) == "left")
+end
+
+-- coroutines
+do
+    const co = coroutine.wrap(function()
+        const function pause(): number
+            coroutine.yield("paused")
+            error("after", 0)
+        end
+        return try pause()
+            catch err is string then `caught {err}`
+    end)
+    assert(co() == "paused")
+    assert(co() == "caught after")
+end
+
+-- many errors through one place
+do
+    const function classify(i: number): number
+        return try if i % 4 == 0 then error(Error.NotFound(i)) elseif i % 4 == 1 then error("s") elseif i % 4 == 2 then error(i, 0) else 3
+            catch Error.NotFound(n) then n
+            catch err is string then 1
+            catch err is number then 2
+    end
+    local total = 0
+    for i = 1, 400 do
+        total += classify(i)
+    end
+    assert(total == 20200 + 600)
+end
+
+-- `catch` is still a name
+do
+    const catch = function(x: number): number
+        return x + 1
+    end
+    assert(catch(1) == 2)
+    const t = { catch = catch }
+    assert(t.catch(2) == 3)
+end
+
+return "OK"
