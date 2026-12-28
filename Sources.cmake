@@ -264,6 +264,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/include/Luau/Def.h
     Analysis/include/Luau/Documentation.h
     Analysis/include/Luau/Error.h
+    Analysis/include/Luau/ExpectedTypeMatch.h
     Analysis/include/Luau/ExpandingTraitRefs.h
     Analysis/include/Luau/ExpectedTypeVisitor.h
     Analysis/include/Luau/FileResolver.h
@@ -371,6 +372,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/src/Def.cpp
     Analysis/src/EmbeddedBuiltinDefinitions.cpp
     Analysis/src/Error.cpp
+    Analysis/src/ExpectedTypeMatch.cpp
     Analysis/src/ExpandingTraitRefs.cpp
     Analysis/src/ExpectedTypeVisitor.cpp
     Analysis/src/FileResolver.cpp

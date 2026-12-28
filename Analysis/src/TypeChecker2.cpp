@@ -79,6 +79,7 @@ LUAU_FASTFLAGVARIABLE(LuwuHelpfulSubtypingErrors)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuwuDefaultArguments)
+LUAU_FASTFLAG(LuwuGenericNominals)
 
 namespace Luau
 {
@@ -4873,6 +4874,7 @@ void TypeChecker2::visitCall(AstExprCall* call)
 
     const FunctionType* fty = get<FunctionType>(fnTy);
     size_t selfOffset = call->self ? 1 : 0;
+    bool isResolvedConstructor = false;
 
     if (!fty && !call->self)
     {
@@ -4888,6 +4890,17 @@ void TypeChecker2::visitCall(AstExprCall* call)
             {
                 selfOffset = 1;
                 checkPrivateConstructorAccess(fnTy, call->func->location);
+
+                // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): a generic class's arguments are checked against
+                // the constructor with its type arguments filled in. The generic one accepts any type for `T`, even when an
+                // expected type chose another.
+                const FunctionType* resolved = selectedOverloadTy ? get<FunctionType>(follow(*selectedOverloadTy)) : nullptr;
+                if (FFlag::LuwuGenericNominals && !fty->generics.empty() && resolved && resolved->generics.empty() &&
+                    resolved->genericPacks.empty())
+                {
+                    fty = resolved;
+                    isResolvedConstructor = true;
+                }
             }
         }
     }
@@ -4917,6 +4930,9 @@ void TypeChecker2::visitCall(AstExprCall* call)
                     auto [lastArgHead, lastArgTail] = flatten(*lastArgPack);
                     args.head.insert(args.head.end(), lastArgHead.begin(), lastArgHead.end());
                     args.tail = lastArgTail;
+                    // The overload resolver below checks these against the generic constructor and accepts any type for `T`.
+                    for (size_t i = 0; isResolvedConstructor && i < lastArgHead.size() && idx + selfOffset + i < paramsHead.size(); ++i)
+                        testIsSubtype(lastArgHead[i], paramsHead[idx + selfOffset + i], argExpr->location);
                     // Luwu (helpful subtyping errors): so an error about the pack (a variadic tail of the
                     // wrong type) can point at it. Upstream leaves it out, since it never reports one.
                     argExprs.push_back(argExpr);
