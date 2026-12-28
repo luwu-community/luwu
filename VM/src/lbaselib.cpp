@@ -139,6 +139,15 @@ static void getfunc(lua_State* L, int opt)
         luaL_argcheck(L, level >= 0, 1, "level must be non-negative");
         if (lua_getinfo(L, level, "f", &ar) == 0)
             luaL_argerror(L, 1, "invalid level");
+
+        // an inlined function runs in the environment of the function it was inlined into
+        StackFrame frame;
+        if (luaG_getframe(L, level, &frame) && frame.site != -1)
+        {
+            lua_pop(L, 1);
+            luaA_pushvalue(L, frame.ci->func);
+        }
+
         if (lua_isnil(L, -1))
             luaL_error(L, "no function environment for tail call at level %d", level);
     }
@@ -318,6 +327,7 @@ static int luaB_pcally(lua_State* L)
 {
     luaL_checkany(L, 1);
 
+    luaE_setcatcher(L->ci, LUWU_CATCHER_PCALL);
     return luaL_pcallyieldable(L, lua_gettop(L) - 1, LUA_MULTRET, 0);
 }
 
@@ -350,6 +360,7 @@ static int luaB_xpcally(lua_State* L)
     lua_replace(L, 2);
     // at this point the stack looks like err, f, args
 
+    luaE_setcatcher(L->ci, LUWU_CATCHER_XPCALL);
     return luaL_pcallyieldable(L, lua_gettop(L) - 2, LUA_MULTRET, 1);
 }
 

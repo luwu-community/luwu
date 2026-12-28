@@ -40,6 +40,8 @@ inline bool isLuwuOnlyMember(std::string_view library, std::string_view member)
     // Luwu Integers (rfcs/integers.md): the members upstream Luau 0.730's `integer` library didn't have
     if (library == "integer")
         return isLuwuOnlyIntegerMember(member);
+    if (library == "debug")
+        return member == "rescue";
     return false;
 }
 
@@ -52,6 +54,9 @@ inline bool isLuwuOnlyGlobal(std::string_view name)
         return true;
     // Luwu structured runtime errors: the error variants and the globals that raise them
     if (name == "Error" || name == "unreachable" || name == "todo")
+        return true;
+    // Luwu try expressions: `pcall` with the error's object and traceback
+    if (name == "rawpcall")
         return true;
     return name == "collections" || name == "bundle";
 }

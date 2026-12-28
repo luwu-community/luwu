@@ -593,14 +593,16 @@ LUAI_FUNC void luaR_setpayload(lua_State* L, TValue* out, LuwuBuiltinClass kind,
 
 // Luwu try expressions: makes the `Err` for `error` while the top `levels` frames are raising it. The `Err` keeps the
 // function and line of each frame until luaR_writeerrorigin turns those into its text fields. An error raised again gets the
-// module, line, and traceback of the `Err` it was first caught in. The traceback ends with the `numnotes` notes for each `try`
-// that the error passed (luaG_savepassedtries). Gives NULL when the result library isn't open. Doesn't run the collector.
+// module, line, and traceback of the `Err` it was first caught in. The traceback has the `numnotes` notes for each `try`
+// that the error passed (luaG_savepassedtries). `catcher` is the function that caught the error, or LUWU_CATCHER_NONE for a
+// `try`. Gives NULL when the result library isn't open. Doesn't run the collector.
 LUAI_FUNC LuauObject* luaR_newcaughterr(
     lua_State* L,
     const TValue* error,
     int levels,
     const TValue* notes,
-    int numnotes
+    int numnotes,
+    LuwuCatcher catcher
 );
 
 // Luwu try expressions: whether the error being raised is a failure. A `try` without arms catches only those. That goes by the
@@ -617,8 +619,27 @@ struct LuwuFirstTrace
     int levels;
     const TValue* notes;
     int numnotes;
+    // the last frame, or NULL when the `Err` doesn't know it
+    const TValue* last;
+    const TValue* error;
 };
 LUAI_FUNC LuwuFirstTrace luaR_firsttrace(const LuauObject* err);
+
+// Luwu try expressions: the function that caught the error of `err`, or LUWU_CATCHER_NONE for a `try`
+LUAI_FUNC LuwuCatcher luaR_catcher(const LuauObject* err);
+
+// The notes that a traceback has for a `try` (ldebug.h)
+enum LuwuTryNote : uint8_t;
+// Luwu try expressions: the LuwuTryNote for a `try` that `error` passes, and for a frame that raises `error` again. A string
+// has the blame `stringblame`.
+LUAI_FUNC LuwuTryNote luaR_passednote(lua_State* L, const TValue* error, LuwuErrorBlame stringblame);
+LUAI_FUNC LuwuTryNote luaR_raisednote(lua_State* L, const TValue* error);
+
+// Luwu try expressions: the LuwuErrorBlame that the error of `record` gets
+LUAI_FUNC uint8_t luaR_recordblame(const LuwuErrorRecord& record);
+
+// Luwu try expressions: whether `error` is an `Error`. Only those remember the `Err` they were caught in.
+LUAI_FUNC bool luaR_rememberserr(lua_State* L, const TValue* error);
 
 // Luwu try expressions: the `Err` with the first raise of `error` when the frame `ci` raises it again, or NULL for the first
 // raise. `error` can be NULL when it isn't known. Allocates nothing for an unknown error.

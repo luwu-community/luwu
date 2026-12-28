@@ -467,6 +467,9 @@ static void traverseproto(global_State* g, Proto* f)
     if (f->deoptimized)
         markobject(g, f->deoptimized);
 
+    for (i = 0; i < f->sizeinlinesites; i++)
+        markobject(g, f->inlinesites[i].p);
+
     // Luwu Classes (rfcs/classes): keep the owning class alive while its method proto is alive.
     // Private-access authorization compares this pointer, and CHECKSELFCLASS's LBC_SELFCLASS_OWNER form
     // uses it as the class (its error path reads the class name).
@@ -503,6 +506,11 @@ static void traversestack(global_State* g, lua_State* l)
         stringmark(l->namecall);
     for (StkId o = l->stack; o < l->top; o++)
         markvalue(g, o);
+    for (CallInfo* ci = l->ci; ci > l->base_ci; --ci)
+    {
+        if ((ci->flags & LUA_CALLINFO_TAIL) && ci->tailp)
+            markobject(g, ci->tailp);
+    }
     for (UpVal* uv = l->openupval; uv; uv = uv->u.open.threadnext)
     {
         LUAU_ASSERT(upisopen(uv));
@@ -712,7 +720,8 @@ static size_t propagatemark(global_State* g)
 
         return sizeof(Proto) + sizeof(Instruction) * p->sizecode + sizeof(Proto*) * p->sizep + sizeof(TValue) * p->sizek + p->sizelineinfo +
                sizeof(LocVar) * p->sizelocvars + sizeof(TString*) * p->sizeupvalues + p->sizetypeinfo +
-               sizeof(LuauTryRange) * p->sizetryranges;
+               sizeof(LuauTryRange) * p->sizetryranges + sizeof(InlineSite) * p->sizeinlinesites +
+               sizeof(InlineRange) * p->sizeinlineranges;
     }
     case LUA_TCLASS:
     {

@@ -45,6 +45,8 @@ static void stack_init(lua_State* L1, lua_State* L)
     // initialize first ci
     L1->ci->func = L1->top;
     L1->ci->p = nullptr;
+    L1->ci->tailp = nullptr;
+    L1->ci->tailsavedpc = nullptr;
     L1->ci->flags = 0;
     setnilvalue(L1->top++); // `function' entry for this `ci'
     L1->base = L1->ci->base = L1->top;
@@ -106,6 +108,8 @@ static void preinit_state(lua_State* L, global_State* g)
     L->activememcat = 0;
     L->userdata = NULL;
     L->statechangecb = NULL;
+    L->deathtrace = LUWU_DEATHTRACE_NONE;
+    L->recordblame = LUWU_BLAME_DEFECT;
 }
 
 static void close_state(lua_State* L)
@@ -169,6 +173,8 @@ void lua_resetthread(lua_State* L)
     // clear call frames
     CallInfo* ci = L->base_ci;
     ci->p = nullptr;
+    ci->tailp = nullptr;
+    ci->tailsavedpc = nullptr;
     ci->flags = 0;
     ci->func = L->stack;
     ci->base = ci->func + 1;
@@ -182,6 +188,7 @@ void lua_resetthread(lua_State* L)
     L->base = L->ci->base;
     L->top = L->ci->base;
     L->nCcalls = L->baseCcalls = 0;
+    L->deathtrace = LUWU_DEATHTRACE_NONE;
     // clear thread stack
     if (L->stacksize != BASIC_STACK_SIZE + EXTRA_STACK)
         luaD_reallocstack(L, BASIC_STACK_SIZE, 0);
