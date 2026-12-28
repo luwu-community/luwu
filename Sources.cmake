@@ -657,6 +657,7 @@ if(TARGET Luwu.UnitTest)
         tests/OrderedDenseHashMap.test.cpp
         tests/NotNull.test.cpp
         tests/OkOperators.test.cpp
+        tests/TryCatch.test.cpp
         tests/OverloadResolver.test.cpp
         tests/Parser.test.cpp
         tests/PrettyPrinter.test.cpp
