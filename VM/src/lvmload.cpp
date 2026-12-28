@@ -1112,7 +1112,7 @@ static int loadsafe(
                     range.endpc = readVarInt(data, size, offset);
                     range.handlerpc = readVarInt(data, size, offset);
                     range.target = read<uint8_t>(data, size, offset);
-                    range.needserr = read<uint8_t>(data, size, offset) != 0;
+                    range.flags = read<uint8_t>(data, size, offset);
                     LUAU_ASSERT(range.startpc < range.endpc && range.endpc <= range.handlerpc);
                     LUAU_ASSERT(range.handlerpc < uint32_t(p->sizecode) && range.target + 1 < p->maxstacksize);
                 }

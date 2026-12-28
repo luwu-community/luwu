@@ -1616,6 +1616,28 @@ static int resumeerror(lua_State* L)
     return 0;
 }
 
+static void catchbugsin(Proto* p)
+{
+    for (int i = 0; i < p->sizetryranges; i++)
+        p->tryranges[i].flags &= uint8_t(~LBC_TRYRANGE_FAILURESONLY);
+    for (int i = 0; i < p->sizep; i++)
+        catchbugsin(p->p[i]);
+}
+
+// Makes every `try` in the calling function and the functions in it catch misuses and defects too, like a `try` with arms.
+// The tests of what an `Err` holds use it to look at errors that a plain `try` doesn't catch.
+static int catchbugs(lua_State* L)
+{
+    catchbugsin(clvalue((L->ci - 1)->func)->l.p);
+    return 0;
+}
+
+static void setcatchbugs(lua_State* L)
+{
+    lua_pushcfunction(L, catchbugs, "catchbugs");
+    lua_setglobal(L, "catchbugs");
+}
+
 // Raises the value it is given with lua_raise
 static int raisevalue(lua_State* L)
 {
@@ -5028,12 +5050,12 @@ TEST_CASE("ClassMembers")
         {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
-    runConformance("class_members.luwu");
+    runConformance("class_members.luwu", setcatchbugs);
 
     // methods and initializers are inlined into code outside their class
     luwu_CompileOptions optimized = defaultOptions();
     optimized.optimizationLevel = 2;
-    runConformance("class_members.luwu", nullptr, nullptr, nullptr, &optimized);
+    runConformance("class_members.luwu", setcatchbugs, nullptr, nullptr, &optimized);
 }
 
 TEST_CASE("Traits")
@@ -5389,25 +5411,29 @@ TEST_CASE("TryExpressions")
         {FFlag::DebugLuwuNestedDeclarations, true},
         // an `Error.Context`'s argument can be a `.(name, position)` bundle
         {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuDefaultArguments, true},
     };
 
     runConformance(
         "try.luwu",
         [](lua_State* L)
         {
+            setcatchbugs(L);
             lua_pushcfunction(L, resumeerror, "resumeerror");
             lua_setglobal(L, "resumeerror");
         }
     );
-    runConformance("try_variants.luwu");
-    runConformance("try_inlined.luwu");
-    runConformance("try_errors.luwu");
+    runConformance("try_variants.luwu", setcatchbugs);
+    runConformance("try_inlined.luwu", setcatchbugs);
+    runConformance("try_errors.luwu", setcatchbugs);
     runConformance("try_traceback.luwu");
-    runConformance("try_origin.luwu");
+    runConformance("try_origin.luwu", setcatchbugs);
+    runConformance("try_blame.luwu");
     runConformance(
         "try_raise_by_return.luwu",
         [](lua_State* L)
         {
+            setcatchbugs(L);
             lua_pushcfunction(L, raisevalue, "raisevalue");
             lua_setglobal(L, "raisevalue");
         }
@@ -5427,7 +5453,7 @@ TEST_CASE("OptionAndResult")
         {FFlag::DebugLuwuTryExpressions, true},
     };
 
-    runConformance("option_result.luwu");
+    runConformance("option_result.luwu", setcatchbugs);
 }
 
 TEST_CASE("CollectionsFastPaths")

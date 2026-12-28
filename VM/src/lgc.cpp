@@ -946,6 +946,8 @@ static void markerrorblames(global_State* g)
 {
     if (g->errortrait)
         markobject(g, g->errortrait);
+    if (g->uncatchabletrait)
+        markobject(g, g->uncatchabletrait);
     for (int i = 0; i < LUWU_BLAME__COUNT; i++)
         markvalue(g, &g->errorblames[i]);
 }
