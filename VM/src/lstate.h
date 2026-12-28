@@ -80,6 +80,8 @@ typedef struct CallInfo
 #define LUA_CALLINFO_TRYRUN (1 << 4)
 // Luwu try expressions: a C function that raises an error for the call level in its second stack slot (luaG_raiseatlevel)
 #define LUA_CALLINFO_RAISELEVEL (1 << 6)
+// Luwu try expressions: a C function that raises the error of the `Err` in its first stack slot again (raiseerr)
+#define LUA_CALLINFO_RAISEERR (1 << 7)
 
 #define curr_func(L) (clvalue(L->ci->func))
 #define ci_func(ci) (clvalue((ci)->func))
