@@ -8069,7 +8069,7 @@ end
                ),
         R"(
 DUPCLOSURE R0 K0 []
-L0: LOADNIL R4
+L0: LOADNIL R4 ['_']
 LOADNIL R5
 CALL R4 1 1
 LOADNIL R5
@@ -9807,8 +9807,8 @@ RETURN R0 0
         t[1], t[2] = 3, 4
     )"),
         R"(
-LOADNIL R0
-LOADNIL R1
+LOADNIL R0 ['t']
+LOADNIL R1 ['t']
 LOADN R2 3
 LOADN R3 4
 SETTABLEN R2 R0 1
