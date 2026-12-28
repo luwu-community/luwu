@@ -219,6 +219,12 @@ static void finishLoading(lua_State* L, const char* requirerChunkname, const cha
         lua_pop(L, 2);
 
         finishLoading(L, lua_tostring(L, 5), lua_tostring(L, 3));
+
+        // A module that required this one in a cycle may still hold the placeholder.
+        // Lock it for good: reading it then raises instead of giving nil.
+        lua_setreadonly(L, kRequireStackValues, 0);
+        invalidateModulePlaceholder(L, kRequireStackValues);
+        lua_setreadonly(L, kRequireStackValues, 1);
     }
 
     lua_error(L);
@@ -369,11 +375,10 @@ int lua_requireinternal(lua_State* L, const char* requirerChunkname)
         lua_error(L); // Error already on top of the stack
 
     const char* chunkname = FFlag::LuauCyclicRequireShortCircuit ? lua_tostring(L, 3) : lua_tostring(L, -2);
+    const char* cacheKey = lua_tostring(L, 2);
 
     if (FFlag::LuauCyclicRequireShortCircuit)
     {
-        const char* cacheKey = lua_tostring(L, 2);
-
         // (5) requirer's chunkname — needed by lua_requirecont to restore the requirer's placeholder after loading.
         lua_pushstring(L, requirerChunkname);
 
