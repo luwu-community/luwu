@@ -1029,6 +1029,8 @@ void TypeChecker2::visit(AstStat* stat)
         return visit(s);
     else if (auto s = stat->as<AstStatPush>())
         return visit(s);
+    else if (auto s = stat->as<AstStatOkAssign>())
+        return visit(s);
     else if (auto s = stat->as<AstStatFunction>())
         return visit(s);
     else if (auto s = stat->as<AstStatLocalFunction>())
@@ -2422,6 +2424,16 @@ void TypeChecker2::visit(AstStatCompoundAssign* stat)
     testIsSubtype(*resultTy, varTy, stat->location);
 }
 
+// Luwu ok operators: `var ?= value` checks value like `var = value`. The read of var's old value isn't visited: its
+// children are var's.
+void TypeChecker2::visit(AstStatOkAssign* stat)
+{
+    AstExpr* vars[] = {stat->var};
+    AstExpr* values[] = {stat->value};
+    AstStatAssign assign{stat->location, AstArray<AstExpr*>{vars, 1}, AstArray<AstExpr*>{values, 1}};
+    visit(&assign);
+}
+
 void TypeChecker2::visit(AstStatFunction* stat)
 {
     visit(stat->name, ValueContext::LValue);
@@ -2875,7 +2887,9 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
         for (const Name& name : traitFields->fieldNames)
         {
             bool classHasField = classFields && classFields->fieldNames.count(name);
-            if (traitType->traitInfo->expectations.count(name) || !classHasField)
+            // TraitResolver reports an overridden final field
+            const ExternType::TraitInfo& info = *traitType->traitInfo;
+            if (info.expectations.count(name) || info.finals.count(name) || !classHasField)
                 continue;
 
             const Property* provided = findNominalMember(traitType, name);
@@ -3493,7 +3507,11 @@ void TypeChecker2::checkTraitOverrides(AstStatClass* stat, const AstClassMemberI
             const ClassFieldUserData* otherFields = dynamic_cast<const ClassFieldUserData*>(other->userData.get());
             bool theirsIsField = otherFields && otherFields->fieldNames.count(mine.name);
 
-            if (mine.isField != theirsIsField)
+            if (info.finals.count(mine.name))
+                reportError(
+                    GenericError{format("'%s' is final in trait '%s' and can't be overridden", mine.name.c_str(), other->name.c_str())}, mine.location
+                );
+            else if (mine.isField != theirsIsField)
                 reportError(
                     GenericError{format(
                         "Trait '%s' can't redefine '%s' as a %s: it is a %s in trait '%s'",
@@ -3504,10 +3522,6 @@ void TypeChecker2::checkTraitOverrides(AstStatClass* stat, const AstClassMemberI
                         other->name.c_str()
                     )},
                     mine.location
-                );
-            else if (info.finals.count(mine.name))
-                reportError(
-                    GenericError{format("'%s' is final in trait '%s' and can't be overridden", mine.name.c_str(), other->name.c_str())}, mine.location
                 );
             else if (myProp && myProp->isPrivate != theirs->isPrivate)
                 reportError(
@@ -4089,6 +4103,18 @@ void TypeChecker2::visit(AstExpr* expr, ValueContext context)
         return visit(e->classOf, context);
     else if (auto e = expr->as<AstExprTry>())
         return visit(e->expr, ValueContext::RValue);
+    else if (auto e = expr->as<AstExprOkStep>())
+        return visit(e->expr, ValueContext::RValue);
+    else if (auto e = expr->as<AstExprOkTest>())
+        return visit(e->expr, ValueContext::RValue);
+    else if (auto e = expr->as<AstExprOkChain>())
+        return visit(e->expr, ValueContext::RValue);
+    else if (auto e = expr->as<AstExprOkCoalesce>())
+    {
+        visit(e->left, ValueContext::RValue);
+        visit(e->right, ValueContext::RValue);
+        return;
+    }
     else if (auto e = expr->as<AstExprError>())
         return visit(e);
     else
@@ -5602,6 +5628,12 @@ struct SelfAliasCollector : AstVisitor
     }
 
     bool visit(AstStatCompoundAssign* node) override
+    {
+        markWritten(node->var);
+        return true;
+    }
+
+    bool visit(AstStatOkAssign* node) override
     {
         markWritten(node->var);
         return true;
