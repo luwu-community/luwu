@@ -744,6 +744,8 @@ void ConstraintGenerator::visitModuleRoot(AstStatBlock* block)
     localTypeFunctionScope->location = block->location;
     typeFunctionRuntime->rootScope = localTypeFunctionScope;
 
+    // A module can be given any arguments. A value read from `...` would get an error type once narrowed if the pack had no type.
+    rootScope->varargPack = builtinTypes->anyTypePack;
     rootScope->returnType = freshTypePack(scope, Polarity::Positive);
     TypeId moduleFnTy = arena->addType(FunctionType{TypeLevel{}, builtinTypes->anyTypePack, rootScope->returnType});
 
