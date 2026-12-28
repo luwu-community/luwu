@@ -2892,6 +2892,19 @@ public:
     AstExpr* expr;
 };
 
+// Luwu Negation Types (https://github.com/luau-lang/rfcs/blob/master/docs/negation-types.md): `~T`
+class AstTypeNegation : public AstType
+{
+public:
+    LUAU_RTTI(AstTypeNegation)
+
+    AstTypeNegation(const Location& location, AstType* inner);
+
+    void visit(AstVisitor* visitor) override;
+
+    AstType* inner;
+};
+
 class AstExprError : public AstExpr
 {
 public:
@@ -3354,6 +3367,10 @@ public:
         return visit(static_cast<AstType*>(node));
     }
     virtual bool visit(class AstTypeIntersection* node)
+    {
+        return visit(static_cast<AstType*>(node));
+    }
+    virtual bool visit(class AstTypeNegation* node)
     {
         return visit(static_cast<AstType*>(node));
     }
