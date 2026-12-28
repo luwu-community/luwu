@@ -1067,6 +1067,7 @@ void ConstraintGenerator::unionRefinements(
         dest.insert(def, {});
         dest.get(def)->discriminantTypes.push_back(makeUnion(scope, location, leftDiscriminantTy, rightDiscriminantTy));
         dest.get(def)->shouldAppendNilType |= partition.shouldAppendNilType || rhsIt->second.shouldAppendNilType;
+        dest.get(def)->isProperty = partition.isProperty;
     }
 }
 
@@ -1146,6 +1147,7 @@ void ConstraintGenerator::computeRefinement(
         {
             refis->insert(key->def, {});
             refis->get(key->def)->discriminantTypes.push_back(discriminantTy);
+            refis->get(key->def)->isProperty = key->propName.has_value();
             if (testsProperty)
             {
                 refis->get(key->def)->propertyTests.emplace_back(propertyPath, propertyDiscriminantTy);
@@ -1276,7 +1278,9 @@ void ConstraintGenerator::applyRefinements(const ScopePtr& scope, Location locat
         // in. A condition checks some of its parts in separate scopes (the right side of `and`, an if-else expression's
         // condition), which the branch being refined isn't inside, so its type is looked up by its definition too. Upstream
         // has only property reads, which are refined through the table they're read from instead.
-        std::optional<TypeId> defTy = lookup(scope, location, def);
+        // Luwu: branches that read a property give it a merged definition. Refining the table covers the property when the
+        // merged definition has no type in this scope. Upstream makes a type up from the branches and gives `never`.
+        std::optional<TypeId> defTy = lookup(scope, location, def, /* prototype */ !partition.isProperty);
         if (const TypeId* positionRead = defTy ? nullptr : positionReadTypes.find(def))
             defTy = *positionRead;
 
