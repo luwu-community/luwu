@@ -1325,6 +1325,72 @@ static bool isNominalSubclass(const ExternType* cls, const ExternType* parent)
     return false;
 }
 
+// Whether `params` has `param`, looking through bound types
+template<typename T>
+static bool hasParam(const std::vector<T>& params, T param)
+{
+    return std::any_of(
+        params.begin(),
+        params.end(),
+        [&](T other)
+        {
+            return follow(other) == follow(param);
+        }
+    );
+}
+
+template<typename T>
+static bool leavesOpen(const ExternType* variant, const ExternType* enumType, size_t index, std::vector<T> ExternType::* params)
+{
+    if (variant == enumType || !enumType->traitInfo || !enumType->traitInfo->isEnum)
+        return false;
+
+    const ExternType* variantTemplate = variant->genericTemplate ? get<ExternType>(follow(*variant->genericTemplate)) : variant;
+    const ExternType* enumTemplate = enumType->genericTemplate ? get<ExternType>(follow(*enumType->genericTemplate)) : enumType;
+    if (!variantTemplate || !enumTemplate || index >= (enumTemplate->*params).size() || index >= (enumType->*params).size())
+        return false;
+
+    return !hasParam(variantTemplate->*params, (enumTemplate->*params)[index]);
+}
+
+bool leavesEnumParamOpen(const ExternType* variant, const ExternType* enumType, size_t index)
+{
+    return leavesOpen(variant, enumType, index, &ExternType::instantiatedTypeParams);
+}
+
+bool leavesEnumPackParamOpen(const ExternType* variant, const ExternType* enumType, size_t index)
+{
+    return leavesOpen(variant, enumType, index, &ExternType::instantiatedTypePackParams);
+}
+
+// Luwu Enums (rfcs/nested-declarations.md): whether `implemented`, the instantiation of its enum that `variant` implements,
+// has the arguments of `enumType` in every parameter that `variant` uses
+static bool isEnumOfVariant(const ExternType* variant, const ExternType* implemented, const ExternType* enumType)
+{
+    if (!implemented->traitInfo || !implemented->traitInfo->isEnum || !isSameNominalDeclaration(implemented, enumType))
+        return false;
+
+    if (implemented->instantiatedTypeParams.size() != enumType->instantiatedTypeParams.size() ||
+        implemented->instantiatedTypePackParams.size() != enumType->instantiatedTypePackParams.size())
+        return false;
+
+    for (size_t i = 0; i < implemented->instantiatedTypeParams.size(); ++i)
+    {
+        if (!leavesEnumParamOpen(variant, implemented, i) &&
+            !sameNominalTypeArg(implemented->instantiatedTypeParams[i], enumType->instantiatedTypeParams[i]))
+            return false;
+    }
+
+    for (size_t i = 0; i < implemented->instantiatedTypePackParams.size(); ++i)
+    {
+        if (!leavesEnumPackParamOpen(variant, implemented, i) &&
+            follow(implemented->instantiatedTypePackParams[i]) != follow(enumType->instantiatedTypePackParams[i]))
+            return false;
+    }
+
+    return true;
+}
+
 // Luwu Traits (rfcs/classes/traits.md): whether `cls` implements (or, for a trait, needs) `trait`, directly or through
 // the traits those need. This is not inheritance -- nothing is inherited, and a class's parent is untouched -- but it
 // is the same question for subtyping: an object is a subtype of every trait its class implements, and a trait of every
@@ -1347,7 +1413,7 @@ static bool implementsTrait(const ExternType* cls, const ExternType* trait)
         if (!implementedCls)
             continue;
 
-        if (isNominalSubclass(implementedCls, trait))
+        if (isNominalSubclass(implementedCls, trait) || isEnumOfVariant(cls, implementedCls, trait))
             return true;
 
         anyNeeds |= !implementedCls->implementedTraits.empty();
@@ -1379,7 +1445,7 @@ static bool implementsTrait(const ExternType* cls, const ExternType* trait)
         const ExternType* current = pending.back();
         pending.pop_back();
 
-        if (isNominalSubclass(current, trait))
+        if (isNominalSubclass(current, trait) || isEnumOfVariant(cls, current, trait))
             return true;
 
         push(current);
