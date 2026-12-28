@@ -100,4 +100,11 @@ std::optional<TypeId> findExpectedTypeAtPosition(const Module& module, const Sou
 
 std::optional<DocumentationSymbol> getDocumentationSymbolAtPosition(const SourceModule& source, const Module& module, Position position);
 
+// Luwu try expressions: whether `call` calls the global `error`
+bool isErrorCall(const AstExprCall* call);
+
+// Luwu try expressions: whether the `error(...)` call `call` raises a misuse or a defect. Error hints leave those out. That
+// goes by the last `:failure()`, `:misuse()`, or `:defect()` on its argument, then by the builtin variant that it calls.
+bool raisesBug(const AstExprCall* call);
+
 } // namespace Luau
