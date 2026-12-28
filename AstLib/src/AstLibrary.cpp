@@ -4490,7 +4490,8 @@ struct Rebinder
         return result;
     }
 
-    // `old`'s comments become `fresh`'s, which the new parse attached
+    // `old`'s comments become `fresh`'s, which the new parse attached. They go into the identity table, so a query gives
+    // these objects, with their owner.
     void comments(LuauObject* old, LuauObject* fresh)
     {
         const TValue* attached = member(fresh, kCommentsSlot);
@@ -4507,6 +4508,7 @@ struct Rebinder
                 return;
             setmember(L, objectvalue(comment), kCommentOwnerSlot, &owner);
             setmember(L, objectvalue(comment), kCommentParseSlot, &parse);
+            put(nodes, member(objectvalue(comment), kCommentOriginSlot), comment);
         };
         const TValue* above = member(holder, 0);
         for (int i = 1; ttistable(above) && !ttisnil(luaH_getnum(hvalue(above), i)); ++i)

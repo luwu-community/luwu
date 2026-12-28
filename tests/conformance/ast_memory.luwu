@@ -164,4 +164,20 @@ type T = { a: number }
     end
 end
 
+-- after `update`, a query gives each attached comment the object its node holds, with its owner
+do
+    const doc = ast.parse("-- above\nlocal x = 1 -- after\n"):expect("parses")
+    doc
+        :query(ast.Node)
+        :all()
+    doc:update()
+    const statement = doc.root.body:at(1)
+    const found = doc
+        :query(ast.Comment)
+        :all()
+    assert(#found == 2)
+    assert(found[1] == statement.comments.above[1] and found[2] == statement.comments.after)
+    assert(found[1].owner == statement and found[2].owner == statement)
+end
+
 return "OK"
