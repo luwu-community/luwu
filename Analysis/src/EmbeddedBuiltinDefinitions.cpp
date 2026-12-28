@@ -9,6 +9,7 @@ LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(LuwuBufferBatched)
@@ -505,10 +506,8 @@ static const char* kBuiltinDefinitionClassSrcClose = R"CLASS_SRC(
 // can add `Opaque`.
 static const char* kBuiltinDefinitionClassTraitsSrc = R"CLASS_SRC(
 declare class: {
-    isinstance: @checked (o: unknown, c: class) -> boolean,
     implements: @checked (o: unknown, t: trait) -> boolean,
     of: @checked (o: unknown) -> class?,
-    name: @checked (o: class | object | trait) -> string,
     fields: @checked (o: class | object | trait) -> ({ [string]: unknown }, boolean),
 )CLASS_SRC";
 
@@ -528,8 +527,10 @@ static std::string nestedDeclarationEntries()
     if (!FFlag::DebugLuwuNestedDeclarations)
         return "";
 
-    std::string entries = "    parent: @checked (c: class | trait) -> (class | trait)?,\n"
-                          "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n";
+    // Luwu Tags (rfcs/tags.md): a bodyless tag is declared in a class or trait too
+    const std::string declared = FFlag::DebugLuwuTags ? "class | trait | tag" : "class | trait";
+    std::string entries = "    parent: @checked (c: " + declared + ") -> (class | trait)?,\n" +
+                          "    children: @checked (c: class | trait, include_private: boolean?) -> { " + declared + " },\n";
     if (classPathEnabled())
         entries += "    path: @checked (c: class | trait) -> Path,\n"
                    "    Path: class<Path>,\n";
@@ -556,7 +557,13 @@ end
 // The `class` library's entries with traits, without its closing brace
 static std::string classTraitsEntries()
 {
-    return nestedDeclarationTypes() + kBuiltinDefinitionClassTraitsSrc + nestedDeclarationEntries();
+    // Luwu Tags (rfcs/tags.md): a tag is named by its declaration
+    const char* name = FFlag::DebugLuwuTags ? "    name: @checked (o: class | object | trait | tag) -> string,\n"
+                                            : "    name: @checked (o: class | object | trait) -> string,\n";
+    // Luwu Tags (rfcs/tags.md): `class.isinstance` checks for tags with and without a field
+    const char* isinstance = FFlag::DebugLuwuTags ? "    isinstance: @checked (o: unknown, c: class | tag) -> boolean,\n"
+                                                  : "    isinstance: @checked (o: unknown, c: class) -> boolean,\n";
+    return nestedDeclarationTypes() + kBuiltinDefinitionClassTraitsSrc + isinstance + name + nestedDeclarationEntries();
 }
 
 // Luwu opaque values: the trait the VM builds in luaopen_class, which the `class` module exports
@@ -770,6 +777,7 @@ declare enum Option<T>
     expect function get(self): T | None
     expect function expect(self, message: string?): T
 
+    -- `Some(value)` makes a tag, not an object (rfcs/tags.md)
     class Some(public const value: T)
         public function get(self): T
         public function expect(self, message: string?): T
@@ -783,6 +791,7 @@ declare enum Result<T, E>
     expect function err(self): E | None
     expect function expect(self, message: string?): T
 
+    -- `Ok(value)` makes a tag, not an object (rfcs/tags.md)
     class Ok(public const value: T)
         public function ok(self): T
         public function expect(self, message: string?): T
@@ -791,7 +800,7 @@ declare enum Result<T, E>
         public function __tostring(self): string
     end
 
-    -- `module`, `line`, and `traceback` say where the error was raised. A `try` expression fills them in.
+    -- `Err(error)` makes an object. `module`, `line`, and `traceback` say where the error was raised. A `try` expression fills them in.
     class Err(
         public const error: E,
         public const module: string?,
@@ -1757,6 +1766,15 @@ std::string getErrorDefinitionSource()
 {
     // what an error is about can be `.(name, position)` only when the `bundle` library is there to name its type
     std::string source = kBuiltinDefinitionErrorSrc;
+    // Luwu Tags (rfcs/tags.md): each blame is a tag, or a class without tags
+    if (FFlag::DebugLuwuTags)
+    {
+        for (const char* blame : {"Failure", "Misuse", "Defect"})
+        {
+            const std::string declared = std::string("class ") + blame + " end";
+            source.replace(source.find(declared), declared.size(), std::string("tag ") + blame);
+        }
+    }
     if (!bundleLibraryEnabled())
     {
         const std::string bundleArgument = "bundle.Bundle2<string, number> | ";
@@ -1895,13 +1913,17 @@ std::string getCollectionsDefinitionSource()
     }
 
     // Luwu try expressions: with the result library, `v.type` is `none` until the first value and then `Some(type)`
-    // (initstorage in lcollectionslib.cpp)
+    // (initstorage in lcollectionslib.cpp). Without it, `v.type` is nil until then. Luwu Tags (rfcs/tags.md):
+    // `typevalue<T>` is the type that describes T.
+    const char* described = FFlag::LuwuClasses && FFlag::DebugLuwuTags ? "typevalue<T>" : "unknown";
+    const std::string typeMember = "public const type: unknown";
+    std::string declared = "public const type: unknown";
     if (resultLibraryEnabled())
-    {
-        const std::string typeMember = "public const type: unknown";
-        for (size_t at = source.find(typeMember); at != std::string::npos; at = source.find(typeMember, at))
-            source.replace(at, typeMember.size(), "public const type: Option<unknown>");
-    }
+        declared = std::string("public const type: Option<") + described + ">";
+    else if (FFlag::LuwuClasses && FFlag::DebugLuwuTags)
+        declared = std::string("public const type: ") + described + "?";
+    for (size_t at = source.find(typeMember); at != std::string::npos; at = source.find(typeMember, at + declared.size()))
+        source.replace(at, typeMember.size(), declared);
 
     return source;
 }

@@ -723,7 +723,11 @@ end
 do
     local missing = Error.NotFound("a.txt")
     assert(class.implements(missing, Error) and class.implements(missing.blame, Error.Blame))
-    assert(class.isinstance(missing.blame, Error.Blame.Failure) and tostring(missing.blame) == "Error.Blame.Failure")
+    assert(class.isinstance(missing.blame, Error.Blame.Failure))
+    assert(tostring(missing.blame) == "Error.Blame.Failure")
+    assert(tostring(Error.Negative("count", -3).blame) == "Error.Blame.Misuse")
+    assert(tostring(Error.Unimplemented().blame) == "Error.Blame.Defect")
+    assert(tostring(Error.Blame.Failure) == if tags then "Error.Blame.Failure" else "builtin class Error.Blame.Failure")
     assert(class.isinstance(Error.Negative("count", -3).blame, Error.Blame.Misuse))
     assert(class.isinstance(Error.Unimplemented().blame, Error.Blame.Defect))
     assert(class.isinstance(Error.Interrupt().blame, Error.Blame.Interrupt))

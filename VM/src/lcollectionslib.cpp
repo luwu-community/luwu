@@ -12,6 +12,7 @@
 #include "linteger.h"
 #include "lobject.h"
 #include "lstate.h"
+#include "ltag.h"
 #include "lstring.h"
 #include "ltable.h"
 #include "ltm.h"
@@ -306,9 +307,9 @@ static uint32_t checkposition(lua_State* L, int idx, uint32_t last)
 // Vec and VecDeque hold one type of value: the first value one gets fixes it, and a value of any other type raises.
 // nil never goes in. A type is a primitive type, an object's class, or a builtin enum.
 //
-// Luwu try expressions: builtin enums are types whose values come from several variants, classes or primitives: an
-// option is a `Some` object or `none`, a result an `Ok` or an `Err` object. A container of an enum takes all of its
-// variants, and its type is the enum itself.
+// Luwu try expressions: a builtin enum is a type whose values come from several classes or primitives. An option is a
+// tag made by `Some`, or `None`. A result is a tag made by `Ok` or an object made by `Err`. When the first value put in
+// a container belongs to an enum, you can add values of the enum's other variants too. The container's type is the enum.
 
 enum BuiltinEnum
 {
@@ -324,10 +325,12 @@ static BuiltinEnum enumof(lua_State* L, const TValue* value)
 {
     if (ttissymnone(value))
         return ENUM_OPTION;
-    if (!ttisobject(value))
+
+    // Luwu Tags (rfcs/tags.md): a `Some` or `Ok` may be a tag
+    const LuauClass* classdef = luaY_instanceclass(L->global, value);
+    if (!classdef)
         return NOT_AN_ENUM;
 
-    const LuauClass* classdef = objectvalue(value)->lclass;
     if (classdef == builtinclass(L, LUWU_BUILTIN_SOME))
         return ENUM_OPTION;
     if (classdef == builtinclass(L, LUWU_BUILTIN_OK) || classdef == builtinclass(L, LUWU_BUILTIN_ERR))
@@ -344,9 +347,10 @@ static bool isofclass(const LuauObject* object, const LuauClass* elementclass)
 
 // Fixes the element type of `storage` to the type of `value`: its builtin enum, its class, or its type tag. Luwu
 // Integers (rfcs/integers.md): an integer's type is its mode, kept in `elementenum`, so an inline integer and a bigint
-// are one type.
+// are one type. Luwu Tags (rfcs/tags.md): a tag's type is its declaration, whatever its payload.
 static void setelementtype(lua_State* L, LuauStorage* storage, const TValue* value)
 {
+    storage->elementtagid = -1;
     if (ttisinteger(value))
     {
         storage->elementtag = LUAR_STORAGE_INTEGER;
@@ -356,6 +360,15 @@ static void setelementtype(lua_State* L, LuauStorage* storage, const TValue* val
     }
 
     BuiltinEnum builtinenum = enumof(L, value);
+    if (builtinenum == NOT_AN_ENUM && ttistag(value))
+    {
+        storage->elementtag = LUAR_STORAGE_TAG;
+        storage->elementenum = 0;
+        storage->elementclass = NULL;
+        storage->elementtagid = tagid(value);
+        return;
+    }
+
     storage->elementtag = builtinenum != NOT_AN_ENUM ? LUAR_STORAGE_ENUM : uint8_t(ttype(value));
     storage->elementenum = uint8_t(builtinenum);
     storage->elementclass = builtinenum == NOT_AN_ENUM && ttisobject(value) ? objectvalue(value)->lclass : NULL;
@@ -417,6 +430,10 @@ static void elementtypeof(lua_State* L, const LuauStorage* storage, TValue* out)
             setprimitivetype(out, LUA_TSYMNONE);
         }
         break;
+    case LUAR_STORAGE_TAG:
+        // Luwu Tags (rfcs/tags.md): the tag class, or the bodyless tag itself
+        luaY_declaration(L, storage->elementtagid, out);
+        break;
     case LUAR_STORAGE_INTEGER:
         // Luwu Integers (rfcs/integers.md): the element mode's `integer.Mode` object, which needs the library open
         if (LuauObject* mode = L->global->integermodes[storage->elementenum])
@@ -444,6 +461,8 @@ static bool hastype(lua_State* L, const LuauStorage* storage, const TValue* valu
         return enumof(L, value) == BuiltinEnum(storage->elementenum);
     if (storage->elementtag == LUAR_STORAGE_INTEGER)
         return ttisinteger(value) && integermode(value) == storage->elementenum;
+    if (storage->elementtag == LUAR_STORAGE_TAG)
+        return ttistag(value) && tagid(value) == storage->elementtagid;
     return ttype(value) == storage->elementtag && (storage->elementtag != LUA_TOBJECT || isofclass(objectvalue(value), storage->elementclass));
 }
 
@@ -505,6 +524,16 @@ static void addelementtype(luaL_Strbuf* b, const LuauStorage* storage, bool plur
     if (storage->elementtag == LUAR_STORAGE_ENUM)
     {
         luaL_addstring(b, kEnumNames[storage->elementenum]);
+        luaL_addstring(b, s);
+        return;
+    }
+
+    // Luwu Tags (rfcs/tags.md): "'Wins' tag" or "'Wins' tags"
+    if (storage->elementtag == LUAR_STORAGE_TAG)
+    {
+        luaL_addchar(b, '\'');
+        luaL_addstring(b, getstr(luaY_info(b->L->global, storage->elementtagid)->name));
+        luaL_addstring(b, "' tag");
         luaL_addstring(b, s);
         return;
     }
@@ -574,6 +603,13 @@ void luaR_addvaluetype(luaL_Strbuf* b, const TValue* value)
     {
         char name[128];
         snprintf(name, sizeof(name), "'%s' object", getstr(objectvalue(value)->lclass->name));
+        luaR_addarticle(b, name);
+    }
+    // Luwu Tags (rfcs/tags.md): "an 'Ok' tag"
+    else if (ttistag(value))
+    {
+        char name[128];
+        snprintf(name, sizeof(name), "'%s' tag", getstr(luaY_info(b->L->global, tagid(value))->name));
         luaR_addarticle(b, name);
     }
     else
@@ -1174,6 +1210,8 @@ static const char* omkeyproblem(const TValue* key)
         return "key can't be NaN";
     if (ttisvector(key) && luai_vecisnan(vvalue(key)))
         return "key can't be a vector with a NaN component";
+    if (ttistag(key) && luaY_hasnan(key))
+        return "key can't be a tag whose payload is NaN";
     return NULL;
 }
 
@@ -1713,6 +1751,7 @@ static LuauStorage* allocstorage(lua_State* L, LuauObject* container, uint8_t sl
     storage->views = 0;
     storage->abandoned = 0;
     storage->memcat = container->memcat;
+    storage->elementtagid = -1;
     return storage;
 }
 
@@ -1727,8 +1766,7 @@ static LuauStorage* setstoragetyped(lua_State* L, LuauObject* container, LuauSto
     elementtypeof(L, storage, &type);
     if (builtinclass(L, LUWU_BUILTIN_SOME))
     {
-        LuauObject* some = luaR_newpayload(L, LUWU_BUILTIN_SOME, &type);
-        setobjectvalue(L, &type, some);
+        luaR_setpayload(L, &type, LUWU_BUILTIN_SOME, &type);
     }
     setfield(L, container, kTypeMember, &type);
     return storage;
@@ -1751,6 +1789,7 @@ static LuauStorage* newstoragelike(lua_State* L, LuauObject* container, const Lu
     storage->elementtag = like->elementtag;
     storage->elementenum = like->elementenum;
     storage->elementclass = like->elementclass;
+    storage->elementtagid = like->elementtagid;
     return setstoragetyped(L, container, storage);
 }
 
@@ -1993,7 +2032,8 @@ static void addarrayback(lua_State* L, LuauObject* container, const TValue* item
 static bool sameelementtype(const LuauStorage* storage, const LuauStorage* source)
 {
     bool sametype = storage->elementtag == source->elementtag && storage->elementenum == source->elementenum;
-    return sametype && storage->elementclass == source->elementclass && storage->slotshift == source->slotshift;
+    bool sameclass = storage->elementclass == source->elementclass && storage->elementtagid == source->elementtagid;
+    return sametype && sameclass && storage->slotshift == source->slotshift;
 }
 
 // Adds the `n` entries of `source`, a block with the element type of `container`'s or of an empty container without one,
@@ -2488,12 +2528,14 @@ static int containerbuffer(lua_State* L, LuauObject* container)
 
 // An element type given as a value (`Vec.of(types.string)`): a primitive's tag, or LUA_TOBJECT and a class or trait.
 // Luwu try expressions: or LUAR_STORAGE_ENUM and a builtin enum (`Vec.of(Option)`). Luwu Integers (rfcs/integers.md): or
-// LUAR_STORAGE_INTEGER and an IntegerMode (`integer.u8`).
+// LUAR_STORAGE_INTEGER and an IntegerMode (`integer.u8`). Luwu Tags (rfcs/tags.md): or LUAR_STORAGE_TAG and
+// the declaration id of a tag class or a tag.
 struct GivenType
 {
     uint8_t tag;
     LuauClass* elementclass;
     uint8_t elementenum;
+    int elementtagid;
 };
 
 // The element type the value at stack `idx` names: a value of `types`, an integer mode, a class or a trait. `method`
@@ -2501,26 +2543,30 @@ struct GivenType
 static GivenType checkgiventype(lua_State* L, int idx, LuauClass* containerclass, const char* method)
 {
     const TValue* value = L->base + idx - 1;
+    if (ttisclass(value) && classvalue(value)->tagid >= 0)
+        return {LUAR_STORAGE_TAG, NULL, 0, classvalue(value)->tagid};
+    if (ttistag(value) && luaY_istype(L->global, value))
+        return {LUAR_STORAGE_TAG, NULL, 0, tagid(value)};
     if (ttisclass(value))
     {
         for (int builtinenum = ENUM_OPTION; builtinenum <= ENUM_RESULT; builtinenum++)
         {
             if (classvalue(value) == enumclass(L, BuiltinEnum(builtinenum)))
-                return {LUAR_STORAGE_ENUM, NULL, uint8_t(builtinenum)};
+                return {LUAR_STORAGE_ENUM, NULL, uint8_t(builtinenum), -1};
         }
-        return {LUA_TOBJECT, classvalue(value), 0};
+        return {LUA_TOBJECT, classvalue(value), 0, -1};
     }
 
     // Luwu Integers (rfcs/integers.md): an `integer.Mode` object
     int mode = luaZ_modeof(L, value);
     if (mode >= 0)
-        return {LUAR_STORAGE_INTEGER, NULL, uint8_t(mode)};
+        return {LUAR_STORAGE_INTEGER, NULL, uint8_t(mode), -1};
 
     for (const auto& type : kPrimitiveTypeNames)
     {
         bool named = ttislightuserdata(value) && pvalue(value) == &kPrimitiveTypes[type.tag];
         if (named)
-            return {uint8_t(type.tag), NULL, 0};
+            return {uint8_t(type.tag), NULL, 0, -1};
     }
 
     char functionname[96];
@@ -2537,6 +2583,7 @@ static LuauStorage* newtypedstorage(lua_State* L, LuauObject* container, GivenTy
     storage->elementtag = type.tag;
     storage->elementclass = type.elementclass;
     storage->elementenum = type.elementenum;
+    storage->elementtagid = type.elementtagid;
     return setstoragetyped(L, container, storage);
 }
 
@@ -3650,16 +3697,35 @@ static bool callcomesbefore(lua_State* L, int a, int b)
 }
 
 // Whether `a` and `b` are the same value. Numbers and vectors compare by their bits: a NaN matches itself, and -0
-// doesn't match 0.
+// doesn't match 0. Luwu Tags (rfcs/tags.md): tags match when their declarations match and their payloads are
+// the same value by this rule, down a chain of nested tags.
 static bool samevalue(const TValue* a, const TValue* b)
 {
-    if (a->tt != b->tt)
+    TValue x = *a;
+    TValue y = *b;
+    while (x.tt == y.tt && ttistag(&x))
+    {
+        if (tagid(&x) != tagid(&y))
+            return false;
+
+        TValue xpayload;
+        TValue ypayload;
+        bool xhas = luaY_getpayload(&x, &xpayload) != 0;
+        bool yhas = luaY_getpayload(&y, &ypayload) != 0;
+        if (!xhas || !yhas)
+            return xhas == yhas;
+
+        x = xpayload;
+        y = ypayload;
+    }
+
+    if (x.tt != y.tt)
         return false;
-    if (ttisnumber(a))
-        return memcmp(&a->value.n, &b->value.n, sizeof(double)) == 0;
-    if (ttisvector(a))
-        return memcmp(&a->value, &b->value, sizeof(a->value)) == 0 && memcmp(a->extra, b->extra, sizeof(a->extra)) == 0;
-    return luaO_rawequalObj(a, b) != 0;
+    if (ttisnumber(&x))
+        return memcmp(&x.value.n, &y.value.n, sizeof(double)) == 0;
+    if (ttisvector(&x))
+        return memcmp(&x.value, &y.value, sizeof(x.value)) == 0 && memcmp(x.extra, y.extra, sizeof(x.extra)) == 0;
+    return luaO_rawequalObj(&x, &y) != 0;
 }
 
 // Whether the container holds exactly the `count` entries of the table at stack index 3, in order
@@ -4235,7 +4301,7 @@ static int containerunpack(lua_State* L, LuauObject* container)
 }
 
 // `v:dedupe()`: removes every entry equal to an earlier one and keeps the order of the rest. Entries compare as table
-// keys do, without `__eq`, so every NaN and every vector with a NaN component stays.
+// keys do, without `__eq`, so every NaN, every vector with a NaN component and every tag with a NaN payload stays.
 static int containerdedupe(lua_State* L, LuauObject* container)
 {
     uint32_t count = countof(container);
@@ -4250,7 +4316,8 @@ static int containerdedupe(lua_State* L, LuauObject* container)
         TValue entry;
         luaR_storageread(storage, offset, &entry);
         bool isnan = (ttisnumber(&entry) && luai_numisnan(nvalue(&entry))) || (ttisvector(&entry) && luai_vecisnan(vvalue(&entry)));
-        if (!isnan)
+        bool unequal = isnan || (ttistag(&entry) && luaY_hasnan(&entry));
+        if (!unequal)
         {
             luaA_pushvalue(L, &entry);
             lua_pushvalue(L, -1);
@@ -5262,7 +5329,7 @@ static LuauStorage* hostwritable(lua_State* L, LuauObject* container, int kind, 
     LuauStorage* storage = luaR_storage(container);
     if (!storage)
     {
-        GivenType type = {uint8_t(tag), NULL};
+        GivenType type = {uint8_t(tag), NULL, 0, -1};
         return newtypedstorage(L, container, type, uint32_t(capacity));
     }
     if (storage->elementtag != tag)
