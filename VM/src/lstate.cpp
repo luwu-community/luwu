@@ -155,6 +155,14 @@ void luaE_freethread(lua_State* L, lua_State* L1, lua_Page* page)
     luaM_freegco(L, L1, sizeof(lua_State), L1->memcat, page);
 }
 
+static void shrinktobasicsize(lua_State* L, void* ud)
+{
+    if (L->size_ci != BASIC_CI_SIZE)
+        luaD_reallocCI(L, BASIC_CI_SIZE);
+    if (L->stacksize != BASIC_STACK_SIZE + EXTRA_STACK)
+        luaD_reallocstack(L, BASIC_STACK_SIZE, 0);
+}
+
 void lua_resetthread(lua_State* L)
 {
     api_check(L, !L->isactive);
@@ -171,16 +179,19 @@ void lua_resetthread(lua_State* L)
     ci->top = ci->base + LUA_MINSTACK;
     setnilvalue(ci->func);
     L->ci = ci;
-    if (L->size_ci != BASIC_CI_SIZE)
-        luaD_reallocCI(L, BASIC_CI_SIZE);
     // clear thread state
     L->status = LUA_OK;
     L->base = L->ci->base;
     L->top = L->ci->base;
     L->nCcalls = L->baseCcalls = 0;
+    // shrink the call frame and stack arrays, keeping their current size when memory runs out
+    if (L->size_ci != BASIC_CI_SIZE || L->stacksize != BASIC_STACK_SIZE + EXTRA_STACK)
+    {
+        int status = luaD_rawrunprotected(L, shrinktobasicsize, NULL);
+        LUAU_ASSERT(status == LUA_OK || status == LUA_ERRMEM);
+        (void)status;
+    }
     // clear thread stack
-    if (L->stacksize != BASIC_STACK_SIZE + EXTRA_STACK)
-        luaD_reallocstack(L, BASIC_STACK_SIZE, 0);
     for (int i = 0; i < L->stacksize; i++)
         setnilvalue(L->stack + i);
     
