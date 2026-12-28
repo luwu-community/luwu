@@ -662,6 +662,11 @@ ControlFlow DataFlowGraphBuilder::joinBranches(
     thenScope->props = DfgScope::Props{nullptr};
     elseScope->props = DfgScope::Props{nullptr};
 
+    // Luwu: nothing reads a branch's properties after this join. Upstream keeps them, so each branch of an `if` chain holds
+    // a copy of what all the branches after it read, a global's members included.
+    thenScope->props = DfgScope::Props{nullptr};
+    elseScope->props = DfgScope::Props{nullptr};
+
     if (thencf == elsecf)
         return thencf;
     else if (matches(thencf, ControlFlow::Returns | ControlFlow::Throws) && matches(elsecf, ControlFlow::Returns | ControlFlow::Throws))
