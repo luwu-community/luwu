@@ -4934,7 +4934,7 @@ static int markTailCall(lua_State* L)
 
 TEST_CASE("TailCallShadowFrame")
 {
-    // the script counts levels, and -O2 would inline some of them
+    // the script counts levels, and -O2 would inline some of the functions it counts
     luwu_CompileOptions copts = defaultOptions();
     copts.optimizationLevel = 1;
 
