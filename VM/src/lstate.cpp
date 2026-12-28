@@ -184,7 +184,7 @@ void lua_resetthread(lua_State* L)
     L->base = L->ci->base;
     L->top = L->ci->base;
     L->nCcalls = L->baseCcalls = 0;
-    // shrink the call frame and stack arrays, keeping their current size when memory runs out
+    // shrink the call frame and stack arrays. They stay at their current size when memory runs out
     if (L->size_ci != BASIC_CI_SIZE || L->stacksize != BASIC_STACK_SIZE + EXTRA_STACK)
     {
         int status = luaD_rawrunprotected(L, shrinktobasicsize, NULL);
