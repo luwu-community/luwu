@@ -194,5 +194,21 @@ LUAI_FUNC TString* luaG_savedmodule(lua_State* L, const TValue* frame);
 // The module name that errors show for the chunk named `source`
 LUAI_FUNC TString* luaG_chunkmodule(lua_State* L, const TString* source);
 
+// The number of stack levels that level walks can see: the frames above the sandbox boundary
+inline int luaG_visiblelevels(lua_State* L)
+{
+    int visible = int(L->ci - L->base_ci) - L->sandboxboundary;
+    return visible > 0 ? visible : 0;
+}
+
+// The frame at `level`, or NULL past the sandbox boundary. Every API that takes a stack level finds its frame here.
+inline CallInfo* luaG_levelci(lua_State* L, int level)
+{
+    if (unsigned(level) >= unsigned(luaG_visiblelevels(L)))
+        return NULL;
+
+    return L->ci - level;
+}
+
 LUAI_FUNC int luaG_isnative(lua_State* L, int level);
 LUAI_FUNC int luaG_hasnative(lua_State* L, int level);
