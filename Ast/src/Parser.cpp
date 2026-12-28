@@ -10658,6 +10658,7 @@ void Parser::skipNameAfterPipe(const Pattern& pattern, const Location& pipe)
     const char* text = name.name.value;
     if (startsTest)
     {
+        // prose: quick fix added
         report(pipe, "Did you mean 'or'? '|' only joins the alternatives of one pattern. '%s %s' starts another test", text, lexer.current().name);
         addEditToReported(pipe, pipe, "or");
     }
@@ -10706,7 +10707,7 @@ void Parser::skipKeywordAfterPipe(const Pattern& pattern, bool reported)
     }
     else
     {
-        report(location, "'%s' can't follow '|'. Use a separate 'case' or test for it", text);
+        report(location, "'%s' can't follow '|'. Write the '%s' test in a separate 'case' or condition", text, text);
     }
 }
 
