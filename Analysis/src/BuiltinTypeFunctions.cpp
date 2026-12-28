@@ -1412,6 +1412,13 @@ TypeFunctionReductionResult<TypeId> refineTypeFunction(
         if (auto ty = intersectWithSimpleDiscriminant(ctx->builtins, ctx->arena, target, discriminant))
             return {*ty, {}};
 
+        // Luwu: `unknown & ~Cat` is `~Cat` and needs no normalizing.
+        if (const NegationType* negation = get<NegationType>(discriminant); negation && is<UnknownType>(follow(target)))
+        {
+            if (is<PrimitiveType, SingletonType, ExternType>(follow(negation->ty)))
+                return {discriminant, {}};
+        }
+
         // NOTE: This block causes us to refine too early in some cases.
         if (auto negation = get<NegationType>(discriminant))
         {
