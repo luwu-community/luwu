@@ -129,8 +129,8 @@ private:
 // Luwu Traits (rfcs/classes/traits.md): a trait's members that implementing classes don't get by their name: its expected
 // constructor, its factory and its `__implemented` hook (ClassMemberName::traitAlone)
 bool belongsToTraitAlone(const std::string& name);
-// Luwu Traits (rfcs/classes/traits.md): a trait's members that implementing classes don't get, with its `own` ones
-bool belongsToTraitAlone(const ExternType::TraitInfo& info, const std::string& name);
+// Luwu Traits (rfcs/classes/traits.md): the error for a class's or trait's member `name` that overrides a final one of `trait`
+GenericError finalMemberError(const std::string& name, const ExternType* trait);
 // Luwu Traits (rfcs/classes/traits.md): a qualifier (`Json` in `function Json.name`) as the entry `implements Json` would be
 AstClassTraitRef qualifierTraitRef(AstExpr* qualifier);
 

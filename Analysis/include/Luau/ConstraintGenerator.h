@@ -406,12 +406,12 @@ private:
     // `any` for a lambda's.
     bool checkingOverride = false;
 
-    // Luwu Traits (rfcs/classes/traits.md): each trait's function signatures in this module, keyed by the trait's object type,
-    // as checkFunctionSignature made them. A function's member type is blocked until the solver generalizes it, so an
+    // Luwu Traits (rfcs/classes/traits.md): the signature of each trait function in this module, by its member in TraitInfo, as
+    // checkFunctionSignature made it. A function's member type is blocked until the solver generalizes it, so an
     // override in this module reads the function it overrides from here.
-    DenseHashMap<TypeId, std::map<Name, TypeId>> traitFunctionSignatures{nullptr};
+    DenseHashMap<const ExternType::Member*, TypeId> traitFunctionSignatures{nullptr};
 
-    // Luwu Traits (rfcs/classes/traits.md): records the template of a trait field naming `Self` (TraitInfo::selfFieldTemplates)
+    // Luwu Traits (rfcs/classes/traits.md): records the template of a trait field naming `Self` (Member::SelfTypes)
     void resolveSelfFieldTemplate(const ScopePtr& traitScope, ClassDeclRecord* trait, const AstClassProperty& field);
     TraitInstantiation instantiateImpliedTrait(
         const ScopePtr& scope,
