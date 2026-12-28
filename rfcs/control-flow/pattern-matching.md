@@ -236,8 +236,7 @@ A name is taken when it's one of these:
 
 - a local or parameter that's in scope at the pattern;
 - a class or trait of the module, even one declared after the pattern;
-- a primitive tag, `int`, or `none`;
-- a builtin class's tag, like `vec`, while its library is on. `text` can still bind;
+- a primitive tag, `int`, or `none`. A builtin class's tag, like `vec` or `bundle`, can bind;
 - `Some`, `None`, `Ok`, or `Err`. The parser doesn't know which globals exist. It gets these names from a list in its options that an embedder
   can extend.
 
