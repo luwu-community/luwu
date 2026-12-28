@@ -6532,6 +6532,26 @@ do
     end
 end
 
+-- AstExprMatchPattern::alternatives.operand: AstExprTable
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = a is { a }
+        end
+    end
+end
+
+-- AstExprMatchPattern::alternatives.operand: AstExprTableComprehension
+do
+    local function _(...)
+        local l = {}
+        while true do
+            local _ = a is { for i = 1, 2 give i }
+        end
+    end
+end
+
 -- AstExprMatchPattern::alternatives.operand: AstExprTry
 do
     local function _(...)
