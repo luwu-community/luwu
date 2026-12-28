@@ -797,12 +797,13 @@ private:
         std::optional<TypeId> expectedType
     );
 
-    void visitLValue(const ScopePtr& scope, AstExpr* expr, TypeId rhsType);
     std::optional<TypeId> expectedTypeOfAssignedBundle(const ScopePtr& scope, AstExpr* target, AstExpr* value);
+    // `objectType` is the type of `t` in `t.x = value` when it has been checked already
+    void visitLValue(const ScopePtr& scope, AstExpr* expr, TypeId rhsType, std::optional<TypeId> objectType = std::nullopt);
     void visitLValue(const ScopePtr& scope, AstExprLocal* local, TypeId rhsType);
     void visitLValue(const ScopePtr& scope, AstExprGlobal* global, TypeId rhsType);
-    void visitLValue(const ScopePtr& scope, AstExprIndexName* expr, TypeId rhsType);
-    void visitLValue(const ScopePtr& scope, AstExprIndexExpr* indexExpr, TypeId rhsType);
+    void visitLValue(const ScopePtr& scope, AstExprIndexName* expr, TypeId rhsType, std::optional<TypeId> objectType);
+    void visitLValue(const ScopePtr& scope, AstExprIndexExpr* indexExpr, TypeId rhsType, std::optional<TypeId> objectType);
 
     struct FunctionSignature
     {
