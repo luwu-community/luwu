@@ -108,6 +108,7 @@ struct IrBuilder
     {
         IrOp step;
         int startpc = 0;
+        int ra = 0;
     };
 
     std::vector<LoopInfo> numericLoopStack;
