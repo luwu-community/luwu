@@ -156,6 +156,24 @@ void* luaL_checkbuffer(lua_State* L, int narg, size_t* len)
     return b;
 }
 
+void* luaL_checknativeobject(lua_State* L, int narg, const char* namespacename, const char* name)
+{
+    // lua_isnativeobject treats NULL as any namespace or name, which would hand out another class's data
+    if (!namespacename || !name)
+        luaL_error(L, "luaL_checknativeobject needs a namespace and a class name");
+
+    if (!lua_isnativeobject(L, narg, namespacename, name))
+    {
+        const char* expected = lua_pushfstring(L, "%s.%s", namespacename, name);
+        luaL_typeerror(L, narg, expected);
+    }
+
+    void* data = lua_tonativeobject(L, narg);
+    if (!data)
+        luaL_error(L, "class %s.%s has no native data: give lua_newclass a nativesize", namespacename, name);
+    return data;
+}
+
 void* luaL_checkbuffermutable(lua_State* L, int narg, size_t* len)
 {
     void* b = lua_tobuffer(L, narg, len);
