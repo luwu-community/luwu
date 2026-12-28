@@ -5855,7 +5855,7 @@ TEST_CASE_FIXTURE(Fixture, "trait_scoped_functions_and_qualified_reads_parse")
         const AstClassMethod* method = member.get_if<AstClassMethod>();
         REQUIRE(method);
         CHECK(method->scopedLocation);
-        CHECK(method->placement == AstClassMemberPlacement::Default);
+        CHECK(!method->placementLocation);
         CHECK(!method->qualifiedTrait);
     }
 
@@ -6149,14 +6149,14 @@ TEST_CASE_FIXTURE(Fixture, "trait_metamethods_follow_their_placement")
     REQUIRE(ord);
     REQUIRE(ord->members.size == 7);
 
-    const uint8_t own = AstClassInherit_Own;
-    const uint8_t classes = AstClassInherit_Classes;
-    const uint8_t expected[] = {0, own | classes, own, classes, own | classes, 0, own | classes};
+    const Placement none;
+    const Placement classes = PlacementWord::Classes;
+    const Placement expected[] = {none, kStaticPlacement, kOwnPlacement, classes, kStaticPlacement, none, kStaticPlacement};
     for (size_t i = 0; i < ord->members.size; ++i)
     {
         const AstClassMethod* method = ord->members.data[i].get_if<AstClassMethod>();
         REQUIRE(method);
-        CHECK_EQ(valueMetamethodBits(*method), expected[i]);
+        CHECK(valueMetamethodPlacement(*method) == expected[i]);
         // only `own` keeps it off implementing classes, so only it needs no member slot
         CHECK_EQ(isValueMetamethod(*method, /* inTrait */ true), i == 2);
     }
@@ -6403,7 +6403,7 @@ TEST_CASE_FIXTURE(Fixture, "member_placement_modifiers_parse")
     CHECK(species->expectLocation);
     CHECK(species->expectTarget == AstClassExpectTarget::Class);
     CHECK(species->expectTargetLocation);
-    CHECK(species->placement == AstClassMemberPlacement::Shared);
+    CHECK(species->placement == kSharedPlacement);
 
     const AstClassMethod* encode = animal->members.data[1].get_if<AstClassMethod>();
     REQUIRE(encode);
@@ -6412,11 +6412,11 @@ TEST_CASE_FIXTURE(Fixture, "member_placement_modifiers_parse")
 
     const AstClassProperty* hooks = animal->members.data[5].get_if<AstClassProperty>();
     REQUIRE(hooks);
-    CHECK(hooks->placement == AstClassMemberPlacement::TraitOnly);
+    CHECK(hooks->placement == kOwnPlacement);
 
     const AstClassMethod* describe = animal->members.data[7].get_if<AstClassMethod>();
     REQUIRE(describe);
-    CHECK(describe->placement == AstClassMemberPlacement::Shared);
+    CHECK(describe->placement == kSharedPlacement);
     CHECK(describe->finalLocation);
 
     AstStatClass* cat = block->body.data[1]->as<AstStatClass>();
@@ -6425,14 +6425,15 @@ TEST_CASE_FIXTURE(Fixture, "member_placement_modifiers_parse")
 
     const AstClassProperty* max = cat->members.data[1].get_if<AstClassProperty>();
     REQUIRE(max);
-    CHECK(max->placement == AstClassMemberPlacement::Static);
+    CHECK(max->placement == kStaticPlacement);
     CHECK(max->isConst);
 
     // a modifier word is a member's name where no member follows it
     const AstClassProperty* namedShared = cat->members.data[5].get_if<AstClassProperty>();
     REQUIRE(namedShared);
     CHECK_EQ(std::string(namedShared->name.value), "shared");
-    CHECK(namedShared->placement == AstClassMemberPlacement::Default);
+    CHECK(namedShared->placement == PlacementWord::Objects);
+    CHECK(!namedShared->placementLocation);
 
     const AstClassProperty* namedStatic = cat->members.data[6].get_if<AstClassProperty>();
     REQUIRE(namedStatic);
@@ -6564,26 +6565,27 @@ TEST_CASE_FIXTURE(Fixture, "inherit_patterns_parse")
     const AstClassProperty* count = counter->members.data[0].get_if<AstClassProperty>();
     REQUIRE(count);
     REQUIRE(count->inheritPattern);
-    CHECK(count->inheritPattern->bits == (AstClassInherit_Own | AstClassInherit_Classes));
+    CHECK(count->inheritPattern->placement == kStaticPlacement);
     REQUIRE(count->inheritPattern->words.size == 2);
     CHECK(count->inheritPattern->words.data[1].ampersandLocation);
-    CHECK(count->placement == AstClassMemberPlacement::Static);
+    CHECK(count->placement == kStaticPlacement);
     CHECK(count->placementLocation == count->inheritPattern->location);
 
     const AstClassProperty* kind = counter->members.data[1].get_if<AstClassProperty>();
     REQUIRE(kind);
-    CHECK(kind->placement == AstClassMemberPlacement::Shared);
+    CHECK(kind->placement == kSharedPlacement);
 
     const AstClassMethod* registry = counter->members.data[2].get_if<AstClassMethod>();
     REQUIRE(registry);
-    CHECK(registry->placement == AstClassMemberPlacement::TraitOnly);
+    CHECK(registry->placement == kOwnPlacement);
 
     // `inherit(objects)` is a field's default placement
     const AstClassProperty* total = counter->members.data[3].get_if<AstClassProperty>();
     REQUIRE(total);
     REQUIRE(total->inheritPattern);
-    CHECK(total->placement == AstClassMemberPlacement::Default);
-    CHECK(!total->placementLocation);
+    CHECK(total->placement == PlacementWord::Objects);
+    CHECK(total->placementKeyword == PlacementKeyword::None);
+    CHECK(total->placementLocation == total->inheritPattern->location);
 
     const AstClassProperty* namedInherit = counter->members.data[4].get_if<AstClassProperty>();
     REQUIRE(namedInherit);
@@ -6598,11 +6600,11 @@ TEST_CASE_FIXTURE(Fixture, "inherit_patterns_parse")
 
     const AstClassProperty* catCount = cat->members.data[0].get_if<AstClassProperty>();
     REQUIRE(catCount);
-    CHECK(catCount->placement == AstClassMemberPlacement::Static);
+    CHECK(catCount->placement == kStaticPlacement);
 
     const AstClassProperty* label = cat->members.data[1].get_if<AstClassProperty>();
     REQUIRE(label);
-    CHECK(label->placement == AstClassMemberPlacement::Shared);
+    CHECK(label->placement == kSharedPlacement);
 
     const AstClassMethod* inheritMethod = cat->members.data[2].get_if<AstClassMethod>();
     REQUIRE(inheritMethod);
@@ -6841,7 +6843,7 @@ TEST_CASE_FIXTURE(Fixture, "scoped_fields_parse")
     REQUIRE(kingdom->qualifiedTrait);
     CHECK(kingdom->qualifiedTrait->is<AstExprIndexName>());
     CHECK(kingdom->ty);
-    CHECK(catSpecies->placement == AstClassMemberPlacement::Default);
+    CHECK(catSpecies->placement == PlacementWord::Objects);
 
     // the class spells the placement of a value on the class
     AstStatBlock* placed = parse(R"(
@@ -6858,10 +6860,10 @@ TEST_CASE_FIXTURE(Fixture, "scoped_fields_parse")
     const AstClassProperty* registry = placedCat->members.data[1].get_if<AstClassProperty>();
     REQUIRE(kind);
     REQUIRE(registry);
-    CHECK(kind->placement == AstClassMemberPlacement::Shared);
+    CHECK(kind->placement == kSharedPlacement);
     CHECK(kind->placementLocation);
     CHECK(kind->qualifiedTrait);
-    CHECK(registry->placement == AstClassMemberPlacement::Static);
+    CHECK(registry->placement == kStaticPlacement);
 
     matchParseError("trait T end class C implements T T.x end", "'T.x' needs a value: write 'T.x = value'");
     matchParseError("trait T end class C implements T T.x = 1 T.x = 2 end", "Duplicate class member 'T.x'");

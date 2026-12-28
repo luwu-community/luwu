@@ -45,9 +45,9 @@ static bool definesOwnMember(const AstStatClass* trait, const std::string& name)
         const AstClassMethod* method = member.get_if<AstClassMethod>();
         bool expected = prop ? prop->expectLocation.has_value() : method->expectLocation.has_value();
         const char* memberName = prop ? prop->name.value : method->functionName.value;
-        uint8_t bits = prop ? classPlacementBits(*prop) : classPlacementBits(*method);
+        Placement placement = prop ? prop->placement : method->placement;
 
-        if (!expected && name == memberName && (bits & AstClassInherit_Own))
+        if (!expected && name == memberName && placement.isPlacedOn(PlacementWord::Own))
             return true;
     }
 

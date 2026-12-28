@@ -1312,63 +1312,6 @@ std::string toString(AstClassMemberVisibility visibility)
     }
 }
 
-const char* toString(AstClassMemberPlacement placement)
-{
-    switch (placement)
-    {
-    case AstClassMemberPlacement::Shared:
-        return "shared";
-    case AstClassMemberPlacement::Static:
-        return "static";
-    case AstClassMemberPlacement::TraitOnly:
-        return "own";
-    case AstClassMemberPlacement::Default:
-        break;
-    }
-
-    return nullptr;
-}
-
-const char* toString(AstClassInheritWord word)
-{
-    switch (word)
-    {
-    case AstClassInherit_Own:
-        return "own";
-    case AstClassInherit_Classes:
-        return "classes";
-    case AstClassInherit_Objects:
-        return "objects";
-    case AstClassInherit_Traits:
-        return "traits";
-    }
-
-    return nullptr;
-}
-
-ClassMemberNamePlacement toClassMemberNamePlacement(AstClassMemberPlacement placement)
-{
-    switch (placement)
-    {
-    case AstClassMemberPlacement::Static:
-        return ClassMemberNamePlacement::Static;
-    case AstClassMemberPlacement::TraitOnly:
-        return ClassMemberNamePlacement::TraitOnly;
-    case AstClassMemberPlacement::Shared:
-    case AstClassMemberPlacement::Default:
-        break;
-    }
-
-    return ClassMemberNamePlacement::Shared;
-}
-
-AstClassMemberPlacement classMemberPlacementIn(bool isTrait, AstClassMemberPlacement placement)
-{
-    if (!isTrait && placement == AstClassMemberPlacement::TraitOnly)
-        return AstClassMemberPlacement::Static;
-    return placement;
-}
-
 bool hasSelfParameter(const AstExprFunction& fn)
 {
     return fn.args.size > 0 && fn.args.data[0]->name == "self";
@@ -1379,112 +1322,51 @@ bool hasClassParameter(const AstExprFunction& fn)
     return fn.args.size > 0 && fn.args.data[0]->name == "Self";
 }
 
-AstClassMemberPlacement effectivePlacement(const AstClassMethod& method)
+Placement defaultFunctionPlacement(AstName name, const AstExprFunction& function)
 {
-    return effectivePlacement(method.placement, method.functionName, *method.function);
-}
-
-AstClassMemberPlacement effectivePlacement(AstClassMemberPlacement placement, AstName name, const AstExprFunction& function)
-{
-    if (placement != AstClassMemberPlacement::Default)
-        return placement;
-
     // with the placement modifiers off, objects read every function of a class
     if (!FFlag::LuwuTraits)
-        return AstClassMemberPlacement::Shared;
+        return kSharedPlacement;
 
     if (const ClassMemberName* special = findClassMemberName(name.value))
     {
         // the class value's own metamethod takes the class as `Self`
-        if (special->onValues && hasClassParameter(function))
-            return AstClassMemberPlacement::Static;
-
-        switch (special->placement)
-        {
-        case ClassMemberNamePlacement::Static:
-            return AstClassMemberPlacement::Static;
-        case ClassMemberNamePlacement::TraitOnly:
-            return AstClassMemberPlacement::TraitOnly;
-        case ClassMemberNamePlacement::Shared:
-            return AstClassMemberPlacement::Shared;
-        }
+        bool onClassValue = special->onValues && hasClassParameter(function);
+        return onClassValue ? kStaticPlacement : special->placement;
     }
 
-    return hasSelfParameter(function) ? AstClassMemberPlacement::Shared : AstClassMemberPlacement::Static;
-}
-
-uint8_t classPlacementBits(AstClassMemberPlacement placement, const AstClassInheritPattern* pattern, bool isField)
-{
-    if (pattern)
-        return pattern->bits;
-
-    const uint8_t onValue = AstClassInherit_Own | AstClassInherit_Classes;
-
-    switch (placement)
-    {
-    case AstClassMemberPlacement::Static:
-        return onValue;
-    case AstClassMemberPlacement::TraitOnly:
-        return AstClassInherit_Own;
-    case AstClassMemberPlacement::Shared:
-        return onValue | AstClassInherit_Objects;
-    case AstClassMemberPlacement::Default:
-        break;
-    }
-
-    return isField ? AstClassInherit_Objects : onValue | AstClassInherit_Objects;
-}
-
-uint8_t classPlacementBits(const AstClassProperty& prop)
-{
-    return classPlacementBits(prop.placement, prop.inheritPattern, /* isField */ true);
-}
-
-uint8_t classPlacementBits(const AstClassMethod& method)
-{
-    return classPlacementBits(effectivePlacement(method), method.inheritPattern, /* isField */ false);
+    return hasSelfParameter(function) ? kSharedPlacement : kStaticPlacement;
 }
 
 bool isObjectField(const AstClassProperty& prop)
 {
-    uint8_t bits = classPlacementBits(prop);
-    bool perObject = (bits & AstClassInherit_Objects) != 0 && (bits & (AstClassInherit_Own | AstClassInherit_Classes)) == 0;
-    return perObject && !prop.scopedLocation && !prop.qualifiedTrait;
+    return prop.placement.isObjectsOnly() && !prop.scopedLocation && !prop.qualifiedTrait;
 }
 
 bool isScopedPerObject(const AstClassProperty& prop)
 {
-    bool onValue = (classPlacementBits(prop) & (AstClassInherit_Own | AstClassInherit_Classes)) != 0;
-    return (prop.scopedLocation || prop.qualifiedTrait) && !onValue;
+    return (prop.scopedLocation || prop.qualifiedTrait) && prop.placement.ofScopedField() == PlacementWord::Objects;
 }
 
-bool isClassOnlyPlacement(uint8_t bits)
-{
-    return (bits & (AstClassInherit_Own | AstClassInherit_Classes)) != 0 && (bits & AstClassInherit_Objects) == 0;
-}
-
-uint8_t valueMetamethodBits(const AstClassMethod& method)
+Placement valueMetamethodPlacement(const AstClassMethod& method)
 {
     const ClassMemberName* special = findClassMemberName(method.functionName.value);
     if (!special || !special->onValues || method.qualifiedTrait || method.scopedLocation)
-        return 0;
+        return Placement();
 
-    const uint8_t onValue = AstClassInherit_Own | AstClassInherit_Classes;
-    bool placementWritten = method.placement != AstClassMemberPlacement::Default || method.inheritPattern;
-    if (!placementWritten)
-        return hasClassParameter(*method.function) ? onValue : 0;
+    if (!method.placementLocation && !hasClassParameter(*method.function))
+        return Placement();
 
-    return classPlacementBits(method) & onValue;
+    return method.placement.among(PlacementWord::Own | PlacementWord::Classes);
 }
 
 bool isValueMetamethod(const AstClassMethod& method, bool inTrait)
 {
-    uint8_t valueBits = valueMetamethodBits(method);
-    if (valueBits == 0 || (classPlacementBits(method) & (AstClassInherit_Objects | AstClassInherit_Traits)) != 0)
+    Placement values = valueMetamethodPlacement(method);
+    if (values.empty() || method.placement.isPlacedOn(PlacementWord::Objects | PlacementWord::Traits))
         return false;
 
-    // in a class, `own` and `classes` both mean the class value
-    return !inTrait || valueBits == AstClassInherit_Own;
+    return !inTrait || values == PlacementWord::Own;
 }
 
 // The name and location of the name of `member`

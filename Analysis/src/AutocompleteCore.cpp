@@ -2941,10 +2941,10 @@ AutocompleteResult autocomplete_(
             if (!afterOpen || !beforeClose)
                 continue;
 
-            for (AstClassInheritWord word : {AstClassInherit_Own, AstClassInherit_Classes, AstClassInherit_Objects, AstClassInherit_Traits})
+            for (PlacementWord word : kPlacementWords)
             {
-                bool traitsInClass = word == AstClassInherit_Traits && !classStat->isTrait;
-                if (!(pattern->bits & word) && !traitsInClass)
+                bool traitsInClass = word == PlacementWord::Traits && !classStat->isTrait;
+                if (!pattern->placement.isPlacedOn(word) && !traitsInClass)
                     ret[toString(word)] = {AutocompleteEntryKind::Keyword};
             }
 

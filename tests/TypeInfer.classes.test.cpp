@@ -7800,17 +7800,17 @@ TEST_CASE_FIXTURE(ClassesFixture, "scoped_value_placements_are_checked")
     CHECK(toString(result.errors[0]).find("'Animal.items' must be a field of each object") != std::string::npos);
     const ScopedFieldPlacement* items = get<ScopedFieldPlacement>(result.errors[0]);
     REQUIRE(items);
-    CHECK(items->placement == AstClassMemberPlacement::Default);
+    CHECK(items->placement == PlacementWord::Objects);
     CHECK_EQ(result.errors[1].location.begin.line, 15);
     CHECK(toString(result.errors[1]).find("'Animal.kind' must be shared") != std::string::npos);
     const ScopedFieldPlacement* kind = get<ScopedFieldPlacement>(result.errors[1]);
     REQUIRE(kind);
-    CHECK(kind->placement == AstClassMemberPlacement::Shared);
+    CHECK(kind->placement == kSharedPlacement);
     CHECK_EQ(result.errors[2].location.begin.line, 16);
     CHECK(toString(result.errors[2]).find("'Animal.registry' must be static") != std::string::npos);
     const ScopedFieldPlacement* registry = get<ScopedFieldPlacement>(result.errors[2]);
     REQUIRE(registry);
-    CHECK(registry->placement == AstClassMemberPlacement::Static);
+    CHECK(registry->placement == kStaticPlacement);
 
     const char* typed = "trait Animal\n"
                         "    scoped shared kind = \"animal\"\n"
@@ -7866,7 +7866,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "scoped_members_follow_their_inherit_pattern")
 
     const ScopedFieldPlacement* items = get<ScopedFieldPlacement>(misplaced.errors[0]);
     REQUIRE(items);
-    CHECK(items->placement == AstClassMemberPlacement::Static);
+    CHECK(items->placement == kStaticPlacement);
     CHECK_EQ(misplaced.errors[1].location.begin.line, 10);
 }
 

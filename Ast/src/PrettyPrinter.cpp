@@ -1545,7 +1545,7 @@ struct Printer
                         [&](const AstClassProperty& prop)
                         {
                             visualizeExpectModifiers(prop.expectLocation, prop.expectTarget, prop.expectTargetLocation);
-                            ClassMemberModifierLocations after{prop.scopedLocation, prop.placement, prop.placementLocation, prop.inheritPattern, prop.finalLocation};
+                            ClassMemberModifierLocations after{prop.scopedLocation, prop.placementKeyword, prop.placementLocation, prop.inheritPattern, prop.finalLocation};
                             visualizeQualifiersAndAttributes(prop.attributes, prop.qualifierLocation, prop.visibility, prop.constLocation, &after);
                             // Luwu Traits (rfcs/classes/traits.md): `Animal.species = value`
                             if (prop.qualifiedTrait)
@@ -1604,7 +1604,7 @@ struct Printer
                                     visualizeMethodAttributes();
                             }
 
-                            visualizePlacementAndFinal({method.scopedLocation, method.placement, method.placementLocation, method.inheritPattern, method.finalLocation});
+                            visualizePlacementAndFinal({method.scopedLocation, method.placementKeyword, method.placementLocation, method.inheritPattern, method.finalLocation});
                             writer.advance(method.keywordLocation.begin);
                             writer.keyword("function");
                             // Luwu Traits (rfcs/classes/traits.md): `function Json.name`
@@ -1650,7 +1650,7 @@ struct Printer
     struct ClassMemberModifierLocations
     {
         std::optional<Location> scopedLocation;
-        AstClassMemberPlacement placement;
+        PlacementKeyword placementKeyword;
         std::optional<Location> placementLocation;
         const AstClassInheritPattern* inheritPattern;
         std::optional<Location> finalLocation;
@@ -1744,6 +1744,7 @@ struct Printer
         }
     }
 
+    // This prints the words where they're written, which Placement's toString doesn't know
     void visualizePlacementAndFinal(const ClassMemberModifierLocations& modifiers)
     {
         if (modifiers.scopedLocation)
@@ -1782,7 +1783,7 @@ struct Printer
         else if (modifiers.placementLocation)
         {
             writer.advance(modifiers.placementLocation->begin);
-            writer.keyword(toString(modifiers.placement));
+            writer.keyword(toString(modifiers.placementKeyword));
         }
 
         if (modifiers.finalLocation)
