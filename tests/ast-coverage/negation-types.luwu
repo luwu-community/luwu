@@ -1,0 +1,13 @@
+--!strict
+-- Luwu Negation Types: `~T` in each place a type can go, for `AstWalkCoverage`
+
+type NotText = ~string
+type Not<T> = ~T
+type Mixed = { x: ~nil, [string]: ~(string | number) } | ~~boolean
+
+const function keep(value: ~nil, ...: ~string): ~nil
+    const kept: ~nil = value :: ~nil
+    return kept
+end
+
+return keep
