@@ -125,6 +125,26 @@ inline bool isSkipC(LuauOpcode op)
     }
 }
 
+// Luwu structured runtime errors: the variable that the compiler folded into a LOADNIL and named in the D operand
+struct FoldedName
+{
+    int constant; // the index of the name's string constant, or -1
+    bool isUpvalue;
+};
+
+inline FoldedName getFoldedName(uint32_t insn)
+{
+    int encoded = int(insn >> 16);
+    return {encoded / 2 - 1, encoded % 2 != 0};
+}
+
+// The D of a LOADNIL for getFoldedName, or 0 when the constant's index doesn't fit
+inline int16_t encodeFoldedName(int constant, bool isUpvalue)
+{
+    int encoded = (constant + 1) * 2 + int(isUpvalue);
+    return encoded <= 0xffff ? int16_t(uint16_t(encoded)) : int16_t(0);
+}
+
 inline int getJumpTarget(uint32_t insn, uint32_t pc)
 {
     LuauOpcode op = LuauOpcode(LUAU_INSN_OP(insn));

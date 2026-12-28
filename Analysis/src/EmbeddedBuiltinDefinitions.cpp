@@ -889,12 +889,12 @@ declare trait Error
         public static function with<U>(context: Error.Context<U>, kind: "other" | "type" | "member" | "library", message: string): Error.Runtime
     end
 
-    public variant class NotIndexable(public const name: string?, public const kind: ("local" | "global" | "field" | "upvalue" | "method")?, public const indexed: unknown, public const index: unknown)
+    public variant class NotIndexable(public const name: string?, public const kind: ("local" | "global" | "field" | "upvalue" | "method" | "result")?, public const indexed: unknown, public const index: unknown)
         public const context: Error.Context<unknown>?
         public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.NotIndexable
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, name: string?, kind: ("local" | "global" | "field" | "upvalue" | "method")?, indexed: unknown, index: unknown): Error.NotIndexable
+        public static function with<U>(context: Error.Context<U>, name: string?, kind: ("local" | "global" | "field" | "upvalue" | "method" | "result")?, indexed: unknown, index: unknown): Error.NotIndexable
     end
 
     public variant class InvalidKey(public const indexed: unknown, public const key: unknown)
@@ -905,12 +905,12 @@ declare trait Error
         public static function with<U>(context: Error.Context<U>, indexed: unknown, key: unknown): Error.InvalidKey
     end
 
-    public variant class NotCallable(public const name: string?, public const kind: ("local" | "global" | "field" | "upvalue" | "method")?, public const called: unknown)
+    public variant class NotCallable(public const name: string?, public const kind: ("local" | "global" | "field" | "upvalue" | "method" | "result")?, public const called: unknown)
         public const context: Error.Context<unknown>?
         public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.NotCallable
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, name: string?, kind: ("local" | "global" | "field" | "upvalue" | "method")?, called: unknown): Error.NotCallable
+        public static function with<U>(context: Error.Context<U>, name: string?, kind: ("local" | "global" | "field" | "upvalue" | "method" | "result")?, called: unknown): Error.NotCallable
     end
 
     public variant class InvalidOperation(public const operator: string, public const left: unknown, public const right: unknown)
@@ -1291,11 +1291,6 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     }
     result += tableSrc;
 
-    std::string debugSrc = kBuiltinDefinitionDebugSrc;
-    // Luwu: the fast flags, which `types.analyze`'s `fflags` option takes
-    if (FFlag::DebugLuwuFFlagsReflection)
-        addDeclaredFields(debugSrc, "    fflags: (which: (\"all\" | \"enabled\" | \"disabled\")?) -> { string },\n");
-    result += debugSrc;
     result += kBuiltinDefinitionUtf8SrcCore;
     if (FFlag::DebugLuwuUnicodeText)
         result += kBuiltinDefinitionUtf8SrcUnicode;
@@ -1341,6 +1336,23 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
             result += kBuiltinDefinitionClassSrcClassof;
         result += kBuiltinDefinitionClassTraitsEnd;
     }
+
+    // Luwu try expressions: it's declared after `Result`. `Ok` has the first result of the function, and nil when it returns nothing
+    std::string debugSrc = kBuiltinDefinitionDebugSrc;
+    // Luwu: the fast flags, which `types.analyze`'s `fflags` option takes
+    if (FFlag::DebugLuwuFFlagsReflection)
+        addDeclaredFields(debugSrc, "    fflags: (which: (\"all\" | \"enabled\" | \"disabled\")?) -> { string },\n");
+    if (resultLibraryEnabled())
+        debugSrc.insert(
+            debugSrc.rfind("}"),
+            "    rescue: (<T, A...>(f: (A...) -> (T, ...unknown), A...) -> Result<T, unknown>)\n"
+            "        & (<A...>(f: (A...) -> (), A...) -> Result<nil, unknown>),\n"
+        );
+    result += debugSrc;
+
+    // Luwu try expressions: the results of the function when the first value is true, else the error and its traceback
+    if (resultLibraryEnabled())
+        result += "declare function rawpcall<A...>(f: (A...) -> ...unknown, ...: A...): (boolean, ...unknown)\n";
 
     return result;
 }

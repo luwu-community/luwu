@@ -14722,7 +14722,7 @@ void Parser::classifyTryArm(AstMatchArm& arm)
     bool guarded = arm.clauses.size > arm.headClauses;
     if (arm.kind == AstMatchArm::Catch)
     {
-        arm.errors = arm.pattern() ? AstMatchArm::AnyError : AstMatchArm::Failures;
+        arm.errors = arm.pattern() ? AstMatchArm::TestedFailures : AstMatchArm::Failures;
         arm.takesEveryFailure = !arm.pattern() && !guarded;
         return;
     }
@@ -14740,7 +14740,7 @@ void Parser::classifyTryArm(AstMatchArm& arm)
     ResultPattern result;
     readResultPattern(pattern, nameOk, nameErr, result);
     if (result.matchesErr)
-        arm.errors = result.ignoresError ? AstMatchArm::Failures : AstMatchArm::AnyError;
+        arm.errors = result.ignoresError ? AstMatchArm::Failures : AstMatchArm::TestedFailures;
     arm.takesEveryOk = result.takesEveryOk && !guarded;
     arm.takesEveryFailure = result.takesEveryErr && !guarded;
 }
@@ -14782,8 +14782,7 @@ void Parser::checkTryArm(const AstMatchArm& arm, const std::vector<AstMatchArm>&
         }
     }
 
-    // an arm that tests the error can still take a bug that the arms before it left alone
-    if (arm.kind != AstMatchArm::Catch || arm.errors != AstMatchArm::Failures)
+    if (arm.kind != AstMatchArm::Catch)
         return;
 
     for (const AstMatchArm& earlier : before)

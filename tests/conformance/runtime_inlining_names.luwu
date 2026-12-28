@@ -76,7 +76,7 @@ function names.nested_caller(x: number)
     return (names.index_caller(x))
 end
 
--- a call's result has no name
+-- a call's result has the name of the function called
 function names.result_caller(x: number)
     if x > 100 then
         -- allow(cast): indexing the result directly is what this checks
@@ -89,7 +89,7 @@ check_name(names.index_caller, "attempt to index nil (upvalue 'missing') with 'f
 check_name(names.call_caller, "attempt to call a nil value (upvalue 'missing')")
 check_name(names.store_caller, "attempt to index nil (upvalue 'missing') with 'field'")
 check_name(names.nested_caller, "attempt to index nil (upvalue 'missing') with 'field'")
-check_name(names.result_caller, "attempt to index nil with 'field'")
+check_name(names.result_caller, "attempt to index nil (returned by 'give') with 'field'")
 
 -- the caller has the parameter's value under another name
 function names.read_parameter(value: any)

@@ -138,6 +138,7 @@ struct LintWarning
         Code_BroadCatch = 101,             // Luwu: `catch err then`, which takes every failure and no bug
         Code_CatchNotExhaustive = 102,     // Luwu: `catch err implements Error then` without an arm for the values that aren't an `Error`
         Code_CatchUncatchable = 103,       // Luwu: an arm for a class that implements `Error.Uncatchable`, which never runs
+        Code_CatchBug = 104,               // Luwu: `catch Error.NotIndexable then`, an error that's nearly always a bug
 
         Code__Count
     };
@@ -307,6 +308,7 @@ inline constexpr const char* kWarningNames[] = {
     "BroadCatch",
     "CatchNotExhaustive",
     "CatchUncatchable",
+    "CatchBug",
 };
 // clang-format on
 

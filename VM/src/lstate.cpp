@@ -112,6 +112,8 @@ static void preinit_state(lua_State* L, global_State* g)
     L->activememcat = 0;
     L->userdata = NULL;
     L->statechangecb = NULL;
+    L->deathtrace = LUWU_DEATHTRACE_NONE;
+    L->recordblame = LUWU_BLAME_DEFECT;
     L->resumer = NULL;
     L->finalizers = NULL;
 }
@@ -198,6 +200,7 @@ void lua_resetthread(lua_State* L)
     L->base = L->ci->base;
     L->top = L->ci->base;
     L->nCcalls = L->baseCcalls = 0;
+    L->deathtrace = LUWU_DEATHTRACE_NONE;
     L->sandboxboundary = 0;
     // shrink the call frame and stack arrays. They stay at their current size when memory runs out
     if (L->size_ci != BASIC_CI_SIZE || L->stacksize != BASIC_STACK_SIZE + EXTRA_STACK)

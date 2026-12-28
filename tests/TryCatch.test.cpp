@@ -145,7 +145,7 @@ local c = match mode case is 1 then try f() catch err then 2 else 3
     for (size_t i = 1; i < 4; i++)
     {
         CHECK_EQ(several->arms.data[i].kind, AstMatchArm::Catch);
-        CHECK_EQ(several->arms.data[i].errors, AstMatchArm::AnyError);
+        CHECK_EQ(several->arms.data[i].errors, AstMatchArm::TestedFailures);
     }
 
     const AstExprMatch* outer = matchOf(block, 2);
@@ -226,6 +226,7 @@ TEST_CASE_FIXTURE(TryFixture, "try_syntax_errors")
     };
     const Case cases[] = {
         {"local a = try f() catch err then 1 catch other then 2", {{0, 35}, {0, 40}}, "never runs because the arm on line 1"},
+        {"local a = try f() catch err then 1 catch is string then 2", {{0, 35}, {0, 40}}, "never runs because the arm on line 1"},
         {"try f() catch err then else end", {{0, 23}, {0, 27}}, "don't end in an 'else'"},
         {"try const x = f() then case Ok(y) then end", {{0, 28}, {0, 33}}, "'try const x = ...' handles every success in its 'then' block"},
         {"try local x = f() then case Ok(y) then end", {{0, 28}, {0, 33}}, "Remove 'local x =' to match the result with 'case Ok(...)'"},
@@ -439,6 +440,39 @@ return a
     CHECK(found[1].text.find("Unreachable") != std::string::npos);
 }
 
+TEST_CASE_FIXTURE(TryFixture, "catch_bug")
+{
+    std::vector<LintWarning> found = warnings(R"(
+local function f(): number
+    error(Error.NotFound("a"))
+end
+local a = try f()
+    catch Error.NotIndexable then 1
+    catch err is Error.NotFound | Error.ReadOnly then 2
+    catch err is Error.AssertionFailed then 3
+    catch err is Error.InvalidType then 4
+    catch err is Error.Unreachable then 5
+    catch err is not Error.NotCallable then 6
+return a
+)", LintWarning::Code_CatchBug);
+    REQUIRE_EQ(found.size(), 3);
+    CHECK_EQ(found[0].location.begin.line, 5);
+    CHECK(found[0].text.find("NotIndexable") != std::string::npos);
+    CHECK_EQ(found[1].location.begin.line, 6);
+    CHECK(found[1].text.find("ReadOnly") != std::string::npos);
+    CHECK_EQ(found[2].location.begin.line, 7);
+
+    // `match` takes any value, bugs included
+    CHECK(warnings(R"(
+local function f(err: unknown): number
+    return match err
+        case is Error.NotIndexable then 1
+        else 2
+end
+return f
+)", LintWarning::Code_CatchBug).empty());
+}
+
 TEST_CASE_FIXTURE(TryFixture, "arms_lined_up_with_a_try_statement_are_not_reported")
 {
     CHECK(warnings(std::string(kRead) + R"(
@@ -495,6 +529,46 @@ TEST_CASE("prettyPrint_try_arms")
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
+TEST_CASE_FIXTURE(TryFixture, "debug_rescue_gives_a_result")
+{
+    CheckResult result = check(R"(
+        local function read(path: string, size: number): (string, number)
+            return path, size
+        end
+        local function stop() end
+
+        local first = debug.rescue(read, "a", 1)
+        local nothing = debug.rescue(stop)
+        local inline = debug.rescue(function() return 1 end)
+        local text = first:expect()
+        local count = inline:expect()
+
+        match debug.rescue(read, "a", 1)
+        case is Ok(const value) then
+            local matched: string = value
+        case is Err(const err) then
+            print(err)
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("first")), "Result<string, unknown>");
+    CHECK_EQ(toString(requireType("nothing")), "Result<nil, unknown>");
+    CHECK_EQ(toString(requireType("text")), "string");
+    CHECK_EQ(toString(requireType("count")), "number");
+}
+
+TEST_CASE_FIXTURE(TryFixture, "debug_rescue_checks_the_arguments")
+{
+    CheckResult result = check(R"(
+        local function read(path: string): string
+            return path
+        end
+        local first = debug.rescue(read, 1)
+    )");
+    CHECK(!result.errors.empty());
+}
+
 TEST_CASE_FIXTURE(TryFixture, "try_arms_as_json")
 {
     AstStatBlock* block = parse("local a = try const x = f() when x then x else 1 catch err then 2");
@@ -503,8 +577,8 @@ TEST_CASE_FIXTURE(TryFixture, "try_arms_as_json")
         CHECK_MESSAGE(json.find(kind) != std::string::npos, kind);
 }
 
-// A `try` with arms keeps the error in registers. A bare `catch err` asks whether it's a failure, and one with a test takes
-// any error that passes the test.
+// A `try` with arms keeps the error in registers. Every arm asks whether it's a failure, and one with a test uses the form that
+// refuses an `Error.Uncatchable`.
 TEST_CASE("compiling_catch_arms")
 {
     TryFlags flags;
@@ -524,12 +598,12 @@ TEST_CASE("compiling_catch_arms")
     std::string bare = dump("local x = f() return try g() catch err then err");
     CHECK_MESSAGE(bare.find("WRAPRESULT") != std::string::npos, bare);
     CHECK(bare.find("TAKEFAILURE") != std::string::npos);
-    CHECK(bare.find("TAKEANY") == std::string::npos);
+    CHECK(bare.find("TAKETESTED") == std::string::npos);
     CHECK(bare.find("RERAISE") != std::string::npos);
     CHECK(bare.find("failures only") == std::string::npos);
 
     std::string tested = dump("return try g() catch err is string then err");
-    CHECK_MESSAGE(tested.find("TAKEANY") != std::string::npos, tested);
+    CHECK_MESSAGE(tested.find("TAKETESTED") != std::string::npos, tested);
     CHECK(tested.find("TAKEFAILURE") == std::string::npos);
     CHECK(tested.find("RERAISE") != std::string::npos);
 }

@@ -1256,9 +1256,9 @@ static int loadsafe(
                         range.originpc = range.startpc;
                         LUAU_ASSERT(range.site < int(sitecount));
                     }
-
-                    L->global->hasinlinedcode = true;
                 }
+
+                L->global->hasinlinedcode = true;
             }
         }
 

@@ -60,6 +60,8 @@ static int auxresume(lua_State* L, lua_State* co, int narg, bool keeprecord)
     co->singlestep = L->singlestep;
 
     int status = keeprecord ? luaD_resumerecorded(co, L, narg) : lua_resume(co, L, narg);
+    if (!keeprecord)
+        luaD_savedeath(co);
 
     // the statuses differ when the resume failed before the coroutine ran: the callbacks wait until it ends
     if (status != LUA_YIELD && status != LUA_BREAK && status == co->status && co->finalizers)
@@ -188,6 +190,7 @@ static int coresumecont(lua_State* L, int status)
     if (co->status == LUA_BREAK)
         return interruptThread(L, co);
 
+    luaD_savedeath(co);
     int r = auxresumecont(L, co);
 
     return coresumefinish(L, co, r);

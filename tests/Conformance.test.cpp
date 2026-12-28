@@ -2176,36 +2176,6 @@ TEST_CASE("RuntimeInliningTryTraceback")
     codegen = wasCodegen;
 }
 
-// Functions that the compiler inlines still have the line that a Misuse is reported at and a line in the traceback
-TEST_CASE("CompilerInliningTryOrigin")
-{
-    ScopedFastFlag sffs[] = {
-        {FFlag::LuwuClasses, true},
-        {FFlag::LuwuTraits, true},
-        {FFlag::LuwuNonePrimitive, true},
-        {FFlag::LuwuDeclareStatements, true},
-        {FFlag::DebugLuwuTryExpressions, true},
-        {FFlag::DebugLuwuNestedDeclarations, true},
-        {FFlag::DebugLuwuBundles, true},
-    };
-
-    bool wasCodegen = codegen;
-    SUBCASE("Interpreted")
-    {
-        codegen = false;
-    }
-    SUBCASE("Native")
-    {
-        codegen = true;
-    }
-
-    luwu_CompileOptions copts = defaultOptions();
-    copts.optimizationLevel = 2;
-    runConformance("try_origin.luwu", setcatchbugs, nullptr, nullptr, &copts);
-
-    codegen = wasCodegen;
-}
-
 TEST_CASE("RuntimeInliningNames")
 {
     bool optimize = false;
@@ -8206,6 +8176,26 @@ TEST_CASE("TryExpressions")
             lua_setglobal(L, "resumeerror");
         }
     );
+    for (int level = 0; level <= 2; ++level)
+    {
+        CAPTURE(level);
+        luwu_CompileOptions copts = defaultOptions();
+        copts.optimizationLevel = level;
+        for (const char* name : {"debug_rescue.luwu", "rawpcall.luwu"})
+        {
+            runConformance(
+                name,
+                [](lua_State* L)
+                {
+                    lua_pushcfunction(L, resumeerror, "resumeerror");
+                    lua_setglobal(L, "resumeerror");
+                },
+                nullptr,
+                nullptr,
+                &copts
+            );
+        }
+    }
     runConformance("try_variants.luwu", setcatchbugs);
     runConformance("try_inlined.luwu", setcatchbugs);
     runConformance("try_errors.luwu", setcatchbugs);
@@ -8875,6 +8865,35 @@ TEST_CASE("RuntimeInliningClassMethods")
     runtimeInlining = wasEnabled;
 }
 
+TEST_CASE("CompilerInliningTryOrigin")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuBundles, true},
+    };
+
+    bool wasCodegen = codegen;
+    SUBCASE("Interpreted")
+    {
+        codegen = false;
+    }
+    SUBCASE("Native")
+    {
+        codegen = true;
+    }
+
+    luwu_CompileOptions copts = defaultOptions();
+    copts.optimizationLevel = 2;
+    runConformance("try_origin.luwu", setcatchbugs, nullptr, nullptr, &copts);
+
+    codegen = wasCodegen;
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a trait function's copy for one class isn't inlined for another class
 TEST_CASE("RuntimeInliningTraitCopies")
 {
@@ -8940,6 +8959,33 @@ TEST_CASE("CallStackInlining")
     }
 
     runtimeInlining = wasEnabled;
+}
+
+// Sets up the frame that a tail call leaves behind
+static int markTailCall(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    Proto* p = clvalue(L->base)->l.p;
+
+    CallInfo* ci = L->ci - 1;
+    ci->tailp = p;
+    ci->tailsavedpc = p->code + 1;
+    ci->flags |= LUA_CALLINFO_TAIL;
+    return 0;
+}
+
+TEST_CASE("TailCallShadowFrame")
+{
+    // the script counts levels, and -O2 would inline some of the functions it counts
+    luwu_CompileOptions copts = defaultOptions();
+    copts.optimizationLevel = 1;
+
+    auto setup = [](lua_State* L)
+    {
+        lua_pushcfunction(L, markTailCall, "marktailcall");
+        lua_setglobal(L, "marktailcall");
+    };
+    runConformance("tail_call_shadow_frame.luau", setup, nullptr, nullptr, &copts);
 }
 
 TEST_CASE("ClassesFixesVm")
@@ -9310,6 +9356,18 @@ end
             }
         );
         CHECK(err == "open the result library (luaopen_result) before building an Ok, Err or Some");
+
+        err = classesCApiProtected(
+            bare,
+            [](lua_State* L)
+            {
+                luaopen_debug(L);
+                lua_getfield(L, -1, "rescue");
+                lua_pushvalue(L, -1);
+                lua_call(L, 1, 1);
+            }
+        );
+        CHECK(err == "open the result library (luaopen_result) before calling debug.rescue");
 
         lua_pushnumber(bare, 1);
         CHECK(lua_isresultok(bare, -1) == 0);

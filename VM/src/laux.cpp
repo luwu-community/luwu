@@ -459,22 +459,27 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
 
     char saved[4096];
     const LuauObject* err = NULL;
-    CallInfo* raising = NULL;
+    // Luwu try expressions: a coroutine that died keeps the frames that its error passed
+    TValue notes[LUWU_MAXTRYNOTES];
+    int numnotes = 0;
+    if (L1->status == LUA_ERRRUN && L1->top > L1->base)
+        numnotes = luaG_savepassedtries(L1, L1->ci, NULL, NULL, L1->top - 1, notes);
 
     lua_Debug ar;
     StackFrame frame;
-    for (bool found = luaG_getframe(L1, level, &frame); found; found = luaG_callerframe(L1, &frame))
+    for (bool found = luaG_getframe(L1, level, &frame); found; found = luaG_callerframe(L1, &frame), level++)
     {
         // Luwu try expressions: the frames of the first raise replace the ones that raise the error again
         const LuauObject* again = err ? NULL : luaG_errraisedagain(L1, frame.ci);
         if (again)
         {
             err = again;
-            raising = frame.ci;
-            luaL_addlstring(&buf, saved, luaG_firstraisetrace(err, saved, sizeof(saved), 0));
-            // the callers of the function that has the `try` aren't in the saved frames but are still on the stack
-            if (!luaR_raisedbytry(raising) || !luaG_callerframe(L1, &frame))
-                break;
+            numnotes = luaG_savelivenotes(L1, frame.ci, level, err, notes);
+            int start = luaG_firstaddedlevel(L1, level, err);
+            luaL_addlstring(&buf, saved, luaG_firstraisetrace(err, notes, numnotes, start, saved, sizeof(saved), 0));
+            // the frames after the saved ones are still on the stack
+            for (; level < start - 1; level++)
+                luaG_callerframe(L1, &frame);
 
             continue;
         }
@@ -505,14 +510,12 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
             luaL_addstring(&buf, ar.name);
         }
 
+        luaL_addlstring(&buf, saved, luaG_appendnotes(saved, sizeof(saved), 0, notes, numnotes, level));
         luaL_addchar(&buf, '\n');
 
         if (ar.istailcall)
             luaL_addstring(&buf, "(...tail calls...)\n");
     }
-
-    // Luwu try expressions: then each `try` that the error passed
-    luaL_addlstring(&buf, saved, luaG_passedtriestrace(L1, err, raising, saved, sizeof(saved), 0));
 
     luaL_pushresult(&buf);
 }

@@ -318,6 +318,24 @@ static int runprotected(lua_State* L, Pfunc f, void* ud)
     return status == LUA_OK ? status : luaD_finisherror(L, status);
 }
 
+// Luwu structured runtime errors: replaces a recorded error on top of the stack with an object of its variant, or with its
+// message when the result library that has the variants isn't open. True for an object, whose record is still there.
+static bool replacerecord(lua_State* L)
+{
+    if (!luaG_iserrorrecord(L, L->top - 1))
+        return false;
+
+    LuauObject* variant = luaR_newerrorvariant(L);
+    if (!variant)
+    {
+        luaG_replaceerrorrecord(L, L->top - 1);
+        return false;
+    }
+
+    setobjectvalue(L, L->top - 1, variant);
+    return true;
+}
+
 static void performcall(lua_State* L, StkId func, int nresults, bool preparereentry)
 {
     if (luau_precall(L, func, nresults) == PCRLUA)
@@ -759,6 +777,89 @@ static void resume(lua_State* L, void* ud)
     resume_continue(L);
 }
 
+// Luwu try expressions: replaces the error on top of the stack with an `Err` for debug.rescue or rawpcall, whose frame is
+// `ud`. It's made while the frames that raised the error are still there.
+static void makerescued(lua_State* L, void* ud)
+{
+    CallInfo* ci = static_cast<CallInfo*>(ud);
+    bool recorded = replacerecord(L);
+
+    TValue error;
+    setobj(L, &error, L->top - 1);
+
+    TValue notes[LUWU_MAXTRYNOTES];
+    int numnotes = luaG_savepassedtries(L, L->ci, ci, NULL, &error, notes);
+    LuauObject* err = luaR_newcaughterr(L, &error, luaG_levelsdownto(L, ci, -1), notes, numnotes, luaE_catcher(ci));
+    LUAU_ASSERT(err); // both functions need the result library
+    setobjectvalue(L, L->top - 1, err);
+
+    // the `Err` keeps what the error's object doesn't have
+    if (recorded)
+        luaG_clearerrorrecord(L->global);
+}
+
+// Luwu try expressions: makes the `Error` on top of the stack remember the `Err` for the protected call `ud`, or for the
+// end of the coroutine with NULL. It's made while the frames that raised the error are still there.
+static void remembercaught(lua_State* L, void* ud)
+{
+    CallInfo* ci = static_cast<CallInfo*>(ud);
+    TValue error;
+    setobj(L, &error, L->top - 1);
+    if (!luaR_rememberserr(L, &error))
+        return;
+
+    bool raisedagain = luaR_firsterr(L, L->ci, &error) != NULL;
+    TValue notes[LUWU_MAXTRYNOTES];
+    int numnotes = luaG_savepassedtries(L, L->ci, ci, NULL, &error, notes);
+    int levels = ci ? luaG_levelsdownto(L, ci, -1) : lua_stackdepth(L);
+    luaR_newcaughterr(L, &error, levels, notes, numnotes, ci ? luaE_catcher(ci) : LUWU_CATCHER_RESUME);
+    if (!ci)
+        L->deathtrace = raisedagain ? LUWU_DEATHTRACE_AGAIN : LUWU_DEATHTRACE_FIRST;
+}
+
+static void savecaught(lua_State* L, CallInfo* ci)
+{
+    if (!ttisobject(L->top - 1))
+        return;
+
+    // without memory for it, the error goes on without the traceback
+    ptrdiff_t top = savestack(L, L->top);
+    luaD_rawrunprotected(L, remembercaught, ci);
+    L->top = restorestack(L, top);
+}
+
+void luaD_savedeath(lua_State* co)
+{
+    if (co->status == LUA_ERRRUN && co->top > co->base && co->ci > co->base_ci)
+        savecaught(co, NULL);
+}
+
+// luaD_finisherror for the protected call at `ci`. For debug.rescue and rawpcall the error becomes an `Err` with the
+// status LUA_ERRRUN. Another status means that there was no room to make one. This can reallocate the CallInfo array.
+static int finishcaught(lua_State* L, int status, CallInfo* ci)
+{
+    LuwuCatcher catcher = luaE_catcher(ci);
+    if (catcher != LUWU_CATCHER_RESCUE && catcher != LUWU_CATCHER_RAWPCALL)
+    {
+        ptrdiff_t handler = saveci(L, ci);
+        status = luaD_finisherror(L, status);
+        if (status == LUA_ERRRUN && catcher != LUWU_CATCHER_NONE)
+            savecaught(L, restoreci(L, handler));
+        return status;
+    }
+
+    if (status != LUA_ERRRUN)
+    {
+        luaG_clearerrorrecord(L->global);
+        luaD_seterrorobj(L, status, L->top);
+    }
+
+    int err = luaD_rawrunprotected(L, makerescued, ci);
+    if (err == LUA_OK)
+        return LUA_ERRRUN;
+    return err == LUA_ERRMEM ? LUA_ERRMEM : LUA_ERRERR;
+}
+
 static CallInfo* resume_findhandler(lua_State* L)
 {
     CallInfo* ci = L->ci;
@@ -990,7 +1091,7 @@ static int resume_finish(lua_State* L, int status, int oldnCcalls, bool keepreco
         // Luwu structured runtime errors: formatting the error can reallocate the CallInfo array. The handler is found
         // again by its offset.
         ptrdiff_t handler = saveci(L, ch);
-        status = luaD_finisherror(L, status);
+        status = finishcaught(L, status, ch);
         ch = restoreci(L, handler);
 
         // push error object to stack top if it's not already there
@@ -1097,6 +1198,12 @@ int lua_resumeerror(lua_State* L, lua_State* from)
     }
     else if (ci)
     {
+        ptrdiff_t handler = saveci(L, ci);
+        status = finishcaught(L, status, ci);
+        ci = restoreci(L, handler);
+        if (status != LUA_ERRRUN)
+            luaD_seterrorobj(L, status, L->top);
+
         L->status = cast_byte(status);
         status = runprotectedrecorded(L, resume_handle, ci);
     }
@@ -1205,22 +1312,7 @@ static const LuauTryRange* findtryrange(lua_State* L, CallInfo* ci)
 // native code keeps running native code because the run's next luau_execute enters it at the handler.
 static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, const TryRun& run)
 {
-    bool recorded = false;
-
-    // Luwu structured runtime errors: a recorded error becomes an object of its variant, or its message when the result
-    // library that has the variants isn't open
-    if (luaG_iserrorrecord(L, L->top - 1))
-    {
-        if (LuauObject* variant = luaR_newerrorvariant(L))
-        {
-            setobjectvalue(L, L->top - 1, variant);
-            recorded = true;
-        }
-        else
-        {
-            luaG_replaceerrorrecord(L, L->top - 1);
-        }
-    }
+    bool recorded = replacerecord(L);
 
     TValue error;
     setobj(L, &error, L->top - 1);
@@ -1230,8 +1322,8 @@ static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, c
     if (range.flags & LBC_TRYRANGE_NEEDSERR)
     {
         TValue notes[LUWU_MAXTRYNOTES];
-        int numnotes = luaG_savepassedtries(L, L->ci, ci, &range, notes);
-        err = luaR_newcaughterr(L, &error, luaG_levelsdownto(L, ci, int(range.handlerpc)), notes, numnotes);
+        int numnotes = luaG_savepassedtries(L, L->ci, ci, &range, &error, notes);
+        err = luaR_newcaughterr(L, &error, luaG_levelsdownto(L, ci, int(range.handlerpc)), notes, numnotes, LUWU_CATCHER_NONE);
     }
 
     // the `Err` keeps what the error's object doesn't have
@@ -1444,9 +1536,10 @@ static int runpcall(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdif
     int oldsandboxboundary = L->sandboxboundary;
     ptrdiff_t old_ci = saveci(L, L->ci);
     bool oldactive = L->isactive;
-    int status = runprotected(L, func, u);
+    int status = runprotectedrecorded(L, func, u);
     if (status != 0)
     {
+        status = finishcaught(L, status, restoreci(L, old_ci));
         int errstatus = status;
 
         // push error object to stack top if it's not already there
@@ -1529,6 +1622,9 @@ static int runpcallmulti(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, p
     {
         int errstatus = status;
         int num_err_results = 1;
+
+        if (status == LUA_ERRRUN && luaE_catcher(restoreci(L, old_ci)) != LUWU_CATCHER_NONE)
+            savecaught(L, restoreci(L, old_ci));
 
         // push error object to stack top if it's not already there
         if (status != LUA_ERRRUN)

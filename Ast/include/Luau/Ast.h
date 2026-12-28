@@ -2847,15 +2847,15 @@ struct AstMatchArm
         TryOk,
     };
 
-    // Luwu try expressions: which errors an arm after a `try` takes when its pattern matches
+    // Luwu try expressions: which errors an arm after a `try` takes when its pattern matches. No arm takes a bug.
     enum ErrorTest
     {
         // The arm never matches an error, or doesn't belong to a `try`
         NoErrors,
-        // The pattern doesn't test the error (`catch err`, `case other`). Bugs pass the arm.
+        // The pattern doesn't test the error (`catch err`, `case other`)
         Failures,
-        // The pattern tests the error (`catch err is string`). The arm takes whatever passes the test.
-        AnyError,
+        // The pattern tests the error (`catch err is string`). An `Error.Uncatchable` that passes the test is raised again.
+        TestedFailures,
     };
 
     Kind kind = Case;

@@ -10,9 +10,15 @@ const function count(text: string, part: string): number
     return #string.split(text, part) - 1
 end
 
-const UNCAUGHT = "no arm catches this failure"
-const BUG = "this error is a bug, and 'try' doesn't catch bugs"
-const UNCATCHABLE = "attempt to catch an uncatchable error"
+const UNCAUGHT = "(catch arms skip this failure)"
+const DEFECT = "(try skips bugs by default; this is a defect)"
+const UNREACHABLE = "(try bypass: code entered an unreachable state)"
+const UNCATCHABLE = "(catch reraise: attempt to catch an uncatchable error)"
+
+--- The note for a `try` with the arm `arm`, when that arm matches a bug of the `kind`.
+const function bypass(arm: string, kind: "misuse" | "defect"): string
+    return `(try bypass: '{arm}' only catches failures; this is a {kind})`
+end
 
 --- What `f` raises.
 const function raised(f: () -> ...unknown): unknown
@@ -70,14 +76,19 @@ do
             catch Error.NotFound(subject) then `missing {subject}`
             catch err is string then `text {err}`
             catch const err is table then `table {err.code}`
-            catch err implements Error then `bug {class.isinstance(err, Error.InvalidState)}`
+            catch err implements Error then `error {class.isinstance(err, Error.AlreadyExists)}`
             catch err then `other {tostring(err)}`
     end
     assert(describe(two) == "ok 2")
     assert(describe(not_found) == "missing the key")
     assert(describe(text_error) == "text plain text")
     assert(describe(table_error) == "table 7")
-    assert(describe(bug) == "bug true")
+    assert(describe(function(): number
+        error(Error.AlreadyExists("the key"))
+    end) == "error true")
+    assert(raised(function()
+        return describe(bug)
+    end) is Error.InvalidState)
     assert(describe(function(): number
         error(nil)
     end) == "other nil")
@@ -198,7 +209,7 @@ do
     end)
     assert(count(traceback_of(function()
         return plain(bug)
-    end), BUG) == 1)
+    end), bypass("catch err", "misuse")) == 1)
 
     const function failed_assert(): number
         assert(false, "nope")
@@ -208,19 +219,37 @@ do
         return plain(failed_assert)
     end)
 
-    -- naming the variant or the trait catches it
-    const caught = try failed_assert()
-        catch Error.AssertionFailed(what) then `assert {what}`
-    assert(mentions(caught, "nope"))
-    assert((try bug() catch err implements Error then "bug") == "bug")
-    assert((try bug() catch Error.InvalidState then "bug") == "bug")
+    -- naming the variant or the trait doesn't catch a bug
+    assert(mentions(raised(function()
+        return try failed_assert()
+            catch Error.AssertionFailed(what) then `assert {what}`
+    end), "nope"))
+    assert(raised(function()
+        return try bug()
+            catch err implements Error then "bug"
+    end) is Error.InvalidState)
+    assert(raised(function()
+        return try bug()
+            catch Error.InvalidState then "bug"
+    end) is Error.InvalidState)
+
+    -- the same variant is caught when it's raised as a failure
+    const function closed_failure(): number
+        error(Error.InvalidState("closed"):failure())
+    end
+    assert((try closed_failure() catch Error.InvalidState then "failure") == "failure")
+    assert((try closed_failure() catch err implements Error then "failure") == "failure")
 
     -- a `when` isn't a test
     raised(function()
         return try bug()
             catch err when true then "caught"
     end)
-    assert((try bug() catch err when true then 1 catch Error.InvalidState then 2) == 2)
+    raised(function()
+        return try bug()
+            catch err when true then 1
+            catch Error.InvalidState then 2
+    end)
 
     -- arms written with `case` follow the same rule
     raised(function()
@@ -235,7 +264,11 @@ do
         return try bug()
             case other then "caught"
     end)
-    assert((try bug() case is Err(is Error.InvalidState) then 3) == 3)
+    raised(function()
+        return try bug()
+            case is Err(is Error.InvalidState) then 3
+    end)
+    assert((try closed_failure() case is Err(is Error.InvalidState) then 3) == 3)
 
     -- marking the caught error as a bug sends it past the arms after it
     const function reported(): number
@@ -345,7 +378,7 @@ do
         for _, attempt in not_attempts(f) do
             assert(tostring(raised(attempt)) == plain)
             const traceback = traceback_of(attempt)
-            assert(count(traceback, UNCATCHABLE) == 0 and count(traceback, BUG) == 1, traceback)
+            assert(count(traceback, UNCATCHABLE) == 0 and count(traceback, "(") == 1, traceback)
         end
     end
     assert(ran == 0)
@@ -463,10 +496,10 @@ do
     end) == closed)
 
     -- raising a caught error by hand gives the object
-    assert(class.isinstance(raised(function()
-        return try raises[1]()
-            catch err is Error.NotIndexable then error(err)
-    end), Error.NotIndexable))
+    assert(raised(function()
+        return try not_found()
+            catch err is Error.NotFound then error(err)
+    end) is Error.NotFound)
 end
 
 -- the traceback starts where the error was first raised and has each function once
@@ -498,7 +531,7 @@ do
             assert(count(traceback, name) == 1, `{name} in {traceback}`)
         end
         assert(not mentions(traceback, "raise"), traceback)
-        assert(count(traceback, BUG) == 2, traceback)
+        assert(count(traceback, DEFECT) == 2, traceback)
     end
     check(traceback_of(second))
 
@@ -509,18 +542,103 @@ do
     end, function()
         handled = debug.traceback()
     end)
-    assert(mentions(handled, `:{load_line}`) and count(handled, BUG) == 2, handled)
+    assert(mentions(handled, `:{load_line}`) and count(handled, DEFECT) == 2, handled)
     assert(count(handled, "between") == 1 and count(handled, "second") == 1, handled)
 
-    const caught = try second()
-    catch err implements Error then nil
-    assert(caught == nil)
-    try second()
-    case failed is Err(is Error.NotIndexable) then
-        check(failed.traceback)
+    -- the `Err` of a failure has a line for the `try` that it passed
+    const function skipped(): number
+        const result = try not_found()
+            catch Error.TimedOut then 0
+        return result
+    end
+    try skipped()
+    case failed is Err(is Error.NotFound) then
+        assert(count(failed.traceback, UNCAUGHT) == 1 and count(failed.traceback, "not_found") == 1, failed.traceback)
     case is Ok then
         error("nothing was raised")
     end
+end
+
+-- a loop that raises the same error from the same place doesn't add to its traceback each time
+do
+    const function deep(n: number, f: () -> unknown): unknown
+        if n == 0 then
+            return f()
+        end
+        const result = deep(n - 1, f)
+        return result
+    end
+    for _, readtraceback in { false, true } do
+        const same = Error.NotFound("same")
+        for i = 1, 20 do
+            const result = try deep(i % 3, function()
+                return try error(same)
+                    catch err is number then 1
+            end)
+            if readtraceback then
+                assert(result.traceback)
+            end
+        end
+        const traceback = (try error(same)).traceback
+        assert(count(traceback, UNCAUGHT) == 1, traceback)
+        assert(#string.split(traceback, "\n") <= 8, traceback)
+    end
+end
+
+-- the note names the arm that skipped a bug
+do
+    const function misuse(): number
+        error(Error.InvalidType("x", "a string", 5))
+    end
+    const function defect(): number
+        assert(false, "broken")
+        return 1
+    end
+    const function no_way(): number
+        return unreachable("no way")
+    end
+    --- Checks that `attempt` has the note once, and no other note.
+    const function has_note(attempt: () -> unknown, note: string)
+        const traceback = traceback_of(attempt)
+        assert(count(traceback, note) == 1 and count(traceback, "(") == count(note, "("), traceback)
+    end
+
+    has_note(function()
+        return try misuse()
+            catch err then 1
+    end, bypass("catch err", "misuse"))
+    has_note(function()
+        return try misuse()
+            catch Error.NotFound then 1
+            catch Error.InvalidType then 2
+            catch err then 3
+    end, bypass("catch Error.InvalidType", "misuse"))
+    has_note(function()
+        return try defect()
+            catch err implements Error then 1
+    end, bypass("catch err implements Error", "defect"))
+    has_note(function()
+        return try defect()
+            catch Error.AssertionFailed then 1
+    end, bypass("catch Error.AssertionFailed", "defect"))
+
+    -- arms that name other errors say nothing about this one
+    has_note(function()
+        return try misuse()
+            catch Error.NotFound then 1
+    end, "(try skips misuse bugs by default)")
+    has_note(function()
+        return try defect()
+            catch Error.NotFound then 1
+    end, DEFECT)
+    has_note(function()
+        return try no_way()
+            catch err then 1
+    end, UNREACHABLE)
+    has_note(function()
+        return try no_way()
+            catch Error.Unreachable then 1
+    end, UNCATCHABLE)
 end
 
 -- try const

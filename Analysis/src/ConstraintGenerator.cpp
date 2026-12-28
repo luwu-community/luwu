@@ -5742,7 +5742,7 @@ ScopePtr ConstraintGenerator::matchRestScope(
         location = Location{arms.data[index + 1].keywordLocation, matchLocation};
 
     ScopePtr rest = childScope(location, scope);
-    // Luwu try expressions: an `Err` can still reach the arms after one that only takes failures
+    // Luwu try expressions: an `Err` with a bug gets past an arm that doesn't test the error
     if (arms.data[index].errors != AstMatchArm::Failures)
         applyRefinements(rest, location, refinementArena.negation(refinement));
     return rest;

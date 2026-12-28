@@ -479,7 +479,7 @@ struct LuauTryRange
 /*
 ** Function Prototypes
 */
-// A function whose body runtime inlining put in place of a call
+// Luwu shadow frames: a function whose body was put in place of a call
 typedef struct InlineSite
 {
     struct Proto* p; // the inlined function

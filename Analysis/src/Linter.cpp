@@ -14103,7 +14103,8 @@ private:
 
 // Luwu try expressions: `catch` arms that take more or fewer errors than they seem to. `catch err then` takes every
 // failure and no bug (BroadCatch), `catch err implements Error then` leaves out raised strings (CatchNotExhaustive), and an
-// arm for a class that implements `Error.Uncatchable` never runs (CatchUncatchable).
+// arm for a class that implements `Error.Uncatchable` never runs (CatchUncatchable). An arm for an error that's nearly always
+// a bug hardly ever runs (CatchBug).
 class LintCatchArms : AstVisitor
 {
 public:
@@ -14116,6 +14117,13 @@ public:
         if (uncatchable)
             pass.uncatchable = get<ExternType>(follow(uncatchable->type));
 
+        for (const char* name : kBugErrors)
+        {
+            std::optional<TypeFun> variant = context.scope ? context.scope->lookupImportedType("Error", name) : std::nullopt;
+            if (variant)
+                pass.bugErrors.push_back(get<ExternType>(follow(variant->type)));
+        }
+
         context.root->visit(&pass);
     }
 
@@ -14123,6 +14131,24 @@ private:
     LintContext* context;
     // The trait `Error.Uncatchable`, or null when no types are known
     const ExternType* uncatchable = nullptr;
+    // The errors named by kBugErrors, as far as their types are known
+    std::vector<const ExternType*> bugErrors;
+
+    // The variants of `Error` that code rarely raises as a failure. The VM, `assert`, and `todo` raise them as bugs.
+    // CatchUncatchable reports `Unreachable`.
+    static constexpr const char* kBugErrors[] = {
+        "NotIndexable",
+        "InvalidKey",
+        "NotCallable",
+        "InvalidOperation",
+        "MissingMember",
+        "ReadOnly",
+        "DivisionByZero",
+        "NotYieldable",
+        "StackOverflow",
+        "AssertionFailed",
+        "Unimplemented",
+    };
 
     // The most errors that BroadCatch offers to catch by name
     static constexpr size_t kMaxNamedErrors = 4;
@@ -14207,7 +14233,7 @@ private:
             "catch err",
             {"'catch' is for catching specific failures, and doesn't catch misuses or defects (bugs)",
              "Consider naming explicit variants instead, like 'catch err is Error.NotFound' or 'catch err is string'",
-             "If you absolutely must catch bugs, name explicit Error variants or use 'catch err implements Error'",
+             "If you absolutely must catch bugs, use 'debug.rescue'",
              "Use 'pcall', not 'try', if you must ensure code does not raise"}
         );
 
@@ -14262,11 +14288,12 @@ private:
         warning->fixes.push_back({"Add a 'catch err then' arm", {{Location(end, end), added}}});
     }
 
-    // The pattern alternatives of an arm that name a class whose errors can't be caught
-    struct UncatchableFinder : AstVisitor
+    // The pattern alternatives of an arm that name a class whose errors `catch` can't take or hardly ever takes
+    struct NamedErrorChecker : AstVisitor
     {
         LintContext* context = nullptr;
         const ExternType* uncatchable = nullptr;
+        const std::vector<const ExternType*>* bugErrors = nullptr;
 
         bool visit(AstExprFunction*) override
         {
@@ -14281,17 +14308,31 @@ private:
                 const ExternType* value = type ? get<ExternType>(follow(*type)) : nullptr;
                 const Obj* object = value && value->relation ? value->relation->get_if<Obj>() : nullptr;
                 const ExternType* named = object ? get<ExternType>(follow(object->ty)) : nullptr;
-                if (pattern->negated || !named || !isSubclass(named, uncatchable))
+                if (pattern->negated || !named)
                     continue;
 
-                emitWarning(
-                    *context,
-                    LintWarning::Code_CatchUncatchable,
-                    alternative.location,
-                    "This arm never runs because errors of '%s' can't be caught. Report the bug to the maintainer of the code that raised it, "
-                    "or use 'pcall' if this code can't stop",
-                    toString(follow(object->ty)).c_str()
-                );
+                if (uncatchable && isSubclass(named, uncatchable))
+                {
+                    emitWarning(
+                        *context,
+                        LintWarning::Code_CatchUncatchable,
+                        alternative.location,
+                        "This arm never runs because errors of '%s' can't be caught. Report the bug to the maintainer of the code that raised it, "
+                        "or use 'pcall' if this code can't stop",
+                        toString(follow(object->ty)).c_str()
+                    );
+                }
+                else if (std::find(bugErrors->begin(), bugErrors->end(), named) != bugErrors->end())
+                {
+                    emitWarning(
+                        *context,
+                        LintWarning::Code_CatchBug,
+                        alternative.location,
+                        "This arm almost never runs because '%s' is nearly always a bug, and 'catch' only takes failures. Fix the code that "
+                        "raises it, or use 'debug.rescue' if this code has to keep running",
+                        toString(follow(object->ty)).c_str()
+                    );
+                }
             }
             return true;
         }
@@ -14307,13 +14348,14 @@ private:
             if (arm.errors == AstMatchArm::NoErrors)
                 continue;
 
-            UncatchableFinder finder;
-            finder.context = context;
-            finder.uncatchable = uncatchable;
-            for (size_t i = 0; uncatchable && i < arm.headClauses; ++i)
+            NamedErrorChecker checker;
+            checker.context = context;
+            checker.uncatchable = uncatchable;
+            checker.bugErrors = &bugErrors;
+            for (size_t i = 0; i < arm.headClauses; ++i)
             {
                 if (arm.clauses.data[i].expr)
-                    arm.clauses.data[i].expr->visit(&finder);
+                    arm.clauses.data[i].expr->visit(&checker);
             }
 
             if (takesEveryErrorObject(arm) && !errorObjects)
@@ -15936,8 +15978,9 @@ std::vector<LintWarning> lint(
     if (FFlag::DebugLuwuMatchExpressions && FFlag::DebugLuwuTryExpressions && lintsMatchTry)
         LintMatchTry::process(context, matchTry);
 
-    bool lintsCatchArms =
-        context.anyWarningEnabled({LintWarning::Code_BroadCatch, LintWarning::Code_CatchNotExhaustive, LintWarning::Code_CatchUncatchable});
+    bool lintsCatchArms = context.anyWarningEnabled(
+        {LintWarning::Code_BroadCatch, LintWarning::Code_CatchNotExhaustive, LintWarning::Code_CatchUncatchable, LintWarning::Code_CatchBug}
+    );
     if (FFlag::DebugLuwuMatchExpressions && FFlag::DebugLuwuTryExpressions && lintsCatchArms)
         LintCatchArms::process(context);
 

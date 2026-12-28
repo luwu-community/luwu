@@ -7321,7 +7321,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsRuntimeTypesInLuauFiles")
     fileResolver.source["game/a"] = R"(
 local flags = debug.fflags()
 local ok = types.analyze("src/main")
-return flags, ok
+local result = debug.rescue(print)
+return flags, ok, result
 )";
     configResolver.configFiles["game/a"].language = Language::Luau;
 
@@ -7330,9 +7331,10 @@ return flags, ok
         if (warning.code == LintWarning::Code_LuwuOnlyApi)
             found.push_back(warning);
 
-    REQUIRE_EQ(found.size(), 2);
+    REQUIRE_EQ(found.size(), 3);
     CHECK_EQ(found[0].location.begin.line, 1);
     CHECK_EQ(found[1].location.begin.line, 2);
+    CHECK_EQ(found[2].location.begin.line, 3);
 }
 
 // Luwu try expressions: `Ok`, `Err`, `Some` and `None` are Luwu-only globals. A local with one of their names is the
@@ -8049,6 +8051,24 @@ return nil
 
     REQUIRE_EQ(found.size(), 1);
     CHECK_EQ(found[0].location, Location({2, 11}, {2, 23}));
+}
+
+// Luwu try expressions: `debug.rescue` and `rawpcall`
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsCatchingFunctionsInLuauFiles")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuTryExpressions, true};
+
+    fileResolver.source["game/a"] = "return debug.rescue(print), rawpcall(print)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            found.push_back(warning);
+
+    REQUIRE_EQ(found.size(), 2);
+    CHECK_EQ(found[0].location.begin, Position({0, 7}));
+    CHECK_EQ(found[1].location.begin, Position({0, 28}));
 }
 
 // Luwu try expressions: DuplicateCondition compares every condition of an `if` chain, `try` expressions included

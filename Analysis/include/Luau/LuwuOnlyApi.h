@@ -65,11 +65,11 @@ inline bool isLuwuOnlyMember(std::string_view library, std::string_view member)
         return member == "trim" || member == "trimstart" || member == "trimend" || member == "cutstart" || member == "cutend" ||
                member == "startswith" || member == "endswith" || member == "contains" || member == "replace" || member == "text";
     // Luwu runtime types library: the runtime `types` library's members that type functions' `types` lacks, and
-    // `debug.fflags`
+    // `debug.fflags`. Luwu try expressions: `debug.rescue`
     if (library == "types" && isRuntimeTypesName(std::string(member).c_str()))
         return true;
     if (library == "debug")
-        return member == "fflags";
+        return member == "fflags" || member == "rescue";
     // Luwu try expressions
     if (library == "types")
         return member == "raises";
@@ -88,6 +88,9 @@ inline bool isLuwuOnlyGlobal(std::string_view name)
         return true;
     // Luwu structured runtime errors: the error variants and the globals that raise them
     if (name == "Error" || name == "unreachable" || name == "todo")
+        return true;
+    // Luwu try expressions: `pcall` with the error's object and traceback
+    if (name == "rawpcall")
         return true;
     return name == "collections" || name == "bundle" || name == "serialization" || name == "ast";
 }
