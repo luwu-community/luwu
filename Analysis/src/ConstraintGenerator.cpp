@@ -850,6 +850,7 @@ struct FindSimplificationBlockers : IterativeTypeVisitor
     FindSimplificationBlockers()
         : IterativeTypeVisitor("FindSimplificationBlockers", /* skipBoundTypes */ true)
     {
+        ignoresCycles = true;
     }
 
     bool visit(TypeId) override
