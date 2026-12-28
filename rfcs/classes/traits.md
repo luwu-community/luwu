@@ -211,6 +211,17 @@ const cat = Cat {
 
 An implementing class gets any real functions defined by the trait (or any traits that trait `needs`) without any additional work.
 
+A needed trait that has parameters is the exception. The class has to write it after `implements` too and pass the arguments, even when every
+parameter has a default. Leaving it out is a type error, and creating the class raises an error:
+
+```luwu
+trait Named(name: string) end
+trait Pet needs Named end
+
+class Dog implements Pet end -- error: 'Dog' has to write 'Named(...)' after 'implements'
+class Cat implements Pet, Named("Taz") end
+```
+
 ### Traits are factories
 
 Traits can be factories for concrete classes with `__create`.
