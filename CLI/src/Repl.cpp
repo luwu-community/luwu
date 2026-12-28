@@ -56,6 +56,10 @@ static bool jitInliner = false;
 static int program_argc = 0;
 char** program_argv = nullptr;
 
+// The registry field with the class `Error.Interrupt`, or nil in a state without `Error`. The registry keeps Ctrl+C working
+// after a script changes the global `Error`.
+static const char* const kInterruptField = "luwu.repl.interrupt";
+
 // Ctrl-C handling
 static void sigintCallback(lua_State* L, int gc)
 {
@@ -64,8 +68,17 @@ static void sigintCallback(lua_State* L, int gc)
 
     lua_callbacks(L)->interrupt = NULL;
 
-    lua_rawcheckstack(L, 1); // reserve space for error string
-    luaL_error(L, "Execution interrupted");
+    lua_rawcheckstack(L, 2); // reserve space for the class and its argument, or for the error string
+    lua_getfield(L, LUA_REGISTRYINDEX, kInterruptField);
+    if (lua_isnil(L, -1))
+    {
+        lua_pop(L, 1);
+        luaL_error(L, "Execution interrupted");
+    }
+
+    lua_pushliteral(L, "Ctrl+C");
+    lua_call(L, 1, 1);
+    lua_error(L);
 }
 
 static lua_State* replState = NULL;
@@ -238,6 +251,30 @@ void setupArguments(lua_State* L, int argc, char** argv)
         lua_pushstring(L, argv[i]);
 }
 
+static int errorToString(lua_State* L)
+{
+    luaL_tolstring(L, 1, nullptr);
+    return 1;
+}
+
+// The message of the error that stopped `thread`. `__tostring` runs on `L` to keep the frames on `thread` that the
+// backtrace is printed from.
+static std::string errorMessage(lua_State* L, lua_State* thread)
+{
+    if (const char* str = lua_tostring(thread, -1))
+        return str;
+
+    lua_pushcfunction(L, errorToString, "errorToString");
+    lua_pushvalue(thread, -1);
+    lua_xmove(thread, L, 1);
+    lua_pcall(L, 1, 1, 0);
+
+    const char* str = lua_tostring(L, -1);
+    std::string message = str ? str : "unknown error";
+    lua_pop(L, 1);
+    return message;
+}
+
 std::string runCode(lua_State* L, const std::string& source)
 {
     std::string bytecode = Luau::compile(source, copts());
@@ -290,9 +327,9 @@ std::string runCode(lua_State* L, const std::string& source)
         {
             error = "thread yielded unexpectedly";
         }
-        else if (const char* str = lua_tostring(T, -1))
+        else
         {
-            error = str;
+            error = errorMessage(L, T);
         }
 
         error += "\nstack backtrace:\n";
@@ -550,6 +587,24 @@ static void runReplImpl(lua_State* L)
     }
 }
 
+void setupInterrupt(lua_State* L)
+{
+    lua_getglobal(L, "Error");
+    if (!lua_isnil(L, -1))
+    {
+        lua_getfield(L, -1, "Interrupt");
+        lua_setfield(L, LUA_REGISTRYINDEX, kInterruptField);
+    }
+    lua_pop(L, 1);
+
+    replState = L;
+#ifdef _WIN32
+    SetConsoleCtrlHandler(sigintHandler, TRUE);
+#else
+    signal(SIGINT, sigintHandler);
+#endif
+}
+
 static void runRepl()
 {
     std::unique_ptr<lua_State, void (*)(lua_State*)> globalState(luaL_newstate(), lua_close);
@@ -557,13 +612,7 @@ static void runRepl()
 
     setupState(L);
 
-    // setup Ctrl+C handling
-    replState = L;
-#ifdef _WIN32
-    SetConsoleCtrlHandler(sigintHandler, TRUE);
-#else
-    signal(SIGINT, sigintHandler);
-#endif
+    setupInterrupt(L);
 
     luaL_sandboxthread(L);
     runReplImpl(L);
@@ -653,9 +702,9 @@ static bool runFile(const char* name, lua_State* GL, bool repl)
         {
             error = "thread yielded unexpectedly";
         }
-        else if (const char* str = lua_tostring(L, -1))
+        else
         {
-            error = str;
+            error = errorMessage(GL, L);
         }
 
         error += "\nstacktrace:\n";
