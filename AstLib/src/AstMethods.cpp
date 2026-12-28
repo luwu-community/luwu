@@ -510,8 +510,14 @@ static bool armsdeclare(const AstArray<AstMatchArm>& arms, const AstLocal* local
         if (arm.binding == local)
             return true;
 
-        bool hastest = arm.kind == AstMatchArm::Case && arm.pattern();
-        const AstExprMatchPattern* test = hastest ? arm.pattern()->as<AstExprMatchPattern>() : nullptr;
+        // Luwu try expressions: `try const x = v` binds in the clauses of its `then`
+        for (size_t i = 0; arm.kind == AstMatchArm::TryThen && i < arm.headClauses; ++i)
+        {
+            if (arm.clauses.data[i].local == local)
+                return true;
+        }
+
+        const AstExprMatchPattern* test = arm.pattern() ? arm.pattern()->as<AstExprMatchPattern>() : nullptr;
         if (test && alternativesdeclare(test->alternatives, local))
             return true;
     }
@@ -703,7 +709,8 @@ struct DeclarationIndexer : AstVisitor
 
         for (const AstMatchArm& arm : arms)
         {
-            if (arm.binding && subject.local)
+            // a `catch` names the subject's error, not the subject
+            if (arm.binding && subject.local && arm.kind != AstMatchArm::Catch)
                 index->aliases[arm.binding] = subject.local;
         }
     }

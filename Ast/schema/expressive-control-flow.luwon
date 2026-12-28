@@ -68,31 +68,41 @@ return {
         {
             name = "MatchStat",
             implements = { "Stat", "Branching" },
-            doc = "`match` as a statement: its arms run blocks",
+            doc = "`match`, or a `try` with arms, as a statement: its arms run blocks",
             fields = {
                 { name = "subject", type = "Expr | Local", doc = "the value, or the declaration of `match const x = v`" },
                 { name = "arms", type = "NodeList<MatchStatArm>" },
+                { name = "tried", type = "boolean", doc = "`try f() catch ...` without a `match`: `subject` is the `Try`" },
             },
             sources = {
-                { cpp = "AstStatMatch", set = { subject = "@matchsubject(node->subject)", arms = "node->arms" } },
+                {
+                    cpp = "AstStatMatch",
+                    set = {
+                        subject = "@matchsubject(node->subject)",
+                        arms = "node->arms",
+                        tried = "node->subject.tried != nullptr",
+                    },
+                },
             },
         },
         {
             name = "MatchExpr",
             implements = { "Expr", "Branching" },
-            doc = "`match` as an expression: its arms give values",
+            doc = "`match`, or a `try` with arms, as an expression: its arms give values",
             fields = {
                 { name = "subject", type = "Expr | Local", doc = "the value, or the declaration of `match const x = v`" },
                 { name = "arms", type = "NodeList<MatchExprArm>" },
                 { name = "skipsok", type = "boolean", doc = "`match value ? case ...`: an ok value skips the arms and is the match's value" },
+                { name = "tried", type = "boolean", doc = "`try f() catch ...` without a `match`: `subject` is the `Try`" },
             },
             sources = {
                 {
                     cpp = "AstExprMatch",
                     set = {
                         subject = "@matchsubject(node->subject)",
-                        arms = "node->arms",
+                        arms = "node->writtenArms()",
                         skipsok = "node->okPosition.has_value()",
+                        tried = "node->subject.tried != nullptr",
                     },
                 },
             },
@@ -103,7 +113,7 @@ return {
             doc = "`case first is \"a\" when n > 2 then ...`, `when n == 1 then ...` or `else ...` in a statement",
             fields = {
                 { name = "kind", type = "MatchArmKind", readonly = true },
-                { name = "pattern", type = "Pattern?", doc = "`case is A | B`, and the name in `case n`; nil for `when` and `else` arms" },
+                { name = "pattern", type = "Pattern?", doc = "`case is A | B`, the name in `case n`, and the `x` of `try const x = v`; nil for `when` and `else` arms" },
                 { name = "conditions", type = "NodeList<Condition>?" },
                 { name = "body", type = "Block" },
             },
@@ -127,7 +137,7 @@ return {
             doc = "`case first is \"a\" when n > 2 then v`, `when n == 1 then v` or `else v` in an expression",
             fields = {
                 { name = "kind", type = "MatchArmKind", readonly = true },
-                { name = "pattern", type = "Pattern?", doc = "`case is A | B`, and the name in `case n`; nil for `when` and `else` arms" },
+                { name = "pattern", type = "Pattern?", doc = "`case is A | B`, the name in `case n`, and the `x` of `try const x = v`; nil for `when` and `else` arms" },
                 { name = "conditions", type = "NodeList<Condition>?" },
                 { name = "value", type = "Expr" },
             },
@@ -321,17 +331,25 @@ return {
                 Case = "case",
                 When = "when",
                 Else = "else",
+                -- the arms of a `try`: `catch err then`, the `then` of `try const x = v then`, and an `else` after that
+                Catch = "catch",
+                TryThen = "then",
+                TryElse = "else",
+                -- the arm that gives the value of an `Ok` in an expression. It isn't in the source or in `arms`.
+                TryOk = "else",
             },
         },
     },
 
     hidden = {
         AstStatMatch = { "hasEnd", "armsEndLocation" },
+        -- `writtenArms()` reads it
+        AstExprMatch = { "arms" },
         -- the comprehension's table, a hidden local
         AstExprTableComprehension = { "it" },
         -- whether `give` is written before a `do` item, and the gives a `do` item's `Give`s already carry
         AstStatComprehensionItem = { "hasGive", "givenItems" },
-        AstMatchArm = { "thenLocation", "catchAll" },
+        AstMatchArm = { "thenLocation", "catchAll", "errors", "headClauses", "takesEveryOk", "takesEveryFailure" },
         -- the pattern as plain code, which only the type checker reads
         AstExprMatchPattern = { "keywordLocation", "nestedPatternsAreClauses", "checked" },
     },

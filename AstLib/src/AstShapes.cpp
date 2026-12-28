@@ -491,8 +491,8 @@ struct ConditionChain
     const AstArray<AstIfClause>* clauses;
     // a `when` arm's first link, which comes after its `when` too
     bool firstiswhen;
-    // a `case` arm's first clause, its pattern test, which `pattern` holds instead
-    bool skipfirst;
+    // how many clauses a `case` arm starts with that `pattern` holds instead
+    size_t skipped;
 };
 
 // The test a clause holds: its declaration for `if const`, its expression otherwise
@@ -511,7 +511,7 @@ static void fillconditions(Builder& b, const void* data, size_t)
         return;
     }
 
-    for (size_t i = chain->skipfirst ? 1 : 0; i < chain->clauses->size; ++i)
+    for (size_t i = chain->skipped; i < chain->clauses->size; ++i)
     {
         const AstIfClause& clause = chain->clauses->data[i];
         if (clause.fromPattern)
@@ -525,7 +525,7 @@ static void fillconditions(Builder& b, const void* data, size_t)
 
 void conditions(Builder& b, const void* owner, AstExpr* condition, const AstArray<AstIfClause>& clauses)
 {
-    const ConditionChain* chain = keep(b, ConditionChain{owner, condition, &clauses, false, false});
+    const ConditionChain* chain = keep(b, ConditionChain{owner, condition, &clauses, false, 0});
     b.lazy(chain, clauses.size == 0 ? 1 : clauses.size, fillconditions, kClass_Condition, false);
 }
 
@@ -1170,9 +1170,33 @@ void implementedtraits(Builder& b, AstExprMatchPattern*, const AstArray<AstPatte
     b.lazy(alternatives.data, alternatives.size, filloperands, kTrait_Expr, false);
 }
 
+// Luwu try expressions: the name that `try const x = v` binds, or the fields of its destructuring pattern
+static void triedpattern(Builder& b, AstMatchArm* arm)
+{
+    const void* key = sidekey(arm, 1);
+    if (b.reuse(key))
+        return;
+
+    // The clause before it tests for an `Ok`
+    AstStatLocal* declaration = arm->clauses.data[1].declaration;
+    AstLocal* local = declaration->vars.data[0];
+    const AstDestructurePattern* fields = declaration->destructure;
+    b.begin(kClass_Pattern, key, fields && fields->location ? *fields->location : local->location);
+    setbool(b, kSlot_Pattern_rest, false);
+    pushbinding(b, local);
+    b.set(kSlot_Pattern_binding);
+    setparts(b, fields);
+}
+
 void armpattern(Builder& b, AstMatchArm* arm, AstLocal* binding)
 {
-    AstExprMatchPattern* test = arm->kind == AstMatchArm::Case && arm->pattern() ? arm->pattern()->as<AstExprMatchPattern>() : nullptr;
+    if (arm->kind == AstMatchArm::TryThen)
+    {
+        triedpattern(b, arm);
+        return;
+    }
+
+    AstExprMatchPattern* test = arm->pattern() ? arm->pattern()->as<AstExprMatchPattern>() : nullptr;
     bool named = binding && !ishiddenlocal(binding);
     if (!test && !named)
     {
@@ -1198,7 +1222,7 @@ void armpattern(Builder& b, AstMatchArm* arm, AstLocal* binding)
 void armconditions(Builder& b, AstMatchArm* arm, AstExpr* condition, const AstArray<AstIfClause>& clauses)
 {
     // A `when` arm's chain is all `when` links. A `case` arm's chain starts with its pattern test, which `pattern`
-    // holds, so its conditions are the `when` links after it.
+    // holds. The clauses of its conditions are the `when` links after it. The arms of a `try` count the clauses that hold their head.
     bool iswhenarm = arm->kind == AstMatchArm::When;
     size_t links = 0;
     for (const AstIfClause& clause : clauses)
@@ -1211,8 +1235,10 @@ void armconditions(Builder& b, AstMatchArm* arm, AstExpr* condition, const AstAr
         return;
     }
 
-    bool skipfirst = !iswhenarm && clauses.size > 0 && !clauses.data[0].whenLocation;
-    const ConditionChain* chain = keep(b, ConditionChain{arm, condition, &clauses, iswhenarm, skipfirst});
+    size_t skipped = 0;
+    if (!iswhenarm && clauses.size > 0 && !clauses.data[0].whenLocation)
+        skipped = arm->headClauses > 0 ? arm->headClauses : 1;
+    const ConditionChain* chain = keep(b, ConditionChain{arm, condition, &clauses, iswhenarm, skipped});
     b.lazy(chain, clauses.size == 0 ? 1 : clauses.size, fillconditions, kClass_Condition, false);
 }
 

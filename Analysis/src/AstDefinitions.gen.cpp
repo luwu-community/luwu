@@ -236,7 +236,7 @@ export type Access = "public" | "private" | "default"
 
 export type DestructureKind = "keys" | "positions" | "elements"
 
-export type MatchArmKind = "case" | "when" | "else"
+export type MatchArmKind = "case" | "when" | "else" | "catch" | "then"
 
 export type PlacementSpelling = "inherit" | "shared" | "static" | "own"
 
@@ -1031,26 +1031,30 @@ class type Give implements Rule<Give>, Exit
     public static function isop(name: string): boolean
 end
 
---- `match` as a statement: its arms run blocks
+--- `match`, or a `try` with arms, as a statement: its arms run blocks
 class type MatchStat implements Rule<MatchStat>, Stat, Branching
     --- the value, or the declaration of `match const x = v`
     public subject: Expr | Local
     public arms: NodeList<MatchStatArm>
+    --- `try f() catch ...` without a `match`: `subject` is the `Try`
+    public tried: boolean
 end
 
---- `match` as an expression: its arms give values
+--- `match`, or a `try` with arms, as an expression: its arms give values
 class type MatchExpr implements Rule<MatchExpr>, Expr, Branching
     --- the value, or the declaration of `match const x = v`
     public subject: Expr | Local
     public arms: NodeList<MatchExprArm>
     --- `match value ? case ...`: an ok value skips the arms and is the match's value
     public skipsok: boolean
+    --- `try f() catch ...` without a `match`: `subject` is the `Try`
+    public tried: boolean
 end
 
 --- `case first is "a" when n > 2 then ...`, `when n == 1 then ...` or `else ...` in a statement
 class type MatchStatArm implements Rule<MatchStatArm>, Guarded
     public kind: MatchArmKind
-    --- `case is A | B`, and the name in `case n`; nil for `when` and `else` arms
+    --- `case is A | B`, the name in `case n`, and the `x` of `try const x = v`; nil for `when` and `else` arms
     public pattern: Pattern?
     public body: Block
 end
@@ -1058,7 +1062,7 @@ end
 --- `case first is "a" when n > 2 then v`, `when n == 1 then v` or `else v` in an expression
 class type MatchExprArm implements Rule<MatchExprArm>, Guarded
     public kind: MatchArmKind
-    --- `case is A | B`, and the name in `case n`; nil for `when` and `else` arms
+    --- `case is A | B`, the name in `case n`, and the `x` of `try const x = v`; nil for `when` and `else` arms
     public pattern: Pattern?
     public value: Expr
 end

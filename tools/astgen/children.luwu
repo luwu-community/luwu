@@ -13,6 +13,7 @@ export NOT_VISITED: { [string]: string? } = {
     ["AstLocal::shadow"] = "the local this one shadows, which its declaration visits",
     ["AstIfClause::local"] = "the clause's `declaration` declares it and visits its annotation",
     ["AstMatchSubject::local"] = "the subject's `declaration` declares it and visits its annotation",
+    ["AstMatchSubject::tried"] = "the `try` that the subject's `value` or `declaration` holds, which visits it",
     ["AstMatchArm::binding"] = "a `case name then` binding takes no annotation or attributes",
     ["AstPatternAlternative::rest"] = "a pattern's rest binding takes no annotation or attributes",
     ["AstExprMatchPattern::subject"] = "the local of the `match` subject the pattern tests, which the `match` declares",

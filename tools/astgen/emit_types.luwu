@@ -155,9 +155,13 @@ const function class_declaration(model: schema.Schema, node_class: schema.NodeCl
 end
 
 const function enum_declaration(enum: schema.Enum): string
+    -- the union lists a name once when several C++ values share it
+    const seen: { [string]: boolean } = {}
     const values = {
         for _, value in enum.values
-        give `"{value.luwu}"`
+        when not seen[value.luwu] do
+            seen[value.luwu] = true
+            give `"{value.luwu}"`
     }
     return `export type {enum.luwu} = {table.concat(values, " | ")}`
 end

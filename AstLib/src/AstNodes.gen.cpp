@@ -451,12 +451,14 @@ static const ClassId kGiveTraits[] = {kTrait_Exit};
 static const luaR_NativeMember kMatchStatFields[] = {
     {"subject", NULL, 0},
     {"arms", NULL, 0},
+    {"tried", NULL, 0},
 };
 static const ClassId kMatchStatTraits[] = {kTrait_Stat, kTrait_Branching};
 static const luaR_NativeMember kMatchExprFields[] = {
     {"subject", NULL, 0},
     {"arms", NULL, 0},
     {"skipsok", NULL, 0},
+    {"tried", NULL, 0},
 };
 static const ClassId kMatchExprTraits[] = {kTrait_Expr, kTrait_Branching};
 static const luaR_NativeMember kMatchStatArmFields[] = {
@@ -858,8 +860,8 @@ const NodeClassInfo kNodeClasses[] = {
     {"DestructureEntry", kDestructureEntryFields, 4, kDestructureEntryTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"DoExpr", kDoExprFields, 1, kDoExprTraits, 1, kDoExprMethods, 1, NULL, 0, NULL, 0},
     {"Give", kGiveFields, 3, kGiveTraits, 1, NULL, 0, kGiveStatics, 1, NULL, 0},
-    {"MatchStat", kMatchStatFields, 2, kMatchStatTraits, 2, NULL, 0, NULL, 0, NULL, 0},
-    {"MatchExpr", kMatchExprFields, 3, kMatchExprTraits, 2, NULL, 0, NULL, 0, NULL, 0},
+    {"MatchStat", kMatchStatFields, 3, kMatchStatTraits, 2, NULL, 0, NULL, 0, NULL, 0},
+    {"MatchExpr", kMatchExprFields, 4, kMatchExprTraits, 2, NULL, 0, NULL, 0, NULL, 0},
     {"MatchStatArm", kMatchStatArmFields, 4, kMatchStatArmTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"MatchExprArm", kMatchExprArmFields, 4, kMatchExprArmTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Is", kIsFields, 3, kIsTraits, 1, NULL, 0, NULL, 0, NULL, 0},
@@ -1049,6 +1051,18 @@ void pushValue(Builder& b, AstMatchArm::Kind value)
         lua_pushliteral(b.L, "when");
         return;
     case AstMatchArm::Kind::Else:
+        lua_pushliteral(b.L, "else");
+        return;
+    case AstMatchArm::Kind::Catch:
+        lua_pushliteral(b.L, "catch");
+        return;
+    case AstMatchArm::Kind::TryThen:
+        lua_pushliteral(b.L, "then");
+        return;
+    case AstMatchArm::Kind::TryElse:
+        lua_pushliteral(b.L, "else");
+        return;
+    case AstMatchArm::Kind::TryOk:
         lua_pushliteral(b.L, "else");
         return;
     default:
@@ -1824,6 +1838,8 @@ void build_MatchStat_AstStatMatch(Builder& b, AstStatMatch* node, const void* ke
     b.set(kFirstFieldSlot + 0);
     b.list(node->arms, kClass_MatchStatArm, false);
     b.set(kFirstFieldSlot + 1);
+    pushValue(b, node->subject.tried != nullptr);
+    b.set(kFirstFieldSlot + 2);
 }
 
 void build_MatchExpr_AstExprMatch(Builder& b, AstExprMatch* node, const void* key)
@@ -1831,10 +1847,12 @@ void build_MatchExpr_AstExprMatch(Builder& b, AstExprMatch* node, const void* ke
     b.begin(kClass_MatchExpr, key, node->location, node, kSource_MatchExpr_AstExprMatch);
     matchsubject(b, node->subject);
     b.set(kFirstFieldSlot + 0);
-    b.list(node->arms, kClass_MatchExprArm, false);
+    b.list(node->writtenArms(), kClass_MatchExprArm, false);
     b.set(kFirstFieldSlot + 1);
     pushValue(b, node->okPosition.has_value());
     b.set(kFirstFieldSlot + 2);
+    pushValue(b, node->subject.tried != nullptr);
+    b.set(kFirstFieldSlot + 3);
 }
 
 void build_MatchStatArm_AstMatchArm(Builder& b, AstMatchArm* node, const void* key)

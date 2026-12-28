@@ -17,6 +17,6 @@ return {
     },
 
     hidden = {
-        AstExprTry = { "tryLocation" },
+        AstExprTry = { "tryLocation", "hasArms" },
     },
 }
