@@ -624,6 +624,10 @@ LUAI_FUNC void luaR_setclassnativedata(LuauClass* classdef, uint32_t size, lua_D
  */
 LUAI_FUNC LuauObject* luaR_checknativeself(lua_State* L, const LuauClass* classdef, const char* method);
 
+// Luwu Traits (rfcs/classes/traits.md): the slot of `object` that holds the per-object scoped field `name` of `trait`, or
+// NULL when the object's class doesn't implement the trait
+LUAI_FUNC TValue* luaR_scopedobjectfield(lua_State* L, LuauObject* object, const LuauClass* trait, TString* name);
+
 // Luwu builtin classes: an `__init` that fills the object's fields from its arguments in order. A field with no
 // argument for it stays nil.
 LUAI_FUNC int luaR_fieldsinit(lua_State* L);
@@ -634,9 +638,15 @@ LUAI_FUNC int luaR_fieldsinit(lua_State* L);
 LUAI_FUNC void luaR_setpayload(lua_State* L, TValue* out, LuwuBuiltinClass kind, const TValue* value);
 
 // Luwu try expressions: makes the `Err` for `error` while the top `levels` frames are raising it. The `Err` keeps the
-// function and line of each frame until luaR_writeerrorigin turns those into its text fields. Gives NULL when the result library
-// isn't open. Doesn't run the collector.
+// function and line of each frame until luaR_writeerrorigin turns those into its text fields. An error raised again gets the
+// module, line, and traceback of the `Err` it was first caught in. Gives NULL when the result library isn't open. Doesn't run
+// the collector.
 LUAI_FUNC LuauObject* luaR_newcaughterr(lua_State* L, const TValue* error, int levels);
+
+// Luwu structured runtime errors: call it when the running code is about to raise `value`. Writes that place to the scoped
+// `Error.module` and `Error.line` of an `Error` raised for the first time. Does nothing for an `Error` raised before or any
+// other value. Doesn't run the collector.
+LUAI_FUNC void luaR_writefirstraise(lua_State* L, const TValue* value);
 
 // Luwu try expressions: writes the `module` and `traceback` of an `Err` from its saved frames, unless they're written
 // already. Does nothing for any other object. Call it before reading those fields. Doesn't run the collector.

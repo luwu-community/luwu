@@ -1437,9 +1437,6 @@ private:
         const char* unusedKind = nullptr;
         // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): a comprehension's `it`, where it's first read
         std::optional<Location> firstUse;
-        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern's plain name for an element, like the
-        // `x` in `Err(x)`
-        bool patternElement = false;
     };
 
     struct Global
@@ -1513,9 +1510,7 @@ private:
 
             // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case` name over another binding was meant as a
             // test, which says more than the binding being unused or shadowing
-            if (l.first->isCaseBinding && reportCaseBindingShadow(l.first))
-                continue;
-            if (l.second.patternElement && reportPatternElementShadow(l.first))
+            if (l.first->isCaseBinding && !l.first->hasPatternKeyword && reportCaseBindingShadow(l.first))
                 continue;
 
             if (l.first->isComprehensionTable)
@@ -1584,25 +1579,11 @@ private:
             );
     }
 
-    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case limit` where `limit` is a local, or a global this
-    // module assigns. BuiltinShadow reports a builtin, and the parser a class, a trait, a const or a builtin tag.
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case limit` where `limit` is a global this module
+    // assigns. BuiltinShadow reports a builtin. The parser reports a local, a class, a trait, and a builtin tag.
     bool reportCaseBindingShadow(AstLocal* local)
     {
         const char* name = local->name.value;
-        if (AstLocal* shadow = local->shadow)
-        {
-            emitWarning(
-                *context,
-                LintWarning::Code_LocalShadow,
-                local->location,
-                "Did you mean 'case is %s'? A name after 'case' binds the value, and '%s' is already a local declared at line %d",
-                name,
-                name,
-                shadow->location.begin.line + 1
-            );
-            return true;
-        }
-
         Global* global = globals.find(local->name);
         if (!global || global->builtin || !global->assigned)
             return global && global->builtin;
@@ -1614,52 +1595,6 @@ private:
             "Did you mean 'case is %s'? A name after 'case' binds the value, and '%s' is already a global",
             name,
             name
-        );
-        return true;
-    }
-
-    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `Err(NotFound)` where `NotFound` is a class or a
-    // binding from outside the pattern or the function. The element binds a new local that matches every value, but the
-    // name reads like a test for the thing it hides.
-    bool reportPatternElementShadow(AstLocal* local)
-    {
-        const char* name = local->name.value;
-        // `_` and names starting with it say the value is ignored
-        if (name[0] == '_')
-            return false;
-
-        const char* kind = nullptr;
-        const AstLocal* hidden = nullptr;
-        AstStatClass** cls = classes.find(local->name);
-        if (cls)
-        {
-            kind = (*cls)->isTrait ? "trait" : "class";
-            hidden = (*cls)->name;
-        }
-        else if (AstLocal* shadow = declaredShadow(local))
-        {
-            // Names for matched values are often reused (`Err(e)` inside an `Err(e)` arm), and the hidden one isn't a test
-            const Local* info = locals.find(shadow);
-            if (info && info->patternElement)
-                return false;
-
-            kind = shadow->isConst ? "const" : "local";
-            hidden = shadow;
-        }
-
-        if (!hidden)
-            return false;
-
-        emitWarning(
-            *context,
-            LintWarning::Code_LocalShadow,
-            local->location,
-            "Did you mean '%s %s'? This name binds the value instead of testing for the %s '%s' declared at line %d",
-            cls && (*cls)->isTrait ? "implements" : "is",
-            name,
-            kind,
-            name,
-            hidden->location.begin.line + 1
         );
         return true;
     }
@@ -2131,26 +2066,8 @@ private:
             AstExprGlobal* global = isValue ? alternative.operand->as<AstExprGlobal>() : nullptr;
             if (global && global->name == "none")
                 nonePatterns.push_back(global);
-
-            if (alternative.fields)
-                markPatternElements(*alternative.fields);
         }
         return true;
-    }
-
-    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): marks the plain names in `pattern`'s elements and in
-    // the patterns nested in it. A `.{name}` field isn't one because it names what it reads.
-    void markPatternElements(const AstDestructurePattern& pattern)
-    {
-        bool elements = pattern.positional || pattern.array;
-        for (const AstDestructureField& field : pattern.fields)
-        {
-            const AstDestructurePattern& target = field.target;
-            bool plainName = target.local && target.local->name != kDestructuredLocalName && !target.location && !target.test;
-            if (elements && plainName)
-                locals[target.local].patternElement = true;
-            markPatternElements(target);
-        }
     }
 
     bool visit(AstExprGlobal* node) override
@@ -5664,7 +5581,7 @@ private:
     {
         for (AstLocal* local : node->vars)
         {
-            if (local->isCaseBinding)
+            if (local->isCaseBinding && !local->hasPatternKeyword)
                 checkCaseBinding(local);
             else
                 check(local->name, local->location);

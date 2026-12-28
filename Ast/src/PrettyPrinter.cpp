@@ -347,6 +347,16 @@ struct Printer
             writer.write(s);
     }
 
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the `const` or `local` before a name a pattern binds
+    void visualizePatternKeyword(const AstLocal* local)
+    {
+        if (local->hasPatternKeyword)
+        {
+            writer.maybeSpace(local->location.begin, 6);
+            writer.keyword(local->isConst ? "const" : "local");
+        }
+    }
+
     // Luwu Destructuring (rfcs/destructuring.md): `[name].{field: T, key as name: T, key as [name].{...}: T}: T` or
     // `[name].(name: T, [name].{...}: T)`, from the source form the parser kept.
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `element` is true for an element of a positional or
@@ -355,6 +365,7 @@ struct Printer
     {
         if (pattern.local->name != kDestructuredLocalName)
         {
+            visualizePatternKeyword(pattern.local);
             advance(pattern.local->location.begin);
             writer.identifier(pattern.local->name.value);
         }
@@ -421,6 +432,7 @@ struct Printer
             {
                 writer.space();
                 writer.keyword("as");
+                visualizePatternKeyword(rest);
                 advance(rest->location.begin);
                 writer.identifier(rest->name.value);
             }
@@ -453,6 +465,8 @@ struct Printer
             if (unwrittenGlob && unwrittenGlob->starLocation.begin < field.keyLocation.begin)
                 writeGlob();
             comma();
+            if (!field.asLocation)
+                visualizePatternKeyword(field.target.local);
             advance(field.keyLocation.begin);
             if (field.keyIsPosition)
             {
@@ -477,6 +491,7 @@ struct Printer
 
                 if (field.target.local->name != kDestructuredLocalName)
                 {
+                    visualizePatternKeyword(field.target.local);
                     advance(field.target.local->location.begin);
                     writer.identifier(field.target.local->name.value);
                 }
@@ -1133,8 +1148,11 @@ struct Printer
             if (a->value)
                 visualize(*a->value);
 
-            advance(a->keywordLocation.begin);
-            writer.keyword(a->implements ? "implements" : "is");
+            if (a->hasKeyword())
+            {
+                advance(a->keywordLocation.begin);
+                writer.keyword(a->implements ? "implements" : "is");
+            }
             if (a->negated)
                 writer.keyword("not");
 
@@ -3000,7 +3018,14 @@ struct Printer
         if (placeholder && withoutPlaceholders)
             skipPlaceholder(*placeholder, arm.pattern()->location.begin);
         else if (arm.binding)
+        {
+            if (arm.binding->hasPatternKeyword)
+            {
+                writer.keyword(arm.binding->isConst ? "const" : "local");
+                advance(arm.binding->location.begin);
+            }
             writer.identifier(arm.binding->name.value);
+        }
     }
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): leaves out a `_` and the space after it, up to `next`.

@@ -3020,6 +3020,10 @@ local function f(r)
         case is .(is string, .. as rest) then rest
         case is .(a, ..) then a
         case b is vector { x, y } | Cat(x, y) then x + y
+        case Box(Some(local x), string, 1 | 2, Error.NotFound, _) then x
+        case Box(const name is number,  local count) then count
+        case Box { const name, local age is number, as_ as Some(x), why as local y } then y
+        case .(1, .. as local rest) then rest
         else nil
 end
 )";
@@ -3662,6 +3666,29 @@ local function f(v)
             return "one"
         end
     end
+end
+)";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern prints with its `is` only when it was written,
+// and a binding with its `const` or `local`
+TEST_CASE("prettyPrint_patterns_without_is_and_binding_keywords")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    std::string code = R"(
+local function f(v)
+    return match v
+        case 1 | "uno" | is "one" then 1
+        case nil | kinds.point | string then 2
+        case const n is number then n
+        case local  other when other then other
+        case const rest then rest
 end
 )";
     CHECK_EQ(code, prettyPrint(code, {}, true).code);

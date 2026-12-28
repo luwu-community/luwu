@@ -1970,12 +1970,20 @@ static int saveframe(lua_State* L, const StackFrame* frame, TValue* saved)
     return line;
 }
 
-int luaG_levelsdownto(lua_State* L, CallInfo* ci)
+int luaG_levelsdownto(lua_State* L, CallInfo* ci, int pc)
 {
+    // functions inlined into the one at `pc` share its CallInfo and are levels above it
+    Proto* p = getluaproto(ci);
+    int site = p && p->sizeinlineranges ? getinlinesite(p, pc) : -1;
+
     int levels = 1;
     StackFrame frame;
-    for (bool found = luaG_getframe(L, 0, &frame); found && frame.ci > ci; found = luaG_callerframe(L, &frame))
+    for (bool found = luaG_getframe(L, 0, &frame); found; found = luaG_callerframe(L, &frame))
+    {
+        if (frame.ci < ci || (frame.ci == ci && frame.site == site))
+            break;
         levels++;
+    }
 
     return levels;
 }
@@ -2038,7 +2046,11 @@ TString* luaG_savedmodule(lua_State* L, const TValue* frame)
     if (ttype(frame) != LUA_TPROTO)
         return NULL;
 
-    TString* source = gco2p(gcvalue(frame))->source;
+    return luaG_chunkmodule(L, gco2p(gcvalue(frame))->source);
+}
+
+TString* luaG_chunkmodule(lua_State* L, const TString* source)
+{
     char buf[LUA_IDSIZE];
     return luaS_new(L, luaO_chunkid(buf, sizeof(buf), getstr(source), source->len));
 }

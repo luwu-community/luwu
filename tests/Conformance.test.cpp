@@ -2168,6 +2168,36 @@ TEST_CASE("RuntimeInliningTryTraceback")
     codegen = wasCodegen;
 }
 
+// Functions that the compiler inlines still have the line that a Misuse is reported at and a line in the traceback
+TEST_CASE("CompilerInliningTryOrigin")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuBundles, true},
+    };
+
+    bool wasCodegen = codegen;
+    SUBCASE("Interpreted")
+    {
+        codegen = false;
+    }
+    SUBCASE("Native")
+    {
+        codegen = true;
+    }
+
+    luwu_CompileOptions copts = defaultOptions();
+    copts.optimizationLevel = 2;
+    runConformance("try_origin.luwu", nullptr, nullptr, nullptr, &copts);
+
+    codegen = wasCodegen;
+}
+
 TEST_CASE("RuntimeInliningNames")
 {
     bool optimize = false;
@@ -7996,6 +8026,7 @@ TEST_CASE("TryExpressions")
     runConformance("try_inlined.luwu");
     runConformance("try_errors.luwu");
     runConformance("try_traceback.luwu");
+    runConformance("try_origin.luwu");
     runConformance(
         "try_raise_by_return.luwu",
         [](lua_State* L)
@@ -12359,6 +12390,7 @@ TEST_CASE("MatchExpressions")
     };
 
     runConformance("match.luwu");
+    runConformance("patterns_without_is.luwu");
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern's field reads keep private access checked

@@ -1731,12 +1731,15 @@ l_noret lua_error(lua_State* L)
 {
     api_checknelems(L, 1);
 
+    luaR_writefirstraise(L, L->top - 1);
     luaD_throw(L, LUA_ERRRUN);
 }
 
 int lua_raise(lua_State* L)
 {
     api_checknelems(L, 1);
+
+    luaR_writefirstraise(L, L->top - 1);
 
 #if LUA_USE_RAISE_BY_RETURN
     return C_CALL_RAISE;

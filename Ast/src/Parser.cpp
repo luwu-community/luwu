@@ -1134,6 +1134,7 @@ AstStatBlock* Parser::parseChunk()
 
     resolveOrContinues();
 
+    reportPatternNamesOfLaterClasses();
     reportValuelessExports(result);
     reportExportedClassNames();
 
@@ -4097,7 +4098,8 @@ void Parser::parseDestructurePattern(DestructureTarget& target)
 
     while (lexer.current().type != '}' && lexer.current().type != Lexeme::Eof)
     {
-        bool startsField = lexer.current().type == Lexeme::Name || lexer.current().type == '[' || lexer.current().type == Lexeme::Number;
+        bool startsField = lexer.current().type == Lexeme::Name || lexer.current().type == '[' || lexer.current().type == Lexeme::Number ||
+                           (parsingPattern && patternBindingKeywordFollows());
         bool startsGlob = lexer.current().type == '*' && FFlag::LuwuDestructuring;
         if (startsGlob)
         {
@@ -4152,67 +4154,17 @@ void Parser::parseDestructurePattern(DestructureTarget& target)
     recursionCounter = oldRecursionCount;
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a literal pattern as written, for messages. `next` is the
-// number after a `-`.
-static std::string patternLiteralText(const Lexeme& lexeme, const Lexeme& next)
-{
-    if (lexeme.type == '-')
-        return "-" + std::string(next.data, next.getLength());
-
-    switch (lexeme.type)
-    {
-    case Lexeme::Number:
-        return std::string(lexeme.data, lexeme.getLength());
-    case Lexeme::QuotedString:
-    case Lexeme::RawString:
-        return "\"" + std::string(lexeme.data, lexeme.getLength()) + "\"";
-    default:
-        // `true`, `false` and `nil`, quoted by toString
-        std::string text = lexeme.toString();
-        return text.substr(1, text.size() - 2);
-    }
-}
-
-static const char* primitiveTagNamed(const char* name);
-
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): reports a binding in a pattern named like something it
-// meant to test: a primitive tag (`Some(string)`), `none`, a keyword, or `is` with the pattern after it left out
-// (`Box(is)`). Returns whether it reported one.
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): reports a binding in a pattern named like a keyword, or
+// `is` with the pattern after it left out (`Box(is)`). Returns whether it reported one.
 bool Parser::reportPatternBindingName(const Name& binding)
 {
     const char* name = binding.name.value;
-    if (const char* tag = primitiveTagNamed(name))
-    {
-        bool vowel = strchr("aeiou", tag[0]) != nullptr;
-        std::string rewrite = format("%c is %s", tag[0], tag);
-        report(
-            binding.location,
-            "Did you mean '%c is %s'? Prefix with '%c is' to check if this value is a%s %s and if so, bind it into a new variable "
-            "named '%c'",
-            tag[0],
-            tag,
-            tag[0],
-            vowel ? "n" : "",
-            tag,
-            tag[0]
-        );
-        addFixToReported(binding.location, {format("Prefix with '%c is'", tag[0]), binding.location, rewrite});
-        return true;
-    }
-
     if (binding.name == "is")
     {
         report(
             binding.location,
             "Did you forget the type or value to test against? Binding a variable named 'is' within a pattern is likely a mistake"
         );
-        return true;
-    }
-
-    if (binding.name == "none")
-    {
-        report(binding.location, "Did you mean 'is none'? Prefix with 'is' to check if this value is none; 'none' can't name a variable");
-        addFixToReported(binding.location, {"Prefix with 'is'", Location(binding.location.begin, binding.location.begin), "is "});
         return true;
     }
 
@@ -4244,7 +4196,8 @@ void Parser::parseDestructureElements(DestructureTarget& target)
 
     while (lexer.current().type != close && lexer.current().type != Lexeme::Eof)
     {
-        bool startsElement = lexer.current().type == Lexeme::Name || lexer.current().type == '.';
+        bool startsPattern = parsingPattern && (patternWithoutKeywordFollows() || patternBindingKeywordFollows());
+        bool startsElement = lexer.current().type == Lexeme::Name || lexer.current().type == '.' || startsPattern;
         if (startsElement && target.openEnded)
             report(lexer.current().location, "Put '..' after the last element: '.(a, b, ..)'");
 
@@ -4258,7 +4211,14 @@ void Parser::parseDestructureElements(DestructureTarget& target)
             if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "as")
             {
                 nextLexeme();
-                target.rest = parseName("variable name");
+                target.restHasKeyword = patternBindingKeywordFollows();
+                target.restIsMutable = lexer.current().type == Lexeme::ReservedLocal;
+                if (target.restHasKeyword)
+                    nextLexeme();
+
+                Name rest = parseName("variable name");
+                if (target.restHasKeyword || checkPatternName(rest, /* afterCase= */ false))
+                    target.rest = rest;
             }
         }
         else if (startsGlob)
@@ -4288,15 +4248,6 @@ void Parser::parseDestructureElements(DestructureTarget& target)
         else if (lexer.current().type == Lexeme::Dot3)
         {
             report(lexer.current().location, "Destructuring has no rest pattern; bind the value with a name to keep the rest: %s", example);
-            skipDestructureField();
-        }
-        else if (parsingPattern && (literalPatternFollows() || lexer.current().type == Lexeme::ReservedNil))
-        {
-            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `.(true)` means `.(is true)`
-            std::string literal = patternLiteralText(lexer.current(), lexer.lookahead());
-            Location literalLocation = lexer.current().location;
-            report(literalLocation, "Did you mean 'is %s'? Prefix with 'is' to check if this value is %s", literal.c_str(), literal.c_str());
-            addFixToReported(literalLocation, {"Prefix with 'is'", Location(literalLocation.begin, literalLocation.begin), "is "});
             skipDestructureField();
         }
         else
@@ -4337,39 +4288,6 @@ void Parser::parseDestructureElements(DestructureTarget& target)
                 "Destructured elements can't have default values: a missing element is nil, or whatever the value's '__index' gives"
             );
         }
-        else if (parsingPattern && lexer.current().type == '(' && !target.fields.empty() && target.fields.back().target.name)
-        {
-            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `.(Ok(c))` means `.(is Ok(c))`. The name
-            // isn't kept as a binding, so it doesn't shadow the class it names.
-            Name className = *target.fields.back().target.name;
-            target.fields.pop_back();
-            skipDestructureField();
-
-            Location written(className.location, lexer.previousLocation());
-            const char* name = className.name.value;
-            bool knownWrapper = className.name == "Ok" || className.name == "Err" || className.name == "Some";
-            if (knownWrapper)
-                report(
-                    written,
-                    "Did you mean 'is %s(...)'? Prefix with 'is' to check if this value is '%s' and destructure it, otherwise it tries "
-                    "to bind a new variable named '%s'",
-                    name,
-                    name,
-                    name
-                );
-            else
-                report(
-                    written,
-                    "Did you mean 'is %s(...)'? Prefix this with 'is' to test & destructure the value at this position or remove the "
-                    "'(...)' to bind a new variable named '%s'",
-                    name,
-                    name
-                );
-
-            addFixToReported(written, {"Prefix with 'is'", Location(written.begin, written.begin), "is "});
-            if (!knownWrapper)
-                addFixToReported(written, {format("Remove '(...)' to bind '%s'", name), Location(className.location.end, written.end), ""});
-        }
         else
         {
             report(
@@ -4397,19 +4315,10 @@ void Parser::parseDestructureElements(DestructureTarget& target)
 // lone `is` (`Err(is)`) is reported by reportPatternBindingName.
 void Parser::parseDestructureTarget(DestructureTarget& target)
 {
-    bool testsWithoutName = parsingPattern && patternFollows();
-    if (lexer.current().type == Lexeme::Name && !testsWithoutName)
-    {
+    if (parsingPattern)
+        parsePatternBindingName(target);
+    else if (lexer.current().type == Lexeme::Name)
         target.name = parseName("variable name");
-
-        // a reported name binds nothing, so the pattern doesn't also report a binding where none is allowed
-        bool elementEnds = lexer.current().type == ',' || isClosingBracket(lexer.current().type);
-        if (parsingPattern && elementEnds && reportPatternBindingName(*target.name))
-        {
-            target.placeholder = target.name->location;
-            target.name.reset();
-        }
-    }
 
     if (lexer.current().type == '.')
         parseDestructurePattern(target);
@@ -4424,13 +4333,84 @@ void Parser::parseDestructureTarget(DestructureTarget& target)
     }
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether a pattern that binds no name starts here, in an
+// element or after a field's `as`: `is <pattern>`, or one written without `is`. `name.{x}`, `name.(x)`, and `name.[x]`
+// bind `name` and destructure it.
+bool Parser::testWithoutNameFollows()
+{
+    if (patternFollows())
+        return true;
+    if (!patternWithoutKeywordFollows())
+        return false;
+    if (lexer.lookahead().type != '.')
+        return true;
+
+    Lexeme::Type afterDot = lexer.lookaheadSecond().type;
+    return afterDot != '{' && afterDot != '(' && afterDot != '[';
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `[const | local] name` in an element of a pattern or
+// after a field's `as`. It leaves `target` without a name when a test starts here instead. A name that's reported binds
+// nothing, and then the pattern doesn't also report a binding where none is allowed.
+void Parser::parsePatternBindingName(DestructureTarget& target)
+{
+    if (testWithoutNameFollows())
+        return;
+
+    if (patternBindingKeywordFollows())
+    {
+        target.hasKeyword = true;
+        target.isMutable = lexer.current().type == Lexeme::ReservedLocal;
+        nextLexeme(); // const / local
+        target.name = parseName("variable name");
+        return;
+    }
+
+    if (lexer.current().type != Lexeme::Name)
+        return;
+
+    Name name = parseName("variable name");
+    bool elementEnds = lexer.current().type == ',' || isClosingBracket(lexer.current().type);
+    bool reported = elementEnds && reportPatternBindingName(name);
+    if (lexer.current().type == '|')
+    {
+        // `Some(Cat | Dog)`: a name that binds has no alternatives
+        const char* text = name.name.value;
+        report(name.location, "Did you mean 'is %s | ...'? Without 'is', '%s' binds the value instead of testing it", text, text);
+        addEditToReported(name.location, Location(name.location.begin, name.location.begin), "is ");
+
+        nextLexeme();
+        Pattern rest;
+        parsePatternAlternatives(rest, "");
+    }
+    else if (!reported && checkPatternName(name, /* afterCase= */ false))
+    {
+        target.name = name;
+        return;
+    }
+
+    // a test after the name stands on its own, like `Some(is number)`
+    if (!patternFollows())
+        target.placeholder = name.location;
+}
+
 // field ::= Name [`.' `{' fieldlist `}'] | Name `as' target | `[' exp `]' `as' target | Number `as' target
 Parser::DestructureField Parser::parseDestructureField()
 {
     if (lexer.current().type == '[' || lexer.current().type == Lexeme::Number)
         return parseDestructureKeyField();
 
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `{local name}`. In `{const as name}` the field's
+    // name is `const`.
+    bool constField = lexer.lookahead().type == Lexeme::Name && AstName(lexer.lookahead().name) == "as";
+    bool hasKeyword = parsingPattern && patternBindingKeywordFollows() && !constField;
+    Lexeme keyword = lexer.current();
+    if (hasKeyword)
+        nextLexeme(); // const / local
+
     DestructureField field{parseName("field name"), std::nullopt, {}};
+    field.target.hasKeyword = hasKeyword;
+    field.target.isMutable = hasKeyword && keyword.type == Lexeme::ReservedLocal;
     const char* key = field.key.name.value;
 
     if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "as")
@@ -4438,7 +4418,17 @@ Parser::DestructureField Parser::parseDestructureField()
         field.asLocation = lexer.current().location;
         nextLexeme();
 
-        if (lexer.current().type == Lexeme::Name)
+        if (hasKeyword)
+        {
+            const char* word = field.target.isMutable ? "local" : "const";
+            report(keyword.location, "Write '%s' after 'as', before the name it binds: '%s as %s name'", word, key, word);
+        }
+
+        if (parsingPattern && (testWithoutNameFollows() || patternBindingKeywordFollows() || lexer.current().type == Lexeme::Name))
+        {
+            parsePatternBindingName(field.target);
+        }
+        else if (lexer.current().type == Lexeme::Name)
         {
             field.target.name = parseName("variable name");
         }
@@ -4586,7 +4576,9 @@ Parser::DestructureField Parser::parseDestructureKeyField()
     field.asLocation = lexer.current().location;
     nextLexeme();
 
-    if (lexer.current().type == Lexeme::Name)
+    if (parsingPattern && (testWithoutNameFollows() || patternBindingKeywordFollows() || lexer.current().type == Lexeme::Name))
+        parsePatternBindingName(field.target);
+    else if (lexer.current().type == Lexeme::Name)
         field.target.name = parseName("variable name");
     else if (lexer.current().type != '.')
         report(lexer.current().location, "Expected a name or '.{' after 'as', got %s", lexer.current().toString().c_str());
@@ -4642,7 +4634,8 @@ void Parser::parseBindingTest(DestructureTarget& target)
         target.name.reset();
     }
 
-    if (parsingPattern && isPatternKeyword(lexer.current()))
+    bool unnamed = !target.name && !target.placeholder && !target.patternLocation;
+    if (parsingPattern && (isPatternKeyword(lexer.current()) || (unnamed && patternWithoutKeywordFollows())))
     {
         std::string subject = target.name ? target.name->name.value : "";
         target.test = std::make_shared<Pattern>(parsePattern(subject));
@@ -4742,10 +4735,13 @@ AstDestructurePattern Parser::desugarDestructuring(
 )
 {
     AstLocal* local = nullptr;
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `local name` in a pattern, whose other names are const
+    bool constBinding = isConst && !target.isMutable;
 
     if (target.name)
     {
-        local = pushLocal(Binding(*target.name, target.annotation, Position{0, 0}, isConst));
+        local = pushLocal(Binding(*target.name, target.annotation, Position{0, 0}, constBinding));
+        local->hasPatternKeyword = target.hasKeyword;
     }
     else
     {
@@ -4762,7 +4758,7 @@ AstDestructurePattern Parser::desugarDestructuring(
         );
     }
 
-    out.push_back(allocator.alloc<AstStatLocal>(location, copy({local}), copy({value}), equalsLocation, isConst));
+    out.push_back(allocator.alloc<AstStatLocal>(location, copy({local}), copy({value}), equalsLocation, constBinding));
 
     AstDestructurePattern pattern = desugarDestructureFields(target, local, isConst, out);
     if (target.test)
@@ -15188,27 +15184,29 @@ static std::optional<std::string> primitiveTagAt(const Lexeme& lexeme)
 
 // Luwu builtin classes: the names `typeof` gives objects of the builtin classes, which `is` tests with `typeof()`. Each is
 // a tag only while its library is on, so a class value of that name is tested with `class.isinstance` otherwise.
-static std::optional<std::string> builtinClassTagAt(const Lexeme& lexeme)
+static std::optional<std::string> builtinClassTagNamed(const char* name)
 {
-    if (lexeme.type != Lexeme::Name)
-        return std::nullopt;
-
-    if (FFlag::DebugLuwuBundles && strcmp(lexeme.name, "bundle") == 0)
+    if (FFlag::DebugLuwuBundles && strcmp(name, "bundle") == 0)
         return "bundle";
 
     static constexpr const char* kCollectionsTags[] = {"vec", "vecdeque", "orderedmap"};
     for (const char* tag : kCollectionsTags)
     {
-        if (FFlag::DebugLuwuBuiltinClasses && strcmp(lexeme.name, tag) == 0)
+        if (FFlag::DebugLuwuBuiltinClasses && strcmp(name, tag) == 0)
             return tag;
     }
 
     // Luwu Text: the collections library has `Text` only with the `u8` integers and Unicode text it's built on
     bool textClass = FFlag::DebugLuwuBuiltinClasses && FFlag::DebugLuwuIntegers && FFlag::DebugLuwuUnicodeText;
-    if (textClass && strcmp(lexeme.name, "text") == 0)
+    if (textClass && strcmp(name, "text") == 0)
         return "text";
 
     return std::nullopt;
+}
+
+static std::optional<std::string> builtinClassTagAt(const Lexeme& lexeme)
+{
+    return lexeme.type == Lexeme::Name ? builtinClassTagNamed(lexeme.name) : std::nullopt;
 }
 
 // Luwu Integers (rfcs/integers.md): `int`, the type of dynamically-sized integers, which `is` tests with `typeof()` like
@@ -15408,13 +15406,38 @@ AstExpr* Parser::parseMatchPatternExpr(AstExpr* value, AstLocal* subject, const 
     return buildMatchPattern(value, subject, pattern, start);
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern from its `is` or `implements`. After `is`
-// come alternatives joined by `|`: `nil`, `none`, a literal, a primitive tag, a class or a bundle pattern. After
-// `implements` come traits joined by `|`. `subject` is the tested value as written, for messages that suggest a rewrite.
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether a pattern written without its `is` starts at
+// a place that can also bind a name. A literal, `nil`, `none`, a primitive tag, `int`, and a name with a `.`, `(`, or `{`
+// after it start one, and a bundle pattern does after `case`. Any other name binds. A tag before `is` (`string is Cat`) is a name that checkPatternName reports.
+bool Parser::patternWithoutKeywordFollows()
+{
+    const Lexeme& current = lexer.current();
+    if (current.type == Lexeme::ReservedNil || literalPatternFollows())
+        return true;
+
+    const Lexeme& next = lexer.lookahead();
+    if (primitiveTagAt(current) || integerTagAt(current) || (current.type == Lexeme::Name && AstName(current.name) == nameNone))
+        return !isPatternKeyword(next);
+
+    return current.type == Lexeme::Name && !isPatternKeyword(current) && (next.type == '.' || next.type == '(' || next.type == '{');
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern from its `is` or `implements`, or from its
+// first alternative when it has neither (patternWithoutKeywordFollows). After `is` come alternatives joined by `|`:
+// `nil`, `none`, a literal, a primitive tag, a class, or a bundle pattern. After `implements` come traits joined by `|`.
+// `subject` is the tested value as written, for messages that suggest a rewrite.
 Parser::Pattern Parser::parsePattern(const std::string& subject)
 {
     Pattern pattern;
     Location start = lexer.current().location;
+    if (!patternFollows())
+    {
+        pattern.keywordLocation = Location(start.begin, start.begin);
+        parsePatternAlternatives(pattern, subject);
+        pattern.location = Location(start, lexer.previousLocation());
+        return pattern;
+    }
+
     pattern.keywordLocation = start;
     pattern.implements = AstName(lexer.current().name) == "implements";
     nextLexeme(); // is / implements
@@ -15436,6 +15459,14 @@ Parser::Pattern Parser::parsePattern(const std::string& subject)
         nextLexeme();
     }
 
+    parsePatternAlternatives(pattern, subject);
+    pattern.location = Location(start, lexer.previousLocation());
+    return pattern;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the alternatives of `pattern`, joined by `|`
+void Parser::parsePatternAlternatives(Pattern& pattern, const std::string& subject)
+{
     // `is not` can't bind, so a rewrite that tests fields doesn't apply
     std::optional<std::string> rewriteSubject;
     if (!pattern.negated)
@@ -15444,9 +15475,6 @@ Parser::Pattern Parser::parsePattern(const std::string& subject)
     pattern.alternatives.push_back(parsePatternAlternative(rewriteSubject));
     while (patternAlternativeFollows("a pattern"))
         pattern.alternatives.push_back(parsePatternAlternative(rewriteSubject));
-
-    pattern.location = Location(start, lexer.previousLocation());
-    return pattern;
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether a `|` and another alternative follow, skipping
@@ -15849,7 +15877,7 @@ bool Parser::testsWithoutBinding(const Pattern& pattern)
         return false;
 
     bool hasFields = false;
-    std::vector<Name> names;
+    std::vector<PatternBinding> names;
     for (const PatternAlternative& alternative : pattern.alternatives)
     {
         if (!alternative.destructure)
@@ -16159,8 +16187,9 @@ AstExprMatchPattern* Parser::appendPatternTest(const Pattern& pattern, AstLocal*
     {
         Location restLocation = target.rest->location;
         AstExpr* read = makeBundleRest(local, target.fields.size(), restLocation);
-        AstLocal* rest = pushLocal(Binding(*target.rest, /* annotation= */ nullptr, Position{0, 0}, /* isConst= */ true));
-        out.push_back(allocator.alloc<AstStatLocal>(restLocation, copy({rest}), copy({read}), std::nullopt, true));
+        AstLocal* rest = pushLocal(Binding(*target.rest, /* annotation= */ nullptr, Position{0, 0}, !target.restIsMutable));
+        rest->hasPatternKeyword = target.restHasKeyword;
+        out.push_back(allocator.alloc<AstStatLocal>(restLocation, copy({rest}), copy({read}), std::nullopt, !target.restIsMutable));
         node->alternatives.data[0].rest = rest;
     }
 
@@ -16452,12 +16481,15 @@ AstExpr* Parser::targetValue(AstLocal* local, const DestructureTarget& target, A
 // names are first written. A name that the alternative that matched doesn't bind is `nil`.
 AstExprMatchPattern* Parser::appendAlternativesTest(const Pattern& pattern, AstLocal* local, std::vector<AstStat*>& out, const Location& location)
 {
-    std::vector<Name> names;
+    std::vector<PatternBinding> bindings;
     for (const PatternAlternative& alternative : pattern.alternatives)
     {
         if (alternative.destructure)
-            collectBoundNames(*alternative.destructure, names);
+            collectBoundNames(*alternative.destructure, bindings);
     }
+    std::vector<Name> names;
+    for (const PatternBinding& binding : bindings)
+        names.push_back(binding.name);
 
     // The test and the value of every name read the fields again, so each key they can't copy is read once, before the test
     for (const PatternAlternative& alternative : pattern.alternatives)
@@ -16473,12 +16505,13 @@ AstExprMatchPattern* Parser::appendAlternativesTest(const Pattern& pattern, AstL
     out.push_back(allocator.alloc<AstStatExpr>(location, node));
 
     std::vector<AstLocal*> bound;
-    for (const Name& name : names)
+    for (const PatternBinding& binding : bindings)
     {
-        AstExpr* value = patternValue(local, pattern, name.name, location);
-        AstLocal* binding = pushLocal(Binding(name, /* annotation= */ nullptr, Position{0, 0}, /* isConst= */ true));
-        out.push_back(allocator.alloc<AstStatLocal>(name.location, copy({binding}), copy({value}), std::nullopt, true));
-        bound.push_back(binding);
+        AstExpr* value = patternValue(local, pattern, binding.name.name, location);
+        AstLocal* name = pushLocal(Binding(binding.name, /* annotation= */ nullptr, Position{0, 0}, !binding.isMutable));
+        name->hasPatternKeyword = binding.hasKeyword;
+        out.push_back(allocator.alloc<AstStatLocal>(binding.name.location, copy({name}), copy({value}), std::nullopt, !binding.isMutable));
+        bound.push_back(name);
     }
 
     for (size_t i = 0; i < pattern.alternatives.size(); ++i)
@@ -16586,24 +16619,29 @@ AstExprMatchPattern* Parser::sourcePattern(const Pattern& pattern, AstLocal* loc
     return node;
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): appends each name `target` binds to `names`, once
-void Parser::collectBoundNames(const DestructureTarget& target, std::vector<Name>& names)
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): appends each name `target` binds to `names`, once.
+// Alternatives share one binding per name. It's mutable when any of them writes `local`.
+void Parser::collectBoundNames(const DestructureTarget& target, std::vector<PatternBinding>& names)
 {
-    auto add = [&](const Name& name)
+    auto add = [&](const Name& name, bool hasKeyword, bool isMutable)
     {
-        for (const Name& seen : names)
+        for (PatternBinding& seen : names)
         {
-            if (seen.name == name.name)
+            if (seen.name.name == name.name)
+            {
+                seen.hasKeyword = seen.hasKeyword || hasKeyword;
+                seen.isMutable = seen.isMutable || isMutable;
                 return;
+            }
         }
-        names.push_back(name);
+        names.push_back(PatternBinding{name, hasKeyword, isMutable});
     };
 
     for (const DestructureField& field : target.fields)
     {
         const DestructureTarget& inner = field.target;
         if (inner.name)
-            add(*inner.name);
+            add(*inner.name, inner.hasKeyword, inner.isMutable);
         collectBoundNames(inner, names);
         if (inner.test)
         {
@@ -16615,7 +16653,7 @@ void Parser::collectBoundNames(const DestructureTarget& target, std::vector<Name
         }
     }
     if (target.rest)
-        add(*target.rest);
+        add(*target.rest, target.restHasKeyword, target.restIsMutable);
 }
 
 // Luwu try expressions: the source of a tested value or class for a message, `...` when it's more than a name or a call
@@ -17009,7 +17047,7 @@ AstMatchSubject Parser::parseMatchSubject(const Location& start, AstExprTry* tri
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): an arm up to and including its `then`:
-// `case [name] [is pattern] [when clause ...] then` or `when clause [when clause ...] then`
+// `case [[const | local] name] [[is] pattern] [when clause ...] then` or `when clause [when clause ...] then`
 AstMatchArm Parser::parseMatchArmHead(AstLocal* subject)
 {
     AstMatchArm arm;
@@ -17304,26 +17342,39 @@ AstStat* Parser::parseMatchStat(AstExprTry* tried)
     return node;
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case [name] [is <pattern>]`. The pattern's test is the
-// arm's first clause, `true` without one. A name binds the subject's value for the rest of the arm, whatever that value
-// is, as a second clause with no truthiness test. Returns whether the arm has a pattern.
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case <pattern>` or
+// `case [const | local] name [is <pattern>]`. The pattern's test is the arm's first clause, `true` without one. A name
+// binds the subject's value for the rest of the arm, whatever that value is, as a second clause with no truthiness test.
+// Returns whether the arm has a pattern.
 bool Parser::parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain)
 {
-    // `case Cat.{x}` and `case Some(x)` are patterns written without `is`, not bindings
+    std::optional<Name> name;
+    bool hasKeyword = patternBindingKeywordFollows();
+    bool isConst = lexer.current().type != Lexeme::ReservedLocal;
+
     const Lexeme& next = lexer.current();
     Lexeme::Type after = lexer.lookahead().type;
-    bool patternWithoutIs = after == '.' || after == '(' || after == '[' || after == ':' || after == '{';
-    bool named = next.type == Lexeme::Name && !isPatternKeyword(next) && !patternWithoutIs;
-
-    std::optional<Name> name;
-    if (named)
+    bool expression = after == '[' || after == ':';
+    if (hasKeyword)
+    {
+        nextLexeme(); // const / local
+        name = parseName("variable name");
+    }
+    else if (next.type == Lexeme::Name && !isPatternKeyword(next) && !patternWithoutKeywordFollows() && !expression)
     {
         Name written(AstName(next.name), next.location);
         nextLexeme();
 
         // a name meant as a test binds nothing, so nothing after it reports the binding too
-        if (!checkCaseBindingName(written))
+        if (!checkPatternName(written, /* afterCase= */ true) && !isPatternKeyword(lexer.current()))
         {
+            // still parses the rest of `case Cat | Dog`, to reach the arm after it
+            if (lexer.current().type == '|')
+            {
+                nextLexeme();
+                parseCasePattern(subject);
+            }
+
             AstIfClause rejected;
             rejected.expr = allocator.alloc<AstExprConstantBool>(written.location, true);
             rejected.fromPattern = true;
@@ -17353,12 +17404,13 @@ bool Parser::parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain)
     if (!name)
         return hasPattern;
 
-    Binding binding(*name, /* annotation= */ nullptr, Position{0, 0}, /* isConst= */ true);
+    Binding binding(*name, /* annotation= */ nullptr, Position{0, 0}, isConst);
     AstExpr* value = readLocal(name->location, subject);
     AstLocal* local = pushLocal(binding);
     local->isCaseBinding = true;
+    local->hasPatternKeyword = hasKeyword;
 
-    AstStatLocal* declaration = allocator.alloc<AstStatLocal>(name->location, copy({local}), copy({value}), std::nullopt, true);
+    AstStatLocal* declaration = allocator.alloc<AstStatLocal>(name->location, copy({local}), copy({value}), std::nullopt, isConst);
     declaration->luwuOnly = true;
 
     AstIfClause clause;
@@ -17372,39 +17424,118 @@ bool Parser::parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain)
     return hasPattern;
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the builtins a `case` name can't bind, which are always
-// meant as a test: the primitive tags and the option and result values
-static constexpr const char* kCaseBuiltins[] = {"none", "None", "Some", "Ok", "Err", "bundle"};
-
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case` name that would bind over a builtin, a class,
-// a trait or a `const` is an error, since it was meant as a test. LocalShadow reports one over a `local` or a global.
-// Returns whether the name can bind.
-bool Parser::checkCaseBindingName(const Name& name)
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `const name` or `local name` where a pattern binds.
+// `const` is the name in `case const then`, `case const is Cat`, and `case const when ...`.
+bool Parser::patternBindingKeywordFollows()
 {
-    bool builtin = false;
-    for (const char* tag : kPrimitiveTags)
-        builtin = builtin || strcmp(name.name.value, tag) == 0;
-    for (const char* known : kCaseBuiltins)
-        builtin = builtin || strcmp(name.name.value, known) == 0;
-
-    const char* kind = nullptr;
-    AstLocal* const* existing = localMap.find(name.name);
-    if (builtin)
-        kind = "a builtin";
-    else if (AstStatClass* const* cls = classesWithinModule.find(name.name))
-        kind = (*cls)->isTrait ? "a trait" : "a class";
-    else if (existing && *existing && (*existing)->isConst)
-        kind = "already a const";
-
-    if (!kind)
+    if (lexer.current().type == Lexeme::ReservedLocal)
         return true;
+    if (lexer.current().type != Lexeme::Name || AstName(lexer.current().name) != "const")
+        return false;
 
-    report(name.location, "Did you mean 'case is %s'? A name after 'case' binds the value, and '%s' is %s", name.name.value, name.name.value, kind);
-    return false;
+    const Lexeme& next = lexer.lookahead();
+    return next.type == Lexeme::Name && !isPatternKeyword(next) && AstName(next.name) != "when";
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case` pattern after `is`, alternatives joined by `|`,
-// as a test of the subject
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): describes what `name` already is when a pattern has to
+// write `const` or `local` to bind it. Returns nothing for a name that is free. Primitive tags and the names in
+// ParseOptions::reservedPatternNames are always taken. A local is taken while it's in scope. A class or trait is taken in
+// the whole module, but one declared after the pattern is only found at the end (reportPatternNamesOfLaterClasses).
+std::optional<std::string> Parser::nameTakenInPattern(AstName name)
+{
+    bool builtin = name == nameNone;
+    for (const char* tag : kPrimitiveTags)
+        builtin = builtin || name == tag;
+    for (const std::string& reserved : options.reservedPatternNames)
+        builtin = builtin || name == reserved.c_str();
+    // `text` is too common a name for a string to be taken
+    builtin = builtin || (name != "text" && builtinClassTagNamed(name.value));
+    builtin = builtin || (FFlag::DebugLuwuIntegers && name == "int");
+    if (builtin)
+        return "a builtin";
+
+    if (AstStatClass* const* cls = classesWithinModule.find(name))
+        return (*cls)->isTrait ? "a trait" : "a class";
+
+    AstLocal* const* existing = localMap.find(name);
+    if (!existing || !*existing)
+        return std::nullopt;
+    return format("already a %s declared at line %d", (*existing)->isConst ? "const" : "local", (*existing)->location.begin.line + 1);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a name a pattern binds without `const` or `local`, after
+// it was parsed. One that's taken is an error because it was probably meant as a test. Returns whether the name can bind.
+bool Parser::checkPatternName(const Name& name, bool afterCase)
+{
+    if (name.name == "_")
+        return true;
+
+    PatternName written{name, afterCase, isPatternKeyword(lexer.current())};
+    if (std::optional<std::string> kind = nameTakenInPattern(name.name))
+    {
+        reportTakenPatternName(written, *kind);
+        return false;
+    }
+
+    patternNames.push_back(written);
+    return true;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `written` binds a name that's `kind`. Each way to write
+// what was meant is a fix.
+void Parser::reportTakenPatternName(const PatternName& written, const std::string& kind)
+{
+    const Location& location = written.name.location;
+    const char* name = written.name.name.value;
+    const char* before = written.afterCase ? "case " : "";
+    const char* keyword = kind == "a trait" ? "implements" : "is";
+    Location insertion(location.begin, location.begin);
+
+    if (written.tested)
+    {
+        report(
+            location,
+            "'%s' is %s. Write '%sconst %s' to bind a new '%s' before 'is'",
+            name,
+            kind.c_str(),
+            before,
+            name,
+            name
+        );
+    }
+    else
+    {
+        report(
+            location,
+            // prose: quick fix added
+            "Did you mean '%s%s %s'? '%s' is %s. Write '%sconst %s' to bind a new '%s' anyway",
+            before,
+            keyword,
+            name,
+            name,
+            kind.c_str(),
+            before,
+            name,
+            name
+        );
+        addEditToReported(location, insertion, format("%s ", keyword));
+    }
+    addEditToReported(location, insertion, "const ");
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the names patterns bound before the class or trait of
+// that name was declared. Only classes are new here: no local is in scope at the end of the module.
+void Parser::reportPatternNamesOfLaterClasses()
+{
+    for (const PatternName& written : patternNames)
+    {
+        if (std::optional<std::string> kind = nameTakenInPattern(written.name.name))
+            reportTakenPatternName(written, *kind);
+    }
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case` pattern, alternatives joined by `|`, as a test of
+// the subject
 AstExpr* Parser::parseCasePattern(AstLocal* subject)
 {
     // a pattern written without `is` gets one error, however many alternatives it has
@@ -17423,12 +17554,12 @@ AstExpr* Parser::parseCasePattern(AstLocal* subject)
     return test;
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): one alternative of a `case` pattern.
-// Anything else is a pattern written without its `is`.
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): one alternative of a `case` pattern. Anything that can't
+// start a pattern is reported and parsed as an expression.
 AstExpr* Parser::parseCaseAlternative(AstLocal* subject, bool reportMissingIs)
 {
     Location start = lexer.current().location;
-    if (isPatternKeyword(lexer.current()))
+    if (isPatternKeyword(lexer.current()) || patternWithoutKeywordFollows() || positionalPatternFollows())
         return parseMatchPatternExpr(/* value= */ nullptr, subject, start, "");
 
     // still parsed, so the arm after it is too

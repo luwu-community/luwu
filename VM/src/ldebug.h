@@ -106,9 +106,9 @@ LUAI_FUNC int luaG_getline(Proto* p, int pc);
 // Proto). The value's `extra` holds the frame's current line, or `~line` for a frame that a tail call put in place of its
 // caller's. Only the collector and the functions below read one.
 
-// How many levels of the stack a traceback from the error down to `ci` shows. A function inlined at runtime and a function
-// that a tail call replaced each have a level and no CallInfo.
-LUAI_FUNC int luaG_levelsdownto(lua_State* L, CallInfo* ci);
+// How many levels of the stack a traceback shows from the error down to the function whose code is at `pc` in the proto that
+// `ci` runs. An inlined function and a function that a tail call replaced each have a level and no CallInfo.
+LUAI_FUNC int luaG_levelsdownto(lua_State* L, CallInfo* ci, int pc);
 // How many frames of a stack `levels` deep are saved: all of them, or the ones lua_debugtrace shows of a deeper stack
 LUAI_FUNC int luaG_savedframecount(int levels);
 // Saves luaG_savedframecount(levels) of the top `levels` frames to `frames`
@@ -119,6 +119,8 @@ LUAI_FUNC int luaG_saveraisingframe(lua_State* L, TValue* frame);
 LUAI_FUNC TString* luaG_savedtraceback(lua_State* L, const TValue* frames, int levels);
 // The name of the module a frame luaG_saveraisingframe saved is in, or NULL
 LUAI_FUNC TString* luaG_savedmodule(lua_State* L, const TValue* frame);
+// The module name that errors show for the chunk named `source`
+LUAI_FUNC TString* luaG_chunkmodule(lua_State* L, const TString* source);
 
 // The number of stack levels that level walks can see: the frames above the sandbox boundary
 inline int luaG_visiblelevels(lua_State* L)

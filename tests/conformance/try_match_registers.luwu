@@ -22,14 +22,15 @@ local function describe(r: unknown): string
 end
 
 for _, n in { 5, -1 } do
-    const r = try value(n)
+    -- on one line because a traceback has the line of the `try`
+    const r = try value(n); const expected = describe(try value(n))
     local kept = "neither"
     if r is Ok(v) then
         kept = `ok {v}`
     elseif r is Err(e, module, line, traceback) then
         kept = `err {e} {module} {line} {traceback}`
     end
-    assert(kept == describe(try value(n)), kept)
+    assert(kept == expected, kept)
 
     const matched = match r
         case is Ok(v) then v

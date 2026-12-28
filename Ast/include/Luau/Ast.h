@@ -119,6 +119,9 @@ struct AstLocal
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): bound by `case name` in a `match` arm, which binds
     // the subject's value. A name there that's already taken was usually meant as a test (`case is Cat`).
     bool isCaseBinding = false;
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): bound in a pattern with its `const` or `local`
+    // written (`case const name`). That binds the name even when it's taken.
+    bool hasPatternKeyword = false;
     // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): the `it` a table comprehension binds to the
     // table it builds. No statement declares it.
     bool isComprehensionTable = false;
@@ -2737,8 +2740,12 @@ public:
     // The local holding the matched value: a `case` arm's `match` subject, or a hidden local a pattern that binds reads its
     // value into. Null when `value` is read directly.
     AstLocal* subject;
-    // The `is`, `is not` or `implements`
+    // The keyword that starts the pattern. Empty for a pattern written without one (`case Name(foo)`).
     Location keywordLocation;
+    bool hasKeyword() const
+    {
+        return keywordLocation.begin != keywordLocation.end;
+    }
     // `is not`
     bool negated;
     // `implements`: every alternative is a Trait

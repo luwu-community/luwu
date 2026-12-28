@@ -3609,14 +3609,15 @@ return f, g
     );
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case` name over a local or a builtin was meant as a
-// test. LocalShadow reports the local and BuiltinShadow the builtin, each instead of the usual message.
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case` name over a global was meant as a test.
+// LocalShadow reports one the module assigns and BuiltinShadow a builtin, each instead of the usual message. With
+// `const`, the name shadows on purpose and gets the usual message.
 TEST_CASE_FIXTURE(BuiltinsFixture, "CaseBindingShadows")
 {
     ScopedFastFlag matchExpressions{FFlag::DebugLuwuMatchExpressions, true};
 
     LintResult result = lint(R"(
-local limit = 5
+limit = 5
 local function f(v)
     return match v
         case limit then 1
@@ -3628,7 +3629,7 @@ return f, limit
 
     std::vector<LintWarning> local = warningsWithCode(result, LintWarning::Code_LocalShadow);
     REQUIRE_EQ(local.size(), 1);
-    CHECK_EQ(local[0].text, "Did you mean 'case is limit'? A name after 'case' binds the value, and 'limit' is already a local declared at line 2");
+    CHECK_EQ(local[0].text, "Did you mean 'case is limit'? A name after 'case' binds the value, and 'limit' is already a global");
 
     std::vector<LintWarning> builtin = warningsWithCode(result, LintWarning::Code_BuiltinShadow);
     REQUIRE_EQ(builtin.size(), 1);
@@ -3636,6 +3637,19 @@ return f, limit
 
     // the names meant as tests aren't also reported unused
     CHECK(warningsWithCode(result, LintWarning::Code_LocalUnused).empty());
+
+    result = lint(R"(
+local function f(v)
+    local limit = 5
+    print(limit)
+    return match v
+        case const limit then limit
+end
+return f
+)");
+    local = warningsWithCode(result, LintWarning::Code_LocalShadow);
+    REQUIRE_EQ(local.size(), 1);
+    CHECK_EQ(local[0].text.find("Did you mean"), std::string::npos);
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): DuplicateCondition compares every condition of an `if`
@@ -3839,64 +3853,8 @@ return f, g, h
     CHECK_EQ(warnings[2].text, "Bind this position in the pattern as 'name': 'case c is Cat(name, age)'");
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `Box(limit)` binds a new `limit` that matches every value.
-// An element named like something declared outside the pattern was probably meant as a test, whichever function declares it.
-TEST_CASE_FIXTURE(Fixture, "PatternElementShadows")
-{
-    ScopedFastFlag sffs[] = {
-        {FFlag::LuwuClasses, true},
-        {FFlag::LuwuTraits, true},
-        {FFlag::LuwuIfLocal, true},
-        {FFlag::LuwuDestructuring, true},
-        {FFlag::DebugLuwuMatchExpressions, true},
-    };
-
-    LintResult result = lint(R"(
-const limit = 5
-local other = 6
-class Box(public value: unknown) end
-class Missing end
-trait Named end
-local function f(v: unknown)
-    if v is Box(other) then
-        print(other)
-    end
-    return match v
-        case is Box(limit) then 1
-        case is Box(Missing) then 2
-        case is Box(Named) then 3
-        case is Box(is limit) then 4
-        case is Box(is Box(limit)) then 5
-        else nil
-end
-return f, limit, other
-)");
-
-    std::vector<LintWarning> shadows = localShadows(result);
-    REQUIRE_EQ(shadows.size(), 5);
-
-    CHECK_EQ(shadows[0].location, Location(Position(7, 16), Position(7, 21)));
-    CHECK(shadows[0].text.find("'is other'") != std::string::npos);
-    CHECK(shadows[0].text.find("the local 'other' declared at line 3") != std::string::npos);
-
-    CHECK_EQ(shadows[1].location, Location(Position(11, 20), Position(11, 25)));
-    CHECK(shadows[1].text.find("'is limit'") != std::string::npos);
-    CHECK(shadows[1].text.find("the const 'limit' declared at line 2") != std::string::npos);
-
-    CHECK(shadows[2].text.find("'is Missing'") != std::string::npos);
-    CHECK(shadows[2].text.find("the class 'Missing' declared at line 5") != std::string::npos);
-
-    CHECK(shadows[3].text.find("'implements Named'") != std::string::npos);
-    CHECK(shadows[3].text.find("the trait 'Named' declared at line 6") != std::string::npos);
-
-    CHECK_EQ(shadows[4].location, Location(Position(15, 27), Position(15, 32)));
-
-    // the names meant as tests aren't also reported unused
-    CHECK(warningsWithCode(result, LintWarning::Code_LocalUnused).empty());
-}
-
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a name that isn't meant as a test keeps the ordinary shadow
-// warning for names from the same function
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a name bound over another with `const` keeps the ordinary
+// shadow warning for names from the same function
 TEST_CASE_FIXTURE(Fixture, "PatternBindingsThatReuseANameShadowNormally")
 {
     ScopedFastFlag sffs[] = {
@@ -3914,19 +3872,19 @@ local function f(v: unknown)
     if v is Box {value} then
         print(value)
     end
-    if v is Box(_value) then
+    if v is Box(const _value) then
         print(v)
     end
     if v is Box(inner) then
         const function again(w: unknown)
-            if w is Box(inner) then
+            if w is Box(const inner) then
                 print(inner)
             end
         end
         print(inner, again)
     end
     const count = 1
-    if v is Box {value as count} then
+    if v is Box {value as const count} then
         print(count)
     end
     return count

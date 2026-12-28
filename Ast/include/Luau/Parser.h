@@ -132,6 +132,8 @@ public:
 private:
     struct Name;
     struct Binding;
+    struct PatternName;
+    struct PatternBinding;
 
     Parser(const char* buffer, std::size_t bufferSize, AstNameTable& names, Allocator& allocator, const ParseOptions& options);
 
@@ -792,7 +794,7 @@ private:
     struct Pattern
     {
         Location location;
-        // The `is` or `implements`
+        // The `is` or `implements`, empty for a pattern written without one (`case Name(foo)`)
         Location keywordLocation;
         bool negated = false;
         bool implements = false;
@@ -805,9 +807,12 @@ private:
     bool inheritsPatternFollows();
     bool patternWithoutValueFollows();
     bool reportPatternBindingName(const Name& binding);
+    bool testWithoutNameFollows();
+    void parsePatternBindingName(DestructureTarget& target);
     AstExpr* parsePatternWithoutValue();
     AstExpr* parseMatchPatternExpr(AstExpr* value, AstLocal* subject, const Location& start, const std::string& written);
     Pattern parsePattern(const std::string& subject);
+    void parsePatternAlternatives(Pattern& pattern, const std::string& subject);
     PatternAlternative parsePatternAlternative(const std::optional<std::string>& subject);
     PatternAlternative parseTraitAlternative();
     bool patternAlternativeFollows(const char* expected);
@@ -849,7 +854,7 @@ private:
     AstExpr* patternValue(AstLocal* local, const Pattern& pattern, AstName name, const Location& location);
     AstExpr* targetValue(AstLocal* local, const DestructureTarget& target, AstName name, const Location& location);
     AstExprMatchPattern* appendAlternativesTest(const Pattern& pattern, AstLocal* local, std::vector<AstStat*>& out, const Location& location);
-    void collectBoundNames(const DestructureTarget& target, std::vector<Name>& names);
+    void collectBoundNames(const DestructureTarget& target, std::vector<PatternBinding>& names);
     void appendPatternKeys(const DestructureTarget& target, const std::vector<Name>& names, std::vector<AstStat*>& out);
     bool literalPatternFollows();
     std::optional<AstExpr*> parseNothingValue();
@@ -879,7 +884,12 @@ private:
     bool skipArmBeingTyped(bool report, const char* message);
     void recordArmContinues(AstArray<AstMatchArm>& arms, const std::vector<size_t>& continues);
     bool parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain);
-    bool checkCaseBindingName(const Name& name);
+    bool patternWithoutKeywordFollows();
+    bool patternBindingKeywordFollows();
+    std::optional<std::string> nameTakenInPattern(AstName name);
+    bool checkPatternName(const Name& name, bool afterCase);
+    void reportTakenPatternName(const PatternName& written, const std::string& kind);
+    void reportPatternNamesOfLaterClasses();
     AstLocal* hideTestedValue(AstExpr* value, AstStatLocal*& declaration);
     AstExprLocal* readLocal(const Location& location, AstLocal* local);
     AstExpr* declareBefore(AstStatLocal* declaration, AstExpr* test, const Location& start);
@@ -1141,6 +1151,16 @@ private:
         }
     };
 
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a name a pattern binds without `const` or `local`
+    struct PatternName
+    {
+        Name name;
+        // After `case`, not in a pattern's fields
+        bool afterCase;
+        // `name is <pattern>`
+        bool tested;
+    };
+
     struct Binding
     {
         Name name;
@@ -1190,11 +1210,23 @@ private:
         std::shared_ptr<Pattern> test;
         // The `_` written in place of the name (`_ is Some(x)`), which binds nothing
         std::optional<Location> placeholder;
+        // `const name` or `local name` in a pattern. Only `local` makes the binding mutable.
+        bool hasKeyword = false;
+        bool isMutable = false;
         // `.(a, b)` after `is`, which tests for a bundle of that many values. `..` after the elements (`openEnded`)
         // allows more, and `.. as rest` binds them as a bundle.
         bool bundle = false;
         bool openEnded = false;
         std::optional<Name> rest;
+        bool restHasKeyword = false;
+        bool restIsMutable = false;
+    };
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a name a pattern binds (collectBoundNames)
+    struct PatternBinding
+    {
+        Name name;
+        bool hasKeyword;
+        bool isMutable;
     };
     struct DestructureField
     {
@@ -1389,6 +1421,10 @@ private:
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the hidden local holding each computed key that
     // appendPatternKeys read once
     DenseHashMap<AstExpr*, AstLocal*> patternKeyLocals{nullptr};
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the names patterns have bound without `const` or
+    // `local`, checked again once every class in the module is known
+    std::vector<PatternName> patternNames;
 
     // Luwu Traits (rfcs/classes/traits.md): the class or trait whose body is being parsed, which `Self` refers to
     struct SelfClassContext

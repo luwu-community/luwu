@@ -8512,7 +8512,7 @@ local Box, Foo, r = ...
 if r is Box(is Box(inner is string)) then print(inner) end
 if r is Box(_ is string) then end
 if r is Box(is not nil) then end
-if r is Box(Foo) then print(Foo) end
+if r is Box(const Foo) then print(Foo) end
 )");
     REQUIRE(result.errors.empty());
 
@@ -8555,9 +8555,9 @@ if r is Box(Foo) then print(Foo) end
     CHECK_FALSE(element(3).test);
 }
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a class or a literal written in a position without
-// `is` gets one error per element naming the `is` it needs, and the rest of the statement still parses
-TEST_CASE_FIXTURE(Fixture, "patterns_in_positions_without_is_name_the_fix")
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern in a position can leave out its `is` when it
+// can't be read as a name to bind
+TEST_CASE_FIXTURE(Fixture, "patterns_in_positions_without_is")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
@@ -8567,83 +8567,99 @@ TEST_CASE_FIXTURE(Fixture, "patterns_in_positions_without_is_name_the_fix")
         {FFlag::DebugLuwuMatchExpressions, true},
     };
 
-    matchParseError(
-        "local x = ...\nlocal ok = x is .(Ok(c))",
-        "Did you mean 'is Ok(...)'? Prefix with 'is' to check if this value is 'Ok' and destructure it, otherwise it tries to bind a new "
-        "variable named 'Ok'",
-        Location{{1, 18}, {1, 23}}
-    );
-    matchParseError(
-        "local x, Some, Cat = ...\nlocal ok = x is Some(Cat(name))",
-        "Did you mean 'is Cat(...)'? Prefix this with 'is' to test & destructure the value at this position or remove the '(...)' to "
-        "bind a new variable named 'Cat'",
-        Location{{1, 21}, {1, 30}}
-    );
-    matchParseError(
-        "local foo, Some = ...\nlocal ok = foo is Some(string)",
-        "Did you mean 's is string'? Prefix with 's is' to check if this value is a string and if so, bind it into a new variable "
-        "named 's'"
-    );
-    matchParseError(
-        "local foo = ...\nlocal ok = foo is .(integer)",
-        "Did you mean 'i is integer'? Prefix with 'i is' to check if this value is an integer and if so, bind it into a new "
-        "variable named 'i'"
-    );
-    matchParseError(
-        "local x = ...\nlocal ok = x is .(none)",
-        "Did you mean 'is none'? Prefix with 'is' to check if this value is none; 'none' can't name a variable"
-    );
+    for (const char* pattern :
+         {"Ok(c)",
+          "Some(Cat(name))",
+          "Some(Cat {name, age as Some(years)})",
+          "Some(string)",
+          "Some(function)",
+          "Some(none, nil, true, -1, 'text')",
+          "Some(1 | 2 | string)",
+          "Some(Error.NotFound)",
+          "Some(Error.NotFound(path) | Error.Denied(path))",
+          "Box {cause as Error.NotFound}",
+          "Box {cause as is Some(inner)}",
+          "Some(const name, local age is number)",
+          "Box {const name, local age is number, cause as local why, key as const kept is string}",
+          "Box {const as field}",
+          "Some(inner.{x}, other.(y))"})
+    {
+        CAPTURE(pattern);
+        ParseResult result = tryParse(std::string("local v = ...\nif v is ") + pattern + " then end");
+        CHECK(result.errors.empty());
+    }
+
     matchParseError("local x = ...\nlocal ok = x is .(give)", "'give' is a keyword and can't name a variable in a pattern");
     matchParseError(
         "local r, Box = ...\nlocal ok = r is Box(is)",
         "Did you forget the type or value to test against? Binding a variable named 'is' within a pattern is likely a mistake"
     );
-    matchParseError("local x = ...\nlocal ok = x is .(true)", "Did you mean 'is true'? Prefix with 'is' to check if this value is true");
-    matchParseError("local x, Box = ...\nlocal ok = x is Box(5)", "Did you mean 'is 5'? Prefix with 'is' to check if this value is 5");
-    matchParseError("local x = ...\nlocal ok = x is .(-1)", "Did you mean 'is -1'? Prefix with 'is' to check if this value is -1");
+    matchParseError(
+        "local v = ...\nif v is Box {local age as years} then end",
+        "Write 'local' after 'as', before the name it binds: 'age as local name'",
+        Location{{1, 13}, {1, 18}}
+    );
 
     // outside a pattern, these are ordinary names
     CHECK(tryParse("local t = ...\nlocal .(string, none) = t").errors.empty());
+    matchParseError("local t = ...\nlocal .(1) = t", "Expected a name or a pattern in the positional pattern, got '1'");
+}
 
-    // each "Did you mean" carries the edit it suggests, for luwu-lsp's quick fixes
-    auto fixesOf = [&](const char* source) -> std::vector<ParseError::Fix>
-    {
-        ParseResult parsed = tryParse(source);
-        REQUIRE_EQ(parsed.errors.size(), 1);
-        return parsed.errors[0].getFixes();
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a name in a position that's already something else is an
+// error. Each thing it can mean has a fix.
+TEST_CASE_FIXTURE(Fixture, "a_taken_name_in_a_position_is_an_error")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
     };
 
-    std::vector<ParseError::Fix> wrapper = fixesOf("local x = ...\nlocal ok = x is .(Ok(c))");
-    REQUIRE_EQ(wrapper.size(), 1);
-    CHECK_EQ(wrapper[0].replacement, "is ");
-    CHECK_EQ(wrapper[0].range, Location{{1, 18}, {1, 18}});
+    auto errorsOf = [&](const std::string& pattern)
+    {
+        return tryParse("const limit = 5\nlocal v = ...\nif v is " + pattern + " then end\nclass Cat end\ntrait Named end").errors;
+    };
 
-    std::vector<ParseError::Fix> generic = fixesOf("local x, Some, Cat = ...\nlocal ok = x is Some(Cat(name))");
-    REQUIRE_EQ(generic.size(), 2);
-    CHECK_EQ(generic[0].range, Location{{1, 21}, {1, 21}});
-    CHECK_EQ(generic[1].title, "Remove '(...)' to bind 'Cat'");
-    CHECK_EQ(generic[1].range, Location{{1, 24}, {1, 30}});
-    CHECK_EQ(generic[1].replacement, "");
+    std::vector<ParseError> bare = errorsOf("Some(limit)");
+    REQUIRE_EQ(bare.size(), 1);
+    CHECK_EQ(bare[0].getMessage(), "Did you mean 'is limit'? 'limit' is already a const declared at line 1. Write 'const limit' to bind a new 'limit' anyway");
+    CHECK_EQ(bare[0].getLocation(), Location{{2, 13}, {2, 18}});
+    REQUIRE_EQ(bare[0].getFixes().size(), 2);
+    CHECK_EQ(bare[0].getFixes()[0].replacement, "is ");
+    CHECK_EQ(bare[0].getFixes()[1].replacement, "const ");
 
-    std::vector<ParseError::Fix> tag = fixesOf("local foo, Some = ...\nlocal ok = foo is Some(string)");
-    REQUIRE_EQ(tag.size(), 1);
-    CHECK_EQ(tag[0].replacement, "s is string");
-    CHECK_EQ(tag[0].range, Location{{1, 23}, {1, 29}});
+    std::vector<ParseError> tested = errorsOf("Some(limit is number)");
+    REQUIRE_EQ(tested.size(), 1);
+    REQUIRE_EQ(tested[0].getFixes().size(), 1);
+    CHECK_EQ(tested[0].getFixes()[0].replacement, "const ");
 
-    CHECK_EQ(fixesOf("local x = ...\nlocal ok = x is .(none)")[0].replacement, "is ");
-    CHECK_EQ(fixesOf("local x = ...\nlocal ok = x is .(true)")[0].range, Location{{1, 18}, {1, 18}});
+    std::vector<ParseError> trait = errorsOf("Some(Named)");
+    REQUIRE_EQ(trait.size(), 1);
+    CHECK_EQ(trait[0].getFixes()[0].replacement, "implements ");
 
-    ParseResult result = tryParse(R"(
-local cats = ...
-if cats is .(Ok(c is string), Ok(t is string)) then
-    print(c, t)
-end
-local after = 2
-)");
-    CHECK_EQ(result.errors.size(), 2);
+    // a name that binds has no alternatives
+    std::vector<ParseError> alternatives = errorsOf("Some(Cat | limit)");
+    REQUIRE_EQ(alternatives.size(), 1);
+    REQUIRE_EQ(alternatives[0].getFixes().size(), 1);
+    CHECK_EQ(alternatives[0].getFixes()[0].replacement, "is ");
+    CHECK(errorsOf("Some(is Cat | limit)").empty());
 
-    // destructuring outside a pattern keeps its own message
-    matchParseError("local t = ...\nlocal .(1) = t", "Expected a name or a pattern in the positional pattern, got '1'");
+    // classes declared later, reserved names, a bundle's rest, and a renamed field
+    for (const char* pattern : {"Some(Cat)", "Some(None)", "Some(string is number)", ".(a, .. as limit)", "Box {value as limit}"})
+    {
+        CAPTURE(pattern);
+        CHECK_EQ(errorsOf(pattern).size(), 1);
+    }
+
+    // a field is named after what it reads
+    for (const char* pattern :
+         {"Box {limit}", "Box {limit is number}", "Some(const limit)", "Some(local limit is number)", ".(a, .. as const limit)", "Some(_, _)"})
+    {
+        CAPTURE(pattern);
+        CHECK(errorsOf(pattern).empty());
+    }
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): typing a positional pattern with `is` in each position
@@ -8659,6 +8675,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "patterns_in_positions_typewriting")
     };
 
     checkTypewriting(*this, "local pair = ...\n", "local ok = pair is .(is \"a\", is 1)", "\nreturn pair\n");
+    checkTypewriting(*this, "local pair = ...\n", "local ok = pair is .(\"a\", 1)", "\nreturn pair\n");
 }
 
 TEST_CASE_FIXTURE(Fixture, "patterns_hold_only_what_was_written")
@@ -13407,7 +13424,6 @@ TEST_CASE("control_flow_error_fixes")
     );
     checkParseFix("Insert 'give'", "local x = do error(\"a\")", "local x = do give error(\"a\")");
     checkParseFix("Replace 'inherits' with 'is'", "local x = a inherits B", "local x = a is B");
-    checkParseFix("Insert 'is'", "local x = match y case 5 then 1 else 2", "local x = match y case is 5 then 1 else 2");
     checkParseFix(
         "Put 'return' in parentheses",
         R"(
