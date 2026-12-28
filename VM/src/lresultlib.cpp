@@ -53,7 +53,7 @@ static const int kErrSource = 5;
 static const int kErrPrefix = 6;
 // A table with the record's `opaquetypes` by index, or nil without any
 static const int kErrOpaqueTypes = 7;
-// The arm that matched the error and skipped it because it's a bug, as source text for the traceback, or nil
+// The arm that matched the error and skipped it because of its blame, as source text for the traceback, or nil
 static const int kErrArm = 8;
 // The saved frames and notes. With a finished traceback only the last frame is left, or nil when it isn't known.
 static const int kErrFrames = 9;
@@ -530,6 +530,8 @@ LuwuTryNote luaR_passednote(lua_State* L, const TValue* error, LuwuErrorBlame st
         return LUWU_TRYNOTE_MISUSE;
     case LUWU_BLAME_DEFECT:
         return LUWU_TRYNOTE_DEFECT;
+    case LUWU_BLAME_INTERRUPT:
+        return LUWU_TRYNOTE_INTERRUPT;
     default:
         return LUWU_TRYNOTE_FAILURE;
     }
@@ -543,6 +545,8 @@ LuwuTryNote luaR_raisednote(lua_State* L, const TValue* error)
         return LUWU_TRYNOTE_RAISEDMISUSE;
     case LUWU_BLAME_DEFECT:
         return LUWU_TRYNOTE_RAISEDDEFECT;
+    case LUWU_BLAME_INTERRUPT:
+        return LUWU_TRYNOTE_RAISEDINTERRUPT;
     default:
         return LUWU_TRYNOTE_RAISEDFAILURE;
     }
@@ -600,10 +604,12 @@ static l_noret raiseuncatchable(lua_State* L, const LuauObject* err)
     LUAU_UNREACHABLE();
 }
 
-// Whether an arm that matches the error of `err` takes it. The `Err` keeps the first arm that skips a bug.
-static bool armtakes(lua_State* L, LuauObject* err, const TValue* arm)
+// Whether an arm that matches the error of `err` takes it. Only an arm that names the error's class (`named`) takes an
+// interrupt. The first arm that skips the error stays in the `Err` for the traceback.
+static bool armtakes(lua_State* L, LuauObject* err, const TValue* arm, bool named)
 {
-    if (isfailure(L, &luaR_members(err)[kPayload]))
+    const TValue* error = &luaR_members(err)[kPayload];
+    if (isfailure(L, error) || (named && blameoferror(L, error) == LUWU_BLAME_INTERRUPT))
         return true;
 
     LUAU_ASSERT(ttisstring(arm));
@@ -625,6 +631,8 @@ static void raiseuntaken(lua_State* L, StkId func, const LuauObject* err)
         writeraise(L, func, err, LUWU_TRYNOTE_ARMMISUSE, &luaR_members(err)[kErrArm]);
     else if (skipped && kind == LUWU_TRYNOTE_DEFECT)
         writeraise(L, func, err, LUWU_TRYNOTE_ARMDEFECT, &luaR_members(err)[kErrArm]);
+    else if (skipped && kind == LUWU_TRYNOTE_INTERRUPT)
+        writeraise(L, func, err, LUWU_TRYNOTE_ARMINTERRUPT, &luaR_members(err)[kErrArm]);
     else
         writeraise(L, func, err, kind, NULL);
 }
@@ -655,13 +663,14 @@ void luaR_wrapresult(lua_State* L, StkId ra, int form)
         setobjectvalue(L, ra, err);
         break;
     case LBC_WRAPRESULT_TAKEFAILURE:
-        setbvalue(ra, armtakes(L, err, ra + 1));
+        setbvalue(ra, armtakes(L, err, ra + 1, /* named= */ false));
         break;
     case LBC_WRAPRESULT_TAKETESTED:
+    case LBC_WRAPRESULT_TAKENAMED:
         if (isuncatchable(L, error))
             raiseuncatchable(L, err);
 
-        setbvalue(ra, armtakes(L, err, ra + 1));
+        setbvalue(ra, armtakes(L, err, ra + 1, form == LBC_WRAPRESULT_TAKENAMED));
         break;
     case LBC_WRAPRESULT_RERAISE:
         raiseuntaken(L, ra, err);
@@ -1874,7 +1883,7 @@ static bool isexpectation(LuwuBuiltinClass kind)
 }
 
 // Adds the message of error variant `kind` to `b`. The variants a program raises read differently for each blame. The
-// ones only the VM raises have one message, like `AssertionFailed`, `Unreachable`, and `Unimplemented`.
+// ones only the VM raises have one message, like `AssertionFailed`, `Unreachable`, `Unimplemented`, and `Interrupt`.
 static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& fields)
 {
     if (isexpectation(kind))
@@ -1963,6 +1972,10 @@ static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varia
         break;
     case LUWU_BUILTIN_ERR_TIMEDOUT:
         luaL_addstring(b, "timed out");
+        addvariantdetail(b, first);
+        break;
+    case LUWU_BUILTIN_ERR_INTERRUPT:
+        luaL_addstring(b, "interrupted");
         addvariantdetail(b, first);
         break;
     case LUWU_BUILTIN_ERR_RUNTIME:
@@ -2451,7 +2464,7 @@ static int blameoffsetof(lua_State* L, const TValue* value)
     return int(nvalue(offset));
 }
 
-// `err:failure()`, `err:misuse()`, and `err:defect()`: changes the error's blame and returns the error
+// `err:failure()`, `err:misuse()`, `err:defect()`, and `err:interrupt()`: changes the error's blame and returns the error
 template<LuwuErrorBlame Blame>
 static int errorblame(lua_State* L)
 {
@@ -2683,6 +2696,11 @@ static const luaR_NativeMember kTimedOutMembers[] = {
     LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_TIMEDOUT),
 };
 
+static const luaR_NativeMember kInterruptMembers[] = {
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_INTERRUPT),
+};
+
 #undef LUWU_VARIANT_MEMBERS
 
 // The members of `Error.Context`, in LuwuContextField order. Code builds a context by passing the fields in a table:
@@ -2758,6 +2776,7 @@ static const ErrorVariant kErrorVariants[] = {
     LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_PERMISSIONDENIED, "PermissionDenied", kPermissionDeniedMembers, 2, -1, 0, LUWU_BLAME_FAILURE),
     LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_OUTOFRANGE, "OutOfRange", kOutOfRangeMembers, 4, -1, 0, LUWU_BLAME_DEFECT),
     LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INVALIDSTATE, "InvalidState", kInvalidStateMembers, 1, -1, -1, LUWU_BLAME_MISUSE),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INTERRUPT, "Interrupt", kInterruptMembers, 1, -1, -1, LUWU_BLAME_INTERRUPT),
     LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_TIMEDOUT, "TimedOut", kTimedOutMembers, 1, -1, -1, LUWU_BLAME_FAILURE),
 };
 
@@ -2943,7 +2962,7 @@ static void implementtrait(lua_State* L, LuauClass* classdef, LuauClass* trait)
     implementtraits(L, classdef, trait, NULL);
 }
 
-static const char* const kBlameNames[] = {"Failure", "Misuse", "Defect"};
+static const char* const kBlameNames[] = {"Failure", "Misuse", "Defect", "Interrupt"};
 static_assert(sizeof(kBlameNames) / sizeof(kBlameNames[0]) == LUWU_BLAME__COUNT, "a name for every blame");
 
 // Prints a blame as code writes it: "Error.Blame.Misuse"
@@ -3110,6 +3129,7 @@ int luaopen_result(lua_State* L)
         {"failure", errorblame<LUWU_BLAME_FAILURE>, 0},
         {"misuse", errorblame<LUWU_BLAME_MISUSE>, 0},
         {"defect", errorblame<LUWU_BLAME_DEFECT>, 0},
+        {"interrupt", errorblame<LUWU_BLAME_INTERRUPT>, 0},
         {"raise", errorraise, 0},
         // `module` and `line` say where the error was first raised. `caught` is the first `Err` that a `try` made for it.
         // All three are scoped to let a class that implements `Error` declare a `line` too.

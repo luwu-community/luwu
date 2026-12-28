@@ -10397,7 +10397,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "try_types_its_error_from_the_callees_hint")
     CHECK_EQ(toString(requireType("w")), "Result<string, unknown>");
 }
 
-// Luwu try expressions: an inferred hint has the failures that a body raises with `error`, and none of its bugs
+// Luwu try expressions: an inferred hint has the failures that a body raises with `error`, and none of its bugs or interrupts
 TEST_CASE_FIXTURE(BuiltinsFixture, "inferred_error_hints_have_only_failures")
 {
     ScopedFastFlag sffs[] = {
@@ -10432,8 +10432,17 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "inferred_error_hints_have_only_failures")
         local function expected()
             error(Error.InvalidState("closed"):failure())
         end
+        local function stopped()
+            error(Error.Interrupt())
+        end
+        local function cancelled()
+            error(Error.NotFound("a"):interrupt())
+        end
         local function hinted(): number ! "a"
             error(Error.InvalidState("closed"))
+        end
+        local function stops(): number ! "a"
+            error(Error.Interrupt("closing"))
         end
     )");
 
@@ -10449,6 +10458,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "inferred_error_hints_have_only_failures")
     CHECK(hintOf("missing").find("NotFound") != std::string::npos);
     CHECK_EQ(hintOf("misused"), "");
     CHECK_EQ(hintOf("marked"), "");
+    CHECK_EQ(hintOf("stopped"), "");
+    CHECK_EQ(hintOf("cancelled"), "");
     CHECK(hintOf("expected").find("InvalidState") != std::string::npos);
 }
 
