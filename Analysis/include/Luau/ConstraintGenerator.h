@@ -270,6 +270,9 @@ struct ConstraintGenerator final : TraitConstraints
 
     bool recursionLimitMet = false;
 
+    // True when `run` stopped partway through the module because of a recursion limit. Some of the module's types can then never be solved.
+    bool hitRecursionLimitException = false;
+
     NotNull<ConstraintGraph> cgraph;
 
     CFG::TypeStateMap* typestate = nullptr;
