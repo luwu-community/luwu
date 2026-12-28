@@ -248,6 +248,13 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
         visitor.use(OP_D(inst));
         visitor.def(OP_B(inst));
         break;
+    case IrCmd::FALLBACK_DECLARETAG:
+        if ((function.intOp(OP_D(inst)) & LBC_DECLARETAG_NEW) == 0)
+            visitor.use(OP_B(inst));
+        if (OP_C(inst).kind == IrOpKind::VmReg)
+            visitor.use(OP_C(inst));
+        visitor.def(OP_B(inst));
+        break;
     case IrCmd::FALLBACK_TABLEBUNDLE:
         visitor.use(OP_C(inst));
         visitor.useRange(vmRegOp(OP_D(inst)), function.intOp(OP_E(inst)));
