@@ -8169,8 +8169,8 @@ TEST_CASE("IntegersInterrupt")
         int status = lua_pcall(L, 0, 1, 0);
         lua_callbacks(L)->interrupt = nullptr;
 
-        const char* text = lua_tostring(L, -1);
-        std::string result = text ? text : "";
+        // a collection raises an error object instead of a string
+        std::string result = luaL_tolstring(L, -1, nullptr);
         return status == LUA_OK ? result : "error: " + result;
     };
 
