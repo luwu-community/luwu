@@ -88,16 +88,28 @@
         } \
     }
 
+// Luwu Tags (rfcs/tags.md): a tag written to a black object marks its declaration (luaC_barriertag). Its tag
+// is right below the GC types, so one compare lets both through.
 #define luaC_barrier(L, p, v) \
     { \
-        if (iscollectable(v) && isblack(obj2gco(p)) && iswhite(gcvalue(v))) \
-            luaC_barrierf(L, obj2gco(p), gcvalue(v)); \
+        if (ttype(v) >= LUA_TTAG && isblack(obj2gco(p))) \
+        { \
+            if (ttistag(v)) \
+                luaC_barriertag(L, v); \
+            else if (iswhite(gcvalue(v))) \
+                luaC_barrierf(L, obj2gco(p), gcvalue(v)); \
+        } \
     }
 
 #define luaC_barriert(L, t, v) \
     { \
-        if (iscollectable(v) && isblack(obj2gco(t)) && iswhite(gcvalue(v))) \
-            luaC_barriertable(L, t, gcvalue(v)); \
+        if (ttype(v) >= LUA_TTAG && isblack(obj2gco(t))) \
+        { \
+            if (ttistag(v)) \
+                luaC_barriertag(L, v); \
+            else if (iswhite(gcvalue(v))) \
+                luaC_barriertable(L, t, gcvalue(v)); \
+        } \
     }
 
 #define luaC_barrierfast(L, t) \
@@ -166,6 +178,12 @@ LUAI_FUNC void luaC_upvalclosed(lua_State* L, UpVal* uv);
 LUAI_FUNC void luaC_barrierf(lua_State* L, GCObject* o, GCObject* v);
 LUAI_FUNC void luaC_barriertable(lua_State* L, LuaTable* t, GCObject* v);
 LUAI_FUNC void luaC_barrierback(lua_State* L, GCObject* o, GCObject** gclist);
+// Luwu Tags (rfcs/tags.md): keeps the declaration of the tag `v` this cycle, and marks its payload
+LUAI_FUNC void luaC_barriertag(lua_State* L, const TValue* v);
+// Luwu Tags (rfcs/tags.md): keeps declaration `id` this cycle when marking is under way
+LUAI_FUNC void luaC_marktag(global_State* g, int id);
+// Keeps `v`, which declaration `id` was just given, when this cycle has already marked the declaration
+LUAI_FUNC void luaC_tagbarrier(global_State* g, int id, GCObject* v);
 LUAI_FUNC void luaC_validate(lua_State* L);
 LUAI_FUNC void luaC_dump(lua_State* L, void* file, const char* (*categoryName)(lua_State* L, uint8_t memcat));
 LUAI_FUNC void luaC_enumheap(

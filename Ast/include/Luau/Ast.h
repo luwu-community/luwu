@@ -1843,6 +1843,8 @@ enum AstClassInheritWord : uint8_t
     AstClassInherit_Objects = 1 << 2,
     // `traits`: each trait that needs the declaring one gets a copy
     AstClassInherit_Traits = 1 << 3,
+    // Luwu Tags (rfcs/tags.md) `tags`: the tags of implementing tag classes, and tags implementing the trait
+    AstClassInherit_Tags = 1 << 4,
 };
 
 // Luwu Traits (rfcs/classes/traits.md): a word of `inherit(own & classes)` as written, for printing
@@ -2010,6 +2012,18 @@ bool isObjectField(const AstClassProperty& prop);
 
 // Luwu Traits (rfcs/classes/traits.md): whether a class's function takes `self` first, as a method does
 bool hasSelfParameter(const AstExprFunction& fn);
+
+// Luwu Integers (rfcs/integers.md): whether an integer literal is a constant that fits inline. `negated` is for
+// a literal after `-`. A bigint literal is built at load time. Negating an unsigned literal raises.
+bool isInlineIntegerConstant(const AstExprConstantInteger* literal, bool negated);
+
+// Luwu Classes (rfcs/classes): a field default that is a compile-time constant can be stored on
+// the class itself and copied into every new instance without a `__defaults` closure. Anything else --
+// a table literal, a call, a concatenation of locals -- needs the closure to evaluate it again on each
+// construction (a `= {}` default must hand out a *fresh* table).
+// Deliberately syntactic: the compiler asks in ClassMemberSynthesis, before constant folding, and only
+// needs a subset of what folding will later recognize (see getConstantIndex).
+bool isConstantClassDefault(AstExpr* expr);
 // Luwu Traits (rfcs/classes/traits.md): whether a class's function takes `Self` first, as a class method does
 bool hasClassParameter(const AstExprFunction& fn);
 
@@ -2088,6 +2102,19 @@ struct AstClassTraitRef
     // Luwu Enums (rfcs/nested-declarations.md): the unwritten first entry a variant gets for the trait or enum it's declared
     // in. `location` is the `variant` word, or the declaration's keyword when it has none.
     bool isVariantOf = false;
+};
+
+// Luwu Tags (rfcs/tags.md): which kind of tag a class declaration declares, if any
+enum class AstTagKind
+{
+    None,
+    // `tag Continue`: no body, no `end`, and no class at runtime
+    Bodyless,
+    // `tag Wins(count: number)`: a tag that holds one value. It has no body and no `end`. `Wins` is a tag too, and calling it
+    // makes the tags that hold a value. There's no class at runtime.
+    OneValue,
+    // `tag class Meters(value: number) ... end`: a class whose values are tags
+    Class,
 };
 
 class AstStatClass;
@@ -2171,7 +2198,8 @@ public:
     AstLocal* initSelf = nullptr;
     // Luwu Traits (rfcs/classes/traits.md): a class's `implements` list. Always empty on a trait.
     AstArray<AstClassTraitRef> implements{nullptr, 0};
-    // Luwu Traits (rfcs/classes/traits.md): the `implements` and `needs` keywords; nullopt when the list is absent
+    // Luwu Traits (rfcs/classes/traits.md): the `implements` and `needs` keywords; nullopt when the list is absent.
+    // Luwu Tags (rfcs/tags.md): in `tag A, B implements C`, both tags have the list and only `B` has its location.
     std::optional<Location> implementsLocation = std::nullopt;
     std::optional<Location> needsLocation = std::nullopt;
     // Luwu Traits (rfcs/classes/traits.md): a trait's `needs` list; entries never have trait arguments. Always empty on a class.
@@ -2184,6 +2212,14 @@ public:
     std::optional<Location> openLocation = std::nullopt;
     std::optional<Location> extendsLocation = std::nullopt;
     AstExpr* extendsBase = nullptr;
+    // Luwu Tags (rfcs/tags.md): a tag or tag class, whose `keywordLocation` is its `tag`
+    AstTagKind tagKind = AstTagKind::None;
+    // Luwu Tags (rfcs/tags.md): this bodyless tag follows the previous one after a comma
+    // (`tag Cats, Dogs` is two declarations)
+    bool continuesTagList = false;
+    // Luwu Tags (rfcs/tags.md): a tag declared in a function or block, whose name is a local like any other. Each run of
+    // the statement declares a new tag. Its tagKind is Bodyless or OneValue.
+    bool isLocalTag = false;
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body, in
     // declaration order
@@ -2219,6 +2255,9 @@ public:
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the member of the outer class that holds a nested class:
     // `Node` for `List.Node`, `Argument` for `own const Argument = class InvalidArgument`
     const char* memberName() const;
+    // Luwu Tags (rfcs/tags.md): the field a tag class declares in its body, which its tags hold; nullptr when it
+    // declares none there
+    const AstClassProperty* tagField() const;
 };
 
 // Luwu Traits (rfcs/classes/traits.md): a class's or trait's members by name, from one pass over its body, for the checks
@@ -2254,6 +2293,8 @@ public:
     bool hasConstructor = false;
     // a `__create` that isn't an expectation
     bool definesCreate = false;
+    // Luwu Tags (rfcs/tags.md): a `__wrap`, which only a tag class defines
+    bool definesWrap = false;
     // an expected `__init`
     bool expectsInit = false;
 
