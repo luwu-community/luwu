@@ -1625,6 +1625,18 @@ struct AstJsonEncoder : public AstVisitor
         );
     }
 
+    void write(class AstTypeNegation* node)
+    {
+        writeNode(
+            node,
+            "AstTypeNegation",
+            [&]()
+            {
+                PROP(inner);
+            }
+        );
+    }
+
     void write(class AstTypeError* node)
     {
         writeNode(
@@ -2117,6 +2129,12 @@ struct AstJsonEncoder : public AstVisitor
     }
 
     bool visit(class AstTypeIntersection* node) override
+    {
+        write(node);
+        return false;
+    }
+
+    bool visit(class AstTypeNegation* node) override
     {
         write(node);
         return false;

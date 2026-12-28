@@ -10741,6 +10741,16 @@ TypeId ConstraintGenerator::resolveType_(const ScopePtr& scope, AstType* ty, boo
             result = arena->addType(IntersectionType{std::move(parts)});
         }
     }
+    // Luwu Negation Types: `negate<T>` waits until `T` is known.
+    else if (auto negationAnnotation = ty->as<AstTypeNegation>())
+    {
+        Polarity outer = polarity;
+        polarity = invert(polarity);
+        TypeId inner = resolveType_(scope, negationAnnotation->inner, inTypeArguments);
+        polarity = outer;
+
+        result = createTypeFunctionInstance(builtinTypes->typeFunctions->negateFunc, {inner}, {}, scope, ty->location);
+    }
     else if (auto typeGroupAnnotation = ty->as<AstTypeGroup>())
     {
         result = resolveType_(scope, typeGroupAnnotation->type, inTypeArguments);
