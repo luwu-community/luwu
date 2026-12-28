@@ -113,8 +113,12 @@ LUAI_FUNC bool luaG_onbreak(lua_State* L);
 
 LUAI_FUNC int luaG_getline(Proto* p, int pc);
 // Luwu try expressions: a saved frame is a value holding the frame's function (a C closure or a Luau function's
-// Proto). The value's `extra` holds the frame's current line. Only the collector and the functions below read one.
+// Proto). The value's `extra` holds the frame's current line, or `~line` for a frame that a tail call put in place of its
+// caller's. Only the collector and the functions below read one.
 
+// How many levels of the stack a traceback shows from the error down to the function whose code is at `pc` in the proto that
+// `ci` runs. An inlined function and a function that a tail call replaced each have a level and no CallInfo.
+LUAI_FUNC int luaG_levelsdownto(lua_State* L, CallInfo* ci, int pc);
 // How many frames of a stack `levels` deep are saved: all of them, or the LUWU_MAXSAVEDFRAMES that lua_debugtrace shows
 // of a deeper stack
 #define LUWU_MAXSAVEDFRAMES 20
@@ -216,6 +220,7 @@ typedef struct StackFrame
     CallInfo* ci;
     int site;       // index in the proto's inlinesites, or -1 when the frame is the function that ci called
     int calleesite; // the site of the inlined call this frame is waiting on, or -1
+    bool elided;    // the function that a tail call replaced with the one ci runs (ci->tailp)
 } StackFrame;
 
 LUAI_FUNC bool luaG_getframe(lua_State* L, int level, StackFrame* frame);

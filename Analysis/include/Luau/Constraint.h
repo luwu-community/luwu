@@ -222,6 +222,10 @@ struct HasPropConstraint
     // compute the type boolean for the success property of the table literal.
     // This causes type checking to fail.
     bool suppressSimplification = false;
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): for a table pattern's key, the type of the table before
+    // any pattern refined it. It decides what a key that `subjectType` lacks holds (mayHaveAnyKey).
+    std::optional<TypeId> patternSubject = std::nullopt;
 };
 
 // resultType ~ hasIndexer subjectType indexType
@@ -238,6 +242,9 @@ struct HasIndexerConstraint
     // Luwu Destructuring (rfcs/destructuring.md): an element of a positional pattern, 0 for the first. An object of a
     // class gives the field its primary constructor takes there instead of an indexer's result.
     std::optional<size_t> position;
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a table pattern can ask a table without an indexer
+    // for any key
+    bool inTablePattern = false;
 };
 
 // assignProp lhsType propName rhsType
