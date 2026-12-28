@@ -6,11 +6,19 @@
 #include "lua.h"
 #include "lualib.h"
 #include "lstate.h"
+#include "ldo.h"
+#include "lgc.h"
+#include "ltable.h"
 
+#include <string.h>
+
+#include "Luau/ClassMemberWords.h"
 #include "Luau/Common.h"
 #include "Luau/LuwuFlags.h"
 
 LUAU_FASTFLAG(LuwuNonePrimitive)
+LUAU_FASTFLAG(DebugLuwuBundles)
+LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 
 static int class_isinstance(lua_State* L)
@@ -58,6 +66,19 @@ static int class_of(lua_State* L)
     return 1;
 }
 
+// Luwu opaque values: raises when `cls` is opaque, which nothing can reflect on. `what` is what the caller tried, as in
+// "list the fields".
+static void checkreflectable(lua_State* L, const LuauClass* cls, const char* what)
+{
+    if (cls->isopaque)
+        luaL_error(L, "can't %s of class '%s': it's opaque", what, getstr(cls->name));
+
+    // Luwu Traits (rfcs/classes/traits.md): implementing the traits moves the members, so a class.Member made before
+    // then would read another member's slot
+    if (cls->traitspending)
+        luaL_error(L, "can't %s of class '%s' before it implements its traits", what, getstr(cls->name));
+}
+
 static int class_fields(lua_State* L)
 {
     luaL_checkany(L, 1);
@@ -78,9 +99,7 @@ static int class_fields(lua_State* L)
         luaL_argerror(L, 1, "class or object expected");
     }
 
-    // Luwu opaque values: an opaque class doesn't list its members
-    if (lclass->isopaque)
-        luaL_error(L, "can't list the fields of class '%s': it's opaque", getstr(lclass->name));
+    checkreflectable(L, lclass, "list the fields");
 
     lua_createtable(L, 0, lclass->numberofinstancemembers);
 
@@ -117,11 +136,906 @@ static int class_fields(lua_State* L)
     return 2;
 }
 
+// Luwu class reflection (rfcs/classes): `class.Member`, one member of a class as `class.member` and `class.fields` give it.
+// `owner` and `offset` are private: `get` and `__tostring` read by them. A bundle's position has no offset, and `get`
+// reads it by `position`. Only the VM constructs one: its constructor is private, so `class.of(member)` can't make another.
+enum ClassMemberField
+{
+    kMemberName,
+    kMemberValue,
+    kMemberVisibility,
+    kMemberPlacement,
+    kMemberPosition,
+    kMemberKind,
+    kMemberOwner,
+    kMemberOffset,
+};
+
+static int classmember_init(lua_State* L)
+{
+    luaL_error(L, "class.Member can't be constructed; get one from class.member, class.members or class.fields");
+}
+
+static LuauClass* classmemberclass(lua_State* L)
+{
+    return L->global->builtinclasses[LUWU_BUILTIN_CLASSMEMBER];
+}
+
+// Whether the class.Member `member` describes a field (or a bundle's position) rather than a function
+static bool memberisfield(const LuauObject* member)
+{
+    return strcmp(svalue(&luaR_members(member)[kMemberKind]), "field") == 0;
+}
+
+// member:get(object): the member's value in `object`, which must be an object of the member's class
+static int classmember_get(lua_State* L)
+{
+    const TValue* fields = luaR_members(luaR_checknativeself(L, classmemberclass(L), "get"));
+    const LuauClass* owner = classvalue(&fields[kMemberOwner]);
+
+    const TValue* object = luaA_toobject(L, 2);
+    bool ofOwner = object && ttisobject(object) && objectvalue(object)->lclass == owner;
+    if (!ofOwner)
+        luaL_typeerror(L, 2, getstr(owner->name));
+
+    // a member of BigBundle can be given a smaller bundle, which raises here
+    if (!ttisnumber(&fields[kMemberOffset]))
+    {
+        // growing the stack moves `object`, so the bundle is read from it first
+        LuauObject* bundle = objectvalue(object);
+        lua_checkstack(L, 1);
+        luaR_getbundleposition(L, bundle, &fields[kMemberPosition], L->top);
+        incr_top(L);
+        return 1;
+    }
+
+    uint32_t offset = uint32_t(nvalue(&fields[kMemberOffset]));
+    if (offset < owner->numberofinstancemembers)
+    {
+        // The `module` and `traceback` of an `Err` hold raw stack frames until this call turns them into text.
+        luaR_writeerrorigin(L, objectvalue(object));
+        luaA_pushvalue(L, &luaR_members(objectvalue(object))[offset]);
+    }
+    else
+    {
+        luaA_pushvalue(L, &owner->staticmembers[offset - owner->numberofinstancemembers]);
+    }
+    return 1;
+}
+
+// The placement bits (LBC_CLASSMEMBER_PLACEMENT) of the member at `offset` of `owner`
+static uint32_t placementof(const LuauClass* owner, uint32_t offset)
+{
+    if (offset < owner->numberofinstancemembers)
+        return LBC_CLASSMEMBER_OBJECTS;
+    return owner->memberflags[offset] & LBC_CLASSMEMBER_PLACEMENT;
+}
+
+// Pushes the placement of the member at `offset` of `owner`: `own`, `static`, or `shared`. Any other placement is pushed as
+// its `inherit(...)` pattern. A field stored in each object is `inherit(objects)`.
+static void pushplacement(lua_State* L, const LuauClass* owner, uint32_t offset)
+{
+    uint32_t placement = placementof(owner, offset);
+    if (placement == LBC_CLASSMEMBER_OWN)
+        return lua_pushliteral(L, "own");
+    if (placement == Luau::kClassMemberStatic)
+        return lua_pushliteral(L, "static");
+    if (placement == Luau::kClassMemberShared)
+        return lua_pushliteral(L, "shared");
+
+    LUAU_ASSERT(placement != 0);
+    luaL_Strbuf buffer;
+    luaL_buffinit(L, &buffer);
+    luaL_addstring(&buffer, "inherit(");
+    bool first = true;
+    for (const auto& word : Luau::kClassMemberPlacementWords)
+    {
+        if (!(placement & word.bit))
+            continue;
+        if (!first)
+            luaL_addstring(&buffer, " & ");
+        luaL_addstring(&buffer, word.word);
+        first = false;
+    }
+    luaL_addchar(&buffer, ')');
+    luaL_pushresult(&buffer);
+}
+
+// The flags (LBC_CLASSMEMBER_*) of the member that the class.Member `member` describes. A bundle's position is a const field
+// of each object.
+static uint32_t describedflags(const LuauObject* member)
+{
+    const TValue* fields = luaR_members(member);
+    if (!ttisnumber(&fields[kMemberOffset]))
+        return LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_CONST;
+
+    return classvalue(&fields[kMemberOwner])->memberflags[uint32_t(nvalue(&fields[kMemberOffset]))];
+}
+
+// Whether the class.Member `member` describes a field that can't be reassigned
+static bool memberisconst(const LuauObject* member)
+{
+    return memberisfield(member) && (describedflags(member) & LBC_CLASSMEMBER_CONST) != 0;
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): whether the class.Member `member` describes a variant of the enum
+// or trait it's declared in
+static bool memberisvariant(const LuauObject* member)
+{
+    if (!(describedflags(member) & LBC_CLASSMEMBER_NESTED))
+        return false;
+
+    const TValue* fields = luaR_members(member);
+    const LuauClass* owner = classvalue(&fields[kMemberOwner]);
+    const TValue* nested = &owner->staticmembers[uint32_t(nvalue(&fields[kMemberOffset])) - owner->numberofinstancemembers];
+    // `Option.None` is a primitive without a class to mark as a variant
+    return ttissymnone(nested) || (ttisclass(nested) && classvalue(nested)->isvariant);
+}
+
+// Whether the class.Member `member` has the placement `asked`. In a class `own` and `classes` both name the class value, and
+// either one matches the other.
+static bool memberhasplacement(const LuauObject* member, uint32_t asked)
+{
+    const TValue* fields = luaR_members(member);
+    if (!ttisnumber(&fields[kMemberOffset]))
+        return asked == LBC_CLASSMEMBER_OBJECTS;
+
+    const LuauClass* owner = classvalue(&fields[kMemberOwner]);
+    uint32_t placement = placementof(owner, uint32_t(nvalue(&fields[kMemberOffset])));
+    return owner->istrait ? placement == asked : Luau::classMemberPlacementInClass(placement) == Luau::classMemberPlacementInClass(asked);
+}
+
+// Whether `word`, argument `arg` of member:is, is true of the class.Member `member`. Raises for a word `is` doesn't know.
+static bool memberis(lua_State* L, const LuauObject* member, int arg, const char* word)
+{
+    const TValue* fields = luaR_members(member);
+    auto asks = [word](const char* known)
+    {
+        return strcmp(word, known) == 0;
+    };
+
+    if (asks("public") || asks("private"))
+        return strcmp(word, svalue(&fields[kMemberVisibility])) == 0;
+    if (uint32_t placement = Luau::parseClassMemberPlacement(word))
+        return memberhasplacement(member, placement);
+    if (asks("field") || asks("function"))
+        return strcmp(word, svalue(&fields[kMemberKind])) == 0;
+    if (asks("const"))
+        return memberisconst(member);
+    if (asks("final"))
+        return (describedflags(member) & LBC_CLASSMEMBER_FINAL) != 0;
+    if (asks("nested"))
+        return (describedflags(member) & LBC_CLASSMEMBER_NESTED) != 0;
+    if (asks("variant"))
+        return memberisvariant(member);
+    if (asks("associated"))
+        return (describedflags(member) & LBC_CLASSMEMBER_NESTED) != 0 && !memberisvariant(member);
+
+    lua_pushfstring(
+        L,
+        "'%s' doesn't describe a member; use 'public', 'private', 'own', 'static', 'shared', 'inherit(...)', 'field', 'function', 'const', 'final', "
+        "'nested', 'variant', or 'associated'",
+        word
+    );
+    luaL_argerror(L, arg, lua_tostring(L, -1));
+}
+
+// member:is(...): whether every word given is true of the member. `member:is("public", "static", "const")` asks for one
+// declared `public static const`.
+static int classmember_is(lua_State* L)
+{
+    const LuauObject* member = luaR_checknativeself(L, classmemberclass(L), "is");
+    int count = lua_gettop(L);
+    luaL_checkstring(L, 2);
+
+    // every word is looked up, and a misspelled one raises even after a word that's false
+    bool all = true;
+    for (int arg = 2; arg <= count; arg++)
+    {
+        size_t length = 0;
+        const char* word = luaL_checklstring(L, arg, &length);
+        // the comparisons with known words stop at the first zero byte
+        if (strlen(word) != length)
+            luaL_argerror(L, arg, "a word with a zero byte doesn't describe a member");
+
+        bool described = memberis(L, member, arg, word);
+        all = all && described;
+
+        for (int earlier = 2; earlier < arg; earlier++)
+        {
+            const char* other = lua_tostring(L, earlier);
+            if (!Luau::classMemberWordsContradict(other, word))
+                continue;
+
+            lua_pushfstring(L, "no member is both '%s' and '%s'", other, word);
+            luaL_argerror(L, arg, lua_tostring(L, -1));
+        }
+    }
+
+    lua_pushboolean(L, all);
+    return 1;
+}
+
+// tostring(member): the member as a class body declares it, without its type: `public const x = 1`, `public x`,
+// `public final function f`. A bundle's position prints as `public const 1 = 5`.
+static int classmember_tostring(lua_State* L)
+{
+    LuauObject* member = luaR_checknativeself(L, classmemberclass(L), "__tostring");
+    const TValue* fields = luaR_members(member);
+    bool isfield = memberisfield(member);
+    lua_settop(L, 1);
+
+    // A field read through an object has a value; `none` is the empty option. Its text goes at index 2 before the buffer
+    // starts, because a buffer that grows keeps its storage on top of the stack.
+    bool hasvalue = isfield && !ttissymnone(&fields[kMemberValue]);
+    bool quoted = false;
+    if (hasvalue)
+    {
+        luaA_pushvalue(L, &fields[kMemberValue]);
+        lua_getpayload(L, -1);
+        quoted = lua_type(L, -1) == LUA_TSTRING;
+        if (!quoted)
+            luaL_tolstring(L, -1, nullptr);
+        lua_replace(L, 2);
+        lua_settop(L, 2);
+    }
+
+    luaL_Strbuf buffer;
+    luaL_buffinit(L, &buffer);
+    luaL_addstring(&buffer, svalue(&fields[kMemberVisibility]));
+    luaL_addchar(&buffer, ' ');
+    // a field is `inherit(objects)` by default and declarations leave that out
+    const char* placement = svalue(&fields[kMemberPlacement]);
+    if (!isfield || strcmp(placement, "inherit(objects)") != 0)
+    {
+        luaL_addstring(&buffer, placement);
+        luaL_addchar(&buffer, ' ');
+    }
+    if (describedflags(member) & LBC_CLASSMEMBER_FINAL)
+        luaL_addstring(&buffer, "final ");
+    if (memberisconst(member))
+        luaL_addstring(&buffer, "const ");
+    if (!isfield)
+        luaL_addstring(&buffer, "function ");
+    luaL_addstring(&buffer, svalue(&fields[kMemberName]));
+
+    if (hasvalue)
+    {
+        size_t length = 0;
+        const char* text = lua_tolstring(L, 2, &length);
+        luaL_addstring(&buffer, " = ");
+        if (quoted)
+            luaL_addchar(&buffer, '"');
+        luaL_addlstring(&buffer, text, length);
+        if (quoted)
+            luaL_addchar(&buffer, '"');
+    }
+
+    luaL_pushresult(&buffer);
+    return 1;
+}
+
+static const luaR_NativeMember kClassMemberMembers[] = {
+    {"name", nullptr, LBC_CLASSMEMBER_CONST, nullptr},
+    {"value", nullptr, LBC_CLASSMEMBER_CONST, nullptr},
+    {"visibility", nullptr, LBC_CLASSMEMBER_CONST, nullptr},
+    {"placement", nullptr, LBC_CLASSMEMBER_CONST, nullptr},
+    {"position", nullptr, LBC_CLASSMEMBER_CONST, nullptr},
+    {"kind", nullptr, LBC_CLASSMEMBER_CONST, nullptr},
+    {"owner", nullptr, LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST, nullptr},
+    {"offset", nullptr, LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST, nullptr},
+    {"get", classmember_get, 0, nullptr},
+    {"is", classmember_is, 0, nullptr},
+    {"__tostring", classmember_tostring, 0, nullptr},
+};
+
+// The position of the member at `offset` of `cls` among its primary constructor's parameters, from 1, or 0 when it isn't
+// one of them
+static int positionof(const LuauClass* cls, uint32_t offset)
+{
+    for (int i = 0; i < cls->numberofpositional; i++)
+        if (cls->positionalmembers[i] == offset)
+            return i + 1;
+
+    return 0;
+}
+
+// The number of positions class reflection lists for `cls`, read through `object` when it's set, or -1 when `cls` isn't
+// a bundle class. Through the class only the fixed sizes have positions: a BigBundle's size is its object's.
+static int bundlepositions(lua_State* L, const LuauClass* cls, const LuauObject* object)
+{
+    if (object)
+        return luaR_isbundle(object) ? int(object->numberofmembers) : -1;
+
+    for (int size = 0; size <= LUWU_BUNDLE_FIXED_MAX; size++)
+        if (L->global->builtinclasses[LUWU_BUILTIN_BUNDLE0 + size] == cls)
+            return size;
+
+    return L->global->builtinclasses[LUWU_BUILTIN_BIGBUNDLE] == cls ? 0 : -1;
+}
+
+// What a new class.Member says about its member
+struct MemberInfo
+{
+    TString* name = nullptr;
+    bool isprivate = false;
+    bool isfunction = false;
+    // from 1 for a primary constructor's parameter or a bundle's position, 0 for any other member
+    int position = 0;
+    // a bundle's position has none
+    bool hasoffset = true;
+    uint32_t offset = 0;
+    // the value for `Some(value)`, or null for `none`
+    const TValue* value = nullptr;
+};
+
+// Sets field `field` of the new `member`. A new object is white, but filling it allocates, so each store has a barrier.
+static void setmemberfield(lua_State* L, LuauObject* member, ClassMemberField field, const TValue* value)
+{
+    setobj2class(L, &luaR_members(member)[field], value);
+    luaC_barrier(L, member, value);
+}
+
+// Pushes a new class.Member of `cls` saying `info`. The strings are the class's own and interned literals, so the member
+// itself and a `Some` are all that's allocated.
+static void pushnewmember(lua_State* L, LuauClass* cls, const MemberInfo& info)
+{
+    LuauClass* membercls = classmemberclass(L);
+    LUAU_ASSERT(membercls);
+
+    lua_checkstack(L, 3);
+    LuauObject* member = luaR_newobjectuninit(L, membercls);
+    TValue* fields = luaR_members(member);
+    for (uint32_t i = 0; i < member->numberofmembers; i++)
+        setnilvalue(&fields[i]);
+    setobjectvalue(L, L->top, member);
+    incr_top(L);
+
+    TValue value;
+    setsvalue(L, &value, info.name);
+    setmemberfield(L, member, kMemberName, &value);
+
+    if (info.position > 0)
+    {
+        setnvalue(&value, double(info.position));
+        setmemberfield(L, member, kMemberPosition, &value);
+    }
+
+    setsvalue(L, &value, info.isprivate ? luaS_newliteral(L, "private") : luaS_newliteral(L, "public"));
+    setmemberfield(L, member, kMemberVisibility, &value);
+    setsvalue(L, &value, info.isfunction ? luaS_newliteral(L, "function") : luaS_newliteral(L, "field"));
+    setmemberfield(L, member, kMemberKind, &value);
+
+    if (info.hasoffset)
+        pushplacement(L, cls, info.offset);
+    else
+        lua_pushliteral(L, "inherit(objects)");
+    setmemberfield(L, member, kMemberPlacement, L->top - 1);
+    L->top--;
+
+    setclassvalue(L, &value, cls);
+    setmemberfield(L, member, kMemberOwner, &value);
+    if (info.hasoffset)
+    {
+        setnvalue(&value, double(info.offset));
+        setmemberfield(L, member, kMemberOffset, &value);
+    }
+
+    if (!info.value)
+    {
+        setsymnonevalue(&value);
+        setmemberfield(L, member, kMemberValue, &value);
+        return;
+    }
+
+    luaA_pushvalue(L, info.value);
+    lua_pushsome(L, -1);
+    setmemberfield(L, member, kMemberValue, L->top - 1);
+    L->top -= 2;
+}
+
+// Pushes a new class.Member for the member at `offset` of `cls`. Through an object its value is `Some(value)`; a field
+// read through the class has none.
+static void pushnewclassmember(lua_State* L, LuauClass* cls, uint32_t offset, LuauObject* object)
+{
+    uint32_t flags = cls->memberflags[offset];
+    bool isfield = offset < cls->numberofinstancemembers;
+    // Luwu Traits (rfcs/classes/traits.md): a `shared` or `static` field is const only when it says so, like an object's
+    bool isclassfield = !isfield && (flags & LBC_CLASSMEMBER_FIELD) != 0;
+
+    MemberInfo info;
+    info.name = cls->offsettomember[offset];
+    info.isprivate = (flags & LBC_CLASSMEMBER_PRIVATE) != 0;
+    info.isfunction = !isfield && !isclassfield;
+    info.position = isfield ? positionof(cls, offset) : 0;
+    info.offset = offset;
+    if (!isfield)
+        info.value = &cls->staticmembers[offset - cls->numberofinstancemembers];
+    else if (object)
+    {
+        // The `module` and `traceback` of an `Err` hold raw stack frames until this call turns them into text.
+        luaR_writeerrorigin(L, object);
+        info.value = &luaR_members(object)[offset];
+    }
+
+    pushnewmember(L, cls, info);
+}
+
+// Pushes a new class.Member for `position` of the bundle class `cls`: a public const field named after the position.
+// Through a bundle its value is `Some(value)`; through the class it has none.
+static void pushnewbundleposition(lua_State* L, LuauClass* cls, int position, const LuauObject* object)
+{
+    // the name stays on the stack until the member holds it, so allocating the member can't collect it
+    lua_checkstack(L, 1);
+    lua_pushfstring(L, "%d", position);
+
+    MemberInfo info;
+    info.name = tsvalue(L->top - 1);
+    info.position = position;
+    info.hasoffset = false;
+    if (object)
+        info.value = &luaR_members(object)[position - 1];
+
+    pushnewmember(L, cls, info);
+    lua_remove(L, -2);
+}
+
+// Pushes the table that caches what the class library returns for the class `cls` (LuauClass::reflection). The first call
+// creates the table. It holds the class.Member of each member under the member's offset. It also holds the lists returned
+// by class.fields, class.members, and class.traits.
+static void pushreflection(lua_State* L, LuauClass* cls)
+{
+    if (!cls->reflection)
+    {
+        cls->reflection = luaH_new(L, 0, 2);
+        luaC_objbarrier(L, cls, cls->reflection);
+    }
+
+    lua_checkstack(L, 1);
+    sethvalue(L, L->top, cls->reflection);
+    incr_top(L);
+}
+
+// Pushes the class.Member `cls`'s reflection cache holds at `key`, after `pushnew` creates it the first time
+template<typename PushNew>
+static void pushcachedmember(lua_State* L, LuauClass* cls, int key, PushNew pushnew)
+{
+    pushreflection(L, cls);
+    if (lua_rawgeti(L, -1, key) == LUA_TNIL)
+    {
+        lua_pop(L, 1);
+        pushnew();
+        lua_pushvalue(L, -1);
+        lua_rawseti(L, -3, key);
+    }
+    lua_remove(L, -2);
+}
+
+// Whether the member at `offset` of `cls` is a field on the class value that can be reassigned
+static bool isreassignable(const LuauClass* cls, uint32_t offset)
+{
+    uint32_t flags = cls->memberflags[offset];
+    return offset >= cls->numberofinstancemembers && (flags & LBC_CLASSMEMBER_FIELD) && !(flags & LBC_CLASSMEMBER_CONST);
+}
+
+// Pushes the class.Member of the member at `offset` of `cls`: through the class it's created once and kept, unless it's a
+// field on the class value that can be reassigned. That one is created each time so its value is the current one.
+static void pushclassmember(lua_State* L, LuauClass* cls, uint32_t offset, LuauObject* object)
+{
+    if (object || isreassignable(cls, offset))
+        return pushnewclassmember(L, cls, offset, object);
+
+    pushcachedmember(L, cls, int(offset) + 1, [&]{ pushnewclassmember(L, cls, offset, NULL); });
+}
+
+// Pushes the class.Member of `position` of the bundle class `cls`. Through the class it's kept like pushclassmember's,
+// under the negative position.
+static void pushbundleposition(lua_State* L, LuauClass* cls, int position, const LuauObject* object)
+{
+    if (object)
+        return pushnewbundleposition(L, cls, position, object);
+
+    pushcachedmember(L, cls, -position, [&]{ pushnewbundleposition(L, cls, position, NULL); });
+}
+
+// The position `name` names in a bundle of `size` positions, or 0 when it names none: `1` to `size`, without a sign or
+// leading zeros, like `b.1`
+static int parseposition(const char* name, int size)
+{
+    if (name[0] < '1' || name[0] > '9')
+        return 0;
+
+    int position = 0;
+    for (const char* digit = name; *digit; digit++)
+    {
+        if (*digit < '0' || *digit > '9')
+            return 0;
+        position = position * 10 + (*digit - '0');
+        if (position > size)
+            return 0;
+    }
+    return position;
+}
+
+// The class and object at argument 1, a class or an object of it
+static LuauClass* checkclassorobject(lua_State* L, LuauObject** object)
+{
+    const TValue* value = luaA_toobject(L, 1);
+    *object = NULL;
+
+    if (value && ttisclass(value))
+        return classvalue(value);
+    if (value && ttisobject(value))
+    {
+        *object = objectvalue(value);
+        return (*object)->lclass;
+    }
+
+    luaL_typeerror(L, 1, "class or object");
+}
+
+// Whether the code calling into the class library may read `cls`'s private members: the class's methods, and the copies
+// of trait defaults the class runs
+static bool callerreadsprivate(lua_State* L, const LuauClass* cls)
+{
+    const Closure* caller = luaR_callinglua(L);
+    return caller && luaR_closureownsprivateaccess(cls, caller);
+}
+
+// class.member(x, name): the member `name` of the class or object `x`, as a class.Member. Raises when the class has no such
+// member, or it's private and the caller isn't the class's code. A bundle's positions are members `"1"` to `"n"`.
+static int class_member(lua_State* L)
+{
+    LuauObject* object = NULL;
+    LuauClass* cls = checkclassorobject(L, &object);
+    const char* name = luaL_checkstring(L, 2);
+    checkreflectable(L, cls, "read the members");
+
+    if (int position = parseposition(name, bundlepositions(L, cls, object)))
+    {
+        pushbundleposition(L, cls, position, object);
+        return 1;
+    }
+
+    const TValue* offset = luaH_getstr(cls->memberstooffset, luaS_new(L, name));
+    bool member = !ttisnil(offset) && strcmp(name, "__init") != 0;
+    if (!member)
+        luaL_error(L, "class '%s' has no member '%s'", getstr(cls->name), name);
+
+    uint32_t off = uint32_t(nvalue(offset));
+    if ((cls->memberflags[off] & LBC_CLASSMEMBER_PRIVATE) && !callerreadsprivate(L, cls))
+        luaL_error(L, "'%s' is private to class '%s'", name, getstr(cls->name));
+
+    pushclassmember(L, cls, off, object);
+    return 1;
+}
+
+// Pushes a new frozen list of the fields of `cls` as ClassMembers: a primary constructor's parameters in the order it takes
+// them, then the others in declaration order. Private ones only with `withprivate`. A bundle lists its positions.
+static void pushfieldlist(lua_State* L, LuauClass* cls, LuauObject* object, bool withprivate)
+{
+    int positions = bundlepositions(L, cls, object);
+    if (positions >= 0)
+    {
+        lua_createtable(L, positions, 0);
+        for (int position = 1; position <= positions; position++)
+        {
+            pushbundleposition(L, cls, position, object);
+            lua_rawseti(L, -2, position);
+        }
+        lua_setreadonly(L, -1, true);
+        return;
+    }
+
+    lua_createtable(L, int(cls->numberofinstancemembers), 0);
+    int list = lua_gettop(L);
+    int count = 0;
+
+    auto add = [&](uint32_t offset)
+    {
+        // Luwu Traits (rfcs/classes/traits.md): a trait's per-object scoped field has no name, and is no field of the class
+        if (!cls->offsettomember[offset])
+            return;
+
+        if ((cls->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) && !withprivate)
+            return;
+
+        pushclassmember(L, cls, offset, object);
+        lua_rawseti(L, list, ++count);
+    };
+
+    for (int i = 0; i < cls->numberofpositional; i++)
+        add(cls->positionalmembers[i]);
+
+    for (uint32_t offset = 0; offset < cls->numberofinstancemembers; offset++)
+    {
+        if (positionof(cls, offset) == 0)
+            add(offset);
+    }
+
+    lua_setreadonly(L, list, true);
+}
+
+// Whether a listing of `cls` includes its private members: the optional boolean at `arg`. Only the class's code may pass
+// true, and anywhere else it raises, so a listing never depends on who calls it.
+static bool checkincludeprivate(lua_State* L, const LuauClass* cls, int arg, const char* what)
+{
+    bool includeprivate = luaL_optboolean(L, arg, false);
+    if (includeprivate && !callerreadsprivate(L, cls))
+        luaL_error(L, "only code inside '%s' can list its private %s", getstr(cls->name), what);
+
+    return includeprivate;
+}
+
+// class.fields(x, include_private): the fields of the class or object `x` as ClassMembers (pushfieldlist). Private ones
+// only with include_private (checkincludeprivate). Through the class, the list and its members are the same every call.
+static int class_memberfields(lua_State* L)
+{
+    LuauObject* object = NULL;
+    LuauClass* cls = checkclassorobject(L, &object);
+    checkreflectable(L, cls, "list the fields");
+    bool withprivate = checkincludeprivate(L, cls, 2, "fields");
+
+    if (object)
+    {
+        pushfieldlist(L, cls, object, withprivate);
+        return 1;
+    }
+
+    const char* key = withprivate ? "all" : "public";
+    pushreflection(L, cls);
+    if (lua_rawgetfield(L, -1, key) == LUA_TNIL)
+    {
+        lua_pop(L, 1);
+        pushfieldlist(L, cls, NULL, withprivate);
+        lua_pushvalue(L, -1);
+        lua_rawsetfield(L, -3, key);
+    }
+    return 1;
+}
+
+// Whether class.members lists the member at static `offset` of `cls`: a named member that isn't an expectation, and
+// public unless `withprivate`. Through an object only the members objects read are listed.
+static bool listsstaticmember(const LuauClass* cls, uint32_t offset, bool throughobject, bool withprivate)
+{
+    uint32_t flags = cls->memberflags[offset];
+    if (!cls->offsettomember[offset] || (flags & LBC_CLASSMEMBER_EXPECTED))
+        return false;
+
+    if ((flags & LBC_CLASSMEMBER_PRIVATE) && !withprivate)
+        return false;
+
+    if (throughobject)
+        return offset < cls->numberofobjectmembers && (flags & LBC_CLASSMEMBER_OBJECTS) != 0;
+
+    return true;
+}
+
+// Pushes a new frozen list of the members of `cls` as ClassMembers: its fields as pushfieldlist orders them, then its
+// functions and the fields on the class value (nested classes and traits among them) by offset. Private ones only with
+// `withprivate`.
+static void pushmemberlist(lua_State* L, LuauClass* cls, LuauObject* object, bool withprivate)
+{
+    pushfieldlist(L, cls, object, withprivate);
+    int list = lua_gettop(L);
+    int count = lua_objlen(L, list);
+    lua_setreadonly(L, list, false);
+
+    for (uint32_t offset = cls->numberofinstancemembers; offset < cls->numberofallmembers; offset++)
+    {
+        if (!listsstaticmember(cls, offset, object != NULL, withprivate))
+            continue;
+
+        pushclassmember(L, cls, offset, object);
+        lua_rawseti(L, list, ++count);
+    }
+
+    lua_setreadonly(L, list, true);
+}
+
+// Whether class.members(cls) lists a field that can be reassigned. A cached list would hold the field's old value.
+static bool listsreassignable(const LuauClass* cls, bool withprivate)
+{
+    for (uint32_t offset = cls->numberofinstancemembers; offset < cls->numberofallmembers; offset++)
+    {
+        if (isreassignable(cls, offset) && listsstaticmember(cls, offset, /* throughobject */ false, withprivate))
+            return true;
+    }
+    return false;
+}
+
+// class.members(x, include_private): the members of the class, trait or object `x` as ClassMembers (pushmemberlist).
+// Private ones only with include_private (checkincludeprivate). Through the class, the list is the same every call unless
+// the class has a field that can be reassigned (listsreassignable).
+static int class_members(lua_State* L)
+{
+    LuauObject* object = NULL;
+    LuauClass* cls = checkclassorobject(L, &object);
+    checkreflectable(L, cls, "list the members");
+    bool withprivate = checkincludeprivate(L, cls, 2, "members");
+
+    if (object || listsreassignable(cls, withprivate))
+    {
+        pushmemberlist(L, cls, object, withprivate);
+        return 1;
+    }
+
+    const char* key = withprivate ? "allmembers" : "members";
+    pushreflection(L, cls);
+    if (lua_rawgetfield(L, -1, key) == LUA_TNIL)
+    {
+        lua_pop(L, 1);
+        pushmemberlist(L, cls, NULL, withprivate);
+        lua_pushvalue(L, -1);
+        lua_rawsetfield(L, -3, key);
+    }
+    return 1;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): pushes a new frozen list of the traits a class implements or a trait needs. The
+// traits written in the declaration of `cls` come first, followed by the traits they need. No trait is repeated.
+static void pushtraitlist(lua_State* L, LuauClass* cls)
+{
+    lua_checkstack(L, 2);
+
+    if (!cls->istrait)
+    {
+        lua_createtable(L, int(cls->numtraits), 0);
+        for (uint32_t i = 0; i < cls->numtraits; i++)
+        {
+            luaA_pushclass(L, cls->traits[i]);
+            lua_rawseti(L, -2, int(i) + 1);
+        }
+        lua_setreadonly(L, -1, true);
+        return;
+    }
+
+    luaR_resolvetraitcopies(L, cls);
+    // code inside a `needs` list can call class.traits on the trait being declared
+    if (cls->traitcopies != LUAR_TRAITCOPIES_RESOLVED)
+    {
+        // TODO: replace with Error.InvalidState in try-expressions, once its message can be the text alone
+        luaL_error(L, "can't list the traits of trait '%s' before its 'needs' list is read", getstr(cls->name));
+    }
+
+    lua_createtable(L, 0, 0);
+    if (cls->needed)
+    {
+        lua_checkstack(L, 4);
+        int list = lua_gettop(L);
+        sethvalue(L, L->top, cls->needed);
+        incr_top(L);
+        lua_pushnil(L);
+        while (lua_next(L, list + 1))
+        {
+            // the value is the trait's position in the list
+            int position = int(lua_tointeger(L, -1));
+            lua_pop(L, 1);
+            lua_pushvalue(L, -1);
+            lua_rawseti(L, list, position);
+        }
+        lua_pop(L, 1);
+    }
+    lua_setreadonly(L, -1, true);
+}
+
+// class.traits(x): the traits of the class, trait, or object `x` (pushtraitlist). A class and an object of it give the same
+// cached list. For a class these are the traits implemented by objects of the class. class.implements(x, trait) can still
+// be false because it asks about the class value.
+static int class_traits(lua_State* L)
+{
+    LuauObject* object = NULL;
+    LuauClass* cls = checkclassorobject(L, &object);
+    checkreflectable(L, cls, "list the traits");
+
+    pushreflection(L, cls);
+    if (lua_rawgetfield(L, -1, "traits") == LUA_TNIL)
+    {
+        lua_pop(L, 1);
+        pushtraitlist(L, cls);
+        lua_pushvalue(L, -1);
+        lua_rawsetfield(L, -3, "traits");
+    }
+    return 1;
+}
+
 static int class_name(lua_State* L)
 {
     const char* name = lua_getclassname(L, 1);
     luaL_argexpected(L, name, 1, "class or object");
     lua_pushstring(L, name);
+    return 1;
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `class.Path`, how code reaches a class: the classes from the
+// outermost to it, and the names code uses for them (the outermost class's name, then each member name). `tostring` joins
+// the names (`Foo.List.Node`). Only class.path constructs one.
+enum ClassPathField
+{
+    kPathClasses,
+    kPathNames,
+};
+
+static int classpath_init(lua_State* L)
+{
+    luaL_error(L, "class.Path can't be constructed; get one from class.path");
+}
+
+static LuauClass* classpathclass(lua_State* L)
+{
+    return L->global->builtinclasses[LUWU_BUILTIN_CLASSPATH];
+}
+
+// tostring(path): the names joined with `.`, `Foo.List.Node`
+static int classpath_tostring(lua_State* L)
+{
+    LuauObject* path = luaR_checknativeself(L, classpathclass(L), "__tostring");
+    lua_settop(L, 1);
+    luaA_pushvalue(L, &luaR_members(path)[kPathNames]);
+    int count = lua_objlen(L, 2);
+
+    luaL_Strbuf buffer;
+    luaL_buffinit(L, &buffer);
+    for (int i = 1; i <= count; i++)
+    {
+        if (i > 1)
+            luaL_addchar(&buffer, '.');
+        lua_rawgeti(L, 2, i);
+        luaL_addvalue(&buffer);
+    }
+    luaL_pushresult(&buffer);
+    return 1;
+}
+
+static const luaR_NativeMember kClassPathMembers[] = {
+    {"classes", nullptr, LBC_CLASSMEMBER_CONST, nullptr},
+    {"names", nullptr, LBC_CLASSMEMBER_CONST, nullptr},
+    {"__tostring", classpath_tostring, 0, nullptr},
+};
+
+// class.path(C) -> a class.Path from the outermost class or trait C is nested in to C
+static int class_path(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TCLASS);
+    LuauClass* lclass = classvalue(luaA_toobject(L, 1));
+    // the two lists go in slots 2 and 3, where extra arguments would be
+    lua_settop(L, 1);
+    lua_checkstack(L, 4);
+
+    // a class's outer class is set once, by the class it's declared in, so the chain has no cycles
+    int depth = 0;
+    for (const LuauClass* c = lclass; c; c = c->outerclass)
+        depth++;
+
+    lua_createtable(L, depth, 0);
+    lua_createtable(L, depth, 0);
+    int index = depth;
+    for (LuauClass* c = lclass; c; c = c->outerclass, index--)
+    {
+        luaA_pushclass(L, c);
+        lua_rawseti(L, 2, index);
+
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class is reached by its member name, which
+        // `own const Argument = class InvalidArgument` makes differ from its name
+        LUAU_ASSERT(!c->outerclass || c->membername);
+        TString* name = c->outerclass ? c->membername : c->name;
+        lua_pushlstring(L, getstr(name), name->len);
+        lua_rawseti(L, 3, index);
+    }
+    lua_setreadonly(L, 2, true);
+    lua_setreadonly(L, 3, true);
+
+    LuauObject* path = luaR_newobjectuninit(L, classpathclass(L));
+    TValue* fields = luaR_members(path);
+    for (uint32_t i = 0; i < path->numberofmembers; i++)
+        setnilvalue(&fields[i]);
+    setobjectvalue(L, L->top, path);
+    incr_top(L);
+
+    setobj2class(L, &fields[kPathClasses], luaA_toobject(L, 2));
+    luaC_barrier(L, path, luaA_toobject(L, 2));
+    setobj2class(L, &fields[kPathNames], luaA_toobject(L, 3));
+    luaC_barrier(L, path, luaA_toobject(L, 3));
     return 1;
 }
 
@@ -232,6 +1146,26 @@ int luaopen_class(lua_State* L)
         lua_setfield(L, -2, "classof");
     }
 
+    // Luwu class reflection (rfcs/classes): a class.Member's modifiers are a bundle and its value an option. The class
+    // is named ClassMember and exposed as class.Member, so the library's name doesn't stutter.
+    if (FFlag::DebugLuwuBundles && FFlag::DebugLuwuTryExpressions && FFlag::LuwuNonePrimitive)
+    {
+        LuauClass* classmember =
+            luaR_newnativeclass(L, "ClassMember", kClassMemberMembers, int(sizeof(kClassMemberMembers) / sizeof(kClassMemberMembers[0])), classmember_init);
+        classmember->memberflags[classmember->initoffset] |= LBC_CLASSMEMBER_PRIVATE;
+        classmember->hasprivatemembers = true;
+        L->global->builtinclasses[LUWU_BUILTIN_CLASSMEMBER] = classmember;
+        lua_setfield(L, -2, "Member");
+
+        lua_pushcfunction(L, class_member, "member");
+        lua_setfield(L, -2, "member");
+        lua_pushcfunction(L, class_memberfields, "fields");
+        lua_setfield(L, -2, "fields");
+        lua_pushcfunction(L, class_members, "members");
+        lua_setfield(L, -2, "members");
+        lua_pushcfunction(L, class_traits, "traits");
+        lua_setfield(L, -2, "traits");
+    }
 
     pushopaquetrait(L);
     lua_setfield(L, -2, "Opaque");
@@ -242,6 +1176,15 @@ int luaopen_class(lua_State* L)
         lua_setfield(L, -2, "parent");
         lua_pushcfunction(L, class_children, "children");
         lua_setfield(L, -2, "children");
+
+        LuauClass* classpath =
+            luaR_newnativeclass(L, "ClassPath", kClassPathMembers, int(sizeof(kClassPathMembers) / sizeof(kClassPathMembers[0])), classpath_init);
+        classpath->memberflags[classpath->initoffset] |= LBC_CLASSMEMBER_PRIVATE;
+        classpath->hasprivatemembers = true;
+        L->global->builtinclasses[LUWU_BUILTIN_CLASSPATH] = classpath;
+        lua_setfield(L, -2, "Path");
+        lua_pushcfunction(L, class_path, "path");
+        lua_setfield(L, -2, "path");
     }
 
     return 1;

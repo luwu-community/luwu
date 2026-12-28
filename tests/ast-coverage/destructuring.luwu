@@ -1,0 +1,4 @@
+-- The AstWalkCoverage corpus for the destructuring branch: `.{ * }` (AstExprGlobDestructure)
+
+const point = { x = 1, y = 2 }
+const .{ * } = point
