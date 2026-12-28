@@ -7,6 +7,8 @@
 
 LUAU_FASTFLAG(LuauIntegerFastcalls)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuNonePrimitive)
+LUAU_FASTFLAG(DebugLuwuTryExpressions)
 
 namespace Luau
 {
@@ -54,6 +56,12 @@ static LuauBytecodeType getPrimitiveType(AstName name)
         return LBC_TYPE_ANY;
     else
         return LBC_TYPE_INVALID;
+}
+
+// Luwu Try Expressions: the types of the result library that code names without a prefix
+static bool isResultLibraryType(AstName name)
+{
+    return name == "Option" || name == "Some" || name == "Result" || name == "Ok" || name == "Err" || name == "Error";
 }
 
 static LuauBytecodeType getType(
@@ -119,6 +127,12 @@ static LuauBytecodeType getType(
             bytecode.useUserdataType(*userdataIndex);
             return LuauBytecodeType(LBC_TYPE_TAGGED_USERDATA_BASE + *userdataIndex);
         }
+
+        // The guess below would add an entry guard for host userdata, which every one of these values fails
+        if (FFlag::LuwuNonePrimitive && ref->name == "None")
+            return LBC_TYPE_SYMNONE;
+        if (FFlag::DebugLuwuTryExpressions && isResultLibraryType(ref->name))
+            return LBC_TYPE_ANY;
 
         // not primitive or alias or generic => host-provided, we assume userdata for now
         return LBC_TYPE_USERDATA;
@@ -867,6 +881,9 @@ struct TypeMapper
             case LBF_BUFFER_WRITEF64:
             case LBF_BUFFER_WRITEINTEGER:
             case LBF_CLASS_OF:
+            case LBF_OPTION_SOME:
+            case LBF_RESULT_OK:
+            case LBF_RESULT_ERR:
             case LBF_BUNDLE_PACK:
             case LBF_BUNDLE_UNPACK:
             case LBF_VEC_PUSH:
