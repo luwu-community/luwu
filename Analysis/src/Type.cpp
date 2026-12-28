@@ -30,6 +30,8 @@ LUAU_FASTINTVARIABLE(LuauTableTypeMaximumStringifierLength, 0)
 LUAU_FASTINT(LuauTypeInferRecursionLimit)
 LUAU_FASTFLAG(LuauInstantiateInSubtyping)
 LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuTraits)
 
 namespace Luau
 {
@@ -881,6 +883,7 @@ BuiltinTypes::BuiltinTypes()
     , externType(arena->addType(Type{ExternType{"userdata", {}, std::nullopt, std::nullopt, {}, {}, {}, {}}, /*persistent*/ true}))
     , objectType(arena->addType(Type{ExternType{"object", {}, std::nullopt, std::nullopt, {}, {}, {}, {}}, /*persistent*/ true}))
     , classType(arena->addType(Type{ExternType{"class", {}, std::nullopt, std::nullopt, {}, {}, {}, {}}, /*persistent*/ true}))
+    , traitType(arena->addType(Type{ExternType{"trait", {}, std::nullopt, std::nullopt, {}, {}, {}, {}}, /*persistent*/ true}))
     , vectorType(arena->addType(Type{ExternType{"vector", {}, std::nullopt, std::nullopt, {}, {}, {}, {}}, /*persistent*/ true}))
     , tableType(arena->addType(Type{PrimitiveType{PrimitiveType::Table}, /*persistent*/ true}))
     , emptyTableType(arena->addType(Type{TableType{TableState::Sealed, TypeLevel{}, nullptr}, /*persistent*/ true}))
@@ -928,9 +931,11 @@ TypePackId BuiltinTypes::errorRecoveryTypePack(TypePackId guess) const
     return guess;
 }
 
-std::array<TypeId, 4> BuiltinTypes::nominalRoots() const
+BuiltinTypes::NominalRoots BuiltinTypes::nominalRoots() const
 {
-    return {externType, classType, objectType, vectorType};
+    // Luwu Traits (rfcs/classes/traits.md): no value is a trait without traits, so `trait` stays out of the top
+    size_t count = FFlag::LuwuClasses && FFlag::LuwuTraits ? 5 : 4;
+    return {{externType, classType, objectType, vectorType, traitType}, count};
 }
 
 // A nominal type's root is its parent's root (or the parent itself, if the
@@ -962,7 +967,7 @@ ExternType::ExternType(
     std::optional<Location> definitionLocation
 )
     : name(std::move(name))
-    , props(std::move(props))
+    , memberStorage(std::move(props))
     , parent(parent)
     , root(deriveNominalRoot(parent))
     , metatable(metatable)
@@ -985,7 +990,7 @@ ExternType::ExternType(
     std::optional<TableIndexer> indexer
 )
     : name(std::move(name))
-    , props(std::move(props))
+    , memberStorage(std::move(props))
     , parent(parent)
     , root(deriveNominalRoot(parent))
     , metatable(metatable)
@@ -995,6 +1000,54 @@ ExternType::ExternType(
     , definitionLocation(definitionLocation)
     , indexer(indexer)
 {
+}
+
+ExternType::Props& ExternType::props()
+{
+    if (hasUnbuiltMembers())
+        buildNominalMembers(*this);
+    return memberStorage;
+}
+
+const ExternType::Props& ExternType::props() const
+{
+    if (hasUnbuiltMembers())
+        buildNominalMembers(*this);
+    return memberStorage;
+}
+
+ExternType::TraitInfo::ExpectedOf ExternType::TraitInfo::expectedOf(const Name& name) const
+{
+    auto target = expectTargets.find(name);
+    bool byClass = target != expectTargets.end() && target->second == Provider::Class;
+    bool byTrait = target != expectTargets.end() && target->second == Provider::Trait;
+
+    if (!traitOnly.count(name))
+    {
+        if (byClass)
+            return ExpectedOf::Class;
+        return byTrait ? ExpectedOf::Trait : ExpectedOf::ClassOrTrait;
+    }
+
+    if (forTraitsExpectations.count(name))
+        return ExpectedOf::ForTraits;
+    if (byClass)
+        return ExpectedOf::OwnOfClass;
+    return byTrait ? ExpectedOf::OwnOfTrait : ExpectedOf::OwnOfClassOrTrait;
+}
+
+const char* nominalValueKind(const ExternType& etv)
+{
+    // A class or trait value links to its object type with `Obj`; an object links back to its class with `Klass`
+    if (!etv.root || !etv.relation || !etv.relation->get_if<Obj>())
+        return nullptr;
+
+    const ExternType* rootEtv = get<ExternType>(follow(*etv.root));
+    if (rootEtv && rootEtv->name == "class")
+        return "class";
+    if (rootEtv && rootEtv->name == "trait")
+        return "trait";
+    return nullptr;
 }
 
 void persist(TypeId ty)
@@ -1038,7 +1091,7 @@ void persist(TypeId ty)
         }
         else if (auto etv = get<ExternType>(t))
         {
-            for (const auto& [_name, prop] : etv->props)
+            for (const auto& [_name, prop] : etv->props())
             {
 
                 if (prop.readTy)
@@ -1148,8 +1201,8 @@ const Property* lookupExternTypeProp(const ExternType* cls, const Name& name)
 {
     while (cls)
     {
-        auto it = cls->props.find(name);
-        if (it != cls->props.end())
+        auto it = cls->props().find(name);
+        if (it != cls->props().end())
             return &it->second;
 
         if (cls->parent)
@@ -1187,7 +1240,8 @@ static bool sameNominalTypeArg(TypeId a, TypeId b)
     return false;
 }
 
-static bool isSameGenericNominalInstantiation(const ExternType* a, const ExternType* b)
+// Whether two extern types come from one declaration, whatever their type arguments
+static bool isSameNominalDeclaration(const ExternType* a, const ExternType* b)
 {
     if (a->name != b->name || a->definitionModuleName != b->definitionModuleName || a->definitionLocation != b->definitionLocation)
         return false;
@@ -1196,7 +1250,12 @@ static bool isSameGenericNominalInstantiation(const ExternType* a, const ExternT
     // the same AstStatClass, so they share name, module and location. `root` is what tells them
     // apart (`class` vs `object`); without this, `local c: class<Cat> = someCat` and
     // `local o: Cat = Cat` both typecheck.
-    if (a->root != b->root)
+    return a->root == b->root;
+}
+
+static bool isSameGenericNominalInstantiation(const ExternType* a, const ExternType* b)
+{
+    if (!isSameNominalDeclaration(a, b))
         return false;
 
     if (a->instantiatedTypeParams.size() != b->instantiatedTypeParams.size())
@@ -1228,12 +1287,7 @@ static bool isSameGenericNominalInstantiation(const ExternType* a, const ExternT
 // up on the canonical extern type object.
 static bool isBareGenericNominalRoot(const ExternType* cls, const ExternType* parent)
 {
-    if (cls->name != parent->name || cls->definitionModuleName != parent->definitionModuleName || cls->definitionLocation != parent->definitionLocation)
-        return false;
-
-    // See isSameGenericNominalInstantiation: the class value and its object type are otherwise
-    // indistinguishable here.
-    if (cls->root != parent->root)
+    if (!isSameNominalDeclaration(cls, parent))
         return false;
 
     for (TypeId param : parent->instantiatedTypeParams)
@@ -1247,7 +1301,8 @@ static bool isBareGenericNominalRoot(const ExternType* cls, const ExternType* pa
     return true;
 }
 
-bool isSubclass(const ExternType* cls, const ExternType* parent)
+// The extern type hierarchy walk: `cls` or one of its parents is `parent`, or the same generic nominal type
+static bool isNominalSubclass(const ExternType* cls, const ExternType* parent)
 {
     while (cls)
     {
@@ -1266,6 +1321,200 @@ bool isSubclass(const ExternType* cls, const ExternType* parent)
 
     return false;
 }
+
+// Luwu Traits (rfcs/classes/traits.md): whether `cls` implements (or, for a trait, needs) `trait`, directly or through
+// the traits those need. This is not inheritance -- nothing is inherited, and a class's parent is untouched -- but it
+// is the same question for subtyping: an object is a subtype of every trait its class implements, and a trait of every
+// trait it needs. `needs` forms a graph that may have diamonds (and, in erroneous code, cycles), so each trait is
+// visited once.
+static bool implementsTrait(const ExternType* cls, const ExternType* trait)
+{
+    // A root (`object`, `class`) is reached through `cls`'s parents. A class value implements the traits that describe
+    // class values (traitDescribesClassValues), and those traits' object types sit under `object`, which a class value
+    // never is.
+    if (!trait->root)
+        return false;
+
+    // This runs on every failed nominal subtype test. Most traits need no others, so the ones `cls` implements directly
+    // are checked before setting up the walk.
+    bool anyNeeds = false;
+    for (TypeId implemented : cls->implementedTraits)
+    {
+        const ExternType* implementedCls = get<ExternType>(follow(implemented));
+        if (!implementedCls)
+            continue;
+
+        if (isNominalSubclass(implementedCls, trait))
+            return true;
+
+        anyNeeds |= !implementedCls->implementedTraits.empty();
+    }
+
+    if (!anyNeeds)
+        return false;
+
+    std::vector<const ExternType*> pending;
+    DenseHashSet<const ExternType*> visited{nullptr};
+
+    auto push = [&](const ExternType* from)
+    {
+        for (TypeId implemented : from->implementedTraits)
+        {
+            const ExternType* implementedCls = get<ExternType>(follow(implemented));
+            if (implementedCls && !visited.contains(implementedCls))
+            {
+                visited.insert(implementedCls);
+                pending.push_back(implementedCls);
+            }
+        }
+    };
+
+    push(cls);
+
+    while (!pending.empty())
+    {
+        const ExternType* current = pending.back();
+        pending.pop_back();
+
+        if (isNominalSubclass(current, trait))
+            return true;
+
+        push(current);
+    }
+
+    return false;
+}
+
+const ExternType* findNominalSupertype(const ExternType* cls, const ExternType* nominal)
+{
+    std::vector<const ExternType*> pending{cls};
+    DenseHashSet<const ExternType*> visited{nullptr};
+    visited.insert(cls);
+
+    auto push = [&](TypeId next)
+    {
+        const ExternType* nextCls = get<ExternType>(follow(next));
+        if (nextCls && !visited.contains(nextCls))
+        {
+            visited.insert(nextCls);
+            pending.push_back(nextCls);
+        }
+    };
+
+    // Breadth first: a type `cls` lists itself is found before one reached through `needs`.
+    for (size_t i = 0; i < pending.size(); ++i)
+    {
+        const ExternType* current = pending[i];
+        if (isSameNominalDeclaration(current, nominal))
+            return current;
+
+        if (current->parent)
+            push(*current->parent);
+
+        for (TypeId implemented : current->implementedTraits)
+            push(implemented);
+    }
+
+    return nullptr;
+}
+
+static bool isSubclassOrImplements(const ExternType* cls, const ExternType* parent)
+{
+    if (isNominalSubclass(cls, parent))
+        return true;
+
+    // only types that implement or need traits have anything more to search
+    return !cls->implementedTraits.empty() && implementsTrait(cls, parent);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): upstream's name. With traits this answers "is `cls` a nominal subtype of `parent`",
+// by extern type inheritance or by implementing a trait (see implementsTrait).
+bool isSubclass(const ExternType* cls, const ExternType* parent)
+{
+    // Luwu Traits (rfcs/classes/traits.md): a subtype of an intersection of traits is a subtype of every one of them.
+    // Its parts are traits, never intersections themselves (Normalizer::intersectTraits flattens them).
+    if (!parent->traitIntersection.empty() && cls != parent)
+    {
+        for (TypeId trait : parent->traitIntersection)
+        {
+            const ExternType* traitCls = get<ExternType>(follow(trait));
+            if (!traitCls || !isSubclassOrImplements(cls, traitCls))
+                return false;
+        }
+
+        return true;
+    }
+
+    return isSubclassOrImplements(cls, parent);
+}
+
+bool isTraitLike(const ExternType* ty)
+{
+    return ty->traitInfo.has_value() || !ty->traitIntersection.empty();
+}
+
+// Whether no trait in `trait`'s needs graph, `trait` included, has a member `missing` says a value lacks
+template<typename Missing>
+static bool traitDescribesValues(const ExternType* trait, Missing missing)
+{
+    // `needs` can't form a cycle, but a type can be cyclic while it's being built
+    std::vector<const ExternType*> queue{trait};
+    std::set<const ExternType*> seen{trait};
+    for (size_t i = 0; i < queue.size(); ++i)
+    {
+        const ExternType* current = queue[i];
+        if (!current || !current->traitInfo || missing(*current->traitInfo))
+            return false;
+
+        for (TypeId needed : current->implementedTraits)
+        {
+            const ExternType* neededType = get<ExternType>(follow(needed));
+            if (seen.insert(neededType).second)
+                queue.push_back(neededType);
+        }
+    }
+    return true;
+}
+
+bool traitDescribesClassValues(const ExternType* trait)
+{
+    return traitDescribesValues(
+        trait,
+        [](const ExternType::TraitInfo& info)
+        {
+            return info.needsObject;
+        }
+    );
+}
+
+bool traitDescribesTraitValues(const ExternType* trait)
+{
+    return traitDescribesValues(
+        trait,
+        [](const ExternType::TraitInfo& info)
+        {
+            return info.notOnTraitValues;
+        }
+    );
+}
+
+const Property* findNominalMember(const ExternType* type, const Name& name)
+{
+    // props() builds an instantiation's members on first read, so it's read once
+    const ExternType::Props& props = type->props();
+    if (auto it = props.find(name); it != props.end())
+        return &it->second;
+
+    const TableType* metatable = type->metatable ? get<TableType>(follow(*type->metatable)) : nullptr;
+    if (metatable)
+    {
+        if (auto it = metatable->props.find(name); it != metatable->props.end())
+            return &it->second;
+    }
+
+    return nullptr;
+}
+
 
 const std::vector<TypeId>& getTypes(const UnionType* utv)
 {
