@@ -4483,11 +4483,13 @@ static bool luaR_isnativefieldmember(const luaR_NativeMember& member)
     return !member.method && !member.isfunction;
 }
 
-// Whether a native member is a field each object holds: objects read it, and the class value doesn't (luaR_isclassonly)
+// Whether a native member is a field that each object holds and that can't be read on the class value (luaR_isclassonly).
+// False for a trait's scoped field: the trait holds the first value and implementing classes add the slots for objects.
 static bool luaR_isnativefield(const luaR_NativeMember& member)
 {
     uint32_t flags = luaR_nativememberflags(member);
-    return luaR_isnativefieldmember(member) && (flags & LBC_CLASSMEMBER_OBJECTS) && !(flags & LBC_CLASSMEMBER_ONVALUE);
+    bool onObjects = (flags & LBC_CLASSMEMBER_OBJECTS) && !(flags & (LBC_CLASSMEMBER_ONVALUE | LBC_CLASSMEMBER_SCOPED));
+    return onObjects && luaR_isnativefieldmember(member);
 }
 
 // Whether a native member's slot stays empty: an expected function, which implementing classes define
@@ -4910,6 +4912,18 @@ void luaR_getqualified(lua_State* L, StkId ra, const TValue* receiver, const TVa
     setsvalue(L, &key, name);
     luaR_checkprivateaccess(L, &key, cls, luaR_callinglua(L), memberoffset);
     setobj2s(L, ra, &cls->staticmembers[memberoffset - cls->numberofinstancemembers]);
+}
+
+TValue* luaR_scopedobjectfield(lua_State* L, LuauObject* object, const LuauClass* trait, TString* name)
+{
+    LuaTable* names = luaR_qualifiedtable(L, object->lclass, trait, false);
+    if (!names)
+        return NULL;
+
+    LUAU_ASSERT(luaR_isscopedobjectfield(trait, uint32_t(nvalue(luaR_qualifiedoffset(trait, name)))));
+    const TValue* slot = luaH_getstr(names, name);
+    LUAU_ASSERT(ttisnumber(slot));
+    return &luaR_members(object)[uint32_t(nvalue(slot))];
 }
 
 void luaR_setqualified(lua_State* L, const TValue* receiver, const TValue* traitvalue, TString* name, const TValue* value)

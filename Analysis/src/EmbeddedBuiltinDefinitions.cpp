@@ -613,6 +613,8 @@ declare enum Result<T, E>
     )
         public function ok(self): None
         public function expect(self, message: string?): never
+        -- Raises the error again with the module, line, and traceback of its first raise.
+        public function raise(self): never
         public function err(self): E
         -- Luwu ok operators: an `Err` isn't ok
         private const __ok: false
@@ -651,6 +653,11 @@ declare trait Error
     @nodiscard function misuse(self): Self
     @nodiscard function defect(self): Self
     function raise(self, level: number?): never
+
+    -- Where the error was first raised, or nil before that. Raising it again doesn't change either field. They're read as
+    -- `err:Error.line` since a class that implements `Error` can also declare a `line`.
+    scoped const module: string?
+    scoped const line: number?
 
     -- What an error is about. Every field is optional.
     associated class Context<T = unknown>

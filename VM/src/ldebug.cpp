@@ -1630,7 +1630,11 @@ TString* luaG_savedmodule(lua_State* L, const TValue* frame)
     if (ttype(frame) != LUA_TPROTO)
         return NULL;
 
-    TString* source = gco2p(gcvalue(frame))->source;
+    return luaG_chunkmodule(L, gco2p(gcvalue(frame))->source);
+}
+
+TString* luaG_chunkmodule(lua_State* L, const TString* source)
+{
     char buf[LUA_IDSIZE];
     return luaS_new(L, luaO_chunkid(buf, sizeof(buf), getstr(source), source->len));
 }
