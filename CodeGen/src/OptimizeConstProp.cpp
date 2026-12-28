@@ -3710,7 +3710,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         break;
     case IrCmd::FALLBACK_WRAPRESULT:
         // writes the result, and its allocation can run the collector
-        state.invalidate(OP_B(inst));
+        state.invalidateRegisterRange(vmRegOp(OP_B(inst)), function.intOp(OP_C(inst)) == LBC_WRAPRESULT_RERAISE ? 2 : 1);
         state.invalidateHeapTableData();
         break;
     case IrCmd::FALLBACK_GETQUALIFIED:

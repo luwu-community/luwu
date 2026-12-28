@@ -398,6 +398,7 @@ typedef struct global_State
     // Luwu structured runtime errors: the value of each `Error.Blame`, nil until the result library is open. GC roots.
     TValue errorblames[LUWU_BLAME__COUNT];
     LuauClass* errortrait; // Luwu structured runtime errors: the trait `Error`, NULL until the result library is open. GC root.
+    LuauClass* uncatchabletrait; // Luwu try expressions: the trait `Error.Uncatchable`, NULL until the result library is open. GC root.
     LuaTable* opaqueplaceholder; // Luwu opaque values: what an error record holds in place of an opaque value
     TString* tmname[TM_N]; // array with tag-method names
 

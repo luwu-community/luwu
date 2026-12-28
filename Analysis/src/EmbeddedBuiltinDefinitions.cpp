@@ -615,6 +615,11 @@ declare enum Result<T, E>
         public function expect(self, message: string?): never
         -- Raises the error again with the module, line, and traceback of its first raise.
         public function raise(self): never
+        -- Change whose fault the error is and return the `Err`. They change the `blame` of an `Error`. For any other error,
+        -- such as a string, the `Err` holds the blame. `failed:defect():raise()` raises a caught failure as a bug.
+        @nodiscard public function failure(self): Err<E>
+        @nodiscard public function misuse(self): Err<E>
+        @nodiscard public function defect(self): Err<E>
         public function err(self): E
         public function __eq(self, other: Err<E>): boolean
         public function __tostring(self): string
@@ -644,6 +649,11 @@ declare trait Error
         class Misuse end
         -- A bug in the code that raises the error
         class Defect end
+    end
+
+    -- An error that no arm of a `try` can catch. An arm that takes one raises it again with `why` at the end of its message.
+    -- A class that implements it writes `Error.Uncatchable("...")` after `implements`.
+    associated trait Uncatchable(private const why: string) needs Error
     end
 
     expect blame: Error.Blame
@@ -847,7 +857,10 @@ declare trait Error
         public static function with<U>(context: Error.Context<U>, reason: string?): Error.Positive<U>
     end
 
-    variant class Unreachable(public const reason: string | Error, public const invariants = unknown)
+    variant class Unreachable(
+        public const reason: string | Error,
+        public const invariants = unknown
+    ) implements Error.Uncatchable("Report it to the maintainer")
         public const context: Error.Context<unknown>?
         public blame: Error.Blame
         @nodiscard public function message(self, text: string): Error.Unreachable

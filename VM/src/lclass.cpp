@@ -1680,7 +1680,8 @@ const TValue* luaR_traitcreate(lua_State* L, const LuauClass* trait)
 static bool luaR_traithasparameters(lua_State* L, const LuauClass* trait)
 {
     const TValue* init = luaR_findstaticmember(L, trait, "__traitinit");
-    return init && ttisfunction(init) && !clvalue(init)->isC && clvalue(init)->l.p->numparams > 1;
+    // a builtin trait has a C `__traitinit` only to take its parameters
+    return init && ttisfunction(init) && (clvalue(init)->isC || clvalue(init)->l.p->numparams > 1);
 }
 
 // A deep copy of `p` and every proto nested in it. The copy owns its instructions, so the member slot caches in them
@@ -4031,13 +4032,14 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
         if (!init)
             continue;
 
-        LUAU_ASSERT(ttisfunction(init) && !clvalue(init)->isC);
+        LUAU_ASSERT(ttisfunction(init));
         Closure* copy = luaR_classtraitfunction(L, classdef, init);
 
         luaD_checkstack(L, 1);
         setclvalue(L, L->top, copy);
         L->top++;
-        luaR_stampownerclass(L, copy->l.p, classdef);
+        if (!copy->isC)
+            luaR_stampownerclass(L, copy->l.p, classdef);
         numinits++;
     }
 
@@ -4474,11 +4476,12 @@ static bool luaR_isvalidnativemember(const luaR_NativeMember& member, bool istra
         return special->kind == Luau::ClassMemberNameKind::Field || special->kind == Luau::ClassMemberNameKind::BuiltinTraitField;
 
     // Luwu Traits (rfcs/classes/traits.md): a trait's `__implemented` and `__create` are its own, on the trait value, and so
-    // is the `__needs` a native trait gives
+    // are the `__needs` and `__traitinit` a native trait gives
     if (special->kind == Luau::ClassMemberNameKind::TraitHook)
         return istrait && (member.flags & LBC_CLASSMEMBER_PLACEMENT) == LBC_CLASSMEMBER_OWN;
     if (special->kind == Luau::ClassMemberNameKind::Internal)
-        return istrait && strcmp(member.name, "__needs") == 0 && (member.flags & LBC_CLASSMEMBER_PLACEMENT) == LBC_CLASSMEMBER_OWN;
+        return istrait && (strcmp(member.name, "__needs") == 0 || strcmp(member.name, "__traitinit") == 0) &&
+               (member.flags & LBC_CLASSMEMBER_PLACEMENT) == LBC_CLASSMEMBER_OWN;
 
     bool placed = luaR_isclassonly(member.flags);
     return special->kind == Luau::ClassMemberNameKind::Metamethod && (!placed || special->onValues);
