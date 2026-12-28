@@ -174,6 +174,10 @@ struct Module
     // actually compatible with the left-side operand.
     DenseHashMap<const AstStat*, TypeId> astCompoundAssignResultTypes{nullptr};
 
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the type of the value each key of a table pattern is
+    // read from, before any pattern refined it
+    DenseHashMap<const AstExpr*, TypeId> astPatternSubjects{nullptr};
+
     DenseHashMap<TypeId, std::vector<std::pair<Location, TypeId>>> upperBoundContributors{nullptr};
 
     // Luwu: the return packs of functions whose return type was inferred value by value from their `return` statements
@@ -217,7 +221,8 @@ struct Module
 
     // Luwu exhaustive fallthrough: an `if` without an `else` that can end a function's body runs none of its branches
     // only when every condition in its chain is false. The constraint generator records the types that the locals those
-    // conditions test have on that path, keyed by the `if` that has no `else`.
+    // conditions test have on that path, keyed by the `if` that has no `else`. A `match` without a catch-all arm records
+    // the type of the local its arms test when none of them matches.
     DenseHashMap<const AstStat*, std::vector<TypeId>> skipPathTypes{nullptr};
 
     // Luwu exhaustive fallthrough: the statements in skipPathTypes where one of the types is uninhabited. The path that
