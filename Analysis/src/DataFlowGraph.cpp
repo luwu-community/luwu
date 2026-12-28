@@ -195,6 +195,12 @@ DataFlowGraph DataFlowGraphBuilder::build(
     for (const auto& [_, properties] : moduleScope->props)
         builder.graph.modulePropertyOwners += properties.empty() ? 0 : 1;
 
+    for (const std::unique_ptr<DfgScope>& scope : builder.scopes)
+    {
+        for (const auto& [_, properties] : scope->props)
+            builder.graph.scopePropertyOwners += properties.empty() ? 0 : 1;
+    }
+
     if (FFlag::DebugLuauFreezeArena)
     {
         builder.defArena->allocator.freeze();
@@ -207,6 +213,11 @@ DataFlowGraph DataFlowGraphBuilder::build(
 size_t DataFlowGraph::countModulePropertyOwners() const
 {
     return modulePropertyOwners;
+}
+
+size_t DataFlowGraph::countScopePropertyOwners() const
+{
+    return scopePropertyOwners;
 }
 
 DataFlowGraph DataFlowGraphBuilder::empty(NotNull<DefArena> defArena, NotNull<RefinementKeyArena> keyArena)
@@ -511,6 +522,11 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatIf* i)
         scope->inherit(thenScope);
     else if ((thencf | elsecf) == ControlFlow::None)
         join(scope, thenScope, elseScope);
+
+    // Luwu: nothing reads a branch's properties after this join. Upstream keeps them, so each branch of an `if` chain holds
+    // a copy of what all the branches after it read, a global's members included.
+    thenScope->props = DfgScope::Props{nullptr};
+    elseScope->props = DfgScope::Props{nullptr};
 
     if (thencf == elsecf)
         return thencf;
