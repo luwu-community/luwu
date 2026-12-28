@@ -5052,12 +5052,12 @@ TEST_CASE("ClassMembers")
         {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
-    runConformance("class_members.luwu");
+    runConformance("class_members.luwu", setcatchbugs);
 
     // methods and initializers are inlined into code outside their class
     luwu_CompileOptions optimized = defaultOptions();
     optimized.optimizationLevel = 2;
-    runConformance("class_members.luwu", nullptr, nullptr, nullptr, &optimized);
+    runConformance("class_members.luwu", setcatchbugs, nullptr, nullptr, &optimized);
 }
 
 TEST_CASE("Traits")
