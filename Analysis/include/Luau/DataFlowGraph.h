@@ -293,6 +293,7 @@ private:
     DataFlowResult visitExpr(AstExprTableComprehension* c);
     DataFlowResult visitExpr(AstExprInterpString* i);
     DataFlowResult visitExpr(AstExprInstantiate* i);
+    DataFlowResult visitExpr(AstExprTry* t);
     DataFlowResult visitExpr(AstExprError* error);
 
     void visitLValue(AstExpr* e, DefId incomingDef);
@@ -307,6 +308,7 @@ private:
     void visitType(AstTypeReference* r);
     void visitType(AstTypeTable* t);
     void visitType(AstTypeFunction* f);
+    void visitErrorHint(AstType* errorHint);
     void visitType(AstTypeTypeof* t);
     void visitType(AstTypeUnion* u);
     void visitType(AstTypeIntersection* i);

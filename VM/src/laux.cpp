@@ -10,6 +10,7 @@
 #include "lclass.h"
 #include "lgc.h"
 #include "lnumutils.h"
+#include "ldebug.h"
 
 #include <string.h>
 
@@ -37,31 +38,12 @@ l_noret luaL_argerrorL(lua_State* L, int narg, const char* extramsg)
 {
     const char* fname = currfuncname(L);
 
-    if (fname)
-        luaL_error(L, "invalid argument #%d to '%s' (%s)", narg, fname, extramsg);
-    else
-        luaL_error(L, "invalid argument #%d (%s)", narg, extramsg);
+    luaG_argumenterror(L, narg, fname, extramsg);
 }
 
 l_noret luaL_typeerrorL(lua_State* L, int narg, const char* tname)
 {
-    const char* fname = currfuncname(L);
-    const TValue* obj = luaA_toobject(L, narg);
-
-    if (obj)
-    {
-        if (fname)
-            luaL_error(L, "invalid argument #%d to '%s' (%s expected, got %s)", narg, fname, tname, luaT_objtypename(L, obj));
-        else
-            luaL_error(L, "invalid argument #%d (%s expected, got %s)", narg, tname, luaT_objtypename(L, obj));
-    }
-    else
-    {
-        if (fname)
-            luaL_error(L, "missing argument #%d to '%s' (%s expected)", narg, fname, tname);
-        else
-            luaL_error(L, "missing argument #%d (%s expected)", narg, tname);
-    }
+    luaG_invalidtypeerror(L, narg, currfuncname(L), tname);
 }
 
 static l_noret tag_error(lua_State* L, int narg, int tag)
@@ -88,11 +70,9 @@ l_noret luaL_errorL(lua_State* L, const char* fmt, ...)
 {
     va_list argp;
     va_start(argp, fmt);
-    luaL_where(L, 1);
-    lua_pushvfstring(L, fmt, argp);
-    va_end(argp);
-    lua_concat(L, 2);
-    lua_error(L);
+    // Luwu structured runtime errors: recorded as an `Error.Runtime`, which `pcall` gets as luaL_where's position and
+    // the message
+    luaG_runerrorcallerv(L, LUWU_RUNTIME_LIBRARY, fmt, argp);
 }
 
 // }======================================================
@@ -491,9 +471,28 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
         luaL_addstring(&buf, "\n");
     }
 
+    char saved[4096];
+    const LuauObject* err = NULL;
+    CallInfo* raising = NULL;
+
     lua_Debug ar;
     for (int i = level; lua_getinfo(L1, i, "sln", &ar); ++i)
     {
+        // Luwu try expressions: the frames of the first raise replace the ones that raise the error again
+        const LuauObject* again = err ? NULL : luaG_errraisedagain(L1, L1->ci - i);
+        if (again)
+        {
+            err = again;
+            raising = L1->ci - i;
+            luaL_addlstring(&buf, saved, luaG_firstraisetrace(err, saved, sizeof(saved), 0));
+            if (!luaR_raisedbytry(raising))
+                break;
+
+            // the callers of the function that has the `try` aren't in the saved frames but are still on the stack
+            ++i;
+            continue;
+        }
+
         if (strcmp(ar.what, "C") == 0)
             continue;
 
@@ -520,6 +519,9 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
 
         luaL_addchar(&buf, '\n');
     }
+
+    // Luwu try expressions: then each `try` that the error passed
+    luaL_addlstring(&buf, saved, luaG_passedtriestrace(L1, err, raising, saved, sizeof(saved), 0));
 
     luaL_pushresult(&buf);
 }
@@ -641,7 +643,7 @@ void luaL_addvalueany(luaL_Strbuf* B, int idx)
         luaL_addstring(B, "nil");
         break;
     case LUA_TSYMNONE:
-        luaL_addstring(B, "none");
+        luaL_addstring(B, "None");
         break;
     case LUA_TBOOLEAN:
         if (lua_toboolean(L, idx))
@@ -716,7 +718,7 @@ void luaL_pushresultsize(luaL_Strbuf* B, size_t size)
 
 // }======================================================
 
-const char* luaL_tolstring(lua_State* L, int idx, size_t* len)
+static const char* tolstring(lua_State* L, int idx, size_t* len)
 {
     // Luwu Classes (rfcs/classes): a private `__tostring` only gives its text to code inside its class. Everywhere else the
     // value gets the default text. An index past the top has no value, so nothing to hide.
@@ -736,7 +738,7 @@ const char* luaL_tolstring(lua_State* L, int idx, size_t* len)
         lua_pushliteral(L, "nil");
         break;
     case LUA_TSYMNONE:
-        lua_pushliteral(L, "none");
+        lua_pushliteral(L, "None");
         break;
     case LUA_TBOOLEAN:
         lua_pushstring(L, (lua_toboolean(L, idx) ? "true" : "false"));
@@ -786,5 +788,18 @@ const char* luaL_tolstring(lua_State* L, int idx, size_t* len)
         break;
     }
     }
+    return lua_tolstring(L, -1, len);
+}
+
+const char* luaL_tolstring(lua_State* L, int idx, size_t* len)
+{
+    // Luwu try expressions: the text of an uncatchable error says so once an arm has tried to catch it
+    const TValue* o = luaA_toobject(L, idx);
+    if (LUAU_LIKELY(!o || !luaR_wascatchattempted(L, o)))
+        return tolstring(L, idx, len);
+
+    idx = lua_absindex(L, idx);
+    tolstring(L, idx, NULL);
+    luaR_adduncatchable(L, idx);
     return lua_tolstring(L, -1, len);
 }

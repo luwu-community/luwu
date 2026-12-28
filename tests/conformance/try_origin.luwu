@@ -1,0 +1,220 @@
+--!nocheck
+-- Luwu try expressions: an error raised again keeps the module, line, and traceback of its first raise.
+
+-- a plain `try` doesn't catch the bugs that this raises
+catchbugs()
+
+--- The line of the call.
+const function line_here(): number
+    return debug.info(2, "l")
+end
+
+--- The `Err` of a `try` that has to fail.
+const function failure(result: unknown): Err<unknown>
+    assert(class.isinstance(result, Err))
+    return result
+end
+
+--- Whether `text` has `part` in it.
+const function mentions(text: string?, part: string): boolean
+    return text ~= nil and string.find(text, part, 1, true) ~= nil
+end
+
+--- Raises a string, the way Luau libraries do.
+const function raise_string()
+    error("dep broke")
+end
+const string_line = debug.info(raise_string, "l") + 1
+
+const function raise_missing()
+    error(Error.NotFound("a.txt"))
+end
+const missing_line = debug.info(raise_missing, "l") + 1
+
+--- An error class that declares a `line` and `module`. They're separate from the scoped fields of `Error`.
+class ParseError(line: number, module: string) implements Error
+    blame: Error.Blame = Error.NotFound("source").blame
+
+    function __tostring(self): string
+        return `syntax error on line {self.line}`
+    end
+end
+
+-- an error that `pcall` caught knows where it was first raised
+do
+    const unraised = Error.NotFound("a.txt")
+    assert(unraised:Error.line == nil and unraised:Error.module == nil)
+
+    const _, caught = pcall(raise_missing)
+    assert(class.isinstance(caught, Error.NotFound))
+    assert(caught:Error.line == missing_line)
+    assert(mentions(caught:Error.module, "try_origin"))
+
+    const again = failure(try error(caught))
+    assert(again.error == caught and again.line == missing_line and caught:Error.line == missing_line)
+
+    const chained = failure(try caught
+        :defect()
+        :raise()
+    )
+    assert(chained.line == missing_line)
+end
+
+-- the traceback of an error that a `try` caught doesn't change when the error is raised again, even as a bug
+do
+    const first = failure(try raise_missing())
+    const missing = first.error
+    assert(class.isinstance(missing, Error.NotFound))
+
+    const again = failure(try error(missing))
+    const bug = failure(try missing
+        :defect()
+        :raise()
+    )
+    assert(first.line == missing_line and again.line == missing_line and bug.line == missing_line)
+    assert(mentions(first.traceback, "raise_missing"))
+    assert(again.traceback == first.traceback and bug.traceback == first.traceback)
+    assert(again.module == first.module)
+end
+
+-- the traceback ends at the function with the `try`, and has the line of each call on the way
+do
+    const function call_raise_string()
+        raise_string()
+    end
+    const function catching_function(): Err<unknown>
+        const result = failure(try call_raise_string())
+        return result
+    end
+    const lines = string.split(catching_function().traceback or "", "\n")
+    assert(#lines == 4 and mentions(lines[1], "function error"))
+    assert(mentions(lines[2], `:{string_line} function raise_string`))
+    assert(mentions(lines[3], `:{debug.info(call_raise_string, "l") + 1} function call_raise_string`))
+    assert(mentions(lines[4], `:{debug.info(catching_function, "l") + 1} function catching_function`))
+end
+
+-- the traceback is kept when only the error is read from the result
+do
+    const function reraise_method()
+        const result = try raise_missing()
+        error(result:err())
+    end
+    const function reraise_field()
+        const result = try raise_missing()
+        error(result.error)
+    end
+    const function reraise_expect()
+        const result = try raise_missing()
+        return result:expect()
+    end
+    for _, reraise in { reraise_method, reraise_field, reraise_expect } do
+        const again = failure(try reraise())
+        assert(again.line == missing_line and mentions(again.traceback, "raise_missing"))
+    end
+end
+
+-- `Err:raise` keeps the origin of a string, and `pcall` still gets the string
+do
+    const first = failure(try raise_string())
+    assert(first.line == string_line)
+
+    const function raise_again()
+        first:raise()
+    end
+    const again = failure(try raise_again())
+    assert(again.error == first.error and again.line == string_line and again.module == first.module)
+    assert(again.traceback == first.traceback and mentions(again.traceback, "raise_string"))
+
+    const third = failure(try again:raise())
+    assert(third.line == string_line and third.traceback == first.traceback)
+
+    const ok, message = pcall(raise_again)
+    assert(not ok and message == first.error)
+
+    -- without a message, `expect` raises the error the same way
+    const expected = failure(try first:expect())
+    assert(expected.line == string_line and expected.traceback == first.traceback)
+
+    -- the origin doesn't reach the next error
+    const later = failure(try raise_missing())
+    assert(later.line == missing_line and mentions(later.traceback, "raise_missing"))
+end
+
+-- the frames an `Err` saved are still readable after it was raised again and collected
+do
+    const function relay(): Err<unknown>
+        const inner = failure(try raise_string())
+        const outer = failure(try inner:raise())
+        return outer
+    end
+    const outer = relay()
+    collectgarbage("collect")
+    assert(outer.line == string_line and mentions(outer.traceback, "raise_string"))
+end
+
+-- the `Err` stores the origin of tables, booleans, and other values that aren't an `Error`
+const values: { unknown } = { { code = 1 }, 5, false }
+for _, value in values do
+    const function raise_value()
+        error(value)
+    end
+    const first = failure(try raise_value())
+    const again = failure(try first:raise())
+    -- `error` turns a number into a string that starts with the position
+    assert(again.error == first.error and again.line == debug.info(raise_value, "l") + 1)
+end
+
+-- the origin of an `Err` that no `try` made is the call to `raise`
+do
+    const made = Err("made")
+    const raised = failure(try made:raise())
+    assert(raised.error == "made" and raised.line == line_here() - 1)
+end
+
+-- errors from the VM and the library functions have an origin. The origin of a misuse is the line of the caller.
+do
+    -- allow(any): the checker refuses to index nil, and the test is about the VM's error
+    const missing: any = nil
+    const indexed = failure(try missing.field)
+    const indexed_line = line_here() - 1
+    assert(class.isinstance(indexed.error, Error.NotIndexable))
+    assert(indexed.error:Error.line == indexed_line and indexed.line == indexed_line)
+    assert(indexed.error:Error.module == indexed.module)
+
+    const function take(count: number)
+        error(Error.Negative("count", count))
+    end
+    const misused = failure(try take(-1))
+    const misused_line = line_here() - 1
+    assert(misused.error:Error.line == misused_line and misused.line == misused_line)
+
+    const reached = failure(try unreachable("foo"))
+    assert(reached.error:Error.line == line_here() - 1)
+
+    -- printing a Runtime gives the message without the place it was raised
+    const library = failure(try Err("inner"):expect("outer"))
+    assert(class.isinstance(library.error, Error.Runtime))
+    assert(not mentions(tostring(library.error), "try_origin"))
+end
+
+-- a `line` and `module` that a class declares are separate from where the error was raised
+do
+    const parsed = ParseError(12, "config")
+    const raised = failure(try parsed:raise())
+    const raised_line = line_here() - 1
+    assert(parsed.line == 12 and parsed.module == "config")
+    assert(parsed:Error.line == raised_line and raised.line == raised_line)
+end
+
+-- the origin can't be assigned
+do
+    const caught = Error.NotFound("a.txt")
+    const function assign()
+        -- allow(cast, any): the checker refuses this write, and the test is about the VM's error
+        (caught :: any):Error.line = 3
+    end
+    const written = failure(try assign())
+    assert(mentions(tostring(written.error), "const"))
+end
+
+return "OK"
