@@ -1379,6 +1379,9 @@ enum LuauBuiltinFunction
     LBF_BUNDLE_PACK,
     LBF_BUNDLE_UNPACK,
 
+    // Luwu: string.format(format, ...) -> string, which interpolated strings compile to
+    LBF_STRING_FORMAT,
+
     // Luwu collections: `Vec` and `VecDeque` methods (Luau/CollectionMethods.h). FASTCALL names the receiver's
     // register, and the builtin runs only for a receiver of the builtin class; anything else falls back to the method
     // call.
@@ -1393,9 +1396,6 @@ enum LuauBuiltinFunction
     LBF_VECDEQUE_POPFRONT,
     LBF_COLLECTION_FRONT,
     LBF_COLLECTION_BACK,
-
-    // Luwu: string.format(format, ...) -> string, which interpolated strings compile to
-    LBF_STRING_FORMAT,
 
     // Luwu Integers (rfcs/integers.md): `integer.mode(i)` and `integer.cast(from, mode)` without a call frame
     LBF_INTEGER_MODE,
