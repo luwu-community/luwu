@@ -75,7 +75,7 @@
 //   LBC_CLASSSHAPE_IMPLEMENTS, LBC_CLASSSHAPE_EXPECTTARGETS), the placement, EXPECTED, OPTIONAL and FINAL member
 //   flags, NEWCLASSMEMBER's IMPLEMENTS form and LBF_CLASS_OF.
 //   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
-//   Luwu Enums (rfcs/nested-declarations.md): the ENUM, SEALED and VARIANT shape flags.
+//   Luwu Enums (rfcs/nested-declarations.md): the ENUM, SEALED, and VARIANT shape flags.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
