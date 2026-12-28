@@ -306,6 +306,7 @@ struct InstantiationQueuer : IterativeTypeVisitor
         , scope(scope)
         , location(location)
     {
+        ignoresCycles = true;
     }
 
     // Luwu: skip types that another module's solver made. That module finished solving, and this solver can't expand
@@ -371,6 +372,7 @@ struct InfiniteTypeFinder : IterativeTypeVisitor
         , signature(signature)
         , scope(scope)
     {
+        ignoresCycles = true;
     }
 
     bool visit(TypeId ty) override
