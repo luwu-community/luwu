@@ -13534,3 +13534,27 @@ TEST_CASE_FIXTURE(Fixture, "parse_error_with_too_many_pattern_alternatives")
     parse("local r = v is " + wide + "\nlocal s = v is " + wide + "\nlocal t = match v\ncase is " + wide + " then 1\ncase is " + wide +
           " then 2\nelse 0");
 }
+
+TEST_CASE_FIXTURE(Fixture, "parse_error_with_too_long_pattern_class_path")
+{
+    ScopedFastFlag patterns{FFlag::DebugLuwuMatchExpressions, true};
+
+    auto path = [](int names)
+    {
+        std::string result = "a";
+        for (int i = 1; i < names; ++i)
+            result += ".a";
+        return result;
+    };
+
+    const char* error = "Exceeded allowed recursion depth; simplify your expression to make the code compile";
+    matchParseError("local r = v is " + path(100000), error);
+    matchParseError("local r = v is not " + path(1002), error);
+    matchParseError("local r = v is nil | " + path(1002), error);
+    matchParseError("local r = v implements " + path(1002), error);
+    matchParseError("local r = match v\ncase is " + path(1002) + " then 1\nelse 0", error);
+
+    // the limit applies to each path separately
+    std::string deep = path(900);
+    parse("local r = v is " + deep + "\nlocal s = v is " + deep + "\nlocal t = v implements " + deep + " | " + deep);
+}

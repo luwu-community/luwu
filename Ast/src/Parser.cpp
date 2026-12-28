@@ -10688,6 +10688,7 @@ AstExpr* Parser::parsePatternClass(bool implements)
 
     Location start = lexer.current().location;
     AstExpr* path = parseNameExpr("class name");
+    unsigned int oldRecursionCount = recursionCounter;
     // a `.` with no name after it (`x is kinds.` while typing) is reported once, as in an expression
     while (lexer.current().type == '.' && lexer.lookahead().type != '(' && lexer.lookahead().type != '{')
     {
@@ -10695,7 +10696,10 @@ AstExpr* Parser::parsePatternClass(bool implements)
         nextLexeme();
         Name index = parseIndexName(nullptr, opPosition);
         path = allocator.alloc<AstExprIndexName>(Location(start, index.location), path, index.name, index.location, opPosition, '.');
+        // each name nests the path one level deeper in the AST, as in parsePrimaryExpr
+        incrementRecursionCounter("expression");
     }
+    recursionCounter = oldRecursionCount;
 
     // `Box<string>` is reported and its arguments skipped, so the test after it is still `is Box`
     if (lexer.current().type == '<' && lexer.current().location.begin.line == path->location.end.line)
