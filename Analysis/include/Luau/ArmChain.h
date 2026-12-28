@@ -27,6 +27,10 @@ struct ChainArm
     AstNode* body = nullptr;
     // From the keyword to the end of the arm's code
     Location location;
+    // Luwu try expressions: a `catch` arm, whose pattern tests the error, and an arm that takes interrupts because it names
+    // the error's class
+    bool isCatch = false;
+    bool takesInterrupts = false;
 };
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match`, or an `if` with its `elseif`s
