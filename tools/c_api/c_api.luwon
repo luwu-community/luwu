@@ -1926,6 +1926,79 @@ const lua_compat = {
         contract = { index_in_frame, Raises("the value at `idx` isn't a class or object") },
     },
     BlankLine,
+    Function {
+        name = "lua_pushsome",
+        docs = [[
+            Luwu try expressions: options and results for embedders. Building one raises if the result library (luaopen_result)
+            isn't open. lua_pushsome pushes `Some(v)` for the value at `idx`, which can be nil or none. An empty option is
+            lua_pushsymnone.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Pushes("a `Some`"),
+            Raises("the result library isn't open"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_pushresultok",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Pushes("an `Ok`"),
+            Raises("the result library isn't open"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_pushresulterr",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+        contract = {
+            index_in_frame,
+            Pushes("an `Err`"),
+            Raises("the result library isn't open"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_issome",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_isresultok",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_isresulterr",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame },
+    },
+    Function {
+        name = "lua_getpayload",
+        docs = [[
+            Pushes the value a `Some`, `Ok` or `Err` at `idx` holds and returns its type. Pushes nothing and returns LUA_TNONE for
+            any other value.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.int,
+        contract = { index_in_frame, Pushes("the value inside, or nothing when it returns LUA_TNONE"), stack_full },
+    },
+    BlankLine,
     Macro {
         docs = [[
             Luwu collections: element types the host reads and writes directly in a `Vec` or `VecDeque`. Each entry is a C value
@@ -3333,6 +3406,19 @@ const lua_compat = {
         returns = c.int,
         contract = {
             Pushes("the library's table"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    BlankLine,
+    Function {
+        header = "lualib.h",
+        name = "luaopen_result",
+        docs = [[ Luwu try expressions: the `Ok`, `Err`, `Some` and `None` globals ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+        contract = {
             stack_full,
             out_of_memory,
             collects_garbage,

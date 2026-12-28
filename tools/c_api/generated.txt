@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon ca8b591bd59837d525df121d4ef06a02a2816abc3fabe3a7c5ee2ac5164931dc
+c_api.luwon fa4f77fbe712185a9ffc44efa97a2bc27d0b487d5a7eadd039c2fbbda4a682a8
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -224,6 +224,7 @@ LUA_API void lua_setmemcat(lua_State* L, int category);
 LUA_API size_t lua_totalbytes(lua_State* L, int category);
 LUA_API int64_t lua_allocationrate(lua_State* L);
 LUA_API l_noret lua_error(lua_State* L);
+LUA_API int lua_raise(lua_State* L) LUA_NODISCARD;
 LUA_API int lua_next(lua_State* L, int idx);
 LUA_API int lua_rawiter(lua_State* L, int idx, int iter);
 LUA_API void lua_concat(lua_State* L, int n);
@@ -317,6 +318,13 @@ LUA_API const char* lua_getclasstypeof(lua_State* L, int idx);
 LUA_API int lua_classof(lua_State* L, int idx);
 LUA_API int lua_classis(lua_State* L, int idx, int classidx);
 LUA_API void lua_setclassopaque(lua_State* L, int idx);
+LUA_API void lua_pushsome(lua_State* L, int idx);
+LUA_API void lua_pushresultok(lua_State* L, int idx);
+LUA_API void lua_pushresulterr(lua_State* L, int idx);
+LUA_API int lua_issome(lua_State* L, int idx);
+LUA_API int lua_isresultok(lua_State* L, int idx);
+LUA_API int lua_isresulterr(lua_State* L, int idx);
+LUA_API int lua_getpayload(lua_State* L, int idx);
 #define LUA_VECNUMBER 0
 typedef struct lua_VecView
 {
@@ -410,6 +418,8 @@ int currentline;
 unsigned char nupvals;
 unsigned char nparams;
 char isvararg;
+char istailcall;
+char iselided;
 void* userdata;
 char ssbuf[LUA_IDSIZE];
 };
@@ -531,6 +541,7 @@ LUALIB_API int luaopen_class(lua_State* L);
 LUALIB_API int luaopen_collections(lua_State* L);
 #define LUA_BUNDLELIBNAME "bundle"
 LUALIB_API int luaopen_bundle(lua_State* L);
+LUALIB_API int luaopen_result(lua_State* L);
 #define LUA_MATHLIBNAME "math"
 LUALIB_API int luaopen_math(lua_State* L);
 #define LUA_DBLIBNAME "debug"
