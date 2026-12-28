@@ -5416,6 +5416,13 @@ TEST_CASE("OkOperators")
         {FFlag::DebugLuwuOkOperators, true},
     };
 
+    {
+        const int previousLevel = optimizationLevel;
+        optimizationLevel = 2;
+        runConformance("ok_operators.luwu");
+        optimizationLevel = previousLevel;
+    }
+
     runConformance("ok_operators.luwu");
 }
 

@@ -642,6 +642,139 @@ do
     assert(not isok(StaticNotOk) and isok(StaticNotOk()))
 end
 
+-- `Error` puts a private final `__ok = false` on the objects of every class that implements it. The class itself is ok.
+class ParseError(const text: string) implements Error
+    blame = Error.Blame.Failure
+    static label = "parse error"
+
+    function shout(self): string
+        return string.upper(self.text)
+    end
+
+    -- raises because the trait's `__ok` is final
+    function forgive(self)
+        self.__ok = true
+    end
+end
+class PodError implements Error
+    blame = Error.Blame.Misuse
+    code: number
+end
+trait Coded needs Error
+    code = 7
+end
+class NetworkError implements Error, Coded
+    blame = Error.Blame.Failure
+end
+class FatalError implements Error, Error.Uncatchable("Restart the server")
+    blame = Error.Blame.Defect
+end
+
+do
+    const _, raised = pcall(function()
+        ParseError("raised"):raise()
+        return nil
+    end)
+    const with_context = Error.NotFound.with(Error.Context({ operation = "find" }), "gone")
+    const changed_blame = ParseError("blamed"):misuse()
+
+    const function only_object_fails(class_value: unknown, object: unknown)
+        assert(type(object) == "object")
+        assert(class_value? == true and object? == false)
+        assert((class_value ? "fallback") == class_value and (object ? "fallback") == "fallback")
+    end
+
+    only_object_fails(ParseError, ParseError("bad"))
+    only_object_fails(ParseError, raised)
+    only_object_fails(ParseError, changed_blame)
+    only_object_fails(PodError, PodError { code = 1 })
+    only_object_fails(NetworkError, NetworkError())
+    only_object_fails(FatalError, FatalError())
+    only_object_fails(Error.NotFound, Error.NotFound("file"))
+    only_object_fails(Error.NotFound, with_context)
+    only_object_fails(Error.Runtime, Error.Runtime.with(Error.Context(), "other", "oops"))
+
+    assert(Error? and Error.Uncatchable? and Coded?)
+end
+
+-- every form that tests a value stops at an error
+do
+    const function stops(err: ParseError, class_value: class<ParseError>)
+        local ran = false
+        const function mark(): string
+            ran = true
+            return "text"
+        end
+
+        assert(err?.text == err)
+        assert(err?:shout() == err)
+        assert(err?[mark()] == err)
+        assert(not ran)
+        assert(class_value?.label == "parse error")
+
+        local target: unknown = err
+        target ?= mark()
+        assert(target == "text" and ran)
+
+        local kept: unknown = class_value
+        kept ?= "replaced"
+        assert(kept == class_value)
+
+        assert(if err? then false else true)
+        assert(not err? and class_value?)
+    end
+
+    -- repeated so later calls run with warm inline caches
+    for _ = 1, 20 do
+        stops(ParseError("bad"), ParseError)
+    end
+end
+
+-- the trait's `__ok` is final: a class that declares or writes one gets an error
+do
+    const function refuses(what: string, expected: string, source: string)
+        const chunk, compile_error = loadstring(source)
+        assert(chunk, compile_error)
+        const ran, err = pcall(chunk)
+        assert(not ran, `{what}: ran`)
+        assert(string.find(tostring(err), expected, 1, true), `{what}: {err}`)
+    end
+
+    const FINAL = "'__ok' is final in trait 'Error' and can't be overridden"
+    const members = {
+        "private __ok = false",
+        "private const __ok = false",
+        "private __ok: boolean",
+        "private shared __ok = false",
+        "private static __ok = false",
+        "private function __ok(self) return true end",
+        "private static function __ok() return true end",
+    }
+    for _, member in members do
+        refuses(member, FINAL, `class Bad implements Error public blame = Error.Blame.Failure {member} end`)
+        refuses(
+            `a trait's {member}`,
+            FINAL,
+            `trait Extra needs Error {if member == "private __ok: boolean" then "private __ok = true" else member} end \z
+            class Bad implements Error, Extra blame = Error.Blame.Failure end`
+        )
+    end
+    refuses("a parameter", FINAL, "class Bad(private __ok: boolean) implements Error public blame = Error.Blame.Failure end")
+    refuses(
+        "an unrelated trait",
+        FINAL,
+        "trait Other private __ok = true end class Bad implements Error, Other blame = Error.Blame.Failure end"
+    )
+
+    const assigned = "'__ok' is a final field of 'PodBad' and can't be assigned"
+    refuses("a table constructor", assigned, "class PodBad implements Error blame = Error.Blame.Failure end return PodBad { __ok = true }")
+
+    const err = ParseError("bad")
+    const forgave, why = pcall(err.forgive, err)
+    assert(not forgave and string.find(tostring(why), "'__ok' is a final field of 'ParseError' and can't be assigned", 1, true))
+    assert(not err?)
+end
+
 -- `a ? b` gives one of its sides, so a table local on either side is aliased by the result and table constant folding
 -- must not fold reads of it
 do

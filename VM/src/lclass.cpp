@@ -2583,6 +2583,14 @@ static LuauClass* luaR_overridingtrait(
                 const LuauClass* a = providerat(i);
                 const LuauClass* b = providerat(j);
 
+                // defining a final member in the class wouldn't settle the clash
+                const LuauClass* clashing[] = {a, b};
+                for (const LuauClass* provider : clashing)
+                {
+                    if (provider->memberflags[luaR_traitmemberoffset(provider, name, isstatic)] & LBC_CLASSMEMBER_FINAL)
+                        luaG_runerror(L, "'%s' is final in trait '%s' and can't be overridden", getstr(name), getstr(provider->name));
+                }
+
                 luaG_runerror(
                     L,
                     "traits '%s' and '%s' both provide '%s' and neither needs the other; define '%s' in class '%s' to choose",
@@ -2611,6 +2619,9 @@ static LuauClass* luaR_overridingtrait(
         bool isfield = luaR_isfieldat(overridden, off);
         bool winnerisfield = luaR_isfieldat(winner, winneroff);
 
+        if (flags & LBC_CLASSMEMBER_FINAL)
+            luaG_runerror(L, "'%s' is final in trait '%s' and can't be overridden", getstr(name), getstr(overridden->name));
+
         if (isfield != winnerisfield)
             luaG_runerror(
                 L,
@@ -2621,9 +2632,6 @@ static LuauClass* luaR_overridingtrait(
                 luaR_memberkind(isfield),
                 getstr(overridden->name)
             );
-
-        if (flags & LBC_CLASSMEMBER_FINAL)
-            luaG_runerror(L, "'%s' is final in trait '%s' and can't be overridden", getstr(name), getstr(overridden->name));
 
         if (!luaR_sameplacement(overridden, off, winner, winneroff))
             luaG_runerror(
@@ -3501,13 +3509,13 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
                 uint32_t ownoff = uint32_t(nvalue(own));
                 uint32_t ownflags = classdef->memberflags[ownoff];
 
+                if (flags & LBC_CLASSMEMBER_FINAL)
+                    luaG_runerror(L, "'%s' is final in trait '%s' and can't be overridden", getstr(name), getstr(trait->name));
+
                 if (luaR_isfieldat(trait, off) != luaR_isfieldat(classdef, ownoff))
                     luaG_runerror(
                         L, "class '%s' can't declare '%s': trait '%s' already provides it", getstr(classdef->name), getstr(name), getstr(trait->name)
                     );
-
-                if (flags & LBC_CLASSMEMBER_FINAL)
-                    luaG_runerror(L, "'%s' is final in trait '%s' and can't be overridden", getstr(name), getstr(trait->name));
 
                 // a member is redeclared where the trait put it: on each object, shared or static
                 if (!luaR_sameplacement(trait, off, classdef, ownoff))
@@ -3586,6 +3594,19 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
             if (!isfield && luaR_isclassonly(winner->memberflags[winneroff]))
                 newclassonly++;
         }
+    }
+
+    // Luwu ok operators: a static `__ok` decides whether the class value is ok. A trait with a final `__ok` for objects refuses
+    // one too.
+    TString* okname = L->global->tmname[TM_OK];
+    const TValue* okprovider = luaH_getstr(added[0], okname);
+    if (ttisclass(okprovider))
+    {
+        LuauClass* trait = classvalue(okprovider);
+        bool isfinal = (trait->memberflags[luaR_traitmemberoffset(trait, okname, false)] & LBC_CLASSMEMBER_FINAL) != 0;
+        bool hasstatic = !ttisnil(luaR_classvalueoffset(classdef, okname)) || !ttisnil(luaH_getstr(added[1], okname));
+        if (isfinal && hasstatic)
+            luaG_runerror(L, "'%s' is final in trait '%s' and can't be overridden", getstr(okname), getstr(trait->name));
     }
 
     // Pass 2: an optional expected function that neither the class nor any trait defines still gets a slot

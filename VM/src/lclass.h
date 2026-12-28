@@ -553,7 +553,7 @@ LUAI_FUNC LuauClass* luaR_newnativewith(
 LUAI_FUNC void luaR_setnativedefault(lua_State* L, LuauClass* classdef, const char* name, const TValue* value);
 
 // Luwu builtin classes: a member listed with this as its method is the value `false` on every object instead of a
-// method. Luwu ok operators: `Err` and the error variants give `__ok` this way, so testing them calls nothing.
+// method. Luwu ok operators: `Err` gives `__ok` this way, and testing one calls nothing.
 LUAI_FUNC int luaR_falsemember(lua_State* L);
 
 // Luwu builtin classes: prints a builtin class, trait, or enum value by kind and name, like "builtin class Vec". A

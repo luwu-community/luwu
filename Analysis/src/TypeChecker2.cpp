@@ -2540,7 +2540,9 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
         for (const Name& name : traitFields->fieldNames)
         {
             bool classHasField = classFields && classFields->fieldNames.count(name);
-            if (traitType->traitInfo->expectations.count(name) || !classHasField)
+            // TraitResolver reports an overridden final field
+            const ExternType::TraitInfo& info = *traitType->traitInfo;
+            if (info.expectations.count(name) || info.finals.count(name) || !classHasField)
                 continue;
 
             const Property* provided = findNominalMember(traitType, name);
@@ -3158,7 +3160,11 @@ void TypeChecker2::checkTraitOverrides(AstStatClass* stat, const AstClassMemberI
             const ClassFieldUserData* otherFields = dynamic_cast<const ClassFieldUserData*>(other->userData.get());
             bool theirsIsField = otherFields && otherFields->fieldNames.count(mine.name);
 
-            if (mine.isField != theirsIsField)
+            if (info.finals.count(mine.name))
+                reportError(
+                    GenericError{format("'%s' is final in trait '%s' and can't be overridden", mine.name.c_str(), other->name.c_str())}, mine.location
+                );
+            else if (mine.isField != theirsIsField)
                 reportError(
                     GenericError{format(
                         "Trait '%s' can't redefine '%s' as a %s: it is a %s in trait '%s'",
@@ -3169,10 +3175,6 @@ void TypeChecker2::checkTraitOverrides(AstStatClass* stat, const AstClassMemberI
                         other->name.c_str()
                     )},
                     mine.location
-                );
-            else if (info.finals.count(mine.name))
-                reportError(
-                    GenericError{format("'%s' is final in trait '%s' and can't be overridden", mine.name.c_str(), other->name.c_str())}, mine.location
                 );
             else if (myProp && myProp->isPrivate != theirs->isPrivate)
                 reportError(
