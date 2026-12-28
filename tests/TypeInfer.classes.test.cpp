@@ -2031,8 +2031,6 @@ TEST_CASE_FIXTURE(ClassesFixture, "misspelled_field_is_one_typo")
     CHECK_EQ(toString(result.errors[0]), "Did you mean 'self.level' instead of 'self.levle'?");
 }
 
-// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): a declared generic class's member typed by a type function
-// of the class's generics (`keyof<T>`) is reduced in each instantiation, which builds the member on its first read
 // Luwu Traits (rfcs/classes/traits.md): a definition file's module is freed once its types are copied into the globals
 TEST_CASE_FIXTURE(BuiltinsFixture, "declared_trait_keeps_no_types_of_its_definition_file")
 {
@@ -2074,6 +2072,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "declared_trait_keeps_no_types_of_its_definit
     }
 }
 
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the first read of a declared generic class's member reduces
+// the type function in the member's type (`keyof<T>`) for that instantiation
 TEST_CASE_FIXTURE(BuiltinsFixture, "declared_generic_class_member_typed_by_a_type_function_of_its_generics")
 {
     ScopedFastFlag sffs[] = {
