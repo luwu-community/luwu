@@ -1451,7 +1451,7 @@ l_noret luaR_traitconstructionerror(lua_State* L, const LuauClass* trait)
 // Luwu Traits (rfcs/classes/traits.md): a class or trait overrides `name`, a final member of `trait`
 static l_noret luaR_finalmembererror(lua_State* L, const TString* name, const LuauClass* trait)
 {
-    // TODO: replace with Error.RequirementsNotMet in try-expressions
+    // TODO: replace with Error.ContractBroken in try-expressions
     luaG_runerror(L, Luau::kFinalMemberErrorFormat, getstr(name), getstr(trait->name));
 }
 
