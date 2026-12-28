@@ -105,6 +105,8 @@ static void preinit_state(lua_State* L, global_State* g)
     L->activememcat = 0;
     L->userdata = NULL;
     L->statechangecb = NULL;
+    L->deathtrace = LUWU_DEATHTRACE_NONE;
+    L->recordblame = LUWU_BLAME_DEFECT;
 }
 
 static void close_state(lua_State* L)
@@ -180,6 +182,7 @@ void lua_resetthread(lua_State* L)
     L->base = L->ci->base;
     L->top = L->ci->base;
     L->nCcalls = L->baseCcalls = 0;
+    L->deathtrace = LUWU_DEATHTRACE_NONE;
     // clear thread stack
     if (L->stacksize != BASIC_STACK_SIZE + EXTRA_STACK)
         luaD_reallocstack(L, BASIC_STACK_SIZE, 0);

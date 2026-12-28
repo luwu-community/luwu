@@ -644,8 +644,8 @@ static void makerescued(lua_State* L, void* ud)
     setobj(L, &error, L->top - 1);
 
     TValue notes[LUWU_MAXTRYNOTES];
-    int numnotes = luaG_savepassedtries(L, L->ci, ci, NULL, notes);
-    LuauObject* err = luaR_newcaughterr(L, &error, int(L->ci - ci) + 1, notes, numnotes);
+    int numnotes = luaG_savepassedtries(L, L->ci, ci, NULL, &error, notes);
+    LuauObject* err = luaR_newcaughterr(L, &error, int(L->ci - ci) + 1, notes, numnotes, LUWU_CATCHER_RESCUE);
     LUAU_ASSERT(err); // debug.rescue is only there with the result library
     setobjectvalue(L, L->top - 1, err);
 
@@ -654,12 +654,55 @@ static void makerescued(lua_State* L, void* ud)
         luaG_clearerrorrecord(L->global);
 }
 
+// Luwu try expressions: makes the `Error` on top of the stack remember the `Err` for the protected call `ud`, or for the
+// end of the coroutine with NULL. It's made while the frames that raised the error are still there.
+static void remembercaught(lua_State* L, void* ud)
+{
+    CallInfo* ci = static_cast<CallInfo*>(ud);
+    TValue error;
+    setobj(L, &error, L->top - 1);
+    if (!luaR_rememberserr(L, &error))
+        return;
+
+    bool raisedagain = luaR_firsterr(L, L->ci, &error) != NULL;
+    TValue notes[LUWU_MAXTRYNOTES];
+    int numnotes = luaG_savepassedtries(L, L->ci, ci, NULL, &error, notes);
+    int levels = ci ? int(L->ci - ci) + 1 : lua_stackdepth(L);
+    luaR_newcaughterr(L, &error, levels, notes, numnotes, ci ? luaE_catcher(ci) : LUWU_CATCHER_RESUME);
+    if (!ci)
+        L->deathtrace = raisedagain ? LUWU_DEATHTRACE_AGAIN : LUWU_DEATHTRACE_FIRST;
+}
+
+static void savecaught(lua_State* L, CallInfo* ci)
+{
+    if (!ttisobject(L->top - 1))
+        return;
+
+    // without memory for it, the error goes on without the traceback
+    ptrdiff_t top = savestack(L, L->top);
+    luaD_rawrunprotected(L, remembercaught, ci);
+    L->top = restorestack(L, top);
+}
+
+void luaD_savedeath(lua_State* co)
+{
+    if (co->status == LUA_ERRRUN && co->top > co->base && co->ci > co->base_ci)
+        savecaught(co, NULL);
+}
+
 // luaD_finisherror for the protected call at `ci`. debug.rescue's error becomes an `Err` with the status LUA_ERRRUN. Another
 // status means that there was no room to make one. This can reallocate the CallInfo array.
 static int finishcaught(lua_State* L, int status, CallInfo* ci)
 {
-    if (!(ci->flags & LUA_CALLINFO_RESCUE))
-        return luaD_finisherror(L, status);
+    LuwuCatcher catcher = luaE_catcher(ci);
+    if (catcher != LUWU_CATCHER_RESCUE)
+    {
+        ptrdiff_t handler = saveci(L, ci);
+        status = luaD_finisherror(L, status);
+        if (status == LUA_ERRRUN && catcher != LUWU_CATCHER_NONE)
+            savecaught(L, restoreci(L, handler));
+        return status;
+    }
 
     if (status != LUA_ERRRUN)
     {
@@ -995,14 +1038,11 @@ int lua_resumeerror(lua_State* L, lua_State* from)
     }
     else if (ci)
     {
-        if (ci->flags & LUA_CALLINFO_RESCUE)
-        {
-            ptrdiff_t handler = saveci(L, ci);
-            status = finishcaught(L, status, ci);
-            ci = restoreci(L, handler);
-            if (status != LUA_ERRRUN)
-                luaD_seterrorobj(L, status, L->top);
-        }
+        ptrdiff_t handler = saveci(L, ci);
+        status = finishcaught(L, status, ci);
+        ci = restoreci(L, handler);
+        if (status != LUA_ERRRUN)
+            luaD_seterrorobj(L, status, L->top);
 
         L->status = cast_byte(status);
         status = runprotectedrecorded(L, resume_handle, ci);
@@ -1122,8 +1162,8 @@ static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, c
     if (range.flags & LBC_TRYRANGE_NEEDSERR)
     {
         TValue notes[LUWU_MAXTRYNOTES];
-        int numnotes = luaG_savepassedtries(L, L->ci, ci, &range, notes);
-        err = luaR_newcaughterr(L, &error, int(L->ci - ci) + 1, notes, numnotes);
+        int numnotes = luaG_savepassedtries(L, L->ci, ci, &range, &error, notes);
+        err = luaR_newcaughterr(L, &error, int(L->ci - ci) + 1, notes, numnotes, LUWU_CATCHER_NONE);
     }
 
     // the `Err` keeps what the error's object doesn't have
@@ -1406,6 +1446,9 @@ static int runpcallmulti(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, p
     {
         int errstatus = status;
         int num_err_results = 1;
+
+        if (status == LUA_ERRRUN && luaE_catcher(restoreci(L, old_ci)) != LUWU_CATCHER_NONE)
+            savecaught(L, restoreci(L, old_ci));
 
         // call user-defined error function (used in xpcall)
         if (ef)

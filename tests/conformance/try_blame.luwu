@@ -28,7 +28,9 @@ const function passes(f: () -> ()): unknown
     return message
 end
 
-const BUG = "this error is a bug, and 'try' doesn't catch bugs"
+const SKIPS_MISUSE = "(try skips misuse bugs by default)"
+const SKIPS_DEFECT = "(try skips bugs by default; this is a defect)"
+const ENTERED = "(try bypass: code entered an unreachable state)"
 
 --- An error class whose blame is an argument.
 class AppError(text: string, blame: Error.Blame) implements Error
@@ -153,7 +155,7 @@ do
     assert(failure(try made:raise()).error == "made")
 end
 
--- each `try` that the error passed has a line in the traceback, innermost first
+-- the line of each `try` that the error passed says so in the traceback
 do
     const co = coroutine.create(function()
         const outer = try pcall_free()
@@ -166,8 +168,112 @@ do
     const first = debug.info(pcall_free, "l") + 1
     assert(not coroutine.resume(co))
     const trace = debug.traceback(co)
-    assert(count(trace, BUG) == 2, trace)
-    assert(mentions(trace, `try_blame.luwu"]:{first} try: `) or mentions(trace, `:{first} try: `), trace)
+    assert(count(trace, SKIPS_MISUSE) == 2, trace)
+    assert(mentions(trace, `:{first} function pcall_free {SKIPS_MISUSE}\n`), trace)
+end
+
+--- The traceback of a coroutine that ended with an error in `f`.
+const function trace_of(f: () -> ()): string
+    const co = coroutine.create(f)
+    const ok = coroutine.resume(co)
+    assert(not ok, "nothing was raised")
+    return debug.traceback(co)
+end
+
+-- the note says what kind of bug the `try` skipped
+do
+    const function skipped(f: () -> ()): string
+        return trace_of(function()
+            const result = try f()
+            return result
+        end)
+    end
+    const closed = skipped(function()
+        error(Error.InvalidState("closed"))
+    end)
+    assert(count(closed, SKIPS_MISUSE) == 1, closed)
+
+    const indexed = skipped(function()
+        const config = nil
+        return config.port
+    end)
+    assert(count(indexed, SKIPS_DEFECT) == 1, indexed)
+
+    const entered = skipped(function()
+        unreachable("corrupted")
+    end)
+    assert(count(entered, ENTERED) == 1 and count(entered, "(try") == 1, entered)
+end
+
+-- raising a caught error again says what caught it and keeps the first traceback
+do
+    const errors = {
+        ["failure"] = Error.NotFound,
+        ["misuse bug"] = Error.InvalidState,
+        ["defect"] = Error.OutOfRange,
+    }
+    const catchers = {
+        ["pcall"] = function(f: () -> ())
+            const _, err = pcall(f)
+            error(err)
+        end,
+        ["xpcall"] = function(f: () -> ())
+            const _, err = xpcall(f, function(err)
+                return err
+            end)
+            error(err)
+        end,
+        ["coroutine.resume"] = function(f: () -> ())
+            const _, err = coroutine.resume(coroutine.create(f))
+            error(err)
+        end,
+        ["debug.rescue"] = function(f: () -> ())
+            error(debug.rescue(f):err())
+        end,
+    }
+    for kind, variant in errors do
+        for catcher, raise_again in catchers do
+            const function first_raise()
+                error(variant("a", 1, 2))
+            end
+            const trace = trace_of(function()
+                raise_again(first_raise)
+            end)
+            assert(count(trace, `(reraise: {kind} caught by {catcher})\n`) == 1, trace)
+            assert(count(trace, "(") == 1 and count(trace, "function first_raise") == 1, trace)
+        end
+    end
+
+    -- a string has no note
+    const plain = trace_of(function()
+        const _, err = pcall(error, "plain")
+        error(err)
+    end)
+    assert(not mentions(plain, "reraise"), plain)
+end
+
+-- a loop that raises the same error again adds its frames and note once
+do
+    const function closed()
+        error(Error.InvalidState("closed"))
+    end
+    const function retry()
+        local last: unknown = nil
+        for i = 1, 10 do
+            const ok, err = pcall(function()
+                if last then
+                    error(last)
+                end
+                closed()
+            end)
+            assert(not ok)
+            last = err
+        end
+        error(last)
+    end
+    const trace = trace_of(retry)
+    assert(count(trace, `:{debug.info(closed, "l") + 1}`) == 1, trace)
+    assert(count(trace, "reraise") <= 3, trace)
 end
 
 -- the traceback of a coroutine that raised a failure again has the line of the first raise

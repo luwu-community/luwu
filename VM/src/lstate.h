@@ -82,8 +82,41 @@ typedef struct CallInfo
 #define LUA_CALLINFO_RAISELEVEL (1 << 6)
 // Luwu try expressions: a C function that raises the error of the `Err` in its first stack slot again (raiseerr)
 #define LUA_CALLINFO_RAISEERR (1 << 7)
-// Luwu try expressions: a protected call that gets every error as an `Err` (debug.rescue)
-#define LUA_CALLINFO_RESCUE (1 << 8)
+// Luwu try expressions: where the flags have the LuwuCatcher that a protected call belongs to
+#define LUA_CALLINFO_CATCHERSHIFT 8
+
+// Luwu try expressions: the functions that catch every error. The traceback of an error raised again names the one that
+// caught it.
+enum LuwuCatcher
+{
+    LUWU_CATCHER_NONE,
+    LUWU_CATCHER_PCALL,
+    LUWU_CATCHER_XPCALL,
+    LUWU_CATCHER_RESUME,
+    LUWU_CATCHER_RESCUE,
+    LUWU_CATCHER__COUNT,
+};
+
+// Luwu try expressions: what the `Err` that luaD_savedeath made has
+enum LuwuDeathTrace
+{
+    LUWU_DEATHTRACE_NONE,
+    // the first raise of the error, which is in the coroutine
+    LUWU_DEATHTRACE_FIRST,
+    // an earlier raise, then the coroutine's frames
+    LUWU_DEATHTRACE_AGAIN,
+};
+
+inline LuwuCatcher luaE_catcher(const CallInfo* ci)
+{
+    return LuwuCatcher((ci->flags >> LUA_CALLINFO_CATCHERSHIFT) & 7);
+}
+
+// Marks the running C function as `catcher`, before its protected call
+inline void luaE_setcatcher(CallInfo* ci, LuwuCatcher catcher)
+{
+    ci->flags |= unsigned(catcher) << LUA_CALLINFO_CATCHERSHIFT;
+}
 
 #define curr_func(L) (clvalue(L->ci->func))
 #define ci_func(ci) (clvalue((ci)->func))
@@ -502,6 +535,9 @@ struct lua_State
 
     void* userdata;
     lua_ThreadStateChangeCb statechangecb; // when lua_resume finishes, this cb will be called if defined
+
+    uint8_t deathtrace;  // Luwu try expressions: a LuwuDeathTrace
+    uint8_t recordblame; // Luwu try expressions: the LuwuErrorBlame of the last error record that became a string in this thread
 };
 // clang-format on
 

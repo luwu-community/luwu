@@ -144,7 +144,7 @@ static int db_rescue(lua_State* L)
 {
     luaL_checkany(L, 1);
 
-    L->ci->flags |= LUA_CALLINFO_RESCUE;
+    luaE_setcatcher(L->ci, LUWU_CATCHER_RESCUE);
     return luaL_pcallyieldable(L, lua_gettop(L) - 1, LUA_MULTRET, 0);
 }
 

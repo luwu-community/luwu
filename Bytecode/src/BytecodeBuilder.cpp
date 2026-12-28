@@ -2141,9 +2141,9 @@ void BytecodeBuilder::validateInstructions() const
             break;
 
         case LOP_WRAPRESULT:
-            // the register after A holds the `Err` object: ERR reads it and RERAISE writes it
+            // every form but OK uses the register after A
             LUAU_ASSERT(LUAU_INSN_B(insn) <= LBC_WRAPRESULT_RERAISE);
-            VREG(LUAU_INSN_A(insn) + (LUAU_INSN_B(insn) == LBC_WRAPRESULT_ERR || LUAU_INSN_B(insn) == LBC_WRAPRESULT_RERAISE ? 1 : 0));
+            VREG(LUAU_INSN_A(insn) + (LUAU_INSN_B(insn) == LBC_WRAPRESULT_OK ? 0 : 1));
             break;
 
         case LOP_RESULTGET:
