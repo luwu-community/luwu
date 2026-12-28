@@ -13,6 +13,15 @@
 #include <string>
 #include <vector>
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 LUAU_FASTFLAG(LuauIntegerType2)
 
 struct Completion
@@ -447,5 +456,115 @@ TEST_CASE_FIXTURE(ReplFixture, "InteractiveStackReserve2")
 
     getCompletionSet("a");
 }
+
+#ifndef _WIN32
+
+struct TerminalStep
+{
+    // Text to wait for, after the text the previous step waited for.
+    std::string shown;
+    // Keys typed once it is shown.
+    std::string keys;
+};
+
+// Runs the REPL in a child process on a pseudo-terminal, follows `steps`, closes the terminal, and returns the child's
+// wait status. SIGALRM kills a child that keeps running without its terminal.
+static int runUntilTerminalCloses(void (*sighupAction)(int), const std::vector<TerminalStep>& steps)
+{
+    constexpr unsigned kMaxSeconds = 5;
+
+    int terminal = posix_openpt(O_RDWR | O_NOCTTY);
+    REQUIRE(terminal >= 0);
+    REQUIRE(grantpt(terminal) == 0);
+    REQUIRE(unlockpt(terminal) == 0);
+    const char* name = ptsname(terminal);
+    REQUIRE(name);
+    int input = open(name, O_RDWR | O_NOCTTY);
+    REQUIRE(input >= 0);
+
+    pid_t child = fork();
+    REQUIRE(child >= 0);
+
+    if (child == 0)
+    {
+        alarm(kMaxSeconds);
+        close(terminal);
+
+        // Closing a terminal sends SIGHUP to the session it controls.
+        setsid();
+        ioctl(input, TIOCSCTTY, 0);
+
+        for (int fd : {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO})
+            dup2(input, fd);
+        close(input);
+
+        signal(SIGHUP, sighupAction);
+        setenv("TERM", "xterm", 1);
+        // No history file can be read or written under this path.
+        setenv("HOME", "/dev/null", 1);
+
+        char program[] = "luwu";
+        char* argv[] = {program, nullptr};
+        _exit(replMain(1, argv));
+    }
+
+    close(input);
+
+    std::string output;
+    size_t completedSteps = 0;
+    for (const TerminalStep& step : steps)
+    {
+        char chunk[256];
+        ssize_t count = 0;
+        while (output.find(step.shown) == std::string::npos && (count = read(terminal, chunk, sizeof(chunk))) > 0)
+            output.append(chunk, size_t(count));
+
+        size_t found = output.find(step.shown);
+        if (found == std::string::npos)
+            break;
+        output.erase(0, found + step.shown.size());
+
+        if (write(terminal, step.keys.data(), step.keys.size()) != ssize_t(step.keys.size()))
+            break;
+        completedSteps++;
+    }
+
+    close(terminal);
+
+    int status = 0;
+    pid_t waited = waitpid(child, &status, 0);
+
+    CHECK(completedSteps == steps.size());
+    REQUIRE(waited == child);
+    return status;
+}
+
+TEST_CASE("repl_exits_on_sighup")
+{
+    int status = runUntilTerminalCloses(SIG_DFL, {{"> ", ""}});
+
+    REQUIRE(WIFSIGNALED(status));
+    CHECK(WTERMSIG(status) == SIGHUP);
+}
+
+TEST_CASE("repl_exits_at_end_of_input_when_sighup_is_ignored")
+{
+    int status = runUntilTerminalCloses(SIG_IGN, {{"> ", ""}});
+
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
+}
+
+TEST_CASE("repl_exits_at_end_of_input_during_history_search")
+{
+    // The search only waits for a key when the history has an entry. The REPL writes a line break once it accepts a line.
+    const std::string ctrlR = "\x12";
+    int status = runUntilTerminalCloses(SIG_IGN, {{"> ", "local x = 1\r"}, {"\n", ""}, {"> ", ctrlR}, {"history search", ""}});
+
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
+}
+
+#endif
 
 TEST_SUITE_END();

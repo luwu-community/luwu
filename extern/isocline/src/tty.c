@@ -41,6 +41,7 @@ struct tty_s {
   bool      is_utf8;                // is the input stream in utf-8 mode?
   bool      has_term_resize_event;  // are resize events generated?
   bool      term_resize_event;      // did a term resize happen?
+  bool      input_closed;           // did a read hit end of file or an error? (the terminal is gone)
   alloc_t*  mem;                    // memory allocator
   code_t    pushbuf[TTY_PUSH_MAX];  // push back buffer for full key codes  
   ssize_t   push_count;               
@@ -223,7 +224,11 @@ static code_t modify_code( code_t code ) {
 ic_private code_t tty_read(tty_t* tty)
 {
   code_t code;
-  if (!tty_read_timeout(tty, -1, &code)) return KEY_NONE;
+  if (!tty_read_timeout(tty, -1, &code)) {
+    // Luwu: stop once the input is closed. isocline returns KEY_NONE here. The editor inserts that as a character
+    // and reads again, forever, and its memory grows each time.
+    return (tty->input_closed ? KEY_EVENT_STOP : KEY_NONE);
+  }
   return code;
 }
 
@@ -447,6 +452,9 @@ static bool tty_readc_blocking(tty_t* tty, uint8_t* c) {
   ssize_t nread = read(tty->fd_in, (char*)c, 1);
   if (nread < 0 && errno == EINTR) {
     // can happen on SIGWINCH signal for terminal resize
+  }
+  else if (nread <= 0) {
+    tty->input_closed = true;
   }
   return (nread == 1);
 }
