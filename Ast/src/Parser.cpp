@@ -4878,14 +4878,23 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             const char* firstParam = body->args.size > 0 ? body->args.data[0]->name.value : nullptr;
             bool takesSelf = firstParam && strcmp(firstParam, "self") == 0;
             bool takesClass = firstParam && strcmp(firstParam, "Self") == 0;
-            if (!specialName && takesSelf && placementKeyword == PlacementKeyword::Static)
+            bool isOwn = placementKeyword == PlacementKeyword::Own;
+            if (!specialName && takesSelf && (isOwn || placementKeyword == PlacementKeyword::Static))
             {
                 const AstLocal* self = body->args.data[0];
-                report(
-                    self->location,
-                    "A static function can't take 'self': write 'function %s(Self)' for a class method, or remove 'self' for a static function",
-                    name.name.value
-                );
+                if (isOwn)
+                    report(
+                        self->location,
+                        "Write 'own function %s(Self)' to take the %s, or remove 'self': objects can't call an own function",
+                        name.name.value,
+                        kind
+                    );
+                else
+                    report(
+                        self->location,
+                        "A static function can't take 'self': write 'function %s(Self)' for a class method, or remove 'self' for a static function",
+                        name.name.value
+                    );
 
                 Location parameter(self->location, self->annotation ? self->annotation->location : self->location);
                 if (body->args.size > 1)
@@ -4911,10 +4920,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (inheritPattern)
             {
                 bool objects = placement.isPlacedOn(PlacementWord::Objects);
-                bool classes = placement.isPlacedOn(PlacementWord::Classes);
                 std::string text = classInheritPatternText(*inheritPattern);
 
-                if (!specialName && takesSelf && classes && !objects)
+                if (!specialName && takesSelf && placement.isValueOnly())
                 {
                     Location self = body->args.data[0]->location;
                     report(
@@ -4937,32 +4945,28 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 }
             }
 
-            // Luwu Traits (rfcs/classes/traits.md): a class value's own metamethod takes the class as `Self`, and a trait value's
-            // is passed the trait. A trait's other placements give it to every value they name. Only the names the registry
-            // allows can be one (ClassMemberName::onValues).
+            // Luwu Traits (rfcs/classes/traits.md): a metamethod is passed the operand it's found on. Objects pass themselves as
+            // `self` (`__lt(self, other)`). Class and trait values pass themselves as `Self` (`static function __lt(Self, other)`),
+            // when the registry allows the name on them (ClassMemberName::onValues).
             bool metamethod = special && special->kind == ClassMemberNameKind::Metamethod && !scopedOrQualified;
-            bool placedOnValue = placement == kStaticPlacement || placement == kOwnPlacement;
-            bool valueForm = metamethod && (takesClass || placedOnValue);
-            bool valueMetamethod = valueForm && special->onValues;
-            // every metamethod but `__call` can be a value's, which reports above (callOnValue)
-            if (valueMetamethod && isTrait && placement == kOwnPlacement && (takesSelf || takesClass))
+            bool onObjects = placementLocation ? placement.isPlacedOn(PlacementWord::Objects) : !takesClass;
+            bool valueMetamethod = metamethod && special->onValues && !onObjects;
+            bool namesValue = placement.isOnValue() || !placementLocation;
+            if (valueMetamethod && namesValue && !takesClass && body->argLocation)
             {
+                const char* value = isTrait && placement == PlacementWord::Own ? "trait" : "class";
                 report(
-                    body->args.data[0]->location,
-                    "Rename '%s': an 'own' metamethod is passed the trait, not %s",
-                    firstParam,
-                    takesSelf ? "an object" : "a class"
+                    name.location,
+                    "A %s value's '%s' takes the %s as 'Self': name its first parameter 'Self'",
+                    value,
+                    name.name.value,
+                    value
                 );
-            }
-            else if (valueMetamethod && !isTrait && !takesClass)
-            {
-                report(name.location, "A class value's '%s' takes the class as 'Self': write 'function %s(Self)'", name.name.value, name.name.value);
+                if (firstParam)
+                    addEditToReported(name.location, body->args.data[0]->location, "Self");
             }
 
-            // Luwu Traits (rfcs/classes/traits.md): objects pass themselves first to their metamethods, `__lt(self, other)`.
-            // A placement without `objects` gives a metamethod to values only, which take any name. A function still being
-            // typed has no `end` yet, and its parameters may be half written.
-            bool onObjects = placementLocation ? placement.isPlacedOn(PlacementWord::Objects) : !takesClass;
+            // The parameters of a function without its `end` may still be half written.
             if (metamethod && onObjects && !takesSelf && body->body->hasEnd)
             {
                 Location at = firstParam ? body->args.data[0]->location : name.location;
@@ -5079,12 +5083,21 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 placementKeyword == PlacementKeyword::Shared,
             };
 
+            // Luwu Traits (rfcs/classes/traits.md): a metamethod of objects may be next to one of class or trait values with the
+            // same name (yieldsToValueMetamethod)
+            if (isTrait && metamethod && !placementLocation && takesSelf)
+                claim.placement = PlacementWord::Objects;
+
+            // Luwu Traits (rfcs/classes/traits.md): the declaring value's metamethod can sit next to the objects' one of the same
+            // name. Implementing classes copy a trait's from a member slot, which needs the name too.
+            bool ownMetamethod = valueMetamethod && functionPlacement.isPlacedOn(PlacementWord::Own);
+            bool copiedMetamethod = isTrait && functionPlacement.isPlacedOn(PlacementWord::Classes);
+
             bool claimed = false;
             if (qualifiedTrait)
                 claimed = claimQualifiedName(qualifiedName, name.location);
-            // Luwu Traits (rfcs/classes/traits.md): the value's own metamethod can sit next to the objects' one of the same name
-            else if (valueMetamethod)
-                claimed = claimQualifiedName(std::string("Self.") + name.name.value, name.location);
+            else if (ownMetamethod)
+                claimed = claimQualifiedName(std::string("Self.") + name.name.value, name.location) && (!copiedMetamethod || claimMemberName(name, claim));
             // a parameter's field is read through objects, so only a function the class value alone reads may share its name
             else if (primaryConstructorParams.contains(name.name) && !functionPlacement.isValueOnly())
                 report(name.location, "Duplicate %s member '%s'", kind, name.name.value);
@@ -5111,6 +5124,31 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 );
             }
         }
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): a metamethod without a placement is its objects', and also read by name on the trait's
+    // value. Next to the values' metamethod of the same name, only objects read it.
+    auto yieldsToValueMetamethod = [&](const AstClassMethod& method)
+    {
+        const ClassMemberName* special = findClassMemberName(method.functionName.value);
+        bool objectsMetamethod = special && special->kind == ClassMemberNameKind::Metamethod && hasSelfParameter(*method.function);
+        if (!objectsMetamethod || method.placementLocation || method.scopedLocation || method.qualifiedTrait)
+            return false;
+
+        const ClaimedName* names = claimedMemberNames.find(method.functionName);
+        return names && names->onValue;
+    };
+
+    AstArray<AstClassMember> members = copy(declarations);
+    for (size_t i = 0; i < members.size; ++i)
+    {
+        const AstClassMethod* method = members.data[i].get_if<AstClassMethod>();
+        if (!isTrait || !method || !yieldsToValueMetamethod(*method))
+            continue;
+
+        AstClassMethod onObjects = *method;
+        onObjects.placement = PlacementWord::Objects;
+        members.data[i] = AstClassMember(onObjects);
     }
 
     // Luwu Classes (rfcs/classes): access specifiers are all-or-nothing within a class.
@@ -5211,7 +5249,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         report(nameLocal->location, "Cannot declare %s '%s' inside another statement or expression", kind, nameLocal->name.value);
 
     AstStatClass* cls = allocator.alloc<AstStatClass>(
-        location, nameLocal, copy(declarations), exported, classKeywordLocation, generics, genericPacks, primaryConstructor
+        location, nameLocal, members, exported, classKeywordLocation, generics, genericPacks, primaryConstructor
     );
     cls->hasEnd = hasEnd;
     cls->inheritPatterns = copy(inheritPatternsWritten.data(), inheritPatternsWritten.size());

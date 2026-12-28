@@ -205,9 +205,16 @@ struct ConstraintGenerator final : TraitConstraints
     DenseHashMap<AstExpr*, Inference> inferredExprCache{nullptr};
 
     DenseHashMap<AstLocal*, std::unique_ptr<ClassDeclRecord>> classDeclRecords{nullptr};
-    // Luwu Traits (rfcs/classes/traits.md): a trait's class methods only the traits needing it get (`inherit(traits)` without
-    // `classes`), whose `Self` is `trait<Trait>` (TraitInfo::implementorTrait)
-    DenseHashSet<AstExprFunction*> forTraitsOnlyFunctions{nullptr};
+    // Luwu Traits (rfcs/classes/traits.md): the functions of traits whose `Self` isn't the value of an implementing class
+    struct TraitValueFunctions
+    {
+        // Only the traits needing the declaring one get these (`inherit(traits)` without `classes`). `Self` is `trait<Trait>`
+        // (TraitInfo::implementorTrait).
+        DenseHashSet<AstExprFunction*> forTraitsOnly{nullptr};
+        // `own` functions. `Self` is the value of the declaring trait.
+        DenseHashSet<AstExprFunction*> own{nullptr};
+    };
+    TraitValueFunctions traitValueFunctions;
 
     DcrLogger* logger;
 

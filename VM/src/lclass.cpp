@@ -2192,6 +2192,21 @@ static uint32_t luaR_traitmemberoffset(const LuauClass* trait, TString* name, bo
     return uint32_t(nvalue(offset));
 }
 
+// Luwu Traits (rfcs/classes/traits.md): whether the member at `off` is a metamethod that class or trait values use as theirs
+static bool luaR_isvaluemetamethodat(const LuauClass* c, uint32_t off)
+{
+    return (c->memberflags[off] & LBC_CLASSMEMBER_VALUEMETAMETHOD) != 0;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): whether the member at `off` is a metamethod that only objects use as theirs
+static bool luaR_isobjectsmetamethodat(const LuauClass* c, uint32_t off)
+{
+    TString* name = c->offsettomember[off];
+    const Luau::ClassMemberName* special = name && luaR_hasreservedprefix(name) ? Luau::findClassMemberName(getstr(name)) : NULL;
+    bool metamethod = special && special->kind == Luau::ClassMemberNameKind::Metamethod;
+    return metamethod && !luaR_isvaluemetamethodat(c, off) && luaR_placement(c->memberflags[off]).isPlacedOn(PlacementWord::Objects);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): the member of `classdef` named `name` that the member at `off` of `trait` meets,
 // to override or clash with, or nil. A static member and a member only objects read of the same name don't meet.
 static const TValue* luaR_counterpart(const LuauClass* classdef, TString* name, const LuauClass* trait, uint32_t off)
@@ -2204,7 +2219,8 @@ static const TValue* luaR_counterpart(const LuauClass* classdef, TString* name, 
     uint32_t found = uint32_t(nvalue(offset));
     bool apart = false;
     if (isstatic)
-        apart = luaR_isobjectsonlyat(classdef, found);
+        // the class value reads a metamethod of objects by name, but doesn't use it as an operator
+        apart = luaR_isobjectsonlyat(classdef, found) || (luaR_isvaluemetamethodat(trait, off) && !luaR_isvaluemetamethodat(classdef, found));
     else
         apart = luaR_isobjectsonlyat(trait, off) && luaR_isstaticat(classdef, found);
 
@@ -2270,6 +2286,10 @@ static bool luaR_sameplacement(const LuauClass* a, uint32_t aoff, const LuauClas
     bool bobject = boff < b->numberofinstancemembers;
     if (aobject || bobject)
         return aobject == bobject;
+
+    // whether a trait's or class's value reads it by name depends on whether the value has a metamethod of that name
+    if (luaR_isobjectsmetamethodat(a, aoff) && luaR_isobjectsmetamethodat(b, boff))
+        return true;
 
     return luaR_classsideplacement(a, aoff) == luaR_classsideplacement(b, boff);
 }
@@ -3238,6 +3258,16 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
             if (!provided)
                 continue;
 
+            // A static metamethod in the class body overrides the one from the trait. The class stores it in the metatable of
+            // the class value instead of a member slot.
+            bool ownvaluemetamethod = luaR_isstaticat(trait, off) && luaR_isvaluemetamethodat(trait, off) && !ttisnil(luaH_getstr(classdef->metatable, name));
+            if (ownvaluemetamethod)
+            {
+                if (flags & LBC_CLASSMEMBER_FINAL)
+                    luaR_finalmembererror(L, name, trait);
+                continue;
+            }
+
             // The class's own member overrides the trait's: the trait's copy of a function isn't added, and a field
             // keeps the class's slot, where the class's value is written after the trait's (INITTRAITS runs first)
             const TValue* own = luaR_counterpart(classdef, name, trait, off);
@@ -3470,6 +3500,11 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
         newnames[newninst + news] = classdef->offsettomember[ownninst + s];
         newflags[newninst + news] = classdef->memberflags[ownninst + s];
         setobj(L, &newstaticmembers[news], &classdef->staticmembers[s]);
+
+        // Next to a value metamethod from a trait, only objects read the class's own metamethod of that name
+        TString* name = classdef->offsettomember[ownninst + s];
+        if (name && luaR_isobjectsmetamethodat(classdef, ownninst + s) && !ttisnil(luaH_getstr(added[1], name)))
+            newflags[newninst + news] &= ~uint32_t(LBC_CLASSMEMBER_ONVALUE);
     }
 
     if (newdefaults)

@@ -1618,6 +1618,9 @@ void ConstraintGenerator::prototypeClass(
                 },
                 [&](const AstClassMethod& method)
                 {
+                    if (classDecl->isTrait && !method.expectLocation && method.placement == PlacementWord::Own)
+                        traitValueFunctions.own.insert(method.function);
+
                     // Luwu Traits (rfcs/classes/traits.md): the value's own metamethod is in the class value's metatable
                     if (isValueMetamethod(method, classDecl->isTrait))
                     {
@@ -1645,7 +1648,7 @@ void ConstraintGenerator::prototypeClass(
 
                     const bool copiedToTraits = classDecl->isTrait && !scoped && !method.expectLocation && method.placement.isPlacedOn(PlacementWord::Traits);
                     if (copiedToTraits && !method.placement.isPlacedOn(PlacementWord::Classes))
-                        forTraitsOnlyFunctions.insert(method.function);
+                        traitValueFunctions.forTraitsOnly.insert(method.function);
 
                     auto prop = Property::readonly(propertyType);
                     prop.location = method.nameLocation;
@@ -6415,15 +6418,17 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
     }
 
 
-    // Luwu Traits (rfcs/classes/traits.md): a class method's `Self` (`function f(Self)`) is the class value: the class's own,
-    // or in a trait, that of any class implementing it
+    // Luwu Traits (rfcs/classes/traits.md): `Self` in a class method (`function f(Self)`) is the value of the declaring class. In
+    // a trait it's the value of any class implementing the trait, except where TraitValueFunctions says otherwise.
     std::optional<TypeId> classMethodSelf;
     if (FFlag::LuwuTraits && enclosingClass && hasClassParameter(*fn))
     {
         const ExternType* objectType = get<ExternType>(follow(enclosingClass->ty));
-        bool forTraitsOnly = forTraitsOnlyFunctions.contains(fn);
+        bool forTraitsOnly = traitValueFunctions.forTraitsOnly.contains(fn);
         if (objectType && objectType->traitInfo && forTraitsOnly)
             classMethodSelf = objectType->traitInfo->implementorTrait;
+        else if (traitValueFunctions.own.contains(fn))
+            classMethodSelf = declaringValueOf(enclosingClass->ty);
         else
             classMethodSelf = classValueOfObjectType(builtinTypes, enclosingClass->ty);
     }

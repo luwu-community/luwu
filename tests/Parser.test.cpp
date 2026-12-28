@@ -6086,7 +6086,7 @@ TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
             static function __tostring(Self) return "Dog" end
         end
         trait Json
-            own function __tostring(trait) return "Json" end
+            own function __tostring(Self) return "Json" end
             function __tostring(self) return "json" end
         end
     )");
@@ -6113,20 +6113,76 @@ TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
     matchParseError(
         "class C function __call(Self) end end", "'__call' can't take 'Self': calling a class value constructs an object; write '__init' instead"
     );
-    matchParseError("trait T own function __lt(self, other) end end", "Rename 'self': an 'own' metamethod is passed the trait, not an object");
-    // objects pass themselves first, so their metamethods take `self`; values' metamethods take any name
+    matchParseError("trait T own function __lt(self, other) end end", "A trait value's '__lt' takes the trait as 'Self': name its first parameter 'Self'");
+    // objects pass themselves as `self`, and class and trait values as `Self`
     matchParseError("class C function __lt(cls) end end", "'__lt' takes the object first: name its first parameter 'self'");
     matchParseError("trait T inherit(objects) function __concat(a, b) end end", "'__concat' takes the object first: name its first parameter 'self'");
     matchParseError("class C function __len() end end", "'__len' takes the object first: name its first parameter 'self'");
-    CHECK_EQ(parse("trait T inherit(classes) function __len(cls) return 0 end end")->body.size, 1);
-    matchParseError("trait T own function __lt(Self, other) end end", "Rename 'Self': an 'own' metamethod is passed the trait, not a class");
+    CHECK_EQ(parse("trait T inherit(classes) function __len(Self) return 0 end end")->body.size, 1);
+    CHECK_EQ(parse("trait T own function __lt(Self, other) end end")->body.size, 1);
+    matchParseError(
+        "trait T inherit(classes) function __len(cls) end end", "A class value's '__len' takes the class as 'Self': name its first parameter 'Self'"
+    );
+    matchParseError("trait T static function __lt(a, b) end end", "A class value's '__lt' takes the class as 'Self': name its first parameter 'Self'");
+    matchParseError("trait T own function __len() end end", "A trait value's '__len' takes the trait as 'Self': name its first parameter 'Self'");
     matchParseError(
         "class C function __tostring(Self) end static function __tostring(Self) end end", "Duplicate class member 'Self.__tostring'"
     );
 }
 
-// Luwu Traits (rfcs/classes/traits.md): a trait's metamethod goes to every value its placement names, whatever its first
-// parameter is called, and without a placement it's its objects'
+// Luwu Traits (rfcs/classes/traits.md): an `own` function with a `self` parameter is an error because objects can't call it
+TEST_CASE_FIXTURE(Fixture, "own_function_cannot_take_self")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    matchParseError(
+        "class C own function f(self) end end", "Write 'own function f(Self)' to take the class, or remove 'self': objects can't call an own function"
+    );
+    matchParseError(
+        "trait T own function f(self) end end", "Write 'own function f(Self)' to take the trait, or remove 'self': objects can't call an own function"
+    );
+    matchParseError(
+        "trait T inherit(own) function f(self) end end",
+        "'inherit(own)' can't take 'self': objects can't call it. Write 'function f(Self)' for a class method, or add 'objects'"
+    );
+    CHECK_EQ(parse("trait T own function f(Self) end own function g() end end")->body.size, 1);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a trait can give class values and objects each a metamethod of one name. Only objects
+// read theirs by name then.
+TEST_CASE_FIXTURE(Fixture, "trait_value_and_object_metamethods_share_a_name")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    for (const char* placement : {"static", "inherit(classes)"})
+    {
+        std::string valueForm = std::string(placement) + " function __lt(Self, other) end ";
+        std::string objectForm = "function __lt(self, other) end ";
+        for (const std::string& body : {valueForm + objectForm, objectForm + valueForm})
+        {
+            AstStatBlock* block = parse("trait T " + body + "end");
+            REQUIRE(block);
+            AstStatClass* trait = block->body.data[0]->as<AstStatClass>();
+            REQUIRE(trait);
+            REQUIRE(trait->members.size == 2);
+            for (const AstClassMember& member : trait->members)
+            {
+                const AstClassMethod* method = member.get_if<AstClassMethod>();
+                REQUIRE(method);
+                CHECK_EQ(method->placement.isObjectsOnly(), hasSelfParameter(*method->function));
+            }
+        }
+    }
+
+    matchParseError(
+        "trait T static function __lt(Self, b) end shared function __lt(self, b) end end",
+        "Duplicate trait member '__lt': 'T.__lt' would read both members. Write 'inherit(objects)' in place of 'shared' to put the shared one on "
+        "objects only"
+    );
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a placement gives a trait's metamethod to every value it names. Without one, objects
+// get it.
 TEST_CASE_FIXTURE(Fixture, "trait_metamethods_follow_their_placement")
 {
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
@@ -6134,9 +6190,9 @@ TEST_CASE_FIXTURE(Fixture, "trait_metamethods_follow_their_placement")
     AstStatBlock* block = parse(R"(
         trait Ord
             function __lt(self, other) return true end
-            static function __le(a, b) return true end
-            own function __tostring(trait) return "Ord" end
-            inherit(classes) function __len(cls) return 0 end
+            static function __le(Self, b) return true end
+            own function __tostring(Self) return "Ord" end
+            inherit(classes) function __len(Self) return 0 end
             shared function __unm(self) return self end
             inherit(objects) function __concat(self, other) return "" end
             function __add(Self, other) return Self end
@@ -6453,7 +6509,7 @@ class Registry
     function __eq(Self, other) return true end
 end
 trait Things
-    own function __len(trait) return 1 end
+    own function __len(Self) return 1 end
 end
     )");
     CHECK(ok.errors.empty());
@@ -6529,7 +6585,7 @@ TEST_CASE_FIXTURE(Fixture, "member_modifier_exclusions")
     matchParseError("class C(n: number) shared n = 1 end", "'n' is a parameter, so it's a field of each object and can't be 'shared'");
 
     // the VM finds metamethods and constructors where they always are
-    matchParseError("class C static function __tostring(self) end end", "A class value's '__tostring' takes the class as 'Self': write 'function __tostring(Self)'");
+    matchParseError("class C static function __tostring(self) end end", "A class value's '__tostring' takes the class as 'Self': name its first parameter 'Self'");
     matchParseError("class C shared function __init(self) end end", "'__init' can't be 'shared': Luwu always looks it up in the same place");
     CHECK_EQ(parse("trait T own function __create() end end")->body.size, 1);
 }
@@ -6637,7 +6693,6 @@ TEST_CASE_FIXTURE(Fixture, "inherit_pattern_errors")
         "trait T inherit(objects) function f(Self) end end",
         "Remove 'objects': an object calling a class method would be passed as 'Self' in place of the class"
     );
-    CHECK_EQ(parse("trait T inherit(own) function f(self) end end")->body.size, 1);
 
     // `inherit(...)` mistaken for inheritance or a parameter list, joined wrongly, or written without its parentheses
     const std::string placementWords = " one or more placement words 'own', 'classes', 'objects' or 'traits' separated by '&'";

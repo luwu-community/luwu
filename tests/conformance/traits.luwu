@@ -2272,8 +2272,8 @@ class ValueBroken
 end
 
 trait ValueLabels
-    own function __tostring(trait)
-        return `trait {class.name(trait)}`
+    own function __tostring(Self)
+        return `trait {class.name(Self)}`
     end
 end
 

@@ -2044,7 +2044,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "declared_trait_keeps_no_types_of_its_definit
         trait type Codec
             inherit(traits) function encode(Self, value: unknown): string
             inherit(classes) function decode(text: string): unknown
-            inherit(classes) function __len(cls: unknown): number
+            inherit(classes) function __len(Self): number
         end
     )");
 
@@ -2084,7 +2084,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "exported_trait_keeps_no_types_of_its_module"
     fileResolver.source["game/A"] = R"(
         export trait Codec
             inherit(classes) function decode(x: { a: number }): { a: number } return x end
-            inherit(classes) function __add(a: unknown, b: { a: number }): { a: number } return b end
+            inherit(classes) function __add(Self, b: { a: number }): { a: number } return b end
             inherit(traits) function encode(Self, x: { a: number }): { a: number } return x end
         end
         export trait Boxed<T>
@@ -6534,7 +6534,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "class_and_trait_values_use_their_metamethods
             end
         end
         trait Things
-            own function __len(trait): number
+            own function __len(Self): number
                 return 2
             end
         end
@@ -6569,10 +6569,10 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "trait_metamethods_follow_their_placement")
             function __lt(self, other: Ranked): boolean
                 return self.rank < other.rank
             end
-            static function __le(a, b): boolean
+            static function __le(Self, b): boolean
                 return true
             end
-            inherit(classes) function __len(cls: unknown): number
+            inherit(classes) function __len(Self): number
                 return 1
             end
         end
@@ -8001,6 +8001,25 @@ TEST_CASE_FIXTURE(ClassesFixture, "expected_member_is_a_field_or_a_function")
     LUAU_REQUIRE_NO_ERRORS(met);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): `Self` in a trait's `own` function is the trait's value
+TEST_CASE_FIXTURE(ClassesFixture, "own_function_takes_the_trait_as_Self")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Named
+            own count = 1
+            own function total(Self): number return Self.count end
+            own function __len(Self): number return Self.count end
+            own function isNamed(Self): boolean return Self == Named end
+        end
+        local total: number = Named:total()
+        local length: number = #Named
+        local same: boolean = Named:isNamed()
+    )");
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): who may provide an expected member is about that member only
 TEST_CASE_FIXTURE(ClassesFixture, "expect_target_applies_to_one_member_of_its_name")
 {
@@ -8128,7 +8147,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "value_metamethods_are_typed")
         end
 
         trait Json
-            own function __tostring(trait)
+            own function __tostring(Self)
                 return "json"
             end
         end
