@@ -773,4 +773,105 @@ TEST_CASE_FIXTURE(AssemblyBuilderA64Fixture, "Nop")
     ));
 }
 
+TEST_CASE_FIXTURE(AssemblyBuilderA64Fixture, "FarDataReferences")
+{
+    // Note: offset is based on the distance from code to data
+    // This can cause an 8 byte increase between constants to appear as an extra page offset increase
+    struct TestCase
+    {
+        uint32_t padding;
+        std::vector<uint32_t> instructions;
+    } cases[] = {
+        // adr x0, #0xfffffffffff00010
+        // adr x1, #0xfffffffffff00008
+        {(1 << 20) - 24, {0x10800080, 0x10800021}},
+
+        // adr x0, #0xfffffffffff00004
+        // adrp x1, #0xfffffffffff00000 ; -256 pages
+        // add x1, x1, #4080
+        {(1 << 20) - 12, {0x10800020, 0x90fff801, 0x913fc021}},
+
+        // adrp x0, #0xfffffffffff00000 ; -256 pages
+        // add x0, x0, #4088
+        // adrp x1, #0xffffffffffeff000 ; -257 pages
+        // add x1, x1, #4080
+        {(1 << 20) - 8, {0x90fff800, 0x913fe000, 0xf0fff7e1, 0x913fc021}},
+
+        // adrp x0, #0xffffffffffeff000 ; -257 pages
+        // add x0, x0, #4088
+        // adrp x1, #0xffffffffffeff000 ; -257 pages
+        // add x1, x1, #4080
+        {(1 << 20) + 4, {0xf0fff7e0, 0x913fe000, 0xf0fff7e1, 0x913fc021}},
+    };
+
+    for (const TestCase& test : cases)
+    {
+        AssemblyBuilderA64 build(/* logger= */ nullptr, /* features= */ 0);
+
+        build.nop(test.padding);
+
+        build.adr(x0, 0.1);
+        build.adr(x1, 0.3);
+        CHECK(build.finalize());
+
+        REQUIRE(build.code.size() == test.padding / 4 + test.instructions.size());
+
+        for (size_t i = 0; i < test.instructions.size(); ++i)
+            CHECK(build.code[test.padding / 4 + i] == test.instructions[i]);
+    }
+}
+
+TEST_CASE_FIXTURE(AssemblyBuilderA64Fixture, "FarDataReferenceAtTheEndOfTheCodeBuffer")
+{
+    AssemblyBuilderA64 build(/* logger= */ nullptr, /* features= */ 0);
+
+    // The code buffer starts at 1024 instructions and doubles. The adrp takes its last slot and the add only fits after it grows
+    const uint32_t padding = (1 << 19) - 1;
+    build.nop(padding * 4);
+
+    build.adr(x0, 0.1);
+    CHECK(build.finalize());
+
+    REQUIRE(build.code.size() == padding + 2);
+    CHECK(build.code[padding] == 0x90fff000);     // adrp x0, -512 pages
+    CHECK(build.code[padding + 1] == 0x913fe000); // add x0, x0, #4088
+}
+
+TEST_CASE_FIXTURE(AssemblyBuilderA64Fixture, "FarConditionalBranches")
+{
+    struct TestCase
+    {
+        uint32_t distance;
+        void (*branch)(AssemblyBuilderA64& build, Label& label);
+        uint32_t inverted;
+        uint32_t jump;
+    } cases[] = {
+        // b.ne +2; b -262145
+        {1 << 18, [](AssemblyBuilderA64& build, Label& label) { build.b(ConditionA64::Equal, label); }, 0x54000041, 0x17fbffff},
+        // cbnz x1, +2; b -262145
+        {1 << 18, [](AssemblyBuilderA64& build, Label& label) { build.cbz(x1, label); }, 0xb5000041, 0x17fbffff},
+        // cbz w1, +2; b -262145
+        {1 << 18, [](AssemblyBuilderA64& build, Label& label) { build.cbnz(w1, label); }, 0x34000041, 0x17fbffff},
+        // tbnz x0, #3, +2; b -8193
+        {1 << 13, [](AssemblyBuilderA64& build, Label& label) { build.tbz(x0, 3, label); }, 0x37180040, 0x17ffdfff},
+        // tbz x0, #3, +2; b -8193
+        {1 << 13, [](AssemblyBuilderA64& build, Label& label) { build.tbnz(x0, 3, label); }, 0x36180040, 0x17ffdfff},
+    };
+
+    for (const TestCase& test : cases)
+    {
+        AssemblyBuilderA64 build(/* logger= */ nullptr, /* features= */ 0);
+
+        Label label = build.setLabel();
+        build.nop(test.distance * 4);
+
+        test.branch(build, label);
+        CHECK(build.finalize());
+
+        REQUIRE(build.code.size() == test.distance + 2);
+        CHECK(build.code[test.distance] == test.inverted);
+        CHECK(build.code[test.distance + 1] == test.jump);
+    }
+}
+
 TEST_SUITE_END();
