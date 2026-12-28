@@ -154,7 +154,10 @@ static int db_rescue(lua_State* L)
 {
     luaL_checkany(L, 1);
     if (!L->global->builtinclasses[LUWU_BUILTIN_ERR])
+    {
+        // TODO: replace with Error.InvalidState in try-expressions, once a variant can be raised before luaopen_result
         luaL_error(L, "open the result library (luaopen_result) before calling debug.rescue");
+    }
 
     luaE_setcatcher(L->ci, LUWU_CATCHER_RESCUE);
     return luaL_pcallyieldable(L, lua_gettop(L) - 1, LUA_MULTRET, 0);
