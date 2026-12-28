@@ -189,6 +189,20 @@ static l_noret raisevariant(
     luaG_raiseerror(L, kind, 0, LUWU_ERRORAT_CALLER, fields, own, count);
 }
 
+l_noret luaR_raisewithtext(
+    lua_State* L,
+    LuwuBuiltinClass kind,
+    const char* functionname,
+    const char* argument,
+    const TValue* value,
+    const char* text
+)
+{
+    TValue own[1];
+    setsvalue(L, &own[0], luaS_new(L, text));
+    raisevariant(L, kind, functionname, argument, value, NULL, own, 1);
+}
+
 // Raises `Error.OutOfRange`: `argument`'s `value` isn't from `low` to `high`, either of which may be absent (NaN).
 // `label`, when there's one, follows the value.
 static l_noret raiseoutofrange(
@@ -227,9 +241,7 @@ static l_noret raiseoutofrange(
 // "'Point' object"). The message names a container together with the type of its elements.
 static l_noret raiseinvalidtype(lua_State* L, const char* functionname, const char* argument, const TValue* value, const char* expected)
 {
-    TValue own[1];
-    setsvalue(L, &own[0], luaS_new(L, expected));
-    raisevariant(L, LUWU_BUILTIN_ERR_INVALIDTYPE, functionname, argument, value, NULL, own, 1);
+    luaR_raisewithtext(L, LUWU_BUILTIN_ERR_INVALIDTYPE, functionname, argument, value, expected);
 }
 
 // Raises `Error.InvalidValue` for passing `value` as `argument` when the function needs `expected` ("valid UTF-8"). The
@@ -259,9 +271,7 @@ static l_noret raiseinvalidvalue(
 // Raises `Error.InvalidState` with `detail` saying what's wrong
 static l_noret raiseinvalidstate(lua_State* L, const char* functionname, const char* detail)
 {
-    TValue own[1];
-    setsvalue(L, &own[0], luaS_new(L, detail));
-    raisevariant(L, LUWU_BUILTIN_ERR_INVALIDSTATE, functionname, NULL, NULL, NULL, own, 1);
+    luaR_raisewithtext(L, LUWU_BUILTIN_ERR_INVALIDSTATE, functionname, NULL, NULL, detail);
 }
 
 // Raises `Error.NotFound` for `value`, a key that isn't there, with `detail` after it when there's one

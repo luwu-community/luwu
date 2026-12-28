@@ -1563,6 +1563,39 @@ int lua_raise(lua_State* L)
 #endif
 }
 
+void lua_pusherror(lua_State* L, lua_ErrorVariant variant, int nargs)
+{
+    api_check(L, variant >= 0 && variant < LUA_ERROR_COUNT);
+    api_check(L, nargs >= 0);
+    api_checknelems(L, nargs);
+
+    LuauClass* classdef = luaR_errorvariantclass(L, "lua_pusherror", variant, nargs);
+    luaC_threadbarrier(L);
+    luaA_pushclass(L, classdef);
+    lua_insert(L, -(nargs + 1));
+    lua_newobject(L, -(nargs + 1));
+}
+
+void lua_seterrorcontext(lua_State* L, int idx, lua_ErrorContext field)
+{
+    api_check(L, field >= 0 && field < LUA_ERRORCONTEXT_COUNT);
+    api_checknelems(L, 1);
+
+    // This runs before anything points into the stack because a GC step can shrink it
+    luaC_checkGC(L);
+    luaR_seterrorcontext(L, "lua_seterrorcontext", index2addr(L, idx), LuwuContextField(field), L->top - 1);
+    L->top--;
+}
+
+void lua_seterrorblame(lua_State* L, int idx, lua_ErrorBlame blame)
+{
+    api_check(L, blame >= 0 && blame < LUA_BLAME_COUNT);
+
+    const TValue* error = index2addr(L, idx);
+    if (!luaR_seterrorblame(L, error, LuwuErrorBlame(blame)))
+        luaR_raisewithtext(L, LUWU_BUILTIN_ERR_INVALIDTYPE, "lua_seterrorblame", "idx", error, "object that implements Error");
+}
+
 int lua_next(lua_State* L, int idx)
 {
     api_checknelems(L, 1);

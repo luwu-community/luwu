@@ -697,6 +697,41 @@ LUAI_FUNC l_noret luaR_raisevariant(
     int nargs
 );
 
+// Luwu structured runtime errors: raises error variant `kind` at the code that called the running C function. The context
+// names the function `functionname` and the argument `argument`, and holds `value`. The last two can be NULL. `text` is the
+// variant's first position that the context doesn't have.
+LUAI_FUNC l_noret luaR_raisewithtext(
+    lua_State* L,
+    LuwuBuiltinClass kind,
+    const char* functionname,
+    const char* argument,
+    const TValue* value,
+    const char* text
+);
+
+// Luwu structured runtime errors: the class that lua_pusherror builds an object of. Raises an error that names
+// `functionname` when the result library isn't open or the variant's constructor takes fewer than `nargs` values.
+LUAI_FUNC LuauClass* luaR_errorvariantclass(
+    lua_State* L,
+    const char* functionname,
+    lua_ErrorVariant variant,
+    int nargs
+);
+
+// Luwu structured runtime errors: sets `field` in the context of `error` to `value`, and the position of the variant that
+// holds the same value. Raises an error that names `functionname` when `error` isn't a variant or `field` can't be `value`.
+// Doesn't run the collector.
+LUAI_FUNC void luaR_seterrorcontext(
+    lua_State* L,
+    const char* functionname,
+    const TValue* error,
+    LuwuContextField field,
+    const TValue* value
+);
+
+// Luwu structured runtime errors: sets the blame of `error`. Returns false when its class doesn't implement `Error`.
+LUAI_FUNC bool luaR_seterrorblame(lua_State* L, const TValue* error, LuwuErrorBlame blame);
+
 /**
  * Luwu Classes (rfcs/classes): whether `fn` is a method whose prologue checks that `self` is an object of its class.
  * An operator written without `self` (`function __sub(lhs, rhs)`) doesn't check. Neither does a C function.
