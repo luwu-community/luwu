@@ -44,6 +44,7 @@ LUAU_FASTFLAGVARIABLE(LuwuAttributesEverywhere)
 // Luwu Declare Statements (rfcs/declare-statements.md): `declare` in ordinary source, where upstream only accepts it
 // in definition files. Still in progress.
 LUAU_FASTFLAGVARIABLE(LuwuDeclareStatements)
+LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAGVARIABLE(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAGVARIABLE(LuauCstAttr)
 LUAU_FASTFLAGVARIABLE(LuwuDefaultArguments)
@@ -164,6 +165,13 @@ const char* const kExportDeclareClassTypeError = "Remove 'declare' to export the
 const char* const kExportDeclareTraitTypeError = "Remove 'declare' to export the type alone: write 'export trait type %s'";
 const char* const kDeclareExportOrderError = "'export' goes before 'declare': write 'export declare'";
 const char* const kOpenClassError = "Remove 'open' here: 'open class' is an upstream Luau feature for inheritance, not a Luwu feature";
+
+// Luwu Destructuring (rfcs/destructuring.md): destructuring always declares new locals, never assigns existing ones.
+const char* const kDestructuringNeedsKeywordError = "Destructuring declares new locals; start it with 'local' or 'const'";
+const LuwuFeature kDestructuringFeature{"destructuring", /* plural= */ false, "LuwuDestructuring"};
+const LuwuFeature kDotTableFeature{"'.{...}' table constructors", /* plural= */ true, "LuwuDestructuring"};
+const char* const kDotTableMissingBraceError = "Expected '{' after '.': '.{x, y}' builds a table from the locals 'x' and 'y'";
+const char* const kDotTableFieldError = "Fields in '.{...}' are names or 'key = value'; use '{...}' for list items and '[key]' fields";
 
 // Luwu Classes (rfcs/classes): class members may not be named after the keywords that appear in the
 // class header or in front of a member. This keeps those positions unambiguous, and leaves room to give
@@ -736,6 +744,10 @@ static bool shouldParseTypePack(Lexer& lexer)
 // Luwu: the most `end`s a file with errors is parsed again without (see Parser::parse)
 constexpr size_t kMaxExtraEndRetries = 3;
 
+// Luwu Destructuring (rfcs/destructuring.md): the longest code the error for a `.{ * }` quotes
+constexpr size_t kGlobSubjectLimit = 60;
+constexpr size_t kGlobDeclarationLimit = 120;
+
 // Luwu: one parse of `buffer`, with `extraEnd` skipped as an extra `end` when set. The `end`s that may be extra are
 // written to `extraEndSuspects`.
 ParseResult Parser::parseOnce(
@@ -754,6 +766,8 @@ ParseResult Parser::parseOnce(
     try
     {
         AstStatBlock* root = p.parseChunk();
+        if (!p.globs.empty())
+            p.useCamelCaseInGlobs(root);
         size_t lines = p.lexer.current().location.end.line + (bufferSize > 0 && buffer[bufferSize - 1] != '\n');
 
         if (extraEndSuspects)
@@ -884,6 +898,7 @@ Parser::Parser(const char* buffer, size_t bufferSize, AstNameTable& names, Alloc
     nameNumber = names.getOrAdd("number");
     nameAny = names.getOrAdd("any");
     nameError = names.getOrAdd(kParseNameError);
+    nameDestructured = names.getOrAdd(kDestructuredLocalName);
     nameNil = names.getOrAdd("nil"); // nil is a reserved keyword
     nameClass = names.getOrAdd("class");
     nameTrait = names.getOrAdd("trait");
@@ -1134,11 +1149,15 @@ AstStatBlock* Parser::parseBlockNoScope()
         statementStart = outerStatementStart;
         recursionCounter = oldRecursionCount;
 
+        // Luwu Destructuring (rfcs/destructuring.md): a trailing `;` belongs to the last statement a
+        // destructuring declaration desugared to.
+        AstStat* last = pendingStatements.empty() ? stat : pendingStatements.back();
+
         if (lexer.current().type == ';')
         {
             nextLexeme();
-            stat->hasSemicolon = true;
-            stat->location.end = lexer.previousLocation().end;
+            last->hasSemicolon = true;
+            last->location.end = lexer.previousLocation().end;
         }
 
         body.push_back(stat);
@@ -1223,9 +1242,32 @@ AstStat* Parser::parseStat()
 
     Location start = lexer.current().location;
 
+    // Luwu Destructuring (rfcs/destructuring.md): `.{x} = t` with no `local`/`const`. Parsed as a `local` so the
+    // rest of the file still sees its names.
+    if (destructurePatternFollows())
+    {
+        reportDestructuringNeedsKeyword(start);
+        return parseDestructuring(start, start, /* isConst= */ false);
+    }
+
     // we need to disambiguate a few cases, primarily assignment (lvalue = ...) vs statements-that-are calls
     size_t errorsBeforeExpr = parseErrors.size();
     AstExpr* expr = parsePrimaryExpr(/* asStatement= */ true);
+
+    // Luwu Destructuring (rfcs/destructuring.md): `name.{x} = t` with no `local`/`const`, see parsePrimaryExpr.
+    // `type .{A} = module` is a type destructuring (parseTypeDestructuring).
+    AstName leading = getIdentifier(expr);
+
+    // Luwu Destructuring (rfcs/destructuring.md): `export .{x, y} = v` is `export const .{x, y} = v`
+    if (FFlag::LuauExportValueSyntax && destructurePatternFollows() && leading == "export")
+        return parseExportValue(expr->location, expr->location.begin, AstArray<AstAttr*>({nullptr, 0}));
+
+    bool destructuringWithoutKeyword = destructurePatternFollows() && leading != "const" && leading != "type";
+    if (destructuringWithoutKeyword)
+    {
+        reportDestructuringNeedsKeyword(expr->location);
+        return parseDestructuring(start, start, /* isConst= */ false, Name(getIdentifier(expr), expr->location));
+    }
 
     if (expr->is<AstExprCall>())
     {
@@ -1608,6 +1650,186 @@ AstStat* Parser::parseContinue(const Location& start)
     return allocator.alloc<AstStatContinue>(start);
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): `body` with a loop's destructured fields (pushLoopLocals) in front of it.
+AstStatBlock* Parser::prependLoopFields(const std::vector<AstStat*>& fields, AstStatBlock* body)
+{
+    if (fields.empty())
+        return body;
+
+    std::vector<AstStat*> statements = fields;
+    statements.insert(statements.end(), body->body.begin(), body->body.end());
+
+    // The block starts at the fields, in the loop's header: its scope holds them, and the editor finds them by position
+    // (hover, go to definition), so both have to reach back to where they're written
+    Location location(fields.front()->location.begin, body->location.end);
+    return allocator.alloc<AstStatBlock>(location, copy(statements.data(), statements.size()), body->hasEnd);
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): `.{` or `name.{` where a loop variable goes. In Luwu code with
+// destructuring on, also `.` or `name.` with no `{` yet, while the pattern is being typed: a loop variable can't be
+// followed by `.` otherwise.
+bool Parser::loopPatternFollows()
+{
+    if (destructurePatternFollows() || dotTableMissingBraceFollows())
+        return true;
+
+    bool namedPattern = lexer.current().type == Lexeme::Name && lexer.lookahead().type == '.' && !nextLineStartsUnpatternedStatement();
+    Lexeme::Type afterDot = lexer.lookaheadSecond().type;
+    return namedPattern && (afterDot == '{' || afterDot == '(' || afterDot == '[' || destructuringAvailable());
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): a loop binding written as a pattern, `[name].{fields}` or `[name].(elements)`. Appends
+// the pattern to `patterns` and returns the binding for the loop variable: the name, or a hidden one for `.{...}`.
+Parser::Binding Parser::parseLoopPattern(std::vector<std::optional<DestructureTarget>>& patterns)
+{
+    Location start = lexer.current().location;
+    DestructureTarget target;
+
+    if (lexer.current().type == Lexeme::Name)
+        target.name = parseName("variable name");
+
+    parseDestructurePattern(target);
+
+    Position colonPosition = Position::missing();
+    if (lexer.current().type == ':')
+    {
+        colonPosition = lexer.current().location.begin;
+        nextLexeme();
+        target.annotation = parseType();
+    }
+
+    checkLuwuFeature(Location(start, lexer.previousLocation()), kDestructuringFeature, FFlag::LuwuDestructuring);
+
+    Name name = target.name ? *target.name : Name(nameDestructured, target.patternLocation.value_or(start));
+    Binding binding(name, target.annotation, colonPosition);
+    patterns.push_back(std::move(target));
+    return binding;
+}
+
+// The bindings after a `for` loop's first one, where any can be a pattern. Like parseBindingList otherwise.
+void Parser::parseLoopBindings(
+    TempVector<Binding>& names,
+    std::vector<std::optional<DestructureTarget>>& patterns,
+    AstArray<Position>* commaPositions,
+    Position* initialCommaPosition
+)
+{
+    TempVector<Position> localCommaPositions(scratchPosition);
+
+    if (commaPositions && initialCommaPosition)
+        localCommaPositions.push_back(*initialCommaPosition);
+
+    while (true)
+    {
+        if (loopPatternFollows())
+        {
+            names.push_back(parseLoopPattern(patterns));
+        }
+        else
+        {
+            names.push_back(parseBinding());
+            patterns.push_back(std::nullopt);
+        }
+
+        if (lexer.current().type != ',')
+            break;
+        if (commaPositions)
+            localCommaPositions.push_back(lexer.current().location.begin);
+        nextLexeme();
+    }
+
+    if (commaPositions)
+        *commaPositions = copy(localCommaPositions);
+}
+
+// Declares a `for ... in` loop's variables, after its values are parsed. A pattern's loop variable is its name, or a
+// hidden local that code can't name; the pattern's fields go to `fields` as the `local`s the loop body starts with,
+// and every pattern (null for a plain name) to `destructure`, which stays empty when there are none.
+AstArray<AstLocal*> Parser::pushLoopLocals(
+    const Location& header,
+    const TempVector<AstExpr*>& values,
+    const TempVector<Binding>& names,
+    const std::vector<std::optional<DestructureTarget>>& patterns,
+    std::vector<AstStat*>& fields,
+    AstArray<AstDestructurePattern*>& destructure
+)
+{
+    LUAU_ASSERT(names.size() == patterns.size());
+
+    TempVector<AstLocal*> vars(scratchLocal);
+    bool anyPattern = false;
+
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        if (patterns[i] && !patterns[i]->name)
+        {
+            // as in desugarDestructuring: the hidden local never enters the scope
+            vars.push_back(allocator.alloc<AstLocal>(
+                nameDestructured,
+                names[i].name.location,
+                /* shadow= */ nullptr,
+                functionStack.size() - 1,
+                functionStack.back().loopDepth,
+                names[i].annotation
+            ));
+        }
+        else
+        {
+            vars.push_back(pushLocal(names[i]));
+        }
+
+        anyPattern |= patterns[i].has_value();
+    }
+
+    AstArray<AstLocal*> result = copy(vars);
+
+    if (!anyPattern)
+        return result;
+
+    std::vector<AstDestructurePattern*> sources;
+    size_t globsBefore = globs.size();
+
+    // Fields are pushed after every loop variable, so a field can shadow a loop variable but not the other way around
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        if (!patterns[i])
+        {
+            sources.push_back(nullptr);
+            continue;
+        }
+
+        size_t first = fields.size();
+        sources.push_back(allocator.alloc<AstDestructurePattern>(desugarDestructureFields(*patterns[i], result.data[i], false, fields)));
+
+        for (size_t j = first; j < fields.size(); ++j)
+        {
+            AstStatLocal* field = fields[j]->as<AstStatLocal>();
+            LUAU_ASSERT(field);
+            field->destructuredFromLoop = true;
+            field->luwuOnly = true;
+        }
+    }
+
+    if (globs.size() > globsBefore)
+    {
+        for (const AstDestructurePattern* pattern : sources)
+        {
+            if (!pattern)
+                continue;
+            GlobSource source;
+            source.inLoop = true;
+            source.prefix = "item";
+            bool hasTable = writesTable(Location(values.front()->location, values.back()->location));
+            if (values.size() == 1 && !hasTable)
+                source.loopValue = quotableSource(values[0]->location, kGlobSubjectLimit);
+            describeGlobs(*pattern, source, hasTable ? std::nullopt : std::optional<Location>(header));
+        }
+    }
+
+    destructure = copy(sources.data(), sources.size());
+    return result;
+}
+
 // for binding `=' exp `,' exp [`,' exp] do block end |
 // for bindinglist in explist do block end |
 AstStat* Parser::parseFor()
@@ -1641,10 +1863,19 @@ AstStat* Parser::parseFor()
         return false;
     };
 
-    Binding varname = parseBinding();
+    // Luwu Destructuring (rfcs/destructuring.md): `for _, p.{x, y} in ps`
+    size_t errorsBeforeBindings = parseErrors.size();
+    std::vector<std::optional<DestructureTarget>> patterns;
+    bool firstIsPattern = loopPatternFollows();
+    Binding varname = firstIsPattern ? parseLoopPattern(patterns) : parseBinding();
+    if (!firstIsPattern)
+        patterns.push_back(std::nullopt);
 
     if (lexer.current().type == '=')
     {
+        if (firstIsPattern)
+            report(varname.name.location, "A numeric 'for' loop's variable is a number; only 'for ... in' bindings can be destructured");
+
         Position equalsPosition = lexer.current().location.begin;
         nextLexeme();
 
@@ -1706,26 +1937,37 @@ AstStat* Parser::parseFor()
             {
                 Position initialCommaPosition = lexer.current().location.begin;
                 nextLexeme();
-                parseBindingList(names, false, false, &varsCommaPosition, &initialCommaPosition);
+                parseLoopBindings(names, patterns, &varsCommaPosition, &initialCommaPosition);
             }
             else
             {
                 nextLexeme();
 
-                parseBindingList(names);
+                parseLoopBindings(names, patterns, nullptr, nullptr);
             }
         }
 
         Location inLocation = lexer.current().location;
-        bool hasIn = expectHeaderPart(Lexeme::ReservedIn, "for loop");
-        bool stopped = headerStopped();
-
         TempVector<AstExpr*> values(scratchExpr);
         TempVector<Position> valuesCommaPositions(scratchPosition);
-        if (stopped)
-            values.push_back(missingValue());
+        bool hasIn = false;
+
+        // Luwu Destructuring (rfcs/destructuring.md): a pattern still being typed (`for _, .{`) already reported what's
+        // wrong with it, so a missing `in` and values aren't reported on top
+        bool patternInProgress = parseErrors.size() > errorsBeforeBindings && lexer.current().type != Lexeme::ReservedIn;
+        if (patternInProgress)
+        {
+            Position at = lexer.previousLocation().end;
+            values.push_back(allocator.alloc<AstExprError>(Location(at, at), copy<AstExpr*>({}), unsigned(parseErrors.size() - 1)));
+        }
         else
-            parseExprList(values, options.storeCstData ? &valuesCommaPositions : nullptr);
+        {
+            hasIn = expectHeaderPart(Lexeme::ReservedIn, "for loop");
+            if (headerStopped())
+                values.push_back(missingValue());
+            else
+                parseExprList(values, options.storeCstData ? &valuesCommaPositions : nullptr);
+        }
 
         Lexeme matchDo = lexer.current();
         bool hasDo = expectHeaderPart(Lexeme::ReservedDo, "for loop");
@@ -1735,10 +1977,9 @@ AstStat* Parser::parseFor()
 
         functionStack.back().loopDepth++;
 
-        TempVector<AstLocal*> vars(scratchLocal);
-
-        for (size_t i = 0; i < names.size(); ++i)
-            vars.push_back(pushLocal(names[i]));
+        std::vector<AstStat*> fields;
+        AstArray<AstDestructurePattern*> destructure{nullptr, 0};
+        AstArray<AstLocal*> vars = pushLoopLocals(Location(start, matchDo.location), values, names, patterns, fields, destructure);
 
         AstStatBlock* body = parseBlock();
 
@@ -1751,9 +1992,14 @@ AstStat* Parser::parseFor()
         bool hasEnd = expectMatchEndAndConsume(Lexeme::ReservedEnd, matchEnd);
         body->hasEnd = hasEnd;
 
+        // Destructured fields are read at the start of every iteration
+        AstStatBlock* loopBody = prependLoopFields(fields, body);
+
         AstStatForIn* node = allocator.alloc<AstStatForIn>(
-            Location(start, end), copy(vars), copy(values), body, hasIn, inLocation, hasDo, matchDo.location, start
+            Location(start, end), vars, copy(values), loopBody, hasIn, inLocation, hasDo, matchDo.location, start
         );
+        node->destructure = destructure;
+        node->luwuOnly = destructure.size != 0;
         if (options.storeCstData)
         {
             cstNodeMap[node] = allocator.alloc<CstStatForIn>(extractAnnotationColonPositions(names), varsCommaPosition, copy(valuesCommaPositions));
@@ -1827,9 +2073,11 @@ bool Parser::isExprLValue(AstExpr* expr)
     // called.
     AstExprIndexName* index = expr->as<AstExprIndexName>();
     AstExprGlobal* global = expr->as<AstExprGlobal>();
+    // Luwu Destructuring (rfcs/destructuring.md): a position (`x.1`) can only be read
+    bool readsPosition = expr->is<AstExprIndexExpr>() && expr->as<AstExprIndexExpr>()->positional;
     return (expr->is<AstExprLocal>() && !expr->as<AstExprLocal>()->local->isConst) ||
            (global && !global->writtenAsSelf && !(FFlag::LuwuClasses && getMatchingClass(expr) != nullptr)) ||
-           expr->is<AstExprIndexExpr>() || (index && (!index->qualifiedTrait || index->op == '.'));
+           (expr->is<AstExprIndexExpr>() && !readsPosition) || (index && (!index->qualifiedTrait || index->op == '.'));
 }
 
 // function funcname funcbody
@@ -2694,6 +2942,14 @@ AstStat* Parser::parseLocal(
     {
         // The attributes were parsed before we knew this was a plain binding rather than a local
         // function, so this is where they get checked against the position they landed on.
+        if (destructuringFollows())
+        {
+            if (attributes.size != 0)
+                report(attributes.data[0]->location, "Attributes can't be applied to a destructuring declaration");
+
+            return parseDestructuring(start, start, isConst);
+        }
+
         if (attributes.size != 0)
         {
             if (!FFlag::LuwuAttributesEverywhere)
@@ -2775,6 +3031,974 @@ AstStat* Parser::parseLocal(
     }
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): `.{` or `name.{` right after `local`/`const`. Neither `name.` nor
+// `{` can start anything else there, so both are parsed as a (malformed) destructuring for a useful error. So is a `.`
+// with no `{` yet, while the pattern is being typed.
+bool Parser::destructuringFollows()
+{
+    if (lexer.current().type == '{')
+        return true;
+
+    if (lexer.current().type == '.')
+        return destructurePatternFollows() || dotTableMissingBraceFollows();
+
+    return lexer.current().type == Lexeme::Name && lexer.lookahead().type == '.' && !nextLineStartsUnpatternedStatement();
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): `name.` on the next line, which starts a statement of its own (`local`
+// above `total.x = 1`), not a pattern. A `.{` after the name is still a pattern however it's indented.
+bool Parser::nextLineStartsUnpatternedStatement()
+{
+    Lexeme::Type afterDot = lexer.lookaheadSecond().type;
+    return afterDot != '{' && afterDot != '(' && afterDot != '[' && nextLineStartsStatement(cantFollowBindingName);
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): `.{`, `.(` or `.[`, which start a pattern where a binding goes
+bool Parser::destructurePatternFollows()
+{
+    return dotTableFollows() || positionalPatternFollows() || arrayPatternFollows();
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): `.(`, a positional pattern where a binding goes
+bool Parser::positionalPatternFollows()
+{
+    return lexer.current().type == '.' && lexer.lookahead().type == '(';
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): `.[`, an array pattern where a binding goes
+bool Parser::arrayPatternFollows()
+{
+    return lexer.current().type == '.' && lexer.lookahead().type == '[';
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): `.{`, which starts a pattern where a binding goes and a `.{x}` table
+// (parseDotTableConstructor) where an expression goes.
+bool Parser::dotTableFollows()
+{
+    return lexer.current().type == '.' && lexer.lookahead().type == '{';
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): a `.` where an expression goes, with no `{` after it yet. Only in Luwu
+// code with destructuring on; anywhere else it's the stray `.` it always was.
+bool Parser::dotTableMissingBraceFollows()
+{
+    return destructuringAvailable() && lexer.current().type == '.' && lexer.lookahead().type != '{';
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): whether this code can use destructuring, so that a `.` with no `{` after
+// it can be read as a pattern or table still being typed
+bool Parser::destructuringAvailable()
+{
+    return FFlag::LuwuDestructuring && options.language == Language::Luwu;
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): whether the `.{...}` at the current token is followed by `=`, `:` or `,`,
+// i.e. `name.{x} = t` is a declaration missing its keyword rather than the call `name.{x}`. Only a statement that starts
+// with `name.{` asks, and it scans a copy of the lexer, so the parser itself never backtracks.
+bool Parser::destructuringAssignmentFollows()
+{
+    Lexer scan = lexer;
+    scan.next(); // .
+
+    int depth = 0;
+    for (Lexeme::Type type = scan.current().type; type != Lexeme::Eof; type = scan.next().type)
+    {
+        if (type == '{')
+            depth++;
+        else if (type == '}')
+            depth--;
+
+        if (depth == 0)
+            break;
+    }
+
+    Lexeme::Type after = scan.next().type;
+    return after == '=' || after == ':' || after == ',';
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): the declaration desugars to one `local`/`const` per binding, in
+// source order. The value goes to the named local, or to a hidden one, and each field is read from there:
+//
+//   const fs.{readfile as rf, path} = require("@std/fs")
+//
+//   const fs = require("@std/fs")
+//   const rf = fs.readfile
+//   const path = fs.path
+//
+// The first statement is returned; the rest are left in pendingStatements for parseBlockNoScope.
+AstStat* Parser::parseDestructuring(const Location& start, const Location& keywordLocation, bool isConst, std::optional<Name> name)
+{
+    size_t errorsBeforePattern = parseErrors.size();
+    DestructureTarget target;
+    target.name = name;
+    if (!target.name && lexer.current().type == Lexeme::Name)
+        target.name = parseName("variable name");
+
+    // JavaScript's `local {x, y} = t`
+    if (lexer.current().type == '{')
+    {
+        Location brace = lexer.current().location;
+        report(brace, "Destructuring needs a '.' before '{': 'local .{x, y} = t'");
+        addEditToReported(brace, Location(brace.begin, brace.begin), ".");
+    }
+
+    parseDestructurePattern(target);
+
+    if (lexer.current().type == ':')
+    {
+        nextLexeme();
+        target.annotation = parseType();
+    }
+
+    Location equalsLocation = lexer.current().location;
+    AstExpr* value = nullptr;
+
+    // A pattern still being typed already reported what's wrong with it; the missing value isn't reported on top
+    bool patternReportedError = parseErrors.size() > errorsBeforePattern;
+
+    if (lexer.current().type == '=')
+    {
+        nextLexeme();
+        value = parseExpr();
+    }
+    else if (patternReportedError)
+    {
+        value = allocator.alloc<AstExprError>(Location(lexer.previousLocation().end, 0), copy<AstExpr*>({}), unsigned(parseErrors.size() - 1));
+    }
+    else
+    {
+        value = reportExprError(lexer.current().location, {}, "Expected '=' and a value after the destructuring pattern");
+    }
+
+    if (lexer.current().type == ',')
+    {
+        Location extra = lexer.current().location;
+        TempVector<AstExpr*> rest(scratchExpr);
+        nextLexeme();
+        parseExprList(rest);
+        report(Location(extra, lexer.previousLocation()), "A destructuring declaration takes exactly one value");
+    }
+
+    Location location(start, value->location);
+
+    checkLuwuFeature(location, kDestructuringFeature, FFlag::LuwuDestructuring);
+
+    std::vector<AstStat*> statements;
+    size_t globsBefore = globs.size();
+    AstDestructurePattern pattern = desugarDestructuring(target, value, location, equalsLocation, isConst, statements);
+
+    if (globs.size() > globsBefore)
+    {
+        GlobSource source;
+        bool hasTable = writesTable(value->location);
+        if (!hasTable)
+            source.subject = subjectSource(value, /* readFurther= */ pattern.fields.size != 0);
+        source.prefix = prefixFromValue(value);
+        describeGlobs(pattern, source, hasTable ? std::nullopt : std::optional<Location>(location));
+    }
+
+    AstStatLocal* first = statements.front()->as<AstStatLocal>();
+    LUAU_ASSERT(first);
+    first->keywordLocation = keywordLocation;
+    first->destructure = allocator.alloc<AstDestructurePattern>(pattern);
+
+    // Upstream's destructuring RFC (luau-lang/rfcs#260) is still open, so none of this is Luau syntax yet.
+    for (AstStat* statement : statements)
+    {
+        statement->luwuOnly = true;
+
+        if (statement != first)
+            statement->as<AstStatLocal>()->destructuredFrom = first;
+    }
+
+    pendingStatements.insert(pendingStatements.end(), statements.begin() + 1, statements.end());
+
+    return first;
+}
+
+static bool isClosingBracket(Lexeme::Type type)
+{
+    return type == '}' || type == ')' || type == ']';
+}
+
+// Parses `.{ fieldlist }` into `target`, starting at the `.` (or at the `{`, when the caller already reported
+// the missing `.`). A malformed field gets one error that names the form that works, and parsing resumes at the
+// next field so the rest of the pattern still binds.
+void Parser::parseDestructurePattern(DestructureTarget& target)
+{
+    unsigned int oldRecursionCount = recursionCounter;
+    incrementRecursionCounter("destructuring");
+
+    Location begin = lexer.current().location;
+    if (lexer.current().type == '.')
+        nextLexeme();
+
+    if (lexer.current().type == '(' || lexer.current().type == '[')
+    {
+        parseDestructureElements(target);
+        target.patternLocation = Location(begin, *target.patternLocation);
+        recursionCounter = oldRecursionCount;
+        return;
+    }
+
+    Lexeme open = lexer.current();
+
+    // `name.` with no `{` yet: the fields aren't parsed from the code after it, which is usually the next line
+    if (!consumeExpected(Lexeme::Type('{'), "destructuring"))
+    {
+        target.patternLocation = Location(begin, lexer.previousLocation());
+        target.closed = false;
+        recursionCounter = oldRecursionCount;
+        return;
+    }
+
+    if (lexer.current().type == '}')
+        report(Location(begin, lexer.current().location), "A destructuring pattern needs at least one field");
+
+    while (lexer.current().type != '}' && lexer.current().type != Lexeme::Eof)
+    {
+        bool startsField = lexer.current().type == Lexeme::Name || lexer.current().type == '[' || lexer.current().type == Lexeme::Number;
+        bool startsGlob = lexer.current().type == '*' && FFlag::LuwuDestructuring;
+        if (startsGlob)
+        {
+            Location star = lexer.current().location;
+            nextLexeme();
+
+            if (target.starLocation)
+                report(star, "A pattern can have only one '*'");
+            else
+                target.starLocation = star;
+        }
+        else if (!startsField)
+        {
+            reportDestructureKeyError();
+            skipDestructureField();
+        }
+        else
+        {
+            target.fields.push_back(parseDestructureField());
+        }
+
+        if (lexer.current().type == ',')
+        {
+            nextLexeme();
+            continue;
+        }
+
+        // A `)` or `]` here closes something outside the pattern, which skipping a field never moves past
+        if (lexer.current().type == '}' || lexer.current().type == Lexeme::Eof || isClosingBracket(lexer.current().type))
+            break;
+
+        // Two fields with no comma between them: report it and carry on with the next field
+        if (lexer.current().type == Lexeme::Name)
+        {
+            report(lexer.current().location, "Expected ',' between destructured fields, got '%s'", lexer.current().name);
+            continue;
+        }
+
+        report(lexer.current().location, "Expected ',' or '}' after a destructured field, got %s", lexer.current().toString().c_str());
+        skipDestructureField();
+
+        if (lexer.current().type == ',')
+            nextLexeme();
+    }
+
+    target.patternLocation = Location(begin, lexer.current().location);
+    target.closed = expectMatchAndConsume('}', open);
+
+    recursionCounter = oldRecursionCount;
+}
+
+// `( elementlist )` of a positional pattern or `[ elementlist ]` of an array pattern, after its `.`. Each element is a
+// binding of its own, read by position or by index.
+void Parser::parseDestructureElements(DestructureTarget& target)
+{
+    Lexeme open = lexer.current();
+    nextLexeme(); // ( or [
+
+    bool array = open.type == '[';
+    Lexeme::Type close = array ? Lexeme::Type(']') : Lexeme::Type(')');
+    const char* kind = array ? "array" : "positional";
+    const char* example = array ? "'local t.[x] = ...'" : "'local t.(x) = ...'";
+    target.positional = !array;
+    target.array = array;
+
+    if (lexer.current().type == close)
+        report(Location(open.location, lexer.current().location), "A%s %s pattern needs at least one element", array ? "n" : "", kind);
+
+    while (lexer.current().type != close && lexer.current().type != Lexeme::Eof)
+    {
+        bool startsElement = lexer.current().type == Lexeme::Name || lexer.current().type == '.';
+        bool startsGlob = lexer.current().type == '*' && FFlag::LuwuDestructuring;
+        if (startsGlob)
+        {
+            Location star = lexer.current().location;
+            nextLexeme();
+
+            if (target.starLocation)
+                report(star, "A pattern can have only one '*'");
+            else
+                target.starLocation = star;
+        }
+        else if (startsElement)
+        {
+            // The error of a `*` can't say which values it stands for when others come after it
+            bool followsStar = target.starLocation && target.starLocation->end <= lexer.current().location.begin;
+            if (followsStar)
+                report(*target.starLocation, "Move '*' to the end of the pattern: it stands for the values after the ones you name");
+
+            DestructureField element{Name(AstName(), lexer.current().location), std::nullopt, {}};
+            parseDestructureTarget(element.target);
+            target.fields.push_back(std::move(element));
+        }
+        else if (lexer.current().type == Lexeme::Dot3)
+        {
+            report(lexer.current().location, "Destructuring has no rest pattern; bind the value with a name to keep the rest: %s", example);
+            skipDestructureField();
+        }
+        else
+        {
+            report(lexer.current().location, "Expected a name or a pattern in the %s pattern, got %s", kind, lexer.current().toString().c_str());
+            skipDestructureField();
+        }
+
+        if (lexer.current().type == ',')
+        {
+            nextLexeme();
+            continue;
+        }
+
+        // A closer that isn't this pattern's closes something outside it, which skipping an element never moves past
+        if (lexer.current().type == Lexeme::Eof || isClosingBracket(lexer.current().type))
+            break;
+
+        if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "as")
+        {
+            // `.(a as b)`: an element is a binding already and has nothing to rename
+            Location as = lexer.current().location;
+            skipDestructureField();
+            Location renaming(as, lexer.previousLocation());
+            report(
+                renaming,
+                "Remove 'as': %s elements take the name written in their place, and 'as' only renames fields of '.{...}'",
+                kind
+            );
+            addEditToReported(renaming, renaming, "");
+        }
+        else if (lexer.current().type == '=')
+        {
+            Location equals = lexer.current().location;
+            skipDestructureField();
+            report(
+                Location(equals, lexer.previousLocation()),
+                "Destructured elements can't have default values: a missing element is nil, or whatever the value's '__index' gives"
+            );
+        }
+        else
+        {
+            report(
+                lexer.current().location,
+                "Expected ',' or '%c' after a%s %s element, got %s",
+                char(close),
+                array ? "n" : "",
+                kind,
+                lexer.current().toString().c_str()
+            );
+            skipDestructureField();
+        }
+
+        if (lexer.current().type == ',')
+            nextLexeme();
+    }
+
+    target.patternLocation = Location(open.location, lexer.current().location);
+    target.closed = expectMatchAndConsume(char(close), open);
+}
+
+// target ::= Name [pattern] [`:' Type] | pattern [`:' Type]
+void Parser::parseDestructureTarget(DestructureTarget& target)
+{
+    if (lexer.current().type == Lexeme::Name)
+        target.name = parseName("variable name");
+
+    if (lexer.current().type == '.')
+        parseDestructurePattern(target);
+
+    if (lexer.current().type == ':')
+    {
+        nextLexeme();
+        target.annotation = parseType();
+    }
+}
+
+// field ::= Name [`.' `{' fieldlist `}'] | Name `as' target | `[' exp `]' `as' target | Number `as' target
+Parser::DestructureField Parser::parseDestructureField()
+{
+    if (lexer.current().type == '[' || lexer.current().type == Lexeme::Number)
+        return parseDestructureKeyField();
+
+    DestructureField field{parseName("field name"), std::nullopt, {}};
+    const char* key = field.key.name.value;
+
+    if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "as")
+    {
+        field.asLocation = lexer.current().location;
+        nextLexeme();
+
+        if (lexer.current().type == Lexeme::Name)
+        {
+            field.target.name = parseName("variable name");
+        }
+        else if (lexer.current().type != '.')
+        {
+            report(lexer.current().location, "Expected a name or '.{' after 'as', got %s", lexer.current().toString().c_str());
+            // Bind the field under its own name so the rest of the declaration still parses, placed in the gap after
+            // `as` where the name will be written, so tools see a cursor there as being on a binding name
+            field.target.name = Name(field.key.name, Location(field.asLocation->end, lexer.current().location.begin));
+        }
+    }
+    else
+    {
+        field.target.name = field.key;
+    }
+
+    if (lexer.current().type == '.' && lexer.lookahead().type == Lexeme::Name)
+    {
+        // `key.inner`: a path, which a pattern doesn't have
+        const char* inner = lexer.lookahead().name;
+        Location path(field.key.location, lexer.lookahead().location);
+        report(
+            path,
+            "To take '%s' out of '%s', write '%s.{%s}' to bind both, or '%s as .{%s}' to bind only '%s'",
+            inner,
+            key,
+            key,
+            inner,
+            key,
+            inner,
+            inner
+        );
+
+        bool renamed = field.asLocation && field.target.name;
+        bool wholePath = lexer.lookaheadSecond().type != '.' && sourceAt(field.key.location) == key;
+        if (wholePath && !renamed)
+        {
+            addEditToReported(path, path, format("%s.{%s}", key, inner));
+            addEditToReported(path, path, format("%s as .{%s}", key, inner));
+        }
+        skipDestructureField();
+
+        // `key as .inner` reaches here with nothing to bind the field to
+        if (!field.target.name)
+            field.target.name = field.key;
+
+        return field;
+    }
+
+    if (lexer.current().type == '.')
+        parseDestructurePattern(field.target);
+
+    if (lexer.current().type == ':')
+    {
+        nextLexeme();
+        field.target.annotation = parseType();
+
+        // `key: T as name`: the annotation types what `as` binds, so it goes after it
+        bool asAfterAnnotation = !field.asLocation && lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "as";
+        if (asAfterAnnotation)
+        {
+            Location as = lexer.current().location;
+            nextLexeme();
+            std::optional<Name> renamed = parseNameOpt("variable name");
+            Location renaming(as, lexer.previousLocation());
+            report(
+                renaming,
+                "An annotation goes after the name it types: '%s as %s: T'",
+                key,
+                renamed ? renamed->name.value : "name"
+            );
+            if (renamed)
+            {
+                field.target.name = renamed;
+
+                // everything between the field and its new name is the annotation
+                Location annotation(field.key.location.end, field.target.annotation->location.end);
+                std::string reordered = format(" as %s", renamed->name.value) + sourceAt(annotation);
+                addEditToReported(renaming, Location(field.key.location.end, renamed->location.end), std::move(reordered));
+            }
+        }
+    }
+
+    if (lexer.current().type == '=')
+    {
+        // A default value, which destructuring doesn't have: parse it so it doesn't cascade into more errors
+        Location equals = lexer.current().location;
+        nextLexeme();
+        AstExpr* defaultValue = parseExpr();
+        report(
+            Location(equals, defaultValue->location),
+            "Destructured fields can't have default values: a missing field is nil, or whatever the value's '__index' gives"
+        );
+    }
+
+    return field;
+}
+
+// `[key] as target` or `position as target`, which bind under a name of their own since the key isn't one
+Parser::DestructureField Parser::parseDestructureKeyField()
+{
+    Lexeme open = lexer.current();
+    DestructureField field{Name(AstName(), open.location), std::nullopt, {}};
+    size_t errorsBeforeKey = parseErrors.size();
+
+    if (open.type == '[')
+    {
+        nextLexeme();
+        field.keyExpr = parseExpr();
+        expectMatchAndConsume(']', open);
+        field.key = Name(AstName(), Location(open.location, lexer.previousLocation()));
+    }
+    else
+    {
+        nextLexeme();
+        std::string written(open.data, open.getLength());
+        unsigned position = parsePositionNumber(open.location, written, "5");
+        field.keyExpr = allocator.alloc<AstExprConstantNumber>(open.location, double(position == 0 ? 1 : position));
+        field.keyIsPosition = true;
+    }
+
+    if (lexer.current().type != Lexeme::Name || AstName(lexer.current().name) != "as")
+    {
+        // a key still being written already reported what's wrong with it
+        if (parseErrors.size() == errorsBeforeKey)
+        {
+            const char* form = field.keyIsPosition ? "a position" : "a key in brackets";
+            const char* written = field.keyIsPosition ? "5 as name" : "[key] as name";
+            report(field.key.location, "Bind %s to a name with 'as': '%s'", form, written);
+        }
+        skipDestructureField();
+        return field;
+    }
+
+    field.asLocation = lexer.current().location;
+    nextLexeme();
+
+    if (lexer.current().type == Lexeme::Name)
+        field.target.name = parseName("variable name");
+    else if (lexer.current().type != '.')
+        report(lexer.current().location, "Expected a name or '.{' after 'as', got %s", lexer.current().toString().c_str());
+
+    if (lexer.current().type == '.')
+        parseDestructurePattern(field.target);
+
+    if (lexer.current().type == ':')
+    {
+        nextLexeme();
+        field.target.annotation = parseType();
+    }
+
+    return field;
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): the most positions `x.1` and `.{ 1 as a }` can name, which is the most
+// LOP_GETPOSITIONAL reads
+static constexpr unsigned kMaxPosition = 256;
+
+static bool isDigitChar(char c)
+{
+    return c >= '0' && c <= '9';
+}
+
+unsigned Parser::parsePositionNumber(const Location& location, const std::string& written, const char* example)
+{
+    bool digits = !written.empty() && std::all_of(written.begin(), written.end(), isDigitChar);
+    if (!digits)
+    {
+        report(location, "A position is a whole number, like '%s'", example);
+        return 0;
+    }
+    if (written == "0")
+    {
+        report(location, "Positions start at 1");
+        return 0;
+    }
+    if (written[0] == '0')
+    {
+        report(location, "Write the position without leading zeros");
+        size_t firstDigit = written.find_first_not_of('0');
+        if (firstDigit != std::string::npos && sourceAt(location) == written)
+            addEditToReported(location, location, written.substr(firstDigit));
+        return 0;
+    }
+    if (written.size() > 3 || std::stoul(written) > kMaxPosition)
+    {
+        report(location, "Positions past %u can't be written this way; read a larger one from a bundle with '[%s]'", kMaxPosition, written.c_str());
+        return 0;
+    }
+    return unsigned(std::stoul(written));
+}
+
+// Something other than a name, a key in brackets or a position where a field's key goes.
+void Parser::reportDestructureKeyError()
+{
+    const Lexeme& current = lexer.current();
+
+    bool nestedWithoutField = current.type == '{' || current.type == '.';
+    bool stringKey = current.type == Lexeme::QuotedString || current.type == Lexeme::RawString;
+
+    if (current.type == Lexeme::Dot3)
+        report(current.location, "Destructuring has no rest pattern; bind the value with a name to keep the rest: 'local t.{x} = ...'");
+    else if (nestedWithoutField)
+        report(current.location, "A nested pattern needs the field it destructures: 'field.{...}' or 'field as .{...}'");
+    else if (stringKey)
+    {
+        report(current.location, "A string key goes in brackets: '[\"key\"] as name'");
+        const Lexeme& next = lexer.lookahead();
+        if (next.type == Lexeme::Name && AstName(next.name) == "as")
+            addEditToReported(current.location, current.location, "[" + sourceAt(current.location) + "]");
+    }
+    else
+        report(current.location, "Expected a field name in the destructuring pattern, got %s", current.toString().c_str());
+}
+
+// Skips to the `,`, `}`, `)` or `]` that ends the current field or element, stepping over anything bracketed inside it.
+// It stops at a closer without consuming it, so the loops that call it end at any closer.
+void Parser::skipDestructureField()
+{
+    int depth = 0;
+
+    while (lexer.current().type != Lexeme::Eof)
+    {
+        Lexeme::Type type = lexer.current().type;
+
+        if (depth == 0 && (type == ',' || type == '}' || type == ')' || type == ']'))
+            return;
+
+        if (type == '{' || type == '(' || type == '[')
+            depth++;
+        else if (type == '}' || type == ')' || type == ']')
+            depth--;
+
+        nextLexeme();
+    }
+}
+
+AstDestructurePattern Parser::desugarDestructuring(
+    const DestructureTarget& target,
+    AstExpr* value,
+    const Location& location,
+    const Location& equalsLocation,
+    bool isConst,
+    std::vector<AstStat*>& out
+)
+{
+    AstLocal* local = nullptr;
+
+    if (target.name)
+    {
+        local = pushLocal(Binding(*target.name, target.annotation, Position{0, 0}, isConst));
+    }
+    else
+    {
+        // Code can't name the hidden local, so it never enters the scope: nothing can shadow it or be
+        // shadowed by it, and the linter has nothing to report about it.
+        local = allocator.alloc<AstLocal>(
+            nameDestructured,
+            target.patternLocation.value_or(location),
+            /* shadow= */ nullptr,
+            functionStack.size() - 1,
+            functionStack.back().loopDepth,
+            target.annotation,
+            isConst
+        );
+    }
+
+    out.push_back(allocator.alloc<AstStatLocal>(location, copy({local}), copy({value}), equalsLocation, isConst));
+
+    return desugarDestructureFields(target, local, isConst, out);
+}
+
+// The fields of `target`'s pattern, read from `local` (already declared): one `local`/`const` per binding, appended
+// to `out`. Returns the pattern's source form.
+AstDestructurePattern Parser::desugarDestructureFields(const DestructureTarget& target, AstLocal* local, bool isConst, std::vector<AstStat*>& out)
+{
+    AstDestructurePattern pattern;
+    pattern.local = local;
+    pattern.location = target.patternLocation;
+    pattern.closed = target.closed;
+    pattern.positional = target.positional;
+    pattern.array = target.array;
+
+    // Read before the fields: its error says more than one a field raises
+    if (target.starLocation)
+    {
+        Location patternLocation = target.patternLocation.value_or(*target.starLocation);
+        AstExpr* object = allocator.alloc<AstExprLocal>(patternLocation, local, local->functionDepth != functionStack.size() - 1);
+        pattern.glob =
+            allocator.alloc<AstExprGlobDestructure>(patternLocation, *target.starLocation, object, copy(encodeGlobSource(GlobSource{})));
+        globs.push_back(pattern.glob);
+
+        AstLocal* unused = allocator.alloc<AstLocal>(
+            nameDestructured,
+            patternLocation,
+            /* shadow= */ nullptr,
+            functionStack.size() - 1,
+            functionStack.back().loopDepth,
+            /* annotation= */ nullptr,
+            isConst
+        );
+        out.push_back(allocator.alloc<AstStatLocal>(
+            patternLocation, copy({unused}), copy<AstExpr*>({pattern.glob}), /* equalsSignLocation= */ std::nullopt, isConst
+        ));
+    }
+
+    TempVector<AstDestructureField> fields(scratchDestructureField);
+
+    for (size_t i = 0; i < target.fields.size(); ++i)
+    {
+        const DestructureField& field = target.fields[i];
+        Location keyLocation = field.key.location;
+        // `local` is an upvalue when a pattern tests a local of an enclosing function
+        AstExpr* object = allocator.alloc<AstExprLocal>(keyLocation, local, local->functionDepth != functionStack.size() - 1);
+        AstExpr* read = nullptr;
+
+        if (target.positional || target.array)
+        {
+            // The position or index isn't written in the source, so its location is empty
+            AstExpr* position = allocator.alloc<AstExprConstantNumber>(Location(keyLocation.end, 0), double(i + 1));
+            AstExprIndexExpr* element = allocator.alloc<AstExprIndexExpr>(keyLocation, object, position);
+            element->positional = target.positional;
+            read = element;
+        }
+        else if (field.keyExpr)
+        {
+            AstExprIndexExpr* element = allocator.alloc<AstExprIndexExpr>(keyLocation, object, field.keyExpr);
+            element->positional = field.keyIsPosition;
+            read = element;
+        }
+        else
+        {
+            read = allocator.alloc<AstExprIndexName>(keyLocation, object, field.key.name, keyLocation, keyLocation.begin, '.');
+        }
+
+        Position end = keyLocation.end;
+        if (field.target.annotation)
+            end = field.target.annotation->location.end;
+        else if (field.target.patternLocation)
+            end = field.target.patternLocation->end;
+        else if (field.target.name)
+            end = field.target.name->location.end;
+
+        AstDestructurePattern fieldTarget = desugarDestructuring(field.target, read, Location(keyLocation.begin, end), keyLocation, isConst, out);
+        fields.push_back(AstDestructureField{field.key.name, keyLocation, field.asLocation, fieldTarget, field.keyExpr, field.keyIsPosition});
+    }
+
+    pattern.fields = copy(fields);
+
+    return pattern;
+}
+
+// The code at `location`, or nothing when it's too long to quote in an error or is written over several lines
+std::string Parser::quotableSource(const Location& location, size_t limit) const
+{
+    if (location.begin.line != location.end.line)
+        return "";
+
+    std::string source = sourceAt(location);
+    bool quotable = source.size() <= limit && source.find('\0') == std::string::npos;
+    return quotable ? source : "";
+}
+
+// Whether the code at `location` writes out a table. An error that quotes one is hard to read.
+bool Parser::writesTable(const Location& location) const
+{
+    return sourceAt(location).find('{') != std::string::npos;
+}
+
+// The destructured value as written. `readFurther` puts parentheses around one that `.key` can't follow, like a table.
+std::string Parser::subjectSource(AstExpr* value, bool readFurther) const
+{
+    std::string source = quotableSource(value->location, kGlobSubjectLimit);
+    bool canBeRead = value->is<AstExprLocal>() || value->is<AstExprGlobal>() || value->is<AstExprGroup>() || value->is<AstExprCall>() ||
+                     value->is<AstExprIndexName>() || value->is<AstExprIndexExpr>();
+    if (source.empty() || !readFurther || canBeRead)
+        return source;
+    return "(" + source + ")";
+}
+
+// The name of what `value` is read from: `chimera` for `chimera`, `libs.chimera`, and `require("@pkg/chimera")`
+std::string Parser::prefixFromValue(AstExpr* value) const
+{
+    if (AstExprGroup* group = value->as<AstExprGroup>())
+        value = group->expr;
+
+    if (AstExprLocal* local = value->as<AstExprLocal>())
+        return local->local->name.value;
+    if (AstExprGlobal* global = value->as<AstExprGlobal>())
+        return global->name.value;
+    if (AstExprIndexName* index = value->as<AstExprIndexName>())
+        return index->index.value;
+
+    AstExpr* named = nullptr;
+    if (AstExprIndexExpr* index = value->as<AstExprIndexExpr>())
+        named = index->index;
+
+    AstExprCall* call = value->as<AstExprCall>();
+    AstExprGlobal* called = call ? call->func->as<AstExprGlobal>() : nullptr;
+    if (called && called->name == "require" && call->args.size == 1)
+        named = call->args.data[0];
+
+    // `require(script.Parent.chimera)`
+    if (AstExprIndexName* path = named ? named->as<AstExprIndexName>() : nullptr)
+        return path->index.value;
+
+    AstExprConstantString* text = named ? named->as<AstExprConstantString>() : nullptr;
+    if (!text)
+        return "value";
+
+    std::string path(text->value.data, text->value.size);
+    std::string segment = path.substr(path.find_last_of('/') + 1);
+    bool nameable = !segment.empty() && segment.find('\0') == std::string::npos;
+    return nameable ? segment : "value";
+}
+
+// Records what the fields written next to a `*` read and bind, so its error leaves them out
+void Parser::addWrittenFields(const AstDestructurePattern& pattern, GlobSource& source) const
+{
+    if (pattern.positional || pattern.array)
+        source.writtenElements = pattern.fields.size;
+
+    for (const AstDestructureField& field : pattern.fields)
+    {
+        source.hasFields = true;
+        AstExpr* keyExpr = field.keyIsPosition ? nullptr : field.keyExpr;
+
+        if (field.key.value)
+            source.writtenKeys.insert(field.key.value);
+        else if (AstExprConstantString* text = keyExpr ? keyExpr->as<AstExprConstantString>() : nullptr)
+            source.writtenKeys.emplace(text->value.data, text->value.size);
+        else if (AstExprConstantNumber* number = keyExpr ? keyExpr->as<AstExprConstantNumber>() : nullptr)
+            source.writtenIndices.insert(number->value);
+
+        addBoundNames(field.target, source.writtenNames);
+    }
+}
+
+void Parser::addBoundNames(const AstDestructurePattern& pattern, std::set<std::string>& names) const
+{
+    if (pattern.local->name != nameDestructured)
+        names.insert(pattern.local->name.value);
+    for (const AstDestructureField& field : pattern.fields)
+        addBoundNames(field.target, names);
+}
+
+// Fills in what the error of every `.{ * }` in `pattern` quotes. `source` describes the value `pattern` destructures.
+// `declaration` is the code the error writes again with the pattern filled in. Without one, the error writes only the pattern.
+void Parser::describeGlobs(const AstDestructurePattern& pattern, const GlobSource& source, std::optional<Location> declaration)
+{
+    GlobSource place = source;
+    if (pattern.local->name != nameDestructured)
+        place.prefix = pattern.local->name.value;
+
+    if (pattern.glob)
+    {
+        GlobSource globSource = place;
+        globSource.form = pattern.positional ? GlobForm::Positional : pattern.array ? GlobForm::Array : GlobForm::Fields;
+        addWrittenFields(pattern, globSource);
+        // Next to other fields, only the `*` is replaced
+        Location replaced = globSource.hasFields ? pattern.glob->starLocation : *pattern.location;
+        if (declaration && !quotableSource(*declaration, kGlobDeclarationLimit).empty())
+        {
+            globSource.before = sourceAt(Location(declaration->begin, replaced.begin));
+            globSource.after = sourceAt(Location(replaced.end, declaration->end));
+        }
+        pattern.glob->source = copy(encodeGlobSource(globSource));
+    }
+
+    for (size_t i = 0; i < pattern.fields.size; ++i)
+    {
+        const AstDestructureField& field = pattern.fields.data[i];
+        GlobSource inner = place;
+        std::string key;
+
+        if (field.key.value)
+        {
+            key = std::string(".") + field.key.value;
+            inner.prefix = field.key.value;
+        }
+        else if (pattern.positional || pattern.array)
+        {
+            key = format(pattern.positional ? ".%zu" : "[%zu]", i + 1);
+        }
+        else if (field.keyIsPosition)
+        {
+            key = "." + quotableSource(field.keyLocation, kGlobSubjectLimit);
+        }
+        else
+        {
+            key = quotableSource(field.keyLocation, kGlobSubjectLimit);
+        }
+
+        // A loop's items have no name to start the path with: it reads `address.city in the first item of people`
+        bool startsPath = source.inLoop && place.subject.empty();
+        if (startsPath && key[0] == '.')
+            key.erase(0, 1);
+
+        bool quotable = !key.empty() && (startsPath || !place.subject.empty()) && place.subject.size() + key.size() <= kGlobSubjectLimit;
+        inner.subject = quotable ? place.subject + key : "";
+        describeGlobs(field.target, inner, declaration);
+    }
+}
+
+// Makes the errors' made up names camelCase when most of the file's locals with several words are
+void Parser::useCamelCaseInGlobs(AstStatBlock* root)
+{
+    struct LocalStyles : AstVisitor
+    {
+        size_t camelCase = 0;
+        size_t snakeCase = 0;
+
+        void count(const AstLocal* local)
+        {
+            std::string_view name = local->name.value;
+            bool hasUpper = false;
+            for (char c : name)
+                hasUpper = hasUpper || (c >= 'A' && c <= 'Z');
+
+            bool startsLower = !name.empty() && name[0] >= 'a' && name[0] <= 'z';
+            if (local->name != kDestructuredLocalName && name.find('_', 1) != std::string_view::npos)
+                snakeCase++;
+            else if (startsLower && hasUpper)
+                camelCase++;
+        }
+
+        bool visit(AstStatLocal* node) override
+        {
+            for (const AstLocal* local : node->vars)
+                count(local);
+            return true;
+        }
+
+        bool visit(AstStatLocalFunction* node) override
+        {
+            count(node->name);
+            return true;
+        }
+    };
+
+    LocalStyles styles;
+    root->visit(&styles);
+    if (styles.camelCase <= styles.snakeCase)
+        return;
+
+    for (AstExprGlobDestructure* glob : globs)
+    {
+        GlobSource source = decodeGlobSource(glob->source.data, glob->source.size);
+        source.camelCase = true;
+        glob->source = copy(encodeGlobSource(source));
+    }
+}
+
 // return [explist]
 AstStat* Parser::parseReturn()
 {
@@ -2817,6 +4041,20 @@ AstStat* Parser::parseTypeAlias(
     // parsing a type function
     if (lexer.current().type == Lexeme::ReservedFunction)
         return parseTypeFunction(start, exported, typeKeywordPosition);
+
+    // Luwu Destructuring (rfcs/destructuring.md): `type .{A, B} = module`
+    if (dotTableFollows())
+        return parseTypeDestructuring(start, exported, typeKeywordLocation);
+
+    bool namedTypeDestructuring = lexer.current().type == Lexeme::Name && lexer.lookahead().type == '.' && lexer.lookaheadSecond().type == '{';
+    if (namedTypeDestructuring)
+    {
+        Lexeme name = lexer.current();
+        report(name.location, "A type destructuring declares only the types; drop '%s' before '.{'", name.name);
+        addEditToReported(name.location, name.location, "");
+        nextLexeme();
+        return parseTypeDestructuring(start, exported, typeKeywordLocation);
+    }
 
     // parsing a type alias
 
@@ -2861,6 +4099,166 @@ AstStat* Parser::parseTypeAlias(
             typeKeywordPosition, genericsOpenPosition, genericsCommaPositions, genericsClosePosition, equalsPosition
         );
     return node;
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): the module a type destructuring reads from, parsed as a type so a mistake
+// is one error: a required module's name, or a dotted path to a module it exports (`hub.t`), read as one name.
+// Nothing when the type isn't one.
+std::optional<Parser::Name> Parser::parseModulePath()
+{
+    AstType* value = parseType();
+    AstTypeReference* reference = value->as<AstTypeReference>();
+    if (!reference || reference->hasParameterList)
+    {
+        report(value->location, "A type destructuring reads types from a required module: 'type .{A, B} = module'");
+        return std::nullopt;
+    }
+
+    if (!reference->prefix)
+        return Name(reference->name, reference->location);
+
+    std::string path = std::string(reference->prefix->value) + "." + reference->name.value;
+    Location location = reference->location;
+
+    while (lexer.current().type == '.' && lexer.lookahead().type == Lexeme::Name)
+    {
+        nextLexeme();
+        Name field = parseName("module name");
+        path += ".";
+        path += field.name.value;
+        location = Location(location, field.location);
+    }
+
+    // No code can spell a name with a dot in it, so the path names nothing but the module
+    return Name(AstName(copy(path).data), location);
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): `type .{A, B as C} = module` desugars to one alias per field, each reading
+// the module's exported type of that name:
+//
+//   type .{FsMetadata, FileEntry as Entry} = fs
+//
+//   type FsMetadata = fs.FsMetadata
+//   type Entry = fs.FileEntry
+//
+// A generic type still has its generics: ConstraintGenerator binds the alias to the imported type function itself. The
+// first alias is returned; the rest are left in pendingStatements for parseBlockNoScope.
+//
+// The module can be a field of one, `type .{Age} = hub.t`. Its aliases read from a prefix spelled `hub.t`, which
+// ConstraintGenerator registers for every module a required module exports.
+AstStat* Parser::parseTypeDestructuring(const Location& start, bool exported, const Location& typeKeywordLocation)
+{
+    DestructureTarget target;
+    parseDestructurePattern(target);
+
+    if (target.starLocation)
+        report(*target.starLocation, "A type destructuring needs the names of the types to read: 'type .{A, B} = module'");
+
+    Name module(nameError, lexer.current().location);
+    std::optional<Location> equalsLocation;
+
+    if (lexer.current().type == '=')
+    {
+        equalsLocation = lexer.current().location;
+        nextLexeme();
+
+        if (std::optional<Name> path = parseModulePath())
+            module = *path;
+    }
+    else
+    {
+        report(lexer.current().location, "Expected '=' and a module after the destructuring pattern: 'type .{A, B} = module'");
+    }
+
+    Location location(start, lexer.previousLocation());
+
+    checkLuwuFeature(location, kDestructuringFeature, FFlag::LuwuDestructuring);
+
+    // A module path (`hub.t`) is no local's name, so it finds none
+    AstLocal* const* found = localMap.find(module.name);
+    AstLocal* moduleLocal = (found && *found) ? *found : nullptr;
+
+    std::vector<AstStatTypeAlias*> aliases;
+    TempVector<AstTypeDestructureField> fields(scratchTypeDestructureField);
+
+    for (const DestructureField& field : target.fields)
+    {
+        if (field.target.patternLocation)
+            report(*field.target.patternLocation, "A type destructuring can't nest; list the module's types directly: 'type .{A, B} = module'");
+
+        if (field.target.annotation)
+            report(field.target.annotation->location, "A destructured type takes no annotation: 'type .{A, B} = module'");
+
+        // A position (`5`), a computed key (`[k]`) or an element of `.(A)` or `.[A]` names no type to read
+        if (!field.key.name.value)
+        {
+            report(field.key.location, "A type destructuring reads each type by its name: 'type .{A, B} = module'");
+            continue;
+        }
+
+        // `key as .{...}` has no name of its own; the key names the type
+        Name name = field.target.name ? *field.target.name : field.key;
+        Location keyLocation = field.key.location;
+
+        AstTypeReference* reference = allocator.alloc<AstTypeReference>(
+            keyLocation,
+            module.name,
+            field.key.name,
+            module.location,
+            keyLocation,
+            /* hasParameterList= */ false,
+            AstArray<AstTypeOrPack>{},
+            moduleLocal
+        );
+        AstStatTypeAlias* alias = allocator.alloc<AstStatTypeAlias>(
+            Location(keyLocation.begin, name.location.end),
+            name.name,
+            name.location,
+            AstArray<AstGenericType*>{},
+            AstArray<AstGenericTypePack*>{},
+            reference,
+            exported,
+            typeKeywordLocation
+        );
+
+        aliases.push_back(alias);
+        fields.push_back(AstTypeDestructureField{alias, field.asLocation});
+    }
+
+    // A pattern with no fields still needs a statement to hold it; an alias with the error name is skipped by
+    // everything that checks aliases
+    if (aliases.empty())
+    {
+        AstTypeReference* reference = allocator.alloc<AstTypeReference>(location, module.name, nameError, module.location, location);
+        aliases.push_back(allocator.alloc<AstStatTypeAlias>(
+            location, nameError, location, AstArray<AstGenericType*>{}, AstArray<AstGenericTypePack*>{}, reference, exported, typeKeywordLocation
+        ));
+    }
+
+    AstStatTypeAlias* first = aliases.front();
+    first->location = location;
+
+    AstTypeDestructure* destructure = allocator.alloc<AstTypeDestructure>();
+    destructure->location = target.patternLocation.value_or(location);
+    destructure->closed = target.closed;
+    destructure->equalsLocation = equalsLocation;
+    destructure->module = module.name;
+    destructure->moduleLocation = module.location;
+    destructure->fields = copy(fields);
+    first->destructure = destructure;
+
+    // Upstream's destructuring RFC (luau-lang/rfcs#260) is still open, so none of this is Luau syntax yet.
+    for (AstStatTypeAlias* alias : aliases)
+    {
+        alias->luwuOnly = true;
+
+        if (alias != first)
+            alias->destructuredFrom = first;
+    }
+
+    pendingStatements.insert(pendingStatements.end(), aliases.begin() + 1, aliases.end());
+
+    return first;
 }
 
 // Luwu Classes (rfcs/classes): parse the parameter list of a class's primary constructor, e.g. the
@@ -6286,6 +7684,9 @@ void Parser::checkDuplicateDeclaration(const Name& name)
 // names the variable (a class method's const `self` exists whatever that flag is).
 AstExprError* Parser::reportLValueError(AstExpr* expr)
 {
+    if (expr->is<AstExprIndexExpr>() && expr->as<AstExprIndexExpr>()->positional)
+        return reportExprError(expr->location, copy({expr}), "A position can only be read; assign the field by its name");
+
     if (expr->is<AstExprLocal>() && expr->as<AstExprLocal>()->local->isConst)
     {
         AstExprLocal* local = expr->as<AstExprLocal>();
@@ -6499,24 +7900,42 @@ AstStat* Parser::parseExportValue(
         return true;
     };
 
+    auto exportLocals = [&](AstStatLocal* localStat)
+    {
+        for (AstLocal* local : localStat->vars)
+        {
+            // Luwu Destructuring (rfcs/destructuring.md): an unnamed pattern's hidden local isn't a binding to export
+            if (local->name == kDestructuredLocalName)
+                continue;
+
+            if (!checkDuplicateExport(local->name, local->location))
+            {
+                report(local->location, "Duplicate exported identifier '%s'", local->name.value);
+                continue;
+            }
+
+            local->isExported = true;
+        }
+    };
+
     auto exportLocalStat = [&](AstStat* stat, const Location& keywordLocation) -> AstStat*
     {
         if (AstStatLocal* localStat = stat->as<AstStatLocal>())
         {
             localStat->isExported = true;
-
-            for (AstLocal* local : localStat->vars)
-            {
-                if (!checkDuplicateExport(local->name, local->location))
-                {
-                    report(local->location, "Duplicate exported identifier '%s'", local->name.value);
-                    continue;
-                }
-
-                local->isExported = true;
-            }
-
+            exportLocals(localStat);
             localStat->keywordLocation = keywordLocation;
+
+            // Luwu Destructuring (rfcs/destructuring.md): `export const .{A, B} = t` exports every name it binds,
+            // which the desugared statements after this one declare
+            for (AstStat* desugared : pendingStatements)
+            {
+                if (AstStatLocal* field = desugared->as<AstStatLocal>())
+                {
+                    field->isExported = true;
+                    exportLocals(field);
+                }
+            }
         }
         else
             LUAU_ASSERT(!"Expected export local/const to parse as AstStatLocal");
@@ -6697,6 +8116,15 @@ AstStat* Parser::parseExportValue(
         parsingExport = true;
         AstStat* stat = exportLocalStat(parseLocal(start, start, {nullptr, 0}, true), start);
         parsingExport = false;
+        if (AstStatLocal* localStat = stat->as<AstStatLocal>())
+            localStat->keywordLocation = std::nullopt;
+        return stat;
+    }
+    else if (destructurePatternFollows())
+    {
+        // Luwu Destructuring (rfcs/destructuring.md): `export .{x, y} = v` is `export const .{x, y} = v`. It has no
+        // `const` keyword to point at.
+        AstStat* stat = exportLocalStat(parseDestructuring(start, start, /* isConst= */ true), start);
         if (AstStatLocal* localStat = stat->as<AstStatLocal>())
             localStat->keywordLocation = std::nullopt;
         return stat;
@@ -7094,7 +8522,26 @@ LUAU_NOINLINE std::tuple<bool, Location, AstTypePack*> Parser::parseBindingList(
             return {true, varargLocation, tailAnnotation};
         }
 
-        result.push_back(parseBinding(isConst, allowDefault, allowAttributes));
+        // Luwu Destructuring (rfcs/destructuring.md): a pattern where only names are allowed. Parsed and dropped,
+        // so the error is the only one.
+        if (destructurePatternFollows())
+        {
+            Location patternStart = lexer.current().location;
+            DestructureTarget ignored;
+            parseDestructurePattern(ignored);
+
+            // Only parameter lists allow `...`
+            const char* message = "A destructuring pattern has to be the only binding in its declaration";
+            if (allowDot3)
+                message = "Destructuring isn't supported in function parameters; destructure the parameter in the body";
+
+            report(Location(patternStart, lexer.previousLocation()), "%s", message);
+            result.push_back(Binding(Name(nameError, patternStart)));
+        }
+        else
+        {
+            result.push_back(parseBinding(isConst, allowDefault, allowAttributes));
+        }
 
         if (lexer.current().type != ',')
             break;
@@ -8545,7 +9992,31 @@ AstExpr* Parser::parsePrimaryExpr(bool asStatement)
 
     while (true)
     {
-        if (lexer.current().type == '.')
+        if (dotTableFollows())
+        {
+            // Luwu Destructuring (rfcs/destructuring.md): `f.{x}` calls `f` with a `.{x}` table, like `f{x = x}`. At the
+            // start of a statement, `const .{` starts a destructuring declaration, and `name.{x} = t` is one missing
+            // its keyword.
+            AstName name = getIdentifier(expr);
+            bool bareName = expr->is<AstExprGlobal>() || expr->is<AstExprLocal>();
+            bool declarationKeyword = name == "const" || name == "type";
+            bool startsDestructuring = asStatement && bareName && (declarationKeyword || destructuringAssignmentFollows());
+            if (startsDestructuring)
+                break;
+
+            expr = parseFunctionArgs(expr, false);
+        }
+        else if ((positionalPatternFollows() || arrayPatternFollows()) && asStatement && (expr->is<AstExprGlobal>() || expr->is<AstExprLocal>()))
+        {
+            // Luwu Destructuring (rfcs/destructuring.md): `name.(` and `name.[` can't continue an expression, so at the
+            // start of a statement it's `const .(a, b)` or a destructuring missing its keyword
+            break;
+        }
+        else if (positionIndexFollows())
+        {
+            expr = parsePositionIndex(start, expr);
+        }
+        else if (lexer.current().type == '.')
         {
             Position opPosition = lexer.current().location.begin;
             nextLexeme();
@@ -9029,6 +10500,10 @@ AstExpr* Parser::parseSimpleExpr()
     {
         return parseTableConstructor();
     }
+    else if (dotTableFollows() || dotTableMissingBraceFollows())
+    {
+        return parseDotTableConstructor();
+    }
     else if (lexer.current().type == Lexeme::ReservedIf)
     {
         return parseIfElseExpr();
@@ -9131,10 +10606,10 @@ AstExpr* Parser::parseFunctionArgs(AstExpr* func, bool self)
             );
         return node;
     }
-    else if (lexer.current().type == '{')
+    else if (lexer.current().type == '{' || dotTableFollows())
     {
         Position argStart = lexer.current().location.end;
-        AstExpr* expr = parseTableConstructor();
+        AstExpr* expr = lexer.current().type == '{' ? parseTableConstructor() : parseDotTableConstructor();
         Position argEnd = lexer.previousLocation().end;
 
         AstExprCall* node = allocator.alloc<AstExprCall>(
@@ -9340,6 +10815,158 @@ AstExpr* Parser::parseTableConstructor()
     AstExprTable* node = allocator.alloc<AstExprTable>(Location(start, end), copy(items));
     if (options.storeCstData)
         cstNodeMap[node] = allocator.alloc<CstExprTable>(copy(cstItems));
+    return node;
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): `.{x, y = v}` is `{x = x, y = v}`, building a table the way
+// `local .{x, y} = t` takes one apart. A bare name is a field named after it, so `.{x}` is never an array.
+AstExpr* Parser::parseDotTableConstructor()
+{
+    Location start = lexer.current().location;
+    nextLexeme(); // .
+
+    Position openBracePosition = lexer.current().location.begin;
+    checkLuwuFeature(Location(start, lexer.current().location), kDotTableFeature, FFlag::LuwuDestructuring);
+
+    // A `.` alone where an expression goes is a `.{...}` table whose `{` isn't typed yet. It becomes an empty table at
+    // the `.`, so the rest of the statement still parses and autocomplete knows not to offer expressions there.
+    if (lexer.current().type != '{')
+    {
+        report(start, "%s", kDotTableMissingBraceError);
+
+        AstExprTable* node = allocator.alloc<AstExprTable>(start, AstArray<AstExprTable::Item>{nullptr, 0});
+        node->luwuOnly = true;
+        if (options.storeCstData)
+        {
+            CstExprTable* cstNode = allocator.alloc<CstExprTable>(AstArray<CstExprTable::Item>{nullptr, 0});
+            cstNode->dotPosition = start.begin;
+            cstNodeMap[node] = cstNode;
+        }
+        return node;
+    }
+
+    TempVector<AstExprTable::Item> items(scratchItem);
+    TempVector<CstExprTable::Item> cstItems(scratchCstItem);
+
+    auto fieldKey = [this](AstName name, const Location& location) -> AstExpr*
+    {
+        AstArray<char> nameString{const_cast<char*>(name.value), strlen(name.value)};
+        return allocator.alloc<AstExprConstantString>(location, nameString, AstExprConstantString::QuoteStyle::Unquoted);
+    };
+
+    MatchLexeme matchBrace = lexer.current();
+    expectAndConsume('{', "table literal");
+
+    while (lexer.current().type != '}')
+    {
+        Position elementStart = lexer.current().location.begin;
+        bool nameFollows = lexer.current().type == Lexeme::Name;
+        bool explicitValue = nameFollows && lexer.lookahead().type == '=';
+        bool renaming = nameFollows && lexer.lookahead().type == Lexeme::Name && AstName(lexer.lookahead().name) == "as";
+        Position equalsPosition = Position::missing();
+
+        if (explicitValue || renaming)
+        {
+            Name name = parseName("table field");
+
+            AstExpr* value = nullptr;
+            if (explicitValue)
+            {
+                equalsPosition = lexer.current().location.begin;
+                nextLexeme();
+                value = parseExpr();
+            }
+            else
+            {
+                nextLexeme(); // as
+                Name target = parseName("table field");
+                Location renamed(name.location, target.location);
+                report(
+                    renamed,
+                    "'as' renames only when destructuring; to build the field '%s' from '%s', write '%s = %s'",
+                    target.name.value,
+                    name.name.value,
+                    target.name.value,
+                    name.name.value
+                );
+                if (target.name != nameError)
+                    addEditToReported(renamed, renamed, format("%s = %s", target.name.value, name.name.value));
+                value = allocator.alloc<AstExprError>(name.location, AstArray<AstExpr*>{}, unsigned(parseErrors.size() - 1));
+            }
+
+            AstExpr* key = fieldKey(name.name, name.location);
+
+            if (AstExprFunction* func = value->as<AstExprFunction>())
+                func->debugname = name.name;
+
+            items.push_back({AstExprTable::Item::Kind::Record, key, value});
+        }
+        else if (lexer.current().type == '[')
+        {
+            Position keyStart = lexer.current().location.begin;
+            MatchLexeme matchBracket = lexer.current();
+            nextLexeme();
+
+            AstExpr* key = parseExpr();
+            expectMatchAndConsume(']', matchBracket);
+            expectAndConsume('=', "table field");
+            AstExpr* value = parseExpr();
+
+            report(Location(keyStart, value->location.end), "%s", kDotTableFieldError);
+            items.push_back({AstExprTable::Item::Kind::General, key, value});
+        }
+        else
+        {
+            AstExpr* value = parseExpr();
+
+            if (nameFollows && (value->is<AstExprLocal>() || value->is<AstExprGlobal>()))
+            {
+                items.push_back({AstExprTable::Item::Kind::Record, fieldKey(getIdentifier(value), value->location), value});
+            }
+            else
+            {
+                report(value->location, "%s", kDotTableFieldError);
+                items.push_back({AstExprTable::Item::Kind::List, nullptr, value});
+            }
+        }
+
+        if (options.storeCstData)
+        {
+            CstExprTable::Separator separator = tableSeparator();
+            Position separatorPosition = separator == CstExprTable::Separator::Missing ? Position::missing() : lexer.current().location.begin;
+            cstItems.push_back({Position::missing(), Position::missing(), equalsPosition, separator, separatorPosition});
+        }
+
+        // A new line declaring a constant ends an unclosed table, so the statement loop parses it. So does any element
+        // that consumed nothing: parseExpr reports a declaration without consuming it, and reading it as the next element
+        // would loop forever.
+        bool consumedNothing = lexer.current().location.begin == elementStart;
+        bool tableEnds = consumedNothing || startsConstDeclaration();
+
+        if (lexer.current().type == ',' || lexer.current().type == ';')
+            nextLexeme();
+        else if (lexer.current().type == Lexeme::Name && !tableEnds)
+            report(lexer.current().location, "Expected ',' after table constructor element");
+        else if (lexer.current().type != '}')
+            break;
+    }
+
+    Location end = lexer.current().location;
+
+    if (!expectMatchAndConsume('}', matchBrace))
+        end = lexer.previousLocation();
+
+    AstExprTable* node = allocator.alloc<AstExprTable>(Location(start, end), copy(items));
+    node->luwuOnly = true;
+
+    if (options.storeCstData)
+    {
+        CstExprTable* cstNode = allocator.alloc<CstExprTable>(copy(cstItems));
+        cstNode->dotPosition = start.begin;
+        cstNode->openBracePosition = openBracePosition;
+        cstNodeMap[node] = cstNode;
+    }
+
     return node;
 }
 
@@ -9996,6 +11623,57 @@ AstArray<AstTypeOrPack> Parser::parseTypeInstantiationExpr(CstTypeInstantiation*
 }
 
 
+// Luwu Destructuring (rfcs/destructuring.md): `.1` right after an expression, with no space. The lexer reads `.1` as a
+// number, and `x.1.2` as the one malformed number `.1.2`.
+bool Parser::positionIndexFollows()
+{
+    const Lexeme& current = lexer.current();
+    bool dotNumber = current.type == Lexeme::Number && current.getLength() > 0 && current.data[0] == '.';
+    return dotNumber && destructuringAvailable() && current.location.begin == lexer.previousLocation().end;
+}
+
+// `expr.1.2`: a positional read for each `.N`
+AstExpr* Parser::parsePositionIndex(Position start, AstExpr* expr)
+{
+    Lexeme number = lexer.current();
+    std::string written(number.data, number.getLength());
+
+    // The lexer reads the whole chain as one number, so each `.N` after the first counts toward the recursion limit here,
+    // as a suffix does in parsePrimaryExpr
+    for (size_t i = 1; i < written.size(); i++)
+    {
+        if (written[i] == '.')
+            incrementRecursionCounter("expression");
+    }
+
+    nextLexeme();
+
+    // each `.N` covers its dot and digits, which sit on one line
+    size_t dot = 0;
+    while (dot < written.size())
+    {
+        size_t next = written.find('.', dot + 1);
+        if (next == std::string::npos)
+            next = written.size();
+
+        Position segmentBegin{number.location.begin.line, number.location.begin.column + unsigned(dot)};
+        Position segmentEnd{number.location.begin.line, number.location.begin.column + unsigned(next)};
+        Location digits{Position{segmentBegin.line, segmentBegin.column + 1}, segmentEnd};
+
+        unsigned position = parsePositionNumber(Location(segmentBegin, segmentEnd), written.substr(dot + 1, next - dot - 1), "x.1");
+        if (position == 0)
+            return allocator.alloc<AstExprError>(Location(start, number.location.end), copy({expr}), unsigned(parseErrors.size() - 1));
+
+        AstExpr* index = allocator.alloc<AstExprConstantNumber>(digits, double(position));
+        AstExprIndexExpr* read = allocator.alloc<AstExprIndexExpr>(Location(start, segmentEnd), expr, index);
+        read->positional = true;
+        expr = read;
+        dot = next;
+    }
+
+    return expr;
+}
+
 AstExpr* Parser::parseNumber()
 {
     Location start = lexer.current().location;
@@ -10542,6 +12220,15 @@ void Parser::addConfusableFix()
     }
 
     addEditToReported(location, location, intended);
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): reports a destructuring statement that starts at `location` with no `local` or `const`
+void Parser::reportDestructuringNeedsKeyword(const Location& location)
+{
+    Location before(location.begin, location.begin);
+    report(location, "%s", kDestructuringNeedsKeywordError);
+    addEditToReported(location, before, "local ");
+    addEditToReported(location, before, "const ");
 }
 
 static std::string_view trimmedCode(std::string_view code)
