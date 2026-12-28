@@ -82,14 +82,6 @@ static void sigintHandler(int signum)
     if (signum == SIGINT && replState)
         lua_callbacks(replState)->interrupt = &sigintCallback;
 }
-
-// Luwu: ends the process when its terminal closes. isocline catches SIGHUP to restore the terminal, then calls this
-// handler. The handler raises the signal again with the default action because `exit` isn't safe in a signal handler.
-static void sighupHandler(int signum)
-{
-    signal(signum, SIG_DFL);
-    raise(signum);
-}
 #endif
 
 struct GlobalOptions
@@ -570,10 +562,6 @@ static void runRepl()
     SetConsoleCtrlHandler(sigintHandler, TRUE);
 #else
     signal(SIGINT, sigintHandler);
-
-    // A parent such as nohup can ask for SIGHUP to be ignored, and that choice is kept.
-    if (signal(SIGHUP, sighupHandler) == SIG_IGN)
-        signal(SIGHUP, SIG_IGN);
 #endif
 
     luaL_sandboxthread(L);

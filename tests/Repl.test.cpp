@@ -459,36 +459,97 @@ TEST_CASE_FIXTURE(ReplFixture, "InteractiveStackReserve2")
 
 #ifndef _WIN32
 
-struct TerminalStep
+// Runs the REPL in a child process on a pseudo-terminal.
+class TerminalRepl
 {
-    // Text to wait for, after the text the previous step waited for.
-    std::string shown;
-    // Keys typed once it is shown.
-    std::string keys;
-};
-
-// Runs the REPL in a child process on a pseudo-terminal, follows `steps`, closes the terminal, and returns the child's
-// wait status. SIGALRM kills a child that keeps running without its terminal.
-static int runUntilTerminalCloses(void (*sighupAction)(int), const std::vector<TerminalStep>& steps)
-{
-    constexpr unsigned kMaxSeconds = 5;
-
-    int terminal = posix_openpt(O_RDWR | O_NOCTTY);
-    REQUIRE(terminal >= 0);
-    REQUIRE(grantpt(terminal) == 0);
-    REQUIRE(unlockpt(terminal) == 0);
-    const char* name = ptsname(terminal);
-    REQUIRE(name);
-    int input = open(name, O_RDWR | O_NOCTTY);
-    REQUIRE(input >= 0);
-
-    pid_t child = fork();
-    REQUIRE(child >= 0);
-
-    if (child == 0)
+public:
+    // The child starts with `ignoredSignal` ignored, or with every signal at its default action when it's 0.
+    explicit TerminalRepl(int ignoredSignal = 0)
     {
-        alarm(kMaxSeconds);
+        terminal = posix_openpt(O_RDWR | O_NOCTTY);
+        REQUIRE(terminal >= 0);
+        REQUIRE(grantpt(terminal) == 0);
+        REQUIRE(unlockpt(terminal) == 0);
+        const char* name = ptsname(terminal);
+        REQUIRE(name);
+        int input = open(name, O_RDWR | O_NOCTTY);
+        REQUIRE(input >= 0);
+
+        child = fork();
+        REQUIRE(child >= 0);
+
+        if (child == 0)
+        {
+            close(terminal);
+            runChild(input, ignoredSignal);
+        }
+
+        close(input);
+    }
+
+    // Reads the REPL's output until `text`, after the text the previous call waited for.
+    bool waitFor(const std::string& text)
+    {
+        char chunk[256];
+        ssize_t count = 0;
+        while (output.find(text) == std::string::npos && (count = read(terminal, chunk, sizeof(chunk))) > 0)
+            output.append(chunk, size_t(count));
+
+        size_t found = output.find(text);
+        if (found == std::string::npos)
+            return false;
+
+        output.erase(0, found + text.size());
+        return true;
+    }
+
+    bool type(const std::string& keys)
+    {
+        return write(terminal, keys.data(), keys.size()) == ssize_t(keys.size());
+    }
+
+    void sendSignal(int signum)
+    {
+        kill(child, signum);
+    }
+
+    void closeTerminal()
+    {
         close(terminal);
+        terminal = -1;
+    }
+
+    // Waits for the child to end and returns the wait status.
+    int waitForExit()
+    {
+        int status = 0;
+        pid_t waited = waitpid(child, &status, 0);
+        REQUIRE(waited == child);
+        child = -1;
+        return status;
+    }
+
+    ~TerminalRepl()
+    {
+        if (terminal >= 0)
+            close(terminal);
+
+        if (child > 0)
+        {
+            kill(child, SIGKILL);
+            waitpid(child, nullptr, 0);
+        }
+    }
+
+    TerminalRepl(const TerminalRepl&) = delete;
+    TerminalRepl& operator=(const TerminalRepl&) = delete;
+
+private:
+    [[noreturn]] static void runChild(int input, int ignoredSignal)
+    {
+        // SIGALRM kills a REPL that doesn't end when it should.
+        constexpr unsigned kMaxSeconds = 5;
+        alarm(kMaxSeconds);
 
         // Closing a terminal sends SIGHUP to the session it controls.
         setsid();
@@ -498,7 +559,9 @@ static int runUntilTerminalCloses(void (*sighupAction)(int), const std::vector<T
             dup2(input, fd);
         close(input);
 
-        signal(SIGHUP, sighupAction);
+        for (int signum : {SIGHUP, SIGTERM})
+            signal(signum, signum == ignoredSignal ? SIG_IGN : SIG_DFL);
+
         setenv("TERM", "xterm", 1);
         // No history file can be read or written under this path.
         setenv("HOME", "/dev/null", 1);
@@ -508,61 +571,78 @@ static int runUntilTerminalCloses(void (*sighupAction)(int), const std::vector<T
         _exit(replMain(1, argv));
     }
 
-    close(input);
-
+    int terminal = -1;
+    pid_t child = -1;
     std::string output;
-    size_t completedSteps = 0;
-    for (const TerminalStep& step : steps)
-    {
-        char chunk[256];
-        ssize_t count = 0;
-        while (output.find(step.shown) == std::string::npos && (count = read(terminal, chunk, sizeof(chunk))) > 0)
-            output.append(chunk, size_t(count));
+};
 
-        size_t found = output.find(step.shown);
-        if (found == std::string::npos)
-            break;
-        output.erase(0, found + step.shown.size());
+static void checkEndedBySignal(int status, int signum)
+{
+    REQUIRE(WIFSIGNALED(status));
+    CHECK(WTERMSIG(status) == signum);
+}
 
-        if (write(terminal, step.keys.data(), step.keys.size()) != ssize_t(step.keys.size()))
-            break;
-        completedSteps++;
-    }
-
-    close(terminal);
-
-    int status = 0;
-    pid_t waited = waitpid(child, &status, 0);
-
-    CHECK(completedSteps == steps.size());
-    REQUIRE(waited == child);
-    return status;
+static void checkExitedNormally(int status)
+{
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
 }
 
 TEST_CASE("repl_exits_on_sighup")
 {
-    int status = runUntilTerminalCloses(SIG_DFL, {{"> ", ""}});
+    TerminalRepl repl;
+    REQUIRE(repl.waitFor("> "));
+    repl.closeTerminal();
 
-    REQUIRE(WIFSIGNALED(status));
-    CHECK(WTERMSIG(status) == SIGHUP);
+    checkEndedBySignal(repl.waitForExit(), SIGHUP);
 }
 
 TEST_CASE("repl_exits_at_end_of_input_when_sighup_is_ignored")
 {
-    int status = runUntilTerminalCloses(SIG_IGN, {{"> ", ""}});
+    TerminalRepl repl{SIGHUP};
+    REQUIRE(repl.waitFor("> "));
+    repl.closeTerminal();
 
-    REQUIRE(WIFEXITED(status));
-    CHECK(WEXITSTATUS(status) == 0);
+    checkExitedNormally(repl.waitForExit());
 }
 
 TEST_CASE("repl_exits_at_end_of_input_during_history_search")
 {
-    // The search only waits for a key when the history has an entry. The REPL writes a line break once it accepts a line.
-    const std::string ctrlR = "\x12";
-    int status = runUntilTerminalCloses(SIG_IGN, {{"> ", "local x = 1\r"}, {"\n", ""}, {"> ", ctrlR}, {"history search", ""}});
+    TerminalRepl repl{SIGHUP};
+    REQUIRE(repl.waitFor("> "));
 
-    REQUIRE(WIFEXITED(status));
-    CHECK(WEXITSTATUS(status) == 0);
+    // The search only waits for a key when the history has an entry. The REPL writes a line break once it accepts a line.
+    REQUIRE(repl.type("local x = 1\r"));
+    REQUIRE(repl.waitFor("\n"));
+    REQUIRE(repl.waitFor("> "));
+
+    const std::string ctrlR = "\x12";
+    REQUIRE(repl.type(ctrlR));
+    REQUIRE(repl.waitFor("history search"));
+    repl.closeTerminal();
+
+    checkExitedNormally(repl.waitForExit());
+}
+
+TEST_CASE("repl_exits_on_sigterm")
+{
+    TerminalRepl repl;
+    REQUIRE(repl.waitFor("> "));
+    repl.sendSignal(SIGTERM);
+
+    checkEndedBySignal(repl.waitForExit(), SIGTERM);
+}
+
+TEST_CASE("repl_keeps_ignoring_a_signal_ignored_at_startup")
+{
+    TerminalRepl repl{SIGTERM};
+    REQUIRE(repl.waitFor("> "));
+    repl.sendSignal(SIGTERM);
+
+    const std::string ctrlD = "\x04";
+    REQUIRE(repl.type(ctrlD));
+
+    checkExitedNormally(repl.waitForExit());
 }
 
 #endif
