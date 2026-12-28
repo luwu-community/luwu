@@ -1361,6 +1361,22 @@ const lua_compat = {
     },
     BlankLine,
     Function {
+        name = "lua_raise",
+        docs = [[
+            Raises the value on top of the stack from a C function or a continuation. Return the result right away:
+            `return lua_raise(L);`. Builds with LUA_USE_RAISE_BY_RETURN raise it without a C++ exception.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+        nodiscard = true,
+        contract = {
+            Precondition("a C function or a continuation is running, and it returns the result right away"),
+            Precondition("the stack has at least one value"),
+            Raises("always. The error is the top value. With LUA_USE_RAISE_BY_RETURN the VM raises it once the C function returns."),
+        },
+    },
+    BlankLine,
+    Function {
         name = "lua_next",
         params = { Param("L", c.Ptr(c.LuwuState)), Param("idx", c.int) },
         returns = c.int,
