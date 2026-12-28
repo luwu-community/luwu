@@ -750,6 +750,7 @@ void ConstraintGenerator::unionRefinements(
         dest.insert(def, {});
         dest.get(def)->discriminantTypes.push_back(makeUnion(scope, location, leftDiscriminantTy, rightDiscriminantTy));
         dest.get(def)->shouldAppendNilType |= partition.shouldAppendNilType || rhsIt->second.shouldAppendNilType;
+        dest.get(def)->isProperty = partition.isProperty;
     }
 }
 
@@ -824,6 +825,7 @@ void ConstraintGenerator::computeRefinement(
         {
             refis->insert(key->def, {});
             refis->get(key->def)->discriminantTypes.push_back(discriminantTy);
+            refis->get(key->def)->isProperty = key->propName.has_value();
             if (testsProperty)
             {
                 refis->get(key->def)->propertyTests.emplace_back(propertyPath, propertyDiscriminantTy);
@@ -950,7 +952,9 @@ void ConstraintGenerator::applyRefinements(const ScopePtr& scope, Location locat
 
     for (auto& [def, partition] : refinements)
     {
-        if (std::optional<TypeId> defTy = lookup(scope, location, def))
+        // Luwu: branches that read a property give it a merged definition. Refining the table covers the property when the
+        // merged definition has no type in this scope. Upstream makes a type up from the branches and gives `never`.
+        if (std::optional<TypeId> defTy = lookup(scope, location, def, /* prototype */ !partition.isProperty))
         {
             TypeId ty = *defTy;
             // Intersect ty with every discriminant type. If either type is not
