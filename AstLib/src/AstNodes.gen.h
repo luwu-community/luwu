@@ -80,6 +80,7 @@ enum : ClassId
     kClass_UnionType,
     kClass_OptionalType,
     kClass_IntersectionType,
+    kClass_NegationType,
     kClass_TypeofType,
     kClass_SingletonType,
     kClass_GroupType,
@@ -327,6 +328,7 @@ enum : int
     kSlot_UnionType_isoptional = kFirstFieldSlot + 1,
     kSlot_OptionalType_annotation = kFirstFieldSlot + 0,
     kSlot_IntersectionType_types = kFirstFieldSlot + 0,
+    kSlot_NegationType_inner = kFirstFieldSlot + 0,
     kSlot_TypeofType_expr = kFirstFieldSlot + 0,
     kSlot_SingletonType_value = kFirstFieldSlot + 0,
     kSlot_GroupType_annotation = kFirstFieldSlot + 0,
@@ -601,6 +603,7 @@ enum : int
     kSource_UnionType_AstTypeUnion,
     kSource_OptionalType_AstTypeUnion,
     kSource_IntersectionType_AstTypeIntersection,
+    kSource_NegationType_AstTypeNegation,
     kSource_TypeofType_AstTypeTypeof,
     kSource_SingletonType_AstTypeSingletonString,
     kSource_SingletonType_AstTypeSingletonBool,
@@ -772,6 +775,7 @@ void build_FunctionType_AstTypeFunction(Builder& b, AstTypeFunction* node, const
 void build_UnionType_AstTypeUnion(Builder& b, AstTypeUnion* node, const void* key);
 void build_OptionalType_AstTypeUnion(Builder& b, AstTypeUnion* node, const void* key);
 void build_IntersectionType_AstTypeIntersection(Builder& b, AstTypeIntersection* node, const void* key);
+void build_NegationType_AstTypeNegation(Builder& b, AstTypeNegation* node, const void* key);
 void build_TypeofType_AstTypeTypeof(Builder& b, AstTypeTypeof* node, const void* key);
 void build_SingletonType_AstTypeSingletonString(Builder& b, AstTypeSingletonString* node, const void* key);
 void build_SingletonType_AstTypeSingletonBool(Builder& b, AstTypeSingletonBool* node, const void* key);

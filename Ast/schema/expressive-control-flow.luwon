@@ -351,6 +351,6 @@ return {
         AstStatComprehensionItem = { "hasGive", "givenItems" },
         AstMatchArm = { "thenLocation", "catchAll", "errors", "headClauses", "takesEveryOk", "takesEveryFailure" },
         -- the pattern as plain code, which only the type checker reads
-        AstExprMatchPattern = { "keywordLocation", "nestedPatternsAreClauses", "checked" },
+        AstExprMatchPattern = { "keywordLocation", "nestedPatternsAreClauses", "checked", "implicit", "bound" },
     },
 }

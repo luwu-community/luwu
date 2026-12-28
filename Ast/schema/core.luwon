@@ -1518,6 +1518,17 @@ return {
             },
         },
         {
+            name = "NegationType",
+            implements = { "Type" },
+            doc = "`~T`",
+            fields = {
+                { name = "inner", type = "Type" },
+            },
+            sources = {
+                { cpp = "AstTypeNegation", set = { inner = "node->inner" } },
+            },
+        },
+        {
             name = "TypeofType",
             implements = { "Type" },
             doc = "`typeof(expr)`",
@@ -1659,11 +1670,11 @@ return {
         AstExprFunction = { "functionDepth", "debugname", "argLocation", "varargLocation" },
         -- calls and reads the parser writes for patterns and positional destructuring, which aren't in the source
         AstExprCall = { "argLocation", "fromDotPositional", "fromPattern" },
-        AstExprIndexExpr = { "positional" },
+        AstExprIndexExpr = { "positional", "patternRead" },
         -- MethodCall tells `:` from `.`; `dynamicTrait` and `selfQualified` say how the compiler reads `qualifier`
-        AstExprIndexName = { "indexLocation", "opPosition", "op", "dynamicTrait", "selfQualified" },
-        -- a binary operator the parser writes for bundle patterns
-        AstExprBinary = { "fromBundlePattern" },
+        AstExprIndexName = { "indexLocation", "opPosition", "op", "dynamicTrait", "selfQualified", "patternRead" },
+        -- binary operators the parser writes for bundle and table patterns
+        AstExprBinary = { "fromBundlePattern", "fromTablePattern" },
         -- an error in the number the parser already reported; integer literals are Integer nodes
         AstExprConstantNumber = { "parseResult", "mode" },
         AstExprConstantInteger = { "parseResult" },

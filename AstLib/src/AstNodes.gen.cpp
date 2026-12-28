@@ -399,6 +399,10 @@ static const luaR_NativeMember kIntersectionTypeFields[] = {
     {"types", NULL, 0},
 };
 static const ClassId kIntersectionTypeTraits[] = {kTrait_Type};
+static const luaR_NativeMember kNegationTypeFields[] = {
+    {"inner", NULL, 0},
+};
+static const ClassId kNegationTypeTraits[] = {kTrait_Type};
 static const luaR_NativeMember kTypeofTypeFields[] = {
     {"expr", NULL, 0},
 };
@@ -850,6 +854,7 @@ const NodeClassInfo kNodeClasses[] = {
     {"UnionType", kUnionTypeFields, 2, kUnionTypeTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"OptionalType", kOptionalTypeFields, 1, kOptionalTypeTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"IntersectionType", kIntersectionTypeFields, 1, kIntersectionTypeTraits, 1, NULL, 0, NULL, 0, NULL, 0},
+    {"NegationType", kNegationTypeFields, 1, kNegationTypeTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"TypeofType", kTypeofTypeFields, 1, kTypeofTypeTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"SingletonType", kSingletonTypeFields, 1, kSingletonTypeTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"GroupType", kGroupTypeFields, 1, kGroupTypeTraits, 1, NULL, 0, NULL, 0, NULL, 0},
@@ -895,7 +900,7 @@ const NodeClassInfo kNodeClasses[] = {
     {"DeclareClass", kDeclareClassFields, 2, kDeclareClassTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Try", kTryFields, 1, kTryTraits, 1, NULL, 0, NULL, 0, NULL, 0},
 };
-const int kNodeClassCount = 113;
+const int kNodeClassCount = 114;
 
 static const ClassId kNodeNeeds[] = {kTrait_Rule};
 static const char* const kNodeMethods[] = {"location", "parent", "ancestors", "siblings", "source", "original", "inspect", "query", "__tostring"};
@@ -1738,6 +1743,13 @@ void build_IntersectionType_AstTypeIntersection(Builder& b, AstTypeIntersection*
     b.set(kFirstFieldSlot + 0);
 }
 
+void build_NegationType_AstTypeNegation(Builder& b, AstTypeNegation* node, const void* key)
+{
+    b.begin(kClass_NegationType, key, node->location, node, kSource_NegationType_AstTypeNegation);
+    pushValue(b, node->inner);
+    b.set(kFirstFieldSlot + 0);
+}
+
 void build_TypeofType_AstTypeTypeof(Builder& b, AstTypeTypeof* node, const void* key)
 {
     b.begin(kClass_TypeofType, key, node->location, node, kSource_TypeofType_AstTypeTypeof);
@@ -2520,6 +2532,11 @@ static void build_AstTypeIntersection(Builder& b, AstTypeIntersection* node)
     build_IntersectionType_AstTypeIntersection(b, node, node);
 }
 
+static void build_AstTypeNegation(Builder& b, AstTypeNegation* node)
+{
+    build_NegationType_AstTypeNegation(b, node, node);
+}
+
 static void build_AstTypeTypeof(Builder& b, AstTypeTypeof* node)
 {
     build_TypeofType_AstTypeTypeof(b, node, node);
@@ -2966,6 +2983,10 @@ static const std::vector<BuildFunction>& builders()
         add(AstTypeIntersection::ClassIndex(), [](Builder& b, AstNode* node)
         {
             build_AstTypeIntersection(b, static_cast<AstTypeIntersection*>(node));
+        });
+        add(AstTypeNegation::ClassIndex(), [](Builder& b, AstNode* node)
+        {
+            build_AstTypeNegation(b, static_cast<AstTypeNegation*>(node));
         });
         add(AstTypeTypeof::ClassIndex(), [](Builder& b, AstNode* node)
         {
@@ -4264,6 +4285,7 @@ const bool kQueryableClasses[] = {
     true, // UnionType
     true, // OptionalType
     true, // IntersectionType
+    true, // NegationType
     true, // TypeofType
     true, // SingletonType
     true, // GroupType
@@ -4438,6 +4460,7 @@ void listProducers(std::vector<Producer>& out)
     out.push_back({AstTypeFunction::ClassIndex(), kClass_TypeParam});
     out.push_back({AstTypeGroup::ClassIndex(), kClass_GroupType});
     out.push_back({AstTypeIntersection::ClassIndex(), kClass_IntersectionType});
+    out.push_back({AstTypeNegation::ClassIndex(), kClass_NegationType});
     out.push_back({AstTypePackExplicit::ClassIndex(), kClass_TypeList});
     out.push_back({AstTypePackGeneric::ClassIndex(), kClass_GenericPack});
     out.push_back({AstTypePackVariadic::ClassIndex(), kClass_VariadicType});

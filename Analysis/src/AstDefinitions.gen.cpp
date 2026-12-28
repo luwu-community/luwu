@@ -961,6 +961,11 @@ class type IntersectionType implements Rule<IntersectionType>, Type
     public types: NodeList<Type>
 end
 
+--- `~T`
+class type NegationType implements Rule<NegationType>, Type
+    public inner: Type
+end
+
 --- `typeof(expr)`
 class type TypeofType implements Rule<TypeofType>, Type
     public expr: Expr
@@ -1405,6 +1410,7 @@ declare ast: {
     UnionType: class<UnionType>,
     OptionalType: class<OptionalType>,
     IntersectionType: class<IntersectionType>,
+    NegationType: class<NegationType>,
     TypeofType: class<TypeofType>,
     SingletonType: class<SingletonType>,
     GroupType: class<GroupType>,

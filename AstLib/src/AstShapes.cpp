@@ -1070,6 +1070,9 @@ static void setalternative(Builder& b, const AstPatternAlternative& alternative)
         pushbinding(b, alternative.rest);
         b.set(kSlot_Pattern_restbinding);
         break;
+    case AstPatternAlternative::Table:
+        setparts(b, alternative.fields);
+        break;
     }
 }
 
@@ -1139,14 +1142,16 @@ static void pushpatternfromtarget(Builder& b, const AstDestructurePattern* targe
         return;
 
     Location location = target->location.value_or(target->local ? target->local->location : Location());
-    if (target->test)
+    // a table pattern's key without a test has one that isn't in the source (AstExprMatchPattern::implicit)
+    bool isTested = target->test && !target->test->implicit;
+    if (isTested)
         location = Location(location, target->test->location);
     b.begin(kClass_Pattern, key, location);
     setbool(b, kSlot_Pattern_rest, false);
     patternbinding(b, target->local, target->placeholder);
     b.set(kSlot_Pattern_binding);
 
-    if (target->test)
+    if (isTested)
         setalternatives(b, key, target->test->alternatives, target->test->implements);
     else if (target->location)
         setparts(b, target);

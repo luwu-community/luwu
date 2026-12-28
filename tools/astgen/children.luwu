@@ -18,6 +18,7 @@ export NOT_VISITED: { [string]: string? } = {
     ["AstPatternAlternative::rest"] = "a pattern's rest binding takes no annotation or attributes",
     ["AstExprMatchPattern::subject"] = "the local of the `match` subject the pattern tests, which the `match` declares",
     ["AstExprMatchPattern::alternatives.fields.local"] = "an `is` pattern's bindings take no annotation or attributes",
+    ["AstExprMatchPattern::bound"] = "names the pattern's own alternatives declare, which take no annotation or attributes",
     ["AstStatFor::var.attributes"] = "a loop variable takes no attributes (parseBinding without allowAttributes)",
     ["AstStatForIn::vars.attributes"] = "a loop variable takes no attributes (parseBinding without allowAttributes)",
     ["AstTypeReference::prefixLocal"] = "the local a type's prefix names, whose declaration visits it",
