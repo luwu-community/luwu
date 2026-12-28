@@ -472,7 +472,7 @@ void luaR_adduncatchable(lua_State* L, int idx)
     const char* message = lua_tostring(L, -1);
     lua_pushstring(L, message && strchr(message, '\n') ? "\n" : ". ");
     if (object->lclass == builtinclass(L, LUWU_BUILTIN_ERR_UNREACHABLE))
-        lua_pushliteral(L, "This is a bug in the code that raised it, so report it to the maintainer instead of catching it");
+        lua_pushliteral(L, "This is a bug in the code that raised it and shouldn't be caught. Report it to the maintainer, or use 'pcall' if the program has to keep running");
     else if (why && ttisstring(why))
         luaA_pushvalue(L, why);
     else
