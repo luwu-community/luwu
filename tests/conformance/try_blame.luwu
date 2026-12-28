@@ -92,11 +92,18 @@ end
 
 -- an error can pass more than one `try`
 do
-    const function nested()
-        const result = try (try (try error(Error.InvalidState("closed"))))
+    const function inner()
+        const result = try error(Error.InvalidState("closed"))
         return result
     end
-    passes(nested)
+    const function middle()
+        const result = try inner()
+        return result
+    end
+    passes(function()
+        middle()
+    end)
+    assert(class.isinstance(passes(middle), Error.InvalidState))
 end
 
 -- a loop can leave and enter a `try` that an error passed
