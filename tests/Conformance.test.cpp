@@ -6007,6 +6007,7 @@ TEST_CASE("OptionAndResultTags")
         lua_setglobal(L, "tags");
         lua_pushcfunction(L, resumeerror, "resumeerror");
         lua_setglobal(L, "resumeerror");
+        setcatchbugs(L);
     };
 
     runConformance("option_result.luwu", setup);
