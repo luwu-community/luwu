@@ -264,6 +264,9 @@ public:
         Nodiscard,
         // Luwu: `@[inline(reason)]`, which asks the compiler to inline every call it can (DebugLuwuEncourageInline)
         Inline,
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `@nonexhaustive` on an `if`/`elseif` chain or a
+        // `match` that leaves members of its value's union out on purpose, for the NonExhaustive lint
+        Nonexhaustive,
         Unknown
     };
 
@@ -289,6 +292,9 @@ public:
         // `function f()` is not one -- a global is never resolved statically -- and neither is a
         // declared function or a function type, which have no body at all.
         InlinableFunction = 1 << 10,
+        // An `if` or a `match`. Either is a statement or an expression.
+        Chain = 1 << 11,
+        Return = 1 << 12,
 
         AnyFunction = Function | InlinableFunction,
 
@@ -304,10 +310,13 @@ public:
         // entry `{ @native function() end }` they belong to the function.
         TableEntry = TableField | InlinableFunction,
 
+        // The values that take attributes in front of them: `@native function() end`, `@nonexhaustive match k ...`
+        Value = InlinableFunction | Chain,
+
         // Every position a statement-level attribute could still turn out to be. Attributes are
         // parsed before the statement that follows them is known, so they are checked against this
         // set first and against the exact position once the statement has been identified.
-        Statement = AnyFunction | Local | TypeAlias | Class | Assignment,
+        Statement = AnyFunction | Local | TypeAlias | Class | Assignment | Chain | Return,
 
         Any = AnyFunction | Local | TypeAlias | TableField | TableTypeField | TableIndexer | Class | ClassField | Parameter | Assignment,
     };
@@ -888,6 +897,9 @@ public:
     // ifLocation of the nested AstExprIfElse it parses into, and leaves this unset.
     std::optional<Location> elseLocation;
 
+    // Attributes written in front of it, like `@nonexhaustive`. Empty when there are none.
+    AstArray<AstAttr*> attributes{nullptr, 0};
+
     // Luwu If Local (rfcs/control-flow/if-local.md): the condition's `when` chain. Empty for an ordinary condition. When
     // it is set, `condition` is the first clause's expression, and code that evaluates or checks the
     // condition has to go through the clauses instead.
@@ -999,6 +1011,9 @@ public:
 
     // Location of the leading 'if' or 'elseif' keyword token only (not the whole clause).
     Location ifLocation;
+
+    // Attributes written in front of it, like `@nonexhaustive`. Empty when there are none.
+    AstArray<AstAttr*> attributes{nullptr, 0};
 
     // Luwu If Local (rfcs/control-flow/if-local.md): the condition's `when` chain. Empty for an ordinary condition. When
     // it is set, `condition` is the first clause's expression, and code that evaluates or checks the
@@ -1163,6 +1178,9 @@ public:
 
     // Location of the leading 'return' keyword token only.
     Location returnLocation;
+
+    // Attributes written in front of it, like `@nonexhaustive`. Empty when there are none.
+    AstArray<AstAttr*> attributes{nullptr, 0};
 };
 
 class AstStatExpr : public AstStat
@@ -2278,6 +2296,12 @@ public:
 
     AstMatchSubject subject;
     AstArray<AstMatchArm> arms;
+
+    // Location of the `match` keyword only. The location of the node starts at the attributes.
+    Location matchLocation;
+
+    // Attributes written in front of it, like `@nonexhaustive`. Empty when there are none.
+    AstArray<AstAttr*> attributes{nullptr, 0};
 };
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `match subject case ... then block ... end`. The first arm
@@ -2296,6 +2320,12 @@ public:
     bool hasEnd;
     // The `end` that closes arms indented under `match`, when a second `end` at the `match`'s column closes the statement
     std::optional<Location> armsEndLocation;
+
+    // Location of the `match` keyword only. The location of the node starts at the attributes.
+    Location matchLocation;
+
+    // Attributes written in front of it, like `@nonexhaustive`. Empty when there are none.
+    AstArray<AstAttr*> attributes{nullptr, 0};
 };
 
 // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): `expr` without the parentheses around it.

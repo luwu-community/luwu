@@ -287,6 +287,57 @@ On `unknown`, any key is allowed.
 
 Reading a key of a value narrowed to `table` gives an `unknown` value, as in `case t is table when const .{ name } = t then`.
 
+### Arms that never run
+
+The `UnreachableArm` lint warns about an arm or an `elseif` that never runs because earlier ones take every value it matches:
+
+```luwu
+match event
+case { kind is "Jump" } then
+    jump()
+case { kind } then
+    print(`unknown event {kind}`)
+case { kind is "Crouch" } then -- This arm never runs because the arm on line 4 takes every value this one matches
+    crouch()
+end
+```
+
+- The lint covers a repeated pattern, a literal after its type (`case is "a"` after `case is string`), a class after a trait it implements, a pattern
+  that tests more than an earlier one (`Cat(name is "Taz")` after `Cat(name)`), and every arm after `case other`.
+- Several earlier arms can take the values together: `case is Cat | Dog` never runs after `case is Cat` and `case is Dog`.
+- An arm with a `when` doesn't take every value that its pattern matches. Later arms can still run.
+- The lint replaces the type errors in such an arm. The names it misspells are still reported.
+
+### Missing cases
+
+The `NonExhaustive` lint warns when a `match` or an `if`/`elseif` chain tests one value for the members of its union type and leaves some out:
+
+```luwu
+type Kind = "Join" | "Leave" | "Kick"
+
+-- 'kind' can also be "Kick". Add a case for it or put '@nonexhaustive' above this 'match'.
+match kind
+case is "Join" then
+    greet()
+case is "Leave" then
+    say_goodbye()
+else
+    print("unknown event")
+end
+```
+
+- The members it checks are singletons, classes, traits, and the types `type()` names. It never asks for `nil` or `none`. In
+  `"Linux" | "Windows" | string` it never asks for `string` either.
+- An `else` doesn't count as a case for the members left out. A member added to the union later would reach the `else` with no warning.
+- It only warns about a chain that lists the members one by one. Every arm has to test the same value for one or a few members. Together the
+  arms have to name at least 75% of the union, or all of it but one member. A test for a trait that several members implement turns the lint
+  off for the chain.
+- An arm with another condition (`case is "Kick" when is_admin`) counts as naming "Kick".
+- `@nonexhaustive` above the chain turns the lint off there. The attribute can also go above a local, an assignment, a table property, or a
+  `return` with the chain as the value.
+
+A `match` expression needs an `else` even when the cases name every member. A value of another type can still reach the `match` at runtime.
+
 ### Editor support
 
 luwu-lsp highlights `match`, `case`, `is` and `implements` in the positions the parser accepts them, and indents `case` arms one level under `match`.
@@ -326,7 +377,6 @@ A pattern whose alternatives bind names tests the alternatives again for each na
 
 ## Future work
 
-- Exhaustiveness checking over unions of classes and singletons.
 - Narrowing a bundle pattern of more than six values to the bundles of its size.
 - Testing the alternatives of a pattern that binds once, instead of once for the test and again for each name.
 - Computing `typeof` once per `match` instead of once per arm, and jump tables for many literal arms.

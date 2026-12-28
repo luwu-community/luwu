@@ -677,6 +677,8 @@ struct AstJsonEncoder : public AstVisitor
             "AstExprMatch",
             [&]()
             {
+                if (node->attributes.size != 0)
+                    PROP(attributes);
                 PROP(subject);
                 PROP(arms);
             }
@@ -691,6 +693,8 @@ struct AstJsonEncoder : public AstVisitor
             "AstStatMatch",
             [&]()
             {
+                if (node->attributes.size != 0)
+                    PROP(attributes);
                 PROP(subject);
                 PROP(arms);
                 PROP(hasEnd);
@@ -705,6 +709,8 @@ struct AstJsonEncoder : public AstVisitor
             "AstExprIfElse",
             [&]()
             {
+                if (node->attributes.size != 0)
+                    PROP(attributes);
                 PROP(condition);
                 if (node->clauses.size != 0)
                     PROP(clauses);
@@ -880,6 +886,8 @@ struct AstJsonEncoder : public AstVisitor
             "AstStatIf",
             [&]()
             {
+                if (node->attributes.size != 0)
+                    PROP(attributes);
                 PROP(condition);
                 if (node->clauses.size != 0)
                     PROP(clauses);
@@ -998,6 +1006,8 @@ struct AstJsonEncoder : public AstVisitor
             "AstStatReturn",
             [&]()
             {
+                if (node->attributes.size != 0)
+                    PROP(attributes);
                 PROP(list);
             }
         );

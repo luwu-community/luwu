@@ -120,6 +120,8 @@ struct LintWarning
         Code_IsComparison = 83,            // Luwu: `x is "meow"`, a pattern with one value that reads better as `x == "meow"`
         Code_UnneededPlaceholder = 84,     // Luwu: `case _ is P` or `Cat(_ is P)`, where the `_` before `is` can go
         Code_PlacementKeyword = 85,        // Luwu: `inherit(own & classes)`, a pattern a keyword spells (`static`) or no modifier at all
+        Code_NonExhaustive = 86,           // Luwu: an `if` or `match` testing a value for the members of its union type, all but a few
+        Code_UnreachableArm = 87,          // Luwu: an arm of an `if` or `match` that never runs because earlier arms take every value it matches
 
         Code__Count
     };
@@ -271,6 +273,8 @@ inline constexpr const char* kWarningNames[] = {
     "IsComparison",
     "UnneededPlaceholder",
     "PlacementKeyword",
+    "NonExhaustive",
+    "UnreachableArm",
 };
 // clang-format on
 

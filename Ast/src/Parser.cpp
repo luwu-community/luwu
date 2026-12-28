@@ -435,6 +435,10 @@ static const char* attributeContextName(AstAttr::Context context)
         return "a parameter";
     case AstAttr::Context::Assignment:
         return "an assignment";
+    case AstAttr::Context::Chain:
+        return "an 'if' or a 'match'";
+    case AstAttr::Context::Return:
+        return "a 'return'";
     default:
         return "this";
     }
@@ -502,6 +506,15 @@ std::vector<std::pair<Location, std::string>> nodiscardArgsValidator(Location at
     return {};
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `@nonexhaustive` takes no arguments
+std::vector<std::pair<Location, std::string>> nonexhaustiveArgsValidator(Location attrLoc, const AstArray<AstExpr*>& args)
+{
+    if (args.size != 0)
+        return {{attrLoc, "@nonexhaustive takes no arguments"}};
+
+    return {};
+}
+
 // Luwu: `@[lint]` has to name what it turns on. "Every lint" would include the ones the type checking mode turns off
 // because the checker already reports them, such as UnknownGlobal in strict mode.
 std::vector<std::pair<Location, std::string>> lintOnArgsValidator(Location attrLoc, const AstArray<AstExpr*>& args)
@@ -543,6 +556,13 @@ std::vector<std::pair<Location, std::string>> inlineArgsValidator(Location attrL
     return {};
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): where `@nonexhaustive` may be written: on an `if` or a
+// `match`, or on what holds one's value
+const AstAttr::Context kNonexhaustiveContexts = AstAttr::Context(
+    unsigned(AstAttr::Context::Chain) | unsigned(AstAttr::Context::Local) | unsigned(AstAttr::Context::Assignment) |
+    unsigned(AstAttr::Context::TableField) | unsigned(AstAttr::Context::Return)
+);
+
 AttributeEntry kAttributeEntries[] = {
     {"checked", AstAttr::Type::Checked, AstAttr::Context::AnyFunction, "functions", nullptr, {}},
     {"native", AstAttr::Type::Native, AstAttr::Context::AnyFunction, "functions", nullptr, {}},
@@ -550,6 +570,12 @@ AttributeEntry kAttributeEntries[] = {
     {"nolint", AstAttr::Type::Nolint, kLintScopeContexts, "functions, classes, class fields and locals", nullptr, lintNamesArgsValidator, "()"},
     {"lint", AstAttr::Type::Lint, kLintScopeContexts, "functions, classes, class fields and locals", nullptr, lintOnArgsValidator, "()"},
     {"nodiscard", AstAttr::Type::Nodiscard, AstAttr::Context::AnyFunction, "functions", nullptr, nodiscardArgsValidator},
+    {"nonexhaustive",
+     AstAttr::Type::Nonexhaustive,
+     kNonexhaustiveContexts,
+     "'if' and 'match', or a local, assignment, table property, or 'return' with one as the value",
+     nullptr,
+     nonexhaustiveArgsValidator},
     {nullptr, AstAttr::Type::Checked, AstAttr::Context::None, nullptr, nullptr, {}}
 };
 
@@ -1294,8 +1320,7 @@ AstStat* Parser::parseStat()
     switch (lexer.current().type)
     {
     case Lexeme::ReservedIf:
-        reportStatementAttributes(commentAttributes);
-        return parseIf();
+        return parseAttributedIf(commentAttributes);
     case Lexeme::ReservedWhile:
         reportStatementAttributes(commentAttributes);
         return parseWhile();
@@ -1317,8 +1342,7 @@ AstStat* Parser::parseStat()
         return parseLocal(start, start, commentAttributes, false);
     }
     case Lexeme::ReservedReturn:
-        reportStatementAttributes(commentAttributes);
-        return parseReturn();
+        return parseAttributedReturn(commentAttributes);
     case Lexeme::ReservedBreak:
         reportStatementAttributes(commentAttributes);
         return parseBreak();
@@ -1349,7 +1373,7 @@ AstStat* Parser::parseStat()
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `match` with arms where a statement goes
     if (matchExpressionFollows() || matchStatementFollows())
-        return parseMatchStat();
+        return parseAttributedMatch(commentAttributes);
 
     // we need to disambiguate a few cases, primarily assignment (lvalue = ...) vs statements-that-are calls
     size_t errorsBeforeExpr = parseErrors.size();
@@ -2967,6 +2991,40 @@ Location Parser::getAttributeStartLocation(
         return defaultLocation;
 }
 
+AstStat* Parser::parseAttributedIf(const AstArray<AstAttr*>& attributes)
+{
+    validateAttributeContexts(attributes, AstAttr::Context::Chain);
+
+    AstStat* node = parseIf();
+    if (AstStatIf* stat = node->as<AstStatIf>())
+        stat->attributes = attributes;
+    return node;
+}
+
+AstStat* Parser::parseAttributedMatch(const AstArray<AstAttr*>& attributes)
+{
+    validateAttributeContexts(attributes, AstAttr::Context::Chain);
+
+    AstStat* node = parseMatchStat();
+    if (AstStatMatch* stat = node->as<AstStatMatch>())
+        stat->attributes = attributes;
+    return node;
+}
+
+AstStat* Parser::parseAttributedReturn(const AstArray<AstAttr*>& attributes)
+{
+    validateAttributeContexts(attributes, AstAttr::Context::Return);
+
+    AstStat* node = parseReturn();
+
+    // Luwu Guards (rfcs/control-flow/guards.md): `return x if c` is an `if` around the `return`
+    AstStatIf* guard = node->as<AstStatIf>();
+    AstStat* written = guard && guard->thenbody->body.size == 1 ? guard->thenbody->body.data[0] : node;
+    if (AstStatReturn* stat = written->as<AstStatReturn>())
+        stat->attributes = attributes;
+    return node;
+}
+
 // attributes local function Name funcbody
 // attributes function funcname funcbody
 // attributes `declare function' Name`(' [parlist] `)' [`:` Type]
@@ -2991,8 +3049,24 @@ AstStat* Parser::parseAttributeStat()
         return parseFunctionStat(attributes, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
     case Lexeme::Type::ReservedLocal:
         return parseLocal(attributeStart, lexer.current().location, attributes, false, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
+    case Lexeme::Type::ReservedIf:
+    case Lexeme::Type::ReservedReturn:
+        if (FFlag::LuwuAttributesEverywhere)
+        {
+            AstStat* node = type == Lexeme::Type::ReservedIf ? parseAttributedIf(attributes) : parseAttributedReturn(attributes);
+            node->location.begin = attributeStart.begin;
+            return node;
+        }
+        return reportMissingAttributed();
     case Lexeme::Type::Name:
     {
+        if (FFlag::LuwuAttributesEverywhere && (matchExpressionFollows() || matchStatementFollows()))
+        {
+            AstStat* node = parseAttributedMatch(attributes);
+            node->location.begin = attributeStart.begin;
+            return node;
+        }
+
         if (FFlag::LuauExportValueSyntax && AstName(lexer.current().name) == "export")
         {
             Location keywordLoc = lexer.current().location;
@@ -3071,7 +3145,8 @@ AstStat* Parser::parseAttributeStat()
                 expr->location,
                 copy({expr}),
                 {},
-                "Expected 'function', 'local function', 'const function', 'declare function', 'type', 'class' or an assignment after attribute"
+                "Expected 'function', 'local function', 'const function', 'declare function', 'type', 'class', 'if', 'match', 'return' or an "
+                "assignment after attribute"
             );
         }
 
@@ -3079,18 +3154,23 @@ AstStat* Parser::parseAttributeStat()
         LUAU_FALLTHROUGH;
     }
     default:
-        return reportStatError(
-            lexer.current().location,
-            {},
-            {},
-            FFlag::LuwuAttributesEverywhere
-                ? "Expected 'function', 'local function', 'const function', 'declare function', 'type', 'class', an assignment or a function "
-                  "type declaration after attribute, but got %s instead"
-                : "Expected 'function', 'local function', 'const function', 'declare function' or a function type declaration after attribute, "
-                  "but got %s instead",
-            lexer.current().toString().c_str()
-        );
+        return reportMissingAttributed();
     }
+}
+
+AstStat* Parser::reportMissingAttributed()
+{
+    return reportStatError(
+        lexer.current().location,
+        {},
+        {},
+        FFlag::LuwuAttributesEverywhere
+            ? "Expected 'function', 'local function', 'const function', 'declare function', 'type', 'class', 'if', 'match', 'return', an "
+              "assignment or a function type declaration after attribute, but got %s instead"
+            : "Expected 'function', 'local function', 'const function', 'declare function' or a function type declaration after attribute, "
+              "but got %s instead",
+        lexer.current().toString().c_str()
+    );
 }
 
 bool isEnoughValues(TempVector<AstExpr*>& values, size_t expected)
@@ -9548,17 +9628,50 @@ static ConstantNumberParseResult parseDouble(double& result, const char* data)
 }
 
 // LUAU_NOINLINE is used to limit the stack cost of parseSimpleExpr which is on the recursive expression-parsing path
-LUAU_NOINLINE AstExpr* Parser::parseAttributedFunction(const Location& start)
+LUAU_NOINLINE AstExpr* Parser::parseAttributedValue(const Location& start)
 {
     AstArray<AstAttr*> attributes{nullptr, 0};
     TempVector<CstAttrList*> cstAttrLists(scratchCstAttrList);
 
-    attributes = parseAttributes(AstAttr::Context::InlinableFunction, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
+    const bool chainsAllowed = FFlag::LuwuAttributesEverywhere;
+    const AstAttr::Context context = chainsAllowed ? AstAttr::Context::Value : AstAttr::Context::InlinableFunction;
+    attributes = parseAttributes(context, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
+
+    if (chainsAllowed && lexer.current().type == Lexeme::ReservedIf)
+    {
+        validateAttributeContexts(attributes, AstAttr::Context::Chain);
+        AstExpr* node = parseIfElseExpr();
+        node->location.begin = start.begin;
+        if (AstExprIfElse* chain = node->as<AstExprIfElse>())
+            chain->attributes = attributes;
+        return node;
+    }
+
+    if (chainsAllowed && matchExpressionFollows())
+    {
+        validateAttributeContexts(attributes, AstAttr::Context::Chain);
+        AstExpr* node = parseMatchExpr();
+        node->location.begin = start.begin;
+        if (AstExprMatch* chain = node->as<AstExprMatch>())
+            chain->attributes = attributes;
+        return node;
+    }
 
     if (lexer.current().type != Lexeme::ReservedFunction)
     {
-        return reportExprError(start, {}, "Expected 'function' declaration after attribute, but got %s instead", lexer.current().toString().c_str());
+        const char* expected = chainsAllowed ? "'function', 'if', or 'match'" : "'function' declaration";
+        AstExprError* error = reportExprError(start, {}, "Expected %s after attribute, but got %s instead", expected, lexer.current().toString().c_str());
+
+        // Names on the attribute's line are an `if` or a `match` being typed (`@nonexhaustive match ki`), not the next
+        // statement
+        const unsigned line = lexer.previousLocation().end.line;
+        while (chainsAllowed && lexer.current().type == Lexeme::Name && lexer.current().location.begin.line == line)
+            nextLexeme();
+        return error;
     }
+
+    if (chainsAllowed)
+        validateAttributeContexts(attributes, AstAttr::Context::InlinableFunction);
 
     Lexeme matchFunction = lexer.current();
     nextLexeme();
@@ -9573,7 +9686,7 @@ AstExpr* Parser::parseSimpleExpr()
 
     if (lexer.current().type == Lexeme::Attribute || lexer.current().type == Lexeme::AttributeOpen)
     {
-        return parseAttributedFunction(start);
+        return parseAttributedValue(start);
     }
 
     if (lexer.current().type == Lexeme::ReservedNil)
@@ -11376,6 +11489,7 @@ AstExpr* Parser::parseMatchExpr()
     recordArmContinues(stored, continues);
 
     AstExprMatch* node = allocator.alloc<AstExprMatch>(Location(start, lexer.previousLocation()), subject, stored);
+    node->matchLocation = start;
     node->luwuOnly = true;
     return node;
 }
@@ -11482,6 +11596,7 @@ AstStat* Parser::parseMatchStat()
     }
 
     AstStatMatch* node = allocator.alloc<AstStatMatch>(Location(start, lexer.previousLocation()), subject, copy(arms.data(), arms.size()), hasEnd);
+    node->matchLocation = start;
     node->armsEndLocation = armsEndLocation;
     node->luwuOnly = true;
     return node;
