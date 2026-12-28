@@ -1,0 +1,125 @@
+--!strict
+--[=[
+    The C types a declaration in `c_api.luwon` can use, as the enum [c].
+
+    A type written without `c.`, such as `i64` or `number`, is the type of a Luwu value.
+]=]
+
+--- The language to write a type in
+export type Style = "rust" | "c"
+
+--- A C type a parameter or a returned value can have
+export trait CType
+    expect function format(self, style: Style): string
+
+    --- The C declaration of a parameter called `name` with this type
+    function declare(self, name: string): string
+        return `{self:format("c")} {name}`
+    end
+end
+
+--- The Rust spelling of the types that aren't `c_` followed by the C name
+const RUST_NAMES: { [string]: string? } = {
+    size_t = "size_t",
+    int16_t = "i16",
+    int64_t = "i64",
+    uint8_t = "u8",
+    uint16_t = "u16",
+    uint64_t = "u64",
+    uintptr_t = "usize",
+    unsigned = "c_uint",
+    va_list = "VaList",
+}
+
+--- The C spelling of the types [c] doesn't name after the C type, or after the C type without `lua_`
+const C_NAMES: { [string]: string? } = {
+    ulonglong = "unsigned long long",
+    LuwuState = "lua_State",
+    VectorComponent = "LUA_VECTOR_TYPE",
+    Reg = "luaL_Reg",
+    Strbuf = "luaL_Strbuf",
+    Buffer = "luaL_Buffer",
+    LuwuCompileOptions = "luwu_CompileOptions",
+    Analysis = "luwu_Analysis",
+    Cancellation = "luwu_Cancellation",
+    Diagnostic = "luwu_Diagnostic",
+    MissingModule = "luwu_MissingModule",
+    Completion = "luwu_Completion",
+    ModuleOptions = "luwu_ModuleOptions",
+    AnalyzeOptions = "luwu_AnalyzeOptions",
+    RequireConfiguration = "luarequire_Configuration",
+    RequireConfigurationInit = "luarequire_Configuration_init",
+}
+
+--- The type `to`, marked const the way C writes it: before a plain type and after a pointer
+const function const_type(to: CType): string
+    const name = to:format("c")
+    return if name:endswith("*") then `{name} const` else `const {name}`
+end
+
+--- The C types. A variant that starts with an uppercase letter is a type the headers define.
+-- allow(naming): `c.int` reads as the C type `int`
+export enum c needs CType, serialization.Luwon
+    tag void, char, int, unsigned, ulonglong, float, double, va_list
+    tag size_t, int16_t, int64_t, uint8_t, uint16_t, uint64_t, uintptr_t
+
+    -- types the headers define
+    tag LuwuState, CFunction, Continuation, VectorComponent
+    tag Alloc, Destructor, StringFree, BufferFree, ClosureWithDataFree
+    tag DataCFunction, RawFunction, ThreadStateChangeCb
+    tag CategoryName, DumpCategoryName
+    tag VecView, ClassMember
+    tag Scalar
+    tag UserdataMark, EmbedderMark, EmbedderGc
+    tag UserdataDirectAccess, UserdataDirectNamecall, UserdataDirectFieldGet
+    tag Debug, Hook, Coverage, CounterFunction, CounterValue, Callbacks
+    tag Reg, Strbuf, Buffer
+    tag CompileOptions, LuwuCompileOptions, CompileConstant
+    tag Analysis, Cancellation, Diagnostic, MissingModule, Completion, ModuleOptions, AnalyzeOptions
+    tag RequireConfiguration, RequireConfigurationInit
+
+    --- A pointer to a value the function may write to
+    tag class Ptr(to: CType)
+        function format(self, style: Style): string
+            return if style == "c" then `{self.to:format(style)}*` else `*mut {self.to:format(style)}`
+        end
+    end
+
+    --- A pointer to a value the function only reads
+    tag class ConstPtr(to: CType)
+        function format(self, style: Style): string
+            return if style == "c" then `{const_type(self.to)}*` else `*const {self.to:format(style)}`
+        end
+    end
+
+    --- An array parameter whose items the function only reads, such as `const char* const names[]`
+    tag class ConstArray(of: CType)
+        function format(self, style: Style): string
+            return if style == "c" then `{const_type(self.of)}*` else `*const {self.of:format(style)}`
+        end
+
+        function declare(self, name: string): string
+            return `{const_type(self.of)} {name}[]`
+        end
+    end
+
+    function format(self, style: Style): string
+        -- a variant's text is its path: `c.int`
+        const path = tostring(self)
+        const name = string.match(path, "^c%.(.*)$") or path
+        -- allow(unicode): the names of C types are ASCII
+        const is_defined_in_a_header = string.find(name, "^%u") ~= nil
+        if is_defined_in_a_header then
+            return C_NAMES[name] or `lua_{name}`
+        end
+        return if style == "c" then C_NAMES[name] or name else RUST_NAMES[name] or `c_{name}`
+    end
+end
+
+--- How `c_api.luwon` writes the C type called `name`
+export function variant_named(name: string): string
+    for variant, c_name in C_NAMES when c_name == name do
+        return `c.{variant}`
+    end
+    return `c.{string.match(name, "^lua_(.*)$") or name}`
+end

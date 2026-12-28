@@ -227,7 +227,14 @@ LUA_API LUA_PRINTF_ATTR(2, 3) const char* lua_pushfstringL(lua_State* L, const c
 LUA_API void lua_pushcclosurek(lua_State* L, lua_CFunction fn, const char* debugname, int nup, lua_Continuation cont);
 
 typedef void (*lua_ClosureWithDataFree)(lua_State* L, void* data, size_t sz);
-LUA_API void* lua_pushcclosurewithdatak(lua_State *L, lua_CFunction fn, const char *debugname, lua_Continuation cont, size_t size, lua_ClosureWithDataFree dtor);
+LUA_API void* lua_pushcclosurewithdatak(
+    lua_State* L,
+    lua_CFunction fn,
+    const char* debugname,
+    lua_Continuation cont,
+    size_t size,
+    lua_ClosureWithDataFree dtor
+);
 // Luwu: a C function that gets its closure's data and its argument count passed in, so it needs no
 // lua_getcclosuredata or lua_gettop call to find them
 typedef int (*lua_DataCFunction)(lua_State* L, void* data, int nargs);
@@ -240,7 +247,7 @@ LUA_API void* lua_pushdatacfunctionk(
     size_t size,
     lua_ClosureWithDataFree dtor
 );
-LUA_API void* lua_getcclosuredata(lua_State *L);
+LUA_API void* lua_getcclosuredata(lua_State* L);
 LUA_API void lua_pushboolean(lua_State* L, int b);
 LUA_API int lua_pushthread(lua_State* L);
 
@@ -723,46 +730,34 @@ typedef struct lua_VecView
     void* block; // private: released by lua_releasevecview
 } lua_VecView;
 
-/**
- * Luwu collections: pushes an empty `Vec` of `kind` (LUA_VEC*) with room for `capacity` entries, and returns its entries.
- * The host writes up to `capacity` entries there and then sets how many it wrote with lua_setveccount. Returns NULL
- * and pushes nothing when the collections library isn't open, `kind` isn't one of LUA_VEC*, or `capacity` is more
- * than a container holds.
- */
+// Luwu collections: pushes an empty `Vec` of `kind` (LUA_VEC*) with room for `capacity` entries, and returns its entries.
+// The host writes up to `capacity` entries there and then sets how many it wrote with lua_setveccount. Returns NULL
+// and pushes nothing when the collections library isn't open, `kind` isn't one of LUA_VEC*, or `capacity` is more
+// than a container holds.
 LUA_API void* lua_newvec(lua_State* L, int kind, int capacity);
-/**
- * Luwu collections: the entries of the `Vec` or `VecDeque` at `idx` as one writable run, with room for `capacity`
- * entries, growing the container when needed. `*count` gets its count. An empty container without an element type gets
- * `kind`. Returns NULL when the value isn't a container of `kind` or `capacity` is more than a container holds. The
- * entries stay where they are until Luwu code or another call changes the container: the host writes past the count
- * and then calls lua_setveccount.
- */
+// Luwu collections: the entries of the `Vec` or `VecDeque` at `idx` as one writable run, with room for `capacity`
+// entries, growing the container when needed. `*count` gets its count. An empty container without an element type gets
+// `kind`. Returns NULL when the value isn't a container of `kind` or `capacity` is more than a container holds. The
+// entries stay where they are until Luwu code or another call changes the container: the host writes past the count
+// and then calls lua_setveccount.
 LUA_API void* lua_vecdata(lua_State* L, int idx, int kind, int capacity, int* count);
-/**
- * Luwu collections: sets the count of the container at `idx` after the host wrote its entries through lua_newvec or
- * lua_vecdata, with no Luwu code run since. `count` is at most the capacity the host asked for.
- */
+// Luwu collections: sets the count of the container at `idx` after the host wrote its entries through lua_newvec or
+// lua_vecdata, with no Luwu code run since. `count` is at most the capacity the host asked for.
 LUA_API void lua_setveccount(lua_State* L, int idx, int count);
-/**
- * Luwu collections: reads the entries of the `Vec` or `VecDeque` at `idx` without copying them. The view's data stays
- * as it is while Luwu code runs: a change to the container copies its entries first, like the buffers `v:buffer()`
- * gives. An empty container without an element type gives a view of no entries. Returns 0 when the value isn't a
- * container of `kind`. Each view is released with lua_releasevecview on a thread of the same VM.
- */
+// Luwu collections: reads the entries of the `Vec` or `VecDeque` at `idx` without copying them. The view's data stays
+// as it is while Luwu code runs: a change to the container copies its entries first, like the buffers `v:buffer()`
+// gives. An empty container without an element type gives a view of no entries. Returns 0 when the value isn't a
+// container of `kind`. Each view is released with lua_releasevecview on a thread of the same VM.
 LUA_API int lua_vecview(lua_State* L, int idx, int kind, lua_VecView* view);
 LUA_API void lua_releasevecview(lua_State* L, lua_VecView* view);
 
-/**
- * Luwu collections: pushes a new `Text` holding a copy of the `len` bytes at `s`, which must be valid UTF-8. Returns 0
- * and pushes nothing when the collections library isn't open, the bytes aren't valid UTF-8 or there are more than a Text
- * holds.
- */
+// Luwu collections: pushes a new `Text` holding a copy of the `len` bytes at `s`, which must be valid UTF-8. Returns 0
+// and pushes nothing when the collections library isn't open, the bytes aren't valid UTF-8 or there are more than a Text
+// holds.
 LUA_API int lua_newtext(lua_State* L, const char* s, size_t len);
-/**
- * Luwu collections: appends a copy of the `len` bytes at `s` to the `Text` at `idx`, like `text:push(s)`. Returns 0 and
- * leaves the Text as it was when the value isn't a Text, the bytes aren't valid UTF-8 or the Text would hold more than it
- * can.
- */
+// Luwu collections: appends a copy of the `len` bytes at `s` to the `Text` at `idx`, like `text:push(s)`. Returns 0 and
+// leaves the Text as it was when the value isn't a Text, the bytes aren't valid UTF-8 or the Text would hold more than it
+// can.
 LUA_API int lua_textpush(lua_State* L, int idx, const char* s, size_t len);
 
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): a member of a class or trait an embedder builds. A member with
@@ -816,32 +811,17 @@ typedef struct lua_ClassMember
 #define LUA_CLASSMEMBER_STATIC (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES)
 #define LUA_CLASSMEMBER_SHARED (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES | LUA_CLASSMEMBER_OBJECTS)
 
-/**
- * Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): builds a class and pushes it. The functions of its function members are
- * on the stack in member order, one for each member that isn't expected, and are popped. `__init`, a METHOD, is the
- * constructor; without one, the class constructs like a class without `__init`. Each object gets `nativesize` bytes of
- * zeroed native data (lua_tonativeobject). `typeof` of its objects is `namespacename .. "." .. name`, which a VM
- * registers once. The namespace is a require-by-string path (`@std/fs/path`, `zune.fs`) and the name an identifier.
- * Raises for a bad name, namespace or member.
- */
-LUA_API void lua_newclass(
-    lua_State* L,
-    const char* namespacename,
-    const char* name,
-    const lua_ClassMember* members,
-    int count,
-    size_t nativesize
-);
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): builds a class and pushes it. The functions of its function members are
+// on the stack in member order, one for each member that isn't expected, and are popped. `__init`, a METHOD, is the
+// constructor; without one, the class constructs like a class without `__init`. Each object gets `nativesize` bytes of
+// zeroed native data (lua_tonativeobject). `typeof` of its objects is `namespacename .. "." .. name`, which a VM
+// registers once. The namespace is a require-by-string path (`@std/fs/path`, `zune.fs`) and the name an identifier.
+// Raises for a bad name, namespace or member.
+LUA_API void lua_newclass(lua_State* L, const char* namespacename, const char* name, const lua_ClassMember* members, int count, size_t nativesize);
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): lua_newclass for a trait, which classes written in Luwu or C implement.
 // The members' placements say which values get them, as in a trait body. `__implemented`, an OWN FUNCTION, is called with
 // each implementing class once it's built. lua_traitneeds says which traits it needs.
-LUA_API void lua_newtrait(
-    lua_State* L,
-    const char* namespacename,
-    const char* name,
-    const lua_ClassMember* members,
-    int count
-);
+LUA_API void lua_newtrait(lua_State* L, const char* namespacename, const char* name, const lua_ClassMember* members, int count);
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops `n` traits, written in Luwu or C, and makes the trait at `idx`, which
 // lua_newtrait built, need them, as a trait's `needs` list does. Call it once, before anything implements or needs the
 // trait.
@@ -957,7 +937,7 @@ LUA_API const char* lua_getupvalue(lua_State* L, int funcindex, int n);
 LUA_API const char* lua_setupvalue(lua_State* L, int funcindex, int n);
 
 LUA_API int lua_hascustomexecution(lua_State* L, int level); // function has custom execution data set
-LUA_API int lua_incustomexecution(lua_State* L, int level);  // function is running using custom execution
+LUA_API int lua_incustomexecution(lua_State* L, int level); // function is running using custom execution
 
 LUA_API void lua_singlestep(lua_State* L, int enabled);
 LUA_API int lua_breakpoint(lua_State* L, int funcindex, int line, int enabled);

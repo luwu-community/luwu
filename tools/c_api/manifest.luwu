@@ -1,0 +1,453 @@
+--!strict
+--[=[
+    The public C API as data, read from `c_api.luwon`.
+
+    The file returns lists of entries. An entry is a declaration, a comment, or a blank line of a C header. A
+    header has its entries in file order.
+]=]
+
+const .{ c, CType } = require("./c_types")
+const ctypes = require("./c_types")
+type CType = ctypes.CType
+const .{ NeverReturns, TAGS, is_rule } = require("./contracts")
+const Luwon = serialization.Luwon
+
+--- A C header written from the file
+export class Header(
+    --- how entries name the header
+    const name: string,
+    --- the header's path from the repo root
+    const path: string,
+    --- the macro in front of every function the header declares, or `""` when they have none
+    const export_macro: string
+)
+end
+
+--- The headers entries can be written to
+export HEADERS: { Header } = {
+    Header("lua.h", "VM/include/lua.h", "LUA_API"),
+    Header("lualib.h", "VM/include/lualib.h", "LUALIB_API"),
+    Header("lapix.h", "VM/include/lapix.h", "LUA_API"),
+    Header("luacode.h", "Compiler/include/luacode.h", "LUACODE_API"),
+    Header("luacodegen.h", "CodeGen/include/luacodegen.h", "LUACODEGEN_API"),
+    Header("luaruntimeinliner.h", "Inliner/include/luaruntimeinliner.h", "LUARUNTIMEINLINER_API"),
+    Header("luaanalysis.h", "AnalysisApi/include/luaanalysis.h", "LUAANALYSIS_API"),
+    Header("luwon.h", "Serialization/include/luwon.h", ""),
+    Header("luwuserialization.h", "Serialization/include/luwuserialization.h", "LUALIB_API"),
+    Header("Require.h", "Require/include/Luau/Require.h", "LUALIB_API"),
+}
+
+--- The longest declaration written on one line. Each parameter of a longer one goes on a separate line.
+const MAX_COLUMNS = 150
+
+--- The fields one entry in the file sets
+type Fields = { [string]: unknown }
+
+--[=[
+    `text` without the indentation all of its lines share and without the spaces and line breaks next to the brackets of
+    its long string.
+]=]
+const function dedent(text: string): string
+    return text:trim() if not text:contains("\n")
+
+    const lines = text:split("\n")
+    if lines[1]:trim() == "" then
+        table.remove(lines, 1)
+    end
+    if #lines > 0 and lines[#lines]:trim() == "" then
+        table.remove(lines)
+    end
+
+    local shared = math.huge
+    for _, line in lines when line:trim() ~= "" do
+        shared = math.min(shared, #(string.match(line, "^ *") or ""))
+    end
+
+    const dedented = {
+        for _, line in lines
+        -- allow(unicode): the bytes before `shared` are all spaces
+        give string.sub(line, shared + 1)
+    }
+    return table.concat(dedented, "\n")
+end
+
+--[=[
+    The fields the data file gives an entry of the class `cls`. Raises for a field the class doesn't have because decoding
+    would drop it silently.
+]=]
+const function read_fields<T>(cls: class, input: serialization.Cursor): T
+    -- allow(cast): the decoder gives a data file's fields untyped
+    const fields = input:value() :: Fields
+    const known = {
+        for _, member in class.members(cls)
+        give [member.name] = true
+    }
+    for name in fields when not known[name] do
+        error(`{class.name(cls)} has no field '{name}'`)
+    end
+
+    const trimmed = {
+        for name, value in fields
+        give [name] = if type(value) == "string" then dedent(value) else value
+    }
+    -- allow(cast): `Entry.problem` checks the types of the decoded fields
+    return (trimmed :: unknown) :: T
+end
+
+--- What writing an entry needs to know about the rest of the file
+export class Context(
+    const export_macro: string,
+    --- the function pointers with no typedef, by name
+    const inlined: { [string]: FunctionPointer? }
+)
+end
+
+--- One declaration, comment, or blank line
+trait Entry
+    --- which of [HEADERS] the entry is written to
+    header: string = "lua.h"
+
+    --- The entry's text in the header
+    expect function render(self, context: Context): string
+
+    --- What an error calls the entry
+    function label(self): string
+        return class.name(self)
+    end
+
+    --- What's wrong with the entry's fields, or nil
+    function problem(self): string?
+        return nil
+    end
+end
+
+--- An entry with `//` comment lines above it
+trait Documented
+    docs: string? = nil
+
+    function doc_lines(self): string
+        const docs = self.docs or return ""
+        const lines = {
+            for _, line in docs:split("\n")
+            give if line == "" then "//\n" else `// {line}\n`
+        }
+        return table.concat(lines)
+    end
+end
+
+--- A parameter of a C function
+export class Param(name: string, type: CType) implements Luwon
+    function declare(self, context: Context): string
+        const pointer = context.inlined[self.type:format("c")]
+        return if pointer then pointer:declare(self.name, context) else self.type:declare(self.name)
+    end
+end
+
+--- The fields every [Signature] entry needs
+type SignatureFields = { name: string, returns: CType }
+
+--- What [Function] and [FunctionPointer] have in common
+trait Signature needs Entry, Documented
+    expect name: string
+    --[=[
+        The parameters. `{}` declares `(void)`. Without this field it declares `()`, the C spelling of
+        unknown parameters.
+    ]=]
+    params: { Param }? = nil
+    expect returns: CType
+
+    function label(self): string
+        return `{class.name(self)} {self.name}`
+    end
+
+    function problem(self): string?
+        return "'name' must be the C name" if type(self.name) ~= "string"
+
+        return "'returns' must be a C type such as c.int or c.void" if not (self.returns implements CType)
+
+        const params = self.params or return nil
+        for index, param in params do
+            const is_typed_param = class.isinstance(param, Param) and param.type implements CType
+            return `item {index} of 'params' must be Param(name, type) with a C type such as c.int` if not is_typed_param
+        end
+        return nil
+    end
+end
+
+--- What goes between a function's parentheses, one item per parameter
+const function declare_params(params: { Param }?, variadic: boolean, context: Context): { string }
+    return {} if params == nil
+    return { "void" } if #params == 0
+
+    const declared = {
+        for _, param in params
+        give param:declare(context)
+    }
+    if variadic then
+        table.insert(declared, "...")
+    end
+    return declared
+end
+
+--- A type that points to a C function
+export class FunctionPointer implements Signature, Luwon
+    name: string
+    returns: CType
+    --- the header has no typedef for the type, and each parameter of the type spells it out
+    inlined = false
+
+    --- The declaration of a variable called `name` with this type
+    function declare(self, name: string, context: Context): string
+        const params = table.concat(declare_params(self.params, false, context), ", ")
+        return `{self.returns:format("c")} (*{name})({params})`
+    end
+
+    function render(self, context: Context): string
+        return `{self:doc_lines()}typedef {self:declare(self.name, context)};`
+    end
+
+    function Luwon.deserialize(Self, options, input): FunctionPointer
+        return FunctionPointer(read_fields<<SignatureFields>>(Self, input))
+    end
+end
+
+--- A function embedders can call
+-- allow(shared-prefix, shared-members): the data file names both kinds. [Signature] holds what they share.
+export class Function implements Signature, Luwon
+    name: string
+    returns: CType
+    --- declares `...` after `params`
+    variadic = false
+    --- the position of the format string and of the first formatted argument, for the compiler to check
+    printf: .(number, number)? = nil
+    --- compilers warn about a call that ignores the returned value
+    nodiscard = false
+    --- a short remark written after the declaration
+    note: string? = nil
+    --- what callers have to know. An empty list means there's nothing. nil means nobody has checked.
+    contract: { unknown }? = nil
+
+    --- Whether the function always raises
+    function never_returns(self): boolean
+        return table.find(self.contract or {}, NeverReturns) ~= nil
+    end
+
+    function render(self, context: Context): string
+        const attribute = do
+            const .(format, first) = self.printf or give ""
+            give `LUA_PRINTF_ATTR({format}, {first}) `
+        const returns = if self:never_returns() then "l_noret" else self.returns:format("c")
+        const params = declare_params(self.params, self.variadic, context)
+        const export_macro = if context.export_macro == "" then "" else `{context.export_macro} `
+        const start = `{export_macro}{attribute}{returns} {self.name}(`
+        const finish = if self.nodiscard then ") LUA_NODISCARD;" else ");"
+        const one_line = `{start}{table.concat(params, ", ")}{finish}`
+        const declaration =
+            if #one_line <= MAX_COLUMNS then
+                one_line
+            else
+                `{start}\n    {table.concat(params, ",\n    ")}\n{finish}`
+
+        const note = if self.note then ` // {self.note}` else ""
+        return `{self:doc_lines()}{declaration}{note}`
+    end
+
+    function problem(self): string?
+        if const contract = self.contract then
+            for index, rule in contract do
+                return `item {index} of 'contract' isn't a contract tag such as Raises("when")` if not is_rule(rule)
+            end
+        end
+        return Signature.problem(self)
+    end
+
+    function Luwon.deserialize(Self, options, input): Function
+        return Function(read_fields<<SignatureFields>>(Self, input))
+    end
+end
+
+--- The fields every [Verbatim] entry needs
+type VerbatimFields = { code: string }
+
+--- An entry whose C code is written to the header unchanged
+trait Verbatim needs Entry, Documented
+    expect code: string
+
+    function render(self, context: Context): string
+        return `{self:doc_lines()}{self.code}`
+    end
+
+    function problem(self): string?
+        return if type(self.code) == "string" then nil else "the entry needs its C text in 'code'"
+    end
+end
+
+--- A `#define`
+export class Macro implements Verbatim, Luwon
+    code: string
+
+    function Luwon.deserialize(Self, options, input): Macro
+        return Macro(read_fields<<VerbatimFields>>(Self, input))
+    end
+end
+
+--- A struct and the typedef that names it
+export class Struct implements Verbatim, Luwon
+    code: string
+
+    function Luwon.deserialize(Self, options, input): Struct
+        return Struct(read_fields<<VerbatimFields>>(Self, input))
+    end
+end
+
+--- An enum and the typedef that names it
+export class Enum implements Verbatim, Luwon
+    code: string
+
+    function Luwon.deserialize(Self, options, input): Enum
+        return Enum(read_fields<<VerbatimFields>>(Self, input))
+    end
+end
+
+--- A typedef of anything but a function pointer
+export class Typedef implements Verbatim, Luwon
+    code: string
+
+    function Luwon.deserialize(Self, options, input): Typedef
+        return Typedef(read_fields<<VerbatimFields>>(Self, input))
+    end
+end
+
+--- Lines that declare nothing: includes, `#if`, and comments about no single declaration
+export class Code implements Verbatim, Luwon
+    code: string
+
+    function Luwon.deserialize(Self, options, input): Code
+        return Code(read_fields<<VerbatimFields>>(Self, input))
+    end
+end
+
+--- A boxed comment above the declarations it introduces
+export class Section implements Entry, Luwon
+    title: string
+
+    function render(self, context: Context): string
+        const lines = {
+            for _, line in self.title:split("\n")
+            give if line == "" then "**\n" else `** {line}\n`
+        }
+        return `/*\n{table.concat(lines)}*/`
+    end
+
+    function problem(self): string?
+        return if type(self.title) == "string" then nil else "a section needs a 'title'"
+    end
+
+    function Luwon.deserialize(Self, options, input): Section
+        return Section(read_fields<<{ title: string }>>(Self, input))
+    end
+end
+
+--- An empty line in the header of the entry above it
+export tag BlankLine
+
+--- An item of the file's lists
+export type Item = Entry | BlankLine
+
+--- One of the lists the file returns
+type EntryList = { Item }
+
+--- Everything the file declares
+export class Manifest(private const items: { Item })
+    --- The manifest `text`, the content of `c_api.luwon`, describes. Raises when it isn't valid.
+    public function parse(text: string): Manifest
+        const classes: { unknown } = {
+            c, Param, Function, FunctionPointer, Macro, Struct, Enum, Typedef, Code, Section, BlankLine,
+        }
+        for _, tag in TAGS do
+            table.insert(classes, tag)
+        end
+
+        -- allow(cast): decoding accepts the tags that the type of `options.classes` leaves out. A file's value is
+        -- untyped. `check` tests each entry.
+        const lists = Luwon.decode(text, { classes = classes :: { class } }) :: { [string]: EntryList? }
+        const manifest = Manifest({
+            for _, name in { "c_api", "lua_compat" }
+            for _, item in lists[name] or error(`c_api.luwon must return a list called '{name}'`)
+            give item
+        })
+        manifest:check()
+        return manifest
+    end
+
+    --- Raises when an entry has a problem
+    private function check(self)
+        const headers = {
+            for _, header in HEADERS
+            give [header.name] = true
+        }
+        for index, item in self.items when not (item is BlankLine) do
+            if not (item implements Entry) then
+                error(`item {index} of c_api.luwon isn't an entry such as Function`)
+            end
+
+            if not headers[item.header] then
+                error(`{item:label()}: there's no header called '{item.header}'`)
+            elseif const problem = item:problem() then
+                error(`{item:label()}: {problem}`)
+            end
+        end
+    end
+
+    public function functions(self): { Function }
+        return {
+            for _, item in self.items
+            when item is Function
+            give item
+        }
+    end
+
+    --- What an entry of `header` needs to render itself
+    private function context(self, header: Header): Context
+        const inlined: { [string]: FunctionPointer? } = {
+            for _, item in self.items
+            when item is FunctionPointer
+            when item.inlined
+            give [item.name] = item
+        }
+        return Context(header.export_macro, inlined)
+    end
+
+    --- Replaces the function pointer types spelled out in `text`, the content of `header`, by their names
+    public function name_pointers(self, header: Header, text: string): string
+        const context = self:context(header)
+        local named = text
+        for _, func in self:functions() when const params = func.params do
+            for _, param in params when context.inlined[param.type:format("c")] do
+                named = named:replace(param:declare(context), param.type:declare(param.name))
+            end
+        end
+        return named
+    end
+
+    --- The whole text of `header`
+    public function render(self, header: Header): string
+        const context = self:context(header)
+
+        const text = collections.Text()
+        local current = ""
+        for _, item in self.items do
+            if item implements Entry then
+                current = item.header
+            end
+            continue if current ~= header.name
+
+            if item is BlankLine then
+                text:push("\n")
+            elseif not (item is FunctionPointer and item.inlined) then
+                text:push(item:render(context), "\n")
+            end
+        end
+        return tostring(text)
+    end
+end
