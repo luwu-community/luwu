@@ -7,12 +7,18 @@
 
 #include "doctest.h"
 
+#include <csignal>
 #include <iostream>
 #include <memory>
 #include <set>
 #include <string>
 #include <vector>
 
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuNonePrimitive)
+LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuauIntegerType2)
 
 struct Completion
@@ -157,6 +163,99 @@ TEST_CASE_FIXTURE(ReplFixture, "MultipleArguments")
 }
 
 TEST_SUITE_END();
+
+#ifndef _WIN32
+
+// A REPL state where the global function `ctrlc` sends the signal of Ctrl+C. The next loop or call then stops.
+class InterruptFixture
+{
+public:
+    explicit InterruptFixture(bool tryExpressions)
+        : flags{
+              {FFlag::LuwuClasses, true},
+              {FFlag::LuwuTraits, true},
+              {FFlag::LuwuNonePrimitive, true},
+              {FFlag::DebugLuwuNestedDeclarations, true},
+              {FFlag::DebugLuwuTryExpressions, tryExpressions},
+          }
+        , state(luaL_newstate(), lua_close)
+    {
+        L = state.get();
+        setupState(L);
+        setupInterrupt(L);
+        luaL_sandboxthread(L);
+        lua_pushcfunction(L, pressCtrlC, "ctrlc");
+        lua_setglobal(L, "ctrlc");
+    }
+
+    ~InterruptFixture()
+    {
+        std::signal(SIGINT, SIG_DFL);
+    }
+
+    lua_State* L;
+
+private:
+    static int pressCtrlC(lua_State* L)
+    {
+        std::raise(SIGINT);
+        return 0;
+    }
+
+    ScopedFastFlag flags[5];
+    std::unique_ptr<lua_State, void (*)(lua_State*)> state;
+};
+
+TEST_SUITE_BEGIN("ReplInterrupt");
+
+TEST_CASE("ctrl_c_raises_an_interrupt_error")
+{
+    InterruptFixture repl{/* tryExpressions= */ true};
+
+    std::string stopped = runCode(repl.L, "ctrlc() while true do end");
+    CHECK(stopped.find("interrupted: Ctrl+C") == 0);
+
+    std::string caught = runCode(repl.L, R"(
+        local ok, err = pcall(function() ctrlc() while true do end end)
+        assert(not ok and class.isinstance(err, Error.Interrupt) and err.reason == "Ctrl+C")
+        assert(class.isinstance(err.blame, Error.Blame.Interrupt))
+    )");
+    CHECK(caught == "");
+
+    // The REPL still runs code, and a second Ctrl+C works.
+    CHECK(runCode(repl.L, "local x = 1") == "");
+    CHECK(runCode(repl.L, "ctrlc() while true do end").find("interrupted: Ctrl+C") == 0);
+}
+
+TEST_CASE("ctrl_c_works_after_a_script_replaces_error")
+{
+    InterruptFixture repl{/* tryExpressions= */ true};
+
+    std::string replaced = runCode(repl.L, "Interrupt = Error.Interrupt Error = nil");
+    CHECK(replaced == "");
+    std::string caught = runCode(repl.L, R"(
+        local ok, err = pcall(function() ctrlc() while true do end end)
+        assert(not ok and class.isinstance(err, Interrupt))
+    )");
+    CHECK(caught == "");
+}
+
+TEST_CASE("ctrl_c_raises_a_string_without_try_expressions")
+{
+    InterruptFixture repl{/* tryExpressions= */ false};
+
+    std::string stopped = runCode(repl.L, "ctrlc() while true do end");
+    CHECK(stopped.find("Execution interrupted") != std::string::npos);
+    std::string caught = runCode(repl.L, R"(
+        local ok, err = pcall(function() ctrlc() while true do end end)
+        assert(not ok and type(err) == "string" and string.find(err, "Execution interrupted"))
+    )");
+    CHECK(caught == "");
+}
+
+TEST_SUITE_END();
+
+#endif
 
 TEST_SUITE_BEGIN("ReplCodeCompletion");
 
