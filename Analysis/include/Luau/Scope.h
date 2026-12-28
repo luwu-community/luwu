@@ -35,6 +35,7 @@ struct Scope
 {
     explicit Scope(TypePackId returnType);                    // root scope
     explicit Scope(const ScopePtr& parent, int subLevel = 0); // child scope.  Parent must not be nullptr.
+    ~Scope();
 
     ScopePtr parent; // null for the root
 
