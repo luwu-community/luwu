@@ -3,6 +3,7 @@
 #include "Luau/TableLiteralInference.h"
 
 #include "Luau/Ast.h"
+#include "Luau/BuiltinDefinitions.h"
 #include "Luau/Common.h"
 #include "Luau/ConstraintSolver.h"
 #include "Luau/HashUtil.h"
@@ -100,11 +101,13 @@ struct FindFunctionTypeIn : IterativeTypeVisitor
  */
 bool isCheckableExpr(const AstExpr* expr)
 {
+    // Luwu bundles: a bundle literal `.(a, b)` is a `bundle.pack` call, and its positions take expected types
+    const AstExprCall* call = expr->as<AstExprCall>();
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match`'s arms take the expected type, like an if-else
     // expression's branches
     // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): so do the values a `do` expression gives
     bool checkableLuwuExpr = expr->is<AstExprMatch>() || expr->is<AstExprDo>();
-    return isLiteral(expr) || expr->is<AstExprGroup>() || expr->is<AstExprIfElse>() || checkableLuwuExpr;
+    return isLiteral(expr) || expr->is<AstExprGroup>() || expr->is<AstExprIfElse>() || (call && isBundlePackCall(call)) || checkableLuwuExpr;
 }
 
 struct BidirectionalTypePusher
@@ -229,6 +232,18 @@ struct BidirectionalTypePusher
             return exprType;
         }
 
+        // Luwu bundles: a bundle literal `.(a, b)` (a `bundle.pack` call) takes each position's expected type, so
+        // `.("torch", 1)` where an `.(ItemId, number)` goes keeps "torch" as a singleton
+        if (auto call = expr->as<AstExprCall>(); call && isBundlePackCall(call))
+        {
+            if (std::optional<std::vector<TypeId>> positions = expectedBundlePositions(solver->arena, constraint->scope.get(), expectedType, call))
+            {
+                for (size_t i = 0; i < call->args.size && i < positions->size(); i++)
+                    pushType((*positions)[i], call->args.data[i]);
+            }
+            return exprType;
+        }
+
         if (!FFlag::LuauRelaxConstraintOrderingForFunctionCheck)
         {
             if (!isLiteral(expr))
@@ -236,7 +251,6 @@ struct BidirectionalTypePusher
                 // just return the original expression type.
                 return exprType;
         }
-
 
         if (expr->is<AstExprConstantString>() || expr->is<AstExprConstantNumber>() || expr->is<AstExprConstantBool>() ||
             expr->is<AstExprConstantNil>())
