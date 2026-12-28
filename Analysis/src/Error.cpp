@@ -2031,6 +2031,12 @@ struct ErrorConverter
         return "'" + e.name + "' can't " + verb + " '" + e.entry + "': it would need an endless chain of types, each wrapping '" + e.param + "' deeper";
     }
 
+    std::string operator()(const UnlistedNeededTrait& e) const
+    {
+        return "Class '" + e.className + "' has to write '" + e.traitName + "(...)' after 'implements' to pass the arguments of a trait that '" + e.neededBy +
+               "' needs";
+    }
+
     std::string operator()(const LoopVariableMistake& e) const
     {
         return e.message;
@@ -2648,6 +2654,11 @@ bool ContradictoryMemberWords::operator==(const ContradictoryMemberWords& rhs) c
 bool ExpandingTraitEntry::operator==(const ExpandingTraitEntry& rhs) const
 {
     return name == rhs.name && isTrait == rhs.isTrait && entry == rhs.entry && param == rhs.param;
+}
+
+bool UnlistedNeededTrait::operator==(const UnlistedNeededTrait& rhs) const
+{
+    return className == rhs.className && traitName == rhs.traitName && neededBy == rhs.neededBy;
 }
 
 bool LoopVariableMistake::Fix::operator==(const Fix& rhs) const
@@ -3289,7 +3300,8 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     }
     else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, ClassTypeofSpelling> ||
                        std::is_same_v<T, ScopedFieldPlacement> || std::is_same_v<T, SealedTraitImplemented> ||
-                       std::is_same_v<T, ContradictoryMemberWords> || std::is_same_v<T, ExpandingTraitEntry>)
+                       std::is_same_v<T, ContradictoryMemberWords> || std::is_same_v<T, ExpandingTraitEntry> ||
+                       std::is_same_v<T, UnlistedNeededTrait>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)

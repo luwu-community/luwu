@@ -1,6 +1,9 @@
 --!nocheck
 -- Luwu try expressions: an error raised again keeps the module, line, and traceback of its first raise.
 
+-- a plain `try` doesn't catch the bugs that this raises
+catchbugs()
+
 --- The line of the call.
 const function line_here(): number
     return debug.info(2, "l")
