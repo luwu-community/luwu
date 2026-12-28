@@ -401,6 +401,14 @@ private:
                     argument = shallowClone(argument);
             }
 
+            if (t->traitInfo->implementorTrait)
+                t->traitInfo->implementorTrait = shallowClone(*t->traitInfo->implementorTrait);
+            for (auto* props : {&t->traitInfo->classesOnlyProps, &t->traitInfo->classValueMetamethods, &t->traitInfo->forTraitsProps})
+            {
+                for (auto& [_, p] : *props)
+                    p = shallowClone(p);
+            }
+
             if (t->traitInfo->selfMarker)
                 t->traitInfo->selfMarker = shallowClone(*t->traitInfo->selfMarker);
             for (auto& [_, field] : t->traitInfo->selfFieldTemplates)
