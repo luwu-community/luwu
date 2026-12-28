@@ -141,10 +141,10 @@ do
         local _ = id(1int) / 0int
     end)) == "Error.DivisionByZero")
 
-    local ok, message = pcall(function()
+    local ok, err = pcall(function()
         local _ = id(1int) // 0int
     end)
-    assert(not ok and string.find(message, "^[^:]*:%d+: attempt to divide by zero$"))
+    assert(not ok and class.isinstance(err, Error.DivisionByZero) and tostring(err) == "attempt to divide by zero")
 end
 
 -- unary minus wraps signed modes, grows `int` and raises on unsigned ones
@@ -271,7 +271,7 @@ do
         local _ = id(5i8) <= 7
     end), Error.InvalidOperation))
 
-    -- `pcall` gets the message with the position, like any other runtime error
+    -- `pcall` gets the message with the position, as for any other invalid operation
     local ok, message = pcall(function()
         local _ = id(4int) < 5u8
     end)
