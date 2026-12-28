@@ -148,7 +148,7 @@ do
     assert(again.line == missing_line and again.error == missing)
     assert(mentions(again.traceback, `:{missing_line}`))
 
-    -- a string has no blame, so it's a failure each time it is raised
+    -- a string has no blame and is a failure each time it's raised
     const made = Err("made")
     assert(failure(try made:raise()).error == "made")
 end
