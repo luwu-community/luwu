@@ -487,7 +487,7 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
     CallInfo* raising = NULL;
 
     lua_Debug ar;
-    for (int i = level; lua_getinfo(L1, i, "sln", &ar); ++i)
+    for (int i = level; lua_getinfo(L1, i, "slnt", &ar); ++i)
     {
         // Luwu try expressions: the frames of the first raise replace the ones that raise the error again
         const LuauObject* again = err ? NULL : luaG_errraisedagain(L1, L1->ci - i);
@@ -529,6 +529,9 @@ void luaL_traceback(lua_State* L, lua_State* L1, const char* msg, int level)
         }
 
         luaL_addchar(&buf, '\n');
+
+        if (ar.istailcall)
+            luaL_addstring(&buf, "(...tail calls...)\n");
     }
 
     // Luwu try expressions: then each `try` that the error passed
