@@ -2063,13 +2063,78 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "declared_trait_keeps_no_types_of_its_definit
     for (const ExternType::Props* props : {&info.classesOnlyProps, &info.classValueMetamethods, &info.forTraitsProps})
     {
         CHECK(!props->empty());
-        for (const auto& [name, prop] : *props)
+        for (const auto& member : *props)
         {
-            INFO(name);
-            REQUIRE(prop.readTy);
-            CHECK(isInArena(*prop.readTy, globals.globalTypes));
+            INFO(member.first);
+            REQUIRE(member.second.readTy);
+            CHECK(isInArena(*member.second.readTy, globals.globalTypes));
         }
     }
+}
+
+// Luwu Traits (rfcs/classes/traits.md): checking a module frees every type that wasn't copied into the module's interface.
+// An exported trait's interface copy must only point to other interface copies.
+TEST_CASE_FIXTURE(BuiltinsFixture, "exported_trait_keeps_no_types_of_its_module")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/A"] = R"(
+        export trait Codec
+            inherit(classes) function decode(x: { a: number }): { a: number } return x end
+            inherit(classes) function __add(a: unknown, b: { a: number }): { a: number } return b end
+            inherit(traits) function encode(Self, x: { a: number }): { a: number } return x end
+        end
+        export trait Boxed<T>
+            inherit(classes) function only(x: T): T return x end
+            inherit(traits) function given(x: T): T return x end
+        end
+    )";
+    fileResolver.source["game/B"] = R"(
+        local A = require(game.A)
+        class Json implements A.Codec, A.Boxed<number> end
+        trait Text needs A.Codec, A.Boxed<string> end
+        local decoded: { a: number } = Json.decode({ a = 1 })
+        local added: { a: number } = Json + { a = 1 }
+        local encoded: { a: number } = Text.encode(Text, { a = 1 })
+        local only: string = Json.only(1)
+        local given: number = Text.given("x")
+    )";
+
+    CheckResult result = getFrontend().check("game/B");
+
+    ModulePtr module = getFrontend().moduleResolver.getModule("game/A");
+    REQUIRE(module);
+    for (const char* name : {"Codec", "Boxed"})
+    {
+        INFO(name);
+        const ExternType* trait = get<ExternType>(follow(module->exportedTypeBindings.at(name).type));
+        REQUIRE(trait);
+        REQUIRE(trait->traitInfo);
+
+        const ExternType::TraitInfo& info = *trait->traitInfo;
+        REQUIRE(info.implementorTrait);
+        CHECK(isInArena(*info.implementorTrait, module->interfaceTypes));
+        for (const ExternType::Props* props : {&info.classesOnlyProps, &info.classValueMetamethods, &info.forTraitsProps})
+        {
+            for (const auto& member : *props)
+            {
+                INFO(member.first);
+                REQUIRE(member.second.readTy);
+                CHECK(isInArena(*member.second.readTy, module->interfaceTypes));
+            }
+        }
+    }
+
+    // `Boxed` gives each its own type argument
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 7);
+    CHECK_EQ(result.errors[1].location.begin.line, 8);
 }
 
 // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the first read of a declared generic class's member reduces

@@ -337,6 +337,21 @@ void Tarjan::visitChildren(TypeId ty, int index)
                 for (TypeId argument : arguments)
                     visitChild(argument);
             }
+
+            // The members a trait gives only to class values or to the traits needing it are read from the template too
+            const ExternType::TraitInfo& info = *etv->traitInfo;
+            if (info.implementorTrait)
+                visitChild(*info.implementorTrait);
+            for (const ExternType::Props* props : {&info.classesOnlyProps, &info.classValueMetamethods, &info.forTraitsProps})
+            {
+                for (const auto& [_, prop] : *props)
+                {
+                    if (prop.readTy)
+                        visitChild(*prop.readTy);
+                    if (prop.writeTy)
+                        visitChild(*prop.writeTy);
+                }
+            }
         }
 
         if (etv->traitInfo)
@@ -1022,6 +1037,20 @@ void Substitution::replaceChildren(TypeId ty)
                 trait = replace(trait);
                 for (TypeId& argument : arguments)
                     argument = replace(argument);
+            }
+
+            ExternType::TraitInfo& info = *etv->traitInfo;
+            if (info.implementorTrait)
+                info.implementorTrait = replace(*info.implementorTrait);
+            for (ExternType::Props* props : {&info.classesOnlyProps, &info.classValueMetamethods, &info.forTraitsProps})
+            {
+                for (auto& [_, prop] : *props)
+                {
+                    if (prop.readTy)
+                        prop.readTy = replace(*prop.readTy);
+                    if (prop.writeTy)
+                        prop.writeTy = replace(*prop.writeTy);
+                }
             }
         }
 
