@@ -331,7 +331,12 @@ static int classmember_is(lua_State* L)
     bool all = true;
     for (int arg = 2; arg <= count; arg++)
     {
-        const char* word = luaL_checkstring(L, arg);
+        size_t length = 0;
+        const char* word = luaL_checklstring(L, arg, &length);
+        // the comparisons with known words stop at the first zero byte
+        if (strlen(word) != length)
+            luaL_argerror(L, arg, "a word with a zero byte doesn't describe a member");
+
         bool described = memberis(L, member, arg, word);
         all = all && described;
 

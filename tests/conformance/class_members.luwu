@@ -264,6 +264,13 @@ for _, words in { { "statci" }, { "public", "statci" }, { "private", "statci", "
     assert(class.isinstance(err.blame, Error.Blame.Misuse))
     assert(err.context.value == Some("statci") and err.context.operation == "is")
 end
+-- a word with a zero byte isn't the known word before the byte
+for _, word in { "public\0x", "static\0", "inherit(objects)\0" } do
+    local result = try most:is(word)
+    assert(class.isinstance(result, Err) and class.isinstance(result.error, Error.InvalidValue), tostring(result))
+    assert(string.find(tostring(result.error), "zero byte", 1, true), tostring(result.error))
+end
+
 --- Asserts that asking `member` for both `a` and `b` is the caller's mistake
 local function expectcontradiction(member, a, b)
     local result = try member:is(a, b)
