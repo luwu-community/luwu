@@ -910,6 +910,7 @@ static const luaR_NativeMember kErrMembers[] = {
     {"expect", errexpect, 0},
     {"raise", errraise, 0},
     {"err", errerr, 0, payloadgetfast},
+    {"__ok", luaR_falsemember, LBC_CLASSMEMBER_PRIVATE},
     {"__eq", payloadeq<LUWU_BUILTIN_ERR>, 0},
     {"__tostring", payloadtostring<LUWU_BUILTIN_ERR>, 0},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
@@ -2202,6 +2203,17 @@ static int variantinit(lua_State* L)
     return 0;
 }
 
+// Sets the members of a new `object` from `first` on to the class's defaults, like luaR_newobject does. A member without a
+// default is nil.
+static void filldefaults(lua_State* L, LuauObject* object, int first)
+{
+    // `Error` gives every variant a default for `__ok`
+    const TValue* defaults = object->lclass->memberdefaults;
+    LUAU_ASSERT(defaults);
+    for (int i = first; i < int(object->numberofmembers); i++)
+        setobj(L, &luaR_members(object)[i], &defaults[i]);
+}
+
 // `Error.NotFound.with(context, reason)`: builds an object of the variant around a context. The positions that `subject`
 // and `value` name are read from the context, and the call passes only the others.
 template<LuwuBuiltinClass Kind>
@@ -2236,8 +2248,7 @@ static int variantwith(lua_State* L)
     }
     setobj(L, &members[variant.contextoffset()], L->base);
     setobj(L, &members[variant.blameoffset()], &L->global->errorblames[variant.blame]);
-    for (int i = variant.blameoffset() + 1; i < int(object->numberofmembers); i++)
-        setnilvalue(&members[i]);
+    filldefaults(L, object, variant.blameoffset() + 1);
 
     luaD_checkstack(L, 1);
     setobjectvalue(L, L->top, object);
@@ -2442,8 +2453,7 @@ LuauObject* luaR_newerrorvariant(lua_State* L)
     }
     setobj(L, &members[variant.contextoffset()], L->top - 1);
     setobj(L, &members[variant.blameoffset()], &L->global->errorblames[variant.blame]);
-    for (int i = variant.blameoffset() + 1; i < int(object->numberofmembers); i++)
-        setnilvalue(&members[i]);
+    filldefaults(L, object, variant.blameoffset() + 1);
     L->top--;
 
     TValue error;
@@ -2493,8 +2503,8 @@ static int errorraise(lua_State* L)
 // A variant's context, which isn't one of its positions
 static const uint32_t kContextField = LBC_CLASSMEMBER_CONST;
 
-// The members after a variant's positions. `Error` provides the methods that change its blame and raise it. Its objects
-// print through `varianttostring`, and the variant itself like every builtin class.
+// The members after a variant's positions. `Error` provides `__ok` and the methods that change its blame and raise it. Its
+// objects print through `varianttostring`, and the variant itself prints like every builtin class.
 #define LUWU_VARIANT_MEMBERS(kind) \
     {"context", NULL, kContextField}, \
     {"blame", NULL, 0}, \
@@ -3123,9 +3133,11 @@ int luaopen_result(lua_State* L)
 
     // `Error` is a trait whose `own const` members are its variants and `Context`
     constexpr int variantcount = int(sizeof(kErrorVariants) / sizeof(kErrorVariants[0]));
-    // `Error` expects `blame` and provides the methods, then has its nested declarations
+    // `Error` expects `blame` and provides `__ok` and the methods, then has its nested declarations
     const luaR_NativeMember provided[] = {
         {"blame", NULL, LBC_CLASSMEMBER_EXPECTED},
+        // Luwu ok operators: `private final __ok = false` on each object. The class itself is ok.
+        {"__ok", NULL, LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_FINAL},
         {"failure", errorblame<LUWU_BLAME_FAILURE>, 0},
         {"misuse", errorblame<LUWU_BLAME_MISUSE>, 0},
         {"defect", errorblame<LUWU_BLAME_DEFECT>, 0},
@@ -3149,6 +3161,9 @@ int luaopen_result(lua_State* L)
     errormembers[providedcount + variantcount + 2] = {"Uncatchable", NULL, kNestedFlags, NULL};
     LuauClass* error = luaR_newnativetrait(L, "Error", errormembers, providedcount + variantcount + 3);
     L->global->errortrait = error;
+    TValue notok;
+    setbvalue(&notok, false);
+    luaR_setnativedefault(L, error, "__ok", &notok);
     addblame(L, error, kNestedFlags);
     adduncatchable(L, error);
 
