@@ -670,7 +670,22 @@ UnifyResult Unifier2::unify_(const ExternType* subExternType, const ExternType* 
     {
         bool generic = !superExternType->instantiatedTypeParams.empty() || !superExternType->instantiatedTypePackParams.empty();
         const ExternType* implemented = generic ? implementedInstantiation(subExternType, superExternType) : nullptr;
-        return implemented ? unify_(implemented, superExternType) : UnifyResult::Ok;
+        if (!implemented)
+            return UnifyResult::Ok;
+
+        // Luwu Enums (rfcs/nested-declarations.md): a variant says nothing about the parameters of its enum it leaves open
+        UnifyResult result = UnifyResult::Ok;
+        for (size_t i = 0; i < implemented->instantiatedTypeParams.size() && i < superExternType->instantiatedTypeParams.size(); ++i)
+        {
+            if (!leavesEnumParamOpen(subExternType, implemented, i))
+                result &= unify_(implemented->instantiatedTypeParams[i], superExternType->instantiatedTypeParams[i]);
+        }
+        for (size_t i = 0; i < implemented->instantiatedTypePackParams.size() && i < superExternType->instantiatedTypePackParams.size(); ++i)
+        {
+            if (!leavesEnumPackParamOpen(subExternType, implemented, i))
+                result &= unify_(implemented->instantiatedTypePackParams[i], superExternType->instantiatedTypePackParams[i]);
+        }
+        return result;
     }
 
     UnifyResult result = UnifyResult::Ok;

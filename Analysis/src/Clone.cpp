@@ -438,6 +438,9 @@ private:
                     argument = shallowClone(argument);
             }
 
+            for (TypeId& variant : t->traitInfo->variants)
+                variant = shallowClone(variant);
+
             if (t->traitInfo->implementorTrait)
                 t->traitInfo->implementorTrait = shallowClone(*t->traitInfo->implementorTrait);
             for (auto* props : {&t->traitInfo->classesOnlyProps, &t->traitInfo->classValueMetamethods, &t->traitInfo->forTraitsProps})

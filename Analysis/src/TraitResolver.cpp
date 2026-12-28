@@ -262,6 +262,40 @@ static TypeId listedInstantiation(const ExternType& needing, TypeId neededTempla
     return nullptr;
 }
 
+std::vector<TypeId> TraitResolver::variantsOf(const AstStatClass& enumDecl, const ExternType& enumType) const
+{
+    std::vector<TypeId> variants;
+    for (const AstClassNestedDeclaration& nested : enumDecl.nestedDeclarations)
+    {
+        if (!nested.classDecl || nested.classDecl->variantOf != &enumDecl)
+            continue;
+
+        const std::unique_ptr<ClassDeclRecord>* record = classDeclRecords.find(nested.classDecl->name);
+        const ExternType* variant = record ? get<ExternType>(follow((*record)->ty)) : nullptr;
+        if (!variant)
+            return {};
+
+        // A variant with parameters of its own has a type for each choice of them, so the enum has no list of its variants
+        auto isEnumParam = [&](TypeId param)
+        {
+            return std::find(enumType.instantiatedTypeParams.begin(), enumType.instantiatedTypeParams.end(), param) !=
+                   enumType.instantiatedTypeParams.end();
+        };
+        auto isEnumPackParam = [&](TypePackId param)
+        {
+            return std::find(enumType.instantiatedTypePackParams.begin(), enumType.instantiatedTypePackParams.end(), param) !=
+                   enumType.instantiatedTypePackParams.end();
+        };
+        if (!std::all_of(variant->instantiatedTypeParams.begin(), variant->instantiatedTypeParams.end(), isEnumParam) ||
+            !std::all_of(variant->instantiatedTypePackParams.begin(), variant->instantiatedTypePackParams.end(), isEnumPackParam))
+            return {};
+
+        variants.push_back(follow((*record)->ty));
+    }
+
+    return variants;
+}
+
 void TraitResolver::linkTraitNeeds(const ScopePtr& scope, const std::vector<AstStatClass*>& traitDecls)
 {
     // A trait of the block that was prototyped, and the trait each of its `needs` entries names (nullptr for none)
@@ -280,6 +314,12 @@ void TraitResolver::linkTraitNeeds(const ScopePtr& scope, const std::vector<AstS
         ExternType* traitType = record ? getMutable<ExternType>(follow((*record)->ty)) : nullptr;
         if (traitType)
             traits.push_back({trait, record->get(), traitType, {}});
+    }
+
+    for (BlockTrait& trait : traits)
+    {
+        if (trait.type->traitInfo && trait.type->traitInfo->isSealed)
+            trait.type->traitInfo->variants = variantsOf(*trait.decl, *trait.type);
     }
 
     for (BlockTrait& trait : traits)
@@ -592,7 +632,7 @@ TypeId TraitResolver::qualifiedMemberTrait(
     if (!traitType)
     {
         const char* verb = cls->isTrait ? "needs" : "implements";
-        constraints->reportError(qualifiedTrait->location, GenericError{format("'%s' is qualified with something that isn't a trait; qualify it with a trait '%s' %s", name, cls->name->name.value, verb)});
+        constraints->reportError(qualifiedTrait->location, GenericError{format("'%s' is qualified with something that isn't a trait; qualify it with a trait '%s' %s", name, cls->declaredName(), verb)});
         return nullptr;
     }
 
@@ -601,7 +641,7 @@ TypeId TraitResolver::qualifiedMemberTrait(
         const char* traitName = traitType->name.c_str();
         constraints->reportError(
             qualifiedTrait->location,
-            GenericError{format("'%s' %s of '%s', so it has to %s '%s'", cls->name->name.value, what, traitName, cls->isTrait ? "need" : "implement", traitName)}
+            GenericError{format("'%s' %s of '%s', so it has to %s '%s'", cls->declaredName(), what, traitName, cls->isTrait ? "need" : "implement", traitName)}
         );
         return nullptr;
     }
@@ -659,7 +699,7 @@ void TraitResolver::checkScopedExpectations(const ScopePtr& scope, AstStatClass*
                 continue;
 
             const char* traitName = traitType->name.c_str();
-            const char* className = cls->name->name.value;
+            const char* className = cls->declaredName();
             bool isField = traitType->traitInfo->scopedFields.count(name) > 0;
             if (cls->isTrait)
                 constraints->reportError(
@@ -697,7 +737,7 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
     if (!classType)
         return expectedFieldTypes;
 
-    const std::string className = cls->name->name.value;
+    const std::string className = cls->declaredName();
 
     // The listed traits, then the traits without parameters they need, each once (the runtime's rule)
     std::vector<std::pair<TypeId, Location>> traits;
