@@ -9,9 +9,11 @@
 
 #include <algorithm>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 
 namespace Luau
 {
@@ -43,11 +45,25 @@ struct GlobTypeReader
     const ModuleName& moduleName;
     Location location;
     GlobForm form;
+    /// What each type read as at each depth. Types that refer to each other are otherwise read exponentially often.
+    std::map<std::pair<TypeId, int>, ValueNames> namesAtDepth{};
 
     ValueNames read(TypeId type, int depth)
     {
         type = follow(type);
 
+        const std::pair<TypeId, int> key{type, depth};
+        auto known = namesAtDepth.find(key);
+        if (known != namesAtDepth.end())
+            return known->second;
+
+        ValueNames result = readType(type, depth);
+        namesAtDepth.emplace(key, result);
+        return result;
+    }
+
+    ValueNames readType(TypeId type, int depth)
+    {
         if (depth > kMaxDepth)
             return unlistable("its type is too deeply nested");
         if (const UnionType* options = get<UnionType>(type))

@@ -8123,6 +8123,30 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "glob_destructuring_reports_each_kind_of_type
     expect("() -> ()", GlobDestructure::Nothing, "");
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "glob_destructuring_reads_types_that_refer_to_each_other_quickly")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    constexpr int kTypes = 40;
+    std::string every = "T1";
+    for (int i = 2; i <= kTypes; i++)
+        every += " | T" + std::to_string(i);
+
+    std::string source = "--!strict\n";
+    for (int i = 1; i <= kTypes; i++)
+    {
+        const std::string n = std::to_string(i);
+        source += "type T" + n + " = setmetatable<{ f" + n + ": number }, { __index: " + every + " }>\n";
+    }
+    source += "local function f(value: T1)\n    const .{ * } = value\nend\nreturn f";
+
+    CheckResult result = check(source);
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    const GlobDestructure* error = get<GlobDestructure>(result.errors[0]);
+    REQUIRE(error);
+    CHECK_EQ(error->replacement(), ".{ f1 }");
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "names_below_a_glob_are_not_unknown_variables")
 {
     ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
