@@ -1,0 +1,195 @@
+--!nocheck
+-- Luwu structured runtime errors: `pcall`, `xpcall`, and coroutines give the error object for an error only Luwu has,
+-- and the message string for an error Luau raises too.
+
+--- Calls `f` through each function that catches errors and returns what each one gave, by the function's name.
+const function caught_by_all(f: () -> ()): { [string]: unknown }
+    const caught = {}
+
+    const _, direct = pcall(f)
+    caught.pcall = direct
+
+    xpcall(f, function(err)
+        caught.xpcall = err
+    end)
+
+    const resumed = coroutine.create(f)
+    const _, given = coroutine.resume(resumed)
+    caught.resume = given
+    const _, closed = coroutine.close(resumed)
+    caught.close = closed
+
+    const _, wrapped = pcall(coroutine.wrap(f))
+    caught.wrap = wrapped
+
+    -- a `try` that lets the bug through doesn't change what the `pcall` around it gives
+    const _, tried = pcall(function()
+        const result = try f()
+        return result
+    end)
+    caught.try = tried
+
+    -- a handler that has yielded resumes through another path
+    const yielding = coroutine.wrap(function()
+        const _, late = pcall(function()
+            coroutine.yield()
+            f()
+        end)
+        return late
+    end)
+    yielding()
+    caught.yielded = yielding()
+
+    return caught
+end
+
+--- Checks that every function in `caught_by_all` gives an object of `variant` for `f`, and passes each to `check`.
+const function gives_objects(f: () -> (), variant: unknown, check: (err: unknown, name: string) -> ())
+    local count = 0
+    for name, err in caught_by_all(f) do
+        assert(class.isinstance(err, variant), `{name} gave {err}`)
+        check(err, name)
+        count += 1
+    end
+    assert(count == 7)
+end
+
+--- Checks that every function in `caught_by_all` gives a string for `f` that ends with `message`.
+const function gives_strings(f: () -> (), message: string)
+    local count = 0
+    for name, err in caught_by_all(f) do
+        assert(type(err) == "string", `{name} gave a {typeof(err)}`)
+        assert(string.sub(err, -#message) == message, `{name} gave {err}`)
+        assert(string.find(err, "^[^:]*:%d+: "), `{name} gave {err}`)
+        count += 1
+    end
+    assert(count == 7)
+end
+
+--- Checks the module and line an error object was raised at.
+const function raised_at(err: Error, line: number)
+    assert(string.find(err:Error.module, "try_pcall", 1, true), err:Error.module)
+    assert(err:Error.line == line, `line {err:Error.line} instead of {line}`)
+end
+
+-- `unreachable` and `todo`
+do
+    const function choose()
+        unreachable("no such color", { color = "red" })
+    end
+    const line = debug.info(choose, "l") + 1
+    gives_objects(choose, Error.Unreachable, function(err)
+        assert(err.reason == "no such color" and err.invariants.color == "red")
+        assert(class.isinstance(err.blame, Error.Blame.Defect))
+        assert(err.context.operation == "choose")
+        raised_at(err, line)
+        assert(string.find(tostring(err), "choose: reached code that should be unreachable: no such color", 1, true) == 1)
+    end)
+
+    const function parse()
+        todo("octal")
+    end
+    const todo_line = debug.info(parse, "l") + 1
+    gives_objects(parse, Error.Unimplemented, function(err)
+        assert(class.isinstance(err.blame, Error.Blame.Defect))
+        raised_at(err, todo_line)
+        assert(tostring(err) == "not implemented yet: octal")
+    end)
+
+    -- the object holds the error it was given
+    const cause = Error.NotFound("a.txt")
+    const _, wrapped = pcall(unreachable, cause)
+    assert(class.isinstance(wrapped, Error.Unreachable) and wrapped.reason == cause)
+end
+
+class Cat(public const name: string)
+end
+
+-- class members and collections
+do
+    const cat = Cat("tom")
+    gives_objects(function()
+        return cat.bark
+    end, Error.MissingMember, function(err)
+        assert(err.object == cat and err.name == "bark")
+    end)
+
+    gives_objects(function()
+        cat.name = "kit"
+    end, Error.ReadOnly, function(err)
+        assert(err.target == cat)
+    end)
+
+    const counts = collections.Vec()
+    counts:push(1)
+    gives_objects(function()
+        -- allow(cast, any): this value has the wrong type on purpose because the Vec holds numbers
+        counts:push("two" :: any)
+    end, Error.InvalidType, function(err)
+        assert(err.context.operation == "Vec:push" and err.context.subject == "value")
+    end)
+end
+
+-- errors that Luau raises too
+do
+    const missing = tostring("x") == "y" and {} or nil
+    gives_strings(function()
+        return missing.field
+    end, "with 'field'")
+    gives_strings(function()
+        return 1 + {}
+    end, "attempt to perform arithmetic (add) on number and table")
+    gives_strings(function()
+        assert(false)
+    end, "assertion failed!")
+    gives_strings(function()
+        assert(nil, "no config")
+    end, "no config")
+    gives_strings(function()
+        string.rep()
+    end, "missing argument #1 to 'rep' (string expected)")
+    gives_strings(function()
+        math.floor({})
+    end, "invalid argument #1 to 'floor' (number expected, got table)")
+    gives_strings(function()
+        table.freeze({}).x = 1
+    end, "attempt to modify a readonly table")
+end
+
+-- a stack overflow is a string, and an object made right below the limit is still whole
+do
+    local function forever(n: number): number
+        return 1 + forever(n + 1)
+    end
+    const _, overflow = pcall(forever, 1)
+    assert(type(overflow) == "string" and string.find(overflow, "stack overflow", 1, true))
+
+    local deepest = nil
+    local function dive(n: number): number
+        const ok, err = pcall(unreachable, "deep")
+        assert(not ok)
+        deepest = err
+        return 1 + dive(n + 1)
+    end
+    pcall(dive, 1)
+    assert(deepest ~= nil)
+end
+
+-- the collector can run between the raise and the catch, and the object keeps what it holds
+do
+    const kept = {}
+    for i = 1, 200 do
+        const _, err = pcall(function()
+            unreachable(`reason {i}`, { i = i })
+        end)
+        table.insert(kept, err)
+        if i % 20 == 0 then
+            collectgarbage("collect")
+        end
+    end
+    for i, err in kept do
+        assert(err.reason == `reason {i}` and err.invariants.i == i)
+    end
+end
+
+return "OK"
