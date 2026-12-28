@@ -304,7 +304,7 @@ static int tmove(lua_State* L)
 
 static void addfield(lua_State* L, luaL_Strbuf* b, int i, LuaTable* t)
 {
-    if (t && unsigned(i - 1) < unsigned(t->sizearray) && ttisstring(&t->array[i - 1]))
+    if (t && unsigned(i) - 1 < unsigned(t->sizearray) && ttisstring(&t->array[i - 1]))
     {
         TString* ts = tsvalue(&t->array[i - 1]);
         luaL_addlstring(b, getstr(ts), ts->len);
@@ -432,6 +432,10 @@ inline int sort_less(lua_State* L, LuaTable* t, int i, int j, SortPredicate pred
     // predicate call may resize the table, which is invalid
     if (t->sizearray != n)
         luaL_error(L, "table modified during sorting");
+
+    // Luwu: the predicate may freeze the table, and the swaps that follow must not write to it
+    if (t->readonly)
+        luaG_readonlyerror(L);
 
     return res;
 }
@@ -605,7 +609,8 @@ static int tfind(lua_State* L)
 
     LuaTable* t = hvalue(L->base);
 
-    for (int i = init;; ++i)
+    // cast to unsigned to avoid a signed integer overflow
+    for (unsigned i = unsigned(init); int(i) > 0; ++i)
     {
         const TValue* e = luaH_getnum(t, i);
         if (ttisnil(e))
@@ -794,6 +799,8 @@ static const luaL_Reg tab_funcs[] = {
 
 int luaopen_table(lua_State* L)
 {
+    LuaOpeningBuiltins opening(L);
+
     luaL_register(L, LUA_TABLIBNAME, tab_funcs);
 
     if (FFlag::LuwuTableDiscard)
