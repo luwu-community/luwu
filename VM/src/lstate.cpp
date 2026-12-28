@@ -15,6 +15,7 @@
 #include <string.h>
 
 LUAU_FASTFLAG(LuauDirectFieldGet)
+LUAU_FASTFLAG(LuwuFastStringHash)
 LUAU_FASTFLAG(LuauGcTraceUdata)
 
 /*
@@ -209,6 +210,7 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
     g = &((LG*)L)->g;
     L->tt = LUA_TTHREAD;
     L->marked = g->currentwhite = bit2mask(WHITE0BIT, FIXEDBIT);
+    g->faststringhash = FFlag::LuwuFastStringHash;
     L->memcat = 0;
     preinit_state(L, g);
     g->frealloc = f;
