@@ -35,6 +35,7 @@
 #include <fstream>
 #include <chrono>
 #include <functional>
+#include <algorithm>
 #include <set>
 #include <tuple>
 #include <thread>
@@ -5389,7 +5390,11 @@ TEST_CASE("TryExpressions")
     runConformance("try_inlined.luwu", setcatchbugs);
     runConformance("try_errors.luwu", setcatchbugs);
     runConformance("try_traceback.luwu");
-    runConformance("try_origin.luwu", setcatchbugs);
+    // functions that the compiler inlines at -O2 have no line in a traceback
+    luwu_CompileOptions originOptions = defaultOptions();
+    originOptions.optimizationLevel = std::min(originOptions.optimizationLevel, 1);
+    runConformance("try_origin.luwu", setcatchbugs, nullptr, nullptr, &originOptions);
+
     runConformance("try_blame.luwu");
     runConformance(
         "try_raise_by_return.luwu",
