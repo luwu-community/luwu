@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon 671dfcb7d07a2a784ea7687d07d8f32691a0826e806e233e17201ea9d12ce7fe
+c_api.luwon 2f3c87abecd84d977bfd96db953cae58ca341e5d4ae4f654958e2c17d2ff9674
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -49,6 +49,7 @@ LUA_TINTEGER,
 LUA_TVECTOR,
 #endif
 LUA_TSYMNONE,
+LUA_TTAG,
 LUA_TSTRING,
 LUA_TTABLE,
 LUA_TFUNCTION,
@@ -58,6 +59,7 @@ LUA_TBUFFER,
 LUA_TCLASS,
 LUA_TOBJECT,
 LUA_THEAPINTEGER,
+LUA_TGCTAG,
 #if LUA_VECTOR_DOUBLE == 1
 LUA_TVECTOR,
 #endif
@@ -328,6 +330,15 @@ LUA_API int lua_issome(lua_State* L, int idx);
 LUA_API int lua_isresultok(lua_State* L, int idx);
 LUA_API int lua_isresulterr(lua_State* L, int idx);
 LUA_API int lua_getpayload(lua_State* L, int idx);
+LUA_API int lua_newtag(lua_State* L, const char* name);
+LUA_API int lua_newtagtype(lua_State* L, const char* name, const char* field);
+LUA_API void lua_pushtag(lua_State* L, int id, int idx);
+LUA_API int lua_istag(lua_State* L, int idx);
+LUA_API int lua_tagid(lua_State* L, int idx);
+LUA_API int lua_gettagpayload(lua_State* L, int idx);
+LUA_API const char* lua_gettagname(lua_State* L, int idx);
+LUA_API const char* lua_gettagfield(lua_State* L, int idx);
+LUA_API void lua_pushnewtag(lua_State* L, const char* name, const char* field);
 #define LUA_VECNUMBER 0
 typedef struct lua_VecView
 {
