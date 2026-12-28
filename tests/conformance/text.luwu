@@ -347,6 +347,31 @@ do
         Text("a"):words(1, 1, "letters")
     end, "invalid option")
 
+    -- A loop that changes its Text goes on at the next cluster, never in the middle of a character. The loops below
+    -- stop at byte 1, which is inside the two bytes of "\u{E9}" once the body has replaced the text.
+    const changedwords = Text("a bbbbbbbbbbbbbbbbbbbbbbbb")
+    const seenwords = {}
+    for position, word in changedwords:words() do
+        assert(utf8.len(tostring(word)), "a word holds half a character")
+        table.insert(seenwords, `{position}:{tostring(word)}`)
+        if #seenwords == 1 then
+            changedwords:clear()
+            changedwords:push("\u{E9}\u{323}\u{200D}\u{24C2} x")
+        end
+    end
+    assert(table.concat(seenwords, " ") == "1:a 2:\u{24C2} 4:x", table.concat(seenwords, " "))
+
+    const changedclusters = Text("ab")
+    const seenclusters = {}
+    for position, cluster in changedclusters do
+        table.insert(seenclusters, `{position}:{cluster}`)
+        if position == 1 then
+            changedclusters:clear()
+            changedclusters:push("\u{E9}xy")
+        end
+    end
+    assert(table.concat(seenclusters, " ") == "1:a 2:x 3:y", table.concat(seenclusters, " "))
+
     assert(tostring(Text("a"):extend("b", Text("c"), 0x64)) == "abcd")
     const reserved = Text.presized(64)
     assert(#reserved == 0 and tostring(reserved:push("abc")) == "abc")

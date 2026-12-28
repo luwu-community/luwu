@@ -6789,14 +6789,35 @@ static int textreverse(lua_State* L, LuauObject* text)
     return returnself(L);
 }
 
+// Where a loop over `text` goes on after stopping at byte `offset`. The loop's body can change the Text and leave
+// `offset` inside a cluster or a character, so this is the first cluster start at or after it, or the size at the end.
+// Sets `*position` to that cluster's position, from 1.
+static uint32_t textresume(lua_State* L, LuauObject* text, uint32_t offset, uint32_t* position)
+{
+    uint32_t size;
+    textdata(text, &size);
+    offset = std::min(offset, size);
+    int64_t cluster = clusterat(L, text, offset);
+    if (cluster < 0)
+    {
+        // clusterat indexed every start up to the first one past `offset`
+        const uint32_t* starts = indexstarts(text);
+        const uint32_t* next = std::upper_bound(starts, starts + indexed(text), offset);
+        cluster = next - starts;
+        offset = next != starts + indexed(text) ? *next : size;
+    }
+    *position = uint32_t(cluster) + 1;
+    return offset;
+}
+
 // The iterator `text:graphemes()` and `for position, cluster in text` use. Its upvalues are the Text, the byte offset of
 // the next cluster and its position. A Text changed during the loop ends it at its new end.
 static int textstep(lua_State* L)
 {
     Closure* cl = curr_func(L);
     LuauObject* text = objectvalue(&cl->c.upvals[0]);
-    uint32_t start = uint32_t(nvalue(&cl->c.upvals[1]));
-    uint32_t position = uint32_t(nvalue(&cl->c.upvals[2]));
+    uint32_t position;
+    uint32_t start = textresume(L, text, uint32_t(nvalue(&cl->c.upvals[1])), &position);
     uint32_t size;
     const char* data = textdata(text, &size);
     if (start >= size)
@@ -6952,8 +6973,8 @@ static int textwordstep(lua_State* L)
 {
     Closure* cl = curr_func(L);
     LuauObject* text = objectvalue(&cl->c.upvals[0]);
-    size_t at = size_t(nvalue(&cl->c.upvals[1]));
-    uint32_t position = uint32_t(nvalue(&cl->c.upvals[2]));
+    uint32_t position;
+    size_t at = textresume(L, text, uint32_t(nvalue(&cl->c.upvals[1])), &position);
     WordMode mode = WordMode(int(nvalue(&cl->c.upvals[4])));
     uint32_t size;
     const char* data = textdata(text, &size);
