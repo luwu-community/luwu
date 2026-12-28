@@ -110,6 +110,7 @@ static void preinit_state(lua_State* L, global_State* g)
     L->activememcat = 0;
     L->userdata = NULL;
     L->statechangecb = NULL;
+    L->resumer = NULL;
 }
 
 static void close_state(lua_State* L)
@@ -162,6 +163,14 @@ void luaE_freethread(lua_State* L, lua_State* L1, lua_Page* page)
     luaM_freegco(L, L1, sizeof(lua_State), L1->memcat, page);
 }
 
+static void shrinktobasicsize(lua_State* L, void* ud)
+{
+    if (L->size_ci != BASIC_CI_SIZE)
+        luaD_reallocCI(L, BASIC_CI_SIZE);
+    if (L->stacksize != BASIC_STACK_SIZE + EXTRA_STACK)
+        luaD_reallocstack(L, BASIC_STACK_SIZE, 0);
+}
+
 void lua_resetthread(lua_State* L)
 {
     api_check(L, !L->isactive);
@@ -181,17 +190,20 @@ void lua_resetthread(lua_State* L)
     ci->top = ci->base + LUA_MINSTACK;
     setnilvalue(ci->func);
     L->ci = ci;
-    if (L->size_ci != BASIC_CI_SIZE)
-        luaD_reallocCI(L, BASIC_CI_SIZE);
     // clear thread state
     L->status = LUA_OK;
     L->base = L->ci->base;
     L->top = L->ci->base;
     L->nCcalls = L->baseCcalls = 0;
     L->sandboxboundary = 0;
+    // shrink the call frame and stack arrays. They stay at their current size when memory runs out
+    if (L->size_ci != BASIC_CI_SIZE || L->stacksize != BASIC_STACK_SIZE + EXTRA_STACK)
+    {
+        int status = luaD_rawrunprotected(L, shrinktobasicsize, NULL);
+        LUAU_ASSERT(status == LUA_OK || status == LUA_ERRMEM);
+        (void)status;
+    }
     // clear thread stack
-    if (L->stacksize != BASIC_STACK_SIZE + EXTRA_STACK)
-        luaD_reallocstack(L, BASIC_STACK_SIZE, 0);
     for (int i = 0; i < L->stacksize; i++)
         setnilvalue(L->stack + i);
     
@@ -249,13 +261,15 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
     g->errorjmp = NULL;
 #endif
     g->rngstate = 0;
-    g->ptrenckey[0] = 1;
-    g->ptrenckey[1] = 0;
-    g->ptrenckey[2] = 0;
-    g->ptrenckey[3] = 0;
+    for (int i = 0; i < 8; i++)
+        g->ptrenckey[i] = 0;
+    g->ptrencactive = false;
     g->strt.size = 0;
     g->strt.nuse = 0;
     g->strt.hash = NULL;
+    g->strt.saltmult = 0x9e3779b9u; // Fibonacci hashing until lua_setpointerencodekey sets a secret salt
+    g->strt.saltadd = 0;
+    g->strt.hashshift = 0;
     setnilvalue(&g->pseudotemp);
     setnilvalue(registry(L));
     setnilvalue(&g->weakregistry);
@@ -332,6 +346,7 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
 
     g->gcstats = GCStats();
     g->lastprotoid = 1;
+    g->openingbuiltins = 0;
 
 #ifdef LUAI_GCMETRICS
     g->gcmetrics = GCMetrics();
