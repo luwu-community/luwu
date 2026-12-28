@@ -3,6 +3,7 @@
 
 #include "Luau/Ast.h"
 #include "Luau/BytecodeBuilder.h"
+#include "Luau/BytecodeUtils.h"
 #include "Luau/CollectionMethods.h"
 #include "Luau/Common.h"
 #include "Luau/Parser.h"
@@ -3087,6 +3088,7 @@ struct Compiler
         // the inline frame will be used to compile return statements as well as to reject recursive inlining attempts
         inlineFrames.push_back({func, oldLocals, target, targetCount, resultLocal});
         inlineFrames.back().onlyCallSite = onlyCallSite;
+        bytecode.pushInlineSite(fi->id, getCallLine(expr));
 
         if (selfProvenClass)
         {
@@ -3204,6 +3206,7 @@ struct Compiler
         patchJumps(expr, inlineFrames.back().returnJumps, returnLabel);
 
         inlineFrames.pop_back();
+        bytecode.popInlineSite();
 
         // Luwu: set the debug line that compileExprCall leaves behind after a CALL. Upstream keeps the last line of the inlined body.
         // The ADD in `g(a) + g(b)` sets no line before it is written, and an error there would name a line in `g`.
@@ -5017,6 +5020,7 @@ struct Compiler
                 selfreg = regs;
 
                 compileExprTempTop(fi->expr, selfreg);
+                nameFoldedReceiver(fi->expr);
             }
 
             // Luwu Traits (rfcs/classes/traits.md): the trait of `obj:Trait:name(...)` goes in the function's register
@@ -5028,6 +5032,7 @@ struct Compiler
         else if (bfid < 0)
         {
             compileExprTempTop(expr->func, regs);
+            nameFoldedReceiver(expr->func);
         }
 
         bool multCall = false;
@@ -8629,9 +8634,12 @@ struct Compiler
         if (int localReg = getExprLocalReg(object); localReg >= 0) // Locals can be indexed directly
             reg = uint8_t(localReg);
         else if (targetTemp) // If target is a temp register, we can compute the result directly into it
+        {
             reg = compileExprAutoTemp(object, target);
+            nameFoldedReceiver(object);
+        }
         else
-            reg = compileExprAuto(object, rs);
+            reg = compileReceiver(object, rs);
 
         setDebugLine(nameLocation);
 
@@ -8753,7 +8761,7 @@ struct Compiler
         {
             uint8_t i = uint8_t(int(cv.valueNumber) - 1);
 
-            uint8_t rt = compileExprAuto(expr->expr, rs);
+            uint8_t rt = compileReceiver(expr->expr, rs);
 
             setDebugLine(expr->index);
 
@@ -8768,7 +8776,7 @@ struct Compiler
             if (cid < 0)
                 CompileError::raise(expr->location, "Exceeded constant limit; simplify the code to compile");
 
-            uint8_t rt = compileExprAuto(expr->expr, rs);
+            uint8_t rt = compileReceiver(expr->expr, rs);
 
             setDebugLine(expr->index);
 
@@ -8779,7 +8787,7 @@ struct Compiler
         }
         else if (AstExprCall* key = bundleKeyLiteral(expr->index))
         {
-            uint8_t rt = compileExprAuto(expr->expr, rs);
+            uint8_t rt = compileReceiver(expr->expr, rs);
             uint8_t values = compileBundleKeyValues(key);
 
             setDebugLine(expr->index);
@@ -8790,7 +8798,7 @@ struct Compiler
         }
         else
         {
-            uint8_t rt = compileExprAuto(expr->expr, rs);
+            uint8_t rt = compileReceiver(expr->expr, rs);
             uint8_t ri = compileExprAuto(expr->index, rs);
 
             bytecode.emitABC(LOP_GETTABLE, target, rt, ri);
@@ -9156,6 +9164,41 @@ struct Compiler
         return compileExprAutoTemp(node, reg);
     }
 
+    // Luwu structured runtime errors: `object` was just compiled to be indexed or called. When it's a variable folded into
+    // nil, its LOADNIL gets the variable's name for the error.
+    void nameFoldedReceiver(AstExpr* object)
+    {
+        AstExprLocal* local = getExprLocal(object);
+        // the parser puts the names of hidden locals in parentheses
+        if (!local || local->local->name.value[0] == '(' || options.debugLevel < 1)
+            return;
+
+        const Constant* constant = constants.find(object);
+        if (!constant || constant->type != Constant::Type_Nil)
+            return;
+
+        unsigned insn = bytecode.lastInstruction();
+        LUAU_ASSERT(LUAU_INSN_OP(insn) == LOP_LOADNIL);
+
+        int32_t name = bytecode.addConstantString(sref(local->local->name));
+        if (name < 0)
+            return;
+
+        bytecode.undoEmit(LOP_LOADNIL);
+        bytecode.emitAD(LOP_LOADNIL, LUAU_INSN_A(insn), encodeFoldedName(name, local->upvalue));
+    }
+
+    // The register of a value that the next instructions index
+    uint8_t compileReceiver(AstExpr* object, RegScope& rs)
+    {
+        if (int reg = getExprLocalReg(object); reg >= 0)
+            return uint8_t(reg);
+
+        uint8_t reg = compileExprAuto(object, rs);
+        nameFoldedReceiver(object);
+        return reg;
+    }
+
     void compileExprSide(AstExpr* node)
     {
         // Optimization: some expressions never carry side effects so we don't need to emit any code
@@ -9404,7 +9447,7 @@ struct Compiler
             // Luwu Traits (rfcs/classes/traits.md): a primary constructor storing a per-object scoped value. Its prologue's
             // CHECKSELFCLASS proved `self` is an object of the class, whose own slots are where the compiler put them.
             LValue result = {LValue::Kind_IndexName};
-            result.reg = compileExprAuto(expr->expr, rs);
+            result.reg = compileReceiver(expr->expr, rs);
             result.name = sref(expr->index);
             result.location = node->location;
             result.objectMember = int(scopedValueTargets[expr]);
@@ -9414,7 +9457,7 @@ struct Compiler
         else if (AstExprIndexName* expr = node->as<AstExprIndexName>(); expr && expr->qualifiedTrait)
         {
             LValue result = {LValue::Kind_Qualified};
-            result.reg = compileExprAuto(expr->expr, rs);
+            result.reg = compileReceiver(expr->expr, rs);
             result.index = expr->selfQualified ? result.reg : compileExprAuto(expr->qualifiedTrait, rs);
             result.name = sref(expr->index);
             result.location = node->location;
@@ -9424,7 +9467,7 @@ struct Compiler
         else if (AstExprIndexName* expr = node->as<AstExprIndexName>())
         {
             LValue result = {LValue::Kind_IndexName};
-            result.reg = compileExprAuto(expr->expr, rs);
+            result.reg = compileReceiver(expr->expr, rs);
             result.name = sref(expr->index);
             result.location = node->location;
             result.objectMember = provenSelfMemberOffset(expr->expr, expr->index, /* forWrite= */ true);
@@ -9460,7 +9503,7 @@ struct Compiler
         }
         else if (AstExprIndexExpr* expr = node->as<AstExprIndexExpr>())
         {
-            uint8_t reg = compileExprAuto(expr->expr, rs);
+            uint8_t reg = compileReceiver(expr->expr, rs);
 
             return compileLValueIndex(reg, expr->index, rs);
         }
@@ -11362,6 +11405,16 @@ struct Compiler
                node->is<AstStatDeclareClass>();
     }
 
+    // The line a call instruction for expr gets, or 0 without line info
+    int getCallLine(AstExprCall* expr)
+    {
+        if (options.debugLevel < 1)
+            return 0;
+
+        AstExprIndexName* method = expr->self ? expr->func->as<AstExprIndexName>() : nullptr;
+        return (method ? method->indexLocation.begin.line : expr->func->location.end.line) + 1;
+    }
+
     bool needsCoverage(AstNode* node)
     {
         // Luwu Declare Statements (rfcs/declare-statements.md): a declaration compiles to nothing, so there is nothing
@@ -12741,6 +12794,10 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     // for example, function foo() return function() end end will result in two vector entries, [0] = anonymous and [1] = foo
     std::vector<AstExprFunction*> functions;
     bool hasNativeFunction = false;
+
+    // Luwu shadow frames: the debug API reads the calls inlined at -O2
+    if (options.optimizationLevel >= 2)
+        bytecode.setListsInlineSites();
 
     Compiler compiler(bytecode, options, names);
     compiler.trustTypeAnnotations = trustTypeAnnotations;

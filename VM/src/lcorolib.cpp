@@ -51,6 +51,9 @@ static int auxresume(lua_State* L, lua_State* co, int narg, bool keeprecord)
     co->singlestep = L->singlestep;
 
     int status = keeprecord ? luaD_resumerecorded(co, L, narg) : lua_resume(co, L, narg);
+    if (!keeprecord)
+        luaD_savedeath(co);
+
     if (status == 0 || status == LUA_YIELD)
     {
         int nres = cast_int(co->top - co->base);
@@ -146,6 +149,7 @@ static int coresumecont(lua_State* L, int status)
     if (co->status == LUA_BREAK)
         return interruptThread(L, co);
 
+    luaD_savedeath(co);
     int r = auxresumecont(L, co);
 
     return coresumefinish(L, r);
