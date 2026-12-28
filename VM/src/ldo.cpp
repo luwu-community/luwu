@@ -7,6 +7,8 @@
 #include "lgc.h"
 #include "lmem.h"
 #include "lvm.h"
+#include "ldebug.h"
+#include "lclass.h"
 
 #if LUA_USE_LONGJMP
 #include <setjmp.h>
@@ -43,7 +45,7 @@ struct lua_jmpbuf
 #define LUAU_LONGJMP(buf, code) longjmp(buf, code)
 #endif
 
-int luaD_rawrunprotected(lua_State* L, Pfunc f, void* ud)
+int luaD_rawrunprotectedrecorded(lua_State* L, Pfunc f, void* ud)
 {
     lua_jmpbuf jb;
     jb.prev = L->global->errorjmp;
@@ -117,7 +119,7 @@ private:
     int status;
 };
 
-int luaD_rawrunprotected(lua_State* L, Pfunc f, void* ud)
+int luaD_rawrunprotectedrecorded(lua_State* L, Pfunc f, void* ud)
 {
     int status = 0;
 
@@ -160,6 +162,26 @@ l_noret luaD_throw(lua_State* L, int errcode)
     throw lua_exception(L, errcode);
 }
 #endif
+
+int luaD_rawrunprotected(lua_State* L, Pfunc f, void* ud)
+{
+    int status = luaD_rawrunprotectedrecorded(L, f, ud);
+    return status == LUA_OK ? status : luaD_finisherror(L, status);
+}
+
+int luaD_finisherror(lua_State* L, int status)
+{
+    if (status == LUA_ERRRUN)
+    {
+        luaR_recordagain(L);
+        if (luaG_iserrorrecord(L, L->top - 1))
+            return luaG_replaceerrorrecord(L, L->top - 1);
+    }
+
+    // an error that isn't the recorded one ends it: running out of memory while raising it, for one
+    luaG_clearerrorrecord(L->global);
+    return status;
+}
 
 
 static void correctstack(lua_State* L, TValue* oldstack)
@@ -232,7 +254,7 @@ CallInfo* luaD_growCI(lua_State* L)
     luaD_reallocCI(L, L->size_ci >= LUAI_MAXCALLS ? hardlimit : request < LUAI_MAXCALLS ? request : LUAI_MAXCALLS);
 
     if (L->size_ci > LUAI_MAXCALLS)
-        luaG_runerror(L, "stack overflow");
+        luaG_stackoverflowerror(L, false);
 
     return ++L->ci;
 }
@@ -261,7 +283,7 @@ void luaD_checkCstack(lua_State* L)
     const int hardlimit = LUAI_MAXCCALLS + (LUAI_MAXCCALLS >> 3);
 
     if (L->nCcalls == LUAI_MAXCCALLS)
-        luaG_runerror(L, "C stack overflow");
+        luaG_stackoverflowerror(L, true);
     else if (L->nCcalls >= hardlimit)
         luaD_throw(L, LUA_ERRERR); // error while handling stack error
 }
@@ -276,16 +298,41 @@ static void throwraised(lua_State* L)
     }
 }
 
-// Runs f like luaD_rawrunprotected and also gives LUA_ERRRUN when f left an error from lua_raise
-static int runprotected(lua_State* L, Pfunc f, void* ud)
+// Runs f like luaD_rawrunprotectedrecorded and also gives LUA_ERRRUN when f left an error from lua_raise
+static int runprotectedrecorded(lua_State* L, Pfunc f, void* ud)
 {
-    int status = luaD_rawrunprotected(L, f, ud);
+    int status = luaD_rawrunprotectedrecorded(L, f, ud);
     if (status == LUA_OK && L->status == SCHEDULED_RAISE)
     {
         L->status = LUA_OK;
         return LUA_ERRRUN;
     }
     return status;
+}
+
+// The same for luaD_rawrunprotected
+static int runprotected(lua_State* L, Pfunc f, void* ud)
+{
+    int status = runprotectedrecorded(L, f, ud);
+    return status == LUA_OK ? status : luaD_finisherror(L, status);
+}
+
+// Luwu structured runtime errors: replaces a recorded error on top of the stack with an object of its variant, or with its
+// message when the result library that has the variants isn't open. True for an object, whose record is still there.
+static bool replacerecord(lua_State* L)
+{
+    if (!luaG_iserrorrecord(L, L->top - 1))
+        return false;
+
+    LuauObject* variant = luaR_newerrorvariant(L);
+    if (!variant)
+    {
+        luaG_replaceerrorrecord(L, L->top - 1);
+        return false;
+    }
+
+    setobjectvalue(L, L->top - 1, variant);
+    return true;
 }
 
 static void performcall(lua_State* L, StkId func, int nresults, bool preparereentry)
@@ -586,6 +633,89 @@ static void resume(lua_State* L, void* ud)
     resume_continue(L);
 }
 
+// Luwu try expressions: replaces the error on top of the stack with an `Err` for debug.rescue or rawpcall, whose frame is
+// `ud`. It's made while the frames that raised the error are still there.
+static void makerescued(lua_State* L, void* ud)
+{
+    CallInfo* ci = static_cast<CallInfo*>(ud);
+    bool recorded = replacerecord(L);
+
+    TValue error;
+    setobj(L, &error, L->top - 1);
+
+    TValue notes[LUWU_MAXTRYNOTES];
+    int numnotes = luaG_savepassedtries(L, L->ci, ci, NULL, &error, notes);
+    LuauObject* err = luaR_newcaughterr(L, &error, luaG_levelsdownto(L, ci, -1), notes, numnotes, luaE_catcher(ci));
+    LUAU_ASSERT(err); // both functions need the result library
+    setobjectvalue(L, L->top - 1, err);
+
+    // the `Err` keeps what the error's object doesn't have
+    if (recorded)
+        luaG_clearerrorrecord(L->global);
+}
+
+// Luwu try expressions: makes the `Error` on top of the stack remember the `Err` for the protected call `ud`, or for the
+// end of the coroutine with NULL. It's made while the frames that raised the error are still there.
+static void remembercaught(lua_State* L, void* ud)
+{
+    CallInfo* ci = static_cast<CallInfo*>(ud);
+    TValue error;
+    setobj(L, &error, L->top - 1);
+    if (!luaR_rememberserr(L, &error))
+        return;
+
+    bool raisedagain = luaR_firsterr(L, L->ci, &error) != NULL;
+    TValue notes[LUWU_MAXTRYNOTES];
+    int numnotes = luaG_savepassedtries(L, L->ci, ci, NULL, &error, notes);
+    int levels = ci ? luaG_levelsdownto(L, ci, -1) : lua_stackdepth(L);
+    luaR_newcaughterr(L, &error, levels, notes, numnotes, ci ? luaE_catcher(ci) : LUWU_CATCHER_RESUME);
+    if (!ci)
+        L->deathtrace = raisedagain ? LUWU_DEATHTRACE_AGAIN : LUWU_DEATHTRACE_FIRST;
+}
+
+static void savecaught(lua_State* L, CallInfo* ci)
+{
+    if (!ttisobject(L->top - 1))
+        return;
+
+    // without memory for it, the error goes on without the traceback
+    ptrdiff_t top = savestack(L, L->top);
+    luaD_rawrunprotected(L, remembercaught, ci);
+    L->top = restorestack(L, top);
+}
+
+void luaD_savedeath(lua_State* co)
+{
+    if (co->status == LUA_ERRRUN && co->top > co->base && co->ci > co->base_ci)
+        savecaught(co, NULL);
+}
+
+// luaD_finisherror for the protected call at `ci`. For debug.rescue and rawpcall the error becomes an `Err` with the
+// status LUA_ERRRUN. Another status means that there was no room to make one. This can reallocate the CallInfo array.
+static int finishcaught(lua_State* L, int status, CallInfo* ci)
+{
+    LuwuCatcher catcher = luaE_catcher(ci);
+    if (catcher != LUWU_CATCHER_RESCUE && catcher != LUWU_CATCHER_RAWPCALL)
+    {
+        ptrdiff_t handler = saveci(L, ci);
+        status = luaD_finisherror(L, status);
+        if (status == LUA_ERRRUN && catcher != LUWU_CATCHER_NONE)
+            savecaught(L, restoreci(L, handler));
+        return status;
+    }
+
+    if (status != LUA_ERRRUN)
+    {
+        luaG_clearerrorrecord(L->global);
+        luaD_seterrorobj(L, status, L->top);
+    }
+
+    int err = luaD_rawrunprotected(L, makerescued, ci);
+    if (err == LUA_OK)
+        return LUA_ERRRUN;
+    return err == LUA_ERRMEM ? LUA_ERRMEM : LUA_ERRERR;
+}
+
 static CallInfo* resume_findhandler(lua_State* L)
 {
     CallInfo* ci = L->ci;
@@ -784,11 +914,39 @@ static int resume_start(lua_State* L, lua_State* from, int nargs)
     return LUA_OK;
 }
 
-static int resume_finish(lua_State* L, int status, int oldnCcalls)
+// Luwu try expressions: defined with the rest of the catch below
+static bool catchinsuspendedtry(lua_State* L, int status, CallInfo* handler, int nCcalls);
+
+// Continues a coroutine from the handler catchinsuspendedtry resumed a frame at
+static void resume_aftertry(lua_State* L, void* ud)
 {
-    CallInfo* ch = NULL;
-    while (status != LUA_OK && (ch = resume_findhandler(L)) != NULL)
+    resume_continue(L);
+}
+
+// Finishes a resume. With `keeprecord`, an error that leaves the coroutine stays recorded (coroutine.wrap raises it
+// again); otherwise it's formatted, like every error a pcall in the coroutine catches.
+static int resume_finish(lua_State* L, int status, int oldnCcalls, bool keeprecord)
+{
+    while (status != LUA_OK)
     {
+        CallInfo* ch = resume_findhandler(L);
+
+        // Luwu try expressions: a protected range in a suspended frame above the handler catches the error first
+        if (catchinsuspendedtry(L, status, ch, oldnCcalls))
+        {
+            status = runprotectedrecorded(L, resume_aftertry, NULL);
+            continue;
+        }
+
+        if (!ch)
+            break;
+
+        // Luwu structured runtime errors: formatting the error can reallocate the CallInfo array. The handler is found
+        // again by its offset.
+        ptrdiff_t handler = saveci(L, ch);
+        status = finishcaught(L, status, ch);
+        ch = restoreci(L, handler);
+
         if (lua_isyieldable(L) != 0 && L->global->cb.debugprotectederror)
         {
             L->global->cb.debugprotectederror(L);
@@ -805,7 +963,7 @@ static int resume_finish(lua_State* L, int status, int oldnCcalls)
         L->baseCcalls = oldnCcalls;
 
         L->status = cast_byte(status);
-        status = runprotected(L, resume_handle, ch);
+        status = runprotectedrecorded(L, resume_handle, ch);
     }
 
     // C call count base was set to an incremented value of C call count in resume, so we decrement here
@@ -818,6 +976,11 @@ static int resume_finish(lua_State* L, int status, int oldnCcalls)
 
     if (status != LUA_OK)
     {
+        if (keeprecord && status == LUA_ERRRUN)
+            luaR_recordagain(L);
+        if (!keeprecord || !luaG_iserrorrecord(L, L->top - 1))
+            status = luaD_finisherror(L, status);
+
         L->status = cast_byte(status);
         luaD_seterrorobj(L, status, L->top);
         L->ci->top = L->top;
@@ -833,7 +996,7 @@ static int resume_finish(lua_State* L, int status, int oldnCcalls)
     return L->status;
 }
 
-int lua_resume(lua_State* L, lua_State* from, int nargs)
+static int resumewith(lua_State* L, lua_State* from, int nargs, bool keeprecord)
 {
     if (int starterror = resume_start(L, from, nargs))
         return starterror;
@@ -841,9 +1004,19 @@ int lua_resume(lua_State* L, lua_State* from, int nargs)
     int oldnCcalls = L->nCcalls;
     ResumeUnwindGuard guard(L);
 
-    int status = runprotected(L, resume, L->top - nargs);
+    int status = runprotectedrecorded(L, resume, L->top - nargs);
 
-    return guard.finish(resume_finish(L, status, oldnCcalls));
+    return guard.finish(resume_finish(L, status, oldnCcalls, keeprecord));
+}
+
+int lua_resume(lua_State* L, lua_State* from, int nargs)
+{
+    return resumewith(L, from, nargs, false);
+}
+
+int luaD_resumerecorded(lua_State* L, lua_State* from, int nargs)
+{
+    return resumewith(L, from, nargs, true);
 }
 
 int lua_resumeerror(lua_State* L, lua_State* from)
@@ -856,13 +1029,26 @@ int lua_resumeerror(lua_State* L, lua_State* from)
 
     int status = LUA_ERRRUN;
 
-    if (CallInfo* ci = resume_findhandler(L))
+    CallInfo* ci = resume_findhandler(L);
+
+    // Luwu try expressions: a protected range around the yield catches the error before a handler below it
+    if (catchinsuspendedtry(L, status, ci, oldnCcalls))
     {
+        status = runprotectedrecorded(L, resume_aftertry, NULL);
+    }
+    else if (ci)
+    {
+        ptrdiff_t handler = saveci(L, ci);
+        status = finishcaught(L, status, ci);
+        ci = restoreci(L, handler);
+        if (status != LUA_ERRRUN)
+            luaD_seterrorobj(L, status, L->top);
+
         L->status = cast_byte(status);
-        status = runprotected(L, resume_handle, ci);
+        status = runprotectedrecorded(L, resume_handle, ci);
     }
 
-    return guard.finish(resume_finish(L, status, oldnCcalls));
+    return guard.finish(resume_finish(L, status, oldnCcalls, false));
 }
 
 int lua_yield(lua_State* L, int nresults)
@@ -871,7 +1057,7 @@ int lua_yield(lua_State* L, int nresults)
     api_check(L, nresults <= L->top - L->base);
 
     if (L->nCcalls > L->baseCcalls)
-        luaG_runerror(L, "attempt to yield across metamethod/C-call boundary");
+        luaG_notyieldableerror(L);
     L->base = L->top - nresults; // protect stack slots below
     L->status = LUA_YIELD;
     return -1;
@@ -888,6 +1074,250 @@ int lua_break(lua_State* L)
 int lua_isyieldable(lua_State* L)
 {
     return (L->nCcalls <= L->baseCcalls);
+}
+
+/*
+** Luwu try expressions: an error raised in a function's protected range resumes the function at the range's handler.
+** Errors unwind the C stack to a catch, so the catch has to be where execution can continue: each luau_execute run.
+** A `pcall` deeper on the C stack catches its callee's errors first, and a run with no range around the error rethrows
+** to the catch below it.
+*/
+
+// What a run restores when it resumes at a handler
+struct TryRun
+{
+    unsigned short nCcalls;
+    unsigned short baseCcalls;
+    bool isactive;
+};
+
+// The first frame of the run that owns the Lua frame ci: the frame a C caller entered (flagged LUA_CALLINFO_RETURN), or
+// the lowest Lua frame above a C one
+static CallInfo* runstart(lua_State* L, CallInfo* ci)
+{
+    while (!(ci->flags & LUA_CALLINFO_RETURN) && ci - 1 > L->base_ci && isLua(ci - 1))
+        ci--;
+    return ci;
+}
+
+// The frames the catching run owns: the topmost Lua frames whose first frame is flagged LUA_CALLINFO_TRYRUN. A run
+// flags its first frame when it starts and clears the flag when it rethrows. Frames above the catching run's belong to
+// runs that rethrew or to a run that hasn't started yet. A run resuming a coroutine starts at the coroutine's top frame,
+// and searching down to its first frame on every resume would cost time linear in the stack depth. The search happens
+// here instead, when an error reaches the catch.
+static bool findrunframes(lua_State* L, CallInfo** start, CallInfo** last)
+{
+    CallInfo* ci = L->ci;
+    while (ci > L->base_ci)
+    {
+        if (!isLua(ci))
+        {
+            ci--;
+            continue;
+        }
+
+        CallInfo* first = runstart(L, ci);
+        if (first->flags & LUA_CALLINFO_TRYRUN)
+        {
+            *start = first;
+            *last = ci;
+            return true;
+        }
+
+        ci = first - 1;
+    }
+
+    return false;
+}
+
+// The innermost protected range around the instruction `ci` is at that catches the error on top of the stack
+static const LuauTryRange* findtryrange(lua_State* L, CallInfo* ci)
+{
+    const Proto* p = clvalue(ci->func)->l.p;
+    if (!p->tryranges)
+        return NULL;
+
+    uint32_t pc = uint32_t(pcRel(ci->savedpc, p));
+    for (int i = 0; i < p->sizetryranges; i++)
+    {
+        const LuauTryRange& range = p->tryranges[i];
+        bool catches = pc >= range.startpc && pc < range.endpc && (!(range.flags & LBC_TRYRANGE_FAILURESONLY) || luaR_raisedfailure(L, L->top - 1));
+        if (catches)
+            return &range;
+    }
+    return NULL;
+}
+
+// Puts the error and the `Err` for it in the handler's registers and resumes ci at the range's handler. A frame running
+// native code keeps running native code because the run's next luau_execute enters it at the handler.
+static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, const TryRun& run)
+{
+    bool recorded = replacerecord(L);
+
+    TValue error;
+    setobj(L, &error, L->top - 1);
+
+    // made while the frames that raised the error are still there
+    LuauObject* err = NULL;
+    if (range.flags & LBC_TRYRANGE_NEEDSERR)
+    {
+        TValue notes[LUWU_MAXTRYNOTES];
+        int numnotes = luaG_savepassedtries(L, L->ci, ci, &range, &error, notes);
+        err = luaR_newcaughterr(L, &error, luaG_levelsdownto(L, ci, int(range.handlerpc)), notes, numnotes, LUWU_CATCHER_NONE);
+    }
+
+    // the `Err` keeps what the error's object doesn't have
+    if (recorded)
+        luaG_clearerrorrecord(L->global);
+
+    StkId target = ci->base + range.target;
+    luaF_close(L, target);
+    L->ci = ci;
+    L->base = ci->base;
+
+    // recording an error can raise the limit of the frame that catches it
+    StkId framelimit = ci->base + clvalue(ci->func)->stacksize;
+    if (ci->top > framelimit)
+    {
+        ci->top = framelimit;
+    }
+    L->top = ci->top;
+
+    // the rest of the range's registers can be half written, and the GC is about to traverse them
+    for (StkId reg = target + 1; reg < L->top; reg++)
+        setnilvalue(reg);
+
+    setobj2s(L, target, &error);
+    if (err)
+        setobjectvalue(L, target + 1, err);
+
+    ci->savedpc = clvalue(ci->func)->l.p->code + range.handlerpc;
+
+    // a frame that yielded in a generic `for` continues at the handler instead of finishing the loop instruction
+    ci->flags &= ~LUA_CALLINFO_OPYIELD;
+
+    L->nCcalls = run.nCcalls;
+    L->baseCcalls = run.baseCcalls;
+    L->isactive = run.isactive;
+    restore_stack_limit(L);
+}
+
+// Resumes at the handler of the innermost range around the error, when one of the run's frames has one
+static bool catchintry(lua_State* L, const TryRun& run, int status)
+{
+    // runtime errors only: running out of memory, or an error while handling one, isn't something to recover from here
+    if (status != LUA_ERRRUN)
+        return false;
+
+    CallInfo* start = NULL;
+    CallInfo* last = NULL;
+    if (!findrunframes(L, &start, &last))
+        return false;
+
+    for (CallInfo* ci = last; ci >= start; ci--)
+    {
+        const LuauTryRange* range = findtryrange(L, ci);
+        if (range)
+        {
+            resumeintry(L, ci, *range, run);
+            return true;
+        }
+    }
+
+    // the catch below this run skips its frames once the flag is gone
+    start->flags &= ~LUA_CALLINFO_TRYRUN;
+    return false;
+}
+
+// Resumes a suspended coroutine frame at the handler of the innermost range around the error, when that frame is above
+// the handler resume_findhandler found. After a resume, only the coroutine's top run is on the C stack. The frames below
+// it continue from resume_continue, where no catch in luaD_executetry can see their errors. The frames of runs whose
+// catch rethrew have no range that catches the error. Searching them again finds nothing.
+static bool catchinsuspendedtry(lua_State* L, int status, CallInfo* handler, int nCcalls)
+{
+    if (status != LUA_ERRRUN)
+        return false;
+
+    CallInfo* floor = handler ? handler : L->base_ci;
+    for (CallInfo* ci = L->ci; ci > floor; ci--)
+    {
+        if (!isLua(ci))
+            continue;
+
+        const LuauTryRange* range = findtryrange(L, ci);
+        if (range)
+        {
+            // resume_start made the coroutine yieldable at nCcalls
+            TryRun run = {(unsigned short)nCcalls, (unsigned short)nCcalls, true};
+            resumeintry(L, ci, *range, run);
+
+            // lua_resumeerror raises into a coroutine that's still marked as yielded
+            L->status = LUA_OK;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+#if LUA_USE_LONGJMP
+struct TryExecute
+{
+    void (*execute)(lua_State* L);
+};
+
+static void runexecute(lua_State* L, void* ud)
+{
+    static_cast<TryExecute*>(ud)->execute(L);
+}
+#endif
+
+void luaD_executetry(lua_State* L, void (*execute)(lua_State* L))
+{
+    // A run a C caller entered starts at its first frame. A run resuming a coroutine finds the flag its first run set.
+    if (L->ci->flags & LUA_CALLINFO_RETURN)
+        L->ci->flags |= LUA_CALLINFO_TRYRUN;
+
+    TryRun run = {L->nCcalls, L->baseCcalls, L->isactive};
+
+    for (;;)
+    {
+        int raised = LUA_OK;
+
+#if LUA_USE_LONGJMP
+        TryExecute ud = {execute};
+        int status = luaD_rawrunprotectedrecorded(L, runexecute, &ud);
+        if (status == 0)
+            raised = L->status;
+        else if (!catchintry(L, run, status))
+            luaD_throw(L, status);
+        else
+            continue;
+#else
+        try
+        {
+            execute(L);
+            raised = L->status;
+        }
+        catch (lua_exception& e)
+        {
+            if (e.getThread() != L || !catchintry(L, run, e.getStatus()))
+                throw;
+            continue;
+        }
+#endif
+
+        if (LUAU_LIKELY(raised != SCHEDULED_RAISE))
+            return;
+
+        // an error from lua_raise reaches the handler without a C++ exception, or leaves this run as it came
+        L->status = LUA_OK;
+        if (!catchintry(L, run, LUA_ERRRUN))
+        {
+            L->status = SCHEDULED_RAISE;
+            return;
+        }
+    }
 }
 
 // Restores the frame of a protected call when a host's exception, such as a Rust panic, unwinds through it. The host can
@@ -942,9 +1372,10 @@ static int runpcall(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdif
     unsigned short oldbaseCcalls = L->baseCcalls;
     ptrdiff_t old_ci = saveci(L, L->ci);
     bool oldactive = L->isactive;
-    int status = runprotected(L, func, u);
+    int status = runprotectedrecorded(L, func, u);
     if (status != 0)
     {
+        status = finishcaught(L, status, restoreci(L, old_ci));
         int errstatus = status;
 
         // call user-defined error function (used in xpcall)
@@ -1015,6 +1446,9 @@ static int runpcallmulti(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, p
     {
         int errstatus = status;
         int num_err_results = 1;
+
+        if (status == LUA_ERRRUN && luaE_catcher(restoreci(L, old_ci)) != LUWU_CATCHER_NONE)
+            savecaught(L, restoreci(L, old_ci));
 
         // call user-defined error function (used in xpcall)
         if (ef)

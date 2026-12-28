@@ -1,0 +1,1044 @@
+--!nocheck
+--!optimize 1
+-- Luwu structured runtime errors: the VM and the libraries record their errors as variants of `Error`. `try` gets an object
+-- of the variant. `pcall` and the other protected calls get the message as a string with the position in front when Luau
+-- raises the error too, and the object otherwise (try_pcall.luwu). Values raised with `error` stay what they were.
+
+-- The file is compiled at O1 because O2 inlines a function passed to `caught` into `try f()` but not into `pcall(f)`.
+-- An upvalue of the inlined function is a local of its caller, so the two errors would name the same variable
+-- differently. try_inlined.luwu tests `try` with inlining.
+
+-- An error can only name a local that has a register or always holds nil. A local holding another constant has no register.
+-- The tests below get one by reading parameters or calling `nothing`.
+
+-- a plain `try` doesn't catch the bugs that this raises
+catchbugs()
+
+--- Returns a nil that the compiler can't treat as a constant.
+local function nothing(): unknown
+    return nil
+end
+
+--- The message of the error `pcall` gives for `f`. The `file:line: ` prefix of a string is removed.
+local function pcallmessage(f: () -> ()): string
+    local ok, message = pcall(f)
+    assert(not ok)
+    if type(message) ~= "string" then
+        return tostring(message)
+    end
+    local stripped = string.gsub(message, "^[^:]*:%d+: ", "")
+    return stripped
+end
+
+--- The variant `try` gives for `f`, after checking that its message is the one `pcall` gives.
+local function caught(f: () -> ())
+    local r = try f()
+    assert(class.isinstance(r, Err))
+    assert(tostring(r.error) == pcallmessage(f))
+    return r.error
+end
+
+-- indexing something that can't be indexed names how it was reached
+do
+    local missing = nothing()
+    local meow = tostring("meow")
+    local function indexlocal()
+        local t = nothing()
+        return t.meow
+    end
+    local function indexupvalue()
+        return missing.meow
+    end
+    local function indexfield()
+        local t = {}
+        return t.inner.meow
+    end
+    local function indexglobal()
+        return undefinedglobal[meow]
+
+    end
+
+    local e = caught(indexlocal)
+    assert(class.isinstance(e, Error.NotIndexable) and e.name == "t" and e.kind == "local")
+    assert(e.indexed == nil and e.index == "meow")
+    assert(tostring(e) == "attempt to index nil (local 't') with 'meow'")
+
+    e = caught(indexupvalue)
+    assert(e.name == "missing" and e.kind == "upvalue")
+
+    e = caught(indexfield)
+    assert(e.name == "inner" and e.kind == "field")
+    assert(tostring(e) == "attempt to index nil (field 'inner') with 'meow'")
+
+    e = caught(indexglobal)
+    assert(e.name == "undefinedglobal" and e.kind == "global")
+
+    -- the indexed value and the key are the real values
+    local key = {}
+    local five = tonumber("5")
+    local function bykey()
+        local n = five
+        return n[key]
+    end
+    e = caught(bykey)
+    assert(e.indexed == 5 and e.index == key)
+    assert(tostring(e) == "attempt to index number (local 'n') with table")
+end
+
+-- calling something that can't be called names it the same way
+do
+    local five = tonumber("5")
+    local function calllocal()
+        local f = five
+        f()
+    end
+    local function callmethod()
+        local t = { run = 1 }
+        t:run()
+    end
+
+    local e = caught(calllocal)
+    assert(class.isinstance(e, Error.NotCallable) and e.name == "f" and e.kind == "local" and e.called == 5)
+    assert(tostring(e) == "attempt to call a number value (local 'f')")
+
+    e = caught(callmethod)
+    assert(e.name == "run" and e.kind == "method")
+    assert(tostring(e) == "attempt to call a number value (method 'run')")
+end
+
+-- a value nothing keeps in a variable is named by where it came from
+do
+    const foldedoutside = nil
+    const function get()
+        return nil
+    end
+    const function pick(n: number)
+        if n == 1 then
+            return nil
+        end
+        return nil
+    end
+    const box = { get = get }
+    chain = { inner = {} }
+
+    const function names(f: () -> (), kind: string?, name: string?, message: string)
+        const e = caught(f)
+        assert(e.kind == kind and e.name == name, `{e.kind} {e.name}: {message}`)
+        assert(tostring(e) == message, tostring(e))
+    end
+
+    -- one instruction reads a dotted path that starts at a global
+    names(function() return missingglobal.meow end, "global", "missingglobal", "attempt to index nil (global 'missingglobal') with 'meow'")
+    names(function() return math.missing.meow end, "field", "missing", "attempt to index nil (field 'missing') with 'meow'")
+    names(function() return chain.meow.meow end, "field", "meow", "attempt to index nil (field 'meow') with 'meow'")
+    names(function() missingglobal.meow = 1 end, "global", "missingglobal", "attempt to index nil (global 'missingglobal') with 'meow'")
+
+    -- variables the compiler folds into nil
+    names(function()
+        const t = nil
+        return t.meow
+    end, "local", "t", "attempt to index nil (local 't') with 'meow'")
+    names(function()
+        const t = nil
+        t.meow = 1
+    end, "local", "t", "attempt to index nil (local 't') with 'meow'")
+    names(function()
+        const t = nil
+        return t[1]
+    end, "local", "t", "attempt to index nil (local 't') with number")
+    names(function()
+        const t = nil
+        t:meow()
+    end, "local", "t", "attempt to index nil (local 't') with 'meow'")
+    names(function()
+        const t = nil
+        t()
+    end, "local", "t", "attempt to call a nil value (local 't')")
+    names(function() return foldedoutside.meow end, "upvalue", "foldedoutside", "attempt to index nil (upvalue 'foldedoutside') with 'meow'")
+
+    -- results of calls
+    names(function() return get().meow end, "result", "get", "attempt to index nil (returned by 'get') with 'meow'")
+    names(function() return pick(1).meow end, "result", "pick", "attempt to index nil (returned by 'pick') with 'meow'")
+    names(function() return box:get().meow end, "result", "get", "attempt to index nil (returned by 'get') with 'meow'")
+    names(function() return box.get().meow end, "result", "get", "attempt to index nil (returned by 'get') with 'meow'")
+    names(function() return tonumber("x").meow end, "result", "tonumber", "attempt to index nil (returned by 'tonumber') with 'meow'")
+    names(function() get()() end, "result", "get", "attempt to call a nil value (returned by 'get')")
+
+    -- no name when there isn't one, or when either of two values could be the nil one
+    names(function() return (function() return nil end)().meow end, nil, nil, "attempt to index nil with 'meow'")
+    const no = tonumber("x")
+    names(function() return (no or get()).meow end, nil, nil, "attempt to index nil with 'meow'")
+end
+
+-- operators on operands they don't take
+do
+    local nothing = nil
+    local e = caught(function()
+        return 1 + nothing
+    end)
+    assert(class.isinstance(e, Error.InvalidOperation) and e.operator == "add" and e.left == 1 and e.right == nil)
+    assert(tostring(e) == "attempt to perform arithmetic (add) on number and nil")
+
+    e = caught(function()
+        return #5
+    end)
+    assert(e.operator == "len" and tostring(e) == "attempt to get length of a number value")
+
+    e = caught(function()
+        return {} < {}
+    end)
+    assert(e.operator == "lt" and tostring(e) == "attempt to compare table < table")
+
+    e = caught(function()
+        return "a" .. {}
+    end)
+    assert(e.operator == "concat" and tostring(e) == "attempt to concatenate string with table")
+end
+
+-- keys a table can't hold, readonly tables and stack overflows
+do
+    local t = {}
+    local e = caught(function()
+        t[nil] = 1
+    end)
+    assert(class.isinstance(e, Error.InvalidKey) and e.indexed == t and e.key == nil)
+    assert(tostring(e) == "table index is nil")
+
+    local frozen = table.freeze({})
+    e = caught(function()
+        frozen.x = 1
+    end)
+    assert(class.isinstance(e, Error.ReadOnly) and e.target == frozen)
+    assert(tostring(e) == "attempt to modify a readonly table")
+
+    local function forever(n: number): number
+        return forever(n + 1) + 1
+    end
+    e = caught(function()
+        forever(1)
+    end)
+    assert(class.isinstance(e, Error.StackOverflow))
+end
+
+-- a class's missing members
+class Cat(public name: string)
+end
+
+do
+    local cat = Cat("tom")
+    local e = caught(function()
+        return cat.bark
+    end)
+    assert(class.isinstance(e, Error.MissingMember) and e.object == cat and e.name == "bark")
+    assert(tostring(e) == "objects of class 'Cat' do not have a field or function named 'bark'")
+end
+
+--- Has a static function for the error about reading one through an object.
+class Litter
+    function size()
+        return 3
+    end
+end
+
+do
+    local e = caught(function()
+        return Litter():size()
+    end)
+    assert(class.isinstance(e, Error.MissingMember) and e.name == "size")
+    assert(tostring(e) == "objects of class 'Litter' can't reach its static function 'size'; use it through the class, or declare it 'shared'")
+end
+
+-- the libraries' argument checks and `assert`
+do
+    local e = caught(function()
+        string.rep()
+    end)
+    assert(class.isinstance(e, Error.InvalidType) and e.expected == "string" and e.context.value == None)
+    assert(class.isinstance(e.context, Error.Context))
+    assert(e.context.subject == 1 and e.context.operation == "rep")
+    assert(tostring(e) == "missing argument #1 to 'rep' (string expected)")
+
+    e = caught(function()
+        string.rep("x", {})
+    end)
+    assert(type(e.context.value:expect()) == "table" and e.context.subject == 2)
+    assert(tostring(e) == "invalid argument #2 to 'rep' (number expected, got table)")
+
+    e = caught(function()
+        string.char(-1)
+    end)
+    assert(class.isinstance(e, Error.InvalidValue) and e.context.value == Some(-1) and e.context.subject == 1)
+    assert(e.context.operation == "char" and e.expected == "invalid value")
+    assert(tostring(e) == "invalid argument #1 to 'char' (invalid value)")
+
+    e = caught(function()
+        assert(false)
+    end)
+    assert(class.isinstance(e, Error.AssertionFailed) and e.err == nil and tostring(e) == "assertion failed!")
+
+    e = caught(function()
+        assert(false, "it broke")
+    end)
+    assert(e.err == "it broke")
+
+    e = caught(function()
+        local _ = string.format("%d", "x")
+    end)
+    assert(class.isinstance(e, Error.InvalidType) and e.expected == "number" and e.context.value == Some("x"))
+    assert(e.context.subject == 2)
+end
+
+-- `pcall` keeps the position, and an `xpcall` handler gets the message
+do
+    local ok, message = pcall(function()
+        local t = nothing()
+        return t.x
+    end)
+    assert(not ok and string.find(message, "^[^:]*:%d+: attempt to index nil %(local 't'%) with 'x'$"))
+
+    local handled = nil
+    xpcall(function()
+        return 1 + {}
+    end, function(m)
+        handled = m
+    end)
+    assert(type(handled) == "string" and string.find(handled, "attempt to perform arithmetic", 1, true))
+
+    local co = coroutine.create(function()
+        return #5
+    end)
+    local resumed, raised = coroutine.resume(co)
+    assert(not resumed and type(raised) == "string" and string.find(raised, "get length of", 1, true))
+end
+
+-- coroutine.wrap raises a coroutine's error again: `try` still gets the variant, and `pcall` the message with the
+-- caller's position in front, as for an error that's a string
+do
+    local wrapped = coroutine.wrap(function()
+        local t = nothing()
+        return t.x
+    end)
+    const r = try wrapped()
+    assert(class.isinstance(r.error, Error.NotIndexable) and r.error.name == "t")
+
+    local again = coroutine.wrap(function()
+        local t = nothing()
+        return t.x
+    end)
+    local ok, message = pcall(function()
+        return again()
+    end)
+    assert(not ok and select(2, string.gsub(message, ":%d+: ", "")) == 2)
+end
+
+-- values raised on purpose stay as they were
+do
+    const plain = try error("plain")
+    assert(type(plain.error) == "string" and string.find(plain.error, "plain", 1, true))
+
+    local payload = { code = 7 }
+    const structured = try error(payload)
+    assert(structured.error == payload)
+end
+
+-- `unreachable` and `todo` raise their variants at the caller
+do
+    local function check(n: number)
+        if n > 0 then
+            return n
+        end
+        unreachable("n is checked by the caller", { n = n })
+    end
+    const r = try check(-1)
+    assert(class.isinstance(r.error, Error.Unreachable) and r.error.reason == "n is checked by the caller")
+    assert(r.error.invariants.n == -1)
+    assert(tostring(r.error) == "check: reached code that should be unreachable: n is checked by the caller\ninvariants:\n    \"n\" = -1")
+
+    local ok, raised = pcall(check, -1)
+    assert(not ok and class.isinstance(raised, Error.Unreachable) and tostring(raised) == tostring(r.error))
+    assert(r.line == debug.info(check, "l") + 4)
+
+    const later = try todo("parse octal")
+    assert(class.isinstance(later.error, Error.Unimplemented) and tostring(later.error) == "not implemented yet: parse octal")
+end
+
+-- Luwu opaque values: a value whose metatable says `__opaque` never reaches a catcher. The error holds a shared
+-- placeholder instead, and its message still names the value's type.
+do
+    local secret = setmetatable({ password = "hunter2" }, { __opaque = true, __metatable = "locked" })
+
+    local e = caught(function()
+        secret[nil] = 1
+    end)
+    assert(class.isinstance(e, Error.InvalidKey) and e.indexed ~= secret and type(e.indexed) == "table")
+    assert(e.indexed.password == nil and table.isfrozen(e.indexed))
+
+    e = caught(function()
+        return secret + 1
+    end)
+    assert(e.left ~= secret and tostring(e) == "attempt to perform arithmetic (add) on table and number")
+
+    local five = tonumber("5")
+    local other = caught(function()
+        return five[secret]
+    end)
+    assert(other.index ~= secret and other.index == e.left)
+    assert(tostring(other) == "attempt to index number (upvalue 'five') with table")
+
+    -- a value that isn't marked is itself
+    local plain = {}
+    e = caught(function()
+        return plain + 1
+    end)
+    assert(e.left == plain)
+end
+
+-- the variants user code raises
+do
+    -- variants about an argument say what they expected of it and what they got
+    assert(tostring(Error.Negative("count", -3)) == "argument 'count' must be zero or positive, got -3")
+    assert(tostring(Error.Positive(1, 3)) == "argument #1 must be zero or negative, got 3")
+    assert(tostring(Error.Infinite(bundle.pack("x", 2), math.huge)) == "argument 'x' (#2) must be finite, got inf")
+    assert(tostring(Error.NaN("x", 0 / 0)) == "argument 'x' must be a number, got NaN")
+    assert(tostring(Error.Fractional("n", 1.5)) == "argument 'n' must be a whole number, got 1.5")
+    assert(tostring(Error.InvalidValue("count", "zero or positive", -3)) == "argument 'count' must be zero or positive, got -3")
+    assert(tostring(Error.InvalidValue("fill", "a value", nil)) == "argument 'fill' must be a value, got nil")
+    assert(tostring(Error.InvalidValue("fill", "a value", none)) == "argument 'fill' must be a value, got None")
+    assert(tostring(Error.OutOfRange(10, 1, 3)) == "expected the value to be between 1 and 3 but it's unexpectedly 10; this is most likely a bug")
+    assert(tostring(Error.OutOfRange(0, 1)) == "expected the value to be at least 1 but it's unexpectedly 0; this is most likely a bug")
+    assert(tostring(Error.OutOfRange(9, nil, 3, "three slots")) == "expected the value to be at most 3 but it's unexpectedly 9 (three slots); this is most likely a bug")
+
+    -- a reason follows what the variant says
+    assert(tostring(Error.Negative("count", -3, "a file can't shrink")) == "argument 'count' must be zero or positive, got -3 (a file can't shrink)")
+    assert(tostring(Error.InvalidValue("port", "free", 80, "nginx has it")) == "argument 'port' must be free, got 80 (nginx has it)")
+
+    -- a phrase isn't quoted, and one that brings part of the "to be" isn't joined with a second one
+    assert(tostring(Error.InvalidType("the config's port", "number", "80")) == "the config's port must be a number, got a string")
+    assert(tostring(Error.Negative("the port to be", -1)) == "the port must be zero or positive, got -1")
+    assert(tostring(Error.InvalidValue("message", "to contain something about cats", "dogs")) == "argument 'message' must contain something about cats, got \"dogs\"")
+    assert(tostring(Error.InvalidValue("message", "be about cats", "dogs")) == "argument 'message' must be about cats, got \"dogs\"")
+    assert(tostring(Error.InvalidValue("the message to", "be about cats", "dogs")) == "the message must be about cats, got \"dogs\"")
+
+    -- InvalidType names the type of what it got, or shows a value that has a `__tostring`
+    assert(tostring(Error.InvalidType("name", "string", 5)) == "argument 'name' must be a string, got a number")
+    assert(tostring(Error.InvalidType("name", "string", nil)) == "argument 'name' must be a string, got nil")
+    assert(tostring(Error.InvalidType("name", "a string or number", {})) == "argument 'name' must be a string or number, got a table")
+    const shown = setmetatable({}, { __tostring = function() return "Litter of 3" end })
+    assert(tostring(Error.InvalidType("name", "string", shown)) == "argument 'name' must be a string, got Litter of 3")
+
+    -- the other variants are about the value they're given first
+    assert(tostring(Error.NotFound("a.txt")) == "\"a.txt\" was not found")
+    assert(tostring(Error.NotFound("a.txt", "deleted")) == "\"a.txt\" was not found: deleted")
+    assert(tostring(Error.NotFound()) == "not found")
+    assert(tostring(Error.AlreadyExists("b")) == "\"b\" already exists")
+    assert(tostring(Error.PermissionDenied("/root")) == "permission denied for \"/root\"")
+    assert(tostring(Error.DivisionByZero()) == "attempt to divide by zero")
+    assert(tostring(Error.Overflow(300, "u8")) == "300 is too large for u8")
+    assert(tostring(Error.Underflow(-1, "u8", "it wrapped")) == "-1 is too small for u8: it wrapped")
+    assert(tostring(Error.CannotBeParsed("1 XB", "no such unit")) == "couldn't parse \"1 XB\": no such unit")
+    assert(tostring(Error.Unsupported("on wasm")) == "not supported: on wasm")
+    assert(tostring(Error.InvalidState("closed")) == "can't be used in this state: closed")
+    assert(tostring(Error.TimedOut()) == "timed out")
+    assert(tostring(Error.Interrupt()) == "interrupted")
+    assert(tostring(Error.Interrupt("closing")) == "interrupted: closing")
+    assert(tostring(Error.Unimplemented()) == "not implemented yet")
+    assert(tostring(Error.AssertionFailed("it broke", "seen twice")) == "it broke: seen twice")
+
+    -- a variant built without the field that names its subject leaves that part out
+    assert(tostring(Error.Runtime()) == "runtime error")
+    assert(tostring(Error.InvalidOperation()) == "invalid operation")
+    assert(tostring(Error.MissingMember()) == "missing member")
+    assert(tostring(Error.InvalidType()) == "invalid type")
+    assert(tostring(Error.CannotBeParsed()) == "couldn't parse")
+    assert(tostring(Error.NaN()) == "the value must be a number, got NaN")
+    assert(tostring(Error.OutOfRange()) == "expected the value to be in range; this is most likely a bug")
+
+    const raised = try error(Error.NotFound("c"))
+    assert(class.isinstance(raised.error, Error.NotFound) and raised.error.subject == "c" and raised.error.context.value == Some("c"))
+end
+
+class Account
+    function withdraw(self, amount: number)
+        error(Error.Negative("amount", amount))
+    end
+    function open(name: string)
+        error(Error.AlreadyExists(name), 2)
+    end
+    function nested(self)
+        local function helper()
+            error(Error.TimedOut())
+        end
+        helper()
+    end
+    -- level 3 blames the code that called `deposit` or `refund`
+    function check(amount: number)
+        if amount < 0 then
+            error(Error.Negative("amount", amount), 3)
+        end
+    end
+    function deposit(self, amount: number)
+        Account.check(amount)
+        return amount
+    end
+    function refund(amount: number)
+        Account.check(amount)
+        return amount
+    end
+end
+
+class Port
+    number: number
+    function __init(self, number: number)
+        self.number = number
+        if number < 0 then
+            error(Error.Negative("number", number))
+        end
+    end
+end
+
+-- a constructor leaves the function name out of its context until `error` fills it in from the level
+do
+    local function resize(count: number)
+        return Error.Negative("count", count)
+    end
+    const unraised = resize(-3)
+    assert(unraised.context.operation == nil)
+    assert(tostring(unraised) == "argument 'count' must be zero or positive, got -3")
+
+    local function resized(count: number)
+        error(Error.Negative("count", count))
+    end
+    const negative = (try resized(-3)).error
+    assert(tostring(negative) == "'resized': argument 'count' must be zero or positive, got -3")
+    assert(negative.subject == "count" and negative.got == -3 and negative.reason == nil)
+    const context = negative.context
+    assert(class.isinstance(context, Error.Context) and context.operation == "resized")
+    assert(context.subject == "count" and context.value == Some(-3) and context.label == nil)
+
+    const account = Account()
+    local function message_of(failing: () -> unknown): string
+        local ok, caught = pcall(failing)
+        assert(not ok)
+        return tostring(caught)
+    end
+    local function withdraw()
+        return account:withdraw(-1)
+    end
+    local function open()
+        return Account.open("mika")
+    end
+    local function nested()
+        return account:nested()
+    end
+    local function deposit()
+        return account:deposit(-1)
+    end
+    local function refund()
+        return Account.refund(-1)
+    end
+    assert(message_of(withdraw) == "'Account:withdraw': argument 'amount' must be zero or positive, got -1")
+    assert(message_of(open) == "Account.open: \"mika\" already exists")
+    assert(message_of(nested) == "helper: timed out")
+    assert(message_of(deposit) == "'Account:deposit': argument 'amount' must be zero or positive, got -1")
+    assert(message_of(refund) == "'Account.refund': argument 'amount' must be zero or positive, got -1")
+
+    -- `error` adds no function name at level 0 or at a level past the end of the stack
+    assert((try error(Error.TimedOut(), 0)).error.context.operation == nil)
+    assert((try error(Error.TimedOut(), 1000)).error.context.operation == nil)
+
+    -- raising an error again doesn't replace the function name in its context
+    local function rethrow(err: unknown)
+        error(err)
+    end
+    assert(tostring((try rethrow(negative)).error) == "'resized': argument 'count' must be zero or positive, got -3")
+
+    -- when two errors share a context, `error` names a different function in each error
+    const shared_context = Error.Context { value = "a.txt" }
+    local function load()
+        error(Error.NotFound.with(shared_context))
+    end
+    local function save()
+        error(Error.PermissionDenied.with(shared_context))
+    end
+    assert(tostring((try load()).error) == "load: \"a.txt\" was not found")
+    assert(tostring((try save()).error) == "save: permission denied for \"a.txt\"")
+    assert(shared_context.operation == nil)
+
+    -- a name the code gave stays
+    const given = Error.Context {
+        operation = "Account + Account",
+        value = 5,
+    }
+    local function add()
+        error(Error.InvalidType.with(given, "Account"))
+    end
+    const add_error = (try add()).error
+    assert(add_error.context == given)
+    assert(tostring(add_error) == "'Account + Account': the value must be an Account, got a number")
+
+    assert(tostring((try Port(-1)).error) == "'Port': argument 'number' must be zero or positive, got -1")
+end
+
+-- `Error.Negative.with(context, reason)` reads `subject` and `got` from the context
+do
+    const size = Error.Context {
+        operation = "fs.size",
+        subject = "count",
+        value = -3,
+        label = "bytes",
+    }
+    const negative = Error.Negative.with(size)
+    assert(negative.context == size and negative.subject == "count" and negative.got == -3)
+    assert(tostring(negative) == "'fs.size': argument 'count' must be zero or positive, got -3 bytes")
+    assert(tostring(Error.Negative.with(size, "sizes are counts")) == "'fs.size': argument 'count' must be zero or positive, got -3 bytes (sizes are counts)")
+    assert(tostring(Error.InvalidValue.with(size, "a count")) == "'fs.size': argument 'count' must be a count, got -3 bytes")
+
+    const labeled = Error.Context {
+        value = "a.txt",
+        label = "(a config file)",
+    }
+    assert(tostring(Error.NotFound.with(labeled)) == "\"a.txt\" (a config file) was not found")
+    const ratio = Error.Context {
+        operation = "ratio",
+        value = 5,
+    }
+    assert(tostring(Error.DivisionByZero.with(ratio)) == "ratio: attempt to divide 5 by zero")
+
+    -- a position alone with a function's name reads like Luau's argument errors
+    const second = Error.Context {
+        operation = "resize",
+        subject = 2,
+        value = -3,
+    }
+    assert(tostring(Error.InvalidValue.with(second, "invalid size")) == "invalid argument #2 to 'resize' (invalid size)")
+
+    -- the arguments after the context fill the remaining positions in order
+    const range = Error.OutOfRange.with(size, 0, 10, "sizes are small")
+    assert(range.value == -3 and range.min == 0 and range.max == 10 and range.reason == "sizes are small")
+    const overflow = Error.Overflow.with(size, "a byte", "it has 8 bits")
+    assert(overflow.value == -3 and overflow.info == "a byte" and overflow.reason == "it has 8 bits")
+
+    -- a context's fields can be written before the next error is built from it
+    labeled.operation = "fs.readfile"
+    labeled.subject = "path"
+    labeled.value = Some("b.txt")
+    labeled.label = "(another file)"
+    const other = Error.NotFound.with(labeled, "it was moved")
+    assert(other.subject == "b.txt" and other.reason == "it was moved" and other.context == labeled)
+    assert(tostring(other) == "fs.readfile: \"b.txt\" (another file) was not found: it was moved")
+    assert(not pcall(function()
+        other.subject = "c.txt"
+    end))
+
+    assert(string.find(tostring((try Error.NotFound.with("a.txt")).error), "Error.Context expected, got string", 1, true))
+    assert(not pcall(Error.NotFound.with))
+end
+
+-- `message` replaces the whole message and returns the error
+do
+    const missing = Error.NotFound("a.txt")
+    assert(missing:message("no config") == missing)
+    assert(tostring(missing) == "no config" and missing.subject == "a.txt")
+    assert(not pcall(missing.message, 5, "text"))
+    assert(not pcall(missing.message, missing))
+end
+
+-- an invariant's key can drop the value from the table while its line is built
+do
+    local invariants = {}
+    local value = setmetatable({}, { __tostring = function() return "value" end })
+    local key = setmetatable({}, {
+        __tostring = function()
+            invariants[next(invariants)] = nil
+            value = nil
+            collectgarbage("collect")
+            return "key"
+        end,
+    })
+    invariants[key] = value
+    value = nil
+    assert(string.find(tostring(Error.Unreachable("boom", invariants)), "\n    key = value", 1, true))
+end
+
+-- a missing argument is an error, not whatever the stack held past the last one
+do
+    assert(not pcall(Some(1).__eq))
+    assert(not pcall(getmetatable(none).__index, none))
+end
+
+-- numbers past an int's range print as numbers
+do
+    assert(string.find(tostring(Err("x", "m", 1e300)), ":1e+300", 1, true))
+    assert(string.find(tostring(Error.InvalidValue(0 / 0, "valid", 1)), "argument #"))
+    assert(string.find(tostring(Error.Negative(1e300, -1)), "argument #1e+300", 1, true))
+end
+
+-- a key whose __tostring fails leaves the frames where the error was raised, for a handler and for a dead coroutine
+do
+    local failing = setmetatable({}, { __tostring = function() error("fail in tostring") end })
+    local function walk(n)
+        local a, b, c, d, e, f, g, h = n, n, n, n, n, n, n, n
+        for level = 2, 12 do
+            local fn = debug.info(level, "f")
+            assert(fn == nil or type(fn) == "function")
+        end
+        return a + b + c + d + e + f + g + h
+    end
+    local ok = xpcall(function()
+        unreachable("broken", { [failing] = 1 })
+    end, function(message)
+        walk(1.5)
+        return message
+    end)
+    assert(not ok)
+
+    local co = coroutine.create(function()
+        local yielding = setmetatable({}, {
+            __tostring = function()
+                coroutine.yield(1)
+                return "s"
+            end,
+        })
+        unreachable("broken", { [yielding] = 1 })
+    end)
+    assert(not coroutine.resume(co))
+    assert(coroutine.status(co) == "dead")
+    collectgarbage("collect")
+    local fn = debug.info(co, 1, "f")
+    assert(fn == nil or type(fn) == "function")
+end
+
+-- `Error` and its enum print by name, and nothing outside `Error.Blame` can be one of its variants
+do
+    assert(tostring(Error) == "builtin trait Error")
+    assert(tostring(Error.Blame) == "builtin enum Error.Blame")
+    -- the enum is passed in, so only the runtime knows what it is
+    const declare_excuse = assert(loadstring("local blame = ... class Excuse implements blame end"))
+    const ok, message = pcall(declare_excuse, Error.Blame)
+    assert(not ok and string.find(tostring(message), "class 'Excuse' can't implement enum 'Blame'", 1, true))
+end
+
+-- Every error starts with its variant's blame. `failure`, `misuse`, `defect`, and `interrupt` change it and give back the same
+-- error.
+do
+    local missing = Error.NotFound("a.txt")
+    assert(class.implements(missing, Error) and class.implements(missing.blame, Error.Blame))
+    assert(class.isinstance(missing.blame, Error.Blame.Failure) and tostring(missing.blame) == "Error.Blame.Failure")
+    assert(class.isinstance(Error.Negative("count", -3).blame, Error.Blame.Misuse))
+    assert(class.isinstance(Error.Unimplemented().blame, Error.Blame.Defect))
+    assert(class.isinstance(Error.Interrupt().blame, Error.Blame.Interrupt))
+    assert(tostring(Error.Interrupt().blame) == "Error.Blame.Interrupt")
+    assert(not class.implements(Error.Interrupt(), Error.Uncatchable))
+    assert(class.isinstance(Error.NotFound.with(Error.Context { value = 1 }).blame, Error.Blame.Failure))
+
+    assert(missing:defect() == missing and class.isinstance(missing.blame, Error.Blame.Defect))
+    assert(missing:misuse() == missing and class.isinstance(missing.blame, Error.Blame.Misuse))
+    assert(missing:interrupt() == missing and class.isinstance(missing.blame, Error.Blame.Interrupt))
+    assert(tostring(missing) == '"a.txt" was not found')
+    assert(missing:failure() == missing and class.isinstance(missing.blame, Error.Blame.Failure))
+    assert(tostring(missing) == '"a.txt" was not found')
+
+    -- errors the VM raises are defects
+    -- allow(cast, any): the VM error under test needs an index the type checker would refuse
+    local empty = nothing() :: any
+    local r = try empty.field
+    assert(class.isinstance(r.error.blame, Error.Blame.Defect))
+
+    assert(pcallmessage(function()
+        -- allow(cast, any): the argument has the wrong type on purpose
+        (missing.defect :: any)(5)
+    end) == "invalid argument #1 to 'defect' (Error expected, got number)")
+end
+
+-- `raise` raises the error like `error` does. An error blamed on the caller has the line of the call.
+do
+    local function open(path: string)
+        return nothing() or Error.NotFound(path):raise()
+    end
+    local r = try open("a.txt")
+    assert(class.isinstance(r.error, Error.NotFound) and tostring(r.error) == 'open: "a.txt" was not found')
+    assert(r.line == debug.info(open, "l") + 1)
+
+    local function take(count: number, how: string)
+        const err = Error.Negative("count", count)
+        if how == "error" then
+            error(err)
+        elseif how == "raise" then
+            err:raise()
+        elseif how == "defect" then
+            err
+                :defect()
+                :raise()
+        end
+        err:raise(1)
+    end
+    local function call(how: string)
+        take(-3, how)
+        return 1
+    end
+    const called = debug.info(call, "l") + 1
+    const defined = debug.info(take, "l")
+    local lines = {
+        error = called,
+        raise = called,
+        defect = defined + 9,
+        level = defined + 11,
+    }
+    for how, line in lines do
+        local taken = try call(how)
+        assert(taken.line == line, `{how}: line {taken.line} instead of {line}`)
+        const message =
+            if how == "defect" then
+                "'take' expected 'count' to be zero or positive but it's unexpectedly -3; this is most likely a bug"
+            else
+                "'take': argument 'count' must be zero or positive, got -3"
+        assert(tostring(taken.error) == message, tostring(taken.error))
+    end
+
+    -- the level of an error that `pcall` caught doesn't reach the next one
+    pcall(call, "error")
+    local later = try open("b.txt")
+    assert(later.line == debug.info(open, "l") + 1)
+end
+
+-- `unreachable(err)` raises a defect that holds the error without changing the error's blame
+do
+    local function load()
+        unreachable(Error.NotFound("a.txt"), { tries = 2 })
+    end
+    local r = try load()
+    assert(class.isinstance(r.error, Error.Unreachable) and class.isinstance(r.error.blame, Error.Blame.Defect))
+    assert(class.isinstance(r.error.reason, Error.NotFound) and class.isinstance(r.error.reason.blame, Error.Blame.Failure))
+    assert(r.error.invariants.tries == 2)
+    assert(string.find(tostring(r.error), 'load: reached code that should be unreachable: "a.txt" was not found', 1, true) == 1)
+
+    assert(pcallmessage(function()
+        -- allow(cast, any): the argument has the wrong type on purpose
+        unreachable({} :: any)
+    end) == "invalid argument #1 to 'unreachable' (string or Error expected, got table)")
+end
+
+--- An error class that isn't one of the builtin variants. It gets the blame methods and `raise` from the `Error` trait.
+class HttpError(status: number) implements Error
+    blame: Error.Blame = Error.NotFound("page").blame
+
+    function __tostring(self): string
+        return `http {self.status}`
+    end
+end
+
+do
+    local failed = HttpError(404)
+    assert(failed:defect() == failed and class.isinstance(failed.blame, Error.Blame.Defect))
+    local r = try failed:raise()
+    assert(r.error == failed)
+    local wrapped = try unreachable(failed)
+    assert(wrapped.error.reason == failed and tostring(wrapped.error) == "reached code that should be unreachable: http 404")
+end
+
+-- a frame that catches many errors stays the same size
+do
+    local function catch_many(count: number)
+        local missing: unknown = nil
+        for _ = 1, count do
+            const result = try missing.field
+            assert(class.isinstance(result, Err))
+        end
+        collectgarbage("collect")
+        return collectgarbage("count")
+    end
+    catch_many(10)
+    const before = collectgarbage("count")
+    const after = catch_many(20000)
+    assert(after - before < 100, `catching errors kept {after - before} KB`)
+end
+
+-- a `__tostring` that runs while the message is built can clear the context's strings and then run the garbage collector
+do
+    local err
+    local kept
+    const value = setmetatable({}, {
+        __tostring = function()
+            err.context.label = nil
+            collectgarbage("collect")
+            kept = {}
+            for i = 1, 1000 do
+                kept[i] = string.rep("z", 100 - #tostring(i)) .. i
+            end
+            return "v"
+        end,
+    })
+    err = Error.OutOfRange(value, 1, 3)
+    err.context.label = string.rep("Q", 100 + math.random(0, 0))
+    const message = tostring(err)
+    assert(message == `expected the value to be between 1 and 3 but it's unexpectedly v {string.rep("Q", 100)}; this is most likely a bug`, message)
+end
+
+-- the message of an error variant depends on whether its blame is a failure, a misuse, or a defect
+do
+    const bug = "; this is most likely a bug"
+    const function check(err, failure: string, misuse: string, defect: string)
+        err.context.operation = "load"
+        const messages = {
+            tostring(err:failure()),
+            tostring(err:misuse()),
+            tostring(err:defect()),
+        }
+        assert(messages[1] == failure, messages[1])
+        assert(messages[2] == misuse, messages[2])
+        assert(messages[3] == defect, messages[3])
+    end
+
+    check(
+        Error.InvalidValue("count", "zero or positive", -3),
+        "load: 'count' isn't zero or positive: -3",
+        "'load': argument 'count' must be zero or positive, got -3",
+        "'load' expected 'count' to be zero or positive but it's unexpectedly -3" .. bug
+    )
+    check(
+        Error.InvalidValue("text", "to contain a cat", "dog", "cats only"),
+        "load: 'text' doesn't contain a cat: \"dog\" (cats only)",
+        "'load': argument 'text' must contain a cat, got \"dog\" (cats only)",
+        "'load' expected 'text' to contain a cat but it's unexpectedly \"dog\" (cats only)" .. bug
+    )
+    check(
+        Error.InvalidValue("text", "not empty", ""),
+        "load: 'text' is empty: \"\"",
+        "'load': argument 'text' must not be empty, got \"\"",
+        "'load' expected 'text' not to be empty but it's unexpectedly \"\"" .. bug
+    )
+    check(
+        Error.InvalidType("count", "number", "3"),
+        "load: 'count' isn't a number, it's a string",
+        "'load': argument 'count' must be a number, got a string",
+        "'load' expected 'count' to be a number but it's unexpectedly a string" .. bug
+    )
+    check(
+        Error.OutOfRange(9, 1, 5),
+        "load: the value isn't between 1 and 5: 9",
+        "'load': the value must be between 1 and 5, got 9",
+        "'load' expected the value to be between 1 and 5 but it's unexpectedly 9" .. bug
+    )
+    check(
+        Error.NotFound("a.txt", "deleted"),
+        "load: \"a.txt\" was not found: deleted",
+        "'load': \"a.txt\" must exist, but it was not found: deleted",
+        "'load' expected \"a.txt\" to exist but it unexpectedly wasn't found: deleted" .. bug
+    )
+    check(
+        Error.AlreadyExists("b"),
+        "load: \"b\" already exists",
+        "'load': \"b\" must not exist yet, but it already does",
+        "'load' expected \"b\" not to exist yet but it unexpectedly does" .. bug
+    )
+    check(
+        Error.PermissionDenied("/root"),
+        "load: permission denied for \"/root\"",
+        "'load': the caller must have permission for \"/root\", but it was denied",
+        "'load' expected to have permission for \"/root\" but it was unexpectedly denied" .. bug
+    )
+    check(
+        Error.InvalidState("closed"),
+        "load: invalid state: closed",
+        "'load' can't be used in this state: closed",
+        "'load' unexpectedly reached an invalid state: closed" .. bug
+    )
+    check(
+        Error.Overflow(300, "u8"),
+        "load: 300 is too large for u8",
+        "'load': 300 must fit in u8, but it's too large",
+        "'load' expected 300 to fit in u8 but it's unexpectedly too large" .. bug
+    )
+    check(
+        Error.CannotBeParsed("1 XB", "no such unit"),
+        "load: couldn't parse \"1 XB\": no such unit",
+        "'load': \"1 XB\" must be in a format that can be parsed: no such unit",
+        "'load' expected \"1 XB\" to parse but it unexpectedly didn't: no such unit" .. bug
+    )
+    check(
+        Error.Unsupported("on wasm"),
+        "load: not supported: on wasm",
+        "'load' can't be used here because it isn't supported: on wasm",
+        "'load' unexpectedly needed something that isn't supported: on wasm" .. bug
+    )
+    check(
+        Error.TimedOut(),
+        "load: timed out",
+        "'load' wasn't given enough time to finish",
+        "'load' unexpectedly timed out" .. bug
+    )
+
+    -- unfinished code, unreachable code, and an interrupt read the same for every blame
+    const later = Error.Unimplemented("cats")
+    assert(tostring(later:failure()) == tostring(later:defect()))
+    const unreachable_error = Error.Unreachable("cats")
+    assert(tostring(unreachable_error:misuse()) == tostring(unreachable_error:defect()))
+    const interrupted = Error.Interrupt("cats")
+    assert(tostring(interrupted:misuse()) == tostring(interrupted:interrupt()))
+end
+
+-- a context's `kind` says what its subject is, and a misuse without one works it out from the subject
+do
+    const function misuse(subject, kind): string
+        const context = Error.Context {
+            subject = subject,
+            kind = kind,
+            value = 5,
+        }
+        return tostring(Error.InvalidValue.with(context, "free"))
+    end
+    assert(misuse("port") == "argument 'port' must be free, got 5")
+    assert(misuse("config.port") == "field 'config.port' must be free, got 5")
+    assert(misuse("the config's port") == "the config's port must be free, got 5")
+    assert(misuse("port", "field") == "field 'port' must be free, got 5")
+    assert(misuse("port", "value") == "value 'port' must be free, got 5")
+    assert(misuse(nil, "argument") == "the argument must be free, got 5")
+    assert(misuse(2, "argument") == "argument #2 must be free, got 5")
+
+    const context = Error.Context {
+        subject = "port",
+        kind = "field",
+    }
+    const err = Error.InvalidValue.with(context, "free")
+    assert(tostring(err:defect()) == "expected field 'port' to be free; this is most likely a bug")
+end
+
+-- `Error.Context { value = x }` holds `Some(x)` even when `x` is an option, and holds `None` when `x` is nil or left out
+do
+    assert(Error.Context { value = "meow" }.value == Some("meow"))
+    assert(Error.Context { value = Some("meow") }.value == Some(Some("meow")))
+    assert(Error.Context { value = None }.value == Some(None))
+    assert(Error.Context { value = nil }.value == None)
+    assert(Error.Context {}.value == None)
+    assert(Error.Context().value == None)
+
+    -- a value that is `None` or nil isn't a missing one
+    const context = Error.Context { value = None }
+    assert(tostring(Error.InvalidValue.with(context, "a cat")) == "the value must be a cat, got None")
+    context.value = Some(nil)
+    assert(tostring(Error.InvalidValue.with(context, "a cat")) == "the value must be a cat, got nil")
+    context.value = None
+    assert(tostring(Error.InvalidValue.with(context, "a cat")) == "the value must be a cat")
+    assert(tostring(Error.NotFound(None)) == "None was not found")
+    assert(Error.NotFound().context.value == None and Error.NotFound(None).context.value == Some(None))
+    assert(Error.InvalidValue("x", "a cat", nil).context.value == Some(nil))
+
+    const raised = (try string.rep("x", None)).error
+    assert(raised.context.value == Some(None))
+    assert(tostring(raised) == "invalid argument #2 to 'rep' (number expected, got none)")
+end
+
+-- code that runs while a context is being built can't get the context's `__init` and call it on another object
+do
+    local name, init
+    const fields = setmetatable({}, {
+        __index = function()
+            name, init = debug.info(2, "nf")
+            return nil
+        end,
+    })
+    Error.Context(fields)
+    assert(name == "__init" and init == nil)
+end
+
+return "OK"
