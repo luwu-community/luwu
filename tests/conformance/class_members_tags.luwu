@@ -55,4 +55,30 @@ for _, value in { Marked, Carried, Carried(1), Counted, Counted(1) } :: { class 
     assert(table.isfrozen(found))
 end
 
+--- Tags declared in an enum and in an open trait, as variants and as associated declarations
+enum Light
+    variant tag Off
+    variant tag Dim(level: number)
+    variant tag class On(level: number)
+    end
+    associated tag Unit
+    associated tag Known implements Listed
+    associated class Style
+    end
+end
+
+trait Signal
+    variant tag Stop
+    associated tag Unit
+end
+
+for _, found in class.members(Light) do
+    const isvariant = found.name == "Off" or found.name == "Dim" or found.name == "On"
+    assert(found:is("nested") and found:is("variant") == isvariant, found.name)
+    assert(found:is("associated") == not isvariant, found.name)
+end
+
+assert(member(Signal, "Stop"):is("variant") and not member(Signal, "Stop"):is("associated"))
+assert(member(Signal, "Unit"):is("associated") and not member(Signal, "Unit"):is("variant"))
+
 return "OK"

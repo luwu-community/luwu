@@ -279,7 +279,7 @@ static bool memberisconst(const LuauObject* member)
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): whether the class.Member `member` describes a variant of the enum
 // or trait it's declared in
-static bool memberisvariant(const LuauObject* member)
+static bool memberisvariant(lua_State* L, const LuauObject* member)
 {
     if (!(describedflags(member) & LBC_CLASSMEMBER_NESTED))
         return false;
@@ -287,6 +287,13 @@ static bool memberisvariant(const LuauObject* member)
     const TValue* fields = luaR_members(member);
     const LuauClass* owner = classvalue(&fields[kMemberOwner]);
     const TValue* nested = &owner->staticmembers[uint32_t(nvalue(&fields[kMemberOffset])) - owner->numberofinstancemembers];
+    // Luwu Tags (rfcs/tags.md): a variant tag implements the trait around it through a hidden class marked as a variant
+    if (ttistag(nested))
+    {
+        const LuauClass* hidden = L->global->tags[tagid(nested)].lclass;
+        return hidden && hidden->isvariant;
+    }
+
     // `Option.None` is a primitive without a class to mark as a variant
     return ttissymnone(nested) || (ttisclass(nested) && classvalue(nested)->isvariant);
 }
@@ -326,9 +333,9 @@ static bool memberis(lua_State* L, const LuauObject* member, int arg, const char
     if (asks("nested"))
         return (describedflags(member) & LBC_CLASSMEMBER_NESTED) != 0;
     if (asks("variant"))
-        return memberisvariant(member);
+        return memberisvariant(L, member);
     if (asks("associated"))
-        return (describedflags(member) & LBC_CLASSMEMBER_NESTED) != 0 && !memberisvariant(member);
+        return (describedflags(member) & LBC_CLASSMEMBER_NESTED) != 0 && !memberisvariant(L, member);
 
     lua_pushfstring(
         L,
@@ -351,7 +358,12 @@ static int classmember_is(lua_State* L)
     bool all = true;
     for (int arg = 2; arg <= count; arg++)
     {
-        const char* word = luaL_checkstring(L, arg);
+        size_t length = 0;
+        const char* word = luaL_checklstring(L, arg, &length);
+        // the comparisons with known words stop at the first zero byte
+        if (strlen(word) != length)
+            luaL_argerror(L, arg, "a word with a zero byte doesn't describe a member");
+
         bool described = memberis(L, member, arg, word);
         all = all && described;
 
@@ -621,13 +633,18 @@ static void pushcachedmember(lua_State* L, LuauClass* cls, int key, PushNew push
     lua_remove(L, -2);
 }
 
+// Whether the member at `offset` of `cls` is a field on the class value that can be reassigned
+static bool isreassignable(const LuauClass* cls, uint32_t offset)
+{
+    uint32_t flags = cls->memberflags[offset];
+    return offset >= cls->numberofinstancemembers && (flags & LBC_CLASSMEMBER_FIELD) && !(flags & LBC_CLASSMEMBER_CONST);
+}
+
 // Pushes the class.Member of the member at `offset` of `cls`: through the class it's created once and kept, unless it's a
 // field on the class value that can be reassigned. That one is created each time so its value is the current one.
 static void pushclassmember(lua_State* L, LuauClass* cls, uint32_t offset, LuauObject* object)
 {
-    uint32_t flags = cls->memberflags[offset];
-    bool reassignable = offset >= cls->numberofinstancemembers && (flags & LBC_CLASSMEMBER_FIELD) && !(flags & LBC_CLASSMEMBER_CONST);
-    if (object || reassignable)
+    if (object || isreassignable(cls, offset))
         return pushnewclassmember(L, cls, offset, object);
 
     pushcachedmember(L, cls, int(offset) + 1, [&]{ pushnewclassmember(L, cls, offset, NULL); });
@@ -842,9 +859,20 @@ static void pushmemberlist(lua_State* L, LuauClass* cls, LuauObject* object, boo
     lua_setreadonly(L, list, true);
 }
 
+// Whether class.members(cls) lists a field that can be reassigned. A cached list would hold the field's old value.
+static bool listsreassignable(const LuauClass* cls, bool withprivate)
+{
+    for (uint32_t offset = cls->numberofinstancemembers; offset < cls->numberofallmembers; offset++)
+    {
+        if (isreassignable(cls, offset) && listsstaticmember(cls, offset, /* throughobject */ false, withprivate))
+            return true;
+    }
+    return false;
+}
+
 // class.members(x, include_private): the members of the class, trait or object `x` as ClassMembers (pushmemberlist).
-// Private ones only with include_private (checkincludeprivate). Through the class, the list and its members are the same
-// every call.
+// Private ones only with include_private (checkincludeprivate). Through the class, the list is the same every call unless
+// the class has a field that can be reassigned (listsreassignable).
 static int class_members(lua_State* L)
 {
     LuauObject* object = NULL;
@@ -852,7 +880,7 @@ static int class_members(lua_State* L)
     checkreflectable(L, cls, "list the members");
     bool withprivate = checkincludeprivate(L, cls, 2, "members");
 
-    if (object)
+    if (object || listsreassignable(cls, withprivate))
     {
         pushmemberlist(L, cls, object, withprivate);
         return 1;
