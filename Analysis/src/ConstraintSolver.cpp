@@ -323,6 +323,7 @@ struct InstantiationQueuer : IterativeTypeVisitor
         , scope(scope)
         , location(location)
     {
+        ignoresCycles = true;
     }
 
     bool visit(TypeId ty, const PendingExpansionType& petv) override
@@ -363,6 +364,7 @@ struct InfiniteTypeFinder : IterativeTypeVisitor
         , signature(signature)
         , scope(scope)
     {
+        ignoresCycles = true;
     }
 
     bool visit(TypeId ty) override
