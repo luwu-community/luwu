@@ -808,14 +808,14 @@ void luaG_prefixerrorrecord(lua_State* L)
     L->top--;
 }
 
-// Pushes the recorded error's variant, or its message (luaG_replaceerrorrecord). Formatting can run Luwu code through
-// `__tostring`, which can raise, so the record's values move onto the stack first and the record is cleared.
+// Pushes the recorded error's variant, or its message (luaG_replaceerrorrecord). The record's values move
+// onto the stack and the record is cleared before formatting because formatting can run a `__tostring` that raises.
 static void pusherrorrecord(lua_State* L, void* ud)
 {
     global_State* g = L->global;
     if (!g->errorrecord.stringified)
     {
-        // the result library that has the variants may not be open, which leaves the message
+        // no variant can be made when the result library isn't open: the message is pushed instead
         if (LuauObject* variant = luaR_newerrorvariant(L))
         {
             luaD_checkstack(L, 1);
@@ -1552,6 +1552,7 @@ static size_t append(char* buf, size_t bufsize, size_t offset, const char* data)
 // A trace of more frames than these shows the first ones and the last ones
 static const int kTraceFirst = 10;
 static const int kTraceLast = 10;
+static_assert(kTraceFirst + kTraceLast == LUWU_MAXSAVEDFRAMES, "room for every saved frame");
 
 // One line of a trace, such as "main.luau:4 function f"
 static size_t appendframe(char* buf, size_t bufsize, size_t offset, const char* source, int line, const char* name)
@@ -1642,61 +1643,85 @@ static size_t appendsavedframes(char* buf, size_t bufsize, size_t offset, const 
     return offset;
 }
 
-size_t luaG_passedtriestrace(lua_State* L, char* buf, size_t bufsize, size_t offset)
+const LuauObject* luaG_errraisedagain(lua_State* L, CallInfo* ci)
 {
-    if (L->status != LUA_ERRRUN)
+    // the error is only known in the frame a coroutine died in
+    bool died = L->status == LUA_ERRRUN && ci == L->ci && L->top > L->base;
+    return luaR_firsterr(L, ci, died ? L->top - 1 : NULL);
+}
+
+size_t luaG_passedtriestrace(
+    lua_State* L,
+    const LuauObject* err,
+    CallInfo* raising,
+    char* buf,
+    size_t bufsize,
+    size_t offset
+)
+{
+    if (err)
+    {
+        LuwuFirstTrace first = luaR_firsttrace(err);
+        offset = appendtrynotes(buf, bufsize, offset, first.notes, first.numnotes);
+    }
+    else if (L->status != LUA_ERRRUN)
+    {
         return offset;
+    }
 
     TValue notes[LUWU_MAXTRYNOTES];
-    int numnotes = luaG_savepassedtries(L, NULL, NULL, notes);
+    int numnotes = luaG_savepassedtries(L, raising ? raising : L->ci, NULL, NULL, notes);
     return appendtrynotes(buf, bufsize, offset, notes, numnotes);
 }
 
-size_t luaG_firstraisetrace(lua_State* L, char* buf, size_t bufsize)
+size_t luaG_firstraisetrace(const LuauObject* err, char* buf, size_t bufsize, size_t offset)
 {
-    if (L->status != LUA_ERRRUN || L->top <= L->base)
-        return 0;
+    LuwuFirstTrace first = luaR_firsttrace(err);
+    if (first.text)
+        return append(buf, bufsize, append(buf, bufsize, offset, getstr(first.text)), "\n");
 
-    const TValue* frames = NULL;
-    const TValue* notes = NULL;
-    int levels = 0;
-    int numnotes = 0;
-    const TString* traceback = luaR_firsttrace(L, L->top - 1, &frames, &levels, &notes, &numnotes);
-    if (traceback)
-        return append(buf, bufsize, append(buf, bufsize, 0, getstr(traceback)), "\n");
-
-    size_t offset = appendsavedframes(buf, bufsize, 0, frames, levels);
-    return appendtrynotes(buf, bufsize, offset, notes, numnotes);
+    return appendsavedframes(buf, bufsize, offset, first.frames, first.levels);
 }
 
 const char* lua_debugtrace(lua_State* L)
 {
     static char buf[4096];
 
-    // Luwu try expressions: only the frames of the last raise are left on the stack
-    size_t offset = luaG_firstraisetrace(L, buf, sizeof(buf));
-    if (offset > 0)
-    {
-        offset = luaG_passedtriestrace(L, buf, sizeof(buf), offset);
-        buf[offset] = '\0';
-        return buf;
-    }
-
+    size_t offset = 0;
     int depth = int(L->ci - L->base_ci);
+    int start = 0;
+    const LuauObject* err = NULL;
+    CallInfo* raising = NULL;
 
     lua_Debug ar;
     for (int level = 0; lua_getinfo(L, level, "sln", &ar); ++level)
     {
+        // Luwu try expressions: the frames of the first raise replace the ones that raise the error again
+        const LuauObject* again = err ? NULL : luaG_errraisedagain(L, L->ci - level);
+        if (again)
+        {
+            err = again;
+            raising = L->ci - level;
+            offset = luaG_firstraisetrace(err, buf, sizeof(buf), offset);
+            if (!luaR_raisedbytry(raising))
+                break;
+
+            // the callers of the function that has the `try` aren't in the saved frames but are still on the stack
+            level++;
+            start = level + 1;
+            continue;
+        }
+
         offset = appendframe(buf, sizeof(buf), offset, ar.source ? ar.short_src : NULL, ar.currentline, ar.name);
 
-        if (depth > kTraceFirst + kTraceLast && level == kTraceFirst - 1)
+        if (depth - start > kTraceFirst + kTraceLast && level - start == kTraceFirst - 1)
         {
-            offset = appendskipped(buf, sizeof(buf), offset, depth);
+            offset = appendskipped(buf, sizeof(buf), offset, depth - start);
             level = depth - kTraceLast - 1;
         }
     }
 
-    offset = luaG_passedtriestrace(L, buf, sizeof(buf), offset);
+    offset = luaG_passedtriestrace(L, err, raising, buf, sizeof(buf), offset);
 
     LUAU_ASSERT(offset < sizeof(buf));
     buf[offset] = '\0';
@@ -1722,16 +1747,44 @@ static int saveframe(lua_State* L, CallInfo* ci, TValue* frame)
     return line;
 }
 
-void luaG_saveframes(lua_State* L, int levels, TValue* frames)
+void luaG_saveframes(lua_State* L, int first, int levels, TValue* frames)
 {
-    LUAU_ASSERT(levels <= int(L->ci - L->base_ci));
+    LUAU_ASSERT(first + levels <= int(L->ci - L->base_ci));
 
     int count = luaG_savedframecount(levels);
     int skipped = levels - count;
     for (int i = 0; i < count; i++)
     {
         int level = i < kTraceFirst ? i : i + skipped;
-        saveframe(L, L->ci - level, &frames[i]);
+        saveframe(L, L->ci - first - level, &frames[i]);
+    }
+}
+
+void luaG_addsavedframes(
+    lua_State* L,
+    const TValue* saved,
+    int levels,
+    int first,
+    int callers,
+    TValue* frames
+)
+{
+    TValue added[kTraceFirst + kTraceLast];
+    luaG_saveframes(L, first, callers, added);
+
+    int total = levels + callers;
+    int count = luaG_savedframecount(total);
+    for (int i = 0; i < count; i++)
+    {
+        int level = i < kTraceFirst ? i : i + total - count;
+        bool issaved = level < levels;
+        const TValue* source = issaved ? saved : added;
+        int depth = issaved ? levels : callers;
+        int index = issaved ? level : level - levels;
+        // a deep stack's saved frames skip the ones in the middle
+        if (index >= kTraceFirst)
+            index -= depth - luaG_savedframecount(depth);
+        setobj(L, &frames[i], &source[index]);
     }
 }
 
@@ -1795,11 +1848,17 @@ bool luaG_equaltrynotes(const TValue* a, const TValue* b)
     return gcvalue(a) == gcvalue(b) && a->extra[0] == b->extra[0];
 }
 
-int luaG_savepassedtries(lua_State* L, CallInfo* catcher, const LuauTryRange* range, TValue* notes)
+int luaG_savepassedtries(
+    lua_State* L,
+    CallInfo* raising,
+    CallInfo* catcher,
+    const LuauTryRange* range,
+    TValue* notes
+)
 {
     int count = 0;
     CallInfo* last = catcher ? catcher : L->base_ci + 1;
-    for (CallInfo* ci = L->ci; ci >= last; ci--)
+    for (CallInfo* ci = raising; ci >= last; ci--)
     {
         if (!isLua(ci))
             continue;
@@ -1846,7 +1905,14 @@ TString* luaG_savedtraceback(lua_State* L, const TValue* frames, int levels, con
     return newtraceback(L, buf, offset);
 }
 
-TString* luaG_addtrynotes(lua_State* L, const TString* traceback, const TValue* notes, int numnotes)
+TString* luaG_addtotraceback(
+    lua_State* L,
+    const TString* traceback,
+    const TValue* frames,
+    int levels,
+    const TValue* notes,
+    int numnotes
+)
 {
     char buf[4096];
     size_t offset = 0;
@@ -1855,6 +1921,7 @@ TString* luaG_addtrynotes(lua_State* L, const TString* traceback, const TValue* 
         offset = append(buf, sizeof(buf), 0, getstr(traceback));
         offset = append(buf, sizeof(buf), offset, "\n");
     }
+    offset = appendsavedframes(buf, sizeof(buf), offset, frames, levels);
     offset = appendtrynotes(buf, sizeof(buf), offset, notes, numnotes);
     return newtraceback(L, buf, offset);
 }

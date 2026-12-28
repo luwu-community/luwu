@@ -19,7 +19,7 @@ local function nothing(): unknown
     return nil
 end
 
---- The message of what `pcall` gives for `f`, without a string's `file:line: ` prefix.
+--- The message of the error `pcall` gives for `f`. The `file:line: ` prefix of a string is removed.
 local function pcallmessage(f: () -> ()): string
     local ok, message = pcall(f)
     assert(not ok)
