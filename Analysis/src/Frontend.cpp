@@ -21,6 +21,7 @@
 #include "Luau/TimeTrace.h"
 #include "Luau/TypeArena.h"
 #include "Luau/TypeCheckLimits.h"
+#include "Luau/RecursionCounter.h"
 #include "Luau/TypeChecker2.h"
 #include "Luau/TypeInfer.h"
 #include "Luau/TypeStateMap.h"
@@ -1276,7 +1277,7 @@ void Frontend::checkBuildQueueItem(BuildQueueItem& item)
     ErrorVec parseErrors;
 
     for (const ParseError& pe : sourceModule.parseErrors)
-        parseErrors.emplace_back(pe.getLocation(), moduleInfo.name, SyntaxError{pe.what()});
+        parseErrors.emplace_back(pe.getLocation(), moduleInfo.name, SyntaxError{pe.what(), pe.getFixes()});
     module->errors.insert(module->errors.begin(), parseErrors.begin(), parseErrors.end());
 
     moduleInfo.module = module;
@@ -1713,9 +1714,18 @@ ModulePtr check(
     if (options.randomizeConstraintResolutionSeed)
         cs.randomize(*options.randomizeConstraintResolutionSeed);
 
+    // Luwu: a recursion limit reports CodeTooComplex, as the old solver does. Upstream raises an internal compiler error.
+    bool tooComplex = cg.hitRecursionLimitException;
+    bool solverHitRecursionLimit = false;
+
     try
     {
         cs.run();
+    }
+    catch (const RecursionLimitException&)
+    {
+        solverHitRecursionLimit = true;
+        tooComplex = true;
     }
     catch (const TimeLimitError&)
     {
@@ -1740,11 +1750,14 @@ ModulePtr check(
     for (TypeError& e : cs.errors)
         module->errors.emplace_back(std::move(e));
 
+    if (solverHitRecursionLimit)
+        module->errors.emplace_back(sourceModule.root->location, module->name, CodeTooComplex{});
+
     module->scopes = std::move(cg.scopes);
     module->type = sourceModule.type;
     module->upperBoundContributors = std::move(cs.upperBoundContributors);
 
-    if (module->timeout || module->cancelled)
+    if (module->timeout || module->cancelled || tooComplex)
     {
         // If solver was interrupted, skip typechecking and replace all module results with error-supressing types to avoid leaking blocked/pending
         // types
@@ -1792,6 +1805,10 @@ ModulePtr check(
             case Mode::NoCheck:
                 break;
             };
+        }
+        catch (const RecursionLimitException&)
+        {
+            module->errors.emplace_back(sourceModule.root->location, module->name, CodeTooComplex{});
         }
         catch (const TimeLimitError&)
         {
