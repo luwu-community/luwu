@@ -1732,6 +1732,7 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprTableComprehension* c)
             DefId def = defArena->freshCell(c->it, c->it->location);
             graph.localDefs[c->it] = def;
             currentScope()->bindings[c->it] = def;
+            currentScope()->locals.push_back(def);
             captures[c->it].allVersions.push_back(def);
         }
 

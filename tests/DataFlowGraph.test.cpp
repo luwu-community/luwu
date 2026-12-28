@@ -18,6 +18,8 @@ using namespace Luau;
 LUAU_FASTFLAG(DebugLuauForceOldSolver);
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(LuwuIfLocal)
+LUAU_FASTFLAG(LuwuDoExpr)
+LUAU_FASTFLAG(LuwuTableComprehensions)
 
 struct DataFlowGraphFixture
 {
@@ -836,6 +838,30 @@ TEST_CASE_FIXTURE(DataFlowGraphFixture, "a_branch_passes_on_the_properties_of_an
     CHECK(graph->countModulePropertyOwners() == 1);
     // The read after the branch sees the assignment
     CHECK(getDef<AstExprIndexName, 1>() == getDef<AstExprIndexName, 2>());
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm's locals go out of scope with the arm
+TEST_CASE_FIXTURE(DataFlowGraphFixture, "match_arms_and_do_expressions_keep_the_properties_of_their_locals_to_themselves")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuTableComprehensions, true},
+    };
+
+    dfg(R"(
+        local v = 0
+        match v
+        when v then
+            local t = {}
+            print(t.x)
+        when do local t = {} give t.x then
+            print({ for _, it in v do give it.x })
+        else
+        end
+    )");
+
+    CHECK(graph->countModulePropertyOwners() == 0);
 }
 
 TEST_SUITE_END();
