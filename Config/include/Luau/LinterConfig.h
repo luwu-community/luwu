@@ -27,7 +27,6 @@ struct LintWarning
     enum Code
     {
         Code_Unknown = 0,
-
         Code_UnknownGlobal = 1, // superseded by type checker
         Code_DeprecatedGlobal = 2,
         Code_GlobalUsedAsLocal = 3,
@@ -61,6 +60,7 @@ struct LintWarning
         Code_VarargCast = 31,        // Luwu: `f(... :: T)` passes only the first value
         Code_DeclareMismatch = 32,   // Luwu: `declare x: T` gives a global from the loaded definitions a different type
         Code_OptimizationHint = 33,  // Luwu: code the compiler could optimize better if it were written differently
+
         // Luwu: parts of OptimizationHint that can be turned off on their own. Turning OptimizationHint off turns these off too.
         Code_LoopConcat = 34,              // `s ..= x` in a loop
         Code_InefficientTableInsert = 35,  // `table.insert(t, 1, v)` in a loop
@@ -124,6 +124,7 @@ struct LintWarning
         Code_UnreachableArm = 87,          // Luwu: an arm of an `if` or `match` that never runs because earlier arms take every value it matches
         Code_LuaStringHelper = 88,         // Luwu: `s:sub(1, #p) == p` and the like, which `s:startswith(p)` and friends do
         Code_StringOperations = 89,        // Luwu: a string library call that `""` makes pointless or wrong (`s:startswith("")`)
+        Code_NestedShadow = 90,            // Luwu Nested Declarations: a nested class, trait or type named like one outside its body
 
         Code__Count
     };
@@ -279,6 +280,7 @@ inline constexpr const char* kWarningNames[] = {
     "UnreachableArm",
     "LuaStringHelper",
     "StringOperations",
+    "NestedShadow",
 };
 // clang-format on
 

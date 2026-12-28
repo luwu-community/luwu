@@ -169,9 +169,12 @@ static TypeId shallowClone(TypeId ty, TypeArena& dest, const TxnLog* log, bool t
             {
                 clone.relation = a.relation;
                 clone.initLocation = a.initLocation;
+                clone.nestedDefinitionLocations = a.nestedDefinitionLocations;
+                clone.path = a.path;
             }
             // Luwu Traits (rfcs/classes/traits.md)
             clone.implementedTraits = a.implementedTraits;
+            clone.isVariant = a.isVariant;
             clone.traitInfo = a.traitInfo;
             clone.traitIntersection = a.traitIntersection;
             // Luwu: a class or trait a type function made is still the same one
@@ -392,6 +395,12 @@ void Tarjan::visitChildren(TypeId ty, int index)
 
         if (etv->traitInfo)
         {
+            // Luwu Enums (rfcs/nested-declarations.md): enumVariants gives a generic enum's variants their type arguments
+            if (!etv->isGenericNominal() || substitutesGenericTemplates())
+            {
+                for (TypeId variant : etv->traitInfo->variants)
+                    visitChild(variant);
+            }
             if (etv->traitInfo->selfMarker)
                 visitChild(*etv->traitInfo->selfMarker);
             for (const auto& [_, field] : etv->traitInfo->selfFieldTemplates)
@@ -1113,6 +1122,11 @@ void Substitution::replaceChildren(TypeId ty)
 
         if (etv->traitInfo)
         {
+            if (!etv->isGenericNominal() || substitutesGenericTemplates())
+            {
+                for (TypeId& variant : etv->traitInfo->variants)
+                    variant = replace(variant);
+            }
             if (etv->traitInfo->selfMarker)
                 etv->traitInfo->selfMarker = replace(*etv->traitInfo->selfMarker);
             for (auto& [_, field] : etv->traitInfo->selfFieldTemplates)
