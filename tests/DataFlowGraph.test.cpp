@@ -864,4 +864,37 @@ TEST_CASE_FIXTURE(DataFlowGraphFixture, "match_arms_and_do_expressions_keep_the_
     CHECK(graph->countModulePropertyOwners() == 0);
 }
 
+TEST_CASE_FIXTURE(DataFlowGraphFixture, "an_if_chain_keeps_one_copy_of_the_properties_its_branches_read")
+{
+    std::string source = "local c = 0\nif c == 0 then\n";
+    constexpr int kBranches = 100;
+    for (int i = 1; i < kBranches; ++i)
+        source += "elseif c == " + std::to_string(i) + " then\n    print(math.pi)\n";
+    source += "end\n";
+
+    dfg(source);
+
+    // Each branch reads `math.pi` through its own def of `math`
+    CHECK(graph->countScopePropertyOwners() < 4 * kBranches);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match` expression joins its arms apart from a statement
+TEST_CASE_FIXTURE(DataFlowGraphFixture, "a_match_keeps_one_copy_of_the_properties_its_arms_read")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+    };
+
+    constexpr int kArms = 100;
+    std::string source = "local v = 0\nlocal x = match v\n";
+    for (int i = 0; i < kArms; ++i)
+        source += "    when v then math.pi\n";
+    source += "    else 0\n";
+
+    dfg(source);
+
+    CHECK(graph->countScopePropertyOwners() < 4 * kArms);
+}
+
 TEST_SUITE_END();

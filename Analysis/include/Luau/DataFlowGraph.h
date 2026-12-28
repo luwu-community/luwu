@@ -63,6 +63,9 @@ struct DataFlowGraph
     // Luwu: how many values the module's scope holds the properties of. Tests read it.
     size_t countModulePropertyOwners() const;
 
+    // Luwu: the same count added up over every scope the builder made. Tests read it.
+    size_t countScopePropertyOwners() const;
+
 private:
     DataFlowGraph(NotNull<DefArena> defArena, NotNull<RefinementKeyArena> keyArena);
 
@@ -82,6 +85,7 @@ private:
     DenseHashMap<const AstStat*, const Def*> declaredDefs{nullptr};
     DenseHashMap<const Def*, Symbol> defToSymbol{nullptr};
     size_t modulePropertyOwners = 0;
+    size_t scopePropertyOwners = 0;
 
     DenseHashMap<const AstExpr*, const RefinementKey*> astRefinementKeys{nullptr};
     DenseHashMap<const AstLocal*, const RefinementKey*> ifBindingRefinementKeys{nullptr};
