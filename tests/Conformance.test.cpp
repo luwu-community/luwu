@@ -1323,6 +1323,15 @@ TEST_CASE("CodegenSupported")
         MESSAGE("Native code generation is not supported by the current configuration and will be disabled");
 }
 
+LUAU_FASTFLAG(LuwuComparisonChaining)
+
+TEST_CASE("ComparisonChaining")
+{
+    ScopedFastFlag sff{FFlag::LuwuComparisonChaining, true};
+
+    runConformance("comparisonchain.luwu");
+}
+
 TEST_CASE("Assert")
 {
     runConformance("assert.luau");
