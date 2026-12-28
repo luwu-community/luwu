@@ -221,6 +221,20 @@ private:
     };
     std::vector<GiveExit> giveExits;
 
+    // Luwu try expressions: a `try` whose expression is being visited. An error can leave it before or after any assignment
+    // in it, so the code after the `try` sees every version of the variables it assigned.
+    struct OpenTry
+    {
+        // The scope around the `try`
+        DfgScope* outer;
+        // Each variable from outside that the `try` assigned, with its def before the `try` and every def after
+        DenseHashMap<Symbol, std::vector<DefId>> versions{Symbol{}};
+    };
+    // Innermost last, within the innermost function
+    std::vector<OpenTry> openTries;
+
+    void recordTryAssignment(Symbol symbol, DefId assigned);
+
     // How many `do` expressions have been visited. An expression held one if visiting it raised the count
     size_t doCount = 0;
 
@@ -246,8 +260,8 @@ private:
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
     ControlFlow visit(AstStatMatch* m);
     void visitMatchSubject(const AstMatchSubject& subject);
-    ControlFlow visitMatchArmBlocks(const AstArray<AstMatchArm>& arms);
-    void visitMatchArmValues(const AstArray<AstMatchArm>& arms);
+    ControlFlow visitMatchArmBlocks(const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms);
+    void visitMatchArmValues(const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms);
     ControlFlow visit(AstStatWhile* w);
     ControlFlow visit(AstStatRepeat* r);
     ControlFlow visit(AstStatBreak* b);

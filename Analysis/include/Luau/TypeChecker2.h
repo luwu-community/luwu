@@ -542,6 +542,8 @@ private:
     // Luwu Classes (rfcs/classes): reports reading `__init` from a class or object; true if it did.
     bool checkConstructorReadByName(TypeId tableTy, const std::string& prop, ValueContext context, const Location& location);
     bool checkPositionalElement(AstExprIndexExpr* indexExpr);
+    void checkTablePatternKey(AstExpr* read, AstExpr* table, const std::optional<std::string>& key);
+    void reportNeverATable(AstExpr* value, TypeId valueTy, const Location& location);
     PropertyType hasIndexTypeFromType(
         TypeId ty,
         const std::string& prop,
