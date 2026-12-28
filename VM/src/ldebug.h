@@ -79,6 +79,16 @@ LUAI_FUNC l_noret luaG_raiseerror(
     const TValue* own,
     int count
 );
+// Luwu structured runtime errors: luaG_raiseerror for an error that Luau raises too, which `pcall` returns as a string
+LUAI_FUNC l_noret luaG_raiseluauerror(
+    lua_State* L,
+    LuwuBuiltinClass variant,
+    uint8_t subkind,
+    LuwuErrorAt at,
+    const TValue* context,
+    const TValue* own,
+    int count
+);
 // Luwu structured runtime errors: pushes the name of the Luwu function at call level `level` (lua_getinfo's levels), or
 // nil when it has none. A class's function has the class in front: `Account:withdraw` for a method, `Account.open` for a
 // static function, and `Account` for `__init`.
@@ -89,8 +99,8 @@ LUAI_FUNC void luaG_pushlevelname(lua_State* L, int level);
 LUAI_FUNC int luaG_raiseatlevel(lua_State* L, int level);
 LUAI_FUNC bool luaG_iserrorrecord(lua_State* L, const TValue* value);
 // Luwu structured runtime errors: replaces the recorded error's sentinel at `slot`, the top of the stack, with its
-// message and clears the record. Returns LUA_ERRRUN, or the status of an error raised while formatting (LUA_ERRMEM or
-// LUA_ERRERR), whose message then takes the slot.
+// variant, or with its message when the record is `stringified`, and clears the record. Returns LUA_ERRRUN, or the
+// status of an error raised while making either one (LUA_ERRMEM or LUA_ERRERR), whose message then takes the slot.
 LUAI_FUNC int luaG_replaceerrorrecord(lua_State* L, StkId slot);
 LUAI_FUNC void luaG_clearerrorrecord(global_State* g);
 // Luwu structured runtime errors: adds the calling Luwu code's position (luaL_where(L, 1)) in front of the recorded
