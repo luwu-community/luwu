@@ -41,6 +41,7 @@ struct tty_s {
   bool      is_utf8;                // is the input stream in utf-8 mode?
   bool      has_term_resize_event;  // are resize events generated?
   bool      term_resize_event;      // did a term resize happen?
+  bool      input_closed;           // did a read hit end of file or an error? (the terminal is gone)
   alloc_t*  mem;                    // memory allocator
   code_t    pushbuf[TTY_PUSH_MAX];  // push back buffer for full key codes  
   ssize_t   push_count;               
@@ -223,7 +224,11 @@ static code_t modify_code( code_t code ) {
 ic_private code_t tty_read(tty_t* tty)
 {
   code_t code;
-  if (!tty_read_timeout(tty, -1, &code)) return KEY_NONE;
+  if (!tty_read_timeout(tty, -1, &code)) {
+    // Luwu: stop once the input is closed. isocline returns KEY_NONE here. The editor inserts that as a character
+    // and reads again, forever, and its memory grows each time.
+    return (tty->input_closed ? KEY_EVENT_STOP : KEY_NONE);
+  }
   return code;
 }
 
@@ -448,6 +453,9 @@ static bool tty_readc_blocking(tty_t* tty, uint8_t* c) {
   if (nread < 0 && errno == EINTR) {
     // can happen on SIGWINCH signal for terminal resize
   }
+  else if (nread <= 0) {
+    tty->input_closed = true;
+  }
   return (nread == 1);
 }
 
@@ -578,8 +586,30 @@ static bool sigaction_is_valid( struct sigaction* sa ) {
   return (sa->sa_sigaction != NULL && sa->sa_handler != SIG_DFL && sa->sa_handler != SIG_IGN);
 }
 
+// Luwu: let a signal do what it does by default. isocline only restores the terminal, and the signal is lost.
+// A signal that ends the process doesn't return from here. One that stops it returns once the process continues.
+static void sig_default_action(int signum) {
+  struct sigaction handler;
+  struct sigaction default_action;
+  memset(&default_action,0,sizeof(default_action));
+  sigemptyset(&default_action.sa_mask);
+  default_action.sa_handler = SIG_DFL;
+  if (sigaction( signum, &default_action, &handler ) < 0) return;
+
+  // the signal is blocked while its handler runs; unblock it so it acts here
+  sigset_t unblock;
+  sigemptyset(&unblock);
+  sigaddset(&unblock, signum);
+  raise(signum);
+  sigprocmask(SIG_UNBLOCK, &unblock, NULL);
+
+  sigaction( signum, &handler, NULL );
+}
+
 // Generic signal handler
 static void sig_handler(int signum, siginfo_t* siginfo, void* uap ) {
+  const int saved_errno = errno;
+  bool was_raw = false;
   if (signum == SIGWINCH) {
     if (sig_tty != NULL) {
       sig_tty->term_resize_event = true;
@@ -588,6 +618,7 @@ static void sig_handler(int signum, siginfo_t* siginfo, void* uap ) {
   else {
     // the rest are termination signals; restore the terminal mode. (`tcsetattr` is signal-safe)
     if (sig_tty != NULL && sig_tty->raw_enabled) {
+      was_raw = true;
       tcsetattr(sig_tty->fd_in, TCSAFLUSH, &sig_tty->orig_ios);
       sig_tty->raw_enabled = false;
     }
@@ -599,7 +630,13 @@ static void sig_handler(int signum, siginfo_t* siginfo, void* uap ) {
     if (sigaction_is_valid(&sh->action.previous)) {
       (sh->action.previous.sa_sigaction)(signum, siginfo, uap);
     }
+    else if (signum != SIGWINCH && sh->action.previous.sa_handler == SIG_DFL) {
+      sig_default_action(signum);
+      // the process was stopped and continues: go back to the mode the editor reads in
+      if (was_raw && sig_tty != NULL) tty_start_raw(sig_tty);
+    }
   }
+  errno = saved_errno;
 }
 
 static void signals_install(tty_t* tty) {

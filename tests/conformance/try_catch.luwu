@@ -15,9 +15,10 @@ const DEFECT = "(try skips bugs by default; this is a defect)"
 const UNREACHABLE = "(try bypass: code entered an unreachable state)"
 const UNCATCHABLE = "(catch reraise: attempt to catch an uncatchable error)"
 
---- The note for a `try` with the arm `arm`, when that arm matches a bug of the `kind`.
-const function bypass(arm: string, kind: "misuse" | "defect"): string
-    return `(try bypass: '{arm}' only catches failures; this is a {kind})`
+--- The note for a `try` with the arm `arm`, when that arm matches an error of the `kind` and doesn't take it.
+const function bypass(arm: string, kind: "misuse" | "defect" | "interrupt"): string
+    const article = if kind == "interrupt" then "an" else "a"
+    return `(try bypass: '{arm}' only catches failures; this is {article} {kind})`
 end
 
 --- What `f` raises.
@@ -61,6 +62,13 @@ end
 class Corrupted(what: string, blame: Error.Blame = Error.NotFound("a").blame) implements Error, Error.Uncatchable("Restart the server")
     function __tostring(self): string
         return `{self.what} is corrupted`
+    end
+end
+
+--- An error that a program raises to stop itself.
+class Stopped(blame: Error.Blame = Error.Interrupt().blame) implements Error
+    function __tostring(self): string
+        return "stopped"
     end
 end
 
@@ -280,6 +288,117 @@ do
             catch err then "caught"
     end)
     assert(not marked)
+end
+
+-- interrupts: only an arm that names the error's class takes one
+do
+    const function interrupt(): number
+        error(Error.Interrupt("Ctrl+C"))
+    end
+    const function stopped(): number
+        error(Stopped())
+    end
+    const function cancelled(): number
+        error(Error.NotFound("a"):interrupt())
+    end
+
+    -- a loop that tries again after every failure stops for an interrupt
+    for _, stop in { interrupt, stopped, cancelled } do
+        local attempts = 0
+        const function retry(): number
+            while true do
+                attempts += 1
+                try const n = (if attempts < 3 then text_error else stop)() then
+                    return n
+                catch err then
+                    continue
+                end
+            end
+        end
+        assert(raised(retry) implements Error)
+        assert(attempts == 3)
+    end
+
+    -- broad arms skip it
+    for _, stop in { interrupt, stopped, cancelled } do
+        for _, attempt in {
+            function()
+                return try stop() catch err then 1
+            end,
+            function()
+                return try stop() catch err implements Error then 1
+            end,
+            function()
+                return try stop() catch err is object then 1
+            end,
+            function()
+                return try stop() catch err is not Error.Unsupported then 1
+            end,
+            function()
+                return try stop() catch err when err is Error.Interrupt | Stopped | Error.NotFound then 1
+            end,
+            function()
+                return try stop() case Err(err) then 1
+            end,
+            function()
+                return try stop() case is Err then 1
+            end,
+            function()
+                return try stop() case Err(implements Error) then 1
+            end,
+            function()
+                return try stop() case other then 1
+            end,
+        } do
+            assert(raised(attempt).blame is Error.Blame.Interrupt)
+        end
+    end
+
+    -- arms that name its class take it, after a broad arm too
+    const function named(f: () -> number): string
+        return try f()
+            case is Ok then "ok"
+            catch err then "broad"
+            catch Error.Interrupt(reason) then `interrupt {reason}`
+            catch err is Stopped | string then `named {tostring(err)}`
+            catch Error.NotFound(subject) then `cancelled {subject}`
+    end
+    assert(named(interrupt) == "interrupt Ctrl+C")
+    assert(named(stopped) == "named stopped")
+    assert(named(cancelled) == "cancelled a")
+    assert(named(not_found) == "broad" and named(text_error) == "broad")
+
+    const function with_case(f: () -> number): string
+        return try f()
+            case Err(is Stopped) then "stopped"
+            case is Err(Error.Interrupt(reason)) then reason
+            case is Err {error is Error.NotFound} then "not found"
+            case is Ok then "ok"
+    end
+    assert(with_case(interrupt) == "Ctrl+C" and with_case(stopped) == "stopped" and with_case(cancelled) == "not found")
+
+    local cleaned = false
+    try interrupt()
+    catch Error.Interrupt then
+        cleaned = true
+    end
+    assert(cleaned)
+
+    -- naming the class still doesn't catch a bug
+    const function misused(): number
+        error(Error.Interrupt():misuse())
+    end
+    assert(raised(function()
+        return try misused() catch Error.Interrupt then 1
+    end) is Error.Interrupt)
+    assert(raised(function()
+        return try bug() catch Error.InvalidState then 1
+    end) is Error.InvalidState)
+
+    -- blame doesn't make an `Error.Uncatchable` catchable
+    assert(raised(function()
+        return try error(Corrupted("disk", Error.Interrupt().blame)) catch is Corrupted then 1
+    end) is Corrupted)
 end
 
 -- `when` runs with the arm's names and only for errors that the arm takes
@@ -585,7 +704,7 @@ do
     end
 end
 
--- the note names the arm that skipped a bug
+-- the note names the arm that skipped a bug or an interrupt
 do
     const function misuse(): number
         error(Error.InvalidType("x", "a string", 5))
@@ -621,6 +740,18 @@ do
         return try defect()
             catch Error.AssertionFailed then 1
     end, bypass("catch Error.AssertionFailed", "defect"))
+    has_note(function()
+        return try error(Error.Interrupt())
+            catch err then 1
+    end, bypass("catch err", "interrupt"))
+    has_note(function()
+        return try error(Error.Interrupt())
+            catch err implements Error then 1
+    end, bypass("catch err implements Error", "interrupt"))
+    has_note(function()
+        return try error(Error.Interrupt())
+            catch Error.NotFound then 1
+    end, "(try skips interrupts by default)")
 
     -- arms that name other errors say nothing about this one
     has_note(function()

@@ -50,8 +50,12 @@ ArmChain chainOfMatch(Match* node)
         AstNode* body = arm.value ? static_cast<AstNode*>(arm.value) : firstOf(arm.body);
         const AstNode* code = arm.value ? static_cast<AstNode*>(arm.value) : arm.body;
         const bool isCase = arm.kind == AstMatchArm::Case;
+        const bool isCatch = arm.kind == AstMatchArm::Catch;
+        const bool takesInterrupts = arm.errors == AstMatchArm::NamedErrors;
         const Location location = code ? Location{arm.keywordLocation.begin, code->location.end} : arm.keywordLocation;
-        ChainArm written{arm.condition, arm.clauses, isCase, arm.pattern(), arm.keywordLocation, body, location};
+        ChainArm written{
+            arm.condition, arm.clauses, isCase, arm.pattern(), arm.keywordLocation, body, location, isCatch, takesInterrupts
+        };
 
         if (chain.catchAll)
         {
@@ -295,7 +299,7 @@ private:
     {
         AstExpr* subject;
         const AstExprMatchPattern* pattern;
-        Location keyword;
+        const ChainArm* arm;
     };
 
     const ArmChain& chain;
@@ -331,7 +335,13 @@ private:
         return readsSubject(b, a, a == chain.matched ? chain.matchedLocal : nullptr);
     }
 
-    bool isTaken(const AstExprMatchPattern* pattern, std::vector<Location>& takenBy) const
+    // Luwu try expressions: whether `earlier` tests the same value as `arm` and takes interrupts if `arm` does
+    static bool testsSameErrors(const ChainArm& earlier, const ChainArm& arm)
+    {
+        return earlier.isCatch == arm.isCatch && (earlier.takesInterrupts || !arm.takesInterrupts);
+    }
+
+    bool isTaken(const ChainArm& arm, const AstExprMatchPattern* pattern, std::vector<Location>& takenBy) const
     {
         AstExpr* subject = subjectOf(pattern);
         if (!subject)
@@ -341,9 +351,10 @@ private:
         {
             for (const TakenPattern& earlier : taken)
             {
-                if (sameSubject(subject, earlier.subject) && comparer.takes(earlier.pattern, tested))
+                bool sameValue = testsSameErrors(*earlier.arm, arm) && sameSubject(subject, earlier.subject);
+                if (sameValue && comparer.takes(earlier.pattern, tested))
                 {
-                    takenBy.push_back(earlier.keyword);
+                    takenBy.push_back(earlier.arm->keyword);
                     return true;
                 }
             }
@@ -362,71 +373,72 @@ private:
     }
 
     // Whether earlier arms took every value that passes `condition`
-    bool isTaken(AstExpr* condition, std::vector<Location>& takenBy) const
+    bool isTaken(const ChainArm& arm, AstExpr* condition, std::vector<Location>& takenBy) const
     {
         condition = unwrapGroup(condition);
         if (const AstExprMatchPattern* pattern = condition->as<AstExprMatchPattern>())
-            return isTaken(pattern, takenBy);
+            return isTaken(arm, pattern, takenBy);
 
         const AstExprBinary* binary = condition->as<AstExprBinary>();
         if (binary && binary->op == AstExprBinary::And)
-            return isTaken(binary->left, takenBy) || isTaken(binary->right, takenBy);
+            return isTaken(arm, binary->left, takenBy) || isTaken(arm, binary->right, takenBy);
         if (binary && binary->op == AstExprBinary::Or)
-            return isTaken(binary->left, takenBy) && isTaken(binary->right, takenBy);
+            return isTaken(arm, binary->left, takenBy) && isTaken(arm, binary->right, takenBy);
         return false;
     }
 
     bool isTaken(const ChainArm& arm, std::vector<Location>& takenBy) const
     {
-        if (arm.isCase)
-            return arm.casePattern && isTaken(arm.casePattern, takenBy);
+        if (arm.isCase || arm.isCatch)
+            return arm.casePattern && isTaken(arm, arm.casePattern, takenBy);
         if (arm.clauses.size == 0)
-            return arm.condition && isTaken(arm.condition, takenBy);
+            return arm.condition && isTaken(arm, arm.condition, takenBy);
 
         for (const AstIfClause& clause : arm.clauses)
         {
-            if (!clause.declaration && clause.expr && isTaken(clause.expr, takenBy))
+            if (!clause.declaration && clause.expr && isTaken(arm, clause.expr, takenBy))
                 return true;
         }
         return false;
     }
 
     // Records the patterns whose every value passes `condition`
-    void recordTaken(AstExpr* condition, const Location& keyword)
+    void recordTaken(AstExpr* condition, const ChainArm& arm)
     {
         condition = unwrapGroup(condition);
         if (const AstExprMatchPattern* pattern = condition->as<AstExprMatchPattern>())
         {
             AstExpr* subject = subjectOf(pattern);
             if (subject && taken.size() < kMaxComparedPatterns)
-                taken.push_back(TakenPattern{subject, pattern, keyword});
+                taken.push_back(TakenPattern{subject, pattern, &arm});
             return;
         }
 
         const AstExprBinary* binary = condition->as<AstExprBinary>();
         if (binary && binary->op == AstExprBinary::Or)
         {
-            recordTaken(binary->left, keyword);
-            recordTaken(binary->right, keyword);
+            recordTaken(binary->left, arm);
+            recordTaken(binary->right, arm);
         }
     }
 
     void recordTaken(const ChainArm& arm)
     {
-        AstExpr* condition = arm.isCase ? arm.casePattern : nullptr;
+        const bool testsPattern = arm.isCase || arm.isCatch;
+        AstExpr* condition = testsPattern ? arm.casePattern : nullptr;
         for (const AstIfClause& clause : arm.clauses)
         {
             // A `when` turns down values that match the pattern
             if (clause.whenLocation)
                 return;
             // A pattern that binds names comes before the clauses for those names and for the patterns nested in it
-            if (!arm.isCase && !condition && !clause.declaration)
+            if (!testsPattern && !condition && !clause.declaration)
                 condition = clause.expr;
         }
-        if (!arm.isCase && arm.clauses.size == 0)
+        if (!testsPattern && arm.clauses.size == 0)
             condition = arm.condition;
         if (condition)
-            recordTaken(condition, arm.keyword);
+            recordTaken(condition, arm);
     }
 };
 

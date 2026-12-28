@@ -145,13 +145,53 @@ local c = match mode case is 1 then try f() catch err then 2 else 3
     for (size_t i = 1; i < 4; i++)
     {
         CHECK_EQ(several->arms.data[i].kind, AstMatchArm::Catch);
-        CHECK_EQ(several->arms.data[i].errors, AstMatchArm::TestedFailures);
+        CHECK_EQ(several->arms.data[i].errors, i == 1 ? AstMatchArm::NamedErrors : AstMatchArm::TestedFailures);
     }
 
     const AstExprMatch* outer = matchOf(block, 2);
     CHECK(!outer->subject.tried);
     REQUIRE_EQ(outer->arms.size, 2);
     CHECK(outer->arms.data[0].value->is<AstExprMatch>());
+}
+
+TEST_CASE_FIXTURE(TryFixture, "only_a_class_name_makes_an_arm_take_interrupts")
+{
+    struct Case
+    {
+        const char* arm;
+        AstMatchArm::ErrorTest errors;
+    };
+    const Case cases[] = {
+        {"catch Error.Interrupt then 1", AstMatchArm::NamedErrors},
+        {"catch err is Error.Interrupt | Stopped then 1", AstMatchArm::NamedErrors},
+        {"catch err is Error.Interrupt | string | nil then 1", AstMatchArm::NamedErrors},
+        {"catch Error.Interrupt(reason) when reason then 1", AstMatchArm::NamedErrors},
+        {"case Err(is Error.Interrupt) then 1", AstMatchArm::NamedErrors},
+        {"case is Err(Error.Interrupt(reason)) then 1", AstMatchArm::NamedErrors},
+        {"case is Ok | Err(is Error.Interrupt) then 1", AstMatchArm::NamedErrors},
+        {"catch err then 1", AstMatchArm::Failures},
+        {"catch err when err is Error.Interrupt then 1", AstMatchArm::Failures},
+        {"catch err is not Error.NotFound then 1", AstMatchArm::TestedFailures},
+        {"catch err implements Error then 1", AstMatchArm::TestedFailures},
+        {"catch err is object then 1", AstMatchArm::TestedFailures},
+        {"catch err is Error.Interrupt | object then 1", AstMatchArm::TestedFailures},
+        {"catch err is string then 1", AstMatchArm::TestedFailures},
+        {"case Err(err) then 1", AstMatchArm::Failures},
+        {"case Err(implements Error) then 1", AstMatchArm::TestedFailures},
+        {"case Err(err, is Error.Interrupt) then 1", AstMatchArm::TestedFailures},
+        {"case is Err(is Error.Interrupt) | Err(is string) then 1", AstMatchArm::TestedFailures},
+        {"case other then 1", AstMatchArm::Failures},
+    };
+    for (const Case& test : cases)
+    {
+        CAPTURE(test.arm);
+        AstStatBlock* block = parse("local a = try f() " + std::string(test.arm));
+        REQUIRE(block);
+        CHECK_EQ(matchOf(block, 0)->arms.data[0].errors, test.errors);
+    }
+
+    // An interrupt passes the first arm and gets to the second.
+    CHECK(parse("local a = try f() catch err then 1 catch Error.Interrupt then 2"));
 }
 
 TEST_CASE_FIXTURE(TryFixture, "catch_stays_a_name_where_no_pattern_follows")
@@ -473,6 +513,62 @@ return f
 )", LintWarning::Code_CatchBug).empty());
 }
 
+TEST_CASE_FIXTURE(TryFixture, "an_arm_that_names_an_interrupt_is_not_reported")
+{
+    const std::string source = std::string(kRead) + R"(
+class Stopped(blame: Error.Blame = Error.Interrupt().blame) implements Error
+    function __tostring(self): string
+        return "stopped"
+    end
+end
+local after_named = try read("")
+    catch Error.Interrupt then 1
+local after_broad = try read("")
+    catch err is string then 1
+    catch err is not string then 2
+    catch Error.Interrupt(reason) then #(reason or "")
+    catch err is Stopped then #tostring(err)
+local in_case = try read("")
+    case Ok(n) then n
+    case Err(err) then 2
+    case Err(is Error.Interrupt) then 1
+return after_named, after_broad, in_case
+)";
+    CheckResult result = check(source);
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("after_named")), "number");
+    CHECK_EQ(toString(requireType("after_broad")), "number");
+
+    for (LintWarning::Code code :
+         {LintWarning::Code_CatchBug,
+          LintWarning::Code_CatchUncatchable,
+          LintWarning::Code_CatchNotExhaustive,
+          LintWarning::Code_UnreachableArm})
+    {
+        for (const LintWarning& warning : warnings(source, code))
+            FAIL_CHECK(warning.location.begin.line, ": ", warning.text);
+    }
+
+    // The lint about broad arms doesn't report an arm that names a class.
+    CHECK(warnings(source, LintWarning::Code_BroadCatch).empty());
+}
+
+TEST_CASE_FIXTURE(TryFixture, "a_catch_arm_is_compared_with_the_patterns_of_earlier_ones")
+{
+    std::vector<LintWarning> found = warnings(std::string(kRead) + R"(
+local a = try read("")
+    catch err is string then 1
+    catch err is Error.NotFound then 2
+    catch err is string then 3
+    catch Error.NotFound then 4
+    catch err implements Error then 5
+return a
+)", LintWarning::Code_UnreachableArm);
+    REQUIRE_EQ(found.size(), 2);
+    CHECK_EQ(found[0].location.begin.line, 11);
+    CHECK_EQ(found[1].location.begin.line, 12);
+}
+
 TEST_CASE_FIXTURE(TryFixture, "arms_lined_up_with_a_try_statement_are_not_reported")
 {
     CHECK(warnings(std::string(kRead) + R"(
@@ -577,8 +673,8 @@ TEST_CASE_FIXTURE(TryFixture, "try_arms_as_json")
         CHECK_MESSAGE(json.find(kind) != std::string::npos, kind);
 }
 
-// A `try` with arms keeps the error in registers. Every arm asks whether it's a failure, and one with a test uses the form that
-// refuses an `Error.Uncatchable`.
+// A `try` with arms keeps the error in registers. Every arm asks whether it takes the error. One with a test uses a form that
+// refuses an `Error.Uncatchable`, and one that names a class uses the form that takes an interrupt.
 TEST_CASE("compiling_catch_arms")
 {
     TryFlags flags;
@@ -606,6 +702,10 @@ TEST_CASE("compiling_catch_arms")
     CHECK_MESSAGE(tested.find("TAKETESTED") != std::string::npos, tested);
     CHECK(tested.find("TAKEFAILURE") == std::string::npos);
     CHECK(tested.find("RERAISE") != std::string::npos);
+
+    std::string named = dump("return try g() catch Error.Interrupt then 1");
+    CHECK_MESSAGE(named.find("TAKENAMED") != std::string::npos, named);
+    CHECK(named.find("TAKETESTED") == std::string::npos);
 }
 
 TEST_SUITE_END();

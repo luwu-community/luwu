@@ -152,7 +152,7 @@ Rows without notes are marked `**Status**: Implemented` in luau-lang/rfcs as of 
 | [Type ascriptions](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-type-ascription.md) | 2021-05-03 | |
 | [Typed variadics](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-typed-variadics.md) | 2021-05-03 | |
 
-## Backported from upstream (62)
+## Backported from upstream (63)
 
 Upstream changes from after 0.730 that Luwu ported ahead of a sync, mostly performance fixes with no RFC. "Luwu FFlag" is
 the flag that gates the port here: upstream's name where it was kept, or none where the port is always on. Ports Luwu
@@ -222,3 +222,4 @@ runs without a flag still name upstream's flag, so a later sync can find what it
 | A64 far constants and branches | 0.732 | `LuauCodegenA64FarRefs` | none | A64 native code reaches a constant over 1 MiB away with `adrp` and `add`, and a placed label too far for a conditional branch through an unconditional one. Modules that large failed to compile natively. Luwu also grows the code buffer after the `adrp`, which upstream doesn't. |
 | Concatenation operands at the top of the stack | 0.733 | `LuauCompileConcatTargetTop` | none | Compiled each operand of `..` and `..=` with every register above it free, as call arguments already are. Calls inside a concatenation need fewer moves and registers that way. |
 | Loops without iterations compile to nothing | 0.738 | `LuauCompileLoopUnrollZero` | none | Compiled a numeric `for` loop whose constant bounds give no iterations to nothing at optimization level 2. The cost model counts such a loop as free, but one that couldn't be unrolled was still compiled. An enclosing loop that was unrolled then repeated its whole body in the bytecode. |
+| The REPL exits when its terminal closes | open ([#2409](https://github.com/luau-lang/luau/pull/2409)) | none | none | Made SIGHUP end the REPL, as Linumache's pull request does. The REPL survived the SIGHUP sent when its terminal closed. isocline then turned each failed read into a typed character and read again. That took a whole CPU core and allocated memory without limit. Upstream's fix is a SIGHUP handler that calls `exit`, and that isn't safe in a signal handler. Luwu's fix is in isocline's signal handler: every signal it catches also does what it does by default. Luwu also made isocline stop at the end of its input for a REPL started with SIGHUP ignored. |

@@ -10189,7 +10189,7 @@ struct Compiler
             bytecode.emitAD(LOP_JUMPIF, uint8_t(getLocalReg(result) + kTryResultOkFlag), 0);
         }
 
-        // the result, then the arm's text for the traceback of a skipped bug
+        // the result, then the arm's text for the traceback of a skipped error
         uint8_t takes = allocReg(tried.subject.tried, 2u);
         compileResultErr(result, takes);
         AstName text = names.getOrAdd(armText(tried.arm).c_str());
@@ -10197,8 +10197,12 @@ struct Compiler
         if (cid < 0)
             CompileError::raise(tried.arm.keywordLocation, "Exceeded constant limit; simplify the code to compile");
         emitLoadK(uint8_t(takes + 1), cid);
-        bool tested = tried.arm.errors == AstMatchArm::TestedFailures;
-        bytecode.emitABC(LOP_WRAPRESULT, takes, tested ? LBC_WRAPRESULT_TAKETESTED : LBC_WRAPRESULT_TAKEFAILURE, 0);
+        uint8_t form = LBC_WRAPRESULT_TAKEFAILURE;
+        if (tried.arm.errors == AstMatchArm::NamedErrors)
+            form = LBC_WRAPRESULT_TAKENAMED;
+        else if (tried.arm.errors == AstMatchArm::TestedFailures)
+            form = LBC_WRAPRESULT_TAKETESTED;
+        bytecode.emitABC(LOP_WRAPRESULT, takes, form, 0);
         elseJumps.push_back(bytecode.emitLabel());
         bytecode.emitAD(LOP_JUMPIFNOT, takes, 0);
 

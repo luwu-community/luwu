@@ -2856,6 +2856,9 @@ struct AstMatchArm
         Failures,
         // The pattern tests the error (`catch err is string`). An `Error.Uncatchable` that passes the test is raised again.
         TestedFailures,
+        // The same for a pattern that names the class of every error object it matches (`catch Error.Interrupt`). No other arm
+        // takes an interrupt.
+        NamedErrors,
     };
 
     Kind kind = Case;

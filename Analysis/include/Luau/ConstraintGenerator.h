@@ -488,6 +488,37 @@ private:
     };
 
     using RefinementContext = InsertionOrderedMap<DefId, RefinementPartition>;
+
+    // Luwu If Local (rfcs/control-flow/if-local.md): what a chain of conditions says about one value when at least one of them failed
+    struct FailedConditions
+    {
+        // The union of the discriminant types that can be simplified right away
+        TypeId simplified;
+
+        // The discriminant types that are type function instances. The solver has to run before any of them simplifies.
+        // They go in one union after the last condition because a union per condition would copy every earlier member.
+        std::vector<TypeId> unsolved = {};
+
+        // The same as in RefinementPartition
+        bool shouldAppendNilType = false;
+        bool isProperty = false;
+    };
+
+    TypeId intersectDiscriminants(const ScopePtr& scope, Location location, const std::vector<TypeId>& types);
+    void addFailedCondition(
+        const ScopePtr& scope,
+        Location location,
+        const RefinementPartition& partition,
+        FailedConditions& failed
+    );
+    void refineFailedChain(
+        const ScopePtr& scope,
+        Location location,
+        const std::vector<RefinementId>& conditions,
+        RefinementContext& refis,
+        bool eq,
+        std::vector<ConstraintV>* constraints
+    );
     void unionRefinements(
         const ScopePtr& scope,
         Location location,

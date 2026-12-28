@@ -14663,6 +14663,39 @@ static bool testsField(const AstDestructurePattern& pattern)
     return false;
 }
 
+// Luwu try expressions: whether `pattern` names the class of every error object it matches. `Error.NotFound | string` does,
+// and `object` and `implements Error` don't.
+static bool namesErrorClass(const AstExprMatchPattern& pattern)
+{
+    if (pattern.negated || pattern.implements)
+        return false;
+
+    bool named = false;
+    for (const AstPatternAlternative& alternative : pattern.alternatives)
+    {
+        bool isClass = alternative.kind == AstPatternAlternative::Class;
+        bool isPrimitive = alternative.kind == AstPatternAlternative::Tag && !alternative.tagIsTypeof && alternative.tag != "object";
+        if (!isClass && !isPrimitive && alternative.kind != AstPatternAlternative::Value)
+            return false;
+        named = named || isClass;
+    }
+    return named;
+}
+
+// Luwu try expressions: whether the fields of an `Err` pattern name the error's class, as in `Err(Error.NotFound)` and
+// `Err {error is Error.NotFound}`
+static bool namesErrorField(const AstDestructurePattern& fields, AstName nameErrorField)
+{
+    for (size_t i = 0; i < fields.fields.size; ++i)
+    {
+        const AstDestructureField& field = fields.fields.data[i];
+        bool isError = fields.positional ? i == 0 : field.key == nameErrorField;
+        if (isError && field.target.test && namesErrorClass(*field.target.test))
+            return true;
+    }
+    return false;
+}
+
 // Luwu try expressions: what the pattern of a `case` arm says about the result it tests
 struct ResultPattern
 {
@@ -14672,16 +14705,18 @@ struct ResultPattern
     // Whether an `Err` can match, and whether an alternative it matches says nothing about the error
     bool matchesErr = false;
     bool ignoresError = false;
+    // Whether every alternative that an `Err` can match names the error's class
+    bool namesError = true;
     // Whether some alternative takes every `Err`
     bool takesEveryErr = false;
 };
 
-static void readResultPattern(AstExpr* pattern, AstName nameOk, AstName nameErr, ResultPattern& result)
+static void readResultPattern(AstExpr* pattern, AstName nameOk, AstName nameErr, AstName nameErrorField, ResultPattern& result)
 {
     if (AstExprBinary* joined = pattern->as<AstExprBinary>())
     {
-        readResultPattern(joined->left, nameOk, nameErr, result);
-        readResultPattern(joined->right, nameOk, nameErr, result);
+        readResultPattern(joined->left, nameOk, nameErr, nameErrorField, result);
+        readResultPattern(joined->right, nameOk, nameErr, nameErrorField, result);
         // `and` takes what both sides take
         if (joined->op == AstExprBinary::And)
         {
@@ -14696,6 +14731,7 @@ static void readResultPattern(AstExpr* pattern, AstName nameOk, AstName nameErr,
     {
         result.matchesErr = true;
         result.ignoresError = true;
+        result.namesError = false;
         return;
     }
 
@@ -14712,6 +14748,8 @@ static void readResultPattern(AstExpr* pattern, AstName nameOk, AstName nameErr,
 
         result.matchesErr = true;
         result.ignoresError = result.ignoresError || !tested;
+        result.namesError = result.namesError && name && name->name == nameErr && alternative.fields &&
+                            namesErrorField(*alternative.fields, nameErrorField);
         result.takesEveryErr = result.takesEveryErr || (name && name->name == nameErr && !tested);
     }
 }
@@ -14722,8 +14760,11 @@ void Parser::classifyTryArm(AstMatchArm& arm)
     bool guarded = arm.clauses.size > arm.headClauses;
     if (arm.kind == AstMatchArm::Catch)
     {
-        arm.errors = arm.pattern() ? AstMatchArm::TestedFailures : AstMatchArm::Failures;
-        arm.takesEveryFailure = !arm.pattern() && !guarded;
+        AstExprMatchPattern* test = arm.pattern() ? arm.pattern()->as<AstExprMatchPattern>() : nullptr;
+        arm.errors = AstMatchArm::Failures;
+        if (test)
+            arm.errors = namesErrorClass(*test) ? AstMatchArm::NamedErrors : AstMatchArm::TestedFailures;
+        arm.takesEveryFailure = !test && !guarded;
         return;
     }
 
@@ -14738,8 +14779,10 @@ void Parser::classifyTryArm(AstMatchArm& arm)
     }
 
     ResultPattern result;
-    readResultPattern(pattern, nameOk, nameErr, result);
-    if (result.matchesErr)
+    readResultPattern(pattern, nameOk, nameErr, nameErrorField, result);
+    if (result.matchesErr && result.namesError)
+        arm.errors = AstMatchArm::NamedErrors;
+    else if (result.matchesErr)
         arm.errors = result.ignoresError ? AstMatchArm::Failures : AstMatchArm::TestedFailures;
     arm.takesEveryOk = result.takesEveryOk && !guarded;
     arm.takesEveryFailure = result.takesEveryErr && !guarded;
@@ -14752,7 +14795,7 @@ void Parser::checkTryArm(const AstMatchArm& arm, const std::vector<AstMatchArm>&
     if (AstExpr* pattern = binding && arm.kind == AstMatchArm::Case ? arm.pattern() : nullptr)
     {
         ResultPattern result;
-        readResultPattern(pattern, nameOk, nameErr, result);
+        readResultPattern(pattern, nameOk, nameErr, nameErrorField, result);
         if (result.ok)
         {
             // `before` starts with the `then` block, and an `else` block comes right after it
@@ -14782,7 +14825,8 @@ void Parser::checkTryArm(const AstMatchArm& arm, const std::vector<AstMatchArm>&
         }
     }
 
-    if (arm.kind != AstMatchArm::Catch)
+    // The arms before an arm that names the error's class leave interrupts to it
+    if (arm.kind != AstMatchArm::Catch || arm.errors == AstMatchArm::NamedErrors)
         return;
 
     for (const AstMatchArm& earlier : before)
