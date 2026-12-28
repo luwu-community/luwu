@@ -40,6 +40,13 @@ const C_NAMES: { [string]: string? } = {
     Strbuf = "luaL_Strbuf",
     Buffer = "luaL_Buffer",
     LuwuCompileOptions = "luwu_CompileOptions",
+    Analysis = "luwu_Analysis",
+    Cancellation = "luwu_Cancellation",
+    Diagnostic = "luwu_Diagnostic",
+    MissingModule = "luwu_MissingModule",
+    Completion = "luwu_Completion",
+    ModuleOptions = "luwu_ModuleOptions",
+    AnalyzeOptions = "luwu_AnalyzeOptions",
     RequireConfiguration = "luarequire_Configuration",
     RequireConfigurationInit = "luarequire_Configuration_init",
 }
@@ -66,6 +73,7 @@ export enum c needs CType, serialization.Luwon
     tag Debug, Hook, Coverage, CounterFunction, CounterValue, Callbacks
     tag Reg, Strbuf, Buffer
     tag CompileOptions, LuwuCompileOptions, CompileConstant
+    tag Analysis, Cancellation, Diagnostic, MissingModule, Completion, ModuleOptions, AnalyzeOptions
     tag RequireConfiguration, RequireConfigurationInit
 
     --- A pointer to a value the function may write to

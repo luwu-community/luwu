@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon 2e55b6ec3f113d3ef9188987ae02db42c42b383725b69cd298e13063c6ad2efa
+c_api.luwon 7ad2f02fb8384d41b8d7a66bfddaaa9a117b388b11b0d26e7ab8431981f221dc
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -469,6 +469,8 @@ LUALIB_API int luaopen_buffer(lua_State* L);
 LUALIB_API int luaopen_utf8(lua_State* L);
 #define LUA_CLASSLIBNAME "class"
 LUALIB_API int luaopen_class(lua_State* L);
+#define LUA_TYPESLIBNAME "types"
+LUALIB_API int luaopen_types(lua_State* L);
 #define LUA_MATHLIBNAME "math"
 LUALIB_API int luaopen_math(lua_State* L);
 #define LUA_DBLIBNAME "debug"
@@ -571,6 +573,128 @@ LUACODEGEN_API void luau_codegen_compile(lua_State* L, int idx);
 typedef struct lua_State lua_State;
 LUAJITINLINER_API void luau_enable_jit_inliner(lua_State* L);
 LUAJITINLINER_API void luau_disable_jit_inliner(lua_State* L);
+== AnalysisApi/include/luaanalysis.h
+#pragma once
+#include <stddef.h>
+#ifndef LUAANALYSIS_API
+#define LUAANALYSIS_API extern
+#endif
+typedef struct lua_State lua_State;
+typedef struct luwu_CompileOptions luwu_CompileOptions;
+typedef struct luwu_Analysis luwu_Analysis;
+typedef struct luwu_Cancellation luwu_Cancellation;
+enum luwu_DiagnosticSeverity
+{
+LUWU_DIAGNOSTIC_ERROR,
+LUWU_DIAGNOSTIC_WARNING,
+LUWU_DIAGNOSTIC_NOTE,
+};
+typedef struct luwu_Diagnostic
+{
+const char* module;
+const char* kind;
+const char* message;
+int severity;
+int beginline;
+int begincolumn;
+int endline;
+int endcolumn;
+} luwu_Diagnostic;
+LUAANALYSIS_API luwu_Analysis* luwu_analysis_new(void);
+LUAANALYSIS_API void luwu_analysis_free(luwu_Analysis* analysis);
+LUAANALYSIS_API void luwu_analysis_settimelimit(luwu_Analysis* analysis, double seconds);
+LUAANALYSIS_API int luwu_analysis_registerdefinitions(
+luwu_Analysis* analysis,
+const char* name,
+const char* source,
+size_t length,
+const luwu_CompileOptions* options
+);
+LUAANALYSIS_API void luwu_analysis_setresolver(luwu_Analysis* analysis, lua_State* L, int ref);
+LUAANALYSIS_API void luwu_analysis_setrequiretop(luwu_Analysis* analysis, const char* path);
+enum luwu_ConfigFormat
+{
+LUWU_CONFIG_NONE,
+LUWU_CONFIG_LUAURC,
+LUWU_CONFIG_LUAU,
+};
+typedef struct luwu_ModuleOptions
+{
+const luwu_CompileOptions* compile;
+int config;
+} luwu_ModuleOptions;
+LUAANALYSIS_API int luwu_analysis_registermodule(
+luwu_Analysis* analysis,
+const char* path,
+const char* source,
+size_t length,
+const luwu_ModuleOptions* options
+);
+LUAANALYSIS_API size_t luwu_analysis_modulecount(luwu_Analysis* analysis);
+LUAANALYSIS_API const char* luwu_analysis_getmodule(luwu_Analysis* analysis, size_t index);
+typedef struct luwu_FlagSetting
+{
+const char* name;
+int value;
+} luwu_FlagSetting;
+typedef struct luwu_AnalyzeOptions
+{
+double moduletimelimit;
+luwu_Cancellation* cancellation;
+const luwu_FlagSetting* fflags;
+size_t fflagcount;
+const char* fflagpreset;
+} luwu_AnalyzeOptions;
+LUAANALYSIS_API int luwu_analysis_analyzemodule(luwu_Analysis* analysis, const char* path, const luwu_AnalyzeOptions* options);
+LUAANALYSIS_API luwu_Cancellation* luwu_analysis_newcancellation(void);
+LUAANALYSIS_API void luwu_analysis_cancel(luwu_Cancellation* cancellation);
+LUAANALYSIS_API void luwu_analysis_freecancellation(luwu_Cancellation* cancellation);
+LUAANALYSIS_API size_t luwu_analysis_diagnosticcount(luwu_Analysis* analysis);
+LUAANALYSIS_API int luwu_analysis_getdiagnostic(luwu_Analysis* analysis, size_t index, luwu_Diagnostic* out);
+typedef struct luwu_MissingModule
+{
+const char* requirer;
+const char* require;
+const char* path;
+int line;
+int column;
+} luwu_MissingModule;
+LUAANALYSIS_API size_t luwu_analysis_missingmodulecount(luwu_Analysis* analysis);
+LUAANALYSIS_API int luwu_analysis_getmissingmodule(luwu_Analysis* analysis, size_t index, luwu_MissingModule* out);
+LUAANALYSIS_API const char* luwu_analysis_legend(luwu_Analysis* analysis);
+LUAANALYSIS_API const char* luwu_analysis_lasterror(luwu_Analysis* analysis);
+LUAANALYSIS_API const char* luwu_analysis_typeat(luwu_Analysis* analysis, const char* path, int line, int column);
+enum luwu_CompletionKind
+{
+LUWU_COMPLETION_PROPERTY,
+LUWU_COMPLETION_BINDING,
+LUWU_COMPLETION_KEYWORD,
+LUWU_COMPLETION_STRING,
+LUWU_COMPLETION_TYPE,
+LUWU_COMPLETION_MODULE,
+LUWU_COMPLETION_GENERATEDFUNCTION,
+LUWU_COMPLETION_REQUIREPATH,
+LUWU_COMPLETION_HOTCOMMENT,
+};
+enum luwu_CompletionMatch
+{
+LUWU_COMPLETION_ANYTYPE,
+LUWU_COMPLETION_EXPECTEDTYPE,
+LUWU_COMPLETION_EXPECTEDCALL,
+};
+typedef struct luwu_Completion
+{
+const char* label;
+int kind;
+int match;
+int deprecated;
+const char* type;
+const char* inserttext;
+} luwu_Completion;
+LUAANALYSIS_API int luwu_analysis_completemodule(luwu_Analysis* analysis, const char* path, int line, int column);
+LUAANALYSIS_API size_t luwu_analysis_completioncount(luwu_Analysis* analysis);
+LUAANALYSIS_API int luwu_analysis_getcompletion(luwu_Analysis* analysis, size_t index, luwu_Completion* out);
+LUAANALYSIS_API luwu_Analysis* luwu_analysis_extendtypes(lua_State* L);
 == Require/include/Luau/Require.h
 #pragma once
 #include "lua.h"
