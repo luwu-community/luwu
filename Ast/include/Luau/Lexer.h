@@ -207,6 +207,9 @@ public:
         return lexeme;
     }
 
+    // Luwu Negation Types: turns the current `~=` into its `=`, for a parser that has read the `~`
+    void splitNotEqual();
+
     static bool isReserved(const std::string& word);
 
     static bool fixupQuotedString(std::string& data);

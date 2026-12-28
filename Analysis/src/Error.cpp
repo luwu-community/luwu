@@ -3,6 +3,7 @@
 #include "Luau/LuaIntegers.h"
 
 #include "Luau/BuiltinDefinitions.h"
+#include "Luau/BuiltinTypeFunctions.h"
 #include "Luau/Clone.h"
 #include "Luau/Common.h"
 #include "Luau/FileResolver.h"
@@ -1986,6 +1987,24 @@ struct ErrorConverter
         if (!tfit)
             return "Internal error: Unexpected type " + Luau::toString(e.ty) + " flagged as an uninhabited type function.";
 
+        // Luwu Negation Types
+        if (tfit->function->name == "negate" && tfit->typeArguments.size() == 1)
+        {
+            TypeId negated = follow(tfit->typeArguments[0]);
+            std::optional<TypeId> found = findNonNegatableType(negated);
+
+            if (!found)
+                return "A type can't be the negation of itself";
+
+            // `types.negationof` words it the same way
+            std::string result = "Cannot perform negation on `" + Luau::toString(negated) + "` type";
+            if (*found != negated)
+                result += " that holds `" + Luau::toString(*found) + "` type";
+
+            std::string kind = get<FunctionType>(*found) ? "function" : "table";
+            return result + "; values can't be tested for a specific " + kind + " type at runtime";
+        }
+
         // unary operators
         if (auto unaryString = kUnaryOps.find(tfit->function->name); unaryString != kUnaryOps.end())
         {
@@ -2677,6 +2696,12 @@ struct ErrorConverter
         result += ".";
 
         return result;
+    }
+
+    std::string operator()(const CannotNegateGeneric& e) const
+    {
+        std::string generic = Luau::toString(e.generic);
+        return "Cannot perform negation on generic `" + generic + "`; it could be a table or function type and those can't be negated";
     }
 
     std::string operator()(const UnappliedTypeFunction&) const
@@ -3399,6 +3424,11 @@ bool GenericBoundsMismatch::operator==(const GenericBoundsMismatch& rhs) const
     return genericName == rhs.genericName && lowerBounds == rhs.lowerBounds && upperBounds == rhs.upperBounds;
 }
 
+bool CannotNegateGeneric::operator==(const CannotNegateGeneric& rhs) const
+{
+    return generic == rhs.generic;
+}
+
 bool UnappliedTypeFunction::operator==(const UnappliedTypeFunction& rhs) const
 {
     return true;
@@ -3712,6 +3742,10 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     }
     else if constexpr (std::is_same_v<T, UnappliedTypeFunction>)
     {
+    }
+    else if constexpr (std::is_same_v<T, CannotNegateGeneric>)
+    {
+        e.generic = clone(e.generic);
     }
     else if constexpr (std::is_same_v<T, AmbiguousFunctionCall>)
     {
