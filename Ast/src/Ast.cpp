@@ -1050,6 +1050,7 @@ AstExprGlobDestructure::AstExprGlobDestructure(
 
 void AstExprGlobDestructure::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
         value->visit(visitor);
 }
