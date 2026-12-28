@@ -1183,7 +1183,7 @@ static void resumeintry(lua_State* L, CallInfo* ci, const LuauTryRange& range, c
     {
         TValue notes[LUWU_MAXTRYNOTES];
         int numnotes = luaG_savepassedtries(L, ci, &range, notes);
-        err = luaR_newcaughterr(L, &error, int(L->ci - ci) + 1, notes, numnotes);
+        err = luaR_newcaughterr(L, &error, luaG_levelsdownto(L, ci, int(range.handlerpc)), notes, numnotes);
     }
 
     StkId target = ci->base + range.target;
