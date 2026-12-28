@@ -14,6 +14,15 @@
 #include <string>
 #include <vector>
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuClasses)
@@ -550,5 +559,195 @@ TEST_CASE_FIXTURE(ReplFixture, "InteractiveStackReserve2")
 
     getCompletionSet("a");
 }
+
+#ifndef _WIN32
+
+// Runs the REPL in a child process on a pseudo-terminal.
+class TerminalRepl
+{
+public:
+    // The child starts with `ignoredSignal` ignored, or with every signal at its default action when it's 0.
+    explicit TerminalRepl(int ignoredSignal = 0)
+    {
+        terminal = posix_openpt(O_RDWR | O_NOCTTY);
+        REQUIRE(terminal >= 0);
+        REQUIRE(grantpt(terminal) == 0);
+        REQUIRE(unlockpt(terminal) == 0);
+        const char* name = ptsname(terminal);
+        REQUIRE(name);
+        int input = open(name, O_RDWR | O_NOCTTY);
+        REQUIRE(input >= 0);
+
+        child = fork();
+        REQUIRE(child >= 0);
+
+        if (child == 0)
+        {
+            close(terminal);
+            runChild(input, ignoredSignal);
+        }
+
+        close(input);
+    }
+
+    // Reads the REPL's output until `text`, after the text the previous call waited for.
+    bool waitFor(const std::string& text)
+    {
+        char chunk[256];
+        ssize_t count = 0;
+        while (output.find(text) == std::string::npos && (count = read(terminal, chunk, sizeof(chunk))) > 0)
+            output.append(chunk, size_t(count));
+
+        size_t found = output.find(text);
+        if (found == std::string::npos)
+            return false;
+
+        output.erase(0, found + text.size());
+        return true;
+    }
+
+    bool type(const std::string& keys)
+    {
+        return write(terminal, keys.data(), keys.size()) == ssize_t(keys.size());
+    }
+
+    void sendSignal(int signum)
+    {
+        kill(child, signum);
+    }
+
+    void closeTerminal()
+    {
+        close(terminal);
+        terminal = -1;
+    }
+
+    // Waits for the child to end and returns the wait status.
+    int waitForExit()
+    {
+        int status = 0;
+        pid_t waited = waitpid(child, &status, 0);
+        REQUIRE(waited == child);
+        child = -1;
+        return status;
+    }
+
+    ~TerminalRepl()
+    {
+        if (terminal >= 0)
+            close(terminal);
+
+        if (child > 0)
+        {
+            kill(child, SIGKILL);
+            waitpid(child, nullptr, 0);
+        }
+    }
+
+    TerminalRepl(const TerminalRepl&) = delete;
+    TerminalRepl& operator=(const TerminalRepl&) = delete;
+
+private:
+    [[noreturn]] static void runChild(int input, int ignoredSignal)
+    {
+        // SIGALRM kills a REPL that doesn't end when it should.
+        constexpr unsigned kMaxSeconds = 5;
+        alarm(kMaxSeconds);
+
+        // Closing a terminal sends SIGHUP to the session it controls.
+        setsid();
+        ioctl(input, TIOCSCTTY, 0);
+
+        for (int fd : {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO})
+            dup2(input, fd);
+        close(input);
+
+        for (int signum : {SIGHUP, SIGTERM})
+            signal(signum, signum == ignoredSignal ? SIG_IGN : SIG_DFL);
+
+        setenv("TERM", "xterm", 1);
+        // No history file can be read or written under this path.
+        setenv("HOME", "/dev/null", 1);
+
+        char program[] = "luwu";
+        char* argv[] = {program, nullptr};
+        _exit(replMain(1, argv));
+    }
+
+    int terminal = -1;
+    pid_t child = -1;
+    std::string output;
+};
+
+static void checkEndedBySignal(int status, int signum)
+{
+    REQUIRE(WIFSIGNALED(status));
+    CHECK(WTERMSIG(status) == signum);
+}
+
+static void checkExitedNormally(int status)
+{
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
+}
+
+TEST_CASE("repl_exits_on_sighup")
+{
+    TerminalRepl repl;
+    REQUIRE(repl.waitFor("> "));
+    repl.closeTerminal();
+
+    checkEndedBySignal(repl.waitForExit(), SIGHUP);
+}
+
+TEST_CASE("repl_exits_at_end_of_input_when_sighup_is_ignored")
+{
+    TerminalRepl repl{SIGHUP};
+    REQUIRE(repl.waitFor("> "));
+    repl.closeTerminal();
+
+    checkExitedNormally(repl.waitForExit());
+}
+
+TEST_CASE("repl_exits_at_end_of_input_during_history_search")
+{
+    TerminalRepl repl{SIGHUP};
+    REQUIRE(repl.waitFor("> "));
+
+    // The search only waits for a key when the history has an entry. The REPL writes a line break once it accepts a line.
+    REQUIRE(repl.type("local x = 1\r"));
+    REQUIRE(repl.waitFor("\n"));
+    REQUIRE(repl.waitFor("> "));
+
+    const std::string ctrlR = "\x12";
+    REQUIRE(repl.type(ctrlR));
+    REQUIRE(repl.waitFor("history search"));
+    repl.closeTerminal();
+
+    checkExitedNormally(repl.waitForExit());
+}
+
+TEST_CASE("repl_exits_on_sigterm")
+{
+    TerminalRepl repl;
+    REQUIRE(repl.waitFor("> "));
+    repl.sendSignal(SIGTERM);
+
+    checkEndedBySignal(repl.waitForExit(), SIGTERM);
+}
+
+TEST_CASE("repl_keeps_ignoring_a_signal_ignored_at_startup")
+{
+    TerminalRepl repl{SIGTERM};
+    REQUIRE(repl.waitFor("> "));
+    repl.sendSignal(SIGTERM);
+
+    const std::string ctrlD = "\x04";
+    REQUIRE(repl.type(ctrlD));
+
+    checkExitedNormally(repl.waitForExit());
+}
+
+#endif
 
 TEST_SUITE_END();
