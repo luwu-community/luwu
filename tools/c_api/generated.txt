@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon 2e55b6ec3f113d3ef9188987ae02db42c42b383725b69cd298e13063c6ad2efa
+c_api.luwon 833d16c10f4ea84f7cf6e7717f773264b7b9a85b8a0e70e5c80513fba6c74b25
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -203,6 +203,9 @@ LUA_API void lua_setthreaddata(lua_State* L, void* data);
 LUA_API lua_ThreadStateChangeCb lua_getthreadstatechangecb(lua_State* L);
 LUA_API void lua_setthreadstatechangecb(lua_State* L, lua_ThreadStateChangeCb cb);
 LUA_API int lua_costatus(lua_State* L, lua_State* co);
+LUA_API int lua_hasfinalizers(lua_State* L);
+LUA_API void lua_pushfinalizerfunction(lua_State* L, lua_State* co, int toclose);
+LUA_API void lua_addfinalizer(lua_State* L, lua_State* co, int idx);
 enum lua_GCOp
 {
 LUA_GCSTOP,
@@ -374,6 +377,7 @@ void (*debugstep)(lua_State* L, lua_Debug* ar);
 void (*debuginterrupt)(lua_State* L, lua_Debug* ar);
 void (*debugprotectederror)(lua_State* L);
 void (*onallocate)(lua_State* L, size_t osize, size_t nsize);
+void (*userfinalizer)(lua_State* L, lua_State* co);
 };
 typedef struct lua_Callbacks lua_Callbacks;
 LUA_API lua_Callbacks* lua_callbacks(lua_State* L);

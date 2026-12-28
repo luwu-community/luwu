@@ -1235,6 +1235,43 @@ const lua_compat = {
         params = { Param("L", c.Ptr(c.LuwuState)), Param("co", c.Ptr(c.LuwuState)) },
         returns = c.int,
     },
+    Function {
+        name = "lua_hasfinalizers",
+        docs = [[
+            A host that resumes a thread itself also runs the thread's coroutine.finally callbacks once it ends.
+            lua_pushfinalizerfunction pushes the function that calls the callbacks. A nonzero `toclose` cancels a suspended thread.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+        contract = {},
+    },
+    Function {
+        name = "lua_pushfinalizerfunction",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("co", c.Ptr(c.LuwuState)), Param("toclose", c.int) },
+        returns = c.void,
+        contract = {
+            Precondition("`lua_status` of `L` is LUA_OK"),
+            Precondition("`co` is another thread of the same VM, and it has finalizers (`lua_hasfinalizers`)"),
+            Precondition("`lua_status` of `co` is LUA_OK or LUA_YIELD when `toclose` is nonzero"),
+            Precondition("`lua_status` of `co` isn't LUA_YIELD or LUA_BREAK when `toclose` is 0"),
+            Pushes("a function"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+    Function {
+        name = "lua_addfinalizer",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("co", c.Ptr(c.LuwuState)), Param("idx", c.int) },
+        returns = c.void,
+        contract = {
+            Precondition("the value at `idx` in `L` isn't none or nil"),
+            Precondition("`co` isn't NULL and belongs to the same VM as `L`"),
+            Raises("`co` is the main thread, or `lua_costatus` of `co` is LUA_COFIN or LUA_COERR"),
+            out_of_memory,
+            Calls("the `userfinalizer` callback"),
+        },
+    },
     BlankLine,
     Section {
         title = [[ garbage-collection function and options ]],
@@ -2127,6 +2164,8 @@ const lua_compat = {
                 void (*debugprotectederror)(lua_State* L);           // gets called when protected call results in an error
 
                 void (*onallocate)(lua_State* L, size_t osize, size_t nsize); // gets called when memory is allocated
+
+                void (*userfinalizer)(lua_State* L, lua_State* co); // gets called before L registers a coroutine.finally callback on co
             };
         ]],
     },
