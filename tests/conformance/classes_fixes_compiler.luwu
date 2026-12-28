@@ -745,4 +745,23 @@ end
 local defaultRead = defaultReader("p")
 assert(defaultRead == 1)
 
+-- A table local named by a field default or a constructor default is stored in each object, so table constant folding
+-- must not keep folding reads of the original after a write through the object.
+local fieldDefaultTable = { x = 1 }
+local ctorDefaultTable = { x = 1 }
+
+class AliasesFieldDefault
+    public held = fieldDefaultTable
+end
+
+class AliasesCtorDefault(public held = ctorDefaultTable) end
+
+local withFieldDefault = AliasesFieldDefault {}
+withFieldDefault.held.x = 2
+assert(fieldDefaultTable.x == 2)
+
+local withCtorDefault = AliasesCtorDefault()
+withCtorDefault.held.x = 2
+assert(ctorDefaultTable.x == 2)
+
 return 'OK'

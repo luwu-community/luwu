@@ -248,6 +248,12 @@ static void errorToString(std::ostream& stream, const T& err)
         stream << "NoTypeUse { use = " << int(err.use) << ", name = '" << err.name << "' }";
     else if constexpr (std::is_same_v<T, ClassTypeofSpelling>)
         stream << "ClassTypeofSpelling { className = " << err.className << ", written = " << err.written << " }";
+    else if constexpr (std::is_same_v<T, ScopedFieldPlacement>)
+        stream << "ScopedFieldPlacement { member = " << err.traitName << "." << err.field << ", className = " << err.className << " }";
+    else if constexpr (std::is_same_v<T, ExpandingTraitEntry>)
+        stream << "ExpandingTraitEntry { name = " << err.name << ", entry = " << err.entry << ", param = " << err.param << " }";
+    else if constexpr (std::is_same_v<T, UnlistedNeededTrait>)
+        stream << "UnlistedNeededTrait { className = " << err.className << ", traitName = " << err.traitName << ", neededBy = " << err.neededBy << " }";
     else if constexpr (std::is_same_v<T, LoopVariableMistake>)
         stream << "LoopVariableMistake { " << err.message << " }";
     else if constexpr (std::is_same_v<T, UninstantiableClass>)
