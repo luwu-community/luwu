@@ -485,10 +485,10 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "call_to_undefined_method_is_not_a_refinement
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
 
-    auto unknownProp = get<UnknownProperty>(result.errors[0]);
-    REQUIRE_MESSAGE(unknownProp, "Expected UnknownProperty but got " << result.errors[0]);
-    CHECK("foo" == unknownProp->key);
-    CHECK("table" == toString(unknownProp->table));
+    // Luwu: a key of a value narrowed to `table` holds an unknown value. An unknown value can't be called.
+    const OptionalValueAccess* calledUnknown = get<OptionalValueAccess>(result.errors[0]);
+    REQUIRE_MESSAGE(calledUnknown, "Expected OptionalValueAccess but got " << result.errors[0]);
+    CHECK("unknown" == toString(calledUnknown->optional));
 
     CHECK(Position{3, 19} == result.errors[0].location.begin);
     CHECK(Position{3, 24} == result.errors[0].location.end);
@@ -3169,11 +3169,13 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "foo_call_should_not_refine")
 
         if typeof(x) == "table" then
             foo(typeof(x.transform) == "function")
+            local y = x
         end
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK_EQ("Type 'table' does not have key 'transform'", toString(result.errors[0]));
+    // Luwu: a key of a value narrowed to `table` holds an unknown value
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("table", toString(requireTypeAtPosition({8, 22})));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "assert_call_should_not_refine_despite_typeof")
@@ -3189,12 +3191,14 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "assert_call_should_not_refine_despite_typeof
         local function f(x: unknown)
             if typeof(x) == "table" then
                 assert(foo(typeof(x.bar)))
+                local y = x
             end
         end
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK_EQ("Type 'table' does not have key 'bar'", toString(result.errors[0]));
+    // Luwu: a key of a value narrowed to `table` holds an unknown value
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("table", toString(requireTypeAtPosition({9, 26})));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "non_conditional_context_in_if_should_not_refine")
@@ -3206,12 +3210,14 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "non_conditional_context_in_if_should_not_ref
         local function foobar(x: unknown)
             assert(typeof(x) == "table")
             if bing(x.foo) then
+                local y = x
             end
         end
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK_EQ("Type 'table' does not have key 'foo'", toString(result.errors[0]));
+    // Luwu: a key of a value narrowed to `table` holds an unknown value
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("table", toString(requireTypeAtPosition({5, 26})));
 }
 
 // Luwu: branches that read a property give it a merged definition. That definition has no type after the branches.
@@ -3235,6 +3241,25 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "refine_a_property_that_earlier_branches_read
 
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ("string", toString(requireTypeAtPosition({12, 32})));
+}
+
+// Luwu: a key of a value narrowed to `table` holds an unknown value
+TEST_CASE_FIXTURE(BuiltinsFixture, "read_a_key_of_a_value_narrowed_to_table")
+{
+    CheckResult result = check(R"(
+        local t: unknown, key: string = ...
+        if type(t) == "table" then
+            local name = t.name
+            local first = t[1]
+            local other = t[key]
+            print(name, first, other)
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("unknown", toString(requireTypeAtPosition({6, 18})));
+    CHECK_EQ("unknown", toString(requireTypeAtPosition({6, 24})));
+    CHECK_EQ("unknown", toString(requireTypeAtPosition({6, 31})));
 }
 
 TEST_CASE_FIXTURE(Fixture, "type_function_reduction_with_union_type_application" * doctest::timeout(0.5))
