@@ -245,6 +245,36 @@ alternatives bind gets the union of the types they give it, and is optional when
 `Cat(name, lives) | Dog(name)`, `name` is a `string` and `lives` a `number?`. A pattern that no value of the matched type can match is a type
 error at the pattern.
 
+### Missing cases
+
+The `NonExhaustive` lint warns when a `match` or an `if`/`elseif` chain tests one value for the members of its union type and leaves some out:
+
+```luwu
+type Kind = "Join" | "Leave" | "Kick"
+
+-- 'kind' can also be "Kick". Add a case for it or put '@nonexhaustive' above this 'match'.
+match kind
+case is "Join" then
+    greet()
+case is "Leave" then
+    say_goodbye()
+else
+    print("unknown event")
+end
+```
+
+- The members it checks are singletons, classes, traits, and the types `type()` names. It never asks for `nil` or `none`. In
+  `"Linux" | "Windows" | string` it never asks for `string` either.
+- An `else` doesn't count as a case for the members left out. A member added to the union later would reach the `else` with no warning.
+- It only warns about a chain that lists the members one by one. Every arm has to test the same value for one or a few members. Together the
+  arms have to name at least 75% of the union, or all of it but one member. A test for a trait that several members implement turns the lint
+  off for the chain.
+- An arm with another condition (`case is "Kick" when is_admin`) counts as naming "Kick".
+- `@nonexhaustive` above the chain turns the lint off there. The attribute can also go above a local, an assignment, a table property, or a
+  `return` with the chain as the value.
+
+A `match` expression needs an `else` even when the cases name every member. A value of another type can still reach the `match` at runtime.
+
 ### Editor support
 
 luwu-lsp highlights `match`, `case`, `is` and `implements` in the positions the parser accepts them, and indents `case` arms one level under `match`.
@@ -284,7 +314,6 @@ A pattern whose alternatives bind names tests the alternatives again for each na
 
 ## Future work
 
-- Exhaustiveness checking over unions of classes and singletons.
 - Narrowing a bundle pattern of more than six values to the bundles of its size.
 - Testing the alternatives of a pattern that binds once, instead of once for the test and again for each name.
 - Computing `typeof` once per `match` instead of once per arm, and jump tables for many literal arms.
