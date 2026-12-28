@@ -4,6 +4,7 @@
 #include "Luau/Ast.h"
 #include "Luau/DenseHash.h"
 
+#include <string>
 #include <vector>
 
 namespace Luau
@@ -73,6 +74,9 @@ struct ParseOptions
     // Luwu: the module's language. Luwu syntax in a Luau or Lua module is an error, even when its FFlag is on. Upstream
     // has no such option: every module is Luau.
     Language language = Language::Luwu;
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): globals a pattern can't bind over without `const` or
+    // `local` (`case None`). The parser doesn't know which globals the host has. An embedder adds names after Luwu's.
+    std::vector<std::string> reservedPatternNames = {"Some", "None", "Ok", "Err"};
     // Luwu: the errors are shown by static analysis (an editor, `luwu-analyze`), which has room for a 'Help' section,
     // rather than raised by a runtime compiling the module.
     bool analysisErrors = false;
