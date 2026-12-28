@@ -7872,13 +7872,13 @@ TypeId ConstraintGenerator::raisedErrorType(
 // is what it raises
 std::optional<TypeId> ConstraintGenerator::annotatedHintFor(AstExprCall* call, size_t index)
 {
-    if (index != 0 || raisedErrors.empty() || !isErrorCall(call) || raisesBug(call))
+    if (index != 0 || raisedErrors.empty() || !isErrorCall(call) || !raisesFailure(call))
         return std::nullopt;
     return raisedErrors.back().declared;
 }
 
 // Luwu try expressions: adds v's type in `error(v)` to the error hint of the function around the call unless that hint is
-// annotated. Misuses and defects, such as a failed `assert`, aren't added.
+// annotated. Misuses, defects (such as a failed `assert`), and interrupts aren't added.
 void ConstraintGenerator::recordRaisedError(
     const ScopePtr& scope,
     AstExprCall* call,
@@ -7890,7 +7890,7 @@ void ConstraintGenerator::recordRaisedError(
     if (raisedErrors.empty() || raisedErrors.back().declared)
         return;
 
-    if (isErrorCall(call) && !raisesBug(call))
+    if (isErrorCall(call) && raisesFailure(call))
         raisedErrors.back().types.push_back(raisedErrorType(scope, call, args, argTail));
 }
 

@@ -610,7 +610,7 @@ enum LuauOpcode
     // and its protected range's handler starts with the `Err` form: when the VM resumes there, it has put the caught
     // error in A and the `Err` holding it in A + 1, or nil there when the range doesn't need the `Err`.
     // A: register holding the value, and receiving the result
-    // The other forms are for the arms after a `try`. They read its result in A. The two TAKE forms read the arm's source text in
+    // The other forms are for the arms after a `try`. They read its result in A. The TAKE forms read the arm's source text in
     // A + 1. LBC_WRAPRESULT_RERAISE also writes A + 1.
     // B: LuauWrapResultForm
     LOP_WRAPRESULT,
@@ -698,14 +698,16 @@ enum LuauWrapResultForm
     LBC_WRAPRESULT_ERR = 1,
     // Whether an arm whose pattern doesn't test the error takes it, as a boolean: only a failure. An error that implements
     // `Error.Uncatchable` never is one. An `Ok` gives `true` because it has no error.
-    // A + 1 has the source text of the arm as a string, for the traceback of a bug that the arm skips.
+    // A + 1 has the source text of the arm as a string, for the traceback of an error that the arm skips.
     LBC_WRAPRESULT_TAKEFAILURE = 2,
     // The same for an arm that tests the error, once the error passed the test. An error that implements
     // `Error.Uncatchable` is raised again instead.
     LBC_WRAPRESULT_TAKETESTED = 3,
+    // The same for an arm that names the error's class, the only kind of arm that takes an interrupt.
+    LBC_WRAPRESULT_TAKENAMED = 4,
     // No arm took the result. For an `Err` this lays out the call that raises the error again: `Err.raise` in A and the
     // `Err` in A + 1. For an `Ok` it puts `false` in A.
-    LBC_WRAPRESULT_RERAISE = 4,
+    LBC_WRAPRESULT_RERAISE = 5,
 };
 
 // Luwu try expressions: the flags of a protected range

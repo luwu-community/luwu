@@ -3148,7 +3148,7 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
 
     case LOP_WRAPRESULT:
     {
-        static const char* const kForms[] = {"OK", "ERR", "TAKEFAILURE", "TAKETESTED", "RERAISE"};
+        static const char* const kForms[] = {"OK", "ERR", "TAKEFAILURE", "TAKETESTED", "TAKENAMED", "RERAISE"};
         LUAU_ASSERT(LUAU_INSN_B(insn) <= LBC_WRAPRESULT_RERAISE);
         formatAppend(result, "WRAPRESULT R%d %s\n", LUAU_INSN_A(insn), kForms[LUAU_INSN_B(insn)]);
         break;
