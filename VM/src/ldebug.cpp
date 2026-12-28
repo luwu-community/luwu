@@ -1865,7 +1865,7 @@ size_t luaG_appendnotes(char* buf, size_t bufsize, size_t offset, const TValue* 
         "reraise: defect caught by %s",
     };
     static_assert(sizeof(kTexts) / sizeof(kTexts[0]) == LUWU_TRYNOTE__COUNT, "a text for every note");
-    static const char* const kCatchers[] = {"", "pcall", "xpcall", "coroutine.resume", "debug.rescue"};
+    static const char* const kCatchers[] = {"", "pcall", "xpcall", "coroutine.resume", "debug.rescue", "rawpcall"};
     static_assert(sizeof(kCatchers) / sizeof(kCatchers[0]) == LUWU_CATCHER__COUNT, "a name for every catcher");
 
     for (int i = 0; i < numnotes; i++)

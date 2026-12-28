@@ -230,6 +230,10 @@ do
         ["debug.rescue"] = function(f: () -> ())
             error(debug.rescue(f):err())
         end,
+        ["rawpcall"] = function(f: () -> ())
+            const _, err = rawpcall(f)
+            error(err)
+        end,
     }
     for kind, variant in errors do
         for catcher, raise_again in catchers do

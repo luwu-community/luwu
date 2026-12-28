@@ -4791,12 +4791,12 @@ return nil
     CHECK_EQ(found[0].location, Location({2, 11}, {2, 23}));
 }
 
-// Luwu try expressions: `debug.rescue`
-TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsDebugRescueInLuauFiles")
+// Luwu try expressions: `debug.rescue` and `rawpcall`
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsCatchingFunctionsInLuauFiles")
 {
     ScopedFastFlag sff{FFlag::DebugLuwuTryExpressions, true};
 
-    fileResolver.source["game/a"] = "return debug.rescue(print)";
+    fileResolver.source["game/a"] = "return debug.rescue(print), rawpcall(print)";
     configResolver.configFiles["game/a"].language = Language::Luau;
 
     std::vector<LintWarning> found;
@@ -4804,8 +4804,9 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsDebugRescueInLuauFiles")
         if (warning.code == LintWarning::Code_LuwuOnlyApi)
             found.push_back(warning);
 
-    REQUIRE_EQ(found.size(), 1);
+    REQUIRE_EQ(found.size(), 2);
     CHECK_EQ(found[0].location.begin, Position({0, 7}));
+    CHECK_EQ(found[1].location.begin, Position({0, 28}));
 }
 
 // Luwu try expressions: DuplicateCondition compares every condition of an `if` chain, `try` expressions included

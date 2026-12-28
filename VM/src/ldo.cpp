@@ -633,8 +633,8 @@ static void resume(lua_State* L, void* ud)
     resume_continue(L);
 }
 
-// Luwu try expressions: replaces the error on top of the stack with an `Err` for debug.rescue, whose frame is `ud`. It's
-// made while the frames that raised the error are still there.
+// Luwu try expressions: replaces the error on top of the stack with an `Err` for debug.rescue or rawpcall, whose frame is
+// `ud`. It's made while the frames that raised the error are still there.
 static void makerescued(lua_State* L, void* ud)
 {
     CallInfo* ci = static_cast<CallInfo*>(ud);
@@ -645,8 +645,8 @@ static void makerescued(lua_State* L, void* ud)
 
     TValue notes[LUWU_MAXTRYNOTES];
     int numnotes = luaG_savepassedtries(L, L->ci, ci, NULL, &error, notes);
-    LuauObject* err = luaR_newcaughterr(L, &error, luaG_levelsdownto(L, ci, -1), notes, numnotes, LUWU_CATCHER_RESCUE);
-    LUAU_ASSERT(err); // debug.rescue is only there with the result library
+    LuauObject* err = luaR_newcaughterr(L, &error, luaG_levelsdownto(L, ci, -1), notes, numnotes, luaE_catcher(ci));
+    LUAU_ASSERT(err); // both functions need the result library
     setobjectvalue(L, L->top - 1, err);
 
     // the `Err` keeps what the error's object doesn't have
@@ -690,12 +690,12 @@ void luaD_savedeath(lua_State* co)
         savecaught(co, NULL);
 }
 
-// luaD_finisherror for the protected call at `ci`. debug.rescue's error becomes an `Err` with the status LUA_ERRRUN. Another
-// status means that there was no room to make one. This can reallocate the CallInfo array.
+// luaD_finisherror for the protected call at `ci`. For debug.rescue and rawpcall the error becomes an `Err` with the
+// status LUA_ERRRUN. Another status means that there was no room to make one. This can reallocate the CallInfo array.
 static int finishcaught(lua_State* L, int status, CallInfo* ci)
 {
     LuwuCatcher catcher = luaE_catcher(ci);
-    if (catcher != LUWU_CATCHER_RESCUE)
+    if (catcher != LUWU_CATCHER_RESCUE && catcher != LUWU_CATCHER_RAWPCALL)
     {
         ptrdiff_t handler = saveci(L, ci);
         status = luaD_finisherror(L, status);
