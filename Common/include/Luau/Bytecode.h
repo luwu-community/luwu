@@ -75,7 +75,7 @@
 //   LBC_CLASSSHAPE_IMPLEMENTS, LBC_CLASSSHAPE_EXPECTTARGETS), the placement, EXPECTED, OPTIONAL and FINAL member
 //   flags, NEWCLASSMEMBER's IMPLEMENTS form and LBF_CLASS_OF.
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
-//   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK, the `Vec` and `VecDeque` method builtins.
+//   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK are the method builtins of `Vec` and `VecDeque`.
 //   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
 //   Luwu Enums (rfcs/nested-declarations.md): the ENUM, SEALED, and VARIANT shape flags.
 
