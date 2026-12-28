@@ -115,10 +115,22 @@ LUAI_FUNC int luaG_getline(Proto* p, int pc);
 // Luwu try expressions: a saved frame is a value holding the frame's function (a C closure or a Luau function's
 // Proto). The value's `extra` holds the frame's current line. Only the collector and the functions below read one.
 
-// How many frames of a stack `levels` deep are saved: all of them, or the ones lua_debugtrace shows of a deeper stack
+// How many frames of a stack `levels` deep are saved: all of them, or the LUWU_MAXSAVEDFRAMES that lua_debugtrace shows
+// of a deeper stack
+#define LUWU_MAXSAVEDFRAMES 20
 LUAI_FUNC int luaG_savedframecount(int levels);
-// Saves luaG_savedframecount(levels) of the top `levels` frames to `frames`
-LUAI_FUNC void luaG_saveframes(lua_State* L, int levels, TValue* frames);
+// Saves luaG_savedframecount(levels) of the `levels` frames from call level `first` down to `frames`
+LUAI_FUNC void luaG_saveframes(lua_State* L, int first, int levels, TValue* frames);
+// Saves what luaG_saveframes would for a stack that has the `callers` frames from call level `first` down below the
+// `levels` frames that `saved` was saved from
+LUAI_FUNC void luaG_addsavedframes(
+    lua_State* L,
+    const TValue* saved,
+    int levels,
+    int first,
+    int callers,
+    TValue* frames
+);
 // Saves the innermost frame that isn't a C function's to `frame`, or nil without one. Gives its line, or 0.
 LUAI_FUNC int luaG_saveraisingframe(lua_State* L, TValue* frame);
 // A traceback has a line for each `try` that the error passed, after the lines of the frames. A note is what is saved for
@@ -139,21 +151,44 @@ enum LuwuTryNote
 
 // Saves a note for the `try` in the Luau frame `ci`. Its line is that of the instruction at `pc`.
 LUAI_FUNC void luaG_savetrynote(lua_State* L, CallInfo* ci, int pc, LuwuTryNote kind, TValue* note);
-// Saves a note for each `try` that the error raised at L->ci passes on its way to `range` in the frame `catcher`, or to the
-// bottom of the stack with neither. They're innermost first. Gives how many there are, up to LUWU_MAXTRYNOTES.
-LUAI_FUNC int luaG_savepassedtries(lua_State* L, CallInfo* catcher, const LuauTryRange* range, TValue* notes);
-// Writes the trace of the first raise to `buf` when the coroutine `L` died from an error that was raised again. Gives the
-// number of characters, 0 for any other coroutine.
-LUAI_FUNC size_t luaG_firstraisetrace(lua_State* L, char* buf, size_t bufsize);
-// Writes a line to `buf`, after the `offset` characters in it, for each `try` that the error a coroutine died from passed.
-// Gives the new number of characters.
-LUAI_FUNC size_t luaG_passedtriestrace(lua_State* L, char* buf, size_t bufsize, size_t offset);
+// Saves a note for each `try` that the error raised in the frame `raising` passes on its way to `range` in the frame
+// `catcher`, or to the bottom of the stack with neither. They're innermost first. Gives how many there are, up to
+// LUWU_MAXTRYNOTES.
+LUAI_FUNC int luaG_savepassedtries(
+    lua_State* L,
+    CallInfo* raising,
+    CallInfo* catcher,
+    const LuauTryRange* range,
+    TValue* notes
+);
+// The `Err` with the first raise of the error that the frame `ci` raises again, or NULL when `ci` does no such thing
+LUAI_FUNC const LuauObject* luaG_errraisedagain(lua_State* L, CallInfo* ci);
+// The functions below write to `buf` after the `offset` characters in it, and give the new number of characters.
+// The frames of the first raise of `err`, an `Err` from luaG_errraisedagain
+LUAI_FUNC size_t luaG_firstraisetrace(const LuauObject* err, char* buf, size_t bufsize, size_t offset);
+// A line for each `try` that an error passed: the ones `err` has notes for, then the ones around the frame `raising`. With
+// both NULL it's the error that the coroutine `L` died from, and nothing for any other coroutine.
+LUAI_FUNC size_t luaG_passedtriestrace(
+    lua_State* L,
+    const LuauObject* err,
+    CallInfo* raising,
+    char* buf,
+    size_t bufsize,
+    size_t offset
+);
 // Whether two notes write the same line
 LUAI_FUNC bool luaG_equaltrynotes(const TValue* a, const TValue* b);
 // The trace lua_debugtrace writes, for the frames luaG_saveframes saved with the same `levels`, then the notes
 LUAI_FUNC TString* luaG_savedtraceback(lua_State* L, const TValue* frames, int levels, const TValue* notes, int numnotes);
-// `traceback` with the notes after it. `traceback` can be NULL.
-LUAI_FUNC TString* luaG_addtrynotes(lua_State* L, const TString* traceback, const TValue* notes, int numnotes);
+// `traceback` with the frames from luaG_saveframes and the notes after it. `traceback` can be NULL.
+LUAI_FUNC TString* luaG_addtotraceback(
+    lua_State* L,
+    const TString* traceback,
+    const TValue* frames,
+    int levels,
+    const TValue* notes,
+    int numnotes
+);
 // The name of the module a frame luaG_saveraisingframe saved is in, or NULL
 LUAI_FUNC TString* luaG_savedmodule(lua_State* L, const TValue* frame);
 // The module name that errors show for the chunk named `source`
