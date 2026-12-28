@@ -448,7 +448,7 @@ TEST_CASE_FIXTURE(Fixture, "a_table_type_nested_past_the_simplifier_limit_is_too
     CHECK(get<CodeTooComplex>(result.errors[0]));
 }
 
-TEST_CASE_FIXTURE(Fixture, "a_chain_of_generic_aliases_past_the_visitor_limit_is_too_complex")
+TEST_CASE_FIXTURE(Fixture, "a_chain_of_generic_aliases_past_the_visitor_limit_is_checked")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
     ScopedFastInt visitLimit{FInt::LuauVisitRecursionLimit, 100};
@@ -456,12 +456,13 @@ TEST_CASE_FIXTURE(Fixture, "a_chain_of_generic_aliases_past_the_visitor_limit_is
     std::string source = "type Box<T> = { v: T }\ntype A0 = Box<number>\n";
     for (int i = 1; i <= 200; ++i)
         source += "type A" + std::to_string(i) + " = Box<A" + std::to_string(i - 1) + ">\n";
-    source += "local x: A200 = nil :: any";
+    source += "local x: A200 = nil :: any\nlocal y: number = 'text'";
 
     CheckResult result = check(source);
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK(get<CodeTooComplex>(result.errors[0]));
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK(result.errors[0].location.begin.line == 203);
 }
 
 TEST_CASE_FIXTURE(Fixture, "check_expr_recursion_limit")
