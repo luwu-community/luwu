@@ -1950,6 +1950,31 @@ const lua_compat = {
         returns = c.int,
     },
     BlankLine,
+    Function {
+        name = "lua_cstackdepth",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+        contract = {},
+    },
+    Function {
+        name = "lua_cstacklimit",
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+        contract = {},
+    },
+    Function {
+        name = "lua_cstackreserve",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("n", c.int) },
+        returns = c.void,
+        contract = { Raises("`n` is negative, or the depth plus `n` reaches `lua_cstacklimit`") },
+    },
+    Function {
+        name = "lua_cstackrelease",
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("n", c.int) },
+        returns = c.void,
+        contract = { Raises("`n` is negative, or more than the running code has in use") },
+    },
+    BlankLine,
     Section {
         title = [[
             ===============================================================
@@ -4080,6 +4105,17 @@ const lua_compat = {
         params = { Param("L", c.Ptr(c.LuwuState)) },
         returns = c.int,
     },
+    BlankLine,
+    Function {
+        header = "lapix.h",
+        name = "lua_namecallwithlen",
+        docs = [[ Auxilary method to get the namecall string + atom + len ]],
+        params = { Param("L", c.Ptr(c.LuwuState)), Param("atom", c.Ptr(c.int)), Param("len", c.Ptr(c.size_t)) },
+        returns = c.ConstPtr(c.char),
+        contract = {
+            Calls("the `useratom` callback for a string without an atom, unless `atom` is NULL"),
+        },
+    },
 
     -- luacode.h
     Code {
@@ -5069,6 +5105,43 @@ const lua_compat = {
         docs = [[
             Opens the `serialization` library as a global and returns 1, with the library table pushed. Call it after
             luaL_openlibs and before luaL_sandbox. Does nothing and returns 0 unless DebugLuwuSerialization is on.
+        ]],
+        params = { Param("L", c.Ptr(c.LuwuState)) },
+        returns = c.int,
+        contract = {
+            Precondition("the libraries `luaL_openlibs` opens are open, and `luaL_sandbox` hasn't run"),
+            Pushes("the library's table, unless it returns 0"),
+            stack_full,
+            out_of_memory,
+            collects_garbage,
+        },
+    },
+
+    -- luaast.h
+    Code {
+        header = "luaast.h",
+        code = [[
+            // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+            #pragma once
+
+            #include "lua.h"
+
+            // Luwu ast library: parses Luwu source into syntax tree nodes that Luwu code can read and query.
+        ]],
+    },
+    BlankLine,
+    Macro {
+        header = "luaast.h",
+        code = [[ #define LUA_ASTLIBNAME "ast" ]],
+    },
+    BlankLine,
+    Function {
+        header = "luaast.h",
+        name = "luaopen_ast",
+        docs = [[
+            Opens the `ast` library as a global and returns 1, with the library table pushed. It needs the class, collections and
+            result libraries, so call it after luaL_openlibs and before luaL_sandbox. Does nothing and returns 0 unless
+            DebugLuwuAstLibrary is on.
         ]],
         params = { Param("L", c.Ptr(c.LuwuState)) },
         returns = c.int,

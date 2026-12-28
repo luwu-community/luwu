@@ -34,6 +34,7 @@ export HEADERS: { Header } = {
     Header("luaanalysis.h", "AnalysisApi/include/luaanalysis.h", "LUAANALYSIS_API"),
     Header("luwon.h", "Serialization/include/luwon.h", ""),
     Header("luwuserialization.h", "Serialization/include/luwuserialization.h", "LUALIB_API"),
+    Header("luaast.h", "AstLib/include/luaast.h", "LUALIB_API"),
     Header("Require.h", "Require/include/Luau/Require.h", "LUALIB_API"),
 }
 
