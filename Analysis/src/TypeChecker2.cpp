@@ -5296,6 +5296,11 @@ void TypeChecker2::visit(AstExprIndexExpr* indexExpr, ValueContext context)
     {
         // Nothing
     }
+    // Luwu: nothing says what the keys of a value narrowed to `table` hold
+    else if (isPrim(exprType, PrimitiveType::Table) && context == ValueContext::RValue)
+    {
+        // Nothing
+    }
     else
         reportError(NotATable{exprType}, indexExpr->location);
 }
@@ -8651,6 +8656,11 @@ bool TypeChecker2::checkIndexTypeFromType(
     const std::string& receiver
 )
 {
+    // Luwu: nothing says what the keys of a value narrowed to `table` hold
+    bool readsPlainTable = isPrim(follow(tableTy), PrimitiveType::Table) && context == ValueContext::RValue;
+    if (readsPlainTable)
+        return false;
+
     std::shared_ptr<const NormalizedType> norm = normalizer.normalize(tableTy);
     if (!norm)
     {

@@ -2542,7 +2542,9 @@ bool ConstraintSolver::tryDispatch(const HasPropConstraint& c, NotNull<const Con
         return false;
     }
 
-    TypeId found = result.value_or(builtinTypes->anyType);
+    // Luwu: nothing says what the keys of a value narrowed to `table` hold
+    bool readsPlainTable = isPrim(subjectType, PrimitiveType::Table) && c.context == ValueContext::RValue;
+    TypeId found = result.value_or(readsPlainTable ? builtinTypes->unknownType : builtinTypes->anyType);
     if (std::optional<TypeId> signature = methodSignatureInItsBody(found, constraint))
         found = *signature;
 
@@ -2744,6 +2746,12 @@ bool ConstraintSolver::tryDispatchHasIndexer(
         else
             bind(constraint, resultType, builtinTypes->errorType);
 
+        return true;
+    }
+    else if (isPrim(subjectType, PrimitiveType::Table))
+    {
+        // Luwu: nothing says what the keys of a value narrowed to `table` hold
+        bind(constraint, resultType, builtinTypes->unknownType);
         return true;
     }
 
