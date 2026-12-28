@@ -1694,7 +1694,8 @@ public:
     // constructor holds its trait parameters (`trait Element(tag: string)`), and `keywordLocation` is its `trait`.
     bool isTrait = false;
     // Luwu Enums (rfcs/nested-declarations.md): `enum Name ... end` is a trait with this set too. Only the variants
-    // declared in its body implement it, and `keywordLocation` is its `enum`.
+    // declared in its body can implement or need it. Any class can implement a trait that is one of the variants.
+    // `keywordLocation` is its `enum`.
     bool isEnum = false;
     // Luwu Traits (rfcs/classes/traits.md): the object a trait's field defaults initialize, when one of them uses `Self`
     // (the class of this object). The compiler's `__traitinit` takes it as its `self`.
@@ -1730,9 +1731,6 @@ public:
     // variant trait or enum needs it, through the first entry of `implements` or `needs` (AstClassTraitRef::isVariantOf).
     AstStatClass* variantOf = nullptr;
 
-    // Luwu Enums (rfcs/nested-declarations.md): whether only the variants declared in this trait's body can implement or
-    // need it, which is so for an enum. Any class can implement a trait that is one of the variants.
-    bool isSealed() const;
     // Luwu Enums (rfcs/nested-declarations.md): the keyword that declares it: "class", "trait" or "enum"
     const char* kindName() const;
 

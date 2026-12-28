@@ -3271,7 +3271,7 @@ void Parser::markVariants(AstStatClass* cls)
     }
 }
 
-void Parser::reportSealedTraitRefs(AstStatClass* root)
+void Parser::reportEnumRefs(AstStatClass* root)
 {
     std::vector<AstStatClass*> declarations{root};
     for (size_t i = 0; i < declarations.size(); ++i)
@@ -3325,7 +3325,7 @@ void Parser::reportSealedTraitRefs(AstStatClass* root)
                 declarations.end(),
                 [&](AstStatClass* candidate)
                 {
-                    return named == candidate->name->name.value && candidate->isSealed();
+                    return named == candidate->name->name.value && candidate->isEnum;
                 }
             );
             if (sealed == declarations.end())
@@ -5828,7 +5828,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     }
     markVariants(cls);
     if (!outerClassLocal && !declared)
-        reportSealedTraitRefs(cls);
+        reportEnumRefs(cls);
 
     // A declared class has no value, so its name is not a class name for assignment and lookup; a clash with a
     // class's type name is reported by the type checker.

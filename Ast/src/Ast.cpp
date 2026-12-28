@@ -1319,11 +1319,6 @@ const char* AstStatClass::memberName() const
     return dot ? dot + 1 : name->name.value;
 }
 
-bool AstStatClass::isSealed() const
-{
-    return isEnum;
-}
-
 const char* AstStatClass::kindName() const
 {
     if (isEnum)

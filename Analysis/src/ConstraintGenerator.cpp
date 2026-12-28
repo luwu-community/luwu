@@ -2374,7 +2374,6 @@ void ConstraintGenerator::prototypeClass(
         ExternType::TraitInfo info;
         info.hasParameters = classDecl->primaryConstructor && classDecl->primaryConstructor->args.size > 0;
         info.isEnum = classDecl->isEnum;
-        info.isSealed = classDecl->isSealed();
 
         if (const AstClassPrimaryConstructor* params = classDecl->primaryConstructor)
         {

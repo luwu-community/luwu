@@ -862,11 +862,9 @@ struct ExternType
 
         // Whether the trait takes parameters, which keeps `needs` from implying it.
         bool hasParameters = false;
-        // Luwu Enums (rfcs/nested-declarations.md): the trait is an enum, and whether only its variants can implement or
-        // need it (AstStatClass::isSealed)
+        // Luwu Enums (rfcs/nested-declarations.md): the trait is an enum. Only its variants can implement or need it.
         bool isEnum = false;
-        bool isSealed = false;
-        // Luwu Enums (rfcs/nested-declarations.md): the object types of a sealed trait's variants. Each object of the trait
+        // Luwu Enums (rfcs/nested-declarations.md): the object types of an enum's variants. Each object of the trait
         // belongs to a variant. Empty for a generic enum and for an enum with a generic variant.
         std::vector<TypeId> variants;
         // Whether the trait's members are written with `public`/`private` (all or none of them are), so a message showing
@@ -970,7 +968,7 @@ void ExternType::TraitInfo::forEachType(Info& info, Visit visit)
             visit(type, holder);
     };
 
-    auto& [members, hasParameters, isEnum, isSealed, variants, hasAccessSpecifiers, parameters, implementorTrait, neededTypeArguments, implementorClass, needsObject,
+    auto& [members, hasParameters, isEnum, variants, hasAccessSpecifiers, parameters, implementorTrait, neededTypeArguments, implementorClass, needsObject,
            notOnTraitValues, selfMarker] = info;
 
     visitOptional(implementorClass, HeldBy::Instantiation);

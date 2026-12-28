@@ -11940,7 +11940,6 @@ end
     REQUIRE(shape);
     CHECK(shape->isEnum);
     CHECK(shape->isTrait);
-    CHECK(shape->isSealed());
     REQUIRE_EQ(shape->nestedDeclarations.size, 3);
 
     AstStatClass* circle = shape->nestedDeclarations.data[0].classDecl;
@@ -11969,7 +11968,6 @@ end
     AstStatClass* error = block->body.data[1]->as<AstStatClass>();
     REQUIRE(error);
     CHECK(!error->isEnum);
-    CHECK(!error->isSealed());
     REQUIRE_EQ(error->nestedDeclarations.size, 2);
     CHECK_EQ(error->nestedDeclarations.data[0].classDecl->variantOf, nullptr);
     AstStatClass* io = error->nestedDeclarations.data[1].classDecl;
@@ -12086,7 +12084,6 @@ declare enum: number
     REQUIRE(shape);
     CHECK(shape->declareLocation);
     CHECK(shape->shape->isEnum);
-    CHECK(shape->shape->isSealed());
     REQUIRE_EQ(shape->shape->nestedDeclarations.size, 2);
     CHECK_EQ(shape->shape->nestedDeclarations.data[0].classDecl->variantOf, shape->shape);
     CHECK_EQ(shape->shape->nestedDeclarations.data[1].classDecl->variantOf, nullptr);

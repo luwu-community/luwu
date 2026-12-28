@@ -325,7 +325,7 @@ void TraitResolver::linkTraitNeeds(const ScopePtr& scope, const std::vector<AstS
 
     for (BlockTrait& trait : traits)
     {
-        if (trait.type->traitInfo && trait.type->traitInfo->isSealed)
+        if (trait.type->traitInfo && trait.type->traitInfo->isEnum)
             trait.type->traitInfo->variants = variantsOf(*trait.decl, *trait.type);
     }
 

@@ -101,7 +101,6 @@ LuauClass* luaR_newclass(
     classdef->memberdefaults = NULL;
     classdef->istrait = false;
     classdef->isenum = false;
-    classdef->issealed = false;
     classdef->isvariant = false;
     classdef->expecttargets = NULL;
     classdef->fromtraits = NULL;
@@ -1963,10 +1962,10 @@ static bool luaR_implementsentryname(lua_State* L, uint32_t i, char* buf, size_t
 }
 
 // Luwu Enums (rfcs/nested-declarations.md): raises unless `entry`, the `index`th entry of `user`'s `implements` or
-// `needs` list, may be implemented or needed by it. Only a sealed trait's variants may, through their first entry.
-static void luaR_checksealed(lua_State* L, const LuauClass* user, const LuauClass* entry, int index)
+// `needs` list, may be implemented or needed by it. Only an enum's variants may, through their first entry.
+static void luaR_checkenumentry(lua_State* L, const LuauClass* user, const LuauClass* entry, int index)
 {
-    bool allowed = !entry->issealed || (user->isvariant && index == 0);
+    bool allowed = !entry->isenum || (user->isvariant && index == 0);
     if (allowed)
         return;
 
@@ -2021,7 +2020,7 @@ static int luaR_collecttraits(lua_State* L, LuauClass* classdef, ptrdiff_t liste
 
         // collecting from a trait itself lists the trait (luaR_resolvetraitcopies)
         if (classvalue(t) != classdef)
-            luaR_checksealed(L, classdef, classvalue(t), int(i));
+            luaR_checkenumentry(L, classdef, classvalue(t), int(i));
 
         setbvalue(luaH_set(L, seen, t), 1);
         setobj2s(L, L->top, t);
@@ -2074,7 +2073,7 @@ static int luaR_collecttraits(lua_State* L, LuauClass* classdef, ptrdiff_t liste
                 luaG_runerror(L, "trait '%s' needs %s, which is not a trait", getstr(classvalue(L->base + cur)->name), what);
             }
 
-            luaR_checksealed(L, classvalue(L->base + cur), classvalue(needed), r - resultsbase);
+            luaR_checkenumentry(L, classvalue(L->base + cur), classvalue(needed), r - resultsbase);
 
             setobj2t(L, luaH_setnum(L, neededlist, r - resultsbase + 1), needed);
 
