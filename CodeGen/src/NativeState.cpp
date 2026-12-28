@@ -9,6 +9,7 @@
 #include "lgc.h"
 #include "ltable.h"
 #include "lclass.h"
+#include "ldo.h"
 #include "lfunc.h"
 #include "lvm.h"
 
@@ -54,6 +55,8 @@ void initFunctions(NativeContext& context)
     context.luaC_barrierf = luaC_barrierf;
     context.luaC_barrierback = luaC_barrierback;
     context.luaC_step = luaC_step;
+
+    context.luaD_callinterrupt = luaD_callinterrupt;
 
     context.luaF_close = luaF_close;
     context.luaF_findupval = luaF_findupval;
