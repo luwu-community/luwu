@@ -2200,6 +2200,11 @@ struct ErrorConverter
         return message;
     }
 
+    std::string operator()(const ContradictoryMemberWords& e) const
+    {
+        return "No member is both '" + e.first + "' and '" + e.second + "'. This call always raises an error";
+    }
+
     std::string operator()(const ExpandingTraitEntry& e) const
     {
         const char* verb = e.isTrait ? "need" : "implement";
@@ -2834,6 +2839,11 @@ bool MetamethodMissingSelf::operator==(const MetamethodMissingSelf& rhs) const
 bool ImpossiblePattern::operator==(const ImpossiblePattern& rhs) const
 {
     return value == rhs.value && className == rhs.className && *valueType == *rhs.valueType && missingTry == rhs.missingTry;
+}
+
+bool ContradictoryMemberWords::operator==(const ContradictoryMemberWords& rhs) const
+{
+    return first == rhs.first && second == rhs.second;
 }
 
 bool ExpandingTraitEntry::operator==(const ExpandingTraitEntry& rhs) const
@@ -3505,8 +3515,8 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     }
     else if constexpr (std::is_same_v<T, LoopVariableMistake> || std::is_same_v<T, ClassTypeofSpelling> ||
                        std::is_same_v<T, ScopedFieldPlacement> || std::is_same_v<T, SealedTraitImplemented> ||
-                       std::is_same_v<T, MetamethodMissingSelf> || std::is_same_v<T, ExpandingTraitEntry> ||
-                       std::is_same_v<T, UnlistedNeededTrait>)
+                       std::is_same_v<T, ContradictoryMemberWords> || std::is_same_v<T, MetamethodMissingSelf> ||
+                       std::is_same_v<T, ExpandingTraitEntry> || std::is_same_v<T, UnlistedNeededTrait>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)
