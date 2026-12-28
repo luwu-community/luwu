@@ -233,6 +233,7 @@ static void pushdostat(Builder& b, const AstArray<AstStat*>& body, size_t index)
     AstStat* block = body.data[index];
     b.begin(kClass_DoStat, key, block->location);
     setfield(b, kSlot_DoStat_body, static_cast<AstNode*>(block));
+    b.remember(key);
 }
 
 static void fillstatements(Builder& b, const void* data, size_t)
@@ -410,6 +411,7 @@ static void pushparam(
     {
         setbool(b, kSlot_Param_isconst, false);
     }
+    b.remember(&args.data[index]);
 }
 
 static void fillparams(Builder& b, const void* data, size_t)
@@ -440,6 +442,7 @@ void vararg(Builder& b, AstExprFunction* node, bool vararg, AstTypePack* annotat
 
     b.begin(kClass_Vararg, sidekey(node, 1), node->varargLocation);
     setfield(b, kSlot_Vararg_annotation, static_cast<AstNode*>(annotation));
+    b.remember(sidekey(node, 1));
 }
 
 void returns(Builder& b, AstTypePack* pack)
@@ -458,6 +461,7 @@ void returns(Builder& b, AstTypePack* pack)
         b.list(explicitPack->typeList.types, kTrait_Type, false);
         b.set(kSlot_Returns_types);
         setfield(b, kSlot_Returns_tail, static_cast<AstNode*>(explicitPack->typeList.tailType));
+        b.remember(sidekey(pack, 1));
         return;
     }
 
@@ -465,6 +469,7 @@ void returns(Builder& b, AstTypePack* pack)
     b.list(AstArray<AstType*>{nullptr, 0}, kTrait_Type, false);
     b.set(kSlot_Returns_types);
     setfield(b, kSlot_Returns_tail, static_cast<AstNode*>(pack));
+    b.remember(sidekey(pack, 1));
 }
 
 /*
@@ -481,6 +486,7 @@ static void pushcondition(Builder& b, const void* key, AstNode* test, const std:
     b.begin(kClass_Condition, key, location);
     setfield(b, kSlot_Condition_test, test);
     setbool(b, kSlot_Condition_iswhen, iswhen);
+    b.remember(key);
 }
 
 // The links of a condition chain: one condition when `clauses` is empty, the written clauses otherwise
@@ -544,6 +550,7 @@ static void pushelseif(Builder& b, AstStatIf* node)
     conditions(b, node, node->condition, node->clauses);
     b.set(kSlot_ElseIfStat_conditions);
     setfield(b, kSlot_ElseIfStat_body, static_cast<AstNode*>(node->thenbody));
+    b.remember(node);
 }
 
 static void fillelseifs(Builder& b, const void* data, size_t)
@@ -589,6 +596,7 @@ static void pushexprelseif(Builder& b, AstExprIfElse* node)
     conditions(b, node, node->condition, node->clauses);
     b.set(kSlot_ElseIfExpr_conditions);
     setfield(b, kSlot_ElseIfExpr_value, static_cast<AstNode*>(node->trueExpr));
+    b.remember(node);
 }
 
 static void fillexprelseifs(Builder& b, const void* data, size_t)
@@ -631,6 +639,7 @@ void forrange(Builder& b, AstStat* loop, AstLocal* var, AstExpr* from, AstExpr* 
     setfield(b, kSlot_ForRange_from, static_cast<AstNode*>(from));
     setfield(b, kSlot_ForRange_to, static_cast<AstNode*>(to));
     setfield(b, kSlot_ForRange_step, static_cast<AstNode*>(step));
+    b.remember(sidekey(loop, 1));
 }
 
 struct LoopVariables
@@ -701,6 +710,7 @@ void forin(
 
     b.list(values, kTrait_Expr, false);
     b.set(kSlot_ForIn_values);
+    b.remember(sidekey(loop, 1));
 }
 
 void loopconditions(Builder& b, AstStatIf* whenGuard)
@@ -827,6 +837,7 @@ static void pushtypeparam(Builder& b, const AstArray<AstType*>& types, size_t in
     if (name)
         setfield(b, kSlot_TypeParam_name, name->first);
     setfield(b, kSlot_TypeParam_annotation, static_cast<AstNode*>(types.data[index]));
+    b.remember(key);
 }
 
 static void filltypeparams(Builder& b, const void* data, size_t)
@@ -883,6 +894,7 @@ void declaredsignature(
     setfield(b, kSlot_FunctionType_raises, static_cast<AstNode*>(errorHint));
     b.list(attributes, kClass_Attribute, true);
     b.set(kSlot_FunctionType_attributes);
+    b.remember(sidekey(node, 1));
 }
 
 void isarraytype(Builder& b, AstTypeTable* node)
@@ -939,6 +951,7 @@ void moduleidentifier(Builder& b, AstTypeReference* node, const std::optional<As
     pushbinding(b, local);
     b.set(kSlot_Identifier_binding);
     setbool(b, kSlot_Identifier_builtin, false);
+    b.remember(sidekey(node, 1));
 }
 
 /*
@@ -1018,6 +1031,7 @@ static void pushfieldpattern(Builder& b, const AstDestructureField& field)
     setfield(b, kSlot_DestructuringPattern_key, static_cast<AstNode*>(field.keyExpr));
     pushpatternfromtarget(b, &field.target);
     b.set(kSlot_DestructuringPattern_pattern);
+    b.remember(key);
 }
 
 static void fillfieldpatterns(Builder& b, const void* data, size_t)
@@ -1084,6 +1098,7 @@ static void pushalternativepattern(Builder& b, const AstPatternAlternative& alte
     b.begin(kClass_Pattern, &alternative, alternative.location, &alternative, kSource_Pattern_AstPatternAlternative);
     setbool(b, kSlot_Pattern_rest, false);
     setalternative(b, alternative);
+    b.remember(&alternative);
 }
 
 static void fillalternatives(Builder& b, const void* data, size_t count)
@@ -1155,6 +1170,7 @@ static void pushpatternfromtarget(Builder& b, const AstDestructurePattern* targe
         setalternatives(b, key, target->test->alternatives, target->test->implements);
     else if (target->location)
         setparts(b, target);
+    b.remember(key);
 }
 
 void ispattern(Builder& b, AstExprMatchPattern* node, AstLocal*, const AstArray<AstPatternAlternative>& alternatives)
@@ -1168,6 +1184,7 @@ void ispattern(Builder& b, AstExprMatchPattern* node, AstLocal*, const AstArray<
     b.begin(kClass_Pattern, key, location);
     setbool(b, kSlot_Pattern_rest, false);
     setalternatives(b, key, alternatives, node->implements);
+    b.remember(key);
 }
 
 void implementedtraits(Builder& b, AstExprMatchPattern*, const AstArray<AstPatternAlternative>& alternatives)
@@ -1191,6 +1208,7 @@ static void triedpattern(Builder& b, AstMatchArm* arm)
     pushbinding(b, local);
     b.set(kSlot_Pattern_binding);
     setparts(b, fields);
+    b.remember(key);
 }
 
 void armpattern(Builder& b, AstMatchArm* arm, AstLocal* binding)
@@ -1222,6 +1240,7 @@ void armpattern(Builder& b, AstMatchArm* arm, AstLocal* binding)
     b.set(kSlot_Pattern_binding);
     if (test)
         setalternatives(b, key, test->alternatives, test->implements);
+    b.remember(key);
 }
 
 void armconditions(Builder& b, AstMatchArm* arm, AstExpr* condition, const AstArray<AstIfClause>& clauses)
@@ -1288,6 +1307,7 @@ static void pushforclause(Builder& b, AstStat* loop)
         loopconditions(b, in->whenGuard);
     }
     b.set(kSlot_ForClause_conditions);
+    b.remember(loop);
 }
 
 static void fillclauses(Builder& b, const void* data, size_t count)
@@ -1616,6 +1636,7 @@ static void pushplacement(Builder& b, const void* member, const MemberParts& par
     setstring(b, kSlot_Placement_spelling, placementspelling(parts));
     pushplacementwords(b, parts);
     b.set(kSlot_Placement_words);
+    b.remember(key);
 }
 
 // Sets the fields every member has, at the slots of `Class`'s fields that share their names
@@ -1670,6 +1691,7 @@ static void pushproperty(Builder& b, const AstClassMember* member, const AstClas
         setstring(b, kSlot_ExpectedField_implementer, implementer(property.expectTarget));
         setfield(b, kSlot_ExpectedField_annotation, static_cast<AstNode*>(property.ty));
         setbool(b, kSlot_ExpectedField_isconst, property.isConst);
+        b.remember(member);
         return;
     }
 
@@ -1683,6 +1705,7 @@ static void pushproperty(Builder& b, const AstClassMember* member, const AstClas
     setbool(b, kSlot_Field_isfinal, property.finalLocation.has_value());
     b.list(property.attributes, kClass_Attribute, true);
     b.set(kSlot_Field_attributes);
+    b.remember(member);
 }
 
 // The receiver a member function takes: none, `self` or `Self`
@@ -1754,6 +1777,7 @@ static void pushexpectedmethod(Builder& b, const AstClassMember* member, const A
         setfield(b, kSlot_ExpectedSelfMethod_self, static_cast<const AstLocal*>(method.function->args.data[0]));
         break;
     }
+    b.remember(member);
 }
 
 static void pushmethod(Builder& b, const AstClassMember* member, const AstClassMethod& method)
@@ -1797,6 +1821,7 @@ static void pushmethod(Builder& b, const AstClassMember* member, const AstClassM
         setbool(b, kSlot_SelfMethod_isfinal, method.finalLocation.has_value());
         break;
     }
+    b.remember(member);
 }
 
 #undef LUWU_SIGNATURE_SLOTS
@@ -1897,6 +1922,7 @@ static void pushnested(Builder& b, const AstClassNestedDeclaration* nested)
     setstring(b, kSlot_NestedDeclaration_marker, marker);
     AstNode* node = nested->typeAlias ? static_cast<AstNode*>(nested->typeAlias) : declaration;
     setfield(b, kSlot_NestedDeclaration_declaration, node);
+    b.remember(nested);
 }
 
 // The C++ class keeps the declarations in its body apart from its fields and functions, each in source order

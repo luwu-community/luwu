@@ -772,7 +772,6 @@ void Builder::begin(ClassId id, const void* key, const Location& location, const
     setpvalue(&origin, const_cast<void*>(key), 0);
     setmember(L, object, kOriginSlot, &origin);
 
-    remember(key);
     state->origins[key] = {location, id, subject ? subject : key, source};
     state->checkmemory(L);
 
@@ -891,7 +890,8 @@ void Builder::append()
     lua_pop(L, 1);
 }
 
-// The NodeList class's fill hook: builds the entries its PendingList describes
+// Builds a NodeList's pending entries, as the class's fill hook. The list stays unchanged until every entry is built.
+// A build that runs out of memory can then run again.
 static void fillnodelist(lua_State* L, LuauObject* list)
 {
     TValue* pendingslot = member(list, kListPendingSlot);
@@ -908,23 +908,35 @@ static void fillnodelist(lua_State* L, LuauObject* list)
     // a list removed from the tree before `Document:update` builds from the parse it came from, which it holds
     Builder b(L, -1);
 
-    luaR_dequeinit(L, list, b.classof(pending->element), uint32_t(pending->count));
-    setnilvalue(pendingslot);
-
     TValue listvalue;
     setobjectvalue(L, &listvalue, list);
     pushtvalue(L, &listvalue);
+
+    // `built` collects the entries and gets the list's owner to be their parent
+    LuauObject* built = pushnewobject(L, b.classof(extraclass(kExtraNodeList)));
+    setmember(L, built, kListOwnerSlot, member(list, kListOwnerSlot));
+    luaR_dequeinit(L, built, b.classof(pending->element), uint32_t(pending->count));
     pending->fill(b, pending->data, pending->count);
 
-    LuauStorage* storage = luaR_storage(list);
-    for (uint32_t i = 0; storage && i < storage->count; ++i)
+    LuauStorage* storage = luaR_storage(built);
+    uint32_t count = storage ? storage->count : 0;
+    for (uint32_t i = 0; i < count; ++i)
     {
         TValue entry;
-        luaR_storageread(storage, i, &entry);
+        luaR_storageread(luaR_storage(built), i, &entry);
         b.original(&listvalue, int(i + 1), &entry);
-        storage = luaR_storage(list);
     }
-    lua_pop(L, 2);
+
+    // the last allocation: the list has room for every entry after it
+    luaR_dequeinit(L, list, b.classof(pending->element), uint32_t(pending->count));
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        TValue entry;
+        luaR_storageread(luaR_storage(built), i, &entry);
+        luaR_dequepushback(L, list, &entry);
+    }
+    setnilvalue(pendingslot);
+    lua_pop(L, 3);
 }
 
 // Builds the entries of `object` now when it's a NodeList whose entries aren't built yet
@@ -1075,11 +1087,16 @@ static void pushcomment(Builder& b, size_t index, const TValue* owner)
 {
     lua_State* L = b.L;
     const Comment& comment = b.state->commentlocations[index];
-    if (b.reuse(&comment))
-        return;
-
     TValue ownervalue;
     setobj(L, &ownervalue, owner);
+
+    if (b.reuse(&comment))
+    {
+        // the node that first built this comment may have run out of memory before it was recorded for reuse
+        if (!ttisnil(&ownervalue))
+            setmember(L, objectvalue(L->top - 1), kCommentOwnerSlot, &ownervalue);
+        return;
+    }
 
     LuauObject* object = pushnewobject(L, b.classof(extraclass(kExtraComment)));
     std::string prefixstorage;

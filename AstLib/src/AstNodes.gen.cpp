@@ -1083,6 +1083,7 @@ void build_CompareChain_AstExprCompareChain(Builder& b, AstExprCompareChain* nod
     b.set(kFirstFieldSlot + 0);
     compareops(b, node->ops);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_Block_AstStatBlock(Builder& b, AstStatBlock* node, const void* key)
@@ -1090,6 +1091,7 @@ void build_Block_AstStatBlock(Builder& b, AstStatBlock* node, const void* key)
     b.begin(kClass_Block, key, node->location, node, kSource_Block_AstStatBlock);
     statements(b, node->body);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_Binding_AstLocal(Builder& b, AstLocal* node, const void* key)
@@ -1107,6 +1109,7 @@ void build_Binding_AstLocal(Builder& b, AstLocal* node, const void* key)
     b.set(kFirstFieldSlot + 4);
     pushValue(b, node->shadow);
     b.set(kFirstFieldSlot + 5);
+    b.remember(key);
 }
 
 void build_Identifier_AstExprLocal(Builder& b, AstExprLocal* node, const void* key)
@@ -1118,6 +1121,7 @@ void build_Identifier_AstExprLocal(Builder& b, AstExprLocal* node, const void* k
     b.set(kFirstFieldSlot + 1);
     lua_pushboolean(b.L, false);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_Identifier_AstExprGlobal(Builder& b, AstExprGlobal* node, const void* key)
@@ -1127,6 +1131,7 @@ void build_Identifier_AstExprGlobal(Builder& b, AstExprGlobal* node, const void*
     b.set(kFirstFieldSlot + 0);
     builtinglobal(b, node);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_Identifier_AstExprSelfClass(Builder& b, AstExprSelfClass* node, const void* key)
@@ -1136,6 +1141,7 @@ void build_Identifier_AstExprSelfClass(Builder& b, AstExprSelfClass* node, const
     b.set(kFirstFieldSlot + 0);
     lua_pushboolean(b.L, false);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_Attribute_AstAttr(Builder& b, AstAttr* node, const void* key)
@@ -1145,6 +1151,7 @@ void build_Attribute_AstAttr(Builder& b, AstAttr* node, const void* key)
     b.set(kFirstFieldSlot + 0);
     b.list(node->args, kTrait_Expr, true);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_Local_AstStatLocal(Builder& b, AstStatLocal* node, const void* key)
@@ -1162,6 +1169,7 @@ void build_Local_AstStatLocal(Builder& b, AstStatLocal* node, const void* key)
     b.set(kFirstFieldSlot + 4);
     b.list(node->attributes, kClass_Attribute, true);
     b.set(kFirstFieldSlot + 5);
+    b.remember(key);
 }
 
 void build_Assignment_AstStatAssign(Builder& b, AstStatAssign* node, const void* key)
@@ -1173,6 +1181,7 @@ void build_Assignment_AstStatAssign(Builder& b, AstStatAssign* node, const void*
     b.set(kFirstFieldSlot + 1);
     b.list(node->attributes, kClass_Attribute, true);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_CompoundAssignment_AstStatCompoundAssign(Builder& b, AstStatCompoundAssign* node, const void* key)
@@ -1184,6 +1193,7 @@ void build_CompoundAssignment_AstStatCompoundAssign(Builder& b, AstStatCompoundA
     b.set(kFirstFieldSlot + 1);
     pushValue(b, node->value);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_LocalFunction_AstStatLocalFunction(Builder& b, AstStatLocalFunction* node, const void* key)
@@ -1195,6 +1205,7 @@ void build_LocalFunction_AstStatLocalFunction(Builder& b, AstStatLocalFunction* 
     b.set(kFirstFieldSlot + 1);
     pushValue(b, node->isConst);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_FunctionAssignment_AstStatFunction(Builder& b, AstStatFunction* node, const void* key)
@@ -1204,6 +1215,7 @@ void build_FunctionAssignment_AstStatFunction(Builder& b, AstStatFunction* node,
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->func);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_TypeAlias_AstStatTypeAlias(Builder& b, AstStatTypeAlias* node, const void* key)
@@ -1221,6 +1233,7 @@ void build_TypeAlias_AstStatTypeAlias(Builder& b, AstStatTypeAlias* node, const 
     b.set(kFirstFieldSlot + 4);
     b.list(node->qualifiers, kClass_TypeQualifier, true);
     b.set(kFirstFieldSlot + 5);
+    b.remember(key);
 }
 
 void build_TypeDestructure_AstStatTypeAlias(Builder& b, AstStatTypeAlias* node, const void* key)
@@ -1232,6 +1245,7 @@ void build_TypeDestructure_AstStatTypeAlias(Builder& b, AstStatTypeAlias* node, 
     b.set(kFirstFieldSlot + 1);
     pushValue(b, node->exported);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_TypeFunction_AstStatTypeFunction(Builder& b, AstStatTypeFunction* node, const void* key)
@@ -1243,6 +1257,7 @@ void build_TypeFunction_AstStatTypeFunction(Builder& b, AstStatTypeFunction* nod
     b.set(kFirstFieldSlot + 1);
     pushValue(b, node->exported);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_Function_AstExprFunction(Builder& b, AstExprFunction* node, const void* key)
@@ -1264,6 +1279,7 @@ void build_Function_AstExprFunction(Builder& b, AstExprFunction* node, const voi
     b.set(kFirstFieldSlot + 6);
     pushValue(b, node->body);
     b.set(kFirstFieldSlot + 7);
+    b.remember(key);
 }
 
 void build_Generic_AstGenericType(Builder& b, AstGenericType* node, const void* key)
@@ -1275,6 +1291,7 @@ void build_Generic_AstGenericType(Builder& b, AstGenericType* node, const void* 
     b.set(kFirstFieldSlot + 1);
     lua_pushboolean(b.L, false);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_Generic_AstGenericTypePack(Builder& b, AstGenericTypePack* node, const void* key)
@@ -1286,6 +1303,7 @@ void build_Generic_AstGenericTypePack(Builder& b, AstGenericTypePack* node, cons
     b.set(kFirstFieldSlot + 1);
     pushValue(b, true);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_Call_AstExprCall(Builder& b, AstExprCall* node, const void* key)
@@ -1297,6 +1315,7 @@ void build_Call_AstExprCall(Builder& b, AstExprCall* node, const void* key)
     b.set(kFirstFieldSlot + 1);
     b.list(node->typeArguments, kTrait_Node, true);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_MethodCall_AstExprCall(Builder& b, AstExprCall* node, const void* key)
@@ -1310,6 +1329,7 @@ void build_MethodCall_AstExprCall(Builder& b, AstExprCall* node, const void* key
     b.set(kFirstFieldSlot + 2);
     b.list(node->typeArguments, kTrait_Node, true);
     b.set(kFirstFieldSlot + 3);
+    b.remember(key);
 }
 
 void build_Property_AstExprIndexName(Builder& b, AstExprIndexName* node, const void* key)
@@ -1323,6 +1343,7 @@ void build_Property_AstExprIndexName(Builder& b, AstExprIndexName* node, const v
     b.set(kFirstFieldSlot + 2);
     builtinproperty(b, node);
     b.set(kFirstFieldSlot + 3);
+    b.remember(key);
 }
 
 void build_Index_AstExprIndexExpr(Builder& b, AstExprIndexExpr* node, const void* key)
@@ -1332,6 +1353,7 @@ void build_Index_AstExprIndexExpr(Builder& b, AstExprIndexExpr* node, const void
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->index);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_Instantiate_AstExprInstantiate(Builder& b, AstExprInstantiate* node, const void* key)
@@ -1341,6 +1363,7 @@ void build_Instantiate_AstExprInstantiate(Builder& b, AstExprInstantiate* node, 
     b.set(kFirstFieldSlot + 0);
     b.list(node->typeArguments, kTrait_Node, false);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_Binary_AstExprBinary(Builder& b, AstExprBinary* node, const void* key)
@@ -1352,6 +1375,7 @@ void build_Binary_AstExprBinary(Builder& b, AstExprBinary* node, const void* key
     b.set(kFirstFieldSlot + 1);
     pushValue(b, node->right);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_Unary_AstExprUnary(Builder& b, AstExprUnary* node, const void* key)
@@ -1361,6 +1385,7 @@ void build_Unary_AstExprUnary(Builder& b, AstExprUnary* node, const void* key)
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->expr);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_Group_AstExprGroup(Builder& b, AstExprGroup* node, const void* key)
@@ -1368,6 +1393,7 @@ void build_Group_AstExprGroup(Builder& b, AstExprGroup* node, const void* key)
     b.begin(kClass_Group, key, node->location, node, kSource_Group_AstExprGroup);
     pushValue(b, node->expr);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_Cast_AstExprTypeAssertion(Builder& b, AstExprTypeAssertion* node, const void* key)
@@ -1377,6 +1403,7 @@ void build_Cast_AstExprTypeAssertion(Builder& b, AstExprTypeAssertion* node, con
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->annotation);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_IfStat_AstStatIf(Builder& b, AstStatIf* node, const void* key)
@@ -1390,6 +1417,7 @@ void build_IfStat_AstStatIf(Builder& b, AstStatIf* node, const void* key)
     b.set(kFirstFieldSlot + 2);
     elsebody(b, node, node->elsebody);
     b.set(kFirstFieldSlot + 3);
+    b.remember(key);
 }
 
 void build_Guard_AstStatIf(Builder& b, AstStatIf* node, const void* key)
@@ -1399,6 +1427,7 @@ void build_Guard_AstStatIf(Builder& b, AstStatIf* node, const void* key)
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->thenbody->body.data[0]);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_IfExpr_AstExprIfElse(Builder& b, AstExprIfElse* node, const void* key)
@@ -1412,6 +1441,7 @@ void build_IfExpr_AstExprIfElse(Builder& b, AstExprIfElse* node, const void* key
     b.set(kFirstFieldSlot + 2);
     elsevalue(b, node, node->falseExpr);
     b.set(kFirstFieldSlot + 3);
+    b.remember(key);
 }
 
 void build_WhileStat_AstStatWhile(Builder& b, AstStatWhile* node, const void* key)
@@ -1421,6 +1451,7 @@ void build_WhileStat_AstStatWhile(Builder& b, AstStatWhile* node, const void* ke
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->body);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_RepeatStat_AstStatRepeat(Builder& b, AstStatRepeat* node, const void* key)
@@ -1430,6 +1461,7 @@ void build_RepeatStat_AstStatRepeat(Builder& b, AstStatRepeat* node, const void*
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->condition);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_ForStat_AstStatFor(Builder& b, AstStatFor* node, const void* key)
@@ -1441,6 +1473,7 @@ void build_ForStat_AstStatFor(Builder& b, AstStatFor* node, const void* key)
     b.set(kFirstFieldSlot + 1);
     loopbody(b, node->body, node->whenGuard);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_ForStat_AstStatForIn(Builder& b, AstStatForIn* node, const void* key)
@@ -1452,6 +1485,7 @@ void build_ForStat_AstStatForIn(Builder& b, AstStatForIn* node, const void* key)
     b.set(kFirstFieldSlot + 1);
     loopbody(b, node->body, node->whenGuard);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_Return_AstStatReturn(Builder& b, AstStatReturn* node, const void* key)
@@ -1459,16 +1493,19 @@ void build_Return_AstStatReturn(Builder& b, AstStatReturn* node, const void* key
     b.begin(kClass_Return, key, node->location, node, kSource_Return_AstStatReturn);
     b.list(node->list, kTrait_Expr, false);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_Break_AstStatBreak(Builder& b, AstStatBreak* node, const void* key)
 {
     b.begin(kClass_Break, key, node->location, node, kSource_Break_AstStatBreak);
+    b.remember(key);
 }
 
 void build_Continue_AstStatContinue(Builder& b, AstStatContinue* node, const void* key)
 {
     b.begin(kClass_Continue, key, node->location, node, kSource_Continue_AstStatContinue);
+    b.remember(key);
 }
 
 void build_ExprStat_AstStatExpr(Builder& b, AstStatExpr* node, const void* key)
@@ -1476,6 +1513,7 @@ void build_ExprStat_AstStatExpr(Builder& b, AstStatExpr* node, const void* key)
     b.begin(kClass_ExprStat, key, node->location, node, kSource_ExprStat_AstStatExpr);
     pushValue(b, node->expr);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_Table_AstExprTable(Builder& b, AstExprTable* node, const void* key)
@@ -1483,6 +1521,7 @@ void build_Table_AstExprTable(Builder& b, AstExprTable* node, const void* key)
     b.begin(kClass_Table, key, node->location, node, kSource_Table_AstExprTable);
     b.list(node->items, kTrait_TableEntry, false);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_TableItem_AstExprTable_Item(Builder& b, AstExprTable::Item* node, const void* key)
@@ -1492,6 +1531,7 @@ void build_TableItem_AstExprTable_Item(Builder& b, AstExprTable::Item* node, con
     b.set(kFirstFieldSlot + 0);
     b.list(node->attributes, kClass_Attribute, true);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_TableProperty_AstExprTable_Item(Builder& b, AstExprTable::Item* node, const void* key)
@@ -1505,6 +1545,7 @@ void build_TableProperty_AstExprTable_Item(Builder& b, AstExprTable::Item* node,
     b.set(kFirstFieldSlot + 2);
     b.list(node->attributes, kClass_Attribute, true);
     b.set(kFirstFieldSlot + 3);
+    b.remember(key);
 }
 
 void build_String_AstExprConstantString(Builder& b, AstExprConstantString* node, const void* key)
@@ -1514,6 +1555,7 @@ void build_String_AstExprConstantString(Builder& b, AstExprConstantString* node,
     b.set(kFirstFieldSlot + 0);
     quotestyle(b, node, node->quoteStyle);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_InterpString_AstExprInterpString(Builder& b, AstExprInterpString* node, const void* key)
@@ -1523,6 +1565,7 @@ void build_InterpString_AstExprInterpString(Builder& b, AstExprInterpString* nod
     b.set(kFirstFieldSlot + 0);
     b.list(node->expressions, kTrait_Expr, false);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_Number_AstExprConstantNumber(Builder& b, AstExprConstantNumber* node, const void* key)
@@ -1530,6 +1573,7 @@ void build_Number_AstExprConstantNumber(Builder& b, AstExprConstantNumber* node,
     b.begin(kClass_Number, key, node->location, node, kSource_Number_AstExprConstantNumber);
     pushValue(b, node->value);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_Integer_AstExprConstantInteger(Builder& b, AstExprConstantInteger* node, const void* key)
@@ -1543,6 +1587,7 @@ void build_Integer_AstExprConstantInteger(Builder& b, AstExprConstantInteger* no
     b.set(kFirstFieldSlot + 2);
     integermode(b, node->mode);
     b.set(kFirstFieldSlot + 3);
+    b.remember(key);
 }
 
 void build_Boolean_AstExprConstantBool(Builder& b, AstExprConstantBool* node, const void* key)
@@ -1550,16 +1595,19 @@ void build_Boolean_AstExprConstantBool(Builder& b, AstExprConstantBool* node, co
     b.begin(kClass_Boolean, key, node->location, node, kSource_Boolean_AstExprConstantBool);
     pushValue(b, node->value);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_Nil_AstExprConstantNil(Builder& b, AstExprConstantNil* node, const void* key)
 {
     b.begin(kClass_Nil, key, node->location, node, kSource_Nil_AstExprConstantNil);
+    b.remember(key);
 }
 
 void build_Varargs_AstExprVarargs(Builder& b, AstExprVarargs* node, const void* key)
 {
     b.begin(kClass_Varargs, key, node->location, node, kSource_Varargs_AstExprVarargs);
+    b.remember(key);
 }
 
 void build_ErrorStat_AstStatError(Builder& b, AstStatError* node, const void* key)
@@ -1567,6 +1615,7 @@ void build_ErrorStat_AstStatError(Builder& b, AstStatError* node, const void* ke
     b.begin(kClass_ErrorStat, key, node->location, node, kSource_ErrorStat_AstStatError);
     errorparts(b, node, node->expressions, node->statements);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_ErrorExpr_AstExprError(Builder& b, AstExprError* node, const void* key)
@@ -1574,6 +1623,7 @@ void build_ErrorExpr_AstExprError(Builder& b, AstExprError* node, const void* ke
     b.begin(kClass_ErrorExpr, key, node->location, node, kSource_ErrorExpr_AstExprError);
     b.list(node->expressions, kTrait_Expr, false);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_ErrorType_AstTypeError(Builder& b, AstTypeError* node, const void* key)
@@ -1583,6 +1633,7 @@ void build_ErrorType_AstTypeError(Builder& b, AstTypeError* node, const void* ke
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->isMissing);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_DeclareGlobal_AstStatDeclareGlobal(Builder& b, AstStatDeclareGlobal* node, const void* key)
@@ -1592,6 +1643,7 @@ void build_DeclareGlobal_AstStatDeclareGlobal(Builder& b, AstStatDeclareGlobal* 
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->type);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_DeclareFunction_AstStatDeclareFunction(Builder& b, AstStatDeclareFunction* node, const void* key)
@@ -1601,6 +1653,7 @@ void build_DeclareFunction_AstStatDeclareFunction(Builder& b, AstStatDeclareFunc
     b.set(kFirstFieldSlot + 0);
     declaredsignature(b, node, node->attributes, node->generics, node->genericPacks, node->params, node->paramNames, node->vararg, node->retTypes, node->errorHint);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_DeclareExternType_AstStatDeclareExternType(Builder& b, AstStatDeclareExternType* node, const void* key)
@@ -1618,6 +1671,7 @@ void build_DeclareExternType_AstStatDeclareExternType(Builder& b, AstStatDeclare
     b.set(kFirstFieldSlot + 4);
     pushValue(b, node->exportLocation.has_value());
     b.set(kFirstFieldSlot + 5);
+    b.remember(key);
 }
 
 void build_TypeReference_AstTypeReference(Builder& b, AstTypeReference* node, const void* key)
@@ -1631,6 +1685,7 @@ void build_TypeReference_AstTypeReference(Builder& b, AstTypeReference* node, co
     b.set(kFirstFieldSlot + 2);
     b.list(node->qualifiers, kClass_TypeQualifier, true);
     b.set(kFirstFieldSlot + 3);
+    b.remember(key);
 }
 
 void build_TypeQualifier_AstTypeReferenceQualifier(Builder& b, AstTypeReferenceQualifier* node, const void* key)
@@ -1640,6 +1695,7 @@ void build_TypeQualifier_AstTypeReferenceQualifier(Builder& b, AstTypeReferenceQ
     b.set(kFirstFieldSlot + 0);
     b.list(node->parameters, kTrait_Node, true);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_TypeQualifier_AstQualifierName(Builder& b, AstQualifierName* node, const void* key)
@@ -1647,6 +1703,7 @@ void build_TypeQualifier_AstQualifierName(Builder& b, AstQualifierName* node, co
     b.begin(kClass_TypeQualifier, key, node->location, node, kSource_TypeQualifier_AstQualifierName);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_TableType_AstTypeTable(Builder& b, AstTypeTable* node, const void* key)
@@ -1660,6 +1717,7 @@ void build_TableType_AstTypeTable(Builder& b, AstTypeTable* node, const void* ke
     b.set(kFirstFieldSlot + 2);
     b.list(node->declarations, kClass_TypeAlias, true);
     b.set(kFirstFieldSlot + 3);
+    b.remember(key);
 }
 
 void build_TypeProperty_AstTableProp(Builder& b, AstTableProp* node, const void* key)
@@ -1675,6 +1733,7 @@ void build_TypeProperty_AstTableProp(Builder& b, AstTableProp* node, const void*
     b.set(kFirstFieldSlot + 3);
     b.list(node->attributes, kClass_Attribute, true);
     b.set(kFirstFieldSlot + 4);
+    b.remember(key);
 }
 
 void build_TypeProperty_AstDeclaredExternTypeProperty(Builder& b, AstDeclaredExternTypeProperty* node, const void* key)
@@ -1688,6 +1747,7 @@ void build_TypeProperty_AstDeclaredExternTypeProperty(Builder& b, AstDeclaredExt
     b.set(kFirstFieldSlot + 2);
     pushValue(b, node->isMethod);
     b.set(kFirstFieldSlot + 3);
+    b.remember(key);
 }
 
 void build_TypeIndexer_AstTableIndexer(Builder& b, AstTableIndexer* node, const void* key)
@@ -1701,6 +1761,7 @@ void build_TypeIndexer_AstTableIndexer(Builder& b, AstTableIndexer* node, const 
     b.set(kFirstFieldSlot + 2);
     b.list(node->attributes, kClass_Attribute, true);
     b.set(kFirstFieldSlot + 3);
+    b.remember(key);
 }
 
 void build_FunctionType_AstTypeFunction(Builder& b, AstTypeFunction* node, const void* key)
@@ -1718,6 +1779,7 @@ void build_FunctionType_AstTypeFunction(Builder& b, AstTypeFunction* node, const
     b.set(kFirstFieldSlot + 4);
     b.list(node->attributes, kClass_Attribute, true);
     b.set(kFirstFieldSlot + 5);
+    b.remember(key);
 }
 
 void build_UnionType_AstTypeUnion(Builder& b, AstTypeUnion* node, const void* key)
@@ -1727,6 +1789,7 @@ void build_UnionType_AstTypeUnion(Builder& b, AstTypeUnion* node, const void* ke
     b.set(kFirstFieldSlot + 0);
     pushValue(b, hasoptional(node->types));
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_OptionalType_AstTypeUnion(Builder& b, AstTypeUnion* node, const void* key)
@@ -1734,6 +1797,7 @@ void build_OptionalType_AstTypeUnion(Builder& b, AstTypeUnion* node, const void*
     b.begin(kClass_OptionalType, key, node->location, node, kSource_OptionalType_AstTypeUnion);
     pushValue(b, node->types.data[0]);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_IntersectionType_AstTypeIntersection(Builder& b, AstTypeIntersection* node, const void* key)
@@ -1741,6 +1805,7 @@ void build_IntersectionType_AstTypeIntersection(Builder& b, AstTypeIntersection*
     b.begin(kClass_IntersectionType, key, node->location, node, kSource_IntersectionType_AstTypeIntersection);
     b.list(node->types, kTrait_Type, false);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_NegationType_AstTypeNegation(Builder& b, AstTypeNegation* node, const void* key)
@@ -1748,6 +1813,7 @@ void build_NegationType_AstTypeNegation(Builder& b, AstTypeNegation* node, const
     b.begin(kClass_NegationType, key, node->location, node, kSource_NegationType_AstTypeNegation);
     pushValue(b, node->inner);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_TypeofType_AstTypeTypeof(Builder& b, AstTypeTypeof* node, const void* key)
@@ -1755,6 +1821,7 @@ void build_TypeofType_AstTypeTypeof(Builder& b, AstTypeTypeof* node, const void*
     b.begin(kClass_TypeofType, key, node->location, node, kSource_TypeofType_AstTypeTypeof);
     pushValue(b, node->expr);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_SingletonType_AstTypeSingletonString(Builder& b, AstTypeSingletonString* node, const void* key)
@@ -1762,6 +1829,7 @@ void build_SingletonType_AstTypeSingletonString(Builder& b, AstTypeSingletonStri
     b.begin(kClass_SingletonType, key, node->location, node, kSource_SingletonType_AstTypeSingletonString);
     pushValue(b, node->value);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_SingletonType_AstTypeSingletonBool(Builder& b, AstTypeSingletonBool* node, const void* key)
@@ -1769,6 +1837,7 @@ void build_SingletonType_AstTypeSingletonBool(Builder& b, AstTypeSingletonBool* 
     b.begin(kClass_SingletonType, key, node->location, node, kSource_SingletonType_AstTypeSingletonBool);
     pushValue(b, node->value);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_GroupType_AstTypeGroup(Builder& b, AstTypeGroup* node, const void* key)
@@ -1776,6 +1845,7 @@ void build_GroupType_AstTypeGroup(Builder& b, AstTypeGroup* node, const void* ke
     b.begin(kClass_GroupType, key, node->location, node, kSource_GroupType_AstTypeGroup);
     pushValue(b, node->type);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_TypeList_AstTypePackExplicit(Builder& b, AstTypePackExplicit* node, const void* key)
@@ -1785,6 +1855,7 @@ void build_TypeList_AstTypePackExplicit(Builder& b, AstTypePackExplicit* node, c
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->typeList.tailType);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_VariadicType_AstTypePackVariadic(Builder& b, AstTypePackVariadic* node, const void* key)
@@ -1792,6 +1863,7 @@ void build_VariadicType_AstTypePackVariadic(Builder& b, AstTypePackVariadic* nod
     b.begin(kClass_VariadicType, key, node->location, node, kSource_VariadicType_AstTypePackVariadic);
     pushValue(b, node->variadicType);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_GenericPack_AstTypePackGeneric(Builder& b, AstTypePackGeneric* node, const void* key)
@@ -1799,6 +1871,7 @@ void build_GenericPack_AstTypePackGeneric(Builder& b, AstTypePackGeneric* node, 
     b.begin(kClass_GenericPack, key, node->location, node, kSource_GenericPack_AstTypePackGeneric);
     pushValue(b, node->genericName);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_Destructure_AstDestructurePattern(Builder& b, AstDestructurePattern* node, const void* key)
@@ -1810,6 +1883,7 @@ void build_Destructure_AstDestructurePattern(Builder& b, AstDestructurePattern* 
     b.set(kFirstFieldSlot + 1);
     b.list(node->fields, kClass_DestructureEntry, false);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_DestructureEntry_AstDestructureField(Builder& b, AstDestructureField* node, const void* key)
@@ -1823,6 +1897,7 @@ void build_DestructureEntry_AstDestructureField(Builder& b, AstDestructureField*
     b.set(kFirstFieldSlot + 2);
     destructuretarget(b, &node->target);
     b.set(kFirstFieldSlot + 3);
+    b.remember(key);
 }
 
 void build_DoExpr_AstExprDo(Builder& b, AstExprDo* node, const void* key)
@@ -1830,6 +1905,7 @@ void build_DoExpr_AstExprDo(Builder& b, AstExprDo* node, const void* key)
     b.begin(kClass_DoExpr, key, Location(node->location, node->body->location), node, kSource_DoExpr_AstExprDo);
     pushValue(b, node->body);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_Give_AstStatGive(Builder& b, AstStatGive* node, const void* key)
@@ -1841,6 +1917,7 @@ void build_Give_AstStatGive(Builder& b, AstStatGive* node, const void* key)
     b.set(kFirstFieldSlot + 1);
     giveop(b, node->item);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_MatchStat_AstStatMatch(Builder& b, AstStatMatch* node, const void* key)
@@ -1852,6 +1929,7 @@ void build_MatchStat_AstStatMatch(Builder& b, AstStatMatch* node, const void* ke
     b.set(kFirstFieldSlot + 1);
     pushValue(b, node->subject.tried != nullptr);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_MatchExpr_AstExprMatch(Builder& b, AstExprMatch* node, const void* key)
@@ -1865,6 +1943,7 @@ void build_MatchExpr_AstExprMatch(Builder& b, AstExprMatch* node, const void* ke
     b.set(kFirstFieldSlot + 2);
     pushValue(b, node->subject.tried != nullptr);
     b.set(kFirstFieldSlot + 3);
+    b.remember(key);
 }
 
 void build_MatchStatArm_AstMatchArm(Builder& b, AstMatchArm* node, const void* key)
@@ -1878,6 +1957,7 @@ void build_MatchStatArm_AstMatchArm(Builder& b, AstMatchArm* node, const void* k
     b.set(kFirstFieldSlot + 2);
     pushValue(b, node->body);
     b.set(kFirstFieldSlot + 3);
+    b.remember(key);
 }
 
 void build_MatchExprArm_AstMatchArm(Builder& b, AstMatchArm* node, const void* key)
@@ -1891,6 +1971,7 @@ void build_MatchExprArm_AstMatchArm(Builder& b, AstMatchArm* node, const void* k
     b.set(kFirstFieldSlot + 2);
     pushValue(b, node->value);
     b.set(kFirstFieldSlot + 3);
+    b.remember(key);
 }
 
 void build_Is_AstExprMatchPattern(Builder& b, AstExprMatchPattern* node, const void* key)
@@ -1902,6 +1983,7 @@ void build_Is_AstExprMatchPattern(Builder& b, AstExprMatchPattern* node, const v
     b.set(kFirstFieldSlot + 1);
     pushValue(b, node->negated);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_Implements_AstExprMatchPattern(Builder& b, AstExprMatchPattern* node, const void* key)
@@ -1913,6 +1995,7 @@ void build_Implements_AstExprMatchPattern(Builder& b, AstExprMatchPattern* node,
     b.set(kFirstFieldSlot + 1);
     pushValue(b, node->negated);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_Comprehension_AstExprTableComprehension(Builder& b, AstExprTableComprehension* node, const void* key)
@@ -1922,6 +2005,7 @@ void build_Comprehension_AstExprTableComprehension(Builder& b, AstExprTableCompr
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->item);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_ComprehensionItem_AstStatComprehensionItem(Builder& b, AstStatComprehensionItem* node, const void* key)
@@ -1933,6 +2017,7 @@ void build_ComprehensionItem_AstStatComprehensionItem(Builder& b, AstStatCompreh
     b.set(kFirstFieldSlot + 1);
     pushValue(b, node->accumulate);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_OkTest_AstExprOkTest(Builder& b, AstExprOkTest* node, const void* key)
@@ -1942,6 +2027,7 @@ void build_OkTest_AstExprOkTest(Builder& b, AstExprOkTest* node, const void* key
     b.set(kFirstFieldSlot + 0);
     lua_pushboolean(b.L, false);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_OkTest_AstExprOkStep(Builder& b, AstExprOkStep* node, const void* key)
@@ -1951,6 +2037,7 @@ void build_OkTest_AstExprOkStep(Builder& b, AstExprOkStep* node, const void* key
     b.set(kFirstFieldSlot + 0);
     pushValue(b, true);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_OkCoalesce_AstExprOkCoalesce(Builder& b, AstExprOkCoalesce* node, const void* key)
@@ -1960,6 +2047,7 @@ void build_OkCoalesce_AstExprOkCoalesce(Builder& b, AstExprOkCoalesce* node, con
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->right);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_OkAssignment_AstStatOkAssign(Builder& b, AstStatOkAssign* node, const void* key)
@@ -1969,6 +2057,7 @@ void build_OkAssignment_AstStatOkAssign(Builder& b, AstStatOkAssign* node, const
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->value);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_Push_AstStatPush(Builder& b, AstStatPush* node, const void* key)
@@ -1978,6 +2067,7 @@ void build_Push_AstStatPush(Builder& b, AstStatPush* node, const void* key)
     b.set(kFirstFieldSlot + 0);
     b.list(node->values, kTrait_Expr, false);
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_Pop_AstExprPop(Builder& b, AstExprPop* node, const void* key)
@@ -1985,6 +2075,7 @@ void build_Pop_AstExprPop(Builder& b, AstExprPop* node, const void* key)
     b.begin(kClass_Pop, key, node->location, node, kSource_Pop_AstExprPop);
     pushValue(b, node->expr);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 void build_Class_AstStatClass(Builder& b, AstStatClass* node, const void* key)
@@ -2010,6 +2101,7 @@ void build_Class_AstStatClass(Builder& b, AstStatClass* node, const void* key)
     b.set(kFirstFieldSlot + 8);
     pushValue(b, node->openLocation.has_value());
     b.set(kFirstFieldSlot + 9);
+    b.remember(key);
 }
 
 void build_Trait_AstStatClass(Builder& b, AstStatClass* node, const void* key)
@@ -2031,6 +2123,7 @@ void build_Trait_AstStatClass(Builder& b, AstStatClass* node, const void* key)
     b.set(kFirstFieldSlot + 6);
     traitrefs(b, node->needs);
     b.set(kFirstFieldSlot + 7);
+    b.remember(key);
 }
 
 void build_Enum_AstStatClass(Builder& b, AstStatClass* node, const void* key)
@@ -2052,6 +2145,7 @@ void build_Enum_AstStatClass(Builder& b, AstStatClass* node, const void* key)
     b.set(kFirstFieldSlot + 6);
     traitrefs(b, node->needs);
     b.set(kFirstFieldSlot + 7);
+    b.remember(key);
 }
 
 void build_TagClass_AstStatClass(Builder& b, AstStatClass* node, const void* key)
@@ -2073,6 +2167,7 @@ void build_TagClass_AstStatClass(Builder& b, AstStatClass* node, const void* key
     b.set(kFirstFieldSlot + 6);
     traitrefs(b, node->implements);
     b.set(kFirstFieldSlot + 7);
+    b.remember(key);
 }
 
 void build_Tag_AstStatClass(Builder& b, AstStatClass* node, const void* key)
@@ -2090,6 +2185,7 @@ void build_Tag_AstStatClass(Builder& b, AstStatClass* node, const void* key)
     b.set(kFirstFieldSlot + 4);
     tagtraits(b, node);
     b.set(kFirstFieldSlot + 5);
+    b.remember(key);
 }
 
 void build_TraitRef_AstClassTraitRef(Builder& b, AstClassTraitRef* node, const void* key)
@@ -2101,6 +2197,7 @@ void build_TraitRef_AstClassTraitRef(Builder& b, AstClassTraitRef* node, const v
     b.set(kFirstFieldSlot + 1);
     b.list(node->typeArguments, kTrait_Node, true);
     b.set(kFirstFieldSlot + 2);
+    b.remember(key);
 }
 
 void build_DeclareClass_AstStatDeclareClass(Builder& b, AstStatDeclareClass* node, const void* key)
@@ -2110,6 +2207,7 @@ void build_DeclareClass_AstStatDeclareClass(Builder& b, AstStatDeclareClass* nod
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->declareLocation.has_value());
     b.set(kFirstFieldSlot + 1);
+    b.remember(key);
 }
 
 void build_Try_AstExprTry(Builder& b, AstExprTry* node, const void* key)
@@ -2117,6 +2215,7 @@ void build_Try_AstExprTry(Builder& b, AstExprTry* node, const void* key)
     b.begin(kClass_Try, key, node->location, node, kSource_Try_AstExprTry);
     pushValue(b, node->expr);
     b.set(kFirstFieldSlot + 0);
+    b.remember(key);
 }
 
 static void build_AstExprCompareChain(Builder& b, AstExprCompareChain* node)

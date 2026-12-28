@@ -280,6 +280,8 @@ const function emit_build(
             out:line(`    b.set({slot});`)
         end
     end
+    -- a node is recorded for reuse after its last field is set: running out of memory earlier builds it again
+    out:line("    b.remember(key);")
     out:line("}")
     out:line()
 end

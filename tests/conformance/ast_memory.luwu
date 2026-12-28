@@ -1,7 +1,7 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
--- Luwu ast library: a parse's memory comes from the Lua allocator, so the garbage collector counts it and the host's
--- limit applies. `used()` gives the bytes the host's allocator has handed out, `limit(bytes)` sets the most it gives,
--- and `collect()` runs a full collection.
+-- Luwu ast library: the Lua allocator provides a parse's memory. The garbage collector counts it and the host's limit
+-- applies to it. `used()` gives the bytes the host's allocator has handed out, `limit(bytes)` sets the most it gives,
+-- `collect()` runs a full collection, and `failafter(n)` makes one allocation fail after `n` succeed.
 
 const MEGABYTE = 1024 * 1024
 const statement = "local x = f(1, a.b) -- note\n"
@@ -100,6 +100,68 @@ do
     collect()
     assert(doc:source() == "if a then\n    f(1, 2)\nend\ng(x, y)\nlocal z = 1\n", doc:source())
     assert(args:at(2):location().line == 4)
+end
+
+-- an allocation that fails while nodes or a list are built leaves none of them half built
+do
+    const code = [=[
+-- above
+local x = 1 -- after
+function f(a, b) return a + b * x end
+for i = 1, 10 do print(f(i, "s"), {1, 2, k = 3}) end
+if x then x = 2 elseif not x then x = 3 end
+type T = { a: number }
+]=]
+    const function parse()
+        return ast.parse(code):expect("parses")
+    end
+    const function describe(doc)
+        const parts = { tostring(doc.root), doc:source() }
+        for node in doc:query(ast.Node) do
+            table.insert(parts, `{node:location()} {node:parent() ~= nil} {node:source()}`)
+        end
+        for comment in doc:query(ast.Comment) do
+            table.insert(parts, `{comment.text} {comment.owner ~= nil}`)
+        end
+        -- printing a changed node reads the values the lists started with
+        for
+            literal in doc:query(ast.Literal)
+            when type(literal.value) == "number"
+        do
+            literal.value = 7
+        end
+        table.insert(parts, doc:source())
+        return table.concat(parts, "\n")
+    end
+
+    const expected = describe(parse())
+    for name, work in {
+        query = function(doc)
+            doc
+                :query(ast.Node)
+                :all()
+        end,
+        print = function(doc)
+            tostring(doc.root)
+        end,
+        comments = function(doc)
+            doc
+                :query(ast.Comment)
+                :all()
+        end,
+    } do
+        local failures = 0
+        repeat
+            const doc = parse()
+            failafter(failures)
+            const ok = pcall(work, doc)
+            failafter(-1)
+            const got = describe(doc)
+            assert(got == expected, `{name}, allocation {failures}:\n{got}`)
+            failures += 1
+            assert(failures < 3000, name)
+        until ok
+    end
 end
 
 return "OK"

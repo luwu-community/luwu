@@ -7254,9 +7254,15 @@ LuauClass* luaR_newdequeclass(
 
 void luaR_dequeinit(lua_State* L, LuauObject* dq, LuauClass* elementclass, uint32_t size)
 {
+    // allocated before `dq` changes, so running out of memory leaves it without a storage kind, to be filled again
+    LuauStorage* storage = elementclass ? allocstorage(L, dq, luaR_slotshiftfortag(LUA_TOBJECT), size) : NULL;
     initstorage(L, dq, LUAR_STORAGE_RING);
-    if (elementclass)
-        newtypedstorage(L, dq, {LUA_TOBJECT, elementclass, 0}, size);
+    if (storage)
+    {
+        storage->elementtag = LUA_TOBJECT;
+        storage->elementclass = elementclass;
+        setstoragetyped(L, dq, storage);
+    }
 }
 
 void luaR_dequepushback(lua_State* L, LuauObject* dq, const TValue* value)

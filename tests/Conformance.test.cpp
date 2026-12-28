@@ -7853,12 +7853,15 @@ TEST_CASE("AstLibraryMemory")
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuAstLibrary, true},
+        {FFlag::LuwuIfLocal, true},
     };
 
     struct Budget
     {
         size_t used = 0;
         double limit = HUGE_VAL;
+        // allocations that succeed before one fails, or -1 to fail none
+        int countdown = -1;
     };
     static Budget budget;
     budget = Budget();
@@ -7873,6 +7876,8 @@ TEST_CASE("AstLibraryMemory")
             return nullptr;
         }
         if (nsize > osize && double(budget->used + (nsize - osize)) > budget->limit)
+            return nullptr;
+        if (nsize > osize && budget->countdown >= 0 && budget->countdown-- == 0)
             return nullptr;
         void* block = realloc(ptr, nsize);
         if (block)
@@ -7905,6 +7910,16 @@ TEST_CASE("AstLibraryMemory")
                 "limit"
             );
             lua_setglobal(L, "limit");
+            lua_pushcfunction(
+                L,
+                [](lua_State* L) -> int
+                {
+                    budget.countdown = luaL_checkinteger(L, 1);
+                    return 0;
+                },
+                "failafter"
+            );
+            lua_setglobal(L, "failafter");
             lua_pushcfunction(
                 L,
                 [](lua_State* L) -> int
