@@ -3214,6 +3214,29 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "non_conditional_context_in_if_should_not_ref
     CHECK_EQ("Type 'table' does not have key 'foo'", toString(result.errors[0]));
 }
 
+// Luwu: branches that read a property give it a merged definition. That definition has no type after the branches.
+TEST_CASE_FIXTURE(BuiltinsFixture, "refine_a_property_that_earlier_branches_read")
+{
+    CheckResult result = check(R"(
+        local event: unknown, c: boolean = ...
+        if c then
+            if type(event) == "table" and event.kind == "Jump" then
+                print(event.kind)
+            end
+        else
+            if type(event) == "table" and event.kind == "Crouch" then
+                print(event.kind)
+            end
+        end
+        if type(event) == "table" and type(event.kind) == "string" then
+            local kind = event.kind
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("string", toString(requireTypeAtPosition({12, 32})));
+}
+
 TEST_CASE_FIXTURE(Fixture, "type_function_reduction_with_union_type_application" * doctest::timeout(0.5))
 {
     ScopedFastFlag sffs[] = {
@@ -3500,6 +3523,26 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "refine_not_nil_waits_for_blocked_target")
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ("string", toString(requireTypeAtPosition({10, 22})));
     CHECK_EQ("string", toString(requireTypeAtPosition({13, 22})));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "narrowing_a_modules_own_varargs")
+{
+    CheckResult result = check(R"(
+        --!strict
+        local pair, other = ...
+        if pair then
+            print(pair.value)
+        end
+        if type(other) == "string" then
+            local upper = other:upper()
+        end
+        local first = (...)
+        if first ~= nil then
+            print(first.value)
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
 }
 
 TEST_SUITE_END();
