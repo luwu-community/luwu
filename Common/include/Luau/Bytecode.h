@@ -695,9 +695,9 @@ enum LuauWrapResultForm
     // Whether an arm whose pattern doesn't test the error takes it, as a boolean: only a failure. An error that implements
     // `Error.Uncatchable` never is one. An `Ok` gives `true` because it has no error.
     LBC_WRAPRESULT_TAKEFAILURE = 2,
-    // The same for an arm that tests the error, once the error passed the test: `true` for any error. An error that
-    // implements `Error.Uncatchable` is raised again instead.
-    LBC_WRAPRESULT_TAKEANY = 3,
+    // The same for an arm that tests the error, once the error passed the test. An error that implements
+    // `Error.Uncatchable` is raised again instead.
+    LBC_WRAPRESULT_TAKETESTED = 3,
     // No arm took the result. For an `Err` this lays out the call that raises the error again: `Err.raise` in A and the
     // `Err` in A + 1. For an `Ok` it puts `false` in A.
     LBC_WRAPRESULT_RERAISE = 4,

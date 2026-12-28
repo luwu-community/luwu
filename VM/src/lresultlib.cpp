@@ -533,11 +533,11 @@ void luaR_wrapresult(lua_State* L, StkId ra, int form)
     case LBC_WRAPRESULT_TAKEFAILURE:
         setbvalue(ra, isfailure(L, error));
         break;
-    case LBC_WRAPRESULT_TAKEANY:
+    case LBC_WRAPRESULT_TAKETESTED:
         if (isuncatchable(L, error))
             raiseuncatchable(L, err);
 
-        setbvalue(ra, 1);
+        setbvalue(ra, isfailure(L, error));
         break;
     case LBC_WRAPRESULT_RERAISE:
         writeraise(L, ra, err, isfailure(L, error) ? LUWU_TRYNOTE_FAILURE : LUWU_TRYNOTE_BUG);
