@@ -113,6 +113,7 @@ static void preinit_state(lua_State* L, global_State* g)
     L->userdata = NULL;
     L->statechangecb = NULL;
     L->resumer = NULL;
+    L->finalizers = NULL;
 }
 
 static void close_state(lua_State* L)
@@ -208,7 +209,8 @@ void lua_resetthread(lua_State* L)
     // clear thread stack
     for (int i = 0; i < L->stacksize; i++)
         setnilvalue(L->stack + i);
-    
+    L->finalizers = NULL;
+
     // call per-thread state change hook
     // with LUA_OK to allow for cleanup
     //
