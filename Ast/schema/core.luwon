@@ -1651,7 +1651,7 @@ return {
         AstStat = { "hasSemicolon" },
         AstStatBlock = { "hasEnd" },
         -- the compiler's and type checker's view of names
-        AstLocal = { "location", "functionDepth", "loopDepth", "isCaseBinding", "isComprehensionTable" },
+        AstLocal = { "location", "functionDepth", "loopDepth", "isCaseBinding", "hasPatternKeyword", "isComprehensionTable" },
         AstExprLocal = { "upvalue" },
         -- `sourceName()` picks one of them: a nested declaration's name is its path, and `writtenName` is the source's
         AstExprGlobal = { "name", "writtenName" },
