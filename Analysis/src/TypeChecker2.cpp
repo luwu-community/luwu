@@ -9187,6 +9187,10 @@ bool TypeChecker2::reportImproperUse(AstExpr* subject, TypeId subjectType, Impro
         return true;
     noTypeRootsReported.insert(cause.root);
 
+    // An error on the local's name where it's declared already says what is wrong with it
+    if (cause.origin && *cause.origin == local->local->location)
+        return true;
+
     noTypeUsesReported.insert(local);
     std::string originMessage = cause.origin ? errorMessageAt(*cause.origin) : "";
     reportError(NoTypeUse{use, local->local->name.value, cause.origin, std::move(originMessage), helpifier.enabled}, local->location);

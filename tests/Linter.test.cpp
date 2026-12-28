@@ -3500,7 +3500,7 @@ end
 local function f(x: unknown)
     return match x
         case _ is Cat then 1
-        case _ is string | is number when x ~= 0 then 2
+        case _ is string | number when x ~= 0 then 2
         -- not reported: a placeholder with no pattern after it, and a name that binds
         case _ when x == 3 then 3
         case n is boolean then n
@@ -3519,7 +3519,7 @@ return f, g
     REQUIRE_EQ(warnings.size(), 3);
     CHECK_EQ(warnings[0].text, "This placeholder isn't needed here; you can write 'case is Cat'");
     CHECK_EQ(warnings[0].location, Location(Position(5, 13), Position(5, 14)));
-    CHECK_EQ(warnings[1].text, "This placeholder isn't needed here; you can write 'case is string | is number'");
+    CHECK_EQ(warnings[1].text, "This placeholder isn't needed here; you can write 'case is string | number'");
     CHECK_EQ(warnings[2].text, "This placeholder isn't needed here; you can write 'case is nil'");
     CHECK_EQ(warnings[2].location, Location(Position(14, 13), Position(14, 14)));
 }

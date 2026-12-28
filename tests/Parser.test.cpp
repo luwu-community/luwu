@@ -13527,12 +13527,121 @@ TEST_CASE_FIXTURE(Fixture, "parse_error_with_too_many_pattern_alternatives")
     const char* error = "Exceeded allowed recursion depth; simplify your expression to make the code compile";
     matchParseError("local r = v is " + alternatives(100000, "\"a\""), error);
     matchParseError("local r = v is not " + alternatives(1001, "\"a\""), error);
-    matchParseError("local r = match v\ncase " + alternatives(1001, "is 1") + " then 1\nelse 0", error);
+    matchParseError("local r = match v\ncase is " + alternatives(1001, "1") + " then 1\nelse 0", error);
 
     // the limit applies to each expression separately
     std::string wide = alternatives(900, "\"a\"");
     parse("local r = v is " + wide + "\nlocal s = v is " + wide + "\nlocal t = match v\ncase is " + wide + " then 1\ncase is " + wide +
           " then 2\nelse 0");
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern has one `is`, before its first alternative. A
+// test or a name after `|` is one error, and the pattern keeps every alternative.
+TEST_CASE_FIXTURE(Fixture, "a_test_after_a_pattern_s_pipe_is_one_error")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    const char* takesOneIs = "Remove the 'is' after '|'. A pattern takes one 'is' at most, before its first alternative";
+    const char* takesOneImplements =
+        "Remove the 'implements' after '|'. A pattern takes one 'implements' at most, before its first alternative";
+    struct Case
+    {
+        const char* pattern;
+        const char* message;
+        // the pattern after its quick fix, or null when it has none
+        const char* fixed;
+    };
+
+    for (const Case& c : {
+             Case{"is A | is B", takesOneIs, "is A | B"},
+             Case{"1 | is B", takesOneIs, "1 | B"},
+             Case{"is A | B | is 1", takesOneIs, "is A | B | 1"},
+             Case{"n is A | is B", takesOneIs, "n is A | B"},
+             Case{"implements A | implements B", takesOneImplements, "implements A | B"},
+             Case{"is A | is not B", "'is not' can't follow '|'. Use a separate 'case' or test for it", nullptr},
+             Case{"is not A | is B", "'is' can't follow '|'. Use a separate 'case' or test for it", nullptr},
+             Case{"is A | implements B", "'implements' can't follow '|'. Use a separate 'case' or test for it", nullptr},
+             Case{"is A | n is B", "'n' can't bind after '|'. Write the name before the first alternative, like 'n is A | B'", nullptr},
+             Case{"is A | const n is B", "'n' can't bind after '|'. Write the name before the first alternative, like 'n is A | B'", nullptr},
+             Case{"is A | local n | B", "'n' can't bind after '|'. Write the name before the first alternative, like 'n is A | B'", nullptr},
+             Case{"is A | n is not B", "'n' can't bind after '|'. Write the name before the first alternative, like 'n is A | B'", nullptr},
+             // the name before the `|` is the mistake here
+             Case{"n | is B", "Did you mean 'case is n | ...'? Without 'is', 'n' is a new variable that matches any value", "is n | is B"},
+         })
+    {
+        std::string before = "local v = 1\nlocal r = match v\ncase ";
+        std::string after = " then 1\nelse 0\nlocal last = r";
+        std::string source = before + c.pattern + after;
+        INFO(source);
+        ParseResult result = tryParse(source);
+        REQUIRE_EQ(result.errors.size(), 1);
+        CHECK_EQ(result.errors[0].getMessage(), c.message);
+        REQUIRE_EQ(result.root->body.size, 3);
+
+        REQUIRE_EQ(result.errors[0].getFixes().size(), c.fixed ? 1 : 0);
+        if (c.fixed)
+        {
+            const ParseError::Fix& fix = result.errors[0].getFixes()[0];
+            REQUIRE_EQ(fix.range.begin.line, 2);
+            std::string line = std::string("case ") + c.pattern;
+            line.replace(fix.range.begin.column, fix.range.end.column - fix.range.begin.column, fix.replacement);
+            CHECK_EQ(line, std::string("case ") + c.fixed);
+        }
+    }
+
+    for (const Case& c : {
+             Case{"x is A | is B", takesOneIs, "x is A | B"},
+             Case{"x is A | is not B", "'is not' can't follow '|'. Join two tests with 'or', like 'x is A or x is not B'", nullptr},
+             Case{"x is not A | is B", "'is' can't follow '|'. Join two tests with 'or', like 'x is not A or x is B'", nullptr},
+             Case{"x is A | implements B", "'implements' can't follow '|'. Join two tests with 'or', like 'x is A or x implements B'", nullptr},
+             Case{"x is A | y is B",
+                  "Did you mean 'or'? '|' only joins the alternatives of one pattern. 'y is' starts another test",
+                  "x is A or y is B"},
+             Case{"x is A | const n is B", "'n' can't bind after '|'", nullptr},
+         })
+    {
+        std::string line = std::string("if ") + c.pattern + " then";
+        std::string source = "local x, y = 1, 2\n" + line + " print(x) end\nlocal last = y";
+        INFO(source);
+        ParseResult result = tryParse(source);
+        REQUIRE_EQ(result.errors.size(), 1);
+        CHECK_EQ(result.errors[0].getMessage(), c.message);
+        REQUIRE_EQ(result.root->body.size, 3);
+
+        REQUIRE_EQ(result.errors[0].getFixes().size(), c.fixed ? 1 : 0);
+        if (c.fixed)
+        {
+            const ParseError::Fix& fix = result.errors[0].getFixes()[0];
+            REQUIRE_EQ(fix.range.begin.line, 1);
+            line.replace(fix.range.begin.column, fix.range.end.column - fix.range.begin.column, fix.replacement);
+            CHECK_EQ(line, std::string("if ") + c.fixed + " then");
+        }
+    }
+
+    ParseResult kept = tryParse("local x = 1\nlocal ok = x is 1 | is 2 | 3");
+    REQUIRE_EQ(kept.errors.size(), 1);
+    AstStatLocal* ok = kept.root->body.data[1]->as<AstStatLocal>();
+    REQUIRE(ok);
+    REQUIRE_EQ(ok->values.size, 1);
+    AstExprMatchPattern* pattern = ok->values.data[0]->as<AstExprMatchPattern>();
+    REQUIRE(pattern);
+    CHECK_EQ(pattern->alternatives.size, 3);
+
+    // a declaration on the next line isn't an alternative
+    ParseResult unfinished = tryParse("local x = 1\nlocal ok = x is 1 |\nlocal last = ok");
+    REQUIRE_EQ(unfinished.errors.size(), 1);
+    CHECK_EQ(unfinished.errors[0].getMessage(), "Expected a pattern after '|'");
+    CHECK_EQ(unfinished.root->body.size, 3);
+
+    // a statement on the next line can use a variable named `is`
+    CHECK_EQ(tryParse("local is, x, y = 1, 2, 3\nlocal ok = x is 1 | y\nis = 3").errors.size(), 0);
+
+    // typing the alternatives never passes through a state that reports a repeated `is`
+    checkTypewriting(*this, "local x = 1\n", "local ok = x is 1 | nil | 2", "\nreturn x\n");
 }
 
 TEST_CASE_FIXTURE(Fixture, "parse_error_with_too_long_pattern_class_path")

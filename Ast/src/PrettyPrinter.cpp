@@ -826,14 +826,8 @@ struct Printer
         {
             visualize(*a->left);
 
-            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case is A | is B` joins its alternatives with an `or`
-            AstExprMatchPattern* alternative = a->right->as<AstExprMatchPattern>();
-            bool joinsCaseAlternatives = a->op == AstExprBinary::Or && alternative && !alternative->value;
-
             if (const auto cstNode = lookupCstNode<CstExprOp>(a))
                 advance(cstNode->opPosition);
-            else if (joinsCaseAlternatives)
-                writer.maybeSpace(a->right->location.begin, 2);
             else
             {
                 switch (a->op)
@@ -865,7 +859,7 @@ struct Printer
                 }
             }
 
-            writer.symbol(joinsCaseAlternatives ? "|" : toString(a->op));
+            writer.symbol(toString(a->op));
 
             visualize(*a->right);
         }

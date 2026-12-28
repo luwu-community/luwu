@@ -2257,7 +2257,7 @@ struct AstMatchArm
     // The `_` in `case _ is P` that `case is P` can do without, or nothing when the arm has no such `_`
     std::optional<Location> unneededPlaceholder() const;
 
-    // The arm's pattern: the test after `case [name]`, with alternatives joined by `|` (`case is A | is B`), or null
+    // The arm's pattern: the test after `case [name]` and all its alternatives (`is A | B`), or null
     AstExpr* pattern() const;
 };
 

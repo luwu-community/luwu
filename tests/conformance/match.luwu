@@ -136,10 +136,10 @@ local message = setmetatable({}, {
 assert(message.kind is "join" | "leave" | "kick")
 assert(reads == 1)
 
--- `case is A | is B` is still two patterns, and a pattern after `is` can have alternatives of its own
+-- one `is` tests every alternative of a `case` pattern
 local function shape(v: unknown): string
     return match v
-        case is Circle | is Point then "shape"
+        case is Circle | Point then "shape"
         case is 1 | 2 then "small"
         else "other"
 end
@@ -458,7 +458,7 @@ do
             case none then "none"
             case true | false then "boolean"
             case string | function then "string or function"
-            case kinds.point | is Circle then "shape"
+            case kinds.point | Circle then "shape"
             case const n is number when n > 10 then `big {n}`
             case const kinds then `other {type(kinds)}`
     end

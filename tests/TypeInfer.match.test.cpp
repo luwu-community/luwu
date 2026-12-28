@@ -1222,7 +1222,6 @@ TEST_CASE_FIXTURE(ClassesFixture, "a_class_after_case_without_is_does_not_cascad
              Case{"match animals\ncase Cat when animals then\n    print('cat')\nend\n", 1},
              Case{"match animals\ncase Cat | Dog then\n    print('pet')\nend\n", 1},
              Case{"match animals\ncase Cat | Dog | nil then\n    print('pet')\ncase is string then\n    print('text')\nend\n", 1},
-             Case{"match animals\ncase Cat | is Dog then\n    print('pet')\nend\n", 1},
              Case{"local s = match animals\n    case Cat then 'cat'\n    else 'other'\nprint(s)\n", 1},
              // one for each arm with the mistake
              Case{"match animals\ncase Cat then\n    print('cat')\ncase Dog then\n    print('dog')\nend\n", 2},
@@ -1249,6 +1248,43 @@ TEST_CASE_FIXTURE(ClassesFixture, "a_class_after_case_without_is_does_not_cascad
         for (size_t at = source.find("case Dog"); at != std::string::npos; at = source.find("case Dog"))
             source.replace(at, 8, "case is Dog");
         CHECK_EQ(tryParse(source).errors.size(), 0);
+    }
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a test or a name after `|` is one syntax error. The arm's
+// body can still use the name without a type error.
+TEST_CASE_FIXTURE(ClassesFixture, "a_test_after_a_pattern_s_pipe_does_not_cascade")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuTraits, true},
+    };
+
+    const std::string before = "trait Loud end\nclass Cat\n    lives = 9\nend\nclass Dog implements Loud end\n"
+                               "local animals: Cat | Dog | nil = Cat {}\nlocal other: Cat | Dog = Cat {}\n";
+    for (const char* source : {
+             "match animals\ncase is Cat | is Dog then\n    print(animals)\nend\n",
+             "match animals\ncase is Cat | is not Dog then\n    print(animals)\nend\n",
+             "match animals\ncase is Cat | implements Loud then\n    print(animals)\nend\n",
+             "match animals\ncase implements Loud | is Cat then\n    print(animals)\nend\n",
+             "match animals\ncase pet is Cat | is Dog then\n    print(pet)\nend\n",
+             "match animals\ncase is Cat | pet is Dog then\n    print(pet)\nend\n",
+             "match animals\ncase is Cat | const pet is Dog then\n    print(pet.lives)\nend\n",
+             "match animals\ncase pet is Cat | pet is Dog then\n    print(pet)\nend\n",
+             "match animals\ncase Cat | is Dog then\n    print('pet')\nend\n",
+             "match animals\ncase Cat | nil | pet is Dog then\n    print(pet)\nend\n",
+             "if animals is Cat | is Dog then\n    print(animals)\nend\n",
+             "if animals is Cat | is not Dog then\n    print(animals)\nend\n",
+             "if animals is Cat | implements Loud then\n    print(animals)\nend\n",
+             "if animals is Cat | other is Dog then\n    print(animals, other)\nend\n",
+         })
+    {
+        INFO(source);
+        CheckResult result = check(before + source + "print(animals)\n");
+        LUAU_REQUIRE_ERROR_COUNT(1, result);
+        CHECK(get<SyntaxError>(result.errors[0]));
     }
 }
 

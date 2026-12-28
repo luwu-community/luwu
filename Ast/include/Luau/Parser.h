@@ -597,6 +597,8 @@ private:
         Location keywordLocation;
         bool negated = false;
         bool implements = false;
+        // Whether it tests an expression on its left (`x is Point`). No name can bind the tested value there.
+        bool ofExpression = false;
         std::vector<PatternAlternative> alternatives;
     };
 
@@ -607,11 +609,25 @@ private:
     bool patternWithoutValueFollows();
     AstExpr* parsePatternWithoutValue();
     AstExpr* parseMatchPatternExpr(AstExpr* value, AstLocal* subject, const Location& start);
-    Pattern parsePattern();
+    Pattern parsePattern(bool ofExpression);
     void parsePatternAlternatives(Pattern& pattern);
     PatternAlternative parsePatternAlternative();
     PatternAlternative parseTraitAlternative();
-    bool patternAlternativeFollows(const char* expected);
+    bool patternAlternativeFollows(const Pattern& pattern, bool& implements);
+    bool nameBeforePatternFollows();
+    void skipNameAfterPipe(const Pattern& pattern, const Location& pipe);
+    void skipKeywordAfterPipe(const Pattern& pattern, bool reported);
+    // The names a pattern wrongly binds after a `|`. Each was reported when it was read.
+    std::vector<Name> namesAfterPipe;
+    void declareNamesAfterPipe(std::vector<AstIfClause>& chain);
+    AstIfClause makeCaseBinding(
+        const Name& name,
+        AstExpr* value,
+        bool isConst,
+        bool hasKeyword
+    );
+    // Set while skipping the alternatives of a pattern that was already reported
+    bool skippingAlternatives = false;
     AstExpr* parsePatternClass(bool implements);
     void reportPatternTypeArguments();
     AstExpr* buildMatchPattern(AstExpr* value, AstLocal* subject, const Pattern& pattern, const Location& start);

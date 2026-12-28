@@ -758,12 +758,7 @@ AstExpr* AstMatchArm::pattern() const
     if (kind != Case || !condition)
         return nullptr;
 
-    // the first alternative of `case is A | is B` is the left end of the `or`s joining them
-    AstExpr* first = condition;
-    while (AstExprBinary* joined = first->as<AstExprBinary>())
-        first = joined->left;
-
-    AstExprMatchPattern* test = first->as<AstExprMatchPattern>();
+    AstExprMatchPattern* test = condition->as<AstExprMatchPattern>();
     bool testsSubject = test && !test->value;
     return testsSubject ? condition : nullptr;
 }

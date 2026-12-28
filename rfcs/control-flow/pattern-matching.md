@@ -58,6 +58,11 @@ spot. A pattern is made of alternatives joined by `|`, and each alternative is o
 - a class, given as a name or a dotted path such as `geometry.Point` (`class.isinstance`);
 - a bundle pattern, `.(a, b)`.
 
+A pattern has at most one `is`, before its first alternative. A name that binds the tested value goes in front of that `is`:
+`case animal is Cat | Dog` binds `animal` for both classes. Neither can follow a `|`: `is Cat | is Dog` and `is Cat | animal is Dog` are errors. A
+nested `is` goes only where the pattern can bind a name, as in `Ok(const n is number | nil)`. In `x is Cat | Dog`, `x` is an expression and not a new
+name.
+
 `x is 1 | 2 | 3` means the `or` of the three tests, and narrows like them. `is not` negates the whole pattern. A tested value that isn't a local is read
 once: `t.kind is "a" | "b"` doesn't read `t.kind` twice. Because `is not` is a fixed pair, `x is not y` never parses as `x is (not y)`.
 
