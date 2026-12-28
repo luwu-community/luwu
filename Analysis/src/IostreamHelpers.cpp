@@ -254,6 +254,8 @@ static void errorToString(std::ostream& stream, const T& err)
         stream << "ExpandingTraitEntry { name = " << err.name << ", entry = " << err.entry << ", param = " << err.param << " }";
     else if constexpr (std::is_same_v<T, UnlistedNeededTrait>)
         stream << "UnlistedNeededTrait { className = " << err.className << ", traitName = " << err.traitName << ", neededBy = " << err.neededBy << " }";
+    else if constexpr (std::is_same_v<T, DocSyntaxError>)
+        stream << "DocSyntaxError { " << err.message << " }";
     else if constexpr (std::is_same_v<T, LoopVariableMistake>)
         stream << "LoopVariableMistake { " << err.message << " }";
     else if constexpr (std::is_same_v<T, UninstantiableClass>)
