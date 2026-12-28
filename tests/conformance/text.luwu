@@ -347,8 +347,8 @@ do
         Text("a"):words(1, 1, "letters")
     end, "invalid option")
 
-    -- A loop that changes its Text goes on at the next cluster, never in the middle of a character. The loops below
-    -- stop at byte 1, which is inside the two bytes of "\u{E9}" once the body has replaced the text.
+    -- graphemes() and words() go on at the next whole cluster after the loop body changes the Text. Each loop below
+    -- stops at byte 1 and then puts "\u{E9}", a two-byte character, at the start of the Text.
     const changedwords = Text("a bbbbbbbbbbbbbbbbbbbbbbbb")
     const seenwords = {}
     for position, word in changedwords:words() do

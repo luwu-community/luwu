@@ -6789,9 +6789,9 @@ static int textreverse(lua_State* L, LuauObject* text)
     return returnself(L);
 }
 
-// Where a loop over `text` goes on after stopping at byte `offset`. The loop's body can change the Text and leave
-// `offset` inside a cluster or a character, so this is the first cluster start at or after it, or the size at the end.
-// Sets `*position` to that cluster's position, from 1.
+// Where a loop over `text` goes on after stopping at byte `offset`: the first cluster start at or after that byte, or
+// the size at the end. The loop's body can change the Text and leave `offset` inside a cluster or a character.
+// Sets `*position` to the position of the cluster found, from 1.
 static uint32_t textresume(lua_State* L, LuauObject* text, uint32_t offset, uint32_t* position)
 {
     uint32_t size;
