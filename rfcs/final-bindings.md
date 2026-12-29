@@ -56,12 +56,12 @@ function a global. With `final function`, the order is up to the author:
 
 ```luwu
 final function main()
-    const config = read_config("server.luwon")
+    const config = default_config()
     start_server(config.port)
 end
 
-final function read_config(path: string): Config
-    return parse(fs.readfile(path))
+final function default_config()
+    return { port = 8080 }
 end
 
 final function start_server(port: number)
@@ -78,18 +78,19 @@ The call to `main` goes at the bottom, once every helper has its function.
 Classes can already be used above their declarations so that they can refer to each other:
 
 ```luwu
-class Order
-    customer: Customer
-    lines = {}
-
+class Order(customer: string, total: number)
     function refund(self)
-        self.customer:notify(Refund(self))
+        return Refund(self)
     end
 end
 
-class Refund
-    order: Order
+class Refund(order: Order)
+    function describe(self)
+        return `{self.order.customer} gets {self.order.total} back`
+    end
 end
+
+print(Order("Nanuk", 20):refund():describe())
 ```
 
 Helper functions and constants in the same module can't do this today. Final bindings make it one rule for classes, functions, and values.
@@ -102,7 +103,7 @@ Helper functions and constants in the same module can't do this today. Final bin
 
 ```luwu
 final limit = 10
-final width, height = window_size()
+final width, height = 80, 24
 final name: string = "Nanuk"
 final function area(): number
     return width * height
