@@ -212,6 +212,28 @@ do
     assert(not ok and string.find(tostring(err), "can't destructure class 'Feline' at position 3: it has 2 positions", 1, true))
 end
 
+--- a private static member's position can only be read by the class's functions
+class Vault
+    private static position(1) code: number = 7
+    public static position(2) label: string = "vault"
+
+    public static function open()
+        const .(code, label) = Vault
+        return Vault.1, code, label
+    end
+end
+
+do
+    const code, matched, label = Vault.open()
+    assert(code == 7 and matched == 7 and label == "vault")
+
+    -- allow(any): the type checker refuses the private read that this block tests
+    const value: any = Vault
+    assert(value.2 == "vault")
+    const ok, err = pcall(function() return value.1 end)
+    assert(not ok and string.find(tostring(err), "'code' is a private member of 'Vault'", 1, true))
+end
+
 -- a shared field's position is read through objects and the class value alike
 class Tally
     shared position(1) count = 0
