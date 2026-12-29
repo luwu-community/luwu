@@ -2,6 +2,7 @@
 #include "Luau/Ast.h"
 
 #include "Luau/Common.h"
+#include "Luau/ParseResult.h"
 
 #include <cstring>
 
@@ -2420,7 +2421,7 @@ std::optional<std::string> spellMemberChain(const AstExpr* expr)
     if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
         return std::string(global->name.value);
 
-    if (const AstExprIndexName* index = expr->as<AstExprIndexName>())
+    if (const AstExprIndexName* index = expr->as<AstExprIndexName>(); index && index->index != kParseNameError)
     {
         if (std::optional<std::string> base = spellMemberChain(index->expr))
             return *base + index->op + index->index.value;
