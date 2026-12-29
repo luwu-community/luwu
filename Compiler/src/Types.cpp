@@ -331,11 +331,9 @@ struct TypeMapper
     // The bytecode type an annotation naming a class or tag gets: `object`, or `any` for a tag (Luwu Tags,
     // rfcs/tags.md)
     DenseHashMap<AstName, LuauBytecodeType> nominalTypes{AstName()};
-    // Generic type parameters of the class whose body is being replayed (see enterClass); getType
-    // treats them like a function's own generics.
-    DenseHashSet<AstName> classGenerics{AstName()};
-    // classGenerics of each class around that one, outermost first
-    std::vector<DenseHashSet<AstName>> outerGenerics;
+    // The generics in scope in each class being replayed, innermost class last (see enterClass). The first set is empty and
+    // is the one for code outside classes. getType treats the last set like the generics of a function.
+    std::vector<DenseHashSet<AstName>> classGenerics{DenseHashSet<AstName>{AstName()}};
     // Maps a declared class's name to its declaration, so a static call (`Account.new(...)`) can find the
     // method's return type. Filled by declareClasses before the walk.
     DenseHashMap<AstName, AstStatClass*> classDecls{AstName()};
@@ -435,7 +433,7 @@ struct TypeMapper
         resolvedExprs[expr] = ty;
 
         DenseHashSet<AstName> seenAliases{AstName()};
-        LuauBytecodeType bty = getType(ty, {}, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics);
+        LuauBytecodeType bty = getType(ty, {}, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics.back());
         exprTypes[expr] = bty;
         return bty;
     }
@@ -447,7 +445,7 @@ struct TypeMapper
         resolvedLocals[local] = ty;
 
         DenseHashSet<AstName> seenAliases{AstName()};
-        LuauBytecodeType bty = getType(ty, {}, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics);
+        LuauBytecodeType bty = getType(ty, {}, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics.back());
 
         if (bty != LBC_TYPE_ANY)
             localTypes[local] = bty;
@@ -525,8 +523,7 @@ struct TypeMapper
         }
         else if (node->is<AstStatClass>())
         {
-            classGenerics = std::move(outerGenerics.back());
-            outerGenerics.pop_back();
+            classGenerics.pop_back();
         }
     }
 
@@ -588,7 +585,7 @@ struct TypeMapper
 
     void enterFunction(AstExprFunction* node)
     {
-        std::string type = getFunctionType(node, typeAliases, hostVectorType, userdataTypes, bytecode, classMethods.contains(node), nominalTypes, classGenerics);
+        std::string type = getFunctionType(node, typeAliases, hostVectorType, userdataTypes, bytecode, classMethods.contains(node), nominalTypes, classGenerics.back());
 
         if (!type.empty())
             functionTypes[node] = std::move(type);
@@ -699,9 +696,10 @@ struct TypeMapper
 
         // The class's generics are in scope for exactly its body: method parameter types, locals inside
         // methods and field default expressions. Leaving the class brings back the ones around it.
-        outerGenerics.push_back(classGenerics);
+        DenseHashSet<AstName> generics = classGenerics.back();
         for (AstGenericType* generic : node->generics)
-            classGenerics.insert(generic->name);
+            generics.insert(generic->name);
+        classGenerics.push_back(std::move(generics));
     }
 
     void enterLocal(AstExprLocal* node)
