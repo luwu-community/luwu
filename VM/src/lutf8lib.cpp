@@ -104,7 +104,7 @@ static int codepoint(lua_State* L)
     if (posi > pose)
         return 0;               // empty interval; return no values
     if (pose - posi >= INT_MAX) // (int -> int) overflow?
-        luaG_raisetoolarge(L, LUWU_SITE_LUAULIBRARY, double(pose) - posi, luaG_errortext(L, "string slice too long"));
+        luaG_raisetoolarge(L, LUWU_ERRORAT_CALLER, double(pose) - posi, luaG_errortext(L, "string slice too long"));
     n = (int)(pose - posi) + 1;
     luaL_checkstack(L, n, "string slice too long");
     n = 0;
@@ -114,7 +114,7 @@ static int codepoint(lua_State* L)
         int code;
         s = utf8_decode(s, &code);
         if (s == NULL)
-            luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_CANNOTBEPARSED, L->base, luaG_errortext(L, "invalid UTF-8 code"));
+            luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, L->base, luaG_errortext(L, "invalid UTF-8 code"));
         lua_pushinteger(L, code);
         n++;
     }
@@ -185,7 +185,7 @@ static int byteoffset(lua_State* L)
             TValue start;
             setnvalue(&start, posi + 1);
             luaG_raiseexpected(
-                L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_INVALIDVALUE, "i", "the start of a character", &start,
+                L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDVALUE, "i", "the start of a character", &start,
                 luaG_errortext(L, "initial position is a continuation byte")
             );
         }
@@ -240,7 +240,7 @@ static int iter_aux(lua_State* L)
         int code;
         const char* next = utf8_decode(s + n, &code);
         if (next == NULL || iscont(next))
-            luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_CANNOTBEPARSED, L->base, luaG_errortext(L, "invalid UTF-8 code"));
+            luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CANNOTBEPARSED, L->base, luaG_errortext(L, "invalid UTF-8 code"));
         lua_pushinteger(L, n + 1);
         lua_pushinteger(L, code);
         return 2;

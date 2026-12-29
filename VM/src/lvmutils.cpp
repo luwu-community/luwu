@@ -202,7 +202,7 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
         }
         t = tm; // else repeat with `tm'
     }
-    luaG_raiseabout(L, LUWU_SITE_LUAUVM, LUWU_BUILTIN_ERR_OVERFLOW, t, luaG_errortext(L, "'__index' chain too long; possible loop"));
+    luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_OVERFLOW, t, luaG_errortext(L, "'__index' chain too long; possible loop"));
 }
 
 // Luwu Destructuring (rfcs/destructuring.md): raises that `t` isn't a kind of value that has positions
@@ -221,7 +221,7 @@ static l_noret nopositions(lua_State* L, const TValue* t, int position)
     setnilvalue(&fields[1]);
     setobj(L, &fields[2], t);
     setnvalue(&fields[3], position + 1);
-    luaG_raisewithvalues(L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_NOTINDEXABLE, LUWU_NAME_NONE, fields, 4, message);
+    luaG_raisewithvalues(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_NOTINDEXABLE, LUWU_NAME_NONE, fields, 4, message);
 }
 
 void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
@@ -504,7 +504,7 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
         setobj(L, &temp, tm); // avoid pointing inside table (may rehash)
         t = &temp;
     }
-    luaG_raiseabout(L, LUWU_SITE_LUAUVM, LUWU_BUILTIN_ERR_OVERFLOW, t, luaG_errortext(L, "'__newindex' chain too long; possible loop"));
+    luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_OVERFLOW, t, luaG_errortext(L, "'__newindex' chain too long; possible loop"));
 }
 
 // Luwu Classes (rfcs/classes): the reflected operator of `event`, like TM_RMUL for TM_MUL, or TM_N when it has none
@@ -770,7 +770,7 @@ void luaV_concat(lua_State* L, int total, int last)
             {
                 size_t l = tsvalue(top - n - 1)->len;
                 if (l > MAXSSIZE - tl)
-                    luaG_raisetoolarge(L, LUWU_SITE_LUAUVM, double(tl) + double(l), luaG_errortext(L, "string length overflow"));
+                    luaG_raisetoolarge(L, LUWU_ERRORAT_RUNNING, double(tl) + double(l), luaG_errortext(L, "string length overflow"));
                 tl += l;
             }
 
@@ -1016,7 +1016,7 @@ void luaV_dolen(lua_State* L, StkId ra, const TValue* rb)
     StkId res = callTMres(L, ra, tm, rb, luaO_nilobject);
     if (!ttisnumber(res))
         // note, we can't access rb since stack may have been reallocated
-        luaG_raiseexpected(L, LUWU_SITE_LUAUVM, LUWU_BUILTIN_ERR_INVALIDTYPE, "the result of '__len'", "number", res, luaG_errortext(L, "'__len' must return a number"));
+        luaG_raiseexpected(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "the result of '__len'", "number", res, luaG_errortext(L, "'__len' must return a number"));
 }
 
 LUAU_NOINLINE void luaV_prepareFORN(lua_State* L, StkId plimit, StkId pstep, StkId pinit)

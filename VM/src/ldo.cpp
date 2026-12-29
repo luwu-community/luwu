@@ -578,7 +578,7 @@ static void resume(lua_State* L, void* ud)
         // start coroutine
         LUAU_ASSERT(L->ci == L->base_ci && firstArg >= L->base);
         if (firstArg == L->base)
-            luaG_raiseabout(L, LUWU_SITE_LUAUVM, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL, luaG_errortext(L, "cannot resume dead coroutine"));
+            luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL, luaG_errortext(L, "cannot resume dead coroutine"));
 
         int precallresult = luau_precall(L, firstArg - 1, LUA_MULTRET);
 
@@ -1066,7 +1066,7 @@ int lua_yield(lua_State* L, int nresults)
 int lua_break(lua_State* L)
 {
     if (L->nCcalls > L->baseCcalls)
-        luaG_raisewithvalues(L, LUWU_SITE_LUAUVM, LUWU_BUILTIN_ERR_NOTYIELDABLE, 0, NULL, 0, luaG_errortext(L, "attempt to break across metamethod/C-call boundary"));
+        luaG_raisewithvalues(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_NOTYIELDABLE, 0, NULL, 0, luaG_errortext(L, "attempt to break across metamethod/C-call boundary"));
     L->status = LUA_BREAK;
     return -1;
 }

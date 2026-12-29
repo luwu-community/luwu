@@ -53,8 +53,10 @@ end
 
 --- Checks that `f` raises a `variant` blamed on its caller, and gives the message.
 const function misuse(variant, f, ...): string
-    const ok, err = pcall(f, ...)
+    const ok, err = rawpcall(f, ...)
     assert(not ok, "it didn't raise")
+    const _, message = pcall(f, ...)
+    assert(message == tostring(err), message)
     assert(class.isinstance(err, variant), tostring(err))
     assert(class.isinstance(err.blame, Error.Blame.Misuse))
     return tostring(err)

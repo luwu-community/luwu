@@ -5813,21 +5813,17 @@ TEST_CASE("ErrorVariants")
     optimizationLevel = previouslevel;
 }
 
-// Checks that `raise` raises an error of the variant named `variant` that prints as `text`, whichever way it's caught.
-// `pcall` gives `text` itself when Luau raises the error too.
-static void checkraises(lua_State* L, lua_CFunction raise, const char* variant, const char* text, bool isstring = false)
+// Checks that `raise` raises an error of the variant named `variant` that prints as `text`, and that `pcall` gives
+// `text`.
+static void checkraises(lua_State* L, lua_CFunction raise, const char* variant, const char* text)
 {
     static const char kSource[] = R"(
-        const raise, variant, text, isstring = ...
+        const raise, variant, text = ...
         const function check(err)
             assert(typeof(err) == variant and tostring(err) == text, `expected {variant} "{text}", got {typeof(err)} "{err}"`)
         end
         const _, caught = pcall(raise)
-        if isstring then
-            assert(caught == text, `expected "{text}", got {caught}`)
-        else
-            check(caught)
-        end
+        assert(caught == text, `expected "{text}", got {caught}`)
         const _, raw = rawpcall(raise)
         check(raw)
         check(debug.rescue(raise).error)
@@ -5841,8 +5837,7 @@ static void checkraises(lua_State* L, lua_CFunction raise, const char* variant, 
     lua_pushcfunction(L, raise, "raise");
     lua_pushstring(L, variant);
     lua_pushstring(L, text);
-    lua_pushboolean(L, isstring);
-    int status = lua_pcall(L, 4, 0, 0);
+    int status = lua_pcall(L, 3, 0, 0);
     if (status != LUA_OK)
         FAIL_CHECK(luaL_tolstring(L, -1, nullptr));
     lua_settop(L, 0);
@@ -6173,8 +6168,7 @@ TEST_CASE("CApiErrorVariants")
             return 0;
         },
         "Error.Overflow",
-        "memory allocation error: buffer too big (exceeds maximum of 1.00 GiB)",
-        /* isstring= */ true
+        "memory allocation error: buffer too big (exceeds maximum of 1.00 GiB)"
     );
     checkraises(
         L,
@@ -6184,8 +6178,7 @@ TEST_CASE("CApiErrorVariants")
             return 1;
         },
         "Error.Overflow",
-        "table overflow",
-        /* isstring= */ true
+        "table overflow"
     );
     checkraises(
         L,
@@ -6195,8 +6188,7 @@ TEST_CASE("CApiErrorVariants")
             return 1;
         },
         "Error.Overflow",
-        "table overflow",
-        /* isstring= */ true
+        "table overflow"
     );
     checkraises(
         L,
@@ -6205,36 +6197,8 @@ TEST_CASE("CApiErrorVariants")
             return lua_break(L);
         },
         "Error.NotYieldable",
-        "attempt to break across metamethod/C-call boundary",
-        /* isstring= */ true
+        "attempt to break across metamethod/C-call boundary"
     );
-}
-
-// Hands everything on the stack, the results of a protected call, to the function in the first upvalue
-static int variantpcallcont(lua_State* L, int status)
-{
-    lua_pushvalue(L, lua_upvalueindex(1));
-    lua_insert(L, 1);
-    lua_call(L, lua_gettop(L) - 1, LUA_MULTRET);
-    return lua_gettop(L);
-}
-
-// A `pcall` whose results go through variantpcallcont. It's a C function because code reads private members and call levels
-// through `pcall`, and a Luwu function in between would change both.
-static int variantpcall(lua_State* L)
-{
-    // a call that may yield goes through `rawpcall` in the second upvalue and gets one more call level
-    if (lua_isyieldable(L))
-    {
-        lua_pushvalue(L, lua_upvalueindex(2));
-        lua_insert(L, 1);
-        return luaL_callyieldable(L, lua_gettop(L) - 1, LUA_MULTRET);
-    }
-
-    bool ok = lua_pcall(L, lua_gettop(L) - 1, LUA_MULTRET, 0) == LUA_OK;
-    lua_pushboolean(L, ok);
-    lua_insert(L, 1);
-    return variantpcallcont(L, LUA_OK);
 }
 
 // The C functions that classes.luwu calls
@@ -6278,36 +6242,7 @@ static void setupclassestest(lua_State* L)
     lua_setglobal(L, "pluginClassName");
 }
 
-// Replaces `pcall` with one that gives the text and the position of an error that is an object, and raises for an
-// Error.Runtime. A test that compares the text of errors then runs with the result library open.
-static void setvariantpcall(lua_State* L)
-{
-    static const char kSource[] = R"(
-        const Error = Error
-        return function(ok, ...)
-            const err = ...
-            if ok or not class.implements(err, Error) then
-                return ok, ...
-            end
-            assert(not class.isinstance(err, Error.Runtime), `an Error.Runtime: {err}`)
-            const line = err:Error.line
-            const position = if line then `{err:Error.module}:{line}: ` else ""
-            return ok, position .. tostring(err)
-        end
-    )";
-
-    luwu_CompileOptions copts = defaultOptions();
-    size_t size = 0;
-    char* bytecode = luwu_compile(kSource, sizeof(kSource) - 1, &copts, &size);
-    REQUIRE(luau_load(L, "=variantpcall", bytecode, size, 0) == 0);
-    free(bytecode);
-    lua_call(L, 0, 1);
-    lua_getglobal(L, "rawpcall");
-    lua_pushcclosurek(L, variantpcall, "pcall", 2, variantpcallcont);
-    lua_setglobal(L, "pcall");
-}
-
-// The errors about classes and traits have the same text when they are objects
+// `pcall` gives the same text for the errors about classes and traits when the result library is open
 TEST_CASE("ClassErrorVariants")
 {
     ScopedFastFlag sffs[] = {
@@ -6329,16 +6264,9 @@ TEST_CASE("ClassErrorVariants")
           "classes_fixes_vm.luwu", "classes_fixes_compiler.luwu"})
     {
         CAPTURE(name);
-        runConformance(name, setvariantpcall);
+        runConformance(name);
     }
-    runConformance(
-        "classes.luwu",
-        [](lua_State* L)
-        {
-            setupclassestest(L);
-            setvariantpcall(L);
-        }
-    );
+    runConformance("classes.luwu", setupclassestest);
 }
 
 TEST_CASE("ProtectedCallErrorObjects")
@@ -6365,7 +6293,7 @@ TEST_CASE("ProtectedCallErrorObjects")
     lua_State* L = globalState.get();
     luaL_openlibs(L);
 
-    // an error only Luwu has is an object, whose `tostring` is its message
+    // an error that code raises on purpose is an object, whose `tostring` is its message
     lua_getglobal(L, "unreachable");
     lua_pushstring(L, "foo");
     REQUIRE(lua_pcall(L, 1, 0, 0) == LUA_ERRRUN);
@@ -6373,7 +6301,7 @@ TEST_CASE("ProtectedCallErrorObjects")
     CHECK(std::string(luaL_tolstring(L, -1, nullptr)) == "reached code that should be unreachable: foo");
     lua_settop(L, 0);
 
-    // an error Luau raises too is a string
+    // an error that the language raises is a string
     lua_getglobal(L, "assert");
     lua_pushboolean(L, 0);
     REQUIRE(lua_pcall(L, 1, 0, 0) == LUA_ERRRUN);

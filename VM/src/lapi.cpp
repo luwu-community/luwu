@@ -1166,7 +1166,7 @@ int lua_setmetatable(lua_State* L, int objindex)
         // of the type, which the language doesn't allow for classes and objects. Upstream takes the
         // default case for both.
         luaG_raiseabout(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_UNSUPPORTED, obj,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_UNSUPPORTED, obj,
             luaG_errortext(L, "cannot set the metatable of a %s", luaT_typenames[ttype(obj)])
         );
     }
@@ -1320,7 +1320,7 @@ static void f_Ccall(lua_State* L, void* ud)
     struct CCallS* c = cast_to(struct CCallS*, ud);
 
     if (!lua_checkstack(L, 2))
-        luaG_raiseabout(L, LUWU_SITE_LUAUVM, LUWU_BUILTIN_ERR_STACKOVERFLOW, NULL, luaG_errortext(L, "stack limit"));
+        luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_STACKOVERFLOW, NULL, luaG_errortext(L, "stack limit"));
 
     lua_pushcclosurek(L, c->func, nullptr, 0, nullptr);
     lua_pushlightuserdata(L, c->ud);
@@ -1923,7 +1923,7 @@ static LuauClass* checkclassofvalue(lua_State* L, const TValue* o)
     LuauClass* classdef = classofvalue(o);
     if (!classdef)
         luaG_raiseexpected(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "class or object", o,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "class or object", o,
             luaG_errortext(L, "expected a class or object, got %s", luaT_objtypename(L, o))
         );
     return classdef;
@@ -2005,7 +2005,7 @@ void lua_newobject(lua_State* L, int idx)
     StkId cls = index2addr(L, idx);
     if (!ttisclass(cls))
         luaG_raiseexpected(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "class", cls,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "class", cls,
             luaG_errortext(L, "attempt to construct a %s value", luaT_objtypename(L, cls))
         );
 
@@ -2045,7 +2045,7 @@ void lua_newobject(lua_State* L, int idx)
 
     if (!lua_checkstack(L, 2 + nargs))
         luaG_raiseabout(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_STACKOVERFLOW, NULL,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_STACKOVERFLOW, NULL,
             luaG_errortext(L, "stack overflow (class constructor arguments)")
         );
     cls = restorestack(L, objectslot);
@@ -2116,7 +2116,7 @@ int lua_classimplements(lua_State* L, int idx, int traitidx)
     const TValue* trait = index2addr(L, traitidx);
     if (!ttisclass(trait) || !classvalue(trait)->istrait)
         luaG_raiseexpected(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "trait", trait,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "trait", trait,
             luaG_errortext(L, "expected a trait, got %s", luaT_objtypename(L, trait))
         );
 
@@ -2325,7 +2325,7 @@ int lua_classis(lua_State* L, int idx, int classidx)
     const TValue* cls = index2addr(L, classidx);
     if (!ttisclass(cls))
         luaG_raiseexpected(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "class", cls,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "class", cls,
             luaG_errortext(L, "expected a class, got %s", luaT_objtypename(L, cls))
         );
 
@@ -2471,7 +2471,7 @@ static const TValue* namevalue(lua_State* L, TValue* o, const char* name)
 static l_noret nativeclasserror(lua_State* L, const char* classname, TString* message)
 {
     TValue name;
-    luaG_raiseabout(L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_CONTRACTBROKEN, namevalue(L, &name, classname), message);
+    luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_CONTRACTBROKEN, namevalue(L, &name, classname), message);
 }
 
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): raises unless `member` follows the rules a class or trait body holds a
@@ -2524,7 +2524,7 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
     TValue given;
     if (!reserved && !isvalidclassname(name))
         luaG_raiseexpected(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDVALUE, "the member's name", "an identifier", namevalue(L, &given, name),
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDVALUE, "the member's name", "an identifier", namevalue(L, &given, name),
             luaG_errortext(L, "'%s' isn't a valid member name for %s '%s'", name, kind, classname)
         );
     if (!reserved)
@@ -2606,18 +2606,18 @@ static void newnativeclass(
     TValue given;
     if (!isvalidclassname(name))
         luaG_raiseexpected(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDVALUE, "the name", "an identifier", namevalue(L, &given, name),
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDVALUE, "the name", "an identifier", namevalue(L, &given, name),
             luaG_errortext(L, "'%s' isn't a valid %s name: use an identifier", name, kind)
         );
     if (!isvalidnamespace(namespacename))
         luaG_raiseexpected(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDVALUE, "the namespace", "a require-by-string path", namevalue(L, &given, namespacename),
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDVALUE, "the namespace", "a require-by-string path", namevalue(L, &given, namespacename),
             luaG_errortext(L, "'%s' isn't a valid namespace for %s '%s': use a require-by-string path, like '@std/fs'", namespacename, kind, name)
         );
     // LuauClass::nativesize is 32 bits
     if (nativesize > UINT32_MAX)
         luaG_raisetoolarge(
-            L, LUWU_SITE_VM, double(nativesize),
+            L, LUWU_ERRORAT_RUNNING, double(nativesize),
             luaG_errortext(L, "class '%s' can't have more than %u bytes of native data", name, unsigned(UINT32_MAX))
         );
 
@@ -2665,7 +2665,7 @@ static void newnativeclass(
         g->nativeclassids = luaH_new(L, 0, 4);
     if (!ttisnil(luaH_getstr(g->nativeclassids, id)))
         luaG_raiseabout(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_ALREADYEXISTS, L->top - 1,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_ALREADYEXISTS, L->top - 1,
             luaG_errortext(L, "native %s '%s' is already registered", kind, getstr(id))
         );
 
@@ -2780,7 +2780,7 @@ static LuauClass* checknativeclass(lua_State* L, int idx)
     const TValue* o = index2addr(L, idx);
     if (!ttisclass(o) || !classvalue(o)->nativenamespace)
         luaG_raiseexpected(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "class or trait from lua_newclass or lua_newtrait", o,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "class or trait from lua_newclass or lua_newtrait", o,
             luaG_errortext(L, "expected a class or trait from lua_newclass or lua_newtrait, got %s", luaT_objtypename(L, o))
         );
     return classvalue(o);
@@ -2792,17 +2792,17 @@ void lua_traitneeds(lua_State* L, int idx, int n)
     LuauClass* trait = checknativeclass(L, idx);
     if (!trait->istrait)
         luaG_raiseexpected(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "trait", index2addr(L, idx),
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "trait", index2addr(L, idx),
             luaG_errortext(L, "lua_traitneeds expects a trait, but '%s' is a class; use lua_implementtraits", getstr(trait->name))
         );
     if (trait->listedneeds || !ttisnil(luaH_getstr(trait->memberstooffset, luaS_newliteral(L, "__needs"))))
         luaG_raiseaboutclass(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDSTATE, trait,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDSTATE, trait,
             luaG_errortext(L, "trait '%s' already says what it needs", getstr(trait->name))
         );
     if (trait->traitcopies != LUAR_TRAITCOPIES_PENDING)
         luaG_raiseaboutclass(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDSTATE, trait,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDSTATE, trait,
             luaG_errortext(L, "call lua_traitneeds on trait '%s' before anything implements or needs it", getstr(trait->name))
         );
 
@@ -2837,7 +2837,7 @@ void lua_setmemberdefault(lua_State* L, int idx, const char* name)
         luaR_addclassfield(L, classdef, fieldname, L->top - 1, LUAR_NEWMEMBER_CLASSVALUE);
     else
         luaG_raiseclassmember(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_MISSINGMEMBER, classdef, fieldname,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_MISSINGMEMBER, classdef, fieldname,
             luaG_errortext(L, "'%s' has no field '%s' to give a value", getstr(classdef->name), name)
         );
 
@@ -2855,12 +2855,12 @@ static LuauClass* checknotimplemented(lua_State* L, int idx)
         );
     if (classdef->numtraits > 0)
         luaG_raiseaboutclass(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDSTATE, classdef,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDSTATE, classdef,
             luaG_errortext(L, "class '%s' already implements its traits", getstr(classdef->name))
         );
     if (classdef->hasconstructed)
         luaG_raiseaboutclass(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDSTATE, classdef,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDSTATE, classdef,
             luaG_errortext(L, "class '%s' can't implement traits: it has already constructed an object", getstr(classdef->name))
         );
     return classdef;
@@ -2927,7 +2927,7 @@ static void checknotbuiltin(lua_State* L, const LuauClass* classdef)
 {
     if (classdef->isbuiltin)
         luaG_raiseaboutclass(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_PERMISSIONDENIED, classdef,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_PERMISSIONDENIED, classdef,
             luaG_errortext(L, "'%s' is a builtin class: its fields aren't accessible by slot from C", getstr(classdef->name))
         );
 }
@@ -2955,7 +2955,7 @@ static TValue* objectfieldslot(lua_State* L, int idx, int slot)
     const TValue* o = index2addr(L, idx);
     if (!ttisobject(o))
         luaG_raiseexpected(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "object", o,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "object", o,
             luaG_errortext(L, "expected an object, got %s", luaT_objtypename(L, o))
         );
 
@@ -2963,7 +2963,7 @@ static TValue* objectfieldslot(lua_State* L, int idx, int slot)
     checknotbuiltin(L, object->lclass);
     if (slot < 1 || uint32_t(slot) > object->lclass->numberofinstancemembers)
         luaG_raiseoutofrange(
-            L, LUWU_SITE_VM, slot, 1, object->lclass->numberofinstancemembers,
+            L, LUWU_ERRORAT_RUNNING, slot, 1, object->lclass->numberofinstancemembers,
             luaG_errortext(L, "class '%s' has no field slot %d", getstr(object->lclass->name), slot)
         );
 
@@ -3029,7 +3029,7 @@ void lua_setnativeobjectdtor(lua_State* L, int idx, lua_Destructor dtor)
     LuauClass* classdef = checknativeclass(L, idx);
     if (classdef->istrait)
         luaG_raiseaboutclass(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_UNSUPPORTED, classdef,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_UNSUPPORTED, classdef,
             luaG_errortext(L, "trait '%s' has no objects to destroy", getstr(classdef->name))
         );
 
