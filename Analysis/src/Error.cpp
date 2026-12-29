@@ -154,7 +154,7 @@ static const char* declarationKind(TypeId t)
     return isTrait ? "trait" : "class";
 }
 
-// The declared types (classes, traits, and tags) in a type
+// The classes, traits, and tags in a type
 struct DeclaredTypes : TypeOnceVisitor
 {
     std::vector<TypeId> found;
@@ -166,7 +166,7 @@ struct DeclaredTypes : TypeOnceVisitor
 
     bool visit(TypeId ty, const ExternType& etv) override
     {
-        if (etv.definitionLocation && !etv.printsAsBundle)
+        if (etv.definitionLocation && !etv.printsAsBundle && luwuNominalKindOf(ty))
             found.push_back(ty);
 
         return false;

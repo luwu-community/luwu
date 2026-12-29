@@ -11624,7 +11624,7 @@ do
 end
 return first, second
 )",
-                                  6,
+                                  8,
                                   2
                               );
     INFO(code);
