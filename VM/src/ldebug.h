@@ -195,6 +195,15 @@ LUAI_FUNC l_noret luaG_raisewithvalues(
     int count,
     TString* message
 );
+// Raises an InvalidOperation: `left op right` doesn't work. A unary operator has a NULL `right`.
+LUAI_FUNC l_noret luaG_raiseoperation(
+    lua_State* L,
+    LuwuRaiseSite site,
+    TMS op,
+    const TValue* left,
+    const TValue* right,
+    TString* message
+);
 // Luwu structured runtime errors: pushes the name of the Luwu function at call level `level` (lua_getinfo's levels), or
 // nil when it has none. A class's function has the class in front: `Account:withdraw` for a method, `Account.open` for a
 // static function, and `Account` for `__init`.

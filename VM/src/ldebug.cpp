@@ -1323,12 +1323,8 @@ l_noret luaG_typeerrorL(lua_State* L, const TValue* o, const char* op)
         operationerror(L, TM_LEN, o, NULL);
 
     LUAU_ASSERT(strcmp(op, "iterate over") == 0);
-    // the operator is written from the subkind at the catch
-    TValue fields[2];
-    setnilvalue(&fields[0]);
-    setobj(L, &fields[1], o);
     TString* message = luaG_errortext(L, "attempt to %s a %s value", op, luaT_objtypename(L, o));
-    luaG_raisewithvalues(L, LUWU_SITE_LUAUVM, LUWU_BUILTIN_ERR_INVALIDOPERATION, TM_ITER, fields, 2, message);
+    luaG_raiseoperation(L, LUWU_SITE_LUAUVM, TM_ITER, o, NULL, message);
 }
 
 l_noret luaG_forerrorL(lua_State* L, const TValue* o, const char* what)
@@ -1345,6 +1341,23 @@ l_noret luaG_concaterror(lua_State* L, StkId p1, StkId p2)
 l_noret luaG_aritherror(lua_State* L, const TValue* p1, const TValue* p2, TMS op)
 {
     operationerror(L, op, p1, p2);
+}
+
+l_noret luaG_raiseoperation(
+    lua_State* L,
+    LuwuRaiseSite site,
+    TMS op,
+    const TValue* left,
+    const TValue* right,
+    TString* message
+)
+{
+    TValue fields[3];
+    // the operator is written from the subkind at the catch
+    setnilvalue(&fields[0]);
+    setobj(L, &fields[1], left);
+    setoptionalobj(L, &fields[2], right);
+    luaG_raisewithvalues(L, site, LUWU_BUILTIN_ERR_INVALIDOPERATION, uint8_t(op), fields, 3, message);
 }
 
 // Luwu Classes (rfcs/classes): an operand's class name for an object, its type name otherwise
@@ -1364,12 +1377,8 @@ l_noret luaG_noreflectederror(lua_State* L, const TValue* p1, const TValue* p2, 
     const char* symbol = op == TM_CONCAT ? ".." : symbols[op - TM_ADD];
 
     const char* t2 = operandname(L, p2);
-    TValue fields[3];
-    setnilvalue(&fields[0]);
-    setobj(L, &fields[1], p1);
-    setobj(L, &fields[2], p2);
     TString* message = luaG_errortext(L, "'%s' needs a '__r%s' method to be on the right of '%s'", t2, luaT_eventname[op] + 2, symbol);
-    luaG_raisewithvalues(L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDOPERATION, uint8_t(op), fields, 3, message);
+    luaG_raiseoperation(L, LUWU_SITE_VM, op, p1, p2, message);
 }
 
 l_noret luaG_ordererror(lua_State* L, const TValue* p1, const TValue* p2, TMS op)
