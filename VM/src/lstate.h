@@ -335,8 +335,8 @@ union GCObject
     struct UpVal uv;
     struct lua_State th; // thread
     struct LuauBuffer buf;
-    struct LuauClass lclass;
-    struct LuauObject lobject;
+    struct Class lclass;
+    struct Object lobject;
     struct LuauVector vec;
 };
 

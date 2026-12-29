@@ -156,7 +156,7 @@ void luaA_pushvalue(lua_State* L, const TValue* o)
     api_incr_top(L);
 }
 
-void luaA_pushclass(lua_State* L, LuauClass* lco)
+void luaA_pushclass(lua_State* L, Class* lco)
 {
     ensure_stack(L, 1);
     api_check(L, lco != nullptr);
@@ -1748,7 +1748,7 @@ void* lua_getstringexternaluserdata(lua_State* L, int idx)
 
 // Luwu Classes (rfcs/classes): the class a class-or-object value belongs to, or NULL for any other
 // value.
-static LuauClass* classofvalue(const TValue* o)
+static Class* classofvalue(const TValue* o)
 {
     if (ttisclass(o))
         return classvalue(o);
@@ -1757,7 +1757,7 @@ static LuauClass* classofvalue(const TValue* o)
     return NULL;
 }
 
-static const TValue* findclassmember(lua_State* L, int idx, const char* membername, LuauClass** classdef)
+static uint32_t findclassmember(lua_State* L, int idx, const char* membername, Class** classdef)
 {
     const TValue* o = index2addr(L, idx);
     *classdef = classofvalue(o);
@@ -1768,7 +1768,7 @@ static const TValue* findclassmember(lua_State* L, int idx, const char* memberna
     if (ttisclass(o))
         return luaR_classvalueoffset(*classdef, name);
 
-    return luaH_getstr((*classdef)->memberstooffset, name);
+    return luaR_memberoffset(*classdef, name);
 }
 
 int lua_istrait(lua_State* L, int idx)
@@ -1790,7 +1790,7 @@ void lua_newobject(lua_State* L, int idx)
     int nargs = cast_int(L->top - (cls + 1));
     api_check(L, nargs >= 0);
 
-    LuauClass* classdef = classvalue(cls);
+    Class* classdef = classvalue(cls);
 
     luaR_checktraitsimplemented(L, classdef);
 
@@ -1808,10 +1808,10 @@ void lua_newobject(lua_State* L, int idx)
     // slot. That anchors it during construction, and once the arguments are dropped it ends up exactly
     // where the class was.
     ptrdiff_t objectslot = savestack(L, cls);
-    LuauObject* object = luaR_newobject(L, classdef);
+    Object* object = luaR_newobject(L, classdef);
     setobjectvalue(L, cls, object);
 
-    if (!classdef->hascustominit)
+    if (!luaR_hasinit(classdef))
     {
         // an object argument's private fields are read with the embedder's rights, like any access it makes
         luaR_initpodobject(L, classdef, object, cls + 1, nargs, NULL);
@@ -1819,7 +1819,7 @@ void lua_newobject(lua_State* L, int idx)
         return;
     }
 
-    const TValue* init = &classdef->staticmembers[classdef->initoffset - classdef->numberofinstancemembers];
+    const TValue* init = &classdef->slots[classdef->initoffset - classdef->fieldcount];
 
     if (!lua_checkstack(L, 2 + nargs))
         luaG_runerror(L, "stack overflow (class constructor arguments)");
@@ -1837,36 +1837,35 @@ void lua_newobject(lua_State* L, int idx)
 
 int lua_getmemberaccess(lua_State* L, int idx, const char* membername)
 {
-    LuauClass* classdef;
-    const TValue* offset = findclassmember(L, idx, membername, &classdef);
-    if (ttisnil(offset))
+    Class* classdef;
+    uint32_t offset = findclassmember(L, idx, membername, &classdef);
+    if (offset == LUAR_NOMEMBER)
         return LUA_MEMBERMISSING;
 
-    return (classdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_PRIVATE) ? LUA_MEMBERPRIVATE : LUA_MEMBERPUBLIC;
+    return (classdef->members[offset].flags & LBC_CLASSMEMBER_PRIVATE) ? LUA_MEMBERPRIVATE : LUA_MEMBERPUBLIC;
 }
 
 int lua_ismemberconst(lua_State* L, int idx, const char* membername)
 {
-    LuauClass* classdef;
-    const TValue* offset = findclassmember(L, idx, membername, &classdef);
-    if (ttisnil(offset))
+    Class* classdef;
+    uint32_t offset = findclassmember(L, idx, membername, &classdef);
+    if (offset == LUAR_NOMEMBER)
         return 0;
 
-    uint32_t offsetnum = uint32_t(nvalue(offset));
     // functions (static members) are always immutable; a field on the class value is unless it's const
-    bool function = offsetnum >= classdef->numberofinstancemembers && !(classdef->memberflags[offsetnum] & LBC_CLASSMEMBER_FIELD);
-    return function || (classdef->memberflags[offsetnum] & LBC_CLASSMEMBER_CONST) != 0;
+    bool function = offset >= classdef->fieldcount && !(classdef->members[offset].flags & LBC_CLASSMEMBER_FIELD);
+    return function || (classdef->members[offset].flags & LBC_CLASSMEMBER_CONST) != 0;
 }
 
 // Whether a trait the class implements, directly or through `needs`, declares `name` final. The class's own copy of a
 // trait's function doesn't carry the trait's `final` flag.
-static bool finalintrait(const LuauClass* classdef, TString* name)
+static bool finalintrait(const Class* classdef, TString* name)
 {
-    for (uint32_t i = 0; i < classdef->numtraits; i++)
+    for (uint32_t i = 0; i < classdef->traitcount; i++)
     {
-        const LuauClass* trait = classdef->traits[i];
-        const TValue* offset = luaH_getstr(trait->memberstooffset, name);
-        if (!ttisnil(offset) && (trait->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FINAL))
+        const Class* trait = classdef->traits[i].trait;
+        uint32_t offset = luaR_memberoffset(trait, name);
+        if (offset != LUAR_NOMEMBER && (trait->members[offset].flags & LBC_CLASSMEMBER_FINAL))
             return true;
     }
 
@@ -1875,12 +1874,12 @@ static bool finalintrait(const LuauClass* classdef, TString* name)
 
 int lua_ismemberfinal(lua_State* L, int idx, const char* membername)
 {
-    LuauClass* classdef;
-    const TValue* offset = findclassmember(L, idx, membername, &classdef);
-    if (ttisnil(offset))
+    Class* classdef;
+    uint32_t offset = findclassmember(L, idx, membername, &classdef);
+    if (offset == LUAR_NOMEMBER)
         return 0;
 
-    if (classdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FINAL)
+    if (classdef->members[offset].flags & LBC_CLASSMEMBER_FINAL)
         return 1;
 
     return finalintrait(classdef, luaS_new(L, membername));
@@ -1897,7 +1896,7 @@ int lua_classimplements(lua_State* L, int idx, int traitidx)
 
 const char* lua_getclassname(lua_State* L, int idx)
 {
-    LuauClass* classdef = classofvalue(index2addr(L, idx));
+    Class* classdef = classofvalue(index2addr(L, idx));
     return classdef ? getstr(classdef->name) : NULL;
 }
 
