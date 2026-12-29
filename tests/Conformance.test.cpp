@@ -5585,6 +5585,8 @@ TEST_CASE("Traits")
     runConformance("traits.luwu");
 }
 
+static void runClassesFixesConformance(const char* name);
+
 // Luwu Nested Declarations (rfcs/nested-declarations.md): classes and traits declared in class and trait bodies
 TEST_CASE("NestedDeclarations")
 {
@@ -5602,6 +5604,13 @@ TEST_CASE("NestedDeclarations")
     runConformance("nested_declarations.luwu");
     // methods are inlined into code outside their class
     runConformance("nested_declarations.luwu", nullptr, nullptr, nullptr, &optimized);
+}
+
+// Luwu Classes (rfcs/classes): const class fields the compiler folds, and calls through `Outer.Inner`
+TEST_CASE("ClassConstants")
+{
+    ScopedFastFlag _{FFlag::DebugLuwuNestedDeclarations, true};
+    runClassesFixesConformance("class_constants.luwu");
 }
 
 // Luwu Enums (rfcs/nested-declarations.md): enums, which only their variants implement, and `variant` in traits

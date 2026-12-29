@@ -1938,6 +1938,7 @@ struct Compiler
             func->body,
             names,
             tableConstants,
+            classConstants,
             &exprChanges,
             &localChanges
         );
@@ -3106,6 +3107,7 @@ struct Compiler
                         defaultValue,
                         names,
                         tableConstants,
+                        classConstants,
                         &exprChanges,
                         &localChanges
                     );
@@ -3146,6 +3148,7 @@ struct Compiler
             func->body,
             names,
             tableConstants,
+            classConstants,
             &exprChanges,
             &localChanges
         );
@@ -5443,7 +5446,9 @@ struct Compiler
     // reads of the declaration's const binding (classLocals), so a name bound to the trait always evaluates to it.
     AstStatClass* sameFileTrait(AstExpr* expr)
     {
-        AstLocal* binding = declarationLocal(expr);
+        AstExprIndexName* path = expr->as<AstExprIndexName>();
+        AstStatClass* nested = path ? nestedDeclarationAt(path) : nullptr;
+        AstLocal* binding = nested ? nested->name : declarationLocal(expr);
         AstStatClass* const* trait = binding ? traitByLocal.find(binding) : nullptr;
         return trait ? *trait : nullptr;
     }
@@ -7163,8 +7168,113 @@ struct Compiler
                 return *decl;
         }
 
+        if (AstExprIndexName* path = node->as<AstExprIndexName>())
+        {
+            AstStatClass* nested = nestedDeclarationAt(path);
+            return nested && classByLocal.contains(nested->name) ? nested : nullptr;
+        }
+
         AstExprLocal* local = node->as<AstExprLocal>();
         return local ? classHeldBy(local->local) : nullptr;
+    }
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the public class, trait, or enum that `Outer.Inner` names,
+    // or null. Only a const one counts because a field can be assigned another class.
+    AstStatClass* nestedDeclarationAt(AstExprIndexName* path)
+    {
+        if (nestedClassMembers.empty() || path->qualifiedTrait)
+            return nullptr;
+
+        AstStatClass* outer = knownDeclaration(path->expr);
+        const std::vector<NestedClassMember>* members = outer ? nestedClassMembers.find(outer) : nullptr;
+        for (size_t i = 0; members && i < members->size(); ++i)
+        {
+            const NestedClassMember& member = (*members)[i];
+            const AstClassNestedDeclaration& written = *member.declaration;
+            bool readable = written.isConst && written.visibility == AstClassMemberVisibility::Public && !written.scopedLocation &&
+                            written.placement.isPlacedOn(PlacementWord::Own);
+
+            if (readable && path->index == member.decl->memberName())
+                return member.decl;
+        }
+        return nullptr;
+    }
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the local to read for `Outer.Inner` when the class is certain
+    // to be in it and the code being compiled can reach it, or null
+    AstLocal* nestedClassLocal(AstExprIndexName* path)
+    {
+        AstStatClass* decl = nestedDeclarationAt(path);
+        if (!decl || !isClassCompleteAt(path->expr))
+            return nullptr;
+
+        const Location* block = classBlock.find(decl);
+        return !block || block->encloses(siteOf(path->location)) ? decl->name : nullptr;
+    }
+
+    // Luwu Classes (rfcs/classes): whether the statement of the class `node` names has finished wherever `node` is evaluated.
+    // Every static field has its value then.
+    bool isClassCompleteAt(AstExpr* node)
+    {
+        AstStatClass* decl = knownDeclaration(node);
+        if (!decl || node->location.begin < decl->location.end)
+            return false;
+
+        AstExprIndexName* path = node->as<AstExprIndexName>();
+        return path ? isClassCompleteAt(path->expr) : decl->isTrait || isClassBoundAt(node);
+    }
+
+    // The class, trait, or enum of this module that `node` names, or null
+    AstStatClass* knownDeclaration(AstExpr* node)
+    {
+        AstStatClass* cls = classBindingOf(node);
+        return cls ? cls : sameFileTrait(node);
+    }
+
+    // Luwu Classes (rfcs/classes): whether no function can run before the statement of `decl` has finished. The default of a
+    // static field, a trait's `__implemented` hook, or a nested class can call one.
+    bool declaresWithoutCalls(AstStatClass* decl)
+    {
+        if (decl->isTrait || decl->implements.size > 0 || nestedClassMembers.contains(decl))
+            return false;
+
+        for (const AstClassMember& member : decl->members)
+        {
+            const AstClassProperty* field = member.get_if<AstClassProperty>();
+            AstExpr* value = field && field->placement.isOnValue() ? field->defaultValue : nullptr;
+            if (value && !isConstantLiteral(value))
+                return false;
+        }
+        return true;
+    }
+
+    // Luwu Classes (rfcs/classes): finds each `Cls.name` that reads a const field that the code there can access. Constant
+    // folding gives the read the field's value.
+    void findClassConstants(AstStatBlock* root)
+    {
+        if (classByLocal.empty() && traitByLocal.empty())
+            return;
+
+        moduleIndex.forEachIn<AstExprIndexName>(
+            root,
+            [&](AstExprIndexName* read)
+            {
+                AstStatClass* cls = read->qualifiedTrait ? nullptr : knownDeclaration(read->expr);
+                bool inBody = cls && cls->location.encloses(read->location) && declaresWithoutCalls(cls);
+                if (!cls || (!inBody && !isClassCompleteAt(read->expr)))
+                    return;
+
+                for (const AstClassMember& member : cls->members)
+                {
+                    const AstClassProperty* field = member.get_if<AstClassProperty>();
+                    bool constant = field && field->name == read->index && field->isConst && field->defaultValue &&
+                                    (inBody || field->visibility == AstClassMemberVisibility::Public) && !field->scopedLocation && !field->qualifiedTrait &&
+                                    !field->expectLocation && field->placement.isPlacedOn(PlacementWord::Own);
+                    if (constant)
+                        classConstants[read] = field->defaultValue;
+                }
+            }
+        );
     }
 
     // Luwu Classes (rfcs/classes): the binding of the class or trait declaration `node` names, or null. A top-level
@@ -7333,6 +7443,9 @@ struct Compiler
     {
         while (AstExprGroup* group = node->as<AstExprGroup>())
             node = group->expr;
+
+        if (AstExprIndexName* path = node->as<AstExprIndexName>())
+            return classBindingOf(path) && isClassCompleteAt(path->expr);
 
         AstStatClass* decl = classBindingOf(node);
         AstExprLocal* local = node->as<AstExprLocal>();
@@ -9287,6 +9400,9 @@ struct Compiler
         if (AstLocal** nested = privateNestedReads.find(expr))
             return compileClassLocal(*nested, target);
 
+        if (AstLocal* nested = FFlag::LuwuClasses ? nestedClassLocal(expr) : nullptr)
+            return compileClassLocal(nested, target);
+
         // Optimization: index chains that start from global variables can be compiled into GETIMPORT statement
         AstExprGlobal* importRoot = 0;
         AstExprIndexName* import1 = 0;
@@ -10226,6 +10342,11 @@ struct Compiler
                 if (AstLocal** local = classLocals.find(g->name))
                     return getLocalReg(*local);
             }
+            else if (AstExprIndexName* path = node->as<AstExprIndexName>())
+            {
+                if (AstLocal* nested = nestedClassLocal(path))
+                    return getLocalReg(nested);
+            }
         }
         return -1;
     }
@@ -10772,6 +10893,7 @@ struct Compiler
                 stat,
                 names,
                 tableConstants,
+                classConstants,
                 &exprChanges,
                 &localChanges
             );
@@ -13248,6 +13370,8 @@ struct Compiler
     NodeMap<AstExpr, Constant> constants;
     DenseHashMap<AstLocal*, Constant> locstants;
     DenseHashMap<AstLocal*, TableConstantKind> tableConstants{nullptr};
+    // The declared value of the const class field that each expression reads (findClassConstants)
+    DenseHashMap<AstExprIndexName*, AstExpr*> classConstants{nullptr};
     DenseHashMap<AstExprTable*, TableShape> tableShapes;
     DenseHashMap<AstExprCall*, int> builtins;
     DenseHashMap<AstName, uint8_t> userdataTypes;
@@ -13734,6 +13858,9 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
         // this pass determines which locals hold constant tables that are never mutated
         buildTableConstantMap(compiler.tableConstants, compiler.variables, tableEscapes, compiler.moduleIndex);
 
+        if (FFlag::LuwuClasses)
+            compiler.findClassConstants(root);
+
         // this pass analyzes constantness of expressions
         foldConstants(
             compiler.moduleIndex,
@@ -13746,7 +13873,8 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
             options.libraryMemberConstantCb,
             root,
             names,
-            compiler.tableConstants
+            compiler.tableConstants,
+            compiler.classConstants
         );
 
         // table assignments estimate table shapes for initially empty tables

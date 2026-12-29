@@ -196,6 +196,27 @@ local b = two:meow()
     CHECK(remarks.find("inlining succeeded: Cat:meow", first + 1) != std::string::npos);
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md)
+TEST_CASE("NestedClassesInlineThroughTheirPath")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    std::string remarks = compileWithRemarks(R"(
+class List
+    class Node(value: number)
+        function get(self) return self.value end
+        static function make(n: number) return Node(n) end
+    end
+end
+const node = List.Node(3)
+local a = node:get()
+local b = List.Node.make(5)
+)");
+
+    CHECK(remarks.find("inlining succeeded: List.Node:get") != std::string::npos);
+    CHECK(remarks.find("inlining succeeded: List.Node.make") != std::string::npos);
+}
+
 struct RecursionLimitFixture
 {
     void checkLimit(const std::string& code, const std::string& message)

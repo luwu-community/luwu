@@ -114,6 +114,7 @@ void foldConstants(
     AstNode* root,
     AstNameTable& stringTable,
     const DenseHashMap<AstLocal*, TableConstantKind>& tableConstants,
+    const DenseHashMap<AstExprIndexName*, AstExpr*>& classConstants,
     ExprConstantChangeLog* exprChangeLog = nullptr,
     LocalConstantChangeLog* localChangeLog = nullptr
 );
