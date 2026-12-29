@@ -348,6 +348,10 @@ implement it. A trait that is a variant of the enum stays open: any class can im
 it. You can use that to group marker traits in an enum. You can check membership with `implements` or `class.parent`:
 `x implements Shape` is true for every variant's objects, and `class.parent(Shape.Circle) == Shape`.
 
+**A variant class has to be constructed before it's a `Shape`.** Only objects like `Shape.Circle(2)` implement `Shape`.
+Passing the class `Shape.Circle` where a `Shape` is expected is a type error, even when the enum has no members.
+Declarations marked `associated` never implement the enum.
+
 **A failed check leaves the other variants.** The type checker treats an enum as the union of its variants. After
 `if class.isinstance(shape, Shape.Circle) then return end`, `shape` has the type `Shape.Square | Shape.Polygon`. A nested
 enum splits into variants the same way. A variant trait stays whole, because any class can implement it. An

@@ -1129,6 +1129,47 @@ end
     CHECK_EQ(result.errors[0].location.begin.line, 20);
 }
 
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_variants_class_and_associated_declarations_are_not_the_enum")
+{
+    CheckResult result = check(R"(
+enum Shape
+    variant class Circle end
+    variant enum Polygon
+        class Triangle end
+    end
+    associated class Helper end
+    associated trait Extra end
+    associated enum Kind
+        class Small end
+    end
+end
+
+trait Marker end
+class Tagged implements Marker end
+
+local function draw(shape: Shape) return shape end
+local function mark(marker: Marker) return marker end
+
+draw(Shape.Circle())
+draw(Shape.Polygon.Triangle())
+mark(Tagged)
+
+draw(Shape.Circle)
+draw(Shape.Polygon)
+draw(Shape.Polygon.Triangle)
+draw(Shape.Helper())
+draw(Shape.Helper)
+draw(Shape.Extra)
+draw(Shape.Kind)
+draw(Shape.Kind.Small())
+draw(Shape)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(9, result);
+    for (size_t i = 0; i < 9; ++i)
+        CHECK_EQ(result.errors[i].location.begin.line, 23 + i);
+}
+
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "only_variants_implement_an_enum")
 {
     CheckResult result = check(R"(
