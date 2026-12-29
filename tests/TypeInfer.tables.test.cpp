@@ -5404,7 +5404,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "metatable_union_type")
     else
     {
         CHECK_EQ(
-            "Cannot add indexer to table '{ @metatable t1, (nil & ~((false | none)?)) | {  } } where t1 = { new: <a>(a) -> { @metatable t1, (a & ~((false | none)?)) | {  "
+            "Cannot add indexer to table '{ @metatable t1, (nil & ~((None | false)?)) | {  } } where t1 = { new: <a>(a) -> { @metatable t1, (a & ~((None | false)?)) | {  "
             "} } }'",
             toString(result.errors[0])
         );
