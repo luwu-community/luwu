@@ -676,8 +676,8 @@ enum LuwuTryNote : uint8_t;
 LUAI_FUNC LuwuTryNote luaR_passednote(lua_State* L, const TValue* error, LuwuErrorBlame stringblame);
 LUAI_FUNC LuwuTryNote luaR_raisednote(lua_State* L, const TValue* error);
 
-// Luwu try expressions: the LuwuErrorBlame that the error of `record` gets
-LUAI_FUNC uint8_t luaR_recordblame(const LuwuErrorRecord& record);
+// Luwu structured runtime errors: the blame that an error of `variant` starts with
+LUAI_FUNC LuwuErrorBlame luaR_variantblame(LuwuBuiltinClass variant);
 
 // Luwu try expressions: whether `error` is an `Error`. Only those remember the `Err` they were caught in.
 LUAI_FUNC bool luaR_rememberserr(lua_State* L, const TValue* error);
@@ -1100,17 +1100,18 @@ LUAI_FUNC bool luaR_isnoneof(lua_State* L, const TValue* value, const LuauClass*
 // Luwu Traits (rfcs/classes/traits.md): whether the class or trait value `classdef` implements `trait`. A class value does
 // when the class implements the trait and every member the trait and the traits it needs give implementing classes is on
 // the class value without taking `self`. A trait value does when the trait needs `trait` and every member `trait` and the
-// traits it needs give is copied onto needing traits' values (`inherit(traits)`), again without taking `self`. Resolves
-// the traits first (luaR_resolvetraitcopies), which can run their `__needs`.
-// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops the `n` traits on top of the stack and records them as the native
-// trait `trait`'s needs, which resolving it reads in place of a `__needs` function. The caller checks they're traits.
-LUAI_FUNC void luaR_setneeds(lua_State* L, LuauClass* trait, int n);
-
+// traits it needs give is copied onto needing traits' values (`inherit(traits)`), again without taking `self`. Runs the
+// traits' `__needs` functions if they haven't run yet (luaR_resolvetraitcopies).
 LUAI_FUNC bool luaR_valueimplements(lua_State* L, LuauClass* classdef, LuauClass* trait);
 
 // Luwu Traits (rfcs/classes/traits.md): `class.implements(value, trait)`: whether `value` is an object, a tag, or `None` whose
 // declaration implements `trait`. For a class value, trait value, or constructor, see luaR_valueimplements.
+// Can move the stack: don't use a stack address passed as `value` after this call.
 LUAI_FUNC bool luaR_anyimplements(lua_State* L, const TValue* value, LuauClass* trait);
+
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops the `n` traits on top of the stack and records them as the
+// traits that the native trait `trait` needs. A native trait has no `__needs` function to run. The caller checks that they're traits.
+LUAI_FUNC void luaR_setneeds(lua_State* L, LuauClass* trait, int n);
 
 // Luwu bundles: a bundle is a table key by its values. luaR_keyhash gives equal bundles equal hashes, and luaR_keyequal
 // compares their values raw (no `__eq`), nested bundles by their values too.
@@ -1142,7 +1143,7 @@ LUAI_FUNC int luaR_bundlesize(const TValue* value);
 // Luwu bundles: `bundle[key]` into `val`, a position by number. Raises for any other key or a position out of range.
 LUAI_FUNC void luaR_getbundleposition(lua_State* L, const LuauObject* bundle, const TValue* key, StkId val);
 // Luwu bundles: raises for an assignment to a bundle, naming `with` for a position
-LUAI_FUNC l_noret luaR_bundleassignerror(lua_State* L, const TValue* key);
+LUAI_FUNC l_noret luaR_bundleassignerror(lua_State* L, const LuauObject* bundle, const TValue* key);
 
 // A member's offset is cached in its instruction's 8-bit C operand (the slot the fast paths check). A
 // larger offset doesn't fit: it is never cached, and that member is looked up by name every time.

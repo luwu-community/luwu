@@ -307,7 +307,7 @@ do
     assert(badvalue == none and string.find(baderror, "kept", 1, true))
 
     const expected = try bad:expect("needed it")
-    assert(class.isinstance(expected.error, Error.Runtime) and expected.error.kind == "library")
+    assert(class.isinstance(expected.error, Error.AssertionFailed) and expected.error.err == "needed it")
     assert(string.find(tostring(expected.error), "needed it: ", 1, true) and string.find(tostring(expected.error), "kept", 1, true))
     const bare = try bad:expect()
     assert(string.find(bare.error, "kept", 1, true))

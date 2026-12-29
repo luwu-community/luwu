@@ -31,7 +31,9 @@ static int newentry(lua_State* L, LuwuTagArray<Info>& tags)
     }
 
     if (tags.count >= kMaxDeclarations)
-        luaG_runerror(L, "Too many tag declarations; the limit is %d", kMaxDeclarations);
+        luaG_raisetoolarge(
+            L, LUWU_SITE_VM, double(tags.count) + 1, luaG_errortext(L, "Too many tag declarations; the limit is %d", kMaxDeclarations)
+        );
 
     if (tags.count == tags.capacity)
     {
@@ -249,7 +251,7 @@ static int construct(lua_State* L)
     const LuwuTagInfo* info = luaY_info(L->global, tagid(L->base));
 
     if (info->privateconstructor && !luaR_ownstag(info->traits, luaR_callinglua(L)))
-        luaG_privateconstructorerror(L, info->name);
+        luaG_privateconstructorerror(L, L->base, info->name);
 
     if (const TValue* wrap = info->traits ? luaR_tagwrap(L, info->traits) : NULL)
     {
@@ -290,7 +292,15 @@ const TValue* luaY_gettmcall(lua_State* L, const TValue* func)
     if (ttisnil(call) && !luaY_field(L->global, tagid(func)))
     {
         const char* name = getstr(luaY_name(L->global, tagid(func)));
-        luaG_runerror(L, "Can't call tag '%s': it's a value, so write '%s' without parentheses", name, name);
+        // a NotCallable has the name of what was called, the kind of name, and the value
+        TValue fields[3];
+        setnilvalue(&fields[0]);
+        setnilvalue(&fields[1]);
+        setobj(L, &fields[2], func);
+        luaG_raisewithvalues(
+            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_NOTCALLABLE, LUWU_NAME_NONE, fields, 3,
+            luaG_errortext(L, "Can't call tag '%s': it's a value, so write '%s' without parentheses", name, name)
+        );
     }
 
     return call;
@@ -302,12 +312,20 @@ void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, c
         return;
 
     if (!ttisstring(key))
-        luaG_runerror(
-            L,
-            "Can't index tag '%s' with a %s: its field is read by name",
-            getstr(luaY_name(L->global, tagid(sym))),
-            luaT_objtypename(L, key)
+    {
+        TValue fields[2];
+        setobj(L, &fields[0], sym);
+        setobj(L, &fields[1], key);
+        luaG_raisewithvalues(
+            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDKEY, 0, fields, 2,
+            luaG_errortext(
+                L,
+                "Can't index tag '%s' with a %s: its field is read by name",
+                getstr(luaY_name(L->global, tagid(sym))),
+                luaT_objtypename(L, key)
+            )
         );
+    }
 
     if (luaY_isplain(tagid(sym)))
         luaG_missingmembererror(L, sym, key);
@@ -320,7 +338,7 @@ void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, c
     if (tsvalue(key) == info->field && luaY_getpayload(sym, &payload))
     {
         if (info->privatefield && !luaR_ownstag(info->traits, accessor))
-            luaG_privateaccesserror(L, key, info->name, "tag");
+            luaG_privatetagaccesserror(L, key, sym);
 
         setobj2s(L, val, &payload);
         return;

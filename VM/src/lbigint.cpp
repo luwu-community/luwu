@@ -160,9 +160,7 @@ HeapInteger* luaZB_heapinteger_mul(lua_State* L, const HeapInteger* a, const Hea
 }
 
 HeapInteger* luaZB_heapinteger_div(lua_State* L, const HeapInteger* a, const HeapInteger* b) {
-    if (b->size == 0) {
-        luaG_runerror(L, "attempt to divide by zero");
-    }
+    LUAU_ASSERT(b->size != 0); // luaZ_arith raises for a zero divisor
     ptrdiff_t top = savestack(L, L->top);
     HeapInteger* q = newrooted(L, a->size);
     RWDigits q_d = toRWDigits(q);
@@ -184,9 +182,7 @@ HeapInteger* luaZB_heapinteger_div(lua_State* L, const HeapInteger* a, const Hea
 }
 
 HeapInteger* luaZB_heapinteger_mod(lua_State* L, const HeapInteger* a, const HeapInteger* b) {
-    if (b->size == 0) {
-        luaG_runerror(L, "attempt to divide by zero");
-    }
+    LUAU_ASSERT(b->size != 0); // luaZ_arith raises for a zero divisor
     uint32_t req_cap = (a->size > b->size ? a->size : b->size) + 1;
     ptrdiff_t top = savestack(L, L->top);
     HeapInteger* r = newrooted(L, req_cap);
@@ -214,9 +210,7 @@ HeapInteger* luaZB_heapinteger_mod(lua_State* L, const HeapInteger* a, const Hea
 }
 
 HeapInteger* luaZB_heapinteger_rem(lua_State* L, const HeapInteger* a, const HeapInteger* b) {
-    if (b->size == 0) {
-        luaG_runerror(L, "attempt to divide by zero");
-    }
+    LUAU_ASSERT(b->size != 0); // luaZ_arith raises for a zero divisor
     ptrdiff_t top = savestack(L, L->top);
     HeapInteger* r = newrooted(L, a->size);
     copy_heapint(r, a);

@@ -122,7 +122,10 @@ static int luaB_setmetatable(lua_State* L)
     luaL_checktype(L, 1, LUA_TTABLE);
     luaL_argexpected(L, t == LUA_TNIL || t == LUA_TTABLE, 2, "nil or table");
     if (luaL_getmetafield(L, 1, "__metatable"))
-        luaL_error(L, "cannot change a protected metatable");
+        luaG_raiseabout(
+            L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_PERMISSIONDENIED, L->base,
+            luaG_errortext(L, "cannot change a protected metatable")
+        );
     lua_settop(L, 2);
     lua_setmetatable(L, 1);
     return 1;
@@ -149,7 +152,10 @@ static void getfunc(lua_State* L, int opt)
         }
 
         if (lua_isnil(L, -1))
-            luaL_error(L, "no function environment for tail call at level %d", level);
+            luaG_raiseabout(
+                L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_NOTFOUND, L->base,
+                luaG_errortext(L, "no function environment for tail call at level %d", level)
+            );
     }
 }
 
@@ -179,7 +185,10 @@ static int luaB_setfenv(lua_State* L)
         return 0;
     }
     else if (lua_iscfunction(L, -2) || lua_setfenv(L, -2) == 0)
-        luaL_error(L, "'setfenv' cannot change environment of given object");
+        luaG_raiseabout(
+            L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_UNSUPPORTED, L->base,
+            luaG_errortext(L, "'setfenv' cannot change environment of given object")
+        );
     return 1;
 }
 

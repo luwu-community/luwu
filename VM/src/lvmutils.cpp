@@ -210,7 +210,7 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
         }
         t = tm; // else repeat with `tm'
     }
-    luaG_runerror(L, "'__index' chain too long; possible loop");
+    luaG_raiseabout(L, LUWU_SITE_LUAUVM, LUWU_BUILTIN_ERR_OVERFLOW, t, luaG_errortext(L, "'__index' chain too long; possible loop"));
 }
 
 // Luwu bundles: whether `.(...)` can build a bundle; when it can't, building one raises
@@ -382,7 +382,7 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
             LuauObject* inst = objectvalue(t);
             // Luwu bundles: `b[n] = v` names `with`; a string is a missing field like on any object
             if (luaR_isbundle(inst) && !ttisstring(key))
-                luaR_bundleassignerror(L, key);
+                luaR_bundleassignerror(L, inst, key);
 
             const TValue* offset = luaH_get(inst->lclass->memberstooffset, key);
             if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->numberofobjectmembers)
@@ -436,7 +436,7 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
         setobj(L, &temp, tm); // avoid pointing inside table (may rehash)
         t = &temp;
     }
-    luaG_runerror(L, "'__newindex' chain too long; possible loop");
+    luaG_raiseabout(L, LUWU_SITE_LUAUVM, LUWU_BUILTIN_ERR_OVERFLOW, t, luaG_errortext(L, "'__newindex' chain too long; possible loop"));
 }
 
 // Luwu Classes (rfcs/classes): the reflected operator of `event`, like TM_RMUL for TM_MUL, or TM_N when it has none
@@ -722,7 +722,7 @@ void luaV_concat(lua_State* L, int total, int last)
             {
                 size_t l = tsvalue(top - n - 1)->len;
                 if (l > MAXSSIZE - tl)
-                    luaG_runerror(L, "string length overflow");
+                    luaG_raisetoolarge(L, LUWU_SITE_LUAUVM, double(tl) + double(l), luaG_errortext(L, "string length overflow"));
                 tl += l;
             }
 
@@ -974,7 +974,8 @@ void luaV_dolen(lua_State* L, StkId ra, const TValue* rb)
 
     StkId res = callTMres(L, ra, tm, rb, luaO_nilobject);
     if (!ttisnumber(res))
-        luaG_runerror(L, "'__len' must return a number"); // note, we can't access rb since stack may have been reallocated
+        // note, we can't access rb since stack may have been reallocated
+        luaG_raiseexpected(L, LUWU_SITE_LUAUVM, LUWU_BUILTIN_ERR_INVALIDTYPE, "the result of '__len'", "number", res, luaG_errortext(L, "'__len' must return a number"));
 }
 
 LUAU_NOINLINE void luaV_prepareFORN(lua_State* L, StkId plimit, StkId pstep, StkId pinit)

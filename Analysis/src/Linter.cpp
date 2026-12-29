@@ -7779,15 +7779,6 @@ private:
         return ret && ret->list.size == 1 && ret->list.data[0] == cast && cast->expr->is<AstExprConstantNil>();
     }
 
-    static std::string nameOf(AstExpr* expr)
-    {
-        if (AstExprLocal* local = expr->as<AstExprLocal>())
-            return local->local->name.value;
-        if (AstExprGlobal* global = expr->as<AstExprGlobal>())
-            return global->name.value;
-        return "";
-    }
-
     // The innermost function the cast is in
     std::vector<AstExprFunction*> functions;
 
@@ -7824,8 +7815,8 @@ private:
         if (isStubReturn(function, node) || hasReasonComment(node->location))
             return true;
 
-        std::string name = nameOf(node->expr);
-        if (name.empty())
+        std::optional<std::string> name = spellMemberChain(node->expr);
+        if (!name)
             emitWarning(
                 *context,
                 LintWarning::Code_AnyCast,
@@ -7838,7 +7829,7 @@ private:
                 LintWarning::Code_AnyCast,
                 node->location,
                 "'%s :: any' bypasses type checking; add a comment explaining why, or cast to 'unknown'",
-                name.c_str()
+                name->c_str()
             );
         return true;
     }

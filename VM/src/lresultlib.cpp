@@ -104,7 +104,10 @@ void luaR_setpayload(lua_State* L, TValue* out, LuwuBuiltinClass kind, const TVa
 {
     LuauClass* classdef = builtinclass(L, kind);
     if (!classdef)
-        luaG_runerror(L, "open the result library (luaopen_result) before building an Ok, Err or Some");
+        luaG_raiseabout(
+            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL,
+            luaG_errortext(L, "open the result library (luaopen_result) before building an Ok, Err or Some")
+        );
 
     // Luwu Tags (rfcs/tags.md): a `Some` or `Ok` is a tag, which allocates nothing. `value` may be `out`.
     TValue payload = *value;
@@ -527,7 +530,7 @@ static bool isfailure(lua_State* L, const TValue* error)
 bool luaR_raisedfailure(lua_State* L, const TValue* error)
 {
     if (luaG_iserrorrecord(L, error))
-        return luaR_recordblame(L->global->errorrecord) == LUWU_BLAME_FAILURE;
+        return L->global->errorrecord.blame == LUWU_BLAME_FAILURE;
 
     return isfailure(L, error);
 }
@@ -885,6 +888,15 @@ static int errraise(lua_State* L)
     return raiseerr(L, checkpayload<LUWU_BUILTIN_ERR>(L, "raise"));
 }
 
+// Raises the AssertionFailed of `expect(message)`. `reason` is the text of the error in an `Err`, or NULL for `none`.
+static l_noret raiseunexpected(lua_State* L, const TValue* message, const TValue* reason)
+{
+    TValue own[2];
+    setobj(L, &own[0], message);
+    setobj(L, &own[1], reason ? reason : luaO_nilobject);
+    luaG_raiseerror(L, LUWU_BUILTIN_ERR_ASSERTIONFAILED, 0, LUWU_ERRORAT_CALLER, NULL, own, 2);
+}
+
 // `expect` of an `Err` raises: the message and the error, or without a message the error itself, which keeps an error
 // that isn't a string intact
 static int errexpect(lua_State* L)
@@ -895,7 +907,8 @@ static int errexpect(lua_State* L)
         return raiseerr(L, failed);
 
     luaA_pushvalue(L, &luaR_members(failed)[kPayload]);
-    luaL_error(L, "%s: %s", message, luaL_tolstring(L, -1, NULL));
+    luaL_tolstring(L, -1, NULL);
+    raiseunexpected(L, L->base + 1, L->top - 1);
 }
 
 // The fast methods of `Some`, `Ok` and `Err` (luaR_FastMethod): each gives the one field or `none`
@@ -965,9 +978,8 @@ static int noneexpect(lua_State* L)
 {
     const char* message = luaL_optstring(L, 2, NULL);
     if (message)
-        luaL_error(L, "%s", message);
-    // TODO: replace with Error.InvalidState in try-expressions, once its message can be the text alone
-    luaL_error(L, "expected a value, but got None");
+        raiseunexpected(L, L->base + 1, NULL);
+    luaG_raiseabout(L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL, luaG_errortext(L, "expected a value, but got None"));
 }
 
 // `none`'s `__index`: `get` and `expect`, kept as its upvalues, and the usual index error for anything else
@@ -1010,16 +1022,6 @@ static void setnonemetatable(lua_State* L)
 // variant's message for an error that Luau raises too (luaG_raiseluauerror). `__tostring` gives that message without the
 // position.
 
-// The `kind` of an `Error.Runtime`, by LuwuRuntimeKind
-static const char* const kRuntimeKindNames[] = {
-    "other",
-    "type",
-    "member",
-    "library",
-};
-
-static_assert(sizeof(kRuntimeKindNames) / sizeof(kRuntimeKindNames[0]) == LUWU_RUNTIME__COUNT, "a name for every runtime kind");
-
 // The `kind` of an `Error.NotIndexable` or an `Error.NotCallable`, by LuwuNameKind; LUWU_NAME_NONE has none
 static const char* const kNameKindNames[] = {
     NULL,
@@ -1037,9 +1039,20 @@ static const TValue* variantfield(const TValue* fields, int count, int index)
     return index < count ? &fields[index] : luaO_nilobject;
 }
 
-// Adds `value` to `b` the way a constructor call in `__tostring` shows it
+// Adds `value` to `b` the way a constructor call in `__tostring` shows it. A class or a trait is added by name, like
+// `class 'Sloop'`, because `tostring` gives an address.
 static void addvariantvalue(luaL_Strbuf* b, const TValue* value)
 {
+    if (ttisclass(value))
+    {
+        const LuauClass* cls = classvalue(value);
+        luaL_addstring(b, luaR_kindname(cls));
+        luaL_addstring(b, " '");
+        luaL_addlstring(b, getstr(cls->name), cls->name->len);
+        luaL_addchar(b, '\'');
+        return;
+    }
+
     luaA_pushvalue(b->L, value);
     luaR_addshowntop(b);
 }
@@ -1273,8 +1286,7 @@ static void addmissingmembermessage(luaL_Strbuf* b, lua_State* L, const VariantF
     luaL_addstring(b, text);
 }
 
-// The message of a write to something read-only (ReadOnly). A record's subkind says which: 0 a readonly table, 1 a const
-// field written outside its class's `__init`, 2 one written by `__init` on another object.
+// The message of a write to a readonly table, or to a const field from outside its class's `__init` (ReadOnly)
 static void addreadonlymessage(luaL_Strbuf* b, const VariantFields& fields)
 {
     const TValue* target = fields.own(0);
@@ -1297,17 +1309,7 @@ static void addreadonlymessage(luaL_Strbuf* b, const VariantFields& fields)
     const char* member = svalue(name);
     const char* owner = getstr(classdef->name);
     char text[LUA_BUFFERSIZE];
-    if (fields.subkind == 2)
-        snprintf(
-            text,
-            sizeof(text),
-            "'%s' is a const member of '%s'; %s's '__init' can only assign it on the object it is constructing",
-            member,
-            owner,
-            owner
-        );
-    else
-        snprintf(text, sizeof(text), "'%s' is a const member of '%s' and cannot be assigned outside %s's '__init' constructor", member, owner, owner);
+    snprintf(text, sizeof(text), "'%s' is a const member of '%s' and cannot be assigned outside %s's '__init' constructor", member, owner, owner);
     luaL_addstring(b, text);
 }
 
@@ -1849,6 +1851,11 @@ static bool addmisusemessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varian
         addoperation(b, fields, true, " ");
         luaL_addstring(b, "wasn't given enough time to finish");
         break;
+    case LUWU_BUILTIN_ERR_CONTRACTBROKEN:
+        addoperation(b, fields, true, ": ");
+        addcontextthing(b, fields);
+        luaL_addstring(b, " must meet its requirements, but it doesn't");
+        break;
     default:
         return false;
     }
@@ -1922,6 +1929,12 @@ static bool adddefectmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varian
     case LUWU_BUILTIN_ERR_TIMEDOUT:
         addoperation(b, fields, true, " ");
         luaL_addstring(b, "unexpectedly timed out");
+        break;
+    case LUWU_BUILTIN_ERR_CONTRACTBROKEN:
+        addoperation(b, fields, true, " ");
+        luaL_addstring(b, "expected ");
+        addcontextthing(b, fields);
+        luaL_addstring(b, " to meet its requirements but it unexpectedly doesn't");
         break;
     default:
         return false;
@@ -2058,6 +2071,9 @@ static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varia
         luaL_addstring(b, "timed out");
         addvariantdetail(b, first);
         break;
+    case LUWU_BUILTIN_ERR_CONTRACTBROKEN:
+        addsubjectmessage(b, fields, "requirements not met", " doesn't meet its requirements");
+        break;
     case LUWU_BUILTIN_ERR_INTERRUPT:
         luaL_addstring(b, "interrupted");
         addvariantdetail(b, first);
@@ -2167,6 +2183,11 @@ struct ErrorVariant
     int blameoffset() const
     {
         return positions + 1;
+    }
+    // The offset of the message that `message` sets, or -1 for a Runtime. Its message is a position.
+    int replacementoffset() const
+    {
+        return kind == LUWU_BUILTIN_ERR_RUNTIME ? -1 : positions + 2;
     }
 };
 
@@ -2360,7 +2381,7 @@ static int variantmessage(lua_State* L)
 {
     LuauObject* object = luaR_checknativeself(L, builtinclass(L, Kind), "message");
     luaL_checkany(L, 2);
-    setvariantmember(L, object, variantinfo(Kind).blameoffset() + 1, L->base + 1);
+    setvariantmember(L, object, variantinfo(Kind).replacementoffset(), L->base + 1);
     lua_settop(L, 1);
     return 1;
 }
@@ -2399,9 +2420,8 @@ static int varianttostring(lua_State* L)
 {
     LuauObject* object = luaR_checknativeself(L, builtinclass(L, Kind), "__tostring");
     const ErrorVariant& variant = variantinfo(Kind);
-    // a Runtime has no replacement: its blame is followed by the scoped fields of `Error`
-    int replacement = variant.blameoffset() + 1;
-    if (variant.kind != LUWU_BUILTIN_ERR_RUNTIME && !ttisnil(&luaR_members(object)[replacement]))
+    int replacement = variant.replacementoffset();
+    if (replacement >= 0 && !ttisnil(&luaR_members(object)[replacement]))
     {
         luaA_pushvalue(L, &luaR_members(object)[replacement]);
         luaL_tolstring(L, -1, NULL);
@@ -2430,8 +2450,8 @@ void luaR_fillerrorsubkind(lua_State* L, LuwuErrorRecord& record)
     switch (record.variant)
     {
     case LUWU_BUILTIN_ERR_RUNTIME:
-        LUAU_ASSERT(record.subkind < LUWU_RUNTIME__COUNT);
-        setsvalue(L, &own[0], luaS_new(L, kRuntimeKindNames[record.subkind]));
+        // luaL_error raises every Runtime
+        setsvalue(L, &own[0], luaS_newliteral(L, "library"));
         break;
     case LUWU_BUILTIN_ERR_NOTINDEXABLE:
     case LUWU_BUILTIN_ERR_NOTCALLABLE:
@@ -2450,14 +2470,20 @@ void luaR_fillerrorsubkind(lua_State* L, LuwuErrorRecord& record)
 
 void luaR_adderrorrecord(luaL_Strbuf* b, const LuwuErrorRecord& record)
 {
+    if (record.message)
+    {
+        luaL_addlstring(b, getstr(record.message), record.message->len);
+        return;
+    }
+
     LuwuBuiltinClass kind = LuwuBuiltinClass(record.variant);
-    VariantFields fields = {record.fields, record.count, record.subkind, record.opaquetypes, variantinfo(kind).blame};
+    VariantFields fields = {record.fields, record.count, record.subkind, record.opaquetypes, LuwuErrorBlame(record.blame)};
     addvariantmessage(b, kind, fields);
 }
 
-uint8_t luaR_recordblame(const LuwuErrorRecord& record)
+LuwuErrorBlame luaR_variantblame(LuwuBuiltinClass variant)
 {
-    return uint8_t(variantinfo(LuwuBuiltinClass(record.variant)).blame);
+    return variantinfo(variant).blame;
 }
 
 void luaR_recordagain(lua_State* L)
@@ -2480,8 +2506,13 @@ void luaR_recordagain(lua_State* L)
     record.variant = uint8_t(variant->kind);
     record.subkind = uint8_t(flags);
     record.stringified = true;
+    record.blame = uint8_t(blameof(L, *variant, objectvalue(&members[kPayload])));
     record.count = LUWU_ERROR_MAXFIELDS;
     flattenvariant(L, *variant, objectvalue(&members[kPayload]), record.fields);
+    int replacement = variant->replacementoffset();
+    const TValue* message = replacement >= 0 ? &luaR_members(objectvalue(&members[kPayload]))[replacement] : luaO_nilobject;
+    if (ttisstring(message))
+        record.message = tsvalue(message);
     if (ttisstring(&members[kErrSource]))
     {
         record.source = tsvalue(&members[kErrSource]);
@@ -2500,6 +2531,19 @@ void luaR_recordagain(lua_State* L)
 
     record.active = true;
     setpvalue(L->top - 1, &record, 0);
+}
+
+// Writes a message from the raise to `members`, the members of a new object of `variant`. The message is the reason too when
+// the error has no other.
+static void setmessage(lua_State* L, const ErrorVariant& variant, TValue* members, TString* message)
+{
+    LUAU_ASSERT(variant.replacementoffset() >= 0);
+    setsvalue(L, &members[variant.replacementoffset()], message);
+
+    int last = variant.positions - 1;
+    bool hasreason = last >= 0 && strcmp(variant.members[last].name, "reason") == 0;
+    if (hasreason && ttisnil(&members[last]))
+        setsvalue(L, &members[last], message);
 }
 
 LuauObject* luaR_newerrorvariant(lua_State* L)
@@ -2550,9 +2594,11 @@ LuauObject* luaR_newerrorvariant(lua_State* L)
         }
     }
     setobj(L, &members[variant.contextoffset()], L->top - 1);
-    setobj(L, &members[variant.blameoffset()], &L->global->errorblames[variant.blame]);
+    setobj(L, &members[variant.blameoffset()], &L->global->errorblames[record.blame]);
     for (int i = variant.blameoffset() + 1; i < int(object->numberofmembers); i++)
         setnilvalue(&members[i]);
+    if (record.message)
+        setmessage(L, variant, members, record.message);
     L->top--;
 
     TValue error;
@@ -2818,6 +2864,12 @@ static const luaR_NativeMember kInterruptMembers[] = {
     LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_INTERRUPT),
 };
 
+static const luaR_NativeMember kContractBrokenMembers[] = {
+    {"subject", NULL, kPayloadField},
+    {"reason", NULL, kPayloadField},
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_CONTRACTBROKEN),
+};
+
 #undef LUWU_VARIANT_MEMBERS
 
 // The members of `Error.Context`, in LuwuContextField order. Code builds a context by passing the fields in a table:
@@ -2894,6 +2946,7 @@ static constexpr ErrorVariant kErrorVariants[] = {
     LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INVALIDSTATE, LUA_ERROR_INVALIDSTATE, "InvalidState", kInvalidStateMembers, 1, -1, -1, LUWU_BLAME_MISUSE),
     LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_INTERRUPT, LUA_ERROR_INTERRUPT, "Interrupt", kInterruptMembers, 1, -1, -1, LUWU_BLAME_INTERRUPT),
     LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_TIMEDOUT, LUA_ERROR_TIMEDOUT, "TimedOut", kTimedOutMembers, 1, -1, -1, LUWU_BLAME_FAILURE),
+    LUWU_ERROR_VARIANT(LUWU_BUILTIN_ERR_CONTRACTBROKEN, LUA_ERROR_CONTRACTBROKEN, "ContractBroken", kContractBrokenMembers, 2, -1, 0, LUWU_BLAME_MISUSE),
 };
 
 #undef LUWU_ERROR_VARIANT

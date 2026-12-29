@@ -2,6 +2,7 @@
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #include "lualib.h"
 
+#include "ldebug.h"
 #include "lstate.h"
 #include "lclass.h"
 #include "lgc.h"
@@ -155,8 +156,11 @@ static int db_rescue(lua_State* L)
     luaL_checkany(L, 1);
     if (!L->global->builtinclasses[LUWU_BUILTIN_ERR])
     {
-        // TODO: replace with Error.InvalidState in try-expressions, once a variant can be raised before luaopen_result
-        luaL_error(L, "open the result library (luaopen_result) before calling debug.rescue");
+        // without the library the error is this message as a string
+        luaG_raiseabout(
+            L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL,
+            luaG_errortext(L, "open the result library (luaopen_result) before calling debug.rescue")
+        );
     }
 
     luaE_setcatcher(L->ci, LUWU_CATCHER_RESCUE);
