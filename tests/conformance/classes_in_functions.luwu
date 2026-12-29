@@ -38,7 +38,7 @@ fails(function() return (a :: any).secret end, "private")
 fails(function() return A.hi(b :: any) end, "hi")
 assert(A("q") == A("q") and A("q") ~= A("r"))
 
--- loops, with one class per iteration
+-- each iteration of a loop declares another class
 local classes = {}
 for i = 1, 3 do
     class Step
@@ -51,7 +51,7 @@ for i = 1, 3 do
 end
 assert(classes[1]():get() == 11 and classes[3]():get() == 33 and classes[1] ~= classes[2])
 
--- traits declared in a function, recursion and hoisting
+-- a function declares traits, calls itself, and uses a class above its statement
 local function depth(n: number): any
     const function later() return Last end
     trait Named

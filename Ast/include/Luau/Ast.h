@@ -1778,17 +1778,34 @@ public:
     // Luwu Tags (rfcs/tags.md): a tag declared in a function or block, whose name is a local like any other. Each run of
     // the statement declares a new tag. Its tagKind is Bodyless or OneValue.
     bool isLocalTag = false;
-    // Luwu Classes (rfcs/classes): a class, trait or enum declared in a block or function, whose name is a local of that
-    // block. It hoists to the start of the block as a top-level one does to the start of the module. Set for the ones
-    // nested in its body too.
-    bool isBlockScoped = false;
-    // Luwu Classes (rfcs/classes): declared in a function or loop, where each run of the statement creates another class
-    bool isNewEachRun = false;
+    // Luwu Classes (rfcs/classes): where a class, trait, or enum is declared. Declarations nested in its body have
+    // the same scope.
+    enum class Scope : uint8_t
+    {
+        // a global of the module
+        Module,
+        // A local of the block it's in. It hoists to the start of that block.
+        Block,
+        // A local of a block in a function or loop. Each run of the statement creates another class.
+        EachRun,
+    };
+    // allow(crowded-struct): no other field here says where the statement is
+    Scope scope = Scope::Module;
+
+    bool isBlockScoped() const
+    {
+        return scope != Scope::Module;
+    }
+
+    bool isNewEachRun() const
+    {
+        return scope == Scope::EachRun;
+    }
 
     // whether code reads this declaration through the local `name`, not through a global of that name
     bool bindsLocal() const
     {
-        return isLocalTag || isBlockScoped;
+        return isLocalTag || isBlockScoped();
     }
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body, in

@@ -933,9 +933,15 @@ private:
     bool inTraitList = false;
 
     void pushLocalInScope(AstLocal* local);
-    // Luwu Classes (rfcs/classes): the class whose body is being parsed is declared in a block (AstStatClass::isBlockScoped)
-    bool inBlockScopedClass = false;
-    std::vector<AstStatBlock*> classBlocks;
+    // Luwu Classes (rfcs/classes): classes, traits, and enums declared below the top level
+    struct BlockClasses
+    {
+        // the class whose body is being parsed is one (AstStatClass::isBlockScoped)
+        bool inBody = false;
+        // the blocks that declare them, in source order (ParseResult::classBlocks)
+        std::vector<AstStatBlock*> blocks;
+    };
+    BlockClasses blockClasses;
 
     void hoistBlockClasses(AstStatBlock* block);
     void recordBodyName(AstNode* node, AstName name, AstLocal* local);

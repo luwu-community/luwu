@@ -712,7 +712,7 @@ ParseResult Parser::parseOnce(
 
         if (extraEndSuspects)
             *extraEndSuspects = std::move(p.extraEndSuspects);
-        return ParseResult{root, lines, std::move(p.hotcomments), std::move(p.parseErrors), std::move(p.commentLocations), std::move(p.cstNodeMap), std::move(p.classBlocks)};
+        return ParseResult{root, lines, std::move(p.hotcomments), std::move(p.parseErrors), std::move(p.commentLocations), std::move(p.cstNodeMap), std::move(p.blockClasses.blocks)};
     }
     catch (ParseError& err)
     {
@@ -1248,7 +1248,7 @@ void Parser::hoistBlockClasses(AstStatBlock* block)
     for (AstStat* stat : block->body)
     {
         AstStatClass* cls = stat->as<AstStatClass>();
-        if (!cls || !cls->isBlockScoped)
+        if (!cls || !cls->isBlockScoped())
             continue;
 
         AstLocal*& local = names.classes[cls->name->name];
@@ -1267,7 +1267,7 @@ void Parser::hoistBlockClasses(AstStatBlock* block)
         return;
 
     block->visit(&names);
-    classBlocks.push_back(block);
+    blockClasses.blocks.push_back(block);
 }
 
 // Luwu Classes (rfcs/classes): the grammar below adds classStatement (see parseClassStat).
@@ -3394,9 +3394,9 @@ void Parser::markVariants(AstStatClass* cls)
 
 
         // in a block, the enum or trait is read through its local
-        AstExpr* trait = cls->isBlockScoped ? allocator.alloc<AstExprLocal>(location, cls->name, /* upvalue= */ false) : nullptr;
+        AstExpr* trait = cls->isBlockScoped() ? allocator.alloc<AstExprLocal>(location, cls->name, /* upvalue= */ false) : nullptr;
         size_t partStart = 0;
-        while (!cls->isBlockScoped && partStart <= path.size())
+        while (!cls->isBlockScoped() && partStart <= path.size())
         {
             size_t dot = path.find('.', partStart);
             size_t partEnd = dot == std::string::npos ? path.size() : dot;
@@ -4142,7 +4142,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
     // Luwu Classes (rfcs/classes): in a block, the class's name is a local. At the top level it isn't pushed as one: this
     // is what makes hoisted classes work.
-    bool blockScoped = tagKind == AstTagKind::None && !declared && (outerClassLocal ? inBlockScopedClass : recursionCounter > 1);
+    bool blockScoped = tagKind == AstTagKind::None && !declared && (outerClassLocal ? blockClasses.inBody : recursionCounter > 1);
     AstLocal* nameLocal =
         blockScoped && !outerClassLocal
             ? pushLocal(Binding(Name(localName, name->location), nullptr, {0, 0}, /* isConst= */ true))
@@ -4155,8 +4155,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         {
             slot = saved;
         }
-    } restoreBlockScoped{inBlockScopedClass, inBlockScopedClass};
-    inBlockScopedClass = blockScoped;
+    } restoreBlockScoped{blockClasses.inBody, blockClasses.inBody};
+    blockClasses.inBody = blockScoped;
 
     if (FFlag::LuwuTraits && !declared)
         selfClass = SelfClassContext{localName, blockScoped ? nameLocal : nullptr, isTrait, functionStack.size() - 1};
@@ -4472,8 +4472,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             location, boundName, members, exported, classKeywordLocation, generics, genericPacks, primaryConstructor
         );
         cls->isLocalTag = localTag;
-        cls->isBlockScoped = blockScoped;
-        cls->isNewEachRun = blockScoped && (functionStack.size() > 1 || functionStack.back().loopDepth > 0);
+        bool runsAgain = functionStack.size() > 1 || functionStack.back().loopDepth > 0;
+        if (blockScoped)
+            cls->scope = runsAgain ? AstStatClass::Scope::EachRun : AstStatClass::Scope::Block;
         cls->hasEnd = hasEnd;
         cls->inheritPatterns = copy(inheritPatternsWritten.data(), inheritPatternsWritten.size());
         cls->attributes = classAttributes;
@@ -9989,7 +9990,7 @@ void Parser::resolveBodyNames(const AstArray<AstClassNestedDeclaration>& declara
         // Luwu Classes (rfcs/classes): in a block, a nested class is read through its local
         const AstStatClass* blockScoped = nullptr;
         for (const AstClassNestedDeclaration& nested : declarations)
-            if (nested.classDecl && nested.classDecl->isBlockScoped && use.name == nested.classDecl->memberName())
+            if (nested.classDecl && nested.classDecl->isBlockScoped() && use.name == nested.classDecl->memberName())
                 blockScoped = nested.classDecl;
 
         if (blockScoped && !use.isAssigned)

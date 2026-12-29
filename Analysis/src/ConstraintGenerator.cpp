@@ -2535,7 +2535,7 @@ void ConstraintGenerator::prototypeClass(
     getMutable<ExternType>(externTy)->path = path;
     getMutable<ExternType>(classInstanceTy)->path = path;
     getMutable<ExternType>(classInstanceTy)->isVariant = classDecl->variantOf && !classDecl->isTrait;
-    getMutable<ExternType>(classInstanceTy)->isNewEachRun = classDecl->isLocalTag || classDecl->isNewEachRun;
+    getMutable<ExternType>(classInstanceTy)->isNewEachRun = classDecl->isLocalTag || classDecl->isNewEachRun();
 
     // Setup a bidirectional relationship between classes and objects
     getMutable<ExternType>(externTy)->relation.emplace(Obj{classInstanceTy});

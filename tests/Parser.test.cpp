@@ -6149,8 +6149,8 @@ TEST_CASE_FIXTURE(Fixture, "a_class_in_a_function_or_loop_is_new_each_run")
     {
         AstStatClass* cls = block->body.data[0]->as<AstStatClass>();
         REQUIRE(cls);
-        CHECK(cls->isBlockScoped);
-        return cls->isNewEachRun;
+        CHECK(cls->isBlockScoped());
+        return cls->isNewEachRun();
     };
     AstArray<AstStat*>& body = result.root->body;
     CHECK(!isNewEachRun(body.data[0]->as<AstStatBlock>()));
@@ -7657,7 +7657,7 @@ TEST_CASE_FIXTURE(Fixture, "a_class_in_a_block_is_read_through_its_local")
     REQUIRE(block);
     AstStatClass* cls = block->body.data[1]->as<AstStatClass>();
     REQUIRE(cls);
-    CHECK(cls->isBlockScoped);
+    CHECK(cls->isBlockScoped());
 
     for (size_t i : {0, 2})
     {

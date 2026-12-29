@@ -61,7 +61,7 @@ end
 assert(Out(4):other():twice() == 8)
 assert(Out.make(5).n == 5)
 
--- a method that reads a local of the block can't be inlined outside it, alone or through another method
+-- a method that reads a local of the block can't be inlined outside the block. The same goes for a method that calls it
 local Reader
 do
     local secret = 40
@@ -119,7 +119,7 @@ else
 end
 assert(Picked():pick() == 1)
 
--- private access, field defaults that construct another class of the block, and static fields
+-- classes of one block use private members, static fields, and each other in field defaults
 local Vault
 local Boxed
 do
@@ -145,7 +145,7 @@ assert(not pcall(function() return (Vault(9) :: any).key end))
 assert(Boxed().inner.value == 7)
 assert(Boxed.SIZE == 12)
 
--- traits in a block, implemented in it and outside it
+-- classes in a trait's block and outside that block implement the trait
 local Named
 do
     const greeting = "hi "
@@ -162,7 +162,7 @@ class Pet(name: string) implements Named
 end
 assert(Pet("rex"):hi() == "hi rex")
 
--- the class outlives its block and the collector
+-- a class stays alive after its block ends and the garbage collector runs
 collectgarbage("collect")
 assert(Cat1():meow() == "meow1")
 assert(reader:direct() == 43)

@@ -324,7 +324,8 @@ struct TypeMapper
     // Names of the module's declared classes, so a type annotation naming a class (`x: Account`) or a
     // direct constructor call (`Account(...)`) resolves to an object, not the LBC_TYPE_USERDATA guess
     // used for unrecognized type names. Filled by declareClasses before the walk.
-    // the locals that hold a class: a block-scoped class's own, and the ones Compiler::classHeldBy knows by their assignment
+    // allow(crowded-struct): the compiler owns this map and fills it before the walk
+    // The locals that hold a class. A block-scoped class has one, and Compiler::classHeldBy finds more by their assignment.
     const DenseHashMap<AstLocal*, AstStatClass*>* localClasses = nullptr;
     DenseHashSet<AstName> classNames{AstName()};
     // The bytecode type an annotation naming a class or tag gets: `object`, or `any` for a tag (Luwu Tags,
@@ -623,7 +624,7 @@ struct TypeMapper
                 continue;
 
             classNames.insert(decl->name->name);
-            if (!decl->isBlockScoped)
+            if (!decl->isBlockScoped())
                 classDecls[decl->name->name] = decl;
         }
     }
