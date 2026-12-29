@@ -38,14 +38,14 @@ static int auxresume(lua_State* L, lua_State* co, int narg, bool keeprecord)
     if (narg)
     {
         if (!lua_checkstack(co, narg))
-            luaL_error(L, "too many arguments to resume");
+            luaG_raisetoolarge(L, LUWU_SITE_LUAULIBRARY, narg, luaG_errortext(L, "too many arguments to resume"));
         lua_xmove(L, co, narg);
     }
     else
     {
         // coroutine might be completely full already
         if ((co->top - co->base) > LUAI_MAXCSTACK)
-            luaL_error(L, "too many arguments to resume");
+            luaG_raisetoolarge(L, LUWU_SITE_LUAULIBRARY, double(co->top - co->base), luaG_errortext(L, "too many arguments to resume"));
     }
 
     co->singlestep = L->singlestep;
@@ -63,7 +63,7 @@ static int auxresume(lua_State* L, lua_State* co, int narg, bool keeprecord)
             // can leave the resuming thread with fewer than LUA_MINSTACK free slots, so a few results are checked too.
             int count = nres + 1;
             if ((count > LUA_MINSTACK || stacklimitreached(L, count)) && !lua_checkstack(L, count))
-                luaL_error(L, "too many results to resume");
+                luaG_raisetoolarge(L, LUWU_SITE_LUAULIBRARY, nres, luaG_errortext(L, "too many results to resume"));
             lua_xmove(co, L, nres); // move yielded values
         }
         return nres;
@@ -99,7 +99,7 @@ static int auxresumecont(lua_State* L, lua_State* co)
     {
         int nres = cast_int(co->top - co->base);
         if (!lua_checkstack(L, nres + 1))
-            luaL_error(L, "too many results to resume");
+            luaG_raisetoolarge(L, LUWU_SITE_LUAULIBRARY, nres, luaG_errortext(L, "too many results to resume"));
         lua_xmove(co, L, nres); // move yielded values
         return nres;
     }
@@ -242,7 +242,10 @@ static int coclose(lua_State* L)
 
     int status = lua_costatus(L, co);
     if (status != LUA_COFIN && status != LUA_COERR && status != LUA_COSUS)
-        luaL_error(L, "cannot close %s coroutine", statnames[status]);
+        luaG_raiseabout(
+            L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_INVALIDSTATE, L->base,
+            luaG_errortext(L, "cannot close %s coroutine", statnames[status])
+        );
 
     if (co->status == LUA_OK || co->status == LUA_YIELD)
     {

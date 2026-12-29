@@ -787,7 +787,10 @@ int luaR_fieldsinit(lua_State* L)
 // gives them room for their key.
 static int bundleinit(lua_State* L)
 {
-    luaL_error(L, "a bundle's class can't be called; build a bundle with .(...) or bundle.pack");
+    luaG_raiseabout(
+        L, LUWU_SITE_NEARESTLUA, LUWU_BUILTIN_ERR_UNSUPPORTED, NULL,
+        luaG_errortext(L, "a bundle's class can't be called; build a bundle with .(...) or bundle.pack")
+    );
 }
 
 template<int Class>
@@ -2192,6 +2195,16 @@ static bool fitsset(lua_State* L, LuauObject* container, StkId args, int nargs)
            fitselement(L, luaR_storage(container), args + 1) && luaR_storage(container)->views == 0;
 }
 
+// Luwu Integers (rfcs/integers.md): raises that `container` doesn't hold `u8` integers. The message is on top of the stack.
+static l_noret raisenotbytes(lua_State* L, LuauObject* container)
+{
+    TValue given;
+    setobjectvalue(L, &given, container);
+    luaG_raiseexpected(
+        L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_INVALIDTYPE, "the container", "container of u8 integers", &given, tsvalue(L->top - 1)
+    );
+}
+
 // Luwu Integers (rfcs/integers.md): `v:tostring()`, the bytes of a container of `u8` integers as a string
 static int bytestostring(lua_State* L, LuauObject* container)
 {
@@ -2207,7 +2220,7 @@ static int bytestostring(lua_State* L, LuauObject* container)
         luaL_addstring(&b, " of u8 integers, not one of ");
         addtypeplural(&b, storage);
         luaL_pushresult(&b);
-        luaL_error(L, "%s", lua_tostring(L, -1));
+        raisenotbytes(L, container);
     }
 
     // The slots are bytes, in one run or, for a ring that wraps around the block's end, two
@@ -2798,7 +2811,7 @@ static bool addbufferbytes(lua_State* L, LuauObject* container, int idx, bool fr
         luaL_addstring(&b, " of u8 integers, not one of ");
         addtypeplural(&b, storage);
         luaL_pushresult(&b);
-        luaL_error(L, "%s", lua_tostring(L, -1));
+        raisenotbytes(L, container);
     }
 
     size_t size = 0;
@@ -4236,7 +4249,7 @@ static int containerunpack(lua_State* L, LuauObject* container)
     if (n <= 0)
         return 0;
     if (!lua_checkstack(L, n))
-        luaL_error(L, "too many results to unpack");
+        luaG_raisetoolarge(L, LUWU_SITE_LIBRARY, n, luaG_errortext(L, "too many results to unpack"));
 
     LuauStorage* storage = luaR_storage(container);
     for (int position = first; position <= last; position++)
@@ -4342,7 +4355,12 @@ static int integersfrom(lua_State* L, LuauClass* containerclass, GivenType type)
             double n = nvalue(&entry);
             bool whole = n == n && !isinf(n) && n == floor(n);
             if (!whole || luaZ_fromnumber(L, &entry, n, mode) != IntegerConversion_Ok)
-                luaL_error(L, "%s.from: item %d, %.14g, isn't a whole number in the %s range", getstr(containerclass->name), i + 1, n, luaZ_modename(mode));
+                luaG_raiseexpected(
+                    L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_INVALIDVALUE, "the item", "a whole number in the type's range", &entry,
+                    luaG_errortext(
+                        L, "%s.from: item %d, %.14g, isn't a whole number in the %s range", getstr(containerclass->name), i + 1, n, luaZ_modename(mode)
+                    )
+                );
         }
         checkelement(L, container, storage, &entry);
         storeentry(L, container, storage, luaR_storageslot(storage, storage->count), &entry);
@@ -4383,7 +4401,10 @@ static int containerfrom(lua_State* L)
 
     bool givesbytes = !typed || (type.tag == LUAR_STORAGE_INTEGER && type.elementenum == IntegerMode_U8);
     if (!givesbytes)
-        luaL_error(L, "%s.from: a string or buffer gives u8 integers, so its type can only be integer.u8", getstr(containerclass->name));
+        luaG_raiseexpected(
+            L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_INVALIDVALUE, "type", "integer.u8", L->base + 1,
+            luaG_errortext(L, "%s.from: a string or buffer gives u8 integers, so its type can only be integer.u8", getstr(containerclass->name))
+        );
 
     LuauObject* container = pushnewcontainer(L, containerclass);
     // an empty string still gives a container of u8 integers
@@ -4427,7 +4448,10 @@ static LuauObject* checkgroups(lua_State* L, const char* method)
 // Calling the class (which `class.of(v:groups(2))` gives) raises: only `groups()` makes a Groups
 static int groupsinit(lua_State* L)
 {
-    luaL_error(L, "Use 'v:groups(n)' to loop over a Vec or VecDeque n entries at a time; this class can't be constructed");
+    luaG_raiseabout(
+        L, LUWU_SITE_NEARESTLUA, LUWU_BUILTIN_ERR_UNSUPPORTED, NULL,
+        luaG_errortext(L, "Use 'v:groups(n)' to loop over a Vec or VecDeque n entries at a time; this class can't be constructed")
+    );
 }
 
 // `v:groups(n, fill)`: `n` is a whole number from 1 on. With `fill`, a last group the container can't fill gets nil for

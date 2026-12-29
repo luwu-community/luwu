@@ -1,6 +1,7 @@
 #include "lapi.h"
 #include "lbytecode.h"
 #include "lclass.h"
+#include "ldebug.h"
 #include "lobject.h"
 #include "lstring.h"
 #include "lua.h"
@@ -35,11 +36,12 @@ static int class_implements(lua_State* L)
     LuauClass* trait = classvalue(luaA_toobject(L, 2));
 
     if (!trait->istrait)
-        luaL_error(L, "class.implements expects a trait, but '%s' is a class; use class.isinstance", getstr(trait->name));
+        luaG_raiseexpected(
+            L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_INVALIDTYPE, "trait", "trait", L->base + 1,
+            luaG_errortext(L, "class.implements expects a trait, but '%s' is a class; use class.isinstance", getstr(trait->name))
+        );
 
-    bool implements = ttisobject(value) ? luaR_implements(objectvalue(value)->lclass, trait)
-                                         : ttisclass(value) && luaR_valueimplements(L, classvalue(value), trait);
-    lua_pushboolean(L, implements || luaR_isnoneof(L, value, trait));
+    lua_pushboolean(L, luaR_anyimplements(L, value, trait));
     return 1;
 }
 
@@ -79,7 +81,10 @@ static int class_fields(lua_State* L)
 
     // Luwu opaque values: an opaque class doesn't list its members
     if (lclass->isopaque)
-        luaL_error(L, "can't list the fields of class '%s': it's opaque", getstr(lclass->name));
+        luaG_raiseabout(
+            L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_PERMISSIONDENIED, NULL,
+            luaG_errortext(L, "can't list the fields of class '%s': it's opaque", getstr(lclass->name))
+        );
 
     lua_createtable(L, 0, lclass->numberofinstancemembers);
 
@@ -159,7 +164,10 @@ static int class_children(lua_State* L)
         const Closure* caller = luaR_callinglua(L);
         bool readsprivate = !caller || luaR_closureownsprivateaccess(lclass, caller);
         if (!readsprivate)
-            luaL_error(L, "only code inside '%s' can list its private classes and traits", getstr(lclass->name));
+            luaG_raiseabout(
+                L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_PERMISSIONDENIED, L->base,
+                luaG_errortext(L, "only code inside '%s' can list its private classes and traits", getstr(lclass->name))
+            );
     }
 
     lua_createtable(L, 0, 0);

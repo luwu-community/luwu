@@ -206,6 +206,15 @@ static int arrayindex(double key)
     return luai_numeq(cast_num(i), key) ? i : -1;
 }
 
+// Luwu structured runtime errors: `next` was called with a `key` that isn't in `t`
+static l_noret invalidnextkey(lua_State* L, LuaTable* t, const TValue* key)
+{
+    TValue fields[2];
+    sethvalue(L, &fields[0], t);
+    setobj(L, &fields[1], key);
+    luaG_raisewithvalues(L, LUWU_SITE_LUAUVM, LUWU_BUILTIN_ERR_INVALIDKEY, 0, fields, 2, luaG_errortext(L, "invalid key to 'next'"));
+}
+
 /*
 ** returns the index of a `key' for table traversals. First goes all
 ** elements in the array part, then elements in the hash part. The
@@ -235,7 +244,7 @@ static int findindex(lua_State* L, LuaTable* t, StkId key)
                 break;
             n += gnext(n);
         }
-        luaG_runerror(L, "invalid key to 'next'"); // key not found
+        invalidnextkey(L, t, key);
     }
 }
 
@@ -362,10 +371,17 @@ static int numusehash(const LuaTable* t, int* nums, int* pnasize)
     return totaluse;
 }
 
+// Luwu structured runtime errors: a table would have more slots than it can. The error leaves the table out because it may be one
+// that only C code can reach, like the registry.
+static l_noret tableoverflow(lua_State* L)
+{
+    luaG_raiseabout(L, LUWU_SITE_LUAUVM, LUWU_BUILTIN_ERR_OVERFLOW, NULL, luaG_errortext(L, "table overflow"));
+}
+
 static void setarrayvector(lua_State* L, LuaTable* t, int size)
 {
     if (size > MAXSIZE)
-        luaG_runerror(L, "table overflow");
+        tableoverflow(L);
     luaM_reallocarray(L, t->array, t->sizearray, size, TValue, t->memcat);
     TValue* array = t->array;
     for (int i = t->sizearray; i < size; i++)
@@ -386,7 +402,7 @@ static void setnodevector(lua_State* L, LuaTable* t, int size)
         int i;
         lsize = ceillog2(size);
         if (lsize > MAXBITS)
-            luaG_runerror(L, "table overflow");
+            tableoverflow(L);
         size = twoto(lsize);
         t->node = luaM_newarray(L, size, LuaNode, t->memcat);
         for (i = 0; i < size; i++)
@@ -427,7 +443,7 @@ static TValue* arrayornewkey(lua_State* L, LuaTable* t, const TValue* key)
 static void resize(lua_State* L, LuaTable* t, int nasize, int nhsize)
 {
     if (nasize > MAXSIZE || nhsize > MAXSIZE)
-        luaG_runerror(L, "table overflow");
+        tableoverflow(L);
 
     // check for node size bit mask overflow and round up requested hash size
     int lsizenode = 0;
@@ -437,7 +453,7 @@ static void resize(lua_State* L, LuaTable* t, int nasize, int nhsize)
     {
         lsizenode = ceillog2(nhsize);
         if (lsizenode > MAXBITS)
-            luaG_runerror(L, "table overflow");
+            tableoverflow(L);
 
         nhsize = twoto(lsizenode);
     }
@@ -563,7 +579,7 @@ void luaH_resizearray(lua_State* L, LuaTable* t, int nasize)
     // Luwu: from upstream's LuauTableArrayAdjustCheck (0.739). An array past MAXSIZE overflows the size computations below, as
     // `table.move({}, 1, maxinteger, 1)` asked for.
     if (nasize > MAXSIZE)
-        luaG_runerror(L, "table overflow");
+        tableoverflow(L);
 
     int nsize = (t->node == dummynode) ? 0 : sizenode(t);
     int asize = adjustasize(t, nasize, NULL);
