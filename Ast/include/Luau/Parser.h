@@ -400,8 +400,8 @@ private:
     // (AstStatClass::variantOf), once `cls` is built
     void markVariants(AstStatClass* cls);
     // Luwu Enums (rfcs/nested-declarations.md): reports an `implements` or `needs` entry in `root`'s declaration that names
-    // a sealed trait declared there. Given a top-level class or trait.
-    void reportSealedTraitRefs(AstStatClass* root);
+    // an enum declared there. Given a top-level class or trait.
+    void reportEnumRefs(AstStatClass* root);
 
     // Luwu Traits (rfcs/classes/traits.md): reports a member's modifiers written out of order or twice
     void reportClassModifierOrder(const std::vector<WrittenClassModifier>& written);

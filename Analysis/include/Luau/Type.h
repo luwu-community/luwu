@@ -779,83 +779,31 @@ struct ExternType
     // `implementedTraits`
     bool isVariant = false;
 
-    // Luwu Traits (rfcs/classes/traits.md): set on the object type of a trait. A trait is modeled as a class whose object
-    // type implementing classes are subtypes of.
-    struct TraitInfo
+    // Luwu Traits (rfcs/classes/traits.md): a member as its trait declares it. Two members of a trait may share a name when no
+    // reader reads both, or when one is scoped, so a name alone doesn't say which member is meant.
+    struct Member
     {
-        // The members the trait expects implementing classes to declare, and whether each is an optional function.
-        std::map<Name, bool> expectations;
-        // Whether the trait takes parameters, which keeps `needs` from implying it.
-        bool hasParameters = false;
-        // Luwu Enums (rfcs/nested-declarations.md): the trait is an enum, and whether only its variants can implement or
-        // need it (AstStatClass::isSealed)
-        bool isEnum = false;
-        bool isSealed = false;
-        // Luwu Enums (rfcs/nested-declarations.md): the object types of a sealed trait's variants. Each object of the trait
-        // belongs to a variant. Empty for a generic enum and for an enum with a generic variant.
-        std::vector<TypeId> variants;
-        // Whether the trait's members are written with `public`/`private` (all or none of them are), so a message showing
-        // one of them as a class would write it says which.
-        bool hasAccessSpecifiers = false;
-        // The trait's parameters in order, and whether each has a default. Each is also a field of the trait, whose
-        // type is what an `implements` argument for it is checked against.
-        struct Parameter
+        enum class Kind
         {
-            Name name;
-            bool hasDefault = false;
+            Field,
+            Function,
+            // A function that values find in their metatable by its name (`__add`)
+            Metamethod,
         };
-        std::vector<Parameter> parameters;
-        // The trait's `final` functions, which implementing classes can't define.
-        std::set<Name> finals;
-        // The functions and fields scoped to the trait (`scoped function name`, `scoped name = value`) and their types.
-        // They belong to implementing classes, which don't get them as members: code reads them qualified
-        // (`obj:Trait:name()`, `Class:Trait.name`), never through the trait's value. An unscoped member may have the same
-        // name. An optional expected function's type is `F?`.
-        std::map<Name, TypeId> scopedMembers;
-        // Which of `scopedMembers` are fields. A class gives one its value with `Trait.name = value`.
-        std::set<Name> scopedFields;
-        // Which of `scopedFields` have a value in each object (`scoped species`), written `obj:Trait.name = value`. The
-        // others are one value on the class (`scoped shared`, `scoped static`), written `Class:Trait.name = value`.
-        std::set<Name> scopedObjectFields;
-        // Which of `scopedMembers` only the class value reads (`scoped static`, and scoped functions without `self`)
-        std::set<Name> scopedStatics;
-        // Which of `scopedFields` are const (`const` or `final`)
-        std::set<Name> scopedConsts;
 
-        // The scoped members the trait expects (`expect scoped function name`, `expect scoped name: T`), and whether each is
-        // optional. A class that lists the trait implements them (`function Trait.name`, `Trait.name = value`); a trait that
-        // needs it declares them.
-        std::map<Name, bool> scopedExpectations;
-        // The trait's members that implementing classes and `class<Trait>` don't get: neither `classes` nor `objects` reads
-        // them (`own`, `inherit(traits)`). Its `__init`, `__create` and `__implemented` are the trait's alone too,
-        // without being listed here.
-        std::set<Name> traitOnly;
-        // The trait's members that objects of implementing classes read and their class values don't
-        // (`inherit(objects)`, `inherit(own & objects)`)
-        std::set<Name> notOnClassValues;
-        // The trait's members that implementing classes' values have and the trait's value doesn't (`inherit(classes)`
-        // without `own`), which `props` of the trait's value type leaves out
-        Props classesOnlyProps;
-        // The trait's metamethods that implementing classes' values use as their own (`static function __lt(a, b)`,
-        // `inherit(classes) function __len(cls)`), which go in each class value's metatable
-        Props classValueMetamethods;
-        // The trait's members that each trait needing it gets (`inherit(traits)`), as those traits' values read them
-        Props forTraitsProps;
-        // The members the trait expects of the traits needing it (`expect inherit(traits)`). A trait a class implements has
-        // each as its own member or a copy from a trait between them.
-        std::set<Name> forTraitsExpectations;
-        // `trait<Trait>`: the value of any trait that needs this one, with `forTraitsProps`. A class method only needing
-        // traits get (`inherit(traits) function f(Self)`) has it for `Self`, and needing traits' values are subtypes of it.
-        std::optional<TypeId> implementorTrait;
-        // Who may provide an expected member, for the members whose `expect` says so (`expect class to implement`,
-        // `expect trait to implement`). Any provider may fill the others.
-        enum class Provider
+        // allow(similar-code): Analysis can't include lua.h, and the bytecode's bits for these mean other things on other members
+        enum Modifier
         {
-            Class,
-            Trait,
+            // Read qualified only (`obj:Trait:name()`, `Class:Trait.name`), from each implementing class
+            Scoped = 1 << 0,
+            // The trait asks for the member and doesn't provide it
+            Expected = 1 << 1,
+            // An expected function a class may leave out. Its type is `F?`.
+            Optional = 1 << 2,
+            Final = 1 << 3,
         };
-        std::map<Name, Provider> expectTargets;
-        // Who has to define an expected member, from its placement and `expectTargets`
+
+        // Who has to define an expected member, from its placement and `expectTarget`
         enum class ExpectedOf
         {
             // an implementing class, or a trait between it and this one: `expect`
@@ -873,10 +821,85 @@ struct ExternType
             // each trait needing this one, from a trait between them: `expect inherit(traits)`
             ForTraits,
         };
-        ExpectedOf expectedOf(const Name& name) const;
-        // The members `props` has from the traits this one needs (directly or not): every implementing class implements
-        // those too, so a trait-typed value has their members. They stay those traits' members everywhere else.
-        std::set<Name> fromNeeds;
+
+        // What an implementing class replaces with itself in its copy of a member that names `Self`
+        struct SelfTypes
+        {
+            // A function's generic for `Self`, and its `self`'s type (`Self & Trait`). A function without `self` that names
+            // `Self`, like `__create(p: Self)`, has no `self` type.
+            TypeId generic = nullptr;
+            TypeId self = nullptr;
+            // A field's type with TraitInfo::selfMarker for `Self`
+            TypeId fieldTemplate = nullptr;
+        };
+
+        Name name;
+        Kind kind;
+        // Who reads the member. A metamethod taking `self` without a placement modifier is only its objects'.
+        Placement placement;
+        // Modifier bits
+        int modifiers = 0;
+        // Whether a function takes `self`
+        bool takesSelf = false;
+        // Who may provide an expected member
+        AstClassExpectTarget expectTarget = AstClassExpectTarget::Any;
+        // The member as it's declared, in the trait's own generics. Objects read the copy in the object type's `props`, and the
+        // trait's value the one in its own `props`, which in a generic trait is generic over the trait's parameters.
+        Property prop;
+        SelfTypes selfTypes;
+
+        // Whether the member has every one of `wanted`, which are Modifier bits
+        bool hasModifiers(int wanted) const;
+        // Whether any of `readers` reads the member
+        bool isPlacedOn(Placement readers) const;
+        bool isField() const;
+        // Whether implementing classes' values read the member by its name. They only use a metamethod taking `self` as an
+        // operator.
+        bool isReadOnClassValues() const;
+        // Whether each trait needing this one gets a copy of the member
+        bool isCopiedToTraits() const;
+        // That copy, which can't be written through
+        Property asReadOnTraits() const;
+        ExpectedOf expectedOf() const;
+    };
+
+    // Luwu Traits (rfcs/classes/traits.md): set on the object type of a trait. A trait is modeled as a class whose object
+    // type implementing classes are subtypes of.
+    struct TraitInfo
+    {
+        // The members the trait declares, its parameters' fields included, in order of name. A member the trait has from a
+        // trait it needs isn't here, only in `props`.
+        std::vector<Member> members;
+
+        // The unscoped member `name` that one of `readers` reads, or nullptr
+        const Member* find(const Name& name, Placement readers) const;
+        // The scoped member `name`, or nullptr
+        const Member* findScoped(const Name& name) const;
+        // The member `obj:Trait.name` reads: a scoped one, or one on the trait's value
+        const Member* findQualified(const Name& name, bool scoped) const;
+
+        // Whether the trait takes parameters, which keeps `needs` from implying it.
+        bool hasParameters = false;
+        // Luwu Enums (rfcs/nested-declarations.md): the trait is an enum. Only its variants can implement or need it.
+        bool isEnum = false;
+        // Luwu Enums (rfcs/nested-declarations.md): the object types of an enum's variants. Each object of the trait
+        // belongs to a variant. Empty for a generic enum and for an enum with a generic variant.
+        std::vector<TypeId> variants;
+        // Whether the trait's members are written with `public`/`private` (all or none of them are), so a message showing
+        // one of them as a class would write it says which.
+        bool hasAccessSpecifiers = false;
+        // The trait's parameters in order, and whether each has a default. Each is also a field of the trait, whose
+        // type is what an `implements` argument for it is checked against.
+        struct Parameter
+        {
+            Name name;
+            bool hasDefault = false;
+        };
+        std::vector<Parameter> parameters;
+        // `trait<Trait>`: the value of any trait that needs this one, with the members placed on
+        // `traits`. A class method only needing traits get (`inherit(traits) function f(Self)`) has it for `Self`, and needing
+        // traits' values are subtypes of it.
+        std::optional<TypeId> implementorTrait;
         // The type arguments each `needs` entry gives its trait (`needs Base<T>`), written in this trait's own generics.
         // A class implementing this trait with type arguments substitutes them in, to get the instantiation it implements.
         std::vector<std::pair<TypeId, std::vector<TypeId>>> neededTypeArguments;
@@ -891,22 +914,19 @@ struct ExternType
         // than `inherit(traits)` or `own`, or a method taking `self`. When neither this trait nor a trait it needs has one,
         // the values of traits needing it implement it too (`class.implements(Json, Codec)`).
         bool notOnTraitValues = false;
-        // `Self` in the trait's fields. The fields themselves (props) read `Self` as the trait. `selfFieldTemplates` has
-        // each field that names `Self` with `selfMarker` in its place, which an implementing class replaces with itself.
+        // `Self` in the trait's field templates (Member::SelfTypes). The fields themselves (props) read `Self` as the trait.
         std::optional<TypeId> selfMarker;
-        std::map<Name, TypeId> selfFieldTemplates;
-        // The trait's functions that are generic over `Self`: that generic and their `self`'s type (`Self & Trait`). An
-        // implementing class's copy has the class for both, so it isn't generic. A function without `self` that names
-        // `Self`, like `__create(p: Self)`, has no `selfType`.
-        struct SelfFunction
+
+        // Whether an instantiation of a generic trait has a type of its own, or reads it from its template
+        enum class HeldBy
         {
-            TypeId generic;
-            TypeId selfType = nullptr;
+            Instantiation,
+            Template,
         };
-        std::map<Name, SelfFunction> selfFunctions;
-        // The same for the scoped functions (`scopedMembers`), which may share a name with an unscoped one. A qualified
-        // read through a known class has the class for `Self`.
-        std::map<Name, SelfFunction> scopedSelfFunctions;
+        // Calls `visit(TypeId&, HeldBy)` on every type in `info`, a TraitInfo or a const one. The bindings name every field, so
+        // a new one doesn't build until it's listed here.
+        template<typename Info, typename Visit>
+        static void forEachType(Info& info, Visit visit);
     };
     std::optional<TraitInfo> traitInfo;
 
@@ -951,6 +971,50 @@ struct ExternType
         std::optional<TableIndexer> indexer
     );
 };
+
+template<typename Info, typename Visit>
+void ExternType::TraitInfo::forEachType(Info& info, Visit visit)
+{
+    auto visitOptional = [&](auto& type, HeldBy holder)
+    {
+        if (type)
+            visit(*type, holder);
+    };
+    auto visitNullable = [&](auto& type, HeldBy holder)
+    {
+        if (type)
+            visit(type, holder);
+    };
+
+    auto& [members, hasParameters, isEnum, variants, hasAccessSpecifiers, parameters, implementorTrait, neededTypeArguments, implementorClass, needsObject,
+           notOnTraitValues, selfMarker] = info;
+
+    visitOptional(implementorClass, HeldBy::Instantiation);
+    for (auto& [trait, arguments] : neededTypeArguments)
+    {
+        visit(trait, HeldBy::Template);
+        for (auto& argument : arguments)
+            visit(argument, HeldBy::Template);
+    }
+    // enumVariants gives a generic enum's variants their type arguments
+    for (auto& variant : variants)
+        visit(variant, HeldBy::Template);
+    visitOptional(implementorTrait, HeldBy::Template);
+    visitOptional(selfMarker, HeldBy::Instantiation);
+
+    for (auto& member : members)
+    {
+        auto& [name, kind, placement, modifiers, takesSelf, expectTarget, prop, selfTypes] = member;
+        HeldBy holder = member.hasModifiers(Member::Scoped) ? HeldBy::Instantiation : HeldBy::Template;
+        visitOptional(prop.readTy, holder);
+        visitOptional(prop.writeTy, holder);
+
+        auto& [generic, self, fieldTemplate] = selfTypes;
+        visitNullable(generic, HeldBy::Instantiation);
+        visitNullable(self, HeldBy::Instantiation);
+        visitNullable(fieldTemplate, HeldBy::Instantiation);
+    }
+}
 
 // Luwu Classes (rfcs/classes): "class" or "trait" when `etv` is the type of a class or trait value (written `class<Name>`
 // or `trait<Name>`), and nullptr for anything else, including the objects' type

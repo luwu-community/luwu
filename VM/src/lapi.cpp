@@ -1563,6 +1563,39 @@ int lua_raise(lua_State* L)
 #endif
 }
 
+void lua_pusherror(lua_State* L, lua_ErrorVariant variant, int nargs)
+{
+    api_check(L, variant >= 0 && variant < LUA_ERROR_COUNT);
+    api_check(L, nargs >= 0);
+    api_checknelems(L, nargs);
+
+    LuauClass* classdef = luaR_errorvariantclass(L, "lua_pusherror", variant, nargs);
+    luaC_threadbarrier(L);
+    luaA_pushclass(L, classdef);
+    lua_insert(L, -(nargs + 1));
+    lua_newobject(L, -(nargs + 1));
+}
+
+void lua_seterrorcontext(lua_State* L, int idx, lua_ErrorContext field)
+{
+    api_check(L, field >= 0 && field < LUA_ERRORCONTEXT_COUNT);
+    api_checknelems(L, 1);
+
+    // This runs before anything points into the stack because a GC step can shrink it
+    luaC_checkGC(L);
+    luaR_seterrorcontext(L, "lua_seterrorcontext", index2addr(L, idx), LuwuContextField(field), L->top - 1);
+    L->top--;
+}
+
+void lua_seterrorblame(lua_State* L, int idx, lua_ErrorBlame blame)
+{
+    api_check(L, blame >= 0 && blame < LUA_BLAME_COUNT);
+
+    const TValue* error = index2addr(L, idx);
+    if (!luaR_seterrorblame(L, error, LuwuErrorBlame(blame)))
+        luaR_raisewithtext(L, LUWU_BUILTIN_ERR_INVALIDTYPE, "lua_seterrorblame", "idx", error, "object that implements Error");
+}
+
 int lua_next(lua_State* L, int idx)
 {
     api_checknelems(L, 1);
@@ -2104,9 +2137,6 @@ static bool isvalidnamespace(const char* ns)
 }
 
 static const int kClassMemberKinds = LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_CLASSMETHOD;
-static const int kClassMemberPlacement = LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES | LUA_CLASSMEMBER_OBJECTS | LUA_CLASSMEMBER_TRAITS;
-// the words of a placement that put a member on a class or trait value
-static const int kClassMemberOnValue = LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES;
 
 static bool isfunctionmember(const lua_ClassMember& member)
 {
@@ -2115,28 +2145,31 @@ static bool isfunctionmember(const lua_ClassMember& member)
 
 // Luwu Traits (rfcs/classes/traits.md): the member's placement, or the language's default for its kind when it names none:
 // a field is OBJECTS, a method SHARED and any other function STATIC
-static int memberplacement(const lua_ClassMember& member)
+static Luau::Placement memberplacement(const lua_ClassMember& member)
 {
-    int placement = member.flags & kClassMemberPlacement;
-    if (placement != 0)
+    using Luau::PlacementWord;
+
+    Luau::Placement placement;
+    if (member.flags & LUA_CLASSMEMBER_OWN)
+        placement = placement | PlacementWord::Own;
+    if (member.flags & LUA_CLASSMEMBER_CLASSES)
+        placement = placement | PlacementWord::Classes;
+    if (member.flags & LUA_CLASSMEMBER_OBJECTS)
+        placement = placement | PlacementWord::Objects;
+    if (member.flags & LUA_CLASSMEMBER_TRAITS)
+        placement = placement | PlacementWord::Traits;
+
+    if (!placement.empty())
         return placement;
     if (!isfunctionmember(member))
-        return LUA_CLASSMEMBER_OBJECTS;
-    return (member.flags & LUA_CLASSMEMBER_METHOD) ? LUA_CLASSMEMBER_SHARED : LUA_CLASSMEMBER_STATIC;
+        return PlacementWord::Objects;
+    return (member.flags & LUA_CLASSMEMBER_METHOD) ? Luau::kSharedPlacement : Luau::kStaticPlacement;
 }
 
-// A member only the class or trait value reads: its placement has OWN or CLASSES but not OBJECTS
-static bool isclassonlymember(const lua_ClassMember& member)
-{
-    int placement = memberplacement(member);
-    return (placement & kClassMemberOnValue) && !(placement & LUA_CLASSMEMBER_OBJECTS);
-}
-
-// A field each object holds a value of: objects read it, and the class value doesn't
+// A field each object holds a value of
 static bool isobjectfield(const lua_ClassMember& member)
 {
-    int placement = memberplacement(member);
-    return !isfunctionmember(member) && (placement & LUA_CLASSMEMBER_OBJECTS) && !(placement & kClassMemberOnValue);
+    return !isfunctionmember(member) && memberplacement(member).isObjectsOnly();
 }
 
 static bool isexpectedmember(const lua_ClassMember& member)
@@ -2153,7 +2186,7 @@ static bool maysharename(const lua_ClassMember& a, const lua_ClassMember& b)
     if (ascoped != bscoped)
         return true;
 
-    return !ascoped && ((isobjectfield(a) && isclassonlymember(b)) || (isobjectfield(b) && isclassonlymember(a)));
+    return !ascoped && ((isobjectfield(a) && memberplacement(b).isValueOnly()) || (isobjectfield(b) && memberplacement(a).isValueOnly()));
 }
 
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): raises unless `member` follows the rules a class or trait body holds a
@@ -2164,7 +2197,7 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
     int flags = member.flags;
     const char* kind = istrait ? "trait" : "class";
     bool isfunction = isfunctionmember(member);
-    int placement = memberplacement(member);
+    Luau::Placement placement = memberplacement(member);
 
     int kinds = member.flags & kClassMemberKinds;
     if ((kinds & (kinds - 1)) != 0)
@@ -2179,10 +2212,11 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
         luaG_runerror(L, "member '%s' of trait '%s' is optional, so it must be expected", name, classname);
 
     // a placement's readers pass the first parameter: objects pass `self`, and a class value `Self`
-    bool classesonly = (placement & LUA_CLASSMEMBER_CLASSES) && !(placement & LUA_CLASSMEMBER_OBJECTS);
+    bool forobjects = placement.isPlacedOn(Luau::PlacementWord::Objects);
+    bool classesonly = placement.isPlacedOn(Luau::PlacementWord::Classes) && !forobjects;
     if ((flags & LUA_CLASSMEMBER_METHOD) && classesonly)
         luaG_runerror(L, "method '%s' of %s '%s' takes 'self', so a placement with CLASSES needs OBJECTS too: a class value can't pass 'self'", name, kind, classname);
-    if ((flags & LUA_CLASSMEMBER_CLASSMETHOD) && (placement & LUA_CLASSMEMBER_OBJECTS))
+    if ((flags & LUA_CLASSMEMBER_CLASSMETHOD) && forobjects)
         luaG_runerror(L, "class method '%s' of %s '%s' can't have OBJECTS: an object calling it would be passed as 'Self'", name, kind, classname);
 
     if (isfunction && (flags & LUA_CLASSMEMBER_CONST))
@@ -2190,7 +2224,7 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
 
     if ((flags & LUA_CLASSMEMBER_SCOPED) && !isfunction)
         luaG_runerror(L, "field '%s' of trait '%s' can't be scoped from C yet: only functions can", name, classname);
-    if ((flags & LUA_CLASSMEMBER_SCOPED) && placement == LUA_CLASSMEMBER_OWN)
+    if ((flags & LUA_CLASSMEMBER_SCOPED) && placement == Luau::kOwnPlacement)
         luaG_runerror(L, "member '%s' of trait '%s' can't be both SCOPED and only OWN: a scoped member is on each implementing class", name, classname);
 
     const Luau::ClassMemberName* special = Luau::findClassMemberName(name);
@@ -2202,7 +2236,7 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
 
     using Luau::ClassMemberNameKind;
     bool isprivate = (flags & LUA_CLASSMEMBER_PRIVATE) != 0;
-    bool traitsown = istrait && isfunction && placement == LUA_CLASSMEMBER_OWN;
+    bool traitsown = istrait && isfunction && placement == Luau::kOwnPlacement;
     bool allowed = false;
 
     if (!special)
@@ -2210,7 +2244,7 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
     else if (special->kind == ClassMemberNameKind::Constructor)
         allowed = !istrait && (flags & LUA_CLASSMEMBER_METHOD);
     else if (special->kind == ClassMemberNameKind::Metamethod)
-        allowed = isfunction && (!isclassonlymember(member) || special->onValues);
+        allowed = isfunction && (!placement.isValueOnly() || special->onValues);
     else if (special->kind == ClassMemberNameKind::Field)
         allowed = !isfunction;
     else if (special->kind == ClassMemberNameKind::TraitHook)
@@ -2232,8 +2266,7 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
 static uint32_t nativememberflags(const lua_ClassMember& member)
 {
     int flags = member.flags;
-    int placement = memberplacement(member);
-    uint16_t bits = 0;
+    uint32_t bits = memberplacement(member).memberFlags();
     if (flags & LUA_CLASSMEMBER_PRIVATE)
         bits |= LBC_CLASSMEMBER_PRIVATE;
     if (flags & LUA_CLASSMEMBER_CONST)
@@ -2250,14 +2283,6 @@ static uint32_t nativememberflags(const lua_ClassMember& member)
         bits |= LBC_CLASSMEMBER_TAKESSELF;
     if (flags & LUA_CLASSMEMBER_CLASSMETHOD)
         bits |= LBC_CLASSMEMBER_TAKESCLASS;
-    if (placement & LUA_CLASSMEMBER_OWN)
-        bits |= LBC_CLASSMEMBER_OWN;
-    if (placement & LUA_CLASSMEMBER_CLASSES)
-        bits |= LBC_CLASSMEMBER_CLASSES;
-    if (placement & LUA_CLASSMEMBER_OBJECTS)
-        bits |= LBC_CLASSMEMBER_OBJECTS;
-    if (placement & LUA_CLASSMEMBER_TRAITS)
-        bits |= LBC_CLASSMEMBER_TRAITS;
     return bits;
 }
 
@@ -2267,7 +2292,7 @@ static int nativememberrank(const lua_ClassMember& member)
 {
     if (isobjectfield(member))
         return 0;
-    return isclassonlymember(member) ? 2 : 1;
+    return memberplacement(member).isValueOnly() ? 2 : 1;
 }
 
 // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): lua_newclass and lua_newtrait

@@ -819,7 +819,6 @@ static int loadsafe(
                 lco->traitspending = (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS) != 0;
                 // Luwu Enums (rfcs/nested-declarations.md): read by luaR_collecttraits
                 lco->isenum = (shapeFlags & LBC_CLASSSHAPE_ENUM) != 0;
-                lco->issealed = (shapeFlags & LBC_CLASSSHAPE_SEALED) != 0;
                 lco->isvariant = (shapeFlags & LBC_CLASSSHAPE_VARIANT) != 0;
 
                 // Luwu Destructuring (rfcs/destructuring.md): only a primary constructor's parameters have positions
@@ -827,7 +826,7 @@ static int loadsafe(
                 if (hasPrimaryInit)
                     luaR_newpositionalmembers(L, lco, numPositional);
 
-                // A reserved `__init` goes before the members only the class value can read (luaR_isclassonly),
+                // A reserved `__init` goes before the members only the class value can read (Placement::isValueOnly),
                 // which the compiler writes last, so those stay at the end.
                 uint32_t memberOffset = 0;
                 bool initPlaced = hasCustomInit;
@@ -854,7 +853,7 @@ static int loadsafe(
                     LUAU_ASSERT(ttisstring(memberName));
                     uint32_t flags = uint32_t(readVarInt(data, size, offset));
 
-                    if (!initPlaced && luaR_isclassonly(flags))
+                    if (!initPlaced && luaR_placement(flags).isValueOnly())
                     {
                         reservedInitIdx = idx;
                         placeReservedInit();

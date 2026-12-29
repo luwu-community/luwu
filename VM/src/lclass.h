@@ -8,6 +8,8 @@
 #include "lbytecode.h"
 #include "ltable.h"
 
+#include "Luau/Placement.h"
+
 // An instance's members are allocated inline, immediately after the LuauObject header, so a
 // construction costs one GC allocation rather than two. Everything that allocates, frees or
 // GC-accounts for an object must agree on this size.
@@ -68,17 +70,11 @@ inline size_t luaR_objectallocsize(const LuauObject* object)
 // LuauClass::memberflags entries use the LBC_CLASSMEMBER_* bits (see Luau/Bytecode.h), the same bits the compiler
 // serializes into LBC_CONSTANT_CLASS_SHAPE.
 
-// Luwu Traits (rfcs/classes/traits.md): whether a member with these flags is read through the class value only
-// (`static`, `own`). Such members take the last static slots.
-inline bool luaR_isclassonly(uint32_t flags)
+// Luwu Traits (rfcs/classes/traits.md): who reads a member with these flags. Members only the class value reads
+// (Placement::isValueOnly) take the last static slots.
+inline Luau::Placement luaR_placement(uint32_t flags)
 {
-    return LBC_CLASSMEMBER_ISCLASSONLY(flags);
-}
-
-// Luwu Traits (rfcs/classes/traits.md): whether implementing classes don't get a trait's member with these flags
-inline bool luaR_istraitonly(uint32_t flags)
-{
-    return LBC_CLASSMEMBER_ISTRAITONLY(flags);
+    return Luau::Placement::fromMemberFlags(flags);
 }
 
 
@@ -343,7 +339,7 @@ LUAU_FORCEINLINE void luaR_checkclassvalueaccessfast(
 )
 {
     uint32_t flags = classdef->memberflags[offset];
-    bool restricted = (flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0 || (flags & LBC_CLASSMEMBER_ONVALUE) == 0;
+    bool restricted = (flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0 || !luaR_placement(flags).isOnValue();
     if (LUAU_UNLIKELY(restricted))
     {
         if (pc)
@@ -387,7 +383,7 @@ inline const TValue* luaR_membermapget(LuaTable* map, TString* key)
  */
 inline bool luaR_isobjectsonlyat(const LuauClass* classdef, uint32_t offset)
 {
-    return offset < classdef->numberofinstancemembers || (classdef->memberflags[offset] & LBC_CLASSMEMBER_ONVALUE) == 0;
+    return offset < classdef->numberofinstancemembers || !luaR_placement(classdef->memberflags[offset]).isOnValue();
 }
 
 /**
@@ -703,6 +699,41 @@ LUAI_FUNC l_noret luaR_raisevariant(
     int value,
     int nargs
 );
+
+// Luwu structured runtime errors: raises error variant `kind` at the code that called the running C function. The context
+// names the function `functionname` and the argument `argument`, and holds `value`. The last two can be NULL. `text` is the
+// variant's first position that the context doesn't have.
+LUAI_FUNC l_noret luaR_raisewithtext(
+    lua_State* L,
+    LuwuBuiltinClass kind,
+    const char* functionname,
+    const char* argument,
+    const TValue* value,
+    const char* text
+);
+
+// Luwu structured runtime errors: the class that lua_pusherror builds an object of. Raises an error that names
+// `functionname` when the result library isn't open or the variant's constructor takes fewer than `nargs` values.
+LUAI_FUNC LuauClass* luaR_errorvariantclass(
+    lua_State* L,
+    const char* functionname,
+    lua_ErrorVariant variant,
+    int nargs
+);
+
+// Luwu structured runtime errors: sets `field` in the context of `error` to `value`, and the position of the variant that
+// holds the same value. Raises an error that names `functionname` when `error` isn't a variant or `field` can't be `value`.
+// Doesn't run the collector.
+LUAI_FUNC void luaR_seterrorcontext(
+    lua_State* L,
+    const char* functionname,
+    const TValue* error,
+    LuwuContextField field,
+    const TValue* value
+);
+
+// Luwu structured runtime errors: sets the blame of `error`. Returns false when its class doesn't implement `Error`.
+LUAI_FUNC bool luaR_seterrorblame(lua_State* L, const TValue* error, LuwuErrorBlame blame);
 
 /**
  * Luwu Classes (rfcs/classes): whether `fn` is a method whose prologue checks that `self` is an object of its class.

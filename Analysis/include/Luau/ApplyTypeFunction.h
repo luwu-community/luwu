@@ -119,11 +119,9 @@ struct SelfSubstitution
     std::vector<TypeId> args;
     std::optional<TypeId> fieldTemplate;
 };
-// A function generic over `Self` has the class for that generic and for its `self`'s `Self & Trait`. `scoped` reads the
-// trait's scoped functions.
-SelfSubstitution selfFunctionSubstitution(const ExternType::TraitInfo& info, const Name& name, bool scoped, TypeId classTy);
-// A field naming `Self` has the class for the marker in its template
-SelfSubstitution selfFieldSubstitution(const ExternType::TraitInfo& info, const Name& name, TypeId classTy);
+// A function generic over `Self` has the class for that generic and for its `self`'s `Self & Trait`. A field naming `Self` has
+// the class for the trait's marker in its template. `member` may be nullptr, for a member the trait doesn't declare.
+SelfSubstitution selfSubstitution(const ExternType::TraitInfo& info, const ExternType::Member* member, TypeId classTy);
 
 // Luwu Traits (rfcs/classes/traits.md): removes from a freshly substituted function's generics the ones a substitution
 // replaced (a trait function generic over `Self`, given a class for it). `fn` must be the substitution's own copy.

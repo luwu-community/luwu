@@ -233,9 +233,10 @@ assert(most:is("public", "static", "const") and most:is("field") and most:is("co
 assert(not most:is("private") and not most:is("public", "static", "final") and not most:is("shared") and not most:is("nested"))
 assert(not class.member(Limits, "least"):is("static", "const"))
 assert(class.member(Limits, "reset"):is("static", "final", "function") and not class.member(Limits, "reset"):is("const"))
--- a placement's keyword and its canonical `inherit(...)` pattern are the same to `is`
+-- a placement's keyword and its `inherit(...)` pattern are the same to `is`, in any order of words
 assert(class.member(Limits, "reset"):is("public", "static", "function"))
 assert(most:is("inherit(own & classes)") and not most:is("own") and not most:is("inherit(own)"))
+assert(most:is("inherit(classes & own)") and most:is("static", "inherit(classes & own)"))
 assert(points:is("own") and points:is("inherit(own)") and not points:is("static"))
 assert(class.member(Npc, "heal"):is("shared") and class.member(Npc, "heal"):is("inherit(own & classes & objects)"))
 assert(class.member(Npc, "hp"):is("inherit(objects)", "field") and class.member(Npc, "wave"):is("inherit(objects)", "function"))
@@ -244,7 +245,7 @@ assert(class.member(bundle.pack(1), "1"):is("inherit(objects)", "const"))
 trait Reaching
     inherit(classes & traits) limit = 1
 end
-assert(class.member(Reaching, "limit"):is("inherit(classes & traits)") and not class.member(Reaching, "limit"):is("static"))
+assert(class.member(Reaching, "limit"):is("inherit(classes & traits)", "inherit(traits & classes)") and not class.member(Reaching, "limit"):is("static"))
 
 --- In a class, `own` and `static` both place a member on the class value
 class Placed
@@ -254,7 +255,7 @@ end
 assert(class.member(Placed, "a"):is("own", "static") and class.member(Placed, "b"):is("own", "static", "inherit(own & classes)"))
 assert(not class.member(Placed, "a"):is("shared"))
 
-for _, pattern in { "inherit()", "inherit(own", "inherit(own &)", "inherit(classes & own)", "inherit(own & own)", "inherit(own) " } do
+for _, pattern in { "inherit()", "inherit(own", "inherit(own &)", "inherit(own & own)", "inherit(own) " } do
     expectfail(`the pattern {pattern}`, "doesn't describe a member", most.is, most, pattern)
 end
 -- any word `is` doesn't know raises Error.InvalidValue, blamed on the caller
