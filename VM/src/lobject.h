@@ -672,8 +672,9 @@ typedef struct Member
     // member, and reads through the class value continue to this one (luaR_classvalueoffset).
     uint16_t nextnamesake;
     // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the member's position,
-    // from 1, or 0 for none. The member's placement says which values read it: objects read the positions of their fields
-    // and of members with LBC_CLASSMEMBER_OBJECTS, and a class or trait value the positions of the members it reads.
+    // from 1, or 0 for none. The member's placement says which values read it.
+    // Objects read the positions of their fields and of members with LBC_CLASSMEMBER_OBJECTS. A class or trait value reads
+    // the positions of the members it can read.
     // luaR_buildpositions makes `objectpositions` and `valuepositions` from it.
     uint8_t position;
     // Luwu Traits (rfcs/classes/traits.md): who may provide a trait's expected member, a LuauClassExpectTarget, or 0 when
@@ -712,8 +713,8 @@ enum class MadeBy : uint8_t
 {
     // a class or trait statement
     User,
-    // the VM, in C++ (luaR_newbuiltinclass, luaR_newbuiltintrait): bundles, collections, and the other builtin classes. The VM
-    // chooses the layout of their objects, so C code can't reach their fields by slot.
+    // the VM, in C++ (luaR_newbuiltinclass, luaR_newbuiltintrait): bundles, collections, and the other builtin classes. C code can't
+    // reach the fields of their objects by slot because the VM chooses the layout.
     Builtin,
     // the host, through lua_newclass or lua_newtrait
     Host,
@@ -818,8 +819,8 @@ typedef struct Class
     uint32_t podimplementsoffset;
 
     // Compile-time-constant field defaults: one TValue per instance member, in the same offset order
-    // as `members`, nil for a member with no default. Copied straight into a new instance by
-    // the POD constructor, which is why such a class needs no `__defaults` closure at all. NULL when
+    // as `members`, nil for a member with no default. The POD constructor copies them
+    // straight into a new instance without calling a `__defaults` closure. NULL when
     // the class has no defaults, or when any default is a non-constant expression (that one has to be
     // re-evaluated per construction, so the whole class falls back to `__defaults`). Owned by this
     // class object; freed in luaR_freeclass and marked in traverseclass.
@@ -866,9 +867,9 @@ typedef struct Class
 
     // Luwu Traits (rfcs/classes/traits.md): the class's versions of trait members, by trait. Each value is a table from a
     // member's name to the class's qualified implementation of it (`function Json.name`), or to the class's copy of a
-    // scoped member's default (`scoped function name`). Read by every qualified read and write (`obj:Trait.name`,
-    // luaR_getqualified and luaR_setqualified) and by calls through the trait (luaR_traitmethod). Until the class
-    // implements its traits, the table holds only qualified implementations that nothing has checked. NULL when there are none.
+    // scoped member's default (`scoped function name`). Qualified reads and writes (`obj:Trait.name`)
+    // look here through luaR_getqualified and luaR_setqualified. Calls through the trait look here through
+    // luaR_traitmethod. Until the class implements its traits, the table holds only qualified implementations that nothing has checked. NULL when there are none.
     // Marked in traverseclass.
     struct LuaTable* versionsbytrait;
 
