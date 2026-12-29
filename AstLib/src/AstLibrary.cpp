@@ -939,12 +939,6 @@ static void fillnodelist(lua_State* L, LuauObject* list)
     lua_pop(L, 3);
 }
 
-// Builds the entries of `object` now when it's a NodeList whose entries aren't built yet
-static void readylist(lua_State* L, LuauObject* object)
-{
-    if (object->storagekind == LUAR_STORAGE_NONE && object->lclass->fill)
-        object->lclass->fill(L, object);
-}
 
 /*
 ** Value pushers
@@ -1357,7 +1351,7 @@ bool Descent::fields(LuauObject* from, int depth)
 
 bool Descent::list(LuauObject* list, int depth)
 {
-    readylist(L, list);
+    luaR_readycontainer(L, list);
     for (uint32_t i = 0;; ++i)
     {
         LuauStorage* storage = luaR_storage(list);
@@ -1591,7 +1585,7 @@ struct Inspector
             return false;
         if (isnodelist(library, value))
         {
-            readylist(L, objectvalue(value));
+            luaR_readycontainer(L, objectvalue(value));
             LuauStorage* storage = luaR_storage(objectvalue(value));
             return storage && storage->count > 0;
         }
@@ -1634,7 +1628,7 @@ struct Inspector
         }
         anchorobject(L, list);
         spend(L, library);
-        readylist(L, list);
+        luaR_readycontainer(L, list);
         out += "{\n";
         // showing an entry can fill other lists, which can change this one
         for (uint32_t i = 0;; ++i)
@@ -1931,7 +1925,7 @@ struct Printer
 
     std::vector<TValue> entriesof(LuauObject* list)
     {
-        readylist(L, list);
+        luaR_readycontainer(L, list);
         std::vector<TValue> entries;
         LuauStorage* storage = luaR_storage(list);
         for (uint32_t i = 0; storage && i < storage->count; ++i)
@@ -3577,7 +3571,7 @@ struct Query
             LuauObject* list = objectvalue(value);
             anchorobject(L, list);
             spend(L, library);
-            readylist(L, list);
+            luaR_readycontainer(L, list);
             LuauStorage* storage = luaR_storage(list);
             for (uint32_t i = 0; storage && i < storage->count; ++i)
             {
@@ -4505,7 +4499,7 @@ struct Rebinder
 
     std::vector<TValue> entries(LuauObject* list)
     {
-        readylist(L, list);
+        luaR_readycontainer(L, list);
         std::vector<TValue> result;
         LuauStorage* storage = luaR_storage(list);
         for (uint32_t i = 0; storage && i < storage->count; ++i)

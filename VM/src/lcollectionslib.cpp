@@ -1674,20 +1674,13 @@ static const uint32_t kMaxEntries = 1u << 26;
 // A new or cleared block has this many slots
 static const uint32_t kInitialSlots = 4;
 
-// Builds the entries of `container` when its class builds them on first use (LuauClass::fill) and it hasn't yet
-static void readycontainer(lua_State* L, LuauObject* container)
-{
-    if (container->storagekind == LUAR_STORAGE_NONE && container->lclass->fill)
-        container->lclass->fill(L, container);
-}
-
-// readycontainer for the argument at stack `idx`, which may be any value. Building entries can grow the stack, so callers
+// luaR_readycontainer for the argument at stack `idx`, which may be any value. Building entries can grow the stack, so callers
 // take pointers to their arguments after this.
 static void readyargument(lua_State* L, int idx)
 {
     const TValue* value = L->base + idx - 1;
     if (ttisobject(value))
-        readycontainer(L, objectvalue(value));
+        luaR_readycontainer(L, objectvalue(value));
 }
 
 static uint32_t countof(const LuauObject* container)
@@ -4605,7 +4598,7 @@ static LuauObject* checkdeque(lua_State* L, const char* method)
         return luaR_checknativeself(L, builtinclass(L, LUWU_BUILTIN_VECDEQUE), method);
 
     LuauObject* dq = objectvalue(L->base);
-    readycontainer(L, dq);
+    luaR_readycontainer(L, dq);
     return dq;
 }
 

@@ -821,6 +821,14 @@ LUAU_FORCEINLINE const LuauStorage* luaR_storage(const LuauObject* object)
     return luaR_storage(const_cast<LuauObject*>(object));
 }
 
+// Luwu collections: builds the entries of `container` when its class builds them on first use (LuauClass::fill) and it
+// hasn't yet
+LUAU_FORCEINLINE void luaR_readycontainer(lua_State* L, LuauObject* container)
+{
+    if (container->storagekind == LUAR_STORAGE_NONE && container->lclass->fill)
+        container->lclass->fill(L, container);
+}
+
 // Luwu collections: the size of a storage block with `capacity` slots of 1 << `slotshift` bytes
 LUAU_FORCEINLINE size_t luaR_storagesize(uint32_t capacity, uint8_t slotshift)
 {
