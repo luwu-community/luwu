@@ -195,6 +195,14 @@ LUAI_FUNC bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Cl
 // still private to the class.
 LUAI_FUNC bool luaR_traitownsprivateaccess(const LuauClass* classdef, const Closure* cl, uint32_t offset);
 
+// Whether a trait's member at `off` is scoped to the trait (`scoped function name`, `scoped name = value`). Implementing
+// classes don't get a scoped member.
+LUAI_FUNC bool luaR_isscoped(const LuauClass* trait, uint32_t off);
+
+// Luwu Traits (rfcs/classes/traits.md): who may provide a trait's expected member at `off`, a LuauClassExpectTarget, or 0
+// when anyone may
+LUAI_FUNC uint8_t luaR_expecttarget(const LuauClass* trait, uint32_t off);
+
 // Luwu Classes (rfcs/classes): the closure of the Luwu code a VM-internal C function acts for, or NULL
 LUAI_FUNC const Closure* luaR_callinglua(lua_State* L);
 

@@ -9120,10 +9120,22 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_is_checks_its_words")
         local described = x:is("public", "static", "const") or x:is("nested", "variant") or x:is("associated", 'inherit(own & classes)')
         local placement = x.placement
         x:is("public", "statc")
+        x:on("static")
+        local expected = x:is("expect") or x:is("scoped", "class to implement") or x:on("objects", "traits")
+
+        trait Runs
+            expect function run(self)
+        end
+        local ofTrait = class.member(Runs, "run")
+        class.member(Runs, "walk")
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
     CHECK_EQ(result.errors[0].location.begin.line, 7);
+    CHECK_EQ(result.errors[1].location.begin.line, 8);
+    CHECK_EQ(result.errors[2].location.begin.line, 15);
+    CHECK(get<UnknownProperty>(result.errors[2]));
+    CHECK_EQ(toString(requireType("expected")), "boolean");
     CHECK_EQ(toString(requireType("described")), "boolean");
     CHECK_EQ(toString(requireType("placement")), "string");
 }

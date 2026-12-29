@@ -22,6 +22,10 @@ static inline bool classMemberWordsContradict(const char* a, const char* b)
         {"function", "nested"},
         {"function", "variant"},
         {"function", "associated"},
+        // an expected member says once who may provide it
+        {"expect", "class to implement"},
+        {"expect", "trait to implement"},
+        {"class to implement", "trait to implement"},
     };
     for (const auto& pair : kContradictions)
     {

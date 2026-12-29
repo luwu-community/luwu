@@ -739,16 +739,12 @@ bool luaR_prepareclasscall(lua_State* L, StkId func, StkId argtop)
     return true;
 }
 
-// Whether a trait's member at `off` is scoped to the trait (`scoped function name`, `scoped name = value`), which
-// implementing classes don't get as members
-static bool luaR_isscoped(const LuauClass* trait, uint32_t off)
+bool luaR_isscoped(const LuauClass* trait, uint32_t off)
 {
     return off >= trait->numberofinstancemembers && (trait->memberflags[off] & LBC_CLASSMEMBER_SCOPED) != 0;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): who may provide a trait's expected member at `off`, a LuauClassExpectTarget, or 0
-// when anyone may
-static uint8_t luaR_expecttarget(const LuauClass* trait, uint32_t off)
+uint8_t luaR_expecttarget(const LuauClass* trait, uint32_t off)
 {
     return trait->expecttargets ? trait->expecttargets[off] : 0;
 }
