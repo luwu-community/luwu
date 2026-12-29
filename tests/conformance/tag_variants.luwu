@@ -440,6 +440,41 @@ return Wrap, Plain, Other, C, Base]])
     raises(function() Wrap.make(Other) end, "tag 'Other'")
 end
 
+trait Titled
+    shared title: string? = nil
+end
+
+-- Two tags that share a table of traits read the value their trait's field has, and never one that belongs to the other
+do
+    -- each run declares the enum's tags again with the value it gets
+    const run = loadstring([[
+const given = ...
+enum Shape
+    tag Square
+    tag Circle
+    shared label = given
+    function get_label(self) return self.label end
+end
+return Shape]])
+    const without_label = run()
+    assert(without_label.Square.label == nil and without_label.Circle.label == nil)
+
+    const labelled = run("round")
+    assert(labelled.Square.label == "round" and labelled.Circle:get_label() == "round")
+
+    -- a field that is nil when two tags are declared stays nil for both after the trait gets a value
+    const function declare()
+        tag Page implements Titled
+        return Page
+    end
+    const first, second = declare(), declare()
+    Titled.title = "new"
+    const third = declare()
+    assert(first.title == nil and second.title == nil and third.title == "new")
+    Titled.title = "newer"
+    assert(third.title == "new" and declare().title == "newer")
+end
+
 -- A trait's metamethods work on the values of a tag that implements it
 do
     const added = loadstring([[

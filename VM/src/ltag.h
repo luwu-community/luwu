@@ -18,7 +18,9 @@ struct LuwuTagInfo
     TString* field;           // `count` for `tag Wins(count: number)`, NULL for `tag Continue`
     struct LuauClass* lclass; // the class of a `tag class`, else NULL
     // The traits a tag without a class implements, NULL when it has none. The tag runs the traits' functions themselves.
-    // Every run of a declaration shares the table. Nothing changes a finished table (luaR_implementtagtraits). It holds:
+    // The runs of one declaration share the table while the traits' fields keep the recorded values. One write reaches a
+    // finished table: a nil slot gets the trait's value when an enum around the tag declares the field below it
+    // (luaR_givetagfield). It holds:
     // - 1 and up: the traits, the listed ones first and then the ones they need
     // - 0: how many of them the declaration lists
     // - -1 and down: the traits with an `__implemented` hook, needed traits first
