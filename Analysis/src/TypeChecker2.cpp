@@ -2477,11 +2477,11 @@ static const Property* classValueMember(const ExternType* objectType, const Name
     return classValue ? findNominalMember(classValue, name) : nullptr;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): the property of an expected member. The trait's type has the ones objects read and fills in
-// its type arguments. The trait's value may lack the ones only values read. Those use the declared property.
+// Luwu Traits (rfcs/classes/traits.md): the property of an expected member. The trait's type has the ones objects or tags read and
+// fills in its type arguments. The trait's value may lack the ones only values read. Those use the declared property.
 static const Property* expectedProperty(const ExternType* traitType, const ExternType::Member& member)
 {
-    return member.isPlacedOn(PlacementWord::Objects) ? findNominalMember(traitType, member.name) : &member.prop;
+    return traitType->traitInfo->isOnObjectType(member) ? findNominalMember(traitType, member.name) : &member.prop;
 }
 
 // Luwu Traits (rfcs/classes/traits.md): whether a trait `classType` implements, other than `expecting`, defines `name` as its own
@@ -2513,6 +2513,8 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
     const ExternType* classType = classTypeFun ? get<ExternType>(follow(classTypeFun->type)) : nullptr;
     if (!classType)
         return;
+
+    const PlacementWord instances = stat->instanceWord();
 
     // every member the class is missing, grouped by the `implements` entry it's reported on, so a class missing several
     // gets one error listing them rather than one error each
@@ -2575,13 +2577,15 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
         // Its `Self` is this class. One the trait has from a trait it needs is that trait's.
         for (const auto& [name, provided] : traitType->props())
         {
-            const ExternType::Member* member = info.find(name, PlacementWord::Objects);
-            bool provides = member && !member->hasModifiers(ExternType::Member::Expected) && !traitFields->fieldNames.count(name);
-            bool checkable = provides && name != "__init" && provided.readTy;
-            if (!checkable || containsErrorType(*provided.readTy) || !members.location(name))
+            const ExternType::Member* member = info.find(name, instances);
+            if (!member || member->hasModifiers(ExternType::Member::Expected) || member->isField())
                 continue;
 
-            TypeId providedFunction = traitFunctionFor(traitType, classTypeFun->type, *member, *provided.readTy);
+            std::optional<TypeId> providedTy = info.isOnObjectType(*member) ? provided.readTy : member->prop.readTy;
+            if (name == "__init" || !providedTy || containsErrorType(*providedTy) || !members.location(name))
+                continue;
+
+            TypeId providedFunction = traitFunctionFor(traitType, classTypeFun->type, *member, *providedTy);
             if (get<FunctionType>(follow(providedFunction)))
                 overridden[name].push_back(OverriddenTraitFunction{traitType, providedFunction});
         }
@@ -2589,6 +2593,9 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
         for (const ExternType::Member& member : info.members)
         {
             if (!member.hasModifiers(ExternType::Member::Expected) || member.hasModifiers(ExternType::Member::Scoped))
+                continue;
+
+            if (!member.isExpectedOf(instances))
                 continue;
 
             const Name& name = member.name;
@@ -2610,8 +2617,8 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
 
             // A static member is on the class value only: objects don't read it
             const Property* expected = expectedProperty(traitType, member);
-            bool onObjects = member.isPlacedOn(PlacementWord::Objects);
-            const Property* found = onObjects ? findNominalMember(classType, name) : classValueMember(classType, name);
+            bool onInstances = member.isObjectField() || member.isPlacedOn(instances);
+            const Property* found = onInstances ? findNominalMember(classType, name) : classValueMember(classType, name);
 
             // an expected constructor is checked by checkTraitConstructorExpectation
             if (name != "__init" && !found)
@@ -3264,7 +3271,7 @@ void TypeChecker2::addMissingTraitMember(
     // written as the class has to write it
     if (expected && isField && expected->isConst)
         written = "const " + written;
-    if (!member.isPlacedOn(PlacementWord::Objects))
+    if (!member.placement.isOnInstances())
         written = "static " + written;
     if (expected && traitType->traitInfo->hasAccessSpecifiers)
         written = (expected->isPrivate ? "private " : "public ") + written;

@@ -738,6 +738,7 @@ typedef struct LuauClass
     // Luwu Traits (rfcs/classes/traits.md): the members objects don't read (Placement::isValueOnly, `inherit(traits)`) that share their
     // name with a member only objects read (luaR_isobjectsonlyat), by name. `memberstooffset` maps such a name to the
     // objects' member, and reads through the class value look here (luaR_classvalueoffset). NULL when there are none.
+    // Luwu Tags (rfcs/tags.md): a trait's member for tags alone isn't here (luaR_instanceoffset).
     LuaTable* staticshadows;
 
     // Luwu Traits (rfcs/classes/traits.md): a trait's scoped members (LBC_CLASSMEMBER_SCOPED), by name. They belong to

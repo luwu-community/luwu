@@ -68,10 +68,29 @@ struct Checkpoint
     size_t offset = 0;
 };
 
+// Luwu Traits (rfcs/classes/traits.md): the types of the members a class or trait declares. There's a map for each
+// kind of reader because members with different readers may share a name.
+struct ClassMemberTypes
+{
+    // members objects read, and in a class the ones tags read
+    DenseHashMap<AstName, TypeId> onObjects{AstName{""}};
+    // Luwu Tags (rfcs/tags.md): a trait's members that tags read and objects don't
+    DenseHashMap<AstName, TypeId> onTags{AstName{""}};
+    // `static` and `own` members
+    DenseHashMap<AstName, TypeId> onValue{AstName{""}};
+    // `inherit(traits)` members
+    DenseHashMap<AstName, TypeId> onTraits{AstName{""}};
+    // a trait's scoped members
+    DenseHashMap<AstName, TypeId> scoped{AstName{""}};
+
+    // The map that has the type of a member with these modifiers
+    DenseHashMap<AstName, TypeId>& mapFor(const AstClassMemberModifiers& modifiers);
+};
+
 struct ClassDeclRecord
 {
     TypeId ty = nullptr;
-    DenseHashMap<AstName, TypeId> memberTypes{AstName{""}};
+    ClassMemberTypes memberTypes;
     // The type of the class's constructor (the `__call` metamethod on the
     // class value). Blocked until `__init`'s signature is known, if the class
     // defines `__init` or a primary constructor; otherwise resolved eagerly to
@@ -96,18 +115,6 @@ struct ClassDeclRecord
     // A non-generic class shares the instance member's type instead. Keyed by the method's function: a method only objects
     // read may share its name.
     DenseHashMap<const AstExprFunction*, TypeId> classValueMethodTypes{nullptr};
-
-    // Luwu Traits (rfcs/classes/traits.md): the types of the `static` members, which `memberTypes` doesn't have: a static
-    // member may share its name with an object field
-    DenseHashMap<AstName, TypeId> staticMemberTypes{AstName{""}};
-
-    // Luwu Traits (rfcs/classes/traits.md): the types of a trait's scoped members, which may share their names with
-    // unscoped ones
-    DenseHashMap<AstName, TypeId> scopedMemberTypes{AstName{""}};
-
-    // Luwu Traits (rfcs/classes/traits.md): the types of a trait's `inherit(traits)` members, which may share their names
-    // with object fields
-    DenseHashMap<AstName, TypeId> traitsMemberTypes{AstName{""}};
 
     // Luwu Traits (rfcs/classes/traits.md): the types of the class or trait value's own metamethods (`function
     // __tostring(Self)`), which are in the value's metatable rather than members

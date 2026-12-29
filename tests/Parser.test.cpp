@@ -7506,6 +7506,19 @@ end
     CHECK_EQ(next->members.size, 1);
 }
 
+// Luwu Tags (rfcs/tags.md): a trait may have a member for objects and one for tags with the same name, but not two for tags
+TEST_CASE_FIXTURE(Fixture, "trait_members_of_one_name_for_tags_and_objects")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    AstStatBlock* block = parse("trait T inherit(objects) function f(self) end inherit(tags) function f(self) end static function f() end end");
+    REQUIRE(block);
+
+    matchParseError("trait T inherit(tags) function f(self) end inherit(tags) function f(self) end end", "Duplicate trait member 'f'");
+    matchParseError("trait T inherit(objects & tags) function f(self) end inherit(tags) function f(self) end end", "Duplicate trait member 'f'");
+    matchParseError("tag class T(x: number) inherit(objects) function f(self) end inherit(tags) function f(self) end end", "Duplicate tag member 'f'");
+}
+
 TEST_CASE_FIXTURE(Fixture, "trait_parse_errors_say_trait")
 {
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};

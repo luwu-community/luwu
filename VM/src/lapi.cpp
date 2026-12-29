@@ -1809,7 +1809,8 @@ static LuauClass* classofvalue(lua_State* L, const TValue* o)
     return luaY_instanceclass(L->global, o);
 }
 
-static const TValue* findclassmember(lua_State* L, int idx, const char* membername, LuauClass** classdef)
+// The offset of the member in `*classdef`, the class or trait that has it, or -1
+static int findclassmember(lua_State* L, int idx, const char* membername, LuauClass** classdef)
 {
     const TValue* o = index2addr(L, idx);
     TString* name = luaS_new(L, membername);
@@ -1823,10 +1824,8 @@ static const TValue* findclassmember(lua_State* L, int idx, const char* memberna
     if (!*classdef)
         luaG_runerror(L, "expected a class or object, got %s", luaT_objtypename(L, o));
 
-    if (ttisclass(o))
-        return luaR_classvalueoffset(*classdef, name);
-
-    return luaH_getstr((*classdef)->memberstooffset, name);
+    const TValue* offset = ttisclass(o) ? luaR_classvalueoffset(*classdef, name) : luaH_getstr((*classdef)->memberstooffset, name);
+    return ttisnil(offset) ? -1 : int(nvalue(offset));
 }
 
 void lua_setclassopaque(lua_State* L, int idx)
@@ -1966,21 +1965,21 @@ void lua_newobject(lua_State* L, int idx)
 int lua_getmemberaccess(lua_State* L, int idx, const char* membername)
 {
     LuauClass* classdef;
-    const TValue* offset = findclassmember(L, idx, membername, &classdef);
-    if (ttisnil(offset))
+    int offset = findclassmember(L, idx, membername, &classdef);
+    if (offset < 0)
         return LUA_MEMBERMISSING;
 
-    return (classdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_PRIVATE) ? LUA_MEMBERPRIVATE : LUA_MEMBERPUBLIC;
+    return (classdef->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) ? LUA_MEMBERPRIVATE : LUA_MEMBERPUBLIC;
 }
 
 int lua_ismemberconst(lua_State* L, int idx, const char* membername)
 {
     LuauClass* classdef;
-    const TValue* offset = findclassmember(L, idx, membername, &classdef);
-    if (ttisnil(offset))
+    int offset = findclassmember(L, idx, membername, &classdef);
+    if (offset < 0)
         return 0;
 
-    uint32_t offsetnum = uint32_t(nvalue(offset));
+    uint32_t offsetnum = uint32_t(offset);
     // functions (static members) are always immutable; a field on the class value is unless it's const
     bool function = offsetnum >= classdef->numberofinstancemembers && !(classdef->memberflags[offsetnum] & LBC_CLASSMEMBER_FIELD);
     return function || (classdef->memberflags[offsetnum] & LBC_CLASSMEMBER_CONST) != 0;
@@ -1993,8 +1992,8 @@ static bool finalintrait(const LuauClass* classdef, TString* name)
     for (uint32_t i = 0; i < classdef->numtraits; i++)
     {
         const LuauClass* trait = classdef->traits[i];
-        const TValue* offset = luaH_getstr(trait->memberstooffset, name);
-        if (!ttisnil(offset) && (trait->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FINAL))
+        int offset = luaR_instanceoffset(trait, name, luaR_instanceword(classdef));
+        if (offset >= 0 && (trait->memberflags[offset] & LBC_CLASSMEMBER_FINAL))
             return true;
     }
 
@@ -2004,11 +2003,11 @@ static bool finalintrait(const LuauClass* classdef, TString* name)
 int lua_ismemberfinal(lua_State* L, int idx, const char* membername)
 {
     LuauClass* classdef;
-    const TValue* offset = findclassmember(L, idx, membername, &classdef);
-    if (ttisnil(offset))
+    int offset = findclassmember(L, idx, membername, &classdef);
+    if (offset < 0)
         return 0;
 
-    if (classdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FINAL)
+    if (classdef->memberflags[offset] & LBC_CLASSMEMBER_FINAL)
         return 1;
 
     return finalintrait(classdef, luaS_new(L, membername));

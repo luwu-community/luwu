@@ -344,8 +344,8 @@ struct Compiler
         AstExprFunction* function;
         // a copy of a scoped function, which may share its name with an unscoped one
         bool scoped = false;
-        // a copy of a function only objects read, which may share its name with one only the class value reads
-        bool objectsOnly = false;
+        // a copy of a function that the class value doesn't read. One that only the class value reads may have the same name.
+        bool instancesOnly = false;
     };
 
     Compiler(BytecodeBuilder& bytecode, const CompileOptions& options, AstNameTable& names)
@@ -448,9 +448,9 @@ struct Compiler
     // Luwu Classes (rfcs/classes): the shape flags of the field a primary constructor's parameter declares. The parameter
     // gives its field a value (LBC_CLASSMEMBER_HASDEFAULT), through the synthesized `__init` rather than a default in the
     // class shape.
-    static uint32_t parameterFieldFlags(const AstClassPrimaryConstructorParamQualifiers& qualifiers)
+    static uint32_t parameterFieldFlags(const AstStatClass* decl, const AstClassPrimaryConstructorParamQualifiers& qualifiers)
     {
-        uint32_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_HASDEFAULT;
+        uint32_t flags = LBC_CLASSMEMBER_FIELD | uint32_t(decl->instanceWord()) | LBC_CLASSMEMBER_HASDEFAULT;
         if (qualifiers.visibility == AstClassMemberVisibility::Private)
             flags |= LBC_CLASSMEMBER_PRIVATE;
         if (qualifiers.isConst)
@@ -3550,8 +3550,8 @@ struct Compiler
             if (const AstClassMethod* m = member.get_if<AstClassMethod>())
             {
                 // Luwu Traits (rfcs/classes/traits.md): a static, trait-only or scoped method can't be read through an object
-                bool readableThroughObjects = !m->scopedLocation && m->placement.isPlacedOn(PlacementWord::Objects);
-                if (m->functionName == name && classMethodOwner.contains(m->function) && !m->qualifiedTrait && readableThroughObjects)
+                bool readableThroughValues = !m->scopedLocation && Placement::fromMemberFlags(placementFlags(cls, m->placement)).isOnInstances();
+                if (m->functionName == name && classMethodOwner.contains(m->function) && !m->qualifiedTrait && readableThroughValues)
                     return m->function;
             }
         }
@@ -6506,11 +6506,16 @@ struct Compiler
 
                     // a version of a needed trait's scoped member (`function Json.detect`) is copied by the VM, which
                     // picks which trait's version a class gets
-                    if (!method || method->expectLocation || method->placement.isTraitAlone() || method->qualifiedTrait)
+                    if (!method || method->expectLocation || method->qualifiedTrait)
+                        continue;
+
+                    // Luwu Tags (rfcs/tags.md): a class doesn't get a trait's function for tags, or a tag class one for objects
+                    Placement placement = method->placement.forClassOf(decl->instanceWord());
+                    if (placement.isTraitAlone())
                         continue;
 
                     AstExprFunction* copy = copyTraitFunction(decl, method->function, method->nameLocation, allocator, functionsToCompile);
-                    copies.push_back({trait, method->functionName, copy, method->scopedLocation.has_value(), method->placement.isObjectsOnly()});
+                    copies.push_back({trait, method->functionName, copy, method->scopedLocation.has_value(), placement.isInstancesOnly()});
                 }
 
                 // the trait's initializer too, which construction runs (LOP_INITTRAITS)
@@ -6527,16 +6532,17 @@ struct Compiler
     }
 
     // The LBC_CLASSMEMBER_* bits of a member's placement in `decl`.
-    // Luwu Tags (rfcs/tags.md): only a trait's member keeps the bit for `tags`, for the tag classes that implement it. In a
-    // tag class, the VM reads the bit for `objects` as the tags the class makes.
+    // Luwu Tags (rfcs/tags.md): a trait's member keeps the words for objects and for tags. A class makes one of the two, and
+    // its member only has the word for that one.
     static uint32_t placementFlags(const AstStatClass* decl, Placement placement)
     {
-        if (decl->isTrait && FFlag::DebugLuwuTags)
-            return placement.memberFlags();
+        if (decl->isTrait)
+            return (FFlag::DebugLuwuTags ? placement : placement.without(PlacementWord::Tags)).memberFlags();
 
-        bool onOwnTags = !decl->isTrait && decl->tagKind != AstTagKind::None && placement.isPlacedOn(PlacementWord::Tags);
-        Placement values = placement.without(PlacementWord::Tags);
-        return (onOwnTags ? values | PlacementWord::Objects : values).memberFlags();
+        // the tags of a tag class read a member written `inherit(objects)`
+        bool onTags = decl->instanceWord() == PlacementWord::Tags && placement.isOnInstances();
+        Placement readers = onTags ? placement | PlacementWord::Tags : placement;
+        return readers.forClassOf(decl->instanceWord()).memberFlags();
     }
 
     // Luwu Traits (rfcs/classes/traits.md): the placement bits of a class's or trait's function
@@ -6930,8 +6936,8 @@ struct Compiler
                         uint8_t form = 0;
                         if (method.scopedLocation)
                             form = LBC_NEWCLASSMEMBER_SCOPED;
-                        else if (method.placement.isObjectsOnly())
-                            form = LBC_NEWCLASSMEMBER_OBJECTS;
+                        else if (method.placement.isInstancesOnly())
+                            form = method.placement.isPlacedOn(PlacementWord::Objects) ? LBC_NEWCLASSMEMBER_OBJECTS : LBC_NEWCLASSMEMBER_TAGS;
                         bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, temp);
                         bytecode.emitAux(methodNameCid);
                     }
@@ -6989,7 +6995,7 @@ struct Compiler
                 checkConstant(propNameCid, arg->location);
                 shape.propertyNames.emplace_back(propNameCid);
 
-                shape.propertyFlags.emplace_back(parameterFieldFlags(qualifiers));
+                shape.propertyFlags.emplace_back(parameterFieldFlags(decl, qualifiers));
                 shape.propertyDefaults.emplace_back(-1);
             }
         }
@@ -7005,7 +7011,7 @@ struct Compiler
             checkConstant(propNameCid, prop->nameLocation);
             shape.propertyNames.emplace_back(propNameCid);
 
-            uint32_t flags = LBC_CLASSMEMBER_SCOPED | LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_HASDEFAULT;
+            uint32_t flags = LBC_CLASSMEMBER_SCOPED | LBC_CLASSMEMBER_FIELD | uint32_t(decl->instanceWord()) | LBC_CLASSMEMBER_HASDEFAULT;
             int32_t defaultCid = -1;
 
             if (podConstDefaults)
@@ -7106,7 +7112,7 @@ struct Compiler
                 uint8_t form = LBC_NEWCLASSMEMBER_TRAITCOPY;
                 if (copy.scoped)
                     form = LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY;
-                else if (copy.objectsOnly)
+                else if (copy.instancesOnly)
                     form = LBC_NEWCLASSMEMBER_OBJECTSTRAITCOPY;
                 bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, copyRegs);
                 bytecode.emitAux(nameCid);
@@ -7208,8 +7214,10 @@ struct Compiler
                 int reg = getLocalReg(nested->name);
                 LUAU_ASSERT(reg >= 0);
                 // a field only the class value reads may share the name of a nested class only objects read
-                bool objectsOnly = (*nestedClasses)[nextNested].declaration->placement.isObjectsOnly();
-                uint8_t form = objectsOnly ? LBC_NEWCLASSMEMBER_OBJECTSFIELD : LBC_NEWCLASSMEMBER_FIELD;
+                Placement placement = (*nestedClasses)[nextNested].declaration->placement;
+                uint8_t form = LBC_NEWCLASSMEMBER_FIELD;
+                if (placement.isInstancesOnly())
+                    form = placement.isPlacedOn(PlacementWord::Objects) ? LBC_NEWCLASSMEMBER_OBJECTSFIELD : LBC_NEWCLASSMEMBER_TAGSFIELD;
                 bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, uint8_t(reg));
                 bytecode.emitAux(nestedClassNames[nextNested]);
             }

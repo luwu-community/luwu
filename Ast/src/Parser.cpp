@@ -4563,10 +4563,13 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     };
 
     // the members of one name: the one the class or trait value reads, and the one objects read. A shared member is both.
+    // Luwu Tags (rfcs/tags.md): a trait can have another member of that name for tags. In a class,
+    // `onObjects` is for either one.
     struct ClaimedName
     {
         std::optional<ClaimedMember> onValue;
         std::optional<ClaimedMember> onObjects;
+        std::optional<ClaimedMember> onTags;
     };
 
     DenseHashMap<AstName, ClaimedName> claimedMemberNames{{}};
@@ -4579,7 +4582,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
     auto readByBoth = [&](Placement placement)
     {
-        return readByValue(placement) && placement.isPlacedOn(PlacementWord::Objects);
+        return readByValue(placement) && placement.isOnInstances();
     };
 
     // Reserves a member's name, or reports it when a member some reader also reads has it already
@@ -4591,17 +4594,20 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         // the second of the two is left out without another error.
         bool namesNoReader = member.placement.empty();
         bool clashesWithNoReader = claimed.onValue && claimed.onValue->placement.empty();
-        if (clashesWithNoReader || (namesNoReader && (claimed.onValue || claimed.onObjects)))
+        if (clashesWithNoReader || (namesNoReader && (claimed.onValue || claimed.onObjects || claimed.onTags)))
             return false;
 
         bool onValue = readByValue(member.placement) || namesNoReader;
-        bool onObjects = member.placement.isPlacedOn(PlacementWord::Objects) || namesNoReader;
+        bool onObjects = (isTrait ? member.placement.isPlacedOn(PlacementWord::Objects) : member.placement.isOnInstances()) || namesNoReader;
+        bool onTags = isTrait && member.placement.isPlacedOn(PlacementWord::Tags);
 
         const ClaimedMember* other = nullptr;
         if (onValue && claimed.onValue)
             other = &*claimed.onValue;
         else if (onObjects && claimed.onObjects)
             other = &*claimed.onObjects;
+        else if (onTags && claimed.onTags)
+            other = &*claimed.onTags;
 
         if (!other)
         {
@@ -4609,6 +4615,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 claimed.onValue = member;
             if (onObjects)
                 claimed.onObjects = member;
+            if (onTags)
+                claimed.onTags = member;
 
             return true;
         }
@@ -6236,7 +6244,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             // Luwu Traits (rfcs/classes/traits.md): a metamethod of objects may be next to one of class or trait values with the
             // same name (yieldsToValueMetamethod)
             if (isTrait && metamethod && !placementLocation && takesSelf)
-                claim.placement = PlacementWord::Objects;
+                claim.placement = PlacementWord::Objects | PlacementWord::Tags;
 
             // Luwu Traits (rfcs/classes/traits.md): the declaring value's metamethod can sit next to the objects' one of the same
             // name. Implementing classes copy a trait's from a member slot, which needs the name too.
@@ -6277,7 +6285,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     }
 
     // Luwu Traits (rfcs/classes/traits.md): a metamethod without a placement is its objects', and also read by name on the trait's
-    // value. Next to the values' metamethod of the same name, only objects read it.
+    // value. It's for objects and tags alone when the values have a metamethod of the same name.
     auto yieldsToValueMetamethod = [&](const AstClassMethod& method)
     {
         const ClassMemberName* special = findClassMemberName(method.functionName.value);
@@ -6296,9 +6304,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         if (!isTrait || !method || !yieldsToValueMetamethod(*method))
             continue;
 
-        AstClassMethod onObjects = *method;
-        onObjects.placement = PlacementWord::Objects;
-        members.data[i] = AstClassMember(onObjects);
+        AstClassMethod onInstances = *method;
+        onInstances.placement = PlacementWord::Objects | PlacementWord::Tags;
+        members.data[i] = AstClassMember(onInstances);
     }
 
     // Luwu Classes (rfcs/classes): access specifiers are all-or-nothing within a class.

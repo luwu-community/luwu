@@ -1279,7 +1279,7 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
 
     TValue* membername = VM_KV(aux);
     LUAU_ASSERT(ttisstring(membername));
-    LUAU_ASSERT(LUAU_INSN_B(insn) == 0 || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPED || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_OBJECTS);
+    LUAU_ASSERT(LBC_NEWCLASSMEMBER_ISFUNCTION(LUAU_INSN_B(insn)));
 
     VM_PROTECT_PC();
     luaR_addclassmember(L, classvalue(ra), tsvalue(membername), rc, luaR_newmemberlookup(LUAU_INSN_B(insn)));

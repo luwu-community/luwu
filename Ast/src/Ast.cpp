@@ -1361,6 +1361,11 @@ const AstClassProperty* AstStatClass::tagField() const
     return nullptr;
 }
 
+PlacementWord AstStatClass::instanceWord() const
+{
+    return tagKind != AstTagKind::None ? PlacementWord::Tags : PlacementWord::Objects;
+}
+
 const char* AstStatClass::kindName() const
 {
     if (isEnum)

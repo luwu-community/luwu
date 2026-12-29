@@ -570,4 +570,87 @@ return given, X, Y]])
     assert(#given == 4 and given[1] == X and given[2] == X and given[3] == Y and given[4] == Y)
 end
 
+-- A trait can have one member for objects and another for tags with the same name, next to a static one
+trait Kinds
+    inherit(tags) function kind(self) return "tag" end
+    inherit(objects) function kind(self) return "object" end
+    static function kind() return "value" end
+    inherit(objects) function __len(self) return 1 end
+    inherit(tags) function __len(self) return 2 end
+    inherit(tags) function only_tags(self) return true end
+end
+
+class KindClass implements Kinds end
+tag KindTag implements Kinds
+tag class KindTagClass(value: number) implements Kinds end
+
+do
+    assert(KindClass():kind() == "object" and KindTag:kind() == "tag" and KindTagClass(1):kind() == "tag")
+    assert(KindClass.kind() == "value" and KindTagClass.kind() == "value" and Kinds.kind() == "value")
+    assert(#KindClass() == 1 and #KindTag == 2 and #KindTagClass(1) == 2)
+    assert(KindTag:only_tags() and KindTagClass(1):only_tags())
+    raises(function()
+        const object: any = KindClass()
+        object:only_tags()
+    end, "only_tags")
+
+    const function kind_of(value: any)
+        return value:kind()
+    end
+    for _ = 1, 3 do
+        assert(kind_of(KindClass()) == "object" and kind_of(KindTag) == "tag" and kind_of(KindTagClass(1)) == "tag")
+    end
+end
+
+-- A trait needing it overrides the one for tags without touching the one for objects
+trait LouderKinds needs Kinds
+    inherit(tags) function kind(self) return "louder tag" end
+end
+
+class LouderClass implements LouderKinds end
+tag LouderTag implements LouderKinds
+tag class LouderTagClass(value: number) implements LouderKinds end
+
+assert(LouderClass():kind() == "object")
+assert(LouderTag:kind() == "louder tag" and LouderTagClass(1):kind() == "louder tag")
+
+-- A member expected of tags is only expected of tags, and one expected of objects only of objects
+trait KindExpected
+    expect inherit(tags) function of_tags(self): number
+    expect inherit(objects) function of_objects(self): string
+end
+
+tag class ExpectedTagClass(value: number) implements KindExpected
+    inherit(tags) function of_tags(self): number return self.value end
+end
+class ExpectedClass implements KindExpected
+    inherit(objects) function of_objects(self): string return "object" end
+end
+
+assert(ExpectedTagClass(4):of_tags() == 4 and ExpectedClass():of_objects() == "object")
+raises(loadstring([[
+trait T expect inherit(tags) function of_tags(self): number end
+tag Missing implements T]]), "of_tags", "Missing", "T")
+raises(loadstring([[
+trait T expect inherit(objects) function of_objects(self): number end
+class Missing implements T end]]), "of_objects", "Missing", "T")
+
+-- A field of each object keeps a tag from implementing the trait, also next to a function for tags with its name
+raises(loadstring([[
+trait T
+    inherit(objects) const x = 5
+    inherit(tags) function x(self) return "tag" end
+end
+class Fine implements T end
+assert(Fine().x == 5)
+tag Refused implements T]]), "Refused", "T", "field")
+
+-- A static metamethod next to the one of instances leaves tags theirs
+trait Ordered
+    static function __lt(Self, other) return true end
+    function __lt(self, other) return false end
+end
+tag class Rank(value: number) implements Ordered end
+assert(Rank < Rank and not (Rank(1) < Rank(2)))
+
 return "OK"

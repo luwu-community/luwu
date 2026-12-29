@@ -911,8 +911,8 @@ enum LuwuBytecodeTag
 // the trait value for OWN, and each implementing class's value for CLASSES (`static function __lt(a, b)` in a trait). A
 // metamethod without it is only its objects'.
 #define LBC_CLASSMEMBER_VALUEMETAMETHOD (1 << 16)
-// Luwu Tags (rfcs/tags.md): the `tags` word of a placement. A tag class reads a trait's member through it where a class
-// reads LBC_CLASSMEMBER_OBJECTS (luaR_classsideflags). A tag class's own members use LBC_CLASSMEMBER_OBJECTS for its tags.
+// Luwu Tags (rfcs/tags.md): the `tags` word of a placement. A tag class's members have it where another class's have
+// LBC_CLASSMEMBER_OBJECTS, and only a trait's member can have both.
 #define LBC_CLASSMEMBER_TAGS (1 << 17)
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a const field in a static slot, placed as written, that holds a class or trait
 // declared in the class's body. Giving it its value (LBC_NEWCLASSMEMBER_FIELD) makes the class the nested one's outer
@@ -990,8 +990,16 @@ enum LuauClassExpectTarget
 // (`inherit(objects) class Inner end`). A field only the class value reads may share its name, so the VM finds the slot
 // through the name objects read.
 #define LBC_NEWCLASSMEMBER_OBJECTSFIELD 19
+// Luwu Tags (rfcs/tags.md): form 0 and LBC_NEWCLASSMEMBER_FIELD for a member that tags read and the class or trait value
+// doesn't. A trait can have another member of that name for objects.
+#define LBC_NEWCLASSMEMBER_TAGS 20
+#define LBC_NEWCLASSMEMBER_TAGSFIELD 21
 #define LBC_NEWCLASSMEMBER_ISFIELD(b) \
-    ((b) == LBC_NEWCLASSMEMBER_FIELD || (b) == LBC_NEWCLASSMEMBER_SCOPEDFIELD || (b) == LBC_NEWCLASSMEMBER_OBJECTSFIELD)
+    ((b) == LBC_NEWCLASSMEMBER_FIELD || (b) == LBC_NEWCLASSMEMBER_SCOPEDFIELD || (b) == LBC_NEWCLASSMEMBER_OBJECTSFIELD || \
+     (b) == LBC_NEWCLASSMEMBER_TAGSFIELD)
+// Whether operand B of LOP_NEWCLASSMEMBER gives a function to the class or trait
+#define LBC_NEWCLASSMEMBER_ISFUNCTION(b) \
+    ((b) == 0 || (b) == LBC_NEWCLASSMEMBER_SCOPED || (b) == LBC_NEWCLASSMEMBER_OBJECTS || (b) == LBC_NEWCLASSMEMBER_TAGS)
 #define LBC_NEWCLASSMEMBER_ISTRAITCOPY(b) \
     ((b) == LBC_NEWCLASSMEMBER_TRAITCOPY || (b) == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY || (b) == LBC_NEWCLASSMEMBER_OBJECTSTRAITCOPY)
 #define LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(b) ((b) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD || (b) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)

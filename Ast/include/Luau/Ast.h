@@ -1797,6 +1797,10 @@ public:
     // Luwu Enums (rfcs/nested-declarations.md): the keyword that declares it: "class", "trait" or "enum"
     const char* kindName() const;
 
+    // Luwu Tags (rfcs/tags.md): what the class makes, as the word of a placement that reaches it. It's `Tags` for a tag and a
+    // tag class, and `Objects` for any other class.
+    PlacementWord instanceWord() const;
+
     // Luwu Nested Declarations (rfcs/nested-declarations.md): `own const Argument = class InvalidArgument ... end` declares
     // a nested class under another member name. `name`'s path ends in the member name (`Error.Argument`), and the class's
     // name is the one written after `class`. Both are nullopt without a member name.

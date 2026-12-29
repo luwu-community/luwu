@@ -12511,7 +12511,113 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_get_what_classes_give_objects")
     CHECK_EQ("Wins", toString(requireTypeAtPosition({18, 29})));
 }
 
-// Luwu Tags (rfcs/tags.md): a bodyless tag is a value of the traits it implements, as an enum's variant or with `implements`
+// Luwu Tags (rfcs/tags.md): a trait can have a member for objects next to one for tags with that name
+TEST_CASE_FIXTURE(ClassesFixture, "trait_members_of_one_name_for_tags_and_objects")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    CheckResult result = check(R"(
+        trait Kinds
+            inherit(tags) function kind(self): number
+                return 1
+            end
+            inherit(objects) function kind(self): string
+                return "object"
+            end
+            inherit(objects) function __len(self): number
+                return 1
+            end
+            inherit(tags) function __unm(self): number
+                return 1
+            end
+            inherit(objects) function __unm(self): string
+                return ""
+            end
+        end
+        class Box(size: number) implements Kinds end
+        tag None implements Kinds
+        tag class Meters(value: number) implements Kinds end
+        local onObject = Box(1):kind()
+        local onTag = None:kind()
+        local onTagClass = Meters(1):kind()
+        local negatedObject = -Box(1)
+        local negatedTag = -Meters(1)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("onObject")), "string");
+    CHECK_EQ(toString(requireType("onTag")), "number");
+    CHECK_EQ(toString(requireType("onTagClass")), "number");
+    CHECK_EQ(toString(requireType("negatedObject")), "string");
+    CHECK_EQ(toString(requireType("negatedTag")), "number");
+}
+
+// Luwu Tags (rfcs/tags.md): a function for tags that a tag class declares is found on its tags and on its value
+TEST_CASE_FIXTURE(ClassesFixture, "tag_class_functions_for_tags")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    CheckResult result = check(R"(
+        tag class Meters(value: number)
+            inherit(tags) function f(self): number
+                return self.value
+            end
+            inherit(own & tags) function g(self): string
+                return ""
+            end
+        end
+        local f = Meters(1):f()
+        local g = Meters(1):g()
+        local h = Meters.g(Meters(1))
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("f")), "number");
+    CHECK_EQ(toString(requireType("g")), "string");
+    CHECK_EQ(toString(requireType("h")), "string");
+}
+
+// Luwu Tags (rfcs/tags.md): `expect inherit(tags)` is only met by tags, and `expect inherit(objects)` by the other classes
+TEST_CASE_FIXTURE(ClassesFixture, "trait_expectations_of_tags_or_objects")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    CheckResult result = check(R"(
+        trait T
+            expect inherit(tags) function ofTags(self): number
+            expect inherit(objects) function ofObjects(self): string
+        end
+        tag class Meters(value: number) implements T
+            inherit(tags) function ofTags(self): number
+                return 1
+            end
+        end
+        class Box implements T
+            inherit(objects) function ofObjects(self): string
+                return ""
+            end
+        end
+        tag None implements T
+        class Empty implements T end
+        tag class Wrong(value: number) implements T
+            inherit(tags) function ofTags(self): string
+                return ""
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    const std::string onTag = toString(result.errors[0]);
+    CHECK(onTag.find("None") != std::string::npos);
+    CHECK(onTag.find("ofTags") != std::string::npos);
+    CHECK(onTag.find("ofObjects") == std::string::npos);
+    const std::string onClass = toString(result.errors[1]);
+    CHECK(onClass.find("Empty") != std::string::npos);
+    CHECK(onClass.find("ofObjects") != std::string::npos);
+    CHECK(onClass.find("ofTags") == std::string::npos);
+    CHECK_EQ(result.errors[2].location.begin.line, 18);
+}
+
 // Luwu Tags (rfcs/tags.md): a trait's `inherit(tags)` members go to tag classes only. Its `inherit(objects)` members go to
 // the other classes only.
 TEST_CASE_FIXTURE(ClassesFixture, "trait_members_for_tags_or_objects")

@@ -322,10 +322,10 @@ LUAI_FUNC void luaR_implementlisted(
 
 /**
  * Luwu Tags (rfcs/tags.md): the member `name` that a tag with `traits` (LuwuTagInfo::traits) gets from one of them, as an
- * offset in `*provider`, or nil. `classvalue` is set for a read through a constructor, which reads what a class value would.
+ * offset in `*provider`, or -1. `classvalue` is set for a read through a constructor. It reads what a class value would.
  * When several traits provide the member, it's the one of the trait that needs the others.
  */
-LUAI_FUNC const TValue* luaR_tagmember(const LuaTable* traits, TString* name, bool classvalue, LuauClass** provider);
+LUAI_FUNC int luaR_tagmember(const LuaTable* traits, TString* name, bool classvalue, LuauClass** provider);
 
 /**
  * Luwu Tags (rfcs/tags.md): sets `val` to the member `name` that the tag or constructor `sym` gets from its traits. Returns
@@ -408,9 +408,15 @@ inline const TValue* luaR_membermapget(LuaTable* map, TString* key)
     return luaH_getstr(map, key);
 }
 
+// Luwu Tags (rfcs/tags.md): what `classdef` makes, as the word of a placement that reaches it
+inline Luau::PlacementWord luaR_instanceword(const LuauClass* classdef)
+{
+    return classdef->tagid >= 0 ? Luau::PlacementWord::Tags : Luau::PlacementWord::Objects;
+}
+
 /**
- * Luwu Traits (rfcs/classes/traits.md): whether only objects read `classdef`'s member at `offset`: an object field, or a
- * static member without `own` or `classes` (`inherit(objects) function f(self)`). A member only the class value reads
+ * Luwu Traits (rfcs/classes/traits.md): whether the value of `classdef` can't read the member at `offset`: an object field,
+ * or a static member without `own` or `classes` (`inherit(objects) function f(self)`). A member only the class value reads
  * may share its name (LuauClass::staticshadows).
  */
 inline bool luaR_isobjectsonlyat(const LuauClass* classdef, uint32_t offset)
@@ -471,7 +477,8 @@ LUAU_FORCEINLINE const TValue* luaR_qualifiedoffset(const LuauClass* trait, Key 
  * Luwu Traits (rfcs/classes/traits.md): maps the member `name` to `offset` in `map`, a members-to-offset table being
  * filled, with `flags` the members' flags. When a member objects read and one they don't share a name, the one they don't goes in
  * `*staticshadows` instead (LuauClass::staticshadows), and a trait's scoped member goes in `*scopedtooffset`
- * (LuauClass::scopedtooffset). Each is created when it's first needed.
+ * (LuauClass::scopedtooffset). Each is created when it's first needed. When objects read another member of its name, a
+ * trait's member for tags alone is in no table (luaR_instanceoffset finds it).
  */
 LUAI_FUNC void luaR_mapmembername(
     lua_State* L,
@@ -484,6 +491,11 @@ LUAI_FUNC void luaR_mapmembername(
     uint32_t numberofinstancemembers
 );
 
+// Luwu Tags (rfcs/tags.md): the offset of `classdef`'s member `name` that objects read, or with `Tags` as `instances`, the
+// one tags read. It's -1 when no member has the name. A trait can have one of each (luaR_mapmembername). When there's no
+// member for `instances`, the result is another member of that name.
+LUAI_FUNC int luaR_instanceoffset(const LuauClass* classdef, TString* name, Luau::PlacementWord instances);
+
 // Luwu Traits (rfcs/classes/traits.md): which member of a name LOP_NEWCLASSMEMBER gives a value, when several share it
 enum LuauNewMemberLookup
 {
@@ -491,6 +503,8 @@ enum LuauNewMemberLookup
     LUAR_NEWMEMBER_CLASSVALUE,
     // the one only objects read (LBC_NEWCLASSMEMBER_OBJECTS, LBC_NEWCLASSMEMBER_OBJECTSFIELD)
     LUAR_NEWMEMBER_OBJECTS,
+    // Luwu Tags (rfcs/tags.md): the one tags read (LBC_NEWCLASSMEMBER_TAGS, LBC_NEWCLASSMEMBER_TAGSFIELD)
+    LUAR_NEWMEMBER_TAGS,
     // a trait's scoped one (LBC_NEWCLASSMEMBER_SCOPED, LBC_NEWCLASSMEMBER_SCOPEDFIELD)
     LUAR_NEWMEMBER_SCOPED,
 };
@@ -503,6 +517,8 @@ inline LuauNewMemberLookup luaR_newmemberlookup(int form)
         return LUAR_NEWMEMBER_SCOPED;
     if (form == LBC_NEWCLASSMEMBER_OBJECTS || form == LBC_NEWCLASSMEMBER_OBJECTSTRAITCOPY || form == LBC_NEWCLASSMEMBER_OBJECTSFIELD)
         return LUAR_NEWMEMBER_OBJECTS;
+    if (form == LBC_NEWCLASSMEMBER_TAGS || form == LBC_NEWCLASSMEMBER_TAGSFIELD)
+        return LUAR_NEWMEMBER_TAGS;
     return LUAR_NEWMEMBER_CLASSVALUE;
 }
 
@@ -569,6 +585,10 @@ struct luaR_NativeMember
  * state: methods use them as their debug names.
  */
 LUAI_FUNC LuauClass* luaR_newnativeclass(lua_State* L, const char* name, const luaR_NativeMember* members, int count, lua_CFunction init);
+
+// Luwu Tags (rfcs/tags.md): makes a class built from C++ the tag class of the tag `id` (luaY_register). Its tags read the
+// members that objects would.
+LUAI_FUNC void luaR_settagid(LuauClass* classdef, int id);
 
 // Luwu builtin classes: builds a trait from C++ the way luaR_newnativeclass builds a class, and leaves it on the stack.
 // Classes implement it like a trait written in Luwu.

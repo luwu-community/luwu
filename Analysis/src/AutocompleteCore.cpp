@@ -2476,11 +2476,12 @@ static void autocompleteMissingTraitMembers(const ScopePtr& scope, AstStatClass*
         for (const ExternType::Member& member : traitType->traitInfo->members)
         {
             bool isExpected = member.hasModifiers(ExternType::Member::Expected) && !member.hasModifiers(ExternType::Member::Scoped);
-            if (!isExpected || !member.isPlacedOn(PlacementWord::Objects))
+            if (!isExpected || !member.isPlacedOn(classStat->instanceWord()))
                 continue;
 
             const Name& name = member.name;
-            const Property* expected = findNominalMember(traitType, name);
+            bool onObjectType = traitType->traitInfo->isOnObjectType(member);
+            const Property* expected = onObjectType ? findNominalMember(traitType, name) : &member.prop;
             if (name == "__init" || !expected || findNominalMember(classType, name) || result.count(name))
                 continue;
 
@@ -2561,14 +2562,17 @@ static void autocompleteMissingFunctions(
 
         for (const auto& [memberName, prop] : traitType->props())
         {
-            const ExternType::Member* member = traitType->traitInfo->find(memberName, PlacementWord::Objects);
+            const ExternType::TraitInfo& info = *traitType->traitInfo;
+            const ExternType::Member* member = info.find(memberName, classStat->instanceWord());
             bool isFinal = member && member->hasModifiers(ExternType::Member::Final);
-            if (memberName == "__init" || traitFields->fieldNames.count(memberName) || isFinal)
+            const Property& provided = !member || info.isOnObjectType(*member) ? prop : member->prop;
+            bool isObjectField = &provided == &prop && traitFields->fieldNames.count(memberName);
+            if (memberName == "__init" || isObjectField || isFinal)
                 continue;
 
-            const FunctionType* fn = prop.readTy ? get<FunctionType>(expectedTraitFunction(*prop.readTy)) : nullptr;
+            const FunctionType* fn = provided.readTy ? get<FunctionType>(expectedTraitFunction(*provided.readTy)) : nullptr;
             if (fn)
-                add(memberName, functionSignature(scope, fn), &prop, "function ");
+                add(memberName, functionSignature(scope, fn), &provided, "function ");
         }
     }
 
