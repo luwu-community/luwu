@@ -321,7 +321,7 @@ end
 assert(pets[1]:speak() == "cat" and pets[2]:speak() == "dog" and pets[1]:later()() == "cat")
 assert(class.of(pets[1]) ~= class.of(pets[2]))
 
--- a trait's methods read what its own run captured, also inlined and in classes that share a name
+-- each run of a trait's declaration captures the locals of that run. Its methods read those locals when they are inlined too.
 const function first_speaker(greeting: string): (string, any)
     trait Speaks
         function hi(self): string return greeting .. self:name() end
