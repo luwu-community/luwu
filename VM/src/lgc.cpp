@@ -425,6 +425,9 @@ static void traverseproto(global_State* g, Proto* f)
 
     if (f->traitorigin)
         markobject(g, f->traitorigin);
+
+    if (f->trait)
+        markobject(g, f->trait);
 }
 
 static void traverseclosure(global_State* g, Closure* cl)

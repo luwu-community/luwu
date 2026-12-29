@@ -433,6 +433,11 @@ typedef struct Proto
     // (samemetamethod in lvmutils.cpp). It is GC-marked in traverseproto.
     struct Proto* traitorigin;
 
+    // Luwu Traits (rfcs/classes/traits.md): the trait this function was written in, or NULL. A class's copy of a trait's function has
+    // the class in `ownerclass` and the trait here. It may use the trait's private members on any value implementing the trait.
+    // Functions nested in a trait's function have it too. It is GC-marked in traverseproto.
+    struct LuauClass* trait;
+
     GCObject* gclist;
 
     int sizecode;
