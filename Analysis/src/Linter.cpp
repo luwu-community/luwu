@@ -4190,12 +4190,6 @@ private:
         return op == AstExprBinary::CompareNe || op == AstExprBinary::CompareEq;
     }
 
-    static bool isComparison(AstExprBinary::Op op)
-    {
-        return op == AstExprBinary::CompareNe || op == AstExprBinary::CompareEq || op == AstExprBinary::CompareLt || op == AstExprBinary::CompareLe ||
-               op == AstExprBinary::CompareGt || op == AstExprBinary::CompareGe;
-    }
-
     static bool isNot(AstExpr* node)
     {
         AstExprUnary* expr = node->as<AstExprUnary>();
@@ -4576,21 +4570,6 @@ struct AssignmentTargetVisitor : AstVisitor
     }
 };
 
-// A short name for a value in a lint message (`x`, `t.value`, `obj:method`), or nullopt when it has none.
-static std::optional<std::string> shortExprName(AstExpr* expr)
-{
-    if (AstExprLocal* local = expr->as<AstExprLocal>())
-        return std::string(local->local->name.value);
-    if (AstExprGlobal* global = expr->as<AstExprGlobal>())
-        return std::string(global->name.value);
-    if (AstExprIndexName* index = expr->as<AstExprIndexName>())
-    {
-        if (std::optional<std::string> base = shortExprName(index->expr))
-            return *base + index->op + index->index.value;
-    }
-    return std::nullopt;
-}
-
 // Luwu: `x ~= nil` where `x` can be `none` but never `nil` is always true, and almost certainly meant
 // `x ~= none`; likewise `x ~= none` where `x` can be `nil` but never `none`. Both are falsy, so the two
 // are easy to mix up, and the comparison silently lets the other one through.
@@ -4706,7 +4685,7 @@ private:
         bool notEqual = node->op == AstExprBinary::CompareNe;
         const char* op = notEqual ? "~=" : "==";
         const char* always = notEqual ? "true" : "false";
-        std::optional<std::string> name = shortExprName(value);
+        std::optional<std::string> name = spellMemberChain(value);
 
         // In a condition, testing the value itself is the other fix, when `false` can't slip through it.
         std::string truthiness;
@@ -5530,7 +5509,7 @@ static bool sameTarget(AstExpr* a, AstExpr* b)
 // Luwu: `expr` quoted for a message, or `fallback` when it has no short name
 static std::string describe(AstExpr* expr, const char* fallback)
 {
-    std::optional<std::string> name = shortExprName(unwrapGroup(expr));
+    std::optional<std::string> name = spellMemberChain(unwrapGroup(expr));
     return name ? "'" + *name + "'" : std::string(fallback);
 }
 
@@ -5827,7 +5806,7 @@ private:
             return true;
 
         // The table's name in the help's code, or a stand-in
-        std::string name = shortExprName(unwrapGroup(target)).value_or("t");
+        std::string name = spellMemberChain(unwrapGroup(target)).value_or("t");
         size_t warningsBefore = context->result.size();
 
         if (tableInsert && function->index == "insert" && node->args.size == 3 &&
@@ -6090,7 +6069,7 @@ private:
             what = "'...'";
         else if (AstExprCall* call = operand->as<AstExprCall>(); call && returnsSeveralValues(call))
         {
-            std::optional<std::string> name = shortExprName(call->func);
+            std::optional<std::string> name = spellMemberChain(call->func);
             what = name ? "'" + *name + "()'" : std::string("this call");
             unit = "result";
         }
@@ -6796,7 +6775,7 @@ private:
 
             std::string fix = "write through the table instead";
             Iterated iterated = iteratedTable(forIn);
-            std::optional<std::string> tableName = iterated.table ? shortExprName(unwrapGroup(iterated.table)) : std::nullopt;
+            std::optional<std::string> tableName = iterated.table ? spellMemberChain(unwrapGroup(iterated.table)) : std::nullopt;
             bool namedKey = forIn->vars.size >= 2 && std::string_view(forIn->vars.data[0]->name.value) != "_";
             std::string element;
             if (tableName && namedKey && local == forIn->vars.data[1])
@@ -7146,9 +7125,9 @@ private:
                 LintWarning::Code_TableTruthiness,
                 condition->location,
                 "'not %s' is always false: a table is truthy even when it's empty; to check whether %s is empty, use 'next(%s) == nil'",
-                shortExprName(tested).value_or("t").c_str(),
+                spellMemberChain(tested).value_or("t").c_str(),
                 name.c_str(),
-                shortExprName(tested).value_or("t").c_str()
+                spellMemberChain(tested).value_or("t").c_str()
             );
         else
             emitWarning(
@@ -7158,8 +7137,8 @@ private:
                 "%s is a table, which is truthy even when it's empty; to check whether it has entries, use 'next(%s) ~= nil' (or "
                 "'#%s > 0' for an array)",
                 name.c_str(),
-                shortExprName(tested).value_or("t").c_str(),
-                shortExprName(tested).value_or("t").c_str()
+                spellMemberChain(tested).value_or("t").c_str(),
+                spellMemberChain(tested).value_or("t").c_str()
             );
     }
 
@@ -7254,7 +7233,7 @@ private:
     // `const _ = ...`, how to discard a result on purpose
     static std::string discardOnPurpose(AstExprCall* call)
     {
-        return "const _ = " + shortExprName(call->func).value_or("f") + "(...)";
+        return "const _ = " + spellMemberChain(call->func).value_or("f") + "(...)";
     }
 
     bool visit(AstStatExpr* node) override
@@ -7273,7 +7252,7 @@ private:
 
             // `s:upper()` on its own line: strings can't be changed in place
             AstExprIndexName* method = call->self ? call->func->as<AstExprIndexName>() : nullptr;
-            std::optional<std::string> receiver = method ? shortExprName(unwrapGroup(method->expr)) : std::nullopt;
+            std::optional<std::string> receiver = method ? spellMemberChain(unwrapGroup(method->expr)) : std::nullopt;
             if (receiver)
                 emitWarning(
                     *context,
@@ -7790,12 +7769,12 @@ private:
     // `expr` as the message quotes it (`b`, `t.x`, `1`, `"a"`, `two()`, `string.find(...)`), or nullopt when it's too long
     static std::optional<std::string> quoted(AstExpr* expr)
     {
-        if (std::optional<std::string> name = shortExprName(expr))
+        if (std::optional<std::string> name = spellMemberChain(expr))
             return name;
 
         if (AstExprCall* call = expr->as<AstExprCall>())
         {
-            std::optional<std::string> function = shortExprName(call->func);
+            std::optional<std::string> function = spellMemberChain(call->func);
             if (!function)
                 return std::nullopt;
 
@@ -8449,7 +8428,7 @@ private:
         bool couldBeOneArray = takes == 1 && !unwrapGroup(first)->is<AstExprTable>() && acceptsArray(parameters[callee->implicitParameters]);
         if (couldBeOneArray)
         {
-            std::string wrapped = shortExprName(unwrapGroup(call->func)).value_or("f") + "({ ... })";
+            std::string wrapped = spellMemberChain(unwrapGroup(call->func)).value_or("f") + "({ ... })";
             emitWarning(
                 *context,
                 LintWarning::Code_ExtraArguments,

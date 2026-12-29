@@ -423,6 +423,7 @@ protected:
     unsigned int addStringTableEntry(StringRef value);
 
     const char* tryGetUserdataTypeName(LuauBytecodeType type) const;
+    const char* getTypeName(uint8_t type) const;
     void clearState();
 };
 
