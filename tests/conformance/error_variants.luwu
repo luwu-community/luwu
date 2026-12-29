@@ -3,6 +3,8 @@ print("testing the variants of errors that the VM and the libraries raise")
 
 const CHUNK = debug.info(1, "s")
 
+class Plain end
+
 --- The errors that every way to catch a string gives for `f`.
 const function caught_strings(f: () -> ()): { [string]: unknown }
     const caught = {}
@@ -94,6 +96,124 @@ do
     assert(direct == bounds)
     const _, wrapped = pcall(coroutine.wrap(function() buffer.readu8(small, 9) end))
     assert(string.sub(wrapped, 1, #CHUNK) == CHUNK and string.find(wrapped, "%d+: " .. bounds .. "$"))
+end
+
+-- strings
+do
+    const big = string.rep("x", 1024)
+    raises(Error.Overflow, "resulting string too large", function() string.rep(big, 2 ^ 30) end, { value = 2 ^ 40 })
+
+    const function bad_pattern(pattern: string, text: string)
+        const name = pattern
+        raises(Error.CannotBeParsed, text, function() string.find("aaaa", name) end, { text = pattern, reason = text })
+        raises(Error.CannotBeParsed, text, function() string.gsub("aaaa", name, "") end, { text = pattern })
+        raises(Error.CannotBeParsed, text, function() string.gmatch("aaaa", name)() end, { text = pattern })
+    end
+    bad_pattern("%", "malformed pattern (ends with '%')")
+    bad_pattern("[a", "malformed pattern (missing ']')")
+    raises(Error.CannotBeParsed, "malformed pattern (missing ']')", function() string.find("aaaa", "^[a") end, { text = "^[a" })
+    bad_pattern("%b", "malformed pattern (missing arguments to '%b')")
+    bad_pattern("%f", "missing '[' after '%f' in pattern")
+    bad_pattern("%1", "invalid capture index %1")
+    bad_pattern("(a))", "invalid pattern capture")
+    raises(Error.CannotBeParsed, "unfinished capture", function() string.find("aaaa", "(a") end, { text = "(a" })
+
+    raises(Error.Overflow, "too many captures", function() string.find("a", string.rep("()", 33)) end, { value = 33 })
+    const deep = string.rep("a?", 1000)
+    raises(Error.Overflow, "pattern too complex", function() string.find(string.rep("a", 1000), deep) end, { value = deep })
+    raises(Error.OutOfRange, "invalid capture index", function() string.gsub("a", "(a)", "%3") end, { value = 3, max = 1 })
+    raises(Error.CannotBeParsed, "invalid use of '%' in replacement string", function() string.gsub("a", "a", "%x") end, { text = "%x" })
+    const replacement = "invalid replacement value (a table)"
+    raises(Error.InvalidType, replacement, function() string.gsub("a", "a", { a = {} }) end, { expected = "string" })
+
+    raises(Error.CannotBeParsed, "invalid format (repeated flags)", function() string.format("%------d", 1) end, { text = "%------d" })
+    raises(Error.CannotBeParsed, "invalid format (width or precision too long)", function() string.format("%123d", 1) end)
+    raises(Error.CannotBeParsed, "'%*' does not take a form", function() string.format("%5*", 1) end)
+    raises(Error.CannotBeParsed, "invalid option '%y' to 'format'", function() string.format("%y", 1) end)
+    raises(Error.InvalidType, "missing argument #2", function() string.format("%d") end, { subject = 2, got = none })
+    raises(Error.InvalidType, "missing argument #3", function() string.format("%*%*", 1) end, { subject = 3 })
+
+    raises(Error.CannotBeParsed, "size specifier is too large", function() string.pack("c99999999999", "") end)
+    raises(Error.CannotBeParsed, "missing size for format option 'c'", function() string.pack("c", "") end)
+    raises(Error.CannotBeParsed, "invalid format option 'y'", function() string.pack("y", 1) end, { text = "y" })
+    raises(Error.OutOfRange, "integral size (17) out of limits [1,16]", function() string.pack("i17", 1) end, { value = 17, min = 1, max = 16 })
+    raises(Error.Overflow, "16-byte integer does not fit into Lua Integer", function() string.unpack("i16", string.rep("\1", 16)) end)
+
+    raises(Error.CannotBeParsed, "invalid UTF-8 code", function() utf8.codepoint("\xff") end, { text = "\xff" })
+    raises(Error.CannotBeParsed, "invalid UTF-8 code", function() for _ in utf8.codes("\xff") do end end, { text = "\xff" })
+    raises(Error.InvalidValue, "initial position is a continuation byte", function() utf8.offset("\x80", 1) end, { subject = "i", got = 1 })
+    raises(Error.InvalidType, "'__tostring' must return a string", function() tostring(setmetatable({}, { __tostring = function() return {} end })) end)
+end
+
+-- numbers
+do
+    raises(Error.OutOfRange, "trying to access non-existent bits", function() bit32.extract(1, 30, 4) end, { value = 34, max = 32 })
+    raises(Error.InvalidValue, "wrong number of arguments", function() math.random(1, 2, 3) end, { got = 3 })
+
+    const one, zero = integer.create(1), integer.create(0)
+    const lowest, minus = integer.lshift(one, integer.create(63)), integer.create(-1)
+    for _, name in { "div", "idiv", "rem", "mod", "udiv", "urem" } do
+        const divide = integer[name]
+        raises(Error.DivisionByZero, "division by zero", function() divide(one, zero) end)
+    end
+    raises(Error.Overflow, "integer overflow", function() integer.div(lowest, minus) end, { value = lowest })
+    raises(Error.Overflow, "integer overflow", function() integer.idiv(lowest, minus) end, { value = lowest })
+    raises(Error.OutOfRange, "trying to access non-existent bits", function() integer.extract(one, integer.create(60), integer.create(5)) end, { value = 65, max = 64 })
+    raises(Error.OutOfRange, "trying to access non-existent bits", function() integer.replace(one, one, integer.create(60), integer.create(5)) end)
+    raises(Error.NotIndexable, "attempt to index vector with 'foo'", function() const v = vector.create(1, 2, 3); const key = "foo"; return v[key] end)
+end
+
+-- tables
+do
+    raises(Error.InvalidValue, "wrong number of arguments to 'insert'", function() table.insert({}, 1, 2, 3) end, { got = 4 })
+    const holes = { 1, true, 3 }
+    raises(Error.InvalidType, "invalid value (boolean) at index 2 in table for 'concat'", function() table.concat(holes) end, { got = true })
+    raises(Error.Overflow, "too many results to unpack", function() table.unpack({}, 1, 1e8) end, { value = 1e8 })
+
+    const numbers = table.create(50, 1)
+    const function always()
+        return true
+    end
+    raises(Error.ContractBroken, "invalid order function for sorting", function() table.sort(numbers, always) end, { subject = always })
+    const growing = { 3, 2, 1 }
+    const function grow(a, b)
+        for i = 1, 100 do
+            table.insert(growing, i)
+        end
+        return a < b
+    end
+    raises(Error.InvalidState, "table modified during sorting", function() table.sort(growing, grow) end)
+end
+
+-- coroutines, metatables, environments and dates
+do
+    -- the main thread has no `coroutine.running` here
+    coroutine.wrap(function()
+        raises(Error.InvalidState, "cannot close running coroutine", function() coroutine.close(coroutine.running()) end)
+    end)()
+    const locked = setmetatable({}, { __metatable = "locked" })
+    raises(Error.PermissionDenied, "cannot change a protected metatable", function() setmetatable(locked, {}) end, { subject = locked })
+    raises(Error.Unsupported, "'setfenv' cannot change environment of given object", function() setfenv(print, {}) end)
+    raises(Error.InvalidType, "field 'day' missing in date table", function() os.time({ year = 2026 }) end, { subject = "day", expected = "number", got = nil })
+    raises(Error.InvalidType, "missing argument #1", function() type() end, { subject = 1 })
+end
+
+-- classes, options and results
+do
+    raises_object(
+        Error.InvalidType,
+        "class.implements expects a trait, but 'Plain' is a class; use class.isinstance",
+        function() class.implements(Plain(), Plain) end,
+        { got = Plain }
+    )
+    raises_object(Error.AssertionFailed, "no cat", function() None:expect("no cat") end, { err = "no cat" })
+    raises_object(Error.InvalidState, "expected a value, but got None", function() None:expect() end)
+    raises_object(Error.AssertionFailed, "no cat: lost", function() Err("lost"):expect("no cat") end, { err = "no cat", reason = "lost" })
+    raises_object(
+        Error.Unsupported,
+        "a bundle's class can't be called; build a bundle with .(...) or bundle.pack",
+        function() class.of(bundle.pack(1, 2))(1, 2) end
+    )
 end
 
 return "OK"

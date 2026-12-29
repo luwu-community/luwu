@@ -92,7 +92,10 @@ LuauObject* luaR_newpayload(lua_State* L, LuwuBuiltinClass kind, const TValue* v
 {
     LuauClass* classdef = builtinclass(L, kind);
     if (!classdef)
-        luaG_runerror(L, "open the result library (luaopen_result) before building an Ok, Err or Some");
+        luaG_raiseabout(
+            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL,
+            luaG_errortext(L, "open the result library (luaopen_result) before building an Ok, Err or Some")
+        );
 
     // A new object is white, so storing into it needs no barrier
     LuauObject* object = luaR_newobjectuninit(L, classdef);
@@ -844,6 +847,15 @@ static int errraise(lua_State* L)
     return raiseerr(L, checkpayload<LUWU_BUILTIN_ERR>(L, "raise"));
 }
 
+// Raises the AssertionFailed of `expect(message)`. `reason` is the text of the error in an `Err`, or NULL for `none`.
+static l_noret raiseunexpected(lua_State* L, const TValue* message, const TValue* reason)
+{
+    TValue own[2];
+    setobj(L, &own[0], message);
+    setobj(L, &own[1], reason ? reason : luaO_nilobject);
+    luaG_raiseerror(L, LUWU_BUILTIN_ERR_ASSERTIONFAILED, 0, LUWU_ERRORAT_CALLER, NULL, own, 2);
+}
+
 // `expect` of an `Err` raises: the message and the error, or without a message the error itself, which keeps an error
 // that isn't a string intact
 static int errexpect(lua_State* L)
@@ -854,7 +866,8 @@ static int errexpect(lua_State* L)
         return raiseerr(L, failed);
 
     luaA_pushvalue(L, &luaR_members(failed)[kPayload]);
-    luaL_error(L, "%s: %s", message, luaL_tolstring(L, -1, NULL));
+    luaL_tolstring(L, -1, NULL);
+    raiseunexpected(L, L->base + 1, L->top - 1);
 }
 
 // The fast methods of `Some`, `Ok` and `Err` (luaR_FastMethod): each gives the one field or `none`
@@ -924,9 +937,8 @@ static int noneexpect(lua_State* L)
 {
     const char* message = luaL_optstring(L, 2, NULL);
     if (message)
-        luaL_error(L, "%s", message);
-    // TODO: replace with Error.InvalidState in try-expressions, once its message can be the text alone
-    luaL_error(L, "expected a value, but got None");
+        raiseunexpected(L, L->base + 1, NULL);
+    luaG_raiseabout(L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL, luaG_errortext(L, "expected a value, but got None"));
 }
 
 // `none`'s `__index`: `get` and `expect`, kept as its upvalues, and the usual index error for anything else
