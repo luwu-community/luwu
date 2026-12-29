@@ -3367,7 +3367,7 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
     if (newall > LBC_CLASS_MEMBER_LIMIT)
     {
         // TODO: replace with Error.Overflow in try-expressions
-        luaG_runerror(L, "class '%s' and the traits it implements have more than %d members", getstr(classdef->name), LBC_CLASS_MEMBER_LIMIT);
+        luaG_runerror(L, "class '%s' and the implemented traits have more than %d members", getstr(classdef->name), LBC_CLASS_MEMBER_LIMIT);
     }
 
     // The member map and `__init`'s name are made before the arrays: until the arrays are installed, nothing frees them

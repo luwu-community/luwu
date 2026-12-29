@@ -591,7 +591,7 @@ do
     collectgarbage("setstepsize", stepsize)
 end
 
--- A class has at most 65534 members, counting the slot for `__init` and the members it gets from traits
+-- A class has at most 65534 members. The slot for `__init` and the members from traits count too.
 do
     local function fields(prefix, count, default)
         local lines = table.create(count)
@@ -614,7 +614,7 @@ do
 
     local grown = assert(loadstring(`trait More\n{fields("t", 40000, " = 1")}\nend\nclass Big implements More\n{fields("a", 40000)}\nend`))
     local ok, message = pcall(grown)
-    assert(not ok and string.find(message, "class 'Big' and the traits it implements have more than 65534 members", 1, true))
+    assert(not ok and string.find(message, "class 'Big' and the implemented traits have more than 65534 members", 1, true))
 end
 
 return 'OK'
