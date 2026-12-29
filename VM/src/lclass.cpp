@@ -230,10 +230,9 @@ void luaR_sealclassshape(lua_State* L, Class* classdef)
     // offset, so it is unaffected. Every class has an `__init` member: a custom or primary one from the
     // shape, or the one the loader reserves.
     //
-    // The ban costs other members nothing. No cached-slot fast path resolves `__init`: they compare the key
-    // against the member's name, which `__init` lacks; a read by name always
-    // takes a hash lookup through `offsetsbyname`, and every such path runs luaR_checkprivateaccessfast,
-    // which raises on LBC_CLASSMEMBER_UNREADABLE.
+    // The ban costs other members nothing. The fast paths with a cached slot compare the key
+    // against the member's name, and `__init` has none. A read by name looks `__init` up in `offsetsbyname`.
+    // luaR_checkprivateaccessfast then raises because the member has LBC_CLASSMEMBER_UNREADABLE.
     uint32_t initslot = luaR_initslot(L, classdef);
     // Its placement is empty: nothing reads it.
     uint32_t& initflags = classdef->members[initslot].flags;
@@ -2675,11 +2674,6 @@ static l_noret luaR_traitrequirementerror(
     );
 }
 
-// Raises unless every expectation of the traits is met by the class being implemented, whoever provides the member: the
-// class itself, or another trait. `added` is luaR_implementtraits' pair of maps from each name a trait provides to its
-// provider, or `false` for an optional function nobody defines: the first for the members objects read, the second for
-// static ones. Runs before the class is changed at all, so a class that fails
-// here is left as it was, still unconstructible (ClassStage::AwaitingTraits), and a later run of its statement starts over cleanly.
 // Luwu Traits (rfcs/classes/traits.md): whether `c` defines `name` as a member its value reads, which meets an `expect own`
 static bool luaR_definesown(const Class* c, TString* name)
 {
@@ -2778,16 +2772,21 @@ static void luaR_checkforwardedexpectations(
     }
 }
 
+// Raises unless every expectation of the traits is met by the class being implemented, whoever provides the member: the
+// class itself, or another trait. `added` is luaR_implementtraits' pair of maps from each name a trait provides to its
+// provider, or `false` for an optional function nobody defines: the first for the members objects read, the second for
+// static ones. Runs before anything in the class changes. A class that fails
+// here can't be constructed (ClassStage::AwaitingTraits) until a later run of its statement succeeds.
 static void luaR_checktraitexpectations(lua_State* L, Class* classdef, StkId traits, int numtraits, LuaTable* const* added)
 {
     for (int i = 0; i < numtraits; i++)
     {
         Class* trait = classvalue(traits + i);
 
-        // An expected `__init` asks for a constructor, explicit or a primary constructor's, so that the trait's code can
-        // construct the class with the arguments it expects (Analysis checks those). It may be private: the trait's own
-        // code may call a private constructor of a class implementing it. `__init` has no name in `members`
-        // (see luaR_sealclassshape), so it isn't met in the loop below.
+        // An expected `__init` asks for a constructor: an `__init` function or a primary constructor. The trait's code can
+        // then construct the class with the arguments it expects (Analysis checks those). The constructor may be private
+        // because code in a trait may call the private constructor of a class implementing it. The loop below skips
+        // `__init` because the slot has no name in `members` (see luaR_sealclassshape).
         bool expectsinit = (trait->members[luaR_initslot(L, trait)].flags & LBC_CLASSMEMBER_EXPECTED) != 0;
         if (expectsinit && !luaR_hasinit(classdef))
             luaR_traitmissingerror(L, "constructor", NULL, classdef, trait);
