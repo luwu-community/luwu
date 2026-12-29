@@ -56,7 +56,9 @@ target_sources(Luwu.Ast PRIVATE
     Ast/src/Helpifier.cpp
     Ast/src/Lexer.cpp
     Ast/src/Location.cpp
+    Ast/src/ParseDeclaration.cpp
     Ast/src/Parser.cpp
+    Ast/src/ParserInternal.h
     Ast/src/PrettyPrinter.cpp
 )
 
