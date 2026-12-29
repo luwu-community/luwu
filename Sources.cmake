@@ -2,6 +2,7 @@
 target_sources(Luwu.Common PRIVATE
     Common/include/Luau/Common.h
     Common/include/Luau/Bytecode.h
+    Common/include/Luau/BuiltinGlobals.h
     Common/include/Luau/BytecodeUtils.h
     Common/include/Luau/TypesLibraryNames.h
     Common/include/Luau/BytecodeWire.h

@@ -76,6 +76,13 @@ assert(call.callee.name == "print")
 assert(call.callee.builtin)
 assert(call.callee.binding == nil)
 
+-- every global of the language is builtin, and one the command line tool adds isn't
+do
+    const calls = ast.parse("rawpcall(print)\ncollectgarbage()"):expect("the calls parse").root.body
+    assert(calls:at(1).callee.builtin)
+    assert(not calls:at(2).callee.builtin)
+end
+
 -- a declaration and every use share one Binding
 const use = call.args:at(1)
 assert(use is ast.Identifier)

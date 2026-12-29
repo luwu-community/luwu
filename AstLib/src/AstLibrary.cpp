@@ -6,6 +6,7 @@
 #include "luaast.h"
 
 #include "Luau/Common.h"
+#include "Luau/BuiltinGlobals.h"
 #include "Luau/Cst.h"
 #include "Luau/Parser.h"
 
@@ -982,23 +983,6 @@ void pushValue(Builder& b, double value)
     lua_pushnumber(b.L, value);
 }
 
-// The globals built into the language. An embedder's globals, like seal's, aren't in it.
-static bool isbuiltinglobal(const char* name)
-{
-    static const std::unordered_set<std::string> kBuiltinGlobals = {
-        // Luau's base library
-        "assert", "error", "gcinfo", "getfenv", "getmetatable", "next", "newproxy", "print", "rawequal", "rawget", "rawset",
-        "rawlen", "select", "setfenv", "setmetatable", "tonumber", "tostring", "type", "typeof", "ipairs", "pairs", "pcall",
-        "xpcall", "unpack", "require", "_G", "_VERSION",
-        // Luau's libraries
-        "coroutine", "table", "os", "string", "bit32", "buffer", "math", "debug", "utf8", "vector",
-        // Luwu's
-        "none", "class", "integer", "collections", "types", "bundle", "serialization", "ast", "Ok", "Err", "Some", "None",
-        "Error", "unreachable", "todo",
-    };
-    return name && kBuiltinGlobals.count(name) != 0;
-}
-
 void compareops(Builder& b, const AstArray<AstExprBinary::Op>& ops)
 {
     lua_createtable(b.L, int(ops.size), 0);
@@ -1011,7 +995,7 @@ void compareops(Builder& b, const AstArray<AstExprBinary::Op>& ops)
 
 void builtinglobal(Builder& b, AstExprGlobal* node)
 {
-    lua_pushboolean(b.L, isbuiltinglobal(node->name.value));
+    lua_pushboolean(b.L, node->name.value && isBuiltinGlobal(node->name.value));
 }
 
 // How many `__index` tables rawglobal follows: a sandboxed thread's globals are one proxy deep
@@ -1040,7 +1024,7 @@ static const TValue* rawglobal(lua_State* L, const char* name)
 void builtinproperty(Builder& b, AstExprIndexName* node)
 {
     AstExprGlobal* library = node->expr->as<AstExprGlobal>();
-    bool islibrary = library && isbuiltinglobal(library->name.value) && node->index.value;
+    bool islibrary = library && library->name.value && isBuiltinGlobal(library->name.value) && node->index.value;
     if (!islibrary)
     {
         lua_pushboolean(b.L, false);
