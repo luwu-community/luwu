@@ -761,7 +761,7 @@ enum class IrCmd : uint8_t
     // Luwu Traits (rfcs/classes/traits.md): guard that NEWOBJECT's ALLOC form can construct this class natively. The
     // private constructor rule is CHECK_CLASS_FIELDS_CONSTRUCTIBLE's. Constant defaults are fine, since
     // NEW_OBJECT_DEFAULTS copies them, but the class's statement has to have implemented its traits
-    // (Class::traitspending). Jumps if a check fails; the fallback then raises the error.
+    // (ClassStage::AwaitingTraits). Jumps if a check fails; the fallback then raises the error.
     // A: pointer (Class)
     // B: block/vmexit/undef
     CHECK_CLASS_ALLOCATABLE,

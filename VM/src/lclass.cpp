@@ -87,17 +87,13 @@ Class* luaR_newclass(
     classdef->fieldcount = fieldcount;
     classdef->membercount = fieldcount + numberofstaticmembers;
     classdef->objectmembercount = classdef->membercount;
-    classdef->hascustominit = false;
-    classdef->initoffset = 0;
-    classdef->hasprimaryinit = false;
+    classdef->initoffset = LUAR_NOMEMBER;
     classdef->memberflags = NULL;
     classdef->hasprivatemembers = false;
     classdef->hasprivatevaluetostring = false;
     classdef->hasconstmembers = false;
-    classdef->haspoddefaultsfn = false;
-    classdef->poddefaultsoffset = 0;
-    classdef->haspodimplementsfn = false;
-    classdef->podimplementsoffset = 0;
+    classdef->poddefaultsoffset = LUAR_NOMEMBER;
+    classdef->podimplementsoffset = LUAR_NOMEMBER;
     classdef->fielddefaults = NULL;
     classdef->istrait = false;
     classdef->expecttargets = NULL;
@@ -107,7 +103,7 @@ Class* luaR_newclass(
     classdef->needsobject = false;
     classdef->neededtraits = NULL;
     classdef->hasnontraitmembers = false;
-    classdef->traitspending = false;
+    classdef->stage = ClassStage::Ready;
     classdef->numberofownmembers = fieldcount;
     classdef->traits = NULL;
     classdef->traitcount = 0;
@@ -199,6 +195,16 @@ static void luaR_noteaccessflags(Class* classdef, uint32_t off)
     classdef->hasconstmembers |= (flags & LBC_CLASSMEMBER_CONST) != 0;
 }
 
+// The offset of the slot every class has for `__init`. The slot stays empty when the class declares none, and
+// Class::initoffset is LUAR_NOMEMBER.
+static uint32_t luaR_initslot(lua_State* L, const Class* classdef)
+{
+    const TValue* offset = luaH_getstr(classdef->offsetsbyname, luaS_newliteral(L, "__init"));
+    LUAU_ASSERT(!ttisnil(offset));
+    LUAU_ASSERT(uint32_t(nvalue(offset)) >= classdef->fieldcount && uint32_t(nvalue(offset)) < classdef->membercount);
+    return uint32_t(nvalue(offset));
+}
+
 void luaR_sealclassshape(lua_State* L, Class* classdef)
 {
     for (uint32_t i = 0; i < classdef->membercount; i++)
@@ -219,14 +225,11 @@ void luaR_sealclassshape(lua_State* L, Class* classdef)
     // fast path (which compares the key against that name) ever resolves it; a read by name always
     // takes a hash lookup through `offsetsbyname`, and every such path runs luaR_checkprivateaccessfast,
     // which raises on LBC_CLASSMEMBER_UNREADABLE.
-    const TValue* initoffset = luaH_getstr(classdef->offsetsbyname, luaS_newlstr(L, "__init", 6));
-    LUAU_ASSERT(!ttisnil(initoffset));
-    classdef->initoffset = uint32_t(nvalue(initoffset));
-    LUAU_ASSERT(classdef->initoffset >= classdef->fieldcount && classdef->initoffset < classdef->membercount);
+    uint32_t initslot = luaR_initslot(L, classdef);
     // Its placement is empty: nothing reads it.
-    uint32_t& initflags = classdef->memberflags[classdef->initoffset];
+    uint32_t& initflags = classdef->memberflags[initslot];
     initflags = (initflags & ~LBC_CLASSMEMBER_PLACEMENT) | LBC_CLASSMEMBER_UNREADABLE;
-    classdef->offsettomember[classdef->initoffset] = NULL;
+    classdef->offsettomember[initslot] = NULL;
 
     // Luwu Traits (rfcs/classes/traits.md): only the trait's static members whose placement has `own` can be read through
     // it (see luaR_addclassmember). Its object fields only exist in the objects of implementing classes, an expected
@@ -327,7 +330,7 @@ bool luaR_closureisinit(const Class* classdef, const Closure* cl)
     if (cl->isC)
         return false;
 
-    if (classdef->hascustominit)
+    if (luaR_hasinit(classdef))
     {
         const TValue* v = &classdef->slots[classdef->initoffset - classdef->fieldcount];
         if (ttisfunction(v) && clvalue(v) == cl)
@@ -440,7 +443,8 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const Class* class
                     L, "cannot read '%s' of trait '%s': it is expected, not defined", name, getstr(classdef->name)
                 );
 
-            if (offset == classdef->initoffset)
+            // a static slot without a name is the one reserved for `__init`
+            if (!classdef->offsettomember[offset])
                 luaG_runerror(L, "trait '%s' has no '__init'", getstr(classdef->name));
 
             // a member without `own` is only on the classes implementing the trait, or their objects
@@ -651,7 +655,7 @@ bool luaR_prepareclasscall(lua_State* L, StkId func, StkId argtop)
     if (luaR_hasprivateconstructor(classdef))
         luaR_checkprivateconstructor(L, classdef, luaR_callinglua(L));
 
-    bool podconstructor = !classdef->hascustominit;
+    bool podconstructor = !luaR_hasinit(classdef);
     if (podconstructor && argtop - func > 2)
         luaR_podargumentcounterror(L, classdef);
 
@@ -929,20 +933,15 @@ void luaR_addclassmember(lua_State* L, Class* classdef, TString* name, TValue* v
 
     if (name == luaS_newlstr(L, "__init", 6))
     {
-        LUAU_ASSERT(classdef->initoffset == offsetint);
-        classdef->hascustominit = true;
-        // A primary constructor's `__init` only assigns fields from its parameters, so a construction
-        // site is allowed to do that itself and skip the call (LOP_NEWOBJECT's FIELDS form).
-        classdef->hasprimaryinit = (classdef->memberflags[offsetint] & LBC_CLASSMEMBER_PRIMARYINIT) != 0;
+        LUAU_ASSERT(luaR_initslot(L, classdef) == offsetint);
+        classdef->initoffset = offsetint;
     }
     else if (name == luaS_newlstr(L, "__defaults", 10))
     {
-        classdef->haspoddefaultsfn = true;
         classdef->poddefaultsoffset = offsetint;
     }
     else if (name == luaS_newlstr(L, "__implements", 12))
     {
-        classdef->haspodimplementsfn = true;
         classdef->podimplementsoffset = offsetint;
     }
 
@@ -1148,7 +1147,7 @@ static void luaR_initpodobjectny(lua_State* L, Class* classdef, Object* object, 
     ptrdiff_t argsslot = savestack(L, args);
 
     // Luwu Traits (rfcs/classes/traits.md): the trait fields come before the class's own field defaults
-    if (classdef->haspodimplementsfn)
+    if (classdef->podimplementsoffset != LUAR_NOMEMBER)
     {
         luaC_threadbarrier(L);
         luaD_checkstack(L, 2);
@@ -1160,7 +1159,7 @@ static void luaR_initpodobjectny(lua_State* L, Class* classdef, Object* object, 
         luaD_callny(L, fn, 0);
     }
 
-    if (classdef->haspoddefaultsfn)
+    if (classdef->poddefaultsoffset != LUAR_NOMEMBER)
     {
         uint32_t nresults = classdef->numberofownmembers;
         luaL_checkstack(L, int(nresults) + 1, "class field defaults");
@@ -1215,7 +1214,7 @@ static int luaR_podconstructionstep(lua_State* L)
     {
         setnvalue(L->base + kPodStep - 1, 1);
 
-        if (classdef->haspodimplementsfn)
+        if (classdef->podimplementsoffset != LUAR_NOMEMBER)
         {
             luaL_checkstack(L, 2, "trait initialization");
             luaC_threadbarrier(L);
@@ -1235,7 +1234,7 @@ static int luaR_podconstructionstep(lua_State* L)
     {
         setnvalue(L->base + kPodStep - 1, 2);
 
-        if (classdef->haspoddefaultsfn)
+        if (classdef->poddefaultsoffset != LUAR_NOMEMBER)
         {
             luaL_checkstack(L, int(nresults) + 1, "class field defaults");
             luaC_threadbarrier(L);
@@ -1250,7 +1249,7 @@ static int luaR_podconstructionstep(lua_State* L)
     Object* object = objectvalue(L->base + kPodObject - 1);
 
     // `__defaults` returned exactly one value per own field
-    if (classdef->haspoddefaultsfn)
+    if (classdef->poddefaultsoffset != LUAR_NOMEMBER)
     {
         LUAU_ASSERT(lua_gettop(L) == kPodStep + int(nresults));
         luaR_storepoddefaults(L, classdef, object, L->top - nresults);
@@ -1372,7 +1371,7 @@ int luaR_createobject(lua_State* L)
         luaR_checkprivateconstructor(L, classdef, constructing);
 
     // a class without `__init` constructs in steps, from a fixed stack layout (kPodArgument and the rest)
-    if (!classdef->hascustominit)
+    if (!luaR_hasinit(classdef))
     {
         int nargs = lua_gettop(L) - 1;
         if (nargs > 1)
@@ -1433,7 +1432,7 @@ static int luaR_createobjectcont(lua_State* L, int status)
     // a class's `__init` (called with zero expected results, which leaves the object on top) are the constructor's last
     // call. A class without `__init` constructs in steps.
     Class* classdef = classvalue(L->base);
-    if (classdef->istrait || classdef->hascustominit)
+    if (classdef->istrait || luaR_hasinit(classdef))
         return 1;
 
     return luaR_podconstructionstep(L);
@@ -1477,7 +1476,7 @@ void luaR_freeobject(lua_State* L, Object* object, lua_Page* page)
 
 void luaR_checktraitsimplemented(lua_State* L, const Class* classdef)
 {
-    if (classdef->traitspending)
+    if (classdef->stage == ClassStage::AwaitingTraits)
         luaG_runerror(L, "class '%s' can't be constructed until its traits are implemented", getstr(classdef->name));
 }
 
@@ -2501,7 +2500,7 @@ static l_noret luaR_traitrequirementerror(
 // class itself, or another trait. `added` is luaR_implementtraits' pair of maps from each name a trait provides to its
 // provider, or `false` for an optional function nobody defines: the first for the members objects read, the second for
 // static ones. Runs before the class is changed at all, so a class that fails
-// here is left as it was, still unconstructible (traitspending), and a later run of its statement starts over cleanly.
+// here is left as it was, still unconstructible (ClassStage::AwaitingTraits), and a later run of its statement starts over cleanly.
 // Luwu Traits (rfcs/classes/traits.md): whether `c` defines `name` as a member its value reads, which meets an `expect own`
 static bool luaR_definesown(const Class* c, TString* name)
 {
@@ -2618,8 +2617,8 @@ static void luaR_checktraitexpectations(lua_State* L, Class* classdef, StkId tra
         // construct the class with the arguments it expects (Analysis checks those). It may be private: the trait's own
         // code may call a private constructor of a class implementing it. `__init` has no name in `offsettomember`
         // (see luaR_sealclassshape), so it isn't met in the loop below.
-        bool expectsinit = (trait->memberflags[trait->initoffset] & LBC_CLASSMEMBER_EXPECTED) != 0;
-        if (expectsinit && !classdef->hascustominit)
+        bool expectsinit = (trait->memberflags[luaR_initslot(L, trait)] & LBC_CLASSMEMBER_EXPECTED) != 0;
+        if (expectsinit && !luaR_hasinit(classdef))
             luaR_traitmissingerror(L, "constructor", NULL, classdef, trait);
 
         for (uint32_t off = 0; off < trait->membercount; off++)
@@ -2818,7 +2817,7 @@ void luaR_addqualified(lua_State* L, Class* classdef, const TValue* trait, TStri
 
     // The chunk that declares the class ran again. The class constant is shared, and already implements its traits. A
     // trait's versions are checked against its `needs` when a class implements it, and a run again replaces them.
-    if (!classdef->istrait && !classdef->traitspending)
+    if (!classdef->istrait && classdef->stage != ClassStage::AwaitingTraits)
         return;
 
     const char* kind = classdef->istrait ? "trait" : "class";
@@ -2895,7 +2894,7 @@ void luaR_addcompiledtraitcopy(lua_State* L, Class* classdef, const Class* trait
     LUAU_ASSERT(ttisfunction(copy) && !clvalue(copy)->isC);
 
     // The chunk that declares the class ran again. The class constant is shared, and already implements its traits.
-    if (!classdef->traitspending)
+    if (classdef->stage != ClassStage::AwaitingTraits)
         return;
 
     uint32_t off = lookup == LUAR_NEWMEMBER_SCOPED ? uint32_t(nvalue(luaR_qualifiedoffset(trait, name)))
@@ -3218,7 +3217,7 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
     LUAU_ASSERT(!classdef->istrait);
 
     // The chunk that declares the class ran again. The class constant is shared, and already implements its traits.
-    if (!classdef->traitspending)
+    if (classdef->stage != ClassStage::AwaitingTraits)
         return;
 
     ptrdiff_t listedslot = savestack(L, listed);
@@ -3234,7 +3233,7 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
 
     // Collecting and resolving called `__needs`, which can run anything, including this class's statement again: that
     // run implemented the traits already, and implementing twice would grow the layout under its objects.
-    if (!classdef->traitspending)
+    if (classdef->stage != ClassStage::AwaitingTraits)
     {
         L->top = restorestack(L, oldtop);
         return;
@@ -3676,7 +3675,6 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
 
     // the static slots move past every new object slot
     uint32_t staticshift = newninst - ownninst;
-    uint32_t newinitoffset = classdef->initoffset + staticshift;
     LuaTable* newshadows = NULL;
     // a class has no scoped members
     LuaTable* newscopedtooffset = NULL;
@@ -3688,8 +3686,8 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
         if (unnamed)
             continue;
 
-        TString* name = off == newinitoffset ? initname : newnames[off];
-        LUAU_ASSERT(name);
+        // the slot reserved for `__init` has no name either (luaR_sealclassshape)
+        TString* name = newnames[off] ? newnames[off] : initname;
         luaR_mapmembername(L, newmap, &newshadows, &newscopedtooffset, name, off, newflags, newninst);
     }
 
@@ -3716,12 +3714,14 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
     classdef->staticshadows = newshadows;
     if (newshadows)
         luaC_objbarrier(L, classdef, newshadows);
-    classdef->initoffset = newinitoffset;
 
-    if (classdef->haspoddefaultsfn)
+    if (luaR_hasinit(classdef))
+        classdef->initoffset += staticshift;
+
+    if (classdef->poddefaultsoffset != LUAR_NOMEMBER)
         classdef->poddefaultsoffset += staticshift;
 
-    if (classdef->haspodimplementsfn)
+    if (classdef->podimplementsoffset != LUAR_NOMEMBER)
         classdef->podimplementsoffset += staticshift;
 
     // A default becomes the class's own method: a copy stamped with the class, so its `self` check, private access and
@@ -3901,7 +3901,7 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
         classdef->staticshadows->readonly = true;
     if (classdef->scopedoffsetsbyname)
         classdef->scopedoffsetsbyname->readonly = true;
-    classdef->traitspending = false;
+    classdef->stage = ClassStage::Ready;
     // every compiled copy the class uses is a member, a trait default or a trait initializer by now
     classdef->compiledcopies = NULL;
 

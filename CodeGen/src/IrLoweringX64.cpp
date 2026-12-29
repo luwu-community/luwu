@@ -120,11 +120,11 @@ static void emitClassMemberAuthX64(
         build.test(byteReg(flag.reg), int8_t(LBC_CLASSMEMBER_FINAL));
         build.jcc(ConditionX64::NotZero, mismatch);
 
-        build.cmp(byte[owner.reg + offsetof(Class, hascustominit)], 0);
+        build.mov(dwordReg(flag.reg), dword[owner.reg + offsetof(Class, initoffset)]);
+        build.cmp(dwordReg(flag.reg), int32_t(LUAR_NOMEMBER));
         build.jcc(ConditionX64::Equal, mismatch); // no custom __init -> const is never writable
 
         // require currentClosure == owner->slots[initoffset - fieldcount]
-        build.mov(dwordReg(flag.reg), dword[owner.reg + offsetof(Class, initoffset)]);
         build.sub(dwordReg(flag.reg), dword[owner.reg + offsetof(Class, fieldcount)]);
         build.shl(flag.reg, kTValueSizeLog2);
         build.mov(owner.reg, qword[owner.reg + offsetof(Class, slots)]);
@@ -2785,18 +2785,24 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         // Luwu Traits (rfcs/classes/traits.md): ALLOC keeps the constant defaults, but needs the traits implemented
         if (inst.cmd == IrCmd::CHECK_CLASS_ALLOCATABLE)
-            build.cmp(byte[classReg + offsetof(Class, traitspending)], 0);
+        {
+            static_assert(uint8_t(ClassStage::AwaitingTraits) == 0, "the check compares against zero");
+            build.cmp(byte[classReg + offsetof(Class, stage)], 0);
+            build.jcc(ConditionX64::Equal, fail);
+        }
         else
+        {
             build.cmp(qword[classReg + offsetof(Class, fielddefaults)], 0);
-        build.jcc(ConditionX64::NotEqual, fail);
+            build.jcc(ConditionX64::NotEqual, fail);
+        }
 
         Label constructible;
-        build.cmp(byte[classReg + offsetof(Class, hascustominit)], 0);
+        build.mov(dwordReg(offset.reg), dword[classReg + offsetof(Class, initoffset)]);
+        build.cmp(dwordReg(offset.reg), int32_t(LUAR_NOMEMBER));
         build.jcc(ConditionX64::Equal, constructible);
 
         // the low byte of memberflags[initoffset], whose entries are 32 bits
         build.mov(flags.reg, qword[classReg + offsetof(Class, memberflags)]);
-        build.mov(dwordReg(offset.reg), dword[classReg + offsetof(Class, initoffset)]);
         build.test(byte[flags.reg + offset.reg * 4], int8_t(LBC_CLASSMEMBER_PRIVATE));
         build.jcc(ConditionX64::Zero, constructible);
 

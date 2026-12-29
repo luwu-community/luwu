@@ -148,10 +148,16 @@ LUAI_FUNC bool luaR_closureownsprivateaccess(const Class* classdef, const Closur
  */
 LUAI_FUNC void luaR_checkprivateaccess(lua_State* L, const TValue* key, const Class* classdef, const Closure* cl, uint32_t offset);
 
+// Whether `classdef` declares an `__init`, itself or through a primary constructor
+LUAU_FORCEINLINE bool luaR_hasinit(const Class* classdef)
+{
+    return classdef->initoffset != LUAR_NOMEMBER;
+}
+
 // True when constructing `classdef` has to pass luaR_checkprivateconstructor.
 LUAU_FORCEINLINE bool luaR_hasprivateconstructor(const Class* classdef)
 {
-    return classdef->hascustominit && (classdef->memberflags[classdef->initoffset] & LBC_CLASSMEMBER_PRIVATE) != 0;
+    return luaR_hasinit(classdef) && (classdef->memberflags[classdef->initoffset] & LBC_CLASSMEMBER_PRIVATE) != 0;
 }
 
 /**
@@ -437,7 +443,7 @@ LUAI_FUNC int luaR_createobject(lua_State* L);
 
 LUAI_FUNC void luaR_freeobject(lua_State* L, Object* object, lua_Page* page);
 
-// Luwu Traits (rfcs/classes/traits.md): raises when `classdef` hasn't finished implementing its traits (traitspending).
+// Luwu Traits (rfcs/classes/traits.md): raises when `classdef` hasn't finished implementing its traits (ClassStage::AwaitingTraits).
 // Every construction path checks it.
 LUAI_FUNC void luaR_checktraitsimplemented(lua_State* L, const Class* classdef);
 

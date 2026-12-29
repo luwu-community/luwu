@@ -369,13 +369,14 @@ static void emitClassMemberAuthA64(
 
         // the flag and the mask are dead from here on, so they hold the index arithmetic
         RegisterA64 tempw = maskw;
-        build.ldrb(tempw, mem(owner, offsetof(Class, hascustominit)));
-        build.cbz(tempw, mismatch); // no custom __init -> const is never writable
-
-        // require currentClosure == owner->slots[initoffset - fieldcount]
         RegisterA64 idxw = flagw;
         RegisterA64 idxx = castReg(KindA64::x, idxw);
+        static_assert(LUAR_NOMEMBER == uint32_t(-1), "the check compares against -1");
         build.ldr(idxw, mem(owner, offsetof(Class, initoffset)));
+        build.cmn(idxw, uint16_t(1));
+        build.b(ConditionA64::Equal, mismatch); // no custom __init -> const is never writable
+
+        // require currentClosure == owner->slots[initoffset - fieldcount]
         build.ldr(tempw, mem(owner, offsetof(Class, fieldcount)));
         build.sub(idxw, idxw, tempw);
 
@@ -2973,8 +2974,9 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         if (inst.cmd == IrCmd::CHECK_CLASS_ALLOCATABLE)
         {
-            build.ldrb(tempw, mem(classReg, offsetof(Class, traitspending)));
-            build.cbnz(tempw, fail);
+            static_assert(uint8_t(ClassStage::AwaitingTraits) == 0, "the check compares against zero");
+            build.ldrb(tempw, mem(classReg, offsetof(Class, stage)));
+            build.cbz(tempw, fail);
         }
         else
         {
@@ -2983,12 +2985,12 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         }
 
         Label constructible;
-        build.ldrb(tempw, mem(classReg, offsetof(Class, hascustominit)));
-        build.cbz(tempw, constructible);
+        build.ldr(tempw, mem(classReg, offsetof(Class, initoffset)));
+        build.cmn(tempw, uint16_t(1)); // LUAR_NOMEMBER
+        build.b(ConditionA64::Equal, constructible);
 
         // the low byte of memberflags[initoffset], whose entries are 32 bits
         build.ldr(tempx, mem(classReg, offsetof(Class, memberflags)));
-        build.ldr(tempw, mem(classReg, offsetof(Class, initoffset)));
         build.add(tempx, tempx, castReg(KindA64::x, tempw), 2);
         build.ldrb(tempw, mem(tempx, 0));
         build.tst(tempw, uint32_t(LBC_CLASSMEMBER_PRIVATE));

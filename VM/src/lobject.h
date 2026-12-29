@@ -612,6 +612,21 @@ typedef struct LuaTable
 } LuaTable;
 // clang-format on
 
+// No member has this offset
+#define LUAR_NOMEMBER UINT32_MAX
+
+// How far a class is in its class statement. Native code compares against zero to find a class it can't construct.
+enum class ClassStage : uint8_t
+{
+    // Luwu Traits (rfcs/classes/traits.md): the class has an `implements` list that luaR_implementtraits hasn't finished.
+    // Implementing adds fields to the class. An object made earlier would be too small. Code can reach the class
+    // this early because its statement runs user code first, like an `__index` in an `implements` expression. A class
+    // whose implementing failed stays in this stage and never makes an object.
+    AwaitingTraits = 0,
+    // The layout is final: the class can be constructed
+    Ready,
+};
+
 typedef struct Class
 {
     CommonHeader;
@@ -672,22 +687,9 @@ typedef struct Class
     // check against this count leaves them out at no extra cost.
     uint32_t objectmembercount;
 
-    // Set when this class defines a user `__init` method. When true, the
-    // class's constructor (`ClassName(...)`) calls `__init(self, ...)`
-    // instead of the default POD table-copy constructor.
-    bool hascustominit;
-
-    // The member offset of `__init` (index `slots` with it minus `fieldcount`).
-    // Every class has an `__init` member; its slot holds a closure only when `hascustominit` is set.
-    // Used by construction, the private-constructor check and the `const`-write check.
+    // The member offset of the `__init` that the class's constructor calls (index `slots` with it minus `fieldcount`).
+    // LUAR_NOMEMBER when the class declares none: it's constructed from a table of its fields.
     uint32_t initoffset;
-
-    // Set when this class's `__init` is the one a primary constructor implies (`class Cat(name)`),
-    // i.e. it does nothing but assign fields from its parameters. That is what makes it sound for a
-    // construction site to initialize the instance positionally and skip the call entirely -- see
-    // LOP_NEWOBJECT's FIELDS form, which checks this before honoring that shape on a class with a
-    // custom `__init`. Only ever set together with `hascustominit`.
-    bool hasprimaryinit;
 
     // Per-member attribute bits, indexed by the same offset as `offsettomember` (see
     // LBC_CLASSMEMBER_* in Luau/Bytecode.h). Owned by this class object; freed in luaR_freeclass.
@@ -706,22 +708,14 @@ typedef struct Class
     // `hasprivatemembers`, but for skipping the const-write check on SETTABLEKS.
     bool hasconstmembers;
 
-    // True if this class has a synthesized `__defaults` static member: a niladic function,
-    // compiled alongside POD classes with at least one field default, that returns every field's
-    // default value (nil where unset) in declaration order. Only ever set when some field has a
-    // default and there's no custom `__init` (see hascustominit).
-    bool haspoddefaultsfn;
-
-    // The offset of `__defaults` in `slots`, only meaningful when haspoddefaultsfn is set.
+    // The member offset of `__defaults`, the function the compiler adds to a class without an `__init` when a field's
+    // default has to be computed. It returns the default of every field in declaration order. LUAR_NOMEMBER without one.
     uint32_t poddefaultsoffset;
 
-    // Luwu Traits (rfcs/classes/traits.md): a class without an `__init` that implements traits has a synthesized
-    // `__implements(self)`. It evaluates the `implements` arguments and initializes the trait fields (LOP_INITTRAITS),
-    // and the constructor calls it before the class's own field defaults. A class with an `__init` does the same work
-    // at the top of `__init` instead, so it has none.
-    bool haspodimplementsfn;
-
-    // The offset of `__implements` in `slots`, only meaningful when haspodimplementsfn is set.
+    // Luwu Traits (rfcs/classes/traits.md): the member offset of `__implements(self)`, the function the compiler adds to a
+    // class without an `__init` whose traits have fields. It evaluates the `implements` arguments and initializes the
+    // trait fields (LOP_INITTRAITS) before the defaults of the class's fields. LUAR_NOMEMBER without one: a class with an `__init`
+    // does this work at the top of `__init`.
     uint32_t podimplementsoffset;
 
     // Compile-time-constant field defaults: one TValue per instance member, in the same offset order
@@ -741,12 +735,7 @@ typedef struct Class
     // stay valid. Owned by this class; freed in luaR_freeclass.
     uint8_t* expecttargets;
 
-    // Luwu Traits (rfcs/classes/traits.md): the class has an `implements` list that luaR_implementtraits hasn't finished implementing.
-    // Implementing grows the layout, so an object made before then would be too small for it: construction refuses.
-    // Code can reach the class that early -- its binding is set when its statement starts, and the statement runs user
-    // code before implementing (an `__index` in an `implements` expression, a trait's `needs`). A class whose
-    // implementing failed stays pending, so it never makes an object; one that succeeded is never implemented again.
-    bool traitspending;
+    ClassStage stage;
 
     // Luwu Traits (rfcs/classes/traits.md): the number of instance members the class itself declares. The fields of the
     // traits it implements come after them (see luaR_implementtraits); the class's `__defaults` returns only its own.

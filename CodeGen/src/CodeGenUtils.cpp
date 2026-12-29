@@ -1006,7 +1006,7 @@ const Instruction* executeNEWOBJECT(lua_State* L, const Instruction* pc, StkId b
     // See VM_CASE(LOP_NEWOBJECT): the APPLY form finishes a POD object the ALLOC form started
     if (applyform)
     {
-        LUAU_ASSERT(ttisobject(ra) && objectvalue(ra)->lclass == classdef && !classdef->hascustominit && aux <= 1);
+        LUAU_ASSERT(ttisobject(ra) && objectvalue(ra)->lclass == classdef && !luaR_hasinit(classdef) && aux <= 1);
 
         if (aux == 1)
             VM_PROTECT(luaR_applyobjectargument(L, classdef, objectvalue(ra), ra + 1));
@@ -1014,9 +1014,9 @@ const Instruction* executeNEWOBJECT(lua_State* L, const Instruction* pc, StkId b
         return pc;
     }
 
-    bool onlyprimaryinit = !(classdef->hascustominit && !classdef->hasprimaryinit);
-    LUAU_ASSERT((fieldsform || allocform) ? onlyprimaryinit : classdef->hascustominit == custominit);
-    LUAU_ASSERT(custominit || allocform || !classdef->haspoddefaultsfn);
+    bool onlyprimaryinit = !luaR_hasinit(classdef) || (classdef->memberflags[classdef->initoffset] & LBC_CLASSMEMBER_PRIMARYINIT);
+    LUAU_ASSERT((fieldsform || allocform) ? onlyprimaryinit : luaR_hasinit(classdef) == custominit);
+    LUAU_ASSERT(custominit || allocform || classdef->poddefaultsoffset == LUAR_NOMEMBER);
     LUAU_ASSERT(!classdef->istrait);
     LUAU_ASSERT(custominit || allocform || classdef->traitcount == 0);
     LUAU_ASSERT(!fieldsform || classdef->fieldcount == aux);
@@ -1025,7 +1025,7 @@ const Instruction* executeNEWOBJECT(lua_State* L, const Instruction* pc, StkId b
     LUAU_ASSERT(form != LBC_NEWOBJECT_DEFAULT || aux <= 1);
 
     // Luwu Traits (rfcs/classes/traits.md): see VM_CASE(LOP_NEWOBJECT)
-    if (LUAU_UNLIKELY(classdef->traitspending))
+    if (LUAU_UNLIKELY(classdef->stage == ClassStage::AwaitingTraits))
     {
         VM_PROTECT_PC();
         luaR_checktraitsimplemented(L, classdef);

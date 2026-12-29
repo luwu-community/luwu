@@ -3966,7 +3966,7 @@ reentry:
                 // class whose `__init` came from a primary constructor. That `__init` does nothing but
                 // assign fields from its parameters, which the construction site has already done. Any
                 // other custom `__init` has to actually run, which is why the asserts below require the
-                // form to agree with `hascustominit`.
+                // form to agree with `luaR_hasinit`.
                 //
                 // Luwu Traits (rfcs/classes/traits.md): the ALLOC form is the FIELDS form's counterpart for a class
                 // that implements traits, with the site storing the fields after INITTRAITS. A class that
@@ -3983,7 +3983,7 @@ reentry:
                 // defaults since, and the argument, when there is one, is in the register above the object.
                 if (applyform)
                 {
-                    LUAU_ASSERT(ttisobject(ra) && objectvalue(ra)->lclass == classdef && !classdef->hascustominit && aux <= 1);
+                    LUAU_ASSERT(ttisobject(ra) && objectvalue(ra)->lclass == classdef && !luaR_hasinit(classdef) && aux <= 1);
 
                     if (aux == 1)
                         VM_PROTECT(luaR_applyobjectargument(L, classdef, objectvalue(ra), ra + 1));
@@ -3991,10 +3991,10 @@ reentry:
                     VM_NEXT();
                 }
 
-                bool onlyprimaryinit = !(classdef->hascustominit && !classdef->hasprimaryinit);
-                LUAU_ASSERT((fieldsform || allocform) ? onlyprimaryinit : classdef->hascustominit == custominit);
+                bool onlyprimaryinit = !luaR_hasinit(classdef) || (classdef->memberflags[classdef->initoffset] & LBC_CLASSMEMBER_PRIMARYINIT);
+                LUAU_ASSERT((fieldsform || allocform) ? onlyprimaryinit : luaR_hasinit(classdef) == custominit);
                 // a class with computed field defaults is only constructed by a site that evaluates them (ALLOC, then APPLY)
-                LUAU_ASSERT(custominit || allocform || !classdef->haspoddefaultsfn);
+                LUAU_ASSERT(custominit || allocform || classdef->poddefaultsoffset == LUAR_NOMEMBER);
                 LUAU_ASSERT(!classdef->istrait);
                 LUAU_ASSERT(custominit || allocform || classdef->traitcount == 0);
                 LUAU_ASSERT(!fieldsform || classdef->fieldcount == aux);
@@ -4003,8 +4003,8 @@ reentry:
                 LUAU_ASSERT(form != LBC_NEWOBJECT_DEFAULT || aux <= 1);
 
                 // Luwu Traits (rfcs/classes/traits.md): a class whose statement hasn't implemented its traits yet can't
-                // be constructed (see Class::traitspending)
-                if (LUAU_UNLIKELY(classdef->traitspending))
+                // be constructed (ClassStage::AwaitingTraits)
+                if (LUAU_UNLIKELY(classdef->stage == ClassStage::AwaitingTraits))
                 {
                     VM_PROTECT_PC();
                     luaR_checktraitsimplemented(L, classdef);

@@ -1811,7 +1811,7 @@ void lua_newobject(lua_State* L, int idx)
     Object* object = luaR_newobject(L, classdef);
     setobjectvalue(L, cls, object);
 
-    if (!classdef->hascustominit)
+    if (!luaR_hasinit(classdef))
     {
         // an object argument's private fields are read with the embedder's rights, like any access it makes
         luaR_initpodobject(L, classdef, object, cls + 1, nargs, NULL);

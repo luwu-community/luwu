@@ -805,7 +805,8 @@ static int loadsafe(
                 Class* lco = luaR_newclass(L, tsvalue(classname), numProperties, numStaticWithInit, hasConstDefaults);
                 // Luwu Traits (rfcs/classes/traits.md): read by luaR_sealclassshape below
                 lco->istrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
-                lco->traitspending = (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS) != 0;
+                if (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS)
+                    lco->stage = ClassStage::AwaitingTraits;
 
                 // A reserved `__init` goes before the members only the class value can read (Placement::isValueOnly),
                 // which the compiler writes last, so those stay at the end.
