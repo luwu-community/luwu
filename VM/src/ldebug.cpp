@@ -1411,12 +1411,12 @@ l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const LuauClass*
         if (isvalue)
             luaG_runerrorL(
                 L,
-                "attempt to call class method '%s.%s' with a value of tag '%s' as 'Self'; call it on the tag: '%s:%s()'",
+                "call '%s:%s()' on the tag: class method '%s.%s' got a value of tag '%s' as 'Self'",
+                tagName,
+                method,
                 expectedName,
                 method,
-                tagName,
-                tagName,
-                method
+                tagName
             );
 
         // TODO: replace with Error.InvalidType in try-expressions

@@ -4161,15 +4161,15 @@ Parser::OneValueTagTail Parser::oneValueTagTail(const Location& start)
 bool Parser::reportTagBodyFunction(const Name& name, const TagBodyHeader& tagBody)
 {
     if (name.name == "__init")
-        report(name.location, "Tags can't define '__init': define '__wrap', which takes the call's arguments and returns the value the tag holds");
+        report(name.location, "Define '__wrap' to return the value the tag holds: tags can't define '__init'");
     else if (name.name == "__create")
         report(name.location, "Tags can't define '__create': calling a tag makes a value of the tag");
     else if (name.name == "__eq")
-        report(name.location, "Tags can't define '__eq': tags are equal when they come from the same declaration and hold equal values");
+        report(name.location, "Remove '__eq': tags from the same declaration are equal when their values are equal");
     else if (name.name == "__wrap" && !tagBody.holdsValue)
         report(
             name.location,
-            "'__wrap' returns the value a tag holds, and '%s' holds none: add a field in parentheses after the name",
+            "Add a field in parentheses after '%s' to use '__wrap': this tag holds no value",
             tagBody.name.name.value
         );
     else
@@ -4636,7 +4636,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         // local, and each run of the statement declares a new tag.
         bool localTag = (bodyless || tagKind == AstTagKind::OneValue) && recursionCounter > 1 && !declared && !outerClassLocal;
         if (recursionCounter > 1 && !declared && tagBody && !outerClassLocal)
-            report(tagBody->name.location, "Move tag '%s' to the top level of the file to give it a body", tagBody->name.name.value);
+            report(tagBody->name.location, "Move tag '%s' to the top level of the file: a tag in a function or block can't have a body", tagBody->name.name.value);
         else if (recursionCounter > 1 && !declared && !localTag && !misplacementReported)
             report(nameLocal->location, "Cannot declare %s '%s' inside another statement or expression", kind, nameLocal->name.value);
 
@@ -6340,14 +6340,14 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 {
                     report(
                         name.location,
-                        "Tag classes can't define '__init': define '__wrap', which takes the call's arguments and returns the value the tag holds"
+                        "Define '__wrap' to return the value the tag holds: tag classes can't define '__init'"
                     );
                 }
                 else if (misplaced && tagKind == AstTagKind::Class && (special->scopes & ClassMemberName_InClasses))
                 {
                     report(
                         name.location,
-                        "Tag classes can't define '%s': tags are equal when they come from the same declaration and hold equal values",
+                        "Remove '%s': tags from the same declaration are equal when their values are equal",
                         name.name.value
                     );
                 }

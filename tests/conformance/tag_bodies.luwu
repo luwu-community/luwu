@@ -2,7 +2,7 @@
 -- Luwu Tags (rfcs/tags.md): `with` bodies, which give a tag functions of its own
 print("testing tag bodies")
 
--- `with` bodies: a trait of the tag's own, which overrides the listed traits and can call them
+-- The functions of a `with` body override the ones from the listed traits. They can call the overridden ones by name.
 trait Length
     function describe(self): string return "a length" end
 end
