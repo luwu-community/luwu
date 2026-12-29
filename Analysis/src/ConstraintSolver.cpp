@@ -3747,7 +3747,8 @@ bool ConstraintSolver::tryDispatch(const InstantiateNominalPropConstraint& c, No
             return true;
         }
 
-        SelfSubstitution self = selfFunctionSubstitution(*traitType->traitInfo, c.selfReceiver->function, c.selfReceiver->scoped, *object);
+        const ExternType::TraitInfo& info = *traitType->traitInfo;
+        SelfSubstitution self = selfSubstitution(info, info.findQualified(c.selfReceiver->function, c.selfReceiver->scoped), *object);
         typeParams.insert(typeParams.end(), self.params.begin(), self.params.end());
         typeArguments.insert(typeArguments.end(), self.args.begin(), self.args.end());
     }

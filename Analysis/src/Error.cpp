@@ -1912,12 +1912,12 @@ struct ErrorConverter
 
     std::string operator()(const ScopedFieldPlacement& e) const
     {
-        const char* modifier = toString(e.placement);
+        const char* modifier = toString(keywordOf(e.placement));
         const std::string member = e.traitName + "." + e.field;
         std::string requirement = "shared";
-        if (e.placement == AstClassMemberPlacement::Default)
+        if (e.placement == PlacementWord::Objects)
             requirement = "a field of each object";
-        else if (e.placement == AstClassMemberPlacement::Static)
+        else if (e.placement == kStaticPlacement)
             requirement = "static";
 
         return "'" + member + "' must be " + requirement + " for '" + e.className + "' to implement '" + e.traitName + "': write '" +
