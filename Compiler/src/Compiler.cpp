@@ -2509,11 +2509,13 @@ struct Compiler
             return idx && !idx->qualifiedTrait && isProvenSelf(idx->expr) && self->findInstanceMethod(cls, idx->index);
         }
 
+        // May `call` construct accessClass through its private constructor? A callee the compiler can't identify may be the class
         bool isPrivatelyConstructed(AstExprCall* call)
         {
-            AstExpr* callee = call->func;
+            if (!self->classConstructorIsPrivate(accessClass))
+                return false;
 
-            callee = unwrapGroup(callee);
+            AstExpr* callee = unwrapGroup(call->func);
 
             AstName name;
 
@@ -2521,10 +2523,13 @@ struct Compiler
                 name = global->name;
             else if (AstExprLocal* local = callee->as<AstExprLocal>())
                 name = local->local->name;
-            else
-                return false;
 
-            return name == accessClass->name->name && self->classConstructorIsPrivate(accessClass);
+            if (name == accessClass->name->name)
+                return true;
+
+            const int* bfid = self->builtins.find(call);
+            bool callsBuiltin = bfid && *bfid != LBF_NONE;
+            return !callsBuiltin && !self->classBindingOf(callee) && !self->getFunctionExpr(callee);
         }
 
         // Returns whether to look at the node's children
