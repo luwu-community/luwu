@@ -1,0 +1,187 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Traits (rfcs/classes/traits.md): a class's copy of a trait's method is inlined at -O2. The results are the same as at
+-- the other levels.
+-- allow-file(any): the private access cases need values the type checker knows nothing about
+-- allow-file(cast): it would refuse the calls that have to fail at runtime
+-- allow-file(doc-comment): the comment above each group says what its traits are for
+print("testing trait method inlining")
+
+const function fails(f: () -> ...unknown, text: string)
+    const ok, message = pcall(f)
+    assert(not ok)
+    assert(string.find(tostring(message), text, 1, true), tostring(message))
+end
+
+-- which version each class gets
+trait Animal
+    function sound(self): string return "..." end
+    function speak(self): string return self:sound() .. "/" .. self:legs() end
+    function legs(self): number return 4 end
+end
+trait Winged needs Animal
+    function legs(self): number return 2 end
+end
+class Cat implements Animal
+    function sound(self): string return "meow" end
+end
+class Crow implements Winged
+    function sound(self): string return "caw" end
+end
+class Snake implements Animal
+    function legs(self): number return 0 end
+end
+do
+    const cat, crow, snake = Cat(), Crow(), Snake()
+    assert(cat:speak() == "meow/4" and crow:speak() == "caw/2" and snake:speak() == ".../0")
+    assert(cat:legs() == 4 and crow:legs() == 2 and Snake():legs() == 0 and Cat():speak() == "meow/4")
+end
+
+-- one class's copy called inside another's, and inside the trait's function. They share the function's locals.
+trait Tree
+    function size(self, others: { any }, extra: number): number
+        const own = self:weight() * 10 + extra
+        const first = others[1]
+        return own + (if first then first:size({}, 1) else 0)
+    end
+    function fresh(self, depth: number): number
+        const own = self:weight() + depth
+        const inner = if depth > 0 then Oak():fresh(depth - 1) + Elm():fresh(0) else 0
+        return own * 100 + inner
+    end
+end
+class Oak implements Tree
+    function weight(self): number return 3 end
+end
+class Elm implements Tree
+    function weight(self): number return 5 end
+end
+do
+    const oak, elm = Oak(), Elm()
+    assert(oak:size({ elm }, 2) == 83 and elm:size({ oak }, 4) == 85)
+    assert(oak:fresh(1) == 1200 and elm:fresh(1) == 1400)
+    assert(Tree.fresh(oak, 1) == 1200)
+end
+
+-- the closures of a copy belong to its class
+trait Counted
+    function counter(self, step: number): () -> number
+        local total = 0
+        return function(): number
+            total += step * self:rate()
+            return total
+        end
+    end
+end
+class Slow(private const pace: number) implements Counted
+    public function rate(self): number return self.pace end
+    public function pair(self): (number, number)
+        const one, ten = self:counter(1), self:counter(10)
+        one()
+        return one(), ten()
+    end
+end
+do
+    const slow = Slow(2)
+    const one, ten = slow:pair()
+    assert(one == 4 and ten == 20 and slow:counter(3)() == 6)
+end
+
+-- private members stay private
+trait Vault
+    public label: string = "vault"
+    private code: number = 7
+    private function unlock(self): number return self.code end
+    public function open(self): number return self:unlock() end
+    public function name(self): string return self.label end
+    public function read(self, other: any): any return other.key end
+    public function make(self, made: any): any return made() end
+end
+class Bank(private const key: number) implements Vault
+    public function crack(self): number return self:unlock() end
+end
+class Thief(private const key: number) implements Vault
+    public function peek(self, bank: any): any return bank.key end
+    public function rob(self): number return Bank(1):open() end
+end
+class Sealed private () implements Vault
+    public static function build(): Sealed return Sealed() end
+end
+do
+    const bank, thief = Bank(1), Thief(2)
+    assert(bank:open() == 7 and bank:crack() == 7 and thief:rob() == 7 and Bank(3):name() == "vault")
+    assert(bank:read(Bank(9)) == 9)
+    fails(function() return bank:unlock() end, "private")
+    fails(function() return bank:read(thief) end, "private")
+    fails(function() return thief:peek(bank) end, "private")
+    const sealed = Sealed.build()
+    const made = sealed:make(Sealed)
+    assert(made:name() == "vault")
+end
+
+-- code in the class or trait that declares a private `__tostring` gets the text it returns. Other code gets the default text.
+trait Signed
+    private function __tostring(self): string return "signed" end
+    public function sign(self, other: any): string return tostring(other) end
+    public function quote(self): string return `<{self}>` end
+end
+class Letter implements Signed
+end
+class Note
+    private function __tostring(self): string return "note" end
+    public function text(self, other: any): string return tostring(other) end
+    public function quote(self): string return `<{self}>` end
+    public function call(self, f: any): any return f(self) end
+end
+do
+    const letter, note = Letter(), Note()
+    assert(letter:sign(Letter()) == "signed" and letter:quote() == "<signed>" and letter:sign(note) ~= "note")
+    assert(note:text(Note()) == "note" and note:quote() == "<note>" and note:call(tostring) == "note")
+    assert(note:text(letter) ~= "signed" and tostring(note) ~= "note" and tostring(letter) ~= "signed")
+end
+
+-- a function of an object, one of the class value, a scoped one, and one nobody defined
+trait Shapes
+    static function kind(): string return "class" end
+    scoped function area(self): number return 1 end
+    inherit(objects & traits) function sides(self): number return 3 end
+    expect function color?(self): string
+    function corners(self): number return self:sides() end
+    function area_of(self): number return self:[Shapes]:area() end
+end
+trait Drawn needs Shapes
+    function drawn(self): number return self:sides() * 2 end
+end
+class Square implements Shapes
+    function area(self): number return 16 end
+end
+class Kite implements Drawn
+    function color(self): string return "red" end
+end
+do
+    const square, kite = Square(), Kite()
+    assert(Square.kind() == "class" and square:area() == 16 and square:[Shapes]:area() == 1 and square:area_of() == 1)
+    assert(square:sides() == 3 and square:corners() == 3 and kite:drawn() == 6 and kite:sides() == 3)
+    assert(kite:color() == "red")
+    fails(function() return (square :: any):color() end, "nil")
+end
+
+-- each argument runs once, from left to right. A call can leave out arguments or pass too many.
+trait Echo
+    function echo(self, a: any, b: any?): string return tostring(b) .. tostring(a) end
+end
+class Hill implements Echo
+end
+do
+    const order: { string } = {}
+    const function note(name: string): string
+        table.insert(order, name)
+        return name
+    end
+    const hill = Hill()
+    const heard = hill:echo(note("a"), note("b"))
+    const alone = hill:echo(note("c"))
+    const extra = (hill :: any):echo(note("d"), nil, note("e"))
+    assert(heard == "ba" and alone == "nilc" and extra == "nild" and table.concat(order) == "abcde")
+end
+
+return "OK"
