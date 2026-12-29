@@ -491,6 +491,9 @@ private:
     void checkScopedMemberAccess(AstExprIndexName* indexName, const ExternType* trait, ValueContext context);
     // If classTy's `__init` is `private`, and `location` falls outside of that class's own
     // definition block, report an error.
+    // Whether `location` is in the declaration of a trait that `cls` implements. With `prop`, that trait also has to declare a private
+    // member of that name.
+    bool isInsideImplementedTrait(const ExternType* cls, const Location& location, const std::string* prop = nullptr) const;
     void checkPrivateConstructorAccess(TypeId classTy, const Location& location);
     // Luwu Classes (rfcs/classes): steers `typeof(Cat)` to `class<Cat>`.
     TypeId withoutSelfParameter(TypeId fnTy);
