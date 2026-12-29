@@ -14,15 +14,8 @@ std::optional<TypeGuard> matchTypeGuard(AstExprBinary::Op op, AstExpr* left, Ast
 
     // Luwu: `(type(x)) == "string"` is a type guard too. Upstream matches only the bare call, so parentheses silently
     // drop the refinement.
-    auto unwrapGroups = [](AstExpr* expr)
-    {
-        while (AstExprGroup* group = expr->as<AstExprGroup>())
-            expr = group->expr;
-        return expr;
-    };
-
-    left = unwrapGroups(left);
-    right = unwrapGroups(right);
+    left = unwrapGroup(left);
+    right = unwrapGroup(right);
 
     if (right->is<AstExprCall>())
         std::swap(left, right);
