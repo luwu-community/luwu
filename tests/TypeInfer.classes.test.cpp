@@ -18,6 +18,7 @@ using namespace Luau;
 LUAU_FASTFLAG(LuauHigherOrderGenericInference)
 LUAU_FASTFLAG(LuauSubtypingMissingPropertiesAsNil)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(DebugLuwuClassesInFunctions)
 LUAU_FASTFLAG(DebugLuwuTags)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuwuDefaultArguments)
@@ -12211,6 +12212,39 @@ TEST_CASE_FIXTURE(ClassesFixture, "tag_bodies_have_private_access")
     CHECK(get<PrivateConstructorAccess>(result.errors[1]));
     CHECK_EQ(result.errors[1].location.begin.line, 13);
     CHECK_EQ(result.errors[2].location.begin.line, 15);
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "errors_tell_classes_of_the_same_name_apart")
+{
+    ScopedFastFlag sffs[] = {{FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+
+    CheckResult result = check(R"(
+const function first()
+    class Low
+        public const rank: number = 1
+    end
+    return Low()
+end
+const function second()
+    class Low
+        public const rank: number = 2
+    end
+    const own = Low()
+    const other = first()
+    const same = own == other
+    const both: Low = other
+    const list: { Low? } = { other }
+    const cast = other :: Low
+    const missing: Low = 1
+    return own, same, both, list, cast, missing
+end
+)");
+
+    LUAU_REQUIRE_ERROR_COUNT(5, result);
+    const std::string places = "is the class defined on line 3, not the one defined on line 9 (different classes with the same name)";
+    for (size_t i = 0; i < 4; ++i)
+        CHECK_MESSAGE(toString(result.errors[i]).find(places) != std::string::npos, toString(result.errors[i]));
+    CHECK(toString(result.errors[4]).find("same name") == std::string::npos);
 }
 
 // Luwu Tags (rfcs/tags.md): a singleton tag declared in a function is a const local whose type is the tag

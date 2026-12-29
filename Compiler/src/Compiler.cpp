@@ -6718,12 +6718,12 @@ struct Compiler
 
     // - The first `written` entries of `functionsToCompile` are the functions in the source, sorted by where they end. The
     //   copies of a class go before the first function that ends after the class. A call can only inline a function that is
-    //   already compiled.
+    //   already compiled. `written` then counts the copies too, for the call that handles the next block.
     void buildTraitFunctionCopies(
         AstStatBlock* root,
         Allocator& allocator,
         std::vector<AstExprFunction*>& functionsToCompile,
-        size_t written
+        size_t& written
     )
     {
         std::vector<AstExprFunction*> ordered;
@@ -6784,6 +6784,8 @@ struct Compiler
             classTraits[decl] = std::move(known);
         }
 
+        // the copies end before the class does, like the functions they are copied from
+        written += ordered.size() - next;
         ordered.insert(ordered.end(), functionsToCompile.begin() + next, functionsToCompile.end());
         functionsToCompile = std::move(ordered);
     }
@@ -14022,7 +14024,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
         compiler.planTraitCopyResolution(root);
         for (AstStatBlock* block : parseResult.classBlocks)
         {
-            compiler.buildTraitFunctionCopies(block, classSynthesisAllocator, functions);
+            compiler.buildTraitFunctionCopies(block, classSynthesisAllocator, functions, writtenFunctions);
             compiler.planTraitCopyResolution(block);
         }
         compiler.findClassAssignments(root);

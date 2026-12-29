@@ -1773,7 +1773,13 @@ l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const LuauClass* e
     if (ttistag(self))
     {
         const char* tagName = getstr(luaY_name(L->global, tagid(self)));
-        if (ttistagconstructor(self) && luaY_implements(L->global, self, expected))
+        const LuaTable* traits = luaY_traitsof(L->global, self);
+        const LuauClass* body = traits ? luaR_tagbody(traits) : NULL;
+        if (body && describesamename(described, sizeof(described), body, expected, "tag"))
+            snprintf(
+                result, sizeof(result), "attempt to call method '%s%c%s' with 'self' of %s", expectedName, specificIndexingSyntax, method, described
+            );
+        else if (ttistagconstructor(self) && luaY_implements(L->global, self, expected))
             snprintf(
                 result,
                 sizeof(result),

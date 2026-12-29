@@ -134,6 +134,16 @@ fails(function() return Low(3) end, "private")
 fails(function() return Low.from(3).value end, "private")
 fails(function() return Low.from(1):peek(High.from(1)) end, "'value' is private to a tag 'Level' from a different call to its enclosing function")
 fails(function() return Low.build(High) end, "private to a tag 'Level' from a different call to its enclosing function")
+fails(function() return Low.get(High.from(1)) end, "attempt to call method 'Level.get' with 'self' of a tag 'Level' from a different call to its enclosing function")
+
+const function other_level(): any
+    tag Level with
+        function get(self): number return 0 end
+    end
+    return Level
+end
+const wrong_ok, wrong_self = pcall(function() return Low.get(other_level()) end)
+assert(not wrong_ok and string.find(tostring(wrong_self), "with 'self' of the tag 'Level' defined on line %d+, not the one defined on line %d+ %(different tags with the same name%)$"), wrong_self)
 
 const levels: { any } = {}
 for _ = 1, 2 do

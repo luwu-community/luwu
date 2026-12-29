@@ -11596,6 +11596,47 @@ return one, two
     CHECK(first < second);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): traits and classes that share their names with others in the file
+TEST_CASE("TraitMethodsOfBlockClassesInline")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+
+    std::string code = "\n" + compileFunction(
+                                  R"(
+local first
+local second
+do
+    trait Speaks
+        function hi(self) return "one" end
+    end
+    class Cat implements Speaks
+    end
+    const cat = Cat()
+    first = cat:hi()
+end
+do
+    trait Speaks
+        function hi(self) return "two" end
+    end
+    class Cat implements Speaks
+    end
+    second = Cat():hi()
+end
+return first, second
+)",
+                                  6,
+                                  2
+                              );
+    INFO(code);
+    CHECK(code.find("NAMECALL") == std::string::npos);
+
+    size_t first = code.find("['one']");
+    size_t second = code.find("['two']");
+    REQUIRE(first != std::string::npos);
+    REQUIRE(second != std::string::npos);
+    CHECK(first < second);
+}
+
 // The last register has the tag's constant. The VM keeps the checked traits of the first run in it.
 TEST_CASE("TagBodyInFunctionPassesItsConstant")
 {

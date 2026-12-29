@@ -321,6 +321,55 @@ end
 assert(pets[1]:speak() == "cat" and pets[2]:speak() == "dog" and pets[1]:later()() == "cat")
 assert(class.of(pets[1]) ~= class.of(pets[2]))
 
+-- a trait's methods read what its own run captured, also inlined and in classes that share a name
+const function first_speaker(greeting: string): (string, any)
+    trait Speaks
+        function hi(self): string return greeting .. self:name() end
+        function name(self): string return "?" end
+        function later(self): () -> string
+            return function() return greeting .. self:name() end
+        end
+    end
+    class Cat implements Speaks
+        function name(self): string return " cat" end
+    end
+    const cat = Cat()
+    const later = cat:later()
+    return `{cat:hi()},{Cat():hi()},{later()}`, cat
+end
+const function second_speaker(greeting: string): (string, any)
+    trait Speaks
+        function hi(self): string return `{greeting}!{self:name()}` end
+        function name(self): string return " none" end
+    end
+    class Cat implements Speaks
+    end
+    const cat = Cat()
+    return cat:hi(), cat
+end
+const heard_a, cat_a = first_speaker("a")
+const heard_b, cat_b = first_speaker("b")
+const heard_c, cat_c = second_speaker("c")
+assert(heard_a == "a cat,a cat,a cat" and heard_b == "b cat,b cat,b cat" and heard_c == "c! none")
+assert(cat_a:hi() == "a cat" and cat_b:hi() == "b cat" and cat_c:hi() == "c! none")
+
+const seen_items: { any } = {}
+for turn = 1, 2 do
+    trait Counted
+        private function hidden(self): number return turn * 10 end
+        public function seen(self): number return self:hidden() end
+        public function of(self, other: any): number return other:hidden() end
+    end
+    class Item implements Counted
+    end
+    const item = Item()
+    assert(item:seen() == turn * 10 and Item():seen() == turn * 10 and item:of(Item()) == turn * 10)
+    fails(function() return item:hidden() end, "'hidden' is a private member of 'Item'")
+    table.insert(seen_items, item)
+end
+assert(seen_items[1]:seen() == 10 and seen_items[2]:seen() == 20)
+fails(function() return seen_items[1]:of(seen_items[2]) end, "'hidden' is private to ")
+
 -- the error for a missing reflected operator names it, as for a class at the top level
 const function make_size(): any
     class Size(public bytes: number)
