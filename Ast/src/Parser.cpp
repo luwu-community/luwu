@@ -2666,8 +2666,8 @@ AstStat* Parser::parseLocal(
 
         for (size_t i = 0; i < names.size(); ++i)
         {
-            if (isFinal && parsingExport && i < values.size())
-                reportExportedAgain(names[i].name, values[i]);
+            if (isFinal && parsingExport && i < values.size() && !reportExportedAgain(names[i].name, values[i]))
+                replaceForwardDeclaration(names[i].name.name, names[i].name.location);
 
             // A declaration that's still being typed only reports its missing value
             vars.push_back(pushLocal(names[i], isFinal && equalsSignLocation));
@@ -2946,7 +2946,7 @@ void Parser::recordAssignment(AstExpr* target)
 {
     // Only a top-level local can be exported
     if (AstExprLocal* local = target->as<AstExprLocal>(); local && local->local->functionDepth == 0)
-        localAssignments[local->local].push_back(local->location);
+        localAssignments[local->local].push_back({local->location, nameUses.blocks.size() > 1});
 }
 
 // varlist `=' explist
@@ -3027,7 +3027,11 @@ void Parser::reportRedundantExportKeyword(
         );
     else if (!valueless)
     {
-        report(keywordLocation, "Remove this 'const' keyword, exported values are always const");
+        report(
+            keywordLocation,
+            FFlag::DebugLuwuFinalBindings ? "Remove this 'const' keyword, exports are always final"
+                                          : "Remove this 'const' keyword, exported values are always const"
+        );
         addEditToReported(keywordLocation, keywordLocation, "");
     }
 }
@@ -3111,10 +3115,10 @@ void Parser::reportExportedClassNames()
 }
 
 // Luwu Final Bindings (rfcs/final-bindings.md): functions above an export can read it. A `local f` above `export function f`
-// that was meant to declare it early is an error. The rest of the module parses as if the `local f` weren't there.
-void Parser::replaceForwardDeclaration(const Lexeme& name)
+// or `export f = 1` that was meant to declare it early is an error. The rest of the module parses as if the `local f` weren't there.
+void Parser::replaceForwardDeclaration(const AstName& name, const Location& location)
 {
-    AstLocal** found = name.type == Lexeme::Name ? localMap.find(AstName(name.name)) : nullptr;
+    AstLocal** found = localMap.find(name);
     AstLocal* declared = found ? *found : nullptr;
     if (!declared)
         return;
@@ -3124,31 +3128,60 @@ void Parser::replaceForwardDeclaration(const Lexeme& name)
         return;
 
     report(
-        name.location,
+        location,
         "Remove 'local %s' on line %d. Functions above an export can already read the export",
-        name.name,
+        name.value,
         declared->location.begin.line + 1
     );
     if ((*statement)->vars.size == 1)
-        addEditToReported(name.location, (*statement)->location, "");
+        addEditToReported(location, (*statement)->location, "");
     *found = declared->shadow;
+    nameUses.replaced = declared;
+    // No lint reports a name that failed to parse
+    declared->name = nameError;
 }
 
 // Luwu Final Bindings (rfcs/final-bindings.md): `export f = f` for a local `f` of the same block declares `f` twice. Renaming
-// the export would change the module's interface.
-void Parser::reportExportedAgain(const Name& name, const AstExpr* value)
+// the export would change the module's interface. Returns whether it reported that.
+bool Parser::reportExportedAgain(const Name& name, const AstExpr* value)
 {
     const AstExprLocal* read = value->as<AstExprLocal>();
     if (!read || read->local->name != name.name || !declaredInCurrentBlock(read->local))
-        return;
+        return false;
 
-    report(
-        name.location,
-        "Put 'export' on the line that sets '%s' and remove this one. '%s' is already declared on line %d",
-        name.name.value,
-        name.name.value,
-        read->local->location.begin.line + 1
-    );
+    // `export` fits on the line that sets `f` only when one top-level statement does. A value computed in several steps
+    // needs a `do` expression.
+    const std::vector<LocalAssignment>* assigned = localAssignments.find(read->local);
+    const size_t setByOneStatement = nameUses.withoutValue.contains(read->local) ? 1 : 0;
+    const bool isComputed =
+        assigned && (assigned->size() > setByOneStatement ||
+                     std::any_of(
+                         assigned->begin(),
+                         assigned->end(),
+                         [](const LocalAssignment& assignment)
+                         {
+                             return assignment.isNested;
+                         }
+                     ));
+    const unsigned int line = read->local->location.begin.line + 1;
+    if (isComputed)
+        report(
+            name.location,
+            "Use a 'do' expression to compute '%s': export %s = do ... give result. '%s' is already declared on line %d",
+            name.name.value,
+            name.name.value,
+            name.name.value,
+            line
+        );
+    else
+        report(
+            name.location,
+            "Put 'export' on the line that sets '%s' and remove this one. '%s' is already declared on line %d",
+            name.name.value,
+            name.name.value,
+            line
+        );
+    return true;
 }
 
 AstStat* Parser::parseExportValue(
@@ -3242,8 +3275,8 @@ AstStat* Parser::parseExportValue(
             return parsed;
         }
 
-        if (isFinal)
-            replaceForwardDeclaration(lexer.lookahead());
+        if (Lexeme name = lexer.lookahead(); isFinal && name.type == Lexeme::Name)
+            replaceForwardDeclaration(AstName(name.name), name.location);
 
         // Luwu Export Values (rfcs/export-values.md): without final bindings, like `function f()`, `export function f()` assigns a local `f` that's
         // already declared, so functions declared before it can call it. Upstream declares a new local, which leaves a
@@ -3268,14 +3301,14 @@ AstStat* Parser::parseExportValue(
             local->isConst = true;
 
             // The assignments parsed while the local wasn't const yet. Assignments to an already const local are reported as they're parsed.
-            const std::vector<Location>* assigned = localAssignments.find(local);
+            const std::vector<LocalAssignment>* assigned = localAssignments.find(local);
             if (assigned && !wasConst)
             {
-                for (const Location& location : *assigned)
+                for (const LocalAssignment& assignment : *assigned)
                 {
                     // the function statement itself fills the local
-                    if (location != filled->name->location)
-                        report(location, "Variable '%s' is constant and may not be reassigned", local->name.value);
+                    if (assignment.location != filled->name->location)
+                        report(assignment.location, "Variable '%s' is constant and may not be reassigned", local->name.value);
                 }
             }
 
@@ -7545,7 +7578,7 @@ void Parser::hoistFinalLocal(AstLocal* local, const Position& declaredAt)
         const NameUse& use = nameUses.uses[*index];
         if (use.declared)
         {
-            if (use.declared != local && use.declared->shadow == outer)
+            if (use.declared != local && use.declared != nameUses.replaced && use.declared->shadow == outer)
                 use.declared->shadow = local;
             continue;
         }
@@ -7555,7 +7588,8 @@ void Parser::hoistFinalLocal(AstLocal* local, const Position& declaredAt)
 
         const AstExprLocal* localExpr = use.expr->as<AstExprLocal>();
         const AstExprGlobal* global = use.expr->as<AstExprGlobal>();
-        bool namesOuterVariable = localExpr ? localExpr->local == outer && !conflictsWithLocal : global && !global->writtenName.value;
+        bool namesOuterVariable = localExpr ? (localExpr->local == outer && !conflictsWithLocal) || localExpr->local == nameUses.replaced
+                                             : global && !global->writtenName.value;
         if (!namesOuterVariable)
             continue;
 

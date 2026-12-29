@@ -245,7 +245,7 @@ TEST_CASE_FIXTURE(FinalBindingsFixture, "one_block_cannot_declare_a_final_name_t
     auto checkPair = [&](const std::string& first, const std::string& second, bool topLevelOnly)
     {
         // see a_local_that_forward_declares_an_export
-        if (first == "local x" && second.rfind("export function", 0) == 0)
+        if (first == "local x" && second.rfind("export", 0) == 0)
             return;
 
         checkError(first + "\n" + second, 2, "('x' is also declared on line 1)");
@@ -425,7 +425,7 @@ TEST_CASE_FIXTURE(FinalBindingsFixture, "every_export_is_final")
 
     // keywords an export doesn't take
     checkError("export local x = 1", 1, "Remove this 'local' keyword, exports are always final");
-    checkError("export const x = 1", 1, "Remove this 'const' keyword, exported values are always const");
+    checkError("export const x = 1", 1, "Remove this 'const' keyword, exports are always final");
     checkError("export local x", 1, "Declare 'x' once with a value");
     checkError("export x", 1, "Exported values are const and must be initialized");
     // the assignment is an error too
@@ -455,7 +455,8 @@ TEST_CASE_FIXTURE(FinalBindingsFixture, "a_local_that_forward_declares_an_export
 {
     const std::string message = "Remove 'local f' on line 1. Functions above an export can already read the export";
     checkError("local f\nlocal function g() return f() end\nexport function f() return g() end", 3, message);
-    checkError("local f\nexport f = 1", 2, "('f' is also declared on line 1)");
+    checkError("local f\nexport f = 1", 2, message);
+    checkError("local f\nlocal function g() return f end\nexport f = 1", 3, message);
     checkError("local e, f\nexport function f() end\ne = f", 2, message);
 
     // a local with a value isn't a forward declaration
@@ -469,6 +470,14 @@ TEST_CASE_FIXTURE(FinalBindingsFixture, "exporting_a_local_under_its_name")
     checkError("local f = 1\nexport f = f", 2, message);
     checkError("local f\nfunction f() end\nexport f = f", 3, message);
     checkError("local function f() end\nexport e, f = 1, f", 2, message);
+
+    // a value computed in several steps
+    const std::string computed = "Use a 'do' expression to compute 'f': export f = do ... give result. 'f' is already declared on line 1";
+    checkError("local f = 0\nfor i = 1, 3 do f += i end\nexport f = f", 3, computed);
+    checkError("local f\nif a then f = 1 else f = 2 end\nexport f = f", 3, computed);
+    checkError("local f\nif a then f = 1 end\nexport f = f", 3, computed);
+    checkError("local f = 0\nf = 2\nexport f = f", 3, computed);
+    checkError("local f\nf = 1\nexport f = f", 3, message);
 
     // another name, or a local of an outer block
     checkParses("local f = 1\nexport e = f");

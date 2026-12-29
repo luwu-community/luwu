@@ -470,8 +470,8 @@ private:
     void reportValuelessExports(AstStatBlock* root);
     void reportExportedClassNames();
     void recordAssignment(AstExpr* target);
-    void replaceForwardDeclaration(const Lexeme& name);
-    void reportExportedAgain(const Name& name, const AstExpr* value);
+    void replaceForwardDeclaration(const AstName& name, const Location& location);
+    bool reportExportedAgain(const Name& name, const AstExpr* value);
     AstStat* parseExportValue(
         const Location& start,
         const Location& keywordLocation,
@@ -1103,6 +1103,8 @@ private:
         unsigned int typeofDepth = 0;
         // The statements that declare a local as `local x`
         DenseHashMap<AstLocal*, AstStatLocal*> withoutValue{nullptr};
+        // The `local f` that replaceForwardDeclaration reported last. The names that read it read the export instead.
+        AstLocal* replaced = nullptr;
     };
 
     NameUses nameUses;
@@ -1144,7 +1146,13 @@ private:
     std::vector<ValuelessExport> valuelessExports;
     // Luwu Export Values (rfcs/export-values.md): where each top-level local is assigned. An `export function` that
     // makes a local const reports the assignments parsed before it.
-    DenseHashMap<AstLocal*, std::vector<Location>> localAssignments{nullptr};
+    struct LocalAssignment
+    {
+        Location location;
+        // The assignment is in a block or function of the module, like the body of an `if`
+        bool isNested;
+    };
+    DenseHashMap<AstLocal*, std::vector<LocalAssignment>> localAssignments{nullptr};
     // Luwu Export Values (rfcs/export-values.md): the names `export function` declared as new locals, checked against the
     // module's classes once every class is known
     std::vector<Name> exportedFunctionNames;
