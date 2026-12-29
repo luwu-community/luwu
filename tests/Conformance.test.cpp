@@ -6766,7 +6766,7 @@ static int newNativeClassFromCall(lua_State* L)
         if (call->members[i].flags & (LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_FUNCTION))
             lua_pushcfunction(L, nativeCounterZero, call->members[i].name);
     }
-    lua_newclass(L, call->namespacename, call->name, call->members, call->count, call->nativedatasize);
+    lua_newclass(L, call->namespacename, call->name, call->members, call->count, call->nativesize);
     return 1;
 }
 
