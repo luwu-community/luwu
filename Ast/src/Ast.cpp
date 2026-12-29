@@ -512,6 +512,7 @@ std::string toString(AstExprBinary::Op op)
     }
 }
 
+// allow(similar-code): comparison chaining's isRelationalOp leaves out `==` and `~=`
 bool isComparison(AstExprBinary::Op op)
 {
     return op == AstExprBinary::CompareNe || op == AstExprBinary::CompareEq || op == AstExprBinary::CompareLt || op == AstExprBinary::CompareLe ||
@@ -1602,6 +1603,7 @@ AstName getIdentifier(AstExpr* node)
     return AstName();
 }
 
+// allow(copied-code): this is the shared version, and the branches with a copy delete theirs when they merge it
 AstExpr* unwrapGroup(AstExpr* expr)
 {
     while (AstExprGroup* group = expr->as<AstExprGroup>())
