@@ -10,6 +10,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/FlagPresets.h
     Common/include/Luau/HashUtil.h
     Common/include/Luau/InsertionOrderedMap.h
+    Common/include/Luau/PageSize.h
     Common/include/Luau/Pcg32.h
     Common/include/Luau/SmallVector.h
     Common/include/Luau/StringUtils.h
@@ -21,6 +22,7 @@ target_sources(Luwu.Common PRIVATE
     Common/src/Clock.cpp
     Common/src/FlagPresets.cpp
     Common/src/LuwuFlags.cpp
+    Common/src/PageSize.cpp
     Common/src/StringUtils.cpp
     Common/src/TimeTrace.cpp
 )
