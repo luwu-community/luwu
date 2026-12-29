@@ -143,7 +143,7 @@ LUAU_FASTFLAGVARIABLE(LuauPromoteProto)
         VM_DISPATCH_OP(LOP_GETOBJECTMEMBER), VM_DISPATCH_OP(LOP_SETOBJECTMEMBER), VM_DISPATCH_OP(LOP_INITTRAITS), \
         VM_DISPATCH_OP(LOP_WRAPRESULT), VM_DISPATCH_OP(LOP_RESULTGET), VM_DISPATCH_OP(LOP_GETQUALIFIED), \
         VM_DISPATCH_OP(LOP_GETTABLEBUNDLE), VM_DISPATCH_OP(LOP_SETTABLEBUNDLE), VM_DISPATCH_OP(LOP_SETQUALIFIED), \
-        VM_DISPATCH_OP(LOP_NEWTAG), VM_DISPATCH_OP(LOP_DECLARETAG), VM_DISPATCH_OP(LOP_MAKETAG),
+        VM_DISPATCH_OP(LOP_DECLARETAG), VM_DISPATCH_OP(LOP_MAKETAG),
 
 #if defined(__GNUC__) || defined(__clang__)
 #define VM_USE_CGOTO 1
@@ -2818,7 +2818,8 @@ reentry:
 
                         // Luwu Traits (rfcs/classes/traits.md): a class or trait value's `__iter` is its own (`static
                         // function __iter(Self)`), in the value's metatable
-                        if (LUAU_UNLIKELY(fn == NULL && (ttisobject(ra) || ttisclass(ra))))
+                        // Luwu Tags (rfcs/tags.md): a tag's comes from its traits
+                        if (LUAU_UNLIKELY(fn == NULL && (ttisobject(ra) || ttisclass(ra) || ttistag(ra))))
                         {
                             // a `v:groups(n)` loop raises when its container doesn't split into whole groups
                             VM_PROTECT_PC();
@@ -3928,7 +3929,7 @@ reentry:
                 // Luwu Traits (rfcs/classes/traits.md): the class's `implements` list
                 if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
                 {
-                    VM_PROTECT(luaR_implementtraits(L, classvalue(ra), rc, aux));
+                    VM_PROTECT(luaR_implementlisted(L, ra, rc, LBC_IMPLEMENTS_COUNT(aux), aux));
                     VM_NEXT();
                 }
 
@@ -3942,7 +3943,7 @@ reentry:
                 // Luwu Traits (rfcs/classes/traits.md): the `__implemented` hooks of the class's traits
                 if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTED)
                 {
-                    VM_PROTECT(luaR_runimplementedhooks(L, classvalue(ra)));
+                    VM_PROTECT(luaR_runimplementedhooks(L, ra));
                     VM_NEXT();
                 }
 
@@ -3995,7 +3996,7 @@ reentry:
 
                 TValue* membername = VM_KV(aux);
                 LUAU_ASSERT(ttisstring(membername));
-                LUAU_ASSERT(LUAU_INSN_B(insn) == 0 || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPED || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_OBJECTS);
+                LUAU_ASSERT(LBC_NEWCLASSMEMBER_ISFUNCTION(LUAU_INSN_B(insn)));
                 VM_PROTECT_PC();
                 luaR_addclassmember(L, classvalue(ra), tsvalue(membername), rc, luaR_newmemberlookup(LUAU_INSN_B(insn)));
                 VM_NEXT();
@@ -4060,25 +4061,24 @@ reentry:
                 {
                     VM_NEXT();
                 }
-                // Luwu Classes (rfcs/classes): the runs of a trait statement share the protos of the trait's functions
-                else if (classmethod && ttisclass(self) && LUAU_INSN_B(insn) == LBC_SELFCLASS_OWNER && luaR_ownerof(cl) == classvalue(self))
+
+                // Luwu Classes (rfcs/classes): the runs of a class statement share protos, whose owner is the class constant
+                if (LUAU_INSN_B(insn) == LBC_SELFCLASS_OWNER)
+                    classdef = const_cast<LuauClass*>(luaR_ownerof(cl));
+
+                if (classmethod && ttisclass(self) && classvalue(self) == classdef)
                 {
                     VM_NEXT();
                 }
-                // Luwu Tags (rfcs/tags.md): a constructor stands for its tag's hidden class
-                else if (classmethod && ttistagconstructor(self) && tagid(self) == classdef->tagid)
-                {
-                    VM_NEXT();
-                }
-                // Luwu Tags (rfcs/tags.md): a tag class's values are tags
-                else if (!classmethod && ttistag(self) && tagid(self) == classdef->tagid)
+                // Luwu Tags (rfcs/tags.md): a tag runs the functions written in the trait. A constructor stands for the class value.
+                else if (ttistag(self) && classdef->istrait && luaY_canreceive(self, classmethod) && luaY_implements(L->global, self, classdef))
                 {
                     VM_NEXT();
                 }
                 else if (classmethod)
                 {
                     VM_PROTECT_PC();
-                    luaG_classmethoderror(L, self, LUAU_INSN_B(insn) == LBC_SELFCLASS_OWNER ? luaR_ownerof(cl) : classdef, tsvalue(VM_KV(aux)));
+                    luaG_classmethoderror(L, self, classdef, tsvalue(VM_KV(aux)));
                 }
                 else
                 {
@@ -4123,13 +4123,6 @@ reentry:
 
                 LuauClass* classdef = classvalue(classReg);
 
-                // Luwu Tags (rfcs/tags.md): see LBC_NEWOBJECT_TAG
-                if (form == LBC_NEWOBJECT_TAG)
-                {
-                    VM_PROTECT(luaY_newclasstag(L, classdef, ra, form, aux));
-                    VM_NEXT();
-                }
-
                 // The APPLY form finishes a POD object the ALLOC form started: the site has stored its trait fields and
                 // defaults since, and the argument, when there is one, is in the register above the object.
                 if (applyform)
@@ -4147,8 +4140,7 @@ reentry:
                 // a class with computed field defaults is only constructed by a site that evaluates them (ALLOC, then APPLY)
                 LUAU_ASSERT(custominit || allocform || !classdef->haspoddefaultsfn);
                 LUAU_ASSERT(!classdef->istrait);
-                // Luwu Tags (rfcs/tags.md): a tag class builds its values without the ALLOC form, traits or not
-                LUAU_ASSERT(custominit || allocform || classdef->numtraits == 0 || classdef->tagid >= 0);
+                LUAU_ASSERT(custominit || allocform || classdef->numtraits == 0);
                 LUAU_ASSERT(!fieldsform || classdef->numberofinstancemembers == aux);
                 LUAU_ASSERT(!allocform || aux == 0);
                 // the POD form takes at most one argument; more compile to a call, which raises
@@ -4182,14 +4174,6 @@ reentry:
                 }
 
                 VM_PROTECT_PC(); // the allocation below may fail due to OOM
-
-                // Luwu Tags (rfcs/tags.md): a tag class's value is a tag holding its field. With `__init`, the
-                // INIT form builds an object for it to fill in, and the TAG form after its call takes the field.
-                if (LUAU_UNLIKELY(classdef->tagid >= 0 && !custominit))
-                {
-                    VM_PROTECT(luaY_newclasstag(L, classdef, ra, form, aux));
-                    VM_NEXT();
-                }
 
                 // When the construction site supplies every member (the FIELDS form) and the class has
                 // no constant defaults to preserve, the members are written here from registers -- so
@@ -4411,43 +4395,6 @@ reentry:
                 VM_NEXT();
             }
 
-            VM_CASE(LOP_NEWTAG)
-            {
-                Instruction insn = *pc++;
-                StkId ra = VM_REG(LUAU_INSN_A(insn));
-                StkId classReg = VM_REG(LUAU_INSN_B(insn));
-                StkId rc = VM_REG(LUAU_INSN_C(insn));
-
-                // as with NEWOBJECT, the compiler emits this for a tag class it resolved statically
-                LUAU_ASSERT(ttisclass(classReg) && classvalue(classReg)->tagid >= 0);
-                LuauClass* classdef = classvalue(classReg);
-
-                // Luwu Traits (rfcs/classes/traits.md): see VM_CASE(LOP_NEWOBJECT)
-                if (LUAU_UNLIKELY(classdef->traitspending))
-                {
-                    VM_PROTECT_PC();
-                    luaR_checktraitsimplemented(L, classdef);
-                }
-
-                // a private constructor: see VM_CASE(LOP_NEWOBJECT)
-                if (LUAU_UNLIKELY(luaR_hasprivateconstructor(classdef)))
-                {
-                    VM_PROTECT_PC();
-                    luaR_checkprivateconstructor(L, classdef, cl);
-                }
-
-                if (LUAU_LIKELY(!ttisnil(rc) && !luaY_needsbox(ttype(rc))))
-                {
-                    luaY_settagdirect(ra, classdef->tagid, rc);
-                    VM_NEXT();
-                }
-
-                // a nil value takes the field's default, and a boxed payload allocates
-                VM_PROTECT(luaY_newtag(L, classdef, ra, rc));
-                VM_PROTECT(luaC_checkGC(L));
-                VM_NEXT();
-            }
-
             VM_CASE(LOP_DECLARETAG)
             {
                 Instruction insn = *pc++;
@@ -4494,11 +4441,11 @@ reentry:
                 if (aux & LBC_JUMPXISA_CHECKCLASS)
                 {
                     // a class the compiler couldn't resolve: raise exactly what the builtin would. Luwu Tags
-                    // (rfcs/tags.md): a tag without a class tests like one.
-                    if (LUAU_UNLIKELY(!ttisclass(classReg) && !luaY_istype(L->global, classReg)))
+                    // (rfcs/tags.md): a tag tests like one.
+                    if (LUAU_UNLIKELY(!ttisclass(classReg) && !luaY_istype(classReg)))
                     {
                         VM_PROTECT_PC();
-                        luaG_runerror(L, "invalid argument #2 to 'isinstance' (class expected, got %s)", luaT_objtypename(L, classReg));
+                        luaG_isinstanceerror(L, classReg);
                     }
                 }
                 else
@@ -4508,9 +4455,9 @@ reentry:
 
                 bool isInstance;
                 if (LUAU_LIKELY(ttisclass(classReg)))
-                    isInstance = ttisobject(ra) ? objectvalue(ra)->lclass == classvalue(classReg) : luaY_istagof(ra, classvalue(classReg));
+                    isInstance = ttisobject(ra) && objectvalue(ra)->lclass == classvalue(classReg);
                 else
-                    isInstance = luaY_isinstance(L->global, ra, classReg);
+                    isInstance = luaY_isinstance(ra, classReg);
                 bool jumpIfInstance = (aux & LBC_JUMPXISA_JUMPIFINSTANCE) != 0;
 
                 pc += isInstance == jumpIfInstance ? LUAU_INSN_D(insn) : 1;

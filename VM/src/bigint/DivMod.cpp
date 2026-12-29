@@ -76,7 +76,7 @@ static uint64_t subtractProduct(uint64_t* value, size_t position, const uint64_t
 // do not need to pre-clear the quotient buffer before calling this function.
 void DivModAbs(RWDigits* q, RWDigits* rem, Digits n, Digits d, RWDigits scratch, Interrupter& interrupter) {
     if (d.len == 0) {
-        // Handled by caller (luaG_runerror)
+        // The caller raises
         return;
     }
     

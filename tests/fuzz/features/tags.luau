@@ -1,7 +1,7 @@
 --[=[
-    Tags (rfcs/tags.md): values that hold their payload in the TValue, compared by declaration and payload,
-    usable as table keys, and printed as their constructor call. Payloads can be GC objects (boxed), tag classes
-    have methods and metamethods, and a Vec stores tags.
+    Tags (rfcs/tags.md) hold a payload in the TValue. Two tags are equal when their declarations and payloads are.
+    The programs use tags as table keys, print them, and store them in a Vec. Some payloads are GC objects. Some
+    tags get methods and metamethods from a `with` body.
 ]=]
 
 const core = require("../core")
@@ -10,12 +10,12 @@ type Gen = core.Gen
 type Expr = core.Expr
 
 const PRELUDE = [====[
-tag class FzWins(count: number) end
-tag class FzLosses(count: number) end
+tag FzWins(count: number)
+tag FzLosses(count: number)
 tag FzDraw
-tag class FzBoxed(inner: unknown) end
+tag FzBoxed(inner: unknown)
 
-tag class FzMeters(value: number)
+tag FzMeters(value: number) with
     function add(self, other: FzMeters): FzMeters
         return FzMeters((self.value + other.value) % 9973)
     end
@@ -87,7 +87,7 @@ local function boxed(gen: Gen, depth: number): Expr
     end)
 end
 
---- A tag class's method and its `__add`
+--- A method and an `__add` from a `with` body
 local function method(gen: Gen, depth: number): Expr
     const a = gen:expr(depth + 1)
     const b = gen:expr(depth + 1)

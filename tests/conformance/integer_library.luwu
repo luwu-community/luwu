@@ -171,7 +171,7 @@ do
         function() return 2u8 ^ id(max) end,
     } do
         local ok, message = pcall(nan)
-        assert(not ok and string.find(message, "no integer result", 1, true))
+        assert(not ok and string.find(tostring(message), "no integer result", 1, true))
     end
     assert(not pcall(function()
         return id(max) + 1u8

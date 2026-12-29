@@ -71,10 +71,14 @@ TEST_CASE("own_and_classes_are_one_place_in_a_class")
 
 TEST_CASE("implementing_classes_get_their_side_of_a_placement")
 {
-    CHECK(kSharedPlacement.copiedToClass() == kSharedPlacement);
-    CHECK(Placement(PlacementWord::Classes).copiedToClass() == kStaticPlacement);
-    CHECK((PlacementWord::Own | PlacementWord::Objects).copiedToClass() == PlacementWord::Objects);
-    CHECK(kOwnPlacement.copiedToClass().empty());
+    CHECK(kSharedPlacement.copiedToClass(PlacementWord::Objects) == kSharedPlacement);
+    CHECK(Placement(PlacementWord::Classes).copiedToClass(PlacementWord::Objects) == kStaticPlacement);
+    CHECK((PlacementWord::Own | PlacementWord::Objects).copiedToClass(PlacementWord::Objects) == PlacementWord::Objects);
+    CHECK(kOwnPlacement.copiedToClass(PlacementWord::Objects).empty());
+    CHECK(kSharedPlacement.copiedToClass(PlacementWord::Tags) == kSharedPlacement);
+    CHECK((PlacementWord::Own | PlacementWord::Tags).copiedToClass(PlacementWord::Tags) == PlacementWord::Tags);
+    CHECK(Placement(PlacementWord::Tags).copiedToClass(PlacementWord::Objects).empty());
+    CHECK(Placement(PlacementWord::Objects).copiedToClass(PlacementWord::Tags).empty());
 
     CHECK(kOwnPlacement.isTraitAlone());
     CHECK(Placement(PlacementWord::Traits).isTraitAlone());

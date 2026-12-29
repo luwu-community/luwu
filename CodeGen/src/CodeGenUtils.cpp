@@ -302,26 +302,8 @@ Closure* callProlog(lua_State* L, TValue* ra, StkId argtop, int nresults)
 
 void callEpilogC(lua_State* L, int nresults, int n)
 {
-    // ci is our callinfo, cip is our parent
-    CallInfo* ci = L->ci;
-    CallInfo* cip = ci - 1;
-
-    // copy return values into parent stack (but only up to nresults!), fill the rest with nil
-    // note: in MULTRET context nresults starts as -1 so i != 0 condition never activates intentionally
-    StkId res = ci->func;
-    StkId vali = L->top - n;
-    StkId valend = L->top;
-
-    int i;
-    for (i = nresults; i != 0 && vali < valend; i--)
-        setobj2s(L, res++, vali++);
-    while (i-- > 0)
-        setnilvalue(res++);
-
-    // pop the stack frame
-    L->ci = cip;
-    L->base = cip->base;
-    L->top = (nresults == LUA_MULTRET) ? res : cip->top;
+    LUAU_ASSERT(L->ci->nresults == nresults); // callProlog stored it
+    luau_poscall(L, L->top - n);
 }
 
 Udata* newUserdata(lua_State* L, size_t s, int tag)
@@ -1000,7 +982,8 @@ const Instruction* executeFORGPREP(lua_State* L, const Instruction* pc, StkId ba
         // Luwu collections: a builtin container's loop needs no `__iter` (luaR_collectionprep)
         bool collection = false;
         // Luwu Traits (rfcs/classes/traits.md): a class or trait value's `__iter` is in the value's metatable
-        if (FFlag::LuwuClasses && LUAU_UNLIKELY(fn == NULL && (ttisobject(ra) || ttisclass(ra))))
+        // Luwu Tags (rfcs/tags.md): a tag's comes from its traits
+        if (FFlag::LuwuClasses && LUAU_UNLIKELY(fn == NULL && (ttisobject(ra) || ttisclass(ra) || ttistag(ra))))
         {
             // a `v:groups(n)` loop raises when its container doesn't split into whole groups
             VM_PROTECT_PC();
@@ -1091,13 +1074,6 @@ const Instruction* executeNEWOBJECT(lua_State* L, const Instruction* pc, StkId b
 
     LuauClass* classdef = classvalue(classReg);
 
-    // Luwu Tags (rfcs/tags.md): see VM_CASE(LOP_NEWOBJECT)
-    if (form == LBC_NEWOBJECT_TAG)
-    {
-        VM_PROTECT(luaY_newclasstag(L, classdef, ra, form, aux));
-        return pc;
-    }
-
     // See VM_CASE(LOP_NEWOBJECT): the APPLY form finishes a POD object the ALLOC form started
     if (applyform)
     {
@@ -1113,8 +1089,7 @@ const Instruction* executeNEWOBJECT(lua_State* L, const Instruction* pc, StkId b
     LUAU_ASSERT((fieldsform || allocform) ? onlyprimaryinit : classdef->hascustominit == custominit);
     LUAU_ASSERT(custominit || allocform || !classdef->haspoddefaultsfn);
     LUAU_ASSERT(!classdef->istrait);
-    // Luwu Tags (rfcs/tags.md): a tag class builds its values without the ALLOC form, traits or not
-    LUAU_ASSERT(custominit || allocform || classdef->numtraits == 0 || classdef->tagid >= 0);
+    LUAU_ASSERT(custominit || allocform || classdef->numtraits == 0);
     LUAU_ASSERT(!fieldsform || classdef->numberofinstancemembers == aux);
     LUAU_ASSERT(!allocform || aux == 0);
     // the POD form takes at most one argument; more compile to a call, which raises
@@ -1137,13 +1112,6 @@ const Instruction* executeNEWOBJECT(lua_State* L, const Instruction* pc, StkId b
     }
 
     VM_PROTECT_PC(); // the allocation below may fail due to OOM
-
-    // Luwu Tags (rfcs/tags.md): see VM_CASE(LOP_NEWOBJECT)
-    if (LUAU_UNLIKELY(classdef->tagid >= 0 && !custominit))
-    {
-        luaY_newclasstag(L, classdef, ra, form, aux);
-        return pc;
-    }
 
     // When the construction site supplies every member and the class has no constant defaults to
     // preserve, the members are written here from registers, so the nil-fill luaR_newobject would do
@@ -1221,7 +1189,7 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
     // Luwu Traits (rfcs/classes/traits.md): the class's `implements` list
     if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
     {
-        VM_PROTECT(luaR_implementtraits(L, classvalue(ra), rc, aux));
+        VM_PROTECT(luaR_implementlisted(L, ra, rc, LBC_IMPLEMENTS_COUNT(aux), aux));
         return pc;
     }
 
@@ -1235,7 +1203,7 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
     // Luwu Traits (rfcs/classes/traits.md): the `__implemented` hooks of the class's traits
     if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTED)
     {
-        VM_PROTECT(luaR_runimplementedhooks(L, classvalue(ra)));
+        VM_PROTECT(luaR_runimplementedhooks(L, ra));
         return pc;
     }
 
@@ -1288,7 +1256,7 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
 
     TValue* membername = VM_KV(aux);
     LUAU_ASSERT(ttisstring(membername));
-    LUAU_ASSERT(LUAU_INSN_B(insn) == 0 || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPED || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_OBJECTS);
+    LUAU_ASSERT(LBC_NEWCLASSMEMBER_ISFUNCTION(LUAU_INSN_B(insn)));
 
     VM_PROTECT_PC();
     luaR_addclassmember(L, classvalue(ra), tsvalue(membername), rc, luaR_newmemberlookup(LUAU_INSN_B(insn)));

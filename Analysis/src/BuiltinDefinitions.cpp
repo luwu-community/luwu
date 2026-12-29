@@ -1314,12 +1314,14 @@ static void prepareBundleTypes(GlobalTypes& globals)
     }
 }
 
-// Luwu Tags (rfcs/tags.md): makes `declared`, a builtin class (under `object`) or extern type (under `userdata`),
-// a type of tags
+// Luwu Tags (rfcs/tags.md): makes `declared` a type of tags. It can be the objects of a builtin class (under `object`), a class
+// value (under `class`), or an extern type (under `userdata`).
 static void declareTagValues(NotNull<BuiltinTypes> builtinTypes, TypeId declared)
 {
     ExternType* values = getMutable<ExternType>(follow(declared));
-    LUAU_ASSERT(values && (values->parent == builtinTypes->objectType || values->parent == builtinTypes->externType));
+    LUAU_ASSERT(
+        values && (values->parent == builtinTypes->objectType || values->parent == builtinTypes->classType || values->parent == builtinTypes->externType)
+    );
     if (!values)
         return;
 
@@ -1417,8 +1419,8 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
     exportEnumVariants(globals);
     addNoneVariant(globals);
 
-    // Luwu Tags (rfcs/tags.md): `Some` and `Ok` are tag classes (maketagclass in lresultlib.cpp). Their values
-    // are tags before anything instantiates the generic classes.
+    // Luwu Tags (rfcs/tags.md): `Some` and `Ok` are tags with a field (addtagvariant in lresultlib.cpp). The definitions
+    // declare them as classes. Their types become tags before anything instantiates the generic classes.
     if (FFlag::DebugLuwuTags && resultLibraryEnabled())
     {
         EarlyTagInstantiations instantiations{builtinTypes};
@@ -1430,6 +1432,7 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
                 continue;
 
             declareTagValues(builtinTypes, declared->type);
+            declareTagValues(builtinTypes, getGlobalBinding(globals, name));
             instantiations.templates.insert(follow(declared->type));
         }
 

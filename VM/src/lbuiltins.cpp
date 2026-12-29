@@ -1019,14 +1019,22 @@ static int luauF_rawequal(lua_State* L, StkId res, TValue* arg0, int nresults, S
 // actually a class; otherwise fall back to the library function to raise the usual argument error.
 static int luauF_class_isinstance(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
 {
-    // Luwu Tags (rfcs/tags.md): tags take the library's path (luaY_isinstance)
-    if (nparams >= 2 && nresults <= 1 && ttisclass(args) && !ttistag(arg0))
+    if (nparams < 2 || nresults > 1)
+        return -1;
+
+    // Luwu Tags (rfcs/tags.md): a tag can be the value and the type
+    bool tags = ttistag(arg0) || ttistag(args);
+    if (tags && luaY_istype(args))
     {
-        setbvalue(res, ttisobject(arg0) && objectvalue(arg0)->lclass == classvalue(args));
+        setbvalue(res, luaY_isinstance(arg0, args));
         return 1;
     }
 
-    return -1;
+    if (!ttisclass(args))
+        return -1;
+
+    setbvalue(res, ttisobject(arg0) && objectvalue(arg0)->lclass == classvalue(args));
+    return 1;
 }
 
 // Luwu Traits (rfcs/classes/traits.md): class.of(value) -> the class of an object, and nil for any other value
@@ -1320,13 +1328,14 @@ static int luauF_payloadconstruct(lua_State* L, StkId res, TValue* arg0, int nre
     if (!classdef || nresults > 1 || nparams < 1)
         return -1;
 
-    // Luwu Tags (rfcs/tags.md): a tag class's value is a tag holding the first argument
-    if (classdef->tagid >= 0)
+    // Luwu Tags (rfcs/tags.md): `Some` and `Ok` make tags that hold the first argument
+    int id = luaY_builtinid(L->global, Kind);
+    if (id >= 0)
     {
         if (LUAU_LIKELY(!luaY_needsbox(ttype(arg0))))
-            luaY_settagdirect(res, classdef->tagid, arg0);
+            luaY_settagdirect(res, id, arg0);
         else
-            luaY_settag(L, res, classdef->tagid, arg0);
+            luaY_settag(L, res, id, arg0);
         return 1;
     }
 

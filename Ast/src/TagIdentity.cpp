@@ -220,7 +220,7 @@ struct Collector : AstVisitor
 
     bool visit(AstStatClass* node) override
     {
-        if (node->isLocalTag)
+        if (node->tagStatement.isLocal)
         {
             tagIndex[node->name] = tags.size();
             tags.push_back({node, current, loop, {}});
@@ -805,7 +805,7 @@ struct LocalTagFinder : AstVisitor
 
     bool visit(AstStatClass* node) override
     {
-        found = found || node->isLocalTag;
+        found = found || node->tagStatement.isLocal;
         return !found;
     }
 };

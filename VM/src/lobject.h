@@ -83,7 +83,7 @@ typedef struct lua_TValue
 // Luwu Tags (rfcs/tags.md): a tag's `extra[0]`, from the lowest bit:
 // - bits 0-4: the payload's type tag, or one of the LUAY_PAYLOAD_* codes
 // - bits 5-8: the payload's integer mode, when the payload is an integer
-// - bits 9-31: the declaration's id, an index into global_State::tags
+// - bits 9-31: the declaration's id, an index into LuwuTagRegistry::infos
 //
 // A payload that needs `extra` itself (a float vector, a light userdata, another tag) is boxed: the tag is a
 // LUA_TGCTAG pointing at a one-slot table that holds the payload. Whether a payload is boxed depends only on its
@@ -98,7 +98,9 @@ typedef struct lua_TValue
 #define LUAY_TAG_BITS 5
 #define LUAY_MODE_BITS 4
 #define LUAY_ID_SHIFT (LUAY_TAG_BITS + LUAY_MODE_BITS)
-#define LUAY_MAX_ID ((1 << (32 - LUAY_ID_SHIFT)) - 1)
+// Set in the id of a plain tag: a tag singleton that has no field and no traits and is declared outside every body. The other
+// bits are an index into LuwuTagRegistry::plain. Without this bit, the id is an index into LuwuTagRegistry::full.
+#define LUAY_PLAIN_ID (1 << (32 - LUAY_ID_SHIFT - 1))
 
 static_assert(LUA_T_COUNT < LUAY_PAYLOAD_BOXED, "payload type tags must fit below the reserved codes");
 static_assert(IntegerMode_U64 < (1 << LUAY_MODE_BITS), "integer modes must fit in a tag's mode bits");
@@ -530,6 +532,11 @@ typedef struct Proto
     // (samemetamethod in lvmutils.cpp). It is GC-marked in traverseproto.
     struct Proto* traitorigin;
 
+    // Luwu Traits (rfcs/classes/traits.md): the trait this function was written in, or NULL. A class's copy of a trait's function has
+    // the class in `ownerclass` and the trait here. It may use the trait's private members on any value implementing the trait.
+    // Functions nested in a trait's function have it too. It is GC-marked in traverseproto.
+    struct LuauClass* trait;
+
     GCObject* gclist;
 
     int sizecode;
@@ -749,6 +756,7 @@ typedef struct LuauClass
     // Luwu Traits (rfcs/classes/traits.md): the members objects don't read (Placement::isValueOnly, `inherit(traits)`) that share their
     // name with a member only objects read (luaR_isobjectsonlyat), by name. `memberstooffset` maps such a name to the
     // objects' member, and reads through the class value look here (luaR_classvalueoffset). NULL when there are none.
+    // Luwu Tags (rfcs/tags.md): a trait's member for tags alone isn't here (luaR_instanceoffset).
     LuaTable* staticshadows;
 
     // Luwu Traits (rfcs/classes/traits.md): a trait's scoped members (LBC_CLASSMEMBER_SCOPED), by name. They belong to
@@ -796,8 +804,6 @@ typedef struct LuauClass
     // class's constructor (`ClassName(...)`) calls `__init(self, ...)`
     // instead of the default POD table-copy constructor.
     bool hascustominit;
-    // Luwu Tags (rfcs/tags.md): a tag class's `__wrap` is set, so a call on the class passes its arguments to `__wrap`
-    bool haswrap;
 
     // The member offset of `__init` (index `staticmembers` with it minus `numberofinstancemembers`).
     // Every class has an `__init` member; its slot holds a closure only when `hascustominit` is set.
@@ -857,16 +863,11 @@ typedef struct LuauClass
     // Luwu Traits (rfcs/classes/traits.md): this class value is a trait. A trait is never constructed, and only its
     // functions can be read through it (the VM sets LBC_CLASSMEMBER_UNREADABLE on the others): implementing classes get copies.
     bool istrait;
-    // Luwu Enums (rfcs/nested-declarations.md): the trait is an enum (LBC_CLASSSHAPE_ENUM). Only its variants can
-    // implement or need it.
+    // Luwu Enums (rfcs/nested-declarations.md): the trait is an enum. Only its variants can implement or need it.
     bool isenum;
     // Luwu Enums (rfcs/nested-declarations.md): the class or trait is a variant of the first entry of its `implements` or
     // `needs` list (LBC_CLASSSHAPE_VARIANT). luaR_collecttraits lets it implement or need that trait when it's an enum
     bool isvariant;
-
-    // Luwu Tags (rfcs/tags.md): the id of a tag class's declaration (luaY_register), whose values are tags; -1
-    // for any other class
-    int tagid;
 
     // Luwu Traits (rfcs/classes/traits.md): who may provide each of a trait's expected members, a LuauClassExpectTarget
     // per member offset (0 when anyone may). NULL when no member says. A trait's layout never changes, so the offsets

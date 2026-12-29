@@ -3521,7 +3521,7 @@ TEST_CASE("ApiType")
 }
 
 // Luwu Tags (rfcs/tags.md): the representation, through the C API
-// Luwu Tags (rfcs/tags.md): lua_newobject builds tags from a tag class declared in a function
+// Luwu Tags (rfcs/tags.md): lua_newobject builds tags from a tag declared in a function
 TEST_CASE("ApiConstructsLocalTags")
 {
     ScopedFastFlag flags[] = {
@@ -3576,7 +3576,7 @@ TEST_CASE("ApiClassOfTag")
         end
         tag Plain
         tag Labeled implements Named
-        tag class Score(count: number) end
+        tag Score(count: number)
         return Score, Score(3), Plain, Labeled
     )";
     size_t bytecodeSize = 0;
@@ -3585,14 +3585,56 @@ TEST_CASE("ApiClassOfTag")
     free(bytecode);
     REQUIRE(lua_pcall(L, 0, 4, 0) == LUA_OK);
 
-    CHECK(lua_classof(L, 2) == 1);
-    CHECK(lua_rawequal(L, 1, -1));
-    lua_settop(L, 4);
-
-    CHECK(lua_classof(L, 1) == 0); // a class
+    // a tag has no class, with a value or without
+    CHECK(lua_classof(L, 1) == 0);
+    CHECK(lua_classof(L, 2) == 0);
     CHECK(lua_classof(L, 3) == 0);
     CHECK(lua_classof(L, 4) == 0);
     CHECK(lua_gettop(L) == 4);
+}
+
+TEST_CASE("PlainTagsFromScriptsInTheApi")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = "trait Named end\ntag Stop\nreturn Stop, Named";
+    size_t size = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &size);
+    REQUIRE(luau_load(L, "=tags", bytecode, size, 0) == 0);
+    free(bytecode);
+    REQUIRE(lua_pcall(L, 0, 2, 0) == LUA_OK);
+
+    CHECK(strcmp(lua_gettagname(L, 1), "Stop") == 0);
+    CHECK(lua_gettagfield(L, 1) == nullptr);
+    CHECK(lua_gettagpayload(L, 1) == LUA_TNONE);
+    CHECK(lua_classof(L, 1) == 0);
+
+    // only a tag that the embedder made can be given traits
+    auto implement = [](lua_State* L) -> int
+    {
+        lua_implementtraits(L, 1, 1);
+        return 0;
+    };
+    lua_pushcfunction(L, implement, "implement");
+    lua_pushvalue(L, 1);
+    lua_pushvalue(L, 2);
+    CHECK(lua_pcall(L, 2, 0, 0) == LUA_ERRRUN);
+    CHECK(strstr(luaL_tolstring(L, -1, NULL), "'Stop'"));
+
+    auto hold = [](lua_State* L) -> int
+    {
+        lua_pushtag(L, lua_tagid(L, 1), 2);
+        return 1;
+    };
+    lua_settop(L, 2);
+    lua_pushcfunction(L, hold, "hold");
+    lua_pushvalue(L, 1);
+    lua_pushnumber(L, 5);
+    CHECK(lua_pcall(L, 2, 1, 0) == LUA_ERRRUN);
+    CHECK(strstr(luaL_tolstring(L, -1, NULL), "'Stop'"));
 }
 
 TEST_CASE("ApiPushNewTag")
@@ -3795,6 +3837,12 @@ TEST_CASE("ApiTagsGc")
 // An allocator that overwrites every block it frees, so a read through a stale pointer reads garbage
 static void* poisonFreedBlocks(void* ud, void* ptr, size_t osize, size_t nsize)
 {
+#if LUWU_TESTS_HAVE_ASAN
+    // the VM frees a page with its blocks still poisoned
+    if (ptr)
+        __asan_unpoison_memory_region(ptr, osize);
+#endif
+
     void* block = nsize > 0 ? malloc(nsize) : nullptr;
     if (nsize > 0 && !block)
         return nullptr;
@@ -4040,7 +4088,7 @@ TEST_CASE("ErrorRecordSurvivesDiscardedOutOfMemory")
     {
         Pfunc raise = [](lua_State* L, void*)
         {
-            luaG_runerror(L, "recorded");
+            luaG_notyieldableerror(L);
         };
         REQUIRE(luaD_rawrunprotectedrecorded(L, raise, nullptr) == LUA_ERRRUN);
         REQUIRE(luaG_iserrorrecord(L, L->top - 1));
@@ -5640,6 +5688,25 @@ TEST_CASE("TraitsPrivateInlining")
     runConformance("traits_private_inlining.luwu", nullptr, nullptr, nullptr, &copts);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a trait's functions use its private members on any value implementing it
+TEST_CASE("TraitsPrivate")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuNonePrimitive, true},
+    };
+
+    // the compiler makes the classes' copies of a trait's functions, and may inline calls between them at -O2
+    for (int level : {0, 1, 2})
+    {
+        luwu_CompileOptions copts = defaultOptions();
+        copts.optimizationLevel = level;
+        runConformance("traits_private.luwu", nullptr, nullptr, nullptr, &copts);
+    }
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a nil class parameter passed on to a trait's parameter leaves the field with the
 // trait's default
 TEST_CASE("TraitForwardedArguments")
@@ -6190,6 +6257,7 @@ TEST_CASE("ErrorCApi")
                 "StackOverflow", "InvalidValue",  "InvalidType", "AssertionFailed",  "Overflow",      "Underflow",    "CannotBeParsed",   "Fractional",
                 "NaN",           "Infinite",      "Negative",    "Positive",         "Unreachable",   "Unimplemented", "Unsupported",     "NotFound",
                 "AlreadyExists", "PermissionDenied", "OutOfRange", "InvalidState",   "Interrupt",     "TimedOut",
+                "ContractBroken",
             };
             REQUIRE(variants.size() == LUA_ERROR_COUNT);
             setenumglobal(L, "VARIANTS", variants);
@@ -6208,6 +6276,557 @@ TEST_CASE("ErrorCApi")
                 lua_pushcfunction(L, function.func, function.name);
                 lua_setglobal(L, function.name);
             }
+        }
+    );
+}
+
+TEST_CASE("ErrorVariants")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+    };
+
+    const int previouslevel = optimizationLevel;
+    for (int level = 0; level <= 2; ++level)
+    {
+        CAPTURE(level);
+        optimizationLevel = level;
+        runConformance("error_variants.luwu");
+    }
+    optimizationLevel = previouslevel;
+}
+
+// Checks that `raise` raises an error of the variant named `variant` that prints as `text`, whichever way it's caught.
+// `pcall` gives `text` itself when Luau raises the error too.
+static void checkraises(lua_State* L, lua_CFunction raise, const char* variant, const char* text, bool isstring = false)
+{
+    static const char kSource[] = R"(
+        const raise, variant, text, isstring = ...
+        const function check(err)
+            assert(typeof(err) == variant and tostring(err) == text, `expected {variant} "{text}", got {typeof(err)} "{err}"`)
+        end
+        const _, caught = pcall(raise)
+        if isstring then
+            assert(caught == text, `expected "{text}", got {caught}`)
+        else
+            check(caught)
+        end
+        const _, raw = rawpcall(raise)
+        check(raw)
+        check(debug.rescue(raise).error)
+    )";
+
+    luwu_CompileOptions copts = defaultOptions();
+    size_t size = 0;
+    char* bytecode = luwu_compile(kSource, strlen(kSource), &copts, &size);
+    REQUIRE(luau_load(L, "=checkraises", bytecode, size, 0) == 0);
+    free(bytecode);
+    lua_pushcfunction(L, raise, "raise");
+    lua_pushstring(L, variant);
+    lua_pushstring(L, text);
+    lua_pushboolean(L, isstring);
+    int status = lua_pcall(L, 4, 0, 0);
+    if (status != LUA_OK)
+        FAIL_CHECK(luaL_tolstring(L, -1, nullptr));
+    lua_settop(L, 0);
+}
+
+// A new namespace each time. A test can then declare the same class for every way it catches the error.
+static const char* newnamespace()
+{
+    static int count = 0;
+    static std::string name;
+    name = "@test/variants" + std::to_string(count++);
+    return name.c_str();
+}
+
+// Pushes a new class with one public field
+static void pushplainclass(lua_State* L, const char* name)
+{
+    lua_ClassMember members[] = {{"value", 0}};
+    lua_newclass(L, newnamespace(), name, members, 1, 0);
+}
+
+static void pushtakenclass(lua_State* L)
+{
+    lua_ClassMember members[] = {{"value", 0}};
+    lua_newclass(L, "@test/variants", "Taken", members, 1, 0);
+}
+
+TEST_CASE("CApiErrorVariants")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* const kType = "Error.InvalidType";
+    const char* const kValue = "Error.InvalidValue";
+    const char* const kState = "Error.InvalidState";
+    const char* const kContract = "Error.ContractBroken";
+
+    // values of the wrong type
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_pushnumber(L, 1);
+            lua_setclassopaque(L, -1);
+            return 0;
+        },
+        kType,
+        "expected a class or object, got number"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_pushnumber(L, 1);
+            lua_newobject(L, -1);
+            return 0;
+        },
+        kType,
+        "attempt to construct a number value"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_pushnumber(L, 1);
+            lua_pushnumber(L, 1);
+            return lua_classimplements(L, -1, -2);
+        },
+        kType,
+        "expected a trait, got number"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_pushnumber(L, 1);
+            lua_pushnumber(L, 1);
+            return lua_classis(L, -1, -2);
+        },
+        kType,
+        "expected a class, got number"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_pushnumber(L, 1);
+            lua_implementtraits(L, -1, 0);
+            return 0;
+        },
+        kType,
+        "expected a class or trait from lua_newclass or lua_newtrait, got "
+        "number"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            pushplainclass(L, "NotTrait");
+            lua_traitneeds(L, -1, 0);
+            return 0;
+        },
+        kType,
+        "lua_traitneeds expects a trait, but 'NotTrait' is a class; use "
+        "lua_implementtraits"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_pushnumber(L, 1);
+            return lua_getfieldslot(L, -1, 1);
+        },
+        kType,
+        "expected an object, got number"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            pushplainclass(L, "Meta");
+            lua_newtable(L);
+            lua_setmetatable(L, -2);
+            return 0;
+        },
+        "Error.Unsupported",
+        "cannot set the metatable of a class"
+    );
+
+    // names, sizes and flags of declared classes
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_newclass(L, newnamespace(), "end", nullptr, 0, 0);
+            return 1;
+        },
+        kValue,
+        "'end' isn't a valid class name: use an identifier"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_newclass(L, "my lib", "Path", nullptr, 0, 0);
+            return 1;
+        },
+        kValue,
+        "'my lib' isn't a valid namespace for class 'Path': use a "
+        "require-by-string path, like '@std/fs'"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_newclass(L, newnamespace(), "Huge", nullptr, 0, size_t(UINT32_MAX) + 1);
+            return 1;
+        },
+        "Error.Overflow",
+        "class 'Huge' can't have more than 4294967295 bytes of native data"
+    );
+    pushtakenclass(L);
+    lua_settop(L, 0);
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            pushtakenclass(L);
+            return 1;
+        },
+        "Error.AlreadyExists",
+        "native class '@test/variants.Taken' is already registered"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_ClassMember members[] = {{"two words", 0}};
+            lua_newclass(L, newnamespace(), "Broken", members, 1, 0);
+            return 1;
+        },
+        kValue,
+        "'two words' isn't a valid member name for class 'Broken'"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_ClassMember members[] = {{"value", 0}, {"value", 0}};
+            lua_newclass(L, newnamespace(), "Broken", members, 2, 0);
+            return 1;
+        },
+        kContract,
+        "class 'Broken' has two members named 'value'"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_ClassMember members[] = {{"value", LUA_CLASSMEMBER_FINAL}};
+            lua_newclass(L, newnamespace(), "Broken", members, 1, 0);
+            return 1;
+        },
+        kContract,
+        "member 'value' of class 'Broken' can't use FINAL, EXPECTED, OPTIONAL, "
+        "SCOPED or TRAITS: only traits have those flags"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_ClassMember members[] = {{"call", LUA_CLASSMEMBER_METHOD}};
+            lua_pushnumber(L, 1);
+            lua_newclass(L, newnamespace(), "Broken", members, 1, 0);
+            return 1;
+        },
+        kContract,
+        "member 'call' of class 'Broken' needs a function, got number"
+    );
+
+    // steps of a declaration in the wrong order
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_newtrait(L, newnamespace(), "Twice", nullptr, 0);
+            lua_traitneeds(L, -1, 0);
+            lua_newtrait(L, newnamespace(), "Needed", nullptr, 0);
+            lua_traitneeds(L, -2, 1);
+            lua_newtrait(L, newnamespace(), "Needed2", nullptr, 0);
+            lua_traitneeds(L, -2, 1);
+            return 0;
+        },
+        kState,
+        "trait 'Twice' already says what it needs"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_newtrait(L, newnamespace(), "Wrong", nullptr, 0);
+            lua_pushnumber(L, 1);
+            lua_traitneeds(L, -2, 1);
+            return 0;
+        },
+        kContract,
+        "trait 'Wrong' can only need traits, but got number"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_newtrait(L, newnamespace(), "Implementer", nullptr, 0);
+            lua_implementtraits(L, -1, 0);
+            return 0;
+        },
+        kContract,
+        "trait 'Implementer' can't implement traits: give it a '__needs' "
+        "instead"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            pushplainclass(L, "Built");
+            lua_pushvalue(L, -1);
+            lua_newobject(L, -1);
+            lua_implementtraits(L, 1, 0);
+            return 0;
+        },
+        kState,
+        "class 'Built' can't implement traits: it has already constructed an "
+        "object"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            pushplainclass(L, "NoField");
+            lua_pushnil(L);
+            lua_setmemberdefault(L, 1, "nope");
+            return 0;
+        },
+        "Error.MissingMember",
+        "'NoField' has no field 'nope' to give a value"
+    );
+
+    // objects
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            pushplainclass(L, "Slots");
+            lua_newobject(L, 1);
+            return lua_getfieldslot(L, -1, 7);
+        },
+        "Error.OutOfRange",
+        "class 'Slots' has no field slot 7"
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_newtrait(L, newnamespace(), "NoObjects", nullptr, 0);
+            lua_setnativeobjectdtor(L, 1, nullptr);
+            return 0;
+        },
+        "Error.Unsupported",
+        "trait 'NoObjects' has no objects to destroy"
+    );
+
+    // errors that Luau raises too
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_newbuffer(L, size_t(1) << 40);
+            return 0;
+        },
+        "Error.Overflow",
+        "memory allocation error: buffer too big (exceeds maximum of 1.00 GiB)",
+        /* isstring= */ true
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_createtable(L, INT_MAX, 0);
+            return 1;
+        },
+        "Error.Overflow",
+        "table overflow",
+        /* isstring= */ true
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_createtable(L, 0, INT_MAX);
+            return 1;
+        },
+        "Error.Overflow",
+        "table overflow",
+        /* isstring= */ true
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            return lua_break(L);
+        },
+        "Error.NotYieldable",
+        "attempt to break across metamethod/C-call boundary",
+        /* isstring= */ true
+    );
+}
+
+// Hands everything on the stack, the results of a protected call, to the function in the first upvalue
+static int variantpcallcont(lua_State* L, int status)
+{
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_call(L, lua_gettop(L) - 1, LUA_MULTRET);
+    return lua_gettop(L);
+}
+
+// A `pcall` whose results go through variantpcallcont. It's a C function because code reads private members and call levels
+// through `pcall`, and a Luwu function in between would change both.
+static int variantpcall(lua_State* L)
+{
+    // a call that may yield goes through `rawpcall` in the second upvalue and gets one more call level
+    if (lua_isyieldable(L))
+    {
+        lua_pushvalue(L, lua_upvalueindex(2));
+        lua_insert(L, 1);
+        return luaL_callyieldable(L, lua_gettop(L) - 1, LUA_MULTRET);
+    }
+
+    bool ok = lua_pcall(L, lua_gettop(L) - 1, LUA_MULTRET, 0) == LUA_OK;
+    lua_pushboolean(L, ok);
+    lua_insert(L, 1);
+    return variantpcallcont(L, LUA_OK);
+}
+
+// The C functions that classes.luwu calls
+static void setupclassestest(lua_State* L)
+{
+    // yielding C functions (via lua_yield with continuations) so classes.luwu can verify that
+    // a class method calling a yielding C function still suspends/resumes correctly, including
+    // when that method is inlined -- see rfcs/classes
+    lua_pushcclosurek(L, singleYield, "singleYield", 0, singleYieldContinuation);
+    lua_setglobal(L, "singleYield");
+
+    lua_pushcclosurek(L, multipleYields, "multipleYields", 0, multipleYieldsContinuation);
+    lua_setglobal(L, "multipleYields");
+
+    // stand-ins for a native plugin trying to read a private member through the C API
+    lua_pushcfunction(L, pluginReadMember, "pluginReadMember");
+    lua_setglobal(L, "pluginReadMember");
+
+    lua_pushcfunction(L, pluginReadMemberOnNewThread, "pluginReadMemberOnNewThread");
+    lua_setglobal(L, "pluginReadMemberOnNewThread");
+
+    lua_pushcfunction(L, pluginWriteMember, "pluginWriteMember");
+    lua_setglobal(L, "pluginWriteMember");
+
+    lua_pushcfunction(L, pluginSetMetatable, "pluginSetMetatable");
+    lua_setglobal(L, "pluginSetMetatable");
+
+    lua_pushcfunction(L, pluginGetMetatable, "pluginGetMetatable");
+    lua_setglobal(L, "pluginGetMetatable");
+
+    lua_pushcfunction(L, pluginNewObject, "pluginNewObject");
+    lua_setglobal(L, "pluginNewObject");
+
+    lua_pushcfunction(L, pluginMemberAccess, "pluginMemberAccess");
+    lua_setglobal(L, "pluginMemberAccess");
+
+    lua_pushcfunction(L, pluginIsMemberConst, "pluginIsMemberConst");
+    lua_setglobal(L, "pluginIsMemberConst");
+
+    lua_pushcfunction(L, pluginClassName, "pluginClassName");
+    lua_setglobal(L, "pluginClassName");
+}
+
+// Replaces `pcall` with one that gives the text and the position of an error that is an object, and raises for an
+// Error.Runtime. A test that compares the text of errors then runs with the result library open.
+static void setvariantpcall(lua_State* L)
+{
+    static const char kSource[] = R"(
+        const Error = Error
+        return function(ok, ...)
+            const err = ...
+            if ok or not class.implements(err, Error) then
+                return ok, ...
+            end
+            assert(not class.isinstance(err, Error.Runtime), `an Error.Runtime: {err}`)
+            const line = err:Error.line
+            const position = if line then `{err:Error.module}:{line}: ` else ""
+            return ok, position .. tostring(err)
+        end
+    )";
+
+    luwu_CompileOptions copts = defaultOptions();
+    size_t size = 0;
+    char* bytecode = luwu_compile(kSource, sizeof(kSource) - 1, &copts, &size);
+    REQUIRE(luau_load(L, "=variantpcall", bytecode, size, 0) == 0);
+    free(bytecode);
+    lua_call(L, 0, 1);
+    lua_getglobal(L, "rawpcall");
+    lua_pushcclosurek(L, variantpcall, "pcall", 2, variantpcallcont);
+    lua_setglobal(L, "pcall");
+}
+
+// The errors about classes and traits have the same text when they are objects
+TEST_CASE("ClassErrorVariants")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+    };
+
+    for (const char* name :
+         {"traits.luwu", "traits_private.luwu", "traits_private_inlining.luwu", "nested_declarations.luwu", "enums.luwu", "cursed_classes.luwu",
+          "classes_fixes_vm.luwu", "classes_fixes_compiler.luwu"})
+    {
+        CAPTURE(name);
+        runConformance(name, setvariantpcall);
+    }
+    runConformance(
+        "classes.luwu",
+        [](lua_State* L)
+        {
+            setupclassestest(L);
+            setvariantpcall(L);
         }
     );
 }
@@ -6298,6 +6917,56 @@ TEST_CASE("OptionAndResultTags")
     runConformance("try_variants.luwu", setup);
     runConformance("try_inlined.luwu", setup);
     runConformance("try_errors.luwu", setup);
+}
+
+// Luwu Tags (rfcs/tags.md): the C API on `Some` and `Ok` as tags
+TEST_CASE("OptionAndResultTagsCApi")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    StateRef state(luaL_newstate(), lua_close);
+    lua_State* L = state.get();
+    luaL_openlibs(L);
+
+    lua_getglobal(L, "Some");
+    CHECK(lua_istag(L, 1));
+    CHECK(std::string(lua_gettagname(L, 1)) == "Some");
+    CHECK(std::string(lua_gettagfield(L, 1)) == "value");
+    // the tag itself isn't an option
+    CHECK_FALSE(lua_issome(L, 1));
+    CHECK(lua_getpayload(L, 1) == LUA_TNONE);
+
+    lua_pushvalue(L, 1);
+    lua_pushnumber(L, 5);
+    lua_newobject(L, 2);
+    REQUIRE(lua_gettop(L) == 2);
+    CHECK(lua_issome(L, 2));
+    CHECK_FALSE(lua_isresultok(L, 2));
+    CHECK(lua_tagid(L, 2) == lua_tagid(L, 1));
+    CHECK(std::string(luaL_typename(L, 2)) == "some");
+    CHECK(lua_getpayload(L, 2) == LUA_TNUMBER);
+    lua_pop(L, 1);
+
+    lua_pushtag(L, lua_tagid(L, 1), 2);
+    CHECK(lua_issome(L, 3));
+    lua_pop(L, 1);
+
+    // a tag has no class
+    CHECK(lua_classof(L, 2) == 0);
+    CHECK(lua_getclassname(L, 2) == nullptr);
+
+    lua_getglobal(L, "Option");
+    CHECK(lua_classimplements(L, 2, 3));
+    lua_getglobal(L, "Result");
+    CHECK_FALSE(lua_classimplements(L, 2, 4));
 }
 
 TEST_CASE("CollectionsFastPaths")
@@ -6395,48 +7064,7 @@ TEST_CASE("Classes")
         {FFlag::LuwuTraits, true},
     };
 
-    runConformance(
-        "classes.luwu",
-        [](lua_State* L)
-        {
-            // yielding C functions (via lua_yield with continuations) so classes.luwu can verify that
-            // a class method calling a yielding C function still suspends/resumes correctly, including
-            // when that method is inlined -- see rfcs/classes
-            lua_pushcclosurek(L, singleYield, "singleYield", 0, singleYieldContinuation);
-            lua_setglobal(L, "singleYield");
-
-            lua_pushcclosurek(L, multipleYields, "multipleYields", 0, multipleYieldsContinuation);
-            lua_setglobal(L, "multipleYields");
-
-            // stand-ins for a native plugin trying to read a private member through the C API
-            lua_pushcfunction(L, pluginReadMember, "pluginReadMember");
-            lua_setglobal(L, "pluginReadMember");
-
-            lua_pushcfunction(L, pluginReadMemberOnNewThread, "pluginReadMemberOnNewThread");
-            lua_setglobal(L, "pluginReadMemberOnNewThread");
-
-            lua_pushcfunction(L, pluginWriteMember, "pluginWriteMember");
-            lua_setglobal(L, "pluginWriteMember");
-
-            lua_pushcfunction(L, pluginSetMetatable, "pluginSetMetatable");
-            lua_setglobal(L, "pluginSetMetatable");
-
-            lua_pushcfunction(L, pluginGetMetatable, "pluginGetMetatable");
-            lua_setglobal(L, "pluginGetMetatable");
-
-            lua_pushcfunction(L, pluginNewObject, "pluginNewObject");
-            lua_setglobal(L, "pluginNewObject");
-
-            lua_pushcfunction(L, pluginMemberAccess, "pluginMemberAccess");
-            lua_setglobal(L, "pluginMemberAccess");
-
-            lua_pushcfunction(L, pluginIsMemberConst, "pluginIsMemberConst");
-            lua_setglobal(L, "pluginIsMemberConst");
-
-            lua_pushcfunction(L, pluginClassName, "pluginClassName");
-            lua_setglobal(L, "pluginClassName");
-        }
-    );
+    runConformance("classes.luwu", setupclassestest);
 }
 
 TEST_CASE("ClassesInlining")
@@ -10146,6 +10774,35 @@ TEST_CASE("TagVariants")
     };
 
     runConformance("tag_variants.luwu");
+}
+
+// Luwu Tags (rfcs/tags.md): `tag Meters(value: number) with ... end`
+TEST_CASE("TagBodies")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    runConformance("tag_bodies.luwu");
+}
+
+// Luwu Tags (rfcs/tags.md): calls of trait functions on known tags, inlined
+TEST_CASE("TagsInlining")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    luwu_CompileOptions copts = defaultOptions();
+    copts.optimizationLevel = 2;
+    runConformance("tags_inlining.luwu", nullptr, nullptr, nullptr, &copts);
 }
 
 // Luwu Tags (rfcs/tags.md)

@@ -8,14 +8,13 @@
 
 #define luaG_typeerror(L, o, opname) luaG_typeerrorL(L, o, opname)
 #define luaG_forerror(L, o, what) luaG_forerrorL(L, o, what)
-#define luaG_runerror(L, fmt, ...) luaG_runerrorL(L, fmt, ##__VA_ARGS__)
 
 #define LUA_MEMERRMSG "not enough memory"
 
 // Luwu structured runtime errors: which code a raised error's position names
 enum LuwuErrorAt
 {
-    // the running function, when it's Luwu code, as luaG_runerror does
+    // the running function, when it's Luwu code
     LUWU_ERRORAT_RUNNING,
     // the nearest Luwu code, for a C function that raises on behalf of the code that called it
     LUWU_ERRORAT_NEARESTLUA,
@@ -32,9 +31,6 @@ LUAI_FUNC l_noret luaG_noreflectederror(lua_State* L, const TValue* p1, const TV
 LUAI_FUNC l_noret luaG_ordererror(lua_State* L, const TValue* p1, const TValue* p2, TMS op);
 LUAI_FUNC l_noret luaG_indexerror(lua_State* L, const TValue* p1, const TValue* p2);
 LUAI_FUNC l_noret luaG_indexerroratlua(lua_State* L, const TValue* p1, const TValue* p2);
-// Luwu Classes (rfcs/classes): raises `msg` at the nearest Lua frame, for an error a C function raises on behalf of the
-// Lua code that called it
-LUAI_FUNC l_noret luaG_runerroratlua(lua_State* L, LuwuRuntimeKind kind, const char* msg);
 LUAI_FUNC l_noret luaG_methoderror(lua_State* L, const TValue* p1, const TString* p2);
 LUAI_FUNC l_noret luaG_missingmembererror(lua_State* L, const TValue* p1, const TValue* p2);
 // Luwu Classes (rfcs/classes): luaG_missingmembererror for a missing `key` of `classdef`, read on one of its objects
@@ -44,8 +40,12 @@ LUAI_FUNC l_noret luaG_instancefieldonclasserror(lua_State* L, const TValue* p1,
 // Luwu structured runtime errors: `target` is the readonly table, when the raise site has it
 LUAI_FUNC l_noret luaG_readonlyerror(lua_State* L, const TValue* target = NULL);
 LUAI_FUNC l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const LuauClass* classdef, const LuauClass* accessor);
+// Luwu Tags (rfcs/tags.md): luaG_privateaccesserror for a member of the tag `tag`
+LUAI_FUNC l_noret luaG_privatetagaccesserror(lua_State* L, const TValue* p2, const TValue* tag);
 LUAI_FUNC l_noret luaG_constassignerror(lua_State* L, const TValue* object, const TValue* key);
 LUAI_FUNC l_noret luaG_blockedinitaccesserror(lua_State* L, const LuauClass* classdef);
+// Luwu Classes (rfcs/classes): what `class.isinstance` raises for a second argument that isn't a class
+LUAI_FUNC l_noret luaG_isinstanceerror(lua_State* L, const TValue* classvalue);
 LUAI_FUNC l_noret luaG_constassignnotselferror(lua_State* L, const TValue* object, const TValue* key);
 // Luwu structured runtime errors: the errors the VM and the base libraries raise as variants of `Error`
 LUAI_FUNC l_noret luaG_invalidkeyerror(lua_State* L, const TValue* indexed, const TValue* key);
@@ -53,17 +53,25 @@ LUAI_FUNC l_noret luaG_stackoverflowerror(lua_State* L, bool cstack);
 LUAI_FUNC l_noret luaG_notyieldableerror(lua_State* L);
 LUAI_FUNC l_noret luaG_argumenterror(lua_State* L, int narg, const char* fname, const char* extramsg);
 LUAI_FUNC l_noret luaG_invalidtypeerror(lua_State* L, int narg, const char* fname, const char* tname);
+// Luwu structured runtime errors: the C function `fname` was called without its argument `narg`. Any value would do.
+LUAI_FUNC l_noret luaG_missingargumenterror(lua_State* L, int narg, const char* fname);
+// Luwu structured runtime errors: `width` bits from bit `field` on aren't all in a number that has `bits` bits
+LUAI_FUNC l_noret luaG_bitfielderror(lua_State* L, double field, double width, int bits);
 LUAI_FUNC l_noret luaG_assertionerror(lua_State* L, const TValue* message);
-LUAI_FUNC l_noret luaG_privateconstructorerror(lua_State* L, const LuauClass* classdef, const LuauClass* accessor);
+// `owner` is the class or tag whose constructor is private, and `name` is its name. `accessor` is the class whose code calls it, or NULL.
+LUAI_FUNC l_noret luaG_privateconstructorerror(
+    lua_State* L,
+    const TValue* owner,
+    const TString* name,
+    const LuauClass* accessor
+);
 // Luwu Traits (rfcs/classes/traits.md): a class method (`function f(Self)`) called with something other than its class as `Self`
 LUAI_FUNC l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName);
 LUAI_FUNC l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName, bool selfCall);
 
-LUAI_FUNC LUA_PRINTF_ATTR(2, 3) l_noret luaG_runerrorL(lua_State* L, const char* fmt, ...);
-
-// Luwu structured runtime errors: raises an `Error.Runtime` of `kind` from a C function, positioned like luaL_error
+// Luwu structured runtime errors: raises an `Error.Runtime` from a C function, positioned like luaL_error
 // (luaL_where(L, 1)). `fmt` takes lua_pushvfstring's specifiers.
-LUAI_FUNC l_noret luaG_runerrorcallerv(lua_State* L, LuwuRuntimeKind kind, const char* fmt, va_list args);
+LUAI_FUNC l_noret luaG_runerrorcallerv(lua_State* L, const char* fmt, va_list args);
 // Luwu structured runtime errors: raises error variant `variant` with `subkind` (LuwuErrorRecord), at the position `at`
 // picks. `context` points to the fields of its context, or is NULL when it has none. The `count` values at `own` are
 // the ones the variant holds besides them.
@@ -85,6 +93,124 @@ LUAI_FUNC l_noret luaG_raiseluauerror(
     const TValue* context,
     const TValue* own,
     int count
+);
+// Luwu structured runtime errors: what raises an error whose message is written at the raise. The site decides the position
+// in front of the message. `pcall` gets a string for the errors that Luau raises too. It gets an object for the others.
+enum LuwuRaiseSite
+{
+    // the VM, for an error that Luau raises too: at the running function (LUWU_ERRORAT_RUNNING)
+    LUWU_SITE_LUAUVM,
+    // a C function, for an error that Luau raises too: at its caller (LUWU_ERRORAT_CALLER)
+    LUWU_SITE_LUAULIBRARY,
+    // the VM, for an error that only Luwu raises
+    LUWU_SITE_VM,
+    // a C function, for an error that only Luwu raises
+    LUWU_SITE_LIBRARY,
+    // a C function that runs on behalf of Luwu code, for an error that only Luwu raises (LUWU_ERRORAT_NEARESTLUA)
+    LUWU_SITE_NEARESTLUA,
+};
+
+// Luwu structured runtime errors: a function or a class doesn't take `count` arguments. `expected` describes the numbers it
+// takes.
+LUAI_FUNC l_noret luaG_wrongargumentcounterror(
+    lua_State* L,
+    LuwuRaiseSite site,
+    int count,
+    const char* expected,
+    TString* message
+);
+
+// Luwu structured runtime errors: the message of an error. `fmt` has printf's specifiers. The function takes no stack slot
+// because the stack can be full.
+LUAI_FUNC LUA_PRINTF_ATTR(2, 3) TString* luaG_errortext(lua_State* L, const char* fmt, ...);
+// Luwu structured runtime errors: the functions below raise an error variant with `message`. The message is also
+// the variant's `reason` when it has one. A variant whose blame is a failure is raised as a defect.
+
+// Raises `variant` about `value`. NULL is no value.
+LUAI_FUNC l_noret luaG_raiseabout(
+    lua_State* L,
+    LuwuRaiseSite site,
+    LuwuBuiltinClass variant,
+    const TValue* value,
+    TString* message
+);
+// Raises `variant` about a class or trait
+LUAI_FUNC l_noret luaG_raiseaboutclass(
+    lua_State* L,
+    LuwuRaiseSite site,
+    LuwuBuiltinClass variant,
+    const LuauClass* classdef,
+    TString* message
+);
+// Raises a ContractBroken at the running code: the class or trait `classdef` doesn't meet its requirements
+LUAI_FUNC l_noret luaG_contracterror(
+    lua_State* L,
+    const LuauClass* classdef,
+    TString* message
+);
+// Raises an InvalidValue or an InvalidType: `subject` had to be `expected` and is `value`. NULL is no value.
+LUAI_FUNC l_noret luaG_raiseexpected(
+    lua_State* L,
+    LuwuRaiseSite site,
+    LuwuBuiltinClass variant,
+    const char* subject,
+    const char* expected,
+    const TValue* value,
+    TString* message
+);
+// Raises an OutOfRange: `value` isn't from `min` to `max`
+LUAI_FUNC l_noret luaG_raiseoutofrange(
+    lua_State* L,
+    LuwuRaiseSite site,
+    double value,
+    double min,
+    double max,
+    TString* message
+);
+// Raises an Overflow: `size` is over a limit
+LUAI_FUNC l_noret luaG_raisetoolarge(
+    lua_State* L,
+    LuwuRaiseSite site,
+    double size,
+    TString* message
+);
+// Raises a MissingMember or a ReadOnly about the member `name` of `target`. A NULL `name` is no name.
+LUAI_FUNC l_noret luaG_raisemember(
+    lua_State* L,
+    LuwuRaiseSite site,
+    LuwuBuiltinClass variant,
+    const TValue* target,
+    TString* name,
+    TString* message
+);
+// Raises a MissingMember or a ReadOnly about the member `name` of a class or trait. A NULL `name` is no name.
+LUAI_FUNC l_noret luaG_raiseclassmember(
+    lua_State* L,
+    LuwuRaiseSite site,
+    LuwuBuiltinClass variant,
+    const LuauClass* classdef,
+    TString* name,
+    TString* message
+);
+// Raises a variant that has no value in its context. `own` has the `count` values that the variant's constructor takes.
+// `subkind` is the one in LuwuErrorRecord.
+LUAI_FUNC l_noret luaG_raisewithvalues(
+    lua_State* L,
+    LuwuRaiseSite site,
+    LuwuBuiltinClass variant,
+    uint8_t subkind,
+    const TValue* own,
+    int count,
+    TString* message
+);
+// Raises an InvalidOperation: `left op right` doesn't work. A unary operator has a NULL `right`.
+LUAI_FUNC l_noret luaG_raiseoperation(
+    lua_State* L,
+    LuwuRaiseSite site,
+    TMS op,
+    const TValue* left,
+    const TValue* right,
+    TString* message
 );
 // Luwu structured runtime errors: pushes the name of the Luwu function at call level `level` (lua_getinfo's levels), or
 // nil when it has none. A class's function has the class in front: `Account:withdraw` for a method, `Account.open` for a

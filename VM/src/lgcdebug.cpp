@@ -33,7 +33,7 @@ static void validateref(global_State* g, GCObject* f, TValue* v)
 {
     // Luwu Tags (rfcs/tags.md): a live object's tags keep their declarations registered
     if (ttistag(v) && !isdead(g, f))
-        LUAU_ASSERT(unsigned(tagid(v)) < unsigned(g->tagcount) && g->tags[tagid(v)].name);
+        LUAU_ASSERT(luaY_isregistered(g, tagid(v)));
 
     if (iscollectable(v))
     {
@@ -149,6 +149,9 @@ static void validateproto(global_State* g, Proto* f)
 
     if (f->ownerclass)
         validateobjref(g, obj2gco(f), obj2gco(f->ownerclass));
+
+    if (f->trait)
+        validateobjref(g, obj2gco(f), obj2gco(f->trait));
 }
 
 // Luwu Classes (rfcs/classes): a class whose construction failed with LUA_ERRMEM (luaR_newclass) stays
@@ -338,14 +341,21 @@ void luaC_validate(lua_State* L)
     }
 
     // Luwu Tags (rfcs/tags.md): what the declarations hold, and the function that runs a call on a constructor
-    checkliveness(g, &g->tagconstruct);
-    for (int i = 0; i < g->tagcount; i++)
+    checkliveness(g, &g->tags.construct);
+    for (int i = 0; i < g->tags.plain.count; i++)
     {
-        const LuwuTagInfo& info = g->tags[i];
+        if (TString* name = g->tags.plain.infos[i].name)
+            LUAU_ASSERT(!isdead(g, obj2gco(name)));
+    }
+    for (int i = 0; i < g->tags.full.count; i++)
+    {
+        const LuwuTagInfo& info = g->tags.full.infos[i];
         if (info.name)
             LUAU_ASSERT(!isdead(g, obj2gco(info.name)));
         if (info.name && info.fielddefault)
             LUAU_ASSERT(!isdead(g, obj2gco(info.fielddefault)));
+        if (info.name && info.traits)
+            LUAU_ASSERT(!isdead(g, obj2gco(info.traits)));
     }
 
     validategraylist(g, g->weak);
@@ -651,6 +661,12 @@ static void dumpproto(FILE* f, Proto* p)
     {
         fprintf(f, ",\"ownerclass\":");
         dumpref(f, obj2gco(p->ownerclass));
+    }
+
+    if (p->trait)
+    {
+        fprintf(f, ",\"trait\":");
+        dumpref(f, obj2gco(p->trait));
     }
 
     fprintf(f, "}");
@@ -1081,6 +1097,9 @@ static void enumproto(EnumContext* ctx, Proto* p)
 
     if (p->ownerclass)
         enumedge(ctx, obj2gco(p), obj2gco(p->ownerclass), "ownerclass");
+
+    if (p->trait)
+        enumedge(ctx, obj2gco(p), obj2gco(p->trait), "trait");
 }
 
 static void enumupval(EnumContext* ctx, UpVal* uv)

@@ -382,11 +382,12 @@ int32_t BytecodeBuilder::addConstantIntegerHeap(StringRef value, uint8_t mode)
     return addConstant(k, c);
 }
 
-int32_t BytecodeBuilder::addConstantTag(StringRef name, StringRef field, uint32_t declaration)
+int32_t BytecodeBuilder::addConstantTag(StringRef name, StringRef field, uint32_t flags, uint32_t declaration)
 {
     Constant c = {Constant::Type_Tag};
     c.valueTag.name = addStringTableEntry(name);
     c.valueTag.field = field.data ? addStringTableEntry(field) : 0;
+    c.valueTag.flags = flags;
 
     ConstantKey k = {Constant::Type_Tag};
     k.value = declaration;
@@ -1153,6 +1154,7 @@ void BytecodeBuilder::writeFunction(std::string& ss, uint32_t id, uint8_t flags,
             writeByte(ss, LBC_CONSTANT_TAG);
             writeVarInt(ss, c.valueTag.name);
             writeVarInt(ss, c.valueTag.field);
+            writeVarInt(ss, c.valueTag.flags);
             break;
 
         default:
@@ -1302,10 +1304,6 @@ void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) con
         shapeFlags |= LBC_CLASSSHAPE_INLOOP;
     if (!cs.expectTargets.empty())
         shapeFlags |= LBC_CLASSSHAPE_EXPECTTARGETS;
-    if (cs.isTag)
-        shapeFlags |= LBC_CLASSSHAPE_TAG;
-    if (cs.isHiddenTag)
-        shapeFlags |= LBC_CLASSSHAPE_HIDDENTAG;
     writeVarInt(ss, shapeFlags);
     writeVarInt(ss, uint32_t(cs.line));
     // Each member's name and flags byte are written together (properties first, then methods,
@@ -2188,7 +2186,7 @@ void BytecodeBuilder::validateInstructions() const
 
             if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
             {
-                VREGRANGE(LUAU_INSN_C(insn), int(insns[i + 1]) * 2);
+                VREGRANGE(LUAU_INSN_C(insn), int(LBC_IMPLEMENTS_COUNT(insns[i + 1])) * 2);
             }
             else if (LBC_NEWCLASSMEMBER_ISTRAITCOPY(LUAU_INSN_B(insn)) || LBC_NEWCLASSMEMBER_ISQUALIFIED(LUAU_INSN_B(insn)))
             {
@@ -2205,9 +2203,7 @@ void BytecodeBuilder::validateInstructions() const
             else
             {
                 LUAU_ASSERT(
-                    LUAU_INSN_B(insn) == 0 || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_FIELD || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPED ||
-                    LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_OBJECTS ||
-                    LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDFIELD || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_OBJECTSFIELD ||
+                    LBC_NEWCLASSMEMBER_ISFUNCTION(LUAU_INSN_B(insn)) || LBC_NEWCLASSMEMBER_ISFIELD(LUAU_INSN_B(insn)) ||
                     LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(LUAU_INSN_B(insn))
                 );
                 VREG(LUAU_INSN_C(insn));
@@ -2256,7 +2252,7 @@ void BytecodeBuilder::validateInstructions() const
             break;
 
         case LOP_NEWOBJECT:
-            LUAU_ASSERT(LUAU_INSN_C(insn) <= LBC_NEWOBJECT_TAG);
+            LUAU_ASSERT(LUAU_INSN_C(insn) <= LBC_NEWOBJECT_APPLY);
             // with a user __init the instruction lays out `__init`, `self` and the arguments above A;
             // the other forms use one register per argument or per field
             VREG(LUAU_INSN_A(insn) + (LUAU_INSN_C(insn) == LBC_NEWOBJECT_INIT ? 2 : 0) + insns[i + 1]);
@@ -2289,7 +2285,6 @@ void BytecodeBuilder::validateInstructions() const
             VCONST(insns[i + 1], String);
             break;
 
-        case LOP_NEWTAG:
         case LOP_MAKETAG:
             VREG(LUAU_INSN_A(insn));
             VREG(LUAU_INSN_B(insn));
@@ -2455,17 +2450,6 @@ void BytecodeBuilder::validateVariadic() const
 }
 #endif
 
-static bool printableStringConstant(const char* str, size_t len)
-{
-    for (size_t i = 0; i < len; ++i)
-    {
-        if (unsigned(str[i]) < ' ')
-            return false;
-    }
-
-    return true;
-}
-
 void BytecodeBuilder::dumpConstant(std::string& result, int k, bool detailed) const
 {
     LUAU_ASSERT(unsigned(k) < constants.size());
@@ -2517,7 +2501,7 @@ void BytecodeBuilder::dumpConstant(std::string& result, int k, bool detailed) co
     {
         const StringRef& str = debugStrings[data.valueString - 1];
 
-        if (printableStringConstant(str.data, str.length))
+        if (isPrintable({str.data, str.length}))
         {
             if (str.length < 32)
                 formatAppend(result, "'%.*s'", int(str.length), str.data);
@@ -2651,7 +2635,7 @@ void BytecodeBuilder::dumpConstant(std::string& result, int k, bool detailed) co
         const StringRef& str = debugStrings[className.valueString - 1];
         // This should always be printable, in fact this should always be a
         // valid Luau identifier!
-        LUAU_ASSERT(printableStringConstant(str.data, str.length));
+        LUAU_ASSERT(isPrintable({str.data, str.length}));
         formatAppend(
             result,
             "%s %.*s (props: %zu, methods: %zu)",
@@ -3100,7 +3084,17 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
     case LOP_NEWCLASSMEMBER:
         if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
         {
-            formatAppend(result, "NEWCLASSMEMBER R%d IMPLEMENTS R%d %d\n", LUAU_INSN_A(insn), LUAU_INSN_C(insn), int(*code));
+            const char* variant = (*code & LBC_IMPLEMENTS_TAGVARIANT) ? " VARIANT" : "";
+            const char* body = (*code & LBC_IMPLEMENTS_TAGBODY) ? " BODY" : "";
+            formatAppend(
+                result,
+                "NEWCLASSMEMBER R%d IMPLEMENTS R%d %d%s%s\n",
+                LUAU_INSN_A(insn),
+                LUAU_INSN_C(insn),
+                int(LBC_IMPLEMENTS_COUNT(*code)),
+                variant,
+                body
+            );
         }
         else if (LBC_NEWCLASSMEMBER_ISTRAITCOPY(LUAU_INSN_B(insn)) || LBC_NEWCLASSMEMBER_ISQUALIFIED(LUAU_INSN_B(insn)))
         {
@@ -3148,6 +3142,10 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
                 form = "SCOPEDFIELD";
             else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_OBJECTSFIELD)
                 form = "OBJECTSFIELD";
+            else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_TAGS)
+                form = "TAGS";
+            else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_TAGSFIELD)
+                form = "TAGSFIELD";
             else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD)
                 form = "VALUEMETAMETHOD";
             else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)
@@ -3184,10 +3182,7 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
         else if (LUAU_INSN_C(insn) & 1)
             form = " SELF";
 
-        // Luwu Tags (rfcs/tags.md): a tag class's check is marked TAG
-        const char* tag = (LUAU_INSN_C(insn) & LBC_SELFCLASS_TAG) ? " TAG" : "";
-
-        formatAppend(result, "]%s%s\n", form, tag);
+        formatAppend(result, "]%s\n", form);
         break;
     }
 
@@ -3213,8 +3208,8 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
 
     case LOP_NEWOBJECT:
     {
-        static const char* const kForms[] = {"", " INIT", " FIELDS", " ALLOC", " APPLY", " TAG"};
-        LUAU_ASSERT(LUAU_INSN_C(insn) <= LBC_NEWOBJECT_TAG);
+        static const char* const kForms[] = {"", " INIT", " FIELDS", " ALLOC", " APPLY"};
+        LUAU_ASSERT(LUAU_INSN_C(insn) <= LBC_NEWOBJECT_APPLY);
         formatAppend(result, "NEWOBJECT R%d R%d %d%s\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), *code++, kForms[LUAU_INSN_C(insn)]);
         break;
     }
@@ -3260,10 +3255,6 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
         code++;
         break;
 
-    case LOP_NEWTAG:
-        formatAppend(result, "NEWTAG R%d R%d R%d\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), LUAU_INSN_C(insn));
-        break;
-
     case LOP_MAKETAG:
         formatAppend(result, "MAKETAG R%d R%d R%d\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), LUAU_INSN_C(insn));
         break;
@@ -3287,45 +3278,10 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
     }
 }
 
-static const char* getBaseTypeString(uint8_t type)
+const char* BytecodeBuilder::getTypeName(uint8_t type) const
 {
-    uint8_t tag = type & ~LBC_TYPE_OPTIONAL_BIT;
-    switch (tag)
-    {
-    case LBC_TYPE_NIL:
-        return "nil";
-    case LBC_TYPE_BOOLEAN:
-        return "boolean";
-    case LBC_TYPE_NUMBER:
-        return "number";
-    case LBC_TYPE_INTEGER:
-        return "integer";
-    case LBC_TYPE_STRING:
-        return "string";
-    case LBC_TYPE_TABLE:
-        return "table";
-    case LBC_TYPE_FUNCTION:
-        return "function";
-    case LBC_TYPE_THREAD:
-        return "thread";
-    case LBC_TYPE_USERDATA:
-        return "userdata";
-    case LBC_TYPE_VECTOR:
-        return "vector";
-    case LBC_TYPE_BUFFER:
-        return "buffer";
-    case LBC_TYPE_SYMNONE:
-        return "none";
-    case LBC_TYPE_CLASS:
-        return "class";
-    case LBC_TYPE_OBJECT:
-        return "object";
-    case LBC_TYPE_ANY:
-        return "any";
-    }
-
-    LUAU_ASSERT(!"Unhandled type in getBaseTypeString");
-    return nullptr;
+    const char* userdata = tryGetUserdataTypeName(LuauBytecodeType(type));
+    return userdata ? userdata : getBytecodeTypeName(type);
 }
 
 std::string BytecodeBuilder::dumpCurrentFunction(std::vector<int>& dumpinstoffs) const
@@ -3383,8 +3339,7 @@ std::string BytecodeBuilder::dumpCurrentFunction(std::vector<int>& dumpinstoffs)
         {
             uint8_t et = typeinfo[i];
 
-            const char* userdata = tryGetUserdataTypeName(LuauBytecodeType(et));
-            const char* name = userdata ? userdata : getBaseTypeString(et);
+            const char* name = getTypeName(et);
             const char* optional = (et & LBC_TYPE_OPTIONAL_BIT) ? "?" : "";
 
             appendDumpIndent(result, 0);
@@ -3395,8 +3350,7 @@ std::string BytecodeBuilder::dumpCurrentFunction(std::vector<int>& dumpinstoffs)
         {
             const TypedUpval& l = typedUpvals[i];
 
-            const char* userdata = tryGetUserdataTypeName(l.type);
-            const char* name = userdata ? userdata : getBaseTypeString(l.type);
+            const char* name = getTypeName(l.type);
             const char* optional = (l.type & LBC_TYPE_OPTIONAL_BIT) ? "?" : "";
 
             appendDumpIndent(result, 0);
@@ -3407,8 +3361,7 @@ std::string BytecodeBuilder::dumpCurrentFunction(std::vector<int>& dumpinstoffs)
         {
             const TypedLocal& l = typedLocals[i];
 
-            const char* userdata = tryGetUserdataTypeName(l.type);
-            const char* name = userdata ? userdata : getBaseTypeString(l.type);
+            const char* name = getTypeName(l.type);
             const char* optional = (l.type & LBC_TYPE_OPTIONAL_BIT) ? "?" : "";
 
             appendDumpIndent(result, 0);
@@ -3691,7 +3644,7 @@ std::string BytecodeBuilder::dumpTypeInfo() const
         {
             uint8_t et = typeinfo[2 + i];
             const char* optional = (et & LBC_TYPE_OPTIONAL_BIT) ? "?" : "";
-            formatAppend(result, "%s%s", getBaseTypeString(et), optional);
+            formatAppend(result, "%s%s", getTypeName(et), optional);
 
             if (i + 1 != numparams)
                 formatAppend(result, ", ");

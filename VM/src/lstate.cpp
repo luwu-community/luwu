@@ -292,12 +292,11 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
     }
 
     g->nativeclassids = NULL;
-    g->tags = NULL;
-    g->tagmarks = NULL;
-    g->tagcount = 0;
-    g->tagcapacity = 0;
-    g->tagfree = -1;
-    setnilvalue(&g->tagconstruct);
+    g->tags.plain = {NULL, NULL, 0, 0, 0, -1};
+    g->tags.full = {NULL, NULL, 0, 0, 0, -1};
+    g->tags.some = -1;
+    g->tags.ok = -1;
+    setnilvalue(&g->tags.construct);
 
     for (i = 0; i < UTAG_INTERNAL_LIMIT; i++)
     {

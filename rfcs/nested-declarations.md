@@ -297,7 +297,7 @@ enum's functions on it without creating an object.
 enum Status
     tag Working
     tag Done
-    tag class Failed(reason: string) end
+    tag Failed(reason: string)
 
     function finished(self): boolean
         return self ~= Status.Working

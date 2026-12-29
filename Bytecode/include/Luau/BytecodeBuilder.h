@@ -63,8 +63,6 @@ public:
         // Luwu Traits (rfcs/classes/traits.md): the shape is a trait's (LBC_CLASSSHAPE_TRAIT), or a class's with an
         // `implements` list (LBC_CLASSSHAPE_IMPLEMENTS)
         bool isTrait = false;
-        bool isTag = false; // Luwu Tags (rfcs/tags.md): LBC_CLASSSHAPE_TAG
-        bool isHiddenTag = false; // LBC_CLASSSHAPE_HIDDENTAG
         bool implementsTraits = false;
         // Luwu Enums (rfcs/nested-declarations.md): LBC_CLASSSHAPE_ENUM and LBC_CLASSSHAPE_VARIANT
         bool isEnum = false;
@@ -91,7 +89,7 @@ public:
     int32_t addConstantIntegerHeap(StringRef value, uint8_t mode = 0);
     // Luwu Tags (rfcs/tags.md): a tag without a class. It holds the field `field` when that has a name. `declaration` tells
     // the function's tag statements apart: the constants of one statement are one constant.
-    int32_t addConstantTag(StringRef name, StringRef field, uint32_t declaration);
+    int32_t addConstantTag(StringRef name, StringRef field, uint32_t flags, uint32_t declaration);
     int32_t addConstantVectorf(float x, float y, float z, float w);
     int32_t addConstantVectord(double x, double y, double z, double w);
     int32_t addConstantString(StringRef value);
@@ -267,6 +265,7 @@ protected:
             {
                 uint32_t name;  // index into string table
                 uint32_t field; // index into string table, or 0
+                uint32_t flags; // LBC_TAG_*
             } valueTag;
         };
     };
@@ -481,6 +480,7 @@ protected:
     unsigned int addStringTableEntry(StringRef value);
 
     const char* tryGetUserdataTypeName(LuauBytecodeType type) const;
+    const char* getTypeName(uint8_t type) const;
     void clearState();
 };
 

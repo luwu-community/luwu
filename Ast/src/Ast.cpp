@@ -2,6 +2,7 @@
 #include "Luau/Ast.h"
 
 #include "Luau/Common.h"
+#include "Luau/ParseResult.h"
 
 #include <cstring>
 
@@ -620,6 +621,13 @@ std::string toString(AstExprBinary::Op op)
         LUAU_ASSERT(false);
         return ""; // MSVC requires this even though the switch/case is exhaustive
     }
+}
+
+// allow(similar-code): comparison chaining's isRelationalOp leaves out `==` and `~=`
+bool isComparison(AstExprBinary::Op op)
+{
+    return op == AstExprBinary::CompareNe || op == AstExprBinary::CompareEq || op == AstExprBinary::CompareLt || op == AstExprBinary::CompareLe ||
+           op == AstExprBinary::CompareGt || op == AstExprBinary::CompareGe;
 }
 
 AstExprTypeAssertion::AstExprTypeAssertion(const Location& location, AstExpr* expr, AstType* annotation)
@@ -1284,7 +1292,7 @@ void AstStatClass::visit(AstVisitor* visitor)
             {
                 ref.trait->visit(visitor);
 
-                for (const AstTypeOrPack& param : ref.typeArguments)
+                for (const AstTypeOrPack& param : ref.isCopy ? AstArray<AstTypeOrPack>{nullptr, 0} : ref.typeArguments)
                 {
                     if (param.type)
                         param.type->visit(visitor);
@@ -1349,16 +1357,36 @@ const char* AstStatClass::memberName() const
     return dot ? dot + 1 : name->name.value;
 }
 
-const AstClassProperty* AstStatClass::tagField() const
+AstExprFunction* AstStatClass::tagWrap() const
 {
-    for (const AstClassMember& member : members)
+    const AstStatClass* body = tagKind == AstTagKind::OneValue ? tagStatement.body : nullptr;
+    if (!body)
+        return nullptr;
+
+    for (const AstClassMember& member : body->members)
     {
-        const AstClassProperty* prop = member.get_if<AstClassProperty>();
-        if (prop && !prop->placementLocation)
-            return prop;
+        if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && method->functionName == "__wrap")
+            return method->function;
     }
 
     return nullptr;
+}
+
+// allow(similar-code): Compiler::classInstanceMemberIsPrivate looks a member of a class up by name, and the parser and Analysis need this
+bool AstStatClass::hasPrivateTagField() const
+{
+    return tagKind == AstTagKind::OneValue && primaryConstructor && primaryConstructor->argsQualifiers.size > 0 &&
+           primaryConstructor->argsQualifiers.data[0].visibility == AstClassMemberVisibility::Private;
+}
+
+bool AstStatClass::hasPrivateTagConstructor() const
+{
+    return tagKind == AstTagKind::OneValue && primaryConstructor && primaryConstructor->visibility == AstClassMemberVisibility::Private;
+}
+
+PlacementWord AstStatClass::instanceWord() const
+{
+    return isTag() ? PlacementWord::Tags : PlacementWord::Objects;
 }
 
 const char* AstStatClass::kindName() const
@@ -1366,8 +1394,8 @@ const char* AstStatClass::kindName() const
     if (isEnum)
         return "enum";
     // Luwu Tags (rfcs/tags.md)
-    if (tagKind != AstTagKind::None)
-        return tagKind == AstTagKind::Class ? "tag class" : "tag";
+    if (isTag())
+        return "tag";
     return isTrait ? "trait" : "class";
 }
 
@@ -1547,8 +1575,6 @@ AstClassMemberIndex::AstClassMemberIndex(const AstStatClass& cls)
         }
         else if (method && method->functionName == "__create" && !expected)
             definesCreate = true;
-        else if (method && method->functionName == "__wrap")
-            definesWrap = true;
 
         if (member.modifiers().qualifiedTrait)
             continue;
@@ -2204,6 +2230,32 @@ AstName getIdentifier(AstExpr* node)
         return expr->local->name;
 
     return AstName();
+}
+
+// allow(copied-code): this is the shared version. A branch with a copy deletes the copy when it merges this one.
+AstExpr* unwrapGroup(AstExpr* expr)
+{
+    while (AstExprGroup* group = expr->as<AstExprGroup>())
+        expr = group->expr;
+
+    return expr;
+}
+
+std::optional<std::string> spellMemberChain(const AstExpr* expr)
+{
+    if (const AstExprLocal* local = expr->as<AstExprLocal>())
+        return std::string(local->local->name.value);
+
+    if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
+        return std::string(global->name.value);
+
+    if (const AstExprIndexName* index = expr->as<AstExprIndexName>(); index && index->index != kParseNameError)
+    {
+        if (std::optional<std::string> base = spellMemberChain(index->expr))
+            return *base + index->op + index->index.value;
+    }
+
+    return std::nullopt;
 }
 
 Location getLocation(const AstTypeList& typeList)

@@ -90,17 +90,6 @@ struct RuntimeBytecodeBuilder : public BytecodeBuilder
         return ccl->nupvalues;
     }
 
-    bool printableStringConstant(const char* str, size_t len) const
-    {
-        for (size_t i = 0; i < len; ++i)
-        {
-            if (unsigned(str[i]) < ' ')
-                return false;
-        }
-
-        return true;
-    }
-
     void dumpConstant(std::string& result, int k, bool detailed) const override
     {
         LUAU_ASSERT(unsigned(k) < runtimeConstants.size());
@@ -133,7 +122,7 @@ struct RuntimeBytecodeBuilder : public BytecodeBuilder
         {
             TString* str = tsvalue(c);
 
-            if (printableStringConstant(str->data, str->len))
+            if (isPrintable({str->data, str->len}))
             {
                 if (str->len < 32)
                     formatAppend(result, "'%.*s'", str->len, str->data);

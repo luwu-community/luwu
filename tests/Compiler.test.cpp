@@ -10586,6 +10586,21 @@ end
     );
 }
 
+// The table of function types names a userdata type the way the dump of a function does
+TEST_CASE("TypeTableNamesUserdataTypes")
+{
+    static const char* kUserdataCompileTypes[] = {"vec2", nullptr};
+
+    Luau::BytecodeBuilder bcb;
+    bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code);
+    Luau::CompileOptions options;
+    options.typeInfoLevel = 1;
+    options.userdataTypes = kUserdataCompileTypes;
+    Luau::compileOrThrow(bcb, "function f(a: vec2, b: vec2?, c: number) end", options);
+
+    CHECK_EQ(bcb.dumpTypeInfo(), "0: function(vec2, vec2?, number)\n");
+}
+
 TEST_CASE("BuiltinFoldMathK")
 {
     // Each value is doubled since the test source code multiplies by 2.
@@ -16105,8 +16120,104 @@ return t
     CHECK_GT(budget.work, 40);
 }
 
+// Luwu Tags (rfcs/tags.md): `__wrap` and the methods of a `with` body inline where the tag is known. A method that reads the
+// tag's private field stays a call. The read checks which function is running.
+TEST_CASE("TagBodiesInline")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    const char* source = R"(
+tag Sum(value: number) with
+    function __wrap(a: number, b: number): number return a + b end
+    function get(self): number return self.value end
+end
+
+tag Hidden(private value: number) with
+    function get(self): number return self.value end
+    function one(self): number return 1 end
+end
+
+local function f(n)
+    return Sum(n, 2):get() + Hidden(n):one()
+end
+
+local function g(n)
+    return Hidden(n):get()
+end
+)";
+
+    std::string f = compileFunction(source, 4, 2);
+    CHECK_MESSAGE(f.find("MAKETAG") != std::string::npos, f);
+    CHECK_MESSAGE(f.find("CALL") == std::string::npos, f);
+
+    std::string g = compileFunction(source, 5, 2);
+    CHECK_MESSAGE(g.find("NAMECALL") != std::string::npos, g);
+}
+
 // Luwu Tags (rfcs/tags.md): a tag has no class, and a default is evaluated where the tag is made. Only a tag that's read as a
 // value stores a function for its default.
+TEST_CASE("TagMethodsInlineByDeclaration")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    // The three tags named A are different declarations. Each call inlines the function from the trait of the tag it names.
+    const char* source = R"(
+trait One
+    function id(self) return 1 end
+end
+trait Two needs One
+    function id(self) return 2 end
+end
+
+local function f()
+    tag A implements One
+    local first = A:id()
+    do
+        tag A(value: number) implements Two
+        first += A(5):id()
+    end
+    return first
+end
+
+local function g()
+    tag A implements Two
+    return A:id()
+end
+)";
+
+    CHECK_EQ("\n" + compileFunction(source, 2, 2), R"(
+LOADK R0 K0 [tag A]
+GETUPVAL R1 0
+LOADN R2 0
+NEWCLASSMEMBER R0 IMPLEMENTS R1 1
+DECLARETAG R0 K0 [tag A]
+NEWCLASSMEMBER R0 IMPLEMENTED
+LOADN R1 1
+LOADK R2 K1 [tag A]
+GETUPVAL R3 1
+LOADN R4 0
+NEWCLASSMEMBER R2 IMPLEMENTS R3 1
+DECLARETAG R2 K1 [tag A]
+NEWCLASSMEMBER R2 IMPLEMENTED
+LOADN R5 5
+MAKETAG R4 R2 R5
+LOADN R3 2
+ADD R1 R1 R3
+RETURN R1 1
+)");
+
+    CHECK_EQ("\n" + compileFunction(source, 3, 2), R"(
+LOADK R0 K0 [tag A]
+GETUPVAL R1 0
+LOADN R2 0
+NEWCLASSMEMBER R0 IMPLEMENTS R1 1
+DECLARETAG R0 K0 [tag A]
+NEWCLASSMEMBER R0 IMPLEMENTED
+LOADN R1 2
+RETURN R1 1
+)");
+}
+
 TEST_CASE("TagsCompileWithoutAClass")
 {
     ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuDefaultArguments, true}};

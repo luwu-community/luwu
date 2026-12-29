@@ -1479,10 +1479,14 @@ struct Printer
         }
         else if (const auto& c = program.as<AstStatClass>(); c && FFlag::LuwuClasses)
         {
+            // Luwu Tags (rfcs/tags.md): a `with` body is written after its last tag
+            if (c->tagStatement.isBody)
+                return;
+
             visualizeAttributesOf(c->attributes, nullptr);
 
             // Luwu Tags (rfcs/tags.md): a tag after the first in `tag A, B` shares its keywords
-            bool listed = c->continuesTagList;
+            bool listed = c->tagStatement.continuesList;
 
             if (c->exported && !listed)
                 writer.keyword("export");
@@ -1496,10 +1500,7 @@ struct Printer
             else
             {
                 writer.advance(c->keywordLocation.begin);
-                writer.keyword(c->tagKind != AstTagKind::None ? "tag" : c->kindName());
-                // Luwu Tags (rfcs/tags.md): `tag class Name`
-                if (c->tagKind == AstTagKind::Class)
-                    writer.keyword("class");
+                writer.keyword(c->kindName());
                 // Luwu Declare Statements (rfcs/declare-statements.md): `class type Name` declares no value
                 if (declaringClass && declaredClassName != c->name->location)
                     writer.keyword("type");
@@ -1656,6 +1657,9 @@ struct Printer
             // Luwu Nested Declarations (rfcs/nested-declarations.md): a member type, class or trait in the body
             auto visualizeNested = [&](const AstClassNestedDeclaration& nested)
             {
+                if (nested.classDecl && nested.classDecl->tagStatement.isBody)
+                    return;
+
                 visualizeClassQualifiers(nested.qualifierLocation, nested.visibility, std::nullopt);
                 // Luwu Enums (rfcs/nested-declarations.md)
                 if (nested.variantLocation || nested.associatedLocation)
@@ -1686,28 +1690,35 @@ struct Printer
             };
 
             // the members and the nested declarations, in source order
-            const AstClassNestedDeclaration* nested = c->nestedDeclarations.begin();
-            for (const auto& member : c->members)
+            const AstStatClass* body = c->tagStatement.body ? c->tagStatement.body : c;
+            if (body != c)
+            {
+                writer.advance(body->keywordLocation.begin);
+                writer.keyword("with");
+            }
+
+            const AstClassNestedDeclaration* nested = body->nestedDeclarations.begin();
+            for (const auto& member : body->members)
             {
                 const AstClassProperty* prop = member.get_if<AstClassProperty>();
                 Position memberStart = prop ? prop->nameLocation.begin : member.get_if<AstClassMethod>()->keywordLocation.begin;
 
-                for (; nested != c->nestedDeclarations.end() && nested->location().begin < memberStart; ++nested)
+                for (; nested != body->nestedDeclarations.end() && nested->location().begin < memberStart; ++nested)
                     visualizeNested(*nested);
 
                 visualizeMember(member);
             }
 
-            for (; nested != c->nestedDeclarations.end(); ++nested)
+            for (; nested != body->nestedDeclarations.end(); ++nested)
                 visualizeNested(*nested);
 
-            // Luwu Tags (rfcs/tags.md): a tag without a body has no `end`
-            bool hasBody = c->tagKind == AstTagKind::None || c->tagKind == AstTagKind::Class;
+            // Luwu Tags (rfcs/tags.md): a tag without a `with` body has no `end`
+            bool hasBody = body != c || !c->isTag();
 
             // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's `end` is indented with the class
-            if (hasBody && c->outerClass && c->hasEnd)
+            if (hasBody && c->outerClass && body->hasEnd)
             {
-                advance(Position{c->location.end.line, c->location.end.column - 3});
+                advance(Position{body->location.end.line, body->location.end.column - 3});
                 writer.keyword("end");
                 return;
             }
@@ -1878,7 +1889,8 @@ struct Printer
         for (const AstClassTraitRef& ref : refs)
         {
             // Luwu Enums (rfcs/nested-declarations.md): a variant's entry for its trait isn't written
-            if (ref.isVariantOf)
+            // Luwu Tags (rfcs/tags.md): neither is a tag's entry for its `with` body
+            if (ref.isVariantOf || ref.isTagBody)
                 continue;
 
             comma();

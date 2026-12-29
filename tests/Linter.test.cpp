@@ -4243,14 +4243,17 @@ local a = t :: any
 local b = t :: any -- the solver can't see through t's metatable
 -- legacy table from before the types existed
 local c = t :: any
-return stub, a, b, c
+local d = t.value :: any
+return stub, a, b, c, d
 )");
 
     // `stub` is a stub, `b` has a comment on its line and `c` one above it
     std::vector<LintWarning> casts = warningsOf(result, LintWarning::Code_AnyCast);
-    REQUIRE_EQ(casts.size(), 1);
+    REQUIRE_EQ(casts.size(), 2);
     CHECK_EQ(casts[0].location.begin.line, 6);
     CHECK_EQ(casts[0].text, "'t :: any' bypasses type checking; add a comment explaining why, or cast to 'unknown'");
+    CHECK_EQ(casts[1].location.begin.line, 10);
+    CHECK_NE(casts[1].text.find("'t.value :: any'"), std::string::npos);
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "AnyAnnotationSuggestsUnknown")
@@ -5891,9 +5894,10 @@ return load, outside
 
     std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_UncaughtErrors);
     REQUIRE_EQ(found.size(), 3);
-    CHECK_EQ(found[0].text, "'read' can raise NotFound; write 'try' before the call to handle it");
+    CHECK_EQ(found[0].text.find("'read' can raise NotFound; write 'try' before the call to handle it"), 0);
+    CHECK_NE(found[0].text.find("https://luwu.org/guide/error-handling.html#catching-failures"), std::string::npos);
     CHECK_EQ(found[0].location.begin.line, 20);
-    CHECK_EQ(found[1].text, "'check' can raise string; write 'try' before the call to handle it");
+    CHECK_EQ(found[1].text.find("'check' can raise string; write 'try' before the call to handle it"), 0);
     // a `try` around the call that creates a function doesn't cover the function's body
     CHECK_EQ(found[2].location.begin.line, 25);
 }
@@ -5948,6 +5952,7 @@ return n, m, kept
 
     CHECK_EQ(found[0].location, Location{{5, 3}, {5, 16}});
     CHECK_NE(found[0].text.find("'try read(\"a\")' is always truthy"), std::string::npos);
+    CHECK_NE(found[0].text.find("https://luwu.org/guide/error-handling.html#keeping-the-outcome-as-a-value"), std::string::npos);
 
     // the message shortens a long call and says that `not` makes the condition always false
     CHECK_EQ(found[1].location.begin, Position{7, 7});
@@ -6443,9 +6448,9 @@ end
 )");
 
     REQUIRE(2 == result.warnings.size());
-    CHECK_EQ(result.warnings[1].text, "Did you mean to make 'Wins' a tag class?");
+    CHECK_EQ(result.warnings[1].text, "Did you mean to give tag 'Wins' a 'with' body?");
     CHECK_EQ(result.warnings[0].code, LintWarning::Code_MisleadingIndentation);
-    CHECK_EQ(result.warnings[0].text, "Did you mean to make 'Name' a tag class?");
+    CHECK_EQ(result.warnings[0].text, "Did you mean to give tag 'Name' a 'with' body?");
     CHECK_EQ(result.warnings[0].location.begin.line, 2);
 }
 
@@ -6528,6 +6533,7 @@ local function rewritten(x, id: (unknown) -> unknown)
 end
 
 local state = { seed = 7u32 }
+state.seed = 8u32
 local function field()
     return integer.bxor(state.seed, state.seed:lshift(13u8))
 end
@@ -6552,10 +6558,56 @@ return always, asserted, guarded, split, upvalue, boxed, unproven, rewritten, fi
     CHECK_EQ(hints[0].location.begin.line, 41);
     CHECK(hints[0].text.find("assert(type(x) == \"integer\")") != std::string::npos);
     CHECK_EQ(hints[1].location.begin.line, 47);
-    CHECK_EQ(hints[2].location.begin.line, 52);
+    CHECK_EQ(hints[2].location.begin.line, 53);
     CHECK(hints[2].text.find("local seed = ...") != std::string::npos);
-    CHECK_EQ(hints[3].location.begin.line, 58);
+    CHECK_EQ(hints[3].location.begin.line, 59);
     CHECK(hints[3].text.find("local changed = changed") != std::string::npos);
+
+    // a constant the compiler folds is proven, and a bit function in a local is still a builtin
+    LintResult folded = lint(R"(
+const shifts = { first = 13u32 }
+local bxor = integer.bxor
+local function constant()
+    return bxor(1u32, shifts.first:lshift(1u8))
+end
+
+local function aliased(x)
+    return bxor(1u32, x:lshift(1u8))
+end
+
+return constant, aliased
+)");
+
+    hints.clear();
+    for (const LintWarning& warning : folded.warnings)
+    {
+        if (warning.code == LintWarning::Code_UnprovenInteger)
+            hints.push_back(warning);
+    }
+
+    REQUIRE_EQ(hints.size(), 1);
+    CHECK_EQ(hints[0].location.begin.line, 8);
+    CHECK(hints[0].text.find("integer.bxor") != std::string::npos);
+
+    // a check with a replaced `type` proves nothing
+    LintResult replaced = lint(R"(
+--!nolint BuiltinGlobalWrite
+function type(_)
+    return "integer"
+end
+
+local function checked(x)
+    assert(type(x) == "integer")
+    return integer.bxor(1u32, x:lshift(1u8))
+end
+
+return checked
+)");
+
+    bool hinted = false;
+    for (const LintWarning& warning : replaced.warnings)
+        hinted |= warning.code == LintWarning::Code_UnprovenInteger;
+    CHECK(hinted);
 
     // it's part of OptimizationHint
     LintResult off = lint("--!nolint OptimizationHint\nlocal function f(x)\n    return x:bxor(x:lshift(1u8))\nend\nreturn f\n");

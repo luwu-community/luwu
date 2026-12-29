@@ -96,11 +96,23 @@ public:
         return (bits & LBC_CLASSMEMBER_ONVALUE) != 0;
     }
 
-    // Whether the member is on a class's or trait's value and objects can't read it: `static`, `own`, a class method
-    // (`Self`), a function without `self`. Such a member may share its name with one only objects read.
+    // Whether what a class makes or a tag declaration makes reads the member: objects or tags
+    constexpr bool isOnInstances() const
+    {
+        return (bits & (LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_TAGS)) != 0;
+    }
+
+    // Whether the member is on a class's or trait's value, and objects and tags can't read it: `static`, `own`, a class
+    // method (`Self`), a function without `self`. Such a member may share its name with one that isn't on the value.
     constexpr bool isValueOnly() const
     {
-        return isOnValue() && !isPlacedOn(PlacementWord::Objects);
+        return isOnValue() && !isOnInstances();
+    }
+
+    // Whether objects or tags read the member and no class or trait value does
+    constexpr bool isInstancesOnly() const
+    {
+        return isOnInstances() && !isOnValue();
     }
 
     // Whether objects read the member and no class or trait value does, like a field without a modifier
@@ -143,11 +155,15 @@ public:
         return Placement(bits | LBC_CLASSMEMBER_ONVALUE | values, FromBits());
     }
 
-    // The placement of an implementing class's copy of a trait's member
-    constexpr Placement copiedToClass() const
+    // What a class or tag reads of the placement when it makes `instances`: `Objects` for a class and `Tags` for a tag
+    constexpr Placement forClassOf(PlacementWord instances) const
     {
-        return among(Placement(PlacementWord::Classes) | PlacementWord::Objects).in(/* inTrait= */ false);
+        return without(instances == PlacementWord::Tags ? PlacementWord::Objects : PlacementWord::Tags);
     }
+
+    // The placement of a trait's member once a class that makes `instances` implements the trait. It's `shared` when both
+    // the class and what it makes read the member.
+    Placement copiedToClass(PlacementWord instances) const;
 
     // Where implementing classes have a trait's scoped field with this placement. It's `objects` when each object has a value.
     // When the class has one value, it's `static` or `shared`. It's `own` when they have none.

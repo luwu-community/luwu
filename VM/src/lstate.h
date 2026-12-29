@@ -296,6 +296,7 @@ enum LuwuBuiltinClass
     LUWU_BUILTIN_ERR_INVALIDSTATE,
     LUWU_BUILTIN_ERR_INTERRUPT,
     LUWU_BUILTIN_ERR_TIMEDOUT,
+    LUWU_BUILTIN_ERR_CONTRACTBROKEN,
     // Luwu Integers (rfcs/integers.md): `integer.Mode`
     LUWU_BUILTIN_INTEGERMODE,
 
@@ -320,19 +321,7 @@ enum LuwuErrorBlame
 static_assert(int(LUWU_BLAME__COUNT) == int(LUA_BLAME_COUNT), "lua_ErrorBlame has every blame");
 
 #define LUWU_BUILTIN_ERR_FIRST LUWU_BUILTIN_ERR_RUNTIME
-#define LUWU_BUILTIN_ERR_LAST LUWU_BUILTIN_ERR_TIMEDOUT
-
-// Luwu structured runtime errors: the `kind` of an `Error.Runtime`, the errors that have no variant of their own yet.
-// Their names are kRuntimeKindNames in lresultlib.cpp.
-enum LuwuRuntimeKind
-{
-    LUWU_RUNTIME_OTHER,
-    LUWU_RUNTIME_TYPE,
-    LUWU_RUNTIME_MEMBER,
-    LUWU_RUNTIME_LIBRARY,
-
-    LUWU_RUNTIME__COUNT
-};
+#define LUWU_BUILTIN_ERR_LAST LUWU_BUILTIN_ERR_CONTRACTBROKEN
 
 // Luwu structured runtime errors: how the value a NotIndexable or NotCallable error is about was reached, read from the
 // bytecode that loaded it. Their names are kNameKindNames in lresultlib.cpp.
@@ -389,12 +378,14 @@ struct LuwuErrorRecord
     bool active;
     // the variant, a LUWU_BUILTIN_ERR_* class
     uint8_t variant;
-    // what the variant's positions don't say (see luaR_fillerrorsubkind): a Runtime's LuwuRuntimeKind, the LuwuNameKind
+    // what the variant's positions don't say (see luaR_fillerrorsubkind): the LuwuNameKind
     // of a NotIndexable or a NotCallable, an InvalidOperation's TMS, and which message a few others give
     uint8_t subkind;
     // whether `pcall` and the other protected calls get the message instead of the variant: Luau code expects a string from
     // the errors that Luau raises itself
     bool stringified;
+    // whose fault the error is, a LuwuErrorBlame
+    uint8_t blame;
     // the number of values in `fields`
     uint8_t count;
     // The fields of the error's context, then the values the variant holds besides them: a NotFound's `subject` is the
@@ -409,6 +400,55 @@ struct LuwuErrorRecord
     int line;
     // what `coroutine.wrap` adds in front of the message, NULL for nothing
     TString* prefix;
+    // the message, when it was written at the raise. NULL is the variant's usual message.
+    TString* message;
+};
+
+// Luwu Tags (rfcs/tags.md): the tag declarations of one kind. A freed entry has no name.
+template<typename Info>
+struct LuwuTagArray
+{
+    Info* infos;
+    uint32_t* marks; // one bit per entry, set once this cycle's marking reached it
+    int markwords;   // how many words `marks` has
+    int count;
+    int capacity;
+    int firstfree; // the first freed entry, or -1
+
+    bool has(int index) const
+    {
+        return unsigned(index) < unsigned(count) && infos[index].name;
+    }
+
+    bool ismarked(int index) const
+    {
+        return (marks[index >> 5] >> (index & 31)) & 1;
+    }
+
+    // Returns false when the entry was marked already
+    bool mark(int index)
+    {
+        LUAU_ASSERT(has(index));
+        if (ismarked(index))
+            return false;
+
+        marks[index >> 5] |= 1u << (index & 31);
+        return true;
+    }
+};
+
+// Luwu Tags (rfcs/tags.md): the tag declarations of a state. The id in a tag's `extra` says which array its declaration is in
+// (LUAY_PLAIN_ID). A tag value doesn't reference its declaration. The GC marks the tag's id instead (luaC_marktag), and the
+// atomic phase frees the ids it didn't reach.
+struct LuwuTagRegistry
+{
+    LuwuTagArray<struct LuwuPlainTagInfo> plain;
+    LuwuTagArray<struct LuwuTagInfo> full;
+    // The ids of the builtin tags `Some` and `Ok`, -1 while they're classes. The traits with their methods are in
+    // global_State::builtinclasses.
+    int some;
+    int ok;
+    TValue construct; // the function a call on any constructor (`Some` of `tag Some(value: T)`) runs, nil until the first
 };
 
 typedef struct global_State
@@ -452,15 +492,7 @@ typedef struct global_State
     // Luwu Integers (rfcs/integers.md): the `integer.Mode` object of each mode once the integer library has built them,
     // NULL until then. A GC root, like builtinclasses.
     struct LuauObject* integermodes[IntegerMode_U64 + 1];
-    // Luwu Tags (rfcs/tags.md): the tag declarations, indexed by the id in a tag's `extra`. A tag value
-    // doesn't reference its declaration, so the GC marks an id when it reaches a value, class or constant of it
-    // (luaC_marktag), and the atomic phase frees the ids it didn't reach.
-    struct LuwuTagInfo* tags;
-    uint32_t* tagmarks; // one bit per id, set once this cycle's marking reached it
-    int tagcount;
-    int tagcapacity;
-    int tagfree; // the first freed id, or -1
-    TValue tagconstruct; // the function a call on any constructor (`Some` of `tag Some(value: T)`) runs, nil until the first
+    LuwuTagRegistry tags; // Luwu Tags (rfcs/tags.md)
     LuwuErrorRecord errorrecord; // Luwu structured runtime errors: the error in flight, see LuwuErrorRecord
     // Luwu structured runtime errors: the value of each `Error.Blame`, nil until the result library is open. GC roots.
     TValue errorblames[LUWU_BLAME__COUNT];

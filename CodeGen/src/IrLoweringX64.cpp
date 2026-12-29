@@ -2877,15 +2877,6 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         jumpOrAbortOnUndef(ConditionX64::NotEqual, OP_C(inst), index, next);
         break;
     }
-    case IrCmd::CHECK_TAG_CLASS:
-    {
-        ScopedRegX64 tmp{regs, SizeX64::dword};
-        build.mov(tmp.reg, regOp(OP_A(inst)));
-        build.shr(tmp.reg, LUAY_ID_SHIFT);
-        build.cmp(tmp.reg, dword[regOp(OP_B(inst)) + offsetof(LuauClass, tagid)]);
-        jumpOrAbortOnUndef(ConditionX64::NotEqual, OP_C(inst), index, next);
-        break;
-    }
     case IrCmd::TRY_OBJECT_MEMBER_ADDR:
     {
         Label abort; // used when guard aborts execution
@@ -3099,7 +3090,6 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
     }
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
-    case IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE:
     {
         // The runtime conditions of executeNEWOBJECT's member-copy case (see IrData.h). The class's
         // shape is guaranteed by the compiler. A custom `__init` that reaches this check is always a
@@ -3116,20 +3106,13 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         ScopedRegX64 flags{regs, SizeX64::qword};
         ScopedRegX64 offset{regs, SizeX64::qword};
 
-        // Luwu Tags (rfcs/tags.md): a tag class's values are tags, which NEWTAG builds, and an object class's values are
-        // objects. A tag's default applies to a nil payload, which NEW_TAG_EXTRA refuses.
-        bool tagClass = inst.cmd == IrCmd::CHECK_CLASS_TAG_CONSTRUCTIBLE;
-        build.cmp(dword[classReg + offsetof(LuauClass, tagid)], -1);
-        build.jcc(tagClass ? ConditionX64::Equal : ConditionX64::NotEqual, fail);
-
-        // Luwu Traits (rfcs/classes/traits.md): ALLOC keeps the constant defaults, but needs the traits implemented, and so
-        // does a tag class
-        if (inst.cmd == IrCmd::CHECK_CLASS_ALLOCATABLE || tagClass)
+        // Luwu Traits (rfcs/classes/traits.md): ALLOC keeps the constant defaults, but needs the traits implemented
+        if (inst.cmd == IrCmd::CHECK_CLASS_ALLOCATABLE)
         {
             build.cmp(byte[classReg + offsetof(LuauClass, traitspending)], 0);
             build.jcc(ConditionX64::NotEqual, fail);
         }
-        else if (!tagClass)
+        else
         {
             build.cmp(qword[classReg + offsetof(LuauClass, memberdefaults)], 0);
             build.jcc(ConditionX64::NotEqual, fail);
@@ -3155,7 +3138,6 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         finalizeTargetLabel(OP_B(inst), index, fresh);
         break;
     }
-    case IrCmd::NEW_TAG_EXTRA:
     case IrCmd::MAKE_TAG_EXTRA:
     {
         // luaY_settag's `extra` word for an unboxed payload: the id, then an integer payload's mode, then its tag
@@ -3167,17 +3149,9 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         inst.regX64 = regs.allocReg(SizeX64::dword, index);
         RegisterX64 extra = inst.regX64;
 
-        // the declaration's id comes from the class or from the constructor's `extra`
-        bool fromConstructor = inst.cmd == IrCmd::MAKE_TAG_EXTRA;
+        // the declaration's id comes from the constructor's `extra`
         auto loadId = [&](RegisterX64 dest)
         {
-            if (!fromConstructor)
-            {
-                build.mov(dest, dword[regOp(OP_A(inst)) + offsetof(LuauClass, tagid)]);
-                build.shl(dest, LUAY_ID_SHIFT);
-                return;
-            }
-
             if (OP_A(inst).kind == IrOpKind::Constant)
                 build.mov(dest, intOp(OP_A(inst)));
             else
@@ -3186,7 +3160,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         };
 
         // a payload of known type that's stored as it is: everything but the declaration's id is known here
-        if (OP_B(inst).kind == IrOpKind::Constant && !tagPayloadRefused(tagOp(OP_B(inst)), fromConstructor) &&
+        if (OP_B(inst).kind == IrOpKind::Constant && !tagPayloadRefused(tagOp(OP_B(inst))) &&
             !tagPayloadHasMode(tagOp(OP_B(inst))))
         {
             loadId(extra);
@@ -3202,9 +3176,6 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         for (uint8_t refusedTag : kTagPayloadsRefused)
         {
-            if (!tagPayloadRefused(refusedTag, fromConstructor))
-                continue;
-
             build.cmp(tt.reg, refusedTag);
             build.jcc(ConditionX64::Equal, fail);
         }

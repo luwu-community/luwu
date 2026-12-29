@@ -9,7 +9,7 @@ namespace Luau
 namespace
 {
 
-// Luwu Tags (rfcs/tags.md): tag classes take what classes take, except where an entry says otherwise
+// Luwu Tags (rfcs/tags.md): tags take what classes take, except where an entry says otherwise
 const uint8_t kBoth = ClassMemberName_InClasses | ClassMemberName_InTraits | ClassMemberName_InTags;
 const uint8_t kNoPlacement = 0;
 const uint8_t kAnyPlacement = (1 << int(PlacementKeyword::Shared)) | (1 << int(PlacementKeyword::Static)) | (1 << int(PlacementKeyword::Own));
@@ -17,7 +17,7 @@ const uint8_t kTraitOnly = 1 << int(PlacementKeyword::Own);
 
 const ClassMemberName kNames[] = {
     // A trait's `__init` is the constructor it expects, which implementing classes write themselves. Luwu Tags
-    // (rfcs/tags.md): a tag class constructs with `__wrap` instead, since a tag has no object for `self` to be.
+    // (rfcs/tags.md): a tag constructs with `__wrap` instead: it has no object for `self` to be.
     {"__init", ClassMemberNameKind::Constructor, ClassMemberName_InClasses | ClassMemberName_InTraits, kSharedPlacement, kTraitOnly, true, "(self)", ClassMemberNameReturn::Nothing, false, ClassMemberNameAccess::Any},
 
     // A trait's factory, and its hook for each implementing class. Both run on the trait, never on an object.

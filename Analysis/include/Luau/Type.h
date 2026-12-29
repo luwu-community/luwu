@@ -848,6 +848,8 @@ struct ExternType
         int modifiers = 0;
         // Whether a function takes `self`
         bool takesSelf = false;
+        // Whether a function takes `Self`
+        bool takesClass = false;
         // Who may provide an expected member
         AstClassExpectTarget expectTarget = AstClassExpectTarget::Any;
         // The member as it's declared, in the trait's own generics. Objects read the copy in the object type's `props`, and the
@@ -860,14 +862,23 @@ struct ExternType
         // Whether any of `readers` reads the member
         bool isPlacedOn(Placement readers) const;
         bool isField() const;
+        // Whether each object of an implementing class stores a value of the field
+        bool isObjectField() const;
         // Whether implementing classes' values read the member by its name. They only use a metamethod taking `self` as an
         // operator.
         bool isReadOnClassValues() const;
+        // Luwu Tags (rfcs/tags.md): whether `Meters` of `tag Meters(value: number)` reads the member by its name. It reads
+        // what a class value would. It also reads the class methods placed on tags because their `Self` is `Meters`.
+        bool isReadOnTagConstructors() const;
         // Whether each trait needing this one gets a copy of the member
         bool isCopiedToTraits() const;
         // That copy, which can't be written through
         Property asReadOnTraits() const;
         ExpectedOf expectedOf() const;
+        // Luwu Tags (rfcs/tags.md): whether an expected member is asked of a class that makes `instances` (objects or tags).
+        // `expect inherit(tags)` asks nothing of a class, or `expect inherit(objects)` of a tag. A field of each object is
+        // asked of both.
+        bool isExpectedOf(PlacementWord instances) const;
     };
 
     // Luwu Traits (rfcs/classes/traits.md): set on the object type of a trait. A trait is modeled as a class whose object
@@ -884,6 +895,9 @@ struct ExternType
         const Member* findScoped(const Name& name) const;
         // The member `obj:Trait.name` reads: a scoped one, or one on the trait's value
         const Member* findQualified(const Name& name, bool scoped) const;
+        // Luwu Tags (rfcs/tags.md): whether the trait's object type has `member` under its name. It has the member objects read,
+        // and one for tags alone only when objects have no member of that name.
+        bool isOnObjectType(const Member& member) const;
 
         // Whether the trait takes parameters, which keeps `needs` from implying it.
         bool hasParameters = false;
@@ -1011,7 +1025,7 @@ void ExternType::TraitInfo::forEachType(Info& info, Visit visit)
 
     for (auto& member : members)
     {
-        auto& [name, kind, placement, modifiers, takesSelf, expectTarget, prop, selfTypes] = member;
+        auto& [name, kind, placement, modifiers, takesSelf, takesClass, expectTarget, prop, selfTypes] = member;
         HeldBy holder = member.hasModifiers(Member::Scoped) ? HeldBy::Instantiation : HeldBy::Template;
         visitOptional(prop.readTy, holder);
         visitOptional(prop.writeTy, holder);

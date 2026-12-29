@@ -135,10 +135,15 @@ static std::optional<std::string> nominalDisplayName(TypeId t)
     return std::string(kind) + "<" + etv->name + ">";
 }
 
-// Luwu Traits (rfcs/classes/traits.md): what to call the declaration `t` (a class or trait value, or an object) comes
+// Luwu Traits (rfcs/classes/traits.md): what to call the declaration `t` (a class, trait, tag, or object) comes
 // from in a message about one of its members
 static const char* declarationKind(TypeId t)
 {
+    std::optional<LuwuNominalKind> kind = luwuNominalKindOf(t);
+    bool isTag = kind == LuwuNominalKind::Tag || kind == LuwuNominalKind::TagConstructor;
+    if (isTag)
+        return "tag";
+
     const ExternType* etv = get<ExternType>(follow(t));
     if (!etv)
         return "class";
@@ -663,58 +668,48 @@ static std::string quotedTypes(const std::vector<TypeId>& members)
     return list;
 }
 
-// Luwu: what `type()` gives for a union member, for telling members apart; nullopt when the type alone can't say
-static std::optional<std::string> typeNameOf(TypeId member)
+// Luwu: a check on `type(value)` that the union's members in `having` pass and those in `lacking` fail, or nullopt when there
+// is none. `type(value) == "table"` isn't one: a vector or an object can fit a table type and fails it. The check for tables
+// rules out the other members: `type(value) ~= "string"`.
+static std::optional<std::string> typeNameCheck(const std::string& value, const std::vector<TypeId>& having, const std::vector<TypeId>& lacking)
 {
-    member = follow(member);
-    if (const PrimitiveType* pt = get<PrimitiveType>(member))
+    auto isTable = [](TypeId member)
     {
-        switch (pt->type)
-        {
-        case PrimitiveType::NilType:
-            return "nil";
-        case PrimitiveType::Boolean:
-            return "boolean";
-        case PrimitiveType::Number:
-            return "number";
-        case PrimitiveType::String:
-            return "string";
-        case PrimitiveType::Thread:
-            return "thread";
-        case PrimitiveType::Buffer:
-            return "buffer";
-        default:
-            return std::nullopt;
-        }
-    }
-    if (const SingletonType* st = get<SingletonType>(member))
-        return get<BooleanSingleton>(st) ? "boolean" : "string";
-    if (get<FunctionType>(member))
-        return "function";
-    if (get<TableType>(member))
-        return "table";
-    return std::nullopt;
-}
+        return get<TableType>(follow(member)) != nullptr;
+    };
 
-// Luwu: the `type()` name every member in `having` shares and no member in `lacking` has; nullopt when there is none
-static std::optional<std::string> separatingTypeName(const std::vector<TypeId>& having, const std::vector<TypeId>& lacking)
-{
-    std::optional<std::string> shared = typeNameOf(having.front());
+    if (std::all_of(having.begin(), having.end(), isTable))
+    {
+        std::set<std::string_view> ruledOut;
+        std::string check;
+        for (TypeId member : lacking)
+        {
+            std::optional<std::string_view> name = runtimeTypeName(member);
+            if (!name)
+                return std::nullopt;
+            if (ruledOut.insert(*name).second)
+                check += (check.empty() ? "" : " and ") + ("type(" + value + ") ~= \"") + std::string(*name) + "\"";
+        }
+        return check;
+    }
+
+    std::optional<std::string_view> shared = runtimeTypeName(having.front());
     if (!shared)
         return std::nullopt;
 
     for (TypeId member : having)
     {
-        if (typeNameOf(member) != shared)
+        if (runtimeTypeName(member) != shared)
             return std::nullopt;
     }
     for (TypeId member : lacking)
     {
-        std::optional<std::string> name = typeNameOf(member);
-        if (!name || name == shared)
+        std::optional<std::string_view> name = runtimeTypeName(member);
+        bool passes = name ? name == shared : !isTable(member);
+        if (passes)
             return std::nullopt;
     }
-    return shared;
+    return "type(" + value + ") == \"" + std::string(*shared) + "\"";
 }
 
 // Luwu: the class whose objects `member` is; nullopt when it isn't a class object
@@ -761,8 +756,8 @@ static std::optional<std::string> narrowingCheck(const MissingUnionProperty& e, 
     if (std::optional<std::string> field = allTables ? discriminantField(ut, e.missing) : std::nullopt)
         return discriminantCheck(e.receiver.empty() ? *field : e.receiver + "." + *field, *field, having);
 
-    if (std::optional<std::string> name = separatingTypeName(having, e.missing))
-        return "type(" + value + ") == \"" + *name + "\"";
+    if (std::optional<std::string> check = typeNameCheck(value, having, e.missing))
+        return check;
 
     std::optional<std::string> cls = having.size() == 1 ? classOfObject(having.front()) : std::nullopt;
     if (cls)
@@ -2123,7 +2118,10 @@ struct ErrorConverter
 
     std::string operator()(const PrivateConstructorAccess& e) const
     {
-        return "This class's constructor is private; call a factory function instead of calling the constructor directly";
+        const ExternType* cls = get<ExternType>(follow(e.classTy));
+        const ExternType* root = cls && cls->root ? get<ExternType>(follow(*cls->root)) : nullptr;
+        std::string kind = root && root->name == "tag" ? "tag" : "class";
+        return "This " + kind + "'s constructor is private; call a factory function instead of calling the constructor directly";
     }
 
     std::string operator()(const UninitializableClassField& e) const
@@ -2637,11 +2635,6 @@ bool ExpandingTraitEntry::operator==(const ExpandingTraitEntry& rhs) const
 bool UnlistedNeededTrait::operator==(const UnlistedNeededTrait& rhs) const
 {
     return className == rhs.className && traitName == rhs.traitName && neededBy == rhs.neededBy;
-}
-
-bool LoopVariableMistake::Fix::operator==(const Fix& rhs) const
-{
-    return title == rhs.title && range == rhs.range && replacement == rhs.replacement;
 }
 
 bool LoopVariableMistake::operator==(const LoopVariableMistake& rhs) const

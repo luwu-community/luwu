@@ -1051,9 +1051,9 @@ do
             if internal[name] and f ~= nil then
                 leaked[name] = true
             end
-            -- and environments can't be read or replaced through them either (pcall's frame is one more level)
+            -- and environments can't be read or replaced through them either (xpcall's frame is one more level)
             if internal[name] then
-                assert(not pcall(getfenv, level + 1) and not pcall(setfenv, level + 1, {}))
+                assert(not xpcall(getfenv, tostring, level + 1) and not xpcall(setfenv, tostring, level + 1, {}))
             end
             level += 1
         end
@@ -2845,6 +2845,28 @@ chunk([[
         assert(object:make() == 4 and NeedsNamedTwice.make() == 1)
         assert(OverridesOne.plan() == "static" and object:plan() == "object")
     end
+
+    -- one trait's metamethod for class values and another's for objects share a name, whichever trait is listed first
+    trait MeasuresClass
+        static function __len(Self) return 10 end
+        static function __lt(Self, other) return true end
+    end
+    trait MeasuresObjects
+        function __len(self) return 1 end
+        function __lt(self, other) return false end
+    end
+    trait MeasuresBoth needs MeasuresClass
+        function __len(self) return 2 end
+    end
+    class ClassFirst implements MeasuresClass, MeasuresObjects end
+    class ObjectsFirst implements MeasuresObjects, MeasuresClass end
+    class Needing implements MeasuresBoth end
+
+    for _, measured in { ClassFirst, ObjectsFirst } do
+        assert(#measured == 10 and #measured() == 1)
+        assert(measured < measured and not (measured() < measured()))
+    end
+    assert(#Needing == 10 and #Needing() == 2 and Needing < Needing)
 ]])
 
 return 'OK'

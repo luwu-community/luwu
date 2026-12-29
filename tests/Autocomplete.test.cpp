@@ -1259,6 +1259,31 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_member_placements")
     CHECK(inTrait.entryMap.count("expect"));
 }
 
+// Luwu Tags (rfcs/tags.md): a `with` body is a trait whose name only the parser knows
+TEST_CASE_FIXTURE(ACFixture, "autocomplete_in_and_around_tag_bodies")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    check("tag Meters(value: number) with\n    function double(self): number\n        return self.@1\n    end\nend\nlocal m: @2 = @3\n");
+
+    AutocompleteEntryMap members = autocomplete('1').entryMap;
+    CHECK(members.count("value"));
+
+    AutocompleteEntryMap types = autocomplete('2').entryMap;
+    CHECK(types.count("Meters"));
+    CHECK(!types.count("Meters with"));
+
+    AutocompleteEntryMap values = autocomplete('3').entryMap;
+    CHECK(values.count("Meters"));
+    CHECK(!values.count("Meters with"));
+}
+
 // Luwu Tags (rfcs/tags.md): a tag can be declared in a body like a class
 TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_nested_tags")
 {
@@ -1274,13 +1299,11 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_nested_tags")
     AutocompleteEntryMap member = autocomplete('1').entryMap;
     CHECK(member.count("associated"));
     CHECK(member.count("associated tag"));
-    CHECK(member.count("associated tag class"));
     CHECK(member.count("variant tag"));
 
     AutocompleteEntryMap word = autocomplete('2').entryMap;
-    CHECK_EQ(word.size(), 5);
+    CHECK_EQ(word.size(), 4);
     CHECK(word.count("tag"));
-    CHECK(word.count("tag class"));
 
     // the member below an unfinished trait list is a tag
     check("trait Status\n    enum Markers\n        trait Blocked end\n    end\n    variant enum Waiting needs Status.Markers.@1\n"

@@ -17,6 +17,8 @@
 #include "lbytecode.h"
 #include "lapi.h"
 
+#include "Luau/BytecodeWire.h"
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -98,47 +100,25 @@ void luaV_getimport(lua_State* L, LuaTable* env, TValue* k, StkId res, uint32_t 
         luaV_gettable(L, res, &k[id2], res);
 }
 
+// Luau::read, readVarInt, and readVarInt64 with an assert that valid bytecode never reads past the end of the data
 template<typename T>
 static T read(const char* data, size_t size, size_t& offset)
 {
-    T result;
-    memcpy(&result, data + offset, sizeof(T));
-    offset += sizeof(T);
-
-    return result;
+    LUAU_ASSERT(sizeof(T) <= size - offset);
+    return Luau::read<T>(data, offset);
 }
 
 static unsigned int readVarInt(const char* data, size_t size, size_t& offset)
 {
-    unsigned int result = 0;
-    unsigned int shift = 0;
-
-    uint8_t byte;
-
-    do
-    {
-        byte = read<uint8_t>(data, size, offset);
-        result |= (byte & 127) << shift;
-        shift += 7;
-    } while (byte & 128);
-
+    unsigned int result = Luau::readVarInt(data, offset);
+    LUAU_ASSERT(offset <= size);
     return result;
 }
 
 static uint64_t readVarInt64(const char* data, size_t size, size_t& offset)
 {
-    uint64_t result = 0;
-    unsigned int shift = 0;
-
-    uint8_t byte;
-
-    do
-    {
-        byte = read<uint8_t>(data, size, offset);
-        result |= ((uint64_t)(byte & 127)) << shift;
-        shift += 7;
-    } while (byte & 128);
-
+    uint64_t result = Luau::readVarInt64(data, offset);
+    LUAU_ASSERT(offset <= size);
     return result;
 }
 
@@ -901,14 +881,6 @@ static int loadsafe(
                     }
                 }
 
-                // Luwu Tags (rfcs/tags.md): its field is the first property, when it has one
-                if (shapeFlags & LBC_CLASSSHAPE_TAG)
-                {
-                    TString* field = numProperties > 0 ? lco->offsettomember[0] : NULL;
-                    lco->tagid = luaY_register(L, lco->name, field, lco, /* pinned= */ false);
-                    L->global->tags[lco->tagid].hidden = (shapeFlags & LBC_CLASSSHAPE_HIDDENTAG) != 0;
-                }
-
                 luaR_sealclassshape(L, lco);
                 setclassvalue(L, &p->k[j], lco);
                 break;
@@ -948,10 +920,23 @@ static int loadsafe(
                 // block, the constant is what LOP_DECLARETAG makes new tags like.
                 uint32_t nameid = readVarInt(data, size, offset);
                 uint32_t fieldid = readVarInt(data, size, offset);
+                uint32_t flags = readVarInt(data, size, offset);
                 LUAU_ASSERT(nameid >= 1 && nameid <= strings.count && fieldid <= strings.count);
 
-                TString* field = fieldid ? strings.data[fieldid - 1] : NULL;
-                int id = luaY_register(L, strings.data[nameid - 1], field, NULL, /* pinned= */ false);
+                TString* name = strings.data[nameid - 1];
+                int id;
+                if (flags & LBC_TAG_PLAIN)
+                {
+                    LUAU_ASSERT(flags == LBC_TAG_PLAIN && fieldid == 0);
+                    id = luaY_registerplain(L, name);
+                }
+                else
+                {
+                    id = luaY_register(L, name, fieldid ? strings.data[fieldid - 1] : NULL, /* pinned= */ false);
+                    LuwuTagInfo* info = luaY_info(L->global, id);
+                    info->privatefield = (flags & LBC_TAG_PRIVATEFIELD) != 0;
+                    info->privateconstructor = (flags & LBC_TAG_PRIVATECONSTRUCTOR) != 0;
+                }
                 luaY_settag(L, &p->k[j], id, NULL);
                 break;
             }

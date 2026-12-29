@@ -385,8 +385,9 @@ bool isApproximatelyFalsyType(TypeId ty);
  */
 bool isApproximatelyTruthyType(TypeId ty);
 
-// Unwraps any grouping expressions iteratively.
-AstExpr* unwrapGroup(AstExpr* expr);
+// What `type()` gives for a value of `ty`, or nullopt when the type alone can't tell. A table type can't: a vector, an extern
+// type's value, or an object with those members fits it too.
+std::optional<std::string_view> runtimeTypeName(TypeId ty);
 
 // Returns true if ty is optional, ie if it is a supertype of nil
 bool isOptionalType(TypeId ty, NotNull<BuiltinTypes> builtinTypes);
@@ -563,8 +564,8 @@ TypeId anyMadeByClassType(NotNull<BuiltinTypes> builtinTypes, NotNull<TypeArena>
 bool isLuwuNominalValue(TypeId ty);
 
 /**
- * Luwu Classes (rfcs/classes): the kind of value that calling a class or tag of type `declaration` makes. An error about
- * `Wins` from `tag class Wins(...)` calls its values tags. nullopt for a type that declares nothing.
+ * Luwu Classes (rfcs/classes): the kind of value that calling a class or tag of type `declaration` makes: `Tag` for
+ * `tag Wins(...)`. nullopt for a type that declares nothing.
  */
 std::optional<LuwuNominalKind> luwuNominalKindOfMade(TypeId declaration);
 

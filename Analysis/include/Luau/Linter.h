@@ -28,7 +28,8 @@ struct LintResult
 
 std::vector<LintWarning> lint(
     AstStat* root,
-    const AstNameTable& names,
+    // Luwu: the module's names. UnprovenInteger adds the strings that constant folding makes.
+    AstNameTable& names,
     const ScopePtr& env,
     const Module* module,
     const std::vector<HotComment>& hotcomments,

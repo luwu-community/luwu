@@ -12063,12 +12063,12 @@ TEST_CASE_FIXTURE(ClassesFixture, "reflected_operators_are_typed_without_cascade
 // Luwu Tags (rfcs/tags.md): a tag is a class type, and a tag without a field names its one value
 TEST_CASE_FIXTURE(ClassesFixture, "tags_are_class_types")
 {
-    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+    ScopedFastFlag flags[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
 
     CheckResult result = check(R"(
         tag Continue
-        tag class Wins(count: number) end
-        tag class Meters(value: number)
+        tag Wins(count: number)
+        tag Meters(value: number) with
             function add(self, other: Meters): Meters
                 return Meters(self.value + other.value)
             end
@@ -12087,15 +12087,13 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_are_class_types")
     CHECK_EQ("Meters", toString(requireType("m")));
 }
 
-// Luwu Tags (rfcs/tags.md): calling a tag class with `__wrap` takes `__wrap`'s arguments, and `__wrap` returns the field
-TEST_CASE_FIXTURE(ClassesFixture, "tag_classes_construct_through_wrap")
+// Luwu Tags (rfcs/tags.md): calling a tag with `__wrap` takes `__wrap`'s arguments, and `__wrap` returns the field
+TEST_CASE_FIXTURE(ClassesFixture, "tags_construct_through_wrap")
 {
-    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+    ScopedFastFlag flags[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
 
     CheckResult result = check(R"(
-        tag class Celsius
-            value: number
-
+        tag Celsius(value: number) with
             function __wrap(degrees: number): number
                 return degrees
             end
@@ -12105,9 +12103,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "tag_classes_construct_through_wrap")
         local v: number = c.value
         local bad = Celsius("hot")
 
-        tag class Named
-            value: number
-
+        tag Named(value: number) with
             function __wrap(text: string): string
                 return text
             end
@@ -12118,9 +12114,103 @@ TEST_CASE_FIXTURE(ClassesFixture, "tag_classes_construct_through_wrap")
     LUAU_REQUIRE_ERROR_COUNT(2, result);
     CHECK_EQ("Celsius", toString(requireType("c")));
     // the argument `__wrap` doesn't take
-    CHECK_EQ(result.errors[0].location.begin.line, 11);
+    CHECK_EQ(result.errors[0].location.begin.line, 9);
     // the value `__wrap` returns doesn't fit the field
-    CHECK_EQ(result.errors[1].location.begin.line, 16);
+    CHECK_EQ(result.errors[1].location.begin.line, 12);
+}
+
+// Luwu Tags (rfcs/tags.md): `self` and `Self` in a `with` body are the tag. `__wrap` types the call on the tag.
+TEST_CASE_FIXTURE(ClassesFixture, "tag_bodies_are_typed_as_their_tag")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuTraits, true}, {FFlag::LuwuGenericNominals, true}, {FFlag::DebugLuwuTags, true}};
+
+    CheckResult result = check(R"(
+        trait Length
+            function describe(self): string
+                return "a length"
+            end
+        end
+
+        tag Meters(value: number) implements Length with
+            function describe(self): string
+                return `{self.value} meters, {Length.describe(self)}`
+            end
+            function double(self): Self
+                return Self(self.value * 2)
+            end
+            static function zero(): Meters
+                return Meters(0)
+            end
+        end
+
+        tag Box<T>(value: T) with
+            function get(self): T
+                return self.value
+            end
+        end
+
+        tag Color(rgb: number) with
+            function __wrap(r: number, g: number): number
+                return r * 256 + g
+            end
+        end
+
+        tag Start, Finish with
+            function name(self): string
+                return "race"
+            end
+        end
+
+        local doubled = Meters(4):double()
+        local text: string = Meters.zero():describe()
+        local n: number = Box(5):get()
+        local color = Color(1, 2)
+        local names: string = Start:name() .. Finish:name()
+        local badWrap = Color("red", 1)
+        local badBox: string = Box(5):get()
+        print(doubled, text, n, color, names, badWrap, badBox)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ("Meters", toString(requireType("doubled")));
+    CHECK_EQ("Color", toString(requireType("color")));
+    CHECK_EQ(result.errors[0].location.begin.line, 42);
+    CHECK_EQ(result.errors[1].location.begin.line, 43);
+}
+
+// Luwu Tags (rfcs/tags.md): only the `with` body can use a private field or constructor of a tag
+TEST_CASE_FIXTURE(ClassesFixture, "tag_bodies_have_private_access")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    CheckResult result = check(R"(
+        tag Name(private inner: string) with
+            function get(self): string
+                return self.inner
+            end
+        end
+        tag Token private (value: number) with
+            static function make(): Token
+                return Self(7)
+            end
+        end
+        print(Name("a"):get(), Token.make())
+        print(Name("a").inner)
+        print(Token(1))
+        tag Wrong(value: number) with
+            function __wrap(): string
+                return "no"
+            end
+        end
+        print(Wrong())
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 12);
+    CHECK(toString(result.errors[0]).find("'inner' of tag 'Name'") != std::string::npos);
+    CHECK(get<PrivateConstructorAccess>(result.errors[1]));
+    CHECK_EQ(result.errors[1].location.begin.line, 13);
+    CHECK_EQ(result.errors[2].location.begin.line, 15);
 }
 
 // Luwu Tags (rfcs/tags.md): a singleton tag declared in a function is a const local whose type is the tag
@@ -12237,13 +12327,13 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_failed_check_for_an_unknown_tag_rules_out_
     CHECK_EQ("Top", toString(requireTypeAtPosition({11, 28})));
 }
 
-// Luwu Tags (rfcs/tags.md): what a tag class makes is a tag, and no error or help calls it an object
-TEST_CASE_FIXTURE(BuiltinsFixture, "errors_call_what_a_tag_class_makes_a_tag")
+// Luwu Tags (rfcs/tags.md): no error or help calls a tag an object
+TEST_CASE_FIXTURE(BuiltinsFixture, "errors_call_a_tag_a_tag")
 {
     ScopedFastFlag flags[] = {{FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true}, {FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuTraits, true}};
 
     CheckResult result = check(R"(
-        tag class Wins(count: number)
+        tag Wins(count: number) with
             shared label = "l"
         end
         local wins = Wins(3)
@@ -12264,7 +12354,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "errors_call_what_a_tag_class_makes_a_tag")
     }
 
     CheckResult comparison = check(R"(
-        tag class Wins(count: number) end
+        tag Wins(count: number)
         local wins = Wins(3)
         local never = type(wins) == "object"
     )");
@@ -12393,7 +12483,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_nest_in_class_bodies")
 
     CheckResult result = check(R"(
         class Status
-            tag class Start(date: number) end
+            tag Start(date: number)
             tag InProgress
         end
 
@@ -12411,12 +12501,12 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_nest_in_class_bodies")
 
 TEST_CASE_FIXTURE(ClassesFixture, "tags_are_constant_and_field_less_ones_are_not_callable")
 {
-    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+    ScopedFastFlag flags[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
 
     CheckResult result = check(R"(
         tag Continue
-        tag class Wins(count: number) end
-        tag class Meters(value: number)
+        tag Wins(count: number)
+        tag Meters(value: number) with
             function grow(self)
                 self.value += 1
             end
@@ -12444,7 +12534,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_have_the_tag_type")
 
     CheckResult result = check(R"(
         tag Continue
-        tag class Wins(count: number) end
+        tag Wins(count: number)
         class Cat(public name: string) end
 
         local function describe(value: tag): string
@@ -12469,15 +12559,17 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_have_the_tag_type")
     CHECK_EQ("Wins", toString(requireTypeAtPosition({14, 34})));
     CHECK_EQ("Cat", toString(requireTypeAtPosition({16, 29})));
 
-    const char* before = "tag class Wins(count: number) end\n";
+    const char* before = "tag Wins(count: number)\n";
     checkTypewriting(*this, before, "local value: tag = Wins(4)\nprint(value)", "\nlocal unrelated = 1\nprint(unrelated)\n");
 }
 
-// Luwu Tags (rfcs/tags.md): tags and objects are both made by classes, so a tag class implements traits, and
+// Luwu Tags (rfcs/tags.md): a tag that holds a value implements traits, and
 // `class.isinstance` and `class.of` narrow tags as they do objects
-TEST_CASE_FIXTURE(ClassesFixture, "tags_get_what_classes_give_objects")
+TEST_CASE_FIXTURE(BuiltinsFixture, "tags_get_what_classes_give_objects")
 {
     ScopedFastFlag flags[] = {
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuTags, true},
     };
@@ -12486,7 +12578,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_get_what_classes_give_objects")
         trait Scored
             expect function score(self): number
         end
-        tag class Wins(count: number) implements Scored
+        tag Wins(count: number) implements Scored with
             function score(self): number
                 return self.count
             end
@@ -12511,9 +12603,192 @@ TEST_CASE_FIXTURE(ClassesFixture, "tags_get_what_classes_give_objects")
     CHECK_EQ("Wins", toString(requireTypeAtPosition({18, 29})));
 }
 
-// Luwu Tags (rfcs/tags.md): a bodyless tag is a value of the traits it implements, as an enum's variant or with `implements`
-// Luwu Tags (rfcs/tags.md): a trait's `inherit(tags)` members go to tag classes only. Its `inherit(objects)` members go to
-// the other classes only.
+// Luwu Tags (rfcs/tags.md): a trait can have a member for objects next to one for tags with that name
+TEST_CASE_FIXTURE(ClassesFixture, "trait_members_of_one_name_for_tags_and_objects")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    CheckResult result = check(R"(
+        trait Kinds
+            inherit(tags) function kind(self): number
+                return 1
+            end
+            inherit(objects) function kind(self): string
+                return "object"
+            end
+            inherit(objects) function __len(self): number
+                return 1
+            end
+            inherit(tags) function __unm(self): number
+                return 1
+            end
+            inherit(objects) function __unm(self): string
+                return ""
+            end
+        end
+        class Box(size: number) implements Kinds end
+        tag None implements Kinds
+        tag Meters(value: number) implements Kinds
+        local onObject = Box(1):kind()
+        local onTag = None:kind()
+        local onValueTag = Meters(1):kind()
+        local negatedObject = -Box(1)
+        local negatedTag = -Meters(1)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("onObject")), "string");
+    CHECK_EQ(toString(requireType("onTag")), "number");
+    CHECK_EQ(toString(requireType("onValueTag")), "number");
+    CHECK_EQ(toString(requireType("negatedObject")), "string");
+    CHECK_EQ(toString(requireType("negatedTag")), "number");
+}
+
+// Luwu Tags (rfcs/tags.md): a function for tags in a `with` body is found on the tags and on their constructor
+TEST_CASE_FIXTURE(ClassesFixture, "tag_body_functions_for_tags")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    CheckResult result = check(R"(
+        tag Meters(value: number) with
+            inherit(tags) function f(self): number
+                return self.value
+            end
+            inherit(classes & tags) function g(self): string
+                return ""
+            end
+        end
+        local f = Meters(1):f()
+        local g = Meters(1):g()
+        local h = Meters.g(Meters(1))
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("f")), "number");
+    CHECK_EQ(toString(requireType("g")), "string");
+    CHECK_EQ(toString(requireType("h")), "string");
+}
+
+// Luwu Tags (rfcs/tags.md): `expect inherit(tags)` is only met by tags, and `expect inherit(objects)` by the other classes
+TEST_CASE_FIXTURE(BuiltinsFixture, "tag_names_use_class_value_metamethods")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+        --!strict
+        trait Counted
+            public static function size(Self): number return 3 end
+            public static function __len(Self): number return Self:size() end
+            public static function __iter(Self): () -> number? return function(): number? return nil end end
+            public static function __unm(Self): string return "neg" end
+            public static function __add(Self, other: number): string return "add" end
+            public static function __radd(Self, other: number): string return "radd" end
+            public static function __concat(Self, other: string): string return "cat" end
+            public static function __lt(Self, other: unknown): boolean return true end
+            public inherit(own & tags) function unit(Self): string return "m" end
+        end
+        tag Tally(value: number) implements Counted with
+            public function __unm(self): number return self.value end
+        end
+        tag Stop implements Counted
+
+        const lengths: { number } = { #Tally, #Stop, Tally:size(), Stop:size() }
+        const negated: number = -Tally(1)
+        const texts: { string } = { -Tally, -Stop, Tally + 1, Stop + 1, 1 + Tally, 1 + Stop, Tally .. "", Stop .. "" }
+        const orders: { boolean } = { Tally < Tally, Stop < Stop }
+        const units: { string } = { Tally:unit(), Stop:unit(), Tally.unit(Tally) }
+        for value in Tally do
+            const _: number = value
+        end
+        for value in Stop do
+            const _: number = value
+        end
+    )"));
+
+    // `Self` in the body of one tag is the tag
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+        --!strict
+        trait Sized
+            public static function size(Self): number return 1 end
+        end
+        tag Tally(count: number) implements Sized with
+            public static function size(Self): number return Self(2).count end
+            public static function __add(Self, other: number) return Self(other) end
+        end
+        tag Stop with
+            public function name(self): string return "stop" end
+            public static function describe(Self): string return Self:name() end
+        end
+        const count: number = (Tally + 5).count + Tally:size()
+        const text: string = Stop:describe()
+    )"));
+
+    // a value of the tag doesn't use the ones that take `Self`
+    CheckResult result = check(R"(
+        --!strict
+        tag Tally(value: number) with
+            public static function __len(Self): number return 1 end
+            public inherit(own & tags) function unit(Self): string return "m" end
+        end
+        tag Plain
+        const a = #Tally(1)
+        const b = Tally(1):unit()
+        const c = #Plain
+    )");
+
+    std::set<unsigned> lines;
+    for (const TypeError& error : result.errors)
+        lines.insert(error.location.begin.line);
+    CHECK(lines == std::set<unsigned>{7, 8, 9});
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "trait_expectations_of_tags_or_objects")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    CheckResult result = check(R"(
+        trait T
+            expect inherit(tags) function ofTags(self): number
+            expect inherit(objects) function ofObjects(self): string
+        end
+        tag Meters(value: number) implements T with
+            inherit(tags) function ofTags(self): number
+                return 1
+            end
+        end
+        class Box implements T
+            inherit(objects) function ofObjects(self): string
+                return ""
+            end
+        end
+        tag None implements T
+        class Empty implements T end
+        tag Wrong(value: number) implements T with
+            inherit(tags) function ofTags(self): string
+                return ""
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    const std::string onTag = toString(result.errors[0]);
+    CHECK(onTag.find("None") != std::string::npos);
+    CHECK(onTag.find("ofTags") != std::string::npos);
+    CHECK(onTag.find("ofObjects") == std::string::npos);
+    const std::string onClass = toString(result.errors[1]);
+    CHECK(onClass.find("Empty") != std::string::npos);
+    CHECK(onClass.find("ofObjects") != std::string::npos);
+    CHECK(onClass.find("ofTags") == std::string::npos);
+    CHECK_EQ(result.errors[2].location.begin.line, 18);
+}
+
+// Luwu Tags (rfcs/tags.md): a trait's `inherit(tags)` members go to tags only. Its `inherit(objects)` members go to classes
+// only.
 TEST_CASE_FIXTURE(ClassesFixture, "trait_members_for_tags_or_objects")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
@@ -12536,7 +12811,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_members_for_tags_or_objects")
                 return other
             end
         end
-        tag class Meters(value: number) implements Signs end
+        tag Meters(value: number) implements Signs
         class Box(size: number) implements Signs end
         local negated = -Meters(1)
         local length = #Box(1)
@@ -12562,6 +12837,32 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_members_for_tags_or_objects")
     for (const TypeError& error : result.errors)
         lines.insert(int(error.location.begin.line));
     CHECK_EQ(lines, std::set<int>{26, 27, 28, 29});
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "tags_in_functions_implement_traits")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    CheckResult result = check(R"(
+        trait Named
+            function hi(self): string return "hi" end
+        end
+        trait Needy
+            expect function need(self): number
+        end
+        const function step(n: number)
+            tag Held(value: number) implements Named
+            const fine: string = Held(n):hi()
+            const wrong: number = Held(n):hi()
+            const named: Named = Held(n)
+            tag Bad implements Needy
+            return fine, wrong, named, Bad
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 10);
+    CHECK_EQ(result.errors[1].location.begin.line, 12);
 }
 
 TEST_CASE_FIXTURE(ClassesFixture, "bodyless_tags_implement_traits")
@@ -12701,11 +13002,15 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "some_and_ok_are_tags")
         local err: tag = Err("no")
         local option: Option<number> = Some(3)
         local throughAlias: tag? = if option ~= none then option else nil
+        local maker: tag = Some
+        local value: number = Some.get(Some(1))
+        local notAClass: class = Ok
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
     CHECK(get<TypeMismatch>(result.errors[0]));
     CHECK_EQ(result.errors[0].location.begin.line, 3);
+    CHECK_EQ(result.errors[1].location.begin.line, 8);
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "some_or_none_prints_as_option")
@@ -12811,6 +13116,99 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "an_option_argument_or_property_is_required")
     CHECK(get<CountMismatch>(result.errors[0]));
     CHECK_EQ(result.errors[0].location.begin.line, 5);
     CHECK_EQ(result.errors[1].location.begin.line, 9);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a trait's functions use its private members on any value implementing it
+TEST_CASE_FIXTURE(ClassesFixture, "trait_code_reads_the_traits_private_members_on_other_classes")
+{
+    ScopedFastFlag sff{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Ranked
+            private function rank(self): number
+                return 1
+            end
+            public function outranks_custom(self, other: Custom): boolean
+                return self:rank() > other:rank()
+            end
+            public function secret_of(self, other: Custom): number
+                return other.secret
+            end
+        end
+        class Custom(public level: number, private secret: number) implements Ranked
+        end
+        class Deadline(public level: number) implements Ranked
+            public function steal(self, other: Custom): number
+                return other:rank()
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+
+    const PrivatePropertyAccess* field = get<PrivatePropertyAccess>(result.errors[0]);
+    REQUIRE(field);
+    CHECK(field->key == "secret");
+    CHECK(result.errors[0].location.begin.line == 9);
+
+    const PrivatePropertyAccess* function = get<PrivatePropertyAccess>(result.errors[1]);
+    REQUIRE(function);
+    CHECK(function->key == "rank");
+    CHECK(result.errors[1].location.begin.line == 16);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a trait's methods may be the only code that constructs a class
+TEST_CASE_FIXTURE(ClassesFixture, "trait_method_calls_a_private_constructor")
+{
+    ScopedFastFlag sff{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Connection
+            public function connect(self, host: string): Connection
+                return Open(host)
+            end
+        end
+        class Closed implements Connection
+            public function sneak(self): Connection
+                return Open("sneaky")
+            end
+        end
+        class Open private (public host: string) implements Connection
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<PrivateConstructorAccess>(result.errors[0]));
+    CHECK(result.errors[0].location.begin.line == 8);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): an enum's methods may be the only code that constructs a variant
+TEST_CASE_FIXTURE(ClassesFixture, "enum_method_calls_a_variants_private_constructor")
+{
+    ScopedFastFlag sffs[]{
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    CheckResult result = check(R"(
+        enum Connection
+            variant class Closed()
+            end
+            variant class Open private (public const host: string)
+            end
+            variant class Lost private (public const host: string)
+            end
+            function connect(self, host: string): Connection
+                return Connection.Open(host)
+            end
+        end
+        local opened = Connection.Open("outside")
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK(get<UninstantiableClass>(result.errors[0]));
+    CHECK(result.errors[0].location.begin.line == 6);
+    CHECK(get<PrivateConstructorAccess>(result.errors[1]));
 }
 
 TEST_SUITE_END();

@@ -13,9 +13,7 @@ enum Status
 
     variant tag Working
     variant tag Done, Cancelled
-    variant tag class Failed
-        reason: string
-    end
+    variant tag Failed(reason: string)
     variant class Paused(since: number) end
     associated tag Unrelated
 
@@ -68,7 +66,8 @@ assert(tostring(Status.Working) == "Status.Working" and tostring(Status.Unrelate
 assert(Status.Working(21) == 42)
 const meow = Status.Working.meow
 assert(meow(Status.Working) == "Working meows")
-raises(function() meow(Status.Done) end, "meow")
+-- every variant runs the function written in the enum
+assert(meow(Status.Done) == "Done meows")
 raises(function() meow(5) end, "meow")
 raises(function() Status.meow(Status.Unrelated) end, "Status")
 raises(function() return Status.Working.nothing end, "Tag 'Working' has no field 'nothing'")
@@ -217,7 +216,7 @@ trait Job
     private variant tag Hidden implements Job.Ready
     public variant tag Todo, Backlog implements Job.Ready
     public variant tag Done implements Job.Markers.Complete
-    public variant tag class Waiting(public whom: string) implements Job.Markers.Blocked end
+    public variant tag Waiting(public whom: string) implements Job.Markers.Blocked
 
     public function is_ready(self): boolean
         return class.implements(self, Job.Ready)
@@ -246,7 +245,7 @@ trait Ticket
     variant tag Fresh, Stale implements Marks.Ready
     variant enum Waiting needs Marks.Closed
         associated tag Boss, Peer
-        variant tag class On(who: Boss | Peer) end
+        variant tag On(who: Boss | Peer)
     end
     function boss(self): Ticket
         return Waiting.On(Waiting.Boss)
@@ -292,7 +291,6 @@ trait Labeled
 end
 tag Plain implements Labeled
 ]], "label")
-fails_to_load("trait T end\nlocal function f()\n    tag Local implements T\nend", "Move tag 'Local' to the top level")
 fails_to_load("trait T(x: number) end\ntag A implements T(1)", "Tags can't pass trait arguments")
 fails_to_load("enum E\n    tag A\nend\ntag B implements E", "only the variants declared in its body can")
 
@@ -348,19 +346,373 @@ raises(function()
 end, "attempt to get length")
 
 trait Measured
-    -- `inherit(classes)` gives `#` to the tag class's value
+    -- `inherit(classes)` gives `#` to a class's value
     inherit(classes) function __len(Self)
         return 7
     end
-    -- `shared` gives `-` to the tag class's tags
+    -- `shared` gives `-` to tags
     shared function __unm(self)
         return self
     end
 end
 
-tag class Meters(value: number) implements Measured end
+tag Meters(value: number) implements Measured
+class Measuring implements Measured end
 
-assert(#Meters == 7)
+assert(#Measuring == 7)
 assert(-Meters(3) == Meters(3))
+
+-- A tag runs the functions written in its traits, and the trait that needs the others has the last word
+do
+    const members = loadstring([[
+trait Base
+    public shared limit = 1 + 2
+    public static label = "lbl"
+    public function hi(self) return "base " .. class.name(self) end
+    public function get_limit(self) return self.limit end
+    private function secret(self) return "secret" end
+    public function reveal(self) return self:secret() end
+    public static function make(Self) return Self.label end
+    public function __len(self) return 42 end
+    private function __tostring(self) return "hidden text" end
+end
+trait Over needs Base
+    function hi(self) return "over " .. Base.hi(self) end
+end
+tag A implements Over
+tag Wrap(value: number) implements Over
+tag Plain
+return A, Wrap, Plain, Base, Over]])
+    const A, Wrap, Plain, Base, Over = members()
+    const wrapped = Wrap(3)
+
+    assert(A:hi() == "over base A" and wrapped:hi() == "over base Wrap" and Base.hi(A) == "base A")
+    assert(A.hi == wrapped.hi)
+    raises(function() Base.hi(Plain) end, "'Base.hi' expects an object implementing 'Base'")
+    raises(function() A.hi(Plain) end, "hi")
+    assert(A:reveal() == "secret" and #A == 42)
+    raises(function() return A.secret end, "'secret' is a private member of 'A', it cannot be accessed outside A's tag scope")
+    raises(function() return Base.secret(A) end, "'secret' is a private member of 'Base', it cannot be accessed outside Base's trait scope")
+    assert(tostring(A) == "A" and tostring(wrapped) == "Wrap(3)")
+
+    -- a constructor stands for the class value
+    assert(Wrap.label == "lbl" and Wrap:make() == "lbl" and Base.make(Wrap) == "lbl")
+    -- a tag that holds nothing stands for its class value too
+    assert(A.label == "lbl" and A:make() == "lbl" and Base.make(A) == "lbl")
+    raises(function() return wrapped.label end, "Tag 'Wrap' has no field 'label'")
+
+    assert(class.implements(A, Over) and class.implements(A, Base) and class.implements(wrapped, Base))
+    assert(not class.implements(Wrap, Base) and not class.implements(Plain, Base))
+
+    -- a tag keeps the value a trait's field had when the tag was declared
+    Base.limit = 100
+    assert(A.limit == 3 and A:get_limit() == 3)
+end
+
+-- A call that passes the wrong tag as `self` or `Self` names the tag
+do
+    const members = loadstring([[
+trait Base
+    public function hi(self) return "hi" end
+    public static function make(Self) return "made" end
+end
+trait Over needs Base
+    function hi(self) return "over" end
+end
+class C implements Base end
+tag Wrap(value: number) implements Over
+tag Plain implements Base
+tag Other
+return Wrap, Plain, Other, C, Base]])
+    const Wrap, Plain, Other, C, Base = members()
+
+    -- `Wrap` itself has no value to pass as `self`, and the message shows how to make one
+    raises(function() Wrap.hi(Wrap) end, "tag 'Wrap' itself")
+    raises(function() Wrap:hi() end, "'Wrap(...)'")
+    raises(function() Base.hi(Wrap) end, "tag 'Wrap' itself")
+
+    raises(function() Plain.hi(Other) end, "tag 'Other'")
+    raises(function() C.hi(Plain) end, "tag 'Plain'")
+    raises(function() Base.hi(Other) end, "tag 'Other'")
+
+    -- a class method takes the tag, and the message for a value says to call the method on the tag
+    raises(function() Wrap.make(Wrap(1)) end, "'Wrap:make()'")
+    raises(function() Wrap.make(Other) end, "tag 'Other'")
+end
+
+trait Titled
+    shared title: string? = nil
+end
+
+-- Two tags that share a table of traits read the value their trait's field has, and never one that belongs to the other
+do
+    -- each run declares the enum's tags again with the value it gets
+    const run = loadstring([[
+const given = ...
+enum Shape
+    tag Square
+    tag Circle
+    shared label = given
+    function get_label(self) return self.label end
+end
+return Shape]])
+    const without_label = run()
+    assert(without_label.Square.label == nil and without_label.Circle.label == nil)
+
+    const labelled = run("round")
+    assert(labelled.Square.label == "round" and labelled.Circle:get_label() == "round")
+
+    -- a field that is nil when two tags are declared stays nil for both after the trait gets a value
+    const function declare()
+        tag Page implements Titled
+        return Page
+    end
+    const first, second = declare(), declare()
+    Titled.title = "new"
+    const third = declare()
+    assert(first.title == nil and second.title == nil and third.title == "new")
+    Titled.title = "newer"
+    assert(third.title == "new" and declare().title == "newer")
+end
+
+-- A trait's metamethods work on the values of a tag that implements it
+do
+    const added = loadstring([[
+trait Adds function __add(self, other) return "added" end end
+tag Sum implements Adds
+tag Held(value: number) implements Adds
+return Sum + 1, Held(2) + 1]])
+    const plain, held = added()
+    assert(plain == "added" and held == "added")
+end
+
+-- A trait can expect the field that a tag declares in its parentheses
+do
+    const expecting = loadstring([[
+trait Valued expect const value: number function double(self) return self.value * 2 end end
+tag Number(value: number) implements Valued
+return Number(4):double()]])
+    assert(expecting() == 8)
+    raises(
+        loadstring("trait M shared value = 3 end tag T(value: number) implements M"),
+        "'value' must be shared for 'T' to implement 'M'"
+    )
+    raises(loadstring("trait M expect function need(self): number end tag T implements M"), "missing function 'need'")
+end
+
+-- A tag in a function or block implements traits like one at the top level
+trait Counted
+    shared start = 1 + 1
+    function named(self) return class.name(self) end
+    function get_start(self) return self.start end
+end
+trait Louder needs Counted
+    function named(self) return Counted.named(self) .. "!" end
+end
+do
+    const function make(value: number)
+        tag Local implements Counted
+        tag Held(value: number) implements Louder
+        return Local, Held(value), Held
+    end
+
+    const local_tag, held, Held = make(7)
+    const other_tag, other_held = make(8)
+    assert(local_tag:named() == "Local" and held:named() == "Held!" and held.value == 7 and other_held:named() == "Held!")
+    assert(local_tag ~= other_tag and local_tag:get_start() == 2)
+    assert(class.implements(held, Counted) and class.implements(local_tag, Counted) and not class.implements(local_tag, Louder))
+    raises(function() Louder.named(local_tag) end, "Louder")
+    assert(Held(1):get_start() == 2)
+
+    do
+        tag First, Second implements Counted
+        assert(First:named() == "First" and Second:named() == "Second")
+    end
+
+    -- each new tag records the value the field has when it's declared
+    Counted.start = 50
+    const changed_tag = make(9)
+    assert(changed_tag:get_start() == 50 and local_tag:get_start() == 2)
+    Counted.start = 2
+end
+
+-- A tag in a function runs the hooks of its traits each time it's declared
+do
+    const hooked = loadstring([[
+local given = 0
+trait Hooked final function __implemented(declared) given += 1 end end
+for i = 1, 5 do
+    tag Local implements Hooked
+end
+return given]])
+    assert(hooked() == 5)
+end
+
+-- The trait can come from a parameter
+do
+    const function with_trait(trait: any)
+        tag Local implements trait
+        return Local
+    end
+    assert(with_trait(Counted):named() == "Local" and with_trait(Louder):named() == "Local!")
+    raises(function() with_trait(5) end, "Local")
+end
+
+-- A trait's `__implemented` hook is given the tag, once
+do
+    const hooked = loadstring([[
+const given = {}
+trait First final function __implemented(declared) table.insert(given, declared) end end
+trait Second needs First final function __implemented(declared) table.insert(given, declared) end end
+tag X, Y implements Second
+return given, X, Y]])
+    const given, X, Y = hooked()
+    assert(#given == 4 and given[1] == X and given[2] == X and given[3] == Y and given[4] == Y)
+end
+
+-- A trait can have one member for objects and another for tags with the same name, next to a static one
+trait Kinds
+    inherit(tags) function kind(self) return "tag" end
+    inherit(objects) function kind(self) return "object" end
+    static function kind() return "value" end
+    inherit(objects) function __len(self) return 1 end
+    inherit(tags) function __len(self) return 2 end
+    inherit(tags) function only_tags(self) return true end
+end
+
+class KindClass implements Kinds end
+tag KindTag implements Kinds
+tag KindValueTag(value: number) implements Kinds
+
+do
+    assert(KindClass():kind() == "object" and KindTag:kind() == "tag" and KindValueTag(1):kind() == "tag")
+    assert(KindClass.kind() == "value" and KindValueTag.kind() == "value" and Kinds.kind() == "value")
+    assert(#KindClass() == 1 and #KindTag == 2 and #KindValueTag(1) == 2)
+    assert(KindTag:only_tags() and KindValueTag(1):only_tags())
+    raises(function()
+        const object: any = KindClass()
+        object:only_tags()
+    end, "only_tags")
+
+    const function kind_of(value: any)
+        return value:kind()
+    end
+    for _ = 1, 3 do
+        assert(kind_of(KindClass()) == "object" and kind_of(KindTag) == "tag" and kind_of(KindValueTag(1)) == "tag")
+    end
+end
+
+-- A trait needing it overrides the one for tags without touching the one for objects
+trait LouderKinds needs Kinds
+    inherit(tags) function kind(self) return "louder tag" end
+end
+
+class LouderClass implements LouderKinds end
+tag LouderTag implements LouderKinds
+tag LouderValueTag(value: number) implements LouderKinds
+
+assert(LouderClass():kind() == "object")
+assert(LouderTag:kind() == "louder tag" and LouderValueTag(1):kind() == "louder tag")
+
+-- A member expected of tags is only expected of tags, and one expected of objects only of objects
+trait KindExpected
+    expect inherit(tags) function of_tags(self): number
+    expect inherit(objects) function of_objects(self): string
+end
+
+tag ExpectedTag(value: number) implements KindExpected with
+    inherit(tags) function of_tags(self): number return self.value end
+end
+class ExpectedClass implements KindExpected
+    inherit(objects) function of_objects(self): string return "object" end
+end
+
+assert(ExpectedTag(4):of_tags() == 4 and ExpectedClass():of_objects() == "object")
+raises(loadstring([[
+trait T expect inherit(tags) function of_tags(self): number end
+tag Missing implements T]]), "of_tags", "Missing", "T")
+raises(loadstring([[
+trait T expect inherit(objects) function of_objects(self): number end
+class Missing implements T end]]), "of_objects", "Missing", "T")
+
+-- A field of each object keeps a tag from implementing the trait, also next to a function for tags with its name
+raises(loadstring([[
+trait T
+    inherit(objects) const x = 5
+    inherit(tags) function x(self) return "tag" end
+end
+class Fine implements T end
+assert(Fine().x == 5)
+tag Refused implements T]]), "Refused", "T", "field")
+
+-- A static metamethod next to the one of instances leaves tags theirs
+trait Ordered
+    static function __lt(Self, other) return true end
+    function __lt(self, other) return false end
+end
+tag Rank(value: number) implements Ordered
+class Ranked implements Ordered end
+assert(Ranked < Ranked and not (Rank(1) < Rank(2)))
+
+--- An enum's functions use its private members on every variant. The variants here are tags and a class.
+enum Priority
+    public variant tag Low
+    public variant tag High
+    public variant class Custom(public const level: number)
+    end
+
+    private function rank(self): number
+        return if self == Priority.High then 10 elseif self == Priority.Low then 1 else self.level
+    end
+    private function __tostring(self): string
+        return `rank {self:rank()}`
+    end
+    public function outranks(self, other: Priority): boolean
+        const mine, theirs = self:rank(), other:rank()
+        return mine > theirs
+    end
+    public function text_of(self, other: Priority): string
+        return tostring(other)
+    end
+end
+
+--- Its functions are the only code that can make an open connection
+enum Connection
+    variant tag Closed
+    variant class Failed(public const reason: string)
+    end
+    variant class Open private (public const host: string)
+    end
+
+    function connect(self, host: string): Connection
+        return Connection.Open(host)
+    end
+end
+
+do
+    const custom = Priority.Custom(5)
+    for _ = 1, 3 do
+        assert(Priority.High:outranks(Priority.Low) and Priority.High:outranks(custom))
+        assert(custom:outranks(Priority.Low) and not custom:outranks(Priority.High))
+        assert(custom:text_of(Priority.High) == "rank 10" and Priority.High:text_of(custom) == "rank 5")
+
+        assert(Connection.Closed:connect("a.com").host == "a.com")
+        assert(Connection.Failed("timeout"):connect("b.com").host == "b.com")
+    end
+
+    raises(function()
+        const rank = Priority.High:rank()
+        print(rank)
+    end, "'rank' is a private member")
+    raises(function()
+        const rank = custom:rank()
+        print(rank)
+    end, "'rank' is a private member")
+    assert(not string.find(tostring(Priority.High), "rank", 1, true))
+    raises(function()
+        const forged = Connection.Open("c.com")
+        print(forged)
+    end, "the constructor of 'Open' is private")
+end
 
 return "OK"

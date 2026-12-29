@@ -1069,7 +1069,6 @@ struct BytecodeGraphParser
             }
 
             case LOP_MAKETAG:
-            case LOP_NEWTAG:
                 addVmRegInput(node, LUAU_INSN_B(insn));
                 addVmRegInput(node, LUAU_INSN_C(insn));
                 addProducer(LUAU_INSN_A(insn), nodeOp);

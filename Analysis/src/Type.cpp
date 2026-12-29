@@ -1086,6 +1086,16 @@ bool ExternType::Member::isField() const
     return kind == Kind::Field;
 }
 
+bool ExternType::Member::isObjectField() const
+{
+    return isField() && placement.isObjectsOnly() && !hasModifiers(Scoped);
+}
+
+bool ExternType::Member::isReadOnTagConstructors() const
+{
+    return isReadOnClassValues() || (takesClass && isPlacedOn(PlacementWord::Tags));
+}
+
 bool ExternType::Member::isReadOnClassValues() const
 {
     bool onlyOperator = kind == Kind::Metamethod && takesSelf;
@@ -1125,6 +1135,11 @@ ExternType::Member::ExpectedOf ExternType::Member::expectedOf() const
     return byTrait ? ExpectedOf::OwnOfTrait : ExpectedOf::OwnOfClassOrTrait;
 }
 
+bool ExternType::Member::isExpectedOf(PlacementWord instances) const
+{
+    return isObjectField() || !placement.forClassOf(instances).empty();
+}
+
 const ExternType::Member* ExternType::TraitInfo::find(const Name& name, Placement readers) const
 {
     for (const Member& member : members)
@@ -1133,6 +1148,13 @@ const ExternType::Member* ExternType::TraitInfo::find(const Name& name, Placemen
             return &member;
     }
     return nullptr;
+}
+
+bool ExternType::TraitInfo::isOnObjectType(const Member& member) const
+{
+    if (member.hasModifiers(Member::Scoped) || !member.placement.isOnInstances())
+        return false;
+    return member.isPlacedOn(PlacementWord::Objects) || !find(member.name, PlacementWord::Objects);
 }
 
 const ExternType::Member* ExternType::TraitInfo::findScoped(const Name& name) const
