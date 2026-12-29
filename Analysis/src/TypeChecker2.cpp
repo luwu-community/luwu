@@ -3959,6 +3959,24 @@ static AstType* parameterAnnotation(
     return fn->args.data[argIndex]->annotation;
 }
 
+// Luwu: whether `ty` is a union with an error type or `any` in it. Refining an `any` gives such a union, like the type of
+// `(x :: any) or f` or of `x` after `type(x) == "string"`. Upstream reports every call of that union as a call of something
+// that isn't a function. Those reports are noise: the user chose the `any`, and the checker has already reported the mistake
+// behind a real error type.
+static bool hasErrorSuppressingMember(TypeId ty)
+{
+    const UnionType* ut = get<UnionType>(follow(ty));
+    if (!ut)
+        return false;
+
+    for (TypeId member : ut)
+    {
+        if (get<ErrorType>(member) || get<AnyType>(member))
+            return true;
+    }
+    return false;
+}
+
 void TypeChecker2::appendArgumentTypes(TypePack& args, AstExprCall* call)
 {
     for (size_t i = 0; i < call->args.size; ++i)
@@ -4305,7 +4323,12 @@ void TypeChecker2::visitCall(AstExprCall* call)
             }
             else if (const auto errorVec = get_if<ErrorVec>(&reasons))
             {
-                reportErrors(*errorVec);
+                for (const TypeError& error : *errorVec)
+                {
+                    const CannotCallNonFunction* uncallable = get<CannotCallNonFunction>(error);
+                    if (!uncallable || !hasErrorSuppressingMember(uncallable->ty))
+                        reportError(error);
+                }
             }
             else
                 LUAU_ASSERT(!"Unreachable");

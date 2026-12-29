@@ -11420,6 +11420,168 @@ end
     CHECK(code.find("CHECKSELFCLASS") == std::string::npos);
 }
 
+// `Cat():meow()` inlines like a call on a local that holds `Cat()`
+TEST_CASE("ClassConstructionInPlaceInlinesMethods")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+
+    BytecodeBuilder bcb;
+    bcb.setDumpFlags(BytecodeBuilder::Dump_Code);
+
+    CompileOptions options;
+    options.optimizationLevel = 2;
+
+    compileOrThrow(
+        bcb,
+        R"(
+trait Greets
+    function hello(self): string
+        return "hello"
+    end
+end
+
+class Cat(public name: string) implements Greets
+    public function meow(self, volume: number?): string?
+        return if volume then self.name else nil
+    end
+    private function secret(self): string
+        return self.name
+    end
+end
+
+function statement(name)
+    const heard = Cat(name):meow(1)
+    return heard
+end
+
+function argument(name, show)
+    show((Cat(name)):meow(1))
+end
+
+function missingArgument(name)
+    const heard = Cat(name):meow()
+    return heard
+end
+
+function private(name)
+    return Cat(name):secret()
+end
+
+function traitOnLocal(name)
+    const cat = Cat(name)
+    return cat:hello()
+end
+
+function traitInPlace(name)
+    return Cat(name):hello()
+end
+)",
+        options
+    );
+
+    std::string all = bcb.dumpEverything();
+    auto dumpOf = [&](const char* name)
+    {
+        size_t start = all.find(std::string("(") + name + ")");
+        REQUIRE_MESSAGE(start != std::string::npos, all);
+        return all.substr(start, all.find("\nFunction", start) - start);
+    };
+
+    for (const char* name : {"statement", "argument", "missingArgument"})
+    {
+        std::string code = dumpOf(name);
+        INFO(code);
+        CHECK(code.find("NAMECALL") == std::string::npos);
+        CHECK(code.find("CHECKSELFCLASS") == std::string::npos);
+    }
+
+    // the runtime refuses the call, as it does on a local
+    CHECK(dumpOf("private").find("NAMECALL") != std::string::npos);
+
+    for (const char* name : {"traitOnLocal", "traitInPlace"})
+    {
+        std::string code = dumpOf(name);
+        INFO(code);
+        CHECK(code.find("NAMECALL") == std::string::npos);
+        CHECK(code.find("CHECKSELFCLASS") == std::string::npos);
+    }
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a call is inlined when the compiler can tell which member the class gets
+TEST_CASE("TraitMethodsInlineOnProvenReceivers")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+
+    BytecodeBuilder bcb;
+    bcb.setDumpFlags(BytecodeBuilder::Dump_Code);
+
+    CompileOptions options;
+    options.optimizationLevel = 2;
+
+    compileOrThrow(
+        bcb,
+        R"(
+const Imported = require("./imported")
+
+trait Animal
+    function legs(self) return 4 end
+    function sound(self) return "..." end
+    function speak(self) return self:sound() end
+    expect function color?(self): string
+    scoped function weight(self) return 1 end
+end
+trait Winged needs Animal
+    function legs(self) return 2 end
+end
+trait Vault
+    private function unlock(self) return 7 end
+    public function open(self) return self:unlock() end
+end
+
+class Cat implements Animal
+    function sound(self) return "meow" end
+end
+class Crow implements Winged
+end
+class Bank implements Vault
+end
+class Guest implements Animal, Imported
+end
+
+function provided() const cat = Cat() return cat:legs() end
+function throughNeeds() const crow = Crow() return crow:speak() end
+function overridden() const crow = Crow() return crow:legs() end
+function nestedCall() const cat = Cat() return cat:speak() end
+
+function optional() const cat = Cat() return cat:color() end
+function scoped() const cat = Cat() return cat:weight() end
+function qualified() const cat = Cat() return cat:[Animal]:weight() end
+function private() const bank = Bank() return bank:unlock() end
+function imported() const guest = Guest() return guest:legs() end
+)",
+        options
+    );
+
+    std::string all = bcb.dumpEverything();
+    auto calls = [&](const char* name)
+    {
+        size_t start = all.find(std::string("(") + name + ")");
+        REQUIRE_MESSAGE(start != std::string::npos, all);
+        std::string code = all.substr(start, all.find("\nFunction", start) - start);
+        INFO(code);
+        CHECK(code.find("RETURN") != std::string::npos);
+        return code.find("CALL ") != std::string::npos;
+    };
+
+    for (const char* name : {"provided", "throughNeeds", "overridden", "nestedCall"})
+        CHECK_MESSAGE(!calls(name), name);
+
+    for (const char* name : {"optional", "scoped", "qualified", "private", "imported"})
+        CHECK_MESSAGE(calls(name), name);
+}
+
 TEST_CASE("ClassReceiverTrustTiersDecideSelfCheck")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
