@@ -2350,7 +2350,7 @@ AstName getIdentifier(AstExpr*);
 AstExpr* unwrapGroup(AstExpr* expr);
 
 // `expr` as written, for a message to quote: a variable (`x`) or members read from one by name (`t.value`, `obj:method`).
-// Nullopt for any other expression.
+// Nullopt for any other expression, and for one whose last name is still to be written (`t.`).
 std::optional<std::string> spellMemberChain(const AstExpr* expr);
 Location getLocation(const AstTypeList& typeList);
 
