@@ -1603,7 +1603,7 @@ AstName getIdentifier(AstExpr* node)
     return AstName();
 }
 
-// allow(copied-code): this is the shared version, and the branches with a copy delete theirs when they merge it
+// allow(copied-code): this is the shared version. A branch with a copy deletes the copy when it merges this one.
 AstExpr* unwrapGroup(AstExpr* expr)
 {
     while (AstExprGroup* group = expr->as<AstExprGroup>())
