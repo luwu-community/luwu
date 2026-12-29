@@ -4060,6 +4060,12 @@ reentry:
                 {
                     VM_NEXT();
                 }
+                // Luwu Classes (rfcs/classes): the owner of a trait's class method is the constant that each run's trait is
+                // copied from
+                else if (classmethod && ttisclass(self) && classvalue(self)->declaration == classdef)
+                {
+                    VM_NEXT();
+                }
                 // Luwu Tags (rfcs/tags.md): a constructor stands for its tag's hidden class
                 else if (classmethod && ttistagconstructor(self) && tagid(self) == classdef->tagid)
                 {

@@ -286,13 +286,21 @@ static AstExprFunction* tagWrapFunction(AstStatClass* decl)
 // member only gets the class once the class is built, which is after the classes nested in it are.
 static const AstStatClass* enclosingClassNamed(AstExpr* expr, const AstStatClass* decl)
 {
-    if (!expr->is<AstExprIndexName>())
+    AstExprIndexName* member = expr->as<AstExprIndexName>();
+    if (!member)
         return nullptr;
 
     std::optional<std::string> path = dottedGlobalName(expr);
-    for (const AstStatClass* outer = decl->outerClass; path && outer; outer = outer->outerClass)
+    for (const AstStatClass* outer = decl->outerClass; outer; outer = outer->outerClass)
     {
-        if (*path == outer->name->name.value)
+        if (path && *path == outer->name->name.value)
+            return outer;
+
+        // Luwu Classes (rfcs/classes): in a block, the path starts at the local of the outermost class
+        AstExprLocal* root = member->expr->as<AstExprLocal>();
+        const AstStatClass* around = outer->outerClass;
+        bool namesOuter = around && member->index == outer->memberName();
+        if (namesOuter && (root ? root->local == around->name : enclosingClassNamed(member->expr, outer) == around))
             return outer;
     }
 
@@ -2760,7 +2768,8 @@ struct Compiler
     uint8_t selfClassOperand(AstExprFunction* func)
     {
         AstStatClass* cls = lexicalClassOf(func);
-        if (!cls || !cls->isNewEachRun)
+        // each class that implements a trait has copies of its functions with protos of their own
+        if (!cls || !cls->isNewEachRun || cls->isTrait)
             return LBC_SELFCLASS_OWNER;
 
         uint8_t reg = allocReg(func, 1u);
@@ -7199,8 +7208,8 @@ struct Compiler
         return local ? classHeldBy(local->local) : nullptr;
     }
 
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): the public class, trait, or enum that `Outer.Inner` names,
-    // or null. Only a const one counts because a field can be assigned another class.
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the class, trait, or enum that `Outer.Inner` names, or
+    // null when there's none or the code there can't access it. Only a const one counts because a field can be assigned another class.
     AstStatClass* nestedDeclarationAt(AstExprIndexName* path)
     {
         if (nestedClassMembers.empty() || path->qualifiedTrait)
@@ -7212,7 +7221,8 @@ struct Compiler
         {
             const NestedClassMember& member = (*members)[i];
             const AstClassNestedDeclaration& written = *member.declaration;
-            bool readable = written.isConst && written.visibility == AstClassMemberVisibility::Public && !written.scopedLocation &&
+            bool accessible = written.visibility == AstClassMemberVisibility::Public || outer->location.encloses(path->location);
+            bool readable = written.isConst && accessible && !written.scopedLocation &&
                             written.placement.isPlacedOn(PlacementWord::Own);
 
             if (readable && path->index == member.decl->memberName())
@@ -7226,7 +7236,13 @@ struct Compiler
     AstLocal* nestedClassLocal(AstExprIndexName* path)
     {
         AstStatClass* decl = nestedDeclarationAt(path);
-        if (!decl || !isClassCompleteAt(path->expr))
+        if (!decl)
+            return nullptr;
+
+        // the private check at runtime would refuse the code of a class nested beside it
+        std::vector<AstName>* privateNames = privateNestedClassNames.find(decl->outerClass->name);
+        bool isPrivate = privateNames && std::find(privateNames->begin(), privateNames->end(), path->index) != privateNames->end();
+        if (!isPrivate && !isClassCompleteAt(path->expr))
             return nullptr;
 
         const Location* block = classBlock.find(decl);
@@ -9791,7 +9807,8 @@ struct Compiler
                 }
                 else
                 {
-                    LUAU_ASSERT(expr->upvalue);
+                    // a trait's `needs` list is written outside a function and compiled in one, `__needs`
+                    LUAU_ASSERT(expr->upvalue || classByLocal.contains(expr->local) || traitByLocal.contains(expr->local));
                     uint8_t uid = getUpval(expr->local);
 
                     bytecode.emitABC(LOP_GETUPVAL, target, uid, 0);
@@ -13668,23 +13685,30 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
         {
             compiler.nestedClassDecls.insert(member.decl);
             // Luwu Classes (rfcs/classes): these are found by path, which a block-scoped class shares with other classes
-            if (member.declaration->visibility == AstClassMemberVisibility::Private && !member.decl->isBlockScoped)
+            if (member.declaration->visibility == AstClassMemberVisibility::Private)
             {
-                privateNestedClasses[member.decl->name->name.value] = {member.decl->name, outer};
+                if (!member.decl->isBlockScoped)
+                    privateNestedClasses[member.decl->name->name.value] = {member.decl->name, outer};
                 compiler.privateNestedClassNames[outer->name].push_back(names.getOrAdd(member.decl->memberName()));
             }
         }
     }
     // the code of these classes depends on private access, like the code of a class with private fields
-    for (AstStat* stat : root->body)
+    auto notePrivateNested = [&](AstStatBlock* block)
     {
-        AstStatClass* decl = stat->as<AstStatClass>();
-        for (const AstStatClass* outer = decl; outer; outer = outer->outerClass)
+        for (AstStat* stat : block->body)
         {
-            if (compiler.privateNestedClassNames.contains(outer->name))
-                compiler.classesWithPrivateMembers.insert(decl);
+            AstStatClass* decl = stat->as<AstStatClass>();
+            for (const AstStatClass* outer = decl; outer; outer = outer->outerClass)
+            {
+                if (compiler.privateNestedClassNames.contains(outer->name))
+                    compiler.classesWithPrivateMembers.insert(decl);
+            }
         }
-    }
+    };
+    notePrivateNested(root);
+    for (AstStatBlock* block : parseResult.classBlocks)
+        notePrivateNested(block);
     compiler.nativeModule = (mainFlags & LPF_NATIVE_MODULE) != 0;
     compiler.moduleIndex.budget = options.budget;
 

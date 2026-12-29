@@ -3393,9 +3393,10 @@ void Parser::markVariants(AstStatClass* cls)
         AstArray<AstClassTraitRef>& refs = variant->isTrait ? variant->needs : variant->implements;
 
 
-        AstExpr* trait = nullptr;
+        // in a block, the enum or trait is read through its local
+        AstExpr* trait = cls->isBlockScoped ? allocator.alloc<AstExprLocal>(location, cls->name, /* upvalue= */ false) : nullptr;
         size_t partStart = 0;
-        while (partStart <= path.size())
+        while (!cls->isBlockScoped && partStart <= path.size())
         {
             size_t dot = path.find('.', partStart);
             size_t partEnd = dot == std::string::npos ? path.size() : dot;

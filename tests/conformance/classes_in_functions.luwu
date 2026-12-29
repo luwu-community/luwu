@@ -94,4 +94,48 @@ const t = coroutine.create(co)
 local _, one = coroutine.resume(t)
 local _, two = coroutine.resume(t)
 assert(one == 1 and two == 2)
+
+-- an enum, its nested declarations and private nested classes work the same in a block and in each run of a function
+const function declare_status()
+    trait Status
+        private associated class Key(public n: number) end
+        public associated enum Markers
+            trait Ready end
+        end
+        public variant class Idle() implements Status.Markers.Ready
+            public function key(): number
+                return Status.Key(4).n
+            end
+        end
+        public variant class Busy() end
+
+        public function ready(self): boolean
+            return class.implements(self, Status.Markers.Ready)
+        end
+    end
+    return Status
+end
+
+const first_status, second_status = declare_status(), declare_status()
+for _, status in { first_status, second_status } do
+    assert(status.Idle():ready() and not status.Busy():ready())
+    assert(status.Idle.key() == 4)
+    assert(not pcall(function() return status.Key end))
+end
+assert(not class.implements(first_status.Idle(), second_status))
+
+do
+    enum Shape
+        function describe(self): string
+            return class.name(class.of(self))
+        end
+        variant class Circle(radius: number) end
+        variant enum Polygon
+            class Triangle end
+        end
+    end
+    assert(Shape.Circle(2):describe() == "Circle")
+    assert(class.implements(Shape.Polygon.Triangle(), Shape))
+end
+
 return "OK"

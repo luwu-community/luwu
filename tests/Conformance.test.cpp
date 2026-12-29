@@ -6656,6 +6656,8 @@ TEST_CASE("ClassesFixesVm")
 
 TEST_CASE("ClassesInBlocks")
 {
+    ScopedFastFlag nested{FFlag::DebugLuwuNestedDeclarations, true};
+
     runClassesFixesConformance("classes_in_blocks.luwu");
     runClassesFixesConformance("classes_in_functions.luwu");
 }

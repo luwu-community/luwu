@@ -362,7 +362,12 @@ LuauClass* luaR_newclassfor(lua_State* L, LuauClass* declaration)
 
 bool luaR_isownedby(const Proto* p, const LuauClass* classdef)
 {
-    return p->ownerclass && (p->ownerclass == classdef || p->ownerclass == classdef->declaration);
+    const LuauClass* owner = p->ownerclass;
+    if (!owner || owner == classdef)
+        return owner != NULL;
+
+    // the runs of one class statement share the protos of its functions
+    return classdef->declaration && (owner == classdef->declaration || owner->declaration == classdef->declaration);
 }
 
 size_t luaR_classsize(const LuauClass* classdef)
@@ -703,16 +708,21 @@ void luaR_checkconstassign(lua_State* L, const TValue* key, const LuauObject* ob
 
 // Stamps `ownerclass` recursively on function proto `p` and every function proto lexically nested
 // within it.
-static void luaR_stampownerclass(lua_State* L, Proto* p, LuauClass* classdef)
+static void luaR_stampproto(lua_State* L, Proto* p, LuauClass* classdef)
 {
-    if (classdef->declaration)
-        classdef = classdef->declaration;
-
     p->ownerclass = classdef;
     luaC_objbarrier(L, p, classdef);
 
     for (int i = 0; i < p->sizep; i++)
-        luaR_stampownerclass(L, p->p[i], classdef);
+        luaR_stampproto(L, p->p[i], classdef);
+}
+
+// luaR_stampproto for a function of `classdef`. Every run of the class's statement shares the protos of the functions in its
+// body, whose owner is the class constant. A copy of a trait's function has a proto for each class.
+static void luaR_stampownerclass(lua_State* L, Proto* p, LuauClass* classdef)
+{
+    bool shared = classdef->declaration && !p->traitorigin;
+    luaR_stampproto(L, p, shared ? classdef->declaration : classdef);
 }
 
 static l_noret luaR_podargumentcounterror(lua_State* L, const LuauClass* classdef);
@@ -961,7 +971,7 @@ static bool luaR_istraitdispatcher(const TValue* fn)
 static void luaR_stamptraitcopy(lua_State* L, Closure* copy, LuauClass* classdef)
 {
     if (!copy->isC)
-        luaR_stampownerclass(L, copy->l.p, classdef);
+        luaR_stampproto(L, copy->l.p, classdef);
 }
 
 // The metamethod `name` of `classdef`'s objects
@@ -1142,6 +1152,11 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
         LUAU_ASSERT(!nested->outerclass || nested->outerclass == classdef);
         nested->outerclass = classdef;
         luaC_objbarrier(L, nested, classdef);
+        if (nested->declaration && classdef->declaration)
+        {
+            nested->declaration->outerclass = classdef->declaration;
+            luaC_objbarrier(L, nested->declaration, classdef->declaration);
+        }
         nested->membername = name;
         luaC_objbarrier(L, nested, name);
     }
@@ -1150,9 +1165,10 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): whether `classdef` is `outer` or declared somewhere in its body
 static bool luaR_isdeclaredin(const LuauClass* classdef, const LuauClass* outer)
 {
-    while (classdef && classdef != outer)
+    // the constant that a class of one run is copied from owns the protos of its functions
+    while (classdef && classdef != outer && classdef != outer->declaration)
         classdef = classdef->outerclass;
-    return classdef == outer;
+    return classdef != NULL;
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): whether `inner` is declared in the body of `trait` and gives
@@ -2460,7 +2476,7 @@ void luaR_resolvetraitcopies(lua_State* L, LuauClass* trait)
             {
                 Closure* copy = luaR_copytraitfunction(L, clvalue(own));
                 setclvalue(L, L->top - 1, copy);
-                luaR_stampownerclass(L, copy->l.p, trait);
+                luaR_stampproto(L, copy->l.p, trait);
             }
 
             setobj2t(L, luaH_setstr(L, trait->fromtraits, name), L->top - 1);
@@ -4241,7 +4257,7 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
         setclvalue(L, L->top, copy);
         L->top++;
         if (!copy->isC)
-            luaR_stampownerclass(L, copy->l.p, classdef);
+            luaR_stampproto(L, copy->l.p, classdef);
         numinits++;
     }
 
