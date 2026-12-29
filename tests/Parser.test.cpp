@@ -5522,6 +5522,12 @@ TEST_CASE_FIXTURE(Fixture, "class_extends_is_rejected")
     CHECK_EQ(result.errors[2].getLocation(), Location{{6, 22}, {6, 39}});
     CHECK_EQ(result.errors[3].getLocation(), Location{{7, 22}, {7, 36}});
 
+    // a base that's still being typed isn't quoted
+    ParseResult unfinished = tryParse("local m = {}\nclass Derived extends m.\nend");
+    REQUIRE(!unfinished.errors.empty());
+    for (const ParseError& error : unfinished.errors)
+        CHECK_EQ(error.getMessage().find(kParseNameError), std::string::npos);
+
     REQUIRE_EQ(result.root->body.size, 5);
     AstStatClass* derived = result.root->body.data[1]->as<AstStatClass>();
     REQUIRE(derived);
