@@ -1,6 +1,6 @@
 # Fast flags
 
-Luwu has 195 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
+Luwu has 196 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
 Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest are
 Luwu's own.
 
@@ -39,7 +39,7 @@ type solver flags, or the features still under heavy work: integers, builtin cla
 buffer comparison, batched buffer reads and writes, and luwon. Each branch puts the flags it defines in their preset, so
 a build of `integration` has every preset flag of every branch.
 
-## Luwu's flags (64)
+## Luwu's flags (65)
 
 Flags upstream Luau never had. A few have `Luau` names because they started as upstream pull requests or fixes that
 upstream hasn't taken.
@@ -51,6 +51,7 @@ upstream hasn't taken.
 | `DebugLuwuBufferComparison` | FFlag | VM | Feature | Lolekic | 2026-11-17 |  | `buffer-memcmp` | Adds `buffer.order` and `buffer.equals` for comparing buffer contents, plus their type definitions (in progress, so a Debug flag). |
 | `DebugLuwuBuiltinClasses` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-11-16 |  | `native-and-builtin-classes` | Opens the `collections` library (`OrderedMap`, `Vec`, `VecDeque`), written as builtin C++ classes, and declares its types (a prototype). |
 | `DebugLuwuBundles` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-11-08 |  | `native-and-builtin-classes` | Opens the `bundle` library and enables `.(a, b)` bundle values, with the compiler's bundle fastcalls and unfolding (a prototype). |
+| `DebugLuwuClassesInFunctions` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-12-28 |  | `classes-in-functions` | Enables classes, traits, enums and tags with `with` bodies in `do` blocks, control flow and functions. Each run of the declaration makes a new one (in progress). |
 | `DebugLuwuCompilerTrustsTypeAnnotations` | FFlag | Compiler | Debug | Dev Chrysalis Dalal | 2026-09-21 |  | master | Permits the `--!trust` directive, so in trusted files class type annotations pick the methods to inline at `-O2` (guarded by runtime class checks). |
 | `DebugLuwuEncourageInline` | FFlag | Compiler | Feature | Dev Chrysalis Dalal | 2026-11-23 | WorkInProgress | `adjust-inlining-model` | Enables `@[inline(reason)]`, which weighs a function at a third of its size and makes a call that still can't be inlined a compile error. |
 | `DebugLuwuIntegers` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-24 |  | `integers` | Enables integer literals such as `7int` and `255u8`, integer arithmetic and the `integer` library (in progress). |

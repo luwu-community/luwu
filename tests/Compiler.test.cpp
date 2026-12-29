@@ -41,6 +41,7 @@ LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(DebugLuwuTags)
+LUAU_FASTFLAG(DebugLuwuClassesInFunctions)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
@@ -168,7 +169,7 @@ static std::string compileWithRemarks(const char* source)
 // Luwu Classes (rfcs/classes): what a bundler writes for two modules that both declare `Cat`
 TEST_CASE("ClassesInBlocksInlineThroughOuterLocals")
 {
-    ScopedFastFlag _{FFlag::LuwuClasses, true};
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
 
     std::string remarks = compileWithRemarks(R"(
 local Cat1
@@ -194,6 +195,86 @@ local b = two:meow()
     size_t first = remarks.find("inlining succeeded: Cat:meow");
     REQUIRE(first != std::string::npos);
     CHECK(remarks.find("inlining succeeded: Cat:meow", first + 1) != std::string::npos);
+}
+
+// The parser reports an assignment below the class. One above it is found once the class's local is known.
+TEST_CASE("AssigningToAClassAboveItInItsBlock")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+
+    for (const char* source : {
+             "do\n    Dog = 1\n    class Dog end\nend",
+             "local Dog = 2\ndo\n    Dog = 1\n    class Dog end\nend",
+         })
+    {
+        CAPTURE(source);
+        BytecodeBuilder bcb;
+        CHECK_THROWS_AS(compileOrThrow(bcb, source), CompileError);
+    }
+}
+
+// Each call is inlined with the body of the declaration it names, found by a string only that body has
+TEST_CASE("SameNamedDeclarationsInlineTheirOwnBodies")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuClassesInFunctions, true},
+    };
+
+    const char* source = R"(
+const function first()
+    class Cat
+        function meow(self) return "class one" end
+        static function kind() return "static one" end
+    end
+    tag Pip with
+        function hi(self) return "tag one" end
+    end
+    const cat = Cat()
+    return cat:meow(), Cat.kind(), Pip:hi()
+end
+const function second()
+    class Cat
+        function meow(self) return "class two" end
+        static function kind() return "static two" end
+    end
+    tag Pip with
+        function hi(self) return "tag two" end
+    end
+    const cat = Cat()
+    return cat:meow(), Cat.kind(), Pip:hi()
+end
+return first, second
+)";
+
+    BytecodeBuilder bcb;
+    bcb.setDumpFlags(BytecodeBuilder::Dump_Code);
+    CompileOptions options;
+    options.optimizationLevel = 2;
+    compileOrThrow(bcb, source, options);
+
+    size_t checked = 0;
+    for (uint32_t id = 0; id < bcb.getFunctionCount(); ++id)
+    {
+        std::string code = bcb.dumpFunction(id);
+        for (auto [name, other] : {std::pair("one", "two"), std::pair("two", "one")})
+        {
+            if (code.find(std::string("'class ") + name + "'") == std::string::npos || code.find("NEWCLASSMEMBER") == std::string::npos)
+                continue;
+
+            CAPTURE(code);
+            ++checked;
+            for (const char* kind : {"class", "static", "tag"})
+            {
+                CHECK(code.find(format("'%s %s'", kind, name)) != std::string::npos);
+                CHECK(code.find(format("'%s %s'", kind, other)) == std::string::npos);
+            }
+            CHECK(code.find("NAMECALL") == std::string::npos);
+        }
+    }
+    CHECK_EQ(checked, 2);
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md)

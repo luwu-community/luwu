@@ -184,7 +184,7 @@ void ValueTags::resolve()
         bool reachedElsewhere = decl->exported || decl->outerClass || decl->implements.size > 0;
         bool read = false;
 
-        if (decl->tagStatement.isLocal)
+        if (decl->bindsLocal())
         {
             byLocal[decl->name] = decl;
             read = localsRead.contains(decl->name);

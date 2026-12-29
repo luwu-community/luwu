@@ -167,4 +167,22 @@ collectgarbage("collect")
 assert(Cat1():meow() == "meow1")
 assert(reader:direct() == 43)
 
+-- the name is the block's class from the start of the block, also when an outer block has a local of that name
+do
+    class Kitten
+        function meow(self) return "outer" end
+    end
+    local Toy = "outer toy"
+    do
+        const function meow(): string return Kitten():meow() end
+        assert(Kitten == nil and Toy == nil)
+        class Kitten
+            function meow(self) return "inner" end
+        end
+        class Toy end
+        assert(meow() == "inner" and type(Toy) == "class")
+    end
+    assert(Kitten():meow() == "outer" and Toy == "outer toy")
+end
+
 return "OK"

@@ -334,6 +334,8 @@ struct TypeMapper
     // Generic type parameters of the class whose body is being replayed (see enterClass); getType
     // treats them like a function's own generics.
     DenseHashSet<AstName> classGenerics{AstName()};
+    // classGenerics of each class around that one, outermost first
+    std::vector<DenseHashSet<AstName>> outerGenerics;
     // Maps a declared class's name to its declaration, so a static call (`Account.new(...)`) can find the
     // method's return type. Filled by declareClasses before the walk.
     DenseHashMap<AstName, AstStatClass*> classDecls{AstName()};
@@ -521,10 +523,10 @@ struct TypeMapper
             popTypeAliases(aliasStackTops.back());
             aliasStackTops.pop_back();
         }
-        // Luwu Tags (rfcs/tags.md): a tag declared in a method leaves the generics of the method's class in scope
-        else if (AstStatClass* decl = node->as<AstStatClass>(); decl && !decl->tagStatement.isLocal)
+        else if (node->is<AstStatClass>())
         {
-            classGenerics.clear();
+            classGenerics = std::move(outerGenerics.back());
+            outerGenerics.pop_back();
         }
     }
 
@@ -696,8 +698,8 @@ struct TypeMapper
         }
 
         // The class's generics are in scope for exactly its body: method parameter types, locals inside
-        // methods and field default expressions. Leaving the class clears them. Classes can only be declared
-        // at module scope, so there is no outer class scope to restore.
+        // methods and field default expressions. Leaving the class brings back the ones around it.
+        outerGenerics.push_back(classGenerics);
         for (AstGenericType* generic : node->generics)
             classGenerics.insert(generic->name);
     }

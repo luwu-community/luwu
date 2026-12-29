@@ -28,6 +28,7 @@ LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(DebugLuwuTags)
+LUAU_FASTFLAG(DebugLuwuClassesInFunctions)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
@@ -6133,7 +6134,7 @@ TEST_CASE_FIXTURE(Fixture, "large_classes_example")
 
 TEST_CASE_FIXTURE(Fixture, "a_class_in_a_function_or_loop_is_new_each_run")
 {
-    ScopedFastFlag _{FFlag::LuwuClasses, true};
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
 
     ParseResult result = tryParse(R"(
         do
@@ -7626,7 +7627,7 @@ TEST_CASE_FIXTURE(Fixture, "classes_cannot_have_members_named_public")
 
 TEST_CASE_FIXTURE(Fixture, "classes_nested_and_repeated")
 {
-    ScopedFastFlag _{FFlag::LuwuClasses, true};
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
 
     ParseResult result = tryParse(R"(
         class Foo
@@ -7641,9 +7642,32 @@ TEST_CASE_FIXTURE(Fixture, "classes_nested_and_repeated")
     CHECK_EQ(result.errors.size(), 0);
 }
 
+// The declaration still parses. The code after it gets no errors.
+TEST_CASE_FIXTURE(Fixture, "a_class_in_a_block_needs_its_flag")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuClassesInFunctions, false}
+    };
+
+    for (const char* source : {
+             "do\n    class Foo\n    end\n    print(Foo())\nend",
+             "do\n    trait Foo\n    end\n    print(Foo)\nend",
+             "local function f()\n    tag Foo with\n    end\n    return Foo\nend",
+         })
+    {
+        CAPTURE(source);
+        ParseResult result = tryParse(source);
+        REQUIRE_EQ(result.errors.size(), 1);
+        CHECK_EQ(result.errors[0].getLocation().begin.line, 1);
+        CHECK(result.errors[0].getMessage().find("DebugLuwuClassesInFunctions") != std::string::npos);
+    }
+
+    CHECK(tryParse("local function f()\n    tag Foo\n    return Foo\nend").errors.empty());
+}
+
 TEST_CASE_FIXTURE(Fixture, "a_block_declares_a_class_name_once")
 {
-    ScopedFastFlag _{FFlag::LuwuClasses, true};
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
 
     ParseResult result = tryParse(R"(
         do
@@ -7660,7 +7684,7 @@ TEST_CASE_FIXTURE(Fixture, "a_block_declares_a_class_name_once")
 
 TEST_CASE_FIXTURE(Fixture, "a_class_in_a_block_is_read_through_its_local")
 {
-    ScopedFastFlag _{FFlag::LuwuClasses, true};
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
 
     ParseResult result = tryParse(R"(
         do
@@ -12222,13 +12246,15 @@ TEST_CASE_FIXTURE(Fixture, "tag_declarations_parse")
     CHECK(meters->tagKind == AstTagKind::OneValue);
     CHECK(meters->tagStatement.body == body);
 
-    // A tag can be declared in a function or block. Its name is a const local there. A tag with a body can't.
+    // A tag can be declared in a function or block. Its name is a const local there.
     ParseResult local = tryParse("local function f()\n    tag Ready, Done\n    return Ready, Done\nend");
     CHECK(local.errors.empty());
     CHECK(tryParse("local function f()\n    tag Ready\n    Ready = 1\nend").errors.at(0).getMessage().find("Variable 'Ready' is constant") == 0);
-    CHECK(
-        tryParse("local function f()\n    tag Wins(count: number) with end\nend").errors.at(0).getMessage().find("Move tag 'Wins' to the top level") == 0
-    );
+    {
+        ScopedFastFlag inFunctions{FFlag::DebugLuwuClassesInFunctions, true};
+        ParseResult withBody = tryParse("local function f()\n    tag Wins(count: number) with end\n    return Wins\nend");
+        CHECK(withBody.errors.empty());
+    }
 
     // `tag` is only a keyword where a declaration starts
     CHECK(tryParse("local tag = 1\ntag = tag + 1\nprint(tag)").errors.empty());
@@ -12654,11 +12680,8 @@ TEST_CASE_FIXTURE(Fixture, "tag_shorthand_with_a_body_recovers")
     CHECK_EQ(oldSyntax->body.data[0]->as<AstStatClass>()->nestedDeclarations.size, 2);
     parseWithError("local function f()\n    tag Wins(count: number) end\n    return Wins\nend\nlocal x = 1", extraEnd, 2);
 
-    parseWithError(
-        "local function f()\n    tag Wins(count: number)\n        function a(self) end\n    end\n    return 1\nend\nlocal x = 1",
-        "Move tag 'Wins' to the top level of the file: a tag in a function or block can't have a body",
-        2
-    );
+    ScopedFastFlag inFunctions{FFlag::DebugLuwuClassesInFunctions, true};
+    parseWithError("local function f()\n    tag Wins(count: number)\n        function a(self) end\n    end\n    return 1\nend\nlocal x = 1", body, 2);
 }
 
 // Luwu Tags (rfcs/tags.md): a `with` body is a trait declared before the tags that share it

@@ -1823,6 +1823,12 @@ public:
     }
 
     // whether code reads this declaration through the local `name`, not through a global of that name
+    // Luwu Tags (rfcs/tags.md): whether this is a tag with a `with` body, the last trait it implements
+    bool hasTagBody() const
+    {
+        return isTag() && implements.size > 0 && implements.data[implements.size - 1].isTagBody;
+    }
+
     bool bindsLocal() const
     {
         return tagStatement.isLocal || isBlockScoped();

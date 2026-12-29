@@ -104,7 +104,9 @@ struct Collector : AstVisitor
     // The function a read of a tag is in, and the local a function is declared as
     DenseHashMap<AstExprLocal*, FunctionInfo*> readerOf{nullptr};
     DenseHashMap<AstExprFunction*, AstLocal*> holderOf{nullptr};
+    // Classes at the top level by name. The ones in blocks and functions by the local they bind.
     DenseHashMap<AstName, AstStatClass*> classes{AstName()};
+    DenseHashMap<AstLocal*, AstStatClass*> blockClasses{nullptr};
     // The function a name or a member has, or nullptr when it's given several values. A member's key is its table's local, its
     // table's global name, or its class.
     std::map<MemberKey, AstExprFunction*> members;
@@ -227,7 +229,10 @@ struct Collector : AstVisitor
             return true;
         }
 
-        classes[node->name->name] = node;
+        if (node->bindsLocal())
+            blockClasses[node->name] = node;
+        else
+            classes[node->name->name] = node;
         for (size_t i = 0; node->primaryConstructor && i < node->primaryConstructor->argsDefaults.size; ++i)
             if (AstExpr* argDefault = node->primaryConstructor->argsDefaults.data[i])
                 argDefault->visit(this);
@@ -429,26 +434,37 @@ struct TagIdentityChecker
         {
             if (AstExprFunction* const* function = module.globals.find(global->name))
                 found = *function;
-            else if (AstStatClass* const* cls = module.classes.find(global->name))
-                found = member(*cls, "__init") ? member(*cls, "__init") : member(*cls, "__wrap");
         }
         else if (AstExprIndexName* index = expr->as<AstExprIndexName>())
         {
             AstExpr* table = unwrap(index->expr);
             AstExprLocal* self = table->as<AstExprLocal>();
-            AstExprGlobal* global = table->as<AstExprGlobal>();
-            AstStatClass* const* named = global ? module.classes.find(global->name) : nullptr;
+            const AstStatClass* named = classNamed(table);
 
             if (table->is<AstExprSelfClass>() || (self && self->local->name == "self" && enclosingClass(from)))
                 found = member(enclosingClass(from), index->index.value);
             else if (named)
-                found = member(*named, index->index.value);
+                found = member(named, index->index.value);
             else if (const void* key = Collector::tableKey(table))
                 found = member(key, index->index.value);
         }
 
+        if (const AstStatClass* cls = found ? nullptr : classNamed(expr))
+            found = member(cls, "__init") ? member(cls, "__init") : member(cls, "__wrap");
+
         FunctionInfo* const* info = found ? module.infoOf.find(found) : nullptr;
         return info ? *info : nullptr;
+    }
+
+    // The class of this module that `name` reads, or nullptr
+    const AstStatClass* classNamed(AstExpr* name) const
+    {
+        AstStatClass* const* cls = nullptr;
+        if (AstExprGlobal* global = name->as<AstExprGlobal>())
+            cls = module.classes.find(global->name);
+        else if (AstExprLocal* local = name->as<AstExprLocal>())
+            cls = module.blockClasses.find(local->local);
+        return cls ? *cls : nullptr;
     }
 
     AstExprFunction* member(const void* table, const char* name) const

@@ -85,6 +85,7 @@ LUAU_FASTFLAG(LuauBytecodeFold)
 LUAU_FASTINT(CodegenHeuristicsInstructionLimit)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuTags)
+LUAU_FASTFLAG(DebugLuwuClassesInFunctions)
 LUAU_FASTFLAG(LuwuManagedReferences2)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
@@ -5657,7 +5658,7 @@ TEST_CASE("NestedDeclarations")
 // Luwu Classes (rfcs/classes): const class fields the compiler folds, and calls through `Outer.Inner`
 TEST_CASE("ClassConstants")
 {
-    ScopedFastFlag _{FFlag::DebugLuwuNestedDeclarations, true};
+    ScopedFastFlag sffs[] = {{FFlag::DebugLuwuNestedDeclarations, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
     runClassesFixesConformance("class_constants.luwu");
 }
 
@@ -7212,10 +7213,15 @@ TEST_CASE("ClassesFixesVm")
 
 TEST_CASE("ClassesInBlocks")
 {
-    ScopedFastFlag nested{FFlag::DebugLuwuNestedDeclarations, true};
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuClassesInFunctions, true},
+    };
 
     runClassesFixesConformance("classes_in_blocks.luwu");
     runClassesFixesConformance("classes_in_functions.luwu");
+    runClassesFixesConformance("tags_in_functions.luwu");
 }
 
 TEST_CASE("ClassesFixesCompiler")

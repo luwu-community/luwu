@@ -5188,7 +5188,7 @@ bool luaR_readtagmember(lua_State* L, const TValue* sym, TString* name, const Cl
     {
         TValue key;
         setsvalue(L, &key, name);
-        luaG_privatetagaccesserror(L, &key, sym);
+        luaG_privatetagaccesserror(L, &key, sym, accessor);
     }
 
     if (flags & LBC_CLASSMEMBER_EXPECTED)
@@ -5909,13 +5909,14 @@ bool luaR_methodchecksself(const TValue* fn)
 bool luaR_protochecksself(const Proto* p)
 {
     // The compiler puts the check first, after PREPVARARGS in a vararg method. A breakpoint replaces an opcode with
-    // LOP_BREAK and keeps the original in `debuginsn`.
-    for (int pc = 0; pc < p->sizecode && pc < 2; ++pc)
+    // LOP_BREAK and keeps the original in `debuginsn`. A class made each run is loaded from its upvalue for the check.
+    bool classisupvalue = (p->flags & LPF_CLASS_UPVALUE) != 0;
+    for (int pc = 0; pc < p->sizecode && pc < 2 + int(classisupvalue); ++pc)
     {
         uint8_t op = p->debuginsn ? p->debuginsn[pc] : uint8_t(LUAU_INSN_OP(p->code[pc]));
         if (op == LOP_CHECKSELFCLASS)
             return LUAU_INSN_A(p->code[pc]) == 0;
-        if (op != LOP_PREPVARARGS)
+        if (op != LOP_PREPVARARGS && !(classisupvalue && op == LOP_GETUPVAL))
             return false;
     }
 

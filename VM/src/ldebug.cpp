@@ -1473,19 +1473,22 @@ static void describeorigin(
 }
 
 // Luwu Classes (rfcs/classes): describes `other` when its name alone can't tell it apart from `expected`: another run of the
-// same statement made it, or a different statement declares the same name. Returns false when the names differ.
+// same statement made it, or a different statement declares the same name. Returns false when the names differ. `kind` is
+// "tag" for the traits of two `with` bodies, and otherwise NULL.
 static bool describesamename(
     char* result,
     size_t size,
     const LuauClass* other,
-    const LuauClass* expected
+    const LuauClass* expected,
+    const char* kind = NULL
 )
 {
     const ClassOrigin& origin = other->origin;
     if (other == expected || other->name != expected->name || !origin.source || !expected->origin.source)
         return false;
 
-    const char* kind = luaR_kindname(other);
+    const char* kinds = kind ? "tags" : "classes";
+    kind = kind ? kind : luaR_kindname(other);
     const char* name = getstr(other->name);
     if (luaR_isfromanotherrun(other, expected))
     {
@@ -1502,11 +1505,12 @@ static bool describesamename(
     snprintf(
         result,
         size,
-        "the %s '%s' defined %s, not the one defined %s (different classes with the same name)",
+        "the %s '%s' defined %s, not the one defined %s (different %s with the same name)",
         kind,
         name,
         otherplace,
-        expectedplace
+        expectedplace,
+        kinds
     );
     return true;
 }
@@ -1542,8 +1546,24 @@ l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const LuauClass*
     privateaccesserror(L, p2, &owner, classdef->name, luaR_kindname(classdef));
 }
 
-l_noret luaG_privatetagaccesserror(lua_State* L, const TValue* p2, const TValue* tag)
+l_noret luaG_privatetagaccesserror(
+    lua_State* L,
+    const TValue* p2,
+    const TValue* tag,
+    const Closure* accessor
+)
 {
+    const LuaTable* traits = luaY_traitsof(L->global, tag);
+    const LuauClass* body = traits ? luaR_tagbody(traits) : NULL;
+    const LuauClass* owner = luaR_ownerof(accessor);
+
+    char described[LUA_IDSIZE * 3];
+    if (body && owner && describesamename(described, sizeof(described), body, owner, "tag"))
+    {
+        TString* message = luaG_errortext(L, "'%s' is private to %s", getstr(tsvalue(p2)), described); // prose: user's wording
+        luaG_raiseabout(L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_PERMISSIONDENIED, tag, message);
+    }
+
     privateaccesserror(L, p2, tag, luaY_name(L->global, tagid(tag)), "tag");
 }
 
@@ -1677,8 +1697,11 @@ l_noret luaG_privateconstructorerror(
 )
 {
     const char* t1 = getstr(name);
+    const LuaTable* tagtraits = ttistag(owner) ? luaY_traitsof(L->global, owner) : NULL;
+    const LuauClass* ownerclass = tagtraits ? luaR_tagbody(tagtraits) : ttisclass(owner) ? classvalue(owner) : NULL;
+
     char described[LUA_IDSIZE * 3];
-    TString* message = accessor && ttisclass(owner) && describesamename(described, sizeof(described), classvalue(owner), accessor)
+    TString* message = accessor && ownerclass && describesamename(described, sizeof(described), ownerclass, accessor, tagtraits ? "tag" : NULL)
         ? luaG_errortext(L, "the constructor is private to %s", described) // prose: user's wording
         : luaG_errortext(L, "the constructor of '%s' is private; '%s' can only be constructed inside %s's class scope", t1, t1, t1);
     luaG_raiseabout(L, LUWU_ERRORAT_NEARESTLUA, LUWU_BUILTIN_ERR_PERMISSIONDENIED, owner, message);

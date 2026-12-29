@@ -101,6 +101,13 @@ static int registerlike(lua_State* L, int source)
     // copied because registering can move the registry
     LuwuTagInfo info = *luaY_info(g, source);
     int id = luaY_register(L, info.name, info.field, /* pinned= */ false);
+    // only a tag with a `with` body has private parts
+    if (LUAU_UNLIKELY(info.privatefield || info.privateconstructor))
+    {
+        LuwuTagInfo* made = luaY_info(g, id);
+        made->privatefield = info.privatefield;
+        made->privateconstructor = info.privateconstructor;
+    }
     if (info.traits)
         luaY_settraits(L, id, info.traits);
     return id;
@@ -338,7 +345,7 @@ void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, c
     if (tsvalue(key) == info->field && luaY_getpayload(sym, &payload))
     {
         if (info->privatefield && !luaR_ownstag(info->traits, accessor))
-            luaG_privatetagaccesserror(L, key, sym);
+            luaG_privatetagaccesserror(L, key, sym, accessor);
 
         setobj2s(L, val, &payload);
         return;

@@ -3471,9 +3471,13 @@ struct Compiler
     // (see isClassBoundAt)
     bool isDeclaredAt(const AstStatClass* decl, const Location& use)
     {
-        // code only sees the local after the declaration
+        // Code only sees the local after the declaration. The fields of the `with` body can call its functions before the tag
+        // is made.
         if (decl->tagStatement.isLocal)
-            return true;
+        {
+            const AstStatClass* body = decl->hasTagBody() ? declarationOf(decl->implements.data[decl->implements.size - 1].trait) : nullptr;
+            return !body || !body->location.encloses(use);
+        }
 
         // a nested declaration is set on the outer class before the outer statement ends
         if (decl->outerClass)
@@ -3497,9 +3501,7 @@ struct Compiler
         if (decl)
         {
             AstTagKind expected = call ? AstTagKind::OneValue : AstTagKind::Bodyless;
-            AstExprIndexName* path = unwrapGroup(call ? call->func : value)->as<AstExprIndexName>();
-            bool isDeclared = path ? isClassCompleteAt(path->expr) : isDeclaredAt(decl, value->location);
-            return decl->tagKind == expected && isDeclared ? decl : nullptr;
+            return decl->tagKind == expected && isDeclarationBoundAt(call ? call->func : value) ? decl : nullptr;
         }
 
         AstExprLocal* local = value->as<AstExprLocal>();
@@ -6688,7 +6690,7 @@ struct Compiler
 
         bytecode.emitABC(LOP_NEWCLASSMEMBER, target, LBC_NEWCLASSMEMBER_IMPLEMENTS, traitRegs);
         uint32_t variant = decl->isTag() && decl->variantOf ? LBC_IMPLEMENTS_TAGVARIANT : 0;
-        uint32_t body = decl->implements.data[count - 1].isTagBody ? LBC_IMPLEMENTS_TAGBODY : 0;
+        uint32_t body = decl->hasTagBody() ? LBC_IMPLEMENTS_TAGBODY : 0;
         bytecode.emitAux(uint32_t(count) | variant | body);
     }
 
@@ -6734,9 +6736,12 @@ struct Compiler
         // Luwu Tags (rfcs/tags.md): a tag has no class to build. It's a constant the loader registers.
         if (decl->isTag())
         {
-            emitLoadK(dest, addTagConstant(decl));
+            // The traits go on the new tag, not on the constant it's copied from: the `with` body is another trait each run.
+            bool declaresNew = decl->tagStatement.isLocal || decl->isNewEachRun();
+            if (!declaresNew)
+                emitLoadK(dest, addTagConstant(decl));
+            emitDeclareTag(decl, dest, declaresNew);
             emitImplements(decl, dest);
-            emitDeclareTag(decl, dest, /* declaresNew= */ false);
             classLocalFinalized[decl->name] = true;
             emitImplementedHooks(decl, dest);
             return;
@@ -7592,8 +7597,8 @@ struct Compiler
         if (v->written || !v->init)
             return nullptr;
 
-        AstStatClass* decl = classBindingOf(v->init);
-        return decl && isClassBoundAt(v->init) ? decl : nullptr;
+        AstStatClass* decl = declarationOf(v->init);
+        return decl && !decl->isTrait && isDeclarationBoundAt(v->init) ? decl : nullptr;
     }
 
     // Finds the locals classHeldBy knows by their one assignment
@@ -7629,8 +7634,8 @@ struct Compiler
                     if (!home || localWrites.countOf(target->local) != 1)
                         continue;
 
-                    AstStatClass* decl = classBindingOf(stat->values.data[i]);
-                    if (!decl)
+                    AstStatClass* decl = declarationOf(stat->values.data[i]);
+                    if (!decl || decl->isTrait)
                         continue;
 
                     // Code after the assignment runs after it when only `do` blocks are between it and the local
@@ -7715,9 +7720,9 @@ struct Compiler
 
     // Luwu Classes (rfcs/classes): does the class expression `node` certainly hold its class when it is
     // evaluated? A class binding holds nil until its declaration statement runs (classes hoist, see
-    // preallocateHoistedClasses), and classes are only declared at the top level of the module. So code at
-    // or after the declaration's start runs after it: a later top-level statement, a function created by
-    // one, or one of the class's own members, which the declaration creates after assigning the binding.
+    // preallocateHoistedClasses). Only the block of the declaration sees the binding. Each run of the block runs the
+    // declaration before the code below it: a later statement of the block, a function created by one, or a member of
+    // the class. The declaration assigns the binding before it creates the members.
     // Code before it -- an earlier function, an earlier class's methods -- may run first and see nil.
     //
     // Inlining doesn't break this. A function can only be inlined through a local binding, and that binding
@@ -7727,16 +7732,22 @@ struct Compiler
     // only from an annotation, and tryResolveMethodCall checks isClassBoundAt for that case.
     bool isClassBoundAt(AstExpr* node)
     {
+        return classBindingOf(node) && isDeclarationBoundAt(node);
+    }
+
+    // isClassBoundAt for any declaration, tags and traits included
+    bool isDeclarationBoundAt(AstExpr* node)
+    {
         while (AstExprGroup* group = node->as<AstExprGroup>())
             node = group->expr;
 
         if (AstExprIndexName* path = node->as<AstExprIndexName>())
-            return classBindingOf(path) && isClassCompleteAt(path->expr);
+            return declarationOf(path) && isClassCompleteAt(path->expr);
 
-        AstStatClass* decl = classBindingOf(node);
+        AstStatClass* decl = declarationOf(node);
         AstExprLocal* local = node->as<AstExprLocal>();
         if (!decl || !local || local->local == decl->name)
-            return decl && isClassBoundAt(decl, node->location);
+            return decl && (decl->isTag() ? isDeclaredAt(decl, node->location) : isClassBoundAt(decl, node->location));
 
         // a local initialized with the class holds it for its whole scope
         const DeclarationBindings::ClassAssignment* assignment = bindings.assignments.find(local->local);
@@ -7744,7 +7755,7 @@ struct Compiler
             return true;
 
         bool afterAssignment = assignment->alwaysRuns && !(node->location.begin < assignment->location.end);
-        return afterAssignment && isClassBoundAt(assignment->value);
+        return afterAssignment && isDeclarationBoundAt(assignment->value);
     }
 
     bool isClassBoundAt(AstStatClass* decl, const Location& use)
@@ -10099,6 +10110,16 @@ struct Compiler
     // Luwu bundles: the most values a bundle key read from registers has, which is the largest fixed-size bundle
     static constexpr size_t kMaxBundleKeyValues = 6;
 
+    [[noreturn]] static void raiseClassAssigned(const Location& location, const AstLocal* classLocal)
+    {
+        CompileError::raise(
+            location,
+            "'%s' refers to a class and cannot be used as a variable name (defined on line %d)",
+            classLocal->name.value,
+            classLocal->location.begin.line + 1
+        );
+    }
+
     LValue compileLValue(AstExpr* node, RegScope& rs)
     {
         setDebugLine(node);
@@ -10116,6 +10137,10 @@ struct Compiler
 
                 return result;
             }
+
+            // the parser reports an assignment below the class, but not one above it in the same block
+            if (bindings.declarations.contains(expr->local))
+                raiseClassAssigned(expr->location, expr->local);
 
             // note: this can't check expr->upvalue because upvalues may be upgraded to locals during inlining
             if (int reg = getExprLocalReg(expr); reg >= 0)
@@ -10142,12 +10167,7 @@ struct Compiler
             if (FFlag::LuwuClasses)
             {
                 if (AstLocal** classLocal = bindings.topLevel.find(expr->name))
-                    CompileError::raise(
-                        expr->location,
-                        "'%s' refers to a class and cannot be used as a variable name (defined on line %d)",
-                        expr->name.value,
-                        (*classLocal)->location.begin.line + 1
-                    );
+                    raiseClassAssigned(expr->location, *classLocal);
             }
 
             LValue result = {LValue::Kind_Global};
@@ -11760,7 +11780,7 @@ struct Compiler
             // Luwu Declare Statements (rfcs/declare-statements.md): a declaration only tells the type checker what
             // exists at runtime.
         }
-        else if (FFlag::LuwuClasses && node->is<AstStatClass>() && node->as<AstStatClass>()->tagStatement.isLocal)
+        else if (FFlag::LuwuClasses && node->is<AstStatClass>() && isUnhoistedTag(node->as<AstStatClass>()))
         {
             // Luwu Tags (rfcs/tags.md): in a function or block, the tag is a local, and each run of the statement declares
             // a new one, as each run of a function statement makes a new function
@@ -11853,13 +11873,20 @@ struct Compiler
         return nullptr;
     }
 
+    // Luwu Tags (rfcs/tags.md): whether `decl` is a tag in a function or block whose local starts at its statement, like any
+    // local. A tag with a `with` body is hoisted because the functions of the body capture it and are made first.
+    static bool isUnhoistedTag(const AstStatClass* decl)
+    {
+        return decl->tagStatement.isLocal && !decl->hasTagBody();
+    }
+
     void preallocateHoistedClasses(AstStatBlock* body)
     {
         LUAU_ASSERT(FFlag::LuwuClasses);
 
         for (AstStat* stat : body->body)
         {
-            if (AstStatClass* decl = stat->as<AstStatClass>(); decl && !decl->tagStatement.isLocal)
+            if (AstStatClass* decl = stat->as<AstStatClass>(); decl && !isUnhoistedTag(decl))
             {
                 uint8_t reg = allocReg(decl, 1u);
                 pushLocal(decl->name, reg, kDefaultAllocPc);

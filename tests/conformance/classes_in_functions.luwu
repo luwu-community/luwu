@@ -244,8 +244,90 @@ end
 const Guest = declare_guest()
 const same_name = "%(different classes with the same name%)$"
 const read_ok, read_error = pcall(function() return Guest():peek(first) end)
-assert(not read_ok and string.find(read_error, "'secret' is private to the class 'Account' defined on line %d+, not the one defined on line %d+ " .. same_name), read_error)
+assert(not read_ok and string.find(tostring(read_error), "'secret' is private to the class 'Account' defined on line %d+, not the one defined on line %d+ " .. same_name), read_error)
 const self_ok, self_error = pcall(function() return Guest.peek(first, first) end)
-assert(not self_ok and string.find(self_error, "with 'self' of the class 'Account' defined on line %d+, not the one defined on line %d+ " .. same_name), self_error)
+assert(not self_ok and string.find(tostring(self_error), "with 'self' of the class 'Account' defined on line %d+, not the one defined on line %d+ " .. same_name), self_error)
+
+-- the same for classes of two modules
+const Library = loadstring('class Account\n    private const secret: number = 1\nend\nreturn Account', "=library")()
+class Account
+    private const secret: number = 2
+    public function peek(self, other: any): number
+        return other.secret
+    end
+end
+fails(function() return Account():peek(Library()) end, "'secret' is private to the class 'Account' defined in module library:1, not the one defined in module ")
+
+-- a method captures what its class's function has, also after the function is inlined or changes the value
+const function reads_own_greeting(greeting: string): (string, string)
+    class Greeting
+        public function text(self): string
+            return greeting
+        end
+    end
+    const object = Greeting()
+    const before = object:text()
+    greeting ..= "!"
+    return before, object:text()
+end
+for _, greeting in { "hi", "yo" } do
+    const before, after = reads_own_greeting(greeting)
+    assert(before == greeting and after == greeting .. "!")
+end
+const hi_before, hi_after = reads_own_greeting("hi")
+const yo_before, yo_after = reads_own_greeting("yo")
+assert(hi_before == "hi" and hi_after == "hi!" and yo_before == "yo" and yo_after == "yo!")
+
+-- a local that hides the captured one where the method is called doesn't change what the method reads
+const function hides_greeting(greeting: string): (string, string)
+    class Greeting
+        public function text(self): string
+            return greeting
+        end
+    end
+    const object = Greeting()
+    do
+        const greeting = "wrong"
+        return object:text(), greeting
+    end
+end
+assert(hides_greeting("right") == "right")
+
+const function count_down(depth: number): string
+    class Level
+        public function text(self): string
+            return tostring(depth)
+        end
+    end
+    const object = Level()
+    const below = if depth > 0 then count_down(depth - 1) else ""
+    return object:text() .. below
+end
+assert(count_down(3) == "3210")
+
+-- a loop's classes and objects outlive their iteration
+const pets: { any } = {}
+for _, name in { "cat", "dog" } do
+    class Pet
+        public function speak(self): string
+            return name
+        end
+        public function later(self): () -> string
+            return function() return name end
+        end
+    end
+    table.insert(pets, Pet())
+end
+assert(pets[1]:speak() == "cat" and pets[2]:speak() == "dog" and pets[1]:later()() == "cat")
+assert(class.of(pets[1]) ~= class.of(pets[2]))
+
+-- the error for a missing reflected operator names it, as for a class at the top level
+const function make_size(): any
+    class Size(public bytes: number)
+        public function __sub(self, other: number): any return Size(self.bytes - other) end
+    end
+    return Size
+end
+fails(function() return 10 - make_size()(1) end, "'Size' needs a '__rsub' method to be on the right of '-'")
 
 return "OK"

@@ -932,6 +932,8 @@ private:
         AstArray<AstGenericTypePack*> genericPacks{};
         // the tag that `Self` names, or an empty name when several tags share the body
         AstName selfTag;
+        // that tag's local when it's in a block (SelfClassContext::blockLocal)
+        AstLocal* selfLocal = nullptr;
         bool holdsValue = false;
         // an error already says that the body has no `with`
         bool missingWith = false;

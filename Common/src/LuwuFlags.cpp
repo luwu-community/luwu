@@ -44,3 +44,8 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuEncourageInline)
 // bodies, type entries in table types, dotted type declarations, and enums and `variant`. In progress, so a Debug flag;
 // while it is on, the compiler emits WIP bytecode (version 200) for nested classes and enums.
 LUAU_FASTFLAGVARIABLE(DebugLuwuNestedDeclarations)
+
+// Luwu Classes (rfcs/classes): classes, traits, enums, and the `with` bodies of tags in blocks, control flow, and functions.
+// Each run of the declaration makes a new one. Still in progress. The parser gates the syntax. A class in a function
+// uses a form of NEWCLASSMEMBER and class shape fields that only WIP bytecode (version 200) has. Needs LuwuClasses.
+LUAU_FASTFLAGVARIABLE(DebugLuwuClassesInFunctions)

@@ -983,6 +983,7 @@ AstStatBlock* Parser::parseBlockNoScope()
 struct BlockClassNames : AstVisitor
 {
     DenseHashMap<AstName, AstLocal*> classes{AstName()};
+    Position blockStart{0, 0};
     size_t functionDepth = 0;
 
     bool visit(AstExprGlobal* node) override
@@ -990,6 +991,18 @@ struct BlockClassNames : AstVisitor
         AstLocal** local = classes.find(node->name);
         if (local && !node->writtenAsSelf && !node->writtenName.value)
             new (node) AstExprLocal(node->location, *local, functionDepth > 0);
+        return false;
+    }
+
+    // above the class, the parser found the local of an outer block that the class hides
+    bool visit(AstExprLocal* node) override
+    {
+        AstLocal** local = classes.find(node->local->name);
+        if (local && node->local->location.begin < blockStart)
+        {
+            node->local = *local;
+            node->upvalue = functionDepth > 0;
+        }
         return false;
     }
 
@@ -1023,10 +1036,16 @@ void Parser::hoistBlockClasses(AstStatBlock* block)
     static_assert(sizeof(AstExprGlobal) >= sizeof(AstExprLocal) && alignof(AstExprGlobal) == alignof(AstExprLocal), "reused in place");
 
     BlockClassNames names;
+    bool hasBlockClass = false;
     for (AstStat* stat : block->body)
     {
         AstStatClass* cls = stat->as<AstStatClass>();
         if (!cls || !cls->isBlockScoped())
+            continue;
+
+        hasBlockClass = true;
+        // Luwu Tags (rfcs/tags.md): no code can name a `with` body
+        if (cls->tagStatement.isBody)
             continue;
 
         AstLocal*& local = names.classes[cls->name->name];
@@ -1041,11 +1060,11 @@ void Parser::hoistBlockClasses(AstStatBlock* block)
             local = cls->name;
     }
 
-    if (names.classes.empty())
-        return;
-
-    block->visit(&names);
-    blockClasses.blocks.push_back(block);
+    names.blockStart = block->location.begin;
+    if (!names.classes.empty())
+        block->visit(&names);
+    if (hasBlockClass)
+        blockClasses.blocks.push_back(block);
 }
 
 // Luwu Classes (rfcs/classes): the grammar below adds classStatement (see parseClassStat).

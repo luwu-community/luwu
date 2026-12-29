@@ -41,7 +41,13 @@ LUAI_FUNC l_noret luaG_instancefieldonclasserror(lua_State* L, const TValue* p1,
 LUAI_FUNC l_noret luaG_readonlyerror(lua_State* L, const TValue* target = NULL);
 LUAI_FUNC l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const LuauClass* classdef, const LuauClass* accessor);
 // Luwu Tags (rfcs/tags.md): luaG_privateaccesserror for a member of the tag `tag`
-LUAI_FUNC l_noret luaG_privatetagaccesserror(lua_State* L, const TValue* p2, const TValue* tag);
+// `accessor` is the function that tried to read `p2`
+LUAI_FUNC l_noret luaG_privatetagaccesserror(
+    lua_State* L,
+    const TValue* p2,
+    const TValue* tag,
+    const Closure* accessor
+);
 LUAI_FUNC l_noret luaG_constassignerror(lua_State* L, const TValue* object, const TValue* key);
 LUAI_FUNC l_noret luaG_blockedinitaccesserror(lua_State* L, const LuauClass* classdef);
 // Luwu Classes (rfcs/classes): what `class.isinstance` raises for a second argument that isn't a class
