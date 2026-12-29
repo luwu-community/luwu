@@ -11,6 +11,7 @@
 #include "Luau/VisitType.h"
 #include "doctest.h"
 
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(LuauInstantiateInSubtyping)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuauMagicTypes)
@@ -1190,6 +1191,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "exported_module_basic")
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "exported_module_mutual_recursive_functions")
 {
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag _[3]{{FFlag::LuauExportValueSyntax, true}, {FFlag::DebugLuauForceOldSolver, false}, {FFlag::LuauExportValueTypecheck, true}};
 
     fileResolver.source["game/A"] = R"(
@@ -1231,6 +1234,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "exported_module_mutual_recursive_functions")
 // exports the function
 TEST_CASE_FIXTURE(BuiltinsFixture, "exported_function_fills_a_forward_declaration")
 {
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag _[3]{{FFlag::LuauExportValueSyntax, true}, {FFlag::DebugLuauForceOldSolver, false}, {FFlag::LuauExportValueTypecheck, true}};
 
     fileResolver.source["game/A"] = R"(
@@ -1319,6 +1324,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "export_local_and_const_still_export")
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "exported_module_nil_values")
 {
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag _[3]{{FFlag::LuauExportValueSyntax, true}, {FFlag::DebugLuauForceOldSolver, false}, {FFlag::LuauExportValueTypecheck, true}};
 
     fileResolver.source["game/A"] = R"(

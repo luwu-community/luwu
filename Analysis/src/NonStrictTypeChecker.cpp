@@ -649,7 +649,7 @@ struct NonStrictTypeChecker
             return {};
 
         if (!unknownVariables)
-            unknownVariables = std::make_unique<UnknownVariableExplainer>(root);
+            unknownVariables = std::make_unique<UnknownVariableExplainer>(root, module->language);
 
         // Luwu: a global spelled like a local in scope is a typo, read or written. Assigning to it creates a global
         // instead of setting the local, which nonstrict code otherwise does silently.

@@ -470,6 +470,8 @@ private:
     void reportValuelessExports(AstStatBlock* root);
     void reportExportedClassNames();
     void recordAssignment(AstExpr* target);
+    void replaceForwardDeclaration(const Lexeme& name);
+    void reportExportedAgain(const Name& name, const AstExpr* value);
     AstStat* parseExportValue(
         const Location& start,
         const Location& keywordLocation,
@@ -687,11 +689,13 @@ private:
 
     // Luwu Final Bindings (rfcs/final-bindings.md): see their definitions
     bool declaredInCurrentBlock(const AstLocal* local) const;
+    bool hasErrorAt(const Location& location) const;
+    void reportTagReadsInBody(const std::vector<AstStatClass*>& tags, size_t firstUse);
     void reportSharedName(const Name& name, const char* kind, const Location& other);
     void reportConflictingLocal(const Name& name, bool isFinal, const char* classKind);
     void reportClassConflicts(const AstStatClass* classStat);
     void hoistFinalLocal(AstLocal* local, const Position& declaredAt);
-    void reportReadBeforeValue(const Location& location, const AstName& name, const Location& declaration);
+    void reportReadBeforeValue(const Location& location, const AstName& name, const Location& declaration, const char* classKind = nullptr);
     void reportSkippedFinalLocals(size_t firstContinue, size_t firstUse);
 
     unsigned int saveLocals();
@@ -709,6 +713,7 @@ private:
     bool continuesOnSameLine();
     bool startsConstDeclaration();
     bool atFinalDeclaration();
+    bool reportFinalBeforeClass(const Location& finalLocation);
     bool startsTypeAliasDeclaration();
     bool startsClassMember();
     bool nextLineStartsStatement(bool (*cantContinue)(const Lexeme& afterName));
@@ -1096,6 +1101,8 @@ private:
         // The depth in functionStack of the type function being parsed, or 0
         size_t typeFunctionDepth = 0;
         unsigned int typeofDepth = 0;
+        // The statements that declare a local as `local x`
+        DenseHashMap<AstLocal*, AstStatLocal*> withoutValue{nullptr};
     };
 
     NameUses nameUses;

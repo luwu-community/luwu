@@ -8,6 +8,7 @@
 
 #include "doctest.h"
 
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(LuwuClasses)
@@ -2956,6 +2957,8 @@ TEST_CASE("pretty_print_explicit_type_instantiations")
 // cases are plain exports here
 TEST_CASE("export")
 {
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}};
     std::string code;
 

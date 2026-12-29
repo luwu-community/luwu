@@ -1181,9 +1181,18 @@ struct ErrorConverter
         switch (e.context)
         {
         case UnknownSymbol::Binding:
+        {
             if (e.traitQualifier && e.unbound == UnknownSymbol::Unbound::NotDefined)
                 return unknownTraitQualifierMessage(e, *e.traitQualifier);
-            return unknownVariableMessage(e);
+
+            std::string message = unknownVariableMessage(e);
+            // prose: user's wording
+            if (e.finalHint == UnknownSymbol::FinalHint::Function)
+                Helpifier{e.showHelp}.appendTo(message, "Final bindings", {"Use 'final function " + e.name + "' to call it from functions above"});
+            else if (e.finalHint == UnknownSymbol::FinalHint::Value)
+                Helpifier{e.showHelp}.appendTo(message, "Final bindings", {"Use 'final " + e.name + "' to read it from functions above"});
+            return message;
+        }
         case UnknownSymbol::Type:
             if (!e.disabledFlags.empty())
                 return disabledBuiltinMessage(e.qualifier == UnknownSymbol::Qualifier::NotAModule ? e.module : e.name, e.disabledFlags, e.showHelp);
@@ -2547,7 +2556,7 @@ bool TypeMismatch::Explained::operator==(const Explained& rhs) const
 bool UnknownSymbol::operator==(const UnknownSymbol& rhs) const
 {
     return name == rhs.name && qualifier == rhs.qualifier && unbound == rhs.unbound && meant == rhs.meant && definition == rhs.definition &&
-           traitQualifier == rhs.traitQualifier && disabledFlags == rhs.disabledFlags && showHelp == rhs.showHelp;
+           traitQualifier == rhs.traitQualifier && disabledFlags == rhs.disabledFlags && finalHint == rhs.finalHint && showHelp == rhs.showHelp;
 }
 
 // Luwu (helpful subtyping errors): the type names in scope at `scope`, nearest first.

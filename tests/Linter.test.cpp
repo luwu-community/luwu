@@ -10,6 +10,7 @@
 
 #include "doctest.h"
 
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuwuTags)
@@ -3595,6 +3596,8 @@ declare counter: number
 // environment, even when one function is all that reads it.
 TEST_CASE_FIXTURE(BuiltinsFixture, "declared_globals_written_in_one_function_can_be_locals")
 {
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag sffs[] = {{FFlag::LuauSolverV2, true}, {FFlag::LuwuDeclareStatements, true}};
 
     LintResult result = lint(R"(

@@ -3923,13 +3923,15 @@ void TypeChecker2::visit(AstExprGlobal* expr)
 UnknownVariableExplainer& TypeChecker2::unknownVariableExplainer()
 {
     if (!unknownVariables)
-        unknownVariables = std::make_unique<UnknownVariableExplainer>(sourceModule->root);
+        unknownVariables = std::make_unique<UnknownVariableExplainer>(sourceModule->root, sourceModule->language);
     return *unknownVariables;
 }
 
 void TypeChecker2::reportUnknownVariable(const AstExprGlobal* expr, NotNull<Scope> scope)
 {
-    reportError(unknownVariableError(unknownVariableExplainer(), expr, *scope, module->notes), expr->location);
+    UnknownSymbol error = unknownVariableError(unknownVariableExplainer(), expr, *scope, module->notes);
+    error.showHelp = helpifier.enabled;
+    reportError(std::move(error), expr->location);
 }
 
 void TypeChecker2::visit(AstExprVarargs* expr)

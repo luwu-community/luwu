@@ -7232,6 +7232,8 @@ TEST_CASE("ClassesFixesVm")
 
 TEST_CASE("ClassesInBlocks")
 {
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag sffs[] = {
         {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::DebugLuwuTags, true},
@@ -10825,6 +10827,42 @@ TEST_CASE("FinalClasses")
     };
 
     runConformance("final_classes.luwu");
+}
+
+// load_module(source) compiles a module the way runConformance compiles the test
+static int lua_load_module(lua_State* L)
+{
+    size_t size = 0;
+    const char* source = luaL_checklstring(L, 1, &size);
+    luwu_CompileOptions options = defaultOptions();
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, size, &options, &bytecodeSize);
+    int status = luau_load(L, "=module", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    if (status != 0)
+        lua_error(L);
+
+    if (codegen && luau_codegen_supported())
+        Luau::CodeGen::compile(L, -1, defaultCodegenOptions());
+    return 1;
+}
+
+TEST_CASE("FinalExports")
+{
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, true};
+    ScopedFastFlag exportValues{FFlag::LuauExportValueSyntax, true};
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+    ScopedFastFlag defaultArguments{FFlag::LuwuDefaultArguments, true};
+
+    runConformance(
+        "final_exports.luwu",
+        [](lua_State* L)
+        {
+            lua_pushcfunction(L, lua_load_module, "load_module");
+            lua_setglobal(L, "load_module");
+        }
+    );
 }
 
 TEST_CASE("None")

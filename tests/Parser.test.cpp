@@ -10399,6 +10399,8 @@ TEST_CASE_FIXTURE(Fixture, "explicit_type_instantiation_errors")
 // declarations (`export local f, g`) are locals exported once they're assigned
 TEST_CASE_FIXTURE(Fixture, "export_value_rfc")
 {
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}};
 
     AstStatBlock* block = parse(R"(
@@ -10653,6 +10655,8 @@ export a, b: number = 1, 2
 // and only a Luwu module can export values
 TEST_CASE_FIXTURE(Fixture, "export_local_and_const_are_errors")
 {
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}};
 
     const std::string exportLocal =

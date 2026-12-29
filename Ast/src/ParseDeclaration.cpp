@@ -1128,6 +1128,7 @@ AstStatClass* Parser::parseTagBody(
         }
     }
 
+    size_t firstUse = nameUses.uses.size();
     // the tags and their body are one statement, and the trait starts where the first tag does
     AstStat* stat = parseClassStat(
         tags.empty() ? withLocation : tags.front()->location,
@@ -1149,7 +1150,10 @@ AstStatClass* Parser::parseTagBody(
 
     // after a missing `with`, a field in the body is likely the tag's from a `tag class`
     if (!missingWith)
+    {
         reportTagBodyFields(body, tags.front());
+        reportTagReadsInBody(tags, firstUse);
+    }
 
     for (AstStatClass* tag : tags)
     {

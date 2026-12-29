@@ -218,6 +218,8 @@ TEST_CASE("AssigningToAClassAboveItInItsBlock")
 /// Calls below the statement inline either way, and calls above it stay calls.
 TEST_CASE("TagsHoistOnlyWhenReadAbove")
 {
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
@@ -14874,6 +14876,8 @@ TEST_CASE("ExportSyntaxRegression")
 // Luwu Export Values (rfcs/export-values.md): a module can export more values than a function has registers
 TEST_CASE("ExportManyValues")
 {
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag exportValues{FFlag::LuauExportValueSyntax, true};
 
     std::string source = "local hoisted\n";
@@ -16765,6 +16769,8 @@ TEST_CASE("DefiningAFunctionNamedLikeALaterClassIsAnError")
 // Luwu Tags (rfcs/tags.md): a tag that `continue` jumps over has no value in the `until` condition. A skipped `local` has none either.
 TEST_CASE("LoopContinueUntilCantReadASkippedTag")
 {
+    // Final bindings make some of these lines errors
+    ScopedFastFlag noFinalBindings{FFlag::DebugLuwuFinalBindings, false};
     ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
 
     auto errorOf = [](const char* source, int level) -> std::string
