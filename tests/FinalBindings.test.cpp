@@ -396,8 +396,8 @@ TEST_CASE_FIXTURE(FinalBindingsFixture, "type_functions_cannot_read_a_final_bind
 
 TEST_CASE_FIXTURE(FinalBindingsFixture, "exports_cannot_be_final")
 {
-    checkError("export final x = 1", 1, "instead of 'export final'");
-    checkError("export final function f() end", 1, "instead of 'export final'");
+    checkError("export final x = 1", 1, "'export' can't be combined with 'final'");
+    checkError("export final function f() end", 1, "'export' can't be combined with 'final'");
 }
 
 TEST_CASE_FIXTURE(FinalBindingsFixture, "bindings_nothing_above_reads_compile_like_const")
