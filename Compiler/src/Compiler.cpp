@@ -6285,8 +6285,8 @@ struct Compiler
     }
 
     // The LBC_CLASSMEMBER_* bits of a member's placement in `decl`.
-    // Luwu Tags (rfcs/tags.md): only a trait's member keeps the bit for `tags`, for the tag classes that implement it. A tag
-    // class's own values are tags, which the VM finds with the bit for `objects`.
+    // Luwu Tags (rfcs/tags.md): only a trait's member keeps the bit for `tags`, for the tag classes that implement it. The
+    // VM uses the bit for `objects` for a tag class's own values.
     static uint32_t placementFlags(const AstStatClass* decl, Placement placement)
     {
         if (decl->isTrait && FFlag::DebugLuwuTags)
