@@ -673,8 +673,12 @@ bool luaR_hidesprivatetostring(lua_State* L, const TValue* value)
 
 bool luaR_hidestagfield(lua_State* L, const TValue* sym)
 {
-    const LuauClass* classdef = luaY_classof(L->global, sym);
-    TString* field = luaY_info(L->global, tagid(sym))->field;
+    const LuwuTagInfo* info = luaY_info(L->global, tagid(sym));
+    if (info->privatefield && !info->lclass)
+        return !luaR_ownstag(info->traits, luaR_callinglua(L));
+
+    const LuauClass* classdef = info->lclass;
+    TString* field = info->field;
     return classdef && field && classdef->hasprivatemembers && luaR_hidesmember(L, classdef, luaH_getstr(classdef->memberstooffset, field));
 }
 
