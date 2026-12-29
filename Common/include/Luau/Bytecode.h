@@ -600,7 +600,7 @@ enum LuauOpcode
     // `INITTRAITS A; CALL F, N + 2, 1; JUMPBACK` to the INITTRAITS. Each run lays out the CALL's frame for the class's
     // copy of the next trait's `__traitinit`, in dependency order: the function in F, the object in F + 1, and that
     // trait's `implements` arguments from F + 2, padded with nil to N values. Once every initializer has run, it puts
-    // back the overridden constant fields (LuauClass::overriddenconsts) and jumps past the loop. The initializers are
+    // back the overridden constant fields (Class::constantoverrides) and jumps past the loop. The initializers are
     // ordinary calls, so they may yield.
     // A: how many initializers have run, 0 at first; A + 1 holds the object, and A + 2 onwards the N `implements`
     //    arguments (every entry's, in list order, one value each)
@@ -633,7 +633,7 @@ enum LuauOpcode
     LOP_GETQUALIFIED,
 
     // GETPOSITIONAL: Luwu Destructuring (rfcs/destructuring.md): the element at position C + 1 of a positional pattern
-    // `.(a, b)`. For an object, the member at that position of its class (LuauClass::positionalmembers), read with the
+    // `.(a, b)`. For an object, the member at that position of its class (Class::objectpositions), read with the
     // same private-access check as reading it by name; a class without a primary constructor, or a position past its
     // last parameter, raises. For any other value, B[C + 1], like GETTABLEN.
     // A: target register
@@ -664,7 +664,7 @@ enum LuauOpcode
     LOP_SETQUALIFIED,
 
     // SETPOSITIONAL: Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `x.1 = value`
-    // writes the member at position C + 1 of an object's class (LuauClass::positionalmembers), like a write of its name:
+    // writes the member at position C + 1 of an object's class (Class::objectpositions), like a write of its name:
     // a const or private member raises. Any other value raises.
     // A: source register
     // B: register holding the object
@@ -833,7 +833,7 @@ enum LuwuBytecodeTag
 #define LBC_CLASSMEMBER_FINAL (1 << 2)
 // Never serialized: the VM sets this on a member that nothing may read by name. Every class's `__init` has it, since
 // calling `__init` on a constructed object would re-run construction, which may reassign its `const` fields.
-// Construction finds `__init` through LuauClass::initoffset, so it is unaffected. A trait's members other than its
+// Construction finds `__init` through Class::initoffset, so it is unaffected. A trait's members other than its
 // functions have it too (luaR_sealclassshape). So do the fields of an `Err` that are written when they're first read
 // (luaR_writeerrorigin). Lives here so no compiler-emitted bit can collide with it.
 #define LBC_CLASSMEMBER_UNREADABLE (1 << 3)
@@ -873,7 +873,7 @@ enum LuwuBytecodeTag
 // - TRAITS: each trait that needs the declaring one gets a copy.
 // The placements map to these bits: `static` is OWN | CLASSES, `shared` is OWN | CLASSES | OBJECTS, `own` is OWN, and
 // an object field is OBJECTS. A method is placed like `shared`. Members with OWN or CLASSES and no OBJECTS are read through the class value only. An object's slot
-// check stops at LuauClass::numberofobjectmembers, before the static slots these members take. A member with none of
+// check stops at Class::objectmembercount, before the static slots these members take. A member with none of
 // the four (`__init`, `__defaults`) is the VM's.
 #define LBC_CLASSMEMBER_OWN (1 << 8)
 #define LBC_CLASSMEMBER_CLASSES (1 << 9)
@@ -929,7 +929,7 @@ enum LuauClassExpectTarget
 // (LBC_CLASSMEMBER_FIELD on a static slot): C holds the value and AUX names the field
 #define LBC_NEWCLASSMEMBER_FIELD 4
 // Luwu Classes (rfcs/classes): operand B of LOP_NEWCLASSMEMBER for the class's constructor, the function a call on the
-// class runs (LuauClass::constructor). C holds the function; AUX is unused.
+// class runs (Class::constructor). C holds the function; AUX is unused.
 #define LBC_NEWCLASSMEMBER_CONSTRUCTOR 9
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a class's value of a trait's per-object scoped
 // field, `Animal.species = value`. C holds the number of the class's object slot that holds each object's value
