@@ -15,6 +15,7 @@ namespace Compile
 {
 
 // Whether `op` on two integers gives an integer when it doesn't raise
+// allow(similar-code): the other functions that switch over operators only give each operator's name
 static bool isIntegerArithmetic(AstExprBinary::Op op)
 {
     switch (op)
