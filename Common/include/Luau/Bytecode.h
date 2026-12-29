@@ -984,7 +984,7 @@ enum LuauClassExpectTarget
 #define LBC_NEWCLASSMEMBER_TAGS 20
 #define LBC_NEWCLASSMEMBER_TAGSFIELD 21
 // Luwu Classes (rfcs/classes): operand B of LOP_NEWCLASSMEMBER for a class statement that can run more than once. It comes
-// right after the class constant is loaded into A and replaces it with a new class of the same shape. C and AUX are unused.
+// right after the class constant is loaded into C and puts a new class of the same shape in A. AUX is unused.
 #define LBC_NEWCLASSMEMBER_NEWCLASS 22
 #define LBC_NEWCLASSMEMBER_ISFIELD(b) \
     ((b) == LBC_NEWCLASSMEMBER_FIELD || (b) == LBC_NEWCLASSMEMBER_SCOPEDFIELD || (b) == LBC_NEWCLASSMEMBER_OBJECTSFIELD || \

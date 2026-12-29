@@ -544,6 +544,15 @@ struct BytecodeGraphSerializer
 
         case LOP_NEWCLASSMEMBER:
             LUAU_ASSERT(FFlag::LuwuClasses);
+            // Luwu Classes (rfcs/classes): NEWCLASS has one register and its form
+            if (insn.ops.size() == 2)
+            {
+                LUAU_ASSERT(getImmInt(insn, 1) == LBC_NEWCLASSMEMBER_NEWCLASS);
+                bcb.emitABC(LOP_NEWCLASSMEMBER, getRegister(insnOp), LBC_NEWCLASSMEMBER_NEWCLASS, getRegInput(insn, 0));
+                bcb.emitAux(0);
+                break;
+            }
+
             // Luwu Classes (rfcs/classes): the constructor's form is an immediate where a member's name would be
             if (insn.ops[2].kind == BcOpKind::Imm)
             {

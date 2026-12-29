@@ -1181,7 +1181,7 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
     if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_NEWCLASS)
     {
         VM_PROTECT_PC();
-        setclassvalue(L, ra, luaR_newclassfor(L, classvalue(ra)));
+        setclassvalue(L, ra, luaR_newclassfor(L, classvalue(rc)));
         VM_PROTECT(luaC_checkGC(L));
         return pc;
     }

@@ -2199,6 +2199,8 @@ void BytecodeBuilder::validateInstructions() const
             )
             {
                 VREG(LUAU_INSN_C(insn));
+                // no released version has the form or the class shape's line
+                LUAU_ASSERT(LUAU_INSN_B(insn) != LBC_NEWCLASSMEMBER_NEWCLASS || getVersion() == LWBC_VERSION_WIP);
             }
             else
             {
