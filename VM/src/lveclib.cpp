@@ -285,7 +285,7 @@ static int vector_index(lua_State* L)
     setobj(L, &fields[2], L->base);
     setobj(L, &fields[3], L->base + 1);
     luaG_raisewithvalues(
-        L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_NOTINDEXABLE, LUWU_NAME_NONE, fields, 4,
+        L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_NOTINDEXABLE, LUWU_NAME_NONE, fields, 4,
         luaG_errortext(L, "attempt to index vector with '%s'", name)
     );
 }

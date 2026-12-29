@@ -690,8 +690,7 @@ LUAI_FUNC int luaR_errorlevel(lua_State* L, int idx);
 
 // Luwu structured runtime errors: raises error variant `kind`, which takes an `Error.Context`, at the nearest Luwu code.
 // The context holds the argument position `argument` and the value at stack index `value` (0 for either leaves it
-// out), and the `nargs` values on top of the stack are the variant's other positions. `pcall` and
-// `try` both get an object of the variant.
+// out), and the `nargs` values on top of the stack are the variant's other positions.
 LUAI_FUNC l_noret luaR_raisevariant(
     lua_State* L,
     LuwuBuiltinClass kind,

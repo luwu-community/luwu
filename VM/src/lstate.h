@@ -367,7 +367,7 @@ inline bool luaR_isnovalue(const TValue* o)
 
 // Luwu structured runtime errors: an error the VM or a library raised, recorded instead of formatted. The raise site
 // fills it and throws a sentinel (luaG_iserrorrecord). The catch decides what the error becomes: `try` builds the
-// variant (luaR_newerrorvariant), and so do `pcall` and the other protected calls, unless `stringified` is set. There's
+// variant (luaR_newerrorvariant), and `pcall` and the other protected calls get its message, unless `onpurpose` is set. There's
 // one per global state: at most one recorded error is in flight, from its raise to the first catch, and no Luwu code
 // runs in between. Its values are GC roots.
 struct LuwuErrorRecord
@@ -379,9 +379,9 @@ struct LuwuErrorRecord
     // what the variant's positions don't say (see luaR_fillerrorsubkind): the LuwuNameKind
     // of a NotIndexable or a NotCallable, an InvalidOperation's TMS, and which message a few others give
     uint8_t subkind;
-    // whether `pcall` and the other protected calls get the message instead of the variant: Luau code expects a string from
-    // the errors that Luau raises itself
-    bool stringified;
+    // whether code asked for the error by calling a function like `unreachable`. `pcall` and the other protected calls get
+    // the variant then, like any value that code raises. They get the message of an error that the language raises.
+    bool onpurpose;
     // whose fault the error is, a LuwuErrorBlame
     uint8_t blame;
     // the number of values in `fields`
