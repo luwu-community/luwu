@@ -4274,14 +4274,17 @@ local a = t :: any
 local b = t :: any -- the solver can't see through t's metatable
 -- legacy table from before the types existed
 local c = t :: any
-return stub, a, b, c
+local d = t.value :: any
+return stub, a, b, c, d
 )");
 
     // `stub` is a stub, `b` has a comment on its line and `c` one above it
     std::vector<LintWarning> casts = warningsOf(result, LintWarning::Code_AnyCast);
-    REQUIRE_EQ(casts.size(), 1);
+    REQUIRE_EQ(casts.size(), 2);
     CHECK_EQ(casts[0].location.begin.line, 6);
     CHECK_EQ(casts[0].text, "'t :: any' bypasses type checking; add a comment explaining why, or cast to 'unknown'");
+    CHECK_EQ(casts[1].location.begin.line, 10);
+    CHECK_NE(casts[1].text.find("'t.value :: any'"), std::string::npos);
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "AnyAnnotationSuggestsUnknown")
