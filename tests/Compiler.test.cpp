@@ -15235,6 +15235,30 @@ RETURN R5 1
     CHECK(asserted.find("JUMPXISA") == std::string::npos);
 }
 
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): an enum without trait fields adds nothing to the construction of a
+// variant
+TEST_CASE("EnumVariantConstructionHasNoTraitLoop")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+    ScopedFastFlag luwuNestedDeclarations{FFlag::DebugLuwuNestedDeclarations, true};
+
+    BytecodeBuilder bcb;
+    bcb.setDumpFlags(BytecodeBuilder::Dump_Code);
+    compileOrThrow(bcb, R"(
+enum Shape
+    class Circle(radius: number) end
+end
+return Shape.Circle(1)
+)");
+
+    std::string all = bcb.dumpEverything();
+    INFO(all);
+    CHECK(all.find("Circle") != std::string::npos);
+    CHECK(all.find("INITTRAITS") == std::string::npos);
+}
+
 TEST_CASE("DeclaredEnumsCompileToNothing")
 {
     ScopedFastFlag luwuDeclareStatements{FFlag::LuwuDeclareStatements, true};

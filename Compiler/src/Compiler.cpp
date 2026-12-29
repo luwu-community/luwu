@@ -6066,8 +6066,8 @@ struct Compiler
         return false;
     }
 
-    // Luwu Traits (rfcs/classes/traits.md): what the compiler knows of the traits of `cls`. A tag gets no copies of their
-    // functions, and buildTraitFunctionCopies leaves it out.
+    // Luwu Traits (rfcs/classes/traits.md): what the compiler knows of the traits of `cls`. The first call for a tag fills
+    // in its entry. buildTraitFunctionCopies only does that for classes.
     const ClassTraits* traitsOf(AstStatClass* cls)
     {
         if (const ClassTraits* known = classTraits.find(cls))
@@ -6795,6 +6795,13 @@ struct Compiler
 
             classTraits[decl] = std::move(known);
         }
+
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): the variants of an enum come before it in `root`. The enum is
+        // one of the traits of each variant.
+        for (AstStat* stat : root->body)
+            if (AstStatClass* decl = stat->as<AstStatClass>())
+                if (ClassTraits* known = classTraits.find(decl))
+                    known->traits = sameFileTraits(decl, known->complete);
 
         // the copies end before the class does, like the functions they are copied from
         written += ordered.size() - next;
