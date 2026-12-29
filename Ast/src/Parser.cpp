@@ -3029,7 +3029,8 @@ void Parser::reportRedundantExportKeyword(
     {
         report(
             keywordLocation,
-            FFlag::DebugLuwuFinalBindings ? "Remove this 'const' keyword, exports are always final"
+            // prose: user's wording
+            FFlag::DebugLuwuFinalBindings ? "Remove this 'const' keyword, exports are always final and finals are always const"
                                           : "Remove this 'const' keyword, exported values are always const"
         );
         addEditToReported(keywordLocation, keywordLocation, "");
