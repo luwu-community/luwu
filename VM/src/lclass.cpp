@@ -95,8 +95,7 @@ Class* luaR_newclass(
     classdef->offsetsbyname = NULL;
     classdef->members = NULL;
     classdef->classmetatable = NULL;
-    classdef->valuemetamethods = NULL;
-    classdef->valuemetamethodcount = 0;
+    classdef->valuemetamethods = ValueMetamethods();
     classdef->objectmetatable = NULL;
     classdef->constructor = NULL;
     classdef->fieldcount = fieldcount;
@@ -415,7 +414,7 @@ size_t luaR_classsize(const Class* classdef)
            // ... plus a string pointer and flags for each method or property ...
            (classdef->membercount * sizeof(Member)) +
            // ... plus the same for each metamethod of the class value ...
-           (classdef->valuemetamethodcount * sizeof(Member)) +
+           (classdef->valuemetamethods.count * sizeof(Member)) +
            // ... plus the constant field defaults, when the class carries them ...
            (classdef->fielddefaults ? classdef->fieldcount * sizeof(TValue) : 0) +
            // ... plus what it keeps about the traits it implements ...
@@ -748,9 +747,9 @@ static bool luaR_hidesmember(lua_State* L, const Class* classdef, uint32_t offse
 // The record of the metamethod `name` that the class or trait value uses, or NULL when it has none by that name
 static Member* luaR_findvaluemetamethod(const Class* classdef, const TString* name)
 {
-    for (uint32_t i = 0; i < classdef->valuemetamethodcount; i++)
-        if (classdef->valuemetamethods[i].name == name)
-            return &classdef->valuemetamethods[i];
+    for (uint32_t i = 0; i < classdef->valuemetamethods.count; i++)
+        if (classdef->valuemetamethods.records[i].name == name)
+            return &classdef->valuemetamethods.records[i];
 
     return NULL;
 }
@@ -1338,13 +1337,12 @@ void luaR_addvaluemetamethod(lua_State* L, Class* classdef, TString* name, const
     Member* metamethod = luaR_findvaluemetamethod(classdef, name);
     if (!metamethod)
     {
-        uint32_t count = classdef->valuemetamethodcount;
-        LUAU_ASSERT(count < UINT8_MAX);
-        luaM_reallocarray(L, classdef->valuemetamethods, count, count + 1, Member, classdef->memcat);
-        metamethod = &classdef->valuemetamethods[count];
+        uint32_t count = classdef->valuemetamethods.count;
+        luaM_reallocarray(L, classdef->valuemetamethods.records, count, count + 1, Member, classdef->memcat);
+        metamethod = &classdef->valuemetamethods.records[count];
         *metamethod = Member();
         metamethod->name = name;
-        classdef->valuemetamethodcount = uint8_t(count + 1);
+        classdef->valuemetamethods.count = count + 1;
         luaC_objbarrier(L, classdef, name);
     }
     metamethod->flags = flags | LBC_CLASSMEMBER_VALUEMETAMETHOD;
@@ -1884,8 +1882,8 @@ void luaR_freeclass(lua_State* L, Class* classdef, lua_Page* page)
         luaM_freearray(L, classdef->slots, numberofstaticmembers, TValue, classdef->memcat);
     if (classdef->members)
         luaM_freearray(L, classdef->members, classdef->membercount, Member, classdef->memcat);
-    if (classdef->valuemetamethods)
-        luaM_freearray(L, classdef->valuemetamethods, classdef->valuemetamethodcount, Member, classdef->memcat);
+    if (classdef->valuemetamethods.records)
+        luaM_freearray(L, classdef->valuemetamethods.records, classdef->valuemetamethods.count, Member, classdef->memcat);
     if (classdef->fielddefaults)
         luaM_freearray(L, classdef->fielddefaults, classdef->fieldcount, TValue, classdef->memcat);
     if (classdef->fastmethods)

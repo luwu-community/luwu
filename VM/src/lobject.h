@@ -760,6 +760,16 @@ typedef struct Member
     uint8_t expectedfrom;
 } Member;
 
+// The name and flags of each metamethod a class value uses. The functions are in the class's `classmetatable`. A
+// metamethod of objects can have the same name: that one is in the class's `members`. Read when something must know a
+// metamethod's flags (luaR_hidesvaluemetamethod). Calling a metamethod reads only `classmetatable`.
+struct ValueMetamethods
+{
+    // Owned by the class. NULL when `count` is 0.
+    Member* records;
+    uint32_t count;
+};
+
 // How far a class is in its class statement. Native code compares against zero to find a class it can't construct.
 enum class ClassStage : uint8_t
 {
@@ -832,11 +842,8 @@ typedef struct Class
     // operator on the class value and by a call on a class without a `constructor`.
     LuaTable* classmetatable;
 
-    // The name and flags of each metamethod the class value uses. The functions are in `classmetatable`. A metamethod of
-    // objects can have the same name: that one is in `members`. Read when something must know a metamethod's flags
-    // (luaR_hidesvaluemetamethod). Calling a metamethod reads only `classmetatable`.
-    // NULL when the class value has no metamethod besides `__call`. Owned by the class.
-    Member* valuemetamethods;
+    // Empty when the class value has no metamethod besides `__call`
+    ValueMetamethods valuemetamethods;
 
     // The metatable of the class's objects. Read by every operator on an object. NULL until luaR_addclassmember adds the
     // first metamethod.
@@ -905,9 +912,6 @@ typedef struct Class
     bool isvariant;
 
     ClassStage stage;
-
-    // The length of `valuemetamethods`. Luau::ClassMemberNames has fewer names than fit.
-    uint8_t valuemetamethodcount;
 
     // Luwu Traits (rfcs/classes/traits.md): every trait this class implements, listed or implied through `needs`, in the
     // order luaR_implementtraits attached them. NULL when there are none. Owned by this class; marked in traverseclass.
