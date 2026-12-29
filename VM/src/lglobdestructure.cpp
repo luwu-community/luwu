@@ -166,7 +166,7 @@ struct GlobValueReader
         if (offset < cls->fieldcount)
             return throughObject;
 
-        uint32_t flags = cls->memberflags[offset];
+        uint32_t flags = cls->members[offset].flags;
         if (flags & (LBC_CLASSMEMBER_EXPECTED | LBC_CLASSMEMBER_UNREADABLE))
             return false;
         return (flags & (throughObject ? LBC_CLASSMEMBER_OBJECTS : LBC_CLASSMEMBER_ONVALUE)) != 0;
@@ -176,7 +176,7 @@ struct GlobValueReader
     // accessor's trait declares private
     bool isAccessible(const Class* cls, uint32_t offset) const
     {
-        bool isPrivate = (cls->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) != 0;
+        bool isPrivate = (cls->members[offset].flags & LBC_CLASSMEMBER_PRIVATE) != 0;
         return !isPrivate || luaR_closureownsprivateaccess(cls, accessor) || luaR_traitownsprivateaccess(cls, accessor, offset);
     }
 
@@ -191,7 +191,7 @@ struct GlobValueReader
 
         for (uint32_t offset = firstOffset; offset < cls->membercount; ++offset)
         {
-            const TString* name = cls->offsettomember[offset];
+            const TString* name = cls->members[offset].name;
             if (!name || strncmp(getstr(name), "__", 2) == 0)
                 continue;
             if (!isReadThrough(cls, offset, throughObject))
@@ -211,7 +211,7 @@ struct GlobValueReader
             uint32_t offset = cls->objectpositions[i];
             if (!isAccessible(cls, offset))
                 break;
-            const TString* name = cls->offsettomember[offset];
+            const TString* name = cls->members[offset].name;
             keys.addPosition(std::string(getstr(name), name->len));
         }
     }

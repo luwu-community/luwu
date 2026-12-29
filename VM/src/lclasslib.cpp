@@ -79,7 +79,7 @@ static void checkreflectable(lua_State* L, const Class* cls, const char* what)
 
     // Luwu Traits (rfcs/classes/traits.md): implementing the traits moves the members, so a class.Member made before
     // then would read another member's slot
-    if (cls->traitspending)
+    if (cls->stage == ClassStage::AwaitingTraits)
         luaG_raiseaboutclass(
             L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDSTATE, cls,
             luaG_errortext(L, "can't %s of class '%s' before it implements its traits", what, getstr(cls->name))
@@ -117,16 +117,16 @@ static int class_fields(lua_State* L)
     for (uint32_t offset = 0; offset < lclass->fieldcount; offset++)
     {
         // Luwu Traits (rfcs/classes/traits.md): a trait's per-object scoped field has no name, and is no field of the class
-        if (!lclass->offsettomember[offset])
+        if (!lclass->members[offset].name)
             continue;
 
-        if (lclass->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE)
+        if (lclass->members[offset].flags & LBC_CLASSMEMBER_PRIVATE)
         {
             complete = false;
             continue;
         }
 
-        lua_pushstring(L, getstr(lclass->offsettomember[offset]));
+        lua_pushstring(L, getstr(lclass->members[offset].name));
 
         const TValue* value = object ? &luaR_members(object)[offset] : NULL;
         if (value && !ttisnil(value))
@@ -218,7 +218,7 @@ static Luau::Placement placementof(const Class* owner, uint32_t offset)
 {
     if (offset < owner->fieldcount)
         return Luau::PlacementWord::Objects;
-    return luaR_placement(owner->memberflags[offset]).in(owner->istrait);
+    return luaR_placement(owner->members[offset].flags).in(owner->istrait);
 }
 
 // Pushes the placement of the member at `offset` of `owner`: `own`, `static`, or `shared`. Any other placement is pushed as
@@ -242,7 +242,7 @@ static uint32_t describedflags(const Object* member)
     if (!ttisnumber(&fields[kMemberOffset]))
         return LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_CONST;
 
-    return classvalue(&fields[kMemberOwner])->memberflags[uint32_t(nvalue(&fields[kMemberOffset]))];
+    return classvalue(&fields[kMemberOwner])->members[uint32_t(nvalue(&fields[kMemberOffset]))].flags;
 }
 
 // Whether the class.Member `member` describes a field that can't be reassigned
@@ -608,13 +608,13 @@ static void pushnewmember(lua_State* L, Class* cls, const MemberInfo& info)
 // read through the class has none.
 static void pushnewclassmember(lua_State* L, Class* cls, uint32_t offset, Object* object)
 {
-    uint32_t flags = cls->memberflags[offset];
+    uint32_t flags = cls->members[offset].flags;
     bool isfield = offset < cls->fieldcount;
     // Luwu Traits (rfcs/classes/traits.md): a `shared` or `static` field is const only when it says so, like an object's
     bool isclassfield = !isfield && (flags & LBC_CLASSMEMBER_FIELD) != 0;
 
     MemberInfo info;
-    info.name = cls->offsettomember[offset];
+    info.name = cls->members[offset].name;
     info.isprivate = (flags & LBC_CLASSMEMBER_PRIVATE) != 0;
     info.isfunction = !isfield && !isclassfield;
     info.position = isfield ? positionof(cls, offset) : 0;
@@ -687,7 +687,7 @@ static void pushcachedmember(lua_State* L, Class* cls, int key, PushNew pushnew)
 // Whether the member at `offset` of `cls` is a field on the class value that can be reassigned
 static bool isreassignable(const Class* cls, uint32_t offset)
 {
-    uint32_t flags = cls->memberflags[offset];
+    uint32_t flags = cls->members[offset].flags;
     return offset >= cls->fieldcount && (flags & LBC_CLASSMEMBER_FIELD) && !(flags & LBC_CLASSMEMBER_CONST);
 }
 
@@ -783,7 +783,7 @@ static int class_member(lua_State* L)
     // Luwu Traits (rfcs/classes/traits.md): a trait's code may read the members the trait declares private
     const Closure* caller = luaR_callinglua(L);
     bool mayread = callerreadsprivate(L, cls) || (caller && luaR_traitownsprivateaccess(cls, caller, off));
-    if ((cls->memberflags[off] & LBC_CLASSMEMBER_PRIVATE) && !mayread)
+    if ((cls->members[off].flags & LBC_CLASSMEMBER_PRIVATE) && !mayread)
         luaG_raiseaboutclass(
             L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_PERMISSIONDENIED, cls,
             luaG_errortext(L, "'%s' is private to class '%s'", name, getstr(cls->name))
@@ -817,10 +817,10 @@ static void pushfieldlist(lua_State* L, Class* cls, Object* object, bool withpri
     auto add = [&](uint32_t offset)
     {
         // Luwu Traits (rfcs/classes/traits.md): a trait's per-object scoped field has no name, and is no field of the class
-        if (!cls->offsettomember[offset])
+        if (!cls->members[offset].name)
             return;
 
-        if ((cls->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) && !withprivate)
+        if ((cls->members[offset].flags & LBC_CLASSMEMBER_PRIVATE) && !withprivate)
             return;
 
         pushclassmember(L, cls, offset, object);
@@ -884,8 +884,8 @@ static int class_memberfields(lua_State* L)
 // Through an object only the members objects read are listed.
 static bool listsstaticmember(const Class* cls, uint32_t offset, bool throughobject, bool withprivate)
 {
-    uint32_t flags = cls->memberflags[offset];
-    if (!cls->offsettomember[offset])
+    uint32_t flags = cls->members[offset].flags;
+    if (!cls->members[offset].name)
         return false;
 
     if ((flags & LBC_CLASSMEMBER_PRIVATE) && !withprivate)
@@ -969,27 +969,28 @@ static void pushtraitlist(lua_State* L, Class* cls)
         lua_createtable(L, int(cls->traitcount), 0);
         for (uint32_t i = 0; i < cls->traitcount; i++)
         {
-            luaA_pushclass(L, cls->traits[i]);
+            luaA_pushclass(L, cls->traits[i].trait);
             lua_rawseti(L, -2, int(i) + 1);
         }
         lua_setreadonly(L, -1, true);
         return;
     }
 
-    luaR_resolvetraitcopies(L, cls);
+    Trait* trait = luaR_astrait(cls);
+    luaR_resolvetraitcopies(L, trait);
     // code inside a `needs` list can call class.traits on the trait being declared
-    if (cls->resolvestate != LUAR_TRAITCOPIES_RESOLVED)
+    if (trait->resolvestate != LUAR_TRAITCOPIES_RESOLVED)
         luaG_raiseaboutclass(
             L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDSTATE, cls,
             luaG_errortext(L, "can't list the traits of trait '%s' before its 'needs' list is read", getstr(cls->name))
         );
 
     lua_createtable(L, 0, 0);
-    if (cls->neededtraits)
+    if (trait->neededtraits)
     {
         lua_checkstack(L, 4);
         int list = lua_gettop(L);
-        sethvalue(L, L->top, cls->neededtraits);
+        sethvalue(L, L->top, trait->neededtraits);
         incr_top(L);
         lua_pushnil(L);
         while (lua_next(L, list + 1))
@@ -1174,7 +1175,7 @@ static int class_children(lua_State* L)
     int count = 0;
     for (uint32_t offset = lclass->fieldcount; offset < lclass->membercount; offset++)
     {
-        uint32_t flags = lclass->memberflags[offset];
+        uint32_t flags = lclass->members[offset].flags;
         if (!(flags & LBC_CLASSMEMBER_NESTED))
             continue;
 
@@ -1236,7 +1237,7 @@ int luaopen_class(lua_State* L)
     {
         Class* classmember =
             luaR_newbuiltinclass(L, "ClassMember", kClassMemberMembers, int(sizeof(kClassMemberMembers) / sizeof(kClassMemberMembers[0])), classmember_init);
-        classmember->memberflags[classmember->initoffset] |= LBC_CLASSMEMBER_PRIVATE;
+        classmember->members[classmember->initoffset].flags |= LBC_CLASSMEMBER_PRIVATE;
         classmember->hasprivatemembers = true;
         L->global->builtinclasses[LUWU_BUILTIN_CLASSMEMBER] = classmember;
         lua_setfield(L, -2, "Member");
@@ -1263,7 +1264,7 @@ int luaopen_class(lua_State* L)
 
         Class* classpath =
             luaR_newbuiltinclass(L, "ClassPath", kClassPathMembers, int(sizeof(kClassPathMembers) / sizeof(kClassPathMembers[0])), classpath_init);
-        classpath->memberflags[classpath->initoffset] |= LBC_CLASSMEMBER_PRIVATE;
+        classpath->members[classpath->initoffset].flags |= LBC_CLASSMEMBER_PRIVATE;
         classpath->hasprivatemembers = true;
         L->global->builtinclasses[LUWU_BUILTIN_CLASSPATH] = classpath;
         lua_setfield(L, -2, "Path");
