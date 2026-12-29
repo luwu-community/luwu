@@ -487,8 +487,8 @@ enum class IrCmd : uint8_t
     // Luwu Classes (rfcs/classes): compute class.isinstance(value, class) as an int 0/1 --
     // true iff the value is an object whose class is exactly the given class.
     // A: tag (of the value)
-    // B: pointer (the value's gc pointer, LuauObject; only dereferenced when A == LUA_TOBJECT)
-    // C: pointer (the expected LuauClass)
+    // B: pointer (the value's gc pointer, Object; only dereferenced when A == LUA_TOBJECT)
+    // C: pointer (the expected Class)
     CLASS_ISINSTANCE,
 
     // Allocate new table
@@ -718,8 +718,8 @@ enum class IrCmd : uint8_t
     CHECK_NODE_VALUE,
 
     // Guard against a Luwu Classes object not being an instance of a specific class (see rfcs/classes)
-    // A: pointer (LuauObject)
-    // B: pointer (LuauClass, the expected class)
+    // A: pointer (Object)
+    // B: pointer (Class, the expected class)
     // C: block/vmexit/undef
     // When undef is specified instead of a block, execution is aborted on check failure
     CHECK_OBJECT_CLASS,
@@ -729,7 +729,7 @@ enum class IrCmd : uint8_t
     // instance members, or doesn't name the expected member) -- see rfcs/classes. Also jumps if
     // the member is private/const and this access isn't authorized from inside the owning class's
     // own methods (see emitClassMemberAuthX64); the interpreter fallback then raises the error.
-    // A: pointer (LuauObject)
+    // A: pointer (Object)
     // B: unsigned int (pcpos, used to read the live cached slot from bytecode)
     // C: Kn (expected member name)
     // D: block/undef
@@ -744,19 +744,19 @@ enum class IrCmd : uint8_t
     // Nothing is re-checked here -- no slot cache, no name compare, no private/const authorization, and
     // no bounds check either: the offset is inside the instance for any bytecode the compiler produced,
     // and invalid bytecode is the embedder's contract to keep. Not a guard, so it never branches.
-    // A: pointer (LuauObject)
+    // A: pointer (Object)
     // B: unsigned int (member offset)
     OBJECT_MEMBER_ADDR,
 
     // Luwu collections: guard against an object not being a `Vec` or `VecDeque` with a storage block (LuauStorage)
-    // A: pointer (LuauObject)
+    // A: pointer (Object)
     // B: int (LuwuStorageKind, or LUAR_STORAGE_CONTAINER for either)
     // C: block/vmexit/undef
     // When undef is specified instead of a block, execution is aborted on check failure
     CHECK_STORAGE,
 
     // Luwu collections: load the storage block of an object CHECK_STORAGE accepted
-    // A: pointer (LuauObject)
+    // A: pointer (Object)
     LOAD_STORAGE,
 
     // Luwu collections: load or store a uint32 field of a storage block
@@ -788,7 +788,7 @@ enum class IrCmd : uint8_t
 
     // Luwu collections: run a builtin class's fast method for a NAMECALL and its CALL (invokeFastMethod). Gives the number of
     // results, or -1 when there is none to run and the call has to be made.
-    // A: pointer (LuauObject, the receiver)
+    // A: pointer (Object, the receiver)
     // B: unsigned int (pcpos of the NAMECALL)
     // C: Rn (result start; the arguments start two registers later)
     // D: int (argument count, `self` not included)
@@ -811,33 +811,33 @@ enum class IrCmd : uint8_t
     //    (luaR_checkprivateconstructor's rule).
     // Jumps if either check fails. For a private constructor used from outside the class, the fallback
     // then raises the error.
-    // A: pointer (LuauClass)
+    // A: pointer (Class)
     // B: block/vmexit/undef
     // When undef is specified instead of a block, execution is aborted on check failure
     CHECK_CLASS_FIELDS_CONSTRUCTIBLE,
 
     // Luwu Classes (rfcs/classes): allocate an object of a class with its members uninitialized
     // (luaR_newobjectuninit). Every member must be stored before anything can collect or observe it.
-    // A: pointer (LuauClass)
+    // A: pointer (Class)
     NEW_OBJECT,
 
     // Luwu Traits (rfcs/classes/traits.md): guard that NEWOBJECT's ALLOC form can construct this class natively. The
     // private constructor rule is CHECK_CLASS_FIELDS_CONSTRUCTIBLE's. Constant defaults are fine, since
     // NEW_OBJECT_DEFAULTS copies them, but the class's statement has to have implemented its traits
-    // (LuauClass::traitspending). Jumps if a check fails; the fallback then raises the error.
-    // A: pointer (LuauClass)
+    // (Class::traitspending). Jumps if a check fails; the fallback then raises the error.
+    // A: pointer (Class)
     // B: block/vmexit/undef
     CHECK_CLASS_ALLOCATABLE,
 
     // Luwu Traits (rfcs/classes/traits.md): allocate an object of a class with its members set to their constant
     // defaults (luaR_newobject), for NEWOBJECT's ALLOC form.
-    // A: pointer (LuauClass)
+    // A: pointer (Class)
     NEW_OBJECT_DEFAULTS,
 
     // Try to get the address of a static member on a Luwu Classes class object using the cached
     // member slot at the given bytecode position, or jump if the slot is stale (out of range for
     // static members, or doesn't name the expected member) -- see rfcs/classes
-    // A: pointer (LuauClass)
+    // A: pointer (Class)
     // B: unsigned int (pcpos, used to read the live cached slot from bytecode)
     // C: Kn (expected member name)
     // D: block/undef
@@ -847,7 +847,7 @@ enum class IrCmd : uint8_t
     // Try to get the address of any member (instance field or static method) on a Luwu Classes
     // object using the cached member slot at the given bytecode position, or jump if the slot is
     // stale -- used for method resolution on NAMECALL, see rfcs/classes
-    // A: pointer (LuauObject)
+    // A: pointer (Object)
     // B: unsigned int (pcpos, used to read the live cached slot from bytecode)
     // C: Kn (expected member name)
     // D: block/undef
