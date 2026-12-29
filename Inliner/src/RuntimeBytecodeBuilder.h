@@ -5,7 +5,6 @@
 #include "Luau/BytecodeGraph.h"
 
 #include "lgc.h"
-#include "lmem.h"
 #include "lobject.h"
 
 #include <cmath>
@@ -29,22 +28,20 @@ struct CodeData
 {
     std::vector<Instruction> code;
     int linegaplog2 = 0;
-    uint8_t* lineinfo = nullptr;
-    int* abslineinfo = nullptr;
-    uint32_t sizelineinfo = 0;
+    // the contents of Proto::lineinfo and Proto::abslineinfo
+    std::vector<uint8_t> lineOffsets;
+    std::vector<int> baselines;
     std::vector<InlineRange> inlineRanges;
     std::vector<uint32_t> fbSlotPCs;
 };
 
 struct RuntimeBytecodeBuilder : public BytecodeBuilder
 {
-    lua_State* L;
     std::vector<TValue*>& runtimeConstants;
     std::vector<Proto*>& protos;
 
-    explicit RuntimeBytecodeBuilder(lua_State* L, std::vector<TValue*>& constants, std::vector<Proto*>& protos, BytecodeEncoder* encoder = nullptr)
+    explicit RuntimeBytecodeBuilder(std::vector<TValue*>& constants, std::vector<Proto*>& protos, BytecodeEncoder* encoder = nullptr)
         : BytecodeBuilder(encoder)
-        , L(L)
         , runtimeConstants(constants)
         , protos(protos)
     {
@@ -233,17 +230,12 @@ struct RuntimeBytecodeBuilder : public BytecodeBuilder
         int span = calcLinesSpan();
         result.linegaplog2 = int(std::log2(span));
         int intervals = ((int(insns.size()) - 1) >> result.linegaplog2) + 1;
-        int absoffset = (insns.size() + 3) & ~3;
+        result.baselines.resize(intervals);
+        fillBaselineInfo(span, result.baselines.data(), result.baselines.size());
 
-        const int sizelineinfo = absoffset + intervals * sizeof(int);
-        result.lineinfo = luaM_newarray(L, sizelineinfo, uint8_t, L->activememcat);
-        result.sizelineinfo = sizelineinfo;
-        result.abslineinfo = (int*)(result.lineinfo + absoffset);
-
-        fillBaselineInfo(span, result.abslineinfo, intervals);
-
+        result.lineOffsets.resize(lines.size());
         for (size_t i = 0; i < lines.size(); ++i)
-            result.lineinfo[i] = lines[i] - result.abslineinfo[i >> result.linegaplog2];
+            result.lineOffsets[i] = uint8_t(lines[i] - result.baselines[i >> result.linegaplog2]);
 
         clearState();
 

@@ -167,13 +167,12 @@ std::optional<std::pair<RuntimeBcFunction, BcOp>> buildGraphFromProto(
 }
 
 std::optional<CodeData> emitCode(
-    lua_State* L,
     RuntimeBcFunction& graph,
     std::vector<Proto*>& protos,
     const std::vector<CodeLocation>& locations
 )
 {
-    RuntimeBytecodeBuilder bcb(L, graph.constants, protos);
+    RuntimeBytecodeBuilder bcb(graph.constants, protos);
     bcb.beginFunction(graph.numparams, graph.is_vararg);
 
     BytecodeGraphSerializer<TValue*> serializer(bcb, graph);
@@ -311,11 +310,15 @@ Proto* createInlinedProto(
     p->code = luaM_newarray(L, codeData.code.size(), Instruction, L->activememcat);
     p->sizecode = int(codeData.code.size());
     memcpy(p->code, codeData.code.data(), p->sizecode * sizeof(Instruction));
-    // Lineinfo data is preallocated by emitCode
+    // one allocation holds the line offset of each instruction and, after padding, the baselines
+    const size_t baselinesOffset = (codeData.code.size() + 3) & ~size_t(3);
+    const size_t sizelineinfo = baselinesOffset + codeData.baselines.size() * sizeof(int);
+    p->lineinfo = luaM_newarray(L, sizelineinfo, uint8_t, L->activememcat);
+    p->sizelineinfo = int(sizelineinfo);
     p->linegaplog2 = codeData.linegaplog2;
-    p->abslineinfo = codeData.abslineinfo;
-    p->lineinfo = codeData.lineinfo;
-    p->sizelineinfo = codeData.sizelineinfo;
+    p->abslineinfo = reinterpret_cast<int*>(p->lineinfo + baselinesOffset);
+    std::copy(codeData.lineOffsets.begin(), codeData.lineOffsets.end(), p->lineinfo);
+    std::copy(codeData.baselines.begin(), codeData.baselines.end(), p->abslineinfo);
 
     p->inlinesites = luaM_newarray(L, sites.size(), InlineSite, L->activememcat);
     p->sizeinlinesites = int(sites.size());
@@ -792,7 +795,7 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
     std::copy_n(callerProto->p, callerProto->sizep, protos.data());
     std::copy_n(targetProto->p, targetProto->sizep, protos.data() + callerProto->sizep);
 
-    if (std::optional<CodeData> codeData = emitCode(L, callerGraph->first, protos, sourceMap.locations))
+    if (std::optional<CodeData> codeData = emitCode(callerGraph->first, protos, sourceMap.locations))
     {
         createInlinedProto(L, callerProto, targetProto, callerGraph->first, *codeData, sourceMap.sites);
     }

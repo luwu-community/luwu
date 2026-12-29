@@ -1703,6 +1703,95 @@ static bool isInlinedAfter(const std::string& source, int calls, int level = 2)
     return caller->optimized != nullptr;
 }
 
+// Counts the bytes in use and fails the allocation that brings failAfter to zero.
+struct FailingAllocator
+{
+    size_t liveBytes = 0;
+    int failAfter = 0;
+    bool failed = false;
+
+    static void* reallocate(void* ud, void* ptr, size_t osize, size_t nsize)
+    {
+        FailingAllocator& self = *static_cast<FailingAllocator*>(ud);
+
+        if (nsize > osize && self.failAfter > 0 && --self.failAfter == 0)
+        {
+            self.failed = true;
+            return nullptr;
+        }
+
+        self.liveBytes = self.liveBytes - osize + nsize;
+
+        if (nsize == 0)
+        {
+            free(ptr);
+            return nullptr;
+        }
+
+        return realloc(ptr, nsize);
+    }
+};
+
+TEST_CASE("RuntimeInliningOutOfMemory")
+{
+    ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
+    ScopedFastFlag luauPromoteProto{FFlag::LuauPromoteProto, true};
+    ScopedFastInt hitsThreshold{FInt::LuauInlineHitsThreshold, 32};
+    ScopedFastInt noCompilerInlining{FInt::LuauCompileInlineDepth, 0};
+
+    // the caller is long so that each array of its inlined copy is a separate allocation instead of part of a shared page
+    const std::string source = "local called\ncalled = function(a) return a + 1 end\nlocal function caller(x)\n  local r = called(x)\n" +
+                               repeatLine("  r = r / x + 1\n", 1000) + "  return r\nend\nreturn caller\n";
+    size_t bytecodeSize = 0;
+    luwu_CompileOptions options = runtimeInliningOptions();
+    std::unique_ptr<char, decltype(&free)> bytecode(luwu_compile(source.data(), source.size(), &options, &bytecodeSize), free);
+
+    int failures = 0;
+    for (int failAfter = 1;; failAfter++)
+    {
+        FailingAllocator allocator;
+        bool inlined = false;
+        {
+            StateRef globalState(lua_newstate(FailingAllocator::reallocate, &allocator), lua_close);
+            lua_State* L = globalState.get();
+            luaL_openlibs(L);
+            luaL_sandbox(L);
+            luaL_sandboxthread(L);
+            REQUIRE(luau_load(L, "=RuntimeInliningOutOfMemory", bytecode.get(), bytecodeSize, 0) == 0);
+            REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+
+            const Proto* caller = static_cast<const Closure*>(lua_topointer(L, -1))->l.p;
+            for (int i = 1; i <= 32; i++)
+            {
+                // the last call makes the inlined copy
+                if (i == 32)
+                    allocator.failAfter = failAfter;
+
+                lua_pushvalue(L, -1);
+                lua_pushnumber(L, 1);
+                int status = lua_pcall(L, 1, 1, 0);
+                CHECK(status == (allocator.failed ? LUA_ERRMEM : LUA_OK));
+                lua_pop(L, 1);
+            }
+            allocator.failAfter = 0;
+            inlined = caller->optimized != nullptr;
+        }
+
+        CHECK(allocator.liveBytes == 0);
+
+        if (!allocator.failed)
+        {
+            CHECK(inlined);
+            break;
+        }
+
+        failures++;
+    }
+
+    // at least the code and the line table
+    CHECK(failures >= 2);
+}
+
 TEST_CASE("RuntimeInliningEncouraged")
 {
     ScopedFastFlag luauCIProto{FFlag::LuauCIProto, true};
