@@ -140,9 +140,10 @@ LUAI_FUNC bool luaR_isvminternalfunction(lua_State* L, const Closure* cl);
 LUAI_FUNC bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl);
 
 /**
- * Errors (via luaG_privateaccesserror) if the member at `offset` is private and `cl` is not one
- * of `classdef`'s own methods, or a function of the trait that declares the member, or (via luaG_blockedinitaccesserror) if it is `__init`
- * (LBC_CLASSMEMBER_UNREADABLE), whoever `cl` is. `key` is only used for the error message.
+ * Errors when code in `cl` can't read the member at `offset` of `classdef`. `key` is only used for the error message.
+ * - A private member can be read by the methods of `classdef` and by the functions of a trait that declares it. Anything
+ *   else gets luaG_privateaccesserror.
+ * - `__init` (LBC_CLASSMEMBER_UNREADABLE) can't be read by any code (luaG_blockedinitaccesserror).
  * Readers call it through luaR_checkprivateaccessfast.
  */
 LUAI_FUNC void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* classdef, const Closure* cl, uint32_t offset);
@@ -154,10 +155,9 @@ LUAU_FORCEINLINE bool luaR_hasprivateconstructor(const LuauClass* classdef)
 }
 
 /**
- * The private-constructor check construction performs: errors if `classdef`'s custom `__init` is
- * private and `cl` is not one of `classdef`'s own methods or a function of a trait it implements. Unlike luaR_checkprivateaccess this ignores
- * LBC_CLASSMEMBER_UNREADABLE, which restricts reading `__init`, not constructing with it. Callers
- * test luaR_hasprivateconstructor first.
+ * Errors when code in `cl` can't construct `classdef`, a class whose `__init` is private. Its methods can, and so can the
+ * functions of a trait it implements. LBC_CLASSMEMBER_UNREADABLE doesn't matter here: it only stops code from reading
+ * `__init`. Callers test luaR_hasprivateconstructor first.
  */
 LUAI_FUNC void luaR_checkprivateconstructor(lua_State* L, const LuauClass* classdef, const Closure* cl);
 
