@@ -11426,7 +11426,9 @@ struct Compiler
     void compileStatFunction(AstStatFunction* stat)
     {
         // Optimization: compile value expresion directly into target local register
-        if (int reg = getExprLocalReg(stat->name); reg >= 0)
+        // Luwu Classes (rfcs/classes): a global name only has a register when it names a class. compileLValue refuses to assign one.
+        AstExprLocal* local = getExprLocal(stat->name);
+        if (int reg = local ? getLocalReg(local->local) : -1; reg >= 0)
         {
             compileExpr(stat->func, uint8_t(reg));
             return;

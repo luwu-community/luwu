@@ -16440,6 +16440,26 @@ TEST_CASE("ComparingWithAnotherCallsTagIsACompileError")
     }
 }
 
+/// The compiler refuses `function Point()` above `class Point` with the error it gives for `Point = nil`.
+TEST_CASE("DefiningAFunctionNamedLikeALaterClassIsAnError")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+
+    for (const char* source : {"function Point() end\nclass Point end", "function Point() end\ntag Point", "do function Point() end end\nclass Point end"})
+    {
+        CAPTURE(source);
+        try
+        {
+            compileFunction(source, 0, 1);
+            FAIL("Expected compile error");
+        }
+        catch (const Luau::CompileError& e)
+        {
+            CHECK_EQ(std::string(e.what()), "'Point' refers to a class and cannot be used as a variable name (defined on line 2)");
+        }
+    }
+}
+
 // Luwu Tags (rfcs/tags.md): a `continue` that jumps over a tag leaves its local without a value, as it does for `local`
 TEST_CASE("LoopContinueUntilCantReadASkippedTag")
 {
