@@ -12,6 +12,7 @@
 #include "lclass.h"
 #include "lstring.h"
 #include "ltable.h"
+#include "ltag.h"
 #include "lualib.h"
 
 #include <limits.h>
@@ -1400,6 +1401,28 @@ l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const LuauClass*
             L, "attempt to call class method '%s.%s' with 'Self' of class '%s'", expectedName, method, getstr(classvalue(self)->name)
         );
 
+    // Luwu Tags (rfcs/tags.md): only the tag itself can be `Self`. A value of the tag can't.
+    if (ttistag(self))
+    {
+        const LuwuTagInfo* info = luaY_info(L->global, tagid(self));
+        const char* tagName = getstr(info->name);
+        bool isvalue = info->field && !ttistagconstructor(self) && luaY_implements(L->global, self, expected);
+        // TODO: replace with Error.InvalidType in try-expressions
+        if (isvalue)
+            luaG_runerrorL(
+                L,
+                "attempt to call class method '%s.%s' with a value of tag '%s' as 'Self'; call it on the tag: '%s:%s()'",
+                expectedName,
+                method,
+                tagName,
+                tagName,
+                method
+            );
+
+        // TODO: replace with Error.InvalidType in try-expressions
+        luaG_runerrorL(L, "attempt to call class method '%s.%s' with 'Self' of tag '%s'", expectedName, method, tagName);
+    }
+
     luaG_runerrorL(
         L,
         "attempt to call class method '%s.%s' with 'Self' of type '%s'; call it on the class: '%s:%s()'",
@@ -1417,9 +1440,30 @@ l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const LuauClass* e
     const char* method = getstr(methodName);
     char result[LUA_BUFFERSIZE];
 
-    if (!ttisobject(self))
+    int specificIndexingSyntax = selfCall ? ':' : '.';
+
+    // Luwu Tags (rfcs/tags.md): `Some` of `tag Some(value: T)` isn't one of the values that have the method
+    if (ttistag(self))
     {
-        int specificIndexingSyntax = selfCall ? ':' : '.';
+        const char* tagName = getstr(luaY_info(L->global, tagid(self))->name);
+        if (ttistagconstructor(self) && luaY_implements(L->global, self, expected))
+            snprintf(
+                result,
+                sizeof(result),
+                "attempt to call method '%s%c%s' with tag '%s' itself as 'self'; call it on a value of the tag, like '%s(...)'",
+                expectedName,
+                specificIndexingSyntax,
+                method,
+                tagName,
+                tagName
+            );
+        else
+            snprintf(
+                result, sizeof(result), "attempt to call method '%s%c%s' with 'self' of tag '%s'", expectedName, specificIndexingSyntax, method, tagName
+            );
+    }
+    else if (!ttisobject(self))
+    {
         snprintf(
             result,
             sizeof(result),

@@ -409,6 +409,37 @@ return A, Wrap, Plain, Base, Over]])
     assert(A.limit == 3 and A:get_limit() == 3)
 end
 
+-- A call that passes the wrong tag as `self` or `Self` names the tag
+do
+    const members = loadstring([[
+trait Base
+    public function hi(self) return "hi" end
+    public static function make(Self) return "made" end
+end
+trait Over needs Base
+    function hi(self) return "over" end
+end
+class C implements Base end
+tag Wrap(value: number) implements Over
+tag Plain implements Base
+tag Other
+return Wrap, Plain, Other, C, Base]])
+    const Wrap, Plain, Other, C, Base = members()
+
+    -- `Wrap` itself has no value to pass as `self`, and the message shows how to make one
+    raises(function() Wrap.hi(Wrap) end, "tag 'Wrap' itself")
+    raises(function() Wrap:hi() end, "'Wrap(...)'")
+    raises(function() Base.hi(Wrap) end, "tag 'Wrap' itself")
+
+    raises(function() Plain.hi(Other) end, "tag 'Other'")
+    raises(function() C.hi(Plain) end, "tag 'Plain'")
+    raises(function() Base.hi(Other) end, "tag 'Other'")
+
+    -- a class method takes the tag, and the message for a value says to call the method on the tag
+    raises(function() Wrap.make(Wrap(1)) end, "'Wrap:make()'")
+    raises(function() Wrap.make(Other) end, "tag 'Other'")
+end
+
 -- A trait's metamethods work on the values of a tag that implements it
 do
     const added = loadstring([[

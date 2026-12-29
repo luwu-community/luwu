@@ -802,7 +802,7 @@ static int luaR_calltraitmethod(lua_State* L, const TValue* fn, int nargs)
 }
 
 // Luwu Traits (rfcs/classes/traits.md): names a trait method's wrong receiver for an error: "trait 'Other'", "class 'Cat'",
-// a type name, or "no value"
+// "a value of tag 'Wins'", a type name, or "no value"
 static const char* luaR_receivername(lua_State* L, const TValue* receiver, char* buffer, size_t size)
 {
     if (!receiver)
@@ -812,6 +812,15 @@ static const char* luaR_receivername(lua_State* L, const TValue* receiver, char*
     {
         const LuauClass* cls = classvalue(receiver);
         snprintf(buffer, size, "%s '%s'", luaR_kindname(cls), getstr(cls->name));
+        return buffer;
+    }
+
+    // Luwu Tags (rfcs/tags.md): `Wins` of `tag Wins(count: number)` isn't one of its values
+    if (ttistag(receiver))
+    {
+        const LuwuTagInfo* info = luaY_info(L->global, tagid(receiver));
+        bool isvalue = info->field && !ttistagconstructor(receiver);
+        snprintf(buffer, size, "%stag '%s'%s", isvalue ? "a value of " : "", getstr(info->name), ttistagconstructor(receiver) ? " itself" : "");
         return buffer;
     }
 
