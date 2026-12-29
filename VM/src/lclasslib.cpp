@@ -202,42 +202,25 @@ static int classmember_get(lua_State* L)
     return 1;
 }
 
-// The placement bits (LBC_CLASSMEMBER_PLACEMENT) of the member at `offset` of `owner`
-static uint32_t placementof(const LuauClass* owner, uint32_t offset)
+// The placement of the member at `offset` of `owner`, as its declaration means it
+static Luau::Placement placementof(const LuauClass* owner, uint32_t offset)
 {
     if (offset < owner->numberofinstancemembers)
-        return LBC_CLASSMEMBER_OBJECTS;
-    return owner->memberflags[offset] & LBC_CLASSMEMBER_PLACEMENT;
+        return Luau::PlacementWord::Objects;
+    return luaR_placement(owner->memberflags[offset]).in(owner->istrait);
 }
 
 // Pushes the placement of the member at `offset` of `owner`: `own`, `static`, or `shared`. Any other placement is pushed as
 // its `inherit(...)` pattern. A field stored in each object is `inherit(objects)`.
 static void pushplacement(lua_State* L, const LuauClass* owner, uint32_t offset)
 {
-    uint32_t placement = placementof(owner, offset);
-    if (placement == LBC_CLASSMEMBER_OWN)
-        return lua_pushliteral(L, "own");
-    if (placement == Luau::kClassMemberStatic)
-        return lua_pushliteral(L, "static");
-    if (placement == Luau::kClassMemberShared)
-        return lua_pushliteral(L, "shared");
-
-    LUAU_ASSERT(placement != 0);
-    luaL_Strbuf buffer;
-    luaL_buffinit(L, &buffer);
-    luaL_addstring(&buffer, "inherit(");
-    bool first = true;
-    for (const auto& word : Luau::kClassMemberPlacementWords)
-    {
-        if (!(placement & word.bit))
-            continue;
-        if (!first)
-            luaL_addstring(&buffer, " & ");
-        luaL_addstring(&buffer, word.word);
-        first = false;
-    }
-    luaL_addchar(&buffer, ')');
-    luaL_pushresult(&buffer);
+    Luau::Placement placement = placementof(owner, offset);
+    LUAU_ASSERT(!placement.empty());
+    // a class's member that only its value reads is `static`, and `in` gives it both `own` and `classes`
+    if (const char* keyword = Luau::toString(Luau::keywordOf(placement)))
+        lua_pushstring(L, keyword);
+    else
+        lua_pushstring(L, Luau::toString(placement).c_str());
 }
 
 // The flags (LBC_CLASSMEMBER_*) of the member that the class.Member `member` describes. A bundle's position is a const field
@@ -273,15 +256,14 @@ static bool memberisvariant(const LuauObject* member)
 
 // Whether the class.Member `member` has the placement `asked`. In a class `own` and `classes` both name the class value, and
 // either one matches the other.
-static bool memberhasplacement(const LuauObject* member, uint32_t asked)
+static bool memberhasplacement(const LuauObject* member, Luau::Placement asked)
 {
     const TValue* fields = luaR_members(member);
     if (!ttisnumber(&fields[kMemberOffset]))
-        return asked == LBC_CLASSMEMBER_OBJECTS;
+        return asked == Luau::PlacementWord::Objects;
 
     const LuauClass* owner = classvalue(&fields[kMemberOwner]);
-    uint32_t placement = placementof(owner, uint32_t(nvalue(&fields[kMemberOffset])));
-    return owner->istrait ? placement == asked : Luau::classMemberPlacementInClass(placement) == Luau::classMemberPlacementInClass(asked);
+    return placementof(owner, uint32_t(nvalue(&fields[kMemberOffset]))) == asked.in(owner->istrait);
 }
 
 // Whether `word`, argument `arg` of member:is, is true of the class.Member `member`. Raises for a word `is` doesn't know.
@@ -295,7 +277,8 @@ static bool memberis(lua_State* L, const LuauObject* member, int arg, const char
 
     if (asks("public") || asks("private"))
         return strcmp(word, svalue(&fields[kMemberVisibility])) == 0;
-    if (uint32_t placement = Luau::parseClassMemberPlacement(word))
+    Luau::Placement placement = Luau::parsePlacement(word);
+    if (!placement.empty())
         return memberhasplacement(member, placement);
     if (asks("field") || asks("function"))
         return strcmp(word, svalue(&fields[kMemberKind])) == 0;

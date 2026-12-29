@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon b7b95af398221c5885987734a0dc297b50cc7a7f4b2f25202578d83365fde540
+c_api.luwon d23c071bff8c50386b748a577e10951ac34d2c754af052fc6deffdd5e22504e2
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -225,6 +225,60 @@ LUA_API size_t lua_totalbytes(lua_State* L, int category);
 LUA_API int64_t lua_allocationrate(lua_State* L);
 LUA_API l_noret lua_error(lua_State* L);
 LUA_API int lua_raise(lua_State* L) LUA_NODISCARD;
+typedef enum lua_ErrorVariant
+{
+LUA_ERROR_NOTINDEXABLE = 0,
+LUA_ERROR_INVALIDKEY,
+LUA_ERROR_NOTCALLABLE,
+LUA_ERROR_INVALIDOPERATION,
+LUA_ERROR_MISSINGMEMBER,
+LUA_ERROR_READONLY,
+LUA_ERROR_DIVISIONBYZERO,
+LUA_ERROR_NOTYIELDABLE,
+LUA_ERROR_STACKOVERFLOW,
+LUA_ERROR_INVALIDVALUE,
+LUA_ERROR_INVALIDTYPE,
+LUA_ERROR_ASSERTIONFAILED,
+LUA_ERROR_OVERFLOW,
+LUA_ERROR_UNDERFLOW,
+LUA_ERROR_CANNOTBEPARSED,
+LUA_ERROR_FRACTIONAL,
+LUA_ERROR_NAN,
+LUA_ERROR_INFINITE,
+LUA_ERROR_NEGATIVE,
+LUA_ERROR_POSITIVE,
+LUA_ERROR_UNREACHABLE,
+LUA_ERROR_UNIMPLEMENTED,
+LUA_ERROR_UNSUPPORTED,
+LUA_ERROR_NOTFOUND,
+LUA_ERROR_ALREADYEXISTS,
+LUA_ERROR_PERMISSIONDENIED,
+LUA_ERROR_OUTOFRANGE,
+LUA_ERROR_INVALIDSTATE,
+LUA_ERROR_INTERRUPT,
+LUA_ERROR_TIMEDOUT,
+LUA_ERROR_COUNT,
+} lua_ErrorVariant;
+typedef enum lua_ErrorContext
+{
+LUA_ERRORCONTEXT_OPERATION = 0,
+LUA_ERRORCONTEXT_SUBJECT,
+LUA_ERRORCONTEXT_KIND,
+LUA_ERRORCONTEXT_VALUE,
+LUA_ERRORCONTEXT_LABEL,
+LUA_ERRORCONTEXT_COUNT,
+} lua_ErrorContext;
+typedef enum lua_ErrorBlame
+{
+LUA_BLAME_FAILURE = 0,
+LUA_BLAME_MISUSE,
+LUA_BLAME_DEFECT,
+LUA_BLAME_INTERRUPT,
+LUA_BLAME_COUNT,
+} lua_ErrorBlame;
+LUA_API void lua_pusherror(lua_State* L, lua_ErrorVariant variant, int nargs);
+LUA_API void lua_seterrorcontext(lua_State* L, int idx, lua_ErrorContext field);
+LUA_API void lua_seterrorblame(lua_State* L, int idx, lua_ErrorBlame blame);
 LUA_API int lua_next(lua_State* L, int idx);
 LUA_API int lua_rawiter(lua_State* L, int idx, int iter);
 LUA_API void lua_concat(lua_State* L, int n);

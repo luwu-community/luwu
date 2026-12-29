@@ -2474,15 +2474,20 @@ static void autocompleteMissingTraitMembers(const ScopePtr& scope, AstStatClass*
         if (!traitFields || !traitType->traitInfo)
             continue;
 
-        for (const auto& [name, optional] : traitType->traitInfo->expectations)
+        for (const ExternType::Member& member : traitType->traitInfo->members)
         {
+            bool isExpected = member.hasModifiers(ExternType::Member::Expected) && !member.hasModifiers(ExternType::Member::Scoped);
+            if (!isExpected || !member.isPlacedOn(PlacementWord::Objects))
+                continue;
+
+            const Name& name = member.name;
             const Property* expected = findNominalMember(traitType, name);
             if (name == "__init" || !expected || findNominalMember(classType, name) || result.count(name))
                 continue;
 
             AutocompleteEntry entry{AutocompleteEntryKind::Property, expected->readTy};
             entry.prop = expected;
-            entry.insertText = traitMemberDeclaration(scope, traitType, name, *expected, traitFields->fieldNames.count(name) > 0);
+            entry.insertText = traitMemberDeclaration(scope, traitType, name, *expected, member.isField());
             result[name] = std::move(entry);
         }
     }
@@ -2503,9 +2508,7 @@ static bool usesAccessSpecifiers(const AstStatClass* classStat)
 
     for (const auto& member : classStat->members)
     {
-        if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && method->qualifierLocation)
-            return true;
-        if (const AstClassProperty* field = member.get_if<AstClassProperty>(); field && field->qualifierLocation)
+        if (member.modifiers().qualifierLocation)
             return true;
     }
 
@@ -2559,7 +2562,9 @@ static void autocompleteMissingFunctions(
 
         for (const auto& [memberName, prop] : traitType->props())
         {
-            if (memberName == "__init" || traitFields->fieldNames.count(memberName) || traitType->traitInfo->finals.count(memberName))
+            const ExternType::Member* member = traitType->traitInfo->find(memberName, PlacementWord::Objects);
+            bool isFinal = member && member->hasModifiers(ExternType::Member::Final);
+            if (memberName == "__init" || traitFields->fieldNames.count(memberName) || isFinal)
                 continue;
 
             const FunctionType* fn = prop.readTy ? get<FunctionType>(expectedTraitFunction(*prop.readTy)) : nullptr;
@@ -3432,10 +3437,10 @@ AutocompleteResult autocomplete_(
             if (!afterOpen || !beforeClose)
                 continue;
 
-            for (AstClassInheritWord word : {AstClassInherit_Own, AstClassInherit_Classes, AstClassInherit_Objects, AstClassInherit_Traits})
+            for (PlacementWord word : kPlacementWords)
             {
-                bool traitsInClass = word == AstClassInherit_Traits && !classStat->isTrait;
-                if (!(pattern->bits & word) && !traitsInClass)
+                bool traitsInClass = word == PlacementWord::Traits && !classStat->isTrait;
+                if (!pattern->placement.isPlacedOn(word) && !traitsInClass)
                     ret[toString(word)] = {AutocompleteEntryKind::Keyword};
             }
 
