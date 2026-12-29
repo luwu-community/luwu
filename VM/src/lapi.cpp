@@ -2015,12 +2015,7 @@ int lua_classimplements(lua_State* L, int idx, int traitidx)
             luaG_errortext(L, "expected a trait, got %s", luaT_objtypename(L, trait))
         );
 
-    const TValue* o = index2addr(L, idx);
-    if (ttisclass(o))
-        return luaR_valueimplements(L, classvalue(o), classvalue(trait));
-    if (luaR_isnoneof(L, o, classvalue(trait)))
-        return 1;
-    return ttisobject(o) && luaR_implements(objectvalue(o)->lclass, classvalue(trait));
+    return luaR_anyimplements(L, index2addr(L, idx), classvalue(trait));
 }
 
 const char* lua_getclassname(lua_State* L, int idx)

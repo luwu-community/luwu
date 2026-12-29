@@ -41,9 +41,7 @@ static int class_implements(lua_State* L)
             luaG_errortext(L, "class.implements expects a trait, but '%s' is a class; use class.isinstance", getstr(trait->name))
         );
 
-    bool implements = ttisobject(value) ? luaR_implements(objectvalue(value)->lclass, trait)
-                                         : ttisclass(value) && luaR_valueimplements(L, classvalue(value), trait);
-    lua_pushboolean(L, implements || luaR_isnoneof(L, value, trait));
+    lua_pushboolean(L, luaR_anyimplements(L, value, trait));
     return 1;
 }
 
