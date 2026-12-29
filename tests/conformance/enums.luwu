@@ -209,4 +209,59 @@ do
     end, "the constructor of 'Open' is private")
 end
 
+--- An enum without members: nothing in it asks for an object.
+enum Plain
+    variant class Circle end
+    variant enum Polygon
+        class Triangle end
+    end
+    variant trait Marker end
+    associated class Helper end
+    associated trait Extra end
+    associated enum Kind
+        class Small end
+    end
+end
+
+--- Implements `Plain` through its variant trait.
+class Marked implements Plain.Marker end
+
+--- An ordinary trait without members.
+trait Marker end
+
+--- Implements only the ordinary trait.
+class Tagged implements Marker end
+
+-- only a variant's objects implement an enum without members: not the variants' classes, and nothing `associated`
+do
+    const values = {
+        circle = Plain.Circle(),
+        circle_class = Plain.Circle,
+        nested = Plain.Polygon.Triangle(),
+        nested_class = Plain.Polygon.Triangle,
+        variant_enum = Plain.Polygon,
+        variant_trait = Plain.Marker,
+        marked = Marked(),
+        marked_class = Marked,
+        helper = Plain.Helper(),
+        helper_class = Plain.Helper,
+        associated_trait = Plain.Extra,
+        associated_enum = Plain.Kind,
+        associated_enums_variant = Plain.Kind.Small(),
+        enum_itself = Plain,
+    }
+    const implementing = {
+        circle = true,
+        nested = true,
+        marked = true,
+    }
+    for name, value in values do
+        const implements_enum = class.implements(value, Plain)
+        assert(implements_enum == (implementing[name] == true), name)
+    end
+
+    -- a trait that isn't an enum still describes the class itself
+    assert(class.implements(Tagged, Marker) and class.implements(Tagged(), Marker))
+end
+
 return "OK"
