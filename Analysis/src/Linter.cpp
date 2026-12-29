@@ -7373,12 +7373,6 @@ private:
     // The `any`s a part that is on covers, so the group's own check leaves them to it, and the exempt ones
     DenseHashSet<AstType*> covered{nullptr};
 
-    static bool isAny(AstType* type)
-    {
-        AstTypeReference* reference = type ? type->as<AstTypeReference>() : nullptr;
-        return reference && !reference->prefix && !reference->hasParameterList && reference->name == "any";
-    }
-
     // Whether the part reports in this module; the group's check reports what a part that is off would have
     bool partOn(LintWarning::Code part)
     {
@@ -7447,7 +7441,7 @@ private:
 
     bool visit(AstExprTypeAssertion* node) override
     {
-        if (!isAny(node->annotation) || !partOn(LintWarning::Code_AnyCast))
+        if (!isTypeNamed(node->annotation, "any") || !partOn(LintWarning::Code_AnyCast))
             return true;
 
         covered.insert(node->annotation);
@@ -7477,7 +7471,7 @@ private:
 
     void checkAnnotation(const char* name, AstType* annotation)
     {
-        if (!isAny(annotation))
+        if (!isTypeNamed(annotation, "any"))
             return;
 
         // `self` and `this` are exempt from the group too
@@ -7530,7 +7524,7 @@ private:
 
     bool visit(AstTypeReference* node) override
     {
-        if (isAny(node) && !covered.contains(node) && context->warningEnabled(LintWarning::Code_Any))
+        if (isTypeNamed(node, "any") && !covered.contains(node) && context->warningEnabled(LintWarning::Code_Any))
             emitWarning(
                 *context,
                 LintWarning::Code_Any,

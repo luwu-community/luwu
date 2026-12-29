@@ -1707,6 +1707,12 @@ AstName getIdentifier(AstExpr* node)
     return AstName();
 }
 
+bool isTypeNamed(const AstType* type, const char* name)
+{
+    const AstTypeReference* reference = type ? type->as<AstTypeReference>() : nullptr;
+    return reference && !reference->prefix && !reference->hasParameterList && reference->name == name;
+}
+
 Location getLocation(const AstTypeList& typeList)
 {
     Location result;
