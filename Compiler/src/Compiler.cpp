@@ -348,6 +348,16 @@ struct Compiler
         bool objectsOnly = false;
     };
 
+    // Luwu Traits (rfcs/classes/traits.md): what the compiler knows of the traits a class implements
+    struct ClassTraits
+    {
+        // The traits declared before the class in this file, ordered as the runtime attaches them (sameFileTraits)
+        std::vector<AstStatClass*> traits;
+        // Whether `traits` has every trait of the class. The names the class can get from a trait are known then.
+        bool complete = true;
+        std::vector<TraitFunctionCopy> copies;
+    };
+
     Compiler(BytecodeBuilder& bytecode, const CompileOptions& options, AstNameTable& names)
         : bytecode(bytecode)
         , options(options)
@@ -1449,6 +1459,27 @@ struct Compiler
             bytecode.addDebugRemark("inlining failed: %s is too expensive (cost %d, profit %.2fx)", name, inlinedCost, double(inlineProfit) / 100);
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): is `func` a copy of a trait's function whose body, or a function in it, is being
+    // compiled now, as the trait's function or as any class's copy?
+    bool sharesBodyBeingCompiled(AstExprFunction* func)
+    {
+        const FunctionCopies* const* copies = functionCopiesOf.find(func);
+        if (!copies)
+            return false;
+
+        if (currentFunction && (*copies)->contains(writtenFunction(currentFunction)))
+            return true;
+
+        return std::any_of(
+            inlineFrames.begin(),
+            inlineFrames.end(),
+            [&](const InlineFrame& frame)
+            {
+                return (*copies)->contains(writtenFunction(frame.func));
+            }
+        );
+    }
+
     bool tryCompileInlinedCall(
         AstExprCall* expr,
         AstExprFunction* func,
@@ -1503,6 +1534,15 @@ struct Compiler
                 refuseEncouragedInline(expr, func, "it's called inside its own body");
                 return false;
             }
+
+        // Luwu Traits (rfcs/classes/traits.md): the copies of a trait's function share its locals. A local can only be bound to
+        // one register at a time.
+        if (sharesBodyBeingCompiled(func))
+        {
+            bytecode.addDebugRemark("inlining failed: can't inline a trait's function into itself");
+            refuseEncouragedInline(expr, func, "it's called inside its own body");
+            return false;
+        }
 
         // Luwu Classes (rfcs/classes): a function expression inside the inlined body is one proto, and it
         // becomes a child of both the caller and the callee. luaR_stampownerclass stamps every child proto of a
@@ -2112,8 +2152,11 @@ struct Compiler
 
     bool isPrivateClassMethod(AstStatClass* cls, AstExprFunction* func)
     {
-        for (const AstClassMember& member : cls->members)
-            if (const AstClassMethod* m = member.get_if<AstClassMethod>(); m && m->function == func)
+        // Luwu Traits (rfcs/classes/traits.md): a copy is a member of the trait it was copied from
+        AstExprFunction* written = writtenFunction(func);
+        AstStatClass* owner = written == func ? cls : lexicalClassOf(written);
+        for (const AstClassMember& member : owner->members)
+            if (const AstClassMethod* m = member.get_if<AstClassMethod>(); m && m->function == written)
                 return m->visibility == AstClassMemberVisibility::Private;
 
         return false;
@@ -2187,6 +2230,13 @@ struct Compiler
         return owner ? *owner : nullptr;
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): the function in the source that `func` is or is a copy of
+    AstExprFunction* writtenFunction(AstExprFunction* func)
+    {
+        AstExprFunction** original = copiedFunctionOriginal.find(func);
+        return original ? *original : func;
+    }
+
     // Luwu Traits (rfcs/classes/traits.md): the trait whose code `func` is, or null. A class's copy of a trait's function is
     // the trait's code, and so are the functions nested in it. The VM keeps the same trait in Proto::trait.
     AstStatClass* traitWrittenIn(AstExprFunction* func)
@@ -2194,8 +2244,7 @@ struct Compiler
         if (!func)
             return nullptr;
 
-        AstExprFunction** original = copiedFunctionOriginal.find(func);
-        AstStatClass* owner = lexicalClassOf(original ? *original : func);
+        AstStatClass* owner = lexicalClassOf(writtenFunction(func));
         return owner && owner->isTrait ? owner : nullptr;
     }
 
@@ -2228,8 +2277,7 @@ struct Compiler
         if (!FFlag::LuwuTraits || func->args.size == 0 || func->args.data[0]->name != "Self")
             return nullptr;
 
-        AstExprFunction** original = copiedFunctionOriginal.find(func);
-        AstExprFunction* declared = original ? *original : func;
+        AstExprFunction* declared = writtenFunction(func);
         AstStatClass* owner = lexicalClassOf(declared);
         if (!owner)
             return nullptr;
@@ -2300,9 +2348,23 @@ struct Compiler
             }
         }
 
-        // Luwu Traits (rfcs/classes/traits.md): any other name may be a member the class gets from a trait, which may be
-        // private; only the runtime knows (a trait can come from another module). Traits never provide `__init`.
-        return cls->implements.size > 0 && name != "__init";
+        // Luwu Traits (rfcs/classes/traits.md): any other name may be a private member the class gets from a trait. Only the
+        // runtime knows the members of a trait from another module. Traits never provide `__init`.
+        if (cls->implements.size == 0 || name == "__init")
+            return false;
+
+        const ClassTraits* known = classTraits.find(cls);
+        if (!known || !known->complete)
+            return true;
+
+        return std::any_of(
+            known->traits.begin(),
+            known->traits.end(),
+            [&](AstStatClass* trait)
+            {
+                return classMemberIsPrivate(trait, name);
+            }
+        );
     }
 
     // Luwu Classes (rfcs/classes): whether the instance field `name` of `cls` is `const`, from the class body or a
@@ -2607,6 +2669,38 @@ struct Compiler
             return idx && !idx->qualifiedTrait && isProvenSelf(idx->expr) && self->findInstanceMethod(cls, idx->index);
         }
 
+        // Whether converting `expr` to text may read the private `__tostring` of accessClass. Other code gets the default text
+        // (luaR_hidesprivatetostring).
+        bool mayReadPrivateText(AstExpr* expr)
+        {
+            return self->classMemberIsPrivate(accessClass, self->names.getOrAdd("__tostring")) && !isKnownNonObject(expr);
+        }
+
+        // When a function calls `tostring` or `print`, its access decides which text an argument gives. A callee the
+        // compiler can't identify may be a C function that does the same.
+        bool callMayReadPrivateText(AstExprCall* call)
+        {
+            const int* bfid = self->builtins.find(call);
+            bool callsBuiltin = bfid && *bfid != LBF_NONE;
+
+            bool runsLuaCode = call->self ? callsKnownMethod(call) : self->classBindingOf(call->func) || self->getFunctionExpr(call->func);
+            if (callsBuiltin ? *bfid != LBF_TOSTRING : runsLuaCode)
+                return false;
+
+            AstExprIndexName* method = call->self ? call->func->as<AstExprIndexName>() : nullptr;
+            if (method && mayReadPrivateText(method->expr))
+                return true;
+
+            return std::any_of(
+                call->args.begin(),
+                call->args.end(),
+                [&](AstExpr* arg)
+                {
+                    return mayReadPrivateText(arg);
+                }
+            );
+        }
+
         // May `call` construct accessClass through its private constructor? A callee the compiler can't identify may be the class
         bool isPrivatelyConstructed(AstExprCall* call)
         {
@@ -2666,6 +2760,9 @@ struct Compiler
                 if (!call->self && accessClass->isTrait && self->mayCallPrivateConstructor(call->func))
                     keeps = false;
 
+                if (callMayReadPrivateText(call))
+                    keeps = false;
+
                 checkCall(call);
             }
             else if (AstExprGlobal* global = node->as<AstExprGlobal>())
@@ -2676,6 +2773,12 @@ struct Compiler
                     keeps = false;
 
                 checkGlobal(global);
+            }
+            else if (AstExprInterpString* text = node->as<AstExprInterpString>())
+            {
+                for (AstExpr* part : text->expressions)
+                    if (mayReadPrivateText(part))
+                        keeps = false;
             }
             else if (node->is<AstExprFunction>())
             {
@@ -3065,6 +3168,12 @@ struct Compiler
             inlineFrames.back().caller = currentFunction;
         }
 
+        // Luwu Traits (rfcs/classes/traits.md): closures in an inlined copy of a trait's function are made from that copy's
+        const FunctionCopies* const* copies = functionCopiesOf.find(func);
+        const FunctionCopies* outerFunctionCopies = activeFunctionCopies;
+        if (copies)
+            activeFunctionCopies = *copies;
+
         size_t exprChangeSize = exprChanges.size();
         size_t localChangeSize = localChanges.size();
 
@@ -3158,6 +3267,7 @@ struct Compiler
         }
 
         restoreAssertProofs(assertProofs);
+        activeFunctionCopies = outerFunctionCopies;
 
         // for the fallthrough path we need to ensure we clear out target registers
         if (!terminatesEarly)
@@ -3292,7 +3402,63 @@ struct Compiler
         return nullptr;
     }
 
-    // Find an inlineable method named `name` in a class.
+    // Luwu Traits (rfcs/classes/traits.md): `cls`'s copy of the trait method that its objects read as `name`, or null when the
+    // compiler can't tell which one that is. The class has no member of that name.
+    AstExprFunction* findTraitMethod(AstStatClass* cls, AstName name)
+    {
+        const ClassTraits* known = classTraits.find(cls);
+        if (!known || !known->complete)
+            return nullptr;
+
+        std::vector<AstStatClass*> providers;
+        for (AstStatClass* trait : known->traits)
+        {
+            if (declaresField(trait, name))
+                return nullptr;
+
+            for (const AstClassMember& member : trait->members)
+            {
+                const AstClassMethod* m = member.get_if<AstClassMethod>();
+                if (!m || m->functionName != name || m->expectLocation)
+                    continue;
+
+                if (!isReadThroughObjects(*m))
+                    return nullptr;
+                providers.push_back(trait);
+            }
+        }
+
+        AstStatClass* provider = overridingTrait(providers);
+        for (const TraitFunctionCopy& copy : known->copies)
+            if (copy.trait == provider && copy.name == name && classMethodOwner.contains(copy.function))
+                return copy.function;
+
+        return nullptr;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): whether `decl` declares a field or a nested class `name` with any placement
+    bool declaresField(AstStatClass* decl, AstName name)
+    {
+        if (const std::vector<NestedClassMember>* nested = nestedClassMembers.find(decl))
+            for (const NestedClassMember& member : *nested)
+                if (name == member.decl->memberName())
+                    return true;
+
+        for (const AstClassMember& member : decl->members)
+            if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->name == name)
+                return true;
+
+        return primaryConstructorParam(decl, name) != nullptr;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): whether an object reads the method as `object.name`. It doesn't read
+    // static, trait-only, scoped, or qualified ones that way.
+    static bool isReadThroughObjects(const AstClassMethod& method)
+    {
+        return !method.scopedLocation && !method.qualifiedTrait && method.placement.isPlacedOn(PlacementWord::Objects);
+    }
+
+    // Find an inlineable method named `name` in a class or the traits it implements.
     AstExprFunction* findInstanceMethod(AstStatClass* cls, AstName name)
     {
         // We can't inline `__init` because it's the only method allowed to mutate const properties
@@ -3301,17 +3467,19 @@ struct Compiler
         if (name == "__init")
             return nullptr;
 
+        bool declared = declaresField(cls, name);
         for (const AstClassMember& member : cls->members)
         {
-            if (const AstClassMethod* m = member.get_if<AstClassMethod>())
-            {
-                // Luwu Traits (rfcs/classes/traits.md): a static, trait-only or scoped method can't be read through an object
-                bool readableThroughObjects = !m->scopedLocation && m->placement.isPlacedOn(PlacementWord::Objects);
-                if (m->functionName == name && classMethodOwner.contains(m->function) && !m->qualifiedTrait && readableThroughObjects)
-                    return m->function;
-            }
+            const AstClassMethod* m = member.get_if<AstClassMethod>();
+            if (!m || m->functionName != name)
+                continue;
+
+            declared = true;
+            if (classMethodOwner.contains(m->function) && isReadThroughObjects(*m))
+                return m->function;
         }
-        return nullptr;
+
+        return declared ? nullptr : findTraitMethod(cls, name);
     }
 
     // The declared type of a class field, which lives in one of two places: on the body's
@@ -5270,15 +5438,17 @@ struct Compiler
     // first, without duplicates.
     // - A needed trait with parameters is skipped: only the class's own `implements` entry can pass its arguments.
     // - Traits from other modules are skipped, and so are the traits they need, since their `needs` lists aren't
-    //   visible here.
-    std::vector<AstStatClass*> sameFileTraits(AstStatClass* cls)
+    //   visible here. `complete` is false then. It's also false for a trait listed twice. The runtime refuses that.
+    std::vector<AstStatClass*> sameFileTraits(AstStatClass* cls, bool& complete)
     {
         std::vector<AstStatClass*> traits;
         DenseHashSet<AstStatClass*> seen{nullptr};
+        complete = true;
 
         for (const AstClassTraitRef& ref : cls->implements)
         {
             AstStatClass* trait = sameFileTrait(ref.trait);
+            complete &= trait && !seen.contains(trait);
 
             if (trait && !seen.contains(trait))
             {
@@ -5292,6 +5462,7 @@ struct Compiler
             for (const AstClassTraitRef& ref : traits[i]->needs)
             {
                 AstStatClass* needed = sameFileTrait(ref.trait);
+                complete &= needed != nullptr;
 
                 if (needed && !traitHasParameters(needed) && !seen.contains(needed))
                 {
@@ -5382,6 +5553,28 @@ struct Compiler
         return false;
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): the trait in `providers` that needs every other one. When they all provide a
+    // member, the class gets the one from this trait (luaR_overridingtrait). The class statement raises when this is null.
+    AstStatClass* overridingTrait(const std::vector<AstStatClass*>& providers)
+    {
+        for (AstStatClass* candidate : providers)
+        {
+            bool needsAll = std::all_of(
+                providers.begin(),
+                providers.end(),
+                [&](AstStatClass* other)
+                {
+                    return other == candidate || sameFileTraitNeeds(candidate, other);
+                }
+            );
+
+            if (needsAll)
+                return candidate;
+        }
+
+        return nullptr;
+    }
+
     // Luwu Traits (rfcs/classes/traits.md): appends `trait` to `order` after the traits it needs, as luaR_pushtraitinitorder
     // does at runtime
     void appendTraitInitOrder(AstStatClass* trait, DenseHashSet<AstStatClass*>& done, std::vector<AstStatClass*>& order)
@@ -5405,34 +5598,15 @@ struct Compiler
     // provided by two traits neither of which needs the other, a field the class declares as a function).
     std::unique_ptr<TraitInitPlan> buildTraitInitPlan(AstStatClass* cls)
     {
-        // the traits in the order luaR_collecttraits attaches them, which is the order their fields are laid out in
+        // Trait fields are laid out trait by trait, starting with the first one here
         std::vector<AstStatClass*> attached;
-        DenseHashSet<AstStatClass*> seen{nullptr};
-
-        for (const AstClassTraitRef& ref : cls->implements)
+        if (cls->implements.size > 0)
         {
-            AstStatClass* trait = sameFileTrait(ref.trait);
-            if (!trait || seen.contains(trait))
+            const ClassTraits* known = classTraits.find(cls);
+            if (!known || !known->complete)
                 return nullptr;
 
-            seen.insert(trait);
-            attached.push_back(trait);
-        }
-
-        for (size_t i = 0; i < attached.size(); ++i)
-        {
-            for (const AstClassTraitRef& ref : attached[i]->needs)
-            {
-                AstStatClass* needed = sameFileTrait(ref.trait);
-                if (!needed)
-                    return nullptr;
-
-                if (seen.contains(needed) || traitHasParameters(needed))
-                    continue;
-
-                seen.insert(needed);
-                attached.push_back(needed);
-            }
+            attached = known->traits;
         }
 
         auto plan = std::make_unique<TraitInitPlan>();
@@ -5489,26 +5663,7 @@ struct Compiler
         for (AstName name : providedNames)
         {
             const std::vector<AstStatClass*>& list = providers[name];
-            AstStatClass* winner = nullptr;
-
-            for (AstStatClass* candidate : list)
-            {
-                bool needsAll = std::all_of(
-                    list.begin(),
-                    list.end(),
-                    [&](AstStatClass* other)
-                    {
-                        return other == candidate || sameFileTraitNeeds(candidate, other);
-                    }
-                );
-
-                if (needsAll)
-                {
-                    winner = candidate;
-                    break;
-                }
-            }
-
+            AstStatClass* winner = overridingTrait(list);
             if (!winner)
                 return nullptr;
 
@@ -5920,7 +6075,7 @@ struct Compiler
     }
 
     // Luwu Traits (rfcs/classes/traits.md): for each class, creates its copy of every function it gets from a trait declared
-    // earlier in this file (classTraitCopies), so those copies are compiled ahead of time and can run natively.
+    // earlier in this file (ClassTraits::copies). Those copies are compiled ahead of time and can run natively.
     // - Why: each class implementing a trait runs its own copy of the trait's functions, as a method of that class. Without
     //   this, the VM makes those copies at runtime (luaR_copytraitfunction), and a VM-made copy is never natively compiled.
     //   A copy made here is an ordinary proto of this module, compiled as a method of its class: `self` is checked against
@@ -5998,8 +6153,20 @@ struct Compiler
         }
     }
 
-    void buildTraitFunctionCopies(AstStatBlock* root, Allocator& allocator, std::vector<AstExprFunction*>& functionsToCompile)
+    // - The first `written` entries of `functionsToCompile` are the functions in the source, sorted by where they end. The
+    //   copies of a class go before the first function that ends after the class. A call can only inline a function that is
+    //   already compiled.
+    void buildTraitFunctionCopies(
+        AstStatBlock* root,
+        Allocator& allocator,
+        std::vector<AstExprFunction*>& functionsToCompile,
+        size_t written
+    )
     {
+        std::vector<AstExprFunction*> ordered;
+        ordered.reserve(functionsToCompile.size());
+        size_t next = 0;
+
         for (AstStat* stat : root->body)
         {
             AstStatClass* decl = stat->as<AstStatClass>();
@@ -6016,9 +6183,13 @@ struct Compiler
             if (decl->implements.size == 0)
                 continue;
 
-            std::vector<TraitFunctionCopy> copies;
+            for (; next < written && functionsToCompile[next]->location.end <= decl->location.end; ++next)
+                ordered.push_back(functionsToCompile[next]);
 
-            for (AstStatClass* trait : sameFileTraits(decl))
+            ClassTraits known;
+            known.traits = sameFileTraits(decl, known.complete);
+
+            for (AstStatClass* trait : known.traits)
             {
                 for (const AstClassMember& member : trait->members)
                 {
@@ -6029,21 +6200,23 @@ struct Compiler
                     if (!method || method->expectLocation || method->placement.isTraitAlone() || method->qualifiedTrait)
                         continue;
 
-                    AstExprFunction* copy = copyTraitFunction(decl, method->function, method->nameLocation, allocator, functionsToCompile);
-                    copies.push_back({trait, method->functionName, copy, method->scopedLocation.has_value(), method->placement.isObjectsOnly()});
+                    AstExprFunction* copy = copyTraitFunction(decl, method->function, method->nameLocation, allocator, ordered);
+                    known.copies.push_back({trait, method->functionName, copy, method->scopedLocation.has_value(), method->placement.isObjectsOnly()});
                 }
 
                 // the trait's initializer too, which construction runs (LOP_INITTRAITS)
                 if (AstExprFunction* const* init = traitInitFn.find(trait))
                 {
-                    AstExprFunction* copy = copyTraitFunction(decl, *init, trait->name->location, allocator, functionsToCompile);
-                    copies.push_back({trait, names.getOrAdd("__traitinit"), copy});
+                    AstExprFunction* copy = copyTraitFunction(decl, *init, trait->name->location, allocator, ordered);
+                    known.copies.push_back({trait, names.getOrAdd("__traitinit"), copy});
                 }
             }
 
-            if (!copies.empty())
-                classTraitCopies[decl] = std::move(copies);
+            classTraits[decl] = std::move(known);
         }
+
+        ordered.insert(ordered.end(), functionsToCompile.begin() + next, functionsToCompile.end());
+        functionsToCompile = std::move(ordered);
     }
 
     // Luwu Traits (rfcs/classes/traits.md): the placement bits of a class's or trait's function
@@ -6546,12 +6719,12 @@ struct Compiler
 
         // Luwu Traits (rfcs/classes/traits.md): the class's copies of the functions of its same-file traits, which
         // implementing uses instead of copying those functions at runtime
-        if (const std::vector<TraitFunctionCopy>* copies = classTraitCopies.find(decl))
+        if (const ClassTraits* known = classTraits.find(decl); known && !known->copies.empty())
         {
             RegScope rsCopies(this);
             uint8_t copyRegs = allocReg(decl, 2u);
 
-            for (const TraitFunctionCopy& copy : *copies)
+            for (const TraitFunctionCopy& copy : known->copies)
             {
                 int traitReg = getLocalReg(copy.trait->name);
                 LUAU_ASSERT(traitReg >= 0);
@@ -12259,8 +12432,8 @@ struct Compiler
     // Luwu Traits (rfcs/classes/traits.md): the traits to resolve right after each class or trait statement
     // (planTraitCopyResolution)
     DenseHashMap<AstStatClass*, std::vector<AstStatClass*>> traitCopyResolution{nullptr};
-    // Luwu Traits (rfcs/classes/traits.md): each class's copies of its same-file traits' functions
-    DenseHashMap<AstStatClass*, std::vector<TraitFunctionCopy>> classTraitCopies{nullptr};
+    // Luwu Traits (rfcs/classes/traits.md): filled by buildTraitFunctionCopies for each class that lists traits
+    DenseHashMap<AstStatClass*, ClassTraits> classTraits{nullptr};
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the classes and traits declared in each class's body, in
     // declaration order (hoistNestedClasses)
     DenseHashMap<AstStatClass*, std::vector<NestedClassMember>> nestedClassMembers{nullptr};
@@ -12654,6 +12827,8 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
 
     if (FFlag::LuwuClasses)
     {
+        // the synthesized functions go after these
+        size_t writtenFunctions = functions.size();
         Compiler::ClassMemberSynthesis classMemberSynthesis(
             classSynthesisAllocator,
             names,
@@ -12720,7 +12895,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
             compiler.typeNamesShadowingClasses = std::move(shadowingTypeNames);
 
         // Luwu Traits (rfcs/classes/traits.md): needs classLocals, from the module walk
-        compiler.buildTraitFunctionCopies(root, classSynthesisAllocator, functions);
+        compiler.buildTraitFunctionCopies(root, classSynthesisAllocator, functions, writtenFunctions);
         compiler.planTraitCopyResolution(root);
     }
 
