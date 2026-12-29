@@ -3365,12 +3365,12 @@ struct Compiler
     // Luwu Classes (rfcs/classes): a receiver's class, and *how* the compiler knows it. The two tiers
     // decide one thing -- whether the inline site may skip CHECKSELFCLASS (see selfIsAlreadyChecked):
     //
-    //   proven  -- the runtime guarantees it on this path: a method's own checked `self`, an inlined
-    //              `self` its site proved, a `class.isinstance` branch, a constructor call, or a local
-    //              initialized with one. The check would be dead code, so it is not emitted.
+    //   proven  -- the runtime guarantees it on this path: a method's checked `self`, an inlined `self`
+    //              its site proved, a `class.isinstance` branch, a constructor call, or a local
+    //              initialized with one. No check is emitted because it could never fail.
     //   trusted -- an annotation says so: a local's declared type, or a declared class field's type.
-    //              Type info is unsound, so the check stays, and it is what makes a lying annotation
-    //              raise rather than run the wrong body at constant field offsets.
+    //              The check stays because an annotation can be wrong. Without it, the wrong body would
+    //              run at constant field offsets.
     //
     // Never promote a trusted receiver to proven. If a new resolution path is added, it is trusted
     // unless a runtime check on that path establishes the exact class.
