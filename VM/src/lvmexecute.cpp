@@ -667,7 +667,7 @@ reentry:
                         // to the class member with the same name.
                         uint8_t slot = LUAU_INSN_C(insn);
                         Object* inst = objectvalue(rb);
-                        if (LUAU_LIKELY(slot < inst->lclass->objectmembercount && tsvalue(kv) == inst->lclass->offsettomember[slot]))
+                        if (LUAU_LIKELY(slot < inst->lclass->objectmembercount && tsvalue(kv) == inst->lclass->members[slot].name))
                         {
                             if (LUAU_UNLIKELY(inst->lclass->hasprivatemembers))
                                 luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, slot, pc);
@@ -699,7 +699,7 @@ reentry:
                         uint8_t slot = LUAU_INSN_C(insn);
                         Class* lco = classvalue(rb);
                         if (LUAU_LIKELY(
-                                slot < lco->membercount && slot >= lco->fieldcount && tsvalue(kv) == lco->offsettomember[slot] &&
+                                slot < lco->membercount && slot >= lco->fieldcount && tsvalue(kv) == lco->members[slot].name &&
                                 !luaR_readsshadowedslot(lco, slot)
                             ))
                         {
@@ -820,7 +820,7 @@ reentry:
                         // are valid SETTABLEKS targets; static members and methods are read-only here.
                         uint8_t slot = LUAU_INSN_C(insn);
                         Object* inst = objectvalue(rb);
-                        if (LUAU_LIKELY(slot < inst->lclass->fieldcount && tsvalue(kv) == inst->lclass->offsettomember[slot]))
+                        if (LUAU_LIKELY(slot < inst->lclass->fieldcount && tsvalue(kv) == inst->lclass->members[slot].name))
                         {
                             if (LUAU_UNLIKELY(inst->lclass->hasprivatemembers || inst->lclass->hasconstmembers))
                             {
@@ -843,7 +843,7 @@ reentry:
                                 luaG_missingmembererror(L, rb, kv);
                             }
                             const uint32_t offsetnum = uint32_t(nvalue(offset));
-                            if (offsetnum >= inst->lclass->fieldcount && (inst->lclass->memberflags[offsetnum] & LBC_CLASSMEMBER_FIELD))
+                            if (offsetnum >= inst->lclass->fieldcount && (inst->lclass->members[offsetnum].flags & LBC_CLASSMEMBER_FIELD))
                             {
                                 VM_PROTECT_PC();
                                 luaR_sharedfieldwriteerror(L, inst, kv);
@@ -1105,7 +1105,7 @@ reentry:
                     // metatable machinery below applies to them.
                     uint8_t slot = LUAU_INSN_C(insn);
                     Object* inst = objectvalue(rb);
-                    if (slot < inst->lclass->objectmembercount && tsvalue(kv) == inst->lclass->offsettomember[slot])
+                    if (slot < inst->lclass->objectmembercount && tsvalue(kv) == inst->lclass->members[slot].name)
                     {
                         if (LUAU_UNLIKELY(inst->lclass->hasprivatemembers))
                             luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, slot, pc);
@@ -3991,7 +3991,7 @@ reentry:
                     VM_NEXT();
                 }
 
-                bool onlyprimaryinit = !luaR_hasinit(classdef) || (classdef->memberflags[classdef->initoffset] & LBC_CLASSMEMBER_PRIMARYINIT);
+                bool onlyprimaryinit = !luaR_hasinit(classdef) || (classdef->members[classdef->initoffset].flags & LBC_CLASSMEMBER_PRIMARYINIT);
                 LUAU_ASSERT((fieldsform || allocform) ? onlyprimaryinit : luaR_hasinit(classdef) == custominit);
                 // a class with computed field defaults is only constructed by a site that evaluates them (ALLOC, then APPLY)
                 LUAU_ASSERT(custominit || allocform || classdef->poddefaultsoffset == LUAR_NOMEMBER);

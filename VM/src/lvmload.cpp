@@ -818,8 +818,8 @@ static int loadsafe(
 
                 auto placeReservedInit = [&]()
                 {
-                    lco->offsettomember[memberOffset] = initName;
-                    lco->memberflags[memberOffset] = 0;
+                    lco->members[memberOffset].name = initName;
+                    lco->members[memberOffset].flags = 0;
                     TValue* val = luaH_setstr(L, lco->offsetsbyname, initName);
                     setnvalue(val, memberOffset);
                     memberOffset++;
@@ -845,8 +845,8 @@ static int loadsafe(
                     // field has no name, so no read by name reaches it (LBC_NEWCLASSMEMBER_QUALIFIEDFIELD)
                     bool unnamed = idx < numProperties && (flags & LBC_CLASSMEMBER_SCOPED);
 
-                    lco->offsettomember[memberOffset] = unnamed ? NULL : tsvalue(memberName);
-                    lco->memberflags[memberOffset] = flags;
+                    lco->members[memberOffset].name = unnamed ? NULL : tsvalue(memberName);
+                    lco->members[memberOffset].flags = flags;
 
                     if (idx < numProperties && (flags & LBC_CLASSMEMBER_CONSTDEFAULT))
                     {
@@ -867,7 +867,7 @@ static int loadsafe(
                             &lco->scopedoffsetsbyname,
                             tsvalue(memberName),
                             memberOffset,
-                            lco->memberflags,
+                            lco->members,
                             numProperties
                         );
                     memberOffset++;
@@ -879,9 +879,6 @@ static int loadsafe(
                 // Luwu Traits (rfcs/classes/traits.md): who may provide the trait's expected members
                 if (shapeFlags & LBC_CLASSSHAPE_EXPECTTARGETS)
                 {
-                    lco->expecttargets = luaM_newarray(L, lco->membercount, uint8_t, lco->memcat);
-                    memset(lco->expecttargets, 0, lco->membercount * sizeof(uint8_t));
-
                     uint32_t numTargets = readVarInt(data, size, offset);
                     for (uint32_t t = 0; t < numTargets; t++)
                     {
@@ -889,7 +886,7 @@ static int loadsafe(
                         uint8_t target = read<uint8_t>(data, size, offset);
                         uint32_t memberOff = idx >= reservedInitIdx ? idx + 1 : idx;
                         LUAU_ASSERT(memberOff < lco->membercount);
-                        lco->expecttargets[memberOff] = target;
+                        lco->members[memberOff].expectedfrom = target;
                     }
                 }
 

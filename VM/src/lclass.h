@@ -23,9 +23,6 @@ inline size_t luaR_objectsize(uint32_t nummembers)
 #define LUAR_TRAITCOPIES_RESOLVING 1
 #define LUAR_TRAITCOPIES_RESOLVED 2
 
-// Class::memberflags entries use the LBC_CLASSMEMBER_* bits (see Luau/Bytecode.h), the same bits the compiler
-// serializes into LBC_CONSTANT_CLASS_SHAPE.
-
 // Luwu Traits (rfcs/classes/traits.md): who reads a member with these flags. Members only the class value reads
 // (Placement::isValueOnly) take the last static slots.
 inline Luau::Placement luaR_placement(uint32_t flags)
@@ -37,8 +34,7 @@ inline Luau::Placement luaR_placement(uint32_t flags)
 /**
  * Allocate and return a new class value with room for its members, for the loader to fill in. The
  * buffers start out as:
- *  - `offsettomember`: every entry NULL. `__init`'s entry stays NULL after luaR_sealclassshape too.
- *  - `memberflags`: every entry 0.
+ *  - `members`: every member without a name or flags.
  *  - `offsetsbyname`: empty.
  *  - `fielddefaults`: every entry nil when `hasmemberdefaults`, otherwise NULL.
  *  - `slots`: every entry nil.
@@ -60,7 +56,7 @@ LUAI_FUNC Class* luaR_newclass(
 
 /**
  * Finishes a class the loader has filled in (see luaR_newclass): derives the summary bits from
- * `memberflags`, blocks reading `__init` by name, and makes `offsetsbyname` read-only.
+ * the members' flags, blocks reading `__init` by name, and makes `offsetsbyname` read-only.
  */
 LUAI_FUNC void luaR_sealclassshape(lua_State* L, Class* classdef);
 
@@ -157,7 +153,7 @@ LUAU_FORCEINLINE bool luaR_hasinit(const Class* classdef)
 // True when constructing `classdef` has to pass luaR_checkprivateconstructor.
 LUAU_FORCEINLINE bool luaR_hasprivateconstructor(const Class* classdef)
 {
-    return luaR_hasinit(classdef) && (classdef->memberflags[classdef->initoffset] & LBC_CLASSMEMBER_PRIVATE) != 0;
+    return luaR_hasinit(classdef) && (classdef->members[classdef->initoffset].flags & LBC_CLASSMEMBER_PRIVATE) != 0;
 }
 
 /**
@@ -200,7 +196,7 @@ LUAU_FORCEINLINE void luaR_checkprivateaccessfast(
     const Instruction* pc = NULL
 )
 {
-    if (LUAU_UNLIKELY((classdef->memberflags[offset] & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0))
+    if (LUAU_UNLIKELY((classdef->members[offset].flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0))
     {
         if (pc)
             L->ci->savedpc = pc;
@@ -252,7 +248,7 @@ LUAU_FORCEINLINE void luaR_checkclassvalueaccessfast(
     const Instruction* pc = NULL
 )
 {
-    uint32_t flags = classdef->memberflags[offset];
+    uint32_t flags = classdef->members[offset].flags;
     bool restricted = (flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0 || !luaR_placement(flags).isOnValue();
     if (LUAU_UNLIKELY(restricted))
     {
@@ -271,7 +267,7 @@ LUAU_FORCEINLINE void luaR_checkconstassignfast(
     const Instruction* pc = NULL
 )
 {
-    if (LUAU_UNLIKELY((object->lclass->memberflags[offset] & LBC_CLASSMEMBER_CONST) != 0))
+    if (LUAU_UNLIKELY((object->lclass->members[offset].flags & LBC_CLASSMEMBER_CONST) != 0))
     {
         if (pc)
             L->ci->savedpc = pc;
@@ -297,7 +293,7 @@ inline const TValue* luaR_membermapget(LuaTable* map, TString* key)
  */
 inline bool luaR_isobjectsonlyat(const Class* classdef, uint32_t offset)
 {
-    return offset < classdef->fieldcount || !luaR_placement(classdef->memberflags[offset]).isOnValue();
+    return offset < classdef->fieldcount || !luaR_placement(classdef->members[offset].flags).isOnValue();
 }
 
 /**
@@ -351,7 +347,7 @@ LUAU_FORCEINLINE const TValue* luaR_qualifiedoffset(const Class* trait, Key key)
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): maps the member `name` to `offset` in `map`, a members-to-offset table being
- * filled, with `flags` the members' flags. When a member objects read and one they don't share a name, the one they don't goes in
+ * filled for `members`. When a member objects read and one they don't share a name, the one they don't goes in
  * `*staticshadows` instead (Class::staticshadows), and a trait's scoped member goes in `*scopedoffsetsbyname`
  * (Class::scopedoffsetsbyname). Each is created when it's first needed.
  */
@@ -362,7 +358,7 @@ LUAI_FUNC void luaR_mapmembername(
     LuaTable** scopedoffsetsbyname,
     TString* name,
     uint32_t offset,
-    const uint32_t* flags,
+    const Member* members,
     uint32_t fieldcount
 );
 

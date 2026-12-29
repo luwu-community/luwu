@@ -1842,7 +1842,7 @@ int lua_getmemberaccess(lua_State* L, int idx, const char* membername)
     if (ttisnil(offset))
         return LUA_MEMBERMISSING;
 
-    return (classdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_PRIVATE) ? LUA_MEMBERPRIVATE : LUA_MEMBERPUBLIC;
+    return (classdef->members[uint32_t(nvalue(offset))].flags & LBC_CLASSMEMBER_PRIVATE) ? LUA_MEMBERPRIVATE : LUA_MEMBERPUBLIC;
 }
 
 int lua_ismemberconst(lua_State* L, int idx, const char* membername)
@@ -1854,8 +1854,8 @@ int lua_ismemberconst(lua_State* L, int idx, const char* membername)
 
     uint32_t offsetnum = uint32_t(nvalue(offset));
     // functions (static members) are always immutable; a field on the class value is unless it's const
-    bool function = offsetnum >= classdef->fieldcount && !(classdef->memberflags[offsetnum] & LBC_CLASSMEMBER_FIELD);
-    return function || (classdef->memberflags[offsetnum] & LBC_CLASSMEMBER_CONST) != 0;
+    bool function = offsetnum >= classdef->fieldcount && !(classdef->members[offsetnum].flags & LBC_CLASSMEMBER_FIELD);
+    return function || (classdef->members[offsetnum].flags & LBC_CLASSMEMBER_CONST) != 0;
 }
 
 // Whether a trait the class implements, directly or through `needs`, declares `name` final. The class's own copy of a
@@ -1866,7 +1866,7 @@ static bool finalintrait(const Class* classdef, TString* name)
     {
         const Class* trait = classdef->traits[i];
         const TValue* offset = luaH_getstr(trait->offsetsbyname, name);
-        if (!ttisnil(offset) && (trait->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FINAL))
+        if (!ttisnil(offset) && (trait->members[uint32_t(nvalue(offset))].flags & LBC_CLASSMEMBER_FINAL))
             return true;
     }
 
@@ -1880,7 +1880,7 @@ int lua_ismemberfinal(lua_State* L, int idx, const char* membername)
     if (ttisnil(offset))
         return 0;
 
-    if (classdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FINAL)
+    if (classdef->members[uint32_t(nvalue(offset))].flags & LBC_CLASSMEMBER_FINAL)
         return 1;
 
     return finalintrait(classdef, luaS_new(L, membername));

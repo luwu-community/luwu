@@ -615,6 +615,19 @@ typedef struct LuaTable
 // No member has this offset
 #define LUAR_NOMEMBER UINT32_MAX
 
+// What a class knows about one of its members, apart from the value. A cached member access reads the name and the flags.
+typedef struct Member
+{
+    // No read by name finds a member whose name is NULL: an `__init` (luaR_sealclassshape), or the class's value of a
+    // trait's per-object scoped field
+    TString* name;
+    // LBC_CLASSMEMBER_* bits (see Luau/Bytecode.h)
+    uint32_t flags;
+    // Luwu Traits (rfcs/classes/traits.md): who may provide a trait's expected member, a LuauClassExpectTarget, or 0 when
+    // anyone may
+    uint8_t expectedfrom;
+} Member;
+
 // How far a class is in its class statement. Native code compares against zero to find a class it can't construct.
 enum class ClassStage : uint8_t
 {
@@ -651,9 +664,8 @@ typedef struct Class
     // (luaR_qualifiedoffset). An unscoped member may have the same name. NULL when there are none.
     LuaTable* scopedoffsetsbyname;
 
-    // Mapping from offset to member name. NULL at `initoffset`: `__init` is only ever resolved by name
-    // (see luaR_sealclassshape).
-    TString** offsettomember;
+    // The class's members by offset: its fields, then the static members in `slots`. Owned by the class.
+    Member* members;
 
     // Metatable for this *class object*. At time of writing this only contains
     // __call, but we may add more metamethods to class objects in the future.
@@ -691,11 +703,7 @@ typedef struct Class
     // LUAR_NOMEMBER when the class declares none: it's constructed from a table of its fields.
     uint32_t initoffset;
 
-    // Per-member attribute bits, indexed by the same offset as `offsettomember` (see
-    // LBC_CLASSMEMBER_* in Luau/Bytecode.h). Owned by this class object; freed in luaR_freeclass.
-    uint32_t* memberflags;
-
-    // True if any entry in `memberflags` has LBC_CLASSMEMBER_PRIVATE set, or the class has a static member the class value
+    // True if any member has LBC_CLASSMEMBER_PRIVATE set, or the class has a static member the class value
     // doesn't read (`inherit(objects)`). Lets a member access whose slot is already cached skip the access check entirely
     // for classes without one.
     bool hasprivatemembers;
@@ -704,7 +712,7 @@ typedef struct Class
     // the class's code gets the text it gives (luaR_hidesprivatetostring)
     bool hasprivatevaluetostring;
 
-    // True if any entry in `memberflags` has LBC_CLASSMEMBER_CONST set. Same idea as
+    // True if any member has LBC_CLASSMEMBER_CONST set. Same idea as
     // `hasprivatemembers`, but for skipping the const-write check on SETTABLEKS.
     bool hasconstmembers;
 
@@ -719,7 +727,7 @@ typedef struct Class
     uint32_t podimplementsoffset;
 
     // Compile-time-constant field defaults: one TValue per instance member, in the same offset order
-    // as `offsettomember`, nil for a member with no default. Copied straight into a new instance by
+    // as `members`, nil for a member with no default. Copied straight into a new instance by
     // the POD constructor, which is why such a class needs no `__defaults` closure at all. NULL when
     // the class has no defaults, or when any default is a non-constant expression (that one has to be
     // re-evaluated per construction, so the whole class falls back to `__defaults`). Owned by this
@@ -729,11 +737,6 @@ typedef struct Class
     // Luwu Traits (rfcs/classes/traits.md): this class value is a trait. A trait is never constructed, and only its
     // functions can be read through it (the VM sets LBC_CLASSMEMBER_UNREADABLE on the others): implementing classes get copies.
     bool istrait;
-
-    // Luwu Traits (rfcs/classes/traits.md): who may provide each of a trait's expected members, a LuauClassExpectTarget
-    // per member offset (0 when anyone may). NULL when no member says. A trait's layout never changes, so the offsets
-    // stay valid. Owned by this class; freed in luaR_freeclass.
-    uint8_t* expecttargets;
 
     ClassStage stage;
 

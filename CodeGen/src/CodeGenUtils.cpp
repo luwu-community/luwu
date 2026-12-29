@@ -571,7 +571,7 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
 
             VM_PROTECT_PC(); // private-member auth / missing-member checks can raise
 
-            if (slot < inst->lclass->objectmembercount && tsvalue(kv) == inst->lclass->offsettomember[slot])
+            if (slot < inst->lclass->objectmembercount && tsvalue(kv) == inst->lclass->members[slot].name)
             {
                 luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, slot);
                 setobj2s(L, ra, luaR_lookupmemberatoffset(inst, slot));
@@ -600,7 +600,7 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
 
             VM_PROTECT_PC(); // private-member auth / missing-member checks can raise
 
-            if (slot < lco->membercount && slot >= lco->fieldcount && tsvalue(kv) == lco->offsettomember[slot] &&
+            if (slot < lco->membercount && slot >= lco->fieldcount && tsvalue(kv) == lco->members[slot].name &&
                 !luaR_readsshadowedslot(lco, slot))
             {
                 luaR_checkclassvalueaccessfast(L, kv, lco, cl, slot);
@@ -710,7 +710,7 @@ const Instruction* executeSETTABLEKS(lua_State* L, const Instruction* pc, StkId 
 
             VM_PROTECT_PC(); // private/const auth and missing/index errors can raise
 
-            if (slot < inst->lclass->fieldcount && tsvalue(kv) == inst->lclass->offsettomember[slot])
+            if (slot < inst->lclass->fieldcount && tsvalue(kv) == inst->lclass->members[slot].name)
             {
                 luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, slot);
                 if (LUAU_UNLIKELY(inst->lclass->hasconstmembers))
@@ -725,7 +725,7 @@ const Instruction* executeSETTABLEKS(lua_State* L, const Instruction* pc, StkId 
                 if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->objectmembercount)
                     luaG_missingmembererror(L, rb, kv);
                 const uint32_t offsetnum = uint32_t(nvalue(offset));
-                if (offsetnum >= inst->lclass->fieldcount && (inst->lclass->memberflags[offsetnum] & LBC_CLASSMEMBER_FIELD))
+                if (offsetnum >= inst->lclass->fieldcount && (inst->lclass->members[offsetnum].flags & LBC_CLASSMEMBER_FIELD))
                     luaR_sharedfieldwriteerror(L, inst, kv);
                 if (offsetnum >= inst->lclass->fieldcount)
                     luaG_indexerror(L, rb, kv);
@@ -784,7 +784,7 @@ const Instruction* executeNAMECALL(lua_State* L, const Instruction* pc, StkId ba
 
         uint32_t offset = slot;
 
-        if (slot >= inst->lclass->objectmembercount || tsvalue(kv) != inst->lclass->offsettomember[slot])
+        if (slot >= inst->lclass->objectmembercount || tsvalue(kv) != inst->lclass->members[slot].name)
         {
             const TValue* found = luaH_getstr(inst->lclass->offsetsbyname, tsvalue(kv));
             if (ttisnil(found) || uint32_t(nvalue(found)) >= inst->lclass->objectmembercount)
@@ -1014,7 +1014,7 @@ const Instruction* executeNEWOBJECT(lua_State* L, const Instruction* pc, StkId b
         return pc;
     }
 
-    bool onlyprimaryinit = !luaR_hasinit(classdef) || (classdef->memberflags[classdef->initoffset] & LBC_CLASSMEMBER_PRIMARYINIT);
+    bool onlyprimaryinit = !luaR_hasinit(classdef) || (classdef->members[classdef->initoffset].flags & LBC_CLASSMEMBER_PRIMARYINIT);
     LUAU_ASSERT((fieldsform || allocform) ? onlyprimaryinit : luaR_hasinit(classdef) == custominit);
     LUAU_ASSERT(custominit || allocform || classdef->poddefaultsoffset == LUAR_NOMEMBER);
     LUAU_ASSERT(!classdef->istrait);

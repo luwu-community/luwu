@@ -236,7 +236,7 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
                 luaG_missingmembererror(L, t, key);
             const uint32_t offsetnum = uint32_t(nvalue(offset));
             LUAU_ASSERT(offsetnum < inst->lclass->membercount);
-            if (offsetnum >= inst->lclass->fieldcount && (inst->lclass->memberflags[offsetnum] & LBC_CLASSMEMBER_FIELD))
+            if (offsetnum >= inst->lclass->fieldcount && (inst->lclass->members[offsetnum].flags & LBC_CLASSMEMBER_FIELD))
                 luaR_sharedfieldwriteerror(L, inst, key);
             if (offsetnum >= inst->lclass->fieldcount)
                 luaG_indexerror(L, t, key);
@@ -261,7 +261,7 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
             Class* lco = classvalue(t);
             const TValue* offset = luaR_classvalueoffset(lco, key);
             bool onvalue = !ttisnil(offset) && uint32_t(nvalue(offset)) >= lco->fieldcount;
-            bool classfield = onvalue && (lco->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FIELD);
+            bool classfield = onvalue && (lco->members[uint32_t(nvalue(offset))].flags & LBC_CLASSMEMBER_FIELD);
             if (classfield)
             {
                 Closure* cl = isLua(L->ci) ? clvalue(L->ci->func) : nullptr;

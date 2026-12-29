@@ -162,10 +162,10 @@ static void validateclass(global_State* g, Class* lco)
         validateobjref(g, obj, obj2gco(lco->copiesfromneeded));
     if (lco->copyowners)
         validateobjref(g, obj, obj2gco(lco->copyowners));
-    if (lco->offsettomember)
+    if (lco->members)
         for (uint32_t i = 0; i < lco->membercount; i++)
-            if (lco->offsettomember[i])
-                validateobjref(g, obj, obj2gco(lco->offsettomember[i]));
+            if (lco->members[i].name)
+                validateobjref(g, obj, obj2gco(lco->members[i].name));
     if (lco->slots)
         for (uint32_t i = 0; i < lco->membercount - lco->fieldcount; i++)
             validateref(g, obj, &lco->slots[i]);
@@ -651,13 +651,13 @@ static void dumpclass(FILE* f, Class* lco)
     fprintf(f, R"(,"name":)");
     dumpstringdata(f, lco->name->data, lco->name->len);
     fprintf(f, R"(,"membernames":[)");
-    if (lco->offsettomember)
+    if (lco->members)
     {
         for (uint32_t i = 0; i < lco->membercount; i++)
         {
             if (i != 0)
                 fputc(',', f);
-            dumpoptref(f, (GCObject*)lco->offsettomember[i]);
+            dumpoptref(f, (GCObject*)lco->members[i].name);
         }
     }
     fprintf(f, R"(],"staticmembers":[)");
@@ -1077,13 +1077,13 @@ static void enumclass(EnumContext* ctx, Class* lco)
             continue;
 
         char membername[32];
-        TString* name = lco->offsettomember ? lco->offsettomember[i + lco->fieldcount] : NULL;
+        TString* name = lco->members ? lco->members[i + lco->fieldcount].name : NULL;
         snprintf(membername, sizeof(membername), "%s", name ? getstr(name) : "__init");
         enumedge(ctx, obj, gcvalue(&lco->slots[i]), membername);
     }
-    for (uint32_t i = 0; lco->offsettomember && i < lco->membercount; i++)
-        if (lco->offsettomember[i])
-            enumedge(ctx, obj, obj2gco(lco->offsettomember[i]), "membername");
+    for (uint32_t i = 0; lco->members && i < lco->membercount; i++)
+        if (lco->members[i].name)
+            enumedge(ctx, obj, obj2gco(lco->members[i].name), "membername");
     if (lco->fielddefaults)
         enumedges(ctx, obj, lco->fielddefaults, lco->fieldcount, "memberdefaults");
     if (lco->classmetatable)
@@ -1107,7 +1107,7 @@ static void enumobject(EnumContext* ctx, Object* inst)
 
         char membername[32];
         // a trait's per-object scoped field has no name
-        TString* name = inst->lclass->offsettomember[i];
+        TString* name = inst->lclass->members[i].name;
         snprintf(membername, sizeof(membername), "%s", name ? getstr(name) : "scoped field");
         enumedge(ctx, obj, gcvalue(&luaR_members(inst)[i]), membername);
     }

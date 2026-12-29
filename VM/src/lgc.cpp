@@ -473,8 +473,8 @@ static void traverseclass(global_State* g, Class* classdef)
     if (classdef->scopedoffsetsbyname)
         markobject(g, classdef->scopedoffsetsbyname);
     for (uint32_t i = 0; i < classdef->membercount; i++)
-        if (classdef->offsettomember[i])
-            markobject(g, classdef->offsettomember[i]);
+        if (classdef->members[i].name)
+            markobject(g, classdef->members[i].name);
     for (uint32_t i = 0; i < classdef->membercount - classdef->fieldcount; i++)
         markvalue(g, &classdef->slots[i]);
     if (classdef->fielddefaults)
