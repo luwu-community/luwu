@@ -6029,6 +6029,51 @@ TEST_CASE("CApiErrorVariants")
         "Error.Unsupported",
         "trait 'NoObjects' has no objects to destroy"
     );
+
+    // errors that Luau raises too
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_newbuffer(L, size_t(1) << 40);
+            return 0;
+        },
+        "Error.Overflow",
+        "memory allocation error: buffer too big (exceeds maximum of 1.00 GiB)",
+        /* isstring= */ true
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_createtable(L, INT_MAX, 0);
+            return 1;
+        },
+        "Error.Overflow",
+        "table overflow",
+        /* isstring= */ true
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            lua_createtable(L, 0, INT_MAX);
+            return 1;
+        },
+        "Error.Overflow",
+        "table overflow",
+        /* isstring= */ true
+    );
+    checkraises(
+        L,
+        [](lua_State* L)
+        {
+            return lua_break(L);
+        },
+        "Error.NotYieldable",
+        "attempt to break across metamethod/C-call boundary",
+        /* isstring= */ true
+    );
 }
 
 // Hands everything on the stack, the results of a protected call, to the function in the first upvalue

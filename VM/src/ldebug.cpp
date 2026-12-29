@@ -1704,17 +1704,6 @@ static void pusherror(lua_State* L, const char* msg)
     pusherrorat(L, L->ci, msg);
 }
 
-l_noret luaG_runerrorL(lua_State* L, const char* fmt, ...)
-{
-    va_list argp;
-    va_start(argp, fmt);
-    char result[LUA_BUFFERSIZE];
-    vsnprintf(result, sizeof(result), fmt, argp);
-    va_end(argp);
-
-    raiseruntime(L, L->ci, LUWU_RUNTIME_OTHER, luaS_new(L, result));
-}
-
 void luaG_pusherror(lua_State* L, const char* error)
 {
     lua_rawcheckstack(L, 1);

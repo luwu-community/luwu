@@ -379,6 +379,35 @@ do
     raises_object(Error.ReadOnly, "a bundle can't be changed", function() point[true] = 5 end, { target = point })
 end
 
+-- the operators, loops, and calls that Luau has too
+do
+    const loop = setmetatable({}, {})
+    getmetatable(loop).__index = loop
+    getmetatable(loop).__newindex = loop
+    const bad_len = setmetatable({}, { __len = function() return "x" end })
+    const text, empty = "a", {}
+
+    raises(Error.InvalidOperation, "attempt to iterate over a number value", function() for _ in 5 do end end, { left = 5 })
+    raises(Error.InvalidType, "invalid 'for' initial value (number expected, got string)", function() for _ = text, 2 do end end, { got = "a" })
+    raises(Error.InvalidType, "invalid 'for' limit (number expected, got string)", function() for _ = 1, text do end end, { subject = "limit" })
+    raises(Error.InvalidType, "invalid 'for' step (number expected, got string)", function() for _ = 1, 2, text do end end, { expected = "number" })
+    raises(Error.MissingMember, "attempt to call missing method 'nope' of table", function() empty:nope() end, { object = empty, name = "nope" })
+    raises(Error.MissingMember, "attempt to call missing method 'nope' of string", function() text:nope() end, { object = "a", name = "nope" })
+    raises(Error.Overflow, "'__index' chain too long; possible loop", function() return loop.x end)
+    raises(Error.Overflow, "'__newindex' chain too long; possible loop", function() loop.x = 1 end)
+    raises(Error.InvalidType, "'__len' must return a number", function() return #bad_len end, { expected = "number", got = "x" })
+    raises(Error.InvalidType, "invalid argument #2 to 'isinstance' (class expected, got number)", function() const n = 5; return class.isinstance(empty, n) end, { got = 5 })
+
+    -- `next` is a C function that raises for itself. Its error has no position.
+    const _, unknown_key = rawpcall(next, empty, "x")
+    assert(class.isinstance(unknown_key, Error.InvalidKey) and unknown_key.indexed == empty and unknown_key.key == "x")
+    assert(tostring(unknown_key) == "invalid key to 'next'")
+    const _, unknown_text = pcall(next, empty, "x")
+    assert(unknown_text == "invalid key to 'next'")
+    const rescued = debug.rescue(next, empty, "x")
+    assert(class.isinstance(rescued.error, Error.InvalidKey))
+end
+
 -- operators and calls on objects
 do
     const sloop, plain, locked, sum = Sloop("Ada"), Plain(), Locked.make(), Sum()

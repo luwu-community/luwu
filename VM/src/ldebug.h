@@ -8,7 +8,6 @@
 
 #define luaG_typeerror(L, o, opname) luaG_typeerrorL(L, o, opname)
 #define luaG_forerror(L, o, what) luaG_forerrorL(L, o, what)
-#define luaG_runerror(L, fmt, ...) luaG_runerrorL(L, fmt, ##__VA_ARGS__)
 
 #define LUA_MEMERRMSG "not enough memory"
 
@@ -63,8 +62,6 @@ LUAI_FUNC l_noret luaG_privateconstructorerror(lua_State* L, const LuauClass* cl
 // Luwu Traits (rfcs/classes/traits.md): a class method (`function f(Self)`) called with something other than its class as `Self`
 LUAI_FUNC l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName);
 LUAI_FUNC l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName, bool selfCall);
-
-LUAI_FUNC LUA_PRINTF_ATTR(2, 3) l_noret luaG_runerrorL(lua_State* L, const char* fmt, ...);
 
 // Luwu structured runtime errors: raises an `Error.Runtime` of `kind` from a C function, positioned like luaL_error
 // (luaL_where(L, 1)). `fmt` takes lua_pushvfstring's specifiers.
