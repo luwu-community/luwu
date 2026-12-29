@@ -220,14 +220,25 @@ struct Collector : AstVisitor
         return false;
     }
 
+    // Code above a tag in its block can read it
+    bool visit(AstStatBlock* node) override
+    {
+        for (AstStat* stat : node->body)
+        {
+            AstStatClass* tag = stat->as<AstStatClass>();
+            if (!tag || !tag->tagStatement.isLocal)
+                continue;
+
+            tagIndex[tag->name] = tags.size();
+            tags.push_back({tag, current, loop, {}});
+        }
+        return true;
+    }
+
     bool visit(AstStatClass* node) override
     {
         if (node->tagStatement.isLocal)
-        {
-            tagIndex[node->name] = tags.size();
-            tags.push_back({node, current, loop, {}});
             return true;
-        }
 
         if (node->bindsLocal())
             blockClasses[node->name] = node;

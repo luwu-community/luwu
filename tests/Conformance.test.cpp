@@ -7239,6 +7239,7 @@ TEST_CASE("ClassesInBlocks")
 
     runClassesFixesConformance("classes_in_blocks.luwu");
     runClassesFixesConformance("classes_in_functions.luwu");
+    runClassesFixesConformance("tags_read_above.luwu");
     runClassesFixesConformance("tags_in_functions.luwu");
 }
 

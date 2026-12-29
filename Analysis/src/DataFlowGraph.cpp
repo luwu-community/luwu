@@ -429,10 +429,10 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatBlock* b)
 
 ControlFlow DataFlowGraphBuilder::visitBlockWithoutChildScope(AstStatBlock* b)
 {
-    // Luwu Classes (rfcs/classes): code above a class in its block can name it
+    // Luwu Classes (rfcs/classes): code above a class or tag in its block can name it
     for (AstStat* stat : b->body)
     {
-        if (AstStatClass* cls = stat->as<AstStatClass>(); cls && cls->isBlockScoped())
+        if (AstStatClass* cls = stat->as<AstStatClass>(); cls && cls->bindsLocal())
             bindClassName(cls);
     }
 
@@ -926,7 +926,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatClass* d)
 {
     LUAU_ASSERT(FFlag::LuwuClasses);
     // bound already when its block was entered
-    if (!d->isBlockScoped())
+    if (!d->bindsLocal())
         bindClassName(d);
 
     visitClassShape(d);

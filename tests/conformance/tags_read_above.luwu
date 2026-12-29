@@ -1,0 +1,240 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Tags (rfcs/tags.md): code above a plain tag in the same block reads the tag. The tag is nil until its statement runs.
+print("testing tags read above their statement")
+
+const function fails(f: () -> ...any, text: string)
+    const ok, err = pcall(f)
+    assert(not ok and string.find(tostring(err), text, 1, true), tostring(err))
+end
+
+do
+    const function f() return Stop end
+    assert(f() == nil and Stop == nil)
+    tag Stop
+    assert(f() == Stop and tostring(f()) == "Stop" and type(f()) == "tag")
+end
+
+-- the methods, static functions, and field defaults of a class above the tag
+do
+    class Machine
+        state: any = Idle
+        function stop(self) self.state = Halted end
+        function is_halted(self): boolean return self.state == Halted end
+        static function start(): any return Machine() end
+    end
+    assert(Machine().state == nil)
+    tag Idle, Halted
+    const machine = Machine.start()
+    assert(machine.state == Idle and not machine:is_halted())
+    machine:stop()
+    assert(machine.state == Halted and machine:is_halted())
+end
+
+-- two tags that name each other through functions
+do
+    const function other(value: any): any
+        return if value == Left then Right else Left
+    end
+    tag Left
+    const function left() return Right end
+    assert(left() == nil and other(Left) == nil)
+    tag Right
+    assert(other(Left) == Right and other(Right) == Left and left() == Right)
+end
+
+-- a list with names that code above reads
+do
+    const function pick(n: number): any
+        return if n == 1 then First elseif n == 2 then Second else Third
+    end
+    tag First, Second, Third
+    assert(pick(1) == First and pick(2) == Second and pick(3) == Third and First ~= Second and Second ~= Third)
+end
+
+-- a tag that holds a value. Calls above it evaluate its default.
+do
+    local made = 0
+    const function next_id(): number
+        made += 1
+        return made
+    end
+    const function make(value: number?): any return Held(value) end
+    fails(make, "attempt to call")
+    tag Held(value: number = next_id())
+    assert(make().value == 1 and make(7).value == 7 and make().value == 2 and make(7) == Held(7))
+end
+
+-- a tag whose default is a tag below it
+do
+    tag Outer(value: any = Inner)
+    assert(Outer().value == nil)
+    tag Inner
+    assert(Outer().value == Inner)
+end
+
+-- each call of a function and each pass of a loop starts with nil and makes another tag
+const function make_tag(): (any, any)
+    const function get() return Fresh end
+    const before = get()
+    assert(before == nil)
+    tag Fresh
+    return get, Fresh
+end
+const get_one, one = make_tag()
+const get_two, two = make_tag()
+assert(one ~= two and get_one() == one and get_two() == two)
+
+const getters: { () -> any } = {}
+for i = 1, 3 do
+    const function get() return Pass end
+    assert(get() == nil)
+    if i == 2 then
+        table.insert(getters, get)
+        continue
+    end
+    tag Pass
+    table.insert(getters, get)
+end
+assert(getters[1]() ~= getters[3]() and getters[2]() == nil and tostring(getters[1]()) == "Pass")
+
+local count = 0
+while count < 3 do
+    count += 1
+    assert(Step == nil)
+    tag Step
+    assert(Step ~= nil)
+end
+repeat
+    const function get() return Last end
+    assert(get() == nil)
+    tag Last
+until get() == Last
+
+if count == 3 then
+    const function get() return Branch end
+    tag Branch
+    assert(get() == Branch)
+end
+
+-- a function small enough to inline, called twice
+const function matches(value: any): boolean
+    const seen = Mark
+    tag Mark
+    return seen == nil and Mark ~= value
+end
+assert(matches(1) and matches(nil))
+
+const function inlined_getter(): any
+    const get = function() return Small end
+    tag Small
+    return get
+end
+const small_one, small_two = inlined_getter(), inlined_getter()
+assert(small_one() ~= small_two() and tostring(small_one()) == "Small")
+
+-- recursion keeps a tag for each call
+const function nest(depth: number, outer: { any })
+    const function get() return Level end
+    tag Level
+    table.insert(outer, get)
+    if depth > 0 then
+        nest(depth - 1, outer)
+    end
+end
+const levels: { () -> any } = {}
+nest(3, levels)
+for i, get in levels do
+    for j, other in levels do
+        assert((get() == other()) == (i == j))
+    end
+end
+
+-- an inner block's tag hides the outer one in the whole inner block
+do
+    tag Shape
+    const outer = Shape
+    do
+        const function get() return Shape end
+        assert(Shape == nil and get() == nil)
+        tag Shape
+        assert(get() == Shape and Shape ~= outer)
+        do
+            assert(Shape == get())
+        end
+    end
+    assert(Shape == outer)
+    do
+        assert(Shape == nil)
+        class Shape
+            function name(self): string return "class" end
+        end
+        assert(Shape():name() == "class")
+    end
+    assert(Shape == outer)
+end
+
+-- a tag of the module, read above a tag of the block
+tag Top
+do
+    assert(Top == nil)
+    tag Top
+    assert(tostring(Top) == "Top")
+end
+assert(Top ~= nil)
+
+-- a method of a tag's trait called above the tag
+do
+    trait Named
+        function name(self): string return "named " .. tostring(self) end
+        static function make(): string return "made" end
+    end
+    const function name(): string return Entry:name() end
+    const function build(): string return Pair(3):name() end
+    fails(name, "attempt to index nil")
+    fails(build, "attempt to call")
+    tag Entry implements Named
+    tag Pair(value: number) implements Named
+    assert(name() == "named Entry" and Entry:name() == "named Entry" and Entry.make() == "made")
+    assert(build() == Pair(3):name() and class.implements(Entry, Named) and class.implements(Pair(1), Named))
+end
+
+-- the traits of a tag in a function are the ones of that call
+const function make_member(word: string): any
+    trait Speaks
+        function speak(self): string return word end
+    end
+    const function get() return Member end
+    tag Member implements Speaks
+    assert(get():speak() == word and Member:speak() == word)
+    return get()
+end
+const hi, yo = make_member("hi"), make_member("yo")
+assert(hi:speak() == "hi" and yo:speak() == "yo" and hi ~= yo)
+
+-- a tag with a `with` body beside a plain one
+do
+    tag Loud with
+        function other(self): any return Quiet end
+    end
+    tag Quiet
+    assert(Loud:other() == Quiet)
+end
+
+-- the collector frees a tag only when no closure above it holds the tag
+do
+    const kept: { () -> any } = {}
+    for _ = 1, 50 do
+        const function get() return Kept end
+        tag Kept
+        table.insert(kept, get)
+    end
+    collectgarbage()
+    collectgarbage()
+    const seen: { [any]: boolean } = {}
+    for _, get in kept do
+        assert(tostring(get()) == "Kept" and not seen[get()])
+        seen[get()] = true
+    end
+end
+
+return "OK"

@@ -213,6 +213,75 @@ TEST_CASE("AssigningToAClassAboveItInItsBlock")
     }
 }
 
+/// A tag's local starts at the tag's statement unless code above the statement reads the tag. Only then is it set to nil first.
+/// Calls below the statement inline either way, and calls above it stay calls.
+TEST_CASE("TagsHoistOnlyWhenReadAbove")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuClassesInFunctions, true},
+    };
+
+    CHECK_EQ("\n" + compileFunction("local x = 1\nlocal function f()\ntag Stop\nreturn Stop\nend", 0, 2), R"(
+DECLARETAG R0 K0 [tag Stop]
+RETURN R0 1
+)");
+
+    CHECK_EQ("\n" + compileFunction("local function f()\nlocal seen = Stop\ntag Stop\nreturn Stop, seen\nend", 0, 2), R"(
+LOADNIL R0
+MOVE R1 R0
+DECLARETAG R0 K0 [tag Stop]
+RETURN R0 2
+)");
+
+    const char* source = R"(
+trait One
+    function id(self) return 1 end
+end
+local function f()
+    local function above() return Stop:id() end
+    tag Stop implements One
+    return Stop:id(), above
+end
+)";
+    BytecodeBuilder bcb;
+    bcb.setDumpFlags(BytecodeBuilder::Dump_Code);
+    CompileOptions options;
+    options.optimizationLevel = 2;
+    compileOrThrow(bcb, source, options);
+
+    REQUIRE(bcb.getFunctionCount() >= 3);
+    CHECK(bcb.dumpFunction(1).find("NAMECALL") != std::string::npos);
+    CHECK(bcb.dumpFunction(2).find("NAMECALL") == std::string::npos);
+}
+
+/// The name of a class or tag is const in its whole block. The parser reports an assignment below the statement.
+TEST_CASE("AssigningAboveABlocksDeclarationIsAnError")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+
+    for (const char* assignment : {"Foo = 1", "Foo += 1", "function Foo() end", "local function f() Foo = 1 end", "local function f() function Foo() end end"})
+    {
+        for (const char* declaration : {"tag Foo", "tag Foo(value: number)", "class Foo end"})
+        {
+            CAPTURE(assignment);
+            CAPTURE(declaration);
+            try
+            {
+                compileFunction((std::string("do\n") + assignment + "\n" + declaration + "\nend").c_str(), 0, 1);
+                FAIL("Expected compile error");
+            }
+            catch (const Luau::CompileError& e)
+            {
+                CHECK_EQ(e.getLocation().begin.line, 1);
+                CHECK_EQ(std::string(e.what()), "'Foo' refers to a class and cannot be used as a variable name (defined on line 3)");
+            }
+        }
+    }
+}
+
 // Each call is inlined with the body of the declaration it names, found by a string only that body has
 TEST_CASE("SameNamedDeclarationsInlineTheirOwnBodies")
 {

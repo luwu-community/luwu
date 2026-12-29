@@ -7712,6 +7712,98 @@ TEST_CASE_FIXTURE(Fixture, "a_class_in_a_block_is_read_through_its_local")
     }
 }
 
+/// Every pair of declarations with one name in one block is refused. An inner block may reuse the name.
+TEST_CASE_FIXTURE(Fixture, "a_block_declares_a_name_once_whatever_its_kind")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuClassesInFunctions, true},
+    };
+
+    const std::vector<std::string> declarations = {
+        "class Pip end",
+        "trait Pip end",
+        "enum Pip tag Only end",
+        "tag Pip",
+        "tag Pip(value: number)",
+        "tag Pip with end",
+        "tag First, Pip",
+        "tag Pip, Last",
+    };
+
+    for (const std::string& first : declarations)
+    {
+        for (const std::string& second : declarations)
+        {
+            CAPTURE(first);
+            CAPTURE(second);
+            // "First" and "Last" would be declared twice too
+            bool sameList = first == second && first.find(',') != std::string::npos;
+
+            for (const char* opener : {"do", "local function f()", "for _ = 1, 2 do", "if f() then"})
+            {
+                ParseResult result = tryParse(std::string(opener) + "\n" + first + "\n" + second + "\nend");
+                REQUIRE_EQ(result.errors.size(), sameList ? 2 : 1);
+                for (const ParseError& error : result.errors)
+                {
+                    CHECK_EQ(error.getLocation().begin.line, 2);
+                    CHECK(error.getMessage().find("is already declared in this block (on line 2)") != std::string::npos);
+                }
+            }
+
+            CHECK(tryParse("do\n" + first + "\ndo\n" + second + "\nend\nend").errors.empty());
+            CHECK(tryParse("do\n" + first + "\nend\ndo\n" + second + "\nend").errors.empty());
+        }
+    }
+
+    ParseResult list = tryParse("do\ntag Pip, Other, Pip\nend");
+    REQUIRE_EQ(list.errors.size(), 1);
+    CHECK_EQ(list.errors[0].getMessage(), "'Pip' is already declared in this block (on line 2)");
+
+    // variables may share the name
+    CHECK(tryParse("do\nlocal Pip = 1\ntag Pip\nend").errors.empty());
+    CHECK(tryParse("do\ntag Pip\nlocal Pip = 1\nend").errors.empty());
+}
+
+/// Code above a tag reads the tag's local, and the parser records whether any does.
+TEST_CASE_FIXTURE(Fixture, "a_tag_in_a_block_is_read_through_its_local")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+
+    ParseResult result = tryParse(R"(
+        do
+            local before = Foo
+            tag Foo, Bar
+            local after = Bar
+        end
+    )");
+
+    REQUIRE(result.errors.empty());
+    AstStatBlock* block = result.root->body.data[0]->as<AstStatBlock>();
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 4);
+    AstStatClass* foo = block->body.data[1]->as<AstStatClass>();
+    AstStatClass* bar = block->body.data[2]->as<AstStatClass>();
+    REQUIRE(foo);
+    REQUIRE(bar);
+    AstExprLocal* read = block->body.data[0]->as<AstStatLocal>()->values.data[0]->as<AstExprLocal>();
+    REQUIRE(read);
+    CHECK(read->local == foo->name);
+    CHECK(foo->tagStatement.isReadAbove);
+    CHECK(!bar->tagStatement.isReadAbove);
+}
+
+/// Typing a second declaration reports nothing in the code around it.
+TEST_CASE_FIXTURE(Fixture, "typing_a_tag_below_the_code_that_reads_it")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+
+    checkTypewriting(*this, "do\n    local _ = Stop\n    tag Stop\n", "    tag Stopped, Go", "\nend\nreturn 1\n");
+}
+
 // Luwu: `obj:` with no method name yet reports only the missing name, not the missing arguments too. Found by the
 // typewriter tests.
 TEST_CASE_FIXTURE(Fixture, "method_call_missing_its_name_reports_one_error")

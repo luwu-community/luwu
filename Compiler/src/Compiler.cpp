@@ -3445,6 +3445,10 @@ struct Compiler
         bool terminatesEarly = false;
         std::vector<AssertProof> assertProofs;
 
+        // Luwu Tags (rfcs/tags.md): a function that declares a class isn't inlined, but one that declares a plain tag can be
+        if (FFlag::LuwuClasses)
+            preallocateHoistedClasses(func->body);
+
         for (size_t i = 0; i < func->body->body.size; ++i)
         {
             AstStat* stat = func->body->body.data[i];
@@ -3607,10 +3611,12 @@ struct Compiler
     // (see isClassBoundAt)
     bool isDeclaredAt(const AstStatClass* decl, const Location& use)
     {
-        // Code only sees the local after the declaration. The fields of the `with` body can call its functions before the tag
-        // is made.
+        // The fields of the `with` body can call its functions before the tag is made
         if (decl->tagStatement.isLocal)
         {
+            if (use.begin < decl->location.begin)
+                return false;
+
             const AstStatClass* body = decl->hasTagBody() ? declarationOf(decl->implements.data[decl->implements.size - 1].trait) : nullptr;
             return !body || !body->location.encloses(use);
         }
@@ -6933,6 +6939,25 @@ struct Compiler
         bytecode.emitAux(0);
     }
 
+    // Luwu Tags (rfcs/tags.md): declares the tag `decl` in `reg`, the register of its local
+    void compileTagDeclaration(AstStatClass* decl, uint8_t reg)
+    {
+        bool declaresNew = declaresNewTag(decl);
+        // The traits of a local tag go on the constant tag that each new tag is copied from. Only the first run has to set the
+        // traits. Each run makes another trait from a `with` body, and the new tag implements that one.
+        bool traitsOnConstant = decl->tagStatement.isLocal && !decl->hasTagBody();
+
+        if (!declaresNew || (traitsOnConstant && decl->implements.size > 0))
+            emitLoadK(reg, addTagConstant(decl));
+        if (traitsOnConstant)
+            emitImplements(decl, reg);
+        emitDeclareTag(decl, reg, declaresNew);
+        if (!traitsOnConstant)
+            emitImplements(decl, reg);
+        classLocalFinalized[decl->name] = true;
+        emitImplementedHooks(decl, reg);
+    }
+
     void compileClassDeclaration(AstStatClass* decl)
     {
         LUAU_ASSERT(FFlag::LuwuClasses);
@@ -6965,14 +6990,7 @@ struct Compiler
         // Luwu Tags (rfcs/tags.md): a tag has no class to build. It's a constant the loader registers.
         if (decl->isTag())
         {
-            // The traits go on the new tag, not on the constant it's copied from: the `with` body is another trait each run.
-            bool declaresNew = declaresNewTag(decl);
-            if (!declaresNew)
-                emitLoadK(dest, addTagConstant(decl));
-            emitDeclareTag(decl, dest, declaresNew);
-            emitImplements(decl, dest);
-            classLocalFinalized[decl->name] = true;
-            emitImplementedHooks(decl, dest);
+            compileTagDeclaration(decl, dest);
             return;
         }
 
@@ -11797,7 +11815,10 @@ struct Compiler
     void compileStatFunction(AstStatFunction* stat)
     {
         // Optimization: compile value expresion directly into target local register
-        if (int reg = getExprLocalReg(stat->name); reg >= 0)
+        // Luwu Classes (rfcs/classes): compileLValue refuses to assign the name of a class or tag
+        AstExprLocal* local = getExprLocal(stat->name);
+        bool namesVariable = local && !bindings.declarations.contains(local->local);
+        if (int reg = namesVariable ? getLocalReg(local->local) : -1; reg >= 0)
         {
             compileExpr(stat->func, uint8_t(reg));
             return;
@@ -12032,15 +12053,7 @@ struct Compiler
             // the default's function can read the tag. It captures the local by reference like a class's functions do.
             classLocalFinalized[decl->name] = false;
             pushLocal(decl->name, reg, allocpc);
-            // The traits go on the constant tag that each new tag is copied from. Only the first run has to set the traits.
-            if (decl->implements.size > 0)
-            {
-                emitLoadK(reg, addTagConstant(decl));
-                emitImplements(decl, reg);
-            }
-            emitDeclareTag(decl, reg, /* declaresNew= */ true);
-            classLocalFinalized[decl->name] = true;
-            emitImplementedHooks(decl, reg);
+            compileTagDeclaration(decl, reg);
         }
         else if (FFlag::LuwuClasses && node->is<AstStatClass>())
         {
@@ -12116,10 +12129,11 @@ struct Compiler
     }
 
     // Luwu Tags (rfcs/tags.md): whether `decl` is a tag in a function or block whose local starts at its statement, like any
-    // local. A tag with a `with` body is hoisted because the functions of the body capture it and are made first.
+    // local. A tag that code above it reads is hoisted like a class. A tag with a `with` body is hoisted because the functions
+    // of the body capture it and are made first.
     static bool isUnhoistedTag(const AstStatClass* decl)
     {
-        return decl->tagStatement.isLocal && !decl->hasTagBody();
+        return decl->tagStatement.isLocal && !decl->hasTagBody() && !decl->tagStatement.isReadAbove;
     }
 
     void preallocateHoistedClasses(AstStatBlock* body)

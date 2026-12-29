@@ -1723,6 +1723,8 @@ struct AstTagStatement
     // A tag declared in a function or block, whose name is a local like any other. Each run of the statement declares a new
     // tag. Its tagKind is Bodyless or OneValue.
     bool isLocal = false;
+    // code above this local tag in its block reads the tag
+    bool isReadAbove = false;
     // This trait is the `with ... end` body of a tag or of a comma list of tags. The parser puts it before the tags. Its
     // `keywordLocation` is the `with`, and its `name` can't be spelled in code.
     bool isBody = false;

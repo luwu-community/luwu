@@ -1647,6 +1647,35 @@ end
     CHECK_EQ(uninstantiable, 1);
 }
 
+/// Code above a plain tag in its block sees the tag's type, in functions, class members, and annotations.
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "plain_tags_are_in_scope_in_their_whole_block")
+{
+    ScopedFastFlag flags[] = {{FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+
+    CheckResult result = check(R"(--!strict
+do
+    const function f() return Stop end
+    const function hold(value: Held): Held return Held(value.value) end
+    class Machine
+        state: Stop | Go = Stop
+        function go(self) self.state = Go end
+        function wrong(self): number return Go end
+    end
+    tag Stop, Go
+    tag Held(value: number)
+    const right: Stop = f()
+    const wrong: number = f()
+    print(right, wrong, hold(Held(1)), Machine())
+end
+const outside = Stop
+return outside
+)");
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 7);
+    CHECK_EQ(result.errors[1].location.begin.line, 12);
+    CHECK_EQ(result.errors[2].location.begin.line, 15);
+}
+
 // Luwu Tags (rfcs/tags.md)
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "tags_with_bodies_in_functions")
 {
@@ -1682,8 +1711,10 @@ do
     end
 end
 )");
-    LUAU_REQUIRE_ERROR_COUNT(1, twice);
-    CHECK(get<DuplicateTypeDefinition>(twice.errors[0]));
+    // the parser reports the second 'Pip' too
+    LUAU_REQUIRE_ERROR_COUNT(2, twice);
+    CHECK(get<SyntaxError>(twice.errors[0]));
+    CHECK(get<DuplicateTypeDefinition>(twice.errors[1]));
 }
 
 TEST_SUITE_END();

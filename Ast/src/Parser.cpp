@@ -978,30 +978,34 @@ AstStatBlock* Parser::parseBlockNoScope()
     return block;
 }
 
-// Luwu Classes (rfcs/classes): turns the names of block-scoped classes that were parsed as globals into reads of the classes'
+// Luwu Classes (rfcs/classes): turns the names of a block's classes and tags that were parsed as globals into reads of their
 // locals. Code before a declaration parses its name as a global, since the local doesn't exist yet.
 struct BlockClassNames : AstVisitor
 {
-    DenseHashMap<AstName, AstLocal*> classes{AstName()};
+    DenseHashMap<AstName, AstStatClass*> classes{AstName()};
     Position blockStart{0, 0};
     size_t functionDepth = 0;
 
     bool visit(AstExprGlobal* node) override
     {
-        AstLocal** local = classes.find(node->name);
-        if (local && !node->writtenAsSelf && !node->writtenName.value)
-            new (node) AstExprLocal(node->location, *local, functionDepth > 0);
+        AstStatClass** cls = classes.find(node->name);
+        if (cls && !node->writtenAsSelf && !node->writtenName.value)
+        {
+            new (node) AstExprLocal(node->location, (*cls)->name, functionDepth > 0);
+            (*cls)->tagStatement.isReadAbove = true;
+        }
         return false;
     }
 
     // above the class, the parser found the local of an outer block that the class hides
     bool visit(AstExprLocal* node) override
     {
-        AstLocal** local = classes.find(node->local->name);
-        if (local && node->local->location.begin < blockStart)
+        AstStatClass** cls = classes.find(node->local->name);
+        if (cls && node->local->location.begin < blockStart)
         {
-            node->local = *local;
+            node->local = (*cls)->name;
             node->upvalue = functionDepth > 0;
+            (*cls)->tagStatement.isReadAbove = true;
         }
         return false;
     }
@@ -1040,24 +1044,24 @@ void Parser::hoistBlockClasses(AstStatBlock* block)
     for (AstStat* stat : block->body)
     {
         AstStatClass* cls = stat->as<AstStatClass>();
-        if (!cls || !cls->isBlockScoped())
+        if (!cls || !cls->bindsLocal())
             continue;
 
-        hasBlockClass = true;
-        // Luwu Tags (rfcs/tags.md): no code can name a `with` body
-        if (cls->tagStatement.isBody)
+        hasBlockClass = hasBlockClass || cls->isBlockScoped();
+        // Luwu Tags (rfcs/tags.md): no code can name a `with` body. A missing name is reported already.
+        if (cls->tagStatement.isBody || cls->name->name == nameError)
             continue;
 
-        AstLocal*& local = names.classes[cls->name->name];
-        if (local)
+        AstStatClass*& declared = names.classes[cls->name->name];
+        if (declared)
             report(
                 cls->name->location,
                 "'%s' is already declared in this block (on line %d)",
                 cls->name->name.value,
-                local->location.begin.line + 1
+                declared->name->location.begin.line + 1
             );
         else
-            local = cls->name;
+            declared = cls;
     }
 
     names.blockStart = block->location.begin;
