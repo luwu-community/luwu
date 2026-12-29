@@ -1008,9 +1008,20 @@ static const TValue* variantfield(const TValue* fields, int count, int index)
     return index < count ? &fields[index] : luaO_nilobject;
 }
 
-// Adds `value` to `b` the way a constructor call in `__tostring` shows it
+// Adds `value` to `b` the way a constructor call in `__tostring` shows it. A class or a trait is added by name, like
+// `class 'Sloop'`: `tostring` gives its address.
 static void addvariantvalue(luaL_Strbuf* b, const TValue* value)
 {
+    if (ttisclass(value))
+    {
+        const LuauClass* cls = classvalue(value);
+        luaL_addstring(b, luaR_kindname(cls));
+        luaL_addstring(b, " '");
+        luaL_addlstring(b, getstr(cls->name), cls->name->len);
+        luaL_addchar(b, '\'');
+        return;
+    }
+
     luaA_pushvalue(b->L, value);
     luaR_addshowntop(b);
 }
