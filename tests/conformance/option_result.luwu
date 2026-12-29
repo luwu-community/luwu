@@ -315,7 +315,7 @@ do
     assert(class.parent(Some) == Option and class.parent(None) == Option and class.parent(none) == Option)
     assert(class.parent(Ok) == Result and class.parent(Err) == Result)
 
-    assert(class.implements(Some(1), Option) and class.implements(Some, Option) and class.implements(None, Option))
+    assert(class.implements(Some(1), Option) and not class.implements(Some, Option) and class.implements(None, Option))
     assert(class.implements(Ok(1), Result) and class.implements(Err("no"), Result))
     assert(not class.implements(None, Result) and not class.implements(Some(1), Result) and not class.implements(Ok(1), Option))
     assert(not class.implements(nil, Option) and not class.implements(false, Option))

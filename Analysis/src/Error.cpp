@@ -276,18 +276,53 @@ static std::string valueOrObjectInWords(TypeId t, const char* kind, bool endsMes
     const bool isValue = etv && nominalValueKind(*etv);
     const std::string name = "'" + toString(t) + "'";
 
+    // Luwu Tags (rfcs/tags.md): the wanted side has already named the singleton
+    const bool isSingleton = luwuNominalKindOf(t) == LuwuNominalKind::TagConstructor;
+    if (isSingleton && endsMessage)
+        return "the singleton itself";
+
     std::string words;
     if (isValue)
-        words = std::string("the ") + kind + " " + name;
+        words = std::string("the ") + kind + (isSingleton ? " singleton " : " ") + name;
     else if (std::string(kind) == "trait")
         words = "an object that implements " + name;
     else if (luwuNominalKindOf(t) == LuwuNominalKind::Tag)
-        words = "a tag made by " + name;
+        words = endsMessage ? "a tag value made by it" : "a tag value made by the tag singleton " + name;
     else
         words = "an object of class " + name;
 
     if (endsMessage)
         words += isValue ? " itself" : " instead";
+    return words;
+}
+
+// Luwu Tags (rfcs/tags.md): the end of the message when a tag's singleton is given where a union or an enum is wanted.
+// Suggests the call when a tag it makes would fit. nullopt for any other mismatch.
+// allow(similar-code): isLuwuNominalValue only says whether a type is declared by Luwu code. This writes the message's text.
+static std::optional<std::string> givenTagSingletonInWords(TypeId given, TypeId wanted)
+{
+    if (luwuNominalKindOf(given) != LuwuNominalKind::TagConstructor)
+        return std::nullopt;
+
+    wanted = follow(wanted);
+    const ExternType* wantedEtv = get<ExternType>(wanted);
+    const UnionType* wantedUnion = get<UnionType>(wanted);
+    const bool wantsEnum = wantedEtv && wantedEtv->traitInfo && wantedEtv->traitInfo->isEnum;
+    if (!wantedUnion && !wantsEnum)
+        return std::nullopt;
+
+    const ExternType* givenEtv = get<ExternType>(follow(given));
+    const ExternType* made = get<ExternType>(follow(givenEtv->relation->get_if<Obj>()->ty));
+    auto acceptsMade = [&](TypeId option)
+    {
+        const ExternType* optionEtv = get<ExternType>(follow(option));
+        return made && optionEtv && isSubclass(made, optionEtv);
+    };
+    const bool fits = wantedUnion ? std::any_of(begin(wantedUnion), end(wantedUnion), acceptsMade) : acceptsMade(wanted);
+
+    std::string words = "the tag singleton '" + givenEtv->name + "' itself";
+    if (fits)
+        words += ". Call '" + givenEtv->name + "(...)' to make a tag value";
     return words;
 }
 
@@ -1126,6 +1161,12 @@ struct ErrorConverter
             result = "Expected " + subjectFor(givenTypeName, wantedTypeName) + " to be " +
                      valueOrObjectInWords(tm.wantedType, kind, /* endsMessage */ false) + ", " + butGot + " " +
                      valueOrObjectInWords(tm.givenType, kind, /* endsMessage */ true);
+        }
+
+        if (result.empty() && !hasContextDisplay && wantedTypeName.find('\n') == std::string::npos)
+        {
+            if (std::optional<std::string> singleton = givenTagSingletonInWords(tm.givenType, tm.wantedType))
+                result = "Expected " + subjectFor(givenTypeName, wantedTypeName) + " to be " + quote(wantedTypeName) + ", " + butGot + " " + *singleton;
         }
 
         const bool disambiguateByModule = result.empty() && !hasContextDisplay && givenTypeName == wantedTypeName;

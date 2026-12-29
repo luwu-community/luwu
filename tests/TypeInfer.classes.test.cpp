@@ -12300,6 +12300,42 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_tag_with_one_value_is_not_a_class")
     CHECK_EQ(result.errors[2].location.begin.line, 14);
 }
 
+// Luwu Tags (rfcs/tags.md): `State` of `tag State(name: string)` isn't one of the tags it makes
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_tag_singleton_is_not_a_tag_it_makes")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true}, {FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::LuwuTraits, true}, {FFlag::LuwuGenericNominals, true}};
+
+    CheckResult result = check(R"(
+        tag State(name: string)
+        tag Loading
+
+        local function show(state: State): string
+            return state.name
+        end
+
+        local made: State = State("idle")
+        local alone: Loading = Loading
+        local listed: { State } = { State("idle") }
+        local either: State | Loading = Loading
+        show(made)
+
+        show(State)
+        local swapped: State = State
+        local mixed: { State } = { State("idle"), State }
+        local neither: State | Loading = State
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(4, result);
+    for (size_t i = 0; i < 4; ++i)
+        CHECK_EQ(result.errors[i].location.begin.line, 14 + i);
+    std::string message = toString(result.errors[0]);
+    CHECK(message.find("a tag value made by the tag singleton 'State'") != std::string::npos);
+    CHECK(message.find("the singleton itself") != std::string::npos);
+    std::string unionMessage = toString(result.errors[3]);
+    CHECK(unionMessage.find("the tag singleton 'State' itself") != std::string::npos);
+    CHECK(unionMessage.find("Call 'State(...)'") != std::string::npos);
+}
+
 // Luwu Tags (rfcs/tags.md): a tag declared in a function is new in each call. A value that isn't this call's tag can
 // still be another call's.
 TEST_CASE_FIXTURE(BuiltinsFixture, "a_failed_check_rules_out_only_tags_made_once")

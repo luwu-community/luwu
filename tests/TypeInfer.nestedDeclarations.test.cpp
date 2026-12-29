@@ -1130,6 +1130,83 @@ end
     CHECK_EQ(result.errors[0].location.begin.line, 20);
 }
 
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_variants_class_and_associated_declarations_are_not_the_enum")
+{
+    CheckResult result = check(R"(
+enum Shape
+    variant class Circle end
+    variant enum Polygon
+        class Triangle end
+    end
+    associated class Helper end
+    associated trait Extra end
+    associated enum Kind
+        class Small end
+    end
+end
+
+trait Marker end
+class Tagged implements Marker end
+
+local function draw(shape: Shape) return shape end
+local function mark(marker: Marker) return marker end
+
+draw(Shape.Circle())
+draw(Shape.Polygon.Triangle())
+mark(Tagged)
+
+draw(Shape.Circle)
+draw(Shape.Polygon)
+draw(Shape.Polygon.Triangle)
+draw(Shape.Helper())
+draw(Shape.Helper)
+draw(Shape.Extra)
+draw(Shape.Kind)
+draw(Shape.Kind.Small())
+draw(Shape)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(9, result);
+    for (size_t i = 0; i < 9; ++i)
+        CHECK_EQ(result.errors[i].location.begin.line, 23 + i);
+}
+
+// `Shape` in a type is one of the variants. The enum itself is a `trait<Shape>`.
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "trait_of_an_enum_is_the_enum_itself")
+{
+    CheckResult result = check(R"(
+enum Shape
+    variant class Circle end
+    variant enum Polygon
+        class Triangle end
+    end
+    associated class Helper end
+    associated enum Kind
+        class Small end
+    end
+end
+
+local function pick(which: trait<Shape>): trait<Shape> return which end
+
+local itself: trait<Shape> = Shape
+local polygon: trait<Shape.Polygon> = Shape.Polygon
+local kind: trait<Shape.Kind> = Shape.Kind
+local made: Shape = pick(Shape).Circle()
+
+pick(Shape.Circle())
+pick(Shape.Circle)
+pick(Shape.Polygon)
+pick(Shape.Helper)
+pick(Shape.Kind)
+local shape: Shape = Shape
+local class_of: class<Shape> = Shape
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(7, result);
+    for (size_t i = 0; i < 7; ++i)
+        CHECK_EQ(result.errors[i].location.begin.line, 19 + i);
+}
+
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "only_variants_implement_an_enum")
 {
     CheckResult result = check(R"(
@@ -1165,6 +1242,60 @@ trait Reshaped needs Shape end
     REQUIRE(reshaped);
     CHECK(reshaped->userIsTrait);
     CHECK_EQ(result.errors[2].location.begin.line, 15);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_variants_tag_singleton_and_associated_tags_are_not_the_enum")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+enum Job
+    variant tag Idle
+    variant tag Running(name: string)
+    associated tag Note
+    associated tag Memo(text: string)
+end
+
+local function show(job: Job) return job end
+
+show(Job.Idle)
+show(Job.Running("x"))
+
+show(Job.Running)
+show(Job.Note)
+show(Job.Memo("x"))
+show(Job.Memo)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(4, result);
+    for (size_t i = 0; i < 4; ++i)
+        CHECK_EQ(result.errors[i].location.begin.line, 13 + i);
+    CHECK(toString(result.errors[0]).find("Call 'Running(...)'") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "trait_of_an_enum_refuses_its_tags")
+{
+    ScopedFastFlag tags{FFlag::DebugLuwuTags, true};
+
+    CheckResult result = check(R"(
+enum Job
+    variant tag Idle
+    variant tag Running(name: string)
+end
+
+local function pick(which: trait<Job>): trait<Job> return which end
+
+local itself: trait<Job> = Job
+local idle: Job = pick(Job).Idle
+
+pick(Job.Idle)
+pick(Job.Running("x"))
+pick(Job.Running)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    for (size_t i = 0; i < 3; ++i)
+        CHECK_EQ(result.errors[i].location.begin.line, 11 + i);
 }
 
 // Luwu Tags (rfcs/tags.md): a tag as a default gives its enum too, and a comma list's tags all get its traits
