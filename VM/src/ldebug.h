@@ -197,9 +197,10 @@ LUAI_FUNC void luaG_pushlevelname(lua_State* L, int level);
 LUAI_FUNC int luaG_raiseatlevel(lua_State* L, int level);
 // Luwu structured runtime errors: whether `value` is the sentinel thrown for the recorded error
 LUAI_FUNC bool luaG_iserrorrecord(lua_State* L, const TValue* value);
-// Luwu structured runtime errors: replaces the recorded error's sentinel at `slot`, the top of the stack, with its
-// message, or with its variant when code raised the error `onpurpose`, and clears the record. Returns LUA_ERRRUN, or the
-// status of an error raised while making either one (LUA_ERRMEM or LUA_ERRERR), whose message then takes the slot.
+// Luwu structured runtime errors: replaces the recorded error's sentinel at `slot` and clears the record. The slot is the
+// top of the stack. It gets the variant of an error that code raised `onpurpose` and the message of any other error.
+// Returns LUA_ERRRUN, or the status of an error raised while making either one (LUA_ERRMEM or LUA_ERRERR), whose message
+// then takes the slot.
 LUAI_FUNC int luaG_replaceerrorrecord(lua_State* L, StkId slot);
 LUAI_FUNC void luaG_clearerrorrecord(global_State* g);
 // Luwu structured runtime errors: adds the calling Luwu code's position (luaL_where(L, 1)) in front of the recorded
