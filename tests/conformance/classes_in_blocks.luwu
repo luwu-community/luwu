@@ -1,0 +1,170 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Classes and traits declared in `do` blocks and top-level control flow
+
+-- a bundler's output: two modules that both declare `Cat`
+local Cat1
+local Cat2
+do
+    class Cat
+        function meow(self) return "meow1" end
+    end
+    Cat1 = Cat
+end
+do
+    class Cat
+        function meow(self) return "meow2" end
+    end
+    Cat2 = Cat
+end
+const one = Cat1()
+assert(one:meow() == "meow1")
+const two = Cat2()
+assert(two:meow() == "meow2")
+assert(Cat1 ~= Cat2)
+assert(class.of(one) == Cat1 and class.of(two) == Cat2)
+assert(class.isinstance(one, Cat1) and not class.isinstance(one, Cat2))
+
+-- a block's class shadows the top-level one of the same name, and the inner block's shadows the outer block's
+class Dog
+    function bark(self) return "top" end
+end
+do
+    assert(Dog == nil)
+    class Dog
+        function bark(self) return "outer" end
+    end
+    do
+        class Dog
+            function bark(self) return "inner" end
+        end
+        assert(Dog():bark() == "inner")
+    end
+    assert(Dog():bark() == "outer")
+end
+assert(Dog():bark() == "top")
+
+-- a class hoists in its block, so classes can name each other whichever comes first
+local Out
+do
+    const function later() return Second end
+    class First(n: number)
+        function other(self) return Second(self.n) end
+        static function make(n: number) return First(n) end
+    end
+    class Second(n: number)
+        function twice(self) return self.n * 2 end
+    end
+    assert(later() == Second)
+    assert(First(3):other():twice() == 6)
+    Out = First
+end
+assert(Out(4):other():twice() == 8)
+assert(Out.make(5).n == 5)
+
+-- a method that reads a local of the block can't be inlined outside it, alone or through another method
+local Reader
+do
+    local secret = 40
+    secret += 2
+    class Reads
+        function direct(self) return secret end
+        function through(self) return self:direct() end
+        function write(self) secret += 1 end
+    end
+    Reader = Reads
+end
+const reader = Reader()
+local filler, filler2 = "x", "y"
+assert(reader:direct() == 42)
+assert(reader:through() == 42)
+reader:write()
+assert(reader:through() == 43)
+assert(filler == "x" and filler2 == "y")
+
+-- a local assigned twice, or only on some path, doesn't always hold the class
+local Twice
+do
+    class A function name(self) return "A" end end
+    class B function name(self) return "B" end end
+    Twice = A
+    assert(Twice():name() == "A")
+    Twice = B
+end
+assert(Twice():name() == "B")
+
+local Maybe
+if reader == nil then
+    class Never function name(self) return "never" end end
+    Maybe = Never
+end
+assert(not pcall(function() return Maybe():name() end))
+
+local Early
+const function callsEarly() return Early():name() end
+assert(not pcall(callsEarly))
+do
+    class Late function name(self) return "late" end end
+    Early = Late
+end
+assert(callsEarly() == "late")
+
+-- both branches of an `if` can declare a class of the same name
+local Picked
+if one then
+    class Choice function pick(self) return 1 end end
+    Picked = Choice
+else
+    class Choice function pick(self) return 2 end end
+    Picked = Choice
+end
+assert(Picked():pick() == 1)
+
+-- private access, field defaults that construct another class of the block, and static fields
+local Vault
+local Boxed
+do
+    class Safe(private key: number)
+        private function peek(self) return self.key end
+        public function open(self) return self:peek() end
+    end
+    class Inner
+        value: number = 7
+    end
+    class Box
+        inner: Inner = Inner()
+        static const SIZE: number = 12
+    end
+    assert(Box().inner.value == 7)
+    assert(Box().inner ~= Box().inner)
+    assert(Box.SIZE == 12)
+    Vault = Safe
+    Boxed = Box
+end
+assert(Vault(9):open() == 9)
+assert(not pcall(function() return (Vault(9) :: any).key end))
+assert(Boxed().inner.value == 7)
+assert(Boxed.SIZE == 12)
+
+-- traits in a block, implemented in it and outside it
+local Named
+do
+    const greeting = "hi "
+    trait Name
+        expect name: string
+        function hi(self) return greeting .. self.name end
+    end
+    class Person(name: string) implements Name
+    end
+    assert(Person("ada"):hi() == "hi ada")
+    Named = Name
+end
+class Pet(name: string) implements Named
+end
+assert(Pet("rex"):hi() == "hi rex")
+
+-- the class outlives its block and the collector
+collectgarbage("collect")
+assert(Cat1():meow() == "meow1")
+assert(reader:direct() == 43)
+
+return "OK"

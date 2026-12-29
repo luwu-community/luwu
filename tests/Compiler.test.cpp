@@ -165,6 +165,37 @@ static std::string compileWithRemarks(const char* source)
     return bcb.dumpSourceRemarks();
 }
 
+// Luwu Classes (rfcs/classes): what a bundler writes for two modules that both declare `Cat`
+TEST_CASE("ClassesInBlocksInlineThroughOuterLocals")
+{
+    ScopedFastFlag _{FFlag::LuwuClasses, true};
+
+    std::string remarks = compileWithRemarks(R"(
+local Cat1
+local Cat2
+do
+    class Cat
+        function meow(self) return "meow1" end
+    end
+    Cat1 = Cat
+end
+do
+    class Cat
+        function meow(self) return "meow2" end
+    end
+    Cat2 = Cat
+end
+const one = Cat1()
+local a = one:meow()
+const two = Cat2()
+local b = two:meow()
+)");
+
+    size_t first = remarks.find("inlining succeeded: Cat:meow");
+    REQUIRE(first != std::string::npos);
+    CHECK(remarks.find("inlining succeeded: Cat:meow", first + 1) != std::string::npos);
+}
+
 struct RecursionLimitFixture
 {
     void checkLimit(const std::string& code, const std::string& message)

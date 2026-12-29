@@ -712,14 +712,14 @@ ParseResult Parser::parseOnce(
 
         if (extraEndSuspects)
             *extraEndSuspects = std::move(p.extraEndSuspects);
-        return ParseResult{root, lines, std::move(p.hotcomments), std::move(p.parseErrors), std::move(p.commentLocations), std::move(p.cstNodeMap)};
+        return ParseResult{root, lines, std::move(p.hotcomments), std::move(p.parseErrors), std::move(p.commentLocations), std::move(p.cstNodeMap), std::move(p.classBlocks)};
     }
     catch (ParseError& err)
     {
         // when catching a fatal error, append it to the list of non-fatal errors and return
         p.parseErrors.push_back(err);
 
-        return ParseResult{nullptr, 0, {}, p.parseErrors, {}, std::move(p.cstNodeMap)};
+        return ParseResult{nullptr, 0, {}, p.parseErrors, {}, std::move(p.cstNodeMap), {}};
     }
 }
 
@@ -1195,7 +1195,79 @@ AstStatBlock* Parser::parseBlockNoScope()
 
     const Location location = Location(prevPosition, lexer.current().location.begin);
 
-    return allocator.alloc<AstStatBlock>(location, copy(body));
+    AstStatBlock* block = allocator.alloc<AstStatBlock>(location, copy(body));
+    hoistBlockClasses(block);
+    return block;
+}
+
+// Luwu Classes (rfcs/classes): turns the names of block-scoped classes that were parsed as globals into reads of the classes'
+// locals. Code before a declaration parses its name as a global, since the local doesn't exist yet.
+struct BlockClassNames : AstVisitor
+{
+    DenseHashMap<AstName, AstLocal*> classes{AstName()};
+    size_t functionDepth = 0;
+
+    bool visit(AstExprGlobal* node) override
+    {
+        AstLocal** local = classes.find(node->name);
+        if (local && !node->writtenAsSelf && !node->writtenName.value)
+            new (node) AstExprLocal(node->location, *local, functionDepth > 0);
+        return false;
+    }
+
+    bool visit(AstExprFunction* node) override
+    {
+        functionDepth++;
+        return true;
+    }
+
+    // a field's default runs in the constructor
+    bool visit(AstStatClass* node) override
+    {
+        functionDepth++;
+        return true;
+    }
+
+    void endVisit(AstNode* node) override
+    {
+        if (node->is<AstExprFunction>() || node->is<AstStatClass>())
+            functionDepth--;
+    }
+
+    bool visit(AstType* node) override
+    {
+        return true;
+    }
+};
+
+void Parser::hoistBlockClasses(AstStatBlock* block)
+{
+    static_assert(sizeof(AstExprGlobal) >= sizeof(AstExprLocal) && alignof(AstExprGlobal) == alignof(AstExprLocal), "reused in place");
+
+    BlockClassNames names;
+    for (AstStat* stat : block->body)
+    {
+        AstStatClass* cls = stat->as<AstStatClass>();
+        if (!cls || !cls->isBlockScoped)
+            continue;
+
+        AstLocal*& local = names.classes[cls->name->name];
+        if (local)
+            report(
+                cls->name->location,
+                "'%s' is already declared in this block (on line %d)",
+                cls->name->name.value,
+                local->location.begin.line + 1
+            );
+        else
+            local = cls->name;
+    }
+
+    if (names.classes.empty())
+        return;
+
+    block->visit(&names);
+    classBlocks.push_back(block);
 }
 
 // Luwu Classes (rfcs/classes): the grammar below adds classStatement (see parseClassStat).
@@ -4066,8 +4138,28 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     // Luwu Traits (rfcs/classes/traits.md): `Self` refers to this class or trait until its declaration ends. Classes and
     // traits are only declared at the top level, but a misplaced one is still parsed.
     std::optional<SelfClassContext> enclosingSelfClass = selfClass;
+
+    // Luwu Classes (rfcs/classes): in a block, the class's name is a local. At the top level it isn't pushed as one: this
+    // is what makes hoisted classes work.
+    bool canDeclareHere = functionStack.size() == 1 && functionStack.back().loopDepth == 0;
+    bool blockScoped = tagKind == AstTagKind::None && !declared && (outerClassLocal ? inBlockScopedClass : recursionCounter > 1 && canDeclareHere);
+    AstLocal* nameLocal =
+        blockScoped && !outerClassLocal
+            ? pushLocal(Binding(Name(localName, name->location), nullptr, {0, 0}, /* isConst= */ true))
+            : allocator.alloc<AstLocal>(localName, name->location, nullptr, functionStack.size() - 1, functionStack.back().loopDepth, nullptr, true);
+    struct RestoreBlockScoped
+    {
+        bool& slot;
+        bool saved;
+        ~RestoreBlockScoped()
+        {
+            slot = saved;
+        }
+    } restoreBlockScoped{inBlockScopedClass, inBlockScopedClass};
+    inBlockScopedClass = blockScoped;
+
     if (FFlag::LuwuTraits && !declared)
-        selfClass = SelfClassContext{localName, isTrait, functionStack.size() - 1};
+        selfClass = SelfClassContext{localName, blockScoped ? nameLocal : nullptr, isTrait, functionStack.size() - 1};
 
     struct RestoreSelfClass
     {
@@ -4352,10 +4444,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     } restoreClassBody{classBody, classBody};
     classBody = ClassBody{name->name, lexer.previousLocation().end, implements.size > 0 || needs.size > 0};
 
-    // Not pushed as a local: this is what makes hoisted classes work.
-    AstLocal* nameLocal =
-        allocator.alloc<AstLocal>(localName, name->location, nullptr, functionStack.size() - 1, functionStack.back().loopDepth, nullptr, true);
-
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body
     TempVector<AstClassNestedDeclaration> nestedDeclarations(scratchNestedDeclarations);
     std::vector<Location> variantWordLocations;
@@ -4369,13 +4457,11 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     // Builds the declaration once it's parsed, and checks where it is and that its name is new
     auto finishClass = [&](const Location& location, bool hasEnd, const AstArray<AstClassMember>& members) -> AstStat*
     {
-        // We only allow classes at the top level: we can make use of the
-        // recursion counter to check this, though it's a little clowny.
         // Luwu Declare Statements (rfcs/declare-statements.md): a declared class follows the rules for declarations instead.
         // Luwu Tags (rfcs/tags.md): a tag without a class can be declared anywhere. In a function or block its name is a
         // local, and each run of the statement declares a new tag.
         bool localTag = (bodyless || tagKind == AstTagKind::OneValue) && recursionCounter > 1 && !declared && !outerClassLocal;
-        if (recursionCounter > 1 && !declared && !localTag && !misplacementReported)
+        if (recursionCounter > 1 && !declared && !localTag && !blockScoped && !misplacementReported)
             report(nameLocal->location, "Cannot declare %s '%s' inside another statement or expression", kind, nameLocal->name.value);
 
         if (localTag && !tagLocal)
@@ -4386,6 +4472,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             location, boundName, members, exported, classKeywordLocation, generics, genericPacks, primaryConstructor
         );
         cls->isLocalTag = localTag;
+        cls->isBlockScoped = blockScoped;
         cls->hasEnd = hasEnd;
         cls->inheritPatterns = copy(inheritPatternsWritten.data(), inheritPatternsWritten.size());
         cls->attributes = classAttributes;
@@ -4430,7 +4517,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         // A declared class has no value, so its name is not a class name for assignment and lookup; a clash with a
         // class's type name is reported by the type checker. Luwu Tags (rfcs/tags.md): a local tag's name is a local,
         // which may shadow.
-        if (declared || localTag)
+        if (declared || localTag || blockScoped)
             return cls;
 
         if (AstStatClass** previous = classesWithinModule.find(nameLocal->name))
@@ -9852,7 +9939,7 @@ void Parser::recordBodyName(AstNode* node, AstName name, AstLocal* local)
 
     size_t maxDepth = bodyLocals.size() - (inTraitList ? 1 : 0);
     if (minDepth <= maxDepth)
-        bodyNames.push_back({node, name, minDepth, maxDepth});
+        bodyNames.push_back({node, name, minDepth, maxDepth, functionStack.size() - 1});
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): matches the names written in the body that is ending, at
@@ -9895,6 +9982,18 @@ void Parser::resolveBodyNames(const AstArray<AstClassNestedDeclaration>& declara
         {
             type->nestedName = *qualified;
             type->prefixLocal = nullptr;
+            continue;
+        }
+
+        // Luwu Classes (rfcs/classes): in a block, a nested class is read through its local
+        const AstStatClass* blockScoped = nullptr;
+        for (const AstClassNestedDeclaration& nested : declarations)
+            if (nested.classDecl && nested.classDecl->isBlockScoped && use.name == nested.classDecl->memberName())
+                blockScoped = nested.classDecl;
+
+        if (blockScoped && !use.isAssigned)
+        {
+            new (use.node) AstExprLocal(use.node->location, blockScoped->name, blockScoped->name->functionDepth != use.functionDepth);
             continue;
         }
 
@@ -9982,6 +10081,9 @@ AstExpr* Parser::selfClassExpr(const Location& location)
         AstExprCall* classOf = allocator.alloc<AstExprCall>(location, of, copy({selfArg}), false, AstArray<AstTypeOrPack>{}, location);
         return allocator.alloc<AstExprSelfClass>(location, classOf);
     }
+
+    if (AstLocal* local = selfClass->blockLocal)
+        return allocator.alloc<AstExprLocal>(location, local, local->functionDepth != functionStack.size() - 1);
 
     AstExprGlobal* expr = allocator.alloc<AstExprGlobal>(location, selfClass->name);
     expr->writtenAsSelf = true;

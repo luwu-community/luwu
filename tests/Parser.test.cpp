@@ -6125,7 +6125,7 @@ TEST_CASE_FIXTURE(Fixture, "large_classes_example")
     REQUIRE_EQ(result.errors.size(), 0);
 }
 
-TEST_CASE_FIXTURE(Fixture, "classes_only_work_at_top_level")
+TEST_CASE_FIXTURE(Fixture, "classes_cant_be_declared_where_they_run_twice")
 {
     ScopedFastFlag _{FFlag::LuwuClasses, true};
 
@@ -6143,7 +6143,7 @@ TEST_CASE_FIXTURE(Fixture, "classes_only_work_at_top_level")
 
     matchParseError(
         R"(
-            if math.random() > 0.5 then
+            for _ = 1, 2 do
                 class DynamicPlayer
                     public level: number
                 end
@@ -7613,10 +7613,55 @@ TEST_CASE_FIXTURE(Fixture, "classes_nested_and_repeated")
         end
     )");
 
-    // We only report one error per location, so even though "two" errors
-    // occur here (repeat name, nested), we'll only get one message.
+    // a class in a block is a local of the block, which shadows the top-level one
+    CHECK_EQ(result.errors.size(), 0);
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_block_declares_a_class_name_once")
+{
+    ScopedFastFlag _{FFlag::LuwuClasses, true};
+
+    ParseResult result = tryParse(R"(
+        do
+            class Foo
+            end
+            class Foo
+            end
+        end
+    )");
+
     REQUIRE(result.errors.size() == 1);
-    CHECK_EQ("Cannot declare class 'Foo' inside another statement or expression", result.errors[0].getMessage());
+    CHECK_EQ(4, result.errors[0].getLocation().begin.line);
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_class_in_a_block_is_read_through_its_local")
+{
+    ScopedFastFlag _{FFlag::LuwuClasses, true};
+
+    ParseResult result = tryParse(R"(
+        do
+            local before = Foo
+            class Foo
+            end
+            local after = Foo
+        end
+    )");
+
+    REQUIRE(result.errors.empty());
+    AstStatBlock* block = result.root->body.data[0]->as<AstStatBlock>();
+    REQUIRE(block);
+    AstStatClass* cls = block->body.data[1]->as<AstStatClass>();
+    REQUIRE(cls);
+    CHECK(cls->isBlockScoped);
+
+    for (size_t i : {0, 2})
+    {
+        AstStatLocal* stat = block->body.data[i]->as<AstStatLocal>();
+        REQUIRE(stat);
+        AstExprLocal* read = stat->values.data[0]->as<AstExprLocal>();
+        REQUIRE(read);
+        CHECK(read->local == cls->name);
+    }
 }
 
 // Luwu: `obj:` with no method name yet reports only the missing name, not the missing arguments too. Found by the

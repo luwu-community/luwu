@@ -324,6 +324,8 @@ struct TypeMapper
     // Names of the module's declared classes, so a type annotation naming a class (`x: Account`) or a
     // direct constructor call (`Account(...)`) resolves to an object, not the LBC_TYPE_USERDATA guess
     // used for unrecognized type names. Filled by declareClasses before the walk.
+    // the locals that hold a class: a block-scoped class's own, and the ones Compiler::classHeldBy knows by their assignment
+    const DenseHashMap<AstLocal*, AstStatClass*>* localClasses = nullptr;
     DenseHashSet<AstName> classNames{AstName()};
     // The bytecode type an annotation naming a class or tag gets: `object`, or `any` for a tag (Luwu Tags,
     // rfcs/tags.md)
@@ -591,8 +593,8 @@ struct TypeMapper
 
     // Luwu Classes (rfcs/classes): classes are hoisted, so a class is in scope for the whole module,
     // including code above its declaration. Recording them all before the walk types an annotation or a
-    // constructor call that precedes the declaration the same as one that follows it. Classes can only be
-    // declared at the top level of the module.
+    // constructor call that precedes the declaration the same as one that follows it. The type names aren't scoped: when
+    // classes and tags in different blocks share a name, annotations with that name get no type.
     void declareClasses(AstStatBlock* root)
     {
         for (AstStat* stat : root->body)
@@ -601,8 +603,14 @@ struct TypeMapper
             if (!decl || !decl->name)
                 continue;
 
+            // Luwu Tags (rfcs/tags.md): a tag declared in a function or block is a local and hides no class's type
+            if (decl->isLocalTag)
+                continue;
+
             // Luwu Tags (rfcs/tags.md): the local of a tag without a body holds a tag, not a class
-            nominalTypes[decl->name->name] = decl->tagKind == AstTagKind::None ? LBC_TYPE_OBJECT : LBC_TYPE_ANY;
+            LuauBytecodeType valueType = decl->tagKind == AstTagKind::None ? LBC_TYPE_OBJECT : LBC_TYPE_ANY;
+            const LuauBytecodeType* sameName = nominalTypes.find(decl->name->name);
+            nominalTypes[decl->name->name] = sameName && *sameName != valueType ? LBC_TYPE_ANY : valueType;
             if (decl->tagKind == AstTagKind::Bodyless || decl->tagKind == AstTagKind::OneValue)
                 continue;
 
@@ -615,8 +623,23 @@ struct TypeMapper
                 continue;
 
             classNames.insert(decl->name->name);
-            classDecls[decl->name->name] = decl;
+            if (!decl->isBlockScoped)
+                classDecls[decl->name->name] = decl;
         }
+    }
+
+    // The class a call of `name` makes an object of, or null
+    const AstStatClass* classOfName(AstExpr* name) const
+    {
+        if (AstExprLocal* local = name->as<AstExprLocal>())
+        {
+            AstStatClass* const* decl = localClasses ? localClasses->find(local->local) : nullptr;
+            return decl ? *decl : nullptr;
+        }
+
+        AstExprGlobal* global = name->as<AstExprGlobal>();
+        AstStatClass* const* decl = global ? classDecls.find(global->name) : nullptr;
+        return decl ? *decl : nullptr;
     }
 
     bool namesClass(const AstType* type) const
@@ -1054,8 +1077,10 @@ struct TypeMapper
             {
                 if (const AstType** typePtr = functionReturnTypes.find(local->local))
                     recordResolvedType(node, *typePtr);
+                else if (classOfName(local))
+                    recordResolvedType(node, &builtinTypes.objectType);
             }
-            else if (AstExprGlobal* global = node->func->as<AstExprGlobal>(); global && classNames.contains(global->name))
+            else if (AstExprGlobal* global = node->func->as<AstExprGlobal>(); global && classOfName(global))
             {
                 // Luwu Classes (rfcs/classes): a class is referenced by name (the parser doesn't bind it as a
                 // local, which is what lets it hoist), and calling it constructs a new instance
@@ -1068,14 +1093,12 @@ struct TypeMapper
                 // return type names a class returns an object. Nothing checks that declared type. If it is
                 // wrong, codegen's guard on the hint fails and the rest of each calling function runs
                 // interpreted. So the result is only typed when annotations are trusted.
-                AstExprGlobal* classGlobal = indexName->qualifiedTrait ? nullptr : indexName->expr->as<AstExprGlobal>();
-
-                if (classGlobal && trustsTypeAnnotations)
+                if (!indexName->qualifiedTrait && trustsTypeAnnotations)
                 {
-                    if (AstStatClass* const* classDecl = classDecls.find(classGlobal->name))
+                    if (const AstStatClass* classDecl = classOfName(indexName->expr))
                     {
-                        if (const AstClassMethod* method = findClassMethod(*classDecl, indexName->index);
-                            method && returnsClassInstance(*classDecl, method))
+                        if (const AstClassMethod* method = findClassMethod(classDecl, indexName->index);
+                            method && returnsClassInstance(classDecl, method))
                             recordResolvedType(node, &builtinTypes.objectType);
                     }
                 }
@@ -1107,7 +1130,9 @@ void buildTypeMap(
     LibraryMemberTypeCallback libraryMemberTypeCb,
     BytecodeBuilder& bytecode,
     const DenseHashMap<AstLocal*, Compile::Variable>* variables,
-    bool trustsTypeAnnotations
+    bool trustsTypeAnnotations,
+    const std::vector<AstStatBlock*>& classBlocks,
+    const DenseHashMap<AstLocal*, AstStatClass*>* localClasses
 )
 {
     TypeMapper mapper(
@@ -1116,7 +1141,11 @@ void buildTypeMap(
     mapper.variables = variables;
     mapper.trustsTypeAnnotations = trustsTypeAnnotations;
 
+    mapper.localClasses = localClasses;
+
     if (AstStatBlock* block = root->as<AstStatBlock>())
+        mapper.declareClasses(block);
+    for (AstStatBlock* block : classBlocks)
         mapper.declareClasses(block);
 
     index.replay(root, mapper);

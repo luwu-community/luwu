@@ -1778,6 +1778,16 @@ public:
     // Luwu Tags (rfcs/tags.md): a tag declared in a function or block, whose name is a local like any other. Each run of
     // the statement declares a new tag. Its tagKind is Bodyless or OneValue.
     bool isLocalTag = false;
+    // Luwu Classes (rfcs/classes): a class, trait or enum declared in a block or function, whose name is a local of that
+    // block. It hoists to the start of the block as a top-level one does to the start of the module. Set for the ones
+    // nested in its body too.
+    bool isBlockScoped = false;
+
+    // whether code reads this declaration through the local `name`, not through a global of that name
+    bool bindsLocal() const
+    {
+        return isLocalTag || isBlockScoped;
+    }
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body, in
     // declaration order

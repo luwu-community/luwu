@@ -6645,6 +6645,11 @@ TEST_CASE("ClassesFixesVm")
     runClassesFixesConformance("classes_fixes_vm.luwu");
 }
 
+TEST_CASE("ClassesInBlocks")
+{
+    runClassesFixesConformance("classes_in_blocks.luwu");
+}
+
 TEST_CASE("ClassesFixesCompiler")
 {
     runClassesFixesConformance("classes_fixes_compiler.luwu");

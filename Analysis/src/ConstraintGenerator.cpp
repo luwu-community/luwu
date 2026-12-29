@@ -1531,7 +1531,7 @@ std::optional<TypeId> ConstraintGenerator::nestedClassValue(const ScopePtr& scop
 {
     if (!declared)
     {
-        auto binding = scope->bindings.find(inner->name->name);
+        auto binding = scope->bindings.find(inner->bindsLocal() ? Symbol{inner->name} : Symbol{inner->name->name});
         if (binding == scope->bindings.end())
             return std::nullopt;
         return binding->second.typeId;
@@ -2064,7 +2064,7 @@ void ConstraintGenerator::prototypeClass(
         reportError(classDecl->location, DuplicateTypeDefinition{declName, *loc});
         if (!declared)
         {
-            scope->bindings[classDecl->name->name] = Binding{builtinTypes->errorType, classDecl->location};
+            scope->bindings[classDecl->bindsLocal() ? Symbol{classDecl->name} : Symbol{classDecl->name->name}] = Binding{builtinTypes->errorType, classDecl->location};
             scope->lvalueTypes[dfg->getDef(classDecl->name)] = builtinTypes->errorType;
         }
 
@@ -2081,11 +2081,11 @@ void ConstraintGenerator::prototypeClass(
     if (!declared)
     {
         // Luwu Tags (rfcs/tags.md): a tag declared in a function or block binds a local, and a class its global name
-        Symbol name = classDecl->isLocalTag ? Symbol{classDecl->name} : Symbol{classDecl->name->name};
+        Symbol name = classDecl->bindsLocal() ? Symbol{classDecl->name} : Symbol{classDecl->name->name};
         theTy = arena->addType(BlockedType{});
         scope->bindings[name] = Binding{theTy, classDecl->name->location};
         scope->lvalueTypes[dfg->getDef(classDecl->name)] = theTy;
-        if (!classDecl->isLocalTag)
+        if (!classDecl->bindsLocal())
             classGlobalNames.insert(classDecl->name->name);
     }
 

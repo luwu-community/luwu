@@ -203,6 +203,8 @@ private:
     ControlFlow visit(AstStatClass* d);
     ControlFlow visit(AstStatDeclareClass* d);
     void visitClassShape(AstStatClass* d);
+    // Gives the name of a class, trait or tag its def
+    void bindClassName(AstStatClass* d);
     ControlFlow visit(AstStatError* error);
 
     DataFlowResult visitExpr(AstExpr* e);

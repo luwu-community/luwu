@@ -103,6 +103,9 @@ struct ParseResult
     std::vector<Comment> commentLocations;
 
     CstNodeMap cstNodeMap{nullptr};
+
+    // Luwu Classes (rfcs/classes): the blocks below the top level that declare classes, traits or enums, in source order
+    std::vector<AstStatBlock*> classBlocks;
 };
 
 template<typename Node>

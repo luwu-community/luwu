@@ -429,6 +429,13 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatBlock* b)
 
 ControlFlow DataFlowGraphBuilder::visitBlockWithoutChildScope(AstStatBlock* b)
 {
+    // Luwu Classes (rfcs/classes): code above a class in its block can name it
+    for (AstStat* stat : b->body)
+    {
+        if (AstStatClass* cls = stat->as<AstStatClass>(); cls && cls->isBlockScoped)
+            bindClassName(cls);
+    }
+
     std::optional<ControlFlow> firstControlFlow;
     for (AstStat* stat : b->body)
     {
@@ -918,17 +925,30 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatDeclareExternType* d)
 ControlFlow DataFlowGraphBuilder::visit(AstStatClass* d)
 {
     LUAU_ASSERT(FFlag::LuwuClasses);
-    DefId def = defArena->freshCell(d->name, d->name->location);
-
-    // Luwu Tags (rfcs/tags.md): a tag declared in a function or block binds a local, and a class its global name
-    Symbol name = d->isLocalTag ? Symbol{d->name} : Symbol{d->name->name};
-    graph.localDefs[d->name] = def;
-    currentScope()->bindings[name] = def;
-    captures[name].allVersions.push_back(def);
+    // bound already when its block was entered
+    if (!d->isBlockScoped)
+        bindClassName(d);
 
     visitClassShape(d);
 
     return ControlFlow::None;
+}
+
+void DataFlowGraphBuilder::bindClassName(AstStatClass* d)
+{
+    DefId def = defArena->freshCell(d->name, d->name->location);
+
+    // Luwu Tags (rfcs/tags.md): a tag declared in a function or block binds a local, and a class its global name
+    Symbol name = d->bindsLocal() ? Symbol{d->name} : Symbol{d->name->name};
+    graph.localDefs[d->name] = def;
+    currentScope()->bindings[name] = def;
+    captures[name].allVersions.push_back(def);
+
+    for (const AstClassNestedDeclaration& nested : d->nestedDeclarations)
+    {
+        if (nested.classDecl && nested.classDecl->isBlockScoped)
+            bindClassName(nested.classDecl);
+    }
 }
 
 // Luwu Declare Statements (rfcs/declare-statements.md): a declared class has no value, so its name gets no def. Its

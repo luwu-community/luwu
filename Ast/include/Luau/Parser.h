@@ -892,6 +892,8 @@ private:
         };
 
         AstName name;
+        // the class's local, when it's declared in a block
+        AstLocal* blockLocal = nullptr;
         bool isTrait = false;
         // The class statement's function depth. A local named `Self` declared deeper, inside the body, shadows `Self`.
         size_t functionDepth = 0;
@@ -919,6 +921,7 @@ private:
         // declarations of the bodies around it. A body's declarations can't be named in its `implements` or `needs` list.
         size_t minDepth;
         size_t maxDepth;
+        size_t functionDepth;
         // the name is assigned to, which a class or trait can't be
         bool isAssigned = false;
     };
@@ -930,6 +933,11 @@ private:
     bool inTraitList = false;
 
     void pushLocalInScope(AstLocal* local);
+    // Luwu Classes (rfcs/classes): the class whose body is being parsed is declared in a block (AstStatClass::isBlockScoped)
+    bool inBlockScopedClass = false;
+    std::vector<AstStatBlock*> classBlocks;
+
+    void hoistBlockClasses(AstStatBlock* block);
     void recordBodyName(AstNode* node, AstName name, AstLocal* local);
     void resolveBodyNames(const AstArray<AstClassNestedDeclaration>& declarations, AstName outerName, size_t namesBegin);
 
