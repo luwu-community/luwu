@@ -2474,8 +2474,8 @@ struct Compiler
         if (cls->implements.size == 0 || name == "__init")
             return false;
 
-        const ClassTraits* known = classTraits.find(cls);
-        if (!known || !known->complete)
+        const ClassTraits* known = traitsOf(cls);
+        if (!known->complete)
             return true;
 
         return std::any_of(
@@ -3727,8 +3727,8 @@ struct Compiler
     // compiler can't tell which one that is. The class has no member of that name.
     AstExprFunction* findTraitMethod(AstStatClass* cls, AstName name)
     {
-        const ClassTraits* known = classTraits.find(cls);
-        if (!known || !known->complete)
+        const ClassTraits* known = traitsOf(cls);
+        if (!known->complete)
             return nullptr;
 
         std::vector<AstStatClass*> providers;
@@ -6002,6 +6002,18 @@ struct Compiler
         return false;
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): what the compiler knows of the traits of `cls`. A tag gets no copies of their
+    // functions, and buildTraitFunctionCopies leaves it out.
+    const ClassTraits* traitsOf(AstStatClass* cls)
+    {
+        if (const ClassTraits* known = classTraits.find(cls))
+            return known;
+
+        ClassTraits known;
+        known.traits = sameFileTraits(cls, known.complete);
+        return &(classTraits[cls] = std::move(known));
+    }
+
     // Luwu Traits (rfcs/classes/traits.md): the trait in `providers` that needs every other one. When they all provide a
     // member, the class gets the one from this trait (luaR_overridingtrait). The class statement raises when this is null.
     AstStatClass* overridingTrait(const std::vector<AstStatClass*>& providers)
@@ -6051,8 +6063,8 @@ struct Compiler
         std::vector<AstStatClass*> attached;
         if (cls->implements.size > 0)
         {
-            const ClassTraits* known = classTraits.find(cls);
-            if (!known || !known->complete)
+            const ClassTraits* known = traitsOf(cls);
+            if (!known->complete)
                 return nullptr;
 
             attached = known->traits;
