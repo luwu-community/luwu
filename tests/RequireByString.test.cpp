@@ -24,6 +24,7 @@
 #include <vector>
 
 LUAU_FASTFLAG(LuauExportValueSyntax)
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauCyclicRequireShortCircuit)
 
@@ -1073,6 +1074,14 @@ TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireExportMutualRecursion")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}};
     std::string path = getLuauDirectory(PathType::Relative) + "/tests/require/without_config/export_keyword/require_export_mutual_recursion";
+    runProtectedRequire(path);
+    assertOutputContainsAll({"true"});
+}
+
+TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireExportFinal")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}, {FFlag::DebugLuwuFinalBindings, true}};
+    std::string path = getLuauDirectory(PathType::Relative) + "/tests/require/without_config/export_keyword/require_export_final";
     runProtectedRequire(path);
     assertOutputContainsAll({"true"});
 }

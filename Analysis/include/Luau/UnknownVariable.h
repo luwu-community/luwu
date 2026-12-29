@@ -4,6 +4,7 @@
 #include "Luau/Ast.h"
 #include "Luau/DenseHash.h"
 #include "Luau/Error.h"
+#include "Luau/ParseOptions.h"
 #include "Luau/Scope.h"
 
 #include <string>
@@ -20,6 +21,7 @@ struct UnknownVariableExplanation
     std::string meant;
     // The local with this name that the use can't see.
     std::optional<Location> definition;
+    UnknownSymbol::FinalHint finalHint = UnknownSymbol::FinalHint::None;
     // Info markers on the inner-scope bindings the use could see if they moved.
     std::vector<DiagnosticNote> notes;
 };
@@ -28,7 +30,7 @@ struct UnknownVariableExplanation
 class UnknownVariableExplainer
 {
 public:
-    explicit UnknownVariableExplainer(AstStatBlock* root);
+    UnknownVariableExplainer(AstStatBlock* root, Language language);
 
     // `globals` are the global names the use could have meant.
     UnknownVariableExplanation explain(const AstExprGlobal* use, const std::vector<std::string>& globals);
@@ -59,11 +61,17 @@ public:
 private:
     void index();
 
+    UnknownSymbol::FinalHint finalHintFor(const Declaration& declaration, const std::vector<size_t>& sameName) const;
+
     AstStatBlock* root;
+    Language language;
     bool indexed = false;
     // In source order
     std::vector<Declaration> declarations;
     DenseHashMap<AstName, std::vector<size_t>> declarationsByName{AstName()};
+    // What an assignment or `function name()` gives a value
+    DenseHashSet<const AstLocal*> assignedLocals{nullptr};
+    DenseHashSet<AstName> assignedGlobals{AstName()};
     // The block each statement is in
     DenseHashMap<const AstNode*, const AstStatBlock*> parentBlocks{nullptr};
     DenseHashMap<const Scope*, std::vector<std::string>> globalsByModuleScope{nullptr};

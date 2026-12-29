@@ -894,8 +894,7 @@ As with upstream's implementation of classes, class declarations may be hoisted 
 
 As long as all used classes are defined before code that constructs them runs, the order in which classes are declared shouldn't matter.
 
-Reading a class above its declaration outside of a function would always give nil. This is a syntax error, as it is for every
-[final binding](../final-bindings.md).
+Reading a class above its declaration outside of a function is a syntax error, as it is for every [final binding](../final-bindings.md).
 
 ### Type System
 

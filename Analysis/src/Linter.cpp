@@ -273,7 +273,7 @@ private:
     DenseHashMap<AstName, Global> globals;
     std::vector<AstExprGlobal*> globalRefs;
     std::vector<FunctionInfo> functionStack;
-
+    DenseHashSet<AstLocal*> reportedExports{nullptr};
 
     LintGlobalLocal()
         : globals(AstName())
@@ -298,7 +298,9 @@ private:
                     continue;
                 if (!unknownVariables)
                 {
-                    unknownVariables = std::make_unique<UnknownVariableExplainer>(context->root->as<AstStatBlock>());
+                    unknownVariables = std::make_unique<UnknownVariableExplainer>(
+                        context->root->as<AstStatBlock>(), context->module ? context->module->language : Language::Luwu
+                    );
                     for (const auto& [name, global] : globals)
                     {
                         if (global.assigned || global.builtin)
@@ -399,7 +401,29 @@ private:
                 *context, LintWarning::Code_PlaceholderRead, node->location, "Placeholder value '_' is read here; consider using a named variable"
             );
 
+        reportHoistedBuiltin(node);
         return true;
+    }
+
+    // Luwu Final Bindings (rfcs/final-bindings.md): exporting a built-in's name changes what the functions above the export call
+    void reportHoistedBuiltin(const AstExprLocal* read)
+    {
+        AstLocal* local = read->local;
+        const Global* global = globals.find(local->name);
+        bool replacesBuiltin = global && global->builtin && local->isFinal && local->isExported;
+        bool isReadAbove = read->location.begin < local->location.begin;
+        if (!replacesBuiltin || !isReadAbove || reportedExports.contains(local))
+            return;
+
+        reportedExports.insert(local);
+        emitWarning(
+            *context,
+            LintWarning::Code_BuiltinGlobalWrite,
+            local->location,
+            "Line %d uses this export instead of the built-in '%s'. Rename the export if that line needs the built-in",
+            read->location.begin.line + 1,
+            local->name.value
+        );
     }
 
     bool visit(AstStatAssign* node) override
@@ -4412,7 +4436,8 @@ private:
 
     bool visit(AstStatLocalFunction* node) override
     {
-        if (node->name->isFinal && takesSelf(node->func))
+        // `export` can't be in a trait
+        if (node->name->isFinal && !node->name->isExported && takesSelf(node->func))
             emitWarning(
                 *context,
                 LintWarning::Code_MisplacedTraitFunction,

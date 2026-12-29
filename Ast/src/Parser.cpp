@@ -3,6 +3,7 @@
 
 #include "Luau/Ast.h"
 #include "Luau/Common.h"
+#include "Luau/Helpifier.h"
 #include "Luau/StringUtils.h"
 #include "Luau/TimeTrace.h"
 
@@ -748,6 +749,10 @@ AstStat* Parser::parseStat()
         (lexer.current().type == Lexeme::Name || lexer.current().type == Lexeme::ReservedFunction))
     {
         checkLuwuFeature(expr->location, kFinalBindingsFeature, /* enabled= */ true);
+        // allow(parser-recursion): the next statement is a class declaration and can't start with `final` too
+        if (reportFinalBeforeClass(expr->location))
+            return parseStat();
+
         return parseLocal(expr->location, expr->location.begin, AstArray<AstAttr*>({nullptr, 0}), true, nullptr, /* isFinal= */ true);
     }
 
@@ -1767,6 +1772,12 @@ AstStat* Parser::parseLocal(
                 hoistFinalLocal(vars[i], end.end);
         }
 
+        if (nameUses.enabled && !isConst && !equalsSignLocation)
+        {
+            for (AstLocal* local : vars)
+                nameUses.withoutValue.insert(local);
+        }
+
         AstStatLocal* node = allocator.alloc<AstStatLocal>(Location(start, end), copy(vars), copy(values), equalsSignLocation, isConst);
         node->keywordLocation = start;
         if (options.storeCstData)
@@ -1783,7 +1794,7 @@ AstStat* Parser::parseLocal(
         // Both error as there's probably user error (`foo` and `baz` can
         // only ever be `nil`). We report an error but return the
         // declaration as-is, as it's still reasonable syntactically.
-        // Luwu: a name that's still being typed (`const` alone) already reported that, so the missing value isn't
+        // Luwu: a name that's still being typed (`const` alone) already reported that. The missing value isn't
         // reported too. Upstream reports both.
         // A final declaration doesn't report it for a value that failed to parse either.
         bool valueReportedError = isFinal && values.size() > 0 && values.back()->is<AstExprError>();
@@ -3172,6 +3183,24 @@ AstStat* Parser::parseAssignment(AstExpr* initial)
     return node;
 }
 
+// Luwu Final Bindings (rfcs/final-bindings.md): functions above an export can read it. A `local f` above `export function f`
+// that was meant to declare it early is an error. The rest of the module parses as if the `local f` weren't there.
+void Parser::replaceForwardDeclaration(const Lexeme& name)
+{
+    AstLocal** found = name.type == Lexeme::Name ? localMap.find(AstName(name.name)) : nullptr;
+    AstLocal* declared = found ? *found : nullptr;
+    if (!declared || !nameUses.withoutValue.contains(declared) || !declaredInCurrentBlock(declared))
+        return;
+
+    report(
+        name.location,
+        "Remove 'local %s' on line %d. Functions above an export can already read the export",
+        name.name,
+        declared->location.begin.line + 1
+    );
+    *found = declared->shadow;
+}
+
 AstStat* Parser::parseExportValue(
     const Location& start,
     const Position keywordPosition,
@@ -3185,10 +3214,25 @@ AstStat* Parser::parseExportValue(
     if (hasModuleReturn)
         report(start, "Exporting values is not compatible with top-level return (export/return conflict)");
 
+    // Luwu Final Bindings (rfcs/final-bindings.md): every export is a final binding
+    const bool isFinal = nameUses.enabled;
+    const bool writtenFinal = FFlag::DebugLuwuFinalBindings && atFinalDeclaration();
+    if (writtenFinal)
+    {
+        if (checkLuwuFeature(lexer.current().location, kFinalBindingsFeature, /* enabled= */ true))
+            report(lexer.current().location, "Remove this 'final' keyword, exports are always final");
+        nextLexeme();
+    }
+
+    // `export local x` can be reassigned and isn't final
+    if (isFinal && lexer.current().type != Lexeme::ReservedLocal)
+        replaceForwardDeclaration(lexer.lookahead());
+
     auto checkDuplicateExport = [&](AstName name, const Location& location) -> bool
     {
+        // reportConflictingLocal reports two final exports with one name
         if (declaredExportBindings.find(name))
-            return false;
+            return hasErrorAt(location);
 
         declaredExportBindings[name] = location;
         return true;
@@ -3219,18 +3263,6 @@ AstStat* Parser::parseExportValue(
         return stat;
     };
 
-    // Luwu Final Bindings (rfcs/final-bindings.md): the declaration parses as an exported const binding or
-    // function
-    if (FFlag::DebugLuwuFinalBindings && atFinalDeclaration())
-    {
-        report(lexer.current().location, "Remove 'final' here. 'export' can't be combined with 'final'");
-
-        Location finalKeywordLocation = lexer.current().location;
-        nextLexeme();
-        if (lexer.current().type == Lexeme::Name)
-            return exportLocalStat(parseLocal(start, finalKeywordLocation.begin, {nullptr, 0}, true), finalKeywordLocation);
-    }
-
     if (attributes.size != 0 && lexer.current().type != Lexeme::ReservedFunction)
     {
         report(
@@ -3255,7 +3287,7 @@ AstStat* Parser::parseExportValue(
     }
     else if (lexer.current().type == Lexeme::ReservedFunction)
     {
-        auto funcStat = parseLocal(start, keywordPosition, attributes, true, cstAttrLists);
+        auto funcStat = parseLocal(start, keywordPosition, attributes, true, cstAttrLists, isFinal);
         if (!funcStat->is<AstStatLocalFunction>())
             // parseLocal returned a parse error
             return funcStat;
@@ -3281,7 +3313,7 @@ AstStat* Parser::parseExportValue(
             return parseLocal(start, constKeywordLocation.begin, {nullptr, 0}, true);
         }
 
-        return exportLocalStat(parseLocal(start, constKeywordLocation.begin, {nullptr, 0}, true), constKeywordLocation);
+        return exportLocalStat(parseLocal(start, constKeywordLocation.begin, {nullptr, 0}, true, nullptr, isFinal), constKeywordLocation);
     }
     else if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "class")
     {
@@ -3299,6 +3331,11 @@ AstStat* Parser::parseExportValue(
             classStat->name->isExported = true;
         }
         return stat;
+    }
+    else if (writtenFinal && lexer.current().type == Lexeme::Name)
+    {
+        // `export final x = 1` parses as the `export const x = 1` it should have been
+        return exportLocalStat(parseLocal(start, keywordPosition, {nullptr, 0}, true, nullptr, isFinal), start);
     }
 
     return reportStatError(start, {}, {}, "'export' must be followed by an identifier or 'function'");
@@ -6320,6 +6357,18 @@ bool Parser::declaredInCurrentBlock(const AstLocal* local) const
     return !nameUses.blocks.empty() && nameUses.blocks.back().start <= local->location.begin;
 }
 
+bool Parser::hasErrorAt(const Location& location) const
+{
+    return std::any_of(
+        parseErrors.begin(),
+        parseErrors.end(),
+        [&](const ParseError& error)
+        {
+            return error.getLocation() == location;
+        }
+    );
+}
+
 void Parser::reportSharedName(const Name& name, const char* kind, const Location& other)
 {
     report(
@@ -6376,19 +6425,27 @@ void Parser::reportClassConflicts(const AstStatClass* classStat)
         if (use.isAssigned)
             reportLValueError(use.expr);
         else if (use.functionDepth == 0 && !use.inTypeof)
-            reportReadBeforeValue(use.expr->location, name, classStat->name->location);
+            reportReadBeforeValue(use.expr->location, name, classStat->name->location, "class");
     }
 }
 
-void Parser::reportReadBeforeValue(const Location& location, const AstName& name, const Location& declaration)
+// `classKind` is "class" when the name is a class's
+void Parser::reportReadBeforeValue(const Location& location, const AstName& name, const Location& declaration, const char* classKind)
 {
-    report(
-        location,
-        "'%s' is always nil here. Move this code below the declaration on line %d or read '%s' inside a function",
-        name.value,
-        declaration.begin.line + 1,
-        name.value
-    );
+    // prose: user's wording
+    std::string message = format("Cannot use final binding '%s' before it exists (defined on line %d)", name.value, declaration.begin.line + 1);
+    if (classKind)
+    {
+        // prose: user's wording
+        Helpifier{options.analysisErrors}.appendTo(
+            message,
+            "nominal bindings are final",
+            {format("'%s %s' creates a final binding; final bindings may not be used in the same code block before they exist", classKind, name.value),
+             "final bindings may be used so functions and nominals (classes, traits, enums, and tags) can refer to each other regardless of the "
+             "order they're defined"}
+        );
+    }
+    report(location, "%s", message.c_str());
 }
 
 // Luwu Final Bindings (rfcs/final-bindings.md): makes `local` visible in the part of its block above its declaration. The
@@ -6443,7 +6500,7 @@ void Parser::hoistFinalLocal(AstLocal* local, const Position& declaredAt)
         else if (local->location.begin < location.begin)
             report(
                 location,
-                "'%s' is always nil in its declaration. Give the final binding another name if you meant to read a different '%s'",
+                "Cannot use final binding '%s' in its definition. Give the final binding another name if you meant to read a different '%s'",
                 local->name.value,
                 local->name.value
             );
@@ -6480,7 +6537,7 @@ void Parser::reportSkippedFinalLocals(size_t firstContinue, size_t firstUse)
 
         report(
             read->location,
-            "'%s' can be nil here because the 'continue' on line %d skips the declaration on line %d",
+            "Cannot use final binding '%s' here: the 'continue' on line %d can skip its definition on line %d",
             read->local->name.value,
             skipsFrom->line + 1,
             read->local->location.begin.line + 1
@@ -6577,6 +6634,19 @@ bool Parser::atFinalDeclaration()
 
     Lexeme::Type next = lexer.lookahead().type;
     return next == Lexeme::Name || next == Lexeme::ReservedFunction;
+}
+
+// Luwu Final Bindings (rfcs/final-bindings.md): reports the `final` before a `class Name` that starts at the current token.
+// Returns whether there is one.
+bool Parser::reportFinalBeforeClass(const Location& finalLocation)
+{
+    const Lexeme& current = lexer.current();
+    bool atClass = current.type == Lexeme::Name && AstName(current.name) == "class" && lexer.lookahead().type == Lexeme::Name;
+    if (!atClass)
+        return false;
+
+    report(finalLocation, "Remove 'final' here. The name of a %s is always final", current.name);
+    return true;
 }
 
 // Luwu: whether a new line starts a type alias (`type Name =`, `type Name<`, `type function`, `export type`) where a

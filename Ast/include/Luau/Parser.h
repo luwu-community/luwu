@@ -250,6 +250,7 @@ private:
     // varlist `=' explist
     AstStat* parseAssignment(AstExpr* initial);
 
+    void replaceForwardDeclaration(const Lexeme& name);
     AstStat* parseExportValue(
         const Location& start,
         const Position keywordPosition,
@@ -449,11 +450,12 @@ private:
 
     // Luwu Final Bindings (rfcs/final-bindings.md): see their definitions
     bool declaredInCurrentBlock(const AstLocal* local) const;
+    bool hasErrorAt(const Location& location) const;
     void reportSharedName(const Name& name, const char* kind, const Location& other);
     void reportConflictingLocal(const Name& name, bool isFinal);
     void reportClassConflicts(const AstStatClass* classStat);
     void hoistFinalLocal(AstLocal* local, const Position& declaredAt);
-    void reportReadBeforeValue(const Location& location, const AstName& name, const Location& declaration);
+    void reportReadBeforeValue(const Location& location, const AstName& name, const Location& declaration, const char* classKind = nullptr);
     void reportSkippedFinalLocals(size_t firstContinue, size_t firstUse);
 
     unsigned int saveLocals();
@@ -471,6 +473,7 @@ private:
     bool continuesOnSameLine();
     bool startsConstDeclaration();
     bool atFinalDeclaration();
+    bool reportFinalBeforeClass(const Location& finalLocation);
     bool startsTypeAliasDeclaration();
     bool nextLineStartsStatement(bool (*cantContinue)(const Lexeme& afterName));
     bool statementReportedError();
@@ -693,6 +696,8 @@ private:
         // The depth in functionStack of the type function being parsed, or 0
         size_t typeFunctionDepth = 0;
         unsigned int typeofDepth = 0;
+        // Locals declared as `local x`
+        DenseHashSet<AstLocal*> withoutValue{nullptr};
     };
 
     NameUses nameUses;

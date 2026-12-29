@@ -8021,11 +8021,27 @@ struct Compiler
     {
         for (const AstLocal* local : stat->vars)
         {
-            if (local->hoistedUntil)
+            if (local->hoistedUntil && !local->isExported)
                 return true;
         }
 
         return false;
+    }
+
+    // Code reads an exported binding from the export table. The table has to exist before a function above the declaration
+    // reads the binding.
+    static bool isHoistedExport(const AstStat* stat)
+    {
+        auto readAbove = [](const AstLocal* local)
+        {
+            return local->hoistedUntil && local->isExported;
+        };
+
+        if (const AstStatLocal* declaration = stat->as<AstStatLocal>())
+            return std::any_of(declaration->vars.begin(), declaration->vars.end(), readAbove);
+
+        const AstStatLocalFunction* function = stat->as<AstStatLocalFunction>();
+        return function && readAbove(function->name);
     }
 
     // Gives a register that holds nil to every class the block declares and every final binding that a function above the
@@ -8038,6 +8054,12 @@ struct Compiler
             {
                 preallocateHoistedLocal(decl->name);
                 classLocalFinalized[decl->name] = false;
+            }
+            else if (isHoistedExport(stat))
+            {
+                // checkExportedLocal reports an export below the top level
+                if (atTopLevel())
+                    ensureExportTable(stat);
             }
             else if (AstStatLocal* decl = stat->as<AstStatLocal>(); decl && isHoisted(decl))
             {

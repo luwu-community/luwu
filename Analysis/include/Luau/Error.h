@@ -173,6 +173,21 @@ struct UnknownSymbol
     Name meant;
     std::optional<Location> definition;
 
+    // Luwu Final Bindings (rfcs/final-bindings.md): how the help tells the reader to declare the local at `definition`. A
+    // final binding is visible in the functions above it.
+    enum class FinalHint
+    {
+        // `final` wouldn't help here
+        None,
+        // `final function b`
+        Function,
+        // `final b`
+        Value,
+    };
+    FinalHint finalHint = FinalHint::None;
+    // Luwu: whether the message carries help (see Helpifier)
+    bool showHelp = true;
+
     bool operator==(const UnknownSymbol& rhs) const;
 };
 

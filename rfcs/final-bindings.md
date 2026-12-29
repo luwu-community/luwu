@@ -127,7 +127,7 @@ called too early does read nil. Classes already work this way.
 Reading the name above its declaration outside a function is a syntax error because the value would always be nil:
 
 ```luwu
-print(limit) -- 'limit' is always nil here. Move this code below the declaration on line 2 or read 'limit' inside a function
+print(limit) -- Cannot use final binding 'limit' before it exists (defined on line 2)
 final limit = 10
 ```
 
@@ -172,7 +172,26 @@ of the module relies on.
 
 ### Exports
 
-Exports are always `const`. Writing `export final` is a syntax error.
+Every export is a final binding without writing `final`. Two exported functions can call each other:
+
+```luwu
+export function is_even(n: number): boolean
+    return n == 0 or is_odd(n - 1)
+end
+
+export function is_odd(n: number): boolean
+    return n ~= 0 and is_even(n - 1)
+end
+```
+
+If exports weren't final, `is_even` could only call `is_odd` in a module that writes `local is_odd` first. That line declares the name twice when
+exports are final. It is a syntax error that asks to remove the line.
+
+The other rules apply to exports too. An export can't be assigned to or share its name with another top-level binding, and code above it can only read
+it inside a function. `export final` is a syntax error because the keyword adds nothing.
+
+An export with the name of a built-in replaces the built-in in the whole module. After `export function print`, a function above the export calls the
+exported `print`. The `BuiltinGlobalWrite` lint reports this.
 
 ### Lints
 
@@ -182,6 +201,15 @@ Two lints suggest `final function` in Luwu modules:
   `local foo` and assigned once below.
 - `MisplacedTraitFunction` reports a `final function` whose first parameter is `self` or `Self`. `final function` in a trait stops
   classes from overriding the function, and this one was probably meant for a trait. Move it into the trait or make it a `const function`.
+
+When a function reads a `local` or `const` declared below it, the type error suggests `final`:
+
+```txt
+Can't use 'start_server' defined on line 5 before it exists
+
+Help (Final bindings):
+  • Use 'final function start_server' to call it from functions above
+```
 
 Global functions stay global. Hosts read and replace a module's global functions by name, and a compiler that turned them into locals would break
 that.

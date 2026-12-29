@@ -1,0 +1,122 @@
+print("testing exported final bindings")
+
+-- Luwu Final Bindings (rfcs/final-bindings.md): every export is a final binding. The test makes load_module, which compiles
+-- a module at the level and with the native code the run uses. The module gets its import as `...`.
+
+-- two exported functions that call each other
+const parity = load_module([[
+    export function is_even(n: number): boolean
+        return n == 0 or is_odd(n - 1)
+    end
+
+    export function is_odd(n: number): boolean
+        return n ~= 0 and is_even(n - 1)
+    end
+]])()
+
+assert(parity.is_even(10) and not parity.is_even(7))
+assert(parity.is_odd(7) and not parity.is_odd(10))
+assert(table.isfrozen(parity))
+
+-- a module that imports them
+const counts = load_module([[
+    const parity = ...
+
+    export function count_even(numbers: { number }): number
+        local count = 0
+        for _, n in numbers do
+            if keep(n) then
+                count += step
+            end
+        end
+        return count
+    end
+
+    export function keep(n: number): boolean
+        return parity.is_even(n)
+    end
+
+    export const step: number = 1
+]])(parity)
+
+assert(counts.count_even({ 1, 2, 3, 4, 6 }) == 3)
+assert(counts.step == 1)
+
+-- every form of an exported value, read by functions above
+seen = {}
+const values = load_module([[
+    const function read()
+        return limit, first, second, missing, twice
+    end
+
+    table.insert(seen, table.pack(read()))
+    export const limit = 10
+    table.insert(seen, table.pack(read()))
+    export const first, second = (function() return 1, 2 end)()
+    export const missing: number? = nil
+    export const twice = function(n: number) return n * 2 end
+    export function call()
+        return twice(limit)
+    end
+
+    table.insert(seen, table.pack(read()))
+    result = call()
+]])()
+
+assert(seen[1][1] == nil and seen[1][2] == nil)
+assert(seen[2][1] == 10 and seen[2][2] == nil)
+assert(seen[3][1] == 10 and seen[3][2] == 1 and seen[3][3] == 2 and seen[3][4] == nil and seen[3][5] == values.twice)
+assert(result == 20)
+assert(values.limit == 10 and values.first == 1 and values.second == 2 and values.missing == nil)
+
+-- a function called too early reads nil and works after the declaration
+early = {}
+load_module([[
+    const function call(): boolean
+        return (pcall(function() return later() end))
+    end
+
+    early[1] = call()
+    export function later() end
+    early[2] = call()
+]])()
+assert(early[1] == false and early[2] == true)
+
+-- an exported function hides a built-in in the functions above it
+const hiding = load_module([[
+    export function describe(value) return tostring(value) end
+    export function tostring(value) return "mine" end
+]])()
+assert(hiding.describe(1) == "mine")
+
+-- next to classes and bindings that aren't exported
+const mixed = load_module([[
+    const function area() return width * height + #tag + Cat("Nanuk").name:len() end
+
+    export function plain() return area() end
+    final height = 4
+    export const width = 3
+    export class Cat(name: string) end
+    final tag = "ab"
+    export function wide() return width end
+]])()
+assert(mixed.plain() == 19)
+assert(mixed.wide() == 3)
+assert(mixed.Cat("Kilo").name == "Kilo")
+assert(mixed.height == nil and mixed.tag == nil)
+
+-- a coroutine that stops above the declaration
+const stopped = load_module([[
+    const worker = coroutine.create(function()
+        const before = answer
+        coroutine.yield()
+        return before, answer
+    end)
+    coroutine.resume(worker)
+    export const answer = 42
+    export function finish() return coroutine.resume(worker) end
+]])()
+const ok, before, answer = stopped.finish()
+assert(ok and before == nil and answer == 42)
+
+return "OK"

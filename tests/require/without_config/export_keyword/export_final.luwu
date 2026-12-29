@@ -1,0 +1,10 @@
+-- two exported functions that call each other, and a value that a function above it reads
+export function is_even(n: number): boolean
+    return n == zero or is_odd(n - 1)
+end
+
+export function is_odd(n: number): boolean
+    return n ~= zero and is_even(n - 1)
+end
+
+export const zero: number = 0

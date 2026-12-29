@@ -24,6 +24,7 @@ using namespace Luau;
 
 LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(LuauExportValueSyntax)
+LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 
@@ -46,7 +47,7 @@ struct FinalBindingsFixture
         return Parser::parse(source.data(), source.size(), names, allocator, options);
     }
 
-    // Each error as "line: message", with lines counted from 1
+    // Each error as "line: message". Lines count from 1.
     std::vector<std::string> errors(const std::string& source, Language language = Language::Luwu)
     {
         std::vector<std::string> found;
@@ -227,13 +228,19 @@ TEST_CASE_FIXTURE(FinalBindingsFixture, "assigning_to_a_final_binding")
 
 TEST_CASE_FIXTURE(FinalBindingsFixture, "one_block_cannot_declare_a_final_name_twice")
 {
-    const std::vector<std::string> finals = {"final x = 1", "final x, y = 1, 2", "final y, x = 1, 2", "final function x() end"};
+    const std::vector<std::string> finals = {
+        "final x = 1", "final x, y = 1, 2", "final y, x = 1, 2", "final function x() end", "export const y, x = 1, 2", "export function x() end"
+    };
     const std::vector<std::string> others = {
         "local x = 1", "local x", "local z, x = 1, 2", "const x = 1", "local function x() end", "const function x() end", "export const x = 1", "export function x() end"
     };
 
     auto checkPair = [&](const std::string& first, const std::string& second, bool topLevelOnly)
     {
+        // see a_local_that_forward_declares_an_export
+        if (first == "local x" && second.rfind("export", 0) == 0)
+            return;
+
         checkError(first + "\n" + second, 2, "('x' is also declared on line 1)");
         if (topLevelOnly)
             return;
@@ -251,8 +258,9 @@ TEST_CASE_FIXTURE(FinalBindingsFixture, "one_block_cannot_declare_a_final_name_t
     {
         for (const std::string& other : others)
         {
-            checkPair(declaration, other, other.rfind("export", 0) == 0);
-            checkPair(other, declaration, other.rfind("export", 0) == 0);
+            bool topLevelOnly = declaration.rfind("export", 0) == 0 || other.rfind("export", 0) == 0;
+            checkPair(declaration, other, topLevelOnly);
+            checkPair(other, declaration, topLevelOnly);
         }
     }
 
@@ -284,23 +292,23 @@ TEST_CASE_FIXTURE(FinalBindingsFixture, "inner_blocks_and_parameters_can_shadow_
     checkParses("class Cat end\ndo local Cat = 1 end\nlocal function g(Cat) end");
     // a parameter is in a block around the function's body, as it is for `local`
     checkParses("local function g(x)\nfinal x = 1\nreturn x\nend");
-    checkError("local function g(x)\nprint(x)\nfinal x = 1\nend", 2, "'x' is always nil here");
+    checkError("local function g(x)\nprint(x)\nfinal x = 1\nend", 2, "Cannot use final binding 'x' before it exists (defined on line 3)");
     checkParses("for x = 1, 2 do\nfinal x = 1\nprint(x)\nend");
 }
 
 TEST_CASE_FIXTURE(FinalBindingsFixture, "reading_a_final_binding_above_its_declaration")
 {
-    const std::string message = "'x' is always nil here. Move this code below the declaration on line ";
-    checkError("print(x)\nfinal x = 1", 1, message + "2 or read 'x' inside a function");
+    const std::string message = "Cannot use final binding 'x' before it exists (defined on line ";
+    checkError("print(x)\nfinal x = 1", 1, message + "2)");
     checkError("do print(x) end\nfinal x = 1", 1, message + "2");
     checkError("while x do end\nfinal x = 1", 1, message + "2");
     checkError("local y = x\nfinal function x() end", 1, message + "2");
-    checkError("final x = x", 1, "'x' is always nil in its declaration");
-    checkError("final y, x = 1, y", 1, "'y' is always nil in its declaration");
+    checkError("final x = x", 1, "Cannot use final binding 'x' in its definition. Give the final binding another name if you meant to read a different 'x'");
+    checkError("final y, x = 1, y", 1, "Cannot use final binding 'y' in its definition");
     checkError("local x = 0\ndo\nprint(x)\nfinal x = 1\nend", 3, message + "4");
     checkError("local function f()\nprint(x)\nfinal x = 1\nend", 2, message + "3");
     checkError("x.y = 1\nfinal x = {}", 1, message + "2");
-    checkError("print(Cat)\nclass Cat end", 1, "'Cat' is always nil here. Move this code below the declaration on line 2");
+    checkError("print(Cat)\nclass Cat end", 1, "Cannot use final binding 'Cat' before it exists (defined on line 2)");
     checkError("Cat = 1\nclass Cat end", 1, "'Cat' refers to a class and cannot be used as a variable name (defined on line 2)");
 
     checkParses("local function f() return x end\nfinal x = 1");
@@ -318,9 +326,9 @@ TEST_CASE_FIXTURE(FinalBindingsFixture, "until_conditions_after_a_skipped_declar
     checkError(
         "repeat\nif f() then continue end\nfinal x = 1\nuntil x == 1",
         4,
-        "'x' can be nil here because the 'continue' on line 2 skips the declaration on line 3"
+        "Cannot use final binding 'x' here: the 'continue' on line 2 can skip its definition on line 3"
     );
-    checkError("repeat\nif f() then continue end\nfinal x = 1\nuntil f(function() return x end)", 4, "'x' can be nil here");
+    checkError("repeat\nif f() then continue end\nfinal x = 1\nuntil f(function() return x end)", 4, "Cannot use final binding 'x' here");
 
     checkParses("repeat\nfinal x = 1\nif f() then continue end\nuntil x == 1");
     checkParses("repeat\nfinal x = 1\nuntil x == 1");
@@ -381,10 +389,71 @@ TEST_CASE_FIXTURE(FinalBindingsFixture, "type_functions_cannot_read_a_final_bind
     checkError("final x = 1\ntype function f() return x end", 2, "Type function cannot reference outer local 'x'");
 }
 
-TEST_CASE_FIXTURE(FinalBindingsFixture, "exports_cannot_be_final")
+TEST_CASE_FIXTURE(FinalBindingsFixture, "every_export_is_final")
 {
-    checkError("export final x = 1", 1, "'export' can't be combined with 'final'");
-    checkError("export final function f() end", 1, "'export' can't be combined with 'final'");
+    for (const char* declaration : {"export const x = 1", "export const x: number = 1", "export const w, x = f()", "export function x() end"})
+    {
+        INFO(declaration);
+        ParseResult result = parse("local function read() return x end\n" + std::string(declaration));
+        REQUIRE(result.errors.empty());
+
+        AstStat* stat = result.root->body.data[1];
+        AstStatLocal* values = stat->as<AstStatLocal>();
+        AstLocal* local = values ? values->vars.data[values->vars.size - 1] : stat->as<AstStatLocalFunction>()->name;
+        CHECK(local->isFinal);
+        CHECK(local->isExported);
+        CHECK(local->hoistedUntil);
+    }
+
+    checkParses("@native\nexport function x() end");
+    checkError("print(x)\nexport const x = 1", 1, "Cannot use final binding 'x' before it exists (defined on line 2)");
+    checkError("print(x)\nexport function x() end", 1, "Cannot use final binding 'x' before it exists (defined on line 2)");
+    checkError("export const x = x", 1, "Cannot use final binding 'x' in its definition");
+    checkError("export const x = 1\nx = 2", 2, "'x' is final and can't be reassigned (declared on line 1)");
+    checkError("export const x = 1\nexport function x() end", 2, "('x' is also declared on line 1)");
+    checkError("export function x() end\nexport class x end", 2, "('x' is also declared on line 1)");
+
+    // an upstream export that code can reassign
+    checkParses("export local x = 1\nx = 2");
+    checkParses("print(x)\nexport local x = 1");
+    checkParses("local x\nexport local x = 1");
+
+    // a Luau module keeps upstream's rules
+    CHECK(errors("print(x)\nexport const x = 1", Language::Luau).empty());
+    CHECK(errors("local f\nexport function f() end", Language::Luau).empty());
+
+    ScopedFastFlag off{FFlag::DebugLuwuFinalBindings, false};
+    checkParses("print(x)\nexport const x = 1");
+    checkParses("local f\nexport function f() end");
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "an_export_does_not_take_final")
+{
+    const std::string message = "Remove this 'final' keyword, exports are always final";
+    checkError("export final x = 1\nprint(x)", 1, message);
+    checkError("export final x: number, y = 1, 2", 1, message);
+    checkError("export final function x() end\nx()", 1, message);
+    checkError("@native\nexport final function x() end", 2, message);
+    checkError("export final class Cat end\nprint(Cat)", 1, message);
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "a_local_that_forward_declares_an_export")
+{
+    const std::string message = "Remove 'local f' on line 1. Functions above an export can already read the export";
+    checkError("local f\nlocal function g() return f() end\nexport function f() return g() end", 3, message);
+    checkError("local f\nexport const f = 1", 2, message);
+    checkError("local e, f\nexport function f() end\ne = f", 2, message);
+
+    // a local with a value isn't a forward declaration
+    checkError("local f = 1\nexport function f() end", 2, "('f' is also declared on line 1)");
+    checkParses("do local f end\nexport function f() end");
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "a_class_is_final_without_the_keyword")
+{
+    checkError("final class Cat end\nprint(Cat)", 1, "Remove 'final' here. The name of a class is always final");
+    // a variable named `class`
+    checkParses("final class = 1");
 }
 
 TEST_CASE_FIXTURE(FinalBindingsFixture, "bindings_nothing_above_reads_compile_like_const")
@@ -466,7 +535,8 @@ final function count(n) return if n == 0 then 0 else count(n - 1) end
 
 TEST_CASE_FIXTURE(FinalBindingsFixture, "final_declarations_print_back")
 {
-    const std::string source = "final x, y: number = 1, 2\nfinal function f() return x end\nlocal z = 1\nconst w = 1";
+    const std::string source = "final x, y: number = 1, 2\nfinal function f() return x end\nlocal z = 1\nconst w = 1\n"
+                               "export  const v: number = 1\nexport  function g() return v end";
     ParseOptions options;
     options.storeCstData = true;
     ParseResult result = Parser::parse(source.data(), source.size(), names, allocator, options);
@@ -604,6 +674,99 @@ const n = size(defaults)
     CHECK_EQ("number", toString(requireType("n")));
 }
 
+TEST_CASE_FIXTURE(FinalBindingTypesFixture, "another_module_reads_the_declared_types_of_exports")
+{
+    ScopedFastFlag exportSyntax{FFlag::LuauExportValueSyntax, true};
+    ScopedFastFlag exportTypes{FFlag::LuauExportValueTypecheck, true};
+
+    fileResolver.source["game/A"] = R"(
+        export function is_even(n: number): boolean
+            return n == zero or is_odd(n - 1)
+        end
+        export function is_odd(n: number): boolean
+            return n ~= zero and is_even(n - 1)
+        end
+        export const zero = 0
+        export const name: string? = "Nanuk"
+        export const first, second = 1, "two"
+    )";
+    fileResolver.source["game/B"] = R"(
+        local A = require(game.A)
+        local is_even, zero, name, first, second = A.is_even, A.zero, A.name, A.first, A.second
+    )";
+
+    LUAU_REQUIRE_NO_ERRORS(getFrontend().check("game/A"));
+    LUAU_REQUIRE_NO_ERRORS(getFrontend().check("game/B"));
+
+    ModulePtr module = getFrontend().moduleResolver.getModule("game/B");
+    CHECK_EQ("(number) -> boolean", toString(requireType(module, "is_even")));
+    CHECK_EQ("number", toString(requireType(module, "zero")));
+    CHECK_EQ("string?", toString(requireType(module, "name")));
+    CHECK_EQ("number", toString(requireType(module, "first")));
+    CHECK_EQ("string", toString(requireType(module, "second")));
+
+    // Exports are read-only
+    fileResolver.source["game/C"] = "local A = require(game.A)\nA.zero = 1";
+    LUAU_REQUIRE_ERROR_COUNT(1, getFrontend().check("game/C"));
+}
+
+TEST_CASE_FIXTURE(FinalBindingTypesFixture, "help_for_reads_above_a_class")
+{
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+    CheckResult result = check("print(Cat)\nclass Cat end\n");
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(
+        toString(result.errors[0]),
+        "Cannot use final binding 'Cat' before it exists (defined on line 2)\n\nHelp (nominal bindings are final):\n"
+        "  • 'class Cat' creates a final binding; final bindings may not be used in the same code block before they exist\n"
+        "  • final bindings may be used so functions and nominals (classes, traits, enums, and tags) can refer to each other regardless of the "
+        "order they're defined"
+    );
+}
+
+TEST_CASE_FIXTURE(FinalBindingTypesFixture, "help_for_functions_that_read_a_local_below")
+{
+    auto message = [&](const std::string& source)
+    {
+        CheckResult result = check(source);
+        INFO(source);
+        LUAU_REQUIRE_ERROR_COUNT(1, result);
+        return toString(result.errors[0]);
+    };
+    const std::string start = "\n\nHelp (Final bindings):\n  • ";
+    const std::string aboveB = "const function a() return b() end\n";
+
+    CHECK_EQ(
+        message(aboveB + "const function b() end"),
+        "Can't use 'b' defined on line 2 before it exists" + start + "Use 'final function b' to call it from functions above"
+    );
+    CHECK(message(aboveB + "local function b() end").find("Use 'final function b'") != std::string::npos);
+    CHECK(message(aboveB + "const b = function() end").find("Use 'final function b'") != std::string::npos);
+    CHECK_EQ(
+        message("const function a() return b end\nlocal b = 1"),
+        "Can't use 'b' defined on line 2 before it exists" + start + "Use 'final b' to read it from functions above"
+    );
+    CHECK(message("do\nlocal function a() return b end\nconst b = 1\nend").find("Use 'final b'") != std::string::npos);
+
+    for (const char* source : {
+             // not in a function
+             "print(b)\nconst b = 1",
+             // the function has the declaration
+             "local function a()\nprint(b)\nconst b = 1\nend",
+             // reassigned or declared twice
+             "local function a() return b end\nlocal b = 1\nb = 2",
+             "local function a() return b end\nlocal b = 1\nlocal b = 2",
+             "local function a() return b end\nlocal b",
+         })
+        CHECK(message(source).find("Help") == std::string::npos);
+
+    fileResolver.source["Module.luau"] = aboveB + "const function b() end";
+    configResolver.defaultConfig.language = Language::Luau;
+    CheckResult luau = getFrontend().check("Module.luau");
+    LUAU_REQUIRE_ERROR_COUNT(1, luau);
+    CHECK(toString(luau.errors[0]).find("Help") == std::string::npos);
+}
+
 TEST_CASE_FIXTURE(FinalBindingTypesFixture, "loops_and_nested_blocks_have_types")
 {
     LUAU_REQUIRE_NO_ERRORS(check(R"(
@@ -682,6 +845,7 @@ TEST_CASE_FIXTURE(FinalBindingTypesFixture, "autocomplete_offers_final_bindings"
 
 TEST_CASE_FIXTURE(FinalBindingTypesFixture, "typing_final_bindings")
 {
+    ScopedFastFlag exportSyntax{FFlag::LuauExportValueSyntax, true};
     const char* before = "local a = 1\n";
     const char* after = "\nlocal unrelated = 1\nprint(unrelated + 1)\n";
     for (const char* text : {
@@ -690,6 +854,8 @@ TEST_CASE_FIXTURE(FinalBindingTypesFixture, "typing_final_bindings")
              "final first, second = 1, 2",
              "final double = function(n: number) return n * 2 end",
              "final function double(n: number): number\n    return n * 2\nend",
+             "export const limit: number = a",
+             "export function double(n: number): number\n    return n * 2\nend",
              "const function main()\n    return a\nend",
          })
     {
@@ -768,6 +934,27 @@ TEST_CASE_FIXTURE(FinalBindingLintsFixture, "lint_global_functions_that_can_be_f
     checkQuiet("final function foo() end\nconst function bar() end\nlocal function baz() end");
 }
 
+TEST_CASE_FIXTURE(FinalBindingLintsFixture, "lint_an_export_that_hides_a_builtin")
+{
+    ScopedFastFlag exportValues{FFlag::LuauExportValueSyntax, true};
+    LintOptions options;
+    options.enableWarning(LintWarning::Code_BuiltinGlobalWrite);
+    auto count = [&](const std::string& source)
+    {
+        return lint(source, options).warnings.size();
+    };
+
+    LintResult result = lint("const function f() print(1) print(2) end\nexport function print(x) end\nf()", options);
+    REQUIRE_EQ(result.warnings.size(), 1);
+    CHECK_EQ(result.warnings[0].location.begin.line, 1);
+    CHECK(result.warnings[0].text.find("Line 1 uses this export instead of the built-in 'print'") != std::string::npos);
+
+    CHECK_EQ(count("const function f() print(1) end\nexport const print = 1\nf()"), 1);
+    CHECK_EQ(count("export function print(x) end\nprint(1)"), 0);
+    CHECK_EQ(count("export function print(x) if x then print(x) end end"), 0);
+    CHECK_EQ(count("const function f() foo() end\nexport function foo() end\nf()"), 0);
+}
+
 TEST_CASE_FIXTURE(FinalBindingLintsFixture, "lint_functions_hoisted_by_hand")
 {
     checkWarning("local foo\nconst function main() return foo() end\nfunction foo() end", 3, "remove 'local foo' on line 1");
@@ -782,6 +969,9 @@ TEST_CASE_FIXTURE(FinalBindingLintsFixture, "lint_functions_hoisted_by_hand")
     checkQuiet("local foo\nfoo = 1");
     checkQuiet("local foo\nlocal bar\nfoo, bar = function() end, function() end");
     checkQuiet("local foo\nfunction foo() end\nlocal foo = 1");
+
+    ScopedFastFlag exportValues{FFlag::LuauExportValueSyntax, true};
+    checkQuiet("const function main() return foo() end\nexport function foo() end");
 }
 
 TEST_CASE_FIXTURE(FinalBindingLintsFixture, "lint_final_functions_meant_for_a_trait")
@@ -794,6 +984,8 @@ TEST_CASE_FIXTURE(FinalBindingLintsFixture, "lint_final_functions_meant_for_a_tr
     checkQuiet("function greet(self) return self.name end");
     checkQuiet("final function greet(cat, self) return self.name end");
     checkQuiet("final greet = function(self) return self.name end");
+    ScopedFastFlag exportValues{FFlag::LuauExportValueSyntax, true};
+    checkQuiet("export function greet(self) return self.name end");
     checkQuiet("class Cat\n    function greet(self) return self end\nend");
 }
 

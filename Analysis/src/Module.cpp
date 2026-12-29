@@ -418,7 +418,11 @@ void synthesizeExportReturn(NotNull<BuiltinTypes> builtinTypes, NotNull<Module> 
                 AstLocal* local = localStat->vars.data[i];
                 exportedLocals.insert(local);
 
-                if (localStat->vars.size != localStat->values.size || i >= localStat->values.size)
+                if (local->isFinal)
+                {
+                    props[local->name.value] = Property::readonly(lookupExportedBindingType(local));
+                }
+                else if (localStat->vars.size != localStat->values.size || i >= localStat->values.size)
                 {
                     props[local->name.value] = lookupExportedBindingType(local);
                 }

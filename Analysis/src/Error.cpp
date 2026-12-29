@@ -712,7 +712,15 @@ struct ErrorConverter
         switch (e.context)
         {
         case UnknownSymbol::Binding:
-            return unknownVariableMessage(e);
+        {
+            std::string message = unknownVariableMessage(e);
+            // prose: user's wording
+            if (e.finalHint == UnknownSymbol::FinalHint::Function)
+                Helpifier{e.showHelp}.appendTo(message, "Final bindings", {"Use 'final function " + e.name + "' to call it from functions above"});
+            else if (e.finalHint == UnknownSymbol::FinalHint::Value)
+                Helpifier{e.showHelp}.appendTo(message, "Final bindings", {"Use 'final " + e.name + "' to read it from functions above"});
+            return message;
+        }
         case UnknownSymbol::Type:
             switch (e.qualifier)
             {
@@ -1895,7 +1903,8 @@ bool TypeMismatch::Explained::operator==(const Explained& rhs) const
 
 bool UnknownSymbol::operator==(const UnknownSymbol& rhs) const
 {
-    return name == rhs.name && qualifier == rhs.qualifier && unbound == rhs.unbound && meant == rhs.meant && definition == rhs.definition;
+    return name == rhs.name && qualifier == rhs.qualifier && unbound == rhs.unbound && meant == rhs.meant && definition == rhs.definition &&
+           finalHint == rhs.finalHint && showHelp == rhs.showHelp;
 }
 
 // Luwu (helpful subtyping errors): the type names in scope at `scope`, nearest first.
