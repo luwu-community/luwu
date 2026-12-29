@@ -300,20 +300,22 @@ enum LuwuBuiltinClass
     LUWU_BUILTIN__COUNT
 };
 
-// Luwu structured runtime errors: whose fault an error is, `Error.Blame`
+// Luwu structured runtime errors: whose fault an error is, `Error.Blame`. The numbers are lua_ErrorBlame's.
 enum LuwuErrorBlame
 {
     // an expected failure
-    LUWU_BLAME_FAILURE,
+    LUWU_BLAME_FAILURE = LUA_BLAME_FAILURE,
     // the caller's bug
-    LUWU_BLAME_MISUSE,
+    LUWU_BLAME_MISUSE = LUA_BLAME_MISUSE,
     // a bug in the code that raises the error
-    LUWU_BLAME_DEFECT,
+    LUWU_BLAME_DEFECT = LUA_BLAME_DEFECT,
     // nobody's: something outside the program asked it to stop
-    LUWU_BLAME_INTERRUPT,
+    LUWU_BLAME_INTERRUPT = LUA_BLAME_INTERRUPT,
 
     LUWU_BLAME__COUNT
 };
+
+static_assert(int(LUWU_BLAME__COUNT) == int(LUA_BLAME_COUNT), "lua_ErrorBlame has every blame");
 
 #define LUWU_BUILTIN_ERR_FIRST LUWU_BUILTIN_ERR_RUNTIME
 #define LUWU_BUILTIN_ERR_LAST LUWU_BUILTIN_ERR_TIMEDOUT
@@ -344,17 +346,19 @@ enum LuwuNameKind
     LUWU_NAME_RESULT,
 };
 
-// Luwu structured runtime errors: the fields of an `Error.Context`, in order
+// Luwu structured runtime errors: the fields of an `Error.Context`, in order. The numbers are lua_ErrorContext's.
 enum LuwuContextField
 {
-    LUWU_CONTEXT_OPERATION,
-    LUWU_CONTEXT_SUBJECT,
-    LUWU_CONTEXT_KIND,
-    LUWU_CONTEXT_VALUE,
-    LUWU_CONTEXT_LABEL,
+    LUWU_CONTEXT_OPERATION = LUA_ERRORCONTEXT_OPERATION,
+    LUWU_CONTEXT_SUBJECT = LUA_ERRORCONTEXT_SUBJECT,
+    LUWU_CONTEXT_KIND = LUA_ERRORCONTEXT_KIND,
+    LUWU_CONTEXT_VALUE = LUA_ERRORCONTEXT_VALUE,
+    LUWU_CONTEXT_LABEL = LUA_ERRORCONTEXT_LABEL,
 
     LUWU_CONTEXT__COUNT
 };
+
+static_assert(int(LUWU_CONTEXT__COUNT) == int(LUA_ERRORCONTEXT_COUNT), "lua_ErrorContext has every field of a context");
 
 // Luwu structured runtime errors: marks the value of an error's context as not given. The marker is a light userdata with
 // an address that no program can get. It never equals a value that caused an error.

@@ -23,9 +23,10 @@ bool belongsToTraitAlone(const std::string& name)
     return special && special->traitAlone;
 }
 
-bool belongsToTraitAlone(const ExternType::TraitInfo& info, const std::string& name)
+// allow(generic-error): the class or the trait has to change its design, so there is no quick fix that needs the names
+GenericError finalMemberError(const std::string& name, const ExternType* trait)
 {
-    return belongsToTraitAlone(name) || info.traitOnly.count(name) > 0;
+    return GenericError{format(kFinalMemberErrorFormat, name.c_str(), trait->name.c_str())};
 }
 
 AstClassTraitRef qualifierTraitRef(AstExpr* qualifier)
@@ -36,22 +37,28 @@ AstClassTraitRef qualifierTraitRef(AstExpr* qualifier)
     return ref;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): whether a trait defines a member `name` that its own value reads (`own`)
-static bool definesOwnMember(const AstStatClass* trait, const std::string& name)
+// Luwu Traits (rfcs/classes/traits.md): where a trait provides a member `name` that one of `readers` reads: a member with a
+// value, or a parameter's field
+static std::optional<Location> providedMemberLocation(const AstStatClass* trait, const std::string& name, Placement readers)
 {
     for (const AstClassMember& member : trait->members)
     {
-        const AstClassProperty* prop = member.get_if<AstClassProperty>();
-        const AstClassMethod* method = member.get_if<AstClassMethod>();
-        bool expected = prop ? prop->expectLocation.has_value() : method->expectLocation.has_value();
-        const char* memberName = prop ? prop->name.value : method->functionName.value;
-        uint8_t bits = prop ? classPlacementBits(*prop) : classPlacementBits(*method);
-
-        if (!expected && name == memberName && (bits & AstClassInherit_Own))
-            return true;
+        const AstClassMemberModifiers& modifiers = member.modifiers();
+        bool provides = !modifiers.expectLocation && !modifiers.scopedLocation && !modifiers.qualifiedTrait;
+        if (provides && name == member.name().value && modifiers.placement.isPlacedOn(readers))
+            return member.nameLocation();
     }
 
-    return false;
+    if (trait->primaryConstructor && readers.isPlacedOn(PlacementWord::Objects))
+    {
+        for (AstLocal* param : trait->primaryConstructor->args)
+        {
+            if (name == param->name.value)
+                return param->location;
+        }
+    }
+
+    return std::nullopt;
 }
 
 // Luwu Traits (rfcs/classes/traits.md): "Traits 'A', 'B' and 'C' are codependent. ..." for traits that need each
@@ -318,7 +325,7 @@ void TraitResolver::linkTraitNeeds(const ScopePtr& scope, const std::vector<AstS
 
     for (BlockTrait& trait : traits)
     {
-        if (trait.type->traitInfo && trait.type->traitInfo->isSealed)
+        if (trait.type->traitInfo && trait.type->traitInfo->isEnum)
             trait.type->traitInfo->variants = variantsOf(*trait.decl, *trait.type);
     }
 
@@ -409,18 +416,18 @@ void TraitResolver::linkTraitNeeds(const ScopePtr& scope, const std::vector<AstS
             if (!neededType || !neededType->traitInfo)
                 continue;
 
-            const ExternType::TraitInfo& neededInfo = *neededType->traitInfo;
-            for (const auto& [name, optional] : neededInfo.expectations)
+            for (const ExternType::Member& member : neededType->traitInfo->members)
             {
-                bool ownExpectation = neededInfo.expectedOf(name) == ExternType::TraitInfo::ExpectedOf::OwnOfTrait;
-                if (!ownExpectation || definesOwnMember(trait, name))
+                bool expected = member.hasModifiers(ExternType::Member::Expected) && !member.hasModifiers(ExternType::Member::Scoped);
+                bool ownExpectation = expected && member.expectedOf() == ExternType::Member::ExpectedOf::OwnOfTrait;
+                if (!ownExpectation || providedMemberLocation(trait, member.name, PlacementWord::Own))
                     continue;
 
                 constraints->reportError(
                     location,
                     GenericError{format(
                         "Define 'own %s' in trait '%s': every trait that needs '%s' has to",
-                        name.c_str(),
+                        member.name.c_str(),
                         trait->name->name.value,
                         neededType->name.c_str()
                     )}
@@ -464,12 +471,13 @@ void TraitResolver::linkTraitNeeds(const ScopePtr& scope, const std::vector<AstS
             // `expect class to implement`: only an implementing class may provide the member, not this trait
             if (neededType->traitInfo)
             {
-                for (const auto& [name, provider] : neededType->traitInfo->expectTargets)
+                for (const ExternType::Member& member : neededType->traitInfo->members)
                 {
-                    if (provider != ExternType::TraitInfo::Provider::Class)
+                    bool classOnly = member.expectTarget == AstClassExpectTarget::Class && !member.hasModifiers(ExternType::Member::Scoped);
+                    if (!classOnly)
                         continue;
 
-                    std::optional<Location> declared = traitMembers.providedLocation(name);
+                    std::optional<Location> declared = providedMemberLocation(trait, member.name, member.placement);
                     if (!declared)
                         continue;
 
@@ -478,7 +486,7 @@ void TraitResolver::linkTraitNeeds(const ScopePtr& scope, const std::vector<AstS
                         GenericError{format(
                             "Trait '%s' can't provide '%s': only classes implementing '%s' can",
                             trait->name->name.value,
-                            name.c_str(),
+                            member.name.c_str(),
                             neededType->name.c_str()
                         )}
                     );
@@ -487,13 +495,9 @@ void TraitResolver::linkTraitNeeds(const ScopePtr& scope, const std::vector<AstS
 
             for (const auto& [name, prop] : neededType->props())
             {
-                bool alone = neededType->traitInfo ? belongsToTraitAlone(*neededType->traitInfo, name) : belongsToTraitAlone(name);
-                bool copyable = !alone && !traitType->props().count(name);
+                bool copyable = !belongsToTraitAlone(name) && !traitType->props().count(name);
                 if (copyable)
-                {
                     traitType->props()[name] = asSeenHere(prop);
-                    traitType->traitInfo->fromNeeds.insert(name);
-                }
             }
 
             // `inherit(traits)`: this trait's value gets a copy of each member the needed trait gives the traits needing
@@ -502,8 +506,12 @@ void TraitResolver::linkTraitNeeds(const ScopePtr& scope, const std::vector<AstS
             const ExternType::TraitInfo* neededInfo = neededType->traitInfo ? &*neededType->traitInfo : nullptr;
             if (traitValueType && neededInfo && neededInfo->implementorTrait)
             {
-                for (const auto& [name, prop] : neededInfo->forTraitsProps)
+                for (const ExternType::Member& member : neededInfo->members)
                 {
+                    if (!member.isCopiedToTraits())
+                        continue;
+
+                    const Name& name = member.name;
                     auto provider = copiedFrom.find(name);
                     if (provider != copiedFrom.end() && provider->second != neededType)
                         constraints->reportError(
@@ -523,8 +531,7 @@ void TraitResolver::linkTraitNeeds(const ScopePtr& scope, const std::vector<AstS
                         continue;
 
                     // the copy is this trait's own: implementing classes don't get it
-                    traitValueType->props()[name] = asSeenHere(prop);
-                    traitType->traitInfo->traitOnly.insert(name);
+                    traitValueType->props()[name] = asSeenHere(member.asReadOnTraits());
                     copiedFrom[name] = neededType;
                 }
 
@@ -540,7 +547,6 @@ void TraitResolver::linkTraitNeeds(const ScopePtr& scope, const std::vector<AstS
                         continue;
 
                     traitMetatable->props[name] = asSeenHere(prop);
-                    traitType->traitInfo->fromNeeds.insert(name);
                 }
             }
 
@@ -665,11 +671,9 @@ void TraitResolver::checkScopedExpectations(const ScopePtr& scope, AstStatClass*
             qualified.emplace();
             for (const AstClassMember& member : cls->members)
             {
-                const AstClassMethod* method = member.get_if<AstClassMethod>();
-                const AstClassProperty* prop = member.get_if<AstClassProperty>();
-                const char* memberName = method ? method->functionName.value : prop->name.value;
-                bool isScoped = method ? method->scopedLocation.has_value() : prop->scopedLocation.has_value();
-                AstExpr* qualifiedTrait = method ? method->qualifiedTrait : prop->qualifiedTrait;
+                const char* memberName = member.name().value;
+                bool isScoped = member.modifiers().scopedLocation.has_value();
+                AstExpr* qualifiedTrait = member.modifiers().qualifiedTrait;
 
                 // a class's `scoped` member is a syntax error that names the qualified spelling, so it isn't reported again
                 if (isScoped)
@@ -693,14 +697,17 @@ void TraitResolver::checkScopedExpectations(const ScopePtr& scope, AstStatClass*
         if (!traitType || !traitType->traitInfo)
             continue;
 
-        for (const auto& [name, optional] : traitType->traitInfo->scopedExpectations)
+        for (const ExternType::Member& member : traitType->traitInfo->members)
         {
-            if (optional || declares(trait, name))
+            const Name& name = member.name;
+            bool required = member.hasModifiers(ExternType::Member::Scoped | ExternType::Member::Expected) &&
+                            !member.hasModifiers(ExternType::Member::Optional);
+            if (!required || declares(trait, name))
                 continue;
 
             const char* traitName = traitType->name.c_str();
             const char* className = cls->declaredName();
-            bool isField = traitType->traitInfo->scopedFields.count(name) > 0;
+            bool isField = member.isField();
             if (cls->isTrait)
                 constraints->reportError(
                     ref.location,
@@ -807,10 +814,10 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
         return instantiateTraitProperty(scope, location, trait, instantiation, templated);
     };
 
-    // A function of `trait` as this class has it
-    auto instantiateMemberOf = [&](TypeId trait, const ExternType* traitType, const Name& name, const Property& prop, Location location)
+    // A member of `trait` as this class has it. `prop` is the member as the class's reader of it sees it in the trait.
+    auto instantiateMemberOf = [&](TypeId trait, const ExternType::Member& member, const Property& prop, Location location)
     {
-        SelfSubstitution self = selfFunctionSubstitution(*traitType->traitInfo, name, /* scoped */ false, record->ty);
+        SelfSubstitution self = selfSubstitution(*get<ExternType>(trait)->traitInfo, &member, record->ty);
         return instantiateWithSelf(trait, self, prop, location);
     };
 
@@ -969,54 +976,41 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
             expectedFieldTypes.try_emplace(name, instantiateMember(trait, *traitProp.readTy, location));
     };
 
+    // Whether the trait gives the class the member under its name: a trait's constructor and hooks belong to the trait alone
+    auto isProvidedToClass = [](const ExternType::Member& member)
+    {
+        bool provided = !member.hasModifiers(ExternType::Member::Expected) && !member.hasModifiers(ExternType::Member::Scoped);
+        return provided && !belongsToTraitAlone(member.name);
+    };
+
     // An expected `__init` asks for a constructor; the POD table constructor's `__init` doesn't count
     bool hasConstructor = members.hasConstructor;
 
-    // Every trait that provides each name the class doesn't define itself
-    std::map<Name, std::vector<const ExternType*>> providers;
+    // A member the class gets, by its name and whether it's static. One trait's static and another's object member may share a
+    // name.
+    using ProvidedName = std::pair<Name, bool>;
+
+    // Every trait that provides each member the class doesn't define itself
+    std::map<ProvidedName, std::vector<const ExternType*>> providers;
     for (const auto& traitEntry : traits)
     {
         const ExternType* traitType = get<ExternType>(traitEntry.first);
-        const ExternType::TraitInfo& info = *traitType->traitInfo;
-
-        // A static (on the trait's value) is overridden by the class's own static, an instance member by its own member
-        auto addProvider = [&](const Name& name, bool isStatic)
+        for (const ExternType::Member& member : traitType->traitInfo->members)
         {
-            bool provided = !belongsToTraitAlone(info, name) && !info.expectations.count(name) && !info.fromNeeds.count(name);
-            bool classDefines = isStatic ? ownStatics.count(name) > 0 : own.count(name) > 0;
-            if (!provided || classDefines)
-                return;
+            if (!isProvidedToClass(member))
+                continue;
 
-            std::vector<const ExternType*>& list = providers[name];
-            if (std::find(list.begin(), list.end(), traitType) == list.end())
-                list.push_back(traitType);
-        };
-
-        for (const auto& [name, _] : traitType->props())
-            addProvider(name, /* isStatic */ false);
-
-        const TableType* traitMetatable = traitType->metatable ? get<TableType>(follow(*traitType->metatable)) : nullptr;
-        if (traitMetatable)
-        {
-            for (const auto& [name, _] : traitMetatable->props)
-                addProvider(name, /* isStatic */ false);
+            // A static (on the trait's value) is overridden by the class's own static, an instance member by its own member
+            if (member.isPlacedOn(PlacementWord::Objects) && !own.count(member.name))
+                providers[{member.name, /* static */ false}].push_back(traitType);
+            if (member.isReadOnClassValues() && !ownStatics.count(member.name))
+                providers[{member.name, /* static */ true}].push_back(traitType);
         }
-
-        if (const ExternType* traitValueType = declaringValueOf(traitType))
-        {
-            for (const auto& [name, _] : traitValueType->props())
-            {
-                if (!info.notOnClassValues.count(name))
-                    addProvider(name, /* isStatic */ true);
-            }
-        }
-        for (const auto& [name, _] : info.classesOnlyProps)
-            addProvider(name, /* isStatic */ true);
     }
 
     // The trait whose member the class gets for each name: a trait's function overrides the function of a trait it
     // needs, so the provider that needs every other one wins (luaR_overridingtrait's rule). Absent when none does.
-    std::map<Name, const ExternType*> winners;
+    std::map<ProvidedName, const ExternType*> winners;
     for (const auto& [name, list] : providers)
     {
         for (const ExternType* candidate : list)
@@ -1040,7 +1034,7 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
 
     // For a name no provider wins, the first two providers neither of which needs the other, as the runtime reports them.
     // A name can be both a property and a metamethod of one trait, so each clash is reported once.
-    std::map<Name, std::pair<const ExternType*, const ExternType*>> clashes;
+    std::map<ProvidedName, std::pair<const ExternType*, const ExternType*>> clashes;
     std::set<Name> clashReported;
     for (const auto& [name, list] : providers)
     {
@@ -1092,36 +1086,15 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
             return traitFields && traitFields->count(name) > 0;
         };
 
-        // Whether the trait's member `name` is added to the class, reporting a clash when it can't be
-        auto provide = [&](const Name& name, const Property& traitProp)
+        // Whether the class gets `provided` from this trait, reporting a clash when it can't choose a trait to get it from
+        auto winsOrReports = [&](const ProvidedName& provided)
         {
-            // a trait's constructor and hooks belong to the trait alone, and a needed trait's members to that trait
-            if (belongsToTraitAlone(info, name) || info.expectations.count(name) || info.fromNeeds.count(name))
-                return false;
-
-            // The class's own member overrides the trait's, a field as well as a function, unless the trait's is final
-            if (own.count(name))
-            {
-                bool classDeclaresField = classFields && classFields->count(name);
-                bool overridesField = isTraitField(name) && classDeclaresField;
-
-                if (info.finals.count(name))
-                    reportOnMember(name, location, format("'%s' is final in trait '%s' and can't be overridden", name.c_str(), traitType->name.c_str()));
-                else if (isTraitField(name) != classDeclaresField)
-                    reportOnMember(name, location, format("'%s' is already provided by trait '%s'", name.c_str(), traitType->name.c_str()));
-                else if (overridesField)
-                    checkFieldOverride(name, traitProp, trait, traitType, location);
-                else
-                    checkOverrideAccess(name, traitProp, ownProperty(name), traitType, location);
-
-                return false;
-            }
-
-            if (auto winner = winners.find(name); winner != winners.end())
+            if (auto winner = winners.find(provided); winner != winners.end())
                 return winner->second == traitType;
 
             // No provider needs every other one: reported once, on the entry of the second of the clashing pair
-            auto clash = clashes.find(name);
+            const Name& name = provided.first;
+            auto clash = clashes.find(provided);
             bool reportsHere = clash != clashes.end() && clash->second.second == traitType;
             if (!reportsHere || !clashReported.insert(name).second)
                 return false;
@@ -1131,11 +1104,11 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
             // defining a final member in the class wouldn't settle the clash
             for (const ExternType* provider : {first, traitType})
             {
-                if (provider->traitInfo->finals.count(name))
+                const ExternType::Member* clashing =
+                    provider->traitInfo->find(name, provided.second ? Placement(PlacementWord::Classes) : Placement(PlacementWord::Objects));
+                if (clashing && clashing->hasModifiers(ExternType::Member::Final))
                 {
-                    constraints->reportError(
-                        location, GenericError{format("'%s' is final in trait '%s' and can't be overridden", name.c_str(), provider->name.c_str())}
-                    );
+                    constraints->reportError(location, finalMemberError(name, provider));
                     return false;
                 }
             }
@@ -1154,19 +1127,46 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
         };
 
         // Luwu ok operators: a trait with a final `__ok` for objects refuses a static one too (luaR_implementtraits)
-        bool finalOk = info.finals.count("__ok") && !info.fromNeeds.count("__ok") && traitType->props().count("__ok");
-        if (finalOk && getsStaticOk)
-            reportOnMember("__ok", location, format("'__ok' is final in trait '%s' and can't be overridden", traitType->name.c_str()));
+        const ExternType::Member* objectsOk = info.find("__ok", PlacementWord::Objects);
+        if (getsStaticOk && objectsOk && objectsOk->hasModifiers(ExternType::Member::Final))
+            reportOnMember("__ok", location, finalMemberError("__ok", traitType).message);
+
+        // The trait's member `name` that the class's objects get, or nullptr after reporting a clash when they can't
+        auto provide = [&](const Name& name, const Property& traitProp) -> const ExternType::Member*
+        {
+            // a member the trait has from a trait it needs is that trait's
+            const ExternType::Member* member = info.find(name, PlacementWord::Objects);
+            if (!member || !isProvidedToClass(*member))
+                return nullptr;
+
+            // The class's own member overrides the trait's, a field as well as a function, unless the trait's is final
+            if (own.count(name))
+            {
+                bool classDeclaresField = classFields && classFields->count(name);
+                bool overridesField = isTraitField(name) && classDeclaresField;
+
+                if (member->hasModifiers(ExternType::Member::Final))
+                    reportOnMember(name, location, finalMemberError(name, traitType).message);
+                else if (isTraitField(name) != classDeclaresField)
+                    reportOnMember(name, location, format("'%s' is already provided by trait '%s'", name.c_str(), traitType->name.c_str()));
+                else if (overridesField)
+                    checkFieldOverride(name, traitProp, trait, traitType, location);
+                else
+                    checkOverrideAccess(name, traitProp, ownProperty(name), traitType, location);
+
+                return nullptr;
+            }
+
+            return winsOrReports({name, /* static */ false}) ? member : nullptr;
+        };
 
         for (const auto& [name, prop] : traitType->props())
         {
-            if (!provide(name, prop))
+            const ExternType::Member* member = provide(name, prop);
+            if (!member)
                 continue;
 
-            SelfSubstitution self = selfFieldSubstitution(info, name, record->ty);
-            if (self.params.empty())
-                self = selfFunctionSubstitution(info, name, /* scoped */ false, record->ty);
-            classType->props()[name] = instantiateWithSelf(trait, self, prop, location);
+            classType->props()[name] = instantiateMemberOf(trait, *member, prop, location);
 
             if (classFields && isTraitField(name))
                 classFields->insert(name);
@@ -1175,38 +1175,32 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
         const ExternType* traitValueType = declaringValueOf(traitType);
         if (traitValueType && classValueType)
         {
-            // the class value gets the trait value's members implementing classes' values read, and the ones only they read
-            std::vector<std::pair<Name, Property>> classValueMembers;
-            for (const auto& [name, prop] : traitValueType->props())
+            for (const ExternType::Member& member : info.members)
             {
-                if (!info.notOnClassValues.count(name))
-                    classValueMembers.emplace_back(name, prop);
-            }
-            for (const auto& [name, prop] : info.classesOnlyProps)
-                classValueMembers.emplace_back(name, prop);
+                if (!isProvidedToClass(member) || !member.isReadOnClassValues())
+                    continue;
 
-            for (const auto& [name, prop] : classValueMembers)
-            {
-                bool provided = !belongsToTraitAlone(info, name) && info.expectations.count(name) == 0;
-                if (provided && ownStatics.count(name))
+                const Name& name = member.name;
+                auto onTraitValue = traitValueType->props().find(name);
+                bool readOnTraitValue = member.isPlacedOn(PlacementWord::Own) && onTraitValue != traitValueType->props().end();
+                const Property& prop = readOnTraitValue ? onTraitValue->second : member.prop;
+
+                if (ownStatics.count(name))
                 {
                     // provide() met the members objects read, and reported a final one there
-                    bool staticOnly = traitType->props().count(name) == 0;
+                    bool staticOnly = !member.isPlacedOn(PlacementWord::Objects);
                     auto own = classValueType->props().find(name);
-                    if (staticOnly && info.finals.count(name))
-                        reportOnMember(
-                            name, location, format("'%s' is final in trait '%s' and can't be overridden", name.c_str(), traitType->name.c_str())
-                        );
+                    if (staticOnly && member.hasModifiers(ExternType::Member::Final))
+                        reportOnMember(name, location, finalMemberError(name, traitType).message);
                     else
                         checkOverrideAccess(name, prop, own != classValueType->props().end() ? &own->second : nullptr, traitType, location);
                     continue;
                 }
 
-                // the winning provider's static (a method is on the value too; its winner is the same)
-                auto winner = winners.find(name);
-                bool isWinner = winner == winners.end() || winner->second == traitType;
-                if (provided && isWinner && !classValueType->props().count(name))
-                    classValueType->props()[name] = instantiateMemberOf(trait, traitType, name, prop, location);
+                // the first provider's static stands in when none wins, so reads of it aren't errors too
+                bool isWinner = winsOrReports({name, /* static */ true}) || !winners.count({name, /* static */ true});
+                if (isWinner && !classValueType->props().count(name))
+                    classValueType->props()[name] = instantiateMemberOf(trait, member, prop, location);
             }
         }
 
@@ -1215,18 +1209,19 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
         {
             for (const auto& [name, prop] : traitMetatable->props)
             {
-                if (provide(name, prop))
-                    classMetatable->props[name] = instantiateMemberOf(trait, traitType, name, prop, location);
+                if (const ExternType::Member* member = provide(name, prop))
+                    classMetatable->props[name] = instantiateMemberOf(trait, *member, prop, location);
             }
         }
 
         // the metamethods the trait gives class values, unless the class has its own
         TableType* classValueMetatable =
             classValueType && classValueType->metatable ? getMutable<TableType>(follow(*classValueType->metatable)) : nullptr;
-        for (const auto& [name, prop] : info.classValueMetamethods)
+        for (const ExternType::Member& member : info.members)
         {
-            if (classValueMetatable && !classValueMetatable->props.count(name))
-                classValueMetatable->props[name] = instantiateMemberOf(trait, traitType, name, prop, location);
+            bool isOperator = member.kind == ExternType::Member::Kind::Metamethod && member.isPlacedOn(PlacementWord::Classes);
+            if (isOperator && classValueMetatable && !classValueMetatable->props.count(member.name))
+                classValueMetatable->props[member.name] = instantiateMemberOf(trait, member, Property::readonly(*member.prop.readTy), location);
         }
     }
 
@@ -1235,18 +1230,19 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
     {
         const ExternType* traitType = get<ExternType>(trait);
 
-        for (const auto& [name, optional] : traitType->traitInfo->expectations)
+        for (const ExternType::Member& member : traitType->traitInfo->members)
         {
-            using ExpectedOf = ExternType::TraitInfo::ExpectedOf;
-            ExpectedOf expectedOf = traitType->traitInfo->expectedOf(name);
-
             // TypeChecker2 checks an `own` expectation, a member of the class's or a trait's value (checkTraitFieldExpectations)
-            bool onObjects = expectedOf == ExpectedOf::ClassOrTrait || expectedOf == ExpectedOf::Class || expectedOf == ExpectedOf::Trait;
-            if (!onObjects)
+            bool expected = member.hasModifiers(ExternType::Member::Expected) && !member.hasModifiers(ExternType::Member::Scoped);
+            if (!expected || member.placement.isTraitAlone())
                 continue;
 
+            const Name& name = member.name;
+            bool onObjects = member.isPlacedOn(PlacementWord::Objects);
+
             // `expect trait to implement`: only a trait that needs this one may provide the member
-            if (expectedOf == ExpectedOf::Trait && (own.count(name) || ownStatics.count(name)))
+            bool classProvides = (onObjects && own.count(name)) || (member.isPlacedOn(PlacementWord::Classes) && ownStatics.count(name));
+            if (member.expectedOf() == ExternType::Member::ExpectedOf::Trait && classProvides)
             {
                 reportOnMember(
                     name,
@@ -1273,6 +1269,18 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
                 continue;
             }
 
+            // TypeChecker2 doesn't compare the types of a field and a function (checkTraitFieldExpectations)
+            std::optional<bool> providedAsField = isProvidedAsField(*cls, *classType, member);
+            if (providedAsField && *providedAsField != member.isField())
+            {
+                reportRequirement(name, member.isField() ? "a field" : "a function", traitType, location);
+                continue;
+            }
+
+            // TypeChecker2 checks a static one
+            if (!onObjects)
+                continue;
+
             auto expectedProp = traitType->props().find(name);
             auto found = classType->props().find(name);
             bool inMetatable = classMetatable && classMetatable->props.count(name);
@@ -1280,7 +1288,7 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
             if (found == classType->props().end() && !inMetatable)
             {
                 // an optional function the class leaves out reads as nil, with the trait's `F?` type
-                if (optional && expectedProp != traitType->props().end() && expectedProp->second.readTy)
+                if (member.hasModifiers(ExternType::Member::Optional) && expectedProp != traitType->props().end() && expectedProp->second.readTy)
                 {
                     classType->props()[name] = instantiateProperty(trait, expectedProp->second, location);
                     continue;
@@ -1306,6 +1314,43 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
     }
 
     return expectedFieldTypes;
+}
+
+std::optional<bool> isProvidedAsField(const AstStatClass& cls, const ExternType& classType, const ExternType::Member& expected)
+{
+    for (const AstClassMember& member : cls.members)
+    {
+        const AstClassMemberModifiers& modifiers = member.modifiers();
+        bool provides = !modifiers.expectLocation && !modifiers.qualifiedTrait && modifiers.placement.isPlacedOn(expected.placement);
+        if (provides && expected.name == member.name().value)
+            return member.get_if<AstClassProperty>() != nullptr;
+    }
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class is a field that holds the class
+    for (const AstClassNestedDeclaration& nested : cls.nestedDeclarations)
+    {
+        if (nested.classDecl && nested.placement.isPlacedOn(expected.placement) && expected.name == nested.classDecl->memberName())
+            return true;
+    }
+
+    if (cls.primaryConstructor && expected.isPlacedOn(PlacementWord::Objects))
+    {
+        for (const AstLocal* parameter : cls.primaryConstructor->args)
+        {
+            if (expected.name == parameter->name.value)
+                return true;
+        }
+    }
+
+    for (TypeId trait : classType.implementedTraits)
+    {
+        const ExternType* traitType = get<ExternType>(follow(trait));
+        const ExternType::Member* provided = traitType && traitType->traitInfo ? traitType->traitInfo->find(expected.name, expected.placement) : nullptr;
+        if (provided && !provided->hasModifiers(ExternType::Member::Expected))
+            return provided->isField();
+    }
+
+    return std::nullopt;
 }
 
 } // namespace Luau
