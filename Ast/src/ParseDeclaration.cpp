@@ -1107,7 +1107,10 @@ AstStatClass* Parser::parseTagBody(
 
         header.name = Name(names.getOrAdd(written.c_str()), tag->name->location);
         header.localName = names.getOrAdd((std::string(tag->name->name.value) + " with").c_str());
+        // the body's `needs` list is read in its `__needs` function, one function deeper (parseClassTraitRefs)
+        functionStack.emplace_back();
         header.needs = copyTraitRefs(tag->implements);
+        functionStack.pop_back();
         // new parameters named like the tag's
         TempVector<AstGenericType*> generics(scratchGenericTypes);
         for (const AstGenericType* generic : tag->generics)
