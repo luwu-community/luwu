@@ -3182,7 +3182,7 @@ static void implementtraits(lua_State* L, Class* classdef, Class* trait, Class* 
         setnvalue(L->top + count + i, 0);
     }
     L->top += 2 * count;
-    classdef->traitspending = true;
+    classdef->stage = ClassStage::AwaitingTraits;
     luaR_implementtraits(L, classdef, L->top - 2 * count, uint32_t(count));
     L->top -= 2 * count;
 }
@@ -3216,7 +3216,7 @@ static void addblame(lua_State* L, Class* error, uint32_t nestedflags)
     luaR_NativeMember members[LUWU_BLAME__COUNT];
     for (int i = 0; i < LUWU_BLAME__COUNT; i++)
         members[i] = {kBlameNames[i], NULL, nestedflags, NULL};
-    Class* blame = luaR_newbuiltintrait(L, "Blame", members, LUWU_BLAME__COUNT);
+    Trait* blame = luaR_newbuiltintrait(L, "Blame", members, LUWU_BLAME__COUNT);
 
     for (int i = 0; i < LUWU_BLAME__COUNT; i++)
     {
@@ -3241,7 +3241,7 @@ static void addblame(lua_State* L, Class* error, uint32_t nestedflags)
 // Builds `Error.Uncatchable`, a trait that needs `Error`
 static void adduncatchable(lua_State* L, Class* error)
 {
-    Class* trait = luaR_newbuiltintrait(L, "Uncatchable", kUncatchableMembers, int(sizeof(kUncatchableMembers) / sizeof(kUncatchableMembers[0])));
+    Trait* trait = luaR_newbuiltintrait(L, "Uncatchable", kUncatchableMembers, int(sizeof(kUncatchableMembers) / sizeof(kUncatchableMembers[0])));
     L->global->uncatchabletrait = trait;
 
     luaD_checkstack(L, 1);
@@ -3272,9 +3272,9 @@ static const luaR_NativeMember kResultMembers[] = {
 
 // Builds the builtin enum `kind` and makes it the global `name`
 template<size_t N>
-static Class* addenum(lua_State* L, LuwuBuiltinClass kind, const char* name, const luaR_NativeMember (&members)[N])
+static Trait* addenum(lua_State* L, LuwuBuiltinClass kind, const char* name, const luaR_NativeMember (&members)[N])
 {
-    Class* enumdef = luaR_newbuiltintrait(L, name, members, int(N));
+    Trait* enumdef = luaR_newbuiltintrait(L, name, members, int(N));
     enumdef->isenum = true;
     L->global->builtinclasses[kind] = enumdef;
     lua_setglobal(L, name);
