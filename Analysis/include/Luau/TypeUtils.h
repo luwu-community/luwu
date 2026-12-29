@@ -359,8 +359,9 @@ bool isApproximatelyFalsyType(TypeId ty);
  */
 bool isApproximatelyTruthyType(TypeId ty);
 
-// Unwraps any grouping expressions iteratively.
-AstExpr* unwrapGroup(AstExpr* expr);
+// What `type()` gives for a value of `ty`, or nullopt when the type alone can't tell. A table type can't: a vector, an extern
+// type's value, or an object with those members fits it too.
+std::optional<std::string_view> runtimeTypeName(TypeId ty);
 
 // Returns true if ty is optional, ie if it is a supertype of nil
 bool isOptionalType(TypeId ty, NotNull<BuiltinTypes> builtinTypes);
