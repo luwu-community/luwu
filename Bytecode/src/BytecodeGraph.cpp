@@ -186,7 +186,6 @@ std::optional<CompTimeBcFunction> fromFunctionBytecode(std::string bytecode, std
             shape.implementsTraits = (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS) != 0;
             shape.isEnum = (shapeFlags & LBC_CLASSSHAPE_ENUM) != 0;
             shape.isVariant = (shapeFlags & LBC_CLASSSHAPE_VARIANT) != 0;
-            shape.isTagBody = (shapeFlags & LBC_CLASSSHAPE_TAGBODY) != 0;
 
             for (uint32_t j = 0; j < propertyCount; ++j)
             {

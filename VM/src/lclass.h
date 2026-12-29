@@ -195,7 +195,7 @@ LUAI_FUNC bool luaR_isopaque(lua_State* L, const TValue* value);
 // Luwu Enums (rfcs/nested-declarations.md): what messages call a class value: "class", "trait" or "enum"
 inline const char* luaR_kindname(const LuauClass* cls)
 {
-    return cls->traitkind == LUAR_TRAIT_ENUM ? "enum" : cls->istrait ? "trait" : "class";
+    return cls->isenum ? "enum" : cls->istrait ? "trait" : "class";
 }
 
 // Luwu Classes (rfcs/classes): the closure of the Luwu code a VM-internal C function acts for, or NULL
@@ -306,14 +306,14 @@ LUAI_FUNC void luaR_runimplementedhooks(lua_State* L, const TValue* target);
 /**
  * Luwu Traits (rfcs/classes/traits.md): luaR_implementtraits for the class or tag `target` (LBC_NEWCLASSMEMBER_IMPLEMENTS).
  * Luwu Tags (rfcs/tags.md): the traits of a tag go in LuwuTagInfo::traits. Nothing is allocated when that table already has
- * the same traits and field values. `tagvariant` is set for a tag that is a variant of the first trait listed.
+ * the same traits and field values. `tagflags` holds LBC_IMPLEMENTS_TAGVARIANT and LBC_IMPLEMENTS_TAGBODY.
  */
 LUAI_FUNC void luaR_implementlisted(
     lua_State* L,
     const TValue* target,
     StkId listed,
     uint32_t n,
-    bool tagvariant
+    uint32_t tagflags
 );
 
 /**
@@ -337,6 +337,8 @@ LUAI_FUNC bool luaR_readtagmember(lua_State* L, const TValue* sym, TString* name
 // Luwu Tags (rfcs/tags.md): the metamethod `name` that the tag `sym` gets from its traits, or nil
 LUAI_FUNC const TValue* luaR_tagmetamethod(lua_State* L, const TValue* sym, TString* name);
 
+// Luwu Tags (rfcs/tags.md): the `with` body in a tag's `traits` (LuwuTagInfo::traits), or NULL
+LUAI_FUNC LuauClass* luaR_tagbody(const LuaTable* traits);
 // Luwu Tags (rfcs/tags.md): whether `trait` is one of a tag's `traits` (LuwuTagInfo::traits)
 LUAI_FUNC bool luaR_tagtraitentry(const LuaTable* traits, const LuauClass* trait);
 

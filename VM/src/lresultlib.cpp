@@ -3288,7 +3288,7 @@ static void addblame(lua_State* L, LuauClass* error, uint32_t nestedflags)
         addnested(L, blame, kBlameNames[i]);
     }
     // only the variants above can implement it
-    blame->traitkind = LUAR_TRAIT_ENUM;
+    blame->isenum = true;
     addnested(L, error, "Blame");
 }
 
@@ -3329,7 +3329,7 @@ template<size_t N>
 static LuauClass* addenum(lua_State* L, LuwuBuiltinClass kind, const char* name, const luaR_NativeMember (&members)[N])
 {
     LuauClass* enumdef = luaR_newnativetrait(L, name, members, int(N));
-    enumdef->traitkind = LUAR_TRAIT_ENUM;
+    enumdef->isenum = true;
     L->global->builtinclasses[kind] = enumdef;
     lua_setglobal(L, name);
     return enumdef;
@@ -3373,7 +3373,6 @@ static int addtagvariant(
 
     LuauClass* body = luaR_newnativetrait(L, name, methods, count);
     L->global->builtinclasses[kind] = body;
-    body->traitkind = LUAR_TRAIT_TAGBODY;
     // lets it need the enum, as the body of a variant can
     body->isvariant = true;
     body->typeofname = luaS_new(L, typeofname);
@@ -3394,7 +3393,7 @@ static int addtagvariant(
     setnvalue(L->top + 2, 0);
     setnvalue(L->top + 3, 0);
     L->top += 4;
-    luaR_implementlisted(L, &tag, L->top - 4, 2, /* tagvariant= */ true);
+    luaR_implementlisted(L, &tag, L->top - 4, 2, LBC_IMPLEMENTS_TAGVARIANT | LBC_IMPLEMENTS_TAGBODY);
     L->top -= 4;
     luaY_setouterclass(L, id, enumdef);
 

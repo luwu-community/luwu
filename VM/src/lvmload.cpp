@@ -789,10 +789,7 @@ static int loadsafe(
                 lco->istrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
                 lco->traitspending = (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS) != 0;
                 // Luwu Enums (rfcs/nested-declarations.md): read by luaR_collecttraits
-                if (shapeFlags & LBC_CLASSSHAPE_ENUM)
-                    lco->traitkind = LUAR_TRAIT_ENUM;
-                else if (shapeFlags & LBC_CLASSSHAPE_TAGBODY)
-                    lco->traitkind = LUAR_TRAIT_TAGBODY;
+                lco->isenum = (shapeFlags & LBC_CLASSSHAPE_ENUM) != 0;
                 lco->isvariant = (shapeFlags & LBC_CLASSSHAPE_VARIANT) != 0;
 
                 // A reserved `__init` goes before the members only the class value can read (Placement::isValueOnly),

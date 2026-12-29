@@ -1179,7 +1179,7 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
     // Luwu Traits (rfcs/classes/traits.md): the class's `implements` list
     if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
     {
-        VM_PROTECT(luaR_implementlisted(L, ra, rc, LBC_IMPLEMENTS_COUNT(aux), (aux & LBC_IMPLEMENTS_TAGVARIANT) != 0));
+        VM_PROTECT(luaR_implementlisted(L, ra, rc, LBC_IMPLEMENTS_COUNT(aux), aux));
         return pc;
     }
 

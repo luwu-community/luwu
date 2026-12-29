@@ -726,16 +726,6 @@ typedef struct LuaTable
 // every error still comes from the C method.
 typedef int (*luaR_FastMethod)(lua_State* L, struct LuauObject* self, StkId res, StkId args, int nargs);
 
-// Luwu Traits (rfcs/classes/traits.md): LuauClass::traitkind
-enum LuauTraitKind
-{
-    LUAR_TRAIT_PLAIN,
-    // Luwu Enums (rfcs/nested-declarations.md): an enum (LBC_CLASSSHAPE_ENUM). Only its variants can implement or need it.
-    LUAR_TRAIT_ENUM,
-    // Luwu Tags (rfcs/tags.md): a tag's `with` body (LBC_CLASSSHAPE_TAGBODY). Its code may use what's private to the tag.
-    LUAR_TRAIT_TAGBODY,
-};
-
 typedef struct LuauClass
 {
     CommonHeader;
@@ -860,8 +850,8 @@ typedef struct LuauClass
     // Luwu Traits (rfcs/classes/traits.md): this class value is a trait. A trait is never constructed, and only its
     // functions can be read through it (the VM sets LBC_CLASSMEMBER_UNREADABLE on the others): implementing classes get copies.
     bool istrait;
-    // which kind of trait it is, a LuauTraitKind
-    uint8_t traitkind;
+    // Luwu Enums (rfcs/nested-declarations.md): the trait is an enum. Only its variants can implement or need it.
+    bool isenum;
     // Luwu Enums (rfcs/nested-declarations.md): the class or trait is a variant of the first entry of its `implements` or
     // `needs` list (LBC_CLASSSHAPE_VARIANT). luaR_collecttraits lets it implement or need that trait when it's an enum
     bool isvariant;

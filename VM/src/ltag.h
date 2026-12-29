@@ -25,6 +25,7 @@ struct LuwuTagInfo
     // - -1 and down: the traits with an `__implemented` hook, needed traits first
     // - a trait: `true`, or a table from the member offsets (plus 1) of its fields on the class value to the values the
     //   fields had when the tag implemented the trait
+    // - the boolean true: the `with` body, an anonymous trait that several tags can share (luaR_tagbody)
     struct LuaTable* traits;
     int nextfree;             // once freed, the next freed id, or -1
     bool pinned;              // declared by the embedder or a builtin library, so the GC never frees it

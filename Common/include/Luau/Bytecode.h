@@ -919,9 +919,11 @@ enum LuauClassExpectTarget
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a class's `implements` list
 #define LBC_NEWCLASSMEMBER_IMPLEMENTS 1
 // The AUX of that instruction has the number of listed traits. LBC_IMPLEMENTS_TAGVARIANT is set for a tag that is a variant
-// of the first one. A class has LBC_CLASSSHAPE_VARIANT for the same fact.
+// of the first one. A class has LBC_CLASSSHAPE_VARIANT for the same fact. LBC_IMPLEMENTS_TAGBODY says that the last trait
+// listed is the `with` body of the tag.
 #define LBC_IMPLEMENTS_COUNT(aux) ((aux) & 0xff)
 #define LBC_IMPLEMENTS_TAGVARIANT (1u << 8)
+#define LBC_IMPLEMENTS_TAGBODY (1u << 9)
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a class's compiled copy of a trait's function
 #define LBC_NEWCLASSMEMBER_TRAITCOPY 2
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a class's qualified implementation of a trait's
@@ -1012,8 +1014,6 @@ enum LuauClassExpectTarget
 #define LBC_CLASSSHAPE_EXPECTTARGETS (1 << 2)
 #define LBC_CLASSSHAPE_ENUM (1 << 3)
 #define LBC_CLASSSHAPE_VARIANT (1 << 5)
-// Luwu Tags (rfcs/tags.md): the trait is the `with` body of a tag, whose code may use what's private to the tag
-#define LBC_CLASSSHAPE_TAGBODY (1 << 10)
 
 // Luwu Tags (rfcs/tags.md): flags of LBC_CONSTANT_TAG. Only the tag's `with` body may read its field, or make its values.
 #define LBC_TAG_PRIVATEFIELD (1 << 0)

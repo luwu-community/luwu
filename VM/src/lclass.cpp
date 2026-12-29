@@ -104,7 +104,7 @@ LuauClass* luaR_newclass(
     classdef->memberdefaults = NULL;
     classdef->istrait = false;
     classdef->istagresolver = false;
-    classdef->traitkind = LUAR_TRAIT_PLAIN;
+    classdef->isenum = false;
     classdef->isvariant = false;
     classdef->expecttargets = NULL;
     classdef->fromtraits = NULL;
@@ -635,7 +635,7 @@ bool luaR_ownstag(const LuaTable* traits, const Closure* cl)
         return true;
 
     const LuauClass* owner = cl->l.p->ownerclass;
-    return owner && owner->traitkind == LUAR_TRAIT_TAGBODY && traits && luaR_tagtraitentry(traits, owner);
+    return owner && traits && owner == luaR_tagbody(traits);
 }
 
 // Luwu Tags (rfcs/tags.md): whether a tag's member `name` is private to its traits and the running code isn't theirs
@@ -2258,7 +2258,7 @@ static bool luaR_implementsentryname(lua_State* L, uint32_t i, char* buf, size_t
 // `needs` list, may be implemented or needed by it. Only an enum's variants may, through their first entry.
 static void luaR_checkenumentry(lua_State* L, const LuauClass* user, const LuauClass* entry, int index)
 {
-    bool allowed = entry->traitkind != LUAR_TRAIT_ENUM || (user->isvariant && index == 0);
+    bool allowed = !entry->isenum || (user->isvariant && index == 0);
     if (allowed)
         return;
 
@@ -4648,6 +4648,14 @@ static LuauClass* luaR_tagtraitat(const LuaTable* traits, int index)
     return classvalue(&traits->array[index - 1]);
 }
 
+LuauClass* luaR_tagbody(const LuaTable* traits)
+{
+    TValue key;
+    setbvalue(&key, 1);
+    const TValue* body = luaH_get(const_cast<LuaTable*>(traits), &key);
+    return ttisclass(body) ? classvalue(body) : NULL;
+}
+
 // What a trait gives a tag for a name
 struct TagMember
 {
@@ -4682,22 +4690,18 @@ static TagMember luaR_tagmemberof(const LuauClass* trait, TString* name, bool is
 // The provider of the members of one side of a tag (luaR_tagmemberof). See luaR_tagmember.
 static int luaR_tagmemberon(const LuaTable* traits, TString* name, bool isstatic, LuauClass** provider)
 {
-    LuauClass* trait;
-
     // What a `with` body defines replaces what the tag's other traits define: the body needs every one of those traits
-    for (int i = 1; (trait = luaR_tagtraitat(traits, i)) != NULL; i++)
+    if (LuauClass* body = luaR_tagbody(traits))
     {
-        if (trait->traitkind != LUAR_TRAIT_TAGBODY)
-            continue;
-
-        TagMember member = luaR_tagmemberof(trait, name, isstatic);
+        TagMember member = luaR_tagmemberof(body, name, isstatic);
         if (member.offset >= 0 && !member.expected)
         {
-            *provider = trait;
+            *provider = body;
             return member.offset;
         }
     }
 
+    LuauClass* trait;
     TagMember found = {-1, false};
     for (int i = 1; (trait = luaR_tagtraitat(traits, i)) != NULL; i++)
     {
@@ -4728,18 +4732,12 @@ int luaR_tagmember(const LuaTable* traits, TString* name, bool classvalue, LuauC
 
 const TValue* luaR_tagwrap(lua_State* L, const LuaTable* traits)
 {
-    LuauClass* trait;
-    for (int i = 1; (trait = luaR_tagtraitat(traits, i)) != NULL; i++)
-    {
-        if (trait->traitkind != LUAR_TRAIT_TAGBODY)
-            continue;
+    const LuauClass* body = luaR_tagbody(traits);
+    if (!body)
+        return NULL;
 
-        int off = luaR_instanceoffset(trait, luaS_newliteral(L, "__wrap"), PlacementWord::Tags);
-        if (off >= 0)
-            return luaR_traitownfunction(trait, uint32_t(off));
-    }
-
-    return NULL;
+    int off = luaR_instanceoffset(body, luaS_newliteral(L, "__wrap"), PlacementWord::Tags);
+    return off >= 0 ? luaR_traitownfunction(body, uint32_t(off)) : NULL;
 }
 
 bool luaR_readtagmember(lua_State* L, const TValue* sym, TString* name, const Closure* accessor, StkId val)
@@ -4871,14 +4869,14 @@ static void luaR_maketagresolver(LuauClass* classdef)
 }
 
 // Luwu Tags (rfcs/tags.md): gives the tag `id` the `n` traits at `listed` (the layout is luaR_implementtraits's).
-// Implementing them on a class that's dropped afterwards finds every trait they need and raises for whatever a class's
-// `implements` list would.
+// `flags` holds LBC_IMPLEMENTS_TAGVARIANT and LBC_IMPLEMENTS_TAGBODY. Implementing the traits on a class that's dropped
+// afterwards finds every trait they need and raises for whatever a class's `implements` list would.
 static void luaR_implementtagtraits(
     lua_State* L,
     int id,
     StkId listed,
     uint32_t n,
-    bool isvariant
+    uint32_t flags
 )
 {
     if (luaR_hastagtraits(luaY_info(L->global, id)->traits, listed, n))
@@ -4896,7 +4894,7 @@ static void luaR_implementtagtraits(
     };
     LuauClass* resolver = luaR_newnativewith(L, getstr(info->name), &field, info->field ? 1 : 0, /* istrait= */ false, /* functions= */ NULL);
     luaR_maketagresolver(resolver);
-    resolver->isvariant = isvariant;
+    resolver->isvariant = (flags & LBC_IMPLEMENTS_TAGVARIANT) != 0;
     resolver->traitspending = true;
     luaR_implementtraits(L, resolver, restorestack(L, listedslot), n);
 
@@ -4905,7 +4903,7 @@ static void luaR_implementtagtraits(
         luaR_resolvetraitcopies(L, resolver->traits[i]);
 
     luaD_checkstack(L, 1);
-    LuaTable* traits = luaH_new(L, int(resolver->numtraits), int(resolver->numtraits + resolver->numpendinghooks) + 1);
+    LuaTable* traits = luaH_new(L, int(resolver->numtraits), int(resolver->numtraits + resolver->numpendinghooks) + 2);
     sethvalue(L, L->top, traits);
     L->top++;
 
@@ -4914,6 +4912,13 @@ static void luaR_implementtagtraits(
         luaR_addtagtrait(L, traits, resolver->traits[i], int(i) + 1);
     for (uint32_t i = 0; i < resolver->numpendinghooks; i++)
         setclassvalue(L, luaH_setnum(L, traits, -int(i) - 1), resolver->pendinghooks[i]);
+
+    if (flags & LBC_IMPLEMENTS_TAGBODY)
+    {
+        TValue key;
+        setbvalue(&key, 1);
+        setobj2t(L, luaH_set(L, traits, &key), restorestack(L, listedslot) + (n - 1));
+    }
 
     luaY_settraits(L, id, traits);
     L->top = restorestack(L, oldtop);
@@ -4925,11 +4930,11 @@ void luaR_implementlisted(
     const TValue* target,
     StkId listed,
     uint32_t n,
-    bool tagvariant
+    uint32_t tagflags
 )
 {
     if (ttistag(target))
-        luaR_implementtagtraits(L, tagid(target), listed, n, tagvariant);
+        luaR_implementtagtraits(L, tagid(target), listed, n, tagflags);
     else
         luaR_implementtraits(L, classvalue(target), listed, n);
 }

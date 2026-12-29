@@ -6625,7 +6625,9 @@ struct Compiler
             bytecode.emitAD(LOP_LOADN, uint8_t(traitRegs + count + i), int16_t(decl->implements.data[i].args.size));
 
         bytecode.emitABC(LOP_NEWCLASSMEMBER, target, LBC_NEWCLASSMEMBER_IMPLEMENTS, traitRegs);
-        bytecode.emitAux(uint32_t(count) | (decl->isTag() && decl->variantOf ? LBC_IMPLEMENTS_TAGVARIANT : 0));
+        uint32_t variant = decl->isTag() && decl->variantOf ? LBC_IMPLEMENTS_TAGVARIANT : 0;
+        uint32_t body = decl->implements.data[count - 1].isTagBody ? LBC_IMPLEMENTS_TAGBODY : 0;
+        bytecode.emitAux(uint32_t(count) | variant | body);
     }
 
     // Luwu Traits (rfcs/classes/traits.md): runs the `__implemented` hooks of the traits emitImplements gave `target`
@@ -6705,7 +6707,6 @@ struct Compiler
         // Luwu Enums (rfcs/nested-declarations.md): the parser put a variant's trait first in its list
         shape.isEnum = decl->isEnum;
         shape.isVariant = decl->variantOf != nullptr;
-        shape.isTagBody = decl->tagStatement.isBody;
 
         // non-null when this class's field defaults are all compile-time constants (see below)
         const std::vector<AstExpr*>* podConstDefaults = classPodConstDefaults.find(decl);

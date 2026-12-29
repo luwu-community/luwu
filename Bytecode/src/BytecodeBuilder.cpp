@@ -1302,8 +1302,6 @@ void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) con
         shapeFlags |= LBC_CLASSSHAPE_VARIANT;
     if (!cs.expectTargets.empty())
         shapeFlags |= LBC_CLASSSHAPE_EXPECTTARGETS;
-    if (cs.isTagBody)
-        shapeFlags |= LBC_CLASSSHAPE_TAGBODY;
     writeVarInt(ss, shapeFlags);
     // Each member's name and flags byte are written together (properties first, then methods,
     // matching offset order) so the reader can fill in offsetToMember/memberFlags in one pass.
@@ -3084,7 +3082,16 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
         if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
         {
             const char* variant = (*code & LBC_IMPLEMENTS_TAGVARIANT) ? " VARIANT" : "";
-            formatAppend(result, "NEWCLASSMEMBER R%d IMPLEMENTS R%d %d%s\n", LUAU_INSN_A(insn), LUAU_INSN_C(insn), int(LBC_IMPLEMENTS_COUNT(*code)), variant);
+            const char* body = (*code & LBC_IMPLEMENTS_TAGBODY) ? " BODY" : "";
+            formatAppend(
+                result,
+                "NEWCLASSMEMBER R%d IMPLEMENTS R%d %d%s%s\n",
+                LUAU_INSN_A(insn),
+                LUAU_INSN_C(insn),
+                int(LBC_IMPLEMENTS_COUNT(*code)),
+                variant,
+                body
+            );
         }
         else if (LBC_NEWCLASSMEMBER_ISTRAITCOPY(LUAU_INSN_B(insn)) || LBC_NEWCLASSMEMBER_ISQUALIFIED(LUAU_INSN_B(insn)))
         {

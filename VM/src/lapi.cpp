@@ -2647,7 +2647,7 @@ void lua_implementtraits(lua_State* L, int idx, int n)
         api_incr_top(L);
     }
 
-    luaR_implementlisted(L, &target, L->top - 2 * n, uint32_t(n), /* tagvariant= */ false);
+    luaR_implementlisted(L, &target, L->top - 2 * n, uint32_t(n), /* tagflags= */ 0);
 
     // Construction runs a trait's computed fields from bytecode (LOP_INITTRAITS), which a native class has none of
     if (classdef && classdef->numtraitinits > 0)
