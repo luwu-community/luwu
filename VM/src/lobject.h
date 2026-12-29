@@ -665,7 +665,7 @@ typedef struct LuauClass
     // Mapping from member name to offset.
     LuaTable* memberstooffset;
 
-    // Luwu Traits (rfcs/classes/traits.md): the members objects don't read (luaR_isclassonly, `inherit(traits)`) that share their
+    // Luwu Traits (rfcs/classes/traits.md): the members objects don't read (Placement::isValueOnly, `inherit(traits)`) that share their
     // name with a member only objects read (luaR_isobjectsonlyat), by name. `memberstooffset` maps such a name to the
     // objects' member, and reads through the class value look here (luaR_classvalueoffset). NULL when there are none.
     LuaTable* staticshadows;
@@ -707,8 +707,8 @@ typedef struct LuauClass
     uint32_t numberofallmembers;
 
     // Luwu Traits (rfcs/classes/traits.md): the members an object of this class can read, from offset 0 up to this one.
-    // The static slots past it hold the members only the class value can read (luaR_isclassonly), so an object's
-    // slot check against this count leaves them out at no extra cost.
+    // The static slots past it hold the members only the class value can read (Placement::isValueOnly). An object's slot
+    // check against this count leaves them out at no extra cost.
     uint32_t numberofobjectmembers;
 
     // Set when this class defines a user `__init` method. When true, the
@@ -774,12 +774,11 @@ typedef struct LuauClass
     // Luwu Traits (rfcs/classes/traits.md): this class value is a trait. A trait is never constructed, and only its
     // functions can be read through it (the VM sets LBC_CLASSMEMBER_UNREADABLE on the others): implementing classes get copies.
     bool istrait;
-    // Luwu Enums (rfcs/nested-declarations.md): the trait is an enum (LBC_CLASSSHAPE_ENUM). Only messages read it.
+    // Luwu Enums (rfcs/nested-declarations.md): the trait is an enum (LBC_CLASSSHAPE_ENUM). Only its variants can
+    // implement or need it.
     bool isenum;
-    // Luwu Enums (rfcs/nested-declarations.md): only the trait's variants can implement or need it (LBC_CLASSSHAPE_SEALED)
-    bool issealed;
     // Luwu Enums (rfcs/nested-declarations.md): the class or trait is a variant of the first entry of its `implements` or
-    // `needs` list (LBC_CLASSSHAPE_VARIANT), which luaR_collecttraits lets it implement or need while that one is sealed
+    // `needs` list (LBC_CLASSSHAPE_VARIANT). luaR_collecttraits lets it implement or need that trait when it's an enum
     bool isvariant;
 
     // Luwu Traits (rfcs/classes/traits.md): who may provide each of a trait's expected members, a LuauClassExpectTarget

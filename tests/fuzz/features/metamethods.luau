@@ -89,9 +89,9 @@ class FzmK
 end
 
 trait FzmT
-    own function __add(trait, o) return (fzm_n(o) + 40) % 9973 end
-    own function __radd(trait, o) return (fzm_n(o) + 40) % 9973 end
-    own function __len(trait) return 2 end
+    own function __add(Self, o) return (fzm_n(o) + 40) % 9973 end
+    own function __radd(Self, o) return (fzm_n(o) + 40) % 9973 end
+    own function __len(Self) return 2 end
 end
 ]====]
 

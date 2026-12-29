@@ -112,7 +112,7 @@ expectfail("not a class", "options.classes holds a number where a class or trait
 
 -- a container of u8 integers is the string of its bytes, and one of other sized integers names its mode once and holds
 -- plain numbers. JSON names the mode for u8 too.
-if integer then
+if integer and integer.u8 then
     local bytes = Vec.from("hé\0\255")
     local text = Luwon.encode(bytes)
     assert(string.sub(text, 1, 30) == 'return collections.Vec.from("h', text)

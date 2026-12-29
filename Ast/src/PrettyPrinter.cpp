@@ -1720,9 +1720,8 @@ struct Printer
                     overloaded{
                         [&](const AstClassProperty& prop)
                         {
-                            visualizeExpectModifiers(prop.expectLocation, prop.expectTarget, prop.expectTargetLocation);
-                            ClassMemberModifierLocations after{prop.scopedLocation, prop.placement, prop.placementLocation, prop.inheritPattern, prop.finalLocation};
-                            visualizeQualifiersAndAttributes(prop.attributes, prop.qualifierLocation, prop.visibility, prop.constLocation, &after);
+                            visualizeExpectModifiers(prop);
+                            visualizeQualifiersAndAttributes(prop.attributes, prop.qualifierLocation, prop.visibility, prop.constLocation, &prop);
                             // Luwu Traits (rfcs/classes/traits.md): `Animal.species = value`
                             if (prop.qualifiedTrait)
                             {
@@ -1770,7 +1769,7 @@ struct Printer
                             if (!method.qualifierLocation || attributesPrecedeQualifier)
                                 visualizeMethodAttributes();
 
-                            visualizeExpectModifiers(method.expectLocation, method.expectTarget, method.expectTargetLocation);
+                            visualizeExpectModifiers(method);
 
                             if (method.qualifierLocation)
                             {
@@ -1780,7 +1779,7 @@ struct Printer
                                     visualizeMethodAttributes();
                             }
 
-                            visualizePlacementAndFinal({method.scopedLocation, method.placement, method.placementLocation, method.inheritPattern, method.finalLocation});
+                            visualizePlacementAndFinal(method);
                             writer.advance(method.keywordLocation.begin);
                             writer.keyword("function");
                             // Luwu Traits (rfcs/classes/traits.md): `function Json.name`
@@ -1810,7 +1809,7 @@ struct Printer
                     writer.advance(nested.variantLocation ? nested.variantLocation->begin : nested.associatedLocation->begin);
                     writer.keyword(nested.variantLocation ? "variant" : "associated");
                 }
-                visualizePlacementAndFinal({std::nullopt, nested.placement, nested.placementLocation, nested.inheritPattern, std::nullopt});
+                visualizePlacementAndFinal(nested);
                 if (nested.constLocation)
                 {
                     writer.advance(nested.constLocation->begin);
@@ -1878,16 +1877,6 @@ struct Printer
         }
     }
 
-    // Luwu Traits (rfcs/classes/traits.md): the modifiers a member has between its access specifier and `const`
-    struct ClassMemberModifierLocations
-    {
-        std::optional<Location> scopedLocation;
-        AstClassMemberPlacement placement;
-        std::optional<Location> placementLocation;
-        const AstClassInheritPattern* inheritPattern;
-        std::optional<Location> finalLocation;
-    };
-
     // Luwu Classes (rfcs/classes): the access specifier and `const` modifier of a class member, a
     // primary constructor parameter or the primary constructor itself, each written only if the source had it.
     void visualizeClassQualifiers(
@@ -1917,7 +1906,7 @@ struct Printer
         const std::optional<Location>& qualifierLocation,
         AstClassMemberVisibility visibility,
         const std::optional<Location>& constLocation,
-        const ClassMemberModifierLocations* modifiers = nullptr
+        const AstClassMemberModifiers* modifiers = nullptr
     )
     {
         size_t next = 0;
@@ -1955,28 +1944,26 @@ struct Printer
     }
 
     // Luwu Traits (rfcs/classes/traits.md): `expect` and `class to implement` or `trait to implement`
-    void visualizeExpectModifiers(
-        const std::optional<Location>& expectLocation,
-        AstClassExpectTarget target,
-        const std::optional<Location>& targetLocation
-    )
+    void visualizeExpectModifiers(const AstClassMemberModifiers& modifiers)
     {
-        if (expectLocation)
+        if (modifiers.expectLocation)
         {
-            writer.advance(expectLocation->begin);
+            writer.advance(modifiers.expectLocation->begin);
             writer.keyword("expect");
         }
 
-        if (targetLocation)
+        if (modifiers.expectTargetLocation)
         {
-            writer.advance(targetLocation->begin);
-            writer.keyword(target == AstClassExpectTarget::Trait ? "trait" : "class");
+            writer.advance(modifiers.expectTargetLocation->begin);
+            writer.keyword(modifiers.expectTarget == AstClassExpectTarget::Trait ? "trait" : "class");
             writer.keyword("to");
             writer.keyword("implement");
         }
     }
 
-    void visualizePlacementAndFinal(const ClassMemberModifierLocations& modifiers)
+    // Luwu Traits (rfcs/classes/traits.md): the modifiers a member has between its access specifier and `const`.
+    // This prints the words where they're written, which Placement's toString doesn't know
+    void visualizePlacementAndFinal(const AstClassMemberModifiers& modifiers)
     {
         if (modifiers.scopedLocation)
         {
@@ -2014,7 +2001,7 @@ struct Printer
         else if (modifiers.placementLocation)
         {
             writer.advance(modifiers.placementLocation->begin);
-            writer.keyword(toString(modifiers.placement));
+            writer.keyword(toString(modifiers.placementKeyword));
         }
 
         if (modifiers.finalLocation)
