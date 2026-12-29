@@ -11697,6 +11697,10 @@ struct Compiler
             {
                 skipped.insert(stat->name);
             }
+            else if (AstStatClass* stat = body->body.data[i]->as<AstStatClass>(); stat && stat->tagStatement.isLocal)
+            {
+                skipped.insert(stat->name);
+            }
         }
 
         std::vector<DirectLocalUse> uses;

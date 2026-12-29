@@ -16440,6 +16440,40 @@ TEST_CASE("ComparingWithAnotherCallsTagIsACompileError")
     }
 }
 
+// Luwu Tags (rfcs/tags.md): a `continue` that jumps over a tag leaves its local without a value, as it does for `local`
+TEST_CASE("LoopContinueUntilCantReadASkippedTag")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
+
+    auto errorOf = [](const char* source, int level) -> std::string
+    {
+        try
+        {
+            Luau::BytecodeBuilder bcb;
+            Luau::CompileOptions options;
+            options.optimizationLevel = level;
+            Luau::compileOrThrow(bcb, source, options);
+        }
+        catch (Luau::CompileError& e)
+        {
+            return e.what();
+        }
+        return "";
+    };
+
+    const std::string message =
+        "Local Stop used in the repeat..until condition is undefined because continue statement on line 2 jumps over it";
+    for (int level = 0; level <= 2; ++level)
+    {
+        CHECK_EQ(errorOf("repeat\nif skip() then continue end\ntag Stop\nuntil check(Stop)", level), message);
+        CHECK_EQ(errorOf("repeat\nif skip() then continue end\ntag Go, Stop\nuntil check(Stop)", level), message);
+        CHECK_EQ(errorOf("repeat\nif skip() then continue end\ntag Stop(value: number)\nuntil check(Stop(1))", level), message);
+        CHECK_EQ(errorOf("repeat\nif skip() then continue end\ntag Stop\nuntil check(function() return Stop end)", level), message);
+        CHECK_EQ(errorOf("repeat\ntag Stop\nif skip() then continue end\nuntil check(Stop)", level), "");
+        CHECK_EQ(errorOf("repeat\nif skip() then continue end\ntag Stop\nuntil check()", level), "");
+    }
+}
+
 TEST_CASE("CompileBudgetCountsEveryNodeTheFactsWalkReaches")
 {
     // a single statement, so only the facts walk's nodes can spend 2000 units
