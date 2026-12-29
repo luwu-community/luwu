@@ -225,8 +225,8 @@ static l_noret nopositions(lua_State* L, const TValue* t, int position)
 
 void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
 {
-    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class or trait value's
-    // positions are read with the checks its members have
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): reading a position of a
+    // class or trait value runs the same access checks as reading that member by name
     if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisclass(t)))
     {
         Class* lco = classvalue(t);
@@ -239,7 +239,7 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
         TValue key;
         setsvalue(L, &key, lco->members[offset].name);
 
-        // a trait may have another member with the name, so a read of its position looks the name up
+        // a trait can have two members with one name, and the lookup by name chooses between them
         if (lco->istrait)
         {
             luaV_gettable(L, t, &key, val);
