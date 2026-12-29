@@ -6215,6 +6215,13 @@ struct Compiler
             classTraits[decl] = std::move(known);
         }
 
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): the variants of an enum come before it in `root`. The enum is
+        // one of the traits of each variant.
+        for (AstStat* stat : root->body)
+            if (AstStatClass* decl = stat->as<AstStatClass>())
+                if (ClassTraits* known = classTraits.find(decl))
+                    known->traits = sameFileTraits(decl, known->complete);
+
         ordered.insert(ordered.end(), functionsToCompile.begin() + next, functionsToCompile.end());
         functionsToCompile = std::move(ordered);
     }
