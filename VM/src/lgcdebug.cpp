@@ -142,6 +142,9 @@ static void validateproto(global_State* g, Proto* f)
 
     if (f->ownerclass)
         validateobjref(g, obj2gco(f), obj2gco(f->ownerclass));
+
+    if (f->trait)
+        validateobjref(g, obj2gco(f), obj2gco(f->trait));
 }
 
 // Luwu Classes (rfcs/classes): a class whose construction failed with LUA_ERRMEM (luaR_newclass) stays
@@ -618,6 +621,12 @@ static void dumpproto(FILE* f, Proto* p)
         dumpref(f, obj2gco(p->ownerclass));
     }
 
+    if (p->trait)
+    {
+        fprintf(f, ",\"trait\":");
+        dumpref(f, obj2gco(p->trait));
+    }
+
     fprintf(f, "}");
 }
 
@@ -1043,6 +1052,9 @@ static void enumproto(EnumContext* ctx, Proto* p)
 
     if (p->ownerclass)
         enumedge(ctx, obj2gco(p), obj2gco(p->ownerclass), "ownerclass");
+
+    if (p->trait)
+        enumedge(ctx, obj2gco(p), obj2gco(p->trait), "trait");
 }
 
 static void enumupval(EnumContext* ctx, UpVal* uv)
