@@ -72,7 +72,7 @@ l_noret luaL_errorL(lua_State* L, const char* fmt, ...)
     va_start(argp, fmt);
     // Luwu structured runtime errors: recorded as an `Error.Runtime`, which `pcall` gets as luaL_where's position and
     // the message
-    luaG_runerrorcallerv(L, LUWU_RUNTIME_LIBRARY, fmt, argp);
+    luaG_runerrorcallerv(L, fmt, argp);
 }
 
 // }======================================================

@@ -61,9 +61,9 @@ LUAI_FUNC l_noret luaG_privateconstructorerror(lua_State* L, const LuauClass* cl
 LUAI_FUNC l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName);
 LUAI_FUNC l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName, bool selfCall);
 
-// Luwu structured runtime errors: raises an `Error.Runtime` of `kind` from a C function, positioned like luaL_error
+// Luwu structured runtime errors: raises an `Error.Runtime` from a C function, positioned like luaL_error
 // (luaL_where(L, 1)). `fmt` takes lua_pushvfstring's specifiers.
-LUAI_FUNC l_noret luaG_runerrorcallerv(lua_State* L, LuwuRuntimeKind kind, const char* fmt, va_list args);
+LUAI_FUNC l_noret luaG_runerrorcallerv(lua_State* L, const char* fmt, va_list args);
 // Luwu structured runtime errors: raises error variant `variant` with `subkind` (LuwuErrorRecord), at the position `at`
 // picks. `context` points to the fields of its context, or is NULL when it has none. The `count` values at `own` are
 // the ones the variant holds besides them.

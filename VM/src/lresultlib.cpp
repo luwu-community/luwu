@@ -981,16 +981,6 @@ static void setnonemetatable(lua_State* L)
 // variant's message for an error that Luau raises too (luaG_raiseluauerror). `__tostring` gives that message without the
 // position.
 
-// The `kind` of an `Error.Runtime`, by LuwuRuntimeKind
-static const char* const kRuntimeKindNames[] = {
-    "other",
-    "type",
-    "member",
-    "library",
-};
-
-static_assert(sizeof(kRuntimeKindNames) / sizeof(kRuntimeKindNames[0]) == LUWU_RUNTIME__COUNT, "a name for every runtime kind");
-
 // The `kind` of an `Error.NotIndexable` or an `Error.NotCallable`, by LuwuNameKind; LUWU_NAME_NONE has none
 static const char* const kNameKindNames[] = {
     NULL,
@@ -2360,8 +2350,8 @@ void luaR_fillerrorsubkind(lua_State* L, LuwuErrorRecord& record)
     switch (record.variant)
     {
     case LUWU_BUILTIN_ERR_RUNTIME:
-        LUAU_ASSERT(record.subkind < LUWU_RUNTIME__COUNT);
-        setsvalue(L, &own[0], luaS_new(L, kRuntimeKindNames[record.subkind]));
+        // luaL_error raises every Runtime
+        setsvalue(L, &own[0], luaS_newliteral(L, "library"));
         break;
     case LUWU_BUILTIN_ERR_NOTINDEXABLE:
     case LUWU_BUILTIN_ERR_NOTCALLABLE:

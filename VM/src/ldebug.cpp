@@ -566,15 +566,14 @@ static void adderrorcontext(lua_State* L, LuwuErrorRecord& record, const TValue*
         adderrorfield(L, record, context ? &context[i] : i == LUWU_CONTEXT_VALUE ? &novalue : luaO_nilobject);
 }
 
-// Raises an `Error.Runtime` of `kind` with `message` at the code running in `ci`
-static l_noret raiseruntime(lua_State* L, CallInfo* ci, LuwuRuntimeKind kind, TString* message)
+// Raises an `Error.Runtime` with `message` at the code running in `ci`
+static l_noret raiseruntime(lua_State* L, CallInfo* ci, TString* message)
 {
     LuwuErrorRecord& record = beginerrorrecord(L, LUWU_BUILTIN_ERR_RUNTIME, ci);
-    record.subkind = uint8_t(kind);
     record.stringified = true;
 
     adderrorcontext(L, record, NULL);
-    // the `kind` position is written from `subkind` at the catch
+    // the `kind` position is written at the catch (luaR_fillerrorsubkind)
     adderrorfield(L, record, luaO_nilobject);
     TValue text;
     setsvalue(L, &text, message);
@@ -604,14 +603,14 @@ static CallInfo* errorframe(lua_State* L, LuwuErrorAt at)
     return NULL;
 }
 
-l_noret luaG_runerrorcallerv(lua_State* L, LuwuRuntimeKind kind, const char* fmt, va_list args)
+l_noret luaG_runerrorcallerv(lua_State* L, const char* fmt, va_list args)
 {
     lua_rawcheckstack(L, 1);
     luaO_pushvfstring(L, fmt, args);
     TString* message = tsvalue(L->top - 1);
     L->top--;
 
-    raiseruntime(L, errorframe(L, LUWU_ERRORAT_CALLER), kind, message);
+    raiseruntime(L, errorframe(L, LUWU_ERRORAT_CALLER), message);
 }
 
 static l_noret raiseerror(

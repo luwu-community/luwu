@@ -690,11 +690,11 @@ declare trait Error
         }?)
     end
 
-    variant class Runtime(public const kind: "other" | "type" | "member" | "library", public const message: string)
+    variant class Runtime(public const kind: "library", public const message: string)
         public const context: Error.Context<unknown>?
         public blame: Error.Blame
         public function __tostring(self): string
-        public static function with<U>(context: Error.Context<U>, kind: "other" | "type" | "member" | "library", message: string): Error.Runtime
+        public static function with<U>(context: Error.Context<U>, kind: "library", message: string): Error.Runtime
     end
 
     variant class NotIndexable(public const name: string?, public const kind: ("local" | "global" | "field" | "upvalue" | "method" | "result")?, public const indexed: unknown, public const index: unknown)

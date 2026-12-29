@@ -321,18 +321,6 @@ static_assert(int(LUWU_BLAME__COUNT) == int(LUA_BLAME_COUNT), "lua_ErrorBlame ha
 #define LUWU_BUILTIN_ERR_FIRST LUWU_BUILTIN_ERR_RUNTIME
 #define LUWU_BUILTIN_ERR_LAST LUWU_BUILTIN_ERR_CONTRACTBROKEN
 
-// Luwu structured runtime errors: the `kind` of an `Error.Runtime`, the errors that have no variant of their own yet.
-// Their names are kRuntimeKindNames in lresultlib.cpp.
-enum LuwuRuntimeKind
-{
-    LUWU_RUNTIME_OTHER,
-    LUWU_RUNTIME_TYPE,
-    LUWU_RUNTIME_MEMBER,
-    LUWU_RUNTIME_LIBRARY,
-
-    LUWU_RUNTIME__COUNT
-};
-
 // Luwu structured runtime errors: how the value a NotIndexable or NotCallable error is about was reached, read from the
 // bytecode that loaded it. Their names are kNameKindNames in lresultlib.cpp.
 enum LuwuNameKind
@@ -388,7 +376,7 @@ struct LuwuErrorRecord
     bool active;
     // the variant, a LUWU_BUILTIN_ERR_* class
     uint8_t variant;
-    // what the variant's positions don't say (see luaR_fillerrorsubkind): a Runtime's LuwuRuntimeKind, the LuwuNameKind
+    // what the variant's positions don't say (see luaR_fillerrorsubkind): the LuwuNameKind
     // of a NotIndexable or a NotCallable, an InvalidOperation's TMS, and which message a few others give
     uint8_t subkind;
     // whether `pcall` and the other protected calls get the message instead of the variant: Luau code expects a string from
