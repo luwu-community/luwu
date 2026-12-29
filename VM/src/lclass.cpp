@@ -2490,6 +2490,13 @@ static bool luaR_isobjectsmetamethodat(const LuauClass* c, uint32_t off)
     return metamethod && !luaR_isvaluemetamethodat(c, off) && luaR_placement(c->memberflags[off]).isPlacedOn(PlacementWord::Objects);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): whether the member at `off` is a metamethod of objects, next to one of the same name
+// that a trait gives the class value. `addedstatics` has the names of the static members the traits add.
+static bool luaR_isbesidevaluemetamethod(const LuauClass* c, uint32_t off, LuaTable* addedstatics)
+{
+    return luaR_isobjectsmetamethodat(c, off) && !ttisnil(luaH_getstr(addedstatics, c->offsettomember[off]));
+}
+
 // Luwu Traits (rfcs/classes/traits.md): the member of `classdef` named `name` that the member at `off` of `trait` meets,
 // to override or clash with, or nil. A static member and a member only objects read of the same name don't meet.
 static const TValue* luaR_counterpart(const LuauClass* classdef, TString* name, const LuauClass* trait, uint32_t off)
@@ -3696,8 +3703,9 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
 
             // an optional function nobody defines (`false`) is placed like any other function
             LuauClass* othertrait = ttisclass(other) ? classvalue(other) : trait;
-            bool otherobjectsonly = ttisclass(other) && luaR_isobjectsonlyat(othertrait, luaR_traitmemberoffset(othertrait, name, false));
-            if (!otherobjectsonly)
+            uint32_t otheroff = luaR_traitmemberoffset(othertrait, name, false);
+            bool apart = ttisclass(other) && (luaR_isobjectsonlyat(othertrait, otheroff) || luaR_isbesidevaluemetamethod(othertrait, otheroff, added[1]));
+            if (!apart)
                 luaR_traitrequirementerror(L, name, "static", classdef, othertrait);
         }
     }
@@ -3794,8 +3802,7 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
         setobj(L, &newstaticmembers[news], &classdef->staticmembers[s]);
 
         // Next to a value metamethod from a trait, only objects read the class's own metamethod of that name
-        TString* name = classdef->offsettomember[ownninst + s];
-        if (name && luaR_isobjectsmetamethodat(classdef, ownninst + s) && !ttisnil(luaH_getstr(added[1], name)))
+        if (luaR_isbesidevaluemetamethod(classdef, ownninst + s, added[1]))
             newflags[newninst + news] &= ~uint32_t(LBC_CLASSMEMBER_ONVALUE);
     }
 
@@ -3857,6 +3864,8 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
             uint32_t carried = LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_VALUEMETAMETHOD |
                                (anyfield ? LBC_CLASSMEMBER_FINAL : 0);
             newflags[target] = (flags & carried) | luaR_placement(flags).copiedToClass().memberFlags();
+            if (luaR_isbesidevaluemetamethod(trait, off, added[1]))
+                newflags[target] &= ~uint32_t(LBC_CLASSMEMBER_ONVALUE);
             luaC_objbarrier(L, classdef, name);
 
             if (isfield && (flags & LBC_CLASSMEMBER_CONSTDEFAULT))
@@ -4004,7 +4013,8 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
             luaD_checkstack(L, 1);
             setclvalue(L, L->top, luaR_classtraitfunction(L, classdef, luaR_traitownfunction(trait, off)));
             L->top++;
-            luaR_addclassmember(L, classdef, name, L->top - 1, luaR_isobjectsonlyat(trait, off) ? LUAR_NEWMEMBER_OBJECTS : LUAR_NEWMEMBER_CLASSVALUE);
+            bool onobjects = luaR_isobjectsonlyat(trait, off) || luaR_isbesidevaluemetamethod(trait, off, added[1]);
+            luaR_addclassmember(L, classdef, name, L->top - 1, onobjects ? LUAR_NEWMEMBER_OBJECTS : LUAR_NEWMEMBER_CLASSVALUE);
             L->top--;
         }
     }
