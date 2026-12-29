@@ -108,13 +108,12 @@ LUAI_FUNC void luaR_applyobjectfieldsslow(lua_State* L, Class* classdef, Object*
 LUAI_FUNC void luaR_applyobjectargument(lua_State* L, Class* classdef, Object* object, const TValue* arg);
 
 /**
- * The POD constructor for the C API (lua_newobject), where nothing it calls may yield: runs `classdef`'s
+ * The POD constructor for lua_newobject and luaR_createobject. Nothing it calls may yield. It runs `classdef`'s
  * `__implements` (its trait fields) and `__defaults` if it has them, then applies the fields of
  * `args[0]` (see luaR_applyobjectfields). `nargs` is the number of constructor arguments at `args`; 0,
  * or 1 that is nil, applies nothing, and more than 1 raises. Private fields of an object argument are
  * read with the access rights of `accessor`, the Lua closure constructing (NULL for native code).
  * `object` must be anchored where the collector can see it; it gets every write barrier it needs.
- * luaR_createobject does the same work in steps that may yield.
  */
 LUAI_FUNC void luaR_initpodobject(lua_State* L, Class* classdef, Object* object, StkId args, int nargs, const Closure* accessor);
 
@@ -449,10 +448,9 @@ LUAI_FUNC void luaR_freeclass(lua_State* L, Class* classdef, lua_Page* page);
  *  - A class value
  *  - The constructor arguments (for the POD constructor, an optional indexable value)
  *
- * This function checks a private constructor, allocates a new object and then either calls a custom
- * `__init` with the arguments or runs the POD constructor's steps (`__implements`, `__defaults`, the
- * argument's fields). Every step may yield; the object stays on this function's stack until it's
- * complete, and is the single result.
+ * This function checks a private constructor, allocates a new object, and then either calls a custom `__init` with the
+ * arguments or stores the argument's fields (luaR_initpodobject). A trait's `__create` and a custom `__init` may yield.
+ * The object is the single result.
  */
 LUAI_FUNC int luaR_createobject(lua_State* L);
 

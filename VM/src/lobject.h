@@ -674,21 +674,22 @@ typedef struct Class
 
     TString* name;
 
-    // Mapping from offset to static members (only methods for now).
+    // The values of the members from offset `fieldcount` on: functions, and fields on the class value.
     TValue* slots;
 
-    // Mapping from member name to offset.
+    // The offset of each member, by name. Read by every member access that misses the slot cached in the instruction, and by the
+    // C API: a hot table.
     LuaTable* offsetsbyname;
 
     // The class's members by offset: its fields, then the static members in `slots`. Owned by the class.
     Member* members;
 
-    // Metatable for this *class object*. At time of writing this only contains
-    // __call, but we may add more metamethods to class objects in the future.
+    // The metatable of the class value: `__call` and the metamethods declared for the class value itself. Read by every
+    // operator on the class value and by a call on a class without a `constructor`.
     LuaTable* classmetatable;
 
-    // Metatable for instances of this class. NULL until the first metamethod
-    // is added via luaR_addclassmember.
+    // The metatable of the class's objects. Read by every operator on an object. NULL until luaR_addclassmember adds the
+    // first metamethod.
     LuaTable* objectmetatable;
 
     // The function calling the class runs: the compiler builds it from the class declaration, and a call on the class
@@ -756,10 +757,6 @@ typedef struct Class
 
     ClassStage stage;
 
-    // Luwu Traits (rfcs/classes/traits.md): the number of instance members the class itself declares. The fields of the
-    // traits it implements come after them (see luaR_implementtraits); the class's `__defaults` returns only its own.
-    uint32_t numberofownmembers;
-
     // Luwu Traits (rfcs/classes/traits.md): every trait this class implements, listed or implied through `needs`, in the
     // order luaR_implementtraits attached them. NULL when there are none. Owned by this class; marked in traverseclass.
     ImplementedTrait* traits;
@@ -772,21 +769,22 @@ typedef struct Class
     uint32_t* constantoverrides;
     uint32_t constantoverridecount;
 
-    // Luwu Traits (rfcs/classes/traits.md): the class's copies of the trait defaults it overrides, keyed by the trait's
-    // own closure, for `Trait.method(obj)`, which runs the trait's default (luaR_traitmethod). NULL when the class
-    // overrides none. Marked in traverseclass.
+    // Luwu Traits (rfcs/classes/traits.md): the class's copy of each trait default it overrides, by the trait's closure. NULL
+    // when the class overrides none. `Trait.method(obj)` runs the trait's default and looks here on every call
+    // (luaR_traitmethod); `obj:method()` never does. Marked in traverseclass.
     struct LuaTable* overriddendefaults;
 
     // Luwu Traits (rfcs/classes/traits.md): the copies of trait functions the compiler made for this class
-    // (LBC_NEWCLASSMEMBER_TRAITCOPY), keyed by the trait's own closure, for luaR_implementtraits to use instead of copying
-    // those functions. Only set while the class statement runs: implementing drops it. Marked in traverseclass.
+    // (LBC_NEWCLASSMEMBER_TRAITCOPY), by the trait's closure. luaR_implementtraits uses them instead of copying those
+    // functions, then drops the table: only the class statement reads it. Marked in traverseclass.
     struct LuaTable* compiledcopies;
 
-    // Luwu Traits (rfcs/classes/traits.md): the class's version of trait members read through a trait (luaR_getqualified),
-    // keyed by the trait, each a table from a member's name to its function: the class's qualified implementations
-    // (`function Json.name`) and its copies of the defaults of scoped members (`scoped function name`). Until the class
-    // implements its traits, it holds only the qualified implementations, unchecked. NULL when there are none. Marked in
-    // traverseclass.
+    // Luwu Traits (rfcs/classes/traits.md): the class's versions of trait members, by trait. Each value is a table from a
+    // member's name to the class's qualified implementation of it (`function Json.name`), or to the class's copy of a
+    // scoped member's default (`scoped function name`). Read by every qualified read and write (`obj:Trait.name`,
+    // luaR_getqualified and luaR_setqualified) and by calls through the trait (luaR_traitmethod). Until the class
+    // implements its traits, the table holds only qualified implementations that nothing has checked. NULL when there are none.
+    // Marked in traverseclass.
     struct LuaTable* versionsbytrait;
 
 } Class;

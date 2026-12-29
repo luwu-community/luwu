@@ -95,7 +95,6 @@ Class* luaR_newclass(
     classdef->fielddefaults = NULL;
     classdef->istrait = istrait;
     classdef->stage = ClassStage::Ready;
-    classdef->numberofownmembers = fieldcount;
     classdef->traits = NULL;
     classdef->traitcount = 0;
     classdef->constantoverrides = NULL;
@@ -1097,9 +1096,9 @@ static l_noret luaR_podargumentcounterror(lua_State* L, const Class* classdef)
 
 // `__defaults`'s results at `results`: the class's own fields, which come first; the trait fields after them were already
 // initialized by `__implements`
-static void luaR_storepoddefaults(lua_State* L, const Class* classdef, Object* object, StkId results)
+static void luaR_storepoddefaults(lua_State* L, Object* object, StkId results, uint32_t nresults)
 {
-    for (uint32_t idx = 0; idx < classdef->numberofownmembers; idx++)
+    for (uint32_t idx = 0; idx < nresults; idx++)
         setobj(L, &luaR_members(object)[idx], &results[idx]);
 
     // `object` can be black by now, and the argument's __index calls after this can run the collector
@@ -1146,15 +1145,17 @@ static void luaR_initpodobjectny(lua_State* L, Class* classdef, Object* object, 
 
     if (classdef->poddefaultsoffset != LUAR_NOMEMBER)
     {
-        uint32_t nresults = classdef->numberofownmembers;
-        luaL_checkstack(L, int(nresults) + 1, "class field defaults");
+        luaL_checkstack(L, 1, "class field defaults");
 
+        ptrdiff_t resultsslot = savestack(L, L->top);
         setobj2s(L, L->top, &classdef->slots[classdef->poddefaultsoffset - classdef->fieldcount]);
         L->top++;
-        lua_call(L, 0, int(nresults));
+        lua_call(L, 0, LUA_MULTRET);
 
-        luaR_storepoddefaults(L, classdef, object, L->top - nresults);
-        L->top -= nresults;
+        // one value per field the class declares
+        StkId results = restorestack(L, resultsslot);
+        luaR_storepoddefaults(L, object, results, uint32_t(L->top - results));
+        L->top = results;
     }
 
     // assume class has 0 fields to initialize or user wants all fields to be nil (or their default)
@@ -1164,9 +1165,8 @@ static void luaR_initpodobjectny(lua_State* L, Class* classdef, Object* object, 
     luaR_applypodargument(L, classdef, object, restorestack(L, argsslot), accessor);
 }
 
-// Initializes the object without letting `__implements`, `__defaults` or an argument's `__index` yield, for the C API
-// (lua_newobject), which has no continuation to finish the object after a yield. luaR_createobject constructs in
-// yieldable steps instead (luaR_podconstructionstep).
+// Initializes the object without letting `__implements`, `__defaults`, or an argument's `__index` yield: neither lua_newobject
+// nor luaR_createobject has a continuation that finishes the object after one.
 //
 // A yield doesn't stop the C code that made the call: the call returns, and the C code carries on as if it had finished,
 // reading results out of whatever the stack then holds. One C call level more than the thread was resumed with makes
@@ -1176,81 +1176,6 @@ void luaR_initpodobject(lua_State* L, Class* classdef, Object* object, StkId arg
     L->nCcalls++;
     luaR_initpodobjectny(L, classdef, object, args, nargs, accessor);
     L->nCcalls--;
-}
-
-// luaR_createobject's stack for a class without `__init`, by 1-based index: the class, the argument table (nil when there
-// is none), the object, whether there was an argument, and the next step of luaR_podconstructionstep
-static const int kPodArgument = 2;
-static const int kPodObject = 3;
-static const int kPodHasArgument = 4;
-static const int kPodStep = 5;
-
-// The generic constructor of a class without `__init` (luaR_createobject), in steps that may each yield: the class's
-// `__implements` (its trait fields, which come first), then `__defaults` (its own fields), then the argument's fields.
-// A C function can't keep going after a call that yields, so each call is the last thing a step does and the next step
-// runs from luaR_createobjectcont, which luaL_callyieldable calls right away when nothing yielded and resume calls
-// otherwise. The object stays on this frame's stack until it's complete.
-static int luaR_podconstructionstep(lua_State* L)
-{
-    Class* classdef = classvalue(L->base);
-    int step = int(nvalue(L->base + kPodStep - 1));
-
-    if (step == 0)
-    {
-        setnvalue(L->base + kPodStep - 1, 1);
-
-        if (classdef->podimplementsoffset != LUAR_NOMEMBER)
-        {
-            luaL_checkstack(L, 2, "trait initialization");
-            luaC_threadbarrier(L);
-
-            StkId fn = L->top;
-            setobj2s(L, fn, &classdef->slots[classdef->podimplementsoffset - classdef->fieldcount]);
-            setobj2s(L, fn + 1, L->base + kPodObject - 1);
-            L->top = fn + 2;
-
-            return luaL_callyieldable(L, 1, 0);
-        }
-    }
-
-    uint32_t nresults = classdef->numberofownmembers;
-
-    if (step <= 1)
-    {
-        setnvalue(L->base + kPodStep - 1, 2);
-
-        if (classdef->poddefaultsoffset != LUAR_NOMEMBER)
-        {
-            luaL_checkstack(L, int(nresults) + 1, "class field defaults");
-            luaC_threadbarrier(L);
-
-            setobj2s(L, L->top, &classdef->slots[classdef->poddefaultsoffset - classdef->fieldcount]);
-            L->top++;
-
-            return luaL_callyieldable(L, 0, int(nresults));
-        }
-    }
-
-    Object* object = objectvalue(L->base + kPodObject - 1);
-
-    // `__defaults` returned exactly one value per own field
-    if (classdef->poddefaultsoffset != LUAR_NOMEMBER)
-    {
-        LUAU_ASSERT(lua_gettop(L) == kPodStep + int(nresults));
-        luaR_storepoddefaults(L, classdef, object, L->top - nresults);
-        lua_settop(L, kPodStep);
-    }
-
-    // An argument with a metatable reads its fields through `__index`, which can't yield, as no metamethod can
-    if (bvalue(L->base + kPodHasArgument - 1))
-    {
-        L->nCcalls++;
-        luaR_applypodargument(L, classdef, object, L->base + kPodArgument - 1, luaR_callinglua(L));
-        L->nCcalls--;
-    }
-
-    lua_settop(L, kPodObject);
-    return 1;
 }
 
 void luaR_applyobjectargument(lua_State* L, Class* classdef, Object* object, const TValue* arg)
@@ -1355,25 +1280,20 @@ int luaR_createobject(lua_State* L)
     if (luaR_hasprivateconstructor(classdef))
         luaR_checkprivateconstructor(L, classdef, constructing);
 
-    // a class without `__init` constructs in steps, from a fixed stack layout (kPodArgument and the rest)
+    // Only a class without a compiled constructor gets here (luaR_prepareclasscall), and the compiler makes `__defaults`
+    // and `__implements` together with that constructor
     if (!luaR_hasinit(classdef))
     {
+        LUAU_ASSERT(classdef->poddefaultsoffset == LUAR_NOMEMBER && classdef->podimplementsoffset == LUAR_NOMEMBER);
+
         int nargs = lua_gettop(L) - 1;
-        if (nargs > 1)
-            luaR_podargumentcounterror(L, classdef);
-
-        bool hasargument = nargs == 1;
-        if (!hasargument)
-            lua_pushnil(L);
-
+        luaL_checkstack(L, 1, "class constructor");
         Object* object = luaR_newobject(L, classdef);
-        luaL_checkstack(L, 3, "class constructor");
         setobjectvalue(L, L->top, object);
         L->top++;
-        lua_pushboolean(L, hasargument);
-        lua_pushinteger(L, 0);
-
-        return luaR_podconstructionstep(L);
+        luaR_initpodobject(L, classdef, object, L->base + 1, nargs, constructing);
+        lua_settop(L, nargs + 2);
+        return 1;
     }
 
     Object* object = luaR_newobject(L, classdef);
@@ -1413,14 +1333,9 @@ static int luaR_createobjectcont(lua_State* L, int status)
     // a call that raised takes this frame with it, so it's never continued after one
     LUAU_ASSERT(status == LUA_OK);
 
-    // The class (or trait) being constructed is always in the first slot. A trait's `__create` (its result is on top) and
-    // a class's `__init` (called with zero expected results, which leaves the object on top) are the constructor's last
-    // call. A class without `__init` constructs in steps.
-    Class* classdef = classvalue(L->base);
-    if (classdef->istrait || luaR_hasinit(classdef))
-        return 1;
-
-    return luaR_podconstructionstep(L);
+    // The value on top is the result of a trait's `__create`, or the object after a class's `__init`: `__init` is called with
+    // zero expected results.
+    return 1;
 }
 
 void luaR_freeclass(lua_State* L, Class* classdef, lua_Page* page)
