@@ -979,7 +979,7 @@ AstStatBlock* Parser::parseBlockNoScope()
 }
 
 // Luwu Classes (rfcs/classes): turns the names of a block's classes and tags that were parsed as globals into reads of their
-// locals. Code before a declaration parses its name as a global, since the local doesn't exist yet.
+// locals. The parser creates the local at the declaration and reads the name as a global above it.
 struct BlockClassNames : AstVisitor
 {
     DenseHashMap<AstName, AstStatClass*> classes{AstName()};
