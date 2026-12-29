@@ -1,5 +1,5 @@
 # The code of the headers tools/c_api/main.luwu wrote. The build compares the headers with this file.
-c_api.luwon d23c071bff8c50386b748a577e10951ac34d2c754af052fc6deffdd5e22504e2
+c_api.luwon d4aec2f091c8cd39424ba43b4aa4b1234d136620c6567d33b69dcfb377195132
 == VM/include/lua.h
 #pragma once
 #include <stdarg.h>
@@ -257,6 +257,7 @@ LUA_ERROR_OUTOFRANGE,
 LUA_ERROR_INVALIDSTATE,
 LUA_ERROR_INTERRUPT,
 LUA_ERROR_TIMEDOUT,
+LUA_ERROR_CONTRACTBROKEN,
 LUA_ERROR_COUNT,
 } lua_ErrorVariant;
 typedef enum lua_ErrorContext

@@ -300,6 +300,7 @@ enum LuwuBuiltinClass
     LUWU_BUILTIN_ERR_INVALIDSTATE,
     LUWU_BUILTIN_ERR_INTERRUPT,
     LUWU_BUILTIN_ERR_TIMEDOUT,
+    LUWU_BUILTIN_ERR_CONTRACTBROKEN,
 
     LUWU_BUILTIN__COUNT
 };
@@ -322,19 +323,7 @@ enum LuwuErrorBlame
 static_assert(int(LUWU_BLAME__COUNT) == int(LUA_BLAME_COUNT), "lua_ErrorBlame has every blame");
 
 #define LUWU_BUILTIN_ERR_FIRST LUWU_BUILTIN_ERR_RUNTIME
-#define LUWU_BUILTIN_ERR_LAST LUWU_BUILTIN_ERR_TIMEDOUT
-
-// Luwu structured runtime errors: the `kind` of an `Error.Runtime`, the errors that have no variant of their own yet.
-// Their names are kRuntimeKindNames in lresultlib.cpp.
-enum LuwuRuntimeKind
-{
-    LUWU_RUNTIME_OTHER,
-    LUWU_RUNTIME_TYPE,
-    LUWU_RUNTIME_MEMBER,
-    LUWU_RUNTIME_LIBRARY,
-
-    LUWU_RUNTIME__COUNT
-};
+#define LUWU_BUILTIN_ERR_LAST LUWU_BUILTIN_ERR_CONTRACTBROKEN
 
 // Luwu structured runtime errors: how the value a NotIndexable or NotCallable error is about was reached, read from the
 // bytecode that loaded it. Their names are kNameKindNames in lresultlib.cpp.
@@ -391,12 +380,14 @@ struct LuwuErrorRecord
     bool active;
     // the variant, a LUWU_BUILTIN_ERR_* class
     uint8_t variant;
-    // what the variant's positions don't say (see luaR_fillerrorsubkind): a Runtime's LuwuRuntimeKind, the LuwuNameKind
+    // what the variant's positions don't say (see luaR_fillerrorsubkind): the LuwuNameKind
     // of a NotIndexable or a NotCallable, an InvalidOperation's TMS, and which message a few others give
     uint8_t subkind;
     // whether `pcall` and the other protected calls get the message instead of the variant: Luau code expects a string from
     // the errors that Luau raises itself
     bool stringified;
+    // whose fault the error is, a LuwuErrorBlame
+    uint8_t blame;
     // the number of values in `fields`
     uint8_t count;
     // The fields of the error's context, then the values the variant holds besides them: a NotFound's `subject` is the
@@ -411,6 +402,8 @@ struct LuwuErrorRecord
     int line;
     // what `coroutine.wrap` adds in front of the message, NULL for nothing
     TString* prefix;
+    // the message, when it was written at the raise. NULL is the variant's usual message.
+    TString* message;
 };
 
 typedef struct global_State

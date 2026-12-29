@@ -404,6 +404,10 @@ private:
     // an enum declared there. Given a top-level class or trait.
     void reportEnumRefs(AstStatClass* root);
 
+    // Luwu Traits (rfcs/classes/traits.md): reports a placement or `scoped`, written as `modifier`, on a constructor parameter or
+    // on the class member that restates one
+    void reportModifierOnParameter(const Location& location, const char* parameter, const std::string& modifier);
+
     // Luwu Traits (rfcs/classes/traits.md): reports a member's modifiers written out of order or twice
     void reportClassModifierOrder(const std::vector<WrittenClassModifier>& written);
     // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md)

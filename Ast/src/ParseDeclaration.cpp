@@ -138,6 +138,11 @@ bool isDisallowedClassMemberName(const AstName& name)
 
 } // namespace
 
+void Parser::reportModifierOnParameter(const Location& location, const char* parameter, const std::string& modifier)
+{
+    report(location, "'%s' is a parameter, so it's a field of each object and can't be '%s'", parameter, modifier.c_str());
+}
+
 // Luwu Classes (rfcs/classes): parse the parameter list of a class's primary constructor, e.g. the
 // `(name: string, age = 0)` of `class Cat(name: string, age = 0)`. Each parameter also declares a field
 // of the same name, public and mutable unless qualified. The list is compiled into a synthesized `__init`.
@@ -302,7 +307,7 @@ LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
                     }
 
                     const char* paramName = lexer.current().type == Lexeme::Name ? lexer.current().name : "this";
-                    report(modifierLocation, "'%s' is a parameter, so it's a field of each object and can't be '%s'", paramName, text.c_str());
+                    reportModifierOnParameter(modifierLocation, paramName, text);
                 }
             }
 
@@ -934,6 +939,7 @@ AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
         else
         {
             Location written(start, end);
+            // prose: quick fix added
             report(written, "This 'inherit' modifier is missing its placement patterns; did you mean '%s'", suggestion.c_str());
             addEditToReported(written, written, suggestion);
         }
@@ -2582,13 +2588,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (onClassValue && paramIndex >= 0)
             {
                 Location modifier = scopedLocation ? *scopedLocation : *placementLocation;
-                std::string modifierText = scopedLocation ? "scoped" : placementText();
-                report(
-                    modifier,
-                    "'%s' is a parameter, so it's a field of each object and can't be '%s'",
-                    propName->name.value,
-                    modifierText.c_str()
-                );
+                reportModifierOnParameter(modifier, propName->name.value, scopedLocation ? "scoped" : placementText());
             }
 
             if (paramIndex >= 0)
@@ -3523,7 +3523,7 @@ AstArray<AstClassTraitRef> Parser::parseClassTraitRefs(bool allowArgs, AstClassP
             ref.argsLocation = Location(argsStart, argsEnd);
 
             if (!allowArgs)
-                report(ref.argsLocation, "Traits in a 'needs' list can't take arguments; the implementing class passes them");
+                report(ref.argsLocation, "Remove these arguments: only a class's 'implements' list can pass arguments to a trait");
         }
 
         ref.location = Location(start, lexer.previousLocation());
@@ -4031,7 +4031,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
                 if (lexer.current().type == '=')
                 {
                     Location equals = lexer.current().location;
-                    report(equals, "Extern type properties have no defaults; write 'name: T'");
+                    report(equals, "Write 'name: T' here: extern type properties have no defaults");
                     addEditToReported(equals, Location(lexer.previousLocation().end, equals.end), ":");
                     nextLexeme();
                 }
@@ -4078,7 +4078,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
     // parseNameOpt would report a missing name, and the error below another.
     else if (FFlag::LuwuDeclareStatements && lexer.current().type != Lexeme::Name)
     {
-        return reportStatError(start, {}, {}, "declare must be followed by an identifier, 'function', 'class' or 'extern type'");
+        return reportStatError(start, {}, {}, "'declare' must be followed by a name, 'function', 'class', or 'extern type'");
     }
     else if (std::optional<Name> globalName = parseNameOpt("global variable name"))
     {
@@ -4098,7 +4098,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
         {
             report(
                 lexer.current().location,
-                "declare may only be used to initialize globals; assign to '%s' on a new line to assign to the global variable",
+                "Assign to '%s' on a new line: 'declare' can't give a global its value",
                 globalName->name.value
             );
             nextLexeme();
@@ -4111,7 +4111,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
     }
     else
     {
-        return reportStatError(start, {}, {}, "declare must be followed by an identifier, 'function', or 'extern type'");
+        return reportStatError(start, {}, {}, "'declare' must be followed by a name, 'function', or 'extern type'");
     }
 }
 
@@ -4133,13 +4133,13 @@ void Parser::skipClassOnlyExternTypeKeywords()
         Location location = lexer.current().location;
         if (keyword == "public" || keyword == "private")
         {
-            report(location, "Extern types have no access specifiers; every member is public. For a class's type, use 'class type'");
+            report(location, "Remove '%s': every member of an extern type is public. For a class's type, use 'class type'", keyword.value);
             if (keyword == "public")
                 addEditToReported(location, location, "");
         }
         else if (keyword == "const")
         {
-            report(location, "Extern types have no 'const'; write 'read' for a read-only property");
+            report(location, "Write 'read' to make a property read-only: extern types have no 'const'");
             if (next == Lexeme::Name)
                 addEditToReported(location, location, "read");
         }
