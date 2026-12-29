@@ -53,8 +53,6 @@ LUAI_FUNC l_noret luaG_argumenterror(lua_State* L, int narg, const char* fname, 
 LUAI_FUNC l_noret luaG_invalidtypeerror(lua_State* L, int narg, const char* fname, const char* tname);
 // Luwu structured runtime errors: the C function `fname` was called without its argument `narg`. Any value would do.
 LUAI_FUNC l_noret luaG_missingargumenterror(lua_State* L, int narg, const char* fname);
-// Luwu structured runtime errors: the running C function was called with a number of arguments that it doesn't take
-LUAI_FUNC l_noret luaG_wrongargumentcounterror(lua_State* L, const char* message);
 // Luwu structured runtime errors: `width` bits from bit `field` on aren't all in a number that has `bits` bits
 LUAI_FUNC l_noret luaG_bitfielderror(lua_State* L, double field, double width, int bits);
 LUAI_FUNC l_noret luaG_assertionerror(lua_State* L, const TValue* message);
@@ -103,6 +101,16 @@ enum LuwuRaiseSite
     // a C function that runs on behalf of Luwu code, for an error that only Luwu raises (LUWU_ERRORAT_NEARESTLUA)
     LUWU_SITE_NEARESTLUA,
 };
+
+// Luwu structured runtime errors: a function or a class doesn't take `count` arguments. `expected` describes the numbers it
+// takes.
+LUAI_FUNC l_noret luaG_wrongargumentcounterror(
+    lua_State* L,
+    LuwuRaiseSite site,
+    int count,
+    const char* expected,
+    TString* message
+);
 
 // Luwu structured runtime errors: the message of an error. `fmt` has printf's specifiers. The function takes no stack slot
 // because the stack can be full.

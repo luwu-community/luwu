@@ -701,7 +701,7 @@ static void luaR_stampownerclass(lua_State* L, Proto* p, LuauClass* classdef)
     }
 }
 
-static l_noret luaR_podargumentcounterror(lua_State* L, const LuauClass* classdef);
+static l_noret luaR_podargumentcounterror(lua_State* L, const LuauClass* classdef, int nargs);
 
 void luaR_setconstructor(lua_State* L, LuauClass* classdef, const TValue* fn)
 {
@@ -731,7 +731,7 @@ bool luaR_prepareclasscall(lua_State* L, StkId func, StkId argtop)
 
     bool podconstructor = !classdef->hascustominit;
     if (podconstructor && argtop - func > 2)
-        luaR_podargumentcounterror(L, classdef);
+        luaR_podargumentcounterror(L, classdef, int(argtop - func) - 1);
 
     setclvalue(L, func, classdef->constructor);
     return true;
@@ -1279,10 +1279,10 @@ void luaR_applyobjectfieldsslow(lua_State* L, LuauClass* classdef, LuauObject* o
 // and copied by luaR_newobject, while a class with any non-constant default (`= {}`, a call, ...)
 // calls its synthesized `__defaults` closure here, since those have to be re-evaluated on every
 // construction. Only the latter pays for a `lua_call` here.
-static l_noret luaR_podargumentcounterror(lua_State* L, const LuauClass* classdef)
+static l_noret luaR_podargumentcounterror(lua_State* L, const LuauClass* classdef, int nargs)
 {
-    luaG_raiseexpected(
-        L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_INVALIDVALUE, "the number of arguments", "zero or one", NULL,
+    luaG_wrongargumentcounterror(
+        L, LUWU_SITE_NEARESTLUA, nargs, "zero or one",
         luaG_errortext(L, "the default constructor for constructing a '%s' expected zero or one arguments (table mapping field names to values or nothing if class has 0 fields), got an incorrect number of arguments", getstr(classdef->name))
     );
 }
@@ -1318,7 +1318,7 @@ static void luaR_applypodargument(lua_State* L, LuauClass* classdef, LuauObject*
 static void luaR_initpodobjectny(lua_State* L, LuauClass* classdef, LuauObject* object, StkId args, int nargs, const Closure* accessor)
 {
     if (nargs > 1)
-        luaR_podargumentcounterror(L, classdef);
+        luaR_podargumentcounterror(L, classdef, nargs);
 
     // `__implements`, `__defaults` and `__index` can reallocate the stack
     ptrdiff_t argsslot = savestack(L, args);
@@ -1562,7 +1562,7 @@ int luaR_createobject(lua_State* L)
     {
         int nargs = lua_gettop(L) - 1;
         if (nargs > 1)
-            luaR_podargumentcounterror(L, classdef);
+            luaR_podargumentcounterror(L, classdef, nargs);
 
         bool hasargument = nargs == 1;
         if (!hasargument)
@@ -4835,17 +4835,28 @@ LuauObject* luaR_checknativeself(lua_State* L, const LuauClass* classdef, const 
     luaG_selfclasserror(L, L->top > L->base ? L->base : &none, classdef, luaS_new(L, method), false);
 }
 
-// Luwu Traits (rfcs/classes/traits.md): the trait and the receiver's class of a qualified read or write (`verb`) of `name`.
-// Raises unless `traitvalue` is a trait that the receiver, an object or a class, implements.
-static LuauClass* luaR_qualifiedclass(lua_State* L, const TValue* receiver, const TValue* traitvalue, TString* name, const char* verb, LuauClass** trait)
+// Luwu Traits (rfcs/classes/traits.md): the trait in `obj:Trait.name`. Raises when the name before `name` holds something else.
+// `verb` is "read" or "write".
+static LuauClass* checkqualifier(
+    lua_State* L,
+    const TValue* traitvalue,
+    TString* name,
+    const char* verb
+)
 {
     if (!ttisclass(traitvalue) || !classvalue(traitvalue)->istrait)
         luaG_raiseexpected(
             L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDTYPE, "the name before the member", "trait", traitvalue,
             luaG_errortext(L, "attempt to %s '%s' through a %s; the name before it must be a trait", verb, getstr(name), luaT_objtypename(L, traitvalue))
         );
+    return classvalue(traitvalue);
+}
 
-    *trait = classvalue(traitvalue);
+// Luwu Traits (rfcs/classes/traits.md): the trait and the receiver's class of a qualified read or write (`verb`) of `name`.
+// Raises unless `traitvalue` is a trait that the receiver, an object or a class, implements.
+static LuauClass* luaR_qualifiedclass(lua_State* L, const TValue* receiver, const TValue* traitvalue, TString* name, const char* verb, LuauClass** trait)
+{
+    *trait = checkqualifier(L, traitvalue, name, verb);
 
     LuauClass* cls = NULL;
     if (ttisobject(receiver))
@@ -4899,14 +4910,9 @@ static void luaR_checkscopedreceiver(
 // function or class-level scoped field `name`. A class's version reaches the default it replaces this way.
 static void luaR_gettraitversion(lua_State* L, StkId ra, const LuauClass* receiver, const TValue* traitvalue, TString* name)
 {
-    if (!ttisclass(traitvalue) || !classvalue(traitvalue)->istrait)
-        luaG_raiseexpected(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDTYPE, "the name before the member", "trait", traitvalue,
-            luaG_errortext(L, "attempt to read '%s' through a %s; the name before it must be a trait", getstr(name), luaT_objtypename(L, traitvalue))
-        );
-
-    const char* qualifier = getstr(classvalue(traitvalue)->name);
-    if (classvalue(traitvalue) != receiver)
+    const LuauClass* trait = checkqualifier(L, traitvalue, name, "read");
+    const char* qualifier = getstr(trait->name);
+    if (trait != receiver)
         luaG_raiseclassmember(
             L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_MISSINGMEMBER, receiver, name,
             luaG_errortext(L, "read '%s.%s' as '%s:Self.%s': a trait only has versions of the scoped members it declares", qualifier, getstr(name), qualifier, getstr(name))

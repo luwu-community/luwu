@@ -1811,15 +1811,22 @@ static LuauClass* classofvalue(const TValue* o)
     return NULL;
 }
 
-static const TValue* findclassmember(lua_State* L, int idx, const char* membername, LuauClass** classdef)
+// classofvalue, for a value that has to be a class or an object
+static LuauClass* checkclassofvalue(lua_State* L, const TValue* o)
 {
-    const TValue* o = index2addr(L, idx);
-    *classdef = classofvalue(o);
-    if (!*classdef)
+    LuauClass* classdef = classofvalue(o);
+    if (!classdef)
         luaG_raiseexpected(
             L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "class or object", o,
             luaG_errortext(L, "expected a class or object, got %s", luaT_objtypename(L, o))
         );
+    return classdef;
+}
+
+static const TValue* findclassmember(lua_State* L, int idx, const char* membername, LuauClass** classdef)
+{
+    const TValue* o = index2addr(L, idx);
+    *classdef = checkclassofvalue(L, o);
 
     TString* name = luaS_new(L, membername);
     if (ttisclass(o))
@@ -1830,15 +1837,7 @@ static const TValue* findclassmember(lua_State* L, int idx, const char* memberna
 
 void lua_setclassopaque(lua_State* L, int idx)
 {
-    const TValue* o = index2addr(L, idx);
-    LuauClass* classdef = classofvalue(o);
-    if (!classdef)
-        luaG_raiseexpected(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDTYPE, "the value", "class or object", o,
-            luaG_errortext(L, "expected a class or object, got %s", luaT_objtypename(L, o))
-        );
-
-    classdef->isopaque = true;
+    checkclassofvalue(L, index2addr(L, idx))->isopaque = true;
 }
 
 int lua_istrait(lua_State* L, int idx)

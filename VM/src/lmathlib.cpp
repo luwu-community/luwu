@@ -254,7 +254,7 @@ static int math_random(lua_State* L)
         break;
     }
     default:
-        luaG_wrongargumentcounterror(L, "wrong number of arguments");
+        luaG_wrongargumentcounterror(L, LUWU_SITE_LUAULIBRARY, lua_gettop(L), "zero, one, or two", luaG_errortext(L, "wrong number of arguments"));
     }
     return 1;
 }

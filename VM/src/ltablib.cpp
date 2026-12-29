@@ -239,7 +239,7 @@ static int tinsert(lua_State* L)
     }
     default:
     {
-        luaG_wrongargumentcounterror(L, "wrong number of arguments to 'insert'");
+        luaG_wrongargumentcounterror(L, LUWU_SITE_LUAULIBRARY, lua_gettop(L), "two or three", luaG_errortext(L, "wrong number of arguments to 'insert'"));
     }
     }
     lua_rawseti(L, 1, pos); // t[pos] = v

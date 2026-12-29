@@ -1549,13 +1549,11 @@ l_noret luaG_missingargumenterror(lua_State* L, int narg, const char* fname)
     raisetext(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_INVALIDTYPE, 0, context, &expected, 1, luaG_errortext(L, "missing argument #%d", narg));
 }
 
-l_noret luaG_wrongargumentcounterror(lua_State* L, const char* message)
+l_noret luaG_wrongargumentcounterror(lua_State* L, LuwuRaiseSite site, int count, const char* expected, TString* message)
 {
     TValue given;
-    setnvalue(&given, lua_gettop(L));
-    luaG_raiseexpected(
-        L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_INVALIDVALUE, "the number of arguments", "one that the function takes", &given, luaS_new(L, message)
-    );
+    setnvalue(&given, count);
+    luaG_raiseexpected(L, site, LUWU_BUILTIN_ERR_INVALIDVALUE, "the number of arguments", expected, &given, message);
 }
 
 l_noret luaG_bitfielderror(lua_State* L, double field, double width, int bits)
