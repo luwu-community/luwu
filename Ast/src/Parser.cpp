@@ -4536,17 +4536,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
     // Luwu Tags (rfcs/tags.md): a tag without a body ends at its name, its parameter list or its traits, and has no `end`
     if (bodyless || tagKind == AstTagKind::OneValue)
-    {
-        // implementing a trait creates the functions the tag gets from it, which happens once, at the top level
-        if (implementsKeywordLocation && inFunctionOrBlock)
-            report(
-                *implementsKeywordLocation,
-                "Move tag '%s' to the top level of the file to implement traits: a tag declared in a function or block can't",
-                name->name.value
-            );
-
         return finishClass(Location(start, lexer.previousLocation()), /* hasEnd= */ true, copy(declarations));
-    }
 
     // TODO: This does not seem particularly performant, but we need to
     // establish the invariant that properties and methods share a

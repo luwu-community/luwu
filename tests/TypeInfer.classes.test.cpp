@@ -12564,6 +12564,32 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_members_for_tags_or_objects")
     CHECK_EQ(lines, std::set<int>{26, 27, 28, 29});
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "tags_in_functions_implement_traits")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    CheckResult result = check(R"(
+        trait Named
+            function hi(self): string return "hi" end
+        end
+        trait Needy
+            expect function need(self): number
+        end
+        const function step(n: number)
+            tag Held(value: number) implements Named
+            const fine: string = Held(n):hi()
+            const wrong: number = Held(n):hi()
+            const named: Named = Held(n)
+            tag Bad implements Needy
+            return fine, wrong, named, Bad
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 10);
+    CHECK_EQ(result.errors[1].location.begin.line, 12);
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "bodyless_tags_implement_traits")
 {
     ScopedFastFlag flags[] = {

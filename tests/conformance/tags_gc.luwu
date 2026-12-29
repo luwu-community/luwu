@@ -55,6 +55,18 @@ return Holds]])()
     collectgarbage()
     validate_gc()
     assert(holds:get_held()[1] == "kept")
+
+    -- also for a tag declared in a function that's gone, whose traits changed between two of its runs
+    const function make_local(trait: any)
+        tag Local implements trait
+        return Local
+    end
+    const first = make_local(loadstring('trait T shared held = { "first" } end return T')())
+    const second = make_local(loadstring('trait T shared held = { "second" } end return T')())
+    collectgarbage()
+    collectgarbage()
+    validate_gc()
+    assert(first.held[1] == "first" and second.held[1] == "second")
 end
 
 const function call_repeatedly(fn: (n: number) -> ...unknown, calls: number)
@@ -82,6 +94,14 @@ const function check_allocation(what: string, limit: number, fn: (n: number) -> 
     const bytes = allocated_by(fn)
     print(what, bytes)
     assert(bytes <= limit, `{what} allocated {bytes} bytes, over {limit}`)
+end
+
+trait Marked
+    shared mark = { "mark" }
+    function get_mark(self) return self.mark end
+end
+trait Remarked needs Marked
+    function get_mark(self) return Marked.get_mark(self) end
 end
 
 -- A tag without the `class` keyword has nothing on the heap besides an entry in the state's list of declarations. The
@@ -127,6 +147,15 @@ do
     check_allocation("a default read where the tag is made", PER_DECLARATION, function(n)
         tag Here(v: unknown = n)
         return Here()
+    end)
+    -- the first run builds the table of traits, and later runs share it
+    check_allocation("declaring a tag that implements a trait", PER_DECLARATION, function()
+        tag Here implements Marked
+        return Here
+    end)
+    check_allocation("declaring and calling a tag with a value and two traits", PER_DECLARATION, function(n)
+        tag Here(v: unknown) implements Remarked
+        return Here(n):get_mark()
     end)
     check_allocation("four declarations", 4 * PER_DECLARATION, function()
         tag A, B

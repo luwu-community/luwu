@@ -293,7 +293,6 @@ trait Labeled
 end
 tag Plain implements Labeled
 ]], "label")
-fails_to_load("trait T end\nlocal function f()\n    tag Local implements T\nend", "Move tag 'Local' to the top level")
 fails_to_load("trait T(x: number) end\ntag A implements T(1)", "Tags can't pass trait arguments")
 fails_to_load("enum E\n    tag A\nend\ntag B implements E", "only the variants declared in its body can")
 
@@ -433,6 +432,64 @@ return Number(4):double()]])
         "'value' must be shared for 'T' to implement 'M'"
     )
     raises(loadstring("trait M expect function need(self): number end tag T implements M"), "missing function 'need'")
+end
+
+-- A tag in a function or block implements traits like one at the top level
+trait Counted
+    shared start = 1 + 1
+    function named(self) return class.name(self) end
+    function get_start(self) return self.start end
+end
+trait Louder needs Counted
+    function named(self) return Counted.named(self) .. "!" end
+end
+do
+    const function make(value: number)
+        tag Local implements Counted
+        tag Held(value: number) implements Louder
+        return Local, Held(value), Held
+    end
+
+    const local_tag, held, Held = make(7)
+    const other_tag, other_held = make(8)
+    assert(local_tag:named() == "Local" and held:named() == "Held!" and held.value == 7 and other_held:named() == "Held!")
+    assert(local_tag ~= other_tag and local_tag:get_start() == 2)
+    assert(class.implements(held, Counted) and class.implements(local_tag, Counted) and not class.implements(local_tag, Louder))
+    raises(function() Louder.named(local_tag) end, "Louder")
+    assert(Held(1):get_start() == 2)
+
+    do
+        tag First, Second implements Counted
+        assert(First:named() == "First" and Second:named() == "Second")
+    end
+
+    -- each new tag records the value the field has when it's declared
+    Counted.start = 50
+    const changed_tag = make(9)
+    assert(changed_tag:get_start() == 50 and local_tag:get_start() == 2)
+    Counted.start = 2
+end
+
+-- A tag in a function runs the hooks of its traits each time it's declared
+do
+    const hooked = loadstring([[
+local given = 0
+trait Hooked final function __implemented(declared) given += 1 end end
+for i = 1, 5 do
+    tag Local implements Hooked
+end
+return given]])
+    assert(hooked() == 5)
+end
+
+-- The trait can come from a parameter
+do
+    const function with_trait(trait: any)
+        tag Local implements trait
+        return Local
+    end
+    assert(with_trait(Counted):named() == "Local" and with_trait(Louder):named() == "Local!")
+    raises(function() with_trait(5) end, "Local")
 end
 
 -- A trait's `__implemented` hook is given the tag, once

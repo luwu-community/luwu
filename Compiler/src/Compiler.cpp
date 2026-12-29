@@ -11493,8 +11493,15 @@ struct Compiler
             // the default's function can read the tag. It captures the local by reference like a class's functions do.
             classLocalFinalized[decl->name] = false;
             pushLocal(decl->name, reg, allocpc);
+            // The traits go on the constant tag that each new tag is copied from. Only the first run has to set them.
+            if (decl->implements.size > 0)
+            {
+                emitLoadK(reg, addTagConstant(decl));
+                emitImplements(decl, reg);
+            }
             emitDeclareTag(decl, reg, /* declaresNew= */ true);
             classLocalFinalized[decl->name] = true;
+            emitImplementedHooks(decl, reg);
         }
         else if (FFlag::LuwuClasses && node->is<AstStatClass>())
         {
