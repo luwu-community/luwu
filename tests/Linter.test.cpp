@@ -21,7 +21,7 @@ TEST_SUITE_BEGIN("Linter");
 
 TEST_CASE_FIXTURE(Fixture, "CleanCode")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function _fib(n)
     return n < 2 and 1 or _fib(n-1) + _fib(n-2)
 end
@@ -33,7 +33,7 @@ end
 
 TEST_CASE_FIXTURE(Fixture, "type_function_fully_reduces")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function _fib(n)
     return n < 2 or  _fib(n-2)
 end
@@ -204,7 +204,7 @@ print(math.max(1,
 
 TEST_CASE_FIXTURE(Fixture, "GlobalAsLocal")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function bar()
     foo = 6
     return foo
@@ -219,7 +219,7 @@ return bar()
 
 TEST_CASE_FIXTURE(Fixture, "GlobalAsLocalMultiFx")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function bar()
     foo = 6
     return foo
@@ -239,7 +239,7 @@ return bar() + baz()
 
 TEST_CASE_FIXTURE(Fixture, "GlobalAsLocalMultiFxWithRead")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function bar()
     foo = 6
     return foo
@@ -262,7 +262,7 @@ return bar() + baz() + read()
 
 TEST_CASE_FIXTURE(Fixture, "GlobalAsLocalWithConditional")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function bar()
     if true then foo = 6 end
     return foo
@@ -281,7 +281,7 @@ return bar() + baz()
 
 TEST_CASE_FIXTURE(Fixture, "GlobalAsLocal3WithConditionalRead")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function bar()
     foo = 6
     return foo
@@ -304,7 +304,7 @@ return bar() + baz() + read()
 
 TEST_CASE_FIXTURE(Fixture, "GlobalAsLocalInnerRead")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo()
    local f = function() return bar end
    f()
@@ -401,7 +401,7 @@ return parts, other, third
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "LocalShadowGlobal")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 local math = math
 global = math
 
@@ -419,7 +419,7 @@ return bar()
 
 TEST_CASE_FIXTURE(Fixture, "LocalShadowArgument")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function bar(a, b)
     local a = b + 1
     return a
@@ -520,7 +520,7 @@ TEST_CASE_FIXTURE(Fixture, "FunctionUnused")
 {
     ScopedFastFlag sff{FFlag::LuauFunctionUnusedRecursiveLinting, true};
 
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function bar()
 end
 
@@ -564,7 +564,7 @@ TEST_CASE_FIXTURE(Fixture, "FunctionUnusedFutureImprovement")
 {
     ScopedFastFlag sff{FFlag::LuauFunctionUnusedRecursiveLinting, true};
 
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 -- note: ideally, these would both give warnings, but currently neither of them do (https://github.com/luau-lang/luau/pull/2553/changes#r3738290571)
 
 purr = function(n)
@@ -584,7 +584,7 @@ TEST_CASE_FIXTURE(Fixture, "FunctionUnusedRuntimeChange")
 {
     ScopedFastFlag sff{FFlag::LuauFunctionUnusedRecursiveLinting, true};
 
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 -- note: ideally, these would both give warnings, but currently neither of them do (https://github.com/luau-lang/luau/pull/2553/changes#r3738290571)
 
 purr = function(n)
@@ -649,7 +649,7 @@ print("hi!")
 
 TEST_CASE_FIXTURE(Fixture, "UnreachableCodeIfMerge")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo1(a)
     if a then
         return 'x'
@@ -685,7 +685,7 @@ return { foo1, foo2, foo3 }
 
 TEST_CASE_FIXTURE(Fixture, "UnreachableCodeErrorReturnSilent")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo1(a)
     if a then
         error('x')
@@ -703,7 +703,7 @@ return foo1
 
 TEST_CASE_FIXTURE(Fixture, "UnreachableCodeAssertFalseReturnSilent")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo1(a)
     if a then
         return 'z'
@@ -720,7 +720,7 @@ return foo1
 
 TEST_CASE_FIXTURE(Fixture, "UnreachableCodeErrorReturnNonSilentBranchy")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo1(a)
     if a then
         error('x')
@@ -740,7 +740,7 @@ return foo1
 
 TEST_CASE_FIXTURE(Fixture, "UnreachableCodeErrorReturnPropagate")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo1(a)
     if a then
         error('x')
@@ -761,7 +761,7 @@ return foo1
 
 TEST_CASE_FIXTURE(Fixture, "UnreachableCodeLoopWhile")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo1(a)
     while a do
         return 'z'
@@ -777,7 +777,7 @@ return foo1
 
 TEST_CASE_FIXTURE(Fixture, "UnreachableCodeLoopRepeat")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo1(a)
     repeat
         return 'z'
@@ -922,7 +922,7 @@ end
 
 TEST_CASE_FIXTURE(Fixture, "ImplicitReturn")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 --!nonstrict
 function f1(a)
     if not a then
@@ -999,7 +999,7 @@ return f1,f2,f3,f4,f5,f6,f7
 
 TEST_CASE_FIXTURE(Fixture, "ImplicitReturnInfiniteLoop")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 --!nonstrict
 function f1(a)
     while true do
@@ -1385,7 +1385,7 @@ nons:match("[]")
 
 TEST_CASE_FIXTURE(Fixture, "TableLiteral")
 {
-    LintResult result = lint(R"(-- line 1
+    LintResult result = lint(R"(--!nolint FinalFunction
 _ = {
     first = 1,
     second = 2,
@@ -1477,7 +1477,7 @@ TEST_CASE_FIXTURE(Fixture, "ImportOnlyUsedInTypeAnnotation")
 
 TEST_CASE_FIXTURE(Fixture, "ImportOnlyUsedInReturnType")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
         local Foo = require(script.Parent.Foo)
 
         function foo(): Foo.Y
@@ -1569,7 +1569,7 @@ end
 
 TEST_CASE_FIXTURE(Fixture, "LocalFunctionNotDead")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 local foo
 function foo() end
     )");
@@ -1818,7 +1818,7 @@ testfun(1)
 
     // @deprecated works on globals functions
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 @deprecated
 function testfun(x)
     return x + 1
@@ -1884,7 +1884,7 @@ testfun(1)
 
     // @deprecated works on inner functions
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 function flipFlop()
     local state = false
 
@@ -1908,7 +1908,7 @@ assert(f() == true)
 
     // @deprecated does not automatically apply to inner functions
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 @deprecated
 function flipFlop()
     local state = false
@@ -1956,7 +1956,7 @@ shadow()
 
     // @deprecated does not issue warnings if a deprecated function uses itself
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 @deprecated
 function fibonacci(n)
     if n == 0 then
@@ -1977,7 +1977,7 @@ fibonacci(5)
 
     // @deprecated works for mutually recursive functions
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 @deprecated
 function odd(x)
     if x == 0 then
@@ -2026,7 +2026,7 @@ Account:deposit(200.00)
 
     // @deprecated works for methods with a compound expression class name
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 Account = { balance=0 }
 
 function getAccount()
@@ -2080,7 +2080,7 @@ testfun(1)
 
     // @deprecated works on globals functions
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 @[deprecated{ use = "prodfun", reason = "Too old." }]
 function testfun(x)
     return x + 1
@@ -2112,7 +2112,7 @@ testfun(1)
 
     // @deprecated with only 'use' works on globals functions
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 @[deprecated{ use = "prodfun" }]
 function testfun(x)
     return x + 1
@@ -2142,7 +2142,7 @@ testfun(1)
 
     // @deprecated with only 'reason' works on globals functions
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 @[deprecated{ reason = "Too old." }]
 function testfun(x)
     return x + 1
@@ -2176,7 +2176,7 @@ Account:deposit(200.00)
 
     // @deprecated works for methods with a compound expression class name
     {
-        LintResult result = lint(R"(
+        LintResult result = lint(R"(--!nolint FinalFunction
 Account = { balance=0 }
 
 function getAccount()
@@ -2530,7 +2530,7 @@ end
 
 TEST_CASE_FIXTURE(Fixture, "DuplicateLocal")
 {
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo(a1, a2, a3, a1)
 end
 
@@ -3028,7 +3028,7 @@ TEST_CASE_FIXTURE(Fixture, "UnreachableCodeNeverReturningCallReturnSilent")
         declare function exit(code: number): never
     )");
 
-    LintResult result = lint(R"(
+    LintResult result = lint(R"(--!nolint FinalFunction
 function foo1(a)
     if a then
         exit(1)
