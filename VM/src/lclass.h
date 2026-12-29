@@ -831,13 +831,18 @@ LUAI_FUNC bool luaR_implements(const LuauClass* classdef, const LuauClass* trait
 // Luwu Traits (rfcs/classes/traits.md): whether the class or trait value `classdef` implements `trait`. A class value does
 // when the class implements the trait and every member the trait and the traits it needs give implementing classes is on
 // the class value without taking `self`. A trait value does when the trait needs `trait` and every member `trait` and the
-// traits it needs give is copied onto needing traits' values (`inherit(traits)`), again without taking `self`. Resolves
-// the traits first (luaR_resolvetraitcopies), which can run their `__needs`.
-// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops the `n` traits on top of the stack and records them as the native
-// trait `trait`'s needs, which resolving it reads in place of a `__needs` function. The caller checks they're traits.
+// traits it needs give is copied onto needing traits' values (`inherit(traits)`), again without taking `self`. Runs the
+// traits' `__needs` functions if they haven't run yet (luaR_resolvetraitcopies).
+LUAI_FUNC bool luaR_valueimplements(lua_State* L, LuauClass* classdef, LuauClass* trait);
+
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops the `n` traits on top of the stack and records them as the
+// traits that the native trait `trait` needs. A native trait has no `__needs` function to run. The caller checks that they're traits.
 LUAI_FUNC void luaR_setneeds(lua_State* L, LuauClass* trait, int n);
 
-LUAI_FUNC bool luaR_valueimplements(lua_State* L, LuauClass* classdef, LuauClass* trait);
+// Luwu Traits (rfcs/classes/traits.md): `class.implements(value, trait)`: whether `value` is an object whose class implements
+// `trait`. For a class or trait value, see luaR_valueimplements. Can move the stack: don't use a stack address passed as
+// `value` after this call.
+LUAI_FUNC bool luaR_anyimplements(lua_State* L, const TValue* value, LuauClass* trait);
 
 // Luwu bundles: a bundle is a table key by its values. luaR_keyhash gives equal bundles equal hashes, and luaR_keyequal
 // compares their values raw (no `__eq`), nested bundles by their values too.
