@@ -233,8 +233,8 @@ bool isClassInheritWordPrefix(const char* name)
     return false;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): `inherit(own & classes)`, the words in the order they're written, without the ones
-// in `removed`. Placement's toString has them in the canonical order instead.
+// Luwu Traits (rfcs/classes/traits.md): `pattern` as source text, like `inherit(own & classes)`. It keeps the order the user wrote and
+// leaves out the words in `removed`.
 std::string classInheritPatternText(const AstClassInheritPattern& pattern, Placement removed = Placement())
 {
     std::string words;
@@ -5697,7 +5697,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
     DenseHashMap<AstName, ClaimedName> claimedMemberNames{{}};
 
-    // The values of the traits that need the declaring one count too, since they read a member by its name on them
+    // Whether a class or trait value reads the member. A trait that needs this one reads a `traits` member by the same name.
     auto readByValue = [](Placement placement)
     {
         return placement.isOnValue() || placement.isPlacedOn(PlacementWord::Traits);
@@ -6006,7 +6006,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         std::optional<Location> expectLocation;
         AstClassExpectTarget expectTarget = AstClassExpectTarget::Any;
         std::optional<Location> expectTargetLocation;
-        // The placement modifier, a keyword or a pattern. `placement` is the readers it names and stays empty without one.
+        // The placement modifier: `shared`, `static`, `own`, or an `inherit(...)` pattern. `placement` holds the readers it names and is
+        // empty when the member has no modifier.
         Placement placement;
         PlacementKeyword placementKeyword = PlacementKeyword::None;
         AstClassInheritPattern* inheritPattern = nullptr;
@@ -7128,9 +7129,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (specialName && !scopedOrQualified)
                 checkSpecialNameAccess(*special, name.name, name.location, visibility, qualifierLocation, /* placementText= */ "", body);
 
-            // Luwu Traits (rfcs/classes/traits.md): the VM finds these where they always are, so a placement modifier can only
-            // restate the one a name already has (`own function __create`)
-            // `inherit(objects)` restates where every one of them is found
+            // Luwu Traits (rfcs/classes/traits.md): the VM looks for each special name in one fixed place. The only placement
+            // modifier allowed is the one that names that place, like `own function __create`. `inherit(objects)` is allowed on all.
             bool placementNamesOthers = placementLocation && placement != PlacementWord::Objects;
             bool placedSpecialName = placementNamesOthers && specialName && !scopedLocation && !allowsPlacement(*special, placement);
 
@@ -7369,7 +7369,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 claim.placement = PlacementWord::Objects;
 
             // Luwu Traits (rfcs/classes/traits.md): the declaring value's metamethod can sit next to the objects' one of the same
-            // name. Implementing classes copy a trait's from a member slot, which needs the name too.
+            // name. A trait's `classes` metamethod takes the name too: implementing classes copy it from the trait's member slot.
             bool ownMetamethod = valueMetamethod && functionPlacement.isPlacedOn(PlacementWord::Own);
             bool copiedMetamethod = isTrait && functionPlacement.isPlacedOn(PlacementWord::Classes);
 

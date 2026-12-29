@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/TimeTrace.h"
 
+#include "Luau/Clock.h"
 #include "Luau/StringUtils.h"
 
 #include <algorithm>
@@ -9,62 +10,12 @@
 
 #include <stdlib.h>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
-
-#ifdef __APPLE__
-#include <mach/mach.h>
-#include <mach/mach_time.h>
-#endif
-
-#include <time.h>
 
 LUAU_FASTFLAGVARIABLE(DebugLuauTimeTracing)
 namespace Luau
 {
 namespace TimeTrace
 {
-static double getClockPeriod()
-{
-#if defined(_WIN32)
-    LARGE_INTEGER result = {};
-    QueryPerformanceFrequency(&result);
-    return 1.0 / double(result.QuadPart);
-#elif defined(__APPLE__)
-    mach_timebase_info_data_t result = {};
-    mach_timebase_info(&result);
-    return double(result.numer) / double(result.denom) * 1e-9;
-#elif defined(__linux__) || defined(__FreeBSD__)
-    return 1e-9;
-#else
-    return 1.0 / double(CLOCKS_PER_SEC);
-#endif
-}
-
-static double getClockTimestamp()
-{
-#if defined(_WIN32)
-    LARGE_INTEGER result = {};
-    QueryPerformanceCounter(&result);
-    return double(result.QuadPart);
-#elif defined(__APPLE__)
-    return double(mach_absolute_time());
-#elif defined(__linux__) || defined(__FreeBSD__)
-    timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return now.tv_sec * 1e9 + now.tv_nsec;
-#else
-    return double(clock());
-#endif
-}
-
 double getClock()
 {
     static double period = getClockPeriod();

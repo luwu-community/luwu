@@ -1088,8 +1088,7 @@ ControlFlow TypeChecker::check(const ScopePtr& scope, const AstStatLocal& local)
         if (local.values.size == 1)
         {
             AstExpr* e = local.values.data[0];
-            while (auto group = e->as<AstExprGroup>())
-                e = group->expr;
+            e = unwrapGroup(e);
             if (e->is<AstExprCall>())
                 ctx = CountMismatch::FunctionResult;
         }
