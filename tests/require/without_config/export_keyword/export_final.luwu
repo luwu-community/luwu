@@ -1,10 +1,12 @@
--- two exported functions that call each other, and a value that a function above it reads
+--- Whether `n` is even. Calls a function that is exported below
 export function is_even(n: number): boolean
     return n == zero or is_odd(n - 1)
 end
 
+--- Whether `n` is odd
 export function is_odd(n: number): boolean
     return n ~= zero and is_even(n - 1)
 end
 
+--- The number that ends the recursion in both functions above
 export zero: number = 0
