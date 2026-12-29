@@ -745,7 +745,7 @@ int luaR_fieldsinit(lua_State* L)
 static int bundleinit(lua_State* L)
 {
     luaG_raiseabout(
-        L, LUWU_SITE_NEARESTLUA, LUWU_BUILTIN_ERR_UNSUPPORTED, NULL,
+        L, LUWU_ERRORAT_NEARESTLUA, LUWU_BUILTIN_ERR_UNSUPPORTED, NULL,
         luaG_errortext(L, "a bundle's class can't be called; build a bundle with .(...) or bundle.pack")
     );
 }
@@ -3638,7 +3638,7 @@ static int containerunpack(lua_State* L, LuauObject* container)
     if (n <= 0)
         return 0;
     if (!lua_checkstack(L, n))
-        luaG_raisetoolarge(L, LUWU_SITE_LIBRARY, n, luaG_errortext(L, "too many results to unpack"));
+        luaG_raisetoolarge(L, LUWU_ERRORAT_CALLER, n, luaG_errortext(L, "too many results to unpack"));
 
     LuauStorage* storage = luaR_storage(container);
     for (int position = first; position <= last; position++)
@@ -3763,7 +3763,7 @@ static LuauObject* checkgroups(lua_State* L, const char* method)
 static int groupsinit(lua_State* L)
 {
     luaG_raiseabout(
-        L, LUWU_SITE_NEARESTLUA, LUWU_BUILTIN_ERR_UNSUPPORTED, NULL,
+        L, LUWU_ERRORAT_NEARESTLUA, LUWU_BUILTIN_ERR_UNSUPPORTED, NULL,
         luaG_errortext(L, "Use 'v:groups(n)' to loop over a Vec or VecDeque n entries at a time; this class can't be constructed")
     );
 }
