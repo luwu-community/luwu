@@ -886,10 +886,13 @@ struct ConstantVisitor : AstVisitor
         }
         else if (AstExprLocal* expr = node->as<AstExprLocal>())
         {
-            if (const Constant* l = locals.find(expr->local))
-                result = *l;
-            else if (const Constant* l = tableLocals.find(expr->local))
-                result = *l;
+            const Constant* value = locals.find(expr->local);
+            if (!value)
+                value = tableLocals.find(expr->local);
+
+            // Luwu Final Bindings (rfcs/final-bindings.md): a function above the declaration can run while the binding is nil
+            if (value && !expr->local->mayBeNilAt(expr->location))
+                result = *value;
         }
         else if (node->is<AstExprGlobal>())
         {

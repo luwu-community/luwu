@@ -1,7 +1,9 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 
-// Luwu Final Bindings (rfcs/final-bindings.md): parsing. tests/conformance/final_bindings.luwu runs them.
+// Luwu Final Bindings (rfcs/final-bindings.md): parsing and bytecode. See tests/conformance/final_bindings.luwu for behavior.
 #include "Luau/Ast.h"
+#include "Luau/BytecodeBuilder.h"
+#include "Luau/Compiler.h"
 #include "Luau/Parser.h"
 #include "Luau/PrettyPrinter.h"
 
@@ -45,6 +47,17 @@ struct FinalBindingsFixture
         for (const ParseError& error : parse(source, language).errors)
             found.push_back(std::to_string(error.getLocation().begin.line + 1) + ": " + error.getMessage());
         return found;
+    }
+
+    // The instructions of every function in the source
+    static std::string compile(const std::string& source, int optimizationLevel)
+    {
+        BytecodeBuilder bytecode;
+        bytecode.setDumpFlags(BytecodeBuilder::Dump_Code);
+        CompileOptions options;
+        options.optimizationLevel = optimizationLevel;
+        compileOrThrow(bytecode, source, options);
+        return bytecode.dumpEverything();
     }
 
     void checkParses(const std::string& source)
@@ -366,6 +379,73 @@ TEST_CASE_FIXTURE(FinalBindingsFixture, "exports_cannot_be_final")
 {
     checkError("export final x = 1", 1, "Exports can't be 'final'");
     checkError("export final function f() end", 1, "Exports can't be 'final'");
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "bindings_nothing_above_reads_compile_like_const")
+{
+    const std::string source = R"(
+%s limit = 10
+%s floor = math.floor
+%s a, b = f()
+%s function double(n) return n * 2 end
+%s config = { size = 3, get = function() return 1 end }
+print(limit * 2, floor(a), double(b), config.get())
+for i = 1, 3 do
+    %s step = i * 2
+    print(function() return step + limit end)
+end
+%s function count(n) return if n == 0 then 0 else 1 + count(n - 1) end
+local function g(x) %s y = x + 1 return y end
+print(g(1), count(2))
+repeat %s done = f() until done
+)";
+
+    auto withKeyword = [&](const std::string& keyword)
+    {
+        std::string result = source;
+        for (size_t at = result.find("%s"); at != std::string::npos; at = result.find("%s"))
+            result.replace(at, 2, keyword);
+        return result;
+    };
+
+    for (int optimizationLevel = 0; optimizationLevel <= 2; ++optimizationLevel)
+        CHECK_EQ(compile(withKeyword("final"), optimizationLevel), compile(withKeyword("const"), optimizationLevel));
+}
+
+TEST_CASE_FIXTURE(FinalBindingsFixture, "bindings_read_above_start_as_nil_and_fold_below")
+{
+    CHECK_EQ("\n" + compile(R"(
+const function main() return helper(limit) end
+final limit = 10
+final function helper(n) return n + 1 end
+print(main, helper(limit))
+)", 2), R"(
+Function 0 (main):
+GETUPVAL R0 0
+GETUPVAL R1 1
+CALL R0 1 -1
+RETURN R0 -1
+
+Function 1 (helper):
+ADDK R1 R0 K0 [1]
+RETURN R1 1
+
+Function 2 (??):
+LOADNIL R0
+LOADNIL R1
+NEWCLOSURE R2 P0
+CAPTURE REF R1
+CAPTURE REF R0
+LOADN R0 10
+DUPCLOSURE R1 K0 ['helper']
+GETIMPORT R3 2 [print]
+MOVE R4 R2
+LOADN R5 11
+CALL R3 2 0
+CLOSEUPVALS R0
+RETURN R0 0
+
+)");
 }
 
 TEST_CASE_FIXTURE(FinalBindingsFixture, "final_declarations_print_back")

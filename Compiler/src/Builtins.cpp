@@ -21,18 +21,16 @@ Builtin getBuiltin(AstExpr* node, const DenseHashMap<AstName, Global>& globals, 
 {
     if (AstExprLocal* expr = node->as<AstExprLocal>())
     {
-        const Variable* v = variables.find(expr->local);
+        AstExpr* init = getKnownInit(variables, expr);
 
-        return v && !v->written && v->init ? getBuiltin(v->init, globals, variables) : Builtin();
+        return init ? getBuiltin(init, globals, variables) : Builtin();
     }
     else if (AstExprIndexName* expr = node->as<AstExprIndexName>())
     {
         if (AstExprLocal* object = expr->expr->as<AstExprLocal>())
         {
-            const Variable* v = variables.find(object->local);
-
             // Local that is initialized and not modified might hold the built-in library itself
-            if (v && !v->written && v->init)
+            if (AstExpr* init = getKnownInit(variables, object))
             {
                 AstExprGlobal* object = nullptr;
 
@@ -40,9 +38,9 @@ Builtin getBuiltin(AstExpr* node, const DenseHashMap<AstName, Global>& globals, 
                 // Fastcall is used in safe env where libraries like 'math' are built-in
                 // This means that if we are still in safe env, 'math' was truthy and local was initialized to the library value
                 // If safe env is false, 'math' could be a polyfill or something else and fastcall takes the fallback, preserving the behavior
-                if (AstExprGlobal* global = v->init->as<AstExprGlobal>())
+                if (AstExprGlobal* global = init->as<AstExprGlobal>())
                     object = global;
-                else if (AstExprBinary* cond = v->init->as<AstExprBinary>(); cond && cond->op == AstExprBinary::Or)
+                else if (AstExprBinary* cond = init->as<AstExprBinary>(); cond && cond->op == AstExprBinary::Or)
                     object = cond->left->as<AstExprGlobal>();
 
                 if (object)

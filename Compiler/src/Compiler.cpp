@@ -365,8 +365,8 @@ struct Compiler
             return nullptr;
 
         // And it's not mutable and has an initializer
-        Variable* lv = variables.find(tableLocal->local);
-        if (!lv || lv->written || !lv->init)
+        AstExpr* init = getKnownInit(variables, tableLocal);
+        if (!init)
             return nullptr;
 
         // And the local is a constant table
@@ -374,7 +374,7 @@ struct Compiler
         if (!tableKind || *tableKind != ConstantTable)
             return nullptr;
 
-        AstExprTable* table = unwrapExprOfType<AstExprTable>(lv->init);
+        AstExprTable* table = unwrapExprOfType<AstExprTable>(init);
         if (!table)
             return nullptr;
 
@@ -410,12 +410,9 @@ struct Compiler
     {
         if (AstExprLocal* expr = node->as<AstExprLocal>())
         {
-            Variable* lv = variables.find(expr->local);
+            AstExpr* init = getKnownInit(variables, expr);
 
-            if (!lv || lv->written || !lv->init)
-                return nullptr;
-
-            return getFunctionExpr(lv->init);
+            return init ? getFunctionExpr(init) : nullptr;
         }
         else if (AstExprIndexName* expr = node->as<AstExprIndexName>())
         {
@@ -619,8 +616,7 @@ struct Compiler
         bool terminatesEarly = false;
         Location terminationLocation;
 
-        if (FFlag::LuwuClasses && atTopLevel())
-            preallocateHoistedClasses(stat);
+        preallocateHoistedBindings(stat);
 
         std::vector<AssertProof> assertProofs;
 
@@ -2132,11 +2128,11 @@ struct Compiler
 
             if (AstExprLocal* le = expr->as<AstExprLocal>())
             {
-                Variable* v = self->variables.find(le->local);
-                bool followsInit = depth < 4 && v && !v->written && v->init && v->init != expr;
+                AstExpr* init = getKnownInit(self->variables, le);
+                bool followsInit = depth < 4 && init && init != expr;
 
                 if (followsInit)
-                    return isKnownNonObject(v->init, depth + 1);
+                    return isKnownNonObject(init, depth + 1);
             }
 
             return false;
@@ -2594,7 +2590,7 @@ struct Compiler
                     // if the argument is a local that isn't mutated, we will simply reuse the existing register
                     if (int reg = le ? getExprLocalReg(le) : -1; reg >= 0 && (!lv || !lv->written))
                     {
-                        args.push_back({var, uint8_t(reg), {Constant::Type_Unknown}, kDefaultAllocPc, lv ? lv->init : nullptr});
+                        args.push_back({var, uint8_t(reg), {Constant::Type_Unknown}, kDefaultAllocPc, getKnownInit(variables, le)});
                     }
                     else if (canUseParameterTarget && !isRegisterUsedInCallArguments(expr, selfExpr, arg, i, target))
                     {
@@ -2782,6 +2778,8 @@ struct Compiler
             &localChanges
         );
 
+        preallocateHoistedBindings(func->body);
+
         bool terminatesEarly = false;
         std::vector<AssertProof> assertProofs;
 
@@ -2890,14 +2888,10 @@ struct Compiler
     // This also covers an inlined function's parameter: tryCompileInlinedCall points a parameter's
     // `init` at the argument expression it was given, so `f(Cat())` inlines the `c:meow()` inside
     // `f(c)` too.
-    AstStatClass* classFromConstruction(AstLocal* local)
+    AstStatClass* classFromConstruction(AstExprLocal* local)
     {
-        Variable* v = variables.find(local);
-
-        if (!v || v->written || !v->init)
-            return nullptr;
-
-        AstExprCall* call = v->init->as<AstExprCall>();
+        AstExpr* init = getKnownInit(variables, local);
+        AstExprCall* call = init ? init->as<AstExprCall>() : nullptr;
 
         if (!call || call->self)
             return nullptr;
@@ -3024,7 +3018,7 @@ struct Compiler
             // construction before the annotation: when both say the same class the proof is the better
             // evidence (no check to emit), and when they disagree the constructor is the one telling the
             // truth about what this local holds
-            if (AstStatClass* constructed = classFromConstruction(local->local))
+            if (AstStatClass* constructed = classFromConstruction(local))
                 return {constructed, /* proven= */ true};
 
             if (AstStatClass* annotated = classFromType(local->local->annotation))
@@ -4176,14 +4170,15 @@ struct Compiler
         }
     }
 
-    // Narrows an already-computed immutable/mutable verdict for `uv` to account for hoisted class
-    // locals: such a local is only safe to treat as immutable once its own class's real write has
-    // already been compiled (see classLocalFinalized's declaration) -- otherwise an earlier class's
-    // forward reference to it would capture the LOADNIL hoisting placeholder instead of the real
-    // class value. Non-class locals (absent from the map) are unaffected.
-    bool applyClassFinalizationGate(AstLocal* uv, bool immutable)
+    // Whether `func` can capture `uv` by value: nothing writes `uv` after the closure is made. A hoisted
+    // class local is only safe to treat as immutable once its own class's real write has already been
+    // compiled (see classLocalFinalized's declaration) -- otherwise an earlier class's forward reference
+    // to it would capture the LOADNIL hoisting placeholder instead of the real class value. The same goes
+    // for a final binding read by a function above its declaration (rfcs/final-bindings.md).
+    bool isImmutableCapture(AstLocal* uv, AstExprFunction* func)
     {
-        if (!immutable)
+        const Variable* v = variables.find(uv);
+        if ((v && v->written) || uv->mayBeNilAt(func->location))
             return false;
 
         if (const bool* finalized = classLocalFinalized.find(uv))
@@ -4205,7 +4200,7 @@ struct Compiler
             if (!ul)
                 return false;
 
-            if (!applyClassFinalizationGate(uv, !ul->written))
+            if (!isImmutableCapture(uv, func))
                 return false;
 
             // it's technically safe to share closures whenever all upvalues are immutable
@@ -4253,19 +4248,18 @@ struct Compiler
             if (int reg = getLocalReg(uv); reg >= 0)
             {
                 // note: we can't check if uv is an upvalue in the current frame because inlining can migrate from upvalues to locals
-                Variable* ul = variables.find(uv);
-                bool immutable = applyClassFinalizationGate(uv, !ul || !ul->written);
+                bool immutable = isImmutableCapture(uv, expr);
 
                 // getUpval can't take classLocalFinalized into account, because nested function bodies
                 // are compiled before any class is finalized (see getUpval's comment). So this is the only
-                // place that recognizes a REF capture of a class local that isn't finalized yet. Mark the
-                // local captured so closeLocals still emits CLOSEUPVALS for it.
+                // place that recognizes a REF capture of a class local that isn't finalized yet, or of a final
+                // binding declared below. Mark the local captured so closeLocals still emits CLOSEUPVALS for it.
                 if (!immutable)
                     locals[uv].captured = true;
 
                 captures.push_back({immutable ? LCT_VAL : LCT_REF, uint8_t(reg)});
             }
-            else if (const Constant* uc = locstants.find(uv); uc && uc->type != Constant::Type_Unknown)
+            else if (const Constant* uc = locstants.find(uv); uc && uc->type != Constant::Type_Unknown && !uv->mayBeNilAt(expr->location))
             {
                 // inlining can result in an upvalue capture of a constant, in which case we can't capture without a temporary register
                 uint8_t reg = allocReg(expr, 1u);
@@ -4677,7 +4671,7 @@ struct Compiler
 
     // Luwu Classes (rfcs/classes): does the class expression `node` certainly hold its class when it is
     // evaluated? A class binding holds nil until its declaration statement runs (classes hoist, see
-    // preallocateHoistedClasses), and classes are only declared at the top level of the module. So code at
+    // preallocateHoistedBindings), and classes are only declared at the top level of the module. So code at
     // or after the declaration's start runs after it: a later top-level statement, a function created by
     // one, or one of the class's own members, which the declaration creates after assigning the binding.
     // Code before it -- an earlier function, an earlier class's methods -- may run first and see nil.
@@ -6920,6 +6914,9 @@ struct Compiler
 
         RegScope rs(this);
 
+        preallocateHoistedBindings(body);
+        loops.back().localOffsetContinue = localStack.size();
+
         bool continueValidated = false;
         size_t conditionLocals = 0;
         std::vector<AssertProof> assertProofs;
@@ -7092,6 +7089,10 @@ struct Compiler
                 return false;
             }
 
+            // functions above the declaration read the binding's register
+            if (local->hoistedUntil)
+                return false;
+
             Variable* v = variables.find(local);
 
             if (!v || !v->constant)
@@ -7106,6 +7107,12 @@ struct Compiler
         // Optimization: we don't need to allocate and assign const locals, since their uses will be constant-folded
         if (options.optimizationLevel >= 1 && options.debugLevel <= 1 && areLocalsRedundant(stat))
             return;
+
+        if (isHoisted(stat))
+        {
+            compileHoistedLocals(stat);
+            return;
+        }
 
         // Optimization: for 1-1 local assignments, we can reuse the register *if* neither local is mutated
         if (options.optimizationLevel >= 1 && stat->vars.size == 1 && stat->values.size == 1)
@@ -7158,6 +7165,44 @@ struct Compiler
                 pushLocal(local, uint8_t(vars + i), allocpc);
             }
         }
+    }
+
+    // Luwu Final Bindings (rfcs/final-bindings.md): the bindings already have registers (see preallocateHoistedBindings). The
+    // values can call functions that read those registers. Only the final values are written there.
+    void compileHoistedLocals(AstStatLocal* stat)
+    {
+        if (stat->vars.size == 1 && stat->values.size == 1)
+        {
+            compileExpr(stat->values.data[0], getHoistedReg(stat->vars.data[0]));
+        }
+        else
+        {
+            RegScope rs(this);
+            uint8_t values = allocReg(stat, unsigned(stat->vars.size));
+            compileExprListTemp(stat->values, values, uint8_t(stat->vars.size), /* targetTop= */ true);
+
+            for (size_t i = 0; i < stat->vars.size; ++i)
+                bytecode.emitABC(LOP_MOVE, getHoistedReg(stat->vars.data[i]), uint8_t(values + i), 0);
+        }
+
+        for (AstLocal* local : stat->vars)
+            finishHoistedLocal(local);
+    }
+
+    uint8_t getHoistedReg(AstLocal* local)
+    {
+        int reg = getLocalReg(local);
+        LUAU_ASSERT(reg >= 0);
+        return uint8_t(reg);
+    }
+
+    // From here on the register always holds the binding's value for debuggers, native code, and closures made below
+    void finishHoistedLocal(AstLocal* local)
+    {
+        Local& l = locals[local];
+        l.debugpc = bytecode.getDebugPC();
+        l.allocpc = l.debugpc;
+        regCaptured[l.reg] = false;
     }
 
     bool tryCompileUnrolledFor(AstStatFor* stat, int thresholdBase, int thresholdMaxBoost)
@@ -7748,6 +7793,8 @@ struct Compiler
             if (FFlag::LuauExportValueSyntax)
                 blockDepth++;
 
+            preallocateHoistedBindings(stat);
+
             std::vector<AssertProof> assertProofs;
 
             for (size_t i = 0; i < stat->body.size; ++i)
@@ -7897,6 +7944,11 @@ struct Compiler
                 bytecode.emitABC(LOP_SETTABLEKS, var, tableReg, uint8_t(BytecodeBuilder::getStringHash(sref(stat->name->name))));
                 bytecode.emitAux(cid);
             }
+            else if (stat->name->hoistedUntil)
+            {
+                compileExprFunction(stat->func, getHoistedReg(stat->name));
+                finishHoistedLocal(stat->name);
+            }
             else
             {
                 uint8_t var = allocReg(stat, 1u);
@@ -7964,20 +8016,53 @@ struct Compiler
             );
     }
 
-    void preallocateHoistedClasses(AstStatBlock* body)
+    // Luwu Final Bindings (rfcs/final-bindings.md): whether a function above the statement reads one of the names it declares
+    static bool isHoisted(const AstStatLocal* stat)
     {
-        LUAU_ASSERT(FFlag::LuwuClasses);
+        for (const AstLocal* local : stat->vars)
+        {
+            if (local->hoistedUntil)
+                return true;
+        }
 
+        return false;
+    }
+
+    // Gives a register that holds nil to every class the block declares and every final binding that a function above the
+    // binding's declaration reads
+    void preallocateHoistedBindings(AstStatBlock* body)
+    {
         for (AstStat* stat : body->body)
         {
             if (AstStatClass* decl = stat->as<AstStatClass>())
             {
-                uint8_t reg = allocReg(decl, 1u);
-                pushLocal(decl->name, reg, kDefaultAllocPc);
-                bytecode.emitABC(LOP_LOADNIL, reg, 0, 0);
+                preallocateHoistedLocal(decl->name);
                 classLocalFinalized[decl->name] = false;
             }
+            else if (AstStatLocal* decl = stat->as<AstStatLocal>(); decl && isHoisted(decl))
+            {
+                for (AstLocal* local : decl->vars)
+                    preallocateHoistedFinal(local);
+            }
+            else if (AstStatLocalFunction* decl = stat->as<AstStatLocalFunction>(); decl && decl->name->hoistedUntil)
+            {
+                preallocateHoistedFinal(decl->name);
+            }
         }
+    }
+
+    uint8_t preallocateHoistedLocal(AstLocal* local)
+    {
+        uint8_t reg = allocReg(currentFunction, 1u);
+        pushLocal(local, reg, kDefaultAllocPc);
+        bytecode.emitABC(LOP_LOADNIL, reg, 0, 0);
+        return reg;
+    }
+
+    // Until the declaration finishes, functions called by its value can read the register, inlined ones included
+    void preallocateHoistedFinal(AstLocal* local)
+    {
+        regCaptured[preallocateHoistedLocal(local)] = true;
     }
 
     void gatherConstUpvals(AstExprFunction* func)
@@ -9182,7 +9267,7 @@ struct Compiler
     // Classes that declare at least one private member. Their methods inline into outside code only when
     // classInlinedBodyKeepsPrivateAccess holds (see tryResolveMethodCall).
     DenseHashSet<AstStatClass*> classesWithPrivateMembers{nullptr};
-    // Seeded false for every hoisted (top-level) class by preallocateHoistedClasses, flipped to
+    // Seeded false for every hoisted (top-level) class by preallocateHoistedBindings, flipped to
     // true by compileClassDeclaration right after that class's real LOADKX write is emitted, ahead
     // of compiling its methods. A class local is only safe to capture immutably once this is true:
     // methods compiled before it (an earlier class forward-referencing this one) would otherwise
