@@ -1450,7 +1450,7 @@ l_noret luaG_positionalerror(lua_State* L, const Class* classdef, int position, 
 {
     const char* className = getstr(classdef->name);
     const char* kind = classdef->istrait ? "trait" : "class";
-    int count = onvalue ? classdef->numberofvaluepositional : classdef->objectpositioncount;
+    int count = onvalue ? classdef->valuepositioncount : classdef->objectpositioncount;
     const char* plural = count == 1 ? "" : "s";
 
     TString* message = NULL;
