@@ -688,6 +688,12 @@ typedef struct Class
     // operator on the class value and by a call on a class without a `constructor`.
     LuaTable* classmetatable;
 
+    // The name and flags of each metamethod the class value uses. The functions are in `classmetatable`. A metamethod of
+    // objects can have the same name: that one is in `members`. Read when something must know a metamethod's flags
+    // (luaR_hidesvaluemetamethod). Calling a metamethod reads only `classmetatable`.
+    // NULL when the class value has no metamethod besides `__call`. Owned by the class.
+    Member* valuemetamethods;
+
     // The metatable of the class's objects. Read by every operator on an object. NULL until luaR_addclassmember adds the
     // first metamethod.
     LuaTable* objectmetatable;
@@ -725,10 +731,6 @@ typedef struct Class
     // for classes without one.
     bool hasprivatemembers;
 
-    // Luwu Classes (rfcs/classes): the class value's `__tostring` (`private function __tostring(Self)`) is private, so only
-    // the class's code gets the text it gives (luaR_hidesprivatetostring)
-    bool hasprivatevaluetostring;
-
     // True if any member has LBC_CLASSMEMBER_CONST set. Same idea as
     // `hasprivatemembers`, but for skipping the const-write check on SETTABLEKS.
     bool hasconstmembers;
@@ -756,6 +758,9 @@ typedef struct Class
     bool istrait;
 
     ClassStage stage;
+
+    // The length of `valuemetamethods`. Luau::ClassMemberNames has fewer names than fit.
+    uint8_t valuemetamethodcount;
 
     // Luwu Traits (rfcs/classes/traits.md): every trait this class implements, listed or implied through `needs`, in the
     // order luaR_implementtraits attached them. NULL when there are none. Owned by this class; marked in traverseclass.

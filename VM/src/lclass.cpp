@@ -81,6 +81,8 @@ Class* luaR_newclass(
     classdef->offsetsbyname = NULL;
     classdef->members = NULL;
     classdef->classmetatable = NULL;
+    classdef->valuemetamethods = NULL;
+    classdef->valuemetamethodcount = 0;
     classdef->objectmetatable = NULL;
     classdef->constructor = NULL;
     classdef->fieldcount = fieldcount;
@@ -88,7 +90,6 @@ Class* luaR_newclass(
     classdef->objectmembercount = classdef->membercount;
     classdef->initoffset = LUAR_NOMEMBER;
     classdef->hasprivatemembers = false;
-    classdef->hasprivatevaluetostring = false;
     classdef->hasconstmembers = false;
     classdef->poddefaultsoffset = LUAR_NOMEMBER;
     classdef->podimplementsoffset = LUAR_NOMEMBER;
@@ -305,6 +306,8 @@ size_t luaR_classsize(const Class* classdef)
            (numberofstaticmembers * sizeof(TValue)) +
            // ... plus a string pointer and flags for each method or property ...
            (classdef->membercount * sizeof(Member)) +
+           // ... plus the same for each metamethod of the class value ...
+           (classdef->valuemetamethodcount * sizeof(Member)) +
            // ... plus the constant field defaults, when the class carries them ...
            (classdef->fielddefaults ? classdef->fieldcount * sizeof(TValue) : 0) +
            // ... plus what it keeps about the traits it implements.
@@ -521,11 +524,24 @@ void luaR_checkclassvalueaccess(lua_State* L, const TValue* key, const Class* cl
     luaR_checkprivateaccess(L, key, classdef, cl, offset);
 }
 
-// Whether the `__tostring` of a class or trait value is private and `cl` may not use it. The function is only in the
-// value's metatable: a member called `__tostring` can be the one its objects use.
-static bool luaR_hidesvaluetostring(const Class* classdef, TString* name, const Closure* cl)
+// The record of the metamethod `name` that the class or trait value uses, or NULL when it has none by that name
+static Member* luaR_findvaluemetamethod(const Class* classdef, const TString* name)
 {
-    if (!classdef->hasprivatevaluetostring || !cl || luaR_closureownsprivateaccess(classdef, cl))
+    for (uint32_t i = 0; i < classdef->valuemetamethodcount; i++)
+        if (classdef->valuemetamethods[i].name == name)
+            return &classdef->valuemetamethods[i];
+
+    return NULL;
+}
+
+// Whether the metamethod `name` of a class or trait value is private and `cl` may not use it
+static bool luaR_hidesvaluemetamethod(const Class* classdef, TString* name, const Closure* cl)
+{
+    const Member* metamethod = luaR_findvaluemetamethod(classdef, name);
+    if (!metamethod || !(metamethod->flags & LBC_CLASSMEMBER_PRIVATE))
+        return false;
+
+    if (!cl || luaR_closureownsprivateaccess(classdef, cl))
         return false;
 
     const TValue* fn = luaH_getstr(classdef->classmetatable, name);
@@ -543,7 +559,7 @@ bool luaR_hidesprivatetostring(lua_State* L, const TValue* value)
     // See luaR_checkprivateaccess for why native code is trusted
     const Closure* cl = luaR_callinglua(L);
     if (ttisclass(value))
-        return luaR_hidesvaluetostring(classvalue(value), name, cl);
+        return luaR_hidesvaluemetamethod(classvalue(value), name, cl);
 
     const Class* classdef = objectvalue(value)->lclass;
     if (!classdef->hasprivatemembers)
@@ -907,7 +923,7 @@ void luaR_addclassmember(lua_State* L, Class* classdef, TString* name, TValue* v
             luaR_addobjectmetamethod(L, classdef, name, value);
 
         if (onvalues && luaR_placement(flags).isOnDeclaringValue(classdef->istrait))
-            luaR_addvaluemetamethod(L, classdef, name, value, (flags & LBC_CLASSMEMBER_PRIVATE) != 0);
+            luaR_addvaluemetamethod(L, classdef, name, value, flags);
     }
 
     // Luwu Traits (rfcs/classes/traits.md): a trait's method is read through the trait (a scoped one as `Trait:Self.name`) as a
@@ -947,7 +963,7 @@ void luaR_addclassmember(lua_State* L, Class* classdef, TString* name, TValue* v
 
 }
 
-void luaR_addvaluemetamethod(lua_State* L, Class* classdef, TString* name, const TValue* fn, bool isprivate)
+void luaR_addvaluemetamethod(lua_State* L, Class* classdef, TString* name, const TValue* fn, uint32_t flags)
 {
     // the compiler only passes the names the registry allows on values (Luau::ClassMemberName::onValues)
     LUAU_ASSERT(ttisfunction(fn) && !clvalue(fn)->isC);
@@ -955,9 +971,19 @@ void luaR_addvaluemetamethod(lua_State* L, Class* classdef, TString* name, const
 
     luaR_stampownerclass(L, clvalue(fn)->l.p, classdef);
 
-    // operators are public, so only `__tostring` can be private
-    if (isprivate)
-        classdef->hasprivatevaluetostring = true;
+    Member* metamethod = luaR_findvaluemetamethod(classdef, name);
+    if (!metamethod)
+    {
+        uint32_t count = classdef->valuemetamethodcount;
+        LUAU_ASSERT(count < UINT8_MAX);
+        luaM_reallocarray(L, classdef->valuemetamethods, count, count + 1, Member, classdef->memcat);
+        metamethod = &classdef->valuemetamethods[count];
+        *metamethod = Member();
+        metamethod->name = name;
+        classdef->valuemetamethodcount = uint8_t(count + 1);
+        luaC_objbarrier(L, classdef, name);
+    }
+    metamethod->flags = flags | LBC_CLASSMEMBER_VALUEMETAMETHOD;
 
     // luaH_setstr ignores `readonly`, which keeps the metatable locked for everything else. The metatable's cache of absent
     // metamethods may have recorded this one's absence.
@@ -1366,6 +1392,8 @@ void luaR_freeclass(lua_State* L, Class* classdef, lua_Page* page)
         luaM_freearray(L, classdef->slots, numberofstaticmembers, TValue, classdef->memcat);
     if (classdef->members)
         luaM_freearray(L, classdef->members, classdef->membercount, Member, classdef->memcat);
+    if (classdef->valuemetamethods)
+        luaM_freearray(L, classdef->valuemetamethods, classdef->valuemetamethodcount, Member, classdef->memcat);
     if (classdef->fielddefaults)
         luaM_freearray(L, classdef->fielddefaults, classdef->fieldcount, TValue, classdef->memcat);
     luaM_freegco(L, classdef, classdef->istrait ? sizeof(Trait) : sizeof(Class), classdef->memcat, page);

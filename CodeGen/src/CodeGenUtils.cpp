@@ -1150,7 +1150,7 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
     {
         TValue* name = VM_KV(aux);
         LUAU_ASSERT(ttisstring(name));
-        luaR_addvaluemetamethod(L, classvalue(ra), tsvalue(name), rc, LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD);
+        luaR_addvaluemetamethod(L, classvalue(ra), tsvalue(name), rc, LBC_NEWCLASSMEMBER_VALUEMETAMETHODFLAGS(LUAU_INSN_B(insn)));
         return pc;
     }
 

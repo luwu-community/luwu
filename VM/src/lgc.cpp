@@ -477,6 +477,8 @@ static void traverseclass(global_State* g, Class* classdef)
         for (uint32_t i = 0; i < classdef->fieldcount; i++)
             markvalue(g, &classdef->fielddefaults[i]);
     markobject(g, classdef->classmetatable);
+    for (uint32_t i = 0; i < classdef->valuemetamethodcount; i++)
+        markobject(g, classdef->valuemetamethods[i].name);
     if (classdef->objectmetatable)
         markobject(g, classdef->objectmetatable);
     if (classdef->constructor)

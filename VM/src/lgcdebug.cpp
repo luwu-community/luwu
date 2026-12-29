@@ -166,6 +166,8 @@ static void validateclass(global_State* g, Class* lco)
             validateref(g, obj, &lco->fielddefaults[i]);
     if (lco->classmetatable)
         validateobjref(g, obj, obj2gco(lco->classmetatable));
+    for (uint32_t i = 0; i < lco->valuemetamethodcount; i++)
+        validateobjref(g, obj, obj2gco(lco->valuemetamethods[i].name));
     if (lco->objectmetatable)
         validateobjref(g, obj, obj2gco(lco->objectmetatable));
 
