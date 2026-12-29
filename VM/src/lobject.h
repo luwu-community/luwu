@@ -966,12 +966,12 @@ struct Trait : Class
 
     // Set when the trait is resolved: the trait or one it needs has a member that needs an object. That's a field of each
     // object, a function only objects read, or a method taking `self`. A class value that implements a trait without one
-    // implements it as a value too (luaR_valueimplements).
+    // implements it as a value too (luaR_valueimplements). Always set for an enum.
     bool needsobject;
 
     // Set when the trait is resolved: the trait or one it needs has a member that a trait needing it doesn't get on its
     // value. That's any member but `inherit(traits)` and `own` ones, or a method taking `self`. A trait value that needs a
-    // trait without one implements it as a value too (luaR_valueimplements).
+    // trait without one implements it as a value too (luaR_valueimplements). Always set for an enum.
     bool hasnontraitmembers;
 };
 

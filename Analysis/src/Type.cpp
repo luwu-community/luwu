@@ -1792,7 +1792,8 @@ bool isTraitLike(const ExternType* ty)
     return ty->traitInfo.has_value() || !ty->traitIntersection.empty();
 }
 
-// Whether no trait in `trait`'s needs graph, `trait` included, has a member `missing` says a value lacks
+// Whether no trait in `trait`'s needs graph, `trait` included, has a member `missing` says a value lacks. Never true with
+// an enum in the graph (rfcs/nested-declarations.md): only objects of a variant like `Shape.Circle(2)` are a `Shape`.
 template<typename Missing>
 static bool traitDescribesValues(const ExternType* trait, Missing missing)
 {
@@ -1802,7 +1803,7 @@ static bool traitDescribesValues(const ExternType* trait, Missing missing)
     for (size_t i = 0; i < queue.size(); ++i)
     {
         const ExternType* current = queue[i];
-        if (!current || !current->traitInfo || missing(*current->traitInfo))
+        if (!current || !current->traitInfo || current->traitInfo->isEnum || missing(*current->traitInfo))
             return false;
 
         for (TypeId needed : current->implementedTraits)
