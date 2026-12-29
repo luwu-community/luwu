@@ -528,6 +528,13 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const Class* class
     luaR_checkprivatemember(L, key, classdef, cl, offset);
 }
 
+void luaR_checkprivateaccessat(lua_State* L, const Class* classdef, uint32_t offset)
+{
+    TValue key;
+    setsvalue(L, &key, classdef->members[offset].name);
+    luaR_checkprivateaccess(L, &key, classdef, isLua(L->ci) ? clvalue(L->ci->func) : NULL, offset);
+}
+
 void luaR_checkobjectread(lua_State* L, const TValue* key, Object* object, const Closure* cl, uint32_t offset)
 {
     luaR_checkprivateaccess(L, key, object->lclass, cl, offset);

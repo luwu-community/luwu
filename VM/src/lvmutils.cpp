@@ -216,9 +216,8 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
             luaG_positionalerror(L, lco, position);
 
         uint32_t offset = lco->objectpositions[position];
-        TValue key;
-        setsvalue(L, &key, lco->members[offset].name);
-        luaR_checkprivateaccessfast(L, &key, lco, isLua(L->ci) ? clvalue(L->ci->func) : nullptr, offset);
+        if (LUAU_UNLIKELY(luaR_needsaccesscheck(lco, offset)))
+            luaR_checkprivateaccessat(L, lco, offset);
         setobj2s(L, val, luaR_lookupmemberatoffset(inst, offset));
         return;
     }
