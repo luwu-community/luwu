@@ -108,26 +108,6 @@ static const Lexeme& nextToken(Lexer& probe)
     return *next;
 }
 
-// Luwu Export Values (rfcs/export-values.md): `t.a.b:c`, the name of `function t.a.b:c()`, or "" when part of it is missing
-static std::string functionPath(AstExpr* name, AstName missingName)
-{
-    if (AstExprIndexName* index = name->as<AstExprIndexName>())
-    {
-        std::string prefix = functionPath(index->expr, missingName);
-        if (prefix.empty() || index->index == missingName)
-            return "";
-
-        return prefix + index->op + index->index.value;
-    }
-
-    if (AstExprLocal* local = name->as<AstExprLocal>())
-        return local->local->name.value;
-    if (AstExprGlobal* global = name->as<AstExprGlobal>())
-        return global->name.value;
-
-    return "";
-}
-
 namespace
 {
 
@@ -2925,9 +2905,8 @@ AstStat* Parser::parseExportValue(
             AstStat* parsed = parseFunctionStat(attributes, cstAttrLists);
             if (AstStatFunction* function = parsed->as<AstStatFunction>())
             {
-                std::string path = functionPath(function->name, nameError);
-                if (!path.empty())
-                    report(function->name->location, "'export function' takes a plain name, not '%s'", path.c_str());
+                if (std::optional<std::string> path = spellMemberChain(function->name))
+                    report(function->name->location, "'export function' takes a plain name, not '%s'", path->c_str());
             }
             return parsed;
         }

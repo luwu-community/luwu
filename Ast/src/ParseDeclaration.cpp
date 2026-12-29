@@ -144,26 +144,6 @@ bool isDisallowedClassMemberName(const AstName& name)
     return name.value != nullptr && DISALLOWED_CLASS_MEMBER_NAMES.count(name.value) > 0;
 }
 
-// How a base class reference is written, `Animal` or `m.Animal`, or nullopt for anything else
-std::optional<std::string> classRefName(AstExpr* expr)
-{
-    if (AstExprGlobal* global = expr->as<AstExprGlobal>())
-        return global->name.value;
-
-    if (AstExprLocal* local = expr->as<AstExprLocal>())
-        return local->local->name.value;
-
-    AstExprIndexName* index = expr->as<AstExprIndexName>();
-    if (!index)
-        return std::nullopt;
-
-    std::optional<std::string> prefix = classRefName(index->expr);
-    if (!prefix)
-        return std::nullopt;
-
-    return *prefix + "." + index->index.value;
-}
-
 } // namespace
 
 // Luwu Classes (rfcs/classes): parse the parameter list of a class's primary constructor, e.g. the
@@ -886,7 +866,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             extendsBase = parseSimpleExpr();
 
         Location location(*extendsLocation, extendsBase->location);
-        std::optional<std::string> baseName = classRefName(extendsBase);
+        std::optional<std::string> baseName = spellMemberChain(extendsBase);
         if (isTrait)
         {
             report(location, "Traits can't extend traits; did you mean 'needs'?");
