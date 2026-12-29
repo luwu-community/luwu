@@ -163,4 +163,15 @@ tag Zero implements Measured
 assert(Feet:unit() == "Feet" and Zero:unit() == "Zero" and Measured.unit(Zero) == "Zero")
 assert(not pcall(function() return (Feet(1) :: any):unit() end))
 
+--- Gives a tag its loudness.
+trait Loud
+    function volume(self) return 11 end
+end
+-- a `with` body on a tag whose trait is held in a local
+const Volume = Loud
+tag Radio implements Volume with
+    function model(self) return "R1" end
+end
+assert(Radio:model() == "R1" and Radio:volume() == 11)
+
 return "OK"
