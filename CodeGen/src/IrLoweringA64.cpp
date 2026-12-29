@@ -363,7 +363,7 @@ void IrLoweringA64::handleIntegerSubtypeWrapping(RegisterA64 reg, const IrOp& mo
 //   object being written to be the `self` in register 0 of its frame (luaR_checkconstassign).
 //   `writtenObject` is the object being written, or noreg for a read.
 //
-// `slotReg` holds the raw member offset and must stay live across this call.
+// `memberReg` points at the class's Member for the slot and stays live across this call.
 //
 // Every temporary is reserved before the first branch. The branch to `authorized` rejoins the main
 // line, so a register evicted after it would be stored only on the path that didn't take it.
@@ -371,7 +371,7 @@ static void emitClassMemberAuthA64(
     AssemblyBuilderA64& build,
     IrRegAllocA64& regs,
     RegisterA64 classReg,
-    RegisterA64 slotReg,
+    RegisterA64 memberReg,
     RegisterA64 writtenObject,
     Label& mismatch,
     bool classValueRead = false
@@ -388,21 +388,18 @@ static void emitClassMemberAuthA64(
     RegisterA64 owner = regs.allocTemp(KindA64::x);
     RegisterA64 flagw = regs.allocTemp(KindA64::w);
 
-    // flag = the low byte of classReg->memberflags[slot], whose entries are 32 bits
-    build.ldr(owner, mem(classReg, offsetof(Class, memberflags)));
-    build.add(owner, owner, slotReg, 2);
-
     RegisterA64 maskw = regs.allocTemp(KindA64::w);
 
     // a read through the class value needs a placement with `own` or `classes` (bits 8 and 9, a valid logical immediate)
     if (classValueRead)
     {
-        build.ldr(flagw, mem(owner, 0));
+        build.ldr(flagw, mem(memberReg, offsetof(Member, flags)));
         build.tst(flagw, uint32_t(LBC_CLASSMEMBER_ONVALUE));
         build.b(ConditionA64::Equal, mismatch);
     }
 
-    build.ldrb(flagw, mem(owner, 0));
+    // the bits below are all in the low byte
+    build.ldrb(flagw, mem(memberReg, offsetof(Member, flags)));
 
     // PRIVATE | UNREADABLE (bits 0 and 3) has no logical-immediate encoding, so test against a register
     build.mov(maskw, int(restrictBits));
@@ -433,13 +430,14 @@ static void emitClassMemberAuthA64(
 
         // the flag and the mask are dead from here on, so they hold the index arithmetic
         RegisterA64 tempw = maskw;
-        build.ldrb(tempw, mem(owner, offsetof(Class, hascustominit)));
-        build.cbz(tempw, mismatch); // no custom __init -> const is never writable
-
-        // require currentClosure == owner->slots[initoffset - fieldcount]
         RegisterA64 idxw = flagw;
         RegisterA64 idxx = castReg(KindA64::x, idxw);
+        static_assert(LUAR_NOMEMBER == uint32_t(-1), "the check compares against -1");
         build.ldr(idxw, mem(owner, offsetof(Class, initoffset)));
+        build.cmn(idxw, uint16_t(1));
+        build.b(ConditionA64::Equal, mismatch); // no custom __init -> const is never writable
+
+        // require currentClosure == owner->slots[initoffset - fieldcount]
         build.ldr(tempw, mem(owner, offsetof(Class, fieldcount)));
         build.sub(idxw, idxw, tempw);
 
@@ -3104,6 +3102,7 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         RegisterA64 lclass = regs.allocTemp(KindA64::x);
         RegisterA64 tempw = regs.allocTemp(KindA64::w);
         RegisterA64 tempx = castReg(KindA64::x, tempw);
+        RegisterA64 member = regs.allocTemp(KindA64::x);
         RegisterA64 key = regs.allocTemp(KindA64::x);
 
         // slotw = live cached member slot from the current bytecode instruction (patched by the interpreter or the native fallbacks)
@@ -3125,15 +3124,16 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.cmp(slotw, tempw);
         build.b(ConditionA64::CarrySet, mismatch);
 
+        static_assert(sizeof(Member) == 1 << kTValueSizeLog2, "a member's address uses the same shift as a value's");
+        build.ldr(member, mem(lclass, offsetof(Class, members)));
+        build.add(member, member, slotx, kTValueSizeLog2);
+
         // authorize private/const access (or bail), see emitClassMemberAuthA64
         bool isWrite = HAS_OP_E(inst) && uintOp(OP_E(inst)) != 0;
-        emitClassMemberAuthA64(build, regs, lclass, slotx, isWrite ? regOp(OP_A(inst)) : noreg, mismatch);
+        emitClassMemberAuthA64(build, regs, lclass, member, isWrite ? regOp(OP_A(inst)) : noreg, mismatch);
 
-        // key check: offsettomember[slot] must name the expected member
-        build.ldr(tempx, mem(lclass, offsetof(Class, offsettomember)));
-        build.add(tempx, tempx, slotx, 3); // pointer-sized elements: 1 << 3 == 8
-        build.ldr(tempx, mem(tempx, 0));
-
+        // key check: the member at the slot must have the expected name
+        build.ldr(tempx, mem(member, offsetof(Member, name)));
         build.ldr(key, tempAddr(OP_C(inst), offsetof(TValue, value)));
         build.cmp(tempx, key);
         build.b(ConditionA64::NotEqual, mismatch);
@@ -3429,8 +3429,9 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         if (inst.cmd == IrCmd::CHECK_CLASS_ALLOCATABLE)
         {
-            build.ldrb(tempw, mem(classReg, offsetof(Class, traitspending)));
-            build.cbnz(tempw, fail);
+            static_assert(uint8_t(ClassStage::AwaitingTraits) == 0, "the check compares against zero");
+            build.ldrb(tempw, mem(classReg, offsetof(Class, stage)));
+            build.cbz(tempw, fail);
         }
         else
         {
@@ -3439,14 +3440,13 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         }
 
         Label constructible;
-        build.ldrb(tempw, mem(classReg, offsetof(Class, hascustominit)));
-        build.cbz(tempw, constructible);
-
-        // the low byte of memberflags[initoffset], whose entries are 32 bits
-        build.ldr(tempx, mem(classReg, offsetof(Class, memberflags)));
         build.ldr(tempw, mem(classReg, offsetof(Class, initoffset)));
-        build.add(tempx, tempx, castReg(KindA64::x, tempw), 2);
-        build.ldrb(tempw, mem(tempx, 0));
+        build.cmn(tempw, uint16_t(1)); // LUAR_NOMEMBER
+        build.b(ConditionA64::Equal, constructible);
+
+        build.ldr(tempx, mem(classReg, offsetof(Class, members)));
+        build.add(tempx, tempx, castReg(KindA64::x, tempw), kTValueSizeLog2); // sizeof(Member), see TRY_OBJECT_MEMBER_ADDR
+        build.ldrb(tempw, mem(tempx, offsetof(Member, flags)));
         build.tst(tempw, uint32_t(LBC_CLASSMEMBER_PRIVATE));
         build.b(ConditionA64::Equal, constructible);
 
@@ -3584,6 +3584,7 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         RegisterA64 slotx = castReg(KindA64::x, slotw);
         RegisterA64 tempw = regs.allocTemp(KindA64::w);
         RegisterA64 tempx = castReg(KindA64::x, tempw);
+        RegisterA64 member = regs.allocTemp(KindA64::x);
         RegisterA64 key = regs.allocTemp(KindA64::x);
 
         // slotw = live cached member slot from the current bytecode instruction (patched by the interpreter or the native fallbacks)
@@ -3605,14 +3606,14 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.cmp(slotw, tempw);
         build.b(ConditionA64::CarrySet, mismatch);
 
+        build.ldr(member, mem(regOp(OP_A(inst)), offsetof(Class, members)));
+        build.add(member, member, slotx, kTValueSizeLog2);
+
         // authorize private static-member access (or bail); static access is read-only (isWrite = false)
-        emitClassMemberAuthA64(build, regs, regOp(OP_A(inst)), slotx, /* writtenObject */ noreg, mismatch, /* classValueRead */ true);
+        emitClassMemberAuthA64(build, regs, regOp(OP_A(inst)), member, /* writtenObject */ noreg, mismatch, /* classValueRead */ true);
 
-        // key check: offsettomember[slot] must name the expected member
-        build.ldr(tempx, mem(regOp(OP_A(inst)), offsetof(Class, offsettomember)));
-        build.add(tempx, tempx, slotx, 3); // pointer-sized elements: 1 << 3 == 8
-        build.ldr(tempx, mem(tempx, 0));
-
+        // key check: the member at the slot must have the expected name
+        build.ldr(tempx, mem(member, offsetof(Member, name)));
         build.ldr(key, tempAddr(OP_C(inst), offsetof(TValue, value)));
         build.cmp(tempx, key);
         build.b(ConditionA64::NotEqual, mismatch);
@@ -3639,6 +3640,7 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         RegisterA64 lclass = regs.allocTemp(KindA64::x);
         RegisterA64 tempw = regs.allocTemp(KindA64::w);
         RegisterA64 tempx = castReg(KindA64::x, tempw);
+        RegisterA64 member = regs.allocTemp(KindA64::x);
         RegisterA64 key = regs.allocTemp(KindA64::x);
         RegisterA64 ninstance = regs.allocTemp(KindA64::w);
 
@@ -3659,14 +3661,14 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.cmp(slotw, tempw);
         build.b(ConditionA64::CarrySet, mismatch);
 
+        build.ldr(member, mem(lclass, offsetof(Class, members)));
+        build.add(member, member, slotx, kTValueSizeLog2);
+
         // authorize private method access (or bail); method resolution is a read (isWrite = false)
-        emitClassMemberAuthA64(build, regs, lclass, slotx, /* writtenObject */ noreg, mismatch);
+        emitClassMemberAuthA64(build, regs, lclass, member, /* writtenObject */ noreg, mismatch);
 
-        // key check: offsettomember[slot] must name the expected member
-        build.ldr(tempx, mem(lclass, offsetof(Class, offsettomember)));
-        build.add(tempx, tempx, slotx, 3); // pointer-sized elements: 1 << 3 == 8
-        build.ldr(tempx, mem(tempx, 0));
-
+        // key check: the member at the slot must have the expected name
+        build.ldr(tempx, mem(member, offsetof(Member, name)));
         build.ldr(key, tempAddr(OP_C(inst), offsetof(TValue, value)));
         build.cmp(tempx, key);
         build.b(ConditionA64::NotEqual, mismatch);
