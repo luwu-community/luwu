@@ -5364,10 +5364,10 @@ static std::string joinNames(const std::set<std::string>& names)
 }
 
 // The public members a builtin class's objects have in the VM, metamethods included. Static members come after them.
-static std::string vmClassMembers(const LuauClass* classdef)
+static std::string vmClassMembers(const Class* classdef)
 {
     std::set<std::string> names;
-    for (uint32_t i = 0; i < classdef->numberofobjectmembers; i++)
+    for (uint32_t i = 0; i < classdef->objectmembercount; i++)
     {
         const TString* name = classdef->offsettomember[i];
         if (name && !(classdef->memberflags[i] & LBC_CLASSMEMBER_PRIVATE))
@@ -5461,7 +5461,7 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
 
     for (int kind = 0; kind < LUWU_BUILTIN__COUNT; kind++)
     {
-        const LuauClass* classdef = state->global->builtinclasses[kind];
+        const Class* classdef = state->global->builtinclasses[kind];
         REQUIRE(classdef);
         std::string name = getstr(classdef->name);
         INFO(name);
@@ -7814,7 +7814,7 @@ TEST_CASE("ClassesNativeData")
     const luaR_NativeMember plainMembers[] = {
         {"label", nullptr, 0, nullptr},
     };
-    luaR_newnativeclass(L, "Plain", plainMembers, 1, nullptr);
+    luaR_newbuiltinclass(L, "Plain", plainMembers, 1, nullptr);
     lua_setglobal(L, "Plain");
 
     SUBCASE("lua_getclasstypeof gives typeof of a native class's objects")
@@ -7958,7 +7958,7 @@ static int newNativeClassFromCall(lua_State* L)
         if (call->members[i].flags & (LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_FUNCTION))
             lua_pushcfunction(L, nativeCounterZero, call->members[i].name);
     }
-    lua_newclass(L, call->namespacename, call->name, call->members, call->count, call->nativesize);
+    lua_newclass(L, call->namespacename, call->name, call->members, call->count, call->nativedatasize);
     return 1;
 }
 
@@ -8927,13 +8927,13 @@ TEST_CASE("ClassesNativeMembersFollowTheRegistry")
         {"__len", nativeObjectLength, 0, nullptr},
     };
 
-    luaR_newnativeclass(L, "Gadget", members, int(sizeof(members) / sizeof(members[0])), nullptr);
+    luaR_newbuiltinclass(L, "Gadget", members, int(sizeof(members) / sizeof(members[0])), nullptr);
     lua_setglobal(L, "Gadget");
 
     const luaR_NativeMember plainMembers[] = {
         {"label", nullptr, 0, nullptr},
     };
-    luaR_newnativeclass(L, "Plain", plainMembers, 1, nullptr);
+    luaR_newbuiltinclass(L, "Plain", plainMembers, 1, nullptr);
     lua_setglobal(L, "Plain");
 
     const char* source = R"(
@@ -8979,8 +8979,8 @@ TEST_CASE("ClassesNativeStaticMethodsAreTheClassValues")
         {"make", nativeStaticMake, LBC_CLASSMEMBER_ONVALUE, nullptr},
     };
 
-    LuauClass* classdef = luaR_newnativeclass(L, "Widget", members, int(sizeof(members) / sizeof(members[0])), nullptr);
-    CHECK(classdef->numberofobjectmembers == 3);
+    Class* classdef = luaR_newbuiltinclass(L, "Widget", members, int(sizeof(members) / sizeof(members[0])), nullptr);
+    CHECK(classdef->objectmembercount == 3);
     lua_setglobal(L, "Widget");
 
     const char* source = R"(
@@ -9159,7 +9159,7 @@ counter = Counter { a = 1, b = 2 }
     REQUIRE(proto->execdata != nullptr);
 
     lua_getglobal(L, "counter");
-    const LuauClass* counterClass = static_cast<const LuauObject*>(lua_topointer(L, -1))->lclass;
+    const Class* counterClass = static_cast<const Object*>(lua_topointer(L, -1))->lclass;
     REQUIRE(lua_pcall(L, 1, 1, 0) == LUA_OK);
     CHECK(lua_tonumber(L, -1) == 200);
 
@@ -9172,7 +9172,7 @@ counter = Counter { a = 1, b = 2 }
 
         namecalls++;
         uint8_t slot = LUAU_INSN_C(proto->code[pc]);
-        REQUIRE(slot < counterClass->numberofallmembers);
+        REQUIRE(slot < counterClass->membercount);
         CHECK(strcmp(getstr(counterClass->offsettomember[slot]), "second") == 0);
     }
 
@@ -9237,7 +9237,7 @@ bagSum = Bag.sum
     CHECK(copy->l.p->execdata != nullptr);
 
     lua_getglobal(L, "bag");
-    CHECK(copy->l.p->ownerclass == static_cast<const LuauObject*>(lua_topointer(L, -1))->lclass);
+    CHECK(copy->l.p->ownerclass == static_cast<const Object*>(lua_topointer(L, -1))->lclass);
 
     // a method read through its trait is the trait's dispatcher, a C function
     lua_getglobal(L, "traitSum");
@@ -10735,7 +10735,7 @@ TEST_CASE("BundleLibraryOpenedMidCollection")
     // a freed class's block starts with the allocator's free list link instead of its header
     for (int i = 0; i < LUWU_BUILTIN__COUNT; i++)
     {
-        if (LuauClass* cls = L->global->builtinclasses[i])
+        if (Class* cls = L->global->builtinclasses[i])
             CHECK(cls->tt == LUA_TCLASS);
     }
 
