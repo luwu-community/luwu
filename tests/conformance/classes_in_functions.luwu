@@ -169,10 +169,10 @@ assert(first:peek_later(First()) == "first" and second:peek_later(Second()) == "
 assert(First.code_of(First) == "first" and Second.code_of(Second) == "second")
 -- tries both orders to check that the last class made isn't treated as the owner of the shared code
 for _, pair in { { first, second }, { second, first } } do
-    fails(function() return pair[1]:peek(pair[2]) end, "private to another class 'Account'")
-    fails(function() return pair[1]:peek_later(pair[2]) end, "private to another class 'Account'")
-    fails(function() return class.of(pair[1]).code_of(class.of(pair[2])) end, "private to another class 'Account'")
-    fails(function() return class.of(pair[1]).owner(pair[2]) end, "'self' of another class 'Account'")
+    fails(function() return pair[1]:peek(pair[2]) end, "private to a class 'Account' from a different call to its enclosing function")
+    fails(function() return pair[1]:peek_later(pair[2]) end, "private to a class 'Account' from a different call to its enclosing function")
+    fails(function() return class.of(pair[1]).code_of(class.of(pair[2])) end, "private to a class 'Account' from a different call to its enclosing function")
+    fails(function() return class.of(pair[1]).owner(pair[2]) end, "with 'self' of a class 'Account' from a different call to its enclosing function")
 end
 -- a public method called on an object reads the locals of the run that made the object
 assert(first:owner_of(second) == "second" and second:owner_of(first) == "first")
@@ -191,8 +191,8 @@ const function declare_peeker(value: string)
 end
 const One, Two = declare_peeker("one") :: any, declare_peeker("two") :: any
 assert(One():peek_at(One()) == "one" and Two():peek_at(Two()) == "two")
-fails(function() return One():peek_at(Two()) end, "private to another class 'Peeker'")
-fails(function() return Two():peek_at(One()) end, "private to another class 'Peeker'")
+fails(function() return One():peek_at(Two()) end, "private to a class 'Peeker' from a different call to its enclosing function")
+fails(function() return Two():peek_at(One()) end, "private to a class 'Peeker' from a different call to its enclosing function")
 
 -- the same for a trait made each run, and for a private constructor
 const function declare_factory(value: string)
@@ -215,7 +215,37 @@ const MadeA = declare_factory("a") :: any
 const MadeB = declare_factory("b") :: any
 assert(MadeA.make(MadeA).from == "a" and MadeB.make(MadeB).from == "b")
 assert(MadeA.make(MadeA):text() == "a" and MadeB.make(MadeB):text() == "b")
-fails(function() return MadeA.make(MadeB) end, "constructor of another class 'Made' is private")
-fails(function() return MadeB.make(MadeA) end, "constructor of another class 'Made' is private")
+fails(function() return MadeA.make(MadeB) end, "the constructor is private to a class 'Made' from a")
+fails(function() return MadeB.make(MadeA) end, "the constructor is private to a class 'Made' from a")
+
+-- in a loop, the message names the iteration instead of the call
+const looped: { any } = {}
+for index = 1, 2 do
+    class Looped
+        private const secret: number = index
+        public function peek(self, other: any): number
+            return other.secret
+        end
+    end
+    table.insert(looped, Looped())
+end
+fails(function() return looped[2]:peek(looped[1]) end, "private to a class 'Looped' from a different iteration of its enclosing loop")
+
+-- two statements that declare the same name are told apart by their lines
+const function declare_guest(): any
+    class Account
+        private const secret: number = 1
+        public function peek(self, other: any): number
+            return other.secret
+        end
+    end
+    return Account
+end
+const Guest = declare_guest()
+const same_name = "%(different classes with the same name%)$"
+const read_ok, read_error = pcall(function() return Guest():peek(first) end)
+assert(not read_ok and string.find(read_error, "'secret' is private to the class 'Account' defined on line %d+, not the one defined on line %d+ " .. same_name), read_error)
+const self_ok, self_error = pcall(function() return Guest.peek(first, first) end)
+assert(not self_ok and string.find(self_error, "with 'self' of the class 'Account' defined on line %d+, not the one defined on line %d+ " .. same_name), self_error)
 
 return "OK"

@@ -1267,17 +1267,69 @@ l_noret luaG_readonlyerror(lua_State* L, const TValue* target)
     luaG_raiseluauerror(L, LUWU_BUILTIN_ERR_READONLY, 0, LUWU_ERRORAT_RUNNING, NULL, fields, 1);
 }
 
-// Luwu Classes (rfcs/classes): why two classes with one name differ
-#define LUWU_ANOTHER_RUN "each run of its '%s' statement makes a new one"
+// Where the statement of `origin` is, as seen from a class in module `from`
+static void describeorigin(
+    char* result,
+    size_t size,
+    const ClassOrigin& origin,
+    const TString* from
+)
+{
+    if (origin.source == from)
+    {
+        snprintf(result, size, "on line %d", origin.line);
+        return;
+    }
+
+    char chunkbuf[LUA_IDSIZE];
+    snprintf(result, size, "in module %s:%d", luaO_chunkid(chunkbuf, sizeof(chunkbuf), getstr(origin.source), origin.source->len), origin.line);
+}
+
+// Luwu Classes (rfcs/classes): describes `other` when its name alone can't tell it apart from `expected`: another run of the
+// same statement made it, or a different statement declares the same name. Returns false when the names differ.
+static bool describesamename(
+    char* result,
+    size_t size,
+    const LuauClass* other,
+    const LuauClass* expected
+)
+{
+    const ClassOrigin& origin = other->origin;
+    if (other == expected || other->name != expected->name || !origin.source || !expected->origin.source)
+        return false;
+
+    const char* kind = luaR_kindname(other);
+    const char* name = getstr(other->name);
+    if (luaR_isfromanotherrun(other, expected))
+    {
+        const char* article = strcmp(kind, "enum") == 0 ? "an" : "a";
+        const char* place = origin.isinloop ? "iteration of its enclosing loop" : "call to its enclosing function";
+        snprintf(result, size, "%s %s '%s' from a different %s", article, kind, name, place);
+        return true;
+    }
+
+    char otherplace[LUA_IDSIZE + 32];
+    char expectedplace[LUA_IDSIZE + 32];
+    describeorigin(otherplace, sizeof(otherplace), origin, expected->origin.source);
+    describeorigin(expectedplace, sizeof(expectedplace), expected->origin, origin.source);
+    snprintf(
+        result,
+        size,
+        "the %s '%s' defined %s, not the one defined %s (different classes with the same name)",
+        kind,
+        name,
+        otherplace,
+        expectedplace
+    );
+    return true;
+}
 
 l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const LuauClass* classdef, const LuauClass* accessor)
 {
     const char* t1 = getstr(classdef->name);
-    if (accessor && luaR_isfromanotherrun(classdef, accessor))
-    {
-        const char* kind = luaR_kindname(classdef);
-        runtimeerror(L, LUWU_RUNTIME_MEMBER, "'%s' is private to another %s '%s': " LUWU_ANOTHER_RUN, getstr(tsvalue(p2)), kind, t1, kind);
-    }
+    char described[LUA_IDSIZE * 3];
+    if (accessor && describesamename(described, sizeof(described), classdef, accessor))
+        runtimeerror(L, LUWU_RUNTIME_MEMBER, "'%s' is private to %s", getstr(tsvalue(p2)), described);
 
     runtimeerror(L, LUWU_RUNTIME_MEMBER, "'%s' is a private member of '%s', it cannot be accessed outside %s's class scope", getstr(tsvalue(p2)), t1, t1);
 }
@@ -1388,8 +1440,9 @@ l_noret luaG_privateconstructorerror(lua_State* L, const LuauClass* classdef, co
 {
     const char* t1 = getstr(classdef->name);
     char result[LUA_BUFFERSIZE];
-    if (accessor && luaR_isfromanotherrun(classdef, accessor))
-        snprintf(result, sizeof(result), "the constructor of another class '%s' is private: " LUWU_ANOTHER_RUN, t1, luaR_kindname(classdef));
+    char described[LUA_IDSIZE * 3];
+    if (accessor && describesamename(described, sizeof(described), classdef, accessor))
+        snprintf(result, sizeof(result), "the constructor is private to %s", described);
     else
         snprintf(result, sizeof(result), "the constructor of '%s' is private; '%s' can only be constructed inside %s's class scope", t1, t1, t1);
     luaG_runerroratlua(L, LUWU_RUNTIME_MEMBER, result);
@@ -1409,11 +1462,8 @@ l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const LuauClass*
 
     if (ttisclass(self))
     {
-        const char* kind = luaR_kindname(expected);
         char actual[LUA_BUFFERSIZE];
-        if (luaR_isfromanotherrun(classvalue(self), expected))
-            snprintf(actual, sizeof(actual), "another %s '%s': " LUWU_ANOTHER_RUN, kind, expectedName, kind);
-        else
+        if (!describesamename(actual, sizeof(actual), classvalue(self), expected))
             snprintf(actual, sizeof(actual), "class '%s'", getstr(classvalue(self)->name));
 
         runtimeerror(L, LUWU_RUNTIME_MEMBER, "attempt to call class method '%s.%s' with 'Self' of %s", expectedName, method, actual);
@@ -1435,6 +1485,7 @@ l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const LuauClass* e
     const char* expectedName = getstr(expected->name);
     const char* method = getstr(methodName);
     char result[LUA_BUFFERSIZE];
+    char described[LUA_IDSIZE * 3];
 
     if (!ttisobject(self))
     {
@@ -1449,17 +1500,9 @@ l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const LuauClass* e
             luaT_objtypename(L, self)
         );
     }
-    else if (luaR_isfromanotherrun(objectvalue(self)->lclass, expected))
+    else if (describesamename(described, sizeof(described), objectvalue(self)->lclass, expected))
     {
-        snprintf(
-            result,
-            sizeof(result),
-            "attempt to call method '%s.%s' with 'self' of another class '%s': " LUWU_ANOTHER_RUN,
-            expectedName,
-            method,
-            expectedName,
-            luaR_kindname(expected)
-        );
+        snprintf(result, sizeof(result), "attempt to call method '%s.%s' with 'self' of %s", expectedName, method, described);
     }
     else if (selfCall)
     {

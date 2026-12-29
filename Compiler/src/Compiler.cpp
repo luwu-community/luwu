@@ -6473,6 +6473,8 @@ struct Compiler
         // Luwu Enums (rfcs/nested-declarations.md): the parser put a variant's trait first in its list
         shape.isEnum = decl->isEnum;
         shape.isVariant = decl->variantOf != nullptr;
+        shape.isInLoop = decl->name->loopDepth > 0;
+        shape.line = int(decl->name->location.begin.line) + 1;
 
         // non-null when this class's field defaults are all compile-time constants (see below)
         const std::vector<AstExpr*>* podConstDefaults = classPodConstDefaults.find(decl);

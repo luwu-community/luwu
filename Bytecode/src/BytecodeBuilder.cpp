@@ -1298,6 +1298,8 @@ void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) con
         shapeFlags |= LBC_CLASSSHAPE_ENUM;
     if (cs.isVariant)
         shapeFlags |= LBC_CLASSSHAPE_VARIANT;
+    if (cs.isInLoop)
+        shapeFlags |= LBC_CLASSSHAPE_INLOOP;
     if (!cs.expectTargets.empty())
         shapeFlags |= LBC_CLASSSHAPE_EXPECTTARGETS;
     if (cs.isTag)
@@ -1305,6 +1307,7 @@ void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) con
     if (cs.isHiddenTag)
         shapeFlags |= LBC_CLASSSHAPE_HIDDENTAG;
     writeVarInt(ss, shapeFlags);
+    writeVarInt(ss, uint32_t(cs.line));
     // Each member's name and flags byte are written together (properties first, then methods,
     // matching offset order) so the reader can fill in offsetToMember/memberFlags in one pass.
     for (size_t i = 0; i < cs.propertyNames.size(); i++)

@@ -140,7 +140,7 @@ LuauClass* luaR_newclass(
     classdef->isopaque = false;
     classdef->outerclass = NULL;
     classdef->membername = NULL;
-    classdef->declaration = NULL;
+    classdef->origin = {};
 
     classdef->offsettomember = luaM_newarray(L, classdef->numberofallmembers, TString*, classdef->memcat);
     for (uint32_t i = 0; i < classdef->numberofallmembers; i++)
@@ -327,11 +327,12 @@ LuauClass* luaR_newclassfor(lua_State* L, LuauClass* declaration)
 {
     const ScopedSetGCThreshold pauseGC{L->global, SIZE_MAX};
 
-    LUAU_ASSERT(!declaration->declaration && !declaration->traits && !declaration->constructor && declaration->tagid < 0);
+    LUAU_ASSERT(!declaration->origin.declaration && !declaration->traits && !declaration->constructor && declaration->tagid < 0);
     uint32_t objectfields = declaration->numberofinstancemembers;
     uint32_t members = declaration->numberofallmembers;
     LuauClass* classdef = luaR_newclass(L, declaration->name, objectfields, members - objectfields, declaration->memberdefaults != NULL);
-    classdef->declaration = declaration;
+    classdef->origin = declaration->origin;
+    classdef->origin.declaration = declaration;
 
     memcpy(classdef->offsettomember, declaration->offsettomember, members * sizeof(TString*));
     memcpy(classdef->memberflags, declaration->memberflags, members * sizeof(uint32_t));
@@ -380,7 +381,7 @@ const LuauClass* luaR_ownerof(const Closure* cl)
 
 bool luaR_isfromanotherrun(const LuauClass* a, const LuauClass* b)
 {
-    return a != b && a->declaration && a->declaration == b->declaration;
+    return a != b && a->origin.declaration && a->origin.declaration == b->origin.declaration;
 }
 
 size_t luaR_classsize(const LuauClass* classdef)
@@ -724,11 +725,11 @@ void luaR_checkconstassign(lua_State* L, const TValue* key, const LuauObject* ob
 // constant. No object has that class: the comparison in native code fails and the VM checks the access with luaR_ownerof.
 static void luaR_stampproto(lua_State* L, Proto* p, LuauClass* classdef, bool shared)
 {
-    LUAU_ASSERT(!shared || classdef->declaration);
+    LUAU_ASSERT(!shared || classdef->origin.declaration);
     if (shared)
         p->flags |= LPF_CLASS_UPVALUE;
 
-    p->ownerclass = shared ? classdef->declaration : classdef;
+    p->ownerclass = shared ? classdef->origin.declaration : classdef;
     luaC_objbarrier(L, p, p->ownerclass);
 
     for (int i = 0; i < p->sizep; i++)
@@ -739,7 +740,7 @@ static void luaR_stampproto(lua_State* L, Proto* p, LuauClass* classdef, bool sh
 static void luaR_stampownerclass(lua_State* L, Proto* p, LuauClass* classdef)
 {
     bool runtimecopy = p->traitorigin && !(p->flags & LPF_CLASS_UPVALUE);
-    luaR_stampproto(L, p, classdef, classdef->declaration && !runtimecopy);
+    luaR_stampproto(L, p, classdef, classdef->origin.declaration && !runtimecopy);
 }
 
 static l_noret luaR_podargumentcounterror(lua_State* L, const LuauClass* classdef);
@@ -3266,7 +3267,7 @@ void luaR_addcompiledtraitcopy(lua_State* L, LuauClass* classdef, const LuauClas
     clvalue(copy)->l.p->traitorigin = original->traitorigin ? original->traitorigin : original;
 
     // Every run of the class statement shares a copy the compiler made
-    if (classdef->declaration)
+    if (classdef->origin.declaration)
         clvalue(copy)->l.p->flags |= LPF_CLASS_UPVALUE;
 
     if (!classdef->compiledtraitcopies)

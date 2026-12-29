@@ -1015,6 +1015,8 @@ enum LuauClassExpectTarget
 #define LBC_CLASSSHAPE_EXPECTTARGETS (1 << 2)
 #define LBC_CLASSSHAPE_ENUM (1 << 3)
 #define LBC_CLASSSHAPE_VARIANT (1 << 5)
+// Luwu Classes (rfcs/classes): the class statement is in a loop of the function it's in. Error messages say so.
+#define LBC_CLASSSHAPE_INLOOP (1 << 11)
 // Luwu Tags (rfcs/tags.md): the class is a tag class, whose values are tags. The loader registers it.
 #define LBC_CLASSSHAPE_TAG (1 << 8)
 // Luwu Tags (rfcs/tags.md): with LBC_CLASSSHAPE_TAG, the class only holds the functions of the traits a tag without a body

@@ -524,6 +524,8 @@ static void traverseclass(global_State* g, LuauClass* classdef)
     if (classdef->tagid >= 0)
         marktagid(g, classdef->tagid);
     markobject(g, classdef->name);
+    if (classdef->origin.source)
+        markobject(g, classdef->origin.source);
     markobject(g, classdef->memberstooffset);
     if (classdef->staticshadows)
         markobject(g, classdef->staticshadows);
@@ -567,8 +569,8 @@ static void traverseclass(global_State* g, LuauClass* classdef)
         markobject(g, classdef->needed);
     if (classdef->listedneeds)
         markobject(g, classdef->listedneeds);
-    if (classdef->declaration)
-        markobject(g, classdef->declaration);
+    if (classdef->origin.declaration)
+        markobject(g, classdef->origin.declaration);
     if (classdef->outerclass)
         markobject(g, classdef->outerclass);
     if (classdef->membername)
