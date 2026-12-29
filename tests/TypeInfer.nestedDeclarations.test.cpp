@@ -26,6 +26,7 @@ LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuwuTags)
+LUAU_FASTFLAG(DebugLuwuClassesInFunctions)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
 
@@ -1554,6 +1555,135 @@ TEST_CASE_FIXTURE(NestedDeclarationsFixture, "typing_names_by_scope")
         "        return Waiting.Manager {}\n    end\nend",
         kTypewriterAfter
     );
+}
+
+// Luwu Classes (rfcs/classes): each class gets the member types and trait functions of the trait its block declares
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "same_named_traits_in_blocks_are_told_apart")
+{
+    ScopedFastFlag _{FFlag::DebugLuwuClassesInFunctions, true};
+
+    CheckResult memberTypes = check(R"(
+do
+    trait Shape
+        static type Id = number
+    end
+    class Box implements Shape
+    end
+    const id: Box.Id = 4
+    print(id)
+end
+do
+    trait Shape
+        static type Id = string
+    end
+    class Box implements Shape
+    end
+    const id: Box.Id = "four"
+    const wrong: Box.Id = 4
+    print(id, wrong)
+end
+)");
+    LUAU_REQUIRE_ERROR_COUNT(1, memberTypes);
+    CHECK_EQ(memberTypes.errors[0].location.begin.line, 17);
+
+    CheckResult generics = check(R"(
+do
+    trait Holds<T>
+        expect function get(self): T
+        function read(self): T return self:get() end
+    end
+    class Num implements Holds<number>
+        function get(self) return 1 end
+    end
+    const right: number = Num():read()
+    const wrong: string = Num():read()
+    print(right, wrong)
+end
+)");
+    LUAU_REQUIRE_ERROR_COUNT(1, generics);
+    CHECK_EQ(generics.errors[0].location.begin.line, 10);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_block_traits_function_can_construct_a_class")
+{
+    ScopedFastFlag _{FFlag::DebugLuwuClassesInFunctions, true};
+
+    // only the second class's trait constructs nothing
+    CheckResult result = check(R"(
+do
+    class Hidden private ()
+        public name: string = "x"
+        public static function make(): Hidden return Hidden() end
+    end
+    print(Hidden.make())
+end
+do
+    trait Makes
+        public function another(self) return Hidden() end
+    end
+    class Hidden private () implements Makes
+        public name: string = "x"
+    end
+    print(Hidden)
+end
+do
+    trait Makes
+        public function another(self) return 1 end
+    end
+    class Hidden private () implements Makes
+        public name: string = "x"
+    end
+    print(Hidden)
+end
+)");
+    size_t uninstantiable = 0;
+    for (const TypeError& error : result.errors)
+    {
+        if (!get<UninstantiableClass>(error))
+            continue;
+        ++uninstantiable;
+        CHECK_EQ(error.location.begin.line, 21);
+    }
+    CHECK_EQ(uninstantiable, 1);
+}
+
+// Luwu Tags (rfcs/tags.md)
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "tags_with_bodies_in_functions")
+{
+    ScopedFastFlag flags[] = {{FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+
+    CheckResult result = check(R"(
+const function make(greeting: string)
+    tag Greet with
+        function text(self) return greeting end
+        static function shout() return greeting .. "!" end
+    end
+    tag Level private (private value: number) with
+        public static function from(n: number) return Level(n) end
+        public function get(self) return self.value end
+    end
+    return Greet, Level
+end
+const Greet, Level = make("hi")
+const text: string = Greet:text()
+const shout: string = Greet.shout()
+const value: number = Level.from(1):get()
+const wrong: number = Greet:text()
+print(text, shout, value, wrong)
+)");
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 16);
+
+    CheckResult twice = check(R"(
+do
+    tag Pip with
+    end
+    tag Pip with
+    end
+end
+)");
+    LUAU_REQUIRE_ERROR_COUNT(1, twice);
+    CHECK(get<DuplicateTypeDefinition>(twice.errors[0]));
 }
 
 TEST_SUITE_END();

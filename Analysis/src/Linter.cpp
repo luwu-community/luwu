@@ -1197,7 +1197,7 @@ private:
         }
     }
 
-    // Luwu Classes (rfcs/classes): classes are declared at the top level and a class binding is
+    // Luwu Classes (rfcs/classes): a class at the top level is a global that hoists, and its binding is
     // const, so a `local` or `local function` with a class's name anywhere in its module (before or
     // after the class, at any depth) hides the class from the code that follows it.
     bool reportClassShadow(AstLocal* local)
@@ -1461,7 +1461,9 @@ private:
 
     bool visit(AstStatClass* node) override
     {
-        classes[node->name->name] = node;
+        // AstLocal::shadow covers hiding the local that a class in a block binds
+        if (!node->bindsLocal())
+            classes[node->name->name] = node;
         return true;
     }
 
@@ -3053,7 +3055,10 @@ private:
             // global rather than a local. Its type name is scoped like an alias's.
             if (std::optional<AstAttr::DeprecatedInfo> info = findDeprecatedInfo(node->attributes))
             {
-                outer->deprecatedGlobals[node->name->name.value] = AttributeDeprecation{*info, "Class"};
+                if (node->bindsLocal())
+                    outer->deprecatedLocals[node->name] = AttributeDeprecation{*info, "Class"};
+                else
+                    outer->deprecatedGlobals[node->name->name.value] = AttributeDeprecation{*info, "Class"};
                 outer->anyDeprecatedTypeName = true;
             }
 
@@ -5064,7 +5069,7 @@ private:
     // The functions a call can be resolved to in this file, for the hint about calls whose values are all passed on:
     // local functions, the classes declared here, and the class each method's `self` belongs to
     DenseHashMap<AstLocal*, AstExprFunction*> localFunctions{nullptr};
-    std::unordered_map<std::string, AstStatClass*> declaredClasses;
+    DenseHashMap<Symbol, AstStatClass*> declaredClasses{Symbol{}};
     DenseHashMap<AstLocal*, AstStatClass*> selfClasses{nullptr};
 
     struct DefinitionCollector : AstVisitor
@@ -5097,7 +5102,7 @@ private:
             if (!FFlag::LuwuClasses)
                 return true;
 
-            pass->declaredClasses[node->name->name.value] = node;
+            pass->declaredClasses[symbolOf(*node)] = node;
             for (const AstClassMember& member : node->members)
             {
                 const AstClassMethod* method = member.get_if<AstClassMethod>();
@@ -5487,6 +5492,14 @@ private:
         return selfFirst ? func->args.data[0] : nullptr;
     }
 
+    // The class declared in this file that `name` reads, or nullptr
+    AstStatClass* declaredClassOf(const AstExpr* name) const
+    {
+        Symbol symbol = symbolRead(name);
+        AstStatClass* const* cls = symbol ? declaredClasses.find(symbol) : nullptr;
+        return cls ? *cls : nullptr;
+    }
+
     // The function a call always runs, when the compiler can know it: a local function, a static function of a class in
     // this file (`Self.f` too) and a method called on a method's `self`
     AstExprFunction* calleeFunction(AstExprCall* call)
@@ -5510,9 +5523,8 @@ private:
             return cls ? findClassFunction(*cls, index->index, /* takesSelf= */ true) : nullptr;
         }
 
-        AstExprGlobal* global = object->as<AstExprGlobal>();
-        auto cls = global ? declaredClasses.find(global->name.value) : declaredClasses.end();
-        return cls != declaredClasses.end() ? findClassFunction(cls->second, index->index, /* takesSelf= */ false) : nullptr;
+        AstStatClass* cls = declaredClassOf(object);
+        return cls ? findClassFunction(cls, index->index, /* takesSelf= */ false) : nullptr;
     }
 
     // Does the compiler know this value is one value? It does for anything but a call or `...`, and for a call it can
@@ -5525,12 +5537,14 @@ private:
             return !value->is<AstExprVarargs>();
 
         AstExpr* callee = unwrapGroup(call->func);
-        if (AstExprGlobal* global = callee->as<AstExprGlobal>())
-            return declaredClasses.count(global->name.value) > 0 || typedToGiveOneValue(call);
+        if (declaredClassOf(callee))
+            return true;
+        if (callee->is<AstExprGlobal>())
+            return typedToGiveOneValue(call);
 
         AstExprIndexName* index = callee->as<AstExprIndexName>();
         AstExprGlobal* library = index ? unwrapGroup(index->expr)->as<AstExprGlobal>() : nullptr;
-        bool libraryCall = !call->self && library && !declaredClasses.count(library->name.value);
+        bool libraryCall = !call->self && library && !declaredClassOf(library);
         if (libraryCall)
             return typedToGiveOneValue(call);
 

@@ -13,6 +13,7 @@
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuwuTags)
+LUAU_FASTFLAG(DebugLuwuClassesInFunctions)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuwuGenericNominals)
@@ -504,6 +505,32 @@ return before, f, cat
     CHECK_EQ(result.warnings[1].code, LintWarning::Code_LocalShadow);
     CHECK_EQ(result.warnings[1].location.begin.line, 7);
     CHECK_EQ(result.warnings[1].text, "Variable 'Cat' shadows class 'Cat' declared at line 4");
+}
+
+// Luwu Classes (rfcs/classes): a class in a block is only in scope there
+TEST_CASE_FIXTURE(Fixture, "LocalShadowClassInABlock")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
+
+    LintResult result = lint(R"(
+do
+    class Cat
+    end
+    print(Cat())
+    do
+        local Cat = 1
+        print(Cat)
+    end
+end
+do
+    local Cat = 2
+    print(Cat)
+end
+)");
+
+    REQUIRE(1 == result.warnings.size());
+    CHECK_EQ(result.warnings[0].code, LintWarning::Code_LocalShadow);
+    CHECK_EQ(result.warnings[0].location.begin.line, 6);
 }
 
 TEST_CASE_FIXTURE(Fixture, "LocalShadowClassAfterTheClass")
@@ -2122,6 +2149,38 @@ print(module.get_cat_sound())
     checkDeprecatedWarning(
         result.warnings[2], Position(15, 6), Position(15, 26), "Member 'get_cat_sound' is deprecated, use 'cat' instead"
     );
+}
+
+// Luwu Classes (rfcs/classes): only the declaration with the attribute is deprecated, not another one with its name
+TEST_CASE_FIXTURE(Fixture, "DeprecatedAttributeOnSameNamedClasses")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuClassesInFunctions, true},
+    };
+
+    LintResult result = lint(R"(
+class Puppy
+end
+do
+    @deprecated
+    class Puppy
+    end
+    print(Puppy)
+end
+do
+    class Puppy
+    end
+    print(Puppy)
+end
+print(Puppy)
+)");
+
+    REQUIRE(1 == result.warnings.size());
+    CHECK_EQ(result.warnings[0].code, LintWarning::Code_DeprecatedApi);
+    CHECK_EQ(result.warnings[0].location.begin.line, 7);
 }
 
 TEST_CASE_FIXTURE(Fixture, "DeprecatedAttributeOnClasses")

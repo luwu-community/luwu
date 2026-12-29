@@ -97,6 +97,8 @@ struct TypeChecker2::DeclarationIndex
     // A `local function`'s return annotation
     std::unordered_map<const AstLocal*, AstTypePack*> returnAnnotations;
 
+    std::vector<AstStatClass*> traits;
+
     static uint64_t key(const Position& position)
     {
         return (uint64_t(position.line) << 32) | position.column;
@@ -139,6 +141,13 @@ struct DeclarationCollector : AstVisitor
     {
         if (function->func->returnAnnotation)
             index.returnAnnotations[function->name] = function->func->returnAnnotation;
+        return true;
+    }
+
+    bool visit(AstStatClass* declaration) override
+    {
+        if (declaration->isTrait)
+            index.traits.push_back(declaration);
         return true;
     }
 
@@ -3527,6 +3536,10 @@ void TypeChecker2::visit(AstStatClass* stat)
         finder.classLocal = stat->name;
         finder.memberName = stat->memberName();
 
+        // Luwu Tags (rfcs/tags.md): a tag's functions are in its `with` body
+        if (stat->tagStatement.body)
+            stat->tagStatement.body->visit(&finder);
+
         for (const AstClassMember& member : stat->members)
         {
             if (const AstClassMethod* method = member.get_if<AstClassMethod>())
@@ -3553,19 +3566,18 @@ void TypeChecker2::visit(AstStatClass* stat)
         // Luwu Traits (rfcs/classes/traits.md): a trait the class implements may construct it from any of its functions
         if (!finder.found && stat->implements.size > 0 && sourceModule->root)
         {
-            auto isImplemented = [&](AstName name)
+            auto isImplemented = [&](const AstStatClass& trait)
             {
                 for (const AstClassTraitRef& ref : stat->implements)
-                    if (AstExprGlobal* global = ref.trait->as<AstExprGlobal>(); global && global->name == name)
+                    if (symbolRead(ref.trait) == symbolOf(trait))
                         return true;
 
                 return false;
             };
 
-            for (AstStat* other : sourceModule->root->body)
+            for (AstStatClass* trait : getDeclarationIndex().traits)
             {
-                AstStatClass* trait = other->as<AstStatClass>();
-                if (!trait || !trait->isTrait || !isImplemented(trait->name->name))
+                if (!isImplemented(*trait))
                     continue;
 
                 for (const AstClassMember& member : trait->members)
