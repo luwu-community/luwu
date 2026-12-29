@@ -264,9 +264,8 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
         // every object's class has implemented its traits, which fill the gaps a class's positions can have before then
         uint32_t offset = lco->objectpositions[position];
         LUAU_ASSERT(offset != UINT32_MAX);
-        TValue key;
-        setsvalue(L, &key, lco->members[offset].name);
-        luaR_checkprivateaccessfast(L, &key, lco, isLua(L->ci) ? clvalue(L->ci->func) : nullptr, offset);
+        if (LUAU_UNLIKELY(luaR_needsaccesscheck(lco, offset)))
+            luaR_checkprivateaccessat(L, lco, offset);
         setobj2s(L, val, luaR_lookupmemberatoffset(inst, offset));
         return;
     }
