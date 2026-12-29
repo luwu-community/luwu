@@ -1,7 +1,7 @@
 print("testing exported final bindings")
 
--- Luwu Final Bindings (rfcs/final-bindings.md): every export is a final binding. The test makes load_module, which compiles
--- a module at the level and with the native code the run uses. The module gets its import as `...`.
+-- Luwu Final Bindings (rfcs/final-bindings.md): every export is a final binding. `load_module` compiles source text with the
+-- options of the current test run. In a module that imports another one, `...` is the imported module.
 
 -- two exported functions that call each other
 const parity = load_module([[
@@ -18,7 +18,7 @@ assert(parity.is_even(10) and not parity.is_even(7))
 assert(parity.is_odd(7) and not parity.is_odd(10))
 assert(table.isfrozen(parity))
 
--- a module that imports them
+-- a module that imports `parity`
 const counts = load_module([[
     const parity = ...
 
