@@ -144,7 +144,7 @@ void* luaL_checknativeobject(lua_State* L, int narg, const char* namespacename, 
     // lua_isnativeobject treats NULL as any namespace or name, which would hand out another class's data
     if (!namespacename || !name)
         luaG_raiseabout(
-            L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL,
+            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDSTATE, NULL,
             luaG_errortext(L, "luaL_checknativeobject needs a namespace and a class name")
         );
 
@@ -157,7 +157,7 @@ void* luaL_checknativeobject(lua_State* L, int narg, const char* namespacename, 
     void* data = lua_tonativeobject(L, narg);
     if (!data)
         luaG_raiseabout(
-            L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_CONTRACTBROKEN, luaA_toobject(L, narg),
+            L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_CONTRACTBROKEN, luaA_toobject(L, narg),
             luaG_errortext(L, "class %s.%s has no native data: give lua_newclass a nativesize", namespacename, name)
         );
     return data;
@@ -169,14 +169,14 @@ void* luaL_checkbuffermutable(lua_State* L, int narg, size_t* len)
     if (!b)
         tag_error(L, narg, LUA_TBUFFER);
     if (lua_getbuffermode(L, narg) == LUA_BHOST_IMMUTABLE)
-        luaG_raisemember(L, LUWU_SITE_LIBRARY, LUWU_BUILTIN_ERR_READONLY, luaA_toobject(L, narg), NULL, luaG_errortext(L, "buffer is immutable"));
+        luaG_raisemember(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_READONLY, luaA_toobject(L, narg), NULL, luaG_errortext(L, "buffer is immutable"));
     return b;
 }
 
 void luaL_checkstack(lua_State* L, int space, const char* mes)
 {
     if (!lua_checkstack(L, space))
-        luaG_raiseabout(L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_STACKOVERFLOW, NULL, luaG_errortext(L, "stack overflow (%s)", mes));
+        luaG_raiseabout(L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_STACKOVERFLOW, NULL, luaG_errortext(L, "stack overflow (%s)", mes));
 }
 
 void luaL_checktype(lua_State* L, int narg, int t)
@@ -375,7 +375,7 @@ void luaL_register(lua_State* L, const char* libname, const luaL_Reg* l)
             // try global variable (and create one if it does not exist)
             if (luaL_findtable(L, LUA_GLOBALSINDEX, libname, size) != NULL)
                 luaG_raiseabout(
-                    L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_ALREADYEXISTS, L->top - 1,
+                    L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_ALREADYEXISTS, L->top - 1,
                     luaG_errortext(L, "name conflict for module '%s'", libname)
                 );
             lua_pushvalue(L, -1);
@@ -572,7 +572,7 @@ static size_t getnextbuffersize(lua_State* L, size_t currentsize, size_t desired
 
     // check for size overflow
     if (SIZE_MAX - desiredsize < currentsize)
-        luaG_raisetoolarge(L, LUWU_SITE_LUAULIBRARY, double(currentsize) + double(desiredsize), luaG_errortext(L, "buffer too large"));
+        luaG_raisetoolarge(L, LUWU_ERRORAT_CALLER, double(currentsize) + double(desiredsize), luaG_errortext(L, "buffer too large"));
 
     // growth factor might not be enough to satisfy the desired size
     if (newsize < desiredsize)
@@ -795,7 +795,7 @@ static const char* tolstring(lua_State* L, int idx, size_t* len)
         const char* s = lua_tolstring(L, -1, len);
         if (!s)
             luaG_raiseexpected(
-                L, LUWU_SITE_LUAULIBRARY, LUWU_BUILTIN_ERR_INVALIDTYPE, "the result of '__tostring'", "string", L->top - 1,
+                L, LUWU_ERRORAT_CALLER, LUWU_BUILTIN_ERR_INVALIDTYPE, "the result of '__tostring'", "string", L->top - 1,
                 luaG_errortext(L, "'__tostring' must return a string")
             );
         return s;

@@ -54,15 +54,15 @@ static l_noret raiseoutofbounds(
     bool validsize = size >= 0 && size <= len;
     const char* message = "buffer access out of bounds";
     if (validoffset && !validsize)
-        luaG_raiseoutofrange(L, LUWU_SITE_LUAULIBRARY, size, 0, len - offset, luaG_errortext(L, "%s", message));
+        luaG_raiseoutofrange(L, LUWU_ERRORAT_CALLER, size, 0, len - offset, luaG_errortext(L, "%s", message));
 
-    luaG_raiseoutofrange(L, LUWU_SITE_LUAULIBRARY, offset, 0, validsize ? len - size : len, luaG_errortext(L, "%s", message));
+    luaG_raiseoutofrange(L, LUWU_ERRORAT_CALLER, offset, 0, validsize ? len - size : len, luaG_errortext(L, "%s", message));
 }
 
 // Luwu structured runtime errors: raises an OutOfRange for a count of bits that a number can't hold
 static l_noret raisebitcount(lua_State* L, int bitcount)
 {
-    luaG_raiseoutofrange(L, LUWU_SITE_LUAULIBRARY, bitcount, 0, 32, luaG_errortext(L, "bit count is out of range of [0; 32]"));
+    luaG_raiseoutofrange(L, LUWU_ERRORAT_CALLER, bitcount, 0, 32, luaG_errortext(L, "bit count is out of range of [0; 32]"));
 }
 
 static int buffer_create(lua_State* L)
@@ -219,7 +219,7 @@ static int buffer_writestring(lua_State* L)
     luaL_argcheck(L, count >= 0, 4, "count");
 
     if (size_t(count) > size)
-        luaG_raiseoutofrange(L, LUWU_SITE_LUAULIBRARY, count, 0, double(size), luaG_errortext(L, "string length overflow"));
+        luaG_raiseoutofrange(L, LUWU_ERRORAT_CALLER, count, 0, double(size), luaG_errortext(L, "string length overflow"));
 
     // string size can't exceed INT_MAX at this point
     if (isoutofbounds(offset, len, unsigned(count)))

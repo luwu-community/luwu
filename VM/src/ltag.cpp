@@ -32,7 +32,7 @@ static int newentry(lua_State* L, LuwuTagArray<Info>& tags)
 
     if (tags.count >= kMaxDeclarations)
         luaG_raisetoolarge(
-            L, LUWU_SITE_VM, double(tags.count) + 1, luaG_errortext(L, "Too many tag declarations; the limit is %d", kMaxDeclarations)
+            L, LUWU_ERRORAT_RUNNING, double(tags.count) + 1, luaG_errortext(L, "Too many tag declarations; the limit is %d", kMaxDeclarations)
         );
 
     if (tags.count == tags.capacity)
@@ -298,7 +298,7 @@ const TValue* luaY_gettmcall(lua_State* L, const TValue* func)
         setnilvalue(&fields[1]);
         setobj(L, &fields[2], func);
         luaG_raisewithvalues(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_NOTCALLABLE, LUWU_NAME_NONE, fields, 3,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_NOTCALLABLE, LUWU_NAME_NONE, fields, 3,
             luaG_errortext(L, "Can't call tag '%s': it's a value, so write '%s' without parentheses", name, name)
         );
     }
@@ -317,7 +317,7 @@ void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, c
         setobj(L, &fields[0], sym);
         setobj(L, &fields[1], key);
         luaG_raisewithvalues(
-            L, LUWU_SITE_VM, LUWU_BUILTIN_ERR_INVALIDKEY, 0, fields, 2,
+            L, LUWU_ERRORAT_RUNNING, LUWU_BUILTIN_ERR_INVALIDKEY, 0, fields, 2,
             luaG_errortext(
                 L,
                 "Can't index tag '%s' with a %s: its field is read by name",
