@@ -148,11 +148,13 @@ public:
     // With `objects` too, every value of the class reads the member, as with `shared`.
     constexpr Placement in(bool inTrait) const
     {
-        if (inTrait || !isOnValue())
-            return *this;
-
-        uint32_t values = isPlacedOn(PlacementWord::Objects) ? LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_TAGS : 0;
-        return Placement(bits | LBC_CLASSMEMBER_ONVALUE | values, FromBits());
+        return inTrait || !isOnValue()
+                   ? *this
+                   : Placement(
+                         bits | LBC_CLASSMEMBER_ONVALUE |
+                             (isPlacedOn(PlacementWord::Objects) ? uint32_t(LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_TAGS) : 0u),
+                         FromBits()
+                     );
     }
 
     // What a class or tag reads of the placement when it makes `instances`: `Objects` for a class and `Tags` for a tag
