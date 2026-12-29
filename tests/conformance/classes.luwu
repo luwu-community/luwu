@@ -2396,7 +2396,7 @@ expectpass("native code reading a private member through the C API is allowed", 
 
     -- Deliberate, and the counterpart to the tests above: native code that performs the access itself
     -- is trusted, whether that is the embedder calling in or a cdylib plugin Luwu code called. It
-    -- holds the C API and the LuauObject pointer besides, so `private` was never a boundary it could
+    -- holds the C API and the Object pointer besides, so `private` was never a boundary it could
     -- be held to; an embedder whose own internals are partly Luwu (and a debugger plugin) depends on
     -- this working. What is *not* allowed is Luwu code reaching a private member through a builtin,
     -- since a builtin performs no access of its own.

@@ -83,7 +83,7 @@ static void emitClassMemberAuthX64(
     ScopedRegX64 owner{regs, SizeX64::qword};
 
     // flag = the low byte of classReg->memberflags[slot], whose entries are 32 bits
-    build.mov(owner.reg, qword[classReg + offsetof(LuauClass, memberflags)]);
+    build.mov(owner.reg, qword[classReg + offsetof(Class, memberflags)]);
 
     // Luwu Traits (rfcs/classes/traits.md): a read through the class value needs a placement with `own` or `classes`. A member
     // without one is read only by objects (`inherit(objects)`), or it's the VM's and private or unreadable anyway.
@@ -123,14 +123,14 @@ static void emitClassMemberAuthX64(
         build.test(byteReg(flag.reg), int8_t(LBC_CLASSMEMBER_FINAL));
         build.jcc(ConditionX64::NotZero, mismatch);
 
-        build.cmp(byte[owner.reg + offsetof(LuauClass, hascustominit)], 0);
+        build.cmp(byte[owner.reg + offsetof(Class, hascustominit)], 0);
         build.jcc(ConditionX64::Equal, mismatch); // no custom __init -> const is never writable
 
-        // require currentClosure == owner->staticmembers[initoffset - numberofinstancemembers]
-        build.mov(dwordReg(flag.reg), dword[owner.reg + offsetof(LuauClass, initoffset)]);
-        build.sub(dwordReg(flag.reg), dword[owner.reg + offsetof(LuauClass, numberofinstancemembers)]);
+        // require currentClosure == owner->slots[initoffset - fieldcount]
+        build.mov(dwordReg(flag.reg), dword[owner.reg + offsetof(Class, initoffset)]);
+        build.sub(dwordReg(flag.reg), dword[owner.reg + offsetof(Class, fieldcount)]);
         build.shl(flag.reg, kTValueSizeLog2);
-        build.mov(owner.reg, qword[owner.reg + offsetof(LuauClass, staticmembers)]);
+        build.mov(owner.reg, qword[owner.reg + offsetof(Class, slots)]);
         build.add(owner.reg, flag.reg);
         build.mov(owner.reg, qword[owner.reg + offsetof(TValue, value.gc)]);
         build.cmp(owner.reg, sClosure);
@@ -2017,7 +2017,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             build.jcc(ConditionX64::NotEqual, done);
         }
 
-        build.cmp(classdef, qword[value + offsetof(LuauObject, lclass)]);
+        build.cmp(classdef, qword[value + offsetof(Object, lclass)]);
         build.setcc(ConditionX64::Equal, byteReg(inst.regX64));
 
         build.setLabel(done);
@@ -2718,7 +2718,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
     case IrCmd::CHECK_OBJECT_CLASS:
     {
         ScopedRegX64 tmp{regs, SizeX64::qword};
-        build.mov(tmp.reg, qword[regOp(OP_A(inst)) + offsetof(LuauObject, lclass)]);
+        build.mov(tmp.reg, qword[regOp(OP_A(inst)) + offsetof(Object, lclass)]);
         build.cmp(tmp.reg, regOp(OP_B(inst)));
         jumpOrAbortOnUndef(ConditionX64::NotEqual, OP_C(inst), index, next);
         break;
@@ -2739,11 +2739,11 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.mov(slot.reg, sCode);
         build.movzx(dwordReg(slot.reg), byte[slot.reg + uintOp(OP_B(inst)) * sizeof(Instruction) + kOffsetOfInstructionC]);
 
-        build.mov(lclass.reg, qword[regOp(OP_A(inst)) + offsetof(LuauObject, lclass)]);
+        build.mov(lclass.reg, qword[regOp(OP_A(inst)) + offsetof(Object, lclass)]);
 
         // bounds check: slot must be a valid instance member offset; a static member read through an object
         // (`obj.method`, not a call) deliberately misses into the fallback, keeping field reads to one check
-        build.cmp(dwordReg(slot.reg), dword[lclass.reg + offsetof(LuauClass, numberofinstancemembers)]);
+        build.cmp(dwordReg(slot.reg), dword[lclass.reg + offsetof(Class, fieldcount)]);
         build.jcc(ConditionX64::AboveEqual, mismatch);
 
         // authorize private/const access (or bail) -- must run before the key check clobbers lclass.reg below
@@ -2752,7 +2752,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         // key check: offsettomember[slot] must name the expected member
         build.mov(key.reg, luauConstantValue(vmConstOp(OP_C(inst))));
-        build.mov(lclass.reg, qword[lclass.reg + offsetof(LuauClass, offsettomember)]);
+        build.mov(lclass.reg, qword[lclass.reg + offsetof(Class, offsettomember)]);
         build.cmp(key.reg, qword[lclass.reg + slot.reg * 8]);
         build.jcc(ConditionX64::NotEqual, mismatch);
 
@@ -2795,12 +2795,12 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         Label fresh;
         if (kind == LUAR_STORAGE_CONTAINER)
         {
-            build.test(byte[object + offsetof(LuauObject, storagekind)], uint8_t(LUAR_STORAGE_CONTAINER));
+            build.test(byte[object + offsetof(Object, storagekind)], uint8_t(LUAR_STORAGE_CONTAINER));
             jumpOrAbortOnUndefNoFinalize(ConditionX64::Zero, OP_C(inst), index, next, fresh);
         }
         else
         {
-            build.cmp(byte[object + offsetof(LuauObject, storagekind)], uint8_t(kind));
+            build.cmp(byte[object + offsetof(Object, storagekind)], uint8_t(kind));
             jumpOrAbortOnUndefNoFinalize(ConditionX64::NotEqual, OP_C(inst), index, next, fresh);
         }
         build.cmp(dword[object + kStorageMemberOffset + offsetof(TValue, tt)], LUA_TLIGHTUSERDATA);
@@ -2883,7 +2883,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         {
             build.cmp(dwordReg(tmp.reg), LUA_TOBJECT);
             build.jcc(ConditionX64::NotEqual, matched);
-            build.mov(tmp.reg, qword[object + offsetof(LuauObject, lclass)]);
+            build.mov(tmp.reg, qword[object + offsetof(Object, lclass)]);
             build.cmp(tmp.reg, qword[storage + offsetof(LuauStorage, elementclass)]);
             jumpOrAbortOnUndefNoFinalize(ConditionX64::NotEqual, OP_D(inst), index, next, fresh);
             build.setLabel(matched);
@@ -2911,18 +2911,18 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         // Luwu Traits (rfcs/classes/traits.md): ALLOC keeps the constant defaults, but needs the traits implemented
         if (inst.cmd == IrCmd::CHECK_CLASS_ALLOCATABLE)
-            build.cmp(byte[classReg + offsetof(LuauClass, traitspending)], 0);
+            build.cmp(byte[classReg + offsetof(Class, traitspending)], 0);
         else
-            build.cmp(qword[classReg + offsetof(LuauClass, memberdefaults)], 0);
+            build.cmp(qword[classReg + offsetof(Class, fielddefaults)], 0);
         build.jcc(ConditionX64::NotEqual, fail);
 
         Label constructible;
-        build.cmp(byte[classReg + offsetof(LuauClass, hascustominit)], 0);
+        build.cmp(byte[classReg + offsetof(Class, hascustominit)], 0);
         build.jcc(ConditionX64::Equal, constructible);
 
         // the low byte of memberflags[initoffset], whose entries are 32 bits
-        build.mov(flags.reg, qword[classReg + offsetof(LuauClass, memberflags)]);
-        build.mov(dwordReg(offset.reg), dword[classReg + offsetof(LuauClass, initoffset)]);
+        build.mov(flags.reg, qword[classReg + offsetof(Class, memberflags)]);
+        build.mov(dwordReg(offset.reg), dword[classReg + offsetof(Class, initoffset)]);
         build.test(byte[flags.reg + offset.reg * 4], int8_t(LBC_CLASSMEMBER_PRIVATE));
         build.jcc(ConditionX64::Zero, constructible);
 
@@ -2965,9 +2965,9 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.movzx(dwordReg(slot.reg), byte[slot.reg + uintOp(OP_B(inst)) * sizeof(Instruction) + kOffsetOfInstructionC]);
 
         // bounds check: slot must be a valid static member offset (instance members are not readable here)
-        build.cmp(dwordReg(slot.reg), dword[regOp(OP_A(inst)) + offsetof(LuauClass, numberofinstancemembers)]);
+        build.cmp(dwordReg(slot.reg), dword[regOp(OP_A(inst)) + offsetof(Class, fieldcount)]);
         build.jcc(ConditionX64::Below, mismatch);
-        build.cmp(dwordReg(slot.reg), dword[regOp(OP_A(inst)) + offsetof(LuauClass, numberofallmembers)]);
+        build.cmp(dwordReg(slot.reg), dword[regOp(OP_A(inst)) + offsetof(Class, membercount)]);
         build.jcc(ConditionX64::AboveEqual, mismatch);
 
         // authorize private static-member access (or bail); static access is read-only, so const
@@ -2976,16 +2976,16 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         // key check: offsettomember[slot] must name the expected member
         build.mov(key.reg, luauConstantValue(vmConstOp(OP_C(inst))));
-        build.mov(tmp.reg, qword[regOp(OP_A(inst)) + offsetof(LuauClass, offsettomember)]);
+        build.mov(tmp.reg, qword[regOp(OP_A(inst)) + offsetof(Class, offsettomember)]);
         build.cmp(key.reg, qword[tmp.reg + slot.reg * 8]);
         build.jcc(ConditionX64::NotEqual, mismatch);
 
-        // address = staticmembers + (slot - numberofinstancemembers) * sizeof(TValue) (sizeof(TValue)
+        // address = slots + (slot - fieldcount) * sizeof(TValue) (sizeof(TValue)
         // isn't a valid SIB scale, so shift the index register itself instead of using a scaled
         // addressing mode)
-        build.sub(dwordReg(slot.reg), dword[regOp(OP_A(inst)) + offsetof(LuauClass, numberofinstancemembers)]);
+        build.sub(dwordReg(slot.reg), dword[regOp(OP_A(inst)) + offsetof(Class, fieldcount)]);
         build.shl(slot.reg, kTValueSizeLog2);
-        build.mov(inst.regX64, qword[regOp(OP_A(inst)) + offsetof(LuauClass, staticmembers)]);
+        build.mov(inst.regX64, qword[regOp(OP_A(inst)) + offsetof(Class, slots)]);
         build.add(inst.regX64, slot.reg);
 
         if (mismatchOp.kind == IrOpKind::Undef)
@@ -3013,10 +3013,10 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.mov(slot.reg, sCode);
         build.movzx(dwordReg(slot.reg), byte[slot.reg + uintOp(OP_B(inst)) * sizeof(Instruction) + kOffsetOfInstructionC]);
 
-        build.mov(lclass.reg, qword[regOp(OP_A(inst)) + offsetof(LuauObject, lclass)]);
+        build.mov(lclass.reg, qword[regOp(OP_A(inst)) + offsetof(Object, lclass)]);
 
         // bounds check: slot must be a member an object can read (instance, or static but not class-only)
-        build.cmp(dwordReg(slot.reg), dword[lclass.reg + offsetof(LuauClass, numberofobjectmembers)]);
+        build.cmp(dwordReg(slot.reg), dword[lclass.reg + offsetof(Class, objectmembercount)]);
         build.jcc(ConditionX64::AboveEqual, mismatch);
 
         // authorize private method access (or bail); method resolution is a read, so const doesn't
@@ -3025,13 +3025,13 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         // key check: offsettomember[slot] must name the expected member
         build.mov(key.reg, luauConstantValue(vmConstOp(OP_C(inst))));
-        build.mov(inst.regX64, qword[lclass.reg + offsetof(LuauClass, offsettomember)]);
+        build.mov(inst.regX64, qword[lclass.reg + offsetof(Class, offsettomember)]);
         build.cmp(key.reg, qword[inst.regX64 + slot.reg * 8]);
         build.jcc(ConditionX64::NotEqual, mismatch);
 
         Label isStatic;
         Label done;
-        build.cmp(dwordReg(slot.reg), dword[lclass.reg + offsetof(LuauClass, numberofinstancemembers)]);
+        build.cmp(dwordReg(slot.reg), dword[lclass.reg + offsetof(Class, fieldcount)]);
         build.jcc(ConditionX64::AboveEqual, isStatic);
 
         // instance: address = self + LUAR_OBJECT_MEMBERS_OFFSET + slot * sizeof(TValue)
@@ -3039,11 +3039,11 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.lea(inst.regX64, addr[regOp(OP_A(inst)) + slot.reg + LUAR_OBJECT_MEMBERS_OFFSET]);
         build.jmp(done);
 
-        // static: address = lclass->staticmembers + (slot - numberofinstancemembers) * sizeof(TValue)
+        // static: address = lclass->slots + (slot - fieldcount) * sizeof(TValue)
         build.setLabel(isStatic);
-        build.sub(dwordReg(slot.reg), dword[lclass.reg + offsetof(LuauClass, numberofinstancemembers)]);
+        build.sub(dwordReg(slot.reg), dword[lclass.reg + offsetof(Class, fieldcount)]);
         build.shl(slot.reg, kTValueSizeLog2);
-        build.mov(inst.regX64, qword[lclass.reg + offsetof(LuauClass, staticmembers)]);
+        build.mov(inst.regX64, qword[lclass.reg + offsetof(Class, slots)]);
         build.add(inst.regX64, slot.reg);
 
         build.setLabel(done);
@@ -3699,7 +3699,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             }
 
             build.mov(tmp.reg, luauRegValue(vmRegOp(OP_B(inst))));
-            build.cmp(byte[tmp.reg + offsetof(LuauClass, istrait)], 0);
+            build.cmp(byte[tmp.reg + offsetof(Class, istrait)], 0);
             build.jcc(ConditionX64::Equal, notTrait);
 
             build.mov(inst.regX64, qword[rState + offsetof(lua_State, global)]);

@@ -28,7 +28,7 @@ LUAI_FUNC l_noret luaG_methoderror(lua_State* L, const TValue* p1, const TString
 LUAI_FUNC l_noret luaG_missingmembererror(lua_State* L, const TValue* p1, const TValue* p2);
 // Luwu Classes (rfcs/classes): luaG_missingmembererror for a missing `key` of `classdef`, read on one of its objects
 // when `onobject` is set and on the class otherwise
-LUAI_FUNC l_noret luaG_classmembererror(lua_State* L, const LuauClass* classdef, bool onobject, const TString* key);
+LUAI_FUNC l_noret luaG_classmembererror(lua_State* L, const Class* classdef, bool onobject, const TString* key);
 LUAI_FUNC l_noret luaG_instancefieldonclasserror(lua_State* L, const TValue* p1, const TValue* p2);
 LUAI_FUNC l_noret luaG_readonlyerror(lua_State* L);
 LUAI_FUNC l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const TString* className);
@@ -37,8 +37,8 @@ LUAI_FUNC l_noret luaG_blockedinitaccesserror(lua_State* L, const TString* class
 LUAI_FUNC l_noret luaG_constassignnotselferror(lua_State* L, const TValue* p2, const TString* className);
 LUAI_FUNC l_noret luaG_privateconstructorerror(lua_State* L, const TString* className);
 // Luwu Traits (rfcs/classes/traits.md): a class method (`function f(Self)`) called with something other than its class as `Self`
-LUAI_FUNC l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName);
-LUAI_FUNC l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName, bool selfCall);
+LUAI_FUNC l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const Class* expected, const TString* methodName);
+LUAI_FUNC l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const Class* expected, const TString* methodName, bool selfCall);
 
 LUAI_FUNC LUA_PRINTF_ATTR(2, 3) l_noret luaG_runerrorL(lua_State* L, const char* fmt, ...);
 LUAI_FUNC void luaG_pusherror(lua_State* L, const char* error);

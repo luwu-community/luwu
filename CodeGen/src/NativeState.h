@@ -49,8 +49,8 @@ struct NativeContext
     int (*luaH_getn)(LuaTable* t) = nullptr;
     LuaTable* (*luaH_new)(lua_State* L, int narray, int lnhash) = nullptr;
     LuaTable* (*luaH_clone)(lua_State* L, LuaTable* tt) = nullptr;
-    LuauObject* (*luaR_newobjectuninit)(lua_State* L, LuauClass* classdef) = nullptr;
-    LuauObject* (*luaR_newobject)(lua_State* L, LuauClass* classdef) = nullptr;
+    Object* (*luaR_newobjectuninit)(lua_State* L, Class* classdef) = nullptr;
+    Object* (*luaR_newobject)(lua_State* L, Class* classdef) = nullptr;
     void (*luaH_resizearray)(lua_State* L, LuaTable* t, int nasize) = nullptr;
     TValue* (*luaH_setnum)(lua_State* L, LuaTable* t, int key);
 
@@ -95,7 +95,7 @@ struct NativeContext
     bool (*forgLoopNodeIter)(lua_State* L, LuaTable* h, int index, TValue* ra) = nullptr;
     int (*forgLoopNonTableFallback)(lua_State* L, int insnA, int aux) = nullptr;
     bool (*forgLoopNonTableFallback_DEPRECATED)(lua_State* L, int insnA, int aux) = nullptr;
-    int (*invokeFastMethod)(lua_State* L, LuauObject* object, uint32_t pcpos, int ra, int nargs, int nresults) = nullptr;
+    int (*invokeFastMethod)(lua_State* L, Object* object, uint32_t pcpos, int ra, int nargs, int nresults) = nullptr;
     void (*forgPrepXnextFallback)(lua_State* L, TValue* ra, int pc) = nullptr;
     Closure* (*callProlog)(lua_State* L, TValue* ra, StkId argtop, int nresults) = nullptr;
     void (*callEpilogC)(lua_State* L, int nresults, int n) = nullptr;

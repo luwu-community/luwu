@@ -1056,7 +1056,7 @@ static int luauF_bundlepack(lua_State* L, StkId res, TValue* arg0, int nresults,
         return -1;
 
     // A new object is white, so storing into it needs no barrier
-    LuauObject* bundle = luaR_newbundleuninit(L, nparams, "bundle.pack");
+    Object* bundle = luaR_newbundleuninit(L, nparams, "bundle.pack");
     TValue* values = luaR_members(bundle);
     if (nparams >= 1)
         setobj(L, &values[0], arg0);

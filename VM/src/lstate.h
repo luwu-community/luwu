@@ -196,7 +196,7 @@ struct lua_UdataDirectAccessData
 // Luwu bundles: the most values a bundle holds. Comparing and hashing a bundle walks its values.
 #define LUWU_BUNDLE_LIMIT 1024
 
-// Luwu builtin classes: the classes the VM builds in C++ (luaR_newnativeclass), one slot each in global_State
+// Luwu builtin classes: the classes the VM builds in C++ (luaR_newbuiltinclass), one slot each in global_State
 enum LuwuBuiltinClass
 {
     // Luwu bundles: one class per size up to LUWU_BUNDLE_FIXED_MAX, LUWU_BUILTIN_BUNDLE0 + n holding n values, then
@@ -248,7 +248,7 @@ typedef struct global_State
     TString* traittypename;          // Luwu Traits (rfcs/classes/traits.md): "trait", which type() and typeof() give for a trait
     // Luwu builtin classes: each builtin class once its library has built it, NULL until then. A GC root, so a class
     // lives as long as the state even when no library table holds it. Native methods check `self` against these.
-    struct LuauClass* builtinclasses[LUWU_BUILTIN__COUNT];
+    struct Class* builtinclasses[LUWU_BUILTIN__COUNT];
     TString* tmname[TM_N]; // array with tag-method names
 
     TValue pseudotemp; // storage for temporary values used in pseudo2addr
@@ -363,8 +363,8 @@ union GCObject
     struct UpVal uv;
     struct lua_State th; // thread
     struct LuauBuffer buf;
-    struct LuauClass lclass;
-    struct LuauObject lobject;
+    struct Class lclass;
+    struct Object lobject;
     struct LuauVector vec;
 };
 

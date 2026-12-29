@@ -370,7 +370,7 @@ l_noret luaG_missingmembererror(lua_State* L, const TValue* p1, const TValue* p2
     luaG_runerrorL(L, "this %s does not have a field named '%s'", luaT_objtypename(L, p1), getstr(tsvalue(p2)));
 }
 
-l_noret luaG_classmembererror(lua_State* L, const LuauClass* classdef, bool onobject, const TString* key)
+l_noret luaG_classmembererror(lua_State* L, const Class* classdef, bool onobject, const TString* key)
 {
     const char* name = getstr(classdef->name);
 
@@ -503,7 +503,7 @@ l_noret luaG_privateconstructorerror(lua_State* L, const TString* className)
 // `function push(list: List, v) list:push(v) end`: O0/O1 dispatch to `VecDeque:push`, but O2 inlined
 // `List:push`. Erroring rather than falling back to a dynamic call keeps inline sites small, and tells the
 // user their call site or annotation is wrong and isn't getting the O2 optimization they asked for.
-l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName)
+l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const Class* expected, const TString* methodName)
 {
     const char* expectedName = getstr(expected->name);
     const char* method = getstr(methodName);
@@ -524,7 +524,7 @@ l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const LuauClass*
     );
 }
 
-l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName, bool selfCall)
+l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const Class* expected, const TString* methodName, bool selfCall)
 {
     const char* expectedName = getstr(expected->name);
     const char* method = getstr(methodName);

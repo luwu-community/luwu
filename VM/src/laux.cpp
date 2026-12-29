@@ -316,7 +316,7 @@ int luaL_getmetafield(lua_State* L, int obj, const char* event)
     if (lua_isobject(L, obj) || lua_isclass(L, obj))
     {
         const TValue* value = luaA_toobject(L, obj);
-        LuaTable* mt = ttisobject(value) ? objectvalue(value)->lclass->instancemetatable : classvalue(value)->metatable;
+        LuaTable* mt = ttisobject(value) ? objectvalue(value)->lclass->objectmetatable : classvalue(value)->classmetatable;
         const TValue* field = mt ? luaH_getstr(mt, luaS_new(L, event)) : luaO_nilobject;
         if (ttisnil(field))
             return 0;
