@@ -278,7 +278,9 @@ private:
         const Location& keywordLocation,
         const AstArray<AstAttr*>& attributes,
         bool isConst,
-        TempVector<CstAttrList*>* cstAttrLists = nullptr
+        TempVector<CstAttrList*>* cstAttrLists = nullptr,
+        // Luwu Final Bindings (rfcs/final-bindings.md): the declaration starts with `final`; `isConst` is set too
+        bool isFinal = false
     );
 
     // return [explist]
@@ -502,7 +504,9 @@ private:
         bool isClassFunction = false,
         // Luwu Declare Statements (rfcs/declare-statements.md): a declared class's method is a signature with no body
         // and no `end`.
-        bool signatureOnly = false
+        bool signatureOnly = false,
+        // Luwu Final Bindings (rfcs/final-bindings.md): the function is a `final function`
+        bool isFinal = false
     );
 
     // explist ::= {exp `,'} exp
@@ -678,7 +682,17 @@ private:
     AstExpr* parseString();
     AstExpr* parseNumber();
 
-    AstLocal* pushLocal(const Binding& binding);
+    // `classKind` is "class", "trait", "enum", or "tag" for the name of one
+    AstLocal* pushLocal(const Binding& binding, bool isFinal = false, const char* classKind = nullptr);
+
+    // Luwu Final Bindings (rfcs/final-bindings.md): see their definitions
+    bool declaredInCurrentBlock(const AstLocal* local) const;
+    void reportSharedName(const Name& name, const char* kind, const Location& other);
+    void reportConflictingLocal(const Name& name, bool isFinal, const char* classKind);
+    void reportClassConflicts(const AstStatClass* classStat);
+    void hoistFinalLocal(AstLocal* local, const Position& declaredAt);
+    void reportReadBeforeValue(const Location& location, const AstName& name, const Location& declaration);
+    void reportSkippedFinalLocals(size_t firstContinue, size_t firstUse);
 
     unsigned int saveLocals();
 
@@ -694,6 +708,7 @@ private:
     AstTypeError* missingTypeHere();
     bool continuesOnSameLine();
     bool startsConstDeclaration();
+    bool atFinalDeclaration();
     bool startsTypeAliasDeclaration();
     bool startsClassMember();
     bool nextLineStartsStatement(bool (*cantContinue)(const Lexeme& afterName));
@@ -743,7 +758,7 @@ private:
 
     void incrementRecursionCounter(const char* context);
 
-    void checkTraitsDeclaredBeforeUse(AstStatBlock* chunk);
+    void checkTraitsDeclaredBeforeUse(AstStatBlock* block);
 
     void report(const Location& location, const char* format, va_list args);
     void report(const Location& location, const char* format, ...) LUAU_PRINTF_ATTR(3, 4);
@@ -776,6 +791,8 @@ private:
     AstStatError* reportLuwuFeatureStat(const Location& location, const AstArray<AstExpr*>& expressions, const LuwuFeature& feature);
     AstStatClass* getMatchingClass(AstExpr* expr);
     bool isExprLValue(AstExpr* expr);
+    // `expr` as the target of an assignment or `function name()`, or an error when it can't be one
+    AstExpr* checkLValue(AstExpr* expr);
     AstExprError* reportLValueError(AstExpr* expr);
     AstTypeError* reportTypeError(const Location& location, const AstArray<AstType*>& types, const char* format, ...) LUAU_PRINTF_ATTR(4, 5);
     // `parseErrorLocation` is associated with the parser error
@@ -913,8 +930,6 @@ private:
     std::optional<Location> extraEnd;
 
     std::vector<Function> functionStack;
-    size_t typeFunctionDepth = 0;
-
     DenseHashMap<AstName, AstLocal*> localMap;
     std::vector<AstLocal*> localStack;
     DenseHashMap<AstName, AstStatClass*> classesWithinModule{{}};
@@ -1003,7 +1018,7 @@ private:
     };
     BlockClasses blockClasses;
 
-    void hoistBlockClasses(AstStatBlock* block);
+    size_t minBodyDepth(const AstLocal* local) const;
     void recordBodyName(AstNode* node, AstName name, AstLocal* local);
     void resolveBodyNames(const AstArray<AstClassNestedDeclaration>& declarations, AstName outerName, size_t namesBegin);
 
@@ -1034,6 +1049,58 @@ private:
             parser.typeDeclarationSite = enclosing;
         }
     };
+
+    // Luwu Final Bindings (rfcs/final-bindings.md): a place that declares, reads, or assigns a name
+    struct NameUse
+    {
+        // The local declared here, or null for a read or an assignment
+        AstLocal* declared;
+        // The expression that names the variable, or null for a declaration and for a keyword such as `type` or `final`
+        AstExpr* expr;
+        // Where `NameUses::uses` has the name's use before this one
+        std::optional<size_t> previous;
+        size_t functionDepth;
+        size_t typeFunctionDepth;
+        bool isAssigned;
+        // `typeof(...)` in a type never runs
+        bool inTypeof;
+        // The number of blocks around the trait list the name is in, or 0. checkTraitsDeclaredBeforeUse reports a trait
+        // declared below a list in its block.
+        size_t traitListDepth;
+    };
+
+    struct BlockScope
+    {
+        Position start;
+        // Where the block's names start in `NameUses::uses`
+        size_t firstUse;
+    };
+
+    struct ContinueStat
+    {
+        Position position;
+        size_t functionDepth;
+        unsigned int loopDepth;
+    };
+
+    // Luwu Final Bindings (rfcs/final-bindings.md): final bindings, classes, traits, enums, and tags are visible above their
+    // declarations, but the code there parses first. Every use of a name is kept, and a declaration goes back over the ones
+    // above it.
+    struct NameUses
+    {
+        bool enabled;
+        std::vector<NameUse> uses;
+        DenseHashMap<AstName, size_t> last{{}};
+        std::vector<BlockScope> blocks;
+        std::vector<ContinueStat> continues;
+        // The depth in functionStack of the type function being parsed, or 0
+        size_t typeFunctionDepth = 0;
+        unsigned int typeofDepth = 0;
+    };
+
+    NameUses nameUses;
+
+    void recordNameUse(const AstName& name, AstLocal* declared, AstExpr* expr);
 
     std::vector<ParseError> parseErrors;
     // Luwu: whether the last report was left out because the error before it is at the same location

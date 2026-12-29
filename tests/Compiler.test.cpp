@@ -36,6 +36,7 @@ LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
 LUAU_FASTFLAG(LuwuNoinlineAttribute)
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuBundles)
@@ -197,7 +198,7 @@ local b = two:meow()
     CHECK(remarks.find("inlining succeeded: Cat:meow", first + 1) != std::string::npos);
 }
 
-// The parser reports an assignment below the class. One above it is found once the class's local is known.
+// The assignment above the class is reported once the class's local is known
 TEST_CASE("AssigningToAClassAboveItInItsBlock")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
@@ -209,7 +210,7 @@ TEST_CASE("AssigningToAClassAboveItInItsBlock")
     {
         CAPTURE(source);
         BytecodeBuilder bcb;
-        CHECK_THROWS_AS(compileOrThrow(bcb, source), CompileError);
+        CHECK_THROWS_AS(compileOrThrow(bcb, source), ParseErrors);
     }
 }
 
@@ -257,7 +258,7 @@ end
     CHECK(bcb.dumpFunction(2).find("NAMECALL") == std::string::npos);
 }
 
-/// The name of a class or tag is const in its whole block. The parser reports an assignment below the statement.
+/// The name of a class or tag is final in its whole block
 TEST_CASE("AssigningAboveABlocksDeclarationIsAnError")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}, {FFlag::DebugLuwuClassesInFunctions, true}};
@@ -273,10 +274,11 @@ TEST_CASE("AssigningAboveABlocksDeclarationIsAnError")
                 compileFunction((std::string("do\n") + assignment + "\n" + declaration + "\nend").c_str(), 0, 1);
                 FAIL("Expected compile error");
             }
-            catch (const Luau::CompileError& e)
+            catch (const Luau::ParseErrors& e)
             {
-                CHECK_EQ(e.getLocation().begin.line, 1);
-                CHECK_EQ(std::string(e.what()), "'Foo' refers to a class and cannot be used as a variable name (defined on line 3)");
+                REQUIRE_EQ(e.getErrors().size(), 1);
+                CHECK_EQ(e.getErrors()[0].getLocation().begin.line, 1);
+                CHECK_EQ(std::string(e.what()), "'Foo' is final and can't be reassigned (declared on line 3)");
             }
         }
     }
@@ -13826,6 +13828,8 @@ RETURN R1 1
 TEST_CASE("ClassDeclHoistingForwardReference")
 {
     ScopedFastFlag _{FFlag::LuwuClasses, true};
+    // reading a class above its declaration is a syntax error with this flag
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, false};
 
     std::string source = R"(
         local ref = Point
@@ -13896,7 +13900,7 @@ TEST_CASE("ClassDeclHoistingForwardWriteProducesError")
     catch (const std::exception& e)
     {
         std::string msg = e.what();
-        CHECK(msg == "'Point' refers to a class and cannot be used as a variable name (defined on line 3)");
+        CHECK(msg == "'Point' is final and can't be reassigned (declared on line 3)");
     }
 }
 
@@ -16751,9 +16755,9 @@ TEST_CASE("DefiningAFunctionNamedLikeALaterClassIsAnError")
             compileFunction(source, 0, 1);
             FAIL("Expected compile error");
         }
-        catch (const Luau::CompileError& e)
+        catch (const std::exception& e)
         {
-            CHECK_EQ(std::string(e.what()), "'Point' refers to a class and cannot be used as a variable name (defined on line 2)");
+            CHECK_EQ(std::string(e.what()), "'Point' is final and can't be reassigned (declared on line 2)");
         }
     }
 }

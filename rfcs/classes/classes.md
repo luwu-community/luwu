@@ -221,8 +221,8 @@ The action of evaluating a class definition statement introduces a *class* value
 
 A `class` is a value that serves as a factory for instances of the class and as a namespace for any functions that are defined on the class.
 
-Class bindings are always `const` and `class` values are always frozen. A `local` with the same name as a class shadows it, and the `LocalShadow` lint
-reports it.
+Class bindings are always `final` ([final bindings](../final-bindings.md)) and `class` values are always frozen. No other binding in the module's
+top-level block can have a class's name. A `local` in an inner block shadows the class, and the `LocalShadow` lint reports it.
 
 Accessing a nonexistent member of a class results in a runtime error.
 Similarly, attempting to access a field present on objects of this class (but not on the class itself), also raises a runtime error.
@@ -1042,6 +1042,9 @@ const user = User.new("12311")
 As with upstream's implementation of classes, class declarations may be hoisted so that classes can mutually refer to others.
 
 As long as all used classes are defined before code that constructs them runs, the order in which classes are declared shouldn't matter.
+
+Reading a class above its declaration outside of a function would always give nil. This is a syntax error, as it is for every
+[final binding](../final-bindings.md).
 
 ### Type System
 

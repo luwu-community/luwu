@@ -1560,7 +1560,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     bool blockScoped = inBlock && !declared;
     AstLocal* nameLocal =
         blockScoped && !outerClassLocal && !tagBody
-            ? pushLocal(Binding(Name(localName, name->location), nullptr, {0, 0}, /* isConst= */ true))
+            ? pushLocal(Binding(Name(localName, name->location), nullptr, {0, 0}, /* isConst= */ true), /* isFinal= */ true, kind)
             : allocator.alloc<AstLocal>(localName, name->location, nullptr, functionStack.size() - 1, functionStack.back().loopDepth, nullptr, true);
     struct RestoreBlockScoped
     {
@@ -1711,7 +1711,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     // local function's name is in its body.
     AstLocal* tagLocal = nullptr;
     if (tagKind == AstTagKind::OneValue && recursionCounter > 1 && !declared && !outerClassLocal)
-        tagLocal = pushLocal(Binding(Name(localName, name->location), nullptr, {0, 0}, /* isConst= */ true));
+        tagLocal = pushLocal(Binding(Name(localName, name->location), nullptr, {0, 0}, /* isConst= */ true), /* isFinal= */ true, kind);
 
     if (lexer.current().type == '(')
     {
@@ -1884,7 +1884,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             checkLuwuFeature(classKeywordLocation, kBlockClassesFeature, FFlag::DebugLuwuClassesInFunctions);
 
         if (localTag && !tagLocal)
-            tagLocal = pushLocal(Binding(Name(nameLocal->name, nameLocal->location), nullptr, {0, 0}, /* isConst= */ true));
+            tagLocal = pushLocal(Binding(Name(nameLocal->name, nameLocal->location), nullptr, {0, 0}, /* isConst= */ true), /* isFinal= */ true, kind);
 
         AstLocal* boundName = localTag ? tagLocal : nameLocal;
         AstStatClass* cls = allocator.alloc<AstStatClass>(
@@ -1930,10 +1930,20 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             primaryConstructor->argsQualifiers.data[i].isConst = true;
 
         // A declared class has no value, so its name is not a class name for assignment and lookup; a clash with a
-        // class's type name is reported by the type checker. Luwu Tags (rfcs/tags.md): a local tag's name is a local,
-        // which may shadow.
-        if (declared || localTag || blockScoped)
+        // class's type name is reported by the type checker.
+        if (declared)
             return cls;
+
+        // Luwu Final Bindings (rfcs/final-bindings.md): in a block the name is a local. No code can name a `with` body.
+        // resolveBodyNames finds the names of nested classes.
+        if (localTag || blockScoped)
+        {
+            boundName->classStat = cls;
+            boundName->isFinal = true;
+            if (!outerClassLocal && !tagBody)
+                hoistFinalLocal(boundName, cls->location.begin);
+            return cls;
+        }
 
         AstStatClass** previous = classesWithinModule.find(nameLocal->name);
         // the duplicate name of the tag is reported already
@@ -1958,6 +1968,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             );
         }
         classesWithinModule[nameLocal->name] = cls;
+        if (!outerClassLocal && !tagBody)
+            reportClassConflicts(cls);
         return cls;
     };
 

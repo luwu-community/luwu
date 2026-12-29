@@ -34,18 +34,18 @@ static size_t resolveBuiltinPath(
 {
     if (AstExprLocal* expr = node->as<AstExprLocal>())
     {
-        const Variable* v = variables.find(expr->local);
-        if (!v || v->written || !v->init)
+        AstExpr* init = getKnownInit(variables, expr);
+        if (!init)
             return 0;
 
         // 'local math = math or replacement': fastcall is used in safe env where libraries like 'math' are built-in, so
         // if we are still in safe env, 'math' was truthy and the local was initialized to the library value. If safe env
         // is false, 'math' could be a polyfill or something else and fastcall takes the fallback, preserving the behavior.
-        AstExprBinary* cond = v->init->as<AstExprBinary>();
+        AstExprBinary* cond = init->as<AstExprBinary>();
         if (isLibrary && cond && cond->op == AstExprBinary::Or && cond->left->is<AstExprGlobal>())
             return resolveBuiltinPath(cond->left, globals, variables, isLibrary, path);
 
-        return resolveBuiltinPath(v->init, globals, variables, isLibrary, path);
+        return resolveBuiltinPath(init, globals, variables, isLibrary, path);
     }
     else if (AstExprIndexName* expr = node->as<AstExprIndexName>())
     {

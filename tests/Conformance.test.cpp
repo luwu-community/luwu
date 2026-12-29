@@ -99,6 +99,7 @@ LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
 LUAU_FASTFLAG(LuwuTableDiscard)
 LUAU_FASTFLAG(LuauUdataMetatablePinned)
 LUAU_FASTFLAG(LuauGcTraceUdata)
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
@@ -10800,6 +10801,30 @@ TEST_CASE("TagsGc")
     };
 
     runConformance("tags_gc.luwu", setup);
+}
+
+TEST_CASE("FinalBindings")
+{
+    ScopedFastFlag finalBindings{FFlag::DebugLuwuFinalBindings, true};
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+    ScopedFastFlag defaultArguments{FFlag::LuwuDefaultArguments, true};
+
+    runConformance("final_bindings.luwu");
+}
+
+TEST_CASE("FinalClasses")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuFinalBindings, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuClassesInFunctions, true},
+    };
+
+    runConformance("final_classes.luwu");
 }
 
 TEST_CASE("None")

@@ -429,12 +429,14 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatBlock* b)
 
 ControlFlow DataFlowGraphBuilder::visitBlockWithoutChildScope(AstStatBlock* b)
 {
-    // Luwu Classes (rfcs/classes): code above a class or tag in its block can name it
-    for (AstStat* stat : b->body)
-    {
-        if (AstStatClass* cls = stat->as<AstStatClass>(); cls && cls->bindsLocal())
-            bindClassName(cls);
-    }
+    // Luwu Final Bindings (rfcs/final-bindings.md): code above a final binding, class, or tag in its block can name it
+    forEachFinalLocal(
+        b,
+        [&](AstLocal* local)
+        {
+            currentScope()->bindings[local] = defArena->freshCell(local, local->location);
+        }
+    );
 
     std::optional<ControlFlow> firstControlFlow;
     for (AstStat* stat : b->body)
@@ -629,6 +631,16 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatExpr* e)
         return ControlFlow::None;
 }
 
+// Luwu Final Bindings (rfcs/final-bindings.md): the def that code above a final binding's declaration reads
+std::optional<DefId> DataFlowGraphBuilder::getHoistedDef(AstLocal* local)
+{
+    const Def* const* hoisted = local->isFinal ? currentScope()->bindings.find(local) : nullptr;
+    if (!hoisted || !graph.defToSymbol.contains(*hoisted))
+        return std::nullopt;
+
+    return NotNull{*hoisted};
+}
+
 ControlFlow DataFlowGraphBuilder::visit(AstStatLocal* l)
 {
     // We're gonna need a `visitExprList` and `visitVariadicExpr` (function calls and `...`)
@@ -655,6 +667,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatLocal* l)
                 def = defs[i];
             }
         }
+        def = getHoistedDef(local).value_or(def);
         graph.localDefs[local] = def;
         currentScope()->bindings[local] = def;
         currentScope()->locals.push_back(def);
@@ -843,7 +856,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatFunction* f)
 
 ControlFlow DataFlowGraphBuilder::visit(AstStatLocalFunction* l)
 {
-    DefId def = defArena->freshCell(l->name, l->location);
+    DefId def = getHoistedDef(l->name).value_or(defArena->freshCell(l->name, l->location));
     graph.localDefs[l->name] = def;
     currentScope()->bindings[l->name] = def;
     currentScope()->locals.push_back(def);
@@ -925,9 +938,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatDeclareExternType* d)
 ControlFlow DataFlowGraphBuilder::visit(AstStatClass* d)
 {
     LUAU_ASSERT(FFlag::LuwuClasses);
-    // bound already when its block was entered
-    if (!d->bindsLocal())
-        bindClassName(d);
+    bindClassName(d);
 
     visitClassShape(d);
 
@@ -936,7 +947,7 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatClass* d)
 
 void DataFlowGraphBuilder::bindClassName(AstStatClass* d)
 {
-    DefId def = defArena->freshCell(d->name, d->name->location);
+    DefId def = getHoistedDef(d->name).value_or(defArena->freshCell(d->name, d->name->location));
 
     Symbol name = symbolOf(*d);
     graph.localDefs[d->name] = def;

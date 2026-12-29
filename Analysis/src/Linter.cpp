@@ -33,6 +33,7 @@
 LUAU_FASTINTVARIABLE(LuauSuggestionDistance, 4)
 LUAU_FASTFLAGVARIABLE(LuauFunctionUnusedRecursiveLinting)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
+LUAU_FASTFLAG(DebugLuwuFinalBindings)
 LUAU_FASTFLAGVARIABLE(LuwuTableRemoveFootgunLint)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
@@ -10045,6 +10046,266 @@ static void filterByLintScopes(std::vector<LintWarning>& warnings, std::vector<L
     warnings.erase(std::remove_if(warnings.begin(), warnings.end(), disabledAt), warnings.end());
 }
 
+// Luwu Final Bindings (rfcs/final-bindings.md): whether the function's first parameter is `self` or `Self`
+static bool takesSelf(const AstExprFunction* function)
+{
+    return function->args.size > 0 && (function->args.data[0]->name == "self" || function->args.data[0]->name == "Self");
+}
+
+// Luwu Final Bindings (rfcs/final-bindings.md): reports functions that `final function` would hoist:
+// - a global function that the module's top level declares and nothing assigns to again
+// - a function assigned once to a local declared above it (`local foo` ... `foo = function() end`)
+class LintFinalFunction : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        if (!context.module || context.module->language != Language::Luwu)
+            return;
+
+        LintFinalFunction pass;
+        pass.context = &context;
+        context.root->visit(&pass);
+        pass.report();
+    }
+
+private:
+    struct Candidate
+    {
+        Symbol name;
+        Location location;
+        AstStatBlock* block;
+    };
+
+    struct Usage
+    {
+        int writes = 0;
+        // Reading a final binding here is a syntax error
+        bool isReadAbove = false;
+    };
+
+    LintContext* context = nullptr;
+    std::vector<Candidate> candidates;
+    DenseHashMap<Symbol, Usage> usages{Symbol{}};
+    DenseHashMap<AstLocal*, AstStatBlock*> declaredWithoutValue{nullptr};
+    int functionDepth = 0;
+    AstNode* deferred = nullptr;
+
+    void report()
+    {
+        for (const Candidate& candidate : candidates)
+        {
+            const Usage& usage = usages[candidate.name];
+            bool canBeFinal = usage.writes == 1 && !usage.isReadAbove && !sharesName(candidate);
+            if (!canBeFinal)
+                continue;
+
+            const char* name = candidate.name.c_str();
+            if (AstLocal* local = candidate.name.local)
+                emitWarning(
+                    *context,
+                    LintWarning::Code_FinalFunction,
+                    candidate.location,
+                    "Use 'final function %s' here and remove 'local %s' on line %d",
+                    name,
+                    name,
+                    local->location.begin.line + 1
+                );
+            else
+                emitWarning(
+                    *context,
+                    LintWarning::Code_FinalFunction,
+                    candidate.location,
+                    "Use 'final function %s' unless another script needs the global function '%s'",
+                    name,
+                    name
+                );
+        }
+    }
+
+    // Whether the block has another binding with the candidate's name
+    static bool sharesName(const Candidate& candidate)
+    {
+        auto conflicts = [&](AstLocal* local)
+        {
+            return local != candidate.name.local && local->name == candidate.name.c_str();
+        };
+
+        for (AstStat* stat : candidate.block->body)
+        {
+            if (AstStatLocal* declaration = stat->as<AstStatLocal>())
+            {
+                if (std::any_of(declaration->vars.begin(), declaration->vars.end(), conflicts))
+                    return true;
+            }
+            else if (AstStatLocalFunction* function = stat->as<AstStatLocalFunction>(); function && conflicts(function->name))
+                return true;
+            else if (AstStatClass* decl = stat->as<AstStatClass>(); decl && conflicts(decl->name))
+                return true;
+        }
+
+        return false;
+    }
+
+    // The variable `expr` names, or an empty symbol
+    static Symbol variableOf(AstExpr* expr)
+    {
+        if (AstExprLocal* local = expr->as<AstExprLocal>())
+            return local->local;
+        if (AstExprGlobal* global = expr->as<AstExprGlobal>())
+            return global->name;
+        return {};
+    }
+
+    void addCandidate(AstStatBlock* block, AstExpr* target, AstExprFunction* function)
+    {
+        Symbol name = variableOf(target);
+        // `final function` with `self` would get a MisplacedTraitFunction warning
+        if (!name || takesSelf(function))
+            return;
+
+        bool isHoistable = false;
+        if (name.local)
+        {
+            AstStatBlock** declaredIn = declaredWithoutValue.find(name.local);
+            isHoistable = declaredIn && *declaredIn == block && !name.local->isExported;
+        }
+        else
+            isHoistable = block == context->root && !context->builtinGlobals.contains(name.global);
+
+        if (isHoistable)
+            candidates.push_back({name, target->location, block});
+    }
+
+    void write(AstExpr* target)
+    {
+        if (Symbol name = variableOf(target))
+            usages[name].writes++;
+        else
+            target->visit(this);
+    }
+
+    void read(Symbol name)
+    {
+        Usage& usage = usages[name];
+        if (functionDepth == 0 && usage.writes == 0)
+            usage.isReadAbove = true;
+    }
+
+    bool visit(AstStatBlock* block) override
+    {
+        for (AstStat* stat : block->body)
+        {
+            if (AstStatLocal* declaration = stat->as<AstStatLocal>(); declaration && declaration->values.size == 0)
+            {
+                for (AstLocal* local : declaration->vars)
+                    declaredWithoutValue[local] = block;
+            }
+            else if (AstStatFunction* function = stat->as<AstStatFunction>())
+                addCandidate(block, function->name, function->func);
+            else if (AstStatAssign* assign = stat->as<AstStatAssign>(); assign && assign->vars.size == 1 && assign->values.size == 1)
+            {
+                AstExprFunction* function = assign->values.data[0]->as<AstExprFunction>();
+                if (function && assign->vars.data[0]->is<AstExprLocal>())
+                    addCandidate(block, assign->vars.data[0], function);
+            }
+        }
+
+        return true;
+    }
+
+    bool visit(AstStatFunction* node) override
+    {
+        write(node->name);
+        node->func->visit(this);
+        return false;
+    }
+
+    bool visit(AstStatAssign* node) override
+    {
+        for (AstExpr* target : node->vars)
+            write(target);
+        for (AstExpr* value : node->values)
+            value->visit(this);
+        return false;
+    }
+
+    bool visit(AstStatCompoundAssign* node) override
+    {
+        write(node->var);
+        node->value->visit(this);
+        return false;
+    }
+
+    // Visits the children of a node whose code runs later
+    bool visitDeferred(AstNode* node)
+    {
+        if (deferred == node)
+            return true;
+
+        deferred = node;
+        functionDepth++;
+        node->visit(this);
+        functionDepth--;
+        return false;
+    }
+
+    bool visit(AstExprFunction* node) override
+    {
+        return visitDeferred(node);
+    }
+
+    // Field defaults run when an object is made
+    bool visit(AstStatClass* node) override
+    {
+        return visitDeferred(node);
+    }
+
+    bool visit(AstExprLocal* node) override
+    {
+        read(node->local);
+        return false;
+    }
+
+    bool visit(AstExprGlobal* node) override
+    {
+        read(node->name);
+        return false;
+    }
+};
+
+// Luwu Final Bindings (rfcs/final-bindings.md): `final function` with a `self` parameter outside a trait. In a trait it
+// declares a function that classes can't override.
+class LintMisplacedTraitFunction : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        LintMisplacedTraitFunction pass;
+        pass.context = &context;
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context = nullptr;
+
+    bool visit(AstStatLocalFunction* node) override
+    {
+        if (node->name->isFinal && takesSelf(node->func))
+            emitWarning(
+                *context,
+                LintWarning::Code_MisplacedTraitFunction,
+                node->name->location,
+                "'%s' looks like a trait's final function outside its trait. Move '%s' into the trait or use 'const function %s' here",
+                node->name->name.value,
+                node->name->name.value,
+                node->name->name.value
+            );
+
+        return true;
+    }
+};
+
 std::vector<LintWarning> lint(
     AstStat* root,
     AstNameTable& names,
@@ -10259,6 +10520,12 @@ std::vector<LintWarning> lint(
     {
         LintLoopHints::process(context);
     }
+
+    if (FFlag::DebugLuwuFinalBindings && context.warningEnabled(LintWarning::Code_FinalFunction))
+        LintFinalFunction::process(context);
+
+    if (FFlag::DebugLuwuFinalBindings && context.warningEnabled(LintWarning::Code_MisplacedTraitFunction))
+        LintMisplacedTraitFunction::process(context);
 
     if (context.warningEnabled(LintWarning::Code_RedundantNativeAttribute))
     {

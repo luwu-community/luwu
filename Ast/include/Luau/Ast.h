@@ -112,6 +112,15 @@ struct AstLocal
     bool isConst;
     // exported is only a property set after construction
     bool isExported = false;
+    // Luwu Final Bindings (rfcs/final-bindings.md): declared with `final`, or the name of a class, trait, enum, or tag
+    // declared in a block. `isConst` is set too.
+    bool isFinal = false;
+    // Luwu Final Bindings (rfcs/final-bindings.md): set when code above the declaration reads the binding, to the position
+    // where the declaration has given the binding its value. For `final function` and `class` this is the start of the
+    // declaration because the bodies only run after that.
+    std::optional<Position> hoistedUntil;
+    // The class, trait, enum, or tag that a local declared in a block names
+    class AstStatClass* classStat = nullptr;
 
     AstType* annotation;
 
@@ -136,6 +145,18 @@ struct AstLocal
         , isConst(isConst)
         , annotation(annotation)
     {
+    }
+
+    // The keyword that declares it
+    const char* keyword() const
+    {
+        return isFinal ? "final" : isConst ? "const" : "local";
+    }
+
+    // Whether code at `use` can run before the binding has its value
+    bool mayBeNilAt(const Location& use) const
+    {
+        return hoistedUntil && use.begin < *hoistedUntil;
     }
 };
 
@@ -1723,8 +1744,6 @@ struct AstTagStatement
     // A tag declared in a function or block, whose name is a local like any other. Each run of the statement declares a new
     // tag. Its tagKind is Bodyless or OneValue.
     bool isLocal = false;
-    // code above this local tag in its block reads the tag
-    bool isReadAbove = false;
     // This trait is the `with ... end` body of a tag or of a comma list of tags. The parser puts it before the tags. Its
     // `keywordLocation` is the `with`, and its `name` can't be spelled in code.
     bool isBody = false;
