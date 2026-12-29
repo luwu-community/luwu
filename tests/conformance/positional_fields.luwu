@@ -247,6 +247,44 @@ do
     assert(t.1 == 5)
 end
 
+--- reading or writing a member by its position gives the value or the error that using its name gives
+class Locker
+    private position(1) code: number = 1
+    public const position(2) owner: string = "dev"
+    public position(3) size: number = 3
+    public shared position(4) uses: number = 0
+    private static position(1) master: number = 9
+    public static const position(2) maker: string = "luwu"
+    public static position(3) color: string = "red"
+end
+
+do
+    const function outcome(action: () -> unknown): string
+        const ok, result = pcall(action)
+        return `{ok} {result}`
+    end
+
+    -- allow(any): the type checker refuses the private and const access that this block tests
+    const locker: any, class_value: any = Locker {}, Locker
+    const cases = {
+        { "private field", function() return locker.code end, function() return locker.1 end },
+        { "private field write", function() locker.code = 2 return locker end, function() locker.1 = 2 return locker end },
+        { "const field write", function() locker.owner = "x" return locker end, function() locker.2 = "x" return locker end },
+        { "field write", function() locker.size = 4 return locker.size end, function() locker.3 = 4 return locker.size end, "^true 4" },
+        { "shared field write", function() locker.uses = 1 return locker end, function() locker.4 = 1 return locker end },
+        { "private static", function() return class_value.master end, function() return class_value.1 end },
+        { "private static write", function() class_value.master = 2 return 1 end, function() class_value.1 = 2 return 1 end },
+        { "const static write", function() class_value.maker = "x" return 1 end, function() class_value.2 = "x" return 1 end },
+        { "static write", function() class_value.color = "blue" return Locker.color end, function() class_value.3 = "blue" return Locker.color end, "^true blue" },
+    }
+
+    for _, case in cases do
+        const by_name, by_position = outcome(case[2]), outcome(case[3])
+        assert(by_name == by_position, `{case[1]}: {by_name} by name, {by_position} by position`)
+        assert(string.find(by_name, case[4] or "^false"), `{case[1]}: {by_name}`)
+    end
+end
+
 -- a trait's own positions are its value's; the ones it gives go where their placement puts them
 trait Furry
     own position(1) typ = "Furry"
