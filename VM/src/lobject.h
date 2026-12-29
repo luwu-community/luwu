@@ -482,7 +482,7 @@ typedef struct Proto
     // the protos nested in them are unique per class, so `object->lclass ==
     // currentClosure->l.p->ownerclass` is exactly the "closure owns private access" test. A const write
     // additionally requires the closure to be the class's `__init`.
-    struct LuauClass* ownerclass;
+    struct Class* ownerclass;
 
     // Luwu Traits (rfcs/classes/traits.md): the trait function's proto that this proto is a class's copy of, or NULL for
     // any other proto. Copies of one trait function count as one metamethod when two values are compared
@@ -492,7 +492,7 @@ typedef struct Proto
     // Luwu Traits (rfcs/classes/traits.md): the trait this function was written in, or NULL. A class's copy of a trait's function has
     // the class in `ownerclass` and the trait here. It may use the trait's private members on any value implementing the trait.
     // Functions nested in a trait's function have it too. It is GC-marked in traverseproto.
-    struct LuauClass* trait;
+    struct Class* trait;
 
     GCObject* gclist;
 
@@ -683,9 +683,9 @@ typedef struct LuaTable
 // instead of calling the C method. It reads `self` and the `nargs` arguments at `args`, writes its results from `res`
 // and returns how many, or returns -1 to leave the call to the C method. It never allocates, raises or calls Lua, so
 // every error still comes from the C method.
-typedef int (*luaR_FastMethod)(lua_State* L, struct LuauObject* self, StkId res, StkId args, int nargs);
+typedef int (*luaR_FastMethod)(lua_State* L, struct Object* self, StkId res, StkId args, int nargs);
 
-typedef struct LuauClass
+typedef struct Class
 {
     CommonHeader;
 
@@ -694,20 +694,20 @@ typedef struct LuauClass
     TString* name;
 
     // Mapping from offset to static members (only methods for now).
-    TValue* staticmembers;
+    TValue* slots;
 
     // Mapping from member name to offset.
-    LuaTable* memberstooffset;
+    LuaTable* offsetsbyname;
 
     // Luwu Traits (rfcs/classes/traits.md): the members objects don't read (Placement::isValueOnly, `inherit(traits)`) that share their
-    // name with a member only objects read (luaR_isobjectsonlyat), by name. `memberstooffset` maps such a name to the
+    // name with a member only objects read (luaR_isobjectsonlyat), by name. `offsetsbyname` maps such a name to the
     // objects' member, and reads through the class value look here (luaR_classvalueoffset). NULL when there are none.
     LuaTable* staticshadows;
 
     // Luwu Traits (rfcs/classes/traits.md): a trait's scoped members (LBC_CLASSMEMBER_SCOPED), by name. They belong to
-    // implementing classes, so `memberstooffset` doesn't have them and only qualified reads (`obj:Trait.name`) find them
+    // implementing classes, so `offsetsbyname` doesn't have them and only qualified reads (`obj:Trait.name`) find them
     // (luaR_qualifiedoffset). An unscoped member may have the same name. NULL when there are none.
-    LuaTable* scopedtooffset;
+    LuaTable* scopedoffsetsbyname;
 
     // Mapping from offset to member name. NULL at `initoffset`: `__init` is only ever resolved by name
     // (see luaR_sealclassshape).
@@ -715,11 +715,11 @@ typedef struct LuauClass
 
     // Metatable for this *class object*. At time of writing this only contains
     // __call, but we may add more metamethods to class objects in the future.
-    LuaTable* metatable;
+    LuaTable* classmetatable;
 
     // Metatable for instances of this class. NULL until the first metamethod
     // is added via luaR_addclassmember.
-    LuaTable* instancemetatable;
+    LuaTable* objectmetatable;
 
     // The function calling the class runs: the compiler builds it from the class declaration, and a call on the class
     // value runs it in place of the `__call` metamethod (luaV_tryfuncTM). NULL for a class built from C and for a
@@ -728,7 +728,7 @@ typedef struct LuauClass
 
     // Number of instance members that we expect instances of this class object
     // to have.
-    uint32_t numberofinstancemembers;
+    uint32_t fieldcount;
 
     // Total number of members that we expect this class object to have between
     // instance and static members.
@@ -738,19 +738,19 @@ typedef struct LuauClass
     // to reference the total number of members (for validating hot paths in
     // the interpreter) and the number of instance members (branching on
     // instance or static members, creating objects).
-    uint32_t numberofallmembers;
+    uint32_t membercount;
 
     // Luwu Traits (rfcs/classes/traits.md): the members an object of this class can read, from offset 0 up to this one.
     // The static slots past it hold the members only the class value can read (Placement::isValueOnly). An object's slot
     // check against this count leaves them out at no extra cost.
-    uint32_t numberofobjectmembers;
+    uint32_t objectmembercount;
 
     // Set when this class defines a user `__init` method. When true, the
     // class's constructor (`ClassName(...)`) calls `__init(self, ...)`
     // instead of the default POD table-copy constructor.
     bool hascustominit;
 
-    // The member offset of `__init` (index `staticmembers` with it minus `numberofinstancemembers`).
+    // The member offset of `__init` (index `slots` with it minus `fieldcount`).
     // Every class has an `__init` member; its slot holds a closure only when `hascustominit` is set.
     // Used by construction, the private-constructor check and the `const`-write check.
     uint32_t initoffset;
@@ -785,7 +785,7 @@ typedef struct LuauClass
     // default and there's no custom `__init` (see hascustominit).
     bool haspoddefaultsfn;
 
-    // The offset of `__defaults` in `staticmembers`, only meaningful when haspoddefaultsfn is set.
+    // The offset of `__defaults` in `slots`, only meaningful when haspoddefaultsfn is set.
     uint32_t poddefaultsoffset;
 
     // Luwu Traits (rfcs/classes/traits.md): a class without an `__init` that implements traits has a synthesized
@@ -794,7 +794,7 @@ typedef struct LuauClass
     // at the top of `__init` instead, so it has none.
     bool haspodimplementsfn;
 
-    // The offset of `__implements` in `staticmembers`, only meaningful when haspodimplementsfn is set.
+    // The offset of `__implements` in `slots`, only meaningful when haspodimplementsfn is set.
     uint32_t podimplementsoffset;
 
     // Compile-time-constant field defaults: one TValue per instance member, in the same offset order
@@ -803,7 +803,7 @@ typedef struct LuauClass
     // the class has no defaults, or when any default is a non-constant expression (that one has to be
     // re-evaluated per construction, so the whole class falls back to `__defaults`). Owned by this
     // class object; freed in luaR_freeclass and marked in traverseclass.
-    TValue* memberdefaults;
+    TValue* fielddefaults;
 
     // Luwu Traits (rfcs/classes/traits.md): this class value is a trait. A trait is never constructed, and only its
     // functions can be read through it (the VM sets LBC_CLASSMEMBER_UNREADABLE on the others): implementing classes get copies.
@@ -838,13 +838,13 @@ typedef struct LuauClass
 
     // Luwu Traits (rfcs/classes/traits.md): every trait this class implements, listed or implied through `needs`, in the
     // order luaR_implementtraits attached them. NULL when there are none. Owned by this class; marked in traverseclass.
-    struct LuauClass** traits;
-    uint32_t numtraits;
+    struct Class** traits;
+    uint32_t traitcount;
 
     // Luwu Traits (rfcs/classes/traits.md): the traits whose `__implemented` hooks are still to run, in dependency order,
     // from luaR_implementtraits until LBC_NEWCLASSMEMBER_IMPLEMENTED runs them. NULL otherwise. Owned by this class; every
     // entry is also in `traits`, which keeps it alive.
-    struct LuauClass** pendinghooks;
+    struct Class** pendinghooks;
     uint32_t numpendinghooks;
 
     // Luwu Traits (rfcs/classes/traits.md): how construction initializes the fields the class gets from its traits
@@ -863,18 +863,18 @@ typedef struct LuauClass
     // default. The overridden trait's initializer writes the field by name after allocation copied the constant in, so
     // INITTRAITS copies these constants in again once the initializers have run. NULL when there are none. Owned by
     // this class.
-    uint32_t* overriddenconsts;
-    uint32_t numoverriddenconsts;
+    uint32_t* constantoverrides;
+    uint32_t constantoverridecount;
 
     // Luwu Traits (rfcs/classes/traits.md): the class's copies of the trait defaults it overrides, keyed by the trait's
     // own closure, for `Trait.method(obj)`, which runs the trait's default (luaR_traitmethod). NULL when the class
     // overrides none. Marked in traverseclass.
-    struct LuaTable* traitdefaults;
+    struct LuaTable* overriddendefaults;
 
     // Luwu Traits (rfcs/classes/traits.md): the copies of trait functions the compiler made for this class
     // (LBC_NEWCLASSMEMBER_TRAITCOPY), keyed by the trait's own closure, for luaR_implementtraits to use instead of copying
     // those functions. Only set while the class statement runs: implementing drops it. Marked in traverseclass.
-    struct LuaTable* compiledtraitcopies;
+    struct LuaTable* compiledcopies;
 
     // Luwu collections: the number field `#` reads for a builtin container (vec, vecdeque, orderedmap) instead of
     // calling its `__len`, which returns the same number. LUAR_NO_LENGTH_FIELD for every other class.
@@ -886,14 +886,14 @@ typedef struct LuauClass
 
     // Luwu Traits (rfcs/classes/traits.md): a trait's copies of the `inherit(traits)` members of the traits it needs, directly
     // or through others, by name (luaR_resolvetraitcopies). Each function is copied for this trait, and any other value is
-    // the same value. `fromtraitsby` maps each name to the trait that declared it, whose flags say who may read it. NULL
+    // the same value. `copyowners` maps each name to the trait that declared it, whose flags say who may read it. NULL
     // until the trait is resolved, and when it gets no copies. Marked in traverseclass.
-    struct LuaTable* fromtraits;
-    struct LuaTable* fromtraitsby;
+    struct LuaTable* copiesfromneeded;
+    struct LuaTable* copyowners;
 
     // Luwu Traits (rfcs/classes/traits.md): how far a trait is through luaR_resolvetraitcopies: LUAR_TRAITCOPIES_PENDING,
     // _RESOLVING or _RESOLVED
-    uint8_t traitcopies;
+    uint8_t resolvestate;
 
     // Luwu Traits (rfcs/classes/traits.md): a resolved trait has a member that needs an object, or one of the traits it
     // needs does: a field of each object, a function only objects read or a method taking `self`. A class value that
@@ -902,23 +902,23 @@ typedef struct LuauClass
 
     // Luwu Traits (rfcs/classes/traits.md): a resolved trait's needed traits, directly or not, as keys. NULL until it's
     // resolved, and when it needs none.
-    struct LuaTable* needed;
+    struct LuaTable* neededtraits;
 
     // Luwu Traits (rfcs/classes/traits.md): a resolved trait, or one it needs, has a member that a trait needing it doesn't
     // get on its value: anything but `inherit(traits)` and `own`, or a method taking `self`. A trait value that needs a
     // trait without one implements it as a value too (luaR_valueimplements).
-    bool notontraits;
+    bool hasnontraitmembers;
 
     // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the traits a native trait needs, in order, from lua_traitneeds. Read
     // in place of a `__needs` function, which a trait statement compiles its `needs` list to. NULL for every other trait.
-    struct LuaTable* listedneeds;
+    struct LuaTable* nativeneeds;
 
     // Luwu Traits (rfcs/classes/traits.md): the class's version of trait members read through a trait (luaR_getqualified),
     // keyed by the trait, each a table from a member's name to its function: the class's qualified implementations
     // (`function Json.name`) and its copies of the defaults of scoped members (`scoped function name`). Until the class
     // implements its traits, it holds only the qualified implementations, unchecked. NULL when there are none. Marked in
     // traverseclass.
-    struct LuaTable* qualified;
+    struct LuaTable* versionsbytrait;
 
     // Luwu builtin classes: what `typeof` gives an object of this builtin class ("bundle", "vec", ...), or NULL for
     // "object". Marked in traverseclass.
@@ -926,14 +926,14 @@ typedef struct LuauClass
 
     // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the number of bytes of native data each new object gets after its
     // members, zeroed, and the destructor each new object copies. 0 bytes for a class without native data.
-    uint32_t nativesize;
-    lua_Destructor nativedtor;
+    uint32_t nativedatasize;
+    lua_Destructor nativedestructor;
 
     // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the namespace of a class an embedder built (lua_newclass), or NULL for
     // a builtin class and a class written in Luwu. Marked in traverseclass.
-    TString* nativenamespace;
+    TString* hostnamespace;
 
-    // Luwu builtin classes: the VM built the class or trait in C++ (luaR_newnativeclass, luaR_newnativetrait): bundles,
+    // Luwu builtin classes: the VM built the class or trait in C++ (luaR_newbuiltinclass, luaR_newbuiltintrait): bundles,
     // collections and every other builtin. Their objects' layout is the VM's, so C code can't reach their fields by slot.
     bool isbuiltin;
 
@@ -944,20 +944,20 @@ typedef struct LuauClass
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the class or trait this one is declared in, set when the
     // outer class gets it as a member (LBC_CLASSMEMBER_NESTED), for `class.parent`. NULL for a class declared at the top
     // level. Nesting gives no private access either way.
-    struct LuauClass* outerclass;
+    struct Class* outerclass;
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the member of `outerclass` that holds this class, for
     // `class.path`. It differs from the class's name when `as` renames it (`class InvalidArgument as Argument`). NULL
     // with `outerclass`.
-    TString* membername;
+    TString* nameinouter;
 
-} LuauClass;
+} Class;
 
 #define LUAR_NO_LENGTH_FIELD UINT32_MAX
 
 // Luwu Classes (rfcs/classes): the header is 24 bytes on 64-bit platforms, where upstream's is 40. Upstream also
 // stores a `members` pointer, which always points just past the header. Luwu computes it instead (luaR_members) and
 // keeps `numberofmembers` in the padding after CommonHeader, which saves 16 bytes per object.
-typedef struct LuauObject
+typedef struct Object
 {
     CommonHeader;
 
@@ -974,11 +974,11 @@ typedef struct LuauObject
     GCObject* gclist;
 
     // The class object that this value is an instance of.
-    LuauClass* lclass;
+    Class* lclass;
 
-} LuauObject;
+} Object;
 
-// Luwu collections: the kinds of storage block a builtin container owns (LuauObject::storagekind), and bundles. Each kind
+// Luwu collections: the kinds of storage block a builtin container owns (Object::storagekind), and bundles. Each kind
 // is a separate bit, so native code tests for either container with one instruction.
 enum LuwuStorageKind
 {
@@ -1050,7 +1050,7 @@ typedef struct LuauStorage
     uint8_t abandoned;
     // The memory category the block was allocated in, for the view that frees it
     uint8_t memcat;
-    struct LuauClass* elementclass;
+    struct Class* elementclass;
     // `capacity` TValues, or `capacity` payloads or integers of 1 << slotshift bytes each
     TValue items[1];
 } LuauStorage;
@@ -1114,15 +1114,15 @@ inline uint8_t luaR_slotshiftfor(const TValue* value)
 // header (luaR_objectsize, luaR_newobject, luaR_newobjectuninit). Native code addresses them from the
 // object pointer with this offset; anything that ever allocates members out of line must change it
 // and luaR_members.
-#define LUAR_OBJECT_MEMBERS_OFFSET sizeof(LuauObject)
+#define LUAR_OBJECT_MEMBERS_OFFSET sizeof(Object)
 
 // Luwu Classes (rfcs/classes): the fields of `object`, which follow its header
-LUAU_FORCEINLINE TValue* luaR_members(LuauObject* object)
+LUAU_FORCEINLINE TValue* luaR_members(Object* object)
 {
     return reinterpret_cast<TValue*>(object + 1);
 }
 
-LUAU_FORCEINLINE const TValue* luaR_members(const LuauObject* object)
+LUAU_FORCEINLINE const TValue* luaR_members(const Object* object)
 {
     return reinterpret_cast<const TValue*>(object + 1);
 }

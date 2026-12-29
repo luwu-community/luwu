@@ -242,7 +242,7 @@ struct lua_UdataDirectAccessData
 // Luwu bundles: the most values a bundle holds. Comparing and hashing a bundle walks its values.
 #define LUWU_BUNDLE_LIMIT 1024
 
-// Luwu builtin classes: the classes the VM builds in C++ (luaR_newnativeclass), one slot each in global_State
+// Luwu builtin classes: the classes the VM builds in C++ (luaR_newbuiltinclass), one slot each in global_State
 enum LuwuBuiltinClass
 {
     // Luwu bundles: one class per size up to LUWU_BUNDLE_FIXED_MAX, LUWU_BUILTIN_BUNDLE0 + n holding n values, then
@@ -441,15 +441,15 @@ typedef struct global_State
     TString* integermodename[IntegerMode_U64 + 1]; // Luwu Integers (rfcs/integers.md): "int", "u8", ..., which typeof() gives
     // Luwu builtin classes: each builtin class once its library has built it, NULL until then. A GC root, so a class
     // lives as long as the state even when no library table holds it. Native methods check `self` against these.
-    struct LuauClass* builtinclasses[LUWU_BUILTIN__COUNT];
+    struct Class* builtinclasses[LUWU_BUILTIN__COUNT];
     // Luwu Integers (rfcs/integers.md): the `integer.Mode` object of each mode once the integer library has built them,
     // NULL until then. A GC root, like builtinclasses.
-    struct LuauObject* integermodes[IntegerMode_U64 + 1];
+    struct Object* integermodes[IntegerMode_U64 + 1];
     LuwuErrorRecord errorrecord; // Luwu structured runtime errors: the error in flight, see LuwuErrorRecord
     // Luwu structured runtime errors: the value of each `Error.Blame`, nil until the result library is open. GC roots.
     TValue errorblames[LUWU_BLAME__COUNT];
-    LuauClass* errortrait; // Luwu structured runtime errors: the trait `Error`, NULL until the result library is open. GC root.
-    LuauClass* uncatchabletrait; // Luwu try expressions: the trait `Error.Uncatchable`, NULL until the result library is open. GC root.
+    Class* errortrait; // Luwu structured runtime errors: the trait `Error`, NULL until the result library is open. GC root.
+    Class* uncatchabletrait; // Luwu try expressions: the trait `Error.Uncatchable`, NULL until the result library is open. GC root.
     LuaTable* opaqueplaceholder; // Luwu opaque values: what an error record holds in place of an opaque value
     TString* tmname[TM_N]; // array with tag-method names
 
@@ -568,8 +568,8 @@ union GCObject
     struct UpVal uv;
     struct lua_State th; // thread
     struct LuauBuffer buf;
-    struct LuauClass lclass;
-    struct LuauObject lobject;
+    struct Class lclass;
+    struct Object lobject;
     struct HeapInteger integer;
     struct LuauVector vec;
 };

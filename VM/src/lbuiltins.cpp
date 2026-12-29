@@ -1035,7 +1035,7 @@ static int luauF_integermode(lua_State* L, StkId res, TValue* arg0, int nresults
 {
     if (nparams >= 1 && nresults <= 1 && ttisinteger(arg0))
     {
-        if (LuauObject* mode = L->global->integermodes[integermode(arg0)])
+        if (Object* mode = L->global->integermodes[integermode(arg0)])
         {
             setobjectvalue(L, res, mode);
             return 1;
@@ -1294,10 +1294,10 @@ static int luauF_class_of(lua_State* L, StkId res, TValue* arg0, int nresults, S
 
 // Luwu try expressions: a new object of the builtin class `classdef` in `res`, its members set from the arguments in
 // order and nil past them. The caller has checked that the collector doesn't need a step.
-static void buildnative(lua_State* L, StkId res, LuauClass* classdef, TValue* arg0, StkId args, int nparams)
+static void buildnative(lua_State* L, StkId res, Class* classdef, TValue* arg0, StkId args, int nparams)
 {
     // A new object is white, so storing into it needs no barrier
-    LuauObject* object = luaR_newobjectuninit(L, classdef);
+    Object* object = luaR_newobjectuninit(L, classdef);
     TValue* members = luaR_members(object);
     int count = int(object->numberofmembers);
     if (count >= 1 && nparams >= 1)
@@ -1315,7 +1315,7 @@ static void buildnative(lua_State* L, StkId res, LuauClass* classdef, TValue* ar
 template<LuwuBuiltinClass Kind>
 static int luauF_payloadconstruct(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
 {
-    LuauClass* classdef = L->global->builtinclasses[Kind];
+    Class* classdef = L->global->builtinclasses[Kind];
     if (!classdef || nresults > 1 || nparams < 1)
         return -1;
 
@@ -1335,7 +1335,7 @@ static int luauF_bundlepack(lua_State* L, StkId res, TValue* arg0, int nresults,
         return -1;
 
     // A new object is white, so storing into it needs no barrier
-    LuauObject* bundle = luaR_newbundleuninit(L, nparams, "bundle.pack");
+    Object* bundle = luaR_newbundleuninit(L, nparams, "bundle.pack");
     TValue* values = luaR_members(bundle);
     if (nparams >= 1)
         setobj(L, &values[0], arg0);

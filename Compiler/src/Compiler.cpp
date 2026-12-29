@@ -4490,7 +4490,7 @@ struct Compiler
     // declared in this module can be resolved statically at all (isKnownClassExpr), and only those
     // reach here; where its binding may still be nil, compileClassOperand checks it before NEWOBJECT
     // runs. The opcode allocates the instance itself, skipping the call of the class's constructor
-    // (LuauClass::constructor) a generic CALL makes.
+    // (Class::constructor) a generic CALL makes.
     //
     // This picks which of NEWOBJECT's forms fits, and emits the last two below itself:
     //
@@ -4734,7 +4734,7 @@ struct Compiler
         }
     };
 
-    // Luwu Classes (rfcs/classes): the body of `decl`'s constructor (see LuauClass::constructor). It constructs the class
+    // Luwu Classes (rfcs/classes): the body of `decl`'s constructor (see Class::constructor). It constructs the class
     // the way a call site in the class's module does, and never by calling the class, which would run the constructor
     // again. The constructor is in the class's scope, so initializers and defaults that read other locals can be
     // evaluated in it, which a call site elsewhere can't do (constructorBeingCompiled).
@@ -5823,7 +5823,7 @@ struct Compiler
     // parameter defaults, then stores its computed fields at their slots. Its constant fields are already in place from
     // allocation, except an overridden one, which is stored again so the overriding value lands last. For a class with
     // no `__init`, whose own constant defaults come only from allocation, an overriding constant is stored once more after
-    // the traits, which INITTRAITS does with LuauClass::overriddenconsts.
+    // the traits, which INITTRAITS does with Class::constantoverrides.
     void compileInlinedTraitInit(AstStatClass* cls, const TraitInitPlan& plan, uint8_t objectReg, uint8_t argBase)
     {
         auto storeRegister = [&](AstName name, uint8_t reg)
@@ -12548,7 +12548,7 @@ struct Compiler
     DenseHashMap<AstStatClass*, AstExprFunction*> traitNeedsFn;
     DenseHashMap<AstStatClass*, AstExprFunction*> classImplementsFn;
     // Luwu Classes (rfcs/classes): populated by ClassMemberSynthesis. Each class's constructor, the function a call
-    // on the class runs (LuauClass::constructor), and the construction its body compiles (compileClassConstructor).
+    // on the class runs (Class::constructor), and the construction its body compiles (compileClassConstructor).
     // constructorClass maps the function back to its class.
     DenseHashMap<AstStatClass*, ClassConstructor> classConstructors;
     DenseHashMap<AstExprFunction*, AstStatClass*> constructorClass;
