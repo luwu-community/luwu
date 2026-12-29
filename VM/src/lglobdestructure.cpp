@@ -172,6 +172,14 @@ struct GlobValueReader
         return (flags & (throughObject ? LBC_CLASSMEMBER_OBJECTS : LBC_CLASSMEMBER_ONVALUE)) != 0;
     }
 
+    // Whether code in `accessor` may read the member at `offset`: a public one, one of the accessor's class, or one that the
+    // accessor's trait declares private
+    bool isAccessible(const LuauClass* cls, uint32_t offset) const
+    {
+        bool isPrivate = (cls->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) != 0;
+        return !isPrivate || luaR_closureownsprivateaccess(cls, accessor) || luaR_traitownsprivateaccess(cls, accessor, offset);
+    }
+
     // The members code in `accessor` may read. A class itself has only its static ones.
     void readClass(const LuauClass* cls, uint32_t firstOffset, bool throughObject)
     {
@@ -181,7 +189,6 @@ struct GlobValueReader
             return;
         }
 
-        bool ownsPrivateAccess = luaR_closureownsprivateaccess(cls, accessor);
         for (uint32_t offset = firstOffset; offset < cls->numberofallmembers; ++offset)
         {
             const TString* name = cls->offsettomember[offset];
@@ -190,8 +197,7 @@ struct GlobValueReader
             if (!isReadThrough(cls, offset, throughObject))
                 continue;
 
-            bool isPrivate = (cls->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) != 0;
-            if (isPrivate && !ownsPrivateAccess)
+            if (!isAccessible(cls, offset))
                 continue;
             keys.add(getstr(name), name->len);
         }
@@ -200,12 +206,10 @@ struct GlobValueReader
     // The positions code in `accessor` may read. A pattern can't skip one, so they end at the first private one.
     void readPositions(const LuauClass* cls)
     {
-        bool ownsPrivateAccess = luaR_closureownsprivateaccess(cls, accessor);
         for (int i = 0; i < cls->numberofpositional; ++i)
         {
             uint32_t offset = cls->positionalmembers[i];
-            bool isPrivate = (cls->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) != 0;
-            if (isPrivate && !ownsPrivateAccess)
+            if (!isAccessible(cls, offset))
                 break;
             const TString* name = cls->offsettomember[offset];
             keys.addPosition(std::string(getstr(name), name->len));

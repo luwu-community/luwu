@@ -366,6 +366,20 @@ class Kitten(public name: string, public age: number, private secret: string)
     end
 end
 
+trait Sealed
+    private function code(self): number
+        return 4
+    end
+    public function list_names(self, other)
+        const .{ * } = other
+    end
+end
+class Crate implements Sealed
+end
+class Pouch implements Sealed
+    private secret = 1
+end
+
 do
     const function glob_error(f: () -> ()): string
         const ok, message = pcall(f)
@@ -471,6 +485,10 @@ do
     check(function()
         taz:read_all()
     end, "glob destructure: paste this to bring all the values in 'self' into scope:\nconst .(name, age, secret) = self")
+    -- a trait's code reads the trait's private members on any value implementing it, but not a class's private members
+    check(function()
+        Crate():list_names(Pouch())
+    end, "glob destructure: paste this to bring all the values in 'other' into scope:\nconst .{ code, list_names } = other")
     check(function()
         const .(who, *) = taz
     end, "glob destructure: paste this to bring the rest of the values in 'taz' into scope:\nconst .(who, age) = taz")

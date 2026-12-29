@@ -2171,6 +2171,40 @@ struct Compiler
         return owner ? *owner : nullptr;
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): the trait whose code `func` is, or null. A class's copy of a trait's function is
+    // the trait's code, and so are the functions nested in it. The VM keeps the same trait in Proto::trait.
+    AstStatClass* traitWrittenIn(AstExprFunction* func)
+    {
+        if (!func)
+            return nullptr;
+
+        AstExprFunction** original = copiedFunctionOriginal.find(func);
+        AstStatClass* owner = lexicalClassOf(original ? *original : func);
+        return owner && owner->isTrait ? owner : nullptr;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): might a call of `callee` construct a class whose constructor is private? A trait's
+    // code may do that for the classes implementing the trait. Those can come from another module, and any value the compiler
+    // can't identify might be one.
+    bool mayCallPrivateConstructor(AstExpr* callee)
+    {
+        callee = unwrapGroup(callee);
+
+        if (AstStatClass* constructed = classBindingOf(callee))
+            return classConstructorIsPrivate(constructed);
+
+        if (getFunctionExpr(callee))
+            return false;
+
+        // a global the module never writes is the environment's, and so are the functions in it (`math.max`)
+        while (AstExprIndexName* idx = callee->as<AstExprIndexName>())
+            callee = unwrapGroup(idx->expr);
+
+        AstExprGlobal* global = callee->as<AstExprGlobal>();
+        bool isEnvironment = global && getGlobalState(globals, global->name) == Global::Default && !classByName.contains(global->name);
+        return !isEnvironment;
+    }
+
     // Luwu Traits (rfcs/classes/traits.md): the class or trait member `func` is when it's a class method, a function whose
     // first parameter is `Self`. A class's copy of a trait's function is the trait's member.
     const AstClassMethod* classMethodOf(AstExprFunction* func)
@@ -2572,18 +2606,24 @@ struct Compiler
     //    It can never make the body succeed where the call would raise. That is why declarations are not trusted
     //    when checking the caller's class.
     //  - nested functions. tryCompileInlinedCall already refuses those across classes.
+    //
+    // Luwu Traits (rfcs/classes/traits.md): `accessClass` may also be a trait. Then either the method or the caller is that
+    // trait's code, but not both. A trait's code may use the trait's private members on any value implementing it, and call the private
+    // constructors of the classes implementing it. If both functions run as `cls`, it may use every member of `self` either way.
     struct InlinedPrivateAccessCheck : PodConstructionCheck
     {
         AstStatClass* cls;
         AstStatClass* accessClass;
         AstLocal* selfLocal;
+        bool sameClass;
         bool keeps = true;
 
-        InlinedPrivateAccessCheck(Compiler* self, AstStatClass* cls, AstStatClass* accessClass, AstExprFunction* method)
+        InlinedPrivateAccessCheck(Compiler* self, AstStatClass* cls, AstStatClass* accessClass, AstExprFunction* method, bool sameClass)
             : PodConstructionCheck(self)
             , cls(cls)
             , accessClass(accessClass)
             , selfLocal(method->args.size > 0 && self->classMethodSelfChecks.contains(method) ? method->args.data[0] : nullptr)
+            , sameClass(sameClass)
         {
         }
 
@@ -2600,7 +2640,7 @@ struct Compiler
             if (!self->classMemberIsPrivate(accessClass, name))
                 return;
 
-            if (isProvenSelf(object) && self->classInstanceMemberOffset(cls, name, isWrite) >= 0)
+            if (isProvenSelf(object) && (sameClass || self->classInstanceMemberOffset(cls, name, isWrite) >= 0))
                 return;
 
             keeps = false;
@@ -2684,10 +2724,18 @@ struct Compiler
                 if (!call->self && isPrivatelyConstructed(call))
                     keeps = false;
 
+                if (!call->self && accessClass->isTrait && self->mayCallPrivateConstructor(call->func))
+                    keeps = false;
+
                 checkCall(call);
             }
             else if (AstExprGlobal* global = node->as<AstExprGlobal>())
             {
+                // a class used as a value can be constructed too (`pcall(Vault, 1)`)
+                AstStatClass* named = accessClass->isTrait ? self->classBindingOf(global) : nullptr;
+                if (named && self->classConstructorIsPrivate(named))
+                    keeps = false;
+
                 checkGlobal(global);
             }
             else if (node->is<AstExprFunction>())
@@ -2700,14 +2748,15 @@ struct Compiler
         }
     };
 
-    bool classInlinedBodyKeepsPrivateAccess(AstStatClass* cls, AstStatClass* accessClass, AstExprFunction* method)
+    // `sameClass` is whether the caller runs as `cls` too
+    bool classInlinedBodyKeepsPrivateAccess(AstStatClass* cls, AstStatClass* accessClass, AstExprFunction* method, bool sameClass)
     {
-        InlineAccessKey key{method, accessClass};
+        InlineAccessKey key{method, accessClass, sameClass};
 
         if (bool* cached = classInlineKeepsPrivateAccess.find(key))
             return *cached;
 
-        InlinedPrivateAccessCheck access(this, cls, accessClass, method);
+        InlinedPrivateAccessCheck access(this, cls, accessClass, method, sameClass);
         auto check = [&](AstNode* node, bool isWriteTarget)
         {
             return access.check(node, isWriteTarget);
@@ -2719,7 +2768,9 @@ struct Compiler
             if (argDefault)
                 moduleIndex.forEachNodeIn(argDefault, check);
 
-        bool keeps = access.keeps && !access.mayConstructPod;
+        // a POD constructor reads fields. A trait's access only matters there when the trait has private members.
+        bool podReadChangesAccess = access.mayConstructPod && (!accessClass->isTrait || classesWithPrivateMembers.contains(accessClass));
+        bool keeps = access.keeps && !podReadChangesAccess;
         classInlineKeepsPrivateAccess[key] = keeps;
         return keeps;
     }
@@ -3479,7 +3530,7 @@ struct Compiler
             return false;
         }
 
-        bool bodyLosesAccess = !sameClass && classesWithPrivateMembers.contains(cls) && !classInlinedBodyKeepsPrivateAccess(cls, cls, func);
+        bool bodyLosesAccess = !sameClass && classesWithPrivateMembers.contains(cls) && !classInlinedBodyKeepsPrivateAccess(cls, cls, func, sameClass);
         bool bodyListsPrivate = !sameClass && classBodyMayListPrivate(func);
 
         if (bodyLosesAccess || bodyListsPrivate)
@@ -3492,11 +3543,27 @@ struct Compiler
         // A free function inlined into a method does gain its class's private access; that is accepted (a class
         // answers for the functions its own methods call). Another class's method is not the class's own logic.
         bool callerHasPrivateMembers = callerClass && classesWithPrivateMembers.contains(callerClass);
-        bool bodyGainsAccess = !sameClass && callerHasPrivateMembers && !classInlinedBodyKeepsPrivateAccess(cls, callerClass, func);
+        bool bodyGainsAccess = !sameClass && callerHasPrivateMembers && !classInlinedBodyKeepsPrivateAccess(cls, callerClass, func, sameClass);
 
         if (bodyGainsAccess)
         {
             bytecode.addDebugRemark("inlining failed: body would gain %s's private access", callerClass->name->name.value);
+            refuseEncouragedInline(call, func, "it would leak private access");
+            return false;
+        }
+
+        // Luwu Traits (rfcs/classes/traits.md): the same for the trait each function was written in
+        AstStatClass* bodyTrait = traitWrittenIn(func);
+        AstStatClass* callerTrait = traitWrittenIn(currentFunction);
+        if (bodyTrait == callerTrait)
+            return true;
+
+        for (AstStatClass* trait : {bodyTrait, callerTrait})
+        {
+            if (!trait || classInlinedBodyKeepsPrivateAccess(cls, trait, func, sameClass))
+                continue;
+
+            bytecode.addDebugRemark("inlining failed: body would run with different access to %s's private members", trait->name->name.value);
             refuseEncouragedInline(call, func, "it would leak private access");
             return false;
         }
@@ -3709,11 +3776,15 @@ struct Compiler
     //      - index with a runtime key, which could name such a member,
     //      - construct either class through a private constructor,
     //      - construct a POD class from something that might be an object (PodConstructionCheck).
+    //    Luwu Traits (rfcs/classes/traits.md): a trait's initializers are its code, and the site may be a trait's code too. When
+    //    those traits differ, the same holds for both, and an initializer may not call any private constructor.
     struct PrimaryInitInlineCheck : PodConstructionCheck
     {
         const DenseHashSet<AstLocal*>& params;
         AstStatClass* decl;
         AstStatClass* siteClass;
+        AstStatClass* siteTrait;
+        bool changesTrait;
         bool checksPrivacy;
         bool inlinable = true;
         PrivateListingCheck listing;
@@ -3723,14 +3794,20 @@ struct Compiler
             , params(params)
             , decl(decl)
             , siteClass(siteClass)
-            , checksPrivacy(siteClass != decl)
+            , siteTrait(self->traitWrittenIn(self->currentFunction))
+            , changesTrait(siteTrait != (decl->isTrait ? decl : nullptr))
+            , checksPrivacy(siteClass != decl || changesTrait)
             , listing{self}
         {
         }
 
         bool isPrivateToEither(AstName name)
         {
-            return self->classMemberIsPrivate(decl, name) || (siteClass && self->classMemberIsPrivate(siteClass, name));
+            for (AstStatClass* cls : {decl, siteClass, siteTrait})
+                if (cls && self->classMemberIsPrivate(cls, name))
+                    return true;
+
+            return false;
         }
 
         // True when the initializers mean the same at the site as they do in `__init`. A possible POD
@@ -3738,8 +3815,10 @@ struct Compiler
         // members, because a POD constructor can only read private fields of a class that declares some.
         bool movable() const
         {
-            bool eitherHasPrivateMembers =
-                self->classesWithPrivateMembers.contains(decl) || (siteClass && self->classesWithPrivateMembers.contains(siteClass));
+            bool eitherHasPrivateMembers = false;
+            for (AstStatClass* cls : {decl, siteClass, siteTrait})
+                eitherHasPrivateMembers |= cls && self->classesWithPrivateMembers.contains(cls);
+
             bool podReadChangesAccess = checksPrivacy && mayConstructPod && eitherHasPrivateMembers;
 
             return inlinable && !podReadChangesAccess;
@@ -3799,6 +3878,9 @@ struct Compiler
                 if (checksPrivacy && privatelyConstructed)
                     inlinable = false;
 
+                if (changesTrait && !call->self && self->mayCallPrivateConstructor(call->func))
+                    inlinable = false;
+
                 // at the construction site the call would describe the caller of the constructor
                 if (self->isCallStackRead(call))
                     inlinable = false;
@@ -3807,6 +3889,10 @@ struct Compiler
             }
             else if (AstExprGlobal* global = node->as<AstExprGlobal>())
             {
+                AstStatClass* named = changesTrait ? self->classBindingOf(global) : nullptr;
+                if (named && self->classConstructorIsPrivate(named))
+                    inlinable = false;
+
                 checkGlobal(global);
             }
 
@@ -12391,10 +12477,11 @@ struct Compiler
     {
         AstExprFunction* method;
         AstStatClass* accessClass;
+        bool sameClass;
 
         bool operator==(const InlineAccessKey& other) const
         {
-            return method == other.method && accessClass == other.accessClass;
+            return method == other.method && accessClass == other.accessClass && sameClass == other.sameClass;
         }
     };
 
@@ -12402,11 +12489,11 @@ struct Compiler
     {
         size_t operator()(const InlineAccessKey& key) const
         {
-            return std::hash<AstExprFunction*>()(key.method) ^ (std::hash<AstStatClass*>()(key.accessClass) * 31);
+            return std::hash<AstExprFunction*>()(key.method) ^ (std::hash<AstStatClass*>()(key.accessClass) * 31) ^ size_t(key.sameClass);
         }
     };
 
-    DenseHashMap<InlineAccessKey, bool, InlineAccessKeyHash> classInlineKeepsPrivateAccess{InlineAccessKey{nullptr, nullptr}};
+    DenseHashMap<InlineAccessKey, bool, InlineAccessKeyHash> classInlineKeepsPrivateAccess{InlineAccessKey{nullptr, nullptr, false}};
     // Populated by ClassMemberSynthesis: class name -> declaration, so a type annotation naming a
     // class (`p: Particle`, a field `velocity: Vector2`) can be resolved to its AstStatClass for
     // typed-receiver method inlining (see tryResolveMethodCall).

@@ -5972,9 +5972,10 @@ return load, outside
 
     std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_UncaughtErrors);
     REQUIRE_EQ(found.size(), 3);
-    CHECK_EQ(found[0].text, "'read' can raise NotFound; write 'try' before the call to handle it");
+    CHECK_EQ(found[0].text.find("'read' can raise NotFound; write 'try' before the call to handle it"), 0);
+    CHECK_NE(found[0].text.find("https://luwu.org/guide/error-handling.html#catching-failures"), std::string::npos);
     CHECK_EQ(found[0].location.begin.line, 20);
-    CHECK_EQ(found[1].text, "'check' can raise string; write 'try' before the call to handle it");
+    CHECK_EQ(found[1].text.find("'check' can raise string; write 'try' before the call to handle it"), 0);
     // a `try` around the call that creates a function doesn't cover the function's body
     CHECK_EQ(found[2].location.begin.line, 25);
 }
@@ -6029,6 +6030,7 @@ return n, m, kept
 
     CHECK_EQ(found[0].location, Location{{5, 3}, {5, 16}});
     CHECK_NE(found[0].text.find("'try read(\"a\")' is always truthy"), std::string::npos);
+    CHECK_NE(found[0].text.find("https://luwu.org/guide/error-handling.html#keeping-the-outcome-as-a-value"), std::string::npos);
 
     // the message shortens a long call and says that `not` makes the condition always false
     CHECK_EQ(found[1].location.begin, Position{7, 7});
