@@ -17,7 +17,7 @@ static int class_isinstance(lua_State* L)
     luaL_checktype(L, 2, LUA_TCLASS);
     const TValue* inst = luaA_toobject(L, 1);
     const TValue* obj = luaA_toobject(L, 2);
-    const LuauClass* lclass = classvalue(obj);
+    const Class* lclass = classvalue(obj);
     bool isInstance = ttisobject(inst) && objectvalue(inst)->lclass == lclass;
     lua_pushboolean(L, isInstance);
     return 1;
@@ -31,7 +31,7 @@ static int class_implements(lua_State* L)
     luaL_checkany(L, 1);
     luaL_checktype(L, 2, LUA_TCLASS);
     const TValue* value = luaA_toobject(L, 1);
-    LuauClass* trait = classvalue(luaA_toobject(L, 2));
+    Class* trait = classvalue(luaA_toobject(L, 2));
 
     if (!trait->istrait)
         luaL_error(L, "class.implements expects a trait, but '%s' is a class; use class.isinstance", getstr(trait->name));
@@ -49,7 +49,7 @@ static int class_of(lua_State* L)
         return 1;
     }
     const TValue* inst = luaA_toobject(L, 1);
-    const LuauObject* ci = objectvalue(inst);
+    const Object* ci = objectvalue(inst);
     luaA_pushclass(L, ci->lclass);
     return 1;
 }
@@ -58,8 +58,8 @@ static int class_fields(lua_State* L)
 {
     luaL_checkany(L, 1);
 
-    const LuauClass* lclass;
-    const LuauObject* object = NULL;
+    const Class* lclass;
+    const Object* object = NULL;
     if (lua_isclass(L, 1))
     {
         lclass = classvalue(luaA_toobject(L, 1));
@@ -74,10 +74,10 @@ static int class_fields(lua_State* L)
         luaL_argerror(L, 1, "class or object expected");
     }
 
-    lua_createtable(L, 0, lclass->numberofinstancemembers);
+    lua_createtable(L, 0, lclass->fieldcount);
 
     bool complete = true;
-    for (uint32_t offset = 0; offset < lclass->numberofinstancemembers; offset++)
+    for (uint32_t offset = 0; offset < lclass->fieldcount; offset++)
     {
         // Luwu Traits (rfcs/classes/traits.md): a trait's per-object scoped field has no name, and is no field of the class
         if (!lclass->offsettomember[offset])
