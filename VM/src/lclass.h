@@ -520,8 +520,8 @@ LUAI_FUNC bool luaR_implements(const LuauClass* classdef, const LuauClass* trait
 // Luwu Traits (rfcs/classes/traits.md): whether the class or trait value `classdef` implements `trait`. A class value does
 // when the class implements the trait and every member the trait and the traits it needs give implementing classes is on
 // the class value without taking `self`. A trait value does when the trait needs `trait` and every member `trait` and the
-// traits it needs give is copied onto needing traits' values (`inherit(traits)`), again without taking `self`. Resolves
-// the traits first (luaR_resolvetraitcopies), which can run their `__needs`.
+// traits it needs give is copied onto needing traits' values (`inherit(traits)`), again without taking `self`. Runs the
+// traits' `__needs` functions if they haven't run yet (luaR_resolvetraitcopies).
 LUAI_FUNC bool luaR_valueimplements(lua_State* L, LuauClass* classdef, LuauClass* trait);
 
 // Luwu Traits (rfcs/classes/traits.md): `class.implements(value, trait)`: whether `value` is an object whose class implements
