@@ -802,9 +802,8 @@ static int loadsafe(
                 uint32_t numStaticWithInit = hasCustomInit ? numMethods : numMethods + 1;
 
                 // The class owns its shape buffers from here on, so nothing leaks if a later allocation fails.
-                Class* lco = luaR_newclass(L, tsvalue(classname), numProperties, numStaticWithInit, hasConstDefaults);
-                // Luwu Traits (rfcs/classes/traits.md): read by luaR_sealclassshape below
-                lco->istrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
+                bool isTrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
+                Class* lco = luaR_newclass(L, tsvalue(classname), numProperties, numStaticWithInit, hasConstDefaults, isTrait);
                 if (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS)
                     lco->stage = ClassStage::AwaitingTraits;
 
@@ -863,7 +862,7 @@ static int loadsafe(
                         luaR_mapmembername(
                             L,
                             lco->offsetsbyname,
-                            &lco->scopedoffsetsbyname,
+                            isTrait ? &luaR_astrait(lco)->scopedoffsetsbyname : NULL,
                             tsvalue(memberName),
                             memberOffset,
                             lco->members,

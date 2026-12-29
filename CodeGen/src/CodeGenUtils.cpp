@@ -1115,7 +1115,7 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
     // Luwu Traits (rfcs/classes/traits.md): the trait's copies of the `inherit(traits)` members of the traits it needs
     if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES)
     {
-        VM_PROTECT(luaR_resolvetraitcopies(L, classvalue(ra)));
+        VM_PROTECT(luaR_resolvetraitcopies(L, luaR_astrait(classvalue(ra))));
         return pc;
     }
 

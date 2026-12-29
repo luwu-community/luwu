@@ -18,10 +18,23 @@ inline size_t luaR_objectsize(uint32_t nummembers)
     return sizeof(Object) + size_t(nummembers) * sizeof(TValue);
 }
 
-// Luwu Traits (rfcs/classes/traits.md): Class::resolvestate
+// Luwu Traits (rfcs/classes/traits.md): Trait::resolvestate
 #define LUAR_TRAITCOPIES_PENDING 0
 #define LUAR_TRAITCOPIES_RESOLVING 1
 #define LUAR_TRAITCOPIES_RESOLVED 2
+
+// Luwu Traits (rfcs/classes/traits.md): the Trait of a class value that is one (Class::istrait)
+inline Trait* luaR_astrait(Class* classdef)
+{
+    LUAU_ASSERT(classdef->istrait);
+    return static_cast<Trait*>(classdef);
+}
+
+inline const Trait* luaR_astrait(const Class* classdef)
+{
+    LUAU_ASSERT(classdef->istrait);
+    return static_cast<const Trait*>(classdef);
+}
 
 // Luwu Traits (rfcs/classes/traits.md): who reads a member with these flags. Members only the class value reads
 // (Placement::isValueOnly) take the last static slots.
@@ -45,13 +58,15 @@ inline Luau::Placement luaR_placement(uint32_t flags)
  * @param name The name of this class. This does not have to be unique within a program.
  * @param fieldcount The number of instance members (fields) this class has.
  * @param numberofstaticmembers The number of static members (methods, including `__init`) this class has.
+ * @param istrait Whether to create a Trait.
  */
 LUAI_FUNC Class* luaR_newclass(
     lua_State* L,
     TString* name,
     uint32_t fieldcount,
     uint32_t numberofstaticmembers,
-    bool hasmemberdefaults
+    bool hasmemberdefaults,
+    bool istrait
 );
 
 /**
@@ -206,10 +221,10 @@ LUAU_FORCEINLINE void luaR_checkprivateaccessfast(
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): gives `trait` its copies of the `inherit(traits)` members of every trait it needs,
- * directly or through others: a function copied for `trait`, and any other value as it is (Class::copiesfromneeded). Runs
+ * directly or through others: a function copied for `trait`, and any other value as it is (Trait::copiesfromneeded). Runs
  * the traits' `__needs`, so it may run any code. Does nothing once the trait is resolved, or while it is resolving.
  */
-LUAI_FUNC void luaR_resolvetraitcopies(lua_State* L, Class* trait);
+LUAI_FUNC void luaR_resolvetraitcopies(lua_State* L, Trait* trait);
 
 /*
  * Luwu Traits (rfcs/classes/traits.md): runs the `__implemented` hooks luaR_implementtraits left pending, given the
@@ -222,7 +237,7 @@ LUAI_FUNC void luaR_runimplementedhooks(lua_State* L, Class* classdef);
  * needed trait's `inherit(traits)` member, resolving the copies first. Checks access against `cl`, and raises the
  * missing member error for any other name. May run any code (luaR_resolvetraitcopies).
  */
-LUAI_FUNC const TValue* luaR_traitcopy(lua_State* L, Class* trait, const TValue* key, const Closure* cl);
+LUAI_FUNC const TValue* luaR_traitcopy(lua_State* L, Trait* trait, const TValue* key, const Closure* cl);
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): an object's read of a name its class's layout doesn't have. A field of one of the
@@ -332,15 +347,16 @@ LUAU_FORCEINLINE uint32_t luaR_classvalueoffset(const Class* classdef, Key key)
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): the offset of trait `trait`'s member `name` as a qualified read
- * (`obj:Trait.name`) finds it, or LUAR_NOMEMBER: its scoped member of that name (Class::scopedoffsetsbyname), and
+ * (`obj:Trait.name`) finds it, or LUAR_NOMEMBER: its scoped member of that name (Trait::scopedoffsetsbyname), and
  * otherwise what the trait value reads.
  */
 template<typename Key>
 LUAU_FORCEINLINE uint32_t luaR_qualifiedoffset(const Class* trait, Key key)
 {
-    if (LUAU_UNLIKELY(trait->scopedoffsetsbyname != NULL))
+    LuaTable* scopedoffsets = luaR_astrait(trait)->scopedoffsetsbyname;
+    if (LUAU_UNLIKELY(scopedoffsets != NULL))
     {
-        const TValue* scoped = luaR_membermapget(trait->scopedoffsetsbyname, key);
+        const TValue* scoped = luaR_membermapget(scopedoffsets, key);
         if (!ttisnil(scoped))
             return uint32_t(nvalue(scoped));
     }
@@ -352,7 +368,8 @@ LUAU_FORCEINLINE uint32_t luaR_qualifiedoffset(const Class* trait, Key key)
  * Luwu Traits (rfcs/classes/traits.md): maps the member `name` to `offset` in `map`, a members-to-offset table being
  * filled for `members`. When a member objects read and one they don't share a name, the map has the first and
  * its `nextnamesake` leads to the second. A trait's scoped member goes in `*scopedoffsetsbyname` instead
- * (Class::scopedoffsetsbyname). The first scoped member creates that table.
+ * (Trait::scopedoffsetsbyname). The first scoped member creates that table. A class has
+ * no scoped members and passes NULL.
  */
 LUAI_FUNC void luaR_mapmembername(
     lua_State* L,

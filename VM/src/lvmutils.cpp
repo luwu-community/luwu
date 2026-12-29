@@ -154,7 +154,7 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
             if (offset == LUAR_NOMEMBER && lco->istrait)
             {
                 ptrdiff_t valslot = savestack(L, val);
-                const TValue* copy = luaR_traitcopy(L, lco, key, accessor);
+                const TValue* copy = luaR_traitcopy(L, luaR_astrait(lco), key, accessor);
                 setobj2s(L, restorestack(L, valslot), copy);
                 return;
             }

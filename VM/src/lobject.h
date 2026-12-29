@@ -651,7 +651,7 @@ enum class ClassStage : uint8_t
  */
 typedef struct ImplementedTrait
 {
-    struct Class* trait;
+    struct Trait* trait;
     // The class's copy of the trait's `__traitinit`. It computes the trait's fields for a new object. Nil when every
     // field of the trait is a constant.
     TValue initializer;
@@ -679,11 +679,6 @@ typedef struct Class
 
     // Mapping from member name to offset.
     LuaTable* offsetsbyname;
-
-    // Luwu Traits (rfcs/classes/traits.md): a trait's scoped members (LBC_CLASSMEMBER_SCOPED), by name. They belong to
-    // implementing classes, so `offsetsbyname` doesn't have them and only qualified reads (`obj:Trait.name`) find them
-    // (luaR_qualifiedoffset). An unscoped member may have the same name. NULL when there are none.
-    LuaTable* scopedoffsetsbyname;
 
     // The class's members by offset: its fields, then the static members in `slots`. Owned by the class.
     Member* members;
@@ -755,7 +750,7 @@ typedef struct Class
     // class object; freed in luaR_freeclass and marked in traverseclass.
     TValue* fielddefaults;
 
-    // Luwu Traits (rfcs/classes/traits.md): this class value is a trait. A trait is never constructed, and only its
+    // Luwu Traits (rfcs/classes/traits.md): this class value is a Trait (luaR_astrait). A trait is never constructed, and only its
     // functions can be read through it (the VM sets LBC_CLASSMEMBER_UNREADABLE on the others): implementing classes get copies.
     bool istrait;
 
@@ -787,31 +782,6 @@ typedef struct Class
     // those functions. Only set while the class statement runs: implementing drops it. Marked in traverseclass.
     struct LuaTable* compiledcopies;
 
-    // Luwu Traits (rfcs/classes/traits.md): a trait's copies of the `inherit(traits)` members of the traits it needs, directly
-    // or through others, by name (luaR_resolvetraitcopies). Each function is copied for this trait, and any other value is
-    // the same value. `copyowners` maps each name to the trait that declared it, whose flags say who may read it. NULL
-    // until the trait is resolved, and when it gets no copies. Marked in traverseclass.
-    struct LuaTable* copiesfromneeded;
-    struct LuaTable* copyowners;
-
-    // Luwu Traits (rfcs/classes/traits.md): how far a trait is through luaR_resolvetraitcopies: LUAR_TRAITCOPIES_PENDING,
-    // _RESOLVING or _RESOLVED
-    uint8_t resolvestate;
-
-    // Luwu Traits (rfcs/classes/traits.md): a resolved trait has a member that needs an object, or one of the traits it
-    // needs does: a field of each object, a function only objects read or a method taking `self`. A class value that
-    // implements a trait without one implements it as a value too (luaR_valueimplements).
-    bool needsobject;
-
-    // Luwu Traits (rfcs/classes/traits.md): a resolved trait's needed traits, directly or not, as keys. NULL until it's
-    // resolved, and when it needs none.
-    struct LuaTable* neededtraits;
-
-    // Luwu Traits (rfcs/classes/traits.md): a resolved trait, or one it needs, has a member that a trait needing it doesn't
-    // get on its value: anything but `inherit(traits)` and `own`, or a method taking `self`. A trait value that needs a
-    // trait without one implements it as a value too (luaR_valueimplements).
-    bool hasnontraitmembers;
-
     // Luwu Traits (rfcs/classes/traits.md): the class's version of trait members read through a trait (luaR_getqualified),
     // keyed by the trait, each a table from a member's name to its function: the class's qualified implementations
     // (`function Json.name`) and its copies of the defaults of scoped members (`scoped function name`). Until the class
@@ -820,6 +790,44 @@ typedef struct Class
     struct LuaTable* versionsbytrait;
 
 } Class;
+
+/**
+ * Luwu Traits (rfcs/classes/traits.md): what a trait has beyond the fields of a class. luaR_astrait gives the Trait of a
+ * class value whose `istrait` is set. Every table is marked in traverseclass and NULL until it has an entry.
+ */
+struct Trait : Class
+{
+    // The offsets of the trait's scoped members (LBC_CLASSMEMBER_SCOPED), by name. They belong to implementing classes:
+    // `offsetsbyname` doesn't have them, and an unscoped member may have the same name. Qualified reads and writes
+    // (`obj:Trait.name`) look here on every run (luaR_qualifiedoffset).
+    LuaTable* scopedoffsetsbyname;
+
+    // The traits this one needs directly or through others, as keys. Set when the trait is resolved. Only testing whether
+    // a trait value implements a trait reads it (luaR_valueimplements).
+    LuaTable* neededtraits;
+
+    // The trait's copies of the `inherit(traits)` members of the traits it needs, by name. Each function is copied for
+    // this trait, and any other value is the same value. Set when the trait is resolved, and read by every read of such a
+    // member through the trait value (luaR_traitcopy).
+    LuaTable* copiesfromneeded;
+
+    // The trait that declared each member of `copiesfromneeded`, by name. On every read,
+    // luaR_traitcopy checks the declaring trait's flags for who may read the member.
+    LuaTable* copyowners;
+
+    // How far luaR_resolvetraitcopies is with the trait: one of the LUAR_TRAITCOPIES_* constants
+    uint8_t resolvestate;
+
+    // Set when the trait is resolved: the trait or one it needs has a member that needs an object. That's a field of each
+    // object, a function only objects read, or a method taking `self`. A class value that implements a trait without one
+    // implements it as a value too (luaR_valueimplements).
+    bool needsobject;
+
+    // Set when the trait is resolved: the trait or one it needs has a member that a trait needing it doesn't get on its
+    // value. That's any member but `inherit(traits)` and `own` ones, or a method taking `self`. A trait value that needs a
+    // trait without one implements it as a value too (luaR_valueimplements).
+    bool hasnontraitmembers;
+};
 
 // Luwu Classes (rfcs/classes): the header is 24 bytes on 64-bit platforms, where upstream's is 40. Upstream also
 // stores a `members` pointer, which always points just past the header. Luwu computes it instead (luaR_members) and

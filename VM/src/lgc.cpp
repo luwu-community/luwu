@@ -468,8 +468,6 @@ static void traverseclass(global_State* g, Class* classdef)
 {
     markobject(g, classdef->name);
     markobject(g, classdef->offsetsbyname);
-    if (classdef->scopedoffsetsbyname)
-        markobject(g, classdef->scopedoffsetsbyname);
     for (uint32_t i = 0; i < classdef->membercount; i++)
         if (classdef->members[i].name)
             markobject(g, classdef->members[i].name);
@@ -494,12 +492,19 @@ static void traverseclass(global_State* g, Class* classdef)
         markobject(g, classdef->compiledcopies);
     if (classdef->versionsbytrait)
         markobject(g, classdef->versionsbytrait);
-    if (classdef->copiesfromneeded)
-        markobject(g, classdef->copiesfromneeded);
-    if (classdef->copyowners)
-        markobject(g, classdef->copyowners);
-    if (classdef->neededtraits)
-        markobject(g, classdef->neededtraits);
+
+    if (!classdef->istrait)
+        return;
+
+    Trait* trait = luaR_astrait(classdef);
+    if (trait->scopedoffsetsbyname)
+        markobject(g, trait->scopedoffsetsbyname);
+    if (trait->neededtraits)
+        markobject(g, trait->neededtraits);
+    if (trait->copiesfromneeded)
+        markobject(g, trait->copiesfromneeded);
+    if (trait->copyowners)
+        markobject(g, trait->copyowners);
 }
 
 static void traverseobject(global_State* g, Object* object)

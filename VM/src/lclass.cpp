@@ -65,11 +65,12 @@ Class* luaR_newclass(
     TString* name,
     uint32_t fieldcount,
     uint32_t numberofstaticmembers,
-    bool hasmemberdefaults
+    bool hasmemberdefaults,
+    bool istrait
 )
 {
     LUAU_ASSERT(L->global->GCthreshold == SIZE_MAX && "GC must be paused");
-    Class* classdef = luaM_newgco(L, Class, sizeof(Class), L->activememcat);
+    Class* classdef = luaM_newgco(L, Class, istrait ? sizeof(Trait) : sizeof(Class), L->activememcat);
     luaC_init(L, classdef, LUA_TCLASS);
 
     // Every allocation below can raise LUA_ERRMEM, and the half-built class is still swept afterwards
@@ -78,7 +79,6 @@ Class* luaR_newclass(
     classdef->name = name;
     classdef->slots = NULL;
     classdef->offsetsbyname = NULL;
-    classdef->scopedoffsetsbyname = NULL;
     classdef->members = NULL;
     classdef->classmetatable = NULL;
     classdef->objectmetatable = NULL;
@@ -93,13 +93,7 @@ Class* luaR_newclass(
     classdef->poddefaultsoffset = LUAR_NOMEMBER;
     classdef->podimplementsoffset = LUAR_NOMEMBER;
     classdef->fielddefaults = NULL;
-    classdef->istrait = false;
-    classdef->copiesfromneeded = NULL;
-    classdef->copyowners = NULL;
-    classdef->resolvestate = LUAR_TRAITCOPIES_PENDING;
-    classdef->needsobject = false;
-    classdef->neededtraits = NULL;
-    classdef->hasnontraitmembers = false;
+    classdef->istrait = istrait;
     classdef->stage = ClassStage::Ready;
     classdef->numberofownmembers = fieldcount;
     classdef->traits = NULL;
@@ -109,6 +103,18 @@ Class* luaR_newclass(
     classdef->overriddendefaults = NULL;
     classdef->compiledcopies = NULL;
     classdef->versionsbytrait = NULL;
+
+    if (istrait)
+    {
+        Trait* trait = luaR_astrait(classdef);
+        trait->scopedoffsetsbyname = NULL;
+        trait->neededtraits = NULL;
+        trait->copiesfromneeded = NULL;
+        trait->copyowners = NULL;
+        trait->resolvestate = LUAR_TRAITCOPIES_PENDING;
+        trait->needsobject = false;
+        trait->hasnontraitmembers = false;
+    }
 
     classdef->members = luaM_newarray(L, classdef->membercount, Member, classdef->memcat);
     for (uint32_t i = 0; i < classdef->membercount; i++)
@@ -244,8 +250,8 @@ void luaR_sealclassshape(lua_State* L, Class* classdef)
     }
 
     classdef->offsetsbyname->readonly = true;
-    if (classdef->scopedoffsetsbyname)
-        classdef->scopedoffsetsbyname->readonly = true;
+    if (classdef->istrait && luaR_astrait(classdef)->scopedoffsetsbyname)
+        luaR_astrait(classdef)->scopedoffsetsbyname->readonly = true;
 }
 
 void luaR_mapmembername(
@@ -261,6 +267,7 @@ void luaR_mapmembername(
     bool scoped = offset >= fieldcount && (members[offset].flags & LBC_CLASSMEMBER_SCOPED) != 0;
     if (scoped)
     {
+        LUAU_ASSERT(scopedoffsetsbyname);
         if (!*scopedoffsetsbyname)
             *scopedoffsetsbyname = luaH_new(L, 0, 1);
 
@@ -294,7 +301,7 @@ size_t luaR_classsize(const Class* classdef)
     uint32_t numberofstaticmembers = classdef->membercount - classdef->fieldcount;
 
     // The "object" itself ...
-    return sizeof(Class) +
+    return (classdef->istrait ? sizeof(Trait) : sizeof(Class)) +
            // ... plus the method closures, each a `TValue` wide ...
            (numberofstaticmembers * sizeof(TValue)) +
            // ... plus a string pointer and flags for each method or property ...
@@ -1432,7 +1439,7 @@ void luaR_freeclass(lua_State* L, Class* classdef, lua_Page* page)
         luaM_freearray(L, classdef->members, classdef->membercount, Member, classdef->memcat);
     if (classdef->fielddefaults)
         luaM_freearray(L, classdef->fielddefaults, classdef->fieldcount, TValue, classdef->memcat);
-    luaM_freegco(L, classdef, sizeof(Class), classdef->memcat, page);
+    luaM_freegco(L, classdef, classdef->istrait ? sizeof(Trait) : sizeof(Class), classdef->memcat, page);
 }
 
 void luaR_freeobject(lua_State* L, Object* object, lua_Page* page)
@@ -2036,10 +2043,8 @@ static bool luaR_traitnotontraits(const Class* trait)
     return false;
 }
 
-void luaR_resolvetraitcopies(lua_State* L, Class* trait)
+void luaR_resolvetraitcopies(lua_State* L, Trait* trait)
 {
-    LUAU_ASSERT(trait->istrait);
-
     if (trait->resolvestate != LUAR_TRAITCOPIES_PENDING)
         return;
 
@@ -2133,7 +2138,7 @@ void luaR_resolvetraitcopies(lua_State* L, Class* trait)
     trait->resolvestate = LUAR_TRAITCOPIES_RESOLVED;
 }
 
-const TValue* luaR_traitcopy(lua_State* L, Class* trait, const TValue* key, const Closure* cl)
+const TValue* luaR_traitcopy(lua_State* L, Trait* trait, const TValue* key, const Closure* cl)
 {
     TValue t;
     setclassvalue(L, &t, trait);
@@ -2551,7 +2556,7 @@ static void luaR_checkforwardedexpectations(
             if (!fortraits)
                 continue;
 
-            bool copied = listed->copiesfromneeded && !ttisnil(luaH_getstr(listed->copiesfromneeded, name));
+            bool copied = luaR_astrait(listed)->copiesfromneeded && !ttisnil(luaH_getstr(luaR_astrait(listed)->copiesfromneeded, name));
             if (!copied && !luaR_definesown(listed, name))
                 luaG_runerror(
                     L,
@@ -3189,7 +3194,7 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
     // A listed trait's copies are resolved before anything else, since resolving runs its `__needs` (a trait statement
     // whose static initializer implements the trait still has them pending)
     for (uint32_t i = 0; i < n; i++)
-        luaR_resolvetraitcopies(L, classvalue(restorestack(L, listedslot) + i));
+        luaR_resolvetraitcopies(L, luaR_astrait(classvalue(restorestack(L, listedslot) + i)));
 
     // Collecting and resolving called `__needs`, which can run anything, including this class's statement again: that
     // run implemented the traits already, and implementing twice would grow the layout under its objects.
@@ -3641,8 +3646,6 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
 
     // the static slots move past every new object slot
     uint32_t staticshift = newninst - ownninst;
-    // a class has no scoped members
-    LuaTable* newscopedtooffset = NULL;
 
     for (uint32_t off = 0; off < newall; off++)
     {
@@ -3653,10 +3656,8 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
 
         // the slot reserved for `__init` has no name either (luaR_sealclassshape)
         TString* name = newmembers[off].name ? newmembers[off].name : initname;
-        luaR_mapmembername(L, newmap, &newscopedtooffset, name, off, newmembers, newninst);
+        luaR_mapmembername(L, newmap, /* scopedoffsetsbyname= */ NULL, name, off, newmembers, newninst);
     }
-
-    LUAU_ASSERT(!newscopedtooffset);
 
     // Install the new layout. No object of this class exists yet: the class statement is still running.
     luaM_freearray(L, classdef->members, classdef->membercount, Member, classdef->memcat);
@@ -3801,7 +3802,7 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
     for (int i = 0; i < numtraits; i++)
     {
         ImplementedTrait* entry = &implementedtraits[i];
-        entry->trait = traitat(i);
+        entry->trait = luaR_astrait(traitat(i));
         setnilvalue(&entry->initializer);
         argsof(entry->trait, &entry->firstarg, &entry->argcount);
         entry->hookpending = false;
@@ -3839,8 +3840,6 @@ void luaR_implementtraits(lua_State* L, Class* classdef, StkId listed, uint32_t 
         luaR_noteaccessflags(classdef, off);
 
     classdef->offsetsbyname->readonly = true;
-    if (classdef->scopedoffsetsbyname)
-        classdef->scopedoffsetsbyname->readonly = true;
     classdef->stage = ClassStage::Ready;
     // every compiled copy the class uses is a member, a trait default or a trait initializer by now
     classdef->compiledcopies = NULL;
@@ -3943,8 +3942,9 @@ bool luaR_nexttraitinit(lua_State* L, StkId state, StkId frame, int nargs)
     return false;
 }
 
-bool luaR_valueimplements(lua_State* L, Class* classdef, Class* trait)
+bool luaR_valueimplements(lua_State* L, Class* classdef, Class* implemented)
 {
+    Trait* trait = luaR_astrait(implemented);
     if (!classdef->istrait)
     {
         if (!luaR_implements(classdef, trait))
@@ -3953,10 +3953,11 @@ bool luaR_valueimplements(lua_State* L, Class* classdef, Class* trait)
         return trait->resolvestate == LUAR_TRAITCOPIES_RESOLVED && !trait->needsobject;
     }
 
-    luaR_resolvetraitcopies(L, classdef);
+    Trait* needing = luaR_astrait(classdef);
+    luaR_resolvetraitcopies(L, needing);
     TValue key;
     setclassvalue(L, &key, trait);
-    bool needs = classdef->neededtraits && !ttisnil(luaH_get(classdef->neededtraits, &key));
+    bool needs = needing->neededtraits && !ttisnil(luaH_get(needing->neededtraits, &key));
     if (!needs)
         return false;
 

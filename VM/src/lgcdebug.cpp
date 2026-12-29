@@ -154,12 +154,6 @@ static void validateclass(global_State* g, Class* lco)
     validateobjref(g, obj, obj2gco(lco->name));
     if (lco->offsetsbyname)
         validateobjref(g, obj, obj2gco(lco->offsetsbyname));
-    if (lco->scopedoffsetsbyname)
-        validateobjref(g, obj, obj2gco(lco->scopedoffsetsbyname));
-    if (lco->copiesfromneeded)
-        validateobjref(g, obj, obj2gco(lco->copiesfromneeded));
-    if (lco->copyowners)
-        validateobjref(g, obj, obj2gco(lco->copyowners));
     if (lco->members)
         for (uint32_t i = 0; i < lco->membercount; i++)
             if (lco->members[i].name)
@@ -174,6 +168,14 @@ static void validateclass(global_State* g, Class* lco)
         validateobjref(g, obj, obj2gco(lco->classmetatable));
     if (lco->objectmetatable)
         validateobjref(g, obj, obj2gco(lco->objectmetatable));
+
+    if (!lco->istrait)
+        return;
+
+    const Trait* trait = luaR_astrait(lco);
+    for (LuaTable* table : {trait->scopedoffsetsbyname, trait->neededtraits, trait->copiesfromneeded, trait->copyowners})
+        if (table)
+            validateobjref(g, obj, obj2gco(table));
 }
 
 static void validateobject(global_State* g, Object* inst)
@@ -671,7 +673,7 @@ static void dumpclass(FILE* f, Class* lco)
     fprintf(f, R"(,"memberstooffset":)");
     dumpoptref(f, (GCObject*)lco->offsetsbyname);
     fprintf(f, R"(,"scopedtooffset":)");
-    dumpoptref(f, (GCObject*)lco->scopedoffsetsbyname);
+    dumpoptref(f, lco->istrait ? (GCObject*)luaR_astrait(lco)->scopedoffsetsbyname : NULL);
     fprintf(f, "}");
 }
 
@@ -1060,8 +1062,8 @@ static void enumclass(EnumContext* ctx, Class* lco)
     enumedge(ctx, obj, obj2gco(lco->name), "classname");
     if (lco->offsetsbyname)
         enumedge(ctx, obj, obj2gco(lco->offsetsbyname), "classoffsets");
-    if (lco->scopedoffsetsbyname)
-        enumedge(ctx, obj, obj2gco(lco->scopedoffsetsbyname), "classscopedtooffset");
+    if (lco->istrait && luaR_astrait(lco)->scopedoffsetsbyname)
+        enumedge(ctx, obj, obj2gco(luaR_astrait(lco)->scopedoffsetsbyname), "classscopedtooffset");
     uint32_t numberofstaticmembers = lco->membercount - lco->fieldcount;
     for (uint32_t i = 0; lco->slots && i < numberofstaticmembers; i++)
     {
