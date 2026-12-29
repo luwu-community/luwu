@@ -856,9 +856,6 @@ typedef struct LuauClass
     // `needs` list (LBC_CLASSSHAPE_VARIANT). luaR_collecttraits lets it implement or need that trait when it's an enum
     bool isvariant;
 
-    // Luwu Tags (rfcs/tags.md): this is the temporary class that resolves the traits of a tag (luaR_implementtagtraits)
-    bool istagresolver;
-
     // Luwu Traits (rfcs/classes/traits.md): who may provide each of a trait's expected members, a LuauClassExpectTarget
     // per member offset (0 when anyone may). NULL when no member says. A trait's layout never changes, so the offsets
     // stay valid. Owned by this class; freed in luaR_freeclass.

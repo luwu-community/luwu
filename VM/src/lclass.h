@@ -411,12 +411,6 @@ inline const TValue* luaR_membermapget(LuaTable* map, TString* key)
     return luaH_getstr(map, key);
 }
 
-// Luwu Tags (rfcs/tags.md): the word of a placement that reaches what `classdef` makes, or the tag it resolves the traits of
-inline Luau::PlacementWord luaR_instanceword(const LuauClass* classdef)
-{
-    return classdef->istagresolver ? Luau::PlacementWord::Tags : Luau::PlacementWord::Objects;
-}
-
 /**
  * Luwu Traits (rfcs/classes/traits.md): whether the value of `classdef` can't read the member at `offset`: an object field,
  * or a static member without `own` or `classes` (`inherit(objects) function f(self)`). A member only the class value reads
