@@ -909,14 +909,6 @@ bool isRecord(const AstExprTable::Item& item)
         return false;
 }
 
-AstExpr* unwrapGroup(AstExpr* expr)
-{
-    while (auto group = expr->as<AstExprGroup>())
-        expr = group->expr;
-
-    return expr;
-}
-
 std::optional<std::string_view> runtimeTypeName(TypeId ty)
 {
     ty = follow(ty);

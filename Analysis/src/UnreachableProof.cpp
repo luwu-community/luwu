@@ -65,13 +65,6 @@ bool isTruthyOnly(TypeId option)
     return get<TableType>(option) || get<MetatableType>(option) || get<FunctionType>(option);
 }
 
-AstExpr* stripGroups(AstExpr* expr)
-{
-    while (AstExprGroup* group = expr->as<AstExprGroup>())
-        expr = group->expr;
-    return expr;
-}
-
 bool isConstant(AstExpr* expr)
 {
     bool scalar = expr->is<AstExprConstantBool>() || expr->is<AstExprConstantString>() || expr->is<AstExprConstantNumber>();
@@ -165,7 +158,7 @@ struct Test
 // `type(x)` or `typeof(x)`: the `x`
 AstExpr* typeNameCallArgument(AstExpr* expr)
 {
-    AstExprCall* call = stripGroups(expr)->as<AstExprCall>();
+    AstExprCall* call = unwrapGroup(expr)->as<AstExprCall>();
     AstExprGlobal* callee = call ? call->func->as<AstExprGlobal>() : nullptr;
     bool isTypeCall = callee && (callee->name == "type" || callee->name == "typeof") && call->args.size == 1;
     return isTypeCall ? call->args.data[0] : nullptr;
@@ -183,12 +176,12 @@ struct MemberProof
     // `expr` as a term: the local, or `local.prop`
     std::optional<Term> termOf(AstExpr* expr) const
     {
-        expr = stripGroups(expr);
+        expr = unwrapGroup(expr);
         if (AstExprLocal* read = expr->as<AstExprLocal>(); read && read->local == local)
             return Term{};
 
         AstExprIndexName* index = expr->as<AstExprIndexName>();
-        AstExprLocal* base = index && index->op == '.' ? stripGroups(index->expr)->as<AstExprLocal>() : nullptr;
+        AstExprLocal* base = index && index->op == '.' ? unwrapGroup(index->expr)->as<AstExprLocal>() : nullptr;
         if (!base || base->local != local)
             return std::nullopt;
         return Term{index->index.value};
@@ -220,7 +213,7 @@ struct MemberProof
     // `expr` holding (or failing) as one test on a term; nullopt when it isn't one
     std::optional<Test> testOf(AstExpr* expr, bool holds) const
     {
-        expr = stripGroups(expr);
+        expr = unwrapGroup(expr);
         AstExprBinary* binary = expr->as<AstExprBinary>();
         bool comparison = binary && (binary->op == AstExprBinary::CompareEq || binary->op == AstExprBinary::CompareNe);
         if (!comparison)
@@ -233,9 +226,9 @@ struct MemberProof
         bool equal = (binary->op == AstExprBinary::CompareEq) == holds;
         AstExpr* left = binary->left;
         AstExpr* right = binary->right;
-        if (!isConstant(stripGroups(right)))
+        if (!isConstant(unwrapGroup(right)))
             std::swap(left, right);
-        right = stripGroups(right);
+        right = unwrapGroup(right);
         if (!isConstant(right))
             return std::nullopt;
 
@@ -253,7 +246,7 @@ struct MemberProof
     // Splits a condition into tests that all apply (`a and b` holding, `a or b` failing); the rest stays whole
     void flatten(AstExpr* expr, bool holds, std::vector<Test>& tests, std::vector<Condition>& whole) const
     {
-        expr = stripGroups(expr);
+        expr = unwrapGroup(expr);
         if (AstExprUnary* unary = expr->as<AstExprUnary>(); unary && unary->op == AstExprUnary::Op::Not)
             return flatten(unary->expr, !holds, tests, whole);
 
@@ -298,7 +291,7 @@ struct MemberProof
     // Whether a condition that isn't a plain list of tests (`a or b` holding) rules this member out
     bool rulesOut(AstExpr* expr, bool holds) const
     {
-        expr = stripGroups(expr);
+        expr = unwrapGroup(expr);
         if (AstExprUnary* unary = expr->as<AstExprUnary>(); unary && unary->op == AstExprUnary::Op::Not)
             return rulesOut(unary->expr, !holds);
 
@@ -352,7 +345,7 @@ struct AssignmentFinder : AstVisitor
 
     bool isLocal(AstExpr* expr) const
     {
-        AstExprLocal* read = stripGroups(expr)->as<AstExprLocal>();
+        AstExprLocal* read = unwrapGroup(expr)->as<AstExprLocal>();
         return read && read->local == local;
     }
 
@@ -390,7 +383,7 @@ struct AssignmentFinder : AstVisitor
     {
         while (true)
         {
-            target = stripGroups(target);
+            target = unwrapGroup(target);
             if (AstExprIndexName* index = target->as<AstExprIndexName>())
                 target = index->expr;
             else if (AstExprIndexExpr* index = target->as<AstExprIndexExpr>())
