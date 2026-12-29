@@ -1465,7 +1465,12 @@ static bool isSameNominalDeclaration(const ExternType* a, const ExternType* b)
     // the same AstStatClass, so they share name, module and location. `root` is what tells them
     // apart (`class` vs `object`); without this, `local c: class<Cat> = someCat` and
     // `local o: Cat = Cat` both typecheck.
-    return a->root == b->root;
+    if (a->root != b->root)
+        return false;
+
+    // Luwu Tags (rfcs/tags.md): `tag State(name: string)` and the tags it makes share the root `tag`. Only the declaration's
+    // value has a value kind.
+    return (nominalValueKind(*a) != nullptr) == (nominalValueKind(*b) != nullptr);
 }
 
 static bool isSameGenericNominalInstantiation(const ExternType* a, const ExternType* b)
