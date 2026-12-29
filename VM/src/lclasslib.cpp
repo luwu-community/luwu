@@ -744,6 +744,7 @@ static LuauClass* checkclassorobject(lua_State* L, LuauObject** object)
         return (*object)->lclass;
     }
 
+    // allow(repeated-message): the message names the argument and its function, and the C API's check has neither
     luaL_typeerror(L, 1, "class or object");
 }
 

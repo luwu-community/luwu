@@ -660,8 +660,8 @@ const sources = setmetatable({}, {
 })
 trait Asking needs sources.Vessel end
 class Unfinished implements sources.Vessel
-    public deck = 1
-    public function sail(self) end
+    deck = 1
+    function sail(self) end
 end
 
 class Sealed implements class.Opaque
@@ -670,7 +670,15 @@ end
 
 do
     const locked = Locked.make()
-    raises_object(Error.MissingMember, "class 'Locked' has no member 'nope'", function() class.member(locked, "nope") end, { object = Locked, name = "nope" })
+    raises_object(
+        Error.MissingMember,
+        "class 'Locked' has no member 'nope'",
+        function() class.member(locked, "nope") end,
+        {
+            object = Locked,
+            name = "nope",
+        }
+    )
     raises_object(Error.PermissionDenied, "'pin' is private to class 'Locked'", function() class.member(locked, "pin") end, { subject = Locked })
     raises_object(
         Error.PermissionDenied,
