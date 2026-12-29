@@ -362,6 +362,39 @@ bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl)
     return !cl->isC && cl->l.p->ownerclass == classdef;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): whether `cl` was written in `trait`, whichever class it runs for
+static bool luaR_iswrittenin(const Closure* cl, const LuauClass* trait)
+{
+    return !cl->isC && cl->l.p->trait == trait;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): whether the private member at `offset` of `classdef` is one that the trait `cl` was written in
+// declares. A trait's functions may use its private members on any value implementing it. A member that a class declares itself is
+// still private to the class.
+static bool luaR_traitownsprivateaccess(const LuauClass* classdef, const Closure* cl, uint32_t offset)
+{
+    const LuauClass* trait = cl->isC ? NULL : cl->l.p->trait;
+    if (!trait)
+        return false;
+
+    if (classdef == trait)
+        return true;
+
+    TString* name = classdef->offsettomember[offset];
+    if (!name || !luaR_implements(classdef, trait))
+        return false;
+
+    // The trait's member has to be on the same side: an object member and a static one may share a name
+    bool onobjects = offset < classdef->numberofinstancemembers || luaR_placement(classdef->memberflags[offset]).isPlacedOn(PlacementWord::Objects);
+    const TValue* found = onobjects ? luaH_getstr(trait->memberstooffset, name) : luaR_classvalueoffset(trait, name);
+    if (ttisnil(found))
+        return false;
+
+    uint32_t flags = trait->memberflags[uint32_t(nvalue(found))];
+    bool sameside = !onobjects || luaR_placement(flags).isPlacedOn(PlacementWord::Objects);
+    return sameside && (flags & LBC_CLASSMEMBER_PRIVATE) != 0;
+}
+
 // Finds the Luwu code on whose behalf a VM-internal C function is acting: the nearest Lua frame,
 // looking through any C frames above it. NULL means there is none, i.e. native code drove this
 // through the C API.
@@ -450,7 +483,7 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* c
     if (!cl || cl->isC)
         return;
 
-    if (luaR_closureownsprivateaccess(classdef, cl))
+    if (luaR_closureownsprivateaccess(classdef, cl) || luaR_traitownsprivateaccess(classdef, cl, offset))
         return;
 
     luaG_privateaccesserror(L, key, classdef->name);
@@ -498,30 +531,23 @@ void luaR_checkclassvalueaccess(lua_State* L, const TValue* key, const LuauClass
 
 bool luaR_hidesprivatetostring(lua_State* L, const TValue* value)
 {
-    const LuauClass* classdef = nullptr;
-    bool isprivate = false;
+    if (!ttisobject(value) && !ttisclass(value))
+        return false;
 
-    if (ttisobject(value))
-    {
-        classdef = objectvalue(value)->lclass;
-        if (!classdef->hasprivatemembers)
-            return false;
+    const LuauClass* classdef = ttisobject(value) ? objectvalue(value)->lclass : classvalue(value);
+    bool mayhide = ttisobject(value) ? classdef->hasprivatemembers : classdef->hasprivatevaluetostring;
+    if (!mayhide)
+        return false;
 
-        const TValue* offset = luaH_getstr(classdef->memberstooffset, luaS_newliteral(L, "__tostring"));
-        isprivate = !ttisnil(offset) && (classdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_PRIVATE) != 0;
-    }
-    else if (ttisclass(value))
-    {
-        classdef = classvalue(value);
-        isprivate = classdef->hasprivatevaluetostring;
-    }
-
+    TString* name = luaS_newliteral(L, "__tostring");
+    const TValue* offset = ttisobject(value) ? luaH_getstr(classdef->memberstooffset, name) : luaR_classvalueoffset(classdef, name);
+    bool isprivate = !ttisnil(offset) && (classdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_PRIVATE) != 0;
     if (!isprivate)
         return false;
 
     // See luaR_checkprivateaccess for why native code is trusted
     const Closure* cl = luaR_callinglua(L);
-    return cl && !luaR_closureownsprivateaccess(classdef, cl);
+    return cl && !luaR_closureownsprivateaccess(classdef, cl) && !luaR_traitownsprivateaccess(classdef, cl, uint32_t(nvalue(offset)));
 }
 
 void luaR_checkprivateconstructor(lua_State* L, const LuauClass* classdef, const Closure* cl)
@@ -532,11 +558,10 @@ void luaR_checkprivateconstructor(lua_State* L, const LuauClass* classdef, const
     if (!cl || cl->isC || luaR_closureownsprivateaccess(classdef, cl))
         return;
 
-    // Luwu Traits (rfcs/classes/traits.md): a trait's own code -- its `__create` and its statics -- may construct the classes that implement it,
-    // which is what lets a factory trait be the only way to make them. A trait's methods only ever run as each class's
-    // copy, which belongs to that class instead.
-    const LuauClass* owner = cl->l.p->ownerclass;
-    if (owner && owner->istrait && luaR_implements(classdef, owner))
+    // Luwu Traits (rfcs/classes/traits.md): a trait's functions may construct the classes that implement it. A trait can be
+    // the only way to make its classes.
+    const LuauClass* trait = cl->l.p->trait;
+    if (trait && luaR_implements(classdef, trait))
         return;
 
     luaG_privateconstructorerror(L, classdef->name);
@@ -575,14 +600,27 @@ void luaR_checkconstassign(lua_State* L, const TValue* key, const LuauObject* ob
 }
 
 // Stamps `ownerclass` recursively on function proto `p` and every function proto lexically nested
-// within it.
+// within it. The nested ones get the trait `p` was written in too.
 static void luaR_stampownerclass(lua_State* L, Proto* p, LuauClass* classdef)
 {
     p->ownerclass = classdef;
     luaC_objbarrier(L, p, classdef);
 
+    // A copy of a function already has the trait the original was written in. That can be a trait this one needs.
+    if (classdef->istrait && !p->trait)
+        p->trait = classdef;
+
     for (int i = 0; i < p->sizep; i++)
-        luaR_stampownerclass(L, p->p[i], classdef);
+    {
+        Proto* nested = p->p[i];
+        if (p->trait && !nested->trait)
+        {
+            nested->trait = p->trait;
+            luaC_objbarrier(L, nested, nested->trait);
+        }
+
+        luaR_stampownerclass(L, nested, classdef);
+    }
 }
 
 static l_noret luaR_podargumentcounterror(lua_State* L, const LuauClass* classdef);
@@ -665,7 +703,7 @@ static void luaR_checkscopedaccess(lua_State* L, const LuauClass* trait, const L
         return;
 
     const Closure* caller = luaR_callinglua(L);
-    bool owner = caller && !caller->isC && (caller->l.p->ownerclass == trait || caller->l.p->ownerclass == cls);
+    bool owner = caller && !caller->isC && (luaR_iswrittenin(caller, trait) || luaR_closureownsprivateaccess(cls, caller));
     if (!owner)
         luaG_runerror(L, "'%s.%s' is private to '%s' and the classes implementing it", getstr(trait->name), getstr(name), getstr(trait->name));
 }
@@ -782,7 +820,7 @@ static int luaR_traitmethod(lua_State* L)
     // method as private, and calling through the trait doesn't launder that. The trait's own code is the exception, as
     // for private constructors (luaR_checkprivateconstructor): the method is the trait's, whoever defines it.
     const Closure* caller = luaR_callinglua(L);
-    bool traitsowncode = caller && !caller->isC && caller->l.p->ownerclass == trait;
+    bool traitsowncode = caller && luaR_iswrittenin(caller, trait);
     if (!traitsowncode)
     {
         TValue key;
@@ -1499,6 +1537,7 @@ static Proto* luaR_copyproto(lua_State* L, Proto* p)
     c->maxstacksize = p->maxstacksize;
     c->flags = p->flags;
     c->source = p->source;
+    c->trait = p->trait;
     c->debugname = p->debugname;
     c->userdata = p->userdata;
     c->linegaplog2 = p->linegaplog2;
@@ -2155,7 +2194,7 @@ const TValue* luaR_traitcopy(lua_State* L, LuauClass* trait, const TValue* key, 
     const LuauClass* provider = classvalue(luaH_getstr(trait->fromtraitsby, name));
     const TValue* offset = luaR_classvalueoffset(provider, name);
     bool isprivate = (provider->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_PRIVATE) != 0;
-    bool owns = cl && (cl->isC || luaR_closureownsprivateaccess(trait, cl) || luaR_closureownsprivateaccess(provider, cl));
+    bool owns = cl && (cl->isC || luaR_closureownsprivateaccess(trait, cl) || luaR_iswrittenin(cl, provider));
     if (isprivate && !owns)
         luaG_privateaccesserror(L, &keycopy, trait->name);
 
@@ -2869,6 +2908,10 @@ void luaR_addcompiledtraitcopy(lua_State* L, LuauClass* classdef, const LuauClas
 
     Proto* original = clvalue(fn)->l.p;
     clvalue(copy)->l.p->traitorigin = original->traitorigin ? original->traitorigin : original;
+
+    // luaR_stampownerclass passes it on to the nested functions
+    clvalue(copy)->l.p->trait = original->trait;
+    luaC_objbarrier(L, clvalue(copy)->l.p, original->trait);
 
     if (!classdef->compiledtraitcopies)
     {
