@@ -49,8 +49,13 @@ static int class_implements(lua_State* L)
     // Luwu Tags (rfcs/tags.md): a tag class's values implement its traits
     LuauClass* instanceclass = luaY_instanceclass(L->global, value);
     LuauClass* valueclass = ttisclass(value) ? classvalue(value) : luaY_constructorclass(L->global, value);
-    bool implements = instanceclass ? luaR_implements(instanceclass, trait) : valueclass && luaR_valueimplements(L, valueclass, trait);
-    lua_pushboolean(L, implements || luaR_isnoneof(L, value, trait));
+    // luaR_valueimplements can move the stack that `value` points into
+    bool implements = luaR_isnoneof(L, value, trait);
+    if (instanceclass)
+        implements = implements || luaR_implements(instanceclass, trait);
+    else if (valueclass)
+        implements = implements || luaR_valueimplements(L, valueclass, trait);
+    lua_pushboolean(L, implements);
     return 1;
 }
 
