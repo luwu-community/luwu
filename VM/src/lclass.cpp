@@ -2444,9 +2444,13 @@ static int luaR_collecttraits(lua_State* L, Class* classdef, ptrdiff_t listedslo
 static void luaR_checkownexpectations(lua_State* L, LuaTable* edges, Class* trait);
 
 // Whether one of `trait`'s members that implementing classes get needs an object: a field of each object, a function
-// only objects read, or a method taking `self`
+// only objects read, or a method taking `self`. An enum always does: only its variants'
+// objects implement it.
 static bool luaR_traitneedsobject(const Class* trait)
 {
+    if (luaR_astrait(trait)->isenum)
+        return true;
+
     for (uint32_t off = 0; off < trait->membercount; off++)
     {
         uint32_t flags = trait->members[off].flags;
@@ -2463,9 +2467,13 @@ static bool luaR_traitneedsobject(const Class* trait)
 }
 
 // Whether one of `trait`'s members doesn't reach the value of a trait that needs it: a member placed anywhere but
-// `inherit(traits)` (`own` members are the trait's alone), or a method taking `self`
+// `inherit(traits)` (`own` members are the trait's alone), or a method taking `self`. The value of a variant trait doesn't
+// implement its enum either.
 static bool luaR_traitnotontraits(const Class* trait)
 {
+    if (luaR_astrait(trait)->isenum)
+        return true;
+
     for (uint32_t off = 0; off < trait->membercount; off++)
     {
         uint32_t flags = trait->members[off].flags;
