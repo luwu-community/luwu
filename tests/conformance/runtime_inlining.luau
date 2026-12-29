@@ -419,4 +419,61 @@ do
     end
 end
 
+-- a function that starts with a loop is entered once, however often the loop jumps back to its first instruction
+do
+    local function gcd(a, b)
+        while b ~= 0 do
+            a, b = b, a % b
+        end
+        return a
+    end
+    local function count(n, total)
+        repeat
+            total = (total or 0) + 1
+            n -= 1
+        until n <= 0
+        return total
+    end
+    local function nested(n, inner, total)
+        repeat
+            repeat
+                total = (total or 0) + n
+                inner = (inner or 2) - 1
+            until inner <= 0
+            inner = nil
+            n -= 1
+        until n <= 0
+        return total
+    end
+    local function constants()
+        local result = gcd(12, 18)
+        return result
+    end
+    local function missing(n)
+        local result = count(n)
+        return result
+    end
+    local function both()
+        local result = nested(3)
+        return result
+    end
+    -- the caller starts with a loop too, and the inlined call is inside it
+    local function looping_caller(n, total)
+        repeat
+            total = (total or 0) + count(n)
+            n -= 1
+        until n <= 0
+        return total
+    end
+
+    for _ = 1, INLINING_THRESHOLD do
+        assert(constants() == 6)
+        assert(missing(3) == 3)
+        assert(both() == 12)
+        assert(looping_caller(3) == 6)
+    end
+    assert(missing(1) == 1)
+    assert(looping_caller(4) == 10)
+end
+
 return 'OK'

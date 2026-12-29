@@ -1515,6 +1515,32 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "graph_builds_loop_exit_phi_for_downst
         }
 }
 
+TEST_CASE_FIXTURE(BytecodeInlinerFixture, "graph_has_a_separate_entry_block_for_a_leading_loop")
+{
+    std::vector<CompTimeBcFunction> graphs = buildGraphs(R"(
+        function gcd(a, b)
+            while b ~= 0 do
+                a, b = b, a % b
+            end
+            return a
+        end
+    )");
+    REQUIRE(!graphs.empty());
+    CompTimeBcFunction& gcd = graphs[0];
+    REQUIRE_EQ(gcd.numparams, 2);
+
+    const BcBlock& entry = gcd.blockOp(gcd.entryBlock);
+    CHECK(entry.predecessors.empty());
+    CHECK(entry.ops.empty());
+    REQUIRE_EQ(entry.successors.size(), 1);
+
+    // both parameters change in the loop, so its header merges their first values with the ones from the previous iteration
+    const BcBlock& header = gcd.blockOp(entry.successors[0].target);
+    CHECK_EQ(header.predecessors.size(), 2);
+    CHECK_EQ(header.phis.size(), 2);
+    CHECK(entry.sortkey < header.sortkey);
+}
+
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "empty_inlinee_with_vararg")
 {
     REQUIRE_EQ(
