@@ -3795,6 +3795,12 @@ TEST_CASE("ApiTagsGc")
 // An allocator that overwrites every block it frees, so a read through a stale pointer reads garbage
 static void* poisonFreedBlocks(void* ud, void* ptr, size_t osize, size_t nsize)
 {
+#if LUWU_TESTS_HAVE_ASAN
+    // the VM frees a page with its blocks still poisoned
+    if (ptr)
+        __asan_unpoison_memory_region(ptr, osize);
+#endif
+
     void* block = nsize > 0 ? malloc(nsize) : nullptr;
     if (nsize > 0 && !block)
         return nullptr;
