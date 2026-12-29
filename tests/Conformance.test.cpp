@@ -6463,7 +6463,7 @@ counter = Counter { a = 1, b = 2 }
     REQUIRE(proto->execdata != nullptr);
 
     lua_getglobal(L, "counter");
-    const LuauClass* counterClass = static_cast<const LuauObject*>(lua_topointer(L, -1))->lclass;
+    const Class* counterClass = static_cast<const Object*>(lua_topointer(L, -1))->lclass;
     REQUIRE(lua_pcall(L, 1, 1, 0) == LUA_OK);
     CHECK(lua_tonumber(L, -1) == 200);
 
@@ -6476,7 +6476,7 @@ counter = Counter { a = 1, b = 2 }
 
         namecalls++;
         uint8_t slot = LUAU_INSN_C(proto->code[pc]);
-        REQUIRE(slot < counterClass->numberofallmembers);
+        REQUIRE(slot < counterClass->membercount);
         CHECK(strcmp(getstr(counterClass->offsettomember[slot]), "second") == 0);
     }
 
@@ -6541,7 +6541,7 @@ bagSum = Bag.sum
     CHECK(copy->l.p->execdata != nullptr);
 
     lua_getglobal(L, "bag");
-    CHECK(copy->l.p->ownerclass == static_cast<const LuauObject*>(lua_topointer(L, -1))->lclass);
+    CHECK(copy->l.p->ownerclass == static_cast<const Object*>(lua_topointer(L, -1))->lclass);
 
     // a method read through its trait is the trait's dispatcher, a C function
     lua_getglobal(L, "traitSum");
