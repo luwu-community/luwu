@@ -6089,7 +6089,7 @@ static int variantpcallcont(lua_State* L, int status)
 // through `pcall`, and a Luwu function in between would change both.
 static int variantpcall(lua_State* L)
 {
-    // a call that may yield goes through `rawpcall`, the second upvalue. That adds a call level.
+    // a call that may yield goes through `rawpcall` in the second upvalue and gets one more call level
     if (lua_isyieldable(L))
     {
         lua_pushvalue(L, lua_upvalueindex(2));
