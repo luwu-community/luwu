@@ -1668,6 +1668,11 @@ struct AstClassTraitRef
     // Luwu Enums (rfcs/nested-declarations.md): the unwritten first entry a variant gets for the trait or enum it's declared
     // in. `location` is the `variant` word, or the declaration's keyword when it has none.
     bool isVariantOf = false;
+    // Luwu Tags (rfcs/tags.md): the entry is a copy of another tag's in `tag A, B implements C<number>`. Both have the same
+    // `typeArguments` nodes. Only the written entry visits those nodes.
+    bool isCopy = false;
+    // Luwu Tags (rfcs/tags.md): the unwritten last entry a tag gets for its `with` body. `location` is the `with`.
+    bool isTagBody = false;
 };
 
 // Luwu Tags (rfcs/tags.md): which kind of tag a class declaration declares, if any
@@ -1708,6 +1713,24 @@ struct AstClassNestedDeclaration : AstClassMemberModifiers
 // Luwu Nested Declarations (rfcs/nested-declarations.md): whether a type, class or trait declared in a trait is a member
 // of the classes implementing it too (`static`, `shared` or an `inherit(...)` with `classes`)
 bool reachesImplementingClasses(const AstClassNestedDeclaration& nested);
+
+// Luwu Tags (rfcs/tags.md): the parts of a `tag` statement that other classes don't have
+struct AstTagStatement
+{
+    // this bodyless tag follows the previous one after a comma (`tag Cats, Dogs` is two declarations)
+    bool continuesList = false;
+    // A tag declared in a function or block, whose name is a local like any other. Each run of the statement declares a new
+    // tag. Its tagKind is Bodyless or OneValue.
+    bool isLocal = false;
+    // This trait is the `with ... end` body of a tag or of a comma list of tags. The parser puts it before the tags. Its
+    // `keywordLocation` is the `with`, and its `name` can't be spelled in code.
+    bool isBody = false;
+    // the `with` body written after this tag. In a comma list, only the last tag has it.
+    class AstStatClass* body = nullptr;
+    // For the body of a single tag: that tag, and the type of `self` and `Self` (`Meters`, `Box<T>`). Null for a shared body.
+    class AstStatClass* bodyOf = nullptr;
+    class AstTypeReference* selfType = nullptr;
+};
 
 class AstStatClass : public AstStat
 {
@@ -1772,12 +1795,8 @@ public:
     AstExpr* extendsBase = nullptr;
     // Luwu Tags (rfcs/tags.md): a tag or tag class, whose `keywordLocation` is its `tag`
     AstTagKind tagKind = AstTagKind::None;
-    // Luwu Tags (rfcs/tags.md): this bodyless tag follows the previous one after a comma
-    // (`tag Cats, Dogs` is two declarations)
-    bool continuesTagList = false;
-    // Luwu Tags (rfcs/tags.md): a tag declared in a function or block, whose name is a local like any other. Each run of
-    // the statement declares a new tag. Its tagKind is Bodyless or OneValue.
-    bool isLocalTag = false;
+    // Luwu Tags (rfcs/tags.md): how the `tag` statement declares it
+    AstTagStatement tagStatement;
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body, in
     // declaration order
@@ -1817,6 +1836,11 @@ public:
     // Luwu Tags (rfcs/tags.md): the field a tag class declares in its body, which its tags hold; nullptr when it
     // declares none there
     const AstClassProperty* tagField() const;
+    // Luwu Tags (rfcs/tags.md): the function `__wrap` that a call on this tag or tag class runs, or nullptr
+    AstExprFunction* tagWrap() const;
+    // Luwu Tags (rfcs/tags.md): whether only the `with` body may read this tag's field, or make its values
+    bool hasPrivateTagField() const;
+    bool hasPrivateTagConstructor() const;
     // Luwu Tags (rfcs/tags.md): whether this declares a tag without a body (`tag None` or `tag Wins(count: number)`). Such a
     // tag makes no class at runtime.
     bool isBodylessTag() const

@@ -210,43 +210,60 @@ int luaY_getpayload(const TValue* sym, TValue* out)
     return 1;
 }
 
-// The stack of a call on a constructor: the constructor, then the field's value
-enum
-{
-    kConstructor = 1,
-    kFieldValue = 2,
-};
-
+// Makes the tag from the constructor at the bottom of the stack and the field's value at the top
 static int finishconstruct(lua_State* L)
 {
-    LUAU_ASSERT(L->top - L->base == kFieldValue && ttistagconstructor(L->base));
+    LUAU_ASSERT(ttistagconstructor(L->base));
     luaC_checkGC(L);
     luaC_threadbarrier(L);
-    StkId value = L->base + kFieldValue - 1;
+    StkId value = L->top - 1;
     luaY_settag(L, value, tagid(L->base), value);
     return 1;
 }
 
-static int constructcont(lua_State* L, int status)
+// The stack is the constructor and the argument or what `__wrap` returned. A nil one takes the field's default.
+static int constructfrom(lua_State* L)
 {
-    return finishconstruct(L);
-}
-
-// `Some(...)` where the compiler didn't know that `Some` is a constructor. It drops extra arguments and reads a missing one
-// as nil, like a function does.
-static int construct(lua_State* L)
-{
-    lua_settop(L, kFieldValue);
-    LUAU_ASSERT(ttistagconstructor(L->base + kConstructor - 1));
-
+    LUAU_ASSERT(L->top - L->base == 2);
     Closure* fielddefault = luaY_info(L->global, tagid(L->base))->fielddefault;
-    if (!ttisnil(L->base + kFieldValue - 1) || !fielddefault)
+    if (!ttisnil(L->top - 1) || !fielddefault)
         return finishconstruct(L);
 
     // A default is any expression and can yield. One that calls this same constructor reaches the limit on C calls.
+    // Its result lands above the nil. constructcont tells by that slot that the default ran.
     luaC_threadbarrier(L);
-    setclvalue(L, L->base + kFieldValue - 1, fielddefault);
+    setclvalue(L, L->top, fielddefault);
+    L->top++;
     return luaL_callyieldable(L, 0, 1);
+}
+
+static int constructcont(lua_State* L, int status)
+{
+    return L->top - L->base == 2 ? constructfrom(L) : finishconstruct(L);
+}
+
+// `Some(...)` where the compiler didn't know that `Some` is a constructor. It drops extra arguments and reads a missing one
+// as nil, like a function does. A `__wrap` in the tag's `with` body gets every argument.
+static int construct(lua_State* L)
+{
+    LUAU_ASSERT(L->top > L->base && ttistagconstructor(L->base));
+    const LuwuTagInfo* info = luaY_info(L->global, tagid(L->base));
+
+    if (info->privateconstructor && !luaR_ownstag(info->traits, luaR_callinglua(L)))
+        luaG_privateconstructorerror(L, info->name);
+
+    if (const TValue* wrap = info->traits ? luaR_tagwrap(L, info->traits) : NULL)
+    {
+        luaL_checkstack(L, 1, "too many arguments");
+        luaC_threadbarrier(L);
+        setobj2s(L, L->top, wrap);
+        L->top++;
+        lua_insert(L, 2);
+        return luaL_callyieldable(L, lua_gettop(L) - 2, 1);
+    }
+
+    lua_settop(L, 2);
+    return constructfrom(L);
 }
 
 static const TValue* constructfunction(lua_State* L)
@@ -347,6 +364,9 @@ void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, c
     TValue payload;
     if (tsvalue(key) == info->field && luaY_getpayload(sym, &payload))
     {
+        if (info->privatefield && !lclass && !luaR_ownstag(info->traits, accessor))
+            luaG_privateaccesserror(L, key, info->name);
+
         setobj2s(L, val, &payload);
         return;
     }

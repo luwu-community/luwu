@@ -10137,6 +10137,20 @@ TEST_CASE("TagVariants")
     runConformance("tag_variants.luwu");
 }
 
+// Luwu Tags (rfcs/tags.md): `tag Meters(value: number) with ... end`
+TEST_CASE("TagBodies")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::DebugLuwuTags, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    runConformance("tag_bodies.luwu");
+}
+
 // Luwu Tags (rfcs/tags.md): calls of trait functions on known tags, inlined
 TEST_CASE("TagsInlining")
 {

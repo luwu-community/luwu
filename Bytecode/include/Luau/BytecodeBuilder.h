@@ -68,6 +68,7 @@ public:
         // Luwu Enums (rfcs/nested-declarations.md): LBC_CLASSSHAPE_ENUM and LBC_CLASSSHAPE_VARIANT
         bool isEnum = false;
         bool isVariant = false;
+        bool isTagBody = false;
         // Luwu Traits (rfcs/classes/traits.md): the trait's expected members that name who may provide them
         // (LBC_CLASSSHAPE_EXPECTTARGETS), as a member index (properties, then methods) and a LuauClassExpectTarget
         std::vector<std::pair<uint32_t, uint8_t>> expectTargets;
@@ -88,7 +89,7 @@ public:
     int32_t addConstantIntegerHeap(StringRef value, uint8_t mode = 0);
     // Luwu Tags (rfcs/tags.md): a tag without a class. It holds the field `field` when that has a name. `declaration` tells
     // the function's tag statements apart: the constants of one statement are one constant.
-    int32_t addConstantTag(StringRef name, StringRef field, uint32_t declaration);
+    int32_t addConstantTag(StringRef name, StringRef field, uint32_t flags, uint32_t declaration);
     int32_t addConstantVectorf(float x, float y, float z, float w);
     int32_t addConstantVectord(double x, double y, double z, double w);
     int32_t addConstantString(StringRef value);
@@ -264,6 +265,7 @@ protected:
             {
                 uint32_t name;  // index into string table
                 uint32_t field; // index into string table, or 0
+                uint32_t flags; // LBC_TAG_*
             } valueTag;
         };
     };

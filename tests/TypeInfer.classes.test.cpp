@@ -12123,6 +12123,99 @@ TEST_CASE_FIXTURE(ClassesFixture, "tag_classes_construct_through_wrap")
     CHECK_EQ(result.errors[1].location.begin.line, 16);
 }
 
+// Luwu Tags (rfcs/tags.md): `self` and `Self` in a `with` body are the tag. `__wrap` types the call on the tag.
+TEST_CASE_FIXTURE(ClassesFixture, "tag_bodies_are_typed_as_their_tag")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuTraits, true}, {FFlag::LuwuGenericNominals, true}, {FFlag::DebugLuwuTags, true}};
+
+    CheckResult result = check(R"(
+        trait Length
+            function describe(self): string
+                return "a length"
+            end
+        end
+
+        tag Meters(value: number) implements Length with
+            function describe(self): string
+                return `{self.value} meters, {Length.describe(self)}`
+            end
+            function double(self): Self
+                return Self(self.value * 2)
+            end
+            static function zero(): Meters
+                return Meters(0)
+            end
+        end
+
+        tag Box<T>(value: T) with
+            function get(self): T
+                return self.value
+            end
+        end
+
+        tag Color(rgb: number) with
+            function __wrap(r: number, g: number): number
+                return r * 256 + g
+            end
+        end
+
+        tag Start, Finish with
+            function name(self): string
+                return "race"
+            end
+        end
+
+        local doubled = Meters(4):double()
+        local text: string = Meters.zero():describe()
+        local n: number = Box(5):get()
+        local color = Color(1, 2)
+        local names: string = Start:name() .. Finish:name()
+        local badWrap = Color("red", 1)
+        local badBox: string = Box(5):get()
+        print(doubled, text, n, color, names, badWrap, badBox)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ("Meters", toString(requireType("doubled")));
+    CHECK_EQ("Color", toString(requireType("color")));
+    CHECK_EQ(result.errors[0].location.begin.line, 42);
+    CHECK_EQ(result.errors[1].location.begin.line, 43);
+}
+
+// Luwu Tags (rfcs/tags.md): only the `with` body can use a private field or constructor of a tag
+TEST_CASE_FIXTURE(ClassesFixture, "tag_bodies_have_private_access")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    CheckResult result = check(R"(
+        tag Name(private inner: string) with
+            function get(self): string
+                return self.inner
+            end
+        end
+        tag Token private (value: number) with
+            static function make(): Token
+                return Self(7)
+            end
+        end
+        print(Name("a"):get(), Token.make())
+        print(Name("a").inner)
+        print(Token(1))
+        tag Wrong(value: number) with
+            function __wrap(): string
+                return "no"
+            end
+        end
+        print(Wrong())
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 12);
+    CHECK(get<PrivateConstructorAccess>(result.errors[1]));
+    CHECK_EQ(result.errors[1].location.begin.line, 13);
+    CHECK_EQ(result.errors[2].location.begin.line, 15);
+}
+
 // Luwu Tags (rfcs/tags.md): a singleton tag declared in a function is a const local whose type is the tag
 TEST_CASE_FIXTURE(ClassesFixture, "tags_declared_in_functions")
 {

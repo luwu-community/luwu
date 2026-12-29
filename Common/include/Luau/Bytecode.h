@@ -805,7 +805,8 @@ enum LuauBytecodeTag
     LBC_CONSTANT_VECTORD,
     LBC_CONSTANT_INTEGER_HEAP,
     // Luwu Tags (rfcs/tags.md): a tag without a class: its name, then the name of the field it holds or 0, both as string
-    // table indices. Loading the constant declares the tag, and its value is the tag or its constructor. WIP bytecode only.
+    // table indices, then its LBC_TAG_* flags. Loading the constant declares the tag, and its value is the tag or its
+    // constructor. WIP bytecode only.
     LBC_CONSTANT_TAG,
 
     /** WARNING: This must always be last. */
@@ -1027,6 +1028,12 @@ enum LuauClassExpectTarget
 #define LBC_CLASSSHAPE_VARIANT (1 << 5)
 // Luwu Tags (rfcs/tags.md): the class is a tag class, whose values are tags. The loader registers it.
 #define LBC_CLASSSHAPE_TAG (1 << 8)
+// Luwu Tags (rfcs/tags.md): the trait is the `with` body of a tag, whose code may use what's private to the tag
+#define LBC_CLASSSHAPE_TAGBODY (1 << 10)
+
+// Luwu Tags (rfcs/tags.md): flags of LBC_CONSTANT_TAG. Only the tag's `with` body may read its field, or make its values.
+#define LBC_TAG_PRIVATEFIELD (1 << 0)
+#define LBC_TAG_PRIVATECONSTRUCTOR (1 << 1)
 
 // Luwu Tags (rfcs/tags.md): operand B of LOP_DECLARETAG
 // - NEW: declares a new tag for a statement in a function or block. Without it the register already holds the tag.

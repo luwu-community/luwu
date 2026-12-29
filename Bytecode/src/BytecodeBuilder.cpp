@@ -382,11 +382,12 @@ int32_t BytecodeBuilder::addConstantIntegerHeap(StringRef value, uint8_t mode)
     return addConstant(k, c);
 }
 
-int32_t BytecodeBuilder::addConstantTag(StringRef name, StringRef field, uint32_t declaration)
+int32_t BytecodeBuilder::addConstantTag(StringRef name, StringRef field, uint32_t flags, uint32_t declaration)
 {
     Constant c = {Constant::Type_Tag};
     c.valueTag.name = addStringTableEntry(name);
     c.valueTag.field = field.data ? addStringTableEntry(field) : 0;
+    c.valueTag.flags = flags;
 
     ConstantKey k = {Constant::Type_Tag};
     k.value = declaration;
@@ -1153,6 +1154,7 @@ void BytecodeBuilder::writeFunction(std::string& ss, uint32_t id, uint8_t flags,
             writeByte(ss, LBC_CONSTANT_TAG);
             writeVarInt(ss, c.valueTag.name);
             writeVarInt(ss, c.valueTag.field);
+            writeVarInt(ss, c.valueTag.flags);
             break;
 
         default:
@@ -1302,6 +1304,8 @@ void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) con
         shapeFlags |= LBC_CLASSSHAPE_EXPECTTARGETS;
     if (cs.isTag)
         shapeFlags |= LBC_CLASSSHAPE_TAG;
+    if (cs.isTagBody)
+        shapeFlags |= LBC_CLASSSHAPE_TAGBODY;
     writeVarInt(ss, shapeFlags);
     // Each member's name and flags byte are written together (properties first, then methods,
     // matching offset order) so the reader can fill in offsetToMember/memberFlags in one pass.

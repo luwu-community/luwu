@@ -2123,7 +2123,10 @@ struct ErrorConverter
 
     std::string operator()(const PrivateConstructorAccess& e) const
     {
-        return "This class's constructor is private; call a factory function instead of calling the constructor directly";
+        const ExternType* cls = get<ExternType>(follow(e.classTy));
+        const ExternType* root = cls && cls->root ? get<ExternType>(follow(*cls->root)) : nullptr;
+        std::string kind = root && root->name == "tag" ? "tag" : "class";
+        return "This " + kind + "'s constructor is private; call a factory function instead of calling the constructor directly";
     }
 
     std::string operator()(const UninitializableClassField& e) const

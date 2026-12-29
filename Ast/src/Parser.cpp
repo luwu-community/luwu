@@ -153,6 +153,7 @@ const LuwuFeature kTryExpressionsFeature{"'try' expressions", /* plural= */ true
 const LuwuFeature kErrorHintsFeature{"error hints", /* plural= */ true, "DebugLuwuTryExpressions"};
 const LuwuFeature kIntegersFeature{"integers", /* plural= */ true, "DebugLuwuIntegers"};
 const LuwuFeature kTagsFeature{"tags", /* plural= */ true, "DebugLuwuTags"};
+const LuwuFeature kTraitsFeature{"traits", /* plural= */ true, "LuwuTraits"};
 // Luwu Declare Statements (rfcs/declare-statements.md): outside definition files, `declare` is only allowed where it
 // visibly applies to the whole file.
 const char* const kDeclarationPlacementError =
@@ -3290,7 +3291,7 @@ void Parser::markVariants(AstStatClass* cls)
 
         bool saysWhich = nested.variantLocation || nested.associatedLocation;
         // one word goes before a whole `tag A, B` list
-        if (wordWritten && !saysWhich && !variant->continuesTagList)
+        if (wordWritten && !saysWhich && !variant->tagStatement.continuesList && !variant->tagStatement.isBody)
         {
             report(
                 variant->keywordLocation,
@@ -3798,8 +3799,9 @@ void Parser::reportClassModifierOrder(const std::vector<WrittenClassModifier>& w
 // target ::= `class' `to' `implement' | `trait' `to' `implement'
 // A class member may be `shared' or `static' too, after its access specifier.
 // Luwu Tags (rfcs/tags.md):
-// tagstat ::= `tag' Name {`,' Name} [`implements' traitRefList]
-//           | `tag' Name [genericTypeList] `(' parameter `)' [`implements' traitRefList]
+// tagstat ::= `tag' Name {`,' Name} [`implements' traitRefList] [tagbody]
+//           | `tag' Name [genericTypeList] [`public' | `private'] `(' parameter `)' [`implements' traitRefList] [tagbody]
+// tagbody ::= `with' classbody `end'
 //           | `tag' `class' classbody
 AstStat* Parser::parseTagStat(const Location& start, bool exported, const Location& tagLocation, const AstArray<AstAttr*>& attributes)
 {
@@ -3826,7 +3828,9 @@ AstStat* Parser::parseTagStat(const Location& start, bool exported, const Locati
     if (AstStatClass* cls = first->as<AstStatClass>())
         tags.push_back(cls);
 
-    // `tag Cats, Dogs` declares each name. parseBlockNoScope appends the later ones after the first.
+    // `tag Cats, Dogs` declares each name. parseBlockNoScope appends the later ones after the first. They only go in
+    // pendingStatements once the `with` body is parsed. A function in the body would take the later tags otherwise.
+    std::vector<AstStat*> later;
     while (lexer.current().type == ',')
     {
         // each later declaration starts at its comma, where a printer writes it
@@ -3835,16 +3839,151 @@ AstStat* Parser::parseTagStat(const Location& start, bool exported, const Locati
         AstStat* next = parseClassStat(comma, exported, tagLocation, {nullptr, 0}, false, false, parseTagKind());
         if (AstStatClass* cls = next->as<AstStatClass>())
         {
-            cls->continuesTagList = true;
+            cls->tagStatement.continuesList = true;
             tags.push_back(cls);
         }
         markExported(next);
-        pendingStatements.push_back(next);
+        later.push_back(next);
     }
     reportFieldInTagList(tags);
     shareTagListTraits(tags);
 
+    // the tags implement the trait of their body, and a trait is declared before what implements it
+    if (AstStatClass* body = tagBodyFollows() ? parseTagBody(tags, /* declared= */ false, /* outerClassLocal= */ nullptr) : nullptr)
+    {
+        later.insert(later.begin(), first);
+        first = body;
+    }
+
+    pendingStatements.insert(pendingStatements.end(), later.begin(), later.end());
     return first;
+}
+
+bool Parser::tagBodyFollows()
+{
+    const Lexeme& current = lexer.current();
+    if (current.type != Lexeme::Name || AstName(current.name) != "with")
+        return false;
+
+    Lexeme::Type next = lexer.lookahead().type;
+    return next == Lexeme::Name || next == Lexeme::ReservedFunction || next == Lexeme::ReservedEnd || next == Lexeme::Attribute ||
+           next == Lexeme::AttributeOpen;
+}
+
+void Parser::reportTagBodyFields(const AstStatClass* body, const AstStatClass* tag)
+{
+    const AstLocal* field = tag->primaryConstructor ? tag->primaryConstructor->args.data[0] : nullptr;
+
+    for (const AstClassMember& member : body->members)
+    {
+        const AstClassProperty* prop = member.get_if<AstClassProperty>();
+        const AstClassMethod* method = member.get_if<AstClassMethod>();
+        AstName memberName = prop ? prop->name : method->functionName;
+        Location location = prop ? prop->nameLocation : method->nameLocation;
+
+        if (field && memberName == field->name)
+            report(location, "Duplicate tag member '%s': '%s' already holds a field with that name", memberName.value, tag->declaredName());
+        else if (prop && !prop->placementLocation && !prop->expectLocation)
+            report(
+                location,
+                "Tags hold their field in parentheses after the name: write 'tag %s(%s: T) with', or 'static %s' for a field on the tag itself",
+                tag->declaredName(),
+                memberName.value,
+                memberName.value
+            );
+    }
+}
+
+AstStatClass* Parser::parseTagBody(const std::vector<AstStatClass*>& tags, bool declared, AstLocal* outerClassLocal)
+{
+    Location withLocation = lexer.current().location;
+    nextLexeme(); // `with`
+
+    // a body is a trait. It's still parsed with traits off to report a single error.
+    checkLuwuFeature(withLocation, kTraitsFeature, FFlag::LuwuTraits);
+
+    TagBodyHeader header{Name(nameError, withLocation), nameError};
+    if (!tags.empty())
+    {
+        const AstStatClass* tag = tags.front();
+
+        std::string written;
+        for (const AstStatClass* listed : tags)
+            written += (written.empty() ? "" : ", ") + std::string(listed->declaredName());
+
+        header.name = Name(names.getOrAdd(written.c_str()), tag->name->location);
+        header.localName = names.getOrAdd((std::string(tag->name->name.value) + " with").c_str());
+        header.needs = copyTraitRefs(tag->implements);
+        // new parameters named like the tag's
+        TempVector<AstGenericType*> generics(scratchGenericTypes);
+        for (const AstGenericType* generic : tag->generics)
+            generics.push_back(allocator.alloc<AstGenericType>(generic->location, generic->name));
+        header.generics = copy(generics);
+        TempVector<AstGenericTypePack*> genericPacks(scratchGenericTypePacks);
+        for (const AstGenericTypePack* generic : tag->genericPacks)
+            genericPacks.push_back(allocator.alloc<AstGenericTypePack>(generic->location, generic->name));
+        header.genericPacks = copy(genericPacks);
+        header.holdsValue = tag->tagKind == AstTagKind::OneValue;
+        if (tags.size() == 1)
+            header.selfTag = tag->name->name;
+    }
+
+    // the tags and their body are one statement, and the trait starts where the first tag does
+    AstStat* stat = parseClassStat(
+        tags.empty() ? withLocation : tags.front()->location,
+        /* exported= */ false,
+        withLocation,
+        {nullptr, 0},
+        declared,
+        /* isTrait= */ true,
+        AstTagKind::None,
+        outerClassLocal,
+        std::nullopt,
+        /* isEnum= */ false,
+        &header
+    );
+
+    AstStatClass* body = stat->as<AstStatClass>();
+    if (!body || tags.empty())
+        return nullptr;
+
+    reportTagBodyFields(body, tags.front());
+
+    for (AstStatClass* tag : tags)
+    {
+        AstClassTraitRef ref;
+        ref.trait = allocator.alloc<AstExprGlobal>(withLocation, header.localName);
+        ref.location = withLocation;
+        ref.isTagBody = true;
+
+        ref.typeArguments = genericsAsArguments(*tag);
+
+        std::vector<AstClassTraitRef> refs(tag->implements.begin(), tag->implements.end());
+        refs.push_back(ref);
+        tag->implements = copy(refs.data(), refs.size());
+    }
+
+    if (header.selfTag.value)
+    {
+        AstArray<AstTypeOrPack> arguments = genericsAsArguments(*tags.front());
+        body->tagStatement.bodyOf = tags.front();
+        body->tagStatement.selfType = allocator.alloc<AstTypeReference>(
+            withLocation, std::nullopt, header.selfTag, std::nullopt, withLocation, /* hasParameterList= */ arguments.size > 0, arguments
+        );
+    }
+
+    tags.back()->tagStatement.body = body;
+    return body;
+}
+
+AstArray<AstTypeOrPack> Parser::genericsAsArguments(const AstStatClass& tag)
+{
+    TempVector<AstTypeOrPack> arguments(scratchTypeOrPack);
+    for (const AstGenericType* generic : tag.generics)
+        arguments.push_back({allocator.alloc<AstTypeReference>(generic->location, std::nullopt, generic->name, std::nullopt, generic->location), nullptr});
+    for (const AstGenericTypePack* generic : tag.genericPacks)
+        arguments.push_back({nullptr, allocator.alloc<AstTypePackGeneric>(generic->location, generic->name)});
+    return copy(arguments);
 }
 
 void Parser::reportFieldInTagList(const std::vector<AstStatClass*>& tags)
@@ -3894,12 +4033,18 @@ void Parser::shareTagListTraits(const std::vector<AstStatClass*>& tags)
 
     const AstArray<AstClassTraitRef>& written = tags.back()->implements;
     for (size_t i = 0; i + 1 < tags.size(); i++)
+        tags[i]->implements = copyTraitRefs(written);
+}
+
+AstArray<AstClassTraitRef> Parser::copyTraitRefs(const AstArray<AstClassTraitRef>& written)
+{
+    std::vector<AstClassTraitRef> refs(written.begin(), written.end());
+    for (AstClassTraitRef& ref : refs)
     {
-        std::vector<AstClassTraitRef> refs(written.begin(), written.end());
-        for (AstClassTraitRef& ref : refs)
-            ref.trait = copyTraitPath(ref.trait);
-        tags[i]->implements = copy(refs.data(), refs.size());
+        ref.trait = copyTraitPath(ref.trait);
+        ref.isCopy = true;
     }
+    return copy(refs.data(), refs.size());
 }
 
 // Consumes the `class` of `tag class Name`. Parentheses, generics, or a constructor's access specifier after the name make
@@ -4013,6 +4158,105 @@ Parser::OneValueTagTail Parser::oneValueTagTail(const Location& start)
     return OneValueTagTail::Body;
 }
 
+bool Parser::reportTagBodyFunction(const Name& name, const TagBodyHeader& tagBody)
+{
+    if (name.name == "__init")
+        report(name.location, "Tags can't define '__init': define '__wrap', which takes the call's arguments and returns the value the tag holds");
+    else if (name.name == "__create")
+        report(name.location, "Tags can't define '__create': calling a tag makes a value of the tag");
+    else if (name.name == "__eq")
+        report(name.location, "Tags can't define '__eq': tags are equal when they come from the same declaration and hold equal values");
+    else if (name.name == "__wrap" && !tagBody.holdsValue)
+        report(
+            name.location,
+            "'__wrap' returns the value a tag holds, and '%s' holds none: add a field in parentheses after the name",
+            tagBody.name.name.value
+        );
+    else
+        return false;
+
+    return true;
+}
+
+bool Parser::checkOneValueTag(
+    const Location& start,
+    const Name& name,
+    const AstClassPrimaryConstructor* primaryConstructor,
+    bool inFunctionOrBlock,
+    bool headerReported
+)
+{
+    // Luwu Tags (rfcs/tags.md): only code in the body can use what's private
+    bool hasBody = tagBodyFollows();
+    OneValueTagTail tail = hasBody ? OneValueTagTail::Enclosing : oneValueTagTail(start);
+    bool hasQualifier = primaryConstructor && primaryConstructor->qualifierLocation;
+    Location beforeName(name.location.begin, name.location.begin);
+    // a tag class needs an `end`
+    bool endWritten = tail == OneValueTagTail::Body || tail == OneValueTagTail::ExtraEnd;
+
+    if (headerReported)
+    {
+        // the header is still being written, or its error comes first
+    }
+    else if (hasQualifier && !hasBody)
+    {
+        report(
+            name.location,
+            "Write 'tag class %s' here: only a tag class can have '%s' before its parameters",
+            name.name.value,
+            toString(primaryConstructor->visibility).c_str()
+        );
+        if (endWritten)
+            addEditToReported(name.location, beforeName, "class ");
+    }
+    else if (!primaryConstructor || primaryConstructor->args.size == 0)
+    {
+        report(name.location, "Write 'tag %s' without parentheses: a tag that holds no field is a single value", name.name.value);
+        if (primaryConstructor)
+            addEditToReported(name.location, primaryConstructor->argLocation, "");
+    }
+    else if (primaryConstructor->argsQualifiers.data[0].visibility == AstClassMemberVisibility::Private && !hasBody)
+    {
+        report(
+            name.location,
+            "Write 'tag class %s' here to give the tag a body: only code in the body can read a private field",
+            name.name.value
+        );
+        if (endWritten)
+            addEditToReported(name.location, beforeName, "class ");
+    }
+    else if (tail == OneValueTagTail::Body && inFunctionOrBlock)
+    {
+        report(
+            name.location,
+            "Move tag '%s' to the top level of the file and write 'tag class %s(...)' to give the tag a body: a tag in a function or block can't "
+            "have one",
+            name.name.value,
+            name.name.value
+        );
+    }
+    else if (tail == OneValueTagTail::Body)
+    {
+        report(
+            beforeName,
+            "Write 'tag class %s(...)' here to give the tag a body: 'tag %s(...)' ends at its ')'",
+            name.name.value,
+            name.name.value
+        );
+        addEditToReported(beforeName, beforeName, "class ");
+    }
+    else if (tail == OneValueTagTail::ExtraEnd)
+    {
+        report(lexer.current().location, "Remove this 'end': 'tag %s(...)' has no body and ends at its ')'", name.name.value);
+        addEditToReported(lexer.current().location, lexer.current().location, "");
+    }
+
+    if (tail == OneValueTagTail::ExtraEnd)
+        nextLexeme(); // `end`
+
+    return tail == OneValueTagTail::Body;
+}
+
 LUAU_NOINLINE AstStat* Parser::parseClassStat(
     const Location& start,
     bool exported,
@@ -4023,17 +4267,19 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     AstTagKind tagKind,
     AstLocal* outerClassLocal,
     const std::optional<Name>& memberName,
-    bool isEnum
+    bool isEnum,
+    const TagBodyHeader* tagBody
 )
 {
     LUAU_ASSERT(FFlag::LuwuClasses);
-    LUAU_ASSERT(!isTrait || FFlag::LuwuTraits);
+    LUAU_ASSERT(!tagBody || (isTrait && !isEnum));
+    LUAU_ASSERT(!isTrait || FFlag::LuwuTraits || tagBody);
     LUAU_ASSERT(!isEnum || isTrait);
     size_t errorsBeforeClass = parseErrors.size();
     // an error already covers the declaration being in a function or block
     bool misplacementReported = false;
     // what the declaration is called in messages
-    const char* kind = isEnum ? "enum" : isTrait ? "trait" : tagKind == AstTagKind::None ? "class" : "tag";
+    const char* kind = isEnum ? "enum" : tagBody ? "tag" : isTrait ? "trait" : tagKind == AstTagKind::None ? "class" : "tag";
     bool bodyless = tagKind == AstTagKind::Bodyless;
 
     if (!isTrait)
@@ -4041,15 +4287,19 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     else if (isEnum)
         checkLuwuFeature(classKeywordLocation, kEnumsFeature, FFlag::DebugLuwuNestedDeclarations);
 
-    std::optional<Name> name = parseNameOpt("type name");
+    std::optional<Name> name = tagBody ? std::optional<Name>(tagBody->name) : parseNameOpt("type name");
 
     // Use error name if the name is missing
     if (!name)
         name = Name(nameError, lexer.current().location);
-    else
+    else if (!tagBody)
         checkTypeName(*name, declared);
 
-    if (isTrait && CLASS_AND_TRAIT_KEYWORDS.count(name->name.value) > 0)
+    if (tagBody)
+    {
+        // the tags' names are checked already
+    }
+    else if (isTrait && CLASS_AND_TRAIT_KEYWORDS.count(name->name.value) > 0)
         report(name->location, "A trait can't be named '%s': it's a keyword in classes and traits", name->name.value);
     else if (FFlag::LuwuTraits && name->name == nameSelfClass)
         report(name->location, "A %s can't be named 'Self': 'Self' names the class or trait whose body it's in", kind);
@@ -4062,12 +4312,17 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         const Name& member = memberName ? *memberName : *name;
         localName = names.getOrAdd((std::string(outerClassLocal->name.value) + "." + member.name.value).c_str());
     }
+    if (tagBody)
+        localName = tagBody->localName;
 
     // Luwu Traits (rfcs/classes/traits.md): `Self` refers to this class or trait until its declaration ends. Classes and
     // traits are only declared at the top level, but a misplaced one is still parsed.
     std::optional<SelfClassContext> enclosingSelfClass = selfClass;
     if (FFlag::LuwuTraits && !declared)
         selfClass = SelfClassContext{localName, isTrait, functionStack.size() - 1};
+    // Luwu Tags (rfcs/tags.md): `Self` in the body of a single tag is that tag
+    if (selfClass && tagBody && tagBody->selfTag.value)
+        selfClass = SelfClassContext{tagBody->selfTag, /* isTrait= */ false, functionStack.size() - 1};
 
     struct RestoreSelfClass
     {
@@ -4081,7 +4336,12 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
     AstArray<AstGenericType*> generics{};
     AstArray<AstGenericTypePack*> genericPacks{};
-    if (FFlag::LuwuGenericNominals)
+    if (tagBody)
+    {
+        generics = tagBody->generics;
+        genericPacks = tagBody->genericPacks;
+    }
+    else if (FFlag::LuwuGenericNominals)
     {
         // Luwu Classes (rfcs/classes): a class's generic parameter list may carry defaults, like
         // a type alias's -- `class Box<T = string>`.
@@ -4233,7 +4493,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     // Luwu Traits (rfcs/classes/traits.md): `class C(...) implements A, B("arg")` and `trait T(...) needs A, B`. Both are
     // contextual keywords, recognized only where a name follows.
     AstArray<AstClassTraitRef> implements{nullptr, 0};
-    AstArray<AstClassTraitRef> needs{nullptr, 0};
+    AstArray<AstClassTraitRef> needs = tagBody ? tagBody->needs : AstArray<AstClassTraitRef>{nullptr, 0};
     std::optional<Location> implementsKeywordLocation;
     std::optional<Location> needsKeywordLocation;
 
@@ -4375,7 +4635,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         // Luwu Tags (rfcs/tags.md): a tag without a class can be declared anywhere. In a function or block its name is a
         // local, and each run of the statement declares a new tag.
         bool localTag = (bodyless || tagKind == AstTagKind::OneValue) && recursionCounter > 1 && !declared && !outerClassLocal;
-        if (recursionCounter > 1 && !declared && !localTag && !misplacementReported)
+        if (recursionCounter > 1 && !declared && tagBody && !outerClassLocal)
+            report(tagBody->name.location, "Move tag '%s' to the top level of the file to give it a body", tagBody->name.name.value);
+        else if (recursionCounter > 1 && !declared && !localTag && !misplacementReported)
             report(nameLocal->location, "Cannot declare %s '%s' inside another statement or expression", kind, nameLocal->name.value);
 
         if (localTag && !tagLocal)
@@ -4385,7 +4647,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         AstStatClass* cls = allocator.alloc<AstStatClass>(
             location, boundName, members, exported, classKeywordLocation, generics, genericPacks, primaryConstructor
         );
-        cls->isLocalTag = localTag;
+        cls->tagStatement.isLocal = localTag;
         cls->hasEnd = hasEnd;
         cls->inheritPatterns = copy(inheritPatternsWritten.data(), inheritPatternsWritten.size());
         cls->attributes = classAttributes;
@@ -4406,6 +4668,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         if (memberName && outerClassLocal)
             cls->memberNameLocation = memberName->location;
         cls->isEnum = isEnum;
+        cls->tagStatement.isBody = tagBody != nullptr;
         for (const AstClassNestedDeclaration& nested : cls->nestedDeclarations)
         {
             if (nested.classDecl)
@@ -4433,7 +4696,12 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         if (declared || localTag)
             return cls;
 
-        if (AstStatClass** previous = classesWithinModule.find(nameLocal->name))
+        AstStatClass** previous = classesWithinModule.find(nameLocal->name);
+        // the duplicate name of the tag is reported already
+        if (previous && tagBody)
+            return cls;
+
+        if (previous)
         {
             // We do not allow shadowing classes with the same name. Luwu Traits (rfcs/classes/traits.md): traits share the name
             // space, since both are hoisted values. Luwu Tags (rfcs/tags.md): so do tags.
@@ -4454,84 +4722,13 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         return cls;
     };
 
-    // Luwu Tags (rfcs/tags.md)
+    // Luwu Tags (rfcs/tags.md): a body written as a tag class's is parsed as one after its error
     bool inFunctionOrBlock = recursionCounter > 1 && !outerClassLocal && !declared;
-    if (tagKind == AstTagKind::OneValue)
+    if (tagKind == AstTagKind::OneValue &&
+        checkOneValueTag(start, *name, primaryConstructor, inFunctionOrBlock, /* headerReported= */ parseErrors.size() > errorsBeforeClass))
     {
-        OneValueTagTail tail = oneValueTagTail(start);
-        bool headerReported = parseErrors.size() > errorsBeforeClass;
-        Location beforeName(name->location.begin, name->location.begin);
-        // a tag class needs an `end`
-        bool endWritten = tail == OneValueTagTail::Body || tail == OneValueTagTail::ExtraEnd;
-
-        if (headerReported)
-        {
-            // the header is still being written, or its error comes first
-        }
-        else if (ctorQualifierLocation)
-        {
-            report(
-                name->location,
-                "Write 'tag class %s' here: only a tag class can have '%s' before its parameters",
-                name->name.value,
-                toString(ctorVisibility).c_str()
-            );
-            if (endWritten)
-                addEditToReported(name->location, beforeName, "class ");
-        }
-        else if (!primaryConstructor || primaryConstructor->args.size == 0)
-        {
-            report(name->location, "Write 'tag %s' without parentheses: a tag that holds no field is a single value", name->name.value);
-            if (primaryConstructor)
-                addEditToReported(name->location, primaryConstructor->argLocation, "");
-        }
-        else if (primaryConstructor->argsQualifiers.data[0].visibility == AstClassMemberVisibility::Private)
-        {
-            report(
-                name->location,
-                "Write 'tag class %s' here to give the tag a body: only code in the body can read a private field",
-                name->name.value
-            );
-            if (endWritten)
-                addEditToReported(name->location, beforeName, "class ");
-        }
-        else if (tail == OneValueTagTail::Body && inFunctionOrBlock)
-        {
-            report(
-                name->location,
-                "Move tag '%s' to the top level of the file and write 'tag class %s(...)' to give the tag a body: a tag in a function or block can't "
-                "have one",
-                name->name.value,
-                name->name.value
-            );
-        }
-        else if (tail == OneValueTagTail::Body)
-        {
-            report(
-                beforeName,
-                "Write 'tag class %s(...)' here to give the tag a body: 'tag %s(...)' ends at its ')'",
-                name->name.value,
-                name->name.value
-            );
-            addEditToReported(beforeName, beforeName, "class ");
-        }
-        else if (tail == OneValueTagTail::ExtraEnd)
-        {
-            report(lexer.current().location, "Remove this 'end': 'tag %s(...)' has no body and ends at its ')'", name->name.value);
-            addEditToReported(lexer.current().location, lexer.current().location, "");
-        }
-
-        if (tail == OneValueTagTail::Body)
-        {
-            // the body is parsed as a tag class's
-            tagKind = AstTagKind::Class;
-            misplacementReported = true;
-        }
-        else if (tail == OneValueTagTail::ExtraEnd)
-        {
-            nextLexeme(); // `end`
-        }
-
+        tagKind = AstTagKind::Class;
+        misplacementReported = true;
     }
 
     // Luwu Tags (rfcs/tags.md): a tag without a body ends at its name, its parameter list or its traits, and has no `end`
@@ -5349,12 +5546,30 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     if (!nested.classDecl)
                         continue;
 
-                    nested.classDecl->continuesTagList = !first;
+                    nested.classDecl->tagStatement.continuesList = !first;
                     tags.push_back(nested.classDecl);
                     addNested(nested, nested.classDecl->name->location, names.getOrAdd(nested.classDecl->memberName()));
                 }
                 reportFieldInTagList(tags);
                 shareTagListTraits(tags);
+
+                AstStatClass* body = tagBodyFollows() ? parseTagBody(tags, declared, nameLocal) : nullptr;
+                if (body)
+                {
+                    nested.classDecl = body;
+                    nestedDeclarations.push_back(nested);
+                    // The tags implement the trait, and a trait is declared before what implements it. A tag whose name was refused isn't in the list.
+                    auto firstTag = std::find_if(
+                        scratchNestedDeclarations.begin(),
+                        scratchNestedDeclarations.end(),
+                        [&](const AstClassNestedDeclaration& added)
+                        {
+                            return std::find(tags.begin(), tags.end(), added.classDecl) != tags.end();
+                        }
+                    );
+                    if (firstTag != scratchNestedDeclarations.end())
+                        std::rotate(firstTag, scratchNestedDeclarations.end() - 1, scratchNestedDeclarations.end());
+                }
                 enclosingBodyStart = outerEnclosingBodyStart;
                 nestedDeclarationDepth--;
                 return;
@@ -5812,7 +6027,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
             // Luwu Traits (rfcs/classes/traits.md): a trait field the trait provides needs a value to provide. Without one it
             // would be nil in every implementing class, whatever its type says.
-            bool traitFieldHasNoValue = isTrait && !declared && !expectLocation && !finalLocation && !defaultValue && paramIndex < 0;
+            bool traitFieldHasNoValue = isTrait && !tagBody && !declared && !expectLocation && !finalLocation && !defaultValue && paramIndex < 0;
             if (traitFieldHasNoValue)
             {
                 report(
@@ -6110,13 +6325,18 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             {
                 // Luwu Traits (rfcs/classes/traits.md): where a name can be declared (ClassMemberName::scopes). Nobody can
                 // declare an internal one, which the reserved-name error below says.
-                uint8_t scopeHere = isTrait ? ClassMemberName_InTraits
+                uint8_t scopeHere = tagBody ? ClassMemberName_InTraits | ClassMemberName_InTags
+                                    : isTrait ? ClassMemberName_InTraits
                                     : tagKind == AstTagKind::Class ? ClassMemberName_InTags
                                                                          : ClassMemberName_InClasses;
                 bool misplaced = special && special->kind != ClassMemberNameKind::Internal && (special->scopes & scopeHere) == 0;
 
                 // Luwu Tags (rfcs/tags.md): the names classes take but tag classes don't, `__init` and `__eq`
-                if (misplaced && tagKind == AstTagKind::Class && name.name == "__init")
+                if (tagBody && reportTagBodyFunction(name, *tagBody))
+                {
+                    // reported above
+                }
+                else if (misplaced && tagKind == AstTagKind::Class && name.name == "__init")
                 {
                     report(
                         name.location,

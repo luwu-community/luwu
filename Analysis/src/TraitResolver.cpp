@@ -274,7 +274,9 @@ std::vector<TypeId> TraitResolver::variantsOf(const AstStatClass& enumDecl, cons
     std::vector<TypeId> variants;
     for (const AstClassNestedDeclaration& nested : enumDecl.nestedDeclarations)
     {
-        if (!nested.classDecl || nested.classDecl->variantOf != &enumDecl)
+        // Luwu Tags (rfcs/tags.md): the values of a variant's `with` body are that variant's
+        bool isVariant = nested.classDecl && nested.classDecl->variantOf == &enumDecl && !nested.classDecl->tagStatement.isBody;
+        if (!isVariant)
             continue;
 
         const std::unique_ptr<ClassDeclRecord>* record = classDeclRecords.find(nested.classDecl->name);

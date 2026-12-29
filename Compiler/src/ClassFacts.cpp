@@ -184,7 +184,7 @@ void ValueTags::resolve()
         bool reachedElsewhere = decl->exported || decl->outerClass || decl->implements.size > 0;
         bool read = false;
 
-        if (decl->isLocalTag)
+        if (decl->tagStatement.isLocal)
         {
             byLocal[decl->name] = decl;
             read = localsRead.contains(decl->name);
@@ -208,12 +208,22 @@ void ValueTags::resolve()
         // Code above a top-level declaration can run before it, when the tag is still nil. A default compiled into itself
         // wouldn't end, and tags whose defaults use each other would grow with every level.
         AstStatClass* decl = *found;
-        bool above = !decl->isLocalTag && call.call->location.begin < decl->location.begin;
+        bool above = !decl->tagStatement.isLocal && call.call->location.begin < decl->location.begin;
         bool expands = call.inDefault && defaultOf(decl);
 
-        if (!above && !expands)
+        // the constructor checks who may call it
+        bool checksCaller = decl->hasPrivateTagConstructor();
+        bool wraps = decl->tagWrap() != nullptr;
+
+        if (!above && !expands && !checksCaller && !wraps)
+        {
             direct.insert(call.call);
-        else if (defaultOf(decl))
+            continue;
+        }
+
+        if (!above && !expands && !checksCaller)
+            wrapped[call.call] = decl;
+        if (defaultOf(decl))
             storesDefault.insert(decl);
     }
 }
@@ -363,7 +373,7 @@ struct ShadowingTypeNames
     void enter(AstStatClass* node, WalkContext& context)
     {
         // Luwu Tags (rfcs/tags.md): a tag declared in a function or block can share its name with a top-level class
-        if (node->isLocalTag)
+        if (node->tagStatement.isLocal)
             typeNames.insert(node->name->name);
         addGenerics(node->generics);
     }

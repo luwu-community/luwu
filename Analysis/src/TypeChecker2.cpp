@@ -3697,11 +3697,13 @@ void TypeChecker2::visit(AstStatClass* stat)
                 }
 
                 // Luwu Tags (rfcs/tags.md): what `__wrap` returns becomes the tag's field, so it has to fit the field's type
-                const AstClassProperty* field = stat->tagKind == AstTagKind::Class && method->functionName == "__wrap" ? stat->tagField() : nullptr;
-                if (ret && field && field->ty)
+                const AstStatClass* tag = stat->tagStatement.bodyOf;
+                const AstClassProperty* field = stat->tagKind == AstTagKind::Class ? stat->tagField() : nullptr;
+                AstType* fieldType = tag && tag->primaryConstructor ? tag->primaryConstructor->args.data[0]->annotation : field ? field->ty : nullptr;
+                if (ret && fieldType && method->functionName == "__wrap")
                 {
                     const AstExprFunction* fn = method->function;
-                    testIsSubtype(follow(*ret), lookupAnnotation(field->ty), fn->returnAnnotation ? fn->returnAnnotation->location : location);
+                    testIsSubtype(follow(*ret), lookupAnnotation(fieldType), fn->returnAnnotation ? fn->returnAnnotation->location : location);
                 }
             }
         }
@@ -5210,7 +5212,9 @@ void TypeChecker2::checkPrivateConstructorAccess(TypeId classTy, const Location&
         return;
 
     const ExternType* cls = get<ExternType>(follow(classTy));
-    if (!cls || cls->root != builtinTypes->classType || !cls->relation)
+    // Luwu Tags (rfcs/tags.md): the constructor `Some` of `tag Some(value: T)` is itself a tag
+    bool isConstructor = cls && (cls->root == builtinTypes->classType || cls->root == builtinTypes->tagType);
+    if (!isConstructor || !cls->relation)
         return;
 
     const Obj* obj = get_if<Obj>(&*cls->relation);

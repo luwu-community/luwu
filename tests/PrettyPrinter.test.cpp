@@ -2320,6 +2320,18 @@ end
 }
 
 // Luwu Traits (rfcs/classes/traits.md): traits, `needs` and `implements` lists, and every member modifier print as written
+// Luwu Tags (rfcs/tags.md): the trait the parser makes from a `with` body prints as that body
+TEST_CASE("tag_bodies_print_as_written")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    for (const std::string code : {
+             "tag Meters(value: number) implements Length with\n    function get(self)\n        return self.value\n    end\nend\nlocal x = 1\n",
+             "tag Start, Finish with\n    function name(self)\n        return 1\n    end\nend\n",
+         })
+        CHECK_EQ(code, prettyPrint(code, {}, /* withTypes= */ true).code);
+}
+
 TEST_CASE("traits_and_member_modifiers_print_as_written")
 {
     ScopedFastFlag flags[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};

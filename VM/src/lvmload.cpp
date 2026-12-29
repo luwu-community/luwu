@@ -809,7 +809,10 @@ static int loadsafe(
                 lco->istrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
                 lco->traitspending = (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS) != 0;
                 // Luwu Enums (rfcs/nested-declarations.md): read by luaR_collecttraits
-                lco->isenum = (shapeFlags & LBC_CLASSSHAPE_ENUM) != 0;
+                if (shapeFlags & LBC_CLASSSHAPE_ENUM)
+                    lco->traitkind = LUAR_TRAIT_ENUM;
+                else if (shapeFlags & LBC_CLASSSHAPE_TAGBODY)
+                    lco->traitkind = LUAR_TRAIT_TAGBODY;
                 lco->isvariant = (shapeFlags & LBC_CLASSSHAPE_VARIANT) != 0;
 
                 // A reserved `__init` goes before the members only the class value can read (Placement::isValueOnly),
@@ -943,10 +946,13 @@ static int loadsafe(
                 // block, the constant is what LOP_DECLARETAG makes new tags like.
                 uint32_t nameid = readVarInt(data, size, offset);
                 uint32_t fieldid = readVarInt(data, size, offset);
+                uint32_t flags = readVarInt(data, size, offset);
                 LUAU_ASSERT(nameid >= 1 && nameid <= strings.count && fieldid <= strings.count);
 
                 TString* field = fieldid ? strings.data[fieldid - 1] : NULL;
                 int id = luaY_register(L, strings.data[nameid - 1], field, NULL, /* pinned= */ false);
+                L->global->tags[id].privatefield = (flags & LBC_TAG_PRIVATEFIELD) != 0;
+                L->global->tags[id].privateconstructor = (flags & LBC_TAG_PRIVATECONSTRUCTOR) != 0;
                 luaY_settag(L, &p->k[j], id, NULL);
                 break;
             }

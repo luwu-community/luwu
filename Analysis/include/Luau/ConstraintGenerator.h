@@ -130,6 +130,15 @@ struct ClassDeclRecord
     size_t outerTypeParamCount = 0;
     size_t outerTypePackParamCount = 0;
 
+    // Luwu Tags (rfcs/tags.md): for the `with` body of one tag, that tag's type. Null for every other declaration.
+    TypeId bodyOfTag = nullptr;
+
+    // the type of `self` in the declaration's functions
+    TypeId selfType() const
+    {
+        return bodyOfTag ? bodyOfTag : ty;
+    }
+
     // the generics the class declares, without its outer classes'
     std::vector<GenericTypeDefinition> ownTypeParams() const;
     std::vector<GenericTypePackDefinition> ownTypePackParams() const;
@@ -622,6 +631,11 @@ private:
     ControlFlow visit(const ScopePtr& scope, AstStatDeclareGlobal* declareGlobal);
     ControlFlow visit(const ScopePtr& scope, AstStatDeclareClass* declaredClass);
     void visitClass(const ScopePtr& scope, AstStatClass* statClass, bool declared);
+    // Luwu Tags (rfcs/tags.md): `self` and `Self` in the `with` body of one tag are that tag
+    void bindTagBodySelf(const ScopePtr& bodyScope, const AstStatClass* statClass, ClassDeclRecord* record);
+    // Luwu Tags (rfcs/tags.md): types a call on a tag class or on a tag with a `with` body. It runs `__wrap` with the same
+    // arguments and returns a tag. TypeChecker2 checks that what `__wrap` returns fits the tag's field.
+    void bindTagWrapConstructor(const AstStatClass* statClass, const ClassDeclRecord* record, const AstClassMethod& method, TypeId signature);
     ControlFlow visit(const ScopePtr& scope, AstStatDeclareExternType* declaredExternType);
     ControlFlow visit(const ScopePtr& scope, AstStatDeclareFunction* global);
     ControlFlow visit(const ScopePtr& scope, AstStatClass* statClass);

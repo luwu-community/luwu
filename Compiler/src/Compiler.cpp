@@ -267,20 +267,6 @@ static uint32_t classScopedValueSlot(AstStatClass* decl, const AstClassProperty*
     return 0;
 }
 
-// Luwu Tags (rfcs/tags.md): the `__wrap` of a tag class, which a call on the class runs to get the value the tag holds;
-// nullptr when it has none
-static AstExprFunction* tagWrapFunction(AstStatClass* decl)
-{
-    if (decl->tagKind != AstTagKind::Class)
-        return nullptr;
-
-    for (const AstClassMember& member : decl->members)
-        if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && method->functionName == "__wrap")
-            return method->function;
-
-    return nullptr;
-}
-
 // Luwu Nested Declarations (rfcs/nested-declarations.md): the class `decl` is nested in that an `implements` or `needs`
 // entry names by its path (`implements Outer.Inner`), or nullptr. The entry reads that class's binding
 // (DeclarationBindings) because the outer class only gets `Inner` as a member after `Inner` is built.
@@ -403,7 +389,13 @@ struct Compiler
         if (decl->tagKind == AstTagKind::OneValue)
             field = sref(decl->primaryConstructor->args.data[0]->name);
 
-        int32_t cid = bytecode.addConstantTag(sref(AstName(decl->declaredName())), field, declaration);
+        uint32_t flags = 0;
+        if (decl->hasPrivateTagField())
+            flags |= LBC_TAG_PRIVATEFIELD;
+        if (decl->hasPrivateTagConstructor())
+            flags |= LBC_TAG_PRIVATECONSTRUCTOR;
+
+        int32_t cid = bytecode.addConstantTag(sref(AstName(decl->declaredName())), field, flags, declaration);
         checkConstant(cid, decl->name->location);
         return cid;
     }
@@ -2189,12 +2181,22 @@ struct Compiler
         return nullptr;
     }
 
+    // Luwu Tags (rfcs/tags.md): whether `cls` is the `with` body of a tag with a private field or constructor
+    static bool readsPrivateTag(const AstStatClass* cls)
+    {
+        const AstStatClass* tag = cls->tagStatement.bodyOf;
+        return tag && (tag->hasPrivateTagField() || tag->hasPrivateTagConstructor());
+    }
+
     // Luwu Classes (rfcs/classes): whether code in `cls` may use something that code outside it can't: a private member, or
     // the private constructor of a class nested in it
     bool grantsPrivateAccess(AstStatClass* cls)
     {
         if (!cls->isTrait)
             return classesWithPrivateMembers.contains(cls);
+
+        if (readsPrivateTag(cls))
+            return true;
 
         for (const AstClassMember& member : cls->members)
         {
@@ -2637,6 +2639,11 @@ struct Compiler
 
         void checkNamedAccess(AstExpr* object, AstName name, bool isWrite)
         {
+            // Luwu Tags (rfcs/tags.md): reading a tag's private field always checks the running function
+            const AstStatClass* bodyOf = accessClass->tagStatement.bodyOf;
+            if (bodyOf && bodyOf->hasPrivateTagField() && bodyOf->primaryConstructor->args.data[0]->name == name)
+                keeps = false;
+
             if (!self->classMemberIsPrivate(accessClass, name))
                 return;
 
@@ -2747,6 +2754,11 @@ struct Compiler
 
     bool classInlinedBodyKeepsPrivateAccess(AstStatClass* cls, AstStatClass* accessClass, AstExprFunction* method)
     {
+        // Luwu Tags (rfcs/tags.md): any variable holding the tag can call its private constructor
+        const AstStatClass* bodyOf = accessClass->tagStatement.bodyOf;
+        if (bodyOf && bodyOf->hasPrivateTagConstructor())
+            return false;
+
         InlineAccessKey key{method, accessClass};
 
         if (bool* cached = classInlineKeepsPrivateAccess.find(key))
@@ -3369,7 +3381,7 @@ struct Compiler
     bool isDeclaredAt(const AstStatClass* decl, const Location& use)
     {
         // code only sees the local after the declaration
-        if (decl->isLocalTag)
+        if (decl->tagStatement.isLocal)
             return true;
 
         // a nested declaration is set on the outer class before the outer statement ends
@@ -4561,7 +4573,7 @@ struct Compiler
             return false;
 
         // Luwu Tags (rfcs/tags.md): `Color(r, g, b)` on a tag class with `__wrap`
-        if (tagWrapFunction(*decl))
+        if ((*decl)->tagWrap())
         {
             compileNewTagWrap(expr, *decl, target);
             return true;
@@ -4704,6 +4716,44 @@ struct Compiler
             bytecode.emitABC(LOP_LOADNIL, uint8_t(target + i), 0, 0);
     }
 
+    // Luwu Tags (rfcs/tags.md): `Color(r, g, b)` on a tag whose `with` body has a `__wrap`, inlined here at -O2. Returns
+    // false when it can't be inlined, and the call then runs `__wrap` through the tag's constructor.
+    bool tryCompileTagWrapCall(AstExprCall* expr, AstStatClass* decl, uint8_t target, uint8_t targetCount)
+    {
+        AstExprFunction* wrap = decl->tagWrap();
+        AstStatClass* body = decl->tagStatement.body;
+        Function* wrapInfo = functions.find(wrap);
+        // the nested classes of the body may be private to it
+        bool mayInline = options.optimizationLevel >= 2 && targetCount > 0 && wrapInfo && wrapInfo->canInline && body->nestedDeclarations.size == 0;
+        if (!mayInline || !classFunctionInlinesHere(expr, body, wrap, "__wrap", {body}))
+            return false;
+
+        RegScope rs(this);
+        uint8_t payload = allocReg(expr, 1u);
+        bool inlined = tryCompileInlinedCall(
+            expr,
+            wrap,
+            payload,
+            1,
+            /* multRet= */ false,
+            FInt::LuauCompileInlineThreshold,
+            FInt::LuauCompileInlineThresholdMaxBoost,
+            FInt::LuauCompileInlineDepth
+        );
+        if (!inlined)
+            return false;
+
+        if (AstExpr* fielddefault = ValueTags::defaultOf(decl))
+            compileDefaultIfNil(fielddefault, payload);
+
+        uint8_t constructor = compileExprAuto(unwrapGroups(expr->func), rs);
+        setDebugLine(expr);
+        bytecode.emitABC(LOP_MAKETAG, target, constructor, payload);
+        for (unsigned i = 1; i < targetCount; ++i)
+            bytecode.emitABC(LOP_LOADNIL, uint8_t(target + i), 0, 0);
+        return true;
+    }
+
     // Luwu Tags (rfcs/tags.md): `Color(r, g, b)` on a tag class with `__wrap`. `__wrap(r, g, b)` gives one value, and
     // NEWOBJECT's FIELDS form makes the tag holding it, the way `Wins(40)` makes one from its argument. At -O2 the body
     // of `__wrap` is inlined here, so a tag costs what the body does. Otherwise the call reads `__wrap` off the class.
@@ -4720,7 +4770,7 @@ struct Compiler
         uint8_t base = allocReg(expr, unsigned(2 + argCount));
 
         AstExpr* callee = unwrapGroups(expr->func);
-        AstExprFunction* wrap = tagWrapFunction(decl);
+        AstExprFunction* wrap = decl->tagWrap();
         Function* wrapInfo = functions.find(wrap);
 
         bool inlined = options.optimizationLevel >= 2 && wrapInfo && wrapInfo->canInline && classFunctionInlinesHere(expr, decl, wrap, "__wrap") &&
@@ -4972,7 +5022,7 @@ struct Compiler
         bool hasInit = decl->primaryConstructor || findClassInit(decl);
         bool expanded = decl->primaryConstructor && tryCompileNewObjectFieldParameters(construction, decl, object);
 
-        if (tagWrapFunction(decl))
+        if (decl->tagWrap())
         {
             compileNewTagWrap(construction, decl, object);
         }
@@ -5206,6 +5256,9 @@ struct Compiler
                 bytecode.emitABC(LOP_LOADNIL, uint8_t(target + i), 0, 0);
             return;
         }
+
+        if (AstStatClass* const* wrapped = valueTags.wrapped.find(expr); wrapped && !multRet && tryCompileTagWrapCall(expr, *wrapped, target, targetCount))
+            return;
 
         if (valueTags.direct.contains(expr))
         {
@@ -6723,6 +6776,7 @@ struct Compiler
         // Luwu Enums (rfcs/nested-declarations.md): the parser put a variant's trait first in its list
         shape.isEnum = decl->isEnum;
         shape.isVariant = decl->variantOf != nullptr;
+        shape.isTagBody = decl->tagStatement.isBody;
 
         // non-null when this class's field defaults are all compile-time constants (see below)
         const std::vector<AstExpr*>* podConstDefaults = classPodConstDefaults.find(decl);
@@ -6954,6 +7008,13 @@ struct Compiler
         for (size_t i = 0; nestedClasses && i < nestedClasses->size(); ++i)
         {
             const NestedClassMember& nested = (*nestedClasses)[i];
+            // Luwu Tags (rfcs/tags.md): no member holds the trait of a `with` body
+            if (nested.decl->tagStatement.isBody)
+            {
+                nestedClassNames.push_back(-1);
+                continue;
+            }
+
             int32_t nameCid = bytecode.addConstantString(sref(AstName(nested.decl->memberName())));
             checkConstant(nameCid, nested.decl->name->location);
             nestedClassNames.push_back(nameCid);
@@ -7210,6 +7271,8 @@ struct Compiler
 
                 compileClassDeclaration(nested);
                 compileTraitCopyResolution(nested);
+                if (nested->tagStatement.isBody)
+                    continue;
 
                 int reg = getLocalReg(nested->name);
                 LUAU_ASSERT(reg >= 0);
@@ -11726,7 +11789,7 @@ struct Compiler
             // Luwu Declare Statements (rfcs/declare-statements.md): a declaration only tells the type checker what
             // exists at runtime.
         }
-        else if (FFlag::LuwuClasses && node->is<AstStatClass>() && node->as<AstStatClass>()->isLocalTag)
+        else if (FFlag::LuwuClasses && node->is<AstStatClass>() && node->as<AstStatClass>()->tagStatement.isLocal)
         {
             // Luwu Tags (rfcs/tags.md): in a function or block, the tag is a local, and each run of the statement declares
             // a new one, as each run of a function statement makes a new function
@@ -12746,7 +12809,7 @@ struct Compiler
             };
 
             // Luwu Tags (rfcs/tags.md): `__wrap` has no `self`, so all of its parameters are the constructor's
-            AstExprFunction* wrap = tagWrapFunction(node);
+            AstExprFunction* wrap = node->tagWrap();
 
             if (node->primaryConstructor)
                 addParams(node->primaryConstructor->args, 0);
@@ -13649,7 +13712,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
             root,
             [&](AstStatClass* node)
             {
-                declaresLocalTag = declaresLocalTag || node->isLocalTag;
+                declaresLocalTag = declaresLocalTag || node->tagStatement.isLocal;
                 classMemberSynthesis.add(node);
             }
         );

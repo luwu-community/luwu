@@ -81,6 +81,13 @@ static bool isTraitRecord(const ClassDeclRecord* record)
     return type && type->traitInfo;
 }
 
+// Luwu Tags (rfcs/tags.md): the code that may use a class's private members. For a tag that includes the `with` body.
+static Location declarationLocation(const AstStatClass& decl)
+{
+    const AstStatClass* body = decl.tagStatement.body;
+    return body ? Location(decl.location, body->location) : decl.location;
+}
+
 // Luwu Traits (rfcs/classes/traits.md): adds `decl` to `traits` when it's a trait. Luwu Nested Declarations
 // (rfcs/nested-declarations.md): so are the traits declared in its body, which the block prototypes with it.
 static void collectTraits(AstStatClass* decl, std::vector<AstStatClass*>& traits)
@@ -1604,7 +1611,8 @@ void ConstraintGenerator::prototypeNestedClasses(
         if (ScopePtr* innerScope = astClassDefiningScopes.find(inner); innerScope && defnScope != scope)
             defnScope->children.emplace_back(innerScope->get());
 
-        std::optional<TypeId> classValue = nestedClassValue(scope, inner, declared);
+        // Luwu Tags (rfcs/tags.md): a tag's `with` body isn't a member of the class
+        std::optional<TypeId> classValue = inner->tagStatement.isBody ? std::nullopt : nestedClassValue(scope, inner, declared);
         if (!classValue)
             continue;
 
@@ -2078,11 +2086,11 @@ void ConstraintGenerator::prototypeClass(
     if (!declared)
     {
         // Luwu Tags (rfcs/tags.md): a tag declared in a function or block binds a local, and a class its global name
-        Symbol name = classDecl->isLocalTag ? Symbol{classDecl->name} : Symbol{classDecl->name->name};
+        Symbol name = classDecl->tagStatement.isLocal ? Symbol{classDecl->name} : Symbol{classDecl->name->name};
         theTy = arena->addType(BlockedType{});
         scope->bindings[name] = Binding{theTy, classDecl->name->location};
         scope->lvalueTypes[dfg->getDef(classDecl->name)] = theTy;
-        if (!classDecl->isLocalTag)
+        if (!classDecl->tagStatement.isLocal)
             classGlobalNames.insert(classDecl->name->name);
     }
 
@@ -2386,7 +2394,7 @@ void ConstraintGenerator::prototypeClass(
             Tags{},
             std::move(classFieldUserData),
             module->name,
-            classDecl->location
+            declarationLocation(*classDecl)
         }
     );
 
@@ -2535,7 +2543,7 @@ void ConstraintGenerator::prototypeClass(
     getMutable<ExternType>(externTy)->path = path;
     getMutable<ExternType>(classInstanceTy)->path = path;
     getMutable<ExternType>(classInstanceTy)->isVariant = classDecl->variantOf && !classDecl->isTrait;
-    getMutable<ExternType>(classInstanceTy)->isNewEachRun = classDecl->isLocalTag;
+    getMutable<ExternType>(classInstanceTy)->isNewEachRun = classDecl->tagStatement.isLocal;
 
     // Setup a bidirectional relationship between classes and objects
     getMutable<ExternType>(externTy)->relation.emplace(Obj{classInstanceTy});
@@ -4966,7 +4974,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatClass* stat
 
     // Luwu Tags (rfcs/tags.md): a tag declared in a function or block isn't prototyped with the module's classes, so
     // its type is made where it's declared. Its name only has to be new among the types declared beside it.
-    if (statClass->isLocalTag)
+    if (statClass->tagStatement.isLocal)
     {
         DenseHashMap<Name, Location> typeNameLocations{Name{}};
         prototypeClass(scope, statClass, typeNameLocations, /* declared= */ false, {}, {});
@@ -5046,6 +5054,55 @@ std::optional<ConstraintGenerator::InferredClassParameter> ConstraintGenerator::
     return InferredClassParameter{*ty, allHaveDefaults, /* declaresField */ false};
 }
 
+void ConstraintGenerator::bindTagBodySelf(const ScopePtr& bodyScope, const AstStatClass* statClass, ClassDeclRecord* record)
+{
+    if (!statClass->tagStatement.selfType)
+        return;
+
+    record->bodyOfTag = resolveType(bodyScope, statClass->tagStatement.selfType, /* inTypeArguments */ false);
+    bodyScope->privateTypeBindings["Self"] = TypeFun{record->bodyOfTag};
+}
+
+void ConstraintGenerator::bindTagWrapConstructor(
+    const AstStatClass* statClass,
+    const ClassDeclRecord* record,
+    const AstClassMethod& method,
+    TypeId signature
+)
+{
+    const AstStatClass* tag = statClass->tagStatement.bodyOf ? statClass->tagStatement.bodyOf : statClass;
+    const FunctionType* wrap = method.functionName == "__wrap" ? get<FunctionType>(follow(signature)) : nullptr;
+    const std::unique_ptr<ClassDeclRecord>* tagRecord = classDeclRecords.find(tag->name);
+    if (!wrap || !tagRecord || tag->tagKind == AstTagKind::None)
+        return;
+
+    TypeId ctorTy = (*tagRecord)->ctorTy;
+    if (!ctorTy || !is<BlockedType>(follow(ctorTy)))
+        return;
+
+    std::vector<TypeId> generics = wrap->generics;
+    std::vector<TypePackId> genericPacks = wrap->genericPacks;
+    // `Box(5)` infers the parameters of `tag Box<T>`. The body repeats the same parameters.
+    if (tag != statClass)
+    {
+        for (const GenericTypeDefinition& param : record->typeParams)
+            generics.push_back(param.ty);
+        for (const GenericTypePackDefinition& param : record->typePackParams)
+            genericPacks.push_back(param.tp);
+    }
+
+    TypeId ctor = constructorFromSignature(
+        *arena,
+        builtinTypes,
+        *wrap,
+        /* replacesObject */ false,
+        arena->addTypePack({record->selfType()}),
+        std::move(generics),
+        std::move(genericPacks)
+    );
+    emplaceType<BoundType>(asMutable(follow(ctorTy)), ctor);
+}
+
 void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statClass, bool declared)
 {
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the member types, classes and traits declared in the body
@@ -5078,6 +5135,8 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
             bodyScope, statClass->generics, statClass->genericPacks, classDeclRecord->ownTypeParams(), classDeclRecord->ownTypePackParams()
         );
     }
+
+    bindTagBodySelf(bodyScope, statClass, classDeclRecord);
 
     // Luwu Traits (rfcs/classes/traits.md): before anything uses the class's members. This is the second pass, so a trait
     // from a required module is resolvable now, which it isn't while prototyping.
@@ -5393,23 +5452,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                         emplaceType<BoundType>(asMutable(follow(classDeclRecord->ctorTy)), ctor);
                     }
 
-                    // Luwu Tags (rfcs/tags.md): calling a tag class calls `__wrap` with the same arguments and returns a tag
-                    // of the class. TypeChecker2 checks that what `__wrap` returns fits the tag's field.
-                    bool isTagWrap = statClass->tagKind == AstTagKind::Class && method.functionName == "__wrap";
-                    const FunctionType* wrapSig = isTagWrap ? get<FunctionType>(follow(sig.signature)) : nullptr;
-                    if (wrapSig && classDeclRecord->ctorTy && is<BlockedType>(follow(classDeclRecord->ctorTy)))
-                    {
-                        TypeId ctor = constructorFromSignature(
-                            *arena,
-                            builtinTypes,
-                            *wrapSig,
-                            /* replacesObject */ false,
-                            arena->addTypePack({classDeclRecord->ty}),
-                            wrapSig->generics,
-                            wrapSig->genericPacks
-                        );
-                        emplaceType<BoundType>(asMutable(follow(classDeclRecord->ctorTy)), ctor);
-                    }
+                    bindTagWrapConstructor(statClass, classDeclRecord, method, sig.signature);
 
                     // Luwu Traits (rfcs/classes/traits.md): a trait's expected `__init` is how `class<Trait>` is called: with its arguments after
                     // `self`, returning the trait
@@ -7464,7 +7507,7 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
                 // A declaration can annotate `self` to limit a method to some instantiations of a generic class. In a
                 // class body it's a parse error.
                 AstType* annotation = hasExplicitSelf && enclosingClass->declared ? fn->args.data[0]->annotation : nullptr;
-                selfType = annotation ? resolveType(signatureScope, annotation, /* inTypeArguments */ false) : enclosingClass->ty;
+                selfType = annotation ? resolveType(signatureScope, annotation, /* inTypeArguments */ false) : enclosingClass->selfType();
             }
             else
                 selfType = freshType(signatureScope, Polarity::Negative);

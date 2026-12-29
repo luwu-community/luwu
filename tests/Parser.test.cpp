@@ -12149,7 +12149,7 @@ TEST_CASE_FIXTURE(Fixture, "tag_declarations_parse")
     AstStatClass* dogs = block->body.data[3]->as<AstStatClass>();
     REQUIRE(dogs);
     CHECK_EQ(std::string(dogs->name->name.value), "Dogs");
-    CHECK(dogs->continuesTagList);
+    CHECK(dogs->tagStatement.continuesList);
 
     AstStatClass* shared = block->body.data[4]->as<AstStatClass>();
     REQUIRE(shared);
@@ -12429,7 +12429,7 @@ TEST_CASE_FIXTURE(Fixture, "tag_shorthand_parses")
         AstStatClass* tag = block->body.data[i]->as<AstStatClass>();
         REQUIRE(tag);
         CHECK(tag->tagKind == AstTagKind::OneValue);
-        CHECK(!tag->isLocalTag);
+        CHECK(!tag->tagStatement.isLocal);
         CHECK(tag->hasEnd);
         REQUIRE(tag->primaryConstructor);
         CHECK(tag->primaryConstructor->argsQualifiers.data[0].isConst);
@@ -12449,7 +12449,7 @@ TEST_CASE_FIXTURE(Fixture, "tag_shorthand_parses")
     REQUIRE(function);
     AstStatClass* step = function->func->body->body.data[0]->as<AstStatClass>();
     REQUIRE(step);
-    CHECK(step->isLocalTag);
+    CHECK(step->tagStatement.isLocal);
 
     // code after it is the enclosing body's, however it's laid out
     for (const char* source : {
@@ -12521,6 +12521,71 @@ TEST_CASE_FIXTURE(Fixture, "tag_shorthand_with_a_body_recovers")
         "have one",
         2
     );
+}
+
+// Luwu Tags (rfcs/tags.md): a `with` body is a trait declared before the tags that share it
+TEST_CASE_FIXTURE(Fixture, "tag_bodies_parse_as_a_trait")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    AstStatBlock* block = parse("tag A, B implements C<number> with\n    function f(self) end\nend\nlocal with = 1\n");
+    REQUIRE_EQ(block->body.size, 4);
+
+    AstStatClass* body = block->body.data[0]->as<AstStatClass>();
+    AstStatClass* first = block->body.data[1]->as<AstStatClass>();
+    AstStatClass* second = block->body.data[2]->as<AstStatClass>();
+    REQUIRE(body);
+    REQUIRE(first);
+    REQUIRE(second);
+
+    CHECK(body->isTrait);
+    CHECK(body->tagStatement.isBody);
+    CHECK_EQ(body->needs.size, 1);
+    CHECK_EQ(second->tagStatement.body, body);
+    for (AstStatClass* tag : {first, second})
+    {
+        REQUIRE_EQ(tag->implements.size, 2);
+        CHECK(tag->implements.data[1].isTagBody);
+    }
+
+    AstStatClass* single = parse("tag A with\n    function f(self) end\nend\n")->body.data[0]->as<AstStatClass>();
+    REQUIRE(single);
+    REQUIRE(single->tagStatement.bodyOf);
+    CHECK_EQ(std::string(single->tagStatement.bodyOf->name->name.value), "A");
+}
+
+// Luwu Tags (rfcs/tags.md): the names a body can't declare, each reported once on the member
+TEST_CASE_FIXTURE(Fixture, "tag_body_errors")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+
+    auto errorLine = [&](const std::string& source)
+    {
+        ParseResult result = tryParse(source);
+        CHECK_MESSAGE(result.errors.size() == 1, source);
+        return result.errors.empty() ? -1 : int(result.errors[0].getLocation().begin.line);
+    };
+
+    for (const char* name : {"__init", "__create", "__eq"})
+        CHECK_EQ(errorLine("tag A(x: number) with\n    function " + std::string(name) + "(self) end\nend\n"), 1);
+
+    // no value to wrap
+    CHECK_EQ(errorLine("tag A with\n    function __wrap() end\nend\n"), 1);
+    // the tag's one field is in its header
+    CHECK_EQ(errorLine("tag A with\n    y: number\nend\n"), 1);
+    CHECK_EQ(errorLine("tag A(x: number) with\n    function x(self) end\nend\n"), 1);
+    CHECK_EQ(errorLine("local function f()\n    tag A with\n        function a(self) end\n    end\n    return A\nend\n"), 1);
+}
+
+// Luwu Tags (rfcs/tags.md): typing a body keeps the code below it apart from the tag
+TEST_CASE_FIXTURE(Fixture, "tag_bodies_typewriting")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuTags, true}};
+    const std::string after = "\nlocal with: number = 1\nreturn with\n";
+    const std::string get = "    function get(self): number\n        return self.value\n    end\nend\n";
+
+    checkTypewriting(*this, "", "tag Meters(value: number) with\n" + get, after);
+    checkTypewriting(*this, "tag Before\n", "tag Start, Finish with\n    static function zero(): number\n        return 0\n    end\nend\n", after);
 }
 
 // Luwu Tags (rfcs/tags.md): a default is any expression. A tag declared in a function can be read in its default.
@@ -12601,7 +12666,7 @@ TEST_CASE_FIXTURE(Fixture, "tags_nest_in_class_bodies")
     CHECK(status->nestedDeclarations.data[0].classDecl->tagKind == AstTagKind::Class);
     CHECK(status->nestedDeclarations.data[1].classDecl->tagKind == AstTagKind::Bodyless);
     CHECK_EQ(std::string(status->nestedDeclarations.data[3].classDecl->declaredName()), "Cancelled");
-    CHECK(status->nestedDeclarations.data[3].classDecl->continuesTagList);
+    CHECK(status->nestedDeclarations.data[3].classDecl->tagStatement.continuesList);
 }
 
 TEST_CASE_FIXTURE(Fixture, "an_access_specifier_on_the_next_line_starts_a_member")

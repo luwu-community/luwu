@@ -1259,6 +1259,31 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_member_placements")
     CHECK(inTrait.entryMap.count("expect"));
 }
 
+// Luwu Tags (rfcs/tags.md): a `with` body is a trait whose name only the parser knows
+TEST_CASE_FIXTURE(ACFixture, "autocomplete_in_and_around_tag_bodies")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuTags, true},
+    };
+
+    check("tag Meters(value: number) with\n    function double(self): number\n        return self.@1\n    end\nend\nlocal m: @2 = @3\n");
+
+    AutocompleteEntryMap members = autocomplete('1').entryMap;
+    CHECK(members.count("value"));
+
+    AutocompleteEntryMap types = autocomplete('2').entryMap;
+    CHECK(types.count("Meters"));
+    CHECK(!types.count("Meters with"));
+
+    AutocompleteEntryMap values = autocomplete('3').entryMap;
+    CHECK(values.count("Meters"));
+    CHECK(!values.count("Meters with"));
+}
+
 // Luwu Tags (rfcs/tags.md): a tag can be declared in a body like a class
 TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_nested_tags")
 {

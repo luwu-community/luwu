@@ -29,7 +29,8 @@ struct LuwuTagInfo
     struct LuaTable* traits;
     int nextfree;             // once freed, the next freed id, or -1
     bool pinned;              // declared by the embedder or a builtin library, so the GC never frees it
-    bool privatefield;        // only the tag class's code may read `field`
+    bool privatefield;        // only the code of the tag class or the `with` body may read `field`
+    bool privateconstructor;  // only the code of the `with` body may call the constructor
     bool hookspending;        // the traits' `__implemented` hooks haven't run for this tag yet
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the class or trait a tag is declared in. NULL at the top
     // level, and for a tag class, whose LuauClass::outerclass says it.

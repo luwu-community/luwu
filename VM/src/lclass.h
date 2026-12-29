@@ -192,7 +192,7 @@ LUAI_FUNC bool luaR_isopaque(lua_State* L, const TValue* value);
 // Luwu Enums (rfcs/nested-declarations.md): what messages call a class value: "class", "trait" or "enum"
 inline const char* luaR_kindname(const LuauClass* cls)
 {
-    return cls->isenum ? "enum" : cls->istrait ? "trait" : "class";
+    return cls->traitkind == LUAR_TRAIT_ENUM ? "enum" : cls->istrait ? "trait" : "class";
 }
 
 // Luwu Tags (rfcs/tags.md): what calling `classdef` makes, for error messages: "tag" for a tag class and "object" for any
@@ -331,6 +331,11 @@ LUAI_FUNC int luaR_tagmember(const LuaTable* traits, TString* name, bool classva
  * Luwu Tags (rfcs/tags.md): sets `val` to the member `name` that the tag or constructor `sym` gets from its traits. Returns
  * false when it has none, and raises for a private one `accessor` can't read.
  */
+// Luwu Tags (rfcs/tags.md): whether `cl` may use the private field and constructor of the tag that implements `traits`. Only
+// native code and the tag's `with` body may.
+LUAI_FUNC bool luaR_ownstag(const LuaTable* traits, const Closure* cl);
+// Luwu Tags (rfcs/tags.md): the `__wrap` of the `with` body in `traits`, or NULL
+LUAI_FUNC const TValue* luaR_tagwrap(lua_State* L, const LuaTable* traits);
 LUAI_FUNC bool luaR_readtagmember(lua_State* L, const TValue* sym, TString* name, const Closure* accessor, StkId val);
 
 // Luwu Tags (rfcs/tags.md): the metamethod `name` of the tag `sym`, from its tag class or its traits, or nil

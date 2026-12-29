@@ -1120,7 +1120,7 @@ static std::optional<TraitListCursor> findTraitListCursor(const std::vector<AstN
         Position previousEnd = keyword->end;
         for (const AstClassTraitRef& ref : *refs)
         {
-            if (ref.isVariantOf)
+            if (ref.isVariantOf || ref.isTagBody)
                 continue;
 
             // the cursor follows the keyword or a comma where no name is typed yet
@@ -2789,7 +2789,7 @@ static std::optional<AutocompleteEntry> makeAnonymousAutofilled(
     return std::make_optional(std::move(entry));
 }
 
-AutocompleteResult autocomplete_(
+static AutocompleteResult autocompleteWithInternalNames(
     const ModulePtr& module,
     NotNull<BuiltinTypes> builtinTypes,
     TypeArena* typeArena,
@@ -3258,6 +3258,11 @@ AutocompleteResult autocomplete_(
         else if (FFlag::LuwuTraits && onHeaderLine && !classStat->isTrait && !classStat->implementsLocation)
             ret["implements"] = {AutocompleteEntryKind::Keyword};
 
+        // Luwu Tags (rfcs/tags.md): a tag's functions go in its `with` body
+        bool mayGetBody = classStat->tagKind == AstTagKind::Bodyless || classStat->tagKind == AstTagKind::OneValue;
+        if (onHeaderLine && mayGetBody && !classStat->tagStatement.body)
+            ret["with"] = {AutocompleteEntryKind::Keyword};
+
         if (FFlag::LuwuTraits && !onHeaderLine && !classStat->isTrait)
             autocompleteMissingTraitMembers(scopeAtPosition, classStat, ret);
 
@@ -3285,6 +3290,36 @@ AutocompleteResult autocomplete_(
         return {autocompleteStatement(*module, ancestry, scopeAtPosition, position), ancestry, AutocompleteContext::Statement};
 
     return {};
+}
+
+AutocompleteResult autocomplete_(
+    const ModulePtr& module,
+    NotNull<BuiltinTypes> builtinTypes,
+    TypeArena* typeArena,
+    std::vector<AstNode*>& ancestry,
+    Scope* globalScope, // [TODO] This is unused argument, do we really need this?
+    const ScopePtr& scopeAtPosition,
+    Position position,
+    FileResolver* fileResolver,
+    StringCompletionCallback callback,
+    const HotComment* hotComment
+)
+{
+    AutocompleteResult result = autocompleteWithInternalNames(
+        module, builtinTypes, typeArena, ancestry, globalScope, scopeAtPosition, position, fileResolver, std::move(callback), hotComment
+    );
+
+    // Luwu Tags (rfcs/tags.md): the parser names the trait of a `with` body `Meters with`. No code can write that name.
+    for (auto it = result.entryMap.begin(); it != result.entryMap.end();)
+    {
+        std::string_view name = it->first;
+        constexpr std::string_view kBody = " with";
+        bool isBody = it->second.kind != AutocompleteEntryKind::Keyword && it->second.kind != AutocompleteEntryKind::String && name.size() > kBody.size() &&
+                      name.substr(name.size() - kBody.size()) == kBody;
+        it = isBody ? result.entryMap.erase(it) : std::next(it);
+    }
+
+    return result;
 }
 
 } // namespace Luau

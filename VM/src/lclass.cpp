@@ -105,7 +105,7 @@ LuauClass* luaR_newclass(
     classdef->memberdefaults = NULL;
     classdef->istrait = false;
     classdef->tagid = -1;
-    classdef->isenum = false;
+    classdef->traitkind = LUAR_TRAIT_PLAIN;
     classdef->isvariant = false;
     classdef->expecttargets = NULL;
     classdef->fromtraits = NULL;
@@ -599,6 +599,15 @@ static bool luaR_ownstagtraits(const LuaTable* traits, const Closure* cl)
 
     const LuauClass* owner = cl->l.p->ownerclass;
     return owner && luaR_tagtraitentry(traits, owner);
+}
+
+bool luaR_ownstag(const LuaTable* traits, const Closure* cl)
+{
+    if (!cl || cl->isC)
+        return true;
+
+    const LuauClass* owner = cl->l.p->ownerclass;
+    return owner && owner->traitkind == LUAR_TRAIT_TAGBODY && traits && luaR_tagtraitentry(traits, owner);
 }
 
 // Luwu Tags (rfcs/tags.md): whether a tag's member `name` is private to its traits and the running code isn't theirs
@@ -2216,7 +2225,7 @@ static bool luaR_implementsentryname(lua_State* L, uint32_t i, char* buf, size_t
 // `needs` list, may be implemented or needed by it. Only an enum's variants may, through their first entry.
 static void luaR_checkenumentry(lua_State* L, const LuauClass* user, const LuauClass* entry, int index)
 {
-    bool allowed = !entry->isenum || (user->isvariant && index == 0);
+    bool allowed = entry->traitkind != LUAR_TRAIT_ENUM || (user->isvariant && index == 0);
     if (allowed)
         return;
 
@@ -4645,6 +4654,21 @@ int luaR_tagmember(const LuaTable* traits, TString* name, bool classvalue, LuauC
 
     int offset = classvalue ? luaR_tagmemberon(traits, name, /* isstatic= */ true, provider) : -1;
     return offset < 0 ? luaR_tagmemberon(traits, name, /* isstatic= */ false, provider) : offset;
+}
+
+const TValue* luaR_tagwrap(lua_State* L, const LuaTable* traits)
+{
+    LuauClass* trait;
+    for (int i = 1; (trait = luaR_tagtraitat(traits, i)) != NULL; i++)
+    {
+        if (trait->traitkind != LUAR_TRAIT_TAGBODY || !trait->haswrap)
+            continue;
+
+        uint32_t off = luaR_traitmemberoffset(trait, luaS_newliteral(L, "__wrap"), /* classvalue= */ false, PlacementWord::Tags);
+        return luaR_traitownfunction(trait, off);
+    }
+
+    return NULL;
 }
 
 bool luaR_readtagmember(lua_State* L, const TValue* sym, TString* name, const Closure* accessor, StkId val)

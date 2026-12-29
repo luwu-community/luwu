@@ -1284,7 +1284,7 @@ void AstStatClass::visit(AstVisitor* visitor)
             {
                 ref.trait->visit(visitor);
 
-                for (const AstTypeOrPack& param : ref.typeArguments)
+                for (const AstTypeOrPack& param : ref.isCopy ? AstArray<AstTypeOrPack>{nullptr, 0} : ref.typeArguments)
                 {
                     if (param.type)
                         param.type->visit(visitor);
@@ -1347,6 +1347,33 @@ const char* AstStatClass::memberName() const
     // only a nested class's name has a `.`, which no identifier can
     const char* dot = strrchr(name->name.value, '.');
     return dot ? dot + 1 : name->name.value;
+}
+
+AstExprFunction* AstStatClass::tagWrap() const
+{
+    const AstStatClass* definesFunctions = tagKind == AstTagKind::Class ? this : tagKind == AstTagKind::OneValue ? tagStatement.body : nullptr;
+    if (!definesFunctions)
+        return nullptr;
+
+    for (const AstClassMember& member : definesFunctions->members)
+    {
+        if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && method->functionName == "__wrap")
+            return method->function;
+    }
+
+    return nullptr;
+}
+
+// allow(similar-code): Compiler::classInstanceMemberIsPrivate looks a member of a class up by name, and the parser and Analysis need this
+bool AstStatClass::hasPrivateTagField() const
+{
+    return tagKind == AstTagKind::OneValue && primaryConstructor && primaryConstructor->argsQualifiers.size > 0 &&
+           primaryConstructor->argsQualifiers.data[0].visibility == AstClassMemberVisibility::Private;
+}
+
+bool AstStatClass::hasPrivateTagConstructor() const
+{
+    return tagKind == AstTagKind::OneValue && primaryConstructor && primaryConstructor->visibility == AstClassMemberVisibility::Private;
 }
 
 const AstClassProperty* AstStatClass::tagField() const

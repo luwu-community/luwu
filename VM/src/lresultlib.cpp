@@ -3295,7 +3295,7 @@ static void addblame(lua_State* L, LuauClass* error, uint32_t nestedflags)
         addnested(L, blame, kBlameNames[i]);
     }
     // only the variants above can implement it
-    blame->isenum = true;
+    blame->traitkind = LUAR_TRAIT_ENUM;
     addnested(L, error, "Blame");
 }
 
@@ -3336,7 +3336,7 @@ template<size_t N>
 static LuauClass* addenum(lua_State* L, LuwuBuiltinClass kind, const char* name, const luaR_NativeMember (&members)[N])
 {
     LuauClass* enumdef = luaR_newnativetrait(L, name, members, int(N));
-    enumdef->isenum = true;
+    enumdef->traitkind = LUAR_TRAIT_ENUM;
     L->global->builtinclasses[kind] = enumdef;
     lua_setglobal(L, name);
     return enumdef;

@@ -122,6 +122,7 @@ public:
 
 private:
     struct Name;
+    struct TagBodyHeader;
     struct Binding;
 
     Parser(const char* buffer, std::size_t bufferSize, AstNameTable& names, Allocator& allocator, const ParseOptions& options);
@@ -313,7 +314,8 @@ private:
         AstTagKind tagKind = AstTagKind::None,
         AstLocal* outerClassLocal = nullptr,
         const std::optional<Name>& memberName = std::nullopt,
-        bool isEnum = false
+        bool isEnum = false,
+        const TagBodyHeader* tagBody = nullptr
     );
 
     // Luwu Tags (rfcs/tags.md): parses what follows `tag` in `tag Name`, `tag A, B`, `tag Name(value: T)`, or
@@ -322,6 +324,29 @@ private:
     // Luwu Tags (rfcs/tags.md): gives every tag of `tag A, B implements C` the traits written after the last one
     void shareTagListTraits(const std::vector<AstStatClass*>& tags);
     AstExpr* copyTraitPath(AstExpr* path);
+    AstArray<AstClassTraitRef> copyTraitRefs(const AstArray<AstClassTraitRef>& written);
+    // Luwu Tags (rfcs/tags.md): the generic parameters of a tag as type arguments: `<T, U...>`
+    AstArray<AstTypeOrPack> genericsAsArguments(const AstStatClass& tag);
+    // Luwu Tags (rfcs/tags.md): whether the `with ... end` body of a tag starts here. No statement starts with `with` and one
+    // of the tokens a body can start with.
+    bool tagBodyFollows();
+    // Luwu Tags (rfcs/tags.md): parses `with ... end` after `tags` into the trait they share, and adds it to their traits.
+    // Returns nullptr when the body can't be used.
+    AstStatClass* parseTagBody(const std::vector<AstStatClass*>& tags, bool declared, AstLocal* outerClassLocal);
+    // Luwu Tags (rfcs/tags.md): reports a function that a `with` body can't define. Returns whether it did.
+    bool reportTagBodyFunction(const Name& name, const TagBodyHeader& tagBody);
+    // Luwu Tags (rfcs/tags.md): reports the fields a `with` body can't declare: one named like the tag's field, or one
+    // that every value would hold
+    void reportTagBodyFields(const AstStatClass* body, const AstStatClass* tag);
+    // Luwu Tags (rfcs/tags.md): checks `tag Name(value: T)` once its header is parsed. Reports the body of a tag class after
+    // it and returns whether there was one.
+    bool checkOneValueTag(
+        const Location& start,
+        const Name& name,
+        const AstClassPrimaryConstructor* primaryConstructor,
+        bool inFunctionOrBlock,
+        bool headerReported
+    );
     // Luwu Tags (rfcs/tags.md): reports a tag with a field in a comma list
     void reportFieldInTagList(const std::vector<AstStatClass*>& tags);
     // Luwu Tags (rfcs/tags.md): consumes the `class` of `tag class Name` and returns which kind of tag is declared
@@ -878,6 +903,22 @@ private:
     DenseHashMap<AstName, AstLocal*> localMap;
     std::vector<AstLocal*> localStack;
     DenseHashMap<AstName, AstStatClass*> classesWithinModule{{}};
+
+    // Luwu Tags (rfcs/tags.md): what the tags before a `with` body give the trait made from it
+    struct TagBodyHeader
+    {
+        // how messages name the tags: `Meters` for one and `Start, Finish` for a list
+        Name name;
+        // the name of the trait. No code can write it.
+        AstName localName;
+        // the traits the tags list. The body's functions override and call the ones of those traits.
+        AstArray<AstClassTraitRef> needs{nullptr, 0};
+        AstArray<AstGenericType*> generics{};
+        AstArray<AstGenericTypePack*> genericPacks{};
+        // the tag that `Self` names, or an empty name when several tags share the body
+        AstName selfTag;
+        bool holdsValue = false;
+    };
 
     // Luwu Traits (rfcs/classes/traits.md): the class or trait whose body is being parsed, which `Self` refers to
     struct SelfClassContext

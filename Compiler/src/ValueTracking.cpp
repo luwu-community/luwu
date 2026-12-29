@@ -142,7 +142,7 @@ struct ValueFacts
         }
 
         // Luwu Tags (rfcs/tags.md): code reads a tag declared in a function or block through its local, not by name
-        if (decl->isLocalTag)
+        if (decl->tagStatement.isLocal)
         {
             (void)variables[decl->name];
             return;
