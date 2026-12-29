@@ -5390,8 +5390,8 @@ struct Compiler
     // attaches them at runtime: the traits in `cls`'s `implements` list first, then the traits they need, breadth
     // first, without duplicates.
     // - A needed trait with parameters is skipped: only the class's own `implements` entry can pass its arguments.
-    // - Traits from other modules are skipped, and so are the traits they need, since their `needs` lists aren't
-    //   visible here. `complete` is false then. It's also false for a trait listed twice. The runtime refuses that.
+    // - Traits from other modules are skipped. The compiler can't see which traits those need. `complete` is false then.
+    //   It's also false for a trait listed twice. The runtime refuses that.
     std::vector<AstStatClass*> sameFileTraits(AstStatClass* cls, bool& complete)
     {
         std::vector<AstStatClass*> traits;
@@ -5551,7 +5551,7 @@ struct Compiler
     // provided by two traits neither of which needs the other, a field the class declares as a function).
     std::unique_ptr<TraitInitPlan> buildTraitInitPlan(AstStatClass* cls)
     {
-        // Trait fields are laid out trait by trait, starting with the first one here
+        // The fields of the first trait here come first in an object. The fields of the next trait follow.
         std::vector<AstStatClass*> attached;
         if (cls->implements.size > 0)
         {
