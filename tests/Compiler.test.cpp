@@ -16758,7 +16758,7 @@ TEST_CASE("DefiningAFunctionNamedLikeALaterClassIsAnError")
     }
 }
 
-// Luwu Tags (rfcs/tags.md): a `continue` that jumps over a tag leaves its local without a value, as it does for `local`
+// Luwu Tags (rfcs/tags.md): a tag that `continue` jumps over has no value in the `until` condition. A skipped `local` has none either.
 TEST_CASE("LoopContinueUntilCantReadASkippedTag")
 {
     ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuTags, true}};
