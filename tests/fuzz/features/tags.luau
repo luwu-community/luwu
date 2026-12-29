@@ -1,7 +1,7 @@
 --[=[
-    Tags (rfcs/tags.md): values that hold their payload in the TValue, compared by declaration and payload,
-    usable as table keys, and printed as their constructor call. Payloads can be GC objects (boxed), `with` bodies
-    have methods and metamethods, and a Vec stores tags.
+    Tags (rfcs/tags.md) hold a payload in the TValue. Two tags are equal when their declarations and payloads are.
+    The programs use tags as table keys, print them, and store them in a Vec. Some payloads are GC objects. Some
+    tags get methods and metamethods from a `with` body.
 ]=]
 
 const core = require("../core")

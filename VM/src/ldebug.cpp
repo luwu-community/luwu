@@ -1245,6 +1245,7 @@ l_noret luaG_instancefieldonclasserror(lua_State* L, const TValue* p1, const TVa
     runtimeerror(
         L,
         LUWU_RUNTIME_MEMBER,
+        // prose: checked
         "'%s' is a field of objects of class '%s', not a member of the class itself; did you mean to access it on an object of '%s' instead?",
         getstr(tsvalue(p2)),
         className,

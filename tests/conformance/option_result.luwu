@@ -125,7 +125,8 @@ do
     end
 
     -- a value isn't a type
-    const function test_type(value: unknown, kind: any): boolean
+    const function test_type(value: unknown, kind: unknown): boolean
+        -- allow(guard): this checks the instance test as the condition of a branch
         if class.isinstance(value, kind) then
             return true
         end
@@ -136,7 +137,7 @@ do
         test_type(Some(1), Some(1))
     end, "class expected")
     raises(function()
-        return class.isinstance(Some(1), Some(1) :: any)
+        return class.isinstance(Some(1), Some(1))
     end, "class expected")
 end
 

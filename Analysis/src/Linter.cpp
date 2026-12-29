@@ -8167,6 +8167,7 @@ private:
                     *context,
                     LintWarning::Code_MisleadingIndentation,
                     tag->name->location,
+                    // prose: left for integration
                     "Did you mean to give tag '%s' a 'with' body?",
                     tag->declaredName()
                 );

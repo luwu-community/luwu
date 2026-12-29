@@ -218,7 +218,7 @@ assert(`{pin}` == "PinCode(<private>)")
 assert(tostring(Losses(pin)) == "Losses(PinCode(<private>))")
 assert(pin:show() == "PinCode(1234)")
 
--- The class library: a tag's type is the tag that makes it, and a tag that holds nothing is its own type
+-- The class library: `class.of` returns the tag that made a value. For a tag that holds nothing, it returns the same tag.
 assert(class.isinstance(m, Meters))
 assert(not class.isinstance(m, Color))
 assert(class.isinstance(Wins(1), Wins))
@@ -323,7 +323,7 @@ assert(type(teal) == "tag" and teal.rgb == 32896u32 and teal:red() == 0u8)
 assert(teal == Rgb(0u8, 128u8, 128u8) and teal ~= Rgb(1u8, 128u8, 128u8))
 assert(Rgb(255u8, 0u8, 0u8):red() == 255u8)
 
--- a call the compiler can't see through runs the tag's constructor, which calls `__wrap` the same way
+-- `__wrap` also runs when the compiler can't tell which tag a call makes
 const constructors = { Rgb }
 assert(constructors[1](0u8, 128u8, 128u8) == teal)
 local wrapped_ok, wrapped = pcall(Rgb, 0u8, 128u8, 128u8)

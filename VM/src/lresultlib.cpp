@@ -1264,6 +1264,7 @@ static void addmissingmembermessage(luaL_Strbuf* b, lua_State* L, const VariantF
         snprintf(
             text,
             sizeof(text),
+            // prose: checked
             "class '%s' does not have a member named '%s'; did you mean to access a field of an object of this class instead?",
             getstr(classdef->name),
             name
