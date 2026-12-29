@@ -218,6 +218,9 @@ end
 If exports weren't final, `is_even` could only call `is_odd` in a module that writes `local is_odd` first. That line declares the name twice when
 exports are final. It is a syntax error that asks to remove the line.
 
+A module that declares a local and later exports it under the same name, as in `local f = 1` and `export f = f`, also declares the name twice. Write
+`export` on the declaration instead. The export can have a different name from the local.
+
 The other rules apply to exports too. An export can't be assigned to or share its name with another top-level binding, and code above it can only read
 it inside a function. `export final` is a syntax error because the keyword adds nothing.
 
