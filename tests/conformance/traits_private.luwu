@@ -197,4 +197,56 @@ do
     end
 end
 
+--- Only the class value has a `__tostring`, a private one
+class Diary
+    private function __tostring(Self)
+        return "class Diary"
+    end
+
+    public function describe_class(Self)
+        return tostring(Self)
+    end
+end
+
+--- The class value has a private `__tostring` and the objects have a public one
+class Mailbox
+    private function __tostring(Self)
+        return "class Mailbox"
+    end
+
+    public function __tostring(self)
+        return "an object"
+    end
+
+    public function describe_class(Self)
+        return tostring(Self)
+    end
+end
+
+--- Gives the classes that implement it a private `__tostring`
+trait Codenamed
+    private static function __tostring(Self)
+        return "named by the trait"
+    end
+
+    public static function describe_class(Self)
+        return tostring(Self)
+    end
+end
+
+--- Gets its private `__tostring` from the trait
+class Spy implements Codenamed
+    public function describe_own(Self)
+        return tostring(Self)
+    end
+end
+
+do
+    assert(string.find(tostring(Diary), "^class: ") and Diary:describe_class() == "class Diary")
+    assert(string.find(tostring(Mailbox), "^class: ") and tostring(Mailbox()) == "an object")
+    assert(Mailbox:describe_class() == "class Mailbox")
+    assert(string.find(tostring(Spy), "^class: ") and Spy:describe_class() == "named by the trait")
+    assert(Spy:describe_own() == "named by the trait")
+end
+
 return 'OK'

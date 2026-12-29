@@ -546,24 +546,38 @@ void luaR_checkclassvalueaccess(lua_State* L, const TValue* key, const LuauClass
     luaR_checkprivateaccess(L, key, classdef, cl, offset);
 }
 
+// Whether the `__tostring` of a class or trait value is private and `cl` may not use it. The function is only in the
+// value's metatable: a member called `__tostring` can be the one its objects use.
+static bool luaR_hidesvaluetostring(const LuauClass* classdef, TString* name, const Closure* cl)
+{
+    if (!classdef->hasprivatevaluetostring || !cl || luaR_closureownsprivateaccess(classdef, cl))
+        return false;
+
+    const TValue* fn = luaH_getstr(classdef->metatable, name);
+    LUAU_ASSERT(ttisfunction(fn) && !clvalue(fn)->isC);
+    const LuauClass* trait = clvalue(fn)->l.p->trait;
+    return !trait || !luaR_iswrittenin(cl, trait);
+}
+
 bool luaR_hidesprivatetostring(lua_State* L, const TValue* value)
 {
     if (!ttisobject(value) && !ttisclass(value))
         return false;
 
-    const LuauClass* classdef = ttisobject(value) ? objectvalue(value)->lclass : classvalue(value);
-    bool mayhide = ttisobject(value) ? classdef->hasprivatemembers : classdef->hasprivatevaluetostring;
-    if (!mayhide)
-        return false;
-
     TString* name = luaS_newliteral(L, "__tostring");
-    const TValue* offset = ttisobject(value) ? luaH_getstr(classdef->memberstooffset, name) : luaR_classvalueoffset(classdef, name);
-    bool isprivate = !ttisnil(offset) && (classdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_PRIVATE) != 0;
-    if (!isprivate)
-        return false;
-
     // See luaR_checkprivateaccess for why native code is trusted
     const Closure* cl = luaR_callinglua(L);
+    if (ttisclass(value))
+        return luaR_hidesvaluetostring(classvalue(value), name, cl);
+
+    const LuauClass* classdef = objectvalue(value)->lclass;
+    if (!classdef->hasprivatemembers)
+        return false;
+
+    const TValue* offset = luaH_getstr(classdef->memberstooffset, name);
+    if (ttisnil(offset) || !(classdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_PRIVATE))
+        return false;
+
     return cl && !luaR_closureownsprivateaccess(classdef, cl) && !luaR_traitownsprivateaccess(classdef, cl, uint32_t(nvalue(offset)));
 }
 
