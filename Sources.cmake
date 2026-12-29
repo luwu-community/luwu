@@ -6,6 +6,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/BytecodeWire.h
     Common/include/Luau/ClassMemberNames.h
     Common/include/Luau/ClassMemberWords.h
+    Common/include/Luau/Clock.h
     Common/include/Luau/CollectionMethods.h
     Common/include/Luau/DenseHash.h
     Common/include/Luau/ExperimentalFlags.h
@@ -13,19 +14,23 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/GlobDestructure.h
     Common/include/Luau/HashUtil.h
     Common/include/Luau/InsertionOrderedMap.h
+    Common/include/Luau/PageSize.h
+    Common/include/Luau/Pcg32.h
     Common/include/Luau/SmallVector.h
     Common/include/Luau/NativeNames.h
     Common/include/Luau/Placement.h
     Common/include/Luau/StringUtils.h
     Common/include/Luau/TimeTrace.h
+    Common/include/Luau/Utf8.h
     Common/include/Luau/Variant.h
     Common/include/Luau/VecDeque.h
 
-    Common/src/BytecodeWire.cpp
     Common/src/ClassMemberNames.cpp
+    Common/src/Clock.cpp
     Common/src/FlagPresets.cpp
     Common/src/GlobDestructure.cpp
     Common/src/LuwuFlags.cpp
+    Common/src/PageSize.cpp
     Common/src/Placement.cpp
     Common/src/StringUtils.cpp
     Common/src/TimeTrace.cpp

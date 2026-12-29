@@ -244,67 +244,6 @@ struct BcInst
     uint32_t line = 0;
 };
 
-// When IrInst operands are used, current instruction index is often required to track lifetime
-inline constexpr uint32_t kInvalidInstIdx = ~0u;
-
-struct BcInstHash
-{
-    static const uint32_t m = 0x5bd1e995;
-    static const int r = 24;
-
-    static uint32_t mix(uint32_t h, uint32_t k)
-    {
-        // MurmurHash2 step
-        k *= m;
-        k ^= k >> r;
-        k *= m;
-
-        h *= m;
-        h ^= k;
-
-        return h;
-    }
-
-    static uint32_t mix(uint32_t h, BcOp op)
-    {
-        static_assert(sizeof(op) == sizeof(uint32_t));
-        uint32_t k;
-        memcpy(&k, &op, sizeof(op));
-
-        return mix(h, k);
-    }
-
-    size_t operator()(const BcInst& key) const
-    {
-        // MurmurHash2 unrolled
-        uint32_t h = 25;
-
-        h = mix(h, uint32_t(key.op));
-        for (size_t i = 0; i < 7; i++)
-            h = mix(h, i < uint32_t(key.ops.size()) ? key.ops[i] : BcOp{});
-
-        // MurmurHash2 tail
-        h ^= h >> 13;
-        h *= m;
-        h ^= h >> 15;
-
-        return h;
-    }
-};
-
-struct BcInstEq
-{
-    bool operator()(const BcInst& a, const BcInst& b) const
-    {
-        if (a.op != b.op || a.ops.size() != b.ops.size())
-            return false;
-        for (size_t i = 0; i < a.ops.size(); i++)
-            if (a.ops[i] != b.ops[i])
-                return false;
-        return true;
-    }
-};
-
 inline constexpr uint32_t kBlockNoStartPc = ~0u;
 
 enum BcBlockEdgeKind

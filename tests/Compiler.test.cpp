@@ -10535,6 +10535,21 @@ end
     );
 }
 
+// The table of function types names a userdata type the way the dump of a function does
+TEST_CASE("TypeTableNamesUserdataTypes")
+{
+    static const char* kUserdataCompileTypes[] = {"vec2", nullptr};
+
+    Luau::BytecodeBuilder bcb;
+    bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code);
+    Luau::CompileOptions options;
+    options.typeInfoLevel = 1;
+    options.userdataTypes = kUserdataCompileTypes;
+    Luau::compileOrThrow(bcb, "function f(a: vec2, b: vec2?, c: number) end", options);
+
+    CHECK_EQ(bcb.dumpTypeInfo(), "0: function(vec2, vec2?, number)\n");
+}
+
 TEST_CASE("BuiltinFoldMathK")
 {
     // Each value is doubled since the test source code multiplies by 2.
